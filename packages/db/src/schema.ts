@@ -2237,6 +2237,46 @@ export type CrmRestockWaitlistTable = Refine<
     status: Generated<(typeof CRM_RESTOCK_WAITLIST_STATUSES)[number]>;
   }
 >;
+// 2-Way Sales Rep Mailbox Sync for Gmail and Microsoft 365 (#13111, Wave J4).
+export const CRM_REP_MAILBOX_PROVIDERS = ['gmail', 'outlook'] as const;
+export const CRM_REP_MAILBOX_VISIBILITIES = ['shared_with_crm', 'private_to_rep'] as const;
+export const CRM_REP_MAILBOX_STATUSES = ['active', 'paused', 'expired', 'disconnecting'] as const;
+export const CRM_REP_MAILBOX_DIRECTIONS = ['inbound', 'outbound'] as const;
+export const CRM_REP_MAILBOX_DELIVERY_STATUSES = ['synced', 'pending_send', 'sent', 'send_failed'] as const;
+export const CRM_REP_MAILBOX_PROPOSAL_KINDS = ['follow_up_task', 'deal_stage_change', 'commitment'] as const;
+export const CRM_REP_MAILBOX_PROPOSAL_CONFIDENCES = ['low', 'medium', 'high'] as const;
+export const CRM_REP_MAILBOX_PROPOSAL_ACTOR_ORIGINS = ['ai', 'system'] as const;
+export const CRM_REP_MAILBOX_PROPOSAL_STATUSES = ['pending', 'approved', 'dismissed'] as const;
+export type CrmRepMailboxConnectionTable = Refine<
+  G.CrmRepMailboxConnectionTable,
+  {
+    provider: ColumnType<(typeof CRM_REP_MAILBOX_PROVIDERS)[number], (typeof CRM_REP_MAILBOX_PROVIDERS)[number], G.NotGranted>;
+    default_visibility: Generated<(typeof CRM_REP_MAILBOX_VISIBILITIES)[number]>;
+    status: Generated<(typeof CRM_REP_MAILBOX_STATUSES)[number]>;
+  }
+>;
+export type CrmRepMailboxMessageTable = Refine<
+  G.CrmRepMailboxMessageTable,
+  {
+    direction: ColumnType<(typeof CRM_REP_MAILBOX_DIRECTIONS)[number], (typeof CRM_REP_MAILBOX_DIRECTIONS)[number], G.NotGranted>;
+    visibility: Generated<(typeof CRM_REP_MAILBOX_VISIBILITIES)[number]>;
+    delivery_status: Generated<(typeof CRM_REP_MAILBOX_DELIVERY_STATUSES)[number]>;
+  }
+>;
+export type CrmRepMailboxProposalTable = Refine<
+  G.CrmRepMailboxProposalTable,
+  {
+    visibility: Generated<(typeof CRM_REP_MAILBOX_VISIBILITIES)[number]>;
+    kind: ColumnType<(typeof CRM_REP_MAILBOX_PROPOSAL_KINDS)[number], (typeof CRM_REP_MAILBOX_PROPOSAL_KINDS)[number], G.NotGranted>;
+    confidence: Generated<(typeof CRM_REP_MAILBOX_PROPOSAL_CONFIDENCES)[number]>;
+    actor_origin: ColumnType<
+      (typeof CRM_REP_MAILBOX_PROPOSAL_ACTOR_ORIGINS)[number],
+      (typeof CRM_REP_MAILBOX_PROPOSAL_ACTOR_ORIGINS)[number] | undefined,
+      G.NotGranted
+    >;
+    status: Generated<(typeof CRM_REP_MAILBOX_PROPOSAL_STATUSES)[number]>;
+  }
+>;
 export type CrmGiftCardTable = Refine<
   G.CrmGiftCardTable,
   {
@@ -5975,6 +6015,9 @@ type Refined = Tables<{
   'ludy_crm.quote_payment_milestone': CrmQuotePaymentMilestoneTable;
   'ludy_crm.referral_conversion': CrmReferralConversionTable;
   'ludy_crm.referral_program': CrmReferralProgramTable;
+  'ludy_crm.rep_mailbox_connection': CrmRepMailboxConnectionTable;
+  'ludy_crm.rep_mailbox_message': CrmRepMailboxMessageTable;
+  'ludy_crm.rep_mailbox_proposal': CrmRepMailboxProposalTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
   'ludy_crm.restock_waitlist': CrmRestockWaitlistTable;
   'ludy_crm.retainer': CrmRetainerTable;

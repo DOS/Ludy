@@ -273,6 +273,8 @@ export const AI_FEATURES = {
   'crm.company_dossier': 'crm',
   // Event-driven Dy pre-staged action bundle (#9313): stages deal note + next step, reply draft, and proposed task for 1-click human approval; never auto-writes or auto-sends.
   'crm.dy_bundle': 'crm',
+  // Dy operational coworker next-step, commitment, and deal-stage proposal extraction from 2-way synced rep mailbox threads (#13111, Wave J4): ADR-0018 fenced untrusted emails, strict stage allowlist, deterministic AI-off fallback, never auto-sends.
+  'crm.rep_mailbox_extract': 'crm',
   // Dy's structured auto-fill suggestions for CRM custom fields on Contacts, Companies, and Deals (#12122, Wave D2):
   // reads bounded recent context snippets fenced per ADR-0018, strictly validates types/options/citations, skips human-verified fields, never writes to DB.
   'crm.custom_fields_fill_suggest': 'crm',

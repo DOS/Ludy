@@ -95,6 +95,11 @@ export const crmManifest = defineModule({
       // Customer referral conversions and org referral program settings (#12507, Wave G3): structured IDs, amounts, and closed-enum codes only, no free text.
       referral_conversion: columns(['org_id', 'id', 'referral_code_id', 'referrer_party_id', 'referee_party_id', 'source_kind', 'source_ref_id', 'deal_id', 'sales_order_id', 'qualifying_amount', 'currency', 'status', 'rejection_reason', 'referee_promo_code_id', 'reward_promo_code_id', 'reward_issued_at', 'reward_month', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       referral_program: columns(['org_id', 'id', 'enabled', 'currency', 'referee_discount_kind', 'referee_discount_value', 'referee_max_discount_amount', 'referrer_reward_kind', 'referrer_reward_value', 'referrer_max_discount_amount', 'min_order_amount', 'monthly_reward_cap_per_referrer', 'voucher_validity_days', 'share_target_kind', 'share_target_slug', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at']),
+      // 2-Way Sales Rep Mailbox Sync (#13111, Wave J4): OAuth tokens stay sealed in definer-only rep_mailbox_credential; rep_mailbox_connection is own-rep private; message and proposal carry contact/pii columns for PDPL find/erase coverage.
+      rep_mailbox_connection: columns(['org_id', 'id', 'member_id', 'provider', 'scopes', 'excluded_domains', 'default_visibility', 'sync_cursor', 'status', 'status_reason', 'sandbox_mode', 'expires_at', 'last_synced_at', 'connected_at', 'updated_at'], { mailbox_email: 'contact', display_name: 'pii' }),
+      rep_mailbox_credential: columns(['org_id', 'id', 'key_id', 'created_at', 'sealed_at'], { envelope: 'sensitive' }),
+      rep_mailbox_message: columns(['org_id', 'id', 'connection_id', 'member_id', 'provider_message_id', 'thread_id', 'contact_id', 'deal_id', 'direction', 'sent_at', 'visibility', 'delivery_status', 'send_error', 'created_at', 'updated_at'], { from_email: 'contact', to_emails: 'contact', subject: 'pii', snippet: 'pii', body_text: 'pii' }),
+      rep_mailbox_proposal: columns(['org_id', 'id', 'message_id', 'contact_id', 'deal_id', 'member_id', 'visibility', 'kind', 'proposed_due_date', 'proposed_stage_id', 'confidence', 'tainted', 'actor_origin', 'status', 'decided_by', 'decided_at', 'applied_task_id', 'created_at', 'updated_at'], { summary: 'pii', proposed_task_title: 'pii' }),
       // Lightweight PDPL-safe per-rep writing style memory for Dy drafts (#9314): default_sign_off is user-typed free text (pii); salutation/length_pref/style_hints are closed-vocabulary internal preferences.
       rep_style_profile: columns(['org_id', 'id', 'user_id', 'salutation', 'length_pref', 'style_hints', 'created_at', 'updated_at'], { default_sign_off: 'pii' }),
       // Recurring retainers and auto-renewal cycle tracking (#12304, Wave E2): free-text title, notes, cancel_reason, and checkin_draft are classified pii for PDPL find/erase coverage.
@@ -161,6 +166,9 @@ export const crmManifest = defineModule({
     { type: 'crm.quote_preset', table: 'quote_preset', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.referral_conversion', table: 'referral_conversion', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.referral_program', table: 'referral_program', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.rep_mailbox_connection', table: 'rep_mailbox_connection', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.rep_mailbox_message', table: 'rep_mailbox_message', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.rep_mailbox_proposal', table: 'rep_mailbox_proposal', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.restock_waitlist', table: 'restock_waitlist', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.retainer', table: 'retainer', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.sales_order', table: 'sales_order', legalEntityScoped: false, audit: 'command' },

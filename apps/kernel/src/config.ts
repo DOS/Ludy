@@ -880,6 +880,14 @@ const schema = z.object({
   CALENDAR_MICROSOFT_CLIENT_ID: optional,
   CALENDAR_MICROSOFT_CLIENT_SECRET: optional,
   CALENDAR_MICROSOFT_TENANT: optional,
+  // 2-Way Sales Rep Mailbox Sync for Gmail and Microsoft 365 (#13111, Wave J4): optional operator OAuth web clients
+  // with redirect URIs APP_URL/crm/mailbox/oauth/{gmail,outlook}/callback. When absent locally, sandbox mode stays usable in docker compose up.
+  CRM_GMAIL_CLIENT_ID: optional,
+  CRM_GMAIL_CLIENT_SECRET: optional,
+  CRM_OUTLOOK_CLIENT_ID: optional,
+  CRM_OUTLOOK_CLIENT_SECRET: optional,
+  CRM_OUTLOOK_TENANT: optional,
+  CRM_MAILBOX_SANDBOX: z.enum(['true', 'false']).optional(),
   // Zoom recordings (Meetings C3, #3175): the operator's own Zoom OAuth app, a user-managed app (authorization code with PKCE; a self-hoster's own private app needs no Zoom review) with the granular
   // cloud recording read scopes and the redirect URL APP_URL/meetings/oauth/zoom/callback (docs/runbooks/meetings-zoom.md). Off by default: with neither set there is no Zoom adapter and no Zoom connection. Both or neither.
   ZOOM_OAUTH_CLIENT_ID: optional,
@@ -1743,6 +1751,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.CALENDAR_GOOGLE_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CALENDAR_GOOGLE_CLIENT_ID)) throw new Error('CALENDAR_GOOGLE_CLIENT_ID is the client id of a Google OAuth web client');
   if (Boolean(config.CALENDAR_MICROSOFT_CLIENT_ID) !== Boolean(config.CALENDAR_MICROSOFT_CLIENT_SECRET)) throw new Error('set both CALENDAR_MICROSOFT_CLIENT_ID and CALENDAR_MICROSOFT_CLIENT_SECRET, or neither');
   if (config.CALENDAR_MICROSOFT_CLIENT_ID && !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(config.CALENDAR_MICROSOFT_CLIENT_ID)) throw new Error('CALENDAR_MICROSOFT_CLIENT_ID is the application (client) id of a Microsoft Entra app registration, a UUID');
+  if (Boolean(config.CRM_GMAIL_CLIENT_ID) !== Boolean(config.CRM_GMAIL_CLIENT_SECRET)) throw new Error('set both CRM_GMAIL_CLIENT_ID and CRM_GMAIL_CLIENT_SECRET, or neither');
+  if (config.CRM_GMAIL_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CRM_GMAIL_CLIENT_ID)) throw new Error('CRM_GMAIL_CLIENT_ID is the client id of a Google OAuth web client');
+  if (Boolean(config.CRM_OUTLOOK_CLIENT_ID) !== Boolean(config.CRM_OUTLOOK_CLIENT_SECRET)) throw new Error('set both CRM_OUTLOOK_CLIENT_ID and CRM_OUTLOOK_CLIENT_SECRET, or neither');
+  if (config.CRM_OUTLOOK_CLIENT_ID && !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(config.CRM_OUTLOOK_CLIENT_ID)) throw new Error('CRM_OUTLOOK_CLIENT_ID is the application (client) id of a Microsoft Entra app registration, a UUID');
   if (Boolean(config.MEETINGS_GOOGLE_CLIENT_ID) !== Boolean(config.MEETINGS_GOOGLE_CLIENT_SECRET)) throw new Error('set both MEETINGS_GOOGLE_CLIENT_ID and MEETINGS_GOOGLE_CLIENT_SECRET, or neither');
   if (config.MEETINGS_GOOGLE_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.MEETINGS_GOOGLE_CLIENT_ID)) throw new Error('MEETINGS_GOOGLE_CLIENT_ID is the client id of a Google OAuth web client');
   if (Boolean(config.MEETINGS_GOOGLE_PICKER_API_KEY) !== Boolean(config.MEETINGS_GOOGLE_PICKER_APP_ID)) throw new Error('set both MEETINGS_GOOGLE_PICKER_API_KEY and MEETINGS_GOOGLE_PICKER_APP_ID, or neither');
@@ -2103,7 +2115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     // A provider sends the authorization code to APP_URL (else PUBLIC_URL)/channels/oauth/<provider>/callback (#375, and /channels/oauth/github_app/callback for GitHub App setup/OAuth #5158), a
     // page of the web app.
-    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_X_ADS_WRITE_CLIENT_ID, config.CHANNEL_OAUTH_HUB_URL, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
+    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_X_ADS_WRITE_CLIENT_ID, config.CHANNEL_OAUTH_HUB_URL, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.CRM_GMAIL_CLIENT_ID, config.CRM_OUTLOOK_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
     if (oauthApps.some(Boolean) && !appUrl(config).startsWith('https://')) {
       throw new Error('channel OAuth sends authorization codes back to the web app (APP_URL, else PUBLIC_URL); on a public deployment it must be https when a CHANNEL_*, CALENDAR_*, or GITHUB_APP_CLIENT_ID app is set');
     }

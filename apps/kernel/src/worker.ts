@@ -89,6 +89,19 @@ import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
 import { ExportSealer } from './export-seal.ts';
+import {
+  REP_MAILBOX_DISCONNECT_REQUESTED_EVENT,
+  REP_MAILBOX_MESSAGE_INGESTED_EVENT,
+  REP_MAILBOX_REPLY_REQUESTED_EVENT,
+  REP_MAILBOX_SYNC_REQUESTED_EVENT,
+} from '@ludy/mod-crm';
+import {
+  runRepMailboxExtractJob,
+  runRepMailboxSyncJob,
+  syncDueRepMailboxes,
+  type RepMailboxExtractJob,
+  type RepMailboxSyncJob,
+} from './rep-mailbox-sync.ts';
 import { AVAILABLE_MODULES } from './config.ts';
 import { JOB_SCHEMA, QUEUES, SOCIAL_PUBLISH_QUEUES, socialPublishQueue } from './jobs-schema.ts';
 import { systemMeter } from './ai-meter.ts';
@@ -1630,8 +1643,8 @@ export interface WorkerDeps {
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
   // AI (a request is settled as none with the code AI_OFF).
   adsCampaignWriter?: Pick<AdsCampaignWriter, 'draft'> | null;
-  // Event-driven Dy pre-staged action bundle writer (#9313); null stages deterministic fallback templates.
-  dyBundleWriter?: Pick<DyBundleWriter, 'generate'> | null;
+  // Event-driven Dy pre-staged action bundle writer (#9313) and 2-way rep mailbox extractor (#13111); null stages deterministic fallback templates.
+  dyBundleWriter?: (Pick<DyBundleWriter, 'generate'> & Partial<Pick<DyBundleWriter, 'extractMailboxNextStep'>>) | null;
   // Uy's campaign reply opt-out classifier (#9834); null runs deterministic keyword opt-out rules only.
   emailReplyOptOutWriter?: Pick<EmailReplyOptOutWriter, 'classify'> | null;
   // Dy's words before a customer booking (#6512): the model that writes a short summary and points from a contact's deal facts; null prepares every booking as facts alone.
@@ -3681,6 +3694,28 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   await boss.work<DyBundleGenerateJob>(QUEUES.crmDyBundleGenerate, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
     await runDyBundleGenerate(
+      {
+        runtime: deps.runtime,
+        dyBundleWriter: deps.dyBundleWriter ?? null,
+        meter: deps.dyBundleWriter ? aiMeter : null,
+      },
+      job.data,
+    );
+  });
+  // 2-way sales rep mailbox sync, outbound reply delivery, disconnect revocation, and metered Dy extraction (#13111, Wave J4).
+  await boss.work<RepMailboxSyncJob>(QUEUES.crmRepMailboxSync, { batchSize: 1 }, async ([job]) => {
+    if (!job) return;
+    await runRepMailboxSyncJob(
+      {
+        runtime: deps.runtime,
+        broker: wakeBroker ?? null,
+      },
+      job.data,
+    );
+  });
+  await boss.work<RepMailboxExtractJob>(QUEUES.crmRepMailboxExtract, { batchSize: 1 }, async ([job]) => {
+    if (!job) return;
+    await runRepMailboxExtractJob(
       {
         runtime: deps.runtime,
         dyBundleWriter: deps.dyBundleWriter ?? null,
@@ -6257,6 +6292,31 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   calendarTimer?.unref();
   void calendarSweep();
 
+  // Periodic 2-way sales rep mailbox delta sync + removed-member orphan cleanup (#13111, Wave J4).
+  let repMailboxSweeping = false;
+  const repMailboxSweep = async () => {
+    if (repMailboxSweeping || !deps.runtime.installed('crm')) return;
+    repMailboxSweeping = true;
+    try {
+      const done = await syncDueRepMailboxes({
+        runtime: deps.runtime,
+        broker: wakeBroker ?? null,
+        workerDb: deps.workerDb,
+      });
+      if (done.synced + done.disconnected + done.orphansDropped + done.failed > 0) {
+        console.log(
+          `[rep-mailbox-sync] synced ${done.synced}, disconnected ${done.disconnected}, orphans dropped ${done.orphansDropped}, failed ${done.failed}`,
+        );
+      }
+    } catch (error) {
+      console.error('[rep-mailbox-sync] sweep', error instanceof Error ? error.name : typeof error);
+    } finally {
+      repMailboxSweeping = false;
+    }
+  };
+  const repMailboxTimer = deps.runtime.installed('crm') ? setInterval(() => void repMailboxSweep(), CALENDAR_SYNC_SWEEP_MS) : null;
+  repMailboxTimer?.unref();
+
   // A booking confirmed, moved or cancelled (#2124): the events of the org's write-back connections are made to match at once,
   // from a job the relay queues, instead of at the next sweep (which stays as the backstop and does the token renewals).
   if (channels && calendarWriteBackOn) {
@@ -7482,6 +7542,39 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   },
                 );
               }
+              if (
+                crm &&
+                (row.type === REP_MAILBOX_SYNC_REQUESTED_EVENT ||
+                  row.type === REP_MAILBOX_DISCONNECT_REQUESTED_EVENT ||
+                  row.type === REP_MAILBOX_REPLY_REQUESTED_EVENT)
+              ) {
+                const connectionId = typeof row.payload.connectionId === 'string' ? row.payload.connectionId : '';
+                if (!connectionId) return null;
+                return boss.send(
+                  QUEUES.crmRepMailboxSync,
+                  { orgId: row.org_id, connectionId } satisfies RepMailboxSyncJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmRepMailboxSync, connectionId),
+                    retryLimit: 3,
+                    retryDelay: 20,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (crm && row.type === REP_MAILBOX_MESSAGE_INGESTED_EVENT) {
+                const messageId = typeof row.payload.messageId === 'string' ? row.payload.messageId : '';
+                if (!messageId) return null;
+                return boss.send(
+                  QUEUES.crmRepMailboxExtract,
+                  { orgId: row.org_id, messageId } satisfies RepMailboxExtractJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmRepMailboxExtract, messageId),
+                    retryLimit: 2,
+                    retryDelay: 15,
+                    retryBackoff: true,
+                  },
+                );
+              }
               if (crm && row.type === 'kernel.conversation.inbound_recorded') {
                 const evParsed = zConversationInboundRecordedEvent.safeParse(row.payload);
                 if (evParsed.success) {
@@ -8538,6 +8631,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (refreshTimer) clearInterval(refreshTimer);
     if (hubRevokeTimer) clearInterval(hubRevokeTimer);
     if (calendarTimer) clearInterval(calendarTimer);
+    if (repMailboxTimer) clearInterval(repMailboxTimer);
     if (resealTimer) clearInterval(resealTimer);
     if (hrChatTimer) clearInterval(hrChatTimer);
     if (hrChatRemindersTimer) clearInterval(hrChatRemindersTimer);

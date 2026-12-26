@@ -1,0 +1,1725 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// CRM Wave J4 (#13111): 2-Way Sales Rep Mailbox Sync (network-free, AI-free CRM module layer).
+//
+// Invariants enforced here:
+// - One write path: every state change commits inside Runtime.execute().
+// - Zero network/AI calls inside modules/crm/src (enforced by job-egress invariant suite); all provider
+//   OAuth/Gmail/Graph/Sandbox I/O lives in apps/kernel/src/rep-mailbox-adapters.ts and worker jobs.
+// - Strict privacy fence: ONLY ingest messages matching an existing non-erased CRM Contact; drop excluded
+//   domains/addresses and internal org member domains/addresses BEFORE storage.
+// - Strict HTML sanitization: strip scripts/styles/iframes/tags/dangerous schemes to safe plain text before storage.
+// - Visibility isolation: per-message 'shared_with_crm' vs 'private_to_rep' backed by restrictive RLS.
+// - Dy proposals are always tainted=true, never auto-send emails, and require explicit human approval.
+import { sql } from 'kysely';
+import { z } from 'zod';
+import type { MemberRole } from '@ludy/db';
+import {
+  REP_MAILBOX_DIRECTIONS,
+  REP_MAILBOX_EXCLUDED_MAX,
+  REP_MAILBOX_PROPOSAL_CONFIDENCES,
+  REP_MAILBOX_PROPOSAL_KINDS,
+  REP_MAILBOX_STATUSES,
+  plainLine,
+  zId,
+  zRepMailboxConnectionRef,
+  zRepMailboxConnectionView,
+  zRepMailboxContactEmailsInput,
+  zRepMailboxDealEmailsInput,
+  zRepMailboxDisconnectResult,
+  zRepMailboxMessageView,
+  zRepMailboxProposalApproveInput,
+  zRepMailboxProposalDecisionResult,
+  zRepMailboxProposalDismissInput,
+  zRepMailboxProposalView,
+  zRepMailboxProvider,
+  zRepMailboxSendReplyInput,
+  zRepMailboxSetPausedInput,
+  zRepMailboxSetVisibilityInput,
+  zRepMailboxSyncNowResult,
+  zRepMailboxTimelineResult,
+  zRepMailboxUpdateSettingsInput,
+  zonedInstant,
+  type RepMailboxConnectionView,
+  type RepMailboxDeliveryStatus,
+  type RepMailboxDirection,
+  type RepMailboxDisconnectResult,
+  type RepMailboxMessageView,
+  type RepMailboxProposalConfidence,
+  type RepMailboxProposalDecisionResult,
+  type RepMailboxProposalKind,
+  type RepMailboxProposalStatus,
+  type RepMailboxProposalView,
+  type RepMailboxProvider,
+  type RepMailboxStatus,
+  type RepMailboxSyncNowResult,
+  type RepMailboxTimelineResult,
+  type RepMailboxVisibility,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { ERASED_PARTY_NAME } from './hygiene.ts';
+
+const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+export const REP_MAILBOX_OAUTH_ATTEMPT_SECONDS = 600;
+export const REP_MAILBOX_OAUTH_PROVIDERS = ['rep_mailbox_gmail', 'rep_mailbox_outlook'] as const;
+export type RepMailboxOAuthProvider = (typeof REP_MAILBOX_OAUTH_PROVIDERS)[number];
+
+export const REP_MAILBOX_SYNC_REQUESTED_EVENT = 'crm.rep_mailbox.sync_requested';
+export const REP_MAILBOX_DISCONNECT_REQUESTED_EVENT = 'crm.rep_mailbox.disconnect_requested';
+export const REP_MAILBOX_REPLY_REQUESTED_EVENT = 'crm.rep_mailbox.reply_requested';
+export const REP_MAILBOX_MESSAGE_INGESTED_EVENT = 'crm.rep_mailbox.message_ingested';
+
+// Public consumer mailbox domains: an org member signing up with @gmail.com must not cause every
+// customer @gmail.com email to be dropped as "internal", though the exact colleague email is always excluded.
+const FREE_CONSUMER_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'msn.com',
+  'yahoo.com',
+  'yahoo.com.vn',
+  'icloud.com',
+  'me.com',
+  'proton.me',
+  'protonmail.com',
+]);
+
+const EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+const DOMAIN_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+const STATE_HASH_RE = /^sha256:[0-9a-f]{64}$/;
+const CODE_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
+const KEY_ID_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+const isoOf = (value: Date | string): string => (value instanceof Date ? value.toISOString() : new Date(value).toISOString());
+const dateOnlyOf = (value: Date | string | null): string | null => {
+  if (value === null) return null;
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  const s = String(value);
+  return s.length >= 10 ? s.slice(0, 10) : null;
+};
+const toTaskDueIso = (day: string | null | undefined): string | null =>
+  !day ? null : new Date(zonedInstant('Asia/Ho_Chi_Minh', day, 17 * 60)).toISOString();
+
+export function normalizeEmailAddress(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().toLowerCase().replace(/^<|>$/g, '');
+  if (cleaned.length < 3 || cleaned.length > 254) return null;
+  return EMAIL_RE.test(cleaned) ? cleaned : null;
+}
+
+export function extractEmailDomain(email: string | null | undefined): string | null {
+  const norm = normalizeEmailAddress(email);
+  if (!norm) return null;
+  const at = norm.lastIndexOf('@');
+  if (at < 1) return null;
+  return norm.slice(at + 1);
+}
+
+/** Normalizes a user-configured exclusion entry (either a domain like "hr.acme.vn" or an exact email). */
+export function normalizeExcludedEntry(raw: string): string | null {
+  let cleaned = raw.trim().toLowerCase();
+  if (!cleaned || cleaned.includes('\u0000')) return null;
+  if (cleaned.startsWith('@')) cleaned = cleaned.slice(1);
+  if (cleaned.includes('@')) {
+    return EMAIL_RE.test(cleaned) && cleaned.length <= 254 ? cleaned : null;
+  }
+  return DOMAIN_RE.test(cleaned) && cleaned.length <= 253 ? cleaned : null;
+}
+
+export function normalizeExcludedList(entries: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of entries) {
+    const norm = normalizeExcludedEntry(raw);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+    if (out.length >= REP_MAILBOX_EXCLUDED_MAX) break;
+  }
+  return out;
+}
+
+/**
+ * Privacy fence check: returns true if an email must be dropped before storage because it matches
+ * an explicit excluded email/domain (or subdomain), an exact internal org member email, or a custom
+ * internal company domain shared by org members.
+ */
+export function isEmailExcludedByPrivacyFence(
+  rawEmail: string,
+  internalMemberEmails: ReadonlySet<string>,
+  internalCustomDomains: ReadonlySet<string>,
+  excludedEntries: readonly string[],
+): boolean {
+  const email = normalizeEmailAddress(rawEmail);
+  if (!email) return true;
+  const domain = extractEmailDomain(email);
+  if (!domain) return true;
+
+  if (internalMemberEmails.has(email)) return true;
+  if (internalCustomDomains.has(domain)) return true;
+  for (const internalDomain of internalCustomDomains) {
+    if (domain.endsWith(`.${internalDomain}`)) return true;
+  }
+
+  for (const rawRule of excludedEntries) {
+    const rule = normalizeExcludedEntry(rawRule);
+    if (!rule) continue;
+    if (rule.includes('@')) {
+      if (email === rule) return true;
+    } else if (domain === rule || domain.endsWith(`.${rule}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+};
+
+function decodeBasicHtmlEntities(input: string): string {
+  return input.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z]+));/gi, (match, hex?: string, dec?: string, name?: string) => {
+    if (hex) {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff ? String.fromCodePoint(code) : ' ';
+    }
+    if (dec) {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff ? String.fromCodePoint(code) : ' ';
+    }
+    if (name) {
+      const mapped = NAMED_HTML_ENTITIES[name.toLowerCase()];
+      if (mapped !== undefined) return mapped;
+    }
+    return match;
+  });
+}
+
+function stripControlChars(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code === 9 || code === 10 || (code >= 32 && code !== 127)) {
+      out += input[i];
+    }
+  }
+  return out;
+}
+
+/**
+ * Converts untrusted raw HTML or plain-text email bodies into safe plain text before persistence:
+ * drops script/style/iframe/object/embed/svg/comment blocks, strips all HTML tags and dangerous
+ * URI schemes, removes control characters/NULs, and bounds output length (zero raw HTML stored).
+ */
+export function sanitizeEmailHtmlToText(raw: string | null | undefined, maxChars = 20_000): string {
+  if (!raw) return '';
+  let text = String(raw).replaceAll('\0', '').replace(/\r\n?/g, '\n');
+
+  // Remove dangerous element blocks completely (content included).
+  text = text
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|iframe|object|embed|noscript|svg|math|template|head)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<(script|style|iframe|object|embed|svg|link|meta|base)\b[^>]*\/?>/gi, ' ');
+
+  // Convert structural HTML breaks into newlines for readable plain text.
+  text = text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|tr|h[1-6]|blockquote|section|article|header|footer)>/gi, '\n')
+    .replace(/<(?:p|div|li|tr|h[1-6]|blockquote)\b[^>]*>/gi, '\n');
+
+  // Strip all remaining tags (including unclosed/malformed tag fragments).
+  text = text.replace(/<[^>]*>/g, ' ').replace(/[<>]/g, ' ');
+  text = decodeBasicHtmlEntities(text);
+
+  // Neutralize dangerous script/data schemes if present after entity decoding.
+  text = text.replace(/\b(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/gi, '');
+
+  // Strip C0 control chars except tab and newline, normalize whitespace.
+  text = stripControlChars(text)
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  if (Array.from(text).length > maxChars) {
+    text = Array.from(text).slice(0, maxChars).join('').trim();
+  }
+  return text;
+}
+
+export function buildEmailSnippet(bodyText: string, fallbackSubject = ''): string {
+  const source = bodyText.trim() || fallbackSubject.trim();
+  return plainLine(source, 280);
+}
+
+function requireHumanUser(ctx: Pick<CommandContext | QueryContext, 'actor'>): string {
+  if (ctx.actor.type !== 'user' || ctx.actor.mcp !== undefined) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên thực tế mới thao tác hộp thư bán hàng cá nhân');
+  }
+  return ctx.actor.userId;
+}
+
+function requireSystem(ctx: Pick<CommandContext | QueryContext, 'actor'>): void {
+  if (ctx.actor.type !== 'system') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới được phép thực thi lệnh này');
+  }
+}
+
+function mapOAuthDbError(error: unknown): never {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes('OAUTH_TOO_MANY')) {
+    throw new DomainError('OAUTH_TOO_MANY', 429, 'Bạn tạo quá nhiều lượt kết nối hộp thư, hãy thử lại sau vài phút');
+  }
+  if (message.includes('OAUTH_STATE_UNKNOWN')) {
+    throw new DomainError('OAUTH_STATE_UNKNOWN', 409, 'Lượt kết nối hộp thư không hợp lệ hoặc không thuộc tài khoản của bạn');
+  }
+  if (message.includes('OAUTH_STATE_USED')) {
+    throw new DomainError('OAUTH_STATE_USED', 409, 'Lượt kết nối hộp thư này đã được dùng, hãy kết nối lại');
+  }
+  if (message.includes('OAUTH_STATE_EXPIRED')) {
+    throw new DomainError('OAUTH_STATE_EXPIRED', 409, 'Lượt kết nối hộp thư đã hết hạn, hãy bắt đầu lại');
+  }
+  if (message.includes('OAUTH_FORBIDDEN') || message.includes('CREDENTIAL_FORBIDDEN')) {
+    throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền thao tác kết nối hộp thư này');
+  }
+  throw error;
+}
+
+interface ConnectionRow {
+  id: string;
+  member_id: string;
+  provider: RepMailboxProvider;
+  mailbox_email: string;
+  display_name: string;
+  scopes: string[];
+  excluded_domains: unknown;
+  default_visibility: RepMailboxVisibility;
+  sync_cursor: string | null;
+  status: RepMailboxStatus;
+  status_reason: string | null;
+  sandbox_mode: boolean;
+  expires_at: Date | string | null;
+  last_synced_at: Date | string | null;
+  connected_at: Date | string;
+  updated_at: Date | string;
+}
+
+interface MessageRow {
+  id: string;
+  connection_id: string;
+  member_id: string;
+  provider_message_id: string;
+  thread_id: string;
+  contact_id: string;
+  deal_id: string | null;
+  direction: RepMailboxDirection;
+  from_email: string;
+  to_emails: string[];
+  subject: string;
+  snippet: string;
+  body_text: string;
+  sent_at: Date | string;
+  visibility: RepMailboxVisibility;
+  delivery_status: RepMailboxDeliveryStatus;
+  send_error: string | null;
+  created_at: Date | string;
+}
+
+interface ProposalRow {
+  id: string;
+  message_id: string;
+  contact_id: string;
+  deal_id: string | null;
+  member_id: string;
+  visibility: RepMailboxVisibility;
+  kind: RepMailboxProposalKind;
+  summary: string;
+  proposed_task_title: string | null;
+  proposed_due_date: Date | string | null;
+  proposed_stage_id: string | null;
+  proposed_stage_name?: string | null;
+  confidence: RepMailboxProposalConfidence;
+  tainted: boolean;
+  actor_origin: 'ai' | 'system';
+  status: RepMailboxProposalStatus;
+  decided_at: Date | string | null;
+  applied_task_id: string | null;
+  created_at: Date | string;
+}
+
+function parseExcludedJson(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return normalizeExcludedList(raw.filter((v): v is string => typeof v === 'string'));
+}
+
+function toConnectionView(row: ConnectionRow): RepMailboxConnectionView {
+  return zRepMailboxConnectionView.parse({
+    id: row.id,
+    provider: row.provider,
+    mailboxEmail: row.mailbox_email,
+    displayName: row.display_name,
+    scopes: Array.isArray(row.scopes) ? row.scopes : [],
+    excludedDomains: parseExcludedJson(row.excluded_domains),
+    defaultVisibility: row.default_visibility,
+    status: row.status,
+    statusReason: row.status_reason,
+    sandboxMode: row.sandbox_mode,
+    expiresAt: row.expires_at ? isoOf(row.expires_at) : null,
+    lastSyncedAt: row.last_synced_at ? isoOf(row.last_synced_at) : null,
+    connectedAt: isoOf(row.connected_at),
+    updatedAt: isoOf(row.updated_at),
+  });
+}
+
+function toMessageView(row: MessageRow, viewerUserId: string | null): RepMailboxMessageView {
+  return zRepMailboxMessageView.parse({
+    id: row.id,
+    connectionId: row.connection_id,
+    memberId: row.member_id,
+    isOwn: viewerUserId !== null && row.member_id === viewerUserId,
+    providerMessageId: row.provider_message_id,
+    threadId: row.thread_id,
+    contactId: row.contact_id,
+    dealId: row.deal_id,
+    direction: row.direction,
+    fromEmail: row.from_email,
+    toEmails: Array.isArray(row.to_emails) ? row.to_emails : [],
+    subject: row.subject,
+    snippet: row.snippet,
+    bodyText: row.body_text,
+    sentAt: isoOf(row.sent_at),
+    visibility: row.visibility,
+    deliveryStatus: row.delivery_status,
+    sendError: row.send_error,
+    createdAt: isoOf(row.created_at),
+  });
+}
+
+function toProposalView(row: ProposalRow, viewerUserId: string | null): RepMailboxProposalView {
+  return zRepMailboxProposalView.parse({
+    id: row.id,
+    messageId: row.message_id,
+    contactId: row.contact_id,
+    dealId: row.deal_id,
+    memberId: row.member_id,
+    isOwn: viewerUserId !== null && row.member_id === viewerUserId,
+    visibility: row.visibility,
+    kind: row.kind,
+    summary: row.summary,
+    proposedTaskTitle: row.proposed_task_title,
+    proposedDueDate: dateOnlyOf(row.proposed_due_date),
+    proposedStageId: row.proposed_stage_id,
+    proposedStageName: row.proposed_stage_name ?? null,
+    confidence: row.confidence,
+    tainted: true,
+    actorOrigin: row.actor_origin,
+    status: row.status,
+    decidedAt: row.decided_at ? isoOf(row.decided_at) : null,
+    appliedTaskId: row.applied_task_id,
+    createdAt: isoOf(row.created_at),
+  });
+}
+
+async function loadInternalFenceSets(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+): Promise<{ emails: Set<string>; customDomains: Set<string> }> {
+  const emails = new Set<string>();
+  const customDomains = new Set<string>();
+
+  const register = (raw: string | null | undefined) => {
+    const norm = normalizeEmailAddress(raw);
+    if (!norm) return;
+    emails.add(norm);
+    const domain = extractEmailDomain(norm);
+    if (domain && !FREE_CONSUMER_DOMAINS.has(domain)) {
+      customDomains.add(domain);
+    }
+  };
+
+  const [tenantRow, connRows, inviteRows] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('contact_email')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_crm.rep_mailbox_connection')
+      .select('mailbox_email')
+      .where('org_id', '=', ctx.orgId)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_kernel.member_invite')
+      .select('email')
+      .where('org_id', '=', ctx.orgId)
+      .execute(),
+  ]);
+
+  register(tenantRow?.contact_email);
+  for (const c of connRows) register(c.mailbox_email);
+  for (const inv of inviteRows) register(inv.email);
+
+  return { emails, customDomains };
+}
+
+// ============================================================================
+// Commands
+// ============================================================================
+
+export const repMailboxOAuthBegin = defineCommand({
+  name: 'crm.rep_mailbox.oauth_begin',
+  input: z.strictObject({
+    provider: z.enum(REP_MAILBOX_OAUTH_PROVIDERS),
+    stateHash: z.string().regex(STATE_HASH_RE),
+    codeVerifier: z.string().regex(CODE_VERIFIER_RE),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  handler: async (ctx, input) => {
+    requireHumanUser(ctx);
+    const { rows } = await sql<{ id: string }>`
+      SELECT ludy_crm.rep_mailbox_oauth_begin(
+        ${input.provider},
+        ${input.stateHash},
+        ${input.codeVerifier},
+        ${REP_MAILBOX_OAUTH_ATTEMPT_SECONDS}::integer
+      ) AS id`
+      .execute(ctx.trx)
+      .catch(mapOAuthDbError);
+    const attemptId = rows[0]?.id;
+    if (!attemptId) throw new DomainError('INTERNAL', 500, 'Không thể khởi tạo phiên kết nối hộp thư');
+    ctx.audit({ attemptId, provider: input.provider });
+    return {
+      attemptId,
+      expiresAt: new Date(ctx.now.getTime() + REP_MAILBOX_OAUTH_ATTEMPT_SECONDS * 1000).toISOString(),
+    };
+  },
+});
+
+export const repMailboxOAuthConsume = defineCommand({
+  name: 'crm.rep_mailbox.oauth_consume',
+  input: z.strictObject({
+    provider: z.enum(REP_MAILBOX_OAUTH_PROVIDERS),
+    stateHash: z.string().regex(STATE_HASH_RE),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  handler: async (ctx, input) => {
+    requireHumanUser(ctx);
+    const { rows } = await sql<{ code_verifier: string | null }>`
+      SELECT code_verifier FROM ludy_crm.rep_mailbox_oauth_consume(${input.provider}, ${input.stateHash})`
+      .execute(ctx.trx)
+      .catch(mapOAuthDbError);
+    const verifier = rows[0]?.code_verifier ?? null;
+    if (!verifier) throw new DomainError('OAUTH_STATE_UNKNOWN', 409, 'Lượt kết nối hộp thư không hợp lệ');
+    ctx.audit({ provider: input.provider });
+    return { codeVerifier: verifier };
+  },
+});
+
+const zRepMailboxConnectInput = z.strictObject({
+  provider: zRepMailboxProvider,
+  mailboxEmail: z.string().trim().email().max(254),
+  displayName: z.string().trim().min(1).max(200),
+  scopes: z.array(z.string().min(1).max(200)).max(20),
+  expiresAt: z.iso.datetime().nullable(),
+  sandboxMode: z.boolean().default(false),
+  credential: z
+    .strictObject({
+      keyId: z.string().regex(KEY_ID_RE),
+      envelope: z.string().min(1).max(90_000).regex(BASE64_RE),
+    })
+    .nullable(),
+});
+
+export const repMailboxConnect = defineCommand({
+  name: 'crm.rep_mailbox.connect',
+  input: zRepMailboxConnectInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<RepMailboxConnectionView> => {
+    const userId = requireHumanUser(ctx);
+    const mailboxEmail = normalizeEmailAddress(input.mailboxEmail);
+    if (!mailboxEmail) {
+      throw new DomainError('INVALID_EMAIL', 422, 'Địa chỉ email hộp thư không hợp lệ');
+    }
+    if (!input.sandboxMode && !input.credential) {
+      throw new DomainError('CREDENTIAL_REQUIRED', 422, 'Thiếu thông tin xác thực hộp thư đã mã hóa');
+    }
+
+    // Lock membership FOR KEY SHARE before creating/updating connection (matches calendarConnect lock ordering).
+    const member = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('role')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', userId)
+      .forKeyShare()
+      .executeTakeFirst();
+    if (!member || !EDITORS.includes(member.role as MemberRole)) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền kết nối hộp thư trong tổ chức này');
+    }
+
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`rep_mailbox:${ctx.orgId}:${userId}:${input.provider}`}, 0))`.execute(ctx.trx);
+
+    const displayName = plainLine(input.displayName, 200) || mailboxEmail;
+    const expiresAt = input.expiresAt ? new Date(input.expiresAt) : null;
+
+    const { rows } = await sql<ConnectionRow>`
+      INSERT INTO ludy_crm.rep_mailbox_connection (
+        org_id, member_id, provider, mailbox_email, display_name, scopes,
+        status, status_reason, sandbox_mode, expires_at, connected_at, updated_at
+      )
+      VALUES (
+        ${ctx.orgId}::uuid,
+        ${userId}::uuid,
+        ${input.provider},
+        ${mailboxEmail},
+        ${displayName},
+        ${input.scopes}::text[],
+        'active',
+        NULL,
+        ${input.sandboxMode},
+        ${expiresAt},
+        ${ctx.now},
+        ${ctx.now}
+      )
+      ON CONFLICT (org_id, member_id, provider, mailbox_email) DO UPDATE
+        SET display_name = EXCLUDED.display_name,
+            scopes = EXCLUDED.scopes,
+            status = 'active',
+            status_reason = NULL,
+            sandbox_mode = EXCLUDED.sandbox_mode,
+            expires_at = EXCLUDED.expires_at,
+            updated_at = EXCLUDED.updated_at
+      RETURNING id, member_id, provider, mailbox_email, display_name, scopes,
+                excluded_domains, default_visibility, sync_cursor, status, status_reason,
+                sandbox_mode, expires_at, last_synced_at, connected_at, updated_at`.execute(ctx.trx);
+
+    const conn = rows[0];
+    if (!conn) throw new DomainError('INTERNAL', 500, 'Không thể lưu kết nối hộp thư');
+
+    if (input.credential) {
+      await sql`
+        SELECT ludy_crm.rep_mailbox_credential_put(
+          ${conn.id}::uuid,
+          ${input.credential.keyId},
+          pg_catalog.decode(${input.credential.envelope}, 'base64')
+        )`
+        .execute(ctx.trx)
+        .catch(mapOAuthDbError);
+    }
+
+    await ctx.emit(REP_MAILBOX_SYNC_REQUESTED_EVENT, { connectionId: conn.id });
+    ctx.audit({
+      connectionId: conn.id,
+      provider: input.provider,
+      sandboxMode: input.sandboxMode,
+    });
+    return toConnectionView(conn);
+  },
+});
+
+export const repMailboxUpdateSettings = defineCommand({
+  name: 'crm.rep_mailbox.update_settings',
+  input: zRepMailboxUpdateSettingsInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<RepMailboxConnectionView> => {
+    const userId = requireHumanUser(ctx);
+    const normalizedExcluded = normalizeExcludedList(input.excludedDomains);
+
+    const { rows } = await sql<ConnectionRow>`
+      UPDATE ludy_crm.rep_mailbox_connection
+         SET excluded_domains = ${JSON.stringify(normalizedExcluded)}::jsonb,
+             default_visibility = ${input.defaultVisibility},
+             updated_at = ${ctx.now}
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${input.connectionId}::uuid
+         AND member_id = ${userId}::uuid
+         AND status <> 'disconnecting'
+      RETURNING id, member_id, provider, mailbox_email, display_name, scopes,
+                excluded_domains, default_visibility, sync_cursor, status, status_reason,
+                sandbox_mode, expires_at, last_synced_at, connected_at, updated_at`.execute(ctx.trx);
+
+    const conn = rows[0];
+    if (!conn) {
+      throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy kết nối hộp thư của bạn');
+    }
+    ctx.audit({
+      connectionId: conn.id,
+      excludedCount: normalizedExcluded.length,
+      defaultVisibility: input.defaultVisibility,
+    });
+    return toConnectionView(conn);
+  },
+});
+
+export const repMailboxSetPaused = defineCommand({
+  name: 'crm.rep_mailbox.set_paused',
+  input: zRepMailboxSetPausedInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<RepMailboxConnectionView> => {
+    const userId = requireHumanUser(ctx);
+    const nextStatus: RepMailboxStatus = input.paused ? 'paused' : 'active';
+
+    const { rows } = await sql<ConnectionRow>`
+      UPDATE ludy_crm.rep_mailbox_connection
+         SET status = ${nextStatus},
+             status_reason = NULL,
+             updated_at = ${ctx.now}
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${input.connectionId}::uuid
+         AND member_id = ${userId}::uuid
+         AND status IN ('active', 'paused')
+      RETURNING id, member_id, provider, mailbox_email, display_name, scopes,
+                excluded_domains, default_visibility, sync_cursor, status, status_reason,
+                sandbox_mode, expires_at, last_synced_at, connected_at, updated_at`.execute(ctx.trx);
+
+    const conn = rows[0];
+    if (!conn) {
+      throw new DomainError('MAILBOX_STATE_INVALID', 409, 'Không thể tạm dừng hoặc kích hoạt lại kết nối hộp thư ở trạng thái hiện tại');
+    }
+    ctx.audit({ connectionId: conn.id, status: nextStatus });
+    return toConnectionView(conn);
+  },
+});
+
+export const repMailboxSyncRequest = defineCommand({
+  name: 'crm.rep_mailbox.sync_request',
+  input: zRepMailboxConnectionRef,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<RepMailboxSyncNowResult> => {
+    const userId = requireHumanUser(ctx);
+    const existing = await ctx.trx
+      .selectFrom('ludy_crm.rep_mailbox_connection')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .where('member_id', '=', userId)
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy kết nối hộp thư của bạn');
+    }
+    if (existing.status !== 'active') {
+      throw new DomainError('MAILBOX_INACTIVE', 409, 'Hộp thư đang tạm dừng hoặc đã hết hạn xác thực, hãy kích hoạt lại trước khi đồng bộ');
+    }
+    await ctx.emit(REP_MAILBOX_SYNC_REQUESTED_EVENT, { connectionId: existing.id });
+    ctx.audit({ connectionId: existing.id, queued: true });
+    return zRepMailboxSyncNowResult.parse({ connectionId: existing.id, queued: true });
+  },
+});
+
+export const repMailboxDisconnect = defineCommand({
+  name: 'crm.rep_mailbox.disconnect',
+  input: zRepMailboxConnectionRef,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<RepMailboxDisconnectResult> => {
+    const userId = requireHumanUser(ctx);
+    const { rows } = await sql<{ id: string; sandbox_mode: boolean }>`
+      SELECT id, sandbox_mode
+        FROM ludy_crm.rep_mailbox_connection
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${input.connectionId}::uuid
+         AND member_id = ${userId}::uuid
+       FOR UPDATE`.execute(ctx.trx);
+    const conn = rows[0];
+    if (!conn) {
+      throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy kết nối hộp thư của bạn');
+    }
+
+    if (conn.sandbox_mode) {
+      await sql`SELECT ludy_crm.rep_mailbox_credential_drop(${conn.id}::uuid)`.execute(ctx.trx).catch(mapOAuthDbError);
+      await ctx.trx
+        .deleteFrom('ludy_crm.rep_mailbox_connection')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', conn.id)
+        .execute();
+      ctx.audit({ connectionId: conn.id, status: 'disconnected', sandboxMode: true });
+      return zRepMailboxDisconnectResult.parse({ connectionId: conn.id, status: 'disconnected' });
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.rep_mailbox_connection')
+      .set({ status: 'disconnecting', status_reason: 'User disconnected', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conn.id)
+      .execute();
+    await ctx.emit(REP_MAILBOX_DISCONNECT_REQUESTED_EVENT, { connectionId: conn.id });
+    ctx.audit({ connectionId: conn.id, status: 'disconnecting' });
+    return zRepMailboxDisconnectResult.parse({ connectionId: conn.id, status: 'disconnecting' });
+  },
+});
+
+export const repMailboxFinishDisconnect = defineCommand({
+  name: 'crm.rep_mailbox.finish_disconnect',
+  input: z.strictObject({ connectionId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input) => {
+    requireSystem(ctx);
+    await sql`SELECT ludy_crm.rep_mailbox_credential_drop(${input.connectionId}::uuid)`.execute(ctx.trx);
+    const deleted = await ctx.trx
+      .deleteFrom('ludy_crm.rep_mailbox_connection')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .returning('id')
+      .executeTakeFirst();
+    ctx.audit({ connectionId: input.connectionId, deleted: Boolean(deleted) });
+    return { connectionId: input.connectionId, deleted: Boolean(deleted) };
+  },
+});
+
+export const repMailboxMarkConnection = defineCommand({
+  name: 'crm.rep_mailbox.mark_connection',
+  input: z.strictObject({
+    connectionId: zId,
+    status: z.enum(REP_MAILBOX_STATUSES).optional(),
+    statusReason: z.string().max(500).nullable().optional(),
+    syncCursor: z.string().max(4096).nullable().optional(),
+    lastSyncedAt: z.iso.datetime().nullable().optional(),
+    expiresAt: z.iso.datetime().nullable().optional(),
+    credential: z
+      .strictObject({
+        keyId: z.string().regex(KEY_ID_RE),
+        envelope: z.string().min(1).max(90_000).regex(BASE64_RE),
+      })
+      .optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input) => {
+    requireSystem(ctx);
+    if (input.credential) {
+      await sql`
+        SELECT ludy_crm.rep_mailbox_credential_put(
+          ${input.connectionId}::uuid,
+          ${input.credential.keyId},
+          pg_catalog.decode(${input.credential.envelope}, 'base64')
+        )`.execute(ctx.trx);
+    }
+    const patch: Record<string, unknown> = { updated_at: ctx.now };
+    if (input.status !== undefined) patch.status = input.status;
+    if (input.statusReason !== undefined) patch.status_reason = input.statusReason;
+    if (input.syncCursor !== undefined) patch.sync_cursor = input.syncCursor;
+    if (input.lastSyncedAt !== undefined) patch.last_synced_at = input.lastSyncedAt ? new Date(input.lastSyncedAt) : null;
+    if (input.expiresAt !== undefined) patch.expires_at = input.expiresAt ? new Date(input.expiresAt) : null;
+
+    await ctx.trx
+      .updateTable('ludy_crm.rep_mailbox_connection')
+      .set(patch)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .execute();
+
+    ctx.audit({ connectionId: input.connectionId, status: input.status ?? null });
+    return { connectionId: input.connectionId };
+  },
+});
+
+const zIncomingMailboxMessage = z.strictObject({
+  providerMessageId: z.string().min(1).max(256),
+  threadId: z.string().min(1).max(256),
+  direction: z.enum(REP_MAILBOX_DIRECTIONS),
+  fromEmail: z.string().min(3).max(254),
+  toEmails: z.array(z.string().min(3).max(254)).max(50),
+  subject: z.string().max(1000).default(''),
+  bodyHtml: z.string().max(120_000).nullable().optional(),
+  bodyText: z.string().max(120_000).nullable().optional(),
+  sentAt: z.iso.datetime(),
+});
+
+export const repMailboxIngestBatch = defineCommand({
+  name: 'crm.rep_mailbox.ingest_batch',
+  input: z.strictObject({
+    connectionId: zId,
+    nextSyncCursor: z.string().max(4096).nullable().optional(),
+    messages: z.array(zIncomingMailboxMessage).max(100),
+  }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  handler: async (ctx, input) => {
+    requireSystem(ctx);
+    const conn = await ctx.trx
+      .selectFrom('ludy_crm.rep_mailbox_connection')
+      .select(['id', 'member_id', 'mailbox_email', 'excluded_domains', 'default_visibility', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .executeTakeFirst();
+
+    if (!conn || conn.status !== 'active') {
+      return { ingested: 0, dropped: input.messages.length, queuedExtract: 0 };
+    }
+
+    const excludedEntries = parseExcludedJson(conn.excluded_domains);
+    const internalFence = await loadInternalFenceSets(ctx);
+
+    // Load all non-erased, non-duplicate CRM contact email mappings (party.email + contact_point email).
+    const contactEmailMap = new Map<string, { partyId: string; isPerson: boolean }>();
+    const [partyRows, cpRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select(['id', 'kind', 'email'])
+        .where('org_id', '=', ctx.orgId)
+        .where('erased_at', 'is', null)
+        .where('duplicate_of', 'is', null)
+        .where('email', 'is not', null)
+        .execute(),
+      sql<{ party_id: string; kind: string; value_norm: string | null }>`
+        SELECT cp.party_id, p.kind, cp.value_norm
+          FROM ludy_kernel.contact_point cp
+          JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
+         WHERE cp.org_id = ${ctx.orgId}::uuid
+           AND cp.kind = 'email'
+           AND cp.erased_at IS NULL
+           AND cp.value_norm IS NOT NULL
+           AND p.erased_at IS NULL
+           AND p.duplicate_of IS NULL`.execute(ctx.trx),
+    ]);
+
+    const registerContact = (emailRaw: string | null, partyId: string, kind: string) => {
+      const norm = normalizeEmailAddress(emailRaw);
+      if (!norm) return;
+      const isPerson = kind === 'person';
+      const existing = contactEmailMap.get(norm);
+      if (!existing || (!existing.isPerson && isPerson)) {
+        contactEmailMap.set(norm, { partyId, isPerson });
+      }
+    };
+    for (const p of partyRows) registerContact(p.email, p.id, p.kind);
+    for (const cp of cpRows.rows) registerContact(cp.value_norm, cp.party_id, cp.kind);
+
+    // Load latest open deal per party so matched emails link cleanly into Deal Timeline.
+    const openDealRows = await sql<{ party_id: string; deal_id: string }>`
+      SELECT DISTINCT ON (d.party_id) d.party_id, d.id AS deal_id
+        FROM ludy_crm.deal d
+        JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+       WHERE d.org_id = ${ctx.orgId}::uuid
+         AND d.closed_at IS NULL
+         AND s.kind = 'open'
+       ORDER BY d.party_id, d.updated_at DESC, d.id DESC`.execute(ctx.trx);
+    const openDealByParty = new Map<string, string>();
+    for (const r of openDealRows.rows) openDealByParty.set(r.party_id, r.deal_id);
+
+    let ingested = 0;
+    let dropped = 0;
+    let queuedExtract = 0;
+
+    for (const msg of input.messages) {
+      const fromEmail = normalizeEmailAddress(msg.fromEmail);
+      const toEmails = msg.toEmails.map(normalizeEmailAddress).filter((e): e is string => e !== null);
+      if (!fromEmail || toEmails.length === 0) {
+        dropped += 1;
+        continue;
+      }
+
+      const counterparties = msg.direction === 'inbound' ? [fromEmail] : toEmails;
+      // Privacy fence: if ANY counterparty is excluded or internal, drop before storage.
+      if (
+        counterparties.some((addr) =>
+          isEmailExcludedByPrivacyFence(addr, internalFence.emails, internalFence.customDomains, excludedEntries),
+        )
+      ) {
+        dropped += 1;
+        continue;
+      }
+
+      // Contact-only ingestion: must match an existing non-erased CRM Contact.
+      let matchedContactId: string | null = null;
+      for (const addr of counterparties) {
+        const hit = contactEmailMap.get(addr);
+        if (hit) {
+          matchedContactId = hit.partyId;
+          break;
+        }
+      }
+      if (!matchedContactId) {
+        dropped += 1;
+        continue;
+      }
+
+      const dealId = openDealByParty.get(matchedContactId) ?? null;
+      const subject = plainLine(sanitizeEmailHtmlToText(msg.subject, 500), 500);
+      const rawBody = msg.bodyHtml && msg.bodyHtml.trim() !== '' ? msg.bodyHtml : (msg.bodyText ?? '');
+      const bodyText = sanitizeEmailHtmlToText(rawBody, 20_000);
+      const snippet = buildEmailSnippet(bodyText, subject);
+      const sentAt = new Date(msg.sentAt);
+
+      const { rows: insertedRows } = await sql<{ id: string }>`
+        INSERT INTO ludy_crm.rep_mailbox_message (
+          org_id, connection_id, member_id, provider_message_id, thread_id,
+          contact_id, deal_id, direction, from_email, to_emails,
+          subject, snippet, body_text, sent_at, visibility, delivery_status, created_at, updated_at
+        )
+        VALUES (
+          ${ctx.orgId}::uuid,
+          ${conn.id}::uuid,
+          ${conn.member_id}::uuid,
+          ${msg.providerMessageId},
+          ${msg.threadId},
+          ${matchedContactId}::uuid,
+          ${dealId}::uuid,
+          ${msg.direction},
+          ${fromEmail},
+          ${toEmails}::text[],
+          ${subject},
+          ${snippet},
+          ${bodyText},
+          ${sentAt},
+          ${conn.default_visibility},
+          'synced',
+          ${ctx.now},
+          ${ctx.now}
+        )
+        ON CONFLICT (org_id, connection_id, provider_message_id) DO NOTHING
+        RETURNING id`.execute(ctx.trx);
+
+      const insertedId = insertedRows[0]?.id;
+      if (insertedId) {
+        ingested += 1;
+        if (msg.direction === 'inbound') {
+          await ctx.emit(REP_MAILBOX_MESSAGE_INGESTED_EVENT, {
+            messageId: insertedId,
+            connectionId: conn.id,
+            contactId: matchedContactId,
+            dealId,
+          });
+          queuedExtract += 1;
+        }
+      }
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.rep_mailbox_connection')
+      .set({
+        ...(input.nextSyncCursor !== undefined ? { sync_cursor: input.nextSyncCursor } : {}),
+        last_synced_at: ctx.now,
+        status_reason: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conn.id)
+      .execute();
+
+    ctx.audit({ connectionId: conn.id, ingested, dropped, queuedExtract });
+    return { ingested, dropped, queuedExtract };
+  },
+});
+
+export const repMailboxReplySend = defineCommand({
+  name: 'crm.rep_mailbox.reply_send',
+  input: zRepMailboxSendReplyInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<RepMailboxMessageView> => {
+    const userId = requireHumanUser(ctx);
+    const toEmail = normalizeEmailAddress(input.toEmail);
+    if (!toEmail) {
+      throw new DomainError('INVALID_EMAIL', 422, 'Địa chỉ email người nhận không hợp lệ');
+    }
+
+    const connQuery = ctx.trx
+      .selectFrom('ludy_crm.rep_mailbox_connection')
+      .select(['id', 'member_id', 'mailbox_email', 'excluded_domains', 'default_visibility', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('member_id', '=', userId)
+      .where('status', '=', 'active');
+    const conn = input.connectionId
+      ? await connQuery.where('id', '=', input.connectionId).executeTakeFirst()
+      : await connQuery.orderBy('connected_at', 'desc').executeTakeFirst();
+
+    if (!conn) {
+      throw new DomainError('MAILBOX_NOT_CONNECTED', 409, 'Bạn cần kết nối hộp thư Gmail hoặc Microsoft 365 đang hoạt động trước khi gửi phản hồi');
+    }
+
+    const excludedEntries = parseExcludedJson(conn.excluded_domains);
+    const internalFence = await loadInternalFenceSets(ctx);
+    if (isEmailExcludedByPrivacyFence(toEmail, internalFence.emails, internalFence.customDomains, excludedEntries)) {
+      throw new DomainError('RECIPIENT_EXCLUDED', 422, 'Địa chỉ người nhận thuộc danh sách loại trừ hoặc tên miền nội bộ');
+    }
+
+    const contact = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'erased_at', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.contactId)
+      .executeTakeFirst();
+    if (!contact || contact.erased_at !== null || contact.name === ERASED_PARTY_NAME) {
+      throw new DomainError('CONTACT_NOT_FOUND', 404, 'Không tìm thấy liên hệ CRM hợp lệ');
+    }
+
+    let dealId: string | null = input.dealId ?? null;
+    if (dealId !== null) {
+      const deal = await ctx.trx
+        .selectFrom('ludy_crm.deal')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', dealId)
+        .executeTakeFirst();
+      if (!deal) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội bán hàng');
+    }
+
+    let threadId = `ludy-thread-${ctx.now.getTime()}`;
+    if (input.replyToMessageId) {
+      const prev = await ctx.trx
+        .selectFrom('ludy_crm.rep_mailbox_message')
+        .select(['thread_id', 'deal_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.replyToMessageId)
+        .executeTakeFirst();
+      if (!prev) {
+        throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy email gốc để phản hồi');
+      }
+      threadId = prev.thread_id;
+      if (dealId === null && prev.deal_id !== null) dealId = prev.deal_id;
+    }
+
+    const subject = plainLine(sanitizeEmailHtmlToText(input.subject, 300), 300);
+    const bodyText = sanitizeEmailHtmlToText(input.bodyText, 12_000);
+    if (!subject || !bodyText) {
+      throw new DomainError('EMPTY_REPLY', 422, 'Tiêu đề và nội dung email phản hồi không được để trống');
+    }
+    const snippet = buildEmailSnippet(bodyText, subject);
+    const visibility: RepMailboxVisibility = input.visibility ?? (conn.default_visibility as RepMailboxVisibility);
+
+    const { rows } = await sql<MessageRow>`
+      INSERT INTO ludy_crm.rep_mailbox_message (
+        org_id, connection_id, member_id, provider_message_id, thread_id,
+        contact_id, deal_id, direction, from_email, to_emails,
+        subject, snippet, body_text, sent_at, visibility, delivery_status, created_at, updated_at
+      )
+      VALUES (
+        ${ctx.orgId}::uuid,
+        ${conn.id}::uuid,
+        ${userId}::uuid,
+        'pending:' || ludy_kernel.uuid_v7()::text,
+        ${threadId},
+        ${contact.id}::uuid,
+        ${dealId}::uuid,
+        'outbound',
+        ${conn.mailbox_email},
+        ${[toEmail]}::text[],
+        ${subject},
+        ${snippet},
+        ${bodyText},
+        ${ctx.now},
+        ${visibility},
+        'pending_send',
+        ${ctx.now},
+        ${ctx.now}
+      )
+      RETURNING id, connection_id, member_id, provider_message_id, thread_id,
+                contact_id, deal_id, direction, from_email, to_emails,
+                subject, snippet, body_text, sent_at, visibility, delivery_status,
+                send_error, created_at`.execute(ctx.trx);
+
+    const inserted = rows[0];
+    if (!inserted) throw new DomainError('INTERNAL', 500, 'Không thể tạo hàng đợi gửi email');
+
+    await ctx.emit(REP_MAILBOX_REPLY_REQUESTED_EVENT, {
+      connectionId: conn.id,
+      messageId: inserted.id,
+    });
+    ctx.audit({
+      connectionId: conn.id,
+      messageId: inserted.id,
+      contactId: contact.id,
+      dealId,
+      visibility,
+    });
+    return toMessageView(inserted, userId);
+  },
+});
+
+export const repMailboxReplyMark = defineCommand({
+  name: 'crm.rep_mailbox.reply_mark',
+  input: z.strictObject({
+    messageId: zId,
+    deliveryStatus: z.enum(['sent', 'send_failed']),
+    providerMessageId: z.string().min(1).max(256).optional(),
+    threadId: z.string().min(1).max(256).optional(),
+    sendError: z.string().max(500).nullable().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input) => {
+    requireSystem(ctx);
+    const patch: Record<string, unknown> = {
+      delivery_status: input.deliveryStatus,
+      send_error: input.deliveryStatus === 'sent' ? null : (input.sendError ?? 'Send failed'),
+      updated_at: ctx.now,
+    };
+    if (input.providerMessageId) patch.provider_message_id = input.providerMessageId;
+    if (input.threadId) patch.thread_id = input.threadId;
+
+    await ctx.trx
+      .updateTable('ludy_crm.rep_mailbox_message')
+      .set(patch)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .where('delivery_status', '=', 'pending_send')
+      .execute();
+
+    ctx.audit({ messageId: input.messageId, deliveryStatus: input.deliveryStatus });
+    return { messageId: input.messageId, deliveryStatus: input.deliveryStatus };
+  },
+});
+
+export const repMailboxSetVisibility = defineCommand({
+  name: 'crm.rep_mailbox.set_visibility',
+  input: zRepMailboxSetVisibilityInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<RepMailboxMessageView> => {
+    const userId = requireHumanUser(ctx);
+    const { rows } = await sql<MessageRow>`
+      UPDATE ludy_crm.rep_mailbox_message
+         SET visibility = ${input.visibility},
+             updated_at = ${ctx.now}
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${input.messageId}::uuid
+         AND member_id = ${userId}::uuid
+      RETURNING id, connection_id, member_id, provider_message_id, thread_id,
+                contact_id, deal_id, direction, from_email, to_emails,
+                subject, snippet, body_text, sent_at, visibility, delivery_status,
+                send_error, created_at`.execute(ctx.trx);
+
+    const updated = rows[0];
+    if (!updated) {
+      throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Chỉ chủ hộp thư mới đổi được quyền riêng tư của email này');
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.rep_mailbox_proposal')
+      .set({ visibility: input.visibility, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('message_id', '=', updated.id)
+      .execute();
+
+    ctx.audit({ messageId: updated.id, visibility: input.visibility });
+    return toMessageView(updated, userId);
+  },
+});
+
+export const repMailboxProposalStage = defineCommand({
+  name: 'crm.rep_mailbox.proposal_stage',
+  input: z.strictObject({
+    messageId: zId,
+    kind: z.enum(REP_MAILBOX_PROPOSAL_KINDS),
+    summary: z.string().trim().min(1).max(600),
+    proposedTaskTitle: z.string().trim().max(240).nullable(),
+    proposedDueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+    proposedStageId: zId.nullable(),
+    confidence: z.enum(REP_MAILBOX_PROPOSAL_CONFIDENCES),
+    actorOrigin: z.enum(['ai', 'system']),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input) => {
+    requireSystem(ctx);
+    const msg = await ctx.trx
+      .selectFrom('ludy_crm.rep_mailbox_message')
+      .select(['id', 'contact_id', 'deal_id', 'member_id', 'visibility'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+    if (!msg) {
+      throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Email đồng bộ không còn tồn tại');
+    }
+
+    let validStageId: string | null = null;
+    if (input.kind === 'deal_stage_change' && input.proposedStageId && msg.deal_id) {
+      const stage = await ctx.trx
+        .selectFrom('ludy_crm.pipeline_stage')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.proposedStageId)
+        .executeTakeFirst();
+      validStageId = stage ? stage.id : null;
+    }
+
+    const summary = plainLine(input.summary, 600);
+    const taskTitle = input.proposedTaskTitle ? plainLine(input.proposedTaskTitle, 240) || null : null;
+
+    const { rows } = await sql<{ id: string }>`
+      INSERT INTO ludy_crm.rep_mailbox_proposal (
+        org_id, message_id, contact_id, deal_id, member_id, visibility,
+        kind, summary, proposed_task_title, proposed_due_date, proposed_stage_id,
+        confidence, tainted, actor_origin, status, created_at, updated_at
+      )
+      VALUES (
+        ${ctx.orgId}::uuid,
+        ${msg.id}::uuid,
+        ${msg.contact_id}::uuid,
+        ${msg.deal_id}::uuid,
+        ${msg.member_id}::uuid,
+        ${msg.visibility},
+        ${input.kind},
+        ${summary},
+        ${taskTitle},
+        ${input.proposedDueDate}::date,
+        ${validStageId}::uuid,
+        ${input.confidence},
+        true,
+        ${input.actorOrigin},
+        'pending',
+        ${ctx.now},
+        ${ctx.now}
+      )
+      ON CONFLICT (org_id, message_id, kind) DO UPDATE
+        SET summary = EXCLUDED.summary,
+            proposed_task_title = EXCLUDED.proposed_task_title,
+            proposed_due_date = EXCLUDED.proposed_due_date,
+            proposed_stage_id = EXCLUDED.proposed_stage_id,
+            confidence = EXCLUDED.confidence,
+            actor_origin = EXCLUDED.actor_origin,
+            updated_at = EXCLUDED.updated_at
+        WHERE ludy_crm.rep_mailbox_proposal.status = 'pending'
+      RETURNING id`.execute(ctx.trx);
+
+    ctx.audit({ messageId: msg.id, proposalId: rows[0]?.id ?? null, kind: input.kind, actorOrigin: input.actorOrigin });
+    return { proposalId: rows[0]?.id ?? null };
+  },
+});
+
+export const repMailboxProposalApprove = defineCommand({
+  name: 'crm.rep_mailbox.proposal_approve',
+  input: zRepMailboxProposalApproveInput,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<RepMailboxProposalDecisionResult> => {
+    const userId = requireHumanUser(ctx);
+    const { rows } = await sql<ProposalRow>`
+      SELECT p.id, p.message_id, p.contact_id, p.deal_id, p.member_id, p.visibility,
+             p.kind, p.summary, p.proposed_task_title, p.proposed_due_date, p.proposed_stage_id,
+             s.name AS proposed_stage_name, p.confidence, p.tainted, p.actor_origin,
+             p.status, p.decided_at, p.applied_task_id, p.created_at
+        FROM ludy_crm.rep_mailbox_proposal p
+        LEFT JOIN ludy_crm.pipeline_stage s ON s.org_id = p.org_id AND s.id = p.proposed_stage_id
+       WHERE p.org_id = ${ctx.orgId}::uuid
+         AND p.id = ${input.proposalId}::uuid
+       FOR UPDATE OF p`.execute(ctx.trx);
+
+    const row = rows[0];
+    if (!row) {
+      throw new DomainError('PROPOSAL_NOT_FOUND', 404, 'Không tìm thấy đề xuất của Dy');
+    }
+    if (row.status !== 'pending') {
+      throw new DomainError('PROPOSAL_ALREADY_DECIDED', 409, 'Đề xuất này đã được xử lý trước đó');
+    }
+
+    let appliedTaskId: string | null = null;
+    let movedDealId: string | null = null;
+
+    if (row.kind === 'follow_up_task' || row.kind === 'commitment') {
+      const title = plainLine(input.taskTitle ?? row.proposed_task_title ?? row.summary, 240);
+      if (!title) {
+        throw new DomainError('TASK_TITLE_REQUIRED', 422, 'Cần tiêu đề công việc để phê duyệt đề xuất');
+      }
+      const dueDate = input.dueDate !== undefined ? input.dueDate : dateOnlyOf(row.proposed_due_date);
+      const dueIso = toTaskDueIso(dueDate);
+      const created = await ctx.run<{ taskId: string }>('kernel.task.create', {
+        title,
+        description: row.summary,
+        ...(dueIso ? { due: dueIso } : {}),
+      });
+      appliedTaskId = created.taskId;
+    } else if (row.kind === 'deal_stage_change') {
+      const targetStageId = input.stageId ?? row.proposed_stage_id;
+      if (!row.deal_id || !targetStageId) {
+        throw new DomainError('STAGE_REQUIRED', 422, 'Cần chọn giai đoạn mục tiêu cho cơ hội trước khi duyệt');
+      }
+      const deal = await ctx.trx
+        .selectFrom('ludy_crm.deal')
+        .select(['id', 'version'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.deal_id)
+        .executeTakeFirst();
+      if (!deal) {
+        throw new DomainError('DEAL_NOT_FOUND', 404, 'Cơ hội bán hàng không còn tồn tại');
+      }
+      await ctx.run('crm.deal.move', {
+        dealId: deal.id,
+        stageId: targetStageId,
+        version: deal.version,
+      });
+      movedDealId = deal.id;
+    }
+
+    const { rows: updatedRows } = await sql<ProposalRow>`
+      UPDATE ludy_crm.rep_mailbox_proposal p
+         SET status = 'approved',
+             decided_by = ${userId}::uuid,
+             decided_at = ${ctx.now},
+             applied_task_id = ${appliedTaskId}::uuid,
+             updated_at = ${ctx.now}
+       WHERE p.org_id = ${ctx.orgId}::uuid
+         AND p.id = ${row.id}::uuid
+      RETURNING p.id, p.message_id, p.contact_id, p.deal_id, p.member_id, p.visibility,
+                p.kind, p.summary, p.proposed_task_title, p.proposed_due_date, p.proposed_stage_id,
+                p.confidence, p.tainted, p.actor_origin, p.status, p.decided_at, p.applied_task_id, p.created_at`.execute(ctx.trx);
+
+    const updated = updatedRows[0] ?? { ...row, status: 'approved' as const, decided_at: ctx.now, applied_task_id: appliedTaskId };
+    ctx.audit({ proposalId: row.id, kind: row.kind, appliedTaskId, movedDealId });
+    return zRepMailboxProposalDecisionResult.parse({
+      proposal: toProposalView({ ...updated, proposed_stage_name: row.proposed_stage_name ?? null }, userId),
+      appliedTaskId,
+      movedDealId,
+    });
+  },
+});
+
+export const repMailboxProposalDismiss = defineCommand({
+  name: 'crm.rep_mailbox.proposal_dismiss',
+  input: zRepMailboxProposalDismissInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  handler: async (ctx, input): Promise<RepMailboxProposalDecisionResult> => {
+    const userId = requireHumanUser(ctx);
+    const { rows } = await sql<ProposalRow>`
+      UPDATE ludy_crm.rep_mailbox_proposal p
+         SET status = 'dismissed',
+             decided_by = ${userId}::uuid,
+             decided_at = ${ctx.now},
+             updated_at = ${ctx.now}
+       WHERE p.org_id = ${ctx.orgId}::uuid
+         AND p.id = ${input.proposalId}::uuid
+         AND p.status = 'pending'
+      RETURNING p.id, p.message_id, p.contact_id, p.deal_id, p.member_id, p.visibility,
+                p.kind, p.summary, p.proposed_task_title, p.proposed_due_date, p.proposed_stage_id,
+                p.confidence, p.tainted, p.actor_origin, p.status, p.decided_at, p.applied_task_id, p.created_at`.execute(ctx.trx);
+
+    const updated = rows[0];
+    if (!updated) {
+      throw new DomainError('PROPOSAL_NOT_FOUND', 404, 'Không tìm thấy đề xuất đang chờ xử lý');
+    }
+    ctx.audit({ proposalId: updated.id, kind: updated.kind, dismissed: true });
+    return zRepMailboxProposalDecisionResult.parse({
+      proposal: toProposalView({ ...updated, proposed_stage_name: null }, userId),
+      appliedTaskId: null,
+      movedDealId: null,
+    });
+  },
+});
+
+// ============================================================================
+// Queries
+// ============================================================================
+
+export const repMailboxList = defineQuery({
+  name: 'crm.rep_mailbox.list',
+  input: z.strictObject({}),
+  access: ALL_ROLES,
+  handler: async (ctx): Promise<RepMailboxConnectionView[]> => {
+    const userId = requireHumanUser(ctx);
+    const { rows } = await sql<ConnectionRow>`
+      SELECT id, member_id, provider, mailbox_email, display_name, scopes,
+             excluded_domains, default_visibility, sync_cursor, status, status_reason,
+             sandbox_mode, expires_at, last_synced_at, connected_at, updated_at
+        FROM ludy_crm.rep_mailbox_connection
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND member_id = ${userId}::uuid
+       ORDER BY connected_at DESC, id DESC`.execute(ctx.trx);
+    return rows.map(toConnectionView);
+  },
+});
+
+async function loadTimeline(
+  ctx: QueryContext,
+  filter: { contactId?: string; dealId?: string },
+  limit: number,
+): Promise<RepMailboxTimelineResult> {
+  const viewerUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  const boundedLimit = Math.max(1, Math.min(100, limit));
+
+  const msgRows = filter.dealId
+    ? await sql<MessageRow>`
+        SELECT id, connection_id, member_id, provider_message_id, thread_id,
+               contact_id, deal_id, direction, from_email, to_emails,
+               subject, snippet, body_text, sent_at, visibility, delivery_status,
+               send_error, created_at
+          FROM ludy_crm.rep_mailbox_message
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND deal_id = ${filter.dealId}::uuid
+         ORDER BY sent_at DESC, id DESC
+         LIMIT ${boundedLimit}`.execute(ctx.trx)
+    : await sql<MessageRow>`
+        SELECT id, connection_id, member_id, provider_message_id, thread_id,
+               contact_id, deal_id, direction, from_email, to_emails,
+               subject, snippet, body_text, sent_at, visibility, delivery_status,
+               send_error, created_at
+          FROM ludy_crm.rep_mailbox_message
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND contact_id = ${filter.contactId!}::uuid
+         ORDER BY sent_at DESC, id DESC
+         LIMIT ${boundedLimit}`.execute(ctx.trx);
+
+  const propRows = filter.dealId
+    ? await sql<ProposalRow>`
+        SELECT p.id, p.message_id, p.contact_id, p.deal_id, p.member_id, p.visibility,
+               p.kind, p.summary, p.proposed_task_title, p.proposed_due_date, p.proposed_stage_id,
+               s.name AS proposed_stage_name, p.confidence, p.tainted, p.actor_origin,
+               p.status, p.decided_at, p.applied_task_id, p.created_at
+          FROM ludy_crm.rep_mailbox_proposal p
+          LEFT JOIN ludy_crm.pipeline_stage s ON s.org_id = p.org_id AND s.id = p.proposed_stage_id
+         WHERE p.org_id = ${ctx.orgId}::uuid
+           AND p.deal_id = ${filter.dealId}::uuid
+         ORDER BY (p.status = 'pending') DESC, p.created_at DESC
+         LIMIT 50`.execute(ctx.trx)
+    : await sql<ProposalRow>`
+        SELECT p.id, p.message_id, p.contact_id, p.deal_id, p.member_id, p.visibility,
+               p.kind, p.summary, p.proposed_task_title, p.proposed_due_date, p.proposed_stage_id,
+               s.name AS proposed_stage_name, p.confidence, p.tainted, p.actor_origin,
+               p.status, p.decided_at, p.applied_task_id, p.created_at
+          FROM ludy_crm.rep_mailbox_proposal p
+          LEFT JOIN ludy_crm.pipeline_stage s ON s.org_id = p.org_id AND s.id = p.proposed_stage_id
+         WHERE p.org_id = ${ctx.orgId}::uuid
+           AND p.contact_id = ${filter.contactId!}::uuid
+         ORDER BY (p.status = 'pending') DESC, p.created_at DESC
+         LIMIT 50`.execute(ctx.trx);
+
+  const activeConns =
+    viewerUserId === null
+      ? []
+      : (
+          await sql<{
+            id: string;
+            provider: RepMailboxProvider;
+            mailbox_email: string;
+            default_visibility: RepMailboxVisibility;
+            sandbox_mode: boolean;
+          }>`
+            SELECT id, provider, mailbox_email, default_visibility, sandbox_mode
+              FROM ludy_crm.rep_mailbox_connection
+             WHERE org_id = ${ctx.orgId}::uuid
+               AND member_id = ${viewerUserId}::uuid
+               AND status = 'active'
+             ORDER BY connected_at DESC`.execute(ctx.trx)
+        ).rows;
+
+  return zRepMailboxTimelineResult.parse({
+    messages: msgRows.rows.map((r) => toMessageView(r, viewerUserId)),
+    proposals: propRows.rows.map((r) => toProposalView(r, viewerUserId)),
+    activeConnections: activeConns.map((c) => ({
+      id: c.id,
+      provider: c.provider,
+      mailboxEmail: c.mailbox_email,
+      defaultVisibility: c.default_visibility,
+      sandboxMode: c.sandbox_mode,
+    })),
+  });
+}
+
+export const repMailboxContactEmails = defineQuery({
+  name: 'crm.rep_mailbox.contact_emails',
+  input: zRepMailboxContactEmailsInput,
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<RepMailboxTimelineResult> => {
+    return loadTimeline(ctx, { contactId: input.contactId }, input.limit ?? 50);
+  },
+});
+
+export const repMailboxDealEmails = defineQuery({
+  name: 'crm.rep_mailbox.deal_emails',
+  input: zRepMailboxDealEmailsInput,
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<RepMailboxTimelineResult> => {
+    return loadTimeline(ctx, { dealId: input.dealId }, input.limit ?? 50);
+  },
+});
+
+/** System query: loads connection state, sealed credential, pending replies, and known contact emails for sandbox/live sync. */
+export const repMailboxWorkerContext = defineQuery({
+  name: 'crm.rep_mailbox.worker_context',
+  input: z.strictObject({ connectionId: zId }),
+  access: 'system',
+  handler: async (ctx, input) => {
+    requireSystem(ctx);
+    const { rows: connRows } = await sql<ConnectionRow>`
+      SELECT id, member_id, provider, mailbox_email, display_name, scopes,
+             excluded_domains, default_visibility, sync_cursor, status, status_reason,
+             sandbox_mode, expires_at, last_synced_at, connected_at, updated_at
+        FROM ludy_crm.rep_mailbox_connection
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${input.connectionId}::uuid`.execute(ctx.trx);
+    const conn = connRows[0];
+    if (!conn) return null;
+
+    const { rows: credRows } = await sql<{ key_id: string; envelope: Buffer }>`
+      SELECT key_id, envelope FROM ludy_crm.rep_mailbox_credential_get(${conn.id}::uuid)`.execute(ctx.trx);
+    const cred = credRows[0] ?? null;
+
+    const { rows: pendingRows } = await sql<MessageRow>`
+      SELECT id, connection_id, member_id, provider_message_id, thread_id,
+             contact_id, deal_id, direction, from_email, to_emails,
+             subject, snippet, body_text, sent_at, visibility, delivery_status,
+             send_error, created_at
+        FROM ludy_crm.rep_mailbox_message
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND connection_id = ${conn.id}::uuid
+         AND delivery_status = 'pending_send'
+       ORDER BY created_at ASC
+       LIMIT 20`.execute(ctx.trx);
+
+    // Provide a few existing contact emails so sandbox mode can synthesize realistic matching threads.
+    const sampleContactEmails = conn.sandbox_mode
+      ? (
+          await ctx.trx
+            .selectFrom('ludy_kernel.party')
+            .select(['name', 'email'])
+            .where('org_id', '=', ctx.orgId)
+            .where('erased_at', 'is', null)
+            .where('duplicate_of', 'is', null)
+            .where('email', 'is not', null)
+            .orderBy('updated_at', 'desc')
+            .limit(5)
+            .execute()
+        )
+          .map((r) => ({ name: r.name, email: normalizeEmailAddress(r.email) }))
+          .filter((r): r is { name: string; email: string } => r.email !== null)
+      : [];
+
+    return {
+      connection: {
+        id: conn.id,
+        memberId: conn.member_id,
+        provider: conn.provider,
+        mailboxEmail: conn.mailbox_email,
+        displayName: conn.display_name,
+        syncCursor: conn.sync_cursor,
+        status: conn.status,
+        sandboxMode: conn.sandbox_mode,
+        expiresAt: conn.expires_at ? isoOf(conn.expires_at) : null,
+      },
+      credential: cred
+        ? { keyId: cred.key_id, envelope: Buffer.from(cred.envelope).toString('base64') }
+        : null,
+      pendingReplies: pendingRows.map((r) => ({
+        id: r.id,
+        threadId: r.thread_id,
+        fromEmail: r.from_email,
+        toEmails: r.to_emails,
+        subject: r.subject,
+        bodyText: r.body_text,
+      })),
+      sampleContacts: sampleContactEmails,
+    };
+  },
+});
+
+/** System query: loads verified CRM context + candidate stages for Dy extraction on one synced message. */
+export const repMailboxExtractContext = defineQuery({
+  name: 'crm.rep_mailbox.extract_context',
+  input: z.strictObject({ messageId: zId }),
+  access: 'system',
+  handler: async (ctx, input) => {
+    requireSystem(ctx);
+    const { rows } = await sql<{
+      id: string;
+      contact_id: string;
+      contact_name: string;
+      deal_id: string | null;
+      deal_title: string | null;
+      pipeline_id: string | null;
+      stage_id: string | null;
+      stage_name: string | null;
+      direction: RepMailboxDirection;
+      subject: string;
+      body_text: string;
+      sent_at: Date | string;
+    }>`
+      SELECT m.id, m.contact_id, p.name AS contact_name, m.deal_id,
+             d.title AS deal_title, d.pipeline_id, d.stage_id, s.name AS stage_name,
+             m.direction, m.subject, m.body_text, m.sent_at
+        FROM ludy_crm.rep_mailbox_message m
+        JOIN ludy_kernel.party p ON p.org_id = m.org_id AND p.id = m.contact_id
+        LEFT JOIN ludy_crm.deal d ON d.org_id = m.org_id AND d.id = m.deal_id AND d.closed_at IS NULL
+        LEFT JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.id = ${input.messageId}::uuid
+         AND p.erased_at IS NULL`.execute(ctx.trx);
+
+    const row = rows[0];
+    if (!row) return null;
+
+    let candidateStages: Array<{ id: string; name: string }> = [];
+    if (row.pipeline_id) {
+      const stages = await ctx.trx
+        .selectFrom('ludy_crm.pipeline_stage')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('pipeline_id', '=', row.pipeline_id)
+        .where('kind', '=', 'open')
+        .orderBy('position', 'asc')
+        .execute();
+      candidateStages = stages.filter((s) => s.id !== row.stage_id);
+    }
+
+    return {
+      messageId: row.id,
+      contactId: row.contact_id,
+      contactName: row.contact_name,
+      dealId: row.deal_id,
+      dealTitle: row.deal_title,
+      currentStageName: row.stage_name,
+      candidateStages,
+      direction: row.direction,
+      subject: row.subject,
+      bodyText: row.body_text,
+      sentAtIso: isoOf(row.sent_at),
+    };
+  },
+});
+
+export const repMailboxCommands = [
+  repMailboxOAuthBegin,
+  repMailboxOAuthConsume,
+  repMailboxConnect,
+  repMailboxUpdateSettings,
+  repMailboxSetPaused,
+  repMailboxSyncRequest,
+  repMailboxDisconnect,
+  repMailboxFinishDisconnect,
+  repMailboxMarkConnection,
+  repMailboxIngestBatch,
+  repMailboxReplySend,
+  repMailboxReplyMark,
+  repMailboxSetVisibility,
+  repMailboxProposalStage,
+  repMailboxProposalApprove,
+  repMailboxProposalDismiss,
+];
+
+export const repMailboxQueries = [
+  repMailboxList,
+  repMailboxContactEmails,
+  repMailboxDealEmails,
+  repMailboxWorkerContext,
+  repMailboxExtractContext,
+];

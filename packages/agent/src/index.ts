@@ -231,6 +231,7 @@ export * from './crm-company-dossier.ts';
 export * from './crm-enrichment.ts';
 export * from './crm-enrichment-signature.ts';
 export * from './dy-bundle.ts';
+export * from './rep-mailbox-extract.ts';
 export * from './pipeline-insights.ts';
 export * from './attribution-brief.ts';
 export * from './shipping-recommendation.ts';

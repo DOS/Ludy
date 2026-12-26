@@ -553,6 +553,52 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Optional per-rep default sign-off text in Dy writing style preferences that may hold a person name, phone, or email (#9314)',
   },
+  // 2-Way Sales Rep Mailbox Sync (#13111, Wave J4): own-rep connection email/name and synced Contact/Deal email & proposal text.
+  'ludy_crm.rep_mailbox_connection.mailbox_email': {
+    kind: 'email',
+    handling: 'erase',
+    reason: "The sales rep's own connected Gmail or Microsoft 365 address; disconnecting removes it, and its own-member row policy hides it from other members (#13111)",
+  },
+  'ludy_crm.rep_mailbox_connection.display_name': {
+    kind: 'name',
+    handling: 'erase',
+    reason: "The sales rep's own mailbox display name; disconnecting removes it, and its own-member row policy hides it from other members (#13111)",
+  },
+  'ludy_crm.rep_mailbox_message.from_email': {
+    kind: 'email',
+    handling: 'erase',
+    reason: 'Sender email address on a synced sales rep CRM email thread; redacted on PDPL erasure for shared rows and own rows (#13111)',
+  },
+  'ludy_crm.rep_mailbox_message.to_emails': {
+    kind: 'email_list',
+    handling: 'erase',
+    reason: 'Recipient email addresses on a synced sales rep CRM email thread; matching addresses are scrubbed on PDPL erasure (#13111)',
+  },
+  'ludy_crm.rep_mailbox_message.subject': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Email subject line on a synced sales rep CRM email thread; redacted on PDPL erasure (#13111)',
+  },
+  'ludy_crm.rep_mailbox_message.snippet': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Email snippet on a synced sales rep CRM email thread; redacted on PDPL erasure (#13111)',
+  },
+  'ludy_crm.rep_mailbox_message.body_text': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Sanitized plain-text body on a synced sales rep CRM email thread; redacted on PDPL erasure (#13111)',
+  },
+  'ludy_crm.rep_mailbox_proposal.summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Dy extracted next-step or commitment summary from a synced sales email; redacted on PDPL erasure (#13111)',
+  },
+  'ludy_crm.rep_mailbox_proposal.proposed_task_title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Dy proposed follow-up task title from a synced sales email; redacted on PDPL erasure (#13111)',
+  },
   // Org Uy ad-draft style optional brand-voice tagline (#2474): user-typed short tagline (<= 120 chars) that may hold a person's name, phone, or email.
   'ludy_ads.ad_style_profile.brand_tagline': {
     kind: 'free_text',
@@ -6786,6 +6832,11 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.pre_meeting_brief.points',
   'ludy_crm.pre_meeting_brief.facts',
   'ludy_crm.rep_style_profile.default_sign_off',
+  'ludy_crm.rep_mailbox_message.subject',
+  'ludy_crm.rep_mailbox_message.snippet',
+  'ludy_crm.rep_mailbox_message.body_text',
+  'ludy_crm.rep_mailbox_proposal.summary',
+  'ludy_crm.rep_mailbox_proposal.proposed_task_title',
   'ludy_ads.ad_style_profile.brand_tagline',
   'ludy_email.subscription.operator_note',
 ]);
@@ -13690,6 +13741,106 @@ export const personalDataErase = defineCommand({
            AND ${repSignOffPred}
          RETURNING rsp.id`.execute(ctx.trx);
       add('ludy_crm.rep_style_profile.default_sign_off', clearedRepSignOffs.length);
+    }
+
+    // 2-Way Sales Rep Mailbox Sync (#13111, Wave J4): redact visible synced messages and Dy proposals matching the
+    // erased contact(s), email address, or free-text mentions. RLS keeps private_to_rep rows of other reps isolated.
+    {
+      const mailboxPartyIds = parties.map((p) => p.id);
+      const msgPartyPred =
+        mailboxPartyIds.length > 0 ? sql<boolean>`m.contact_id = ANY(${mailboxPartyIds}::uuid[])` : sql<boolean>`false`;
+      const msgFromPred = columnMatch('email', probe, sql.ref('m.from_email')) ?? sql<boolean>`false`;
+      const msgToPred = columnMatch('email_list', probe, sql.ref('m.to_emails')) ?? sql<boolean>`false`;
+      const msgSubjPred = !shortNumber ? freeTextMatch(probe, sql.ref('m.subject')) : sql<boolean>`false`;
+      const msgSnipPred = !shortNumber ? freeTextMatch(probe, sql.ref('m.snippet')) : sql<boolean>`false`;
+      const msgBodyPred = !shortNumber ? freeTextMatch(probe, sql.ref('m.body_text')) : sql<boolean>`false`;
+      const { rows: redactedMailboxMsgs } = await sql<{
+        from_matched: boolean;
+        to_matched: boolean;
+        subj_matched: boolean;
+        snip_matched: boolean;
+        body_matched: boolean;
+      }>`
+        WITH matched AS (
+          SELECT m.org_id,
+                 m.id,
+                 (${msgPartyPred} OR ${msgFromPred}) AS from_matched,
+                 (${msgPartyPred} OR ${msgToPred}) AS to_matched,
+                 (${msgPartyPred} OR ${msgSubjPred}) AS subj_matched,
+                 (${msgPartyPred} OR ${msgSnipPred}) AS snip_matched,
+                 (${msgPartyPred} OR ${msgBodyPred}) AS body_matched
+            FROM ludy_crm.rep_mailbox_message m
+           WHERE m.org_id = ${ctx.orgId}::uuid
+             AND (${msgPartyPred} OR ${msgFromPred} OR ${msgToPred} OR ${msgSubjPred} OR ${msgSnipPred} OR ${msgBodyPred})
+        )
+        UPDATE ludy_crm.rep_mailbox_message m
+           SET from_email = CASE WHEN x.from_matched THEN ${REDACTED_MARK} ELSE m.from_email END,
+               to_emails = CASE
+                 WHEN x.to_matched AND ${msgPartyPred} THEN ARRAY[]::text[]
+                 WHEN x.to_matched AND ${probe.email !== null} THEN ARRAY(
+                   SELECT e FROM pg_catalog.unnest(m.to_emails) AS e
+                    WHERE pg_catalog.lower(e) <> ${probe.email ?? ''}
+                 )
+                 ELSE m.to_emails
+               END,
+               subject = CASE
+                 WHEN ${msgPartyPred} THEN ${REDACTED_MARK}
+                 WHEN x.subj_matched THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('m.subject'), REDACTED_MARK)}, 500)
+                 ELSE m.subject
+               END,
+               snippet = CASE
+                 WHEN ${msgPartyPred} THEN ${REDACTED_MARK}
+                 WHEN x.snip_matched THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('m.snippet'), REDACTED_MARK)}, 600)
+                 ELSE m.snippet
+               END,
+               body_text = CASE
+                 WHEN ${msgPartyPred} THEN ${REDACTED_MARK}
+                 WHEN x.body_matched THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('m.body_text'), REDACTED_MARK)}, 20000)
+                 ELSE m.body_text
+               END,
+               updated_at = ${ctx.now}
+          FROM matched x
+         WHERE m.org_id = x.org_id
+           AND m.id = x.id
+         RETURNING x.from_matched, x.to_matched, x.subj_matched, x.snip_matched, x.body_matched`.execute(ctx.trx);
+      add('ludy_crm.rep_mailbox_message.from_email', redactedMailboxMsgs.filter((r) => r.from_matched).length);
+      add('ludy_crm.rep_mailbox_message.to_emails', redactedMailboxMsgs.filter((r) => r.to_matched).length);
+      add('ludy_crm.rep_mailbox_message.subject', redactedMailboxMsgs.filter((r) => r.subj_matched).length);
+      add('ludy_crm.rep_mailbox_message.snippet', redactedMailboxMsgs.filter((r) => r.snip_matched).length);
+      add('ludy_crm.rep_mailbox_message.body_text', redactedMailboxMsgs.filter((r) => r.body_matched).length);
+
+      const propPartyPred =
+        mailboxPartyIds.length > 0 ? sql<boolean>`p.contact_id = ANY(${mailboxPartyIds}::uuid[])` : sql<boolean>`false`;
+      const propSumPred = !shortNumber ? freeTextMatch(probe, sql.ref('p.summary')) : sql<boolean>`false`;
+      const propTitlePred = !shortNumber ? freeTextMatch(probe, sql.ref('p.proposed_task_title')) : sql<boolean>`false`;
+      const { rows: redactedMailboxProps } = await sql<{ sum_matched: boolean; title_matched: boolean }>`
+        WITH matched AS (
+          SELECT p.org_id,
+                 p.id,
+                 (${propPartyPred} OR ${propSumPred}) AS sum_matched,
+                 (${propPartyPred} OR (p.proposed_task_title IS NOT NULL AND ${propTitlePred})) AS title_matched
+            FROM ludy_crm.rep_mailbox_proposal p
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND (${propPartyPred} OR ${propSumPred} OR (p.proposed_task_title IS NOT NULL AND ${propTitlePred}))
+        )
+        UPDATE ludy_crm.rep_mailbox_proposal p
+           SET summary = CASE
+                 WHEN ${propPartyPred} THEN ${REDACTED_MARK}
+                 WHEN x.sum_matched THEN COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('p.summary'), REDACTED_MARK)}, 600)), ''), ${REDACTED_MARK})
+                 ELSE p.summary
+               END,
+               proposed_task_title = CASE
+                 WHEN ${propPartyPred} THEN NULL
+                 WHEN x.title_matched THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('p.proposed_task_title'), REDACTED_MARK)}, 240)), '')
+                 ELSE p.proposed_task_title
+               END,
+               updated_at = ${ctx.now}
+          FROM matched x
+         WHERE p.org_id = x.org_id
+           AND p.id = x.id
+         RETURNING x.sum_matched, x.title_matched`.execute(ctx.trx);
+      add('ludy_crm.rep_mailbox_proposal.summary', redactedMailboxProps.filter((r) => r.sum_matched).length);
+      add('ludy_crm.rep_mailbox_proposal.proposed_task_title', redactedMailboxProps.filter((r) => r.title_matched).length);
     }
 
     // Recurring sales invoice schedules (#10100, Wave 5C-A1; Refs #10099): runs outside if (!shortNumber) so structured

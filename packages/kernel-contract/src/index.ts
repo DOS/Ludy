@@ -124,6 +124,7 @@ export * from './crm-price-lists.ts';
 export * from './crm-promo-codes.ts';
 export * from './crm-quotes.ts';
 export * from './crm-rep-style.ts';
+export * from './crm-rep-mailbox.ts';
 export * from './crm-retainers.ts';
 export * from './crm-sales-orders.ts';
 export * from './crm-sales-week.ts';

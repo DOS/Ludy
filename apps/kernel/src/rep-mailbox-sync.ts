@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// CRM Wave J4 (#13111): Worker execution for 2-way sales rep mailbox sync, outbound reply delivery,
+// disconnect revocation, periodic delta sync sweep, and metered Dy next-step/commitment extraction.
+import { sql } from 'kysely';
+import {
+  buildFallbackRepMailboxProposal,
+  withAiScope,
+  type AiMeter,
+  type DyBundleWriter,
+  type RepMailboxExtractFacts,
+} from '@ludy/agent';
+import type { Db } from '@ludy/db';
+import type { RepMailboxProvider } from '@ludy/kernel-contract';
+import { DomainError, type Actor, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import {
+  SandboxMailboxAdapter,
+  createRepMailboxAdapters,
+  repMailboxBinding,
+  zRepMailboxSecret,
+  type RepMailboxAdapter,
+  type RepMailboxSecret,
+} from './rep-mailbox-adapters.ts';
+
+const SYSTEM: Actor = { type: 'system' };
+const REFRESH_MARGIN_MS = 5 * 60_000;
+
+export interface RepMailboxSyncJob {
+  orgId: string;
+  connectionId: string;
+}
+
+export interface RepMailboxExtractJob {
+  orgId: string;
+  messageId: string;
+}
+
+interface WorkerContextResult {
+  connection: {
+    id: string;
+    memberId: string;
+    provider: RepMailboxProvider;
+    mailboxEmail: string;
+    displayName: string;
+    syncCursor: string | null;
+    status: 'active' | 'paused' | 'expired' | 'disconnecting';
+    sandboxMode: boolean;
+    expiresAt: string | null;
+  };
+  credential: { keyId: string; envelope: string } | null;
+  pendingReplies: Array<{
+    id: string;
+    threadId: string;
+    fromEmail: string;
+    toEmails: string[];
+    subject: string;
+    bodyText: string;
+  }>;
+  sampleContacts: Array<{ name: string; email: string }>;
+}
+
+interface ExtractContextResult {
+  messageId: string;
+  contactId: string;
+  contactName: string;
+  dealId: string | null;
+  dealTitle: string | null;
+  currentStageName: string | null;
+  candidateStages: Array<{ id: string; name: string }>;
+  direction: 'inbound' | 'outbound';
+  subject: string;
+  bodyText: string;
+  sentAtIso: string;
+}
+
+function adapterFor(
+  provider: RepMailboxProvider,
+  sandboxMode: boolean,
+  liveAdapters: Partial<Record<RepMailboxProvider, RepMailboxAdapter>>,
+): RepMailboxAdapter | null {
+  if (sandboxMode) return new SandboxMailboxAdapter(provider);
+  return liveAdapters[provider] ?? null;
+}
+
+function openMailboxSecret(
+  broker: CredentialBroker | null,
+  orgId: string,
+  provider: RepMailboxProvider,
+  mailboxEmail: string,
+  cred: { keyId: string; envelope: string } | null,
+): RepMailboxSecret | null {
+  if (!broker || broker.id === 'none' || !cred) return null;
+  try {
+    const plain = broker.open(
+      { keyId: cred.keyId, envelope: Buffer.from(cred.envelope, 'base64') },
+      repMailboxBinding(orgId, provider, mailboxEmail),
+    );
+    return zRepMailboxSecret.parse(JSON.parse(plain));
+  } catch {
+    return null;
+  }
+}
+
+export async function runRepMailboxSyncJob(
+  deps: {
+    runtime: Runtime;
+    broker: CredentialBroker | null;
+    adapters?: Partial<Record<RepMailboxProvider, RepMailboxAdapter>>;
+  },
+  job: RepMailboxSyncJob,
+): Promise<{ synced: boolean; sent: number; ingested: number; disconnected: boolean }> {
+  const ctxData = await deps.runtime.query<WorkerContextResult | null>(
+    'crm.rep_mailbox.worker_context',
+    { connectionId: job.connectionId },
+    { actor: SYSTEM, orgId: job.orgId },
+  );
+  if (!ctxData) return { synced: false, sent: 0, ingested: 0, disconnected: false };
+
+  const { connection, credential, pendingReplies, sampleContacts } = ctxData;
+  const liveAdapters = deps.adapters ?? createRepMailboxAdapters();
+  const adapter = adapterFor(connection.provider, connection.sandboxMode, liveAdapters);
+
+  // 1. Handle disconnecting connections: best-effort revoke at provider, then drop sealed credential & row.
+  if (connection.status === 'disconnecting') {
+    if (!connection.sandboxMode && adapter && credential) {
+      const secret = openMailboxSecret(deps.broker, job.orgId, connection.provider, connection.mailboxEmail, credential);
+      const tokenToRevoke = secret?.refreshToken ?? secret?.accessToken ?? null;
+      if (tokenToRevoke) {
+        await adapter.revokeToken(tokenToRevoke).catch(() => undefined);
+      }
+    }
+    await deps.runtime.execute(
+      'crm.rep_mailbox.finish_disconnect',
+      { connectionId: connection.id },
+      { actor: SYSTEM, orgId: job.orgId },
+    );
+    return { synced: false, sent: 0, ingested: 0, disconnected: true };
+  }
+
+  if (connection.status !== 'active' || !adapter) {
+    return { synced: false, sent: 0, ingested: 0, disconnected: false };
+  }
+
+  // 2. Open and refresh access token if live connection.
+  let accessToken = 'sandbox-token';
+  if (!connection.sandboxMode) {
+    const secret = openMailboxSecret(deps.broker, job.orgId, connection.provider, connection.mailboxEmail, credential);
+    if (!secret) {
+      await deps.runtime.execute(
+        'crm.rep_mailbox.mark_connection',
+        { connectionId: connection.id, status: 'expired', statusReason: 'Credential could not be opened; reconnect mailbox' },
+        { actor: SYSTEM, orgId: job.orgId },
+      );
+      return { synced: false, sent: 0, ingested: 0, disconnected: false };
+    }
+    accessToken = secret.accessToken;
+
+    const expMs = secret.expiresAt ? Date.parse(secret.expiresAt) : Number.NaN;
+    if (secret.refreshToken && !Number.isNaN(expMs) && expMs - Date.now() < REFRESH_MARGIN_MS) {
+      try {
+        const refreshed = await adapter.refreshToken(secret.refreshToken);
+        accessToken = refreshed.accessToken;
+        if (deps.broker && deps.broker.id !== 'none') {
+          const sealed = deps.broker.seal(
+            JSON.stringify(refreshed),
+            repMailboxBinding(job.orgId, connection.provider, connection.mailboxEmail),
+          );
+          await deps.runtime.execute(
+            'crm.rep_mailbox.mark_connection',
+            {
+              connectionId: connection.id,
+              expiresAt: refreshed.expiresAt,
+              credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+            },
+            { actor: SYSTEM, orgId: job.orgId },
+          );
+        }
+      } catch (error) {
+        const isExpired = error instanceof DomainError && error.status === 401;
+        if (isExpired) {
+          await deps.runtime.execute(
+            'crm.rep_mailbox.mark_connection',
+            { connectionId: connection.id, status: 'expired', statusReason: 'OAuth refresh rejected; reconnect mailbox' },
+            { actor: SYSTEM, orgId: job.orgId },
+          );
+          return { synced: false, sent: 0, ingested: 0, disconnected: false };
+        }
+        throw error;
+      }
+    }
+  }
+
+  // 3. Deliver queued human-initiated outbound CRM replies first.
+  let sentCount = 0;
+  for (const reply of pendingReplies) {
+    const toEmail = reply.toEmails[0];
+    if (!toEmail) {
+      await deps.runtime.execute(
+        'crm.rep_mailbox.reply_mark',
+        { messageId: reply.id, deliveryStatus: 'send_failed', sendError: 'Missing recipient email' },
+        { actor: SYSTEM, orgId: job.orgId },
+      );
+      continue;
+    }
+    try {
+      const sent = await adapter.sendReply({
+        accessToken,
+        fromEmail: reply.fromEmail,
+        toEmail,
+        subject: reply.subject,
+        bodyText: reply.bodyText,
+        threadId: reply.threadId,
+      });
+      await deps.runtime.execute(
+        'crm.rep_mailbox.reply_mark',
+        {
+          messageId: reply.id,
+          deliveryStatus: 'sent',
+          providerMessageId: sent.providerMessageId,
+          threadId: sent.threadId,
+        },
+        { actor: SYSTEM, orgId: job.orgId },
+      );
+      sentCount += 1;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message.slice(0, 480) : 'Send failed';
+      await deps.runtime.execute(
+        'crm.rep_mailbox.reply_mark',
+        { messageId: reply.id, deliveryStatus: 'send_failed', sendError: reason },
+        { actor: SYSTEM, orgId: job.orgId },
+      );
+      if (error instanceof DomainError && error.status === 401) {
+        await deps.runtime.execute(
+          'crm.rep_mailbox.mark_connection',
+          { connectionId: connection.id, status: 'expired', statusReason: 'Mailbox token expired while sending' },
+          { actor: SYSTEM, orgId: job.orgId },
+        );
+        return { synced: false, sent: sentCount, ingested: 0, disconnected: false };
+      }
+    }
+  }
+
+  // 4. Incremental delta sync from provider -> CRM privacy-fenced ingestion command.
+  try {
+    const delta = await adapter.syncDelta({
+      accessToken,
+      mailboxEmail: connection.mailboxEmail,
+      cursor: connection.syncCursor,
+      ...(connection.sandboxMode ? { sampleContacts } : {}),
+    });
+    const batch = await deps.runtime.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: connection.id,
+        nextSyncCursor: delta.nextCursor,
+        messages: delta.messages,
+      },
+      { actor: SYSTEM, orgId: job.orgId },
+    );
+    return { synced: true, sent: sentCount, ingested: batch.ingested, disconnected: false };
+  } catch (error) {
+    if (error instanceof DomainError && error.status === 401) {
+      await deps.runtime.execute(
+        'crm.rep_mailbox.mark_connection',
+        { connectionId: connection.id, status: 'expired', statusReason: 'Mailbox token expired during sync' },
+        { actor: SYSTEM, orgId: job.orgId },
+      );
+      return { synced: false, sent: sentCount, ingested: 0, disconnected: false };
+    }
+    throw error;
+  }
+}
+
+export async function runRepMailboxExtractJob(
+  deps: {
+    runtime: Runtime;
+    dyBundleWriter: (Pick<DyBundleWriter, 'generate'> & Partial<Pick<DyBundleWriter, 'extractMailboxNextStep'>>) | null;
+    meter: AiMeter | null;
+  },
+  job: RepMailboxExtractJob,
+): Promise<{ staged: boolean; origin: 'ai' | 'system' | 'skipped' }> {
+  const ctxData = await deps.runtime.query<ExtractContextResult | null>(
+    'crm.rep_mailbox.extract_context',
+    { messageId: job.messageId },
+    { actor: SYSTEM, orgId: job.orgId },
+  );
+  if (!ctxData) return { staged: false, origin: 'skipped' };
+
+  const facts: RepMailboxExtractFacts = {
+    contactName: ctxData.contactName,
+    dealTitle: ctxData.dealTitle,
+    currentStageName: ctxData.currentStageName,
+    candidateStages: ctxData.candidateStages,
+    direction: ctxData.direction,
+    subject: ctxData.subject,
+    bodyText: ctxData.bodyText,
+    sentAtIso: ctxData.sentAtIso,
+  };
+
+  let actorOrigin: 'ai' | 'system' = 'system';
+  let proposal = buildFallbackRepMailboxProposal(facts);
+
+  if (deps.dyBundleWriter?.extractMailboxNextStep && deps.meter) {
+    try {
+      const aiRes = await withAiScope({ orgId: job.orgId, meter: deps.meter }, () =>
+        deps.dyBundleWriter!.extractMailboxNextStep!(facts),
+      );
+      if (aiRes.kind === 'proposal') {
+        proposal = aiRes.proposal;
+        actorOrigin = 'ai';
+      }
+    } catch {
+      // Fall back cleanly to deterministic AI-off proposal on budget exhaustion or transient AI failure.
+    }
+  }
+
+  await deps.runtime.execute(
+    'crm.rep_mailbox.proposal_stage',
+    {
+      messageId: ctxData.messageId,
+      kind: proposal.kind,
+      summary: proposal.summary,
+      proposedTaskTitle: proposal.proposedTaskTitle,
+      proposedDueDate: proposal.proposedDueDate,
+      proposedStageId: proposal.proposedStageId,
+      confidence: proposal.confidence,
+      actorOrigin,
+    },
+    { actor: SYSTEM, orgId: job.orgId },
+  );
+
+  return { staged: true, origin: actorOrigin };
+}
+
+/** Periodic sweep: cleans up orphaned connections of removed members and syncs due active/disconnecting mailboxes. */
+export async function syncDueRepMailboxes(deps: {
+  runtime: Runtime;
+  broker: CredentialBroker | null;
+  workerDb: Db;
+  adapters?: Partial<Record<RepMailboxProvider, RepMailboxAdapter>>;
+}): Promise<{ orphansDropped: number; synced: number; disconnected: number; failed: number }> {
+  const { rows: orphanRows } = await sql<{ dropped: number }>`
+    SELECT ludy_crm.rep_mailbox_drop_orphans() AS dropped`.execute(deps.workerDb);
+  const orphansDropped = Number(orphanRows[0]?.dropped ?? 0);
+
+  const { rows: dueRows } = await sql<{ org_id: string; connection_id: string }>`
+    SELECT org_id, connection_id FROM ludy_crm.rep_mailbox_sync_due(50)`.execute(deps.workerDb);
+
+  let synced = 0;
+  let disconnected = 0;
+  let failed = 0;
+  for (const row of dueRows) {
+    try {
+      const res = await runRepMailboxSyncJob(
+        { runtime: deps.runtime, broker: deps.broker, ...(deps.adapters ? { adapters: deps.adapters } : {}) },
+        { orgId: row.org_id, connectionId: row.connection_id },
+      );
+      if (res.disconnected) disconnected += 1;
+      else if (res.synced) synced += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  return { orphansDropped, synced, disconnected, failed };
+}

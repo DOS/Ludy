@@ -54,6 +54,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_notes.todo_feed': "a member's personal to-do ICS feed token (hash): a credential, private to its member",
   'ludy_projects.project_calendar_feed': "a member's project ICS calendar feed token (hash): a credential, private to its member (#9409)",
   'ludy_crm.party_attention_seen': "private to its member: a member's own seen marks on contact attention items (#4993)",
+  'ludy_crm.rep_mailbox_connection': "private to its member: a sales rep's own connected Gmail or Microsoft 365 mailbox account is readable by that member alone (#13111)",
   'ludy_finance.bank_feed_hook': "a bank feed connection's webhook hook key (hash): a credential, definer-only",
   'ludy_finance.payment_collection_hook': "a payment collection connection's webhook hook key (hash): a credential, definer-only (#12908)",
   'ludy_finance.marketplace_hook': "a marketplace connection's push hook key (hash): a credential, definer-only",
@@ -65,6 +66,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   // Credentials: sealed or hashed, useless outside this deployment.
   'ludy_ads.ad_token_seal': 'sealed ad platform tokens: a credential',
   'ludy_crm.enrichment_connector_secret': 'sealed CRM BYO enrichment connector keys (envelope): definer-only credentials (#9548)',
+  'ludy_crm.rep_mailbox_credential': 'sealed sales rep mailbox OAuth tokens (envelope): definer-only credentials (#13111)',
   'ludy_email.api_daily_usage': 'per-org UTC daily transactional API send counter (#10368): definer-only rate-limit machinery',
   'ludy_email.dkim_key': 'sealed DKIM private keys: a credential, definer-only',
   'ludy_email.opt_in_token': 'single-use hashed double opt-in confirmation tokens (token_sha256 only): definer-only machinery',

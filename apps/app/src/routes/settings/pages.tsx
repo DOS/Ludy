@@ -52,6 +52,7 @@ import { AddressField, ContactEmailField, OrgLocaleField, OrgSlugField, Proposal
 import { CrmCustomFieldsSettings } from '../../components/crm-custom-fields-settings.tsx';
 import { LoyaltyTiersSettings } from '../../components/loyalty-tiers-settings.tsx';
 import { ReferralProgramPanel } from '../../components/referral-program-panel.tsx';
+import { RepMailboxSettingsCard } from '../../components/rep-mailbox-settings-card.tsx';
 import { Anchor, SettingsFrame, SettingsSection } from './frame.tsx';
 import { MembersCard } from './members-card.tsx';
 import { NotificationPreferences } from './notifications-card.tsx';
@@ -210,6 +211,7 @@ export function SettingsAppsPage() {
 // process and the quotes are owners' and admins', with the crm module (the wake rules also with social); the member's own working hours and the booking pages' event types (crm) are everyone's.
 const SALES_SECTION_CARDS = {
   sales: [SETTINGS_CARD.salesProcess, 'conversation-faq', 'conversation-comment-automation', 'conversation-routing', 'whatsapp-templates'],
+  repMailbox: [SETTINGS_CARD.repMailbox],
   customFields: [SETTINGS_CARD.crmCustomFields],
   loyalty: [SETTINGS_CARD.crmLoyalty],
   referrals: [SETTINGS_CARD.crmReferrals],
@@ -233,6 +235,7 @@ export function SettingsSalesPage() {
         const showQuotes = canManage && crm;
         const shown = [
           ...(showSales ? (['sales'] as const) : []),
+          ...(crm ? (['repMailbox'] as const) : []),
           ...(showQuotes ? (['customFields', 'loyalty', 'referrals', 'quotes'] as const) : []),
           'bookings' as const,
         ];
@@ -261,6 +264,12 @@ export function SettingsSalesPage() {
                 <ZaloBroadcastPanel key={`zalo-broadcast:${org.slug}`} isOwner={org.role === 'owner'} />
                 {/* WhatsApp Business outbound templates under monthly VND cap (#9795): server-owned fixed templates, PDPL consent, Dy proposals, and AI-off send controls. */}
                 {crm && <WhatsAppTemplatesCard key={`whatsapp-templates:${org.slug}`} canManage={canManage} />}
+              </SettingsSection>
+            )}
+            {crm && (
+              <SettingsSection id="rep-mailbox" title={root('repMailbox.sectionTitle')} cards={SALES_SECTION_CARDS.repMailbox} defaultOpen={first === 'repMailbox'}>
+                {/* Per-rep 2-way Gmail and Microsoft 365 mailbox sync (#13111, Wave J4): every non-viewer member connects their own mailbox. */}
+                <RepMailboxSettingsCard key={`rep-mailbox:${org.slug}`} slug={org.slug} canEdit={org.role !== 'viewer'} />
               </SettingsSection>
             )}
             {showQuotes && (
