@@ -517,6 +517,7 @@ export const zProjectPortalRfiSubmittalDecideInput = z.strictObject({
     .max(PROJECT_RFI_SUBMITTAL_ENTRY_BODY_MAX)
     .refine(noNul, 'NUL is not allowed')
     .optional(),
+  expectedUpdatedAt: zExpectedUpdatedAt,
 });
 export type ProjectPortalRfiSubmittalDecideInput = z.infer<
   typeof zProjectPortalRfiSubmittalDecideInput

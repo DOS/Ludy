@@ -62,6 +62,7 @@ import {
   loadProject,
   memberProfilesMap,
   ownerDisplayName,
+  safePublicMemberName,
   userOf,
   type MemberProfile,
   type Trx,
@@ -268,18 +269,6 @@ async function fetchVisibleTaskIds(trx: Trx, orgId: string, taskIds: string[]): 
     .where('id', 'in', unique)
     .execute();
   return new Set(rows.map((r) => r.id));
-}
-
-function safePublicMemberName(
-  profiles: ReadonlyMap<string, MemberProfile>,
-  userId: string,
-  fallback: string,
-): string {
-  const display = profiles.get(userId)?.displayName?.trim() ?? '';
-  if (display.length > 0 && !display.includes('@')) {
-    return sliceUtf16Safe(display, 120);
-  }
-  return fallback;
 }
 
 function hydrateRevision(row: RawRevisionRow, profiles: Map<string, MemberProfile>): ProjectProofRevisionItem {

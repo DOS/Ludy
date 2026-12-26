@@ -891,11 +891,17 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     // Query-string token -> 400 PORTAL_QUERY_TOKEN_FORBIDDEN; missing header -> opaque 404
     const queryTokenRes = await postRfiDecide(app, {
       query: `?token=${token}`,
-      body: { rfiSubmittalId: signableRfi.id, decision: 'approved', externalActorName: 'Khach Hang A' },
+      body: {
+        rfiSubmittalId: signableRfi.id,
+        decision: 'approved',
+        externalActorName: 'Khach Hang A',
+        expectedUpdatedAt: signableRfi.updatedAt,
+      },
     });
     expect(queryTokenRes.status).toBe(400);
+    expect(((await queryTokenRes.json()) as { code: string }).code).toBe('PORTAL_QUERY_TOKEN_FORBIDDEN');
 
-    // Editing substantive content while item is awaiting client sign-off on portal is blocked (even if toggling portalDecisionAllowed)
+    // Editing substantive content while item is with client on portal is blocked regardless of portalDecisionAllowed
     await expectErrorCode(
       rt.execute(
         'projects.rfi_submittal.update',
@@ -910,30 +916,100 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       'PROJECT_RFI_SUBMITTAL_IMMUTABLE',
       409,
     );
-    expect(((await queryTokenRes.json()) as { code: string }).code).toBe('PORTAL_QUERY_TOKEN_FORBIDDEN');
+    // Turning off portalDecisionAllowed alone does not unlock substantive edits while ball is still with client
+    const toggledOff = (
+      await rt.execute<ProjectRfiSubmittalMutateResult>(
+        'projects.rfi_submittal.update',
+        {
+          projectId: portalProjId,
+          rfiSubmittalId: signableRfi.id,
+          portalDecisionAllowed: false,
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      )
+    ).item;
+    await expectErrorCode(
+      rt.execute(
+        'projects.rfi_submittal.update',
+        {
+          projectId: portalProjId,
+          rfiSubmittalId: signableRfi.id,
+          description: 'Co tinh sua sau khi tat portalDecisionAllowed',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'PROJECT_RFI_SUBMITTAL_IMMUTABLE',
+      409,
+    );
+    // Re-enable sign-off for client decision tests below
+    const signableReady = (
+      await rt.execute<ProjectRfiSubmittalMutateResult>(
+        'projects.rfi_submittal.update',
+        {
+          projectId: portalProjId,
+          rfiSubmittalId: signableRfi.id,
+          portalDecisionAllowed: true,
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      )
+    ).item;
+    expect(signableReady.updatedAt).not.toBe(toggledOff.updatedAt);
+
+    // Stale expectedUpdatedAt (older than current signableReady.updatedAt) -> 409 PROJECT_RFI_SUBMITTAL_STALE
+    const staleRes = await postRfiDecide(app, {
+      token,
+      body: {
+        rfiSubmittalId: signableRfi.id,
+        decision: 'approved',
+        externalActorName: 'Khach Hang A',
+        expectedUpdatedAt: signableRfi.updatedAt,
+      },
+    });
+    expect(staleRes.status).toBe(409);
+    expect(((await staleRes.json()) as { code: string }).code).toBe('PROJECT_RFI_SUBMITTAL_STALE');
 
     const missingHeaderRes = await postRfiDecide(app, {
-      body: { rfiSubmittalId: signableRfi.id, decision: 'approved', externalActorName: 'Khach Hang A' },
+      body: {
+        rfiSubmittalId: signableRfi.id,
+        decision: 'approved',
+        externalActorName: 'Khach Hang A',
+        expectedUpdatedAt: signableReady.updatedAt,
+      },
     });
     expect(missingHeaderRes.status).toBe(404);
 
     // Hidden & draft items -> opaque 404
     const hiddenRes = await postRfiDecide(app, {
       token,
-      body: { rfiSubmittalId: hiddenRfi.id, decision: 'approved', externalActorName: 'Khach Hang A' },
+      body: {
+        rfiSubmittalId: hiddenRfi.id,
+        decision: 'approved',
+        externalActorName: 'Khach Hang A',
+        expectedUpdatedAt: hiddenRfi.updatedAt,
+      },
     });
     expect(hiddenRes.status).toBe(404);
 
     const draftRes = await postRfiDecide(app, {
       token,
-      body: { rfiSubmittalId: draftRfi.id, decision: 'approved', externalActorName: 'Khach Hang A' },
+      body: {
+        rfiSubmittalId: draftRfi.id,
+        decision: 'approved',
+        externalActorName: 'Khach Hang A',
+        expectedUpdatedAt: draftRfi.updatedAt,
+      },
     });
     expect(draftRes.status).toBe(404);
 
     // Read-only item (portalDecisionAllowed = false) -> 403 PROJECT_RFI_SUBMITTAL_PORTAL_DECISION_FORBIDDEN
     const readOnlyRes = await postRfiDecide(app, {
       token,
-      body: { rfiSubmittalId: readOnlySub.id, decision: 'approved', externalActorName: 'Khach Hang A' },
+      body: {
+        rfiSubmittalId: readOnlySub.id,
+        decision: 'approved',
+        externalActorName: 'Khach Hang A',
+        expectedUpdatedAt: readOnlySub.updatedAt,
+      },
     });
     expect(readOnlyRes.status).toBe(403);
     expect(((await readOnlyRes.json()) as { code: string }).code).toBe('PROJECT_RFI_SUBMITTAL_PORTAL_DECISION_FORBIDDEN');
@@ -946,6 +1022,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
         decision: 'revise_resubmit',
         externalActorName: 'Nguyen Chu Dau Tu',
         note: 'Can mau son toi hon 1 tong.',
+        expectedUpdatedAt: signableReady.updatedAt,
       },
     });
     expect(decideRes1.status).toBe(200);
@@ -967,6 +1044,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
         rfiSubmittalId: signableRfi.id,
         decision: 'approved',
         externalActorName: 'Nguyen Chu Dau Tu',
+        expectedUpdatedAt: decideJson1.rfiSubmittal.updatedAt,
       },
     });
     expect(replayRes.status).toBe(409);
@@ -1030,6 +1108,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
         decision: 'approved',
         externalActorName: 'Nguyen Chu Dau Tu',
         note: 'Dong y mau son moi.',
+        expectedUpdatedAt: reopened.updatedAt,
       },
     });
     expect(decideRes2.status).toBe(200);
@@ -1074,6 +1153,41 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     );
     expect(afterUpdateDetail.entries.at(-1)?.entryKind).toBe('status_change');
 
+    // Staff member with no displayName deciding a portal-visible RFI NEVER leaks email to Client Portal
+    const namelessEmail = `nameless-staff-${randomUUID().slice(0, 8)}@w45b.test`;
+    const namelessId = await upsertIdentity(db, {
+      issuer: ISSUER,
+      subject: randomUUID(),
+      email: namelessEmail,
+      name: null,
+    });
+    const namelessMember: Person = { id: namelessId, subject: '', email: namelessEmail };
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING`,
+        [orgId, namelessMember.id],
+      );
+      await c.query(`UPDATE ludy_kernel.users SET display_name = NULL WHERE id = $1`, [namelessMember.id]);
+    });
+    const staffDecided = (
+      await rt.execute<ProjectRfiSubmittalEntryMutateResult>(
+        'projects.rfi_submittal.entry_add',
+        {
+          projectId: portalProjId,
+          rfiSubmittalId: signableRfi.id,
+          entryKind: 'response',
+          decision: 'approved',
+          body: 'Duyet noi bo boi thanh vien khong co display name',
+        },
+        { actor: asUser(namelessMember), orgId, idempotencyKey: randomUUID() },
+      )
+    ).item;
+    expect(staffDecided.decidedByName).toBe('Thành viên dự án');
+    expect(staffDecided.decidedByName).not.toContain('@');
+    const portalAfterStaffDecision = await portalView(rt, { token });
+    expect(portalAfterStaffDecision).not.toBeNull();
+    expect(JSON.stringify(portalAfterStaffDecision)).not.toContain(namelessEmail);
+
     // OTP-protected portal link: unverified client gets 401 PORTAL_OTP_REQUIRED
     const { token: otpToken } = await createPortalLink({
       projectId: portalProjId,
@@ -1095,7 +1209,12 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     ).item;
     const otpMissingRes = await postRfiDecide(app, {
       token: otpToken,
-      body: { rfiSubmittalId: otpRfi.id, decision: 'approved', externalActorName: 'Khach OTP' },
+      body: {
+        rfiSubmittalId: otpRfi.id,
+        decision: 'approved',
+        externalActorName: 'Khach OTP',
+        expectedUpdatedAt: otpRfi.updatedAt,
+      },
     });
     expect(otpMissingRes.status).toBe(401);
     expect(((await otpMissingRes.json()) as { code: string }).code).toBe('PORTAL_OTP_REQUIRED');
@@ -1105,13 +1224,23 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     const rl1 = await postRfiDecide(strictApp, {
       token,
       ip: '198.51.100.77',
-      body: { rfiSubmittalId: readOnlySub.id, decision: 'approved', externalActorName: 'Rate Test' },
+      body: {
+        rfiSubmittalId: readOnlySub.id,
+        decision: 'approved',
+        externalActorName: 'Rate Test',
+        expectedUpdatedAt: readOnlySub.updatedAt,
+      },
     });
     expect(rl1.status).toBe(403);
     const rl2 = await postRfiDecide(strictApp, {
       token,
       ip: '198.51.100.78',
-      body: { rfiSubmittalId: readOnlySub.id, decision: 'approved', externalActorName: 'Rate Test' },
+      body: {
+        rfiSubmittalId: readOnlySub.id,
+        decision: 'approved',
+        externalActorName: 'Rate Test',
+        expectedUpdatedAt: readOnlySub.updatedAt,
+      },
     });
     expect(rl2.status).toBe(429);
     expect(((await rl2.json()) as { code: string }).code).toBe('RATE_LIMITED');

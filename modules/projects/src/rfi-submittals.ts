@@ -46,6 +46,7 @@ import {
   loadProject,
   memberProfilesMap,
   ownerDisplayName,
+  safePublicMemberName,
   userOf,
   type MemberProfile,
   type ProjectRow,
@@ -237,7 +238,6 @@ async function assertLinkedReferences(
       .where('org_id', '=', orgId)
       .where('project_id', '=', projectId)
       .where('id', '=', refs.drawingId)
-      .forKeyShare()
       .executeTakeFirst();
     if (!drawing) {
       throw new DomainError('PROJECT_DRAWING_NOT_FOUND', 404, 'Không tìm thấy bản vẽ liên kết trong dự án');
@@ -250,7 +250,6 @@ async function assertLinkedReferences(
       .where('org_id', '=', orgId)
       .where('project_id', '=', projectId)
       .where('id', '=', refs.milestoneId)
-      .forKeyShare()
       .executeTakeFirst();
     if (!milestone) {
       throw new DomainError('PROJECT_MILESTONE_NOT_FOUND', 404, 'Không tìm thấy cột mốc liên kết trong dự án');
@@ -263,12 +262,37 @@ async function assertLinkedReferences(
       .where('org_id', '=', orgId)
       .where('project_id', '=', projectId)
       .where('task_id', '=', refs.taskId)
-      .forKeyShare()
       .executeTakeFirst();
     if (!taskLink) {
       throw new DomainError('PROJECT_TASK_NOT_FOUND', 404, 'Không tìm thấy công việc liên kết trong dự án');
     }
   }
+}
+
+function mapLinkedRefConstraintError(error: unknown): never {
+  if (isPgErrorCode(error, '23505')) {
+    throw new DomainError(
+      'PROJECT_RFI_SUBMITTAL_CODE_TAKEN',
+      409,
+      'Mã RFI/trình duyệt này đã tồn tại trong dự án',
+    );
+  }
+  if (isPgErrorCode(error, '23503')) {
+    const constraint =
+      typeof error === 'object' && error !== null && 'constraint' in error
+        ? String((error as { constraint?: unknown }).constraint ?? '')
+        : '';
+    if (constraint === 'project_rfi_submittal_drawing_fk') {
+      throw new DomainError('PROJECT_DRAWING_NOT_FOUND', 404, 'Không tìm thấy bản vẽ liên kết trong dự án');
+    }
+    if (constraint === 'project_rfi_submittal_milestone_fk') {
+      throw new DomainError('PROJECT_MILESTONE_NOT_FOUND', 404, 'Không tìm thấy cột mốc liên kết trong dự án');
+    }
+    if (constraint === 'project_rfi_submittal_task_fk') {
+      throw new DomainError('PROJECT_TASK_NOT_FOUND', 404, 'Không tìm thấy công việc liên kết trong dự án');
+    }
+  }
+  throw error;
 }
 
 // ---------------------------------------------------------------------------
@@ -846,14 +870,7 @@ export const projectRfiSubmittalCreate = defineCommand({
         .returning(RFI_SELECT_COLS)
         .executeTakeFirstOrThrow()) as RawRfiRow;
     } catch (error) {
-      if (isPgErrorCode(error, '23505')) {
-        throw new DomainError(
-          'PROJECT_RFI_SUBMITTAL_CODE_TAKEN',
-          409,
-          'Mã RFI/trình duyệt này đã tồn tại trong dự án',
-        );
-      }
-      throw error;
+      mapLinkedRefConstraintError(error);
     }
 
     if (input.initialQuestionBody) {
@@ -1037,8 +1054,10 @@ export const projectRfiSubmittalUpdate = defineCommand({
       input.status !== undefined &&
       input.status !== existing.status &&
       isAlreadyDecided;
-    const isAwaitingClientSignOff =
-      existing.portal_decision_allowed && existing.ball_in_court === 'client';
+    const isWithClientOnPortal =
+      existing.portal_visible &&
+      existing.status !== 'draft' &&
+      existing.ball_in_court === 'client';
 
     const hasCostInput =
       input.costImpact !== undefined ||
@@ -1061,11 +1080,11 @@ export const projectRfiSubmittalUpdate = defineCommand({
       (input.scheduleImpactDays !== undefined &&
         input.scheduleImpactDays !== existing.schedule_impact_days);
 
-    if (isAwaitingClientSignOff && hasSubstantiveChange) {
+    if (isWithClientOnPortal && (hasSubstantiveChange || input.portalVisible === false)) {
       throw new DomainError(
         'PROJECT_RFI_SUBMITTAL_IMMUTABLE',
         409,
-        'Mục này đang chờ khách hàng phê duyệt trên cổng. Vui lòng chuyển quyền xử lý về nội bộ trước khi chỉnh sửa nội dung',
+        'Mục này đang ở phía khách hàng trên cổng. Vui lòng chuyển quyền xử lý về nội bộ trước khi chỉnh sửa nội dung hoặc ẩn khỏi cổng',
       );
     }
 
@@ -1125,14 +1144,7 @@ export const projectRfiSubmittalUpdate = defineCommand({
         .returning(RFI_SELECT_COLS)
         .executeTakeFirstOrThrow()) as RawRfiRow;
     } catch (error) {
-      if (isPgErrorCode(error, '23505')) {
-        throw new DomainError(
-          'PROJECT_RFI_SUBMITTAL_CODE_TAKEN',
-          409,
-          'Mã RFI/trình duyệt này đã tồn tại trong dự án',
-        );
-      }
-      throw error;
+      mapLinkedRefConstraintError(error);
     }
 
     if (clearingRecordedDecision) {
@@ -1426,11 +1438,12 @@ export const projectRfiSubmittalEntryAdd = defineCommand({
     const portalVisible = input.entryKind === 'internal_note' ? false : input.portalVisible;
     const nextTs = nextMonotonicTimestamp(ctx.now, existing.updated_at);
     const profiles = await memberProfilesMap(ctx.trx, [userId]);
-    const rawActorName = (ownerDisplayName(profiles, userId) ?? '').trim();
-    const safeActorName =
-      rawActorName.length > 0
-        ? rawActorName.slice(0, PROJECT_RFI_SUBMITTAL_DECIDED_BY_NAME_MAX)
-        : null;
+    const safeActorName = safePublicMemberName(
+      profiles,
+      userId,
+      'Thành viên dự án',
+      PROJECT_RFI_SUBMITTAL_DECIDED_BY_NAME_MAX,
+    );
 
     const entryRow = (await ctx.trx
       .insertInto('ludy_projects.project_rfi_submittal_entry')

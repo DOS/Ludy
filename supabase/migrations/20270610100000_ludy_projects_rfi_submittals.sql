@@ -631,6 +631,10 @@ DECLARE
   v_email_hash text := NULL;
   v_entry_id uuid;
   v_entry_created_at timestamptz;
+  v_expected_updated_at text := pg_catalog.nullif(
+    pg_catalog.btrim(COALESCE(pg_catalog.current_setting('ludy.portal_rfi_expected_updated_at', true), '')),
+    ''
+  );
 BEGIN
   IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' OR p_rfi_submittal_id IS NULL THEN
     RETURN NULL;
@@ -751,8 +755,19 @@ BEGIN
     );
   END IF;
 
-  -- Recompute monotonic timestamp after acquiring the row lock so decisions never sort earlier than preceding handoffs
-  v_now := GREATEST(pg_catalog.clock_timestamp(), v_rfi.updated_at + interval '1 millisecond');
+  IF v_expected_updated_at IS NOT NULL
+     AND pg_catalog.to_char(v_rfi.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') <> v_expected_updated_at THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'orgId', v_link.org_id,
+      'status', 'error',
+      'code', 'PROJECT_RFI_SUBMITTAL_STALE',
+      'httpStatus', 409,
+      'message', 'This item was updated since you opened the page. Please refresh and review before deciding'
+    );
+  END IF;
+
+  -- Recompute monotonic millisecond-precision timestamp after acquiring the row lock
+  v_now := pg_catalog.date_trunc('milliseconds', GREATEST(pg_catalog.clock_timestamp(), v_rfi.updated_at + interval '1 millisecond'));
 
   IF p_decision IS NULL OR p_decision NOT IN ('approved', 'approved_with_comments', 'revise_resubmit', 'rejected') THEN
     RETURN pg_catalog.jsonb_build_object(
