@@ -110,6 +110,7 @@ const PAYMENT_OBLIGATION_PATTERNS = [
   /\bphi\b/,
 ];
 
+// Enterprises, branches, and household businesses (HKD) are never subject to individual 10% Circular 111 PIT.
 const ORGANIZATION_NAME_PATTERNS = [
   /\bcong ty\b/,
   /\bcty\b/,
@@ -121,6 +122,8 @@ const ORGANIZATION_NAME_PATTERNS = [
   /\bvan phong dai dien\b/,
   /\bhop tac xa\b/,
   /\bhtx\b/,
+  /\bho kinh doanh\b/,
+  /\bhkd\b/,
   /\bcompany\b/,
   /\bcorp(?:oration)?\b/,
   /\bltd\b/,
@@ -201,10 +204,12 @@ export function isPostSealExpenseEligible(
 }
 
 /**
- * Resolves the vendor's tax code (enterprise 10/13-digit MST or 12-digit individual CCCD)
+ * Resolves the vendor's tax code (enterprise/personal 10/13-digit MST or 12-digit individual CCCD)
  * using @ludy/l10n-vn parseTaxCode. Prefers the first valid parsed MST/CCCD across candidates
  * before falling back to an unparsed raw string.
- * Matched KYC codes are only used when the KYC entity name is compatible with `vendorName`.
+ * Matched KYC tax codes and extractedNationalIds (CCCD) are only used when the KYC entity name
+ * is compatible with `vendorName`, and national IDs are skipped for organization/HKD vendors so a
+ * company director's CCCD is never attributed as the company's tax code.
  */
 export function resolveVendorTaxCode(input: {
   buyerTaxCode?: string | null | undefined;
@@ -212,15 +217,22 @@ export function resolveVendorTaxCode(input: {
   obligation: SignEnvelopeObligationRecordContract | null;
   kycItems?: readonly SignKycAttachmentSlotContract[] | undefined;
 }): { taxCode: string | null; kind: TaxCodeKind | null } {
+  const isOrgVendor = isOrganizationVendorName(input.vendorName);
   const candidates: Array<string | null | undefined> = [
     input.buyerTaxCode,
     input.obligation?.counterpartyTaxCode,
   ];
-  const matchedKyc = input.kycItems?.find((item) => item.check?.status === 'matched') ?? null;
-  if (matchedKyc?.check && isKycEntityCompatible(input.vendorName, matchedKyc.check.findings.expectedEntityName)) {
-    candidates.push(matchedKyc.check.findings.expectedTaxCode);
-    for (const extracted of matchedKyc.check.findings.extractedTaxCodes) {
+  for (const item of input.kycItems ?? []) {
+    if (item.check?.status !== 'matched') continue;
+    if (!isKycEntityCompatible(input.vendorName, item.check.findings.expectedEntityName)) continue;
+    candidates.push(item.check.findings.expectedTaxCode);
+    for (const extracted of item.check.findings.extractedTaxCodes) {
       candidates.push(extracted);
+    }
+    if (!isOrgVendor) {
+      for (const nationalId of item.check.findings.extractedNationalIds) {
+        candidates.push(nationalId);
+      }
     }
   }
 
@@ -230,6 +242,7 @@ export function resolveVendorTaxCode(input: {
     if (!trimmed) continue;
     const parsed = parseTaxCode(trimmed);
     if (parsed) {
+      if (isOrgVendor && parsed.kind === 'individual') continue;
       return { taxCode: parsed.normalized, kind: parsed.kind };
     }
     if (firstRawFallback === null) {
@@ -242,54 +255,46 @@ export function resolveVendorTaxCode(input: {
 /**
  * Deterministically classifies an expense contract into freelancer_contract, office_lease,
  * or vendor_contract, and detects individual CCCD contractors & recurring rent/retainer terms.
- * Enterprise/branch MSTs (10 or 13 digits) and organization vendor names never trigger individual
- * 10% PIT withholding, and KYC attachment labels alone never imply an individual contractor.
+ *
+ * Rules:
+ * - Organization / household business (HKD) names and 13-digit branch MSTs are never individual freelancers.
+ * - A 10-digit MST can belong to either an enterprise or an individual in Vietnam; when the vendor name
+ *   is NOT an organization and the contract title explicitly indicates a freelancer/contractor, it is
+ *   classified as freelancer_contract so personal-MST freelancers still receive the 10% PIT preview.
+ * - Real 12-digit CCCDs are read from parsed vendorTaxCode and matched, entity-compatible KYC
+ *   `findings.extractedNationalIds` / `findings.extractedTaxCodes` (never from attachment labels alone).
  */
 export function detectPostSealExpenseKind(input: {
   title: string;
-  templateKind?: string | null | undefined;
   vendorName?: string | null | undefined;
   vendorTaxCode?: string | null | undefined;
   kycItems?: readonly SignKycAttachmentSlotContract[] | undefined;
 }): PostSealExpenseKindDetection {
   const foldedTitle = foldText(input.title || '');
   const parsedTax = input.vendorTaxCode ? parseTaxCode(input.vendorTaxCode) : null;
-  const isEnterpriseMst = parsedTax?.kind === 'enterprise' || parsedTax?.kind === 'branch';
-  const isCompany = isEnterpriseMst || isOrganizationVendorName(input.vendorName);
+  const isOrgOrBranch = parsedTax?.kind === 'branch' || isOrganizationVendorName(input.vendorName);
 
-  let detectedCccd = !isCompany && parsedTax?.kind === 'individual';
-  if (!detectedCccd && !isCompany && input.kycItems && input.kycItems.length > 0) {
+  const titleMatchesFreelancer = FREELANCER_TITLE_PATTERNS.some((re) => re.test(foldedTitle));
+  const titleMatchesLease = OFFICE_LEASE_TITLE_PATTERNS.some((re) => re.test(foldedTitle));
+  const titleMatchesRecurring = RECURRING_PAYMENT_PATTERNS.some((re) => re.test(foldedTitle));
+
+  let detectedCccd = !isOrgOrBranch && parsedTax?.kind === 'individual';
+  if (!detectedCccd && !isOrgOrBranch && input.kycItems && input.kycItems.length > 0) {
     for (const item of input.kycItems) {
       if (item.check?.status !== 'matched') continue;
       if (!isKycEntityCompatible(input.vendorName, item.check.findings.expectedEntityName)) continue;
-      const extracted = item.check.findings.extractedTaxCodes ?? [];
-      if (extracted.some((code) => parseTaxCode(code)?.kind === 'individual')) {
+      const nationalIds = item.check.findings.extractedNationalIds ?? [];
+      const extractedTaxCodes = item.check.findings.extractedTaxCodes ?? [];
+      if (
+        nationalIds.some((id) => parseTaxCode(id)?.kind === 'individual') ||
+        extractedTaxCodes.some((code) => parseTaxCode(code)?.kind === 'individual')
+      ) {
         detectedCccd = true;
         break;
       }
     }
   }
 
-  const titleMatchesFreelancer = FREELANCER_TITLE_PATTERNS.some((re) => re.test(foldedTitle));
-  const titleMatchesLease = OFFICE_LEASE_TITLE_PATTERNS.some((re) => re.test(foldedTitle));
-  const titleMatchesRecurring = RECURRING_PAYMENT_PATTERNS.some((re) => re.test(foldedTitle));
-
-  if (input.templateKind === 'office_lease' || input.templateKind === 'office_house_lease') {
-    return {
-      kind: 'office_lease',
-      isIndividualContractor: false,
-      detectedCccd,
-      isRecurringRentOrRetainer: true,
-    };
-  }
-  if (input.templateKind === 'freelancer_contract' && !isCompany) {
-    return {
-      kind: 'freelancer_contract',
-      isIndividualContractor: true,
-      detectedCccd,
-      isRecurringRentOrRetainer: titleMatchesRecurring,
-    };
-  }
   if (titleMatchesLease) {
     return {
       kind: 'office_lease',
@@ -298,7 +303,7 @@ export function detectPostSealExpenseKind(input: {
       isRecurringRentOrRetainer: true,
     };
   }
-  if (isCompany) {
+  if (isOrgOrBranch) {
     return {
       kind: 'vendor_contract',
       isIndividualContractor: false,
@@ -511,7 +516,6 @@ export function buildPostSealExpensePrefill(input: {
     id: string;
     title: string;
     certificateCode?: string | null | undefined;
-    templateKind?: string | null | undefined;
     createdAt: string;
     completedAt?: string | null | undefined;
   };
@@ -535,7 +539,6 @@ export function buildPostSealExpensePrefill(input: {
 
   const detection = detectPostSealExpenseKind({
     title: input.envelope.title,
-    templateKind: input.envelope.templateKind,
     vendorName: cleanVendorName,
     vendorTaxCode: resolvedTax.taxCode,
     kycItems: input.kycItems,
@@ -591,12 +594,38 @@ function envelopePath(slug: string, envelopeId: string): string {
   return cleanSlug ? `/${cleanSlug}/sign/envelopes/${envelopeId}` : `/sign/envelopes/${envelopeId}`;
 }
 
+export function expenseReminderMarker(envelopeId: string, certificateCode?: string | null | undefined): string {
+  const tag = certificateCode?.trim() || envelopeId.slice(0, 8);
+  return `[${tag}]`;
+}
+
+/**
+ * Matches an existing open reminder task for the same envelope across locales using the stable
+ * contract ref marker `[certificateCode]` or `[envelopeId.slice(0, 8)]` in the task title.
+ */
+export function findExistingExpenseReminderTask<T extends { id: string; title: string; status?: string }>(
+  tasks: readonly T[],
+  envelopeId: string,
+  certificateCode?: string | null | undefined,
+): T | null {
+  const marker = expenseReminderMarker(envelopeId, certificateCode).toLowerCase();
+  const closed = new Set(['done', 'cancelled']);
+  for (const task of tasks) {
+    if (task.status && closed.has(task.status)) continue;
+    if (task.title.toLowerCase().includes(marker)) {
+      return task;
+    }
+  }
+  return null;
+}
+
 /**
  * Builds a payment / rent / PIT withholding reminder task payload for client.tasks.create
  * (explicit human click, 100% AI-off deterministic).
  *
- * Includes a contract ref tag (certificateCode or short envelopeId) in the task title so two
- * contracts sharing the same title do not collide during open-task duplicate checks.
+ * Includes a stable contract ref marker `[certificateCode]` or `[envelopeId.slice(0, 8)]`
+ * in the task title so two contracts sharing the same title never collide and VI/EN users
+ * deduplicate cleanly.
  */
 export function buildExpenseReminderTaskInput(params: {
   envelopeId: string;
@@ -611,7 +640,7 @@ export function buildExpenseReminderTaskInput(params: {
 }): SignObligationTaskInput {
   const { envelopeId, envelopeTitle, certificateCode, prefill, slug, timeZone, locale, voucherMemoOverride } = params;
   const cleanTitle = envelopeTitle.trim() || prefill.vendorName || envelopeId;
-  const refTag = certificateCode?.trim() || envelopeId.slice(0, 8);
+  const marker = expenseReminderMarker(envelopeId, certificateCode);
 
   let titlePrefix: string;
   if (locale === 'en') {
@@ -636,7 +665,8 @@ export function buildExpenseReminderTaskInput(params: {
     }
   }
 
-  const title = truncateText(`${titlePrefix}${cleanTitle} [${refTag}]`, TASK_TITLE_MAX);
+  const maxTitleBase = Math.max(1, TASK_TITLE_MAX - marker.length - 1);
+  const title = `${truncateText(`${titlePrefix}${cleanTitle}`, maxTitleBase)} ${marker}`;
   const due = prefill.paymentDueDate ? taskDueFromDay(prefill.paymentDueDate, timeZone) : null;
 
   const memo = voucherMemoOverride?.trim() || prefill.deterministicVoucherMemo;

@@ -12,6 +12,7 @@ import { Button } from '@ludy/ui/components/button';
 import {
   buildExpenseReminderTaskInput,
   buildPostSealExpensePrefill,
+  findExistingExpenseReminderTask,
   formatExpensePrefillClipboardText,
 } from '../../features/sign/post-seal-expense.ts';
 import { useFormat } from '../../i18n/provider.tsx';
@@ -24,7 +25,6 @@ import type {
   SignKycAttachmentSlotContract,
   SignPostSealDraftResult,
 } from '../../lib/sign-api.ts';
-import { isDuplicateOpenObligationTask } from '../../lib/sign-obligation-tasks.ts';
 import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
@@ -36,7 +36,6 @@ export interface PostSealExpenseCardProps {
     id: string;
     title: string;
     certificateCode?: string | null | undefined;
-    templateKind?: string | null | undefined;
     createdAt: string;
     completedAt?: string | null | undefined;
   };
@@ -134,12 +133,9 @@ export function PostSealExpenseCard({
         voucherMemoOverride: aiProposedMemo,
       });
       const existing = await client.tasks.list({ status: [...OPEN_TASK_STATUSES] });
-      if (isDuplicateOpenObligationTask(existing, baseInput.title)) {
-        const normalizedTarget = baseInput.title.trim().replace(/\s+/g, ' ').toLowerCase();
-        const match = existing.find(
-          (item) => item.title.trim().replace(/\s+/g, ' ').toLowerCase() === normalizedTarget,
-        );
-        return { duplicate: true as const, taskId: match?.id ?? null };
+      const duplicateMatch = findExistingExpenseReminderTask(existing, envelope.id, envelope.certificateCode);
+      if (duplicateMatch) {
+        return { duplicate: true as const, taskId: duplicateMatch.id };
       }
       const { idempotencyKey: _unused, ...payloadFields } = baseInput;
       const attempt = keyForPayload(taskAttemptRef.current, JSON.stringify(payloadFields));

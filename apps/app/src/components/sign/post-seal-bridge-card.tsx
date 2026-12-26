@@ -79,7 +79,6 @@ export interface PostSealBridgeCardProps {
     certificateCode?: string | null;
     sourceKind: string;
     sourceId: string | null;
-    templateKind?: string | null | undefined;
     createdAt: string;
     completedAt?: string | null;
     sourceSha256?: string | null | undefined;
