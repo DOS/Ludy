@@ -294,8 +294,7 @@ const PENDING_TABLES = new Set<string>([
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
-  // #12738 (Slice 1B, Step 0): lock-serialized AI overage events awaiting idempotent batch reporting to the external billing service. Lands before its table.
-  'ludy_kernel.ai_overage_event',
+  // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
