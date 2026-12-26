@@ -385,6 +385,7 @@ export * from './ads-conversions.ts';
 export * from './ads-manage.ts';
 export * from './ads-style-profile.ts';
 export * from './email.ts';
+export * from './email-journeys.ts';
 export * from './email-lint.ts';
 export * from './email-text.ts';
 export * from './followup-optout.ts';
