@@ -58,12 +58,12 @@ function seedAccountingFixture(slug: string): void {
               (:'org_id'::uuid, :'entry_id'::uuid, 2, '331', 0, 1000000, :'supplier_id'::uuid);
      INSERT INTO ludy_finance.supplier_bank_account
        (org_id, id, party_id, bank_name, account_holder_sealed, number_sealed, number_hash, hash_key_id, last4, status, created_by)
-       VALUES (:'org_id'::uuid, :'bank_acc_id'::uuid, :'supplier_id'::uuid, 'Vietcombank', 'e2e-holder', 'e2e-number', 'e2e-hash-001', 'k-e2e', '8901', 'active', :'owner_id'::uuid);
+       VALUES (:'org_id'::uuid, :'bank_acc_id'::uuid, :'supplier_id'::uuid, 'Vietcombank', 'ludy:s1:e2e-holder', 'ludy:s1:e2e-number', '0000000000000000000000000000000000000000000000000000000000000001', 'k-e2e', '8901', 'active', :'owner_id'::uuid);
      INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload)
        VALUES (:'org_id'::uuid, :'proposal_id'::uuid, 'finance.supplier_payment', 'finance.supplier_payment.record', 'approved', 'Pay NCC Kiem Thu', '{"amount":"1000000"}'::jsonb);
      INSERT INTO ludy_finance.supplier_payment
        (org_id, id, legal_entity_id, party_id, purchase_document_id, amount, currency, bank_account_id, number_hash, hash_key_id, status, proposal_id, approved_by, approver_step_up_at)
-       VALUES (:'org_id'::uuid, :'payment_id'::uuid, :'entity_id'::uuid, :'supplier_id'::uuid, :'doc_id'::uuid, 1000000, 'VND', :'bank_acc_id'::uuid, 'e2e-hash-001', 'k-e2e', 'approved', :'proposal_id'::uuid, :'owner_id'::uuid, pg_catalog.now());
+       VALUES (:'org_id'::uuid, :'payment_id'::uuid, :'entity_id'::uuid, :'supplier_id'::uuid, :'doc_id'::uuid, 1000000, 'VND', :'bank_acc_id'::uuid, '0000000000000000000000000000000000000000000000000000000000000001', 'k-e2e', 'approved', :'proposal_id'::uuid, :'owner_id'::uuid, pg_catalog.now());
      COMMIT`,
     {
       org_id: ctx.org_id,

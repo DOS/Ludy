@@ -898,20 +898,27 @@ suite('Waves 25-26 offline sandbox E2E integration (#13003)', () => {
           ],
         },
       ];
-      for (const e of entries) {
-        await c.query(
-          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
-           VALUES ($1, $2, $3, $4, $5, 'manual', $2)`,
-          [orgA.orgId, e.id, entityA, e.date, e.desc],
-        );
-        for (let i = 0; i < e.lines.length; i++) {
-          const [acct, debit, credit, party] = e.lines[i]!;
+      await c.query('BEGIN');
+      try {
+        for (const e of entries) {
           await c.query(
-            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-            [orgA.orgId, e.id, i + 1, acct, debit, credit, party],
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+             VALUES ($1, $2, $3, $4, $5, 'manual', $2)`,
+            [orgA.orgId, e.id, entityA, e.date, e.desc],
           );
+          for (let i = 0; i < e.lines.length; i++) {
+            const [acct, debit, credit, party] = e.lines[i]!;
+            await c.query(
+              `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+              [orgA.orgId, e.id, i + 1, acct, debit, credit, party],
+            );
+          }
         }
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
       }
     });
 
