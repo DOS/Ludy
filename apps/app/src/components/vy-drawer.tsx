@@ -27,7 +27,11 @@ import { TodayMailSetting } from './today-mail-setting.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { Badge } from '@ludy/ui/components/badge';
 import { Skeleton } from '@ludy/ui/components/skeleton';
-import { Textarea } from '@ludy/ui/components/textarea';
+import {
+  EMPTY_VY_ATTACHMENT_BRIDGE_STATE,
+  VyChatComposer,
+  type VyAttachmentBridgeState,
+} from './vy-chat-attachments.tsx';
 
 
 const FINANCE_QUICK_PROMPT_KEYS = ['apAr', 'cashflow30d', 'monthClose', 'marginRisk'] as const;
@@ -124,6 +128,7 @@ export function VyDrawerBody({
   const chatPanelRef = useRef<import('./coworker-chat-drawer.tsx').CoworkerChatPanelHandle>(null);
   const [chatIsReady, setChatIsReady] = useState(false);
   const [chatIsStreaming, setChatIsStreaming] = useState(false);
+  const [attachmentsState, setAttachmentsState] = useState<VyAttachmentBridgeState>(EMPTY_VY_ATTACHMENT_BRIDGE_STATE);
   const [activeTab, setActiveTab] = useState<'feed' | 'tasks'>('feed');
   const [taskFilter, setTaskFilter] = useState<'all' | 'proposal' | 'suggested' | 'scheduled'>('all');
   const { pathname } = useLocation();
@@ -153,15 +158,27 @@ export function VyDrawerBody({
   const effectivePrompt = selectedQuickPrompt ?? (draftText.trim() ? draftText : null);
   const matchedTargets = effectivePrompt ? matchHomeVyTargets(effectivePrompt, { modules, role, canApproveFinance }) : [];
 
+  const hasBusyAttachments = attachmentsState.pending.some(
+    (item) => item.status === 'uploading' || item.status === 'pending',
+  );
+  const hasReadyAttachments = attachmentsState.pending.some(
+    (item) => item.serverId !== null && (item.status === 'ready' || item.status === 'image_no_text'),
+  );
+  const canSendDrawer = chatIsReady && !hasBusyAttachments && (draftText.trim() !== '' || hasReadyAttachments);
+
+  const handleDrawerSubmit = () => {
+    if (!canSendDrawer || !chatPanelRef.current) return;
+    chatPanelRef.current.submitMessage(draftText);
+    setDraftText('');
+  };
+
   const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 && !event.shiftKey) {
       event.preventDefault();
-      if (!draftText.trim()) return;
-      
+      if (!draftText.trim() && !hasReadyAttachments) return;
+
       if (effectiveStatus === 'ready' && chatPanelRef.current) {
-        if (chatIsReady && !chatIsStreaming) {
-          // If the panel is ready but its internal submitMessage returns early (e.g. coworkersQuery not enabled),
-          // it won't actually stream, but we still clear our draft because we've passed the input to it.
+        if (canSendDrawer && !chatIsStreaming) {
           chatPanelRef.current.submitMessage(draftText);
           setDraftText('');
         }
@@ -302,6 +319,7 @@ export function VyDrawerBody({
                 hideComposer
                 onReadyChange={setChatIsReady}
                 onStreamingChange={setChatIsStreaming}
+                onAttachmentsStateChange={setAttachmentsState}
                 keepStreamAliveWhenClosed={keepStreamAliveWhenClosed}
                 onBackgroundStatusChange={onBackgroundStatusChange}
               />
@@ -359,51 +377,39 @@ export function VyDrawerBody({
       </div>
 
       <div className="shrink-0 border-t border-border bg-card p-4">
-        <label htmlFor="vy-drawer-composer" className="sr-only">{t('composerPlaceholder', { name: gmName })}</label>
-        <div className="space-y-2">
-          <Textarea
-            id="vy-drawer-composer"
-            ref={composerRef}
-            value={draftText}
-            onChange={(e) => setDraftText(e.target.value)}
-            onKeyDown={handleComposerKeyDown}
-            placeholder={t('composerPlaceholder', { name: gmName })}
-            rows={2}
-            disabled={chatIsStreaming}
-            data-testid="coworker-chat-input"
-            className="min-h-16 resize-none"
-          />
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {chatIsStreaming ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => chatPanelRef.current?.interrupt()}
-                data-testid="vy-drawer-interrupt"
-                className={cn('max-md:min-w-11', PHONE_TARGET)}
-              >
-                {tChat('interrupt')}
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                size="sm"
-                disabled={!draftText.trim() || !chatIsReady}
-                onClick={() => {
-                  if (chatIsReady && chatPanelRef.current) {
-                    chatPanelRef.current.submitMessage(draftText);
-                    setDraftText('');
-                  }
-                }}
-                data-testid="vy-drawer-send"
-                className={cn('max-md:min-w-11', PHONE_TARGET)}
-              >
-                {tChat('send')}
-              </Button>
-            )}
-          </div>
-        </div>
+        <VyChatComposer
+          inputId="vy-drawer-composer"
+          textareaRef={composerRef}
+          value={draftText}
+          onChange={setDraftText}
+          onKeyDown={handleComposerKeyDown}
+          onSubmit={handleDrawerSubmit}
+          onInterrupt={() => chatPanelRef.current?.interrupt()}
+          placeholder={t('composerPlaceholder', { name: gmName })}
+          inputLabel={t('composerPlaceholder', { name: gmName })}
+          selectedName={gmName}
+          slug={slug}
+          rows={2}
+          isStreaming={chatIsStreaming}
+          canSend={canSendDrawer}
+          attachmentsEnabled={chatIsReady}
+          attachments={attachmentsState.pending}
+          attachmentErrorText={attachmentsState.errorText}
+          liveAnnouncement={attachmentsState.liveAnnouncement}
+          installedModules={modules.length > 0 ? modules : attachmentsState.installedModules}
+          dispatchedTargets={attachmentsState.dispatchedTargets}
+          dispatchingKey={attachmentsState.dispatchingKey}
+          onAttachFiles={(files) => chatPanelRef.current?.attachFiles(files)}
+          onRemoveAttachment={(localId) => chatPanelRef.current?.removeAttachment(localId)}
+          onDispatchAttachment={(attachmentId, target) => chatPanelRef.current?.dispatchAttachment(attachmentId, target)}
+          onNavigate={onClose}
+          formTestId="vy-drawer-composer-form"
+          sendTestId="vy-drawer-send"
+          interruptTestId="vy-drawer-interrupt"
+          sendLabel={tChat('send')}
+          interruptLabel={tChat('interrupt')}
+          useFormWrapper={false}
+        />
         {effectiveStatus !== 'ready' && draftText.trim() && (
           <p className="text-xs text-muted-foreground mt-2">{t('offlineHint')}</p>
         )}

@@ -4,8 +4,24 @@
 import type { AiMeter, CoworkerKey } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
 import { accessToken } from './auth.ts';
+import {
+  stripFramedAttachmentEnvelope,
+  type CoworkerAttachmentDispatchResult,
+  type CoworkerAttachmentExtractionStatus,
+  type CoworkerAttachmentView,
+  type CoworkerAttachmentWorkflowTarget,
+  type MessageAttachmentPill,
+} from './coworker-chat-attachments.ts';
 import { ApiError, apiErrorFromResponse } from './errors.ts';
 import { requestHeaders } from './org-access.ts';
+
+export type {
+  CoworkerAttachmentDispatchResult,
+  CoworkerAttachmentExtractionStatus,
+  CoworkerAttachmentView,
+  CoworkerAttachmentWorkflowTarget,
+  MessageAttachmentPill,
+};
 
 export const CHAT_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing'] as const;
 export type ChatCoworkerKey = Exclude<CoworkerKey, 'system'>;
@@ -115,6 +131,7 @@ export interface CoworkerChatMessage {
   createdAt?: string | undefined;
   runId?: string | undefined;
   tainted: boolean;
+  attachments?: readonly MessageAttachmentPill[] | undefined;
 }
 
 export interface CoworkerChatState {
@@ -478,10 +495,17 @@ export async function* streamMessage(
     coworkerKey: ChatCoworkerKey;
     threadId: string;
     text: string;
+    attachmentIds?: readonly string[] | undefined;
     idempotencyKey?: string | undefined;
   },
 ): AsyncIterable<CoworkerStreamEvent> {
   const idempotencyKey = opts.idempotencyKey ?? createIdempotencyKey();
+  const attachmentIds = opts.attachmentIds && opts.attachmentIds.length > 0 ? [...opts.attachmentIds] : undefined;
+  const payload: Record<string, unknown> = {
+    ...(opts.text !== '' || !attachmentIds ? { text: opts.text } : {}),
+    ...(attachmentIds ? { attachmentIds } : {}),
+    idempotencyKey,
+  };
   const response = await authorizedFetch(
     `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/${encodeURIComponent(opts.coworkerKey)}/threads/${encodeURIComponent(opts.threadId)}/messages`,
     opts,
@@ -491,13 +515,97 @@ export async function* streamMessage(
         accept: 'text/event-stream',
         'content-type': 'application/json',
       },
-      body: JSON.stringify({ text: opts.text, idempotencyKey }),
+      body: JSON.stringify(payload),
     },
   );
   if (!response.body) {
     throw new ApiError('EXTERNAL_AGENT_STREAM_ERROR', 503, null);
   }
   yield* parseCoworkerSseStream(response.body, opts.signal);
+}
+
+export async function uploadCoworkerAttachment(
+  opts: ClientRequestOptions & {
+    threadId: string;
+    file: File;
+  },
+): Promise<{ attachment: CoworkerAttachmentView; accepted: boolean }> {
+  const form = new FormData();
+  form.append('file', opts.file, opts.file.name || 'attachment');
+  const response = await authorizedFetch(
+    `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/gm/threads/${encodeURIComponent(opts.threadId)}/attachments`,
+    opts,
+    {
+      method: 'POST',
+      body: form,
+    },
+  );
+  const data = (await response.json()) as { attachment: CoworkerAttachmentView };
+  return { attachment: data.attachment, accepted: response.status === 202 };
+}
+
+export async function listCoworkerAttachments(
+  opts: ClientRequestOptions & {
+    threadId: string;
+  },
+): Promise<{ attachments: CoworkerAttachmentView[] }> {
+  const response = await authorizedFetch(
+    `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/gm/threads/${encodeURIComponent(opts.threadId)}/attachments`,
+    opts,
+  );
+  const raw = (await response.json().catch(() => null)) as { attachments?: unknown } | null;
+  return {
+    attachments: Array.isArray(raw?.attachments) ? (raw.attachments as CoworkerAttachmentView[]) : [],
+  };
+}
+
+export async function deleteCoworkerAttachment(
+  opts: ClientRequestOptions & {
+    threadId: string;
+    attachmentId: string;
+  },
+): Promise<void> {
+  await authorizedFetch(
+    `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/gm/threads/${encodeURIComponent(opts.threadId)}/attachments/${encodeURIComponent(opts.attachmentId)}`,
+    opts,
+    { method: 'DELETE' },
+  );
+}
+
+export async function dispatchCoworkerAttachment(
+  opts: ClientRequestOptions & {
+    threadId: string;
+    attachmentId: string;
+    target: CoworkerAttachmentWorkflowTarget;
+    targetParams?:
+      | {
+          partyId?: string | undefined;
+          dealId?: string | undefined;
+          legalEntityId?: string | undefined;
+          openingId?: string | undefined;
+        }
+      | undefined;
+  },
+): Promise<CoworkerAttachmentDispatchResult> {
+  const body: Record<string, unknown> = { target: opts.target };
+  if (opts.targetParams) {
+    const cleanedParams = Object.fromEntries(
+      Object.entries(opts.targetParams).filter(([, value]) => typeof value === 'string' && value.length > 0),
+    );
+    if (Object.keys(cleanedParams).length > 0) {
+      body['targetParams'] = cleanedParams;
+    }
+  }
+  const response = await authorizedFetch(
+    `/api/orgs/${encodeURIComponent(opts.orgId)}/coworkers/gm/threads/${encodeURIComponent(opts.threadId)}/attachments/${encodeURIComponent(opts.attachmentId)}/dispatch`,
+    opts,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  );
+  return (await response.json()) as CoworkerAttachmentDispatchResult;
 }
 
 export async function listEvents(
@@ -591,13 +699,15 @@ export function applyStreamEventToChatState(
       };
     case 'agent.message': {
       const existingIndex = state.messages.findIndex((m) => m.id === event.messageId);
+      const parsedUser = event.role === 'user' ? stripFramedAttachmentEnvelope(event.text) : null;
       const nextMessage: CoworkerChatMessage = {
         id: event.messageId,
         role: event.role,
-        text: event.text,
+        text: parsedUser ? parsedUser.displayText : event.text,
         ...(event.createdAt !== undefined ? { createdAt: event.createdAt } : {}),
         ...(event.runId !== undefined ? { runId: event.runId } : {}),
         tainted: event.role === 'coworker',
+        ...(parsedUser && parsedUser.attachments.length > 0 ? { attachments: parsedUser.attachments } : {}),
       };
       const messages =
         existingIndex >= 0

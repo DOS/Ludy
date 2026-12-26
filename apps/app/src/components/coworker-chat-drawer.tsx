@@ -5,14 +5,25 @@
 import { isImeComposing } from '../lib/ime.ts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useRef, useState, forwardRef, useImperativeHandle, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  forwardRef,
+  useImperativeHandle,
+  type FormEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER, type AiMeter as AiMeterData } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
-import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
@@ -21,25 +32,50 @@ import {
   createIdempotencyKey,
   createInitialChatState,
   createThread,
+  deleteCoworkerAttachment,
+  dispatchCoworkerAttachment,
   interruptRun,
+  listCoworkerAttachments,
   listCoworkers,
   listEvents,
   listThreads,
   replayEventsToChatState,
   resolveCoworkerChatStatus,
   streamMessage,
+  uploadCoworkerAttachment,
   type ChatCoworkerKey,
+  type CoworkerAttachmentView,
+  type CoworkerAttachmentWorkflowTarget,
   type CoworkerChatState,
   type CoworkerChatStatus,
   type CoworkerThreadView,
+  type MessageAttachmentPill,
 } from '../lib/coworker-chat.ts';
+import {
+  VY_ATTACHMENT_MAX_PER_TURN,
+  VY_ATTACHMENT_POLL_MAX_ATTEMPTS,
+  VY_ATTACHMENT_USER_TEXT_MAX_BYTES,
+  isSafePreviewImageMime,
+  nextAttachmentPollDelayMs,
+  utf8ByteLength,
+  validateVyAttachmentBatch,
+  type VyAttachmentValidationIssue,
+} from '../lib/coworker-chat-attachments.ts';
 import { ApiError } from '../lib/errors.ts';
 import { isKernelErrorCode } from '../lib/kernel-errors.ts';
+import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import type { VyBackgroundRunStatus } from '../lib/vy-floating-dock.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { SafeChatMarkdown } from './safe-chat-markdown.tsx';
 import { ErrorText } from './ui.tsx';
+import {
+  VyChatComposer,
+  VyMessageAttachments,
+  type PendingVyAttachment,
+  type VyAttachmentBridgeState,
+} from './vy-chat-attachments.tsx';
 
 function errorCodeOf(error: unknown): string | null {
   if (error instanceof ApiError) return error.code;
@@ -72,9 +108,46 @@ function formatBackgroundPromptLabel(text: string): string | null {
   return `${normalized.slice(0, BACKGROUND_PROMPT_MAX_CHARS - 1).trimEnd()}\u2026`;
 }
 
+function safeCreatePreviewUrl(file: File): string | null {
+  if (!isSafePreviewImageMime(file.type)) return null;
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return null;
+  try {
+    return URL.createObjectURL(file);
+  } catch {
+    return null;
+  }
+}
+
+function safeRevokePreviewUrl(url: string | null): void {
+  if (!url) return;
+  if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // Ignore revoke errors in synthetic DOM tests.
+  }
+}
+
+function viewToPendingAttachment(view: CoworkerAttachmentView): PendingVyAttachment {
+  return {
+    localId: `server-${view.id}`,
+    serverId: view.id,
+    filename: view.filename,
+    contentType: view.contentType,
+    sizeBytes: view.sizeBytes,
+    status: view.extractionStatus,
+    previewUrl: null,
+    suggestedWorkflows: view.suggestedWorkflows,
+    errorText: null,
+  };
+}
+
 export interface CoworkerChatPanelHandle {
-  submitMessage: (text: string) => void;
+  submitMessage: (text?: string) => void;
   interrupt: () => void;
+  attachFiles: (files: readonly File[]) => void;
+  removeAttachment: (localId: string) => void;
+  dispatchAttachment: (attachmentId: string, target: CoworkerAttachmentWorkflowTarget) => void;
 }
 
 export interface CoworkerChatStarterPrompt {
@@ -99,6 +172,7 @@ export interface CoworkerChatPanelProps {
   starterPrompts?: readonly CoworkerChatStarterPrompt[] | undefined;
   onReadyChange?: ((isReady: boolean) => void) | undefined;
   onStreamingChange?: ((isStreaming: boolean) => void) | undefined;
+  onAttachmentsStateChange?: ((state: VyAttachmentBridgeState) => void) | undefined;
   keepStreamAliveWhenClosed?: boolean | undefined;
   onBackgroundStatusChange?: ((status: VyBackgroundRunStatus) => void) | undefined;
 }
@@ -119,6 +193,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   hideComposer = false,
   onReadyChange,
   onStreamingChange,
+  onAttachmentsStateChange,
   keepStreamAliveWhenClosed = false,
   onBackgroundStatusChange,
 }, ref) {
@@ -130,6 +205,16 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const inputId = useId();
   const statusId = useId();
 
+  const modulesVersion = useModulesVersion();
+  const orgInstalledModules = useMemo<readonly string[]>(() => {
+    void modulesVersion;
+    try {
+      return installedModules();
+    } catch {
+      return [];
+    }
+  }, [modulesVersion]);
+
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [draftNewThread, setDraftNewThread] = useState(false);
   const [draftText, setDraftText] = useState('');
@@ -139,14 +224,50 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const [turnErrorCode, setTurnErrorCode] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [interruptedNotice, setInterruptedNotice] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<PendingVyAttachment[]>([]);
+  const [attachmentErrorText, setAttachmentErrorText] = useState<string | null>(null);
+  const [attachmentLiveAnnouncement, setAttachmentLiveAnnouncement] = useState('');
+  const [dispatchedTargets, setDispatchedTargets] = useState<Record<string, CoworkerAttachmentWorkflowTarget>>({});
+  const [dispatchingKey, setDispatchingKey] = useState<string | null>(null);
+
   const streamAbortRef = useRef<AbortController | null>(null);
+  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const previewUrlsRef = useRef<Map<string, string>>(new Map());
+  const creatingThreadPromiseRef = useRef<Promise<string> | null>(null);
+  const activeThreadIdRef = useRef<string | null>(null);
+  activeThreadIdRef.current = activeThreadId;
+  const pendingAttachmentsRef = useRef<PendingVyAttachment[]>([]);
+  pendingAttachmentsRef.current = pendingAttachments;
   const hydratedThreadRef = useRef<string | null>(null);
+  const hydratedAttachmentsThreadRef = useRef<string | null>(null);
   const scopeVersionRef = useRef(0);
   const prevInitialPromptRef = useRef<string | null>(null);
   const onBackgroundStatusChangeRef = useRef(onBackgroundStatusChange);
   onBackgroundStatusChangeRef.current = onBackgroundStatusChange;
+  const onAttachmentsStateChangeRef = useRef(onAttachmentsStateChange);
+  onAttachmentsStateChangeRef.current = onAttachmentsStateChange;
   const activeScopeRef = useRef({ orgId, coworkerKey: VY_COWORKER_KEY });
   activeScopeRef.current = { orgId, coworkerKey: VY_COWORKER_KEY };
+
+  const resetPendingAttachmentResources = useCallback(() => {
+    for (const controller of uploadControllersRef.current.values()) {
+      controller.abort();
+    }
+    uploadControllersRef.current.clear();
+    for (const url of previewUrlsRef.current.values()) {
+      safeRevokePreviewUrl(url);
+    }
+    previewUrlsRef.current.clear();
+    creatingThreadPromiseRef.current = null;
+  }, []);
+
+  const clearPendingAttachmentsState = useCallback(() => {
+    resetPendingAttachmentResources();
+    hydratedAttachmentsThreadRef.current = null;
+    setPendingAttachments([]);
+    setAttachmentErrorText(null);
+    setAttachmentLiveAnnouncement('');
+  }, [resetPendingAttachmentResources]);
 
   useEffect(() => {
     if (!initialPrompt) {
@@ -164,9 +285,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       scopeVersionRef.current += 1;
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
+      resetPendingAttachmentResources();
       onBackgroundStatusChangeRef.current?.({ running: false, label: null });
     };
-  }, []);
+  }, [resetPendingAttachmentResources]);
 
   useEffect(() => {
     if (!open) {
@@ -180,6 +302,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
       hydratedThreadRef.current = null;
+      clearPendingAttachmentsState();
       setIsStreaming(false);
       setActivePromptSnippet(null);
       setTurnErrorCode(null);
@@ -191,13 +314,16 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           : prev,
       );
     }
-  }, [open, keepStreamAliveWhenClosed]);
+  }, [open, keepStreamAliveWhenClosed, clearPendingAttachmentsState]);
 
   useEffect(() => {
     scopeVersionRef.current += 1;
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
+    clearPendingAttachmentsState();
+    setDispatchedTargets({});
+    setDispatchingKey(null);
     setIsStreaming(false);
     setActivePromptSnippet(null);
     setActiveThreadId(null);
@@ -208,7 +334,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     setActionError(null);
     setInterruptedNotice(false);
     onBackgroundStatusChangeRef.current?.({ running: false, label: null });
-  }, [orgId]);
+  }, [orgId, clearPendingAttachmentsState]);
 
   // Always query listCoworkers regardless of legacy aiMeter.aiOn so DOS Claw relayEnabled is discovered (#11002).
   const canQueryCoworkers = open && Boolean(orgId) && (!permissionsLoaded || canUseVy);
@@ -271,10 +397,33 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     retry: false,
   });
 
+  const attachmentsQuery = useQuery({
+    queryKey: ['coworker-chat', 'attachments', orgId, activeThreadId],
+    queryFn: ({ signal }) =>
+      listCoworkerAttachments({
+        orgId,
+        orgSlug: slug,
+        threadId: activeThreadId!,
+        signal,
+      }),
+    enabled: canLoadThreads && activeThreadId !== null && !isStreaming,
+    staleTime: 5_000,
+    retry: false,
+  });
+
+  const threadAttachmentsById = useMemo(() => {
+    const map = new Map<string, CoworkerAttachmentView>();
+    for (const att of attachmentsQuery.data?.attachments ?? []) {
+      map.set(att.id, att);
+    }
+    return map;
+  }, [attachmentsQuery.data]);
+
   useEffect(() => {
     if (isStreaming) return;
     if (activeThreadId === null) {
       hydratedThreadRef.current = null;
+      hydratedAttachmentsThreadRef.current = null;
       setChatState(createInitialChatState());
       return;
     }
@@ -283,6 +432,82 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       setChatState(replayEventsToChatState(eventsQuery.data.events));
     }
   }, [activeThreadId, eventsQuery.isSuccess, eventsQuery.data, isStreaming]);
+
+  useEffect(() => {
+    if (isStreaming || activeThreadId === null || !attachmentsQuery.isSuccess) return;
+    if (hydratedAttachmentsThreadRef.current === activeThreadId) return;
+    hydratedAttachmentsThreadRef.current = activeThreadId;
+    const unattached = attachmentsQuery.data.attachments
+      .filter((att) => att.attachedMessageId === null)
+      .slice(0, VY_ATTACHMENT_MAX_PER_TURN);
+    if (unattached.length === 0) return;
+    setPendingAttachments((prev) => {
+      const existingServerIds = new Set(prev.map((item) => item.serverId).filter(Boolean));
+      const additions = unattached
+        .filter((att) => !existingServerIds.has(att.id))
+        .map(viewToPendingAttachment);
+      if (additions.length === 0) return prev;
+      return [...prev, ...additions].slice(0, VY_ATTACHMENT_MAX_PER_TURN);
+    });
+  }, [activeThreadId, attachmentsQuery.isSuccess, attachmentsQuery.data, isStreaming]);
+
+  // Bounded backoff poll when split API/worker topology returns 202 (extractionStatus === 'pending').
+  const hasExtractingAttachment = pendingAttachments.some((item) => item.status === 'pending' && item.serverId !== null);
+  useEffect(() => {
+    if (!hasExtractingAttachment || !activeThreadId || !open) return;
+    let cancelled = false;
+    let attempt = 0;
+    let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+    const pollScopeVersion = scopeVersionRef.current;
+
+    const tick = async () => {
+      if (cancelled || scopeVersionRef.current !== pollScopeVersion) return;
+      attempt += 1;
+      try {
+        const res = await listCoworkerAttachments({
+          orgId,
+          orgSlug: slug,
+          threadId: activeThreadId,
+        });
+        if (cancelled || scopeVersionRef.current !== pollScopeVersion) return;
+        const byId = new Map(res.attachments.map((att) => [att.id, att]));
+        let stillPending = false;
+        setPendingAttachments((prev) =>
+          prev.map((item) => {
+            if (!item.serverId || item.status !== 'pending') return item;
+            const latest = byId.get(item.serverId);
+            if (!latest) return item;
+            if (latest.extractionStatus === 'pending') {
+              stillPending = true;
+              return item;
+            }
+            return {
+              ...item,
+              status: latest.extractionStatus,
+              suggestedWorkflows: latest.suggestedWorkflows,
+              errorText:
+                latest.extractionStatus === 'failed'
+                  ? errorMessage(new ApiError('ATTACHMENT_INVALID', 422, null))
+                  : null,
+            };
+          }),
+        );
+        if (stillPending && attempt < VY_ATTACHMENT_POLL_MAX_ATTEMPTS) {
+          timer = globalThis.setTimeout(() => void tick(), nextAttachmentPollDelayMs(attempt));
+        }
+      } catch {
+        if (!cancelled && attempt < VY_ATTACHMENT_POLL_MAX_ATTEMPTS) {
+          timer = globalThis.setTimeout(() => void tick(), nextAttachmentPollDelayMs(attempt));
+        }
+      }
+    };
+
+    timer = globalThis.setTimeout(() => void tick(), nextAttachmentPollDelayMs(0));
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) globalThis.clearTimeout(timer);
+    };
+  }, [hasExtractingAttachment, activeThreadId, open, orgId, slug]);
 
   useEffect(() => {
     if (!open || status !== 'ready' || coworkersQuery.data?.enabled !== true) return;
@@ -366,6 +591,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
+    clearPendingAttachmentsState();
     setIsStreaming(false);
     setActivePromptSnippet(null);
     setDraftNewThread(false);
@@ -381,6 +607,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
+    clearPendingAttachmentsState();
     setIsStreaming(false);
     setActivePromptSnippet(null);
     setDraftNewThread(true);
@@ -391,6 +618,288 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     setInterruptedNotice(false);
     textareaRef.current?.focus({ preventScroll: true });
   };
+
+  const formatValidationIssue = useCallback(
+    (issue: VyAttachmentValidationIssue): string => {
+      switch (issue.code) {
+        case 'empty':
+          return t('attachments.emptyFile', { name: issue.filename });
+        case 'unsupportedType':
+          return t('attachments.unsupportedType', { name: issue.filename });
+        case 'tooLarge':
+          return t('attachments.tooLarge', { name: issue.filename, maxMb: String(issue.maxMb) });
+        case 'maxCount':
+          return t('attachments.maxCountReached', { max: String(issue.maxCount) });
+      }
+    },
+    [t],
+  );
+
+  const ensureThreadForAttachment = useCallback(
+    async (initialTitle: string, scopeVersion: number, signal: AbortSignal): Promise<string> => {
+      if (activeThreadIdRef.current) return activeThreadIdRef.current;
+      if (creatingThreadPromiseRef.current) return creatingThreadPromiseRef.current;
+      const promise = createThreadMutation
+        .mutateAsync({
+          title: initialTitle.slice(0, 80),
+          orgId,
+          coworkerKey: VY_COWORKER_KEY,
+          signal,
+          scopeVersion,
+        })
+        .then((created) => {
+          activeThreadIdRef.current = created.thread.id;
+          return created.thread.id;
+        })
+        .finally(() => {
+          if (creatingThreadPromiseRef.current === promise) {
+            creatingThreadPromiseRef.current = null;
+          }
+        });
+      creatingThreadPromiseRef.current = promise;
+      return promise;
+    },
+    [createThreadMutation, orgId],
+  );
+
+  const handleAttachFiles = useCallback(
+    async (files: readonly File[]) => {
+      if (files.length === 0 || isStreaming || status !== 'ready' || coworkersQuery.data?.enabled !== true) return;
+      const currentCount = pendingAttachmentsRef.current.length;
+      const { accepted, issues } = validateVyAttachmentBatch(files, currentCount, VY_ATTACHMENT_MAX_PER_TURN);
+      if (issues.length > 0) {
+        const msg = formatValidationIssue(issues[0]!);
+        setAttachmentErrorText(msg);
+        setAttachmentLiveAnnouncement(msg);
+      } else {
+        setAttachmentErrorText(null);
+      }
+      if (accepted.length === 0) return;
+
+      const uploadScopeVersion = scopeVersionRef.current;
+      const uploadOrgId = orgId;
+      const pendingItems: Array<{ localId: string; file: File; controller: AbortController }> = accepted.map((file) => {
+        const localId = `att-${createIdempotencyKey()}`;
+        const previewUrl = safeCreatePreviewUrl(file);
+        if (previewUrl) previewUrlsRef.current.set(localId, previewUrl);
+        const controller = new AbortController();
+        uploadControllersRef.current.set(localId, controller);
+        return { localId, file, controller };
+      });
+
+      setPendingAttachments((prev) => [
+        ...prev,
+        ...pendingItems.map(({ localId, file }) => ({
+          localId,
+          serverId: null,
+          filename: (file.name || '').trim() || 'attachment',
+          contentType: file.type || 'application/octet-stream',
+          sizeBytes: file.size,
+          status: 'uploading' as const,
+          previewUrl: previewUrlsRef.current.get(localId) ?? null,
+          suggestedWorkflows: [],
+          errorText: null,
+        })),
+      ]);
+
+      let threadId: string;
+      const threadController = new AbortController();
+      const threadControllerKey = `thread-${createIdempotencyKey()}`;
+      uploadControllersRef.current.set(threadControllerKey, threadController);
+      try {
+        threadId = await ensureThreadForAttachment(
+          pendingItems[0]!.file.name || 'attachment',
+          uploadScopeVersion,
+          threadController.signal,
+        );
+      } catch (err) {
+        if (isAbortError(err) || scopeVersionRef.current !== uploadScopeVersion) return;
+        const msg = errorMessage(err);
+        const code = errorCodeOf(err);
+        if (code && PROMOTABLE_STATUS_CODES.has(code)) {
+          setTurnErrorCode(code);
+        } else {
+          setAttachmentErrorText(msg);
+          setAttachmentLiveAnnouncement(msg);
+        }
+        const failedIds = new Set(pendingItems.map((item) => item.localId));
+        for (const item of pendingItems) {
+          uploadControllersRef.current.delete(item.localId);
+          safeRevokePreviewUrl(previewUrlsRef.current.get(item.localId) ?? null);
+          previewUrlsRef.current.delete(item.localId);
+        }
+        setPendingAttachments((prev) => prev.filter((item) => !failedIds.has(item.localId)));
+        return;
+      } finally {
+        uploadControllersRef.current.delete(threadControllerKey);
+      }
+
+      if (scopeVersionRef.current !== uploadScopeVersion || activeScopeRef.current.orgId !== uploadOrgId) return;
+
+      await Promise.all(
+        pendingItems.map(async ({ localId, file, controller }) => {
+          if (controller.signal.aborted) {
+            uploadControllersRef.current.delete(localId);
+            return;
+          }
+          try {
+            const { attachment } = await uploadCoworkerAttachment({
+              orgId: uploadOrgId,
+              orgSlug: slug,
+              threadId,
+              file,
+              signal: controller.signal,
+            });
+            if (
+              controller.signal.aborted ||
+              scopeVersionRef.current !== uploadScopeVersion ||
+              activeScopeRef.current.orgId !== uploadOrgId
+            ) {
+              return;
+            }
+            setPendingAttachments((prev) =>
+              prev.map((item) =>
+                item.localId === localId
+                  ? {
+                      ...item,
+                      serverId: attachment.id,
+                      filename: attachment.filename,
+                      contentType: attachment.contentType,
+                      sizeBytes: attachment.sizeBytes,
+                      status: attachment.extractionStatus,
+                      suggestedWorkflows: attachment.suggestedWorkflows,
+                      errorText: null,
+                    }
+                  : item,
+              ),
+            );
+            setAttachmentLiveAnnouncement(t('attachments.announceUploaded', { name: attachment.filename }));
+            void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', uploadOrgId, threadId] });
+          } catch (err) {
+            if (
+              isAbortError(err) ||
+              controller.signal.aborted ||
+              scopeVersionRef.current !== uploadScopeVersion ||
+              activeScopeRef.current.orgId !== uploadOrgId
+            ) {
+              return;
+            }
+            const code = errorCodeOf(err);
+            const msg = errorMessage(err);
+            if (code && PROMOTABLE_STATUS_CODES.has(code)) {
+              setTurnErrorCode(code);
+              setPendingAttachments((prev) => prev.filter((item) => item.localId !== localId));
+              return;
+            }
+            setAttachmentErrorText(msg);
+            setAttachmentLiveAnnouncement(msg);
+            setPendingAttachments((prev) =>
+              prev.map((item) =>
+                item.localId === localId
+                  ? {
+                      ...item,
+                      status: 'failed',
+                      errorText: msg,
+                    }
+                  : item,
+              ),
+            );
+          } finally {
+            uploadControllersRef.current.delete(localId);
+          }
+        }),
+      );
+    },
+    [
+      isStreaming,
+      status,
+      coworkersQuery.data?.enabled,
+      formatValidationIssue,
+      orgId,
+      ensureThreadForAttachment,
+      slug,
+      t,
+      queryClient,
+    ],
+  );
+
+  const handleRemoveAttachment = useCallback(
+    async (localId: string) => {
+      const target = pendingAttachmentsRef.current.find((item) => item.localId === localId);
+      if (!target) return;
+      const inFlight = uploadControllersRef.current.get(localId);
+      if (inFlight) {
+        inFlight.abort();
+        uploadControllersRef.current.delete(localId);
+      }
+      const previewUrl = previewUrlsRef.current.get(localId) ?? null;
+      if (previewUrl) {
+        safeRevokePreviewUrl(previewUrl);
+        previewUrlsRef.current.delete(localId);
+      }
+      setPendingAttachments((prev) => prev.filter((item) => item.localId !== localId));
+      setAttachmentErrorText(null);
+      setAttachmentLiveAnnouncement(t('attachments.announceRemoved', { name: target.filename }));
+
+      const threadId = activeThreadIdRef.current;
+      if (target.serverId && threadId) {
+        try {
+          await deleteCoworkerAttachment({
+            orgId,
+            orgSlug: slug,
+            threadId,
+            attachmentId: target.serverId,
+          });
+          void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', orgId, threadId] });
+        } catch (err) {
+          if (!isAbortError(err)) {
+            setAttachmentErrorText(errorMessage(err));
+          }
+        }
+      }
+    },
+    [orgId, slug, t, queryClient],
+  );
+
+  const handleDispatchAttachment = useCallback(
+    async (attachmentId: string, target: CoworkerAttachmentWorkflowTarget) => {
+      const threadId = activeThreadIdRef.current;
+      if (!threadId) return;
+      const key = `${attachmentId}:${target}`;
+      setDispatchingKey(key);
+      setAttachmentErrorText(null);
+      try {
+        await dispatchCoworkerAttachment({
+          orgId,
+          orgSlug: slug,
+          threadId,
+          attachmentId,
+          target,
+        });
+        setDispatchedTargets((prev) => ({ ...prev, [attachmentId]: target }));
+        const targetLabel = t(`attachments.workflowTargets.${target}`);
+        const matching =
+          pendingAttachmentsRef.current.find((item) => item.serverId === attachmentId)?.filename ??
+          threadAttachmentsById.get(attachmentId)?.filename ??
+          '';
+        const notice = t('attachments.announceDispatchSuccess', {
+          name: matching || targetLabel,
+          target: targetLabel,
+        });
+        setAttachmentLiveAnnouncement(notice);
+        toast(notice, 'success');
+      } catch (err) {
+        if (!isAbortError(err)) {
+          const msg = errorMessage(err);
+          setAttachmentErrorText(msg);
+          setAttachmentLiveAnnouncement(msg);
+        }
+      } finally {
+        setDispatchingKey((prev) => (prev === key ? null : prev));
+      }
+    },
+    [orgId, slug, t, threadAttachmentsById],
+  );
 
   const handleInterrupt = async () => {
     const threadId = activeThreadId;
@@ -418,13 +927,58 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
   const submitMessage = async (overrideText?: string) => {
     const trimmed = (overrideText ?? draftText).trim();
-    if (!trimmed || isStreaming || status !== 'ready' || coworkersQuery.data?.enabled !== true) return;
+    const currentPending = pendingAttachmentsRef.current;
+    const hasBusyAttachments = currentPending.some((item) => item.status === 'uploading' || item.status === 'pending');
+    if (hasBusyAttachments) {
+      const waitMsg = t('attachments.waitForExtract');
+      setAttachmentErrorText(waitMsg);
+      setAttachmentLiveAnnouncement(waitMsg);
+      return;
+    }
+    const readyAttachments = currentPending.filter(
+      (item): item is PendingVyAttachment & { serverId: string } =>
+        item.serverId !== null && (item.status === 'ready' || item.status === 'image_no_text'),
+    );
+    const attachmentIds = readyAttachments.map((item) => item.serverId);
+
+    if ((trimmed === '' && attachmentIds.length === 0) || isStreaming || status !== 'ready' || coworkersQuery.data?.enabled !== true) {
+      return;
+    }
+    if (attachmentIds.length > 0 && utf8ByteLength(trimmed) > VY_ATTACHMENT_USER_TEXT_MAX_BYTES) {
+      const msg = t('attachments.textTooLongWithAttachments');
+      setAttachmentErrorText(msg);
+      setAttachmentLiveAnnouncement(msg);
+      return;
+    }
+
+    const sentPills: MessageAttachmentPill[] = readyAttachments.map((item) => ({
+      id: item.serverId,
+      filename: item.filename,
+      contentType: item.contentType,
+      sizeBytes: item.sizeBytes,
+      extractionStatus: item.status === 'image_no_text' ? 'image_no_text' : 'ready',
+      suggestedWorkflows: item.suggestedWorkflows,
+    }));
+
     if (!overrideText) setDraftText('');
     setActionError(null);
+    setAttachmentErrorText(null);
     setTurnErrorCode(null);
     setInterruptedNotice(false);
-    setActivePromptSnippet(formatBackgroundPromptLabel(trimmed));
+    setActivePromptSnippet(formatBackgroundPromptLabel(trimmed || sentPills[0]?.filename || ''));
     setIsStreaming(true);
+
+    if (attachmentIds.length > 0) {
+      for (const item of readyAttachments) {
+        const previewUrl = previewUrlsRef.current.get(item.localId) ?? null;
+        if (previewUrl) {
+          safeRevokePreviewUrl(previewUrl);
+          previewUrlsRef.current.delete(item.localId);
+        }
+      }
+      const sentLocalIds = new Set(readyAttachments.map((item) => item.localId));
+      setPendingAttachments((prev) => prev.filter((item) => !sentLocalIds.has(item.localId)));
+    }
 
     const controller = new AbortController();
     streamAbortRef.current = controller;
@@ -433,10 +987,10 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     const submitCoworkerKey = VY_COWORKER_KEY;
 
     try {
-      let threadId = activeThreadId;
+      let threadId = activeThreadIdRef.current;
       if (!threadId) {
         const created = await createThreadMutation.mutateAsync({
-          title: trimmed.slice(0, 80),
+          title: (trimmed || sentPills[0]?.filename || '').slice(0, 80),
           orgId: submitOrgId,
           coworkerKey: submitCoworkerKey,
           signal: controller.signal,
@@ -458,6 +1012,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             role: 'user',
             text: trimmed,
             tainted: false,
+            ...(sentPills.length > 0 ? { attachments: sentPills } : {}),
           },
         ],
       }));
@@ -468,6 +1023,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         coworkerKey: submitCoworkerKey,
         threadId,
         text: trimmed,
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         signal: controller.signal,
       })) {
         if (controller.signal.aborted || scopeVersionRef.current !== submitScopeVersion) break;
@@ -479,6 +1035,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
       if (!controller.signal.aborted && scopeVersionRef.current === submitScopeVersion) {
         void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'threads', submitOrgId, submitCoworkerKey] });
+        if (attachmentIds.length > 0) {
+          void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', submitOrgId, threadId] });
+        }
       }
     } catch (err) {
       if (!isAbortError(err) && !controller.signal.aborted && scopeVersionRef.current === submitScopeVersion) {
@@ -498,12 +1057,20 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     }
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const handleSubmit = (event?: FormEvent<HTMLFormElement>) => {
+    event?.preventDefault();
     void submitMessage();
   };
 
   const isReady = status === 'ready' && coworkersQuery.data?.enabled === true;
+  const hasBusyAttachments = pendingAttachments.some((item) => item.status === 'uploading' || item.status === 'pending');
+  const hasReadyAttachments = pendingAttachments.some(
+    (item) => item.serverId !== null && (item.status === 'ready' || item.status === 'image_no_text'),
+  );
+  const canSendComposer =
+    !createThreadMutation.isPending &&
+    !hasBusyAttachments &&
+    (draftText.trim() !== '' || hasReadyAttachments);
 
   useEffect(() => {
     onReadyChange?.(isReady);
@@ -520,10 +1087,36 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     });
   }, [isStreaming, activePromptSnippet]);
 
-  useImperativeHandle(ref, () => ({
-    submitMessage,
-    interrupt: () => void handleInterrupt(),
-  }), [submitMessage, handleInterrupt]);
+  useEffect(() => {
+    onAttachmentsStateChangeRef.current?.({
+      pending: pendingAttachments,
+      errorText: attachmentErrorText,
+      liveAnnouncement: attachmentLiveAnnouncement,
+      dispatchedTargets,
+      dispatchingKey,
+      installedModules: orgInstalledModules,
+    });
+  }, [
+    pendingAttachments,
+    attachmentErrorText,
+    attachmentLiveAnnouncement,
+    dispatchedTargets,
+    dispatchingKey,
+    orgInstalledModules,
+  ]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      submitMessage: (text?: string) => void submitMessage(text),
+      interrupt: () => void handleInterrupt(),
+      attachFiles: (files: readonly File[]) => void handleAttachFiles(files),
+      removeAttachment: (localId: string) => void handleRemoveAttachment(localId),
+      dispatchAttachment: (attachmentId: string, target: CoworkerAttachmentWorkflowTarget) =>
+        void handleDispatchAttachment(attachmentId, target),
+    }),
+    [submitMessage, handleInterrupt, handleAttachFiles, handleRemoveAttachment, handleDispatchAttachment],
+  );
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229 && !event.shiftKey && !isImeComposing(event)) {
@@ -732,17 +1325,43 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               )
             ) : (
               <>
-                {chatState.messages.map((message) =>
-                  message.role === 'user' ? (
-                    <div
-                      key={message.id}
-                      data-testid="coworker-message-user"
-                      className="ml-auto max-w-[85%] rounded-xl bg-primary px-3 py-2 text-sm text-primary-foreground"
-                    >
-                      <p className="sr-only">{t('youLabel')}</p>
-                      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</p>
-                    </div>
-                  ) : (
+                {chatState.messages.map((message) => {
+                  if (message.role === 'user') {
+                    const enrichedPills: MessageAttachmentPill[] = (message.attachments ?? []).map((pill) => {
+                      const persisted = threadAttachmentsById.get(pill.id);
+                      if (!persisted) return pill;
+                      return {
+                        ...pill,
+                        sizeBytes: persisted.sizeBytes,
+                        extractionStatus: persisted.extractionStatus,
+                        suggestedWorkflows: persisted.suggestedWorkflows,
+                      };
+                    });
+                    return (
+                      <div
+                        key={message.id}
+                        data-testid="coworker-message-user"
+                        className="ml-auto max-w-[85%] rounded-xl bg-primary px-3 py-2 text-sm text-primary-foreground"
+                      >
+                        <p className="sr-only">{t('youLabel')}</p>
+                        {message.text ? (
+                          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</p>
+                        ) : enrichedPills.length > 0 ? (
+                          <p className="text-xs opacity-90">{t('attachments.sentWithoutText')}</p>
+                        ) : null}
+                        <VyMessageAttachments
+                          attachments={enrichedPills}
+                          slug={slug}
+                          installedModules={orgInstalledModules}
+                          dispatchedTargets={dispatchedTargets}
+                          dispatchingKey={dispatchingKey}
+                          onDispatch={(attachmentId, target) => void handleDispatchAttachment(attachmentId, target)}
+                          onNavigate={onClose}
+                        />
+                      </div>
+                    );
+                  }
+                  return (
                     <ProposalSurface
                       key={message.id}
                       proposed={message.tainted}
@@ -762,8 +1381,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
                         <SafeChatMarkdown text={message.text} />
                       )}
                     </ProposalSurface>
-                  ),
-                )}
+                  );
+                })}
                 {(isStreaming || chatState.streamingText !== '') && (
                   <ProposalSurface proposed className="space-y-1.5 p-3" data-testid="coworker-chat-streaming">
                     <div className="flex items-center justify-between gap-2">
@@ -808,60 +1427,41 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           )}
 
           {!hideComposer && (
-          <>
-          <form
-            onSubmit={handleSubmit}
-            className={cn(
-              'space-y-2',
-              isWorkspace && 'shrink-0 rounded-2xl border border-border bg-card p-3 shadow-xs',
-            )}
-            data-testid="coworker-chat-form"
-          >
-            <label htmlFor={inputId} className="sr-only">
-              {t('inputLabel', { name: selectedName })}
-            </label>
-            <Textarea
-              ref={textareaRef}
-              id={inputId}
+            <VyChatComposer
+              inputId={inputId}
+              textareaRef={textareaRef}
               value={draftText}
-              onChange={(event) => setDraftText(event.target.value)}
+              onChange={setDraftText}
               onKeyDown={handleComposerKeyDown}
+              onSubmit={handleSubmit}
+              onInterrupt={() => void handleInterrupt()}
               placeholder={t('inputPlaceholder', { name: selectedName })}
-              disabled={isStreaming}
+              inputLabel={t('inputLabel', { name: selectedName })}
+              selectedName={selectedName}
+              slug={slug}
               rows={isWorkspace ? 3 : 2}
-              data-testid="coworker-chat-input"
-              className={cn('resize-none', isWorkspace ? 'min-h-20' : 'min-h-16')}
+              isWorkspace={isWorkspace}
+              isStreaming={isStreaming}
+              isSubmitting={createThreadMutation.isPending}
+              isInterrupting={interruptMutation.isPending}
+              canSend={canSendComposer}
+              attachmentsEnabled={isReady}
+              attachments={pendingAttachments}
+              attachmentErrorText={attachmentErrorText}
+              liveAnnouncement={attachmentLiveAnnouncement}
+              installedModules={orgInstalledModules}
+              dispatchedTargets={dispatchedTargets}
+              dispatchingKey={dispatchingKey}
+              onAttachFiles={(files) => void handleAttachFiles(files)}
+              onRemoveAttachment={(localId) => void handleRemoveAttachment(localId)}
+              onDispatchAttachment={(attachmentId, target) => void handleDispatchAttachment(attachmentId, target)}
+              onNavigate={onClose}
+              sendLabel={t('send')}
+              sendingLabel={t('sending')}
+              interruptLabel={t('interrupt')}
+              interruptingLabel={t('interrupting')}
             />
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {isStreaming ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void handleInterrupt()}
-                  loading={interruptMutation.isPending}
-                  data-testid="coworker-chat-interrupt"
-                  className={cn('max-md:min-w-11', PHONE_TARGET)}
-                >
-                  {interruptMutation.isPending ? t('interrupting') : t('interrupt')}
-                </Button>
-              ) : (
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={draftText.trim() === '' || createThreadMutation.isPending}
-                  loading={createThreadMutation.isPending}
-                  data-testid="coworker-chat-send"
-                  className={cn('max-md:min-w-11', PHONE_TARGET)}
-                >
-                  {createThreadMutation.isPending ? t('sending') : t('send')}
-                </Button>
-              )}
-            </div>
-          </form>
-
-          </>
-        )}
+          )}
 
         {/* ADR-0018 compact AI disclaimer & human approval Inbox link */}
           <p
