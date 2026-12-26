@@ -1351,7 +1351,7 @@ SELECT ludy_jobs.create_queue('crm-rep-mailbox-extract', '{"policy":"stately","d
 -- ============================================================================
 -- 7. Restate ludy_kernel.org_purge(integer) verbatim adding the 4 rep_mailbox tables
 -- ============================================================================
--- migration-lint: cross-module #13111 org_purge restates the full cross-module table list from 20270610110000_ludy_email_customer_journeys.sql verbatim, adding ludy_crm.rep_mailbox_proposal, ludy_crm.rep_mailbox_message, ludy_crm.rep_mailbox_credential, and ludy_crm.rep_mailbox_connection ahead of ludy_crm.rep_style_profile
+-- migration-lint: cross-module #13111 org_purge restates the full cross-module table list from 20270610130000_ludy_projects_rfi_submittals.sql verbatim, adding ludy_crm.rep_mailbox_proposal, ludy_crm.rep_mailbox_message, ludy_crm.rep_mailbox_credential, and ludy_crm.rep_mailbox_connection ahead of ludy_crm.rep_style_profile
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
