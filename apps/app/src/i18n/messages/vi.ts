@@ -4474,7 +4474,7 @@ export const vi = {
     or: 'hoặc',
     continueWith: 'Tiếp tục với {provider}',
     continueHosted: 'Tiếp tục với nhà cung cấp đăng nhập của bạn',
-    oauthSignupNote: '{brand} dùng tài khoản {provider} để đăng ký và đăng nhập. Nếu bạn chưa có tài khoản {provider}, hãy chọn tạo tài khoản mới ở bước tiếp theo.',
+    oauthSignupNote: '{brand} dùng tài khoản {provider} để đăng ký và đăng nhập. Chưa có tài khoản thì chọn đăng ký ở bước tiếp theo.',
     oauthSignupNoteGeneric: '{brand} dùng nhà cung cấp đăng nhập để tạo và xác thực tài khoản ở bước tiếp theo.',
     emailRequired: 'Hãy nhập email.',
     emailInvalid: 'Email chưa đúng định dạng, ví dụ ten@congty.vn.',
