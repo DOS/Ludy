@@ -572,6 +572,105 @@ suite(
       expect(cleanSource.deterministicRecommendations).toEqual([]);
       expect(cleanSource.verifiedCategories).toEqual([]);
 
+      // Older in_review revision left behind a newer approved IFC:
+      // must warn that REV-B predates current IFC REV-C (NEVER call REV-B newer/ahead of REV-C or critical)
+      const { projectId: outdatedReviewProjectId } = await exec<{ projectId: string }>(
+        orgId,
+        owner.userId,
+        'projects.project.create',
+        { name: 'Dự án Chờ Duyệt Cũ Hơn IFC', visibility: 'org' },
+      );
+      const outdatedDrawing = await exec<ProjectDrawingMutateResult>(
+        orgId,
+        owner.userId,
+        'projects.drawing.create',
+        {
+          projectId: outdatedReviewProjectId,
+          drawingNumber: 'S-202',
+          title: 'Chi tiết dầm tầng 2',
+          discipline: 'structural',
+          portalVisible: false,
+        },
+      );
+      const olderReviewRevId = randomUUID();
+      await exec(orgId, owner.userId, 'projects.drawing_revision.create', {
+        projectId: outdatedReviewProjectId,
+        drawingId: outdatedDrawing.drawing.id,
+        revisionId: olderReviewRevId,
+        revisionCode: 'REV-B',
+        status: 'in_review',
+        storageKey: `projects/${orgId}/${olderReviewRevId}`,
+        filename: 's-202-rev-b.pdf',
+        mimeType: 'application/pdf',
+        byteSize: 1024,
+        sha256: sha256Of('s-202-rev-b'),
+      });
+      await withAdmin(async (c) => {
+        await c.query(
+          `UPDATE ludy_projects.project_drawing_revisions
+           SET created_at = NOW() - INTERVAL '10 days'
+           WHERE org_id = $1 AND id = $2`,
+          [orgId, olderReviewRevId],
+        );
+      });
+      const newerIfcRevId = randomUUID();
+      await exec(orgId, owner.userId, 'projects.drawing_revision.create', {
+        projectId: outdatedReviewProjectId,
+        drawingId: outdatedDrawing.drawing.id,
+        revisionId: newerIfcRevId,
+        revisionCode: 'REV-C',
+        status: 'in_review',
+        storageKey: `projects/${orgId}/${newerIfcRevId}`,
+        filename: 's-202-rev-c.pdf',
+        mimeType: 'application/pdf',
+        byteSize: 1024,
+        sha256: sha256Of('s-202-rev-c'),
+      });
+      await exec(orgId, owner.userId, 'projects.drawing_revision.approve_ifc', {
+        projectId: outdatedReviewProjectId,
+        drawingId: outdatedDrawing.drawing.id,
+        revisionId: newerIfcRevId,
+      });
+
+      const outdatedEn = await query<ProjectDrawingAdvisorSource>(
+        orgId,
+        owner.userId,
+        'projects.drawing_advisor.source',
+        { projectId: outdatedReviewProjectId, locale: 'en' },
+      );
+      expect(outdatedEn.verdict).toBe('attention');
+      expect(outdatedEn.drawings[0]?.inReviewAfterIfcCount).toBe(0);
+      expect(outdatedEn.drawings[0]?.inReviewBeforeIfcCount).toBe(1);
+      const outdatedFindingEn = outdatedEn.deterministicFindings.find(
+        (f) => f.category === 'pending_review_revision',
+      );
+      expect(outdatedFindingEn?.severity).toBe('warn');
+      expect(outdatedFindingEn?.revisionCode).toBe('REV-B');
+      expect(outdatedFindingEn?.title).toContain('predate IFC REV-C');
+      expect(outdatedFindingEn?.detail).not.toContain('ahead of current IFC');
+      expect(outdatedFindingEn?.detail).toContain('Do not approve an outdated sheet');
+      expect(outdatedEn.deterministicRecommendations[0]?.actionHint).toContain(
+        'predate current IFC REV-C',
+      );
+      expect(outdatedEn.deterministicRecommendations[0]?.actionHint).toContain(
+        'instead of approving',
+      );
+
+      const outdatedVi = await query<ProjectDrawingAdvisorSource>(
+        orgId,
+        owner.userId,
+        'projects.drawing_advisor.source',
+        { projectId: outdatedReviewProjectId, locale: 'vi' },
+      );
+      const outdatedFindingVi = outdatedVi.deterministicFindings.find(
+        (f) => f.category === 'pending_review_revision',
+      );
+      expect(outdatedFindingVi?.title).toContain('cũ hơn IFC REV-C');
+      expect(outdatedFindingVi?.detail).not.toContain('mới hơn bản IFC hiện hành');
+      expect(outdatedVi.deterministicRecommendations[0]?.actionHint).toContain(
+        'thay vì duyệt đè bản IFC mới',
+      );
+
       // Strict zero-mutation verification on d1 (still portalVisible=true, still missing IFC, rev1 still in_review)
       const dbState = await withAdmin(async (c) => {
         const drw = await c.query<{ portal_visible: boolean; status: string }>(

@@ -204,6 +204,10 @@ export interface ProjectDrawingAdvisorDrawingSource {
   pendingInReviewCount: number;
   stalePendingCount: number;
   oldestPendingAgeDays: number;
+  oldestInReviewAgeDays: number;
+  oldestDraftAgeDays: number;
+  inReviewAfterIfcCount: number;
+  inReviewBeforeIfcCount: number;
   currentIfcCode: string | null;
   currentIfcApprovedDate: string | null;
   latestRevisionId: string | null;
@@ -256,6 +260,8 @@ interface RawDrawingAdvisorRow {
   oldest_draft_id: string | null;
   oldest_draft_code: string | null;
   oldest_draft_created_at: Date | string | null;
+  in_review_after_ifc_count: number;
+  in_review_before_ifc_count: number;
   current_ifc_code: string | null;
   current_ifc_approved_at: Date | string | null;
   current_ifc_approved_by: string | null;
@@ -480,14 +486,34 @@ function buildDeterministicRecommendations(args: {
           ? `Open ${d.drawingNumber} (${d.title}): ${d.revisionCount > 0 ? `${d.revisionCount} revision(s) uploaded but none approved as IFC.` : 'no revisions uploaded yet.'} Upload or verify the final sheet and approve IFC manually.`
           : `Mở bản vẽ ${d.drawingNumber} (${d.title}): ${d.revisionCount > 0 ? `đã có ${d.revisionCount} phiên bản nhưng chưa chốt IFC.` : 'chưa có tệp phiên bản nào.'} Hãy tải hoặc rà soát tệp cuối cùng để duyệt IFC thủ công.`;
     } else if (group.categories.has('pending_review_revision')) {
-      title =
-        locale === 'en'
-          ? `[${d.drawingNumber}] Complete pending revision review`
-          : `[${d.drawingNumber}] Hoàn tất duyệt phiên bản chờ phê duyệt`;
-      actionHint =
-        locale === 'en'
-          ? `Open ${d.drawingNumber} (${d.title}): ${d.pendingInReviewCount} revision(s) are waiting in review${d.currentIfcCode ? ` while current IFC is ${d.currentIfcCode}` : ''}. Compare changes and approve or supersede manually.`
-          : `Mở bản vẽ ${d.drawingNumber} (${d.title}): có ${d.pendingInReviewCount} phiên bản đang chờ duyệt${d.currentIfcCode ? ` trong khi IFC hiện hành là ${d.currentIfcCode}` : ''}. Hãy đối chiếu thay đổi rồi tự duyệt IFC hoặc thay thế.`;
+      if (d.currentIfcCode !== null && d.inReviewAfterIfcCount === 0) {
+        title =
+          locale === 'en'
+            ? `[${d.drawingNumber}] Clean up outdated in-review revision(s)`
+            : `[${d.drawingNumber}] Dọn dẹp phiên bản chờ duyệt cũ hơn IFC`;
+        actionHint =
+          locale === 'en'
+            ? `Open ${d.drawingNumber} (${d.title}): ${d.pendingInReviewCount} in-review revision(s) predate current IFC ${d.currentIfcCode}. Confirm they are obsolete and supersede or remove them instead of approving.`
+            : `Mở bản vẽ ${d.drawingNumber} (${d.title}): có ${d.pendingInReviewCount} phiên bản chờ duyệt cũ hơn bản IFC hiện hành ${d.currentIfcCode}. Hãy xác nhận đã lỗi thời để đánh dấu thay thế hoặc gỡ bỏ thay vì duyệt đè bản IFC mới.`;
+      } else if (d.currentIfcCode !== null && d.inReviewBeforeIfcCount > 0) {
+        title =
+          locale === 'en'
+            ? `[${d.drawingNumber}] Complete pending revision review`
+            : `[${d.drawingNumber}] Hoàn tất duyệt phiên bản chờ phê duyệt`;
+        actionHint =
+          locale === 'en'
+            ? `Open ${d.drawingNumber} (${d.title}): ${d.inReviewAfterIfcCount} in-review revision(s) are newer than current IFC ${d.currentIfcCode} and ${d.inReviewBeforeIfcCount} predate it. Review newer changes for IFC approval and supersede obsolete revisions manually.`
+            : `Mở bản vẽ ${d.drawingNumber} (${d.title}): có ${d.inReviewAfterIfcCount} phiên bản chờ duyệt mới hơn IFC hiện hành ${d.currentIfcCode} và ${d.inReviewBeforeIfcCount} bản cũ hơn. Hãy rà soát bản mới để duyệt IFC và đánh dấu thay thế bản cũ.`;
+      } else {
+        title =
+          locale === 'en'
+            ? `[${d.drawingNumber}] Complete pending revision review`
+            : `[${d.drawingNumber}] Hoàn tất duyệt phiên bản chờ phê duyệt`;
+        actionHint =
+          locale === 'en'
+            ? `Open ${d.drawingNumber} (${d.title}): ${d.pendingInReviewCount} revision(s) are waiting in review${d.currentIfcCode ? ` while current IFC is ${d.currentIfcCode}` : ''}. Compare changes and approve or supersede manually.`
+            : `Mở bản vẽ ${d.drawingNumber} (${d.title}): có ${d.pendingInReviewCount} phiên bản đang chờ duyệt${d.currentIfcCode ? ` trong khi IFC hiện hành là ${d.currentIfcCode}` : ''}. Hãy đối chiếu thay đổi rồi tự duyệt IFC hoặc thay thế.`;
+      }
     } else if (group.categories.has('stale_draft_revision')) {
       title =
         locale === 'en'
@@ -694,7 +720,9 @@ export const projectDrawingAdvisorSource = defineQuery({
         curr_ifc AS (
           SELECT DISTINCT ON (r.drawing_id)
             r.drawing_id,
+            r.id,
             r.revision_code,
+            r.created_at,
             r.approved_at,
             r.approved_by
           FROM ludy_projects.project_drawing_revisions r
@@ -703,6 +731,27 @@ export const projectDrawingAdvisorSource = defineQuery({
             AND r.is_current = TRUE
             AND r.status = 'approved_ifc'
           ORDER BY r.drawing_id, r.approved_at DESC NULLS LAST, r.created_at DESC, r.id DESC
+        ),
+        pending_vs_ifc AS (
+          SELECT
+            r.drawing_id,
+            pg_catalog.count(*) FILTER (
+              WHERE r.status = 'in_review'
+                AND (
+                  ci.id IS NULL
+                  OR (r.created_at, r.id) > (ci.created_at, ci.id)
+                )
+            )::int AS in_review_after_ifc_count,
+            pg_catalog.count(*) FILTER (
+              WHERE r.status = 'in_review'
+                AND ci.id IS NOT NULL
+                AND (r.created_at, r.id) <= (ci.created_at, ci.id)
+            )::int AS in_review_before_ifc_count
+          FROM ludy_projects.project_drawing_revisions r
+          LEFT JOIN curr_ifc ci ON ci.drawing_id = r.drawing_id
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.project_id = ${project.id}::uuid
+          GROUP BY r.drawing_id
         ),
         latest_rev AS (
           SELECT DISTINCT ON (r.drawing_id)
@@ -763,6 +812,8 @@ export const projectDrawingAdvisorSource = defineQuery({
           od.id::text AS oldest_draft_id,
           od.revision_code AS oldest_draft_code,
           od.created_at AS oldest_draft_created_at,
+          COALESCE(pvi.in_review_after_ifc_count, 0)::int AS in_review_after_ifc_count,
+          COALESCE(pvi.in_review_before_ifc_count, 0)::int AS in_review_before_ifc_count,
           ci.revision_code AS current_ifc_code,
           ci.approved_at AS current_ifc_approved_at,
           ci.approved_by::text AS current_ifc_approved_by,
@@ -775,6 +826,7 @@ export const projectDrawingAdvisorSource = defineQuery({
         FROM ludy_projects.project_drawings d
         LEFT JOIN rev_agg ra ON ra.drawing_id = d.id
         LEFT JOIN curr_ifc ci ON ci.drawing_id = d.id
+        LEFT JOIN pending_vs_ifc pvi ON pvi.drawing_id = d.id
         LEFT JOIN latest_rev lr ON lr.drawing_id = d.id
         LEFT JOIN oldest_in_review oir ON oir.drawing_id = d.id
         LEFT JOIN oldest_draft od ON od.drawing_id = d.id
@@ -867,13 +919,17 @@ export const projectDrawingAdvisorSource = defineQuery({
       const oldestDraftDate = row.oldest_draft_created_at
         ? toVietnamDateIso(row.oldest_draft_created_at)
         : null;
+      const oldestInReviewAgeDays = oldestInReviewDate
+        ? diffIsoDays(oldestInReviewDate, asOfDate)
+        : 0;
+      const oldestDraftAgeDays = oldestDraftDate ? diffIsoDays(oldestDraftDate, asOfDate) : 0;
       pendingMetaByDrawing.set(row.id, {
         oldestInReviewId: row.oldest_in_review_id ?? null,
         oldestInReviewCode: row.oldest_in_review_code ?? null,
-        oldestInReviewAgeDays: oldestInReviewDate ? diffIsoDays(oldestInReviewDate, asOfDate) : 0,
+        oldestInReviewAgeDays,
         oldestDraftId: row.oldest_draft_id ?? null,
         oldestDraftCode: row.oldest_draft_code ?? null,
-        oldestDraftAgeDays: oldestDraftDate ? diffIsoDays(oldestDraftDate, asOfDate) : 0,
+        oldestDraftAgeDays,
       });
       return {
         id: row.id,
@@ -889,6 +945,10 @@ export const projectDrawingAdvisorSource = defineQuery({
         pendingInReviewCount: Number(row.pending_in_review_count ?? 0),
         stalePendingCount: Number(row.stale_pending_count ?? 0),
         oldestPendingAgeDays,
+        oldestInReviewAgeDays,
+        oldestDraftAgeDays,
+        inReviewAfterIfcCount: Number(row.in_review_after_ifc_count ?? 0),
+        inReviewBeforeIfcCount: Number(row.in_review_before_ifc_count ?? 0),
         currentIfcCode: row.current_ifc_code ?? null,
         currentIfcApprovedDate: row.current_ifc_approved_at
           ? toVietnamDateIso(row.current_ifc_approved_at)
@@ -984,26 +1044,37 @@ export const projectDrawingAdvisorSource = defineQuery({
         const pendingMeta = pendingMetaByDrawing.get(d.id);
         const inReviewAgeDays = pendingMeta?.oldestInReviewAgeDays ?? 0;
         const isStale = inReviewAgeDays >= PROJECT_DRAWING_ADVISOR_STALE_PENDING_DAYS;
+        const allPredateCurrentIfc = hasCurrentIfc && d.inReviewAfterIfcCount === 0;
+        const hasMixedRelativeToIfc =
+          hasCurrentIfc && d.inReviewAfterIfcCount > 0 && d.inReviewBeforeIfcCount > 0;
+        const findingTitle = allPredateCurrentIfc
+          ? locale === 'en'
+            ? `${d.drawingNumber}: ${d.pendingInReviewCount} outdated in-review revision(s) predate IFC ${d.currentIfcCode}${isStale ? ` (${inReviewAgeDays}d)` : ''}`
+            : `${d.drawingNumber}: ${d.pendingInReviewCount} phiên bản chờ duyệt cũ hơn IFC ${d.currentIfcCode}${isStale ? ` (${inReviewAgeDays} ngày)` : ''}`
+          : locale === 'en'
+            ? `${d.drawingNumber}: ${d.pendingInReviewCount} revision(s) awaiting IFC review${isStale ? ` (${inReviewAgeDays}d)` : ''}`
+            : `${d.drawingNumber}: ${d.pendingInReviewCount} phiên bản chờ duyệt IFC${isStale ? ` (${inReviewAgeDays} ngày)` : ''}`;
+        const findingDetail = allPredateCurrentIfc
+          ? locale === 'en'
+            ? `${d.drawingNumber} (${d.title}) has ${d.pendingInReviewCount} in-review revision(s) created before current IFC ${d.currentIfcCode}. Do not approve an outdated sheet; supersede or remove obsolete review revisions.`
+            : `${d.drawingNumber} (${d.title}) có ${d.pendingInReviewCount} phiên bản chờ duyệt được tạo trước bản IFC hiện hành ${d.currentIfcCode}. Không duyệt ngược bản cũ; hãy đánh dấu thay thế hoặc gỡ bỏ phiên bản chờ duyệt đã lỗi thời.`
+          : hasMixedRelativeToIfc
+            ? locale === 'en'
+              ? `${d.drawingNumber} (${d.title}) has ${d.inReviewAfterIfcCount} in-review revision(s) newer than current IFC ${d.currentIfcCode} and ${d.inReviewBeforeIfcCount} older revision(s) predating it. Review only newer changes for IFC approval and supersede obsolete ones.`
+              : `${d.drawingNumber} (${d.title}) có ${d.inReviewAfterIfcCount} phiên bản chờ duyệt mới hơn IFC hiện hành ${d.currentIfcCode} và ${d.inReviewBeforeIfcCount} bản cũ hơn. Chỉ xem xét duyệt bản mới hơn và đánh dấu thay thế bản cũ.`
+            : locale === 'en'
+              ? `${d.drawingNumber} (${d.title}) has ${d.pendingInReviewCount} in-review revision(s)${d.currentIfcCode ? ` ahead of current IFC ${d.currentIfcCode}` : ''}. Review changes before approving IFC.`
+              : `${d.drawingNumber} (${d.title}) có ${d.pendingInReviewCount} phiên bản đang chờ duyệt${d.currentIfcCode ? ` mới hơn bản IFC hiện hành ${d.currentIfcCode}` : ''}. Hãy kiểm tra thay đổi trước khi duyệt IFC.`;
         pushFinding({
-          severity: isStale ? 'critical' : 'warn',
+          severity: allPredateCurrentIfc ? 'warn' : isStale ? 'critical' : 'warn',
           category: 'pending_review_revision',
           drawingId: d.id,
           drawingNumber: d.drawingNumber,
           revisionId: pendingMeta?.oldestInReviewId ?? d.latestRevisionId,
           revisionCode: pendingMeta?.oldestInReviewCode ?? d.latestRevisionCode,
           discipline: d.discipline,
-          title: sliceUtf16Safe(
-            locale === 'en'
-              ? `${d.drawingNumber}: ${d.pendingInReviewCount} revision(s) awaiting IFC review${isStale ? ` (${inReviewAgeDays}d)` : ''}`
-              : `${d.drawingNumber}: ${d.pendingInReviewCount} phiên bản chờ duyệt IFC${isStale ? ` (${inReviewAgeDays} ngày)` : ''}`,
-            200,
-          ),
-          detail: sliceUtf16Safe(
-            locale === 'en'
-              ? `${d.drawingNumber} (${d.title}) has ${d.pendingInReviewCount} in-review revision(s)${d.currentIfcCode ? ` ahead of current IFC ${d.currentIfcCode}` : ''}. Review changes before approving IFC.`
-              : `${d.drawingNumber} (${d.title}) có ${d.pendingInReviewCount} phiên bản đang chờ duyệt${d.currentIfcCode ? ` mới hơn bản IFC hiện hành ${d.currentIfcCode}` : ''}. Hãy kiểm tra thay đổi trước khi duyệt IFC.`,
-            500,
-          ),
+          title: sliceUtf16Safe(findingTitle, 200),
+          detail: sliceUtf16Safe(findingDetail, 500),
         });
       }
 

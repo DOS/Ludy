@@ -113,6 +113,10 @@ export interface ProjectDrawingAdvisorDrawingAgent {
   pendingInReviewCount: number;
   stalePendingCount: number;
   oldestPendingAgeDays: number;
+  oldestInReviewAgeDays?: number;
+  oldestDraftAgeDays?: number;
+  inReviewAfterIfcCount?: number;
+  inReviewBeforeIfcCount?: number;
   currentIfcCode: string | null;
   currentIfcApprovedDate: string | null;
   latestRevisionId: string | null;
@@ -406,11 +410,22 @@ function buildAllowedSummaryInput(
       String(d.pendingInReviewCount),
       String(d.stalePendingCount),
       String(d.oldestPendingAgeDays),
+      ...(d.oldestInReviewAgeDays !== undefined ? [String(d.oldestInReviewAgeDays)] : []),
+      ...(d.oldestDraftAgeDays !== undefined ? [String(d.oldestDraftAgeDays)] : []),
+      ...(d.inReviewAfterIfcCount !== undefined ? [String(d.inReviewAfterIfcCount)] : []),
+      ...(d.inReviewBeforeIfcCount !== undefined ? [String(d.inReviewBeforeIfcCount)] : []),
       ...(d.currentIfcCode ? [d.currentIfcCode] : []),
       ...(d.latestRevisionCode ? [d.latestRevisionCode] : []),
       ...(d.currentIfcApprovedDate ? datePartsForAllowed(d.currentIfcApprovedDate) : []),
       ...(d.latestRevisionDate ? datePartsForAllowed(d.latestRevisionDate) : []),
     );
+  }
+
+  for (const f of deterministicFindings.slice(0, PROJECT_DRAWING_ADVISOR_FINDINGS_CAP_AGENT)) {
+    if (f.revisionCode) {
+      addTrusted(f.revisionCode, 32);
+      channels.push(f.revisionCode);
+    }
   }
 
   const period = {
@@ -563,6 +578,12 @@ export function projectDrawingAdvisorPrompt(input: ProjectDrawingAdvisorAgentInp
       if (code && !hasPiiOrInternalLeak(code)) safeCodes.push(code);
     }
   }
+  for (const f of input.deterministicFindings.slice(0, PROJECT_DRAWING_ADVISOR_FINDINGS_CAP_AGENT)) {
+    if (f.revisionCode) {
+      const code = safeDeterministicText(f.revisionCode, '', 32);
+      if (code && !hasPiiOrInternalLeak(code)) safeCodes.push(code);
+    }
+  }
 
   const coverageLines = input.disciplineCoverage.map(
     (c) =>
@@ -585,6 +606,18 @@ export function projectDrawingAdvisorPrompt(input: ProjectDrawingAdvisorAgentInp
         `pendingInReview=${d.pendingInReviewCount}`,
         `stalePending=${d.stalePendingCount}`,
         `oldestPendingDays=${d.oldestPendingAgeDays}`,
+        ...(d.oldestInReviewAgeDays !== undefined
+          ? [`oldestInReviewDays=${d.oldestInReviewAgeDays}`]
+          : []),
+        ...(d.oldestDraftAgeDays !== undefined
+          ? [`oldestDraftDays=${d.oldestDraftAgeDays}`]
+          : []),
+        ...(d.inReviewAfterIfcCount !== undefined
+          ? [`inReviewAfterIfc=${d.inReviewAfterIfcCount}`]
+          : []),
+        ...(d.inReviewBeforeIfcCount !== undefined
+          ? [`inReviewBeforeIfc=${d.inReviewBeforeIfcCount}`]
+          : []),
         `currentIfc=${d.currentIfcCode ? scrubDrawingAdvisorUntrustedForPrompt(d.currentIfcCode, 32, safeCodes) : 'none'}`,
         `currentIfcDate=${d.currentIfcApprovedDate ?? 'none'}`,
         `latestRev=${d.latestRevisionCode ? scrubDrawingAdvisorUntrustedForPrompt(d.latestRevisionCode, 32, safeCodes) : 'none'}`,
@@ -657,6 +690,12 @@ export function verifyProjectDrawingAdvisorOutput(
     }
     if (d.latestRevisionCode) {
       const code = safeDeterministicText(d.latestRevisionCode, '', 32);
+      if (code && !hasPiiOrInternalLeak(code)) safeIdentifierCodes.push(code);
+    }
+  }
+  for (const f of input.deterministicFindings.slice(0, PROJECT_DRAWING_ADVISOR_FINDINGS_CAP_AGENT)) {
+    if (f.revisionCode) {
+      const code = safeDeterministicText(f.revisionCode, '', 32);
       if (code && !hasPiiOrInternalLeak(code)) safeIdentifierCodes.push(code);
     }
   }

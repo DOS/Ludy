@@ -357,6 +357,52 @@ describe('Projects Wave 44B S3: @Vy Drawing Revision Checklist & IFC Advisor (#1
     expect(verifyProjectDrawingAdvisorOutput(emailLeak, input)).toBeNull();
   });
 
+  it('allows valid AI answers quoting finding revision codes and distinct in-review/draft ages on mixed pending revisions', () => {
+    const base = makeInput();
+    const mixedInput: ProjectDrawingAdvisorAgentInput = {
+      ...base,
+      drawings: base.drawings.map((d, idx) =>
+        idx === 0
+          ? {
+              ...d,
+              pendingInReviewCount: 1,
+              pendingDraftCount: 1,
+              oldestPendingAgeDays: 14,
+              oldestInReviewAgeDays: 9,
+              oldestDraftAgeDays: 2,
+              latestRevisionCode: 'REV-18',
+              latestRevisionStatus: 'draft',
+            }
+          : d,
+      ),
+      deterministicFindings: base.deterministicFindings.map((f) =>
+        f.category === 'pending_review_revision'
+          ? {
+              ...f,
+              revisionCode: 'REV-17',
+              title: 'A-101: 1 phiên bản chờ duyệt IFC (9 ngày)',
+            }
+          : f,
+      ),
+    };
+
+    const output = makeGoodOutput();
+    output.summary =
+      'Bản vẽ A-101 đang có phiên bản REV-17 chờ duyệt 9 ngày và bản nháp mới hơn REV-18 (2 ngày).';
+    output.highlights = ['A-101 có REV-17 chờ duyệt 9 ngày và REV-18 ở trạng thái bản nháp.'];
+    output.checklistDraft =
+      'Kiểm tra REV-17 trên A-101 (chờ duyệt 9 ngày) trước khi xử lý bản nháp REV-18.';
+    output.recommendations[0] = {
+      ...output.recommendations[0]!,
+      actionHint: 'Mở A-101 kiểm tra REV-17 (9 ngày) và REV-18 (2 ngày) để chốt IFC thủ công.',
+    };
+
+    const verified = verifyProjectDrawingAdvisorOutput(output, mixedInput);
+    expect(verified).not.toBeNull();
+    expect(verified?.summary).toContain('REV-17');
+    expect(verified?.summary).toContain('REV-18');
+  });
+
   it('returns deterministic fallback cleanly on ai_off, budget_exhausted, provider_refused, and provider_unavailable, and rethrows AiMeterMissingError', async () => {
     const input = makeInput();
 
