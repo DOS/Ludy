@@ -327,6 +327,7 @@ export const recruitingPipelineBoard = defineQuery({
     const nowMs = now.getTime();
 
     if (parsed.legalEntityId !== undefined) {
+      await assertLegalEntityAllowed(ctx, parsed.legalEntityId);
       const entity = await ctx.trx
         .selectFrom('ludy_kernel.legal_entity')
         .select(['id'])
@@ -336,7 +337,6 @@ export const recruitingPipelineBoard = defineQuery({
       if (!entity) {
         throw new DomainError('HR_LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân này');
       }
-      await assertLegalEntityAllowed(ctx, entity.id);
     }
 
     let openingsQuery = ctx.trx

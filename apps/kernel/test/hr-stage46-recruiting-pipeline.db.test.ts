@@ -20,6 +20,7 @@
 //    `preboarding.invite.create(employee_self_onboarding)` -> `missingOnboarding: false`.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
@@ -62,6 +63,8 @@ import {
   hrQueries,
   jobOfferPdfFilename,
   jobOfferPdfTitle,
+  recruitingCandidateDetail360,
+  recruitingPipelineBoard,
   renderJobOfferPdf,
 } from '@ludy/mod-hr';
 import type { AuthUser } from '../src/auth.ts';
@@ -176,7 +179,6 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
 
     const owner = await person('owner', `Owner ${tag}`);
     const admin = await person('admin', `Admin ${tag}`);
-    const scopedAdmin = await person('scoped-admin', `Scoped Admin ${tag}`);
     const l1Manager = await person('l1-mgr', `L1 Manager ${tag}`);
     const member = await person('member', `Member ${tag}`);
     const viewer = await person('viewer', `Viewer ${tag}`);
@@ -187,11 +189,10 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
        VALUES
          ($1, $2, 'admin'),
-         ($1, $3, 'admin'),
+         ($1, $3, 'member'),
          ($1, $4, 'member'),
-         ($1, $5, 'member'),
-         ($1, $6, 'viewer')`,
-      [orgId, admin, scopedAdmin, l1Manager, member, viewer],
+         ($1, $5, 'viewer')`,
+      [orgId, admin, l1Manager, member, viewer],
     );
 
     if (locale) {
@@ -228,7 +229,6 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
       defaultLeId,
       owner,
       admin,
-      scopedAdmin,
       l1Manager,
       member,
       viewer,
@@ -240,7 +240,7 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
   function makeHttp(o: Awaited<ReturnType<typeof setupOrg>>) {
     const nowS = Math.floor(Date.now() / 1000);
     const users = new Map<string, AuthUser>(
-      [o.owner, o.admin, o.scopedAdmin, o.l1Manager, o.member, o.viewer].map((id) => [
+      [o.owner, o.admin, o.l1Manager, o.member, o.viewer].map((id) => [
         id,
         { userId: id, email: '', name: null, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: nowS },
       ]),
@@ -748,19 +748,13 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
     const o2 = await setupOrg('rbac-org2');
     const { rpc } = makeHttp(o1);
 
-    // Add second legal entity in o1 & restrict scopedAdmin to defaultLeId only.
+    // Add second legal entity in o1 to verify narrow le_scope RLS & defense-in-depth filtering.
     const le2Row = await adminPool.query<{ id: string }>(
       `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, is_default, created_by)
        VALUES ($1, 'Branch Two', 'branch', false, $2) RETURNING id`,
       [o1.orgId, o1.owner],
     );
     const le2Id = le2Row.rows[0]!.id;
-
-    await adminPool.query(
-      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
-       VALUES ($1, $2, 'external_accountant', $3, $4)`,
-      [o1.orgId, o1.scopedAdmin, o1.defaultLeId, o1.owner],
-    );
 
     // Make l1Manager a real department manager (member role) to prove L1 managers are still denied 403.
     const dept = await o1.exec<HrDepartmentWritten>(o1.owner, 'hr.department.add', {
@@ -830,25 +824,79 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
       expect(rpcDetailDenied.status).toBe(403);
     }
 
-    // Legal-entity scoped admin sees ONLY LE1 on board and cannot read LE2 candidate on detail360.
-    const scopedBoard = await o1.query<HrRecruitingPipelineBoardResult>(
-      o1.scopedAdmin,
-      'hr.recruiting.pipeline.board',
-      {},
-    );
-    expect(scopedBoard.openings.map((op) => op.id)).toEqual([opLe1.openingId]);
-    expect(scopedBoard.columns.flatMap((col) => col.cards.map((c) => c.candidateId))).toEqual([
-      candLe1.candidateId,
-    ]);
-    expect(JSON.stringify(scopedBoard)).not.toContain('Candidate LE2 Secret');
+    // Narrow le_scope under ludy_tenant RLS (and defense-in-depth without RLS):
+    // admin restricted to defaultLeId sees ONLY LE1 on board/detail360 and cannot access LE2.
+    const adminDb = createDb(adminPool);
+    const makeScopedCtx = (trx: Parameters<typeof recruitingPipelineBoard.handler>[0]['trx']) => ({
+      trx,
+      orgId: o1.orgId,
+      actor: asUser(o1.admin),
+      role: 'admin' as const,
+      query: async () => ({ status: 'not_installed' as const, module: 'hr' }),
+      reviserOf: () => null,
+      agent: null,
+      memberVy: null,
+      installed: () => true,
+      command: () => null,
+      open: async () => ({ erased: true as const }),
+      openMany: async () => [],
+    });
 
-    await expect(
-      o1.query(o1.scopedAdmin, 'hr.recruiting.pipeline.board', { legalEntityId: le2Id }),
-    ).rejects.toMatchObject({ status: 403 });
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${o1.orgId}::uuid,
+        'actor', 'user',
+        'user', ${o1.admin}::uuid,
+        'role', 'admin',
+        'le_scope', jsonb_build_array(${o1.defaultLeId}::text),
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
 
-    await expect(
-      o1.query(o1.scopedAdmin, 'hr.recruiting.candidate.detail360', { candidateId: candLe2.candidateId }),
-    ).rejects.toMatchObject({ status: 404, code: 'HR_CANDIDATE_NOT_FOUND' });
+      const scopedCtx = makeScopedCtx(trx);
+      const scopedBoard = await recruitingPipelineBoard.handler(scopedCtx, {});
+      expect(scopedBoard.openings.map((op) => op.id)).toEqual([opLe1.openingId]);
+      expect(scopedBoard.columns.flatMap((col) => col.cards.map((c) => c.candidateId))).toEqual([
+        candLe1.candidateId,
+      ]);
+      expect(JSON.stringify(scopedBoard)).not.toContain('Candidate LE2 Secret');
+
+      await expect(
+        recruitingPipelineBoard.handler(scopedCtx, { legalEntityId: le2Id }),
+      ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+      await expect(
+        recruitingCandidateDetail360.handler(scopedCtx, { candidateId: candLe2.candidateId }),
+      ).rejects.toMatchObject({ status: 404, code: 'HR_CANDIDATE_NOT_FOUND' });
+
+      const scopedDetailLe1 = await recruitingCandidateDetail360.handler(scopedCtx, {
+        candidateId: candLe1.candidateId,
+      });
+      expect(scopedDetailLe1.candidate.id).toBe(candLe1.candidateId);
+    });
+
+    // Defense-in-depth check without ludy_tenant RLS: explicit legalEntityScopeSql & assertLegalEntityAllowed still enforce le_scope.
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${o1.orgId}::uuid,
+        'actor', 'user',
+        'user', ${o1.admin}::uuid,
+        'role', 'admin',
+        'le_scope', jsonb_build_array(${o1.defaultLeId}::text),
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+
+      const scopedCtx = makeScopedCtx(trx);
+      await expect(
+        recruitingPipelineBoard.handler(scopedCtx, { legalEntityId: le2Id }),
+      ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+      await expect(
+        recruitingCandidateDetail360.handler(scopedCtx, { candidateId: candLe2.candidateId }),
+      ).rejects.toMatchObject({ status: 404, code: 'HR_CANDIDATE_NOT_FOUND' });
+    });
 
     // Cross-org isolation: o2 owner sees zero o1 candidates and gets 404 on o1 candidateId.
     const o2Board = await o2.query<HrRecruitingPipelineBoardResult>(
