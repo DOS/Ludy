@@ -143,7 +143,11 @@ import { SmartShareAudienceCard } from './SmartShareAudienceCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import { SpeakingStyleCard } from './SpeakingStyleCard.tsx';
 import { MobileCallScorecardCard } from './MobileCallScorecardCard.tsx';
-import { buildScorecardTranscriptSignature } from './sme-templates-scorecard-model.ts';
+import {
+  buildScorecardTranscriptSignature,
+  readScorecardLinksFromQueryClient,
+  subscribeScorecardLinksCache,
+} from './sme-templates-scorecard-model.ts';
 import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
 import {
   aggregateSpeakers,
@@ -1744,42 +1748,24 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     [transcript],
   );
   const [scorecardLinksTick, setScorecardLinksTick] = useState(0);
-  useEffect(() => {
-    if (typeof qc?.getQueryCache !== 'function') return;
-    const cache = qc.getQueryCache();
-    if (!cache || typeof cache.subscribe !== 'function') return;
-    return cache.subscribe((event) => {
-      const key = event?.query?.queryKey;
-      if (
-        Array.isArray(key) &&
-        key[0] === 'meetings' &&
-        key[1] === 'links' &&
-        key[2] === serverUrl &&
-        key[3] === orgSlug &&
-        key[4] === (userId ?? '') &&
-        key[5] === meetingId
-      ) {
-        setScorecardLinksTick((n) => n + 1);
-      }
-    });
-  }, [qc, serverUrl, orgSlug, userId, meetingId]);
-  const scorecardLinks = useMemo(() => {
-    const liveLinks =
-      typeof qc?.getQueryData === 'function'
-        ? qc.getQueryData<readonly { kind: string; name?: string | null }[]>([
-            'meetings',
-            'links',
-            serverUrl,
-            orgSlug,
-            userId ?? '',
-            meetingId,
-          ])
-        : undefined;
-    if (Array.isArray(liveLinks)) {
-      return liveLinks;
-    }
-    return initialMeeting?.links ?? cachedListLinks ?? null;
-  }, [qc, serverUrl, orgSlug, userId, meetingId, initialMeeting?.links, cachedListLinks, scorecardLinksTick]);
+  useEffect(
+    () =>
+      subscribeScorecardLinksCache(
+        qc,
+        { serverUrl, orgSlug, userId, meetingId },
+        () => setScorecardLinksTick((n) => n + 1),
+      ),
+    [qc, serverUrl, orgSlug, userId, meetingId],
+  );
+  const scorecardLinks = useMemo(
+    () =>
+      readScorecardLinksFromQueryClient(
+        qc,
+        { serverUrl, orgSlug, userId, meetingId },
+        initialMeeting?.links ?? cachedListLinks ?? null,
+      ),
+    [qc, serverUrl, orgSlug, userId, meetingId, initialMeeting?.links, cachedListLinks, scorecardLinksTick],
+  );
   const effectiveIsRecorder = transcript?.isRecorder ?? isRecorder;
   const distinctSpeakerLabels = useMemo(
     () => collectDistinctSpeakerLabels(transcriptSegments, { stage: 'draft' }),

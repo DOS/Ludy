@@ -158,6 +158,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   const mountedRef = useRef(true);
   const scopeKeyRef = useRef(currentScopeKey);
   const tenantMeetingKeyRef = useRef(tenantMeetingKey);
+  const prevSignatureRef = useRef<string>(transcriptSignature);
   const loadedSignatureRef = useRef<string | null>(null);
   const loadSeqRef = useRef(0);
   const saveSeqRef = useRef(0);
@@ -165,6 +166,8 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   const shareInFlightRef = useRef(false);
   const observedEpochRef = useRef(readMeetingsEpoch());
   const dirtyNoteRef = useRef(false);
+  const dirtyMeetingsEpochRef = useRef<number>(readMeetingsEpoch());
+  const dirtyCacheEpochRef = useRef<number>(activeCache?.epoch() ?? 0);
   const latestFlushRef = useRef<{
     eligible: boolean;
     transcriptLoading: boolean;
@@ -218,14 +221,16 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       if (dirtyNoteRef.current) {
         dirtyNoteRef.current = false;
         const snap = latestFlushRef.current;
+        const capturedMeetingsEpoch = dirtyMeetingsEpochRef.current;
+        const capturedCacheEpoch = dirtyCacheEpochRef.current;
         if (
           snap.eligible &&
           !snap.transcriptLoading &&
           snap.activeCache &&
+          readMeetingsEpoch() === capturedMeetingsEpoch &&
+          snap.activeCache.epoch() === capturedCacheEpoch &&
           isSessionMatchingScope(snap.serverUrl, snap.orgSlug, snap.userId)
         ) {
-          const startMeetingsEpoch = readMeetingsEpoch();
-          const expectedCacheEpoch = snap.activeCache.epoch();
           const effectiveSignature =
             snap.transcriptSignature && snap.transcriptSignature !== 'none'
               ? snap.transcriptSignature
@@ -241,9 +246,9 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
               overrides: snap.overrides,
               coachingNote: snap.coachingNote,
               savedAt: Date.now(),
-              expectedEpoch: expectedCacheEpoch,
+              expectedEpoch: capturedCacheEpoch,
               isSessionStillActive: () =>
-                readMeetingsEpoch() === startMeetingsEpoch &&
+                readMeetingsEpoch() === capturedMeetingsEpoch &&
                 isSessionMatchingScope(snap.serverUrl, snap.orgSlug, snap.userId),
             })
             .catch(() => undefined);
@@ -254,11 +259,13 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
 
   // Reset state and rehydrate offline overrides/notes whenever scope or a settled transcript
   // signature changes (redaction alters transcriptSignature, invalidating stale overrides & note).
-  // Never reset on an `isReadOnly` flip alone, and wait while `transcriptLoading` is true so
-  // transient online loading never discards edits or triggers premature eviction.
+  // Never reset on an `isReadOnly` flip alone; on a same-meeting `'none' -> realSig` transition,
+  // preserve any unsaved dirty note/overrides written offline and persist them under the new signature.
   useEffect(() => {
     const meetingChanged = tenantMeetingKeyRef.current !== tenantMeetingKey;
+    const prevSig = prevSignatureRef.current;
     tenantMeetingKeyRef.current = tenantMeetingKey;
+    prevSignatureRef.current = transcriptSignature;
     if (meetingChanged) {
       loadedSignatureRef.current = null;
     }
@@ -269,7 +276,58 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     shareInFlightRef.current = false;
     observedEpochRef.current = readMeetingsEpoch();
 
-    if (meetingChanged || (transcriptSignature !== 'none' && !transcriptLoading)) {
+    const isFirstTranscriptArrivalWithDirtyEdit =
+      !meetingChanged &&
+      !transcriptLoading &&
+      (prevSig === '' || prevSig === 'none') &&
+      transcriptSignature !== '' &&
+      transcriptSignature !== 'none' &&
+      dirtyNoteRef.current;
+
+    if (isFirstTranscriptArrivalWithDirtyEdit) {
+      loadedSignatureRef.current = transcriptSignature;
+      const snap = latestFlushRef.current;
+      const capturedMeetingsEpoch = dirtyMeetingsEpochRef.current;
+      const capturedCacheEpoch = dirtyCacheEpochRef.current;
+      dirtyNoteRef.current = false;
+      if (
+        eligible &&
+        activeCache &&
+        readMeetingsEpoch() === capturedMeetingsEpoch &&
+        activeCache.epoch() === capturedCacheEpoch &&
+        isSessionMatchingScope(serverUrl, orgSlug, userId)
+      ) {
+        void activeCache
+          .saveMeetingScorecard({
+            serverUrl,
+            orgSlug,
+            userId: normalizedUserId,
+            meetingId,
+            transcriptSignature,
+            rubricId: snap.selectedRubricId,
+            overrides: snap.overrides,
+            coachingNote: snap.coachingNote,
+            savedAt: Date.now(),
+            expectedEpoch: capturedCacheEpoch,
+            isSessionStillActive: () =>
+              readMeetingsEpoch() === capturedMeetingsEpoch &&
+              isSessionMatchingScope(serverUrl, orgSlug, userId),
+          })
+          .catch(() => undefined);
+      }
+      return;
+    }
+
+    const isRealSignatureRedactionChange =
+      !meetingChanged &&
+      !transcriptLoading &&
+      prevSig !== '' &&
+      prevSig !== 'none' &&
+      transcriptSignature !== '' &&
+      transcriptSignature !== 'none' &&
+      prevSig !== transcriptSignature;
+
+    if (meetingChanged || isRealSignatureRedactionChange) {
       dirtyNoteRef.current = false;
       setSelectedRubricId(null);
       setOverrides({});
@@ -491,6 +549,8 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     if (transcriptLoading) return;
     loadSeqRef.current += 1;
     dirtyNoteRef.current = true;
+    dirtyMeetingsEpochRef.current = readMeetingsEpoch();
+    dirtyCacheEpochRef.current = activeCache?.epoch() ?? 0;
     const capped =
       countCodePoints(raw) > SCORECARD_CACHE_MAX_NOTE_LEN
         ? truncateCodePointsSafe(raw, SCORECARD_CACHE_MAX_NOTE_LEN)

@@ -972,10 +972,16 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
         return Promise.resolve();
       }
       if (isWriteFencedOut(params)) return Promise.resolve();
+      // Advance epoch synchronously on eviction so any in-flight or unmount-flushed save
+      // captured before eviction is immediately fenced out and can never resurrect the entry.
+      clearEpoch += 1;
+      const evictEpoch = clearEpoch;
       const userId = params.userId;
 
       return serialize(async () => {
-        if (isWriteFencedOut(params)) return;
+        if (params.signal?.aborted) return;
+        if (clearEpoch !== evictEpoch) return;
+        if (params.isSessionStillActive && !params.isSessionStillActive()) return;
         const nowMs = Date.now();
         const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId, nowMs);
         if (!existing) return;
@@ -995,7 +1001,11 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
             weeklySummary: null,
             meetings: nextMeetings,
           },
-          params,
+          {
+            signal: params.signal,
+            expectedEpoch: evictEpoch,
+            isSessionStillActive: params.isSessionStillActive,
+          },
         );
       });
     },

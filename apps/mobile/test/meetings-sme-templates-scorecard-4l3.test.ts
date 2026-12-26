@@ -10,6 +10,7 @@
 //    invalidation, clearEpoch fencing, and bindScorecardCacheSessionWipe.
 // 4. Component rendering & interaction tests for MobileSmeTemplatePickerCard and MobileCallScorecardCard.
 
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
@@ -41,10 +42,12 @@ import {
   countCodePoints,
   foldVietnameseAscii,
   formatCallScorecardShareText,
+  readScorecardLinksFromQueryClient,
   recommendSmeQuickTemplate,
   scrubExecutiveShareLine,
   scrubExecutiveShareText,
   selectDefaultScorecardRubric,
+  subscribeScorecardLinksCache,
   SME_QUICK_TEMPLATES,
   type SmeQuickTemplateId,
 } from '../src/screens/meetings/sme-templates-scorecard-model.ts';
@@ -557,6 +560,84 @@ describe('Deterministic 0-100 Call Quality Scorecard (#13009)', () => {
     expect(draftSig).toBe(renamedPublishedSig);
     expect(redactedSig).not.toBe(draftSig);
     expect(buildScorecardTranscriptSignature(null)).toBe('none');
+
+    // Hashing covers all segments including redactions past index 2000
+    const longSegments: MeetingTranscriptSegment[] = Array.from({ length: 2050 }, (_, idx) => ({
+      id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+      speakerLabel: 'Speaker',
+      text: `Đoạn ${idx}`,
+      startSeconds: idx,
+      endSeconds: idx + 1,
+      stage: 'published' as const,
+      corrected: false,
+      source: 'ludy' as const,
+    }));
+    const sigFull = buildScorecardTranscriptSignature({ segments: longSegments });
+    const sigLateRedacted = buildScorecardTranscriptSignature({
+      segments: longSegments.map((s, idx) => (idx === 2040 ? { ...s, text: '[đã ẩn]' } : s)),
+    });
+    expect(sigLateRedacted).not.toBe(sigFull);
+  });
+
+  it('subscribes cleanly to real QueryClient MeetingLinksSnapshot without observerOptionsUpdated loops', () => {
+    const qc = new QueryClient();
+    const scope = { serverUrl: SERVER_A, orgSlug: ORG_A, userId: USER_A, meetingId: MEETING_1 };
+    const linksKey = ['meetings', 'links', SERVER_A, ORG_A, USER_A, MEETING_1] as const;
+
+    let notifications = 0;
+    const unsub = subscribeScorecardLinksCache(qc, scope, () => {
+      notifications += 1;
+    });
+    expect(typeof unsub).toBe('function');
+
+    // Mount a real QueryObserver and call setOptions repeatedly (simulating un-memoized child re-renders)
+    const observer = new QueryObserver(qc, {
+      queryKey: linksKey,
+      queryFn: async () => ({ links: [], crmUnavailable: false, projectsUnavailable: false }),
+      enabled: false,
+    });
+    const unsubObs = observer.subscribe(() => undefined);
+    observer.setOptions({
+      queryKey: linksKey,
+      queryFn: async () => ({ links: [], crmUnavailable: false, projectsUnavailable: false }),
+      enabled: false,
+    });
+    observer.setOptions({
+      queryKey: linksKey,
+      queryFn: async () => ({ links: [], crmUnavailable: false, projectsUnavailable: false }),
+      enabled: false,
+    });
+    expect(notifications).toBe(0);
+
+    // Setting a MeetingLinksSnapshot ({ links: [...] }) notifies once & selects sales_bant_vn
+    qc.setQueryData(linksKey, {
+      links: [{ kind: 'deal', id: '00000000-0000-4000-8000-000000000999', name: 'Gói SME Q1' }],
+      crmUnavailable: false,
+      projectsUnavailable: false,
+    });
+    expect(notifications).toBe(1);
+    const liveLinks = readScorecardLinksFromQueryClient(qc, scope, [{ kind: 'project', name: 'Old' }]);
+    expect(liveLinks).toHaveLength(1);
+    expect(
+      selectDefaultScorecardRubric({ meetingTitle: 'Trao đổi', links: liveLinks }).rubricId,
+    ).toBe('sales_bant_vn');
+
+    // Clearing links to empty array notifies once and does NOT fall back to stale initial links
+    qc.setQueryData(linksKey, {
+      links: [],
+      crmUnavailable: false,
+      projectsUnavailable: false,
+    });
+    expect(notifications).toBe(2);
+    const clearedLinks = readScorecardLinksFromQueryClient(qc, scope, [{ kind: 'deal', name: 'Stale' }]);
+    expect(clearedLinks).toEqual([]);
+    expect(
+      selectDefaultScorecardRubric({ meetingTitle: 'Trao đổi', links: clearedLinks }).rubricId,
+    ).toBe('general');
+
+    unsubObs();
+    unsub?.();
+    qc.clear();
   });
 });
 
@@ -1502,5 +1583,80 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       transcriptSignature: 'text:1:abc123',
     });
     expect(stored?.coachingNote).toBe('Ghi chú cần tự lưu khi thoát màn hình');
+
+    // Preserves dirty offline note when transcript first arrives ('none' -> realSig)
+    resetHookDriver();
+    const offlineProps = {
+      ...props,
+      meetingId: MEETING_2,
+      transcriptSegments: [] as MeetingTranscriptSegment[],
+      transcriptSignature: 'none',
+      transcriptLoading: false,
+      isReadOnly: true,
+    };
+    let offlineTree = renderWithDriver(MobileCallScorecardCard, offlineProps);
+    const [offlineNoteInput] = findElements(
+      offlineTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    (offlineNoteInput!.props.onChangeText as (v: string) => void)('Ghi chú viết lúc ngoại tuyến');
+    offlineTree = renderWithDriver(MobileCallScorecardCard, offlineProps);
+
+    // Reconnect: loading starts, then settled transcript arrives with real signature
+    offlineTree = renderWithDriver(MobileCallScorecardCard, {
+      ...offlineProps,
+      isReadOnly: false,
+      transcriptLoading: true,
+    });
+    offlineTree = renderWithDriver(MobileCallScorecardCard, {
+      ...offlineProps,
+      isReadOnly: false,
+      transcriptLoading: false,
+      transcriptSegments: props.transcriptSegments,
+      transcriptSignature: 'text:1:arrived',
+    });
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+
+    const [noteAfterArrival] = findElements(
+      offlineTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(noteAfterArrival?.props.value).toBe('Ghi chú viết lúc ngoại tuyến');
+    const savedAfterArrival = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_2,
+      transcriptSignature: 'text:1:arrived',
+    });
+    expect(savedAfterArrival?.coachingNote).toBe('Ghi chú viết lúc ngoại tuyến');
+
+    // Unmount flush after evictMeeting is fenced out and NEVER resurrects deleted meeting
+    resetHookDriver();
+    let evictTree = renderWithDriver(MobileCallScorecardCard, props);
+    const [evictInput] = findElements(
+      evictTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    (evictInput!.props.onChangeText as (v: string) => void)('Không được hồi sinh sau khi xóa');
+    evictTree = renderWithDriver(MobileCallScorecardCard, props);
+    await cache.evictMeeting({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+    });
+    // Now unmount without re-rendering
+    resetHookDriver();
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    expect(
+      await cache.loadMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_1,
+        transcriptSignature: 'text:1:abc123',
+      }),
+    ).toBeNull();
   });
 });

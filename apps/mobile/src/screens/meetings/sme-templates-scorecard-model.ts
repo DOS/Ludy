@@ -9,6 +9,7 @@
 // Zero ES2018 Unicode property escapes, zero regex lookbehinds, zero em dashes, zero LLM calls,
 // zero contract-package imports.
 
+import type { QueryClient } from '@tanstack/react-query';
 import type { Locale } from '../approvals/format.ts';
 import {
   isCombiningMarkCodePoint,
@@ -1134,8 +1135,7 @@ export function buildScorecardTranscriptSignature(
       hash = Math.imul(hash, 16777619);
     }
   };
-  const limit = Math.min(segs.length, 2000);
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < segs.length; i += 1) {
     const seg = segs[i];
     if (!seg) continue;
     const sec = segmentStartSeconds(seg);
@@ -1145,6 +1145,101 @@ export function buildScorecardTranscriptSignature(
     mix('\u001e');
   }
   return `text:${segs.length}:${(hash >>> 0).toString(16)}`;
+}
+
+export type ScorecardLinksQueryCacheLike = Partial<
+  Pick<QueryClient, 'getQueryData' | 'getQueryCache'>
+>;
+
+export function extractScorecardLinksFromSnapshot(
+  rawSnapshot: unknown,
+): readonly ScorecardLinkInput[] | undefined {
+  if (rawSnapshot && typeof rawSnapshot === 'object' && 'links' in rawSnapshot) {
+    const links = (rawSnapshot as { links?: unknown }).links;
+    if (Array.isArray(links)) {
+      return links as readonly ScorecardLinkInput[];
+    }
+  }
+  return undefined;
+}
+
+export function readScorecardLinksFromQueryClient(
+  qc: ScorecardLinksQueryCacheLike | null | undefined,
+  scope: { serverUrl: string; orgSlug: string; userId: string | null; meetingId: string },
+  fallback: readonly ScorecardLinkInput[] | null | undefined,
+): readonly ScorecardLinkInput[] | null {
+  const raw =
+    typeof qc?.getQueryData === 'function'
+      ? qc.getQueryData([
+          'meetings',
+          'links',
+          scope.serverUrl,
+          scope.orgSlug,
+          scope.userId ?? '',
+          scope.meetingId,
+        ])
+      : undefined;
+  const liveLinks = extractScorecardLinksFromSnapshot(raw);
+  if (liveLinks !== undefined) {
+    return liveLinks;
+  }
+  return fallback ?? null;
+}
+
+/**
+ * Subscribes strictly to settled data mutations (`removed` or `updated` with `action.type === 'success'`)
+ * on the `['meetings', 'links', ...]` cache key, ignoring observer/options events to avoid re-render loops.
+ */
+export function subscribeScorecardLinksCache(
+  qc: ScorecardLinksQueryCacheLike | null | undefined,
+  scope: { serverUrl: string; orgSlug: string; userId: string | null; meetingId: string },
+  onLinksChange: () => void,
+): (() => void) | undefined {
+  if (typeof qc?.getQueryCache !== 'function') return undefined;
+  const cache = qc.getQueryCache();
+  if (!cache || typeof cache.subscribe !== 'function') return undefined;
+  const targetUser = scope.userId ?? '';
+  let lastLinksRef: readonly ScorecardLinkInput[] | undefined = extractScorecardLinksFromSnapshot(
+    typeof qc.getQueryData === 'function'
+      ? qc.getQueryData([
+          'meetings',
+          'links',
+          scope.serverUrl,
+          scope.orgSlug,
+          targetUser,
+          scope.meetingId,
+        ])
+      : undefined,
+  );
+
+  return cache.subscribe((event) => {
+    const isRemoved = event.type === 'removed';
+    const isSuccessUpdate = event.type === 'updated' && event.action.type === 'success';
+    if (!isRemoved && !isSuccessUpdate) {
+      return;
+    }
+    const key = event.query.queryKey;
+    if (
+      !Array.isArray(key) ||
+      key.length !== 6 ||
+      key[0] !== 'meetings' ||
+      key[1] !== 'links' ||
+      key[2] !== scope.serverUrl ||
+      key[3] !== scope.orgSlug ||
+      key[4] !== targetUser ||
+      key[5] !== scope.meetingId
+    ) {
+      return;
+    }
+    const nextLinksRef = isRemoved
+      ? undefined
+      : extractScorecardLinksFromSnapshot(event.query.state.data);
+    if (nextLinksRef === lastLinksRef) {
+      return;
+    }
+    lastLinksRef = nextLinksRef;
+    onLinksChange();
+  });
 }
 
 interface ScorecardRubricDefinition {
