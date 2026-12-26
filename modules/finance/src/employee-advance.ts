@@ -269,7 +269,18 @@ function toClaimLineView(row: {
   receipt_file_id: string | null;
   vat_non_cash_risk: boolean;
   missing_vat_invoice: boolean;
+  cost_object_kind: string | null;
+  cost_object_code: string | null;
+  cost_object_id: string | null;
 }): ExpenseClaimLineView {
+  const costObject =
+    row.cost_object_kind && row.cost_object_code
+      ? {
+          kind: row.cost_object_kind as 'project' | 'contract' | 'department',
+          code: row.cost_object_code,
+          id: row.cost_object_id,
+        }
+      : null;
   return {
     id: row.id,
     claimId: row.claim_id,
@@ -291,6 +302,7 @@ function toClaimLineView(row: {
     receiptFileId: row.receipt_file_id,
     vatNonCashRisk: row.vat_non_cash_risk,
     missingVatInvoice: row.missing_vat_invoice,
+    ...(costObject ? { costObject } : {}),
   };
 }
 
@@ -1354,6 +1366,15 @@ export const expenseClaimCreate = defineCommand({
         invoiceDate: l.invoiceDate ?? null,
         purchaseDocumentId: docId,
         receiptFileId: l.receiptFileId ? l.receiptFileId.toLowerCase() : null,
+        ...(l.costObject
+          ? {
+              costObject: {
+                kind: l.costObject.kind,
+                code: l.costObject.code.trim().toUpperCase(),
+                id: l.costObject.id ? l.costObject.id.toLowerCase() : null,
+              },
+            }
+          : {}),
       };
     });
 
@@ -1435,6 +1456,9 @@ export const expenseClaimCreate = defineCommand({
           receipt_file_id: l.receiptFileId,
           vat_non_cash_risk: l.vatNonCashRisk,
           missing_vat_invoice: l.missingVatInvoice,
+          cost_object_kind: l.costObject?.kind ?? null,
+          cost_object_code: l.costObject ? l.costObject.code.trim().toUpperCase() : null,
+          cost_object_id: l.costObject?.id ?? null,
         })),
       )
       .returningAll()
@@ -1863,14 +1887,15 @@ export const expenseClaimApprove = defineCommand({
         throw new DomainError('EXPENSE_CLAIM_INVALID', 422, cashBankAccountErrorMessage(regime, 'claim'));
       }
       const hasPrebookedDocs = evaluated.lines.some((l) => l.purchaseDocumentId !== null);
-      const voucherLines: Array<{ account: string; amount: string; memo?: string }> = [];
+      const voucherLines: Array<{ account: string; amount: string; memo?: string; costObject?: { kind: 'project' | 'contract' | 'department'; code: string; id?: string | null } }> = [];
       if (!hasPrebookedDocs) {
         for (const l of evaluated.lines) {
           const net = money(l.amountNet);
           const vat = money(l.vatAmount);
+          const tag = l.costObject ? { costObject: l.costObject } : {};
           if (l.vatDeductible && vat.greaterThan(0)) {
             if (net.greaterThan(0)) {
-              voucherLines.push({ account: l.expenseAccount, amount: canonical(net), memo: l.description.slice(0, 200) });
+              voucherLines.push({ account: l.expenseAccount, amount: canonical(net), memo: l.description.slice(0, 200), ...tag });
             }
             voucherLines.push({
               account: accounts.inputVat,
@@ -1878,7 +1903,7 @@ export const expenseClaimApprove = defineCommand({
               memo: (intl ? `Input tax - ${l.description}` : `Thuế GTGT đầu vào - ${l.description}`).slice(0, 200),
             });
           } else {
-            voucherLines.push({ account: l.expenseAccount, amount: l.total, memo: l.description.slice(0, 200) });
+            voucherLines.push({ account: l.expenseAccount, amount: l.total, memo: l.description.slice(0, 200), ...tag });
           }
         }
       }

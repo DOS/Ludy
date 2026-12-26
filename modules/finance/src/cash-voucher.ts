@@ -400,6 +400,7 @@ export async function buildVoucherProposal(
     account: l.account,
     amount: l.amount,
     ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}),
+    ...(l.costObject ? { costObject: l.costObject } : {}),
     ...(fxSettlements[i] ? { fxSettlement: fxSettlements[i] } : {}),
   }));
   const invoiceAllocations = input.invoiceAllocations?.map((a) => ({ documentId: a.documentId, amount: a.amount }));
@@ -445,6 +446,7 @@ export async function buildVoucherProposal(
     ...(checks.length > 0 ? { checks } : {}),
     ...(input.bankLineId ? { bankLineId: input.bankLineId } : {}),
     ...(input.counterBankLineId ? { counterBankLineId: input.counterBankLineId } : {}),
+    ...(input.costObject ? { costObject: input.costObject } : {}),
     ...(matchedBy ? { matchedBy } : {}),
     ...(counterpartyAccountMask ? { counterpartyAccountMask } : {}),
     legalEntityId,
@@ -680,6 +682,15 @@ export async function recordVoucherPayload(
     }
   }
 
+  const lineCostObjects = payload.lines.map((l) => l.costObject ?? payload.costObject ?? null);
+  const firstTag = lineCostObjects.find((t) => t !== null) ?? null;
+  const sharedTag =
+    payload.costObject ??
+    (firstTag !== null &&
+    lineCostObjects.every((t) => t !== null && t.kind === firstTag.kind && t.code === firstTag.code && (t.id ?? null) === (firstTag.id ?? null))
+      ? firstTag
+      : null);
+
   const voucher = await ctx.trx
     .insertInto('ludy_finance.cash_voucher')
     .values({
@@ -695,6 +706,13 @@ export async function recordVoucherPayload(
       proposal_id: ctx.proposalId,
       bank_line_id: payload.bankLineId ?? null,
       counter_bank_line_id: payload.counterBankLineId ?? null,
+      ...(sharedTag
+        ? {
+            cost_object_kind: sharedTag.kind,
+            cost_object_code: sharedTag.code.trim().toUpperCase(),
+            cost_object_id: sharedTag.id ?? null,
+          }
+        : {}),
       ...(storedFxRows.length > 0 ? { fx_settlements: sql`${JSON.stringify(storedFxRows)}::jsonb` as unknown as typeof storedFxRows } : {}),
       ...(payroll ? { payroll_run_id: payroll.runId, payroll_payment_kind: payroll.kind } : {}),
       ...(supplierPaymentId ? { supplier_payment_id: supplierPaymentId } : {}),
@@ -725,16 +743,25 @@ export async function recordVoucherPayload(
     legalEntityId,
     // A voucher made from a bank statement line has the line's date; any other voucher's date is the user's.
     beforeOpening: payload.bankLineId ? 'fixed' : 'later_date',
-    lines: journal.map((j) => ({
-      lineNo: j.lineNo,
-      accountCode: j.accountCode,
-      debit: j.debit,
-      credit: j.credit,
-      // Every line but the cash line, auto-generated FX gain/loss lines (515/635), and net-of-fee bank fee lines
-      // names the party, so 131 and 331 per party (and an advance per employee on 141) follow the voucher.
-      partyId: party && j.accountCode !== payload.cashAccount && !j.isFxDiff && !j.isFeeLine ? party.id : null,
-      memo: j.memo,
-    })),
+    lines: journal.map((j) => {
+      const lineTag =
+        j.voucherLineNo !== undefined && !j.isFxDiff && !j.isFeeLine
+          ? (lineCostObjects[j.voucherLineNo - 1] ?? null)
+          : j.isFeeLine && j.voucherLineNo !== undefined
+            ? (lineCostObjects[j.voucherLineNo - 1] ?? null)
+            : null;
+      return {
+        lineNo: j.lineNo,
+        accountCode: j.accountCode,
+        debit: j.debit,
+        credit: j.credit,
+        // Every line but the cash line, auto-generated FX gain/loss lines (515/635), and net-of-fee bank fee lines
+        // names the party, so 131 and 331 per party (and an advance per employee on 141) follow the voucher.
+        partyId: party && j.accountCode !== payload.cashAccount && !j.isFxDiff && !j.isFeeLine ? party.id : null,
+        memo: j.memo,
+        ...(lineTag ? { costObject: lineTag } : {}),
+      };
+    }),
   });
   // The person chose the party themselves for a bank line: the line's words now point at it (#2402).
   const learned = taughtBy !== null && party ? await learnFromVoucher(ctx, { voucherId: voucher.id, partyId: party.id, legalEntityId, ...taughtBy }) : null;

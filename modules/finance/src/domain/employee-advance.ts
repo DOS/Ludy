@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import type {
   AccountingRegime,
+  CostObjectTag,
   EmployeeAdvanceLyFlag,
   EmployeeAdvanceStatusContract,
   ExpenseClaimDeltaModeContract,
@@ -139,6 +140,7 @@ export interface EvaluatedClaimLineInput {
   invoiceDate: string | null;
   purchaseDocumentId: string | null;
   receiptFileId: string | null;
+  costObject?: CostObjectTag | null;
 }
 
 export interface EvaluatedClaimLine extends EvaluatedClaimLineInput {
@@ -390,6 +392,7 @@ export interface ClaimPostingLine {
   credit: string;
   partyId: string | null;
   memo: string;
+  costObject?: CostObjectTag | null;
 }
 
 export function buildSettlementJournalLines(input: {
@@ -406,6 +409,7 @@ export function buildSettlementJournalLines(input: {
     total: string;
     purchaseDocumentId: string | null;
     supplierPartyId?: string | null;
+    costObject?: CostObjectTag | null;
   }>;
 }): ClaimPostingLine[] {
   const result: ClaimPostingLine[] = [];
@@ -442,6 +446,7 @@ export function buildSettlementJournalLines(input: {
           credit: '0',
           partyId: null,
           memo: line.description.slice(0, 200),
+          ...(line.costObject ? { costObject: line.costObject } : {}),
         });
       }
       result.push({
@@ -460,6 +465,7 @@ export function buildSettlementJournalLines(input: {
         credit: '0',
         partyId: null,
         memo: line.description.slice(0, 200),
+        ...(line.costObject ? { costObject: line.costObject } : {}),
       });
     }
   }
@@ -509,6 +515,7 @@ export function computeClaimLinesDigest(input: {
     invoiceNumber: string | null;
     invoiceDate: string | null;
     purchaseDocumentId: string | null;
+    costObject?: CostObjectTag | null;
   }>;
 }): string {
   const canonicalPayload = JSON.stringify({
@@ -537,6 +544,15 @@ export function computeClaimLinesDigest(input: {
       invoiceNumber: l.invoiceNumber ?? null,
       invoiceDate: l.invoiceDate ?? null,
       purchaseDocumentId: l.purchaseDocumentId?.toLowerCase() ?? null,
+      ...(l.costObject
+        ? {
+            costObject: {
+              kind: l.costObject.kind,
+              code: l.costObject.code.trim().toUpperCase(),
+              id: l.costObject.id?.toLowerCase() ?? null,
+            },
+          }
+        : {}),
     })),
   });
   return createHash('sha256').update(canonicalPayload).digest('hex');

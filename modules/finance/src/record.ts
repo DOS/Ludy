@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { BLOCKING_CHECK_IDS, isInternationalRegime, isRevenueAccount, zExchangeRate, zId, zLineAccount, zLocalDate, zPurchaseProposal, type DocumentDirection, type InternationalAccountingRegime, type PurchaseProposal, type RelatedInvoiceRef } from '@ludy/kernel-contract';
+import { BLOCKING_CHECK_IDS, isInternationalRegime, isRevenueAccount, zExchangeRate, zId, zLineAccount, zLocalDate, zPurchaseProposal, type CostObjectTag, type DocumentDirection, type InternationalAccountingRegime, type PurchaseProposal, type RelatedInvoiceRef } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import {
   PAYABLE_ACCOUNT,
@@ -149,6 +149,116 @@ export function invoiceJournal(direction: DocumentDirection, lines: ProposedLine
       : buildInternationalPurchaseJournal(lines, vatTotal, memo, regime);
   }
   return direction === 'sale' ? buildSalesJournal(lines, vatTotal, memo, regime) : buildPurchaseJournal(lines, vatTotal, memo);
+}
+
+interface TaggedJournalLineDraft extends JournalLineDraft {
+  costObject?: CostObjectTag | null;
+}
+
+// When any invoice line carries a costObject tag, group by (account, costObject) instead of merging
+// different projects on the same account code so Project P&L attributes each line accurately (#13187).
+function buildTaggedInvoiceJournal(
+  direction: DocumentDirection,
+  lines: ReadonlyArray<PurchaseProposal['lines'][number]>,
+  vatTotal: string,
+  memo: string,
+  regime?: string,
+): TaggedJournalLineDraft[] {
+  const intl = regime !== undefined && isInternationalRegime(regime);
+  const sale = direction === 'sale';
+  const counterAccount = intl
+    ? accountFor(regime, sale ? 'accounts_receivable' : 'accounts_payable')
+    : sale
+      ? RECEIVABLE_ACCOUNT
+      : PAYABLE_ACCOUNT;
+  const vatAccount = intl
+    ? accountFor(regime, sale ? 'vat_output' : 'vat_input')
+    : sale
+      ? '33311'
+      : '1331';
+  const revenueRoot = intl ? accountFor(regime, 'operating_revenue') : '511';
+  const deductionAccount = intl ? accountFor(regime, 'sales_deductions') : regime === 'tt99' ? '521' : null;
+
+  const grouped = new Map<string, { account: string; costObject: CostObjectTag | null; value: ReturnType<typeof money> }>();
+  const keyOf = (account: string, tag: CostObjectTag | null) =>
+    tag ? `${account}|${tag.kind}|${tag.code.trim().toUpperCase()}|${tag.id ?? ''}` : `${account}|||`;
+
+  for (const line of lines) {
+    const rawTag = line.costObject ?? null;
+    const tag: CostObjectTag | null = rawTag ? { ...rawTag, code: rawTag.code.trim().toUpperCase() } : null;
+    const amt = money(line.amount);
+    const isDeduction = sale && deductionAccount !== null && line.account.startsWith(revenueRoot) && amt.isNegative();
+    const targetAccount = isDeduction ? deductionAccount : line.account;
+    const key = keyOf(targetAccount, tag);
+    const prev = grouped.get(key);
+    if (prev) {
+      prev.value = prev.value.plus(amt);
+    } else {
+      grouped.set(key, { account: targetAccount, costObject: tag, value: amt });
+    }
+  }
+
+  const ordered = [...grouped.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const drafts: Array<Omit<TaggedJournalLineDraft, 'lineNo'>> = [];
+
+  if (sale) {
+    for (const [, entry] of ordered) {
+      if (entry.value.isZero()) continue;
+      drafts.push(
+        entry.value.isNegative()
+          ? { accountCode: entry.account, debit: toMoney(entry.value.negated()), credit: '0', memo, costObject: entry.costObject }
+          : { accountCode: entry.account, debit: '0', credit: toMoney(entry.value), memo, costObject: entry.costObject },
+      );
+    }
+    const vat = money(vatTotal);
+    if (!vat.isZero()) {
+      const vatMemo = intl ? `Tax ${memo}` : `Thuế GTGT ${memo}`;
+      drafts.push(
+        vat.isNegative()
+          ? { accountCode: vatAccount, debit: toMoney(vat.negated()), credit: '0', memo: vatMemo }
+          : { accountCode: vatAccount, debit: '0', credit: toMoney(vat), memo: vatMemo },
+      );
+    }
+    const net = sum(drafts.map((d) => money(d.credit).minus(money(d.debit))));
+    const receivable: Array<Omit<TaggedJournalLineDraft, 'lineNo'>> = net.isZero()
+      ? []
+      : [
+          net.isPositive()
+            ? { accountCode: counterAccount, debit: toMoney(net), credit: '0', memo }
+            : { accountCode: counterAccount, debit: '0', credit: toMoney(net.negated()), memo },
+        ];
+    return [...receivable, ...drafts].map((d, i) => ({ lineNo: i + 1, ...d }));
+  }
+
+  for (const [, entry] of ordered) {
+    if (entry.value.isZero()) continue;
+    drafts.push(
+      entry.value.isNegative()
+        ? { accountCode: entry.account, debit: '0', credit: toMoney(entry.value.negated()), memo, costObject: entry.costObject }
+        : { accountCode: entry.account, debit: toMoney(entry.value), credit: '0', memo, costObject: entry.costObject },
+    );
+  }
+  const vat = money(vatTotal);
+  if (!vat.isZero()) {
+    const inferredVatAccount = !intl
+      ? invoiceJournal(direction, lines, vatTotal, memo, regime).find((j) => j.accountCode.startsWith('133'))?.accountCode ?? vatAccount
+      : vatAccount;
+    const vatMemo = intl ? `Tax ${memo}` : `Thuế GTGT ${memo}`;
+    drafts.push(
+      vat.isNegative()
+        ? { accountCode: inferredVatAccount, debit: '0', credit: toMoney(vat.negated()), memo: vatMemo }
+        : { accountCode: inferredVatAccount, debit: toMoney(vat), credit: '0', memo: vatMemo },
+    );
+  }
+  const net = sum(drafts.map((d) => money(d.debit).minus(money(d.credit))));
+  if (!net.isZero()) {
+    drafts.push(
+      net.isPositive()
+        ? { accountCode: counterAccount, debit: '0', credit: toMoney(net), memo }
+        : { accountCode: counterAccount, debit: toMoney(net.negated()), credit: '0', memo },
+    );
+  }
+  return drafts.map((d, i) => ({ lineNo: i + 1, ...d }));
 }
 
 // The books a document is posted under: the entity's books row in force on the day of the entry. A sale always names the regime (#3712 slice 4: a Circular 99 sale debits its revenue deductions to 521); a purchase only
@@ -681,7 +791,10 @@ export const recordPurchase = defineCommand({
     // A foreign-currency invoice says what it was in its entry's description, which the journal and the MISA export
     // show (#918).
     const memo = foreign ? `${journalMemo(payload)} (${foreignNote(foreign)})` : journalMemo(payload);
-    const journal = invoiceJournal(direction, lines, invoice.vatTotal, memo, effectiveRegime);
+    const hasCostObjects = lines.some((l) => l.costObject != null);
+    const journal: TaggedJournalLineDraft[] = hasCostObjects
+      ? buildTaggedInvoiceJournal(direction, lines, invoice.vatTotal, memo, effectiveRegime)
+      : invoiceJournal(direction, lines, invoice.vatTotal, memo, effectiveRegime);
     if (!journalIsBalanced(journal)) throw new DomainError('UNBALANCED', 422, 'Bút toán không cân');
     // The payable (purchase) or receivable (sale) booked must equal the invoice total exactly.
     const counterAccount =
@@ -802,6 +915,9 @@ export const recordPurchase = defineCommand({
           source_kind: from?.kind ?? null,
           source_id: from?.id ?? null,
           source_line_no: from?.lineNo ?? null,
+          cost_object_kind: l.costObject?.kind ?? null,
+          cost_object_code: l.costObject ? l.costObject.code.trim().toUpperCase() : null,
+          cost_object_id: l.costObject?.id ?? null,
           };
         }),
       )
@@ -840,6 +956,7 @@ export const recordPurchase = defineCommand({
         credit: j.credit,
         partyId: j.accountCode === counterAccount ? partyId : null,
         memo: j.memo,
+        ...(j.costObject ? { costObject: j.costObject } : {}),
       })),
     });
     const late = lateDate ? await lateReason(ctx, legalEntityId, invoice.issueDate, lateDate) : null;

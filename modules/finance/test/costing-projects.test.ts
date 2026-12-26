@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Wave 29-2 (Refs #13187): costing dimension contract validation,
+// range resolution (Month/Quarter/YTD), pure Project P&L engine across VN TT133/TT99
+// and Global regimes, decimal.js precision, overflow tie-out, and expense claim digesting.
+import { describe, expect, it } from 'vitest';
+import { zCostObjectCode, zCostObjectTag } from '@ludy/kernel-contract';
+import {
+  OTHER_ASSIGNED_COST_OBJECT_CODE,
+  UNASSIGNED_COST_OBJECT_CODE,
+  buildProjectPnlReport,
+  projectPnlPrefixesFor,
+  resolveProjectPnlRange,
+} from '../src/domain/costing-projects.ts';
+import {
+  buildSettlementJournalLines,
+  computeClaimLinesDigest,
+} from '../src/domain/employee-advance.ts';
+
+describe('cost object contract schemas (#13187)', () => {
+  it('trims and uppercases valid codes and rejects control chars or empty strings', () => {
+    expect(zCostObjectCode.parse('  prj-alpha-01 ')).toBe('PRJ-ALPHA-01');
+    expect(() => zCostObjectCode.parse('   ')).toThrow();
+    expect(() => zCostObjectCode.parse('A'.repeat(65))).toThrow();
+    expect(() => zCostObjectCode.parse('PRJ\u0000BAD')).toThrow();
+    expect(() => zCostObjectCode.parse('PRJ\nBAD')).toThrow();
+
+    const parsed = zCostObjectTag.parse({
+      kind: 'project',
+      code: ' hd-2026-09 ',
+      id: '00000000-0000-4000-8000-000000000001',
+    });
+    expect(parsed).toEqual({
+      kind: 'project',
+      code: 'HD-2026-09',
+      id: '00000000-0000-4000-8000-000000000001',
+    });
+    expect(() => zCostObjectTag.parse({ kind: 'invalid', code: 'PRJ-1' })).toThrow();
+  });
+});
+
+describe('projectPnlPrefixesFor & resolveProjectPnlRange (#13187)', () => {
+  it('maps VN TT133, VN TT99, and Global regimes accurately', () => {
+    expect(projectPnlPrefixesFor('tt133')).toEqual({
+      revenue: ['511'],
+      salesDeductions: [],
+      cogs: ['632'],
+      wip: ['154'],
+      opex: ['641', '642'],
+      closing: '911',
+    });
+    expect(projectPnlPrefixesFor('tt99')).toEqual({
+      revenue: ['511'],
+      salesDeductions: ['521'],
+      cogs: ['632'],
+      wip: ['154'],
+      opex: ['641', '642'],
+      closing: '911',
+    });
+    expect(projectPnlPrefixesFor('us_gaap')).toEqual({
+      revenue: ['4000'],
+      salesDeductions: ['4100'],
+      cogs: ['5000'],
+      wip: ['1220'],
+      opex: ['6100', '6200', '6300'],
+      closing: '8900',
+    });
+    expect(projectPnlPrefixesFor('uk_gaap').closing).toBe('8900');
+    expect(projectPnlPrefixesFor('ifrs_sme').wip).toEqual(['1220']);
+  });
+
+  it('resolves month, quarter, and ytd ranges including non-calendar fiscal years', () => {
+    expect(resolveProjectPnlRange('month', '2026-05')).toEqual({
+      periodKind: 'month',
+      from: '2026-05-01',
+      to: '2026-05-31',
+    });
+    expect(resolveProjectPnlRange(undefined, '2026-Q2')).toEqual({
+      periodKind: 'quarter',
+      from: '2026-04-01',
+      to: '2026-06-30',
+    });
+    expect(resolveProjectPnlRange('ytd', '2026-05', 12)).toEqual({
+      periodKind: 'ytd',
+      from: '2026-01-01',
+      to: '2026-05-31',
+    });
+    expect(resolveProjectPnlRange('ytd', '2026-Q1', 3)).toEqual({
+      periodKind: 'ytd',
+      from: '2025-04-01',
+      to: '2026-03-31',
+    });
+    expect(resolveProjectPnlRange('ytd', '2026-02', 3)).toEqual({
+      periodKind: 'ytd',
+      from: '2025-04-01',
+      to: '2026-02-28',
+    });
+    expect(() => resolveProjectPnlRange('month', '2026-Q2')).toThrow();
+    expect(() => resolveProjectPnlRange('quarter', '2026-05')).toThrow();
+  });
+});
+
+describe('buildProjectPnlReport (#13187)', () => {
+  it('computes net profit, margins, unassigned tie-out, and enriches project labels', () => {
+    const projectId = '11111111-1111-4111-8111-111111111111';
+    const report = buildProjectPnlReport({
+      periodKind: 'month',
+      period: '2026-05',
+      from: '2026-05-01',
+      to: '2026-05-31',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      regime: 'tt99',
+      projectsLookupAvailable: true,
+      projectNamesById: new Map([[projectId, 'Website Redesign']]),
+      rows: [
+        {
+          costObjectKind: 'project',
+          costObjectCode: 'prj-web',
+          costObjectId: projectId,
+          revenue: '100000000',
+          cogs: '40000000',
+          wip: '10000000',
+          opex: '20000000',
+          entryCount: 3,
+        },
+        {
+          costObjectKind: 'contract',
+          costObjectCode: 'CTR-LOSS',
+          costObjectId: null,
+          revenue: '10000000',
+          cogs: '12000000',
+          wip: '0',
+          opex: '3000000',
+          entryCount: 2,
+        },
+        {
+          costObjectKind: null,
+          costObjectCode: null,
+          costObjectId: null,
+          revenue: '5000000',
+          cogs: '0',
+          wip: '0',
+          opex: '8000000',
+          entryCount: 1,
+        },
+      ],
+      periodTotals: {
+        revenue: '115000000',
+        cogs: '52000000',
+        wip: '10000000',
+        opex: '31000000',
+      },
+    });
+
+    expect(report.tieOut.reconciled).toBe(true);
+    expect(report.tieOut.revenueDiff).toBe('0');
+    expect(report.tieOut.directCostDiff).toBe('0');
+    expect(report.tieOut.opexDiff).toBe('0');
+    expect(report.tieOut.netProfitDiff).toBe('0');
+    expect(report.tieOut.b02Cogs).toBe('52000000');
+    expect(report.tieOut.wipMovement).toBe('10000000');
+
+    expect(report.projects).toHaveLength(2);
+    expect(report.projects[0]).toMatchObject({
+      costObjectCode: 'PRJ-WEB',
+      label: 'Website Redesign',
+      revenue: '100000000',
+      directCost: '50000000',
+      grossProfit: '50000000',
+      opex: '20000000',
+      netProfit: '30000000',
+      netMarginPct: '30.00',
+      status: 'healthy',
+    });
+    expect(report.projects[1]).toMatchObject({
+      costObjectCode: 'CTR-LOSS',
+      netProfit: '-5000000',
+      netMarginPct: '-50.00',
+      status: 'loss',
+    });
+    expect(report.unassigned).toMatchObject({
+      costObjectCode: UNASSIGNED_COST_OBJECT_CODE,
+      revenue: '5000000',
+      opex: '8000000',
+      netProfit: '-3000000',
+    });
+    expect(report.totals).toMatchObject({
+      revenue: '115000000',
+      directCost: '62000000',
+      grossProfit: '53000000',
+      opex: '31000000',
+      netProfit: '22000000',
+      netMarginPct: '19.13',
+    });
+  });
+
+  it('keeps decimal precision and rolls overflow beyond limit into otherAssigned', () => {
+    const report = buildProjectPnlReport({
+      periodKind: 'month',
+      period: '2026-06',
+      from: '2026-06-01',
+      to: '2026-06-30',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      regime: 'us_gaap',
+      projectsLookupAvailable: false,
+      limit: 1,
+      rows: [
+        { costObjectKind: 'project', costObjectCode: 'A', costObjectId: null, revenue: '0.10', cogs: '0.02', wip: '0', opex: '0.01', entryCount: 1 },
+        { costObjectKind: 'project', costObjectCode: 'B', costObjectId: null, revenue: '0.20', cogs: '0.05', wip: '0', opex: '0.02', entryCount: 1 },
+      ],
+      periodTotals: { revenue: '0.30', cogs: '0.07', wip: '0', opex: '0.03' },
+    });
+
+    expect(report.truncated).toBe(true);
+    expect(report.totalAssignedCount).toBe(2);
+    expect(report.projects).toHaveLength(1);
+    expect(report.projects[0]?.costObjectCode).toBe('B');
+    expect(report.otherAssigned).toMatchObject({
+      costObjectCode: OTHER_ASSIGNED_COST_OBJECT_CODE,
+      revenue: '0.1',
+      directCost: '0.02',
+      opex: '0.01',
+      netProfit: '0.07',
+    });
+    expect(report.totals.revenue).toBe('0.3');
+    expect(report.totals.netProfit).toBe('0.2');
+    expect(report.tieOut.reconciled).toBe(true);
+  });
+
+  it('propagates costObject onto settlement journal lines and hashes it in claim digest', () => {
+    const tag = { kind: 'department' as const, code: 'SALES', id: null };
+    const lines = buildSettlementJournalLines({
+      employeePartyId: '33333333-3333-4333-8333-333333333333',
+      regime: 'tt133',
+      lines: [
+        {
+          lineNo: 1,
+          description: 'Client lunch',
+          expenseAccount: '6421',
+          amountNet: '1000000',
+          vatAmount: '100000',
+          vatDeductible: true,
+          total: '1100000',
+          purchaseDocumentId: null,
+          costObject: tag,
+        },
+      ],
+    });
+    expect(lines[0]?.costObject).toEqual(tag);
+    expect(lines[1]?.costObject).toBeUndefined();
+    expect(lines[2]?.costObject).toBeUndefined();
+
+    const baseDigestInput = {
+      claimId: '44444444-4444-4444-8444-444444444444',
+      partyId: '33333333-3333-4333-8333-333333333333',
+      kind: 'direct_reimbursement' as const,
+      advanceId: null,
+      claimDate: '2026-05-15',
+      totalNet: '1000000',
+      totalVat: '100000',
+      totalAmount: '1100000',
+      deltaAmount: '0',
+      deltaMode: 'payout_now' as const,
+      payoutAccount: '112',
+    };
+    const d1 = computeClaimLinesDigest({
+      ...baseDigestInput,
+      lines: [
+        {
+          lineNo: 1,
+          expenseDate: '2026-05-15',
+          expenseAccount: '6421',
+          amountNet: '1000000',
+          vatAmount: '100000',
+          vatDeductible: true,
+          total: '1100000',
+          paymentMethod: 'bank',
+          vendorTaxCode: null,
+          invoiceSeries: null,
+          invoiceNumber: null,
+          invoiceDate: null,
+          purchaseDocumentId: null,
+          costObject: { kind: 'project', code: 'prj-a', id: null },
+        },
+      ],
+    });
+    const d2 = computeClaimLinesDigest({
+      ...baseDigestInput,
+      lines: [
+        {
+          lineNo: 1,
+          expenseDate: '2026-05-15',
+          expenseAccount: '6421',
+          amountNet: '1000000',
+          vatAmount: '100000',
+          vatDeductible: true,
+          total: '1100000',
+          paymentMethod: 'bank',
+          vendorTaxCode: null,
+          invoiceSeries: null,
+          invoiceNumber: null,
+          invoiceDate: null,
+          purchaseDocumentId: null,
+          costObject: { kind: 'project', code: 'PRJ-B', id: null },
+        },
+      ],
+    });
+    expect(d1).not.toBe(d2);
+  });
+});

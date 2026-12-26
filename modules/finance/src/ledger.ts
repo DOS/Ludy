@@ -13,6 +13,7 @@
 // a reversed entry for the one on the books.
 import { sql } from 'kysely';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
+import type { CostObjectTag } from '@ludy/kernel-contract';
 import type { Money } from '@ludy/l10n-vn';
 import { legalEntityError } from './legal-entity.ts';
 import { postingGuardError, type BeforeOpeningChoice } from './period-lock.ts';
@@ -24,6 +25,8 @@ export interface PostingLine {
   credit: Money;
   partyId: string | null;
   memo: string | null;
+  // Optional costing dimension tag persisted onto ludy_finance.journal_line (#13187).
+  costObject?: CostObjectTag | null;
 }
 
 export interface Posting {
@@ -53,14 +56,25 @@ export interface PostingResult {
 }
 
 export async function postJournalEntry(ctx: CommandContext, posting: Posting): Promise<PostingResult> {
-  const lines = posting.lines.map((l) => ({
-    line_no: l.lineNo,
-    account_code: l.accountCode,
-    debit: l.debit,
-    credit: l.credit,
-    party_id: l.partyId,
-    memo: l.memo,
-  }));
+  const lines = posting.lines.map((l) => {
+    const tag = l.costObject;
+    const normalizedCode = tag?.code.trim().toUpperCase();
+    return {
+      line_no: l.lineNo,
+      account_code: l.accountCode,
+      debit: l.debit,
+      credit: l.credit,
+      party_id: l.partyId,
+      memo: l.memo,
+      ...(tag && normalizedCode
+        ? {
+            cost_object_kind: tag.kind,
+            cost_object_code: normalizedCode,
+            ...(tag.id ? { cost_object_id: tag.id } : {}),
+          }
+        : {}),
+    };
+  });
   const revision = posting.sourceRevision ?? 1;
   // One source at a time, with the lock the definer takes first (the same key: the definer's org is the context's, which
   // is ctx.orgId, never NULL, since a NULL part would take no lock at all), so no other transaction can post this
