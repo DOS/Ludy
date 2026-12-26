@@ -1775,7 +1775,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
             meetingId,
           ])
         : undefined;
-    if (Array.isArray(liveLinks) && liveLinks.length > 0) {
+    if (Array.isArray(liveLinks)) {
       return liveLinks;
     }
     return initialMeeting?.links ?? cachedListLinks ?? null;
@@ -6416,8 +6416,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               userId={userId}
               role={role}
               hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
-              transcriptSignature={scorecardTranscriptSignature}
-              transcriptLoading={shouldLoadTranscript && transcriptQuery.isPending}
+              transcriptSignature={transcriptSignature}
               isReadOnly={effectiveReadOnly}
               hasLiveDetail={Boolean(liveData?.meeting)}
               accessRevoked={accessRevoked}

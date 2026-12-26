@@ -699,6 +699,112 @@ describe('Tenant-scoped scorecardOfflineCache (#13009)', () => {
     expect(retryOld).toBeNull();
   });
 
+  it('evictMeeting clears both the meeting scorecard entry and cached weeklySummary (even without a scorecard entry)', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+
+    await cache.saveWeeklySummary({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      savedAt: baseNow,
+      summary: {
+        days: 7,
+        meetingsCount: 1,
+        publishedDecisionsCount: 1,
+        openItemsCount: 1,
+        overdueItemsCount: 0,
+        unassignedItemsCount: 0,
+        assignedItemsCount: 1,
+        topMeeting: {
+          meetingId: MEETING_2,
+          title: 'Cuộc họp sắp bị xóa',
+          dateIso: '2026-12-24T08:00:00.000Z',
+          decisionCount: 1,
+          openItemCount: 1,
+          overdueItemCount: 0,
+        },
+        highlightLines: ['Chốt điều khoản riêng'],
+        shareText: 'Tóm tắt 60 giây',
+        generatedAtMs: baseNow,
+      },
+    });
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'sig-keep',
+      rubricId: 'general',
+      overrides: { agenda_objective: 'pass' },
+      coachingNote: 'Giữ lại cuộc họp 1',
+      savedAt: baseNow,
+    });
+
+    // Evicting MEETING_2 (which has NO scorecard entry) must STILL wipe weeklySummary
+    await cache.evictMeeting({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_2,
+    });
+    expect(
+      await cache.loadWeeklySummary(SERVER_A, ORG_A, USER_A, { now: baseNow + 1000 }),
+    ).toBeNull();
+    // Unrelated meeting 1 scorecard remains intact
+    expect(
+      (
+        await cache.loadMeetingScorecard({
+          serverUrl: SERVER_A,
+          orgSlug: ORG_A,
+          userId: USER_A,
+          meetingId: MEETING_1,
+          transcriptSignature: 'sig-keep',
+          now: baseNow + 1000,
+        })
+      )?.coachingNote,
+    ).toBe('Giữ lại cuộc họp 1');
+
+    // clearWeeklySummary clears weekly summary without removing meeting scorecards
+    await cache.saveWeeklySummary({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      savedAt: baseNow + 2000,
+      summary: {
+        days: 7,
+        meetingsCount: 1,
+        publishedDecisionsCount: 0,
+        openItemsCount: 0,
+        overdueItemsCount: 0,
+        unassignedItemsCount: 0,
+        assignedItemsCount: 0,
+        topMeeting: null,
+        highlightLines: [],
+        shareText: 'Tóm tắt',
+        generatedAtMs: baseNow + 2000,
+      },
+    });
+    await cache.clearWeeklySummary({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+    });
+    expect(
+      await cache.loadWeeklySummary(SERVER_A, ORG_A, USER_A, { now: baseNow + 3000 }),
+    ).toBeNull();
+    expect(
+      await cache.loadMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_1,
+        transcriptSignature: 'sig-keep',
+        now: baseNow + 3000,
+      }),
+    ).not.toBeNull();
+  });
+
   it('enforces 7-day TTL, 5-min future clock-skew guard, max 50 meetings LRU, and sanitized weekly snapshot', async () => {
     const { kv } = makeMemoryKeyValue();
     const cache = createScorecardOfflineCache(kv);
@@ -1335,5 +1441,66 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       (el) => el.type === uiStubs.SecondaryButton && el.props.label === 'Chia sẻ chấm điểm',
     );
     expect(shareBtn?.props.disabled).toBe(true);
+  });
+
+  it('persists overrides and flushes unsaved dirty coaching note when unmounted immediately', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+    const sharePort: SharePort = {
+      copyText: vi.fn(async () => true),
+      shareText: vi.fn(async () => 'shared' as const),
+    };
+
+    const props = {
+      meetingId: MEETING_1,
+      meetingTitle: 'Khảo sát B2B',
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      role: 'member' as const,
+      locale: 'vi' as const,
+      transcriptSegments: [
+        {
+          id: '00000000-0000-4000-8000-000000000702',
+          speakerLabel: 'Sales',
+          text: 'Nhu cầu khách là đồng bộ hóa đơn tự động.',
+          startSeconds: 18,
+          endSeconds: 25,
+          stage: 'published' as const,
+          corrected: false,
+          source: 'ludy' as const,
+        },
+      ],
+      results: null,
+      transcriptSignature: 'text:1:abc123',
+      transcriptLoading: false,
+      isReadOnly: false,
+      accessRevoked: false,
+      sharePort,
+      scorecardCache: cache,
+    };
+
+    let tree = renderWithDriver(MobileCallScorecardCard, props);
+    const [noteInput] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    // Type without blurring and immediately unmount (navigating back)
+    (noteInput!.props.onChangeText as (v: string) => void)('Ghi chú cần tự lưu khi thoát màn hình');
+    tree = renderWithDriver(MobileCallScorecardCard, props);
+    expect(tree).not.toBeNull();
+
+    // Unmount runs cleanup effects -> flushes dirty note without dropping the async write
+    resetHookDriver();
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+
+    const stored = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:abc123',
+    });
+    expect(stored?.coachingNote).toBe('Ghi chú cần tự lưu khi thoát màn hình');
   });
 });

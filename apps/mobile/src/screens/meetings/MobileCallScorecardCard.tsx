@@ -164,6 +164,48 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   const shareSeqRef = useRef(0);
   const shareInFlightRef = useRef(false);
   const observedEpochRef = useRef(readMeetingsEpoch());
+  const dirtyNoteRef = useRef(false);
+  const latestFlushRef = useRef<{
+    eligible: boolean;
+    transcriptLoading: boolean;
+    activeCache: ScorecardOfflineCache | null;
+    serverUrl: string;
+    orgSlug: string;
+    userId: string | null;
+    normalizedUserId: string;
+    meetingId: string;
+    transcriptSignature: string;
+    selectedRubricId: ScorecardRubricId | null;
+    overrides: Record<string, ScorecardManualOverride>;
+    coachingNote: string;
+  }>({
+    eligible,
+    transcriptLoading,
+    activeCache,
+    serverUrl,
+    orgSlug,
+    userId,
+    normalizedUserId,
+    meetingId,
+    transcriptSignature,
+    selectedRubricId,
+    overrides,
+    coachingNote,
+  });
+  latestFlushRef.current = {
+    eligible,
+    transcriptLoading,
+    activeCache,
+    serverUrl,
+    orgSlug,
+    userId,
+    normalizedUserId,
+    meetingId,
+    transcriptSignature,
+    selectedRubricId,
+    overrides,
+    coachingNote,
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -173,6 +215,40 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       saveSeqRef.current += 1;
       shareSeqRef.current += 1;
       shareInFlightRef.current = false;
+      if (dirtyNoteRef.current) {
+        dirtyNoteRef.current = false;
+        const snap = latestFlushRef.current;
+        if (
+          snap.eligible &&
+          !snap.transcriptLoading &&
+          snap.activeCache &&
+          isSessionMatchingScope(snap.serverUrl, snap.orgSlug, snap.userId)
+        ) {
+          const startMeetingsEpoch = readMeetingsEpoch();
+          const expectedCacheEpoch = snap.activeCache.epoch();
+          const effectiveSignature =
+            snap.transcriptSignature && snap.transcriptSignature !== 'none'
+              ? snap.transcriptSignature
+              : (loadedSignatureRef.current ?? snap.transcriptSignature);
+          void snap.activeCache
+            .saveMeetingScorecard({
+              serverUrl: snap.serverUrl,
+              orgSlug: snap.orgSlug,
+              userId: snap.normalizedUserId,
+              meetingId: snap.meetingId,
+              transcriptSignature: effectiveSignature,
+              rubricId: snap.selectedRubricId,
+              overrides: snap.overrides,
+              coachingNote: snap.coachingNote,
+              savedAt: Date.now(),
+              expectedEpoch: expectedCacheEpoch,
+              isSessionStillActive: () =>
+                readMeetingsEpoch() === startMeetingsEpoch &&
+                isSessionMatchingScope(snap.serverUrl, snap.orgSlug, snap.userId),
+            })
+            .catch(() => undefined);
+        }
+      }
     };
   }, []);
 
@@ -194,6 +270,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     observedEpochRef.current = readMeetingsEpoch();
 
     if (meetingChanged || (transcriptSignature !== 'none' && !transcriptLoading)) {
+      dirtyNoteRef.current = false;
       setSelectedRubricId(null);
       setOverrides({});
       setCoachingNote('');
@@ -266,6 +343,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       const epochChanged = curEpoch !== observedEpochRef.current;
       observedEpochRef.current = curEpoch;
       if (epochChanged || !isSessionMatchingScope(serverUrl, orgSlug, userId)) {
+        dirtyNoteRef.current = false;
         loadedSignatureRef.current = null;
         loadSeqRef.current += 1;
         saveSeqRef.current += 1;
@@ -342,8 +420,6 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
         savedAt: Date.now(),
         expectedEpoch: expectedCacheEpoch,
         isSessionStillActive: () =>
-          mountedRef.current &&
-          scopeKeyRef.current === startScope &&
           readMeetingsEpoch() === startMeetingsEpoch &&
           isSessionMatchingScope(serverUrl, orgSlug, userId),
       })
@@ -389,6 +465,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   function handleSelectRubric(rubricId: ScorecardRubricId) {
     if (transcriptLoading) return;
     loadSeqRef.current += 1;
+    dirtyNoteRef.current = false;
     setSelectedRubricId(rubricId);
     setSaveFeedback(null);
     setShareFeedback(null);
@@ -398,6 +475,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   function handleToggleOverride(criterionId: string, nextValue: ScorecardManualOverride) {
     if (transcriptLoading) return;
     loadSeqRef.current += 1;
+    dirtyNoteRef.current = false;
     const nextOverrides: Record<string, ScorecardManualOverride> = { ...overrides };
     if (nextOverrides[criterionId] === nextValue) {
       delete nextOverrides[criterionId];
@@ -412,6 +490,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   function handleNoteChange(raw: string) {
     if (transcriptLoading) return;
     loadSeqRef.current += 1;
+    dirtyNoteRef.current = true;
     const capped =
       countCodePoints(raw) > SCORECARD_CACHE_MAX_NOTE_LEN
         ? truncateCodePointsSafe(raw, SCORECARD_CACHE_MAX_NOTE_LEN)
@@ -423,6 +502,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   function handleSaveNote() {
     if (transcriptLoading) return;
     loadSeqRef.current += 1;
+    dirtyNoteRef.current = false;
     setShareFeedback(null);
     persistState(selectedRubricId, overrides, coachingNote, true);
   }

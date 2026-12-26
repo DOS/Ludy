@@ -369,6 +369,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     tone: 'info' | 'warn';
     text: string;
   } | null>(null);
+  const [preStartScaffoldDraft, setPreStartScaffoldDraft] = useState('');
+  const preStartScaffoldDraftRef = useRef(preStartScaffoldDraft);
+  preStartScaffoldDraftRef.current = preStartScaffoldDraft;
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedPartyId, setSelectedPartyId] = useState<string | null>(null);
   const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | null>(null);
@@ -668,6 +671,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setConsentConfirmed(false);
     setConsentMethod(null);
     setMomentFeedback(null);
+    preStartScaffoldDraftRef.current = '';
+    setPreStartScaffoldDraft('');
     setSmeScaffoldFeedback(null);
     setSelectedSmeTemplateId(null);
     setLiveNotesFilter('all');
@@ -1372,7 +1377,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         recoveredOfflineNotes !== null && recoveredCarryoverAccepted
           ? recoveredOfflineNotes.pendingNotes
           : [];
-      const preInsertedDraft = noteDraftRef.current;
+      const preInsertedDraft = preStartScaffoldDraftRef.current;
       const recoveredDraft =
         recoveredOfflineNotes !== null && recoveredCarryoverAccepted
           ? recoveredOfflineNotes.draftText
@@ -1409,6 +1414,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       };
       activeStore.set(nextActiveMeta);
       setConsentConfirmed(false);
+      preStartScaffoldDraftRef.current = '';
+      setPreStartScaffoldDraft('');
+      setSmeScaffoldFeedback(null);
       noteDraftRef.current = carriedDraft;
       setNoteDraft(carriedDraft);
       setNoteError(null);
@@ -1522,6 +1530,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setNoteDraft('');
     setNoteError(null);
     setMomentFeedback(null);
+    preStartScaffoldDraftRef.current = '';
+    setPreStartScaffoldDraft('');
     setSmeScaffoldFeedback(null);
     setSelectedSmeTemplateId(null);
     setLiveNotesFilter('all');
@@ -2414,7 +2424,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setSelectedSmeTemplateId(templateId);
     setSummaryTemplate(tpl.builtInTemplate);
     const outcome = buildSmeTemplateNoteScaffold({
-      existingDraft: noteDraftRef.current,
+      existingDraft: preStartScaffoldDraftRef.current,
       templateId,
       locale,
       maxChars: NOTES_APPEND_TEXT_MAX,
@@ -2440,16 +2450,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       });
       return;
     }
-    localNotesMutationSeqRef.current += 1;
-    draftUserEditedRef.current = true;
-    draftHydratedRef.current = true;
-    noteDraftRef.current = outcome.draft;
-    setNoteDraft(outcome.draft);
-    setNoteError(null);
-    const live = activeStore.get();
-    if (live && recordingBelongsTo(live, scopeIdentityRef.current)) {
-      void persistLiveNotesNow(live, outcome.draft);
-    }
+    preStartScaffoldDraftRef.current = outcome.draft;
+    setPreStartScaffoldDraft(outcome.draft);
     setSmeScaffoldFeedback({
       tone: outcome.truncated ? 'warn' : 'info',
       text:
@@ -3047,7 +3049,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             hasCustomer={effectivePartyId !== null}
             selectedTemplateId={selectedSmeTemplateId}
             activeBuiltInTemplate={summaryTemplate}
-            noteDraftLength={countCodePoints(noteDraft)}
+            noteDraftLength={countCodePoints(preStartScaffoldDraft)}
             maxDraftChars={NOTES_APPEND_TEXT_MAX}
             locale={locale}
             disabled={busyAction !== null}

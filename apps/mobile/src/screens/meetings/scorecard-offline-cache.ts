@@ -125,6 +125,13 @@ export interface ScorecardOfflineCache {
   saveWeeklySummary(
     params: SaveWeeklySummaryInput,
   ): Promise<CachedWeeklyExecutiveSnapshot | null>;
+  clearWeeklySummary(
+    params: {
+      serverUrl: string;
+      orgSlug: string;
+      userId: string | null;
+    } & ScorecardCacheWriteOptions,
+  ): Promise<void>;
   loadMeetingScorecard(
     params: LoadMeetingScorecardInput,
   ): Promise<CachedMeetingScorecardEntry | null>;
@@ -813,6 +820,35 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
       });
     },
 
+    clearWeeklySummary(params) {
+      if (
+        !isNonEmptyString(params.serverUrl) ||
+        !isNonEmptyString(params.orgSlug) ||
+        !isNonEmptyString(params.userId)
+      ) {
+        return Promise.resolve();
+      }
+      if (isWriteFencedOut(params)) return Promise.resolve();
+      const userId = params.userId;
+
+      return serialize(async () => {
+        if (isWriteFencedOut(params)) return;
+        const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId, Date.now());
+        if (!existing || existing.weeklySummary === null) return;
+        await saveUnlocked(
+          {
+            serverUrl: existing.serverUrl,
+            orgSlug: existing.orgSlug,
+            userId: existing.userId,
+            savedAt: existing.savedAt,
+            weeklySummary: null,
+            meetings: existing.meetings,
+          },
+          params,
+        );
+      });
+    },
+
     loadMeetingScorecard(params) {
       const meetingId = normalizeUuid(params.meetingId);
       if (
@@ -942,7 +978,12 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
         if (isWriteFencedOut(params)) return;
         const nowMs = Date.now();
         const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId, nowMs);
-        if (!existing || !existing.meetings[meetingId]) return;
+        if (!existing) return;
+        const hasMeeting = Object.prototype.hasOwnProperty.call(existing.meetings, meetingId);
+        // Always drop cached weeklySummary on meeting eviction (even when no scorecard entry
+        // existed for that meeting), because weeklySummary highlight lines / topMeeting / shareText
+        // can contain content from the deleted, redacted, or revoked meeting.
+        if (!hasMeeting && existing.weeklySummary === null) return;
         const nextMeetings = { ...existing.meetings };
         delete nextMeetings[meetingId];
         await saveUnlocked(
@@ -951,7 +992,7 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
             orgSlug: existing.orgSlug,
             userId: existing.userId,
             savedAt: existing.savedAt,
-            weeklySummary: existing.weeklySummary,
+            weeklySummary: null,
             meetings: nextMeetings,
           },
           params,

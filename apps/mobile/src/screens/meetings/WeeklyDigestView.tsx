@@ -954,14 +954,29 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
       !hasBoundUser ||
       !activeScorecardCache ||
       effectiveOffline ||
-      !executiveSummary ||
-      !sessionBound
+      !sessionBound ||
+      factsQuery.isPending ||
+      factsQuery.isError ||
+      !facts
     ) {
       return;
     }
     const startScope = currentScope;
     const startEpoch = meetingsCache.epoch();
     const expectedCacheEpoch = activeScorecardCache.epoch();
+    if (!executiveSummary) {
+      setCachedWeeklySummary(null);
+      void activeScorecardCache
+        .clearWeeklySummary({
+          serverUrl,
+          orgSlug,
+          userId: normalizedUserId,
+          expectedEpoch: expectedCacheEpoch,
+          isSessionStillActive: () => isSameTenantMountedEpoch(startScope, startEpoch),
+        })
+        .catch(() => undefined);
+      return;
+    }
     void activeScorecardCache
       .saveWeeklySummary({
         serverUrl,
@@ -978,6 +993,9 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     hasBoundUser,
     activeScorecardCache,
     effectiveOffline,
+    facts,
+    factsQuery.isPending,
+    factsQuery.isError,
     executiveSummary,
     sessionBound,
     currentScope,
