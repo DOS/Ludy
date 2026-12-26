@@ -67,6 +67,7 @@ describe('quote acceptance inputs', () => {
         cancelReason: null,
         lines: [],
         deliveries: [],
+        deliveryTotals: [{ lineNo: 1, deliveredQuantity: '4', remainingQuantity: '6', reversedQuantity: '0', deliveryCount: 1, everFullyDelivered: false }],
       }).success,
     ).toBe(true);
   });
@@ -211,6 +212,7 @@ describe('direct Sales Orders from Inbox / Chat Commerce (#12121)', () => {
         cancelReason: null,
         lines: [],
         deliveries: [],
+        deliveryTotals: [],
       }).success,
     ).toBe(true);
     expect(zSalesOrderListQuery.safeParse({ conversationId: convId }).success).toBe(true);

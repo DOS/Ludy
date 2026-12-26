@@ -7,6 +7,14 @@ import { z } from 'zod';
 import { columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
 import { ORG_COWORKER_ENTITLEMENT_GRANT_MODES, ORG_COWORKER_KEYS, type MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  DEPLOYMENT_DEFAULT_SETTER,
+  commercialCeilingSql,
+  extractCommercialAiBudget,
+  resolveBillingSnapshotSafe,
+  type BillingSnapshotPort,
+  type CommercialAiBudget,
+} from './ai-budget.ts';
 import { COWORKER_PROVISION_STUCK, notifyMembers, ownersAndAdmins } from './notifications.ts';
 
 const COWORKER_TABLES = {
@@ -191,15 +199,40 @@ async function isCoworkerKillSwitchEngaged(
 async function isCoworkerBudgetExhausted(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   agentTargets: readonly string[],
+  commercialBudget: CommercialAiBudget | null,
 ): Promise<boolean> {
   const uuidTargets = agentTargets.filter((target) => UUID_RE.test(target));
   const primaryUuid = uuidTargets[0] ?? null;
+  if (commercialBudget !== null) {
+    const { rows } = await sql<{ spent: boolean }>`
+      SELECT (
+        EXISTS (
+          SELECT 1 FROM ludy_kernel.budget_policy b
+          WHERE b.org_id = ${ctx.orgId}::uuid
+            AND b.hard_stop
+            AND NOT (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid)
+            AND (
+              b.scope = 'org'
+              OR (b.scope = 'module' AND b.target = 'kernel')
+              OR (b.scope = 'agent' AND b.target = ANY (${uuidTargets}::text[]))
+            )
+            AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
+              + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target) >= b.monthly_limit
+        )
+        OR (
+          ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*')
+          + ludy_kernel.ai_budget_reserved(${ctx.orgId}::uuid, 'org', '*')
+          >= ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercialBudget)}
+        )
+      ) AS spent`.execute(ctx.trx);
+    return rows[0]?.spent === true;
+  }
   const { rows } = await sql<{ spent: boolean }>`
     SELECT ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'kernel', ${primaryUuid}::uuid)
       OR EXISTS (
         SELECT 1 FROM ludy_kernel.budget_policy b
         WHERE b.org_id = ${ctx.orgId}::uuid
-          AND b.hard_stop
+          AND (b.hard_stop OR (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid))
           AND (
             b.scope = 'org'
             OR (b.scope = 'module' AND b.target = 'kernel')
@@ -914,20 +947,25 @@ export const coworkerKillSwitchCheck = defineQuery({
   },
 });
 
-export const coworkerChatPreflight = defineQuery({
-  name: 'kernel.coworker.chat.preflight',
-  input: z.object({
-    coworkerKey: zCoworkerKey,
-    threadId: zId.optional(),
-    mode: z.enum(['create_thread', 'send_message', 'list_events', 'interrupt']),
-    requireConfigured: z.boolean(),
-  }),
-  access: ALL_ROLES,
-  handler: async (ctx, input): Promise<CoworkerChatPreflightResult> => {
-    const userId = requireUser(ctx);
-    await requireVyUse(ctx);
+const buildCoworkerChatPreflight = (billingSnapshot?: BillingSnapshotPort) =>
+  defineQuery({
+    name: 'kernel.coworker.chat.preflight',
+    input: z.object({
+      coworkerKey: zCoworkerKey,
+      threadId: zId.optional(),
+      mode: z.enum(['create_thread', 'send_message', 'list_events', 'interrupt']),
+      requireConfigured: z.boolean(),
+    }),
+    access: ALL_ROLES,
+    handler: async (ctx, input): Promise<CoworkerChatPreflightResult> => {
+      const userId = requireUser(ctx);
+      await requireVyUse(ctx);
+      const commercialBudget =
+        input.mode === 'create_thread' || input.mode === 'send_message'
+          ? extractCommercialAiBudget(await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId))
+          : null;
 
-    const entitlementRow = await ctx.trx
+      const entitlementRow = await ctx.trx
       .selectFrom('ludy_kernel.org_coworker_entitlement')
       .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
       .where('org_id', '=', ctx.orgId)
@@ -971,7 +1009,7 @@ export const coworkerChatPreflight = defineQuery({
     }
 
     if (input.mode === 'create_thread' || input.mode === 'send_message') {
-      if (await isCoworkerBudgetExhausted(ctx, killSwitchTargets)) {
+      if (await isCoworkerBudgetExhausted(ctx, killSwitchTargets, commercialBudget)) {
         throw new DomainError(
           'AI_BUDGET_EXHAUSTED',
           422,
@@ -998,7 +1036,8 @@ export const coworkerChatPreflight = defineQuery({
       killSwitchTargets,
     };
   },
-});
+  });
+export const coworkerChatPreflight = buildCoworkerChatPreflight();
 
 // Re-reads the org's coworker row right before the worker issues a gateway DELETE (L1, #7295, #7289), so an org whose admin re-enabled the row
 // (or changed its agent id) after the due list was taken does not lose its live agent while the row stays active. Offboarding orgs remain due.
@@ -1072,13 +1111,17 @@ export const coworkerChatCommands = [
   coworkerThreadArchive,
 ] as const;
 
-export const coworkerChatQueries = [
-  coworkerEntitlementList,
-  coworkerEntitlementManageCheck,
-  coworkerProvisionRemovalDue,
-  coworkerProvisionReconcileDue,
-  coworkerThreadList,
-  coworkerThreadGet,
-  coworkerKillSwitchCheck,
-  coworkerChatPreflight,
-] as const;
+export function buildCoworkerChatQueries(options?: { billingSnapshot?: BillingSnapshotPort | undefined }) {
+  return [
+    coworkerEntitlementList,
+    coworkerEntitlementManageCheck,
+    coworkerProvisionRemovalDue,
+    coworkerProvisionReconcileDue,
+    coworkerThreadList,
+    coworkerThreadGet,
+    coworkerKillSwitchCheck,
+    buildCoworkerChatPreflight(options?.billingSnapshot),
+  ] as const;
+}
+
+export const coworkerChatQueries = buildCoworkerChatQueries();

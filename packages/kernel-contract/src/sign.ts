@@ -9948,3 +9948,71 @@ export const zSignEnvelopeChangeRequestsSummarizeResult: z.ZodType<
   summaryText: z.string().nullable(),
   tainted: z.literal(true),
 });
+
+export const SIGN_COUNTERPARTY_MST_LOOKUP_SOURCES = [
+  'crm_party',
+  'sign_history',
+  'tax_cache',
+  'tax_registry',
+  'none',
+] as const;
+export type SignCounterpartyMstLookupSource = (typeof SIGN_COUNTERPARTY_MST_LOOKUP_SOURCES)[number];
+export const zSignCounterpartyMstLookupSource = z.enum(SIGN_COUNTERPARTY_MST_LOOKUP_SOURCES);
+
+export const SIGN_COUNTERPARTY_MST_TAX_STATUSES = ['active', 'inactive', 'unknown'] as const;
+export type SignCounterpartyMstTaxStatus = (typeof SIGN_COUNTERPARTY_MST_TAX_STATUSES)[number];
+export const zSignCounterpartyMstTaxStatus = z.enum(SIGN_COUNTERPARTY_MST_TAX_STATUSES);
+
+export const SIGN_COUNTERPARTY_MST_EXTERNAL_NOTES = [
+  'disabled',
+  'org_disabled',
+  'rate_limited',
+  'unavailable',
+  'household_skipped',
+] as const;
+export type SignCounterpartyMstExternalNote = (typeof SIGN_COUNTERPARTY_MST_EXTERNAL_NOTES)[number];
+export const zSignCounterpartyMstExternalNote = z.enum(SIGN_COUNTERPARTY_MST_EXTERNAL_NOTES);
+
+export type SignCounterpartyMstLookupInput = {
+  taxCode: string;
+};
+export const zSignCounterpartyMstLookupInput: z.ZodType<
+  SignCounterpartyMstLookupInput,
+  SignCounterpartyMstLookupInput
+> = z.strictObject({
+  taxCode: z.string().trim().min(1).max(40),
+});
+
+export type SignCounterpartyMstLookupResult = {
+  found: boolean;
+  normalizedTaxCode: string;
+  codeKind: 'enterprise_10' | 'branch_13';
+  source: SignCounterpartyMstLookupSource;
+  legalName: string | null;
+  address: string | null;
+  taxStatus: SignCounterpartyMstTaxStatus;
+  taxStatusText: string | null;
+  inactiveWarning: boolean;
+  externalLookupAvailable: boolean;
+  externalLookupAttempted: boolean;
+  externalLookupNote: SignCounterpartyMstExternalNote | null;
+  fetchedAt: string | null;
+};
+export const zSignCounterpartyMstLookupResult: z.ZodType<
+  SignCounterpartyMstLookupResult,
+  SignCounterpartyMstLookupResult
+> = z.strictObject({
+  found: z.boolean(),
+  normalizedTaxCode: z.string().min(10).max(14),
+  codeKind: z.enum(['enterprise_10', 'branch_13']),
+  source: zSignCounterpartyMstLookupSource,
+  legalName: z.string().nullable(),
+  address: z.string().nullable(),
+  taxStatus: zSignCounterpartyMstTaxStatus,
+  taxStatusText: z.string().nullable(),
+  inactiveWarning: z.boolean(),
+  externalLookupAvailable: z.boolean(),
+  externalLookupAttempted: z.boolean(),
+  externalLookupNote: zSignCounterpartyMstExternalNote.nullable(),
+  fetchedAt: z.string().nullable(),
+});

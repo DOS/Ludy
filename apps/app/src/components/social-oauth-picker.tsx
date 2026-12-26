@@ -2,7 +2,8 @@
 // Checklist card for selecting which pages/accounts from a multi-account OAuth grant to connect (#9012, #9890).
 // Brand-new candidates start unchecked so dozens of unwanted pages or unfunded ad accounts are never imported in one click.
 import { Link } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   OAUTH_MAX_ACCOUNTS_PER_GRANT,
@@ -17,6 +18,8 @@ import { Input } from '@ludy/ui/components/input';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { isAdOAuthProvider, isAdWriteOAuthProvider } from '../lib/ads.ts';
+import { fetchOAuthSelectionAvatar } from '../lib/api.ts';
+import { ChannelAvatar } from './channel-avatar.tsx';
 import { ErrorText } from './ui.tsx';
 
 export type OAuthPickerCandidate = OAuthSelectionCandidate;
@@ -38,31 +41,85 @@ export function filterOAuthCandidates(
   });
 }
 
+// The first part of the query key of the pictures: a refresh of the app's data after connecting leaves them out, since the
+// selection they belong to is used up by then.
+export const OAUTH_SELECTION_AVATAR_KEY = 'oauth-selection-avatar';
+
+// A row's picture: the initials at once, and the platform's picture when the row comes near the screen, so a grant of dozens of
+// Pages does not ask for all of them. The picture needs the Authorization header, so it is fetched, not named in an <img>.
+function CandidateAvatar({ candidate, provider, slug, selectionId }: { candidate: OAuthPickerCandidate; provider: string; slug: string; selectionId: string }) {
+  const hostRef = useRef<HTMLSpanElement | null>(null);
+  const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
+  useEffect(() => {
+    const host = hostRef.current;
+    if (near || !host || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        setNear(true);
+        observer.disconnect();
+      },
+      { rootMargin: '100px' },
+    );
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [near]);
+  const picture = useQuery({
+    queryKey: [OAUTH_SELECTION_AVATAR_KEY, slug, selectionId, candidate.externalAccountId],
+    queryFn: () => fetchOAuthSelectionAvatar(slug, selectionId, candidate.externalAccountId),
+    enabled: near,
+    staleTime: Infinity,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!picture.data) {
+      setUrl(null);
+      return;
+    }
+    const next = URL.createObjectURL(picture.data);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [picture.data]);
+  return (
+    <span ref={hostRef} className="inline-flex shrink-0">
+      <ChannelAvatar name={candidate.displayName} provider={provider} avatarDataUrl={url} size="sm" loading="lazy" />
+    </span>
+  );
+}
+
 export function SocialOAuthPicker({
   candidates,
   skipped = 0,
   slug,
   provider,
+  selectionId,
   pending,
   error,
   stepLabel,
   skipLabel,
   cancelTo,
+  onCancel,
   onSubmit,
 }: {
   candidates: readonly OAuthPickerCandidate[];
   skipped?: number;
   slug: string | null;
   provider?: string;
+  selectionId?: string | undefined;
   pending: boolean;
   error: string | null;
   stepLabel?: string | undefined;
   skipLabel?: string | undefined;
   cancelTo?: '/$slug/social/channels' | '/$slug/ads' | undefined;
+  // In a dialog, cancelling closes it: the screen to go back to is already behind it.
+  onCancel?: (() => void) | undefined;
   onSubmit: (externalAccountIds: string[]) => void;
 }) {
   const t = useTranslations('social');
   const ta = useTranslations('ads');
+  const tCommon = useTranslations('common');
   const isAds = provider !== undefined && isAdOAuthProvider(provider);
   const isMetaAds = provider === 'meta_ads' || provider === 'metawrite_ads';
   const isWriteAds = provider !== undefined && isAdWriteOAuthProvider(provider);
@@ -130,7 +187,7 @@ export function SocialOAuthPicker({
   const searchPlaceholder = isAds ? ta('oauth.pickerSearchPlaceholder') : t('oauthPickerSearchPlaceholder');
   const emptyText = isAds ? ta('oauth.pickerNoMatch') : t('oauthPickerNoMatch');
   const submitText = isAds ? ta('oauth.pickerSubmit', { count: selected.size }) : t('oauthPickerSubmit', { count: selected.size });
-  const cancelText = skipLabel ?? (isAds ? ta('oauth.pickerCancel') : t('oauthPickerCancel'));
+  const cancelText = skipLabel ?? (onCancel ? tCommon('cancel') : isAds ? ta('oauth.pickerCancel') : t('oauthPickerCancel'));
   const resolvedCancelTo = cancelTo ?? (isAds ? '/$slug/ads' : '/$slug/social/channels');
 
   return (
@@ -234,6 +291,11 @@ export function SocialOAuthPicker({
                       aria-describedby={warningId}
                       onCheckedChange={(checked) => toggle(candidate, checked === true)}
                     />
+                    {candidate.hasAvatar && slug && selectionId ? (
+                      <CandidateAvatar candidate={candidate} provider={provider ?? ''} slug={slug} selectionId={selectionId} />
+                    ) : (
+                      <ChannelAvatar name={candidate.displayName} provider={provider ?? ''} size="sm" />
+                    )}
                     <span className="min-w-0">
                       <span className="block truncate font-medium text-foreground">{candidate.displayName}</span>
                       {isMetaAds && (
@@ -299,7 +361,11 @@ export function SocialOAuthPicker({
       {error && <ErrorText>{error}</ErrorText>}
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        {slug ? (
+        {onCancel ? (
+          <Button type="button" variant="ghost" className="min-h-11" disabled={pending} onClick={onCancel} data-testid="oauth-picker-cancel">
+            {cancelText}
+          </Button>
+        ) : slug ? (
           resolvedCancelTo === '/$slug/ads' ? (
             <Link
               to="/$slug/ads"

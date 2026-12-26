@@ -7,6 +7,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  CURRENCY_MINOR_UNITS,
   RECURRING_INVOICE_FREQUENCIES,
   RECURRING_INVOICE_MAX_LINES,
   vietnamToday,
@@ -26,20 +27,22 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { ConfirmDialog } from '../confirm-dialog.tsx';
+import { PartyCombobox } from '../party-combobox.tsx';
 import { DataTable, Empty, ErrorText, LoadError, TableSkeleton } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 
-const ZERO_MINOR_CURRENCIES = new Set(['VND', 'JPY', 'KRW', 'CLP', 'ISK', 'PYG', 'UGX']);
-const THREE_MINOR_CURRENCIES = new Set(['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND']);
 const VN_VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
 const INTL_VAT_RATES = ['0%', '5%', '7%', '8%', '9%', '10%', '15%', '20%', 'KCT'] as const;
+const RECURRING_MONTH_RE = /^20\d{2}-(0[1-9]|1[0-2])$/;
+
+export function isValidRecurringPeriodMonth(value: string): boolean {
+  return RECURRING_MONTH_RE.test(value);
+}
 
 export function recurringCurrencyMinorUnits(currency: string): number {
   const code = currency.trim().toUpperCase();
-  if (ZERO_MINOR_CURRENCIES.has(code)) return 0;
-  if (THREE_MINOR_CURRENCIES.has(code)) return 3;
-  return 2;
+  return CURRENCY_MINOR_UNITS[code] ?? 2;
 }
 
 export interface RecurringLineDraft {
@@ -182,6 +185,7 @@ export function RecurringInvoicesPanel({
   const f = useFormat();
   const baseId = useId();
   const [month, setMonth] = useState<string>(() => vietnamToday().slice(0, 7));
+  const [monthInput, setMonthInput] = useState<string>(() => month);
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<TemplateFormState>(() => blankTemplateForm(defaultCurrency, isGlobalOrg));
   const [formError, setFormError] = useState<string | null>(null);
@@ -195,6 +199,7 @@ export function RecurringInvoicesPanel({
     setFormError(null);
     setRemovingTemplate(null);
     setGenerateResult(null);
+    setMonthInput(month);
   }, [slug, legalEntityId, defaultCurrency, isGlobalOrg]);
 
   const templatesQuery = useQuery({
@@ -205,11 +210,6 @@ export function RecurringInvoicesPanel({
       },
     }),
     enabled: orgMatchesSlug,
-  });
-
-  const customersQuery = useQuery({
-    ...orpc.parties.customers.queryOptions({ input: {} }),
-    enabled: orgMatchesSlug && formOpen,
   });
 
   const invalidate = () => {
@@ -376,26 +376,33 @@ export function RecurringInvoicesPanel({
   return (
     <Card className="mb-4 overflow-hidden gap-0 py-0" data-testid="recurring-invoices-panel">
       <CardHeader className="flex flex-col gap-3 border-b py-3 md:flex-row md:items-center md:justify-between">
-        <div className="space-y-1">
-          <CardTitle className="text-sm font-medium">{t('title')}</CardTitle>
-          <p className="text-xs text-muted-foreground">{t('safetyNotice')}</p>
+        <div className="min-w-0 space-y-1">
+          <CardTitle className="break-words text-sm font-medium">{t('title')}</CardTitle>
+          <p className="break-words text-xs text-muted-foreground">{t('safetyNotice')}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-2">
-            <Label htmlFor={`${baseId}-month`} className="text-xs text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Label htmlFor={`${baseId}-month`} className="shrink-0 text-xs text-muted-foreground">
               {t('periodLabel')}
             </Label>
             <Input
               id={`${baseId}-month`}
               type="month"
-              value={month}
+              value={monthInput}
               onChange={(e) => {
-                if (/^20\d{2}-(0[1-9]|1[0-2])$/.test(e.target.value)) {
-                  setMonth(e.target.value);
+                const next = e.target.value;
+                setMonthInput(next);
+                if (isValidRecurringPeriodMonth(next)) {
+                  setMonth(next);
                   setGenerateResult(null);
                 }
               }}
-              className="min-h-11 w-40 tabular-nums"
+              onBlur={() => {
+                if (!isValidRecurringPeriodMonth(monthInput)) {
+                  setMonthInput(month);
+                }
+              }}
+              className="min-h-11 w-full tabular-nums sm:w-40"
               data-testid="recurring-invoices-month"
             />
           </div>
@@ -482,23 +489,21 @@ export function RecurringInvoicesPanel({
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label htmlFor={`${baseId}-customer`}>{t('fields.customer')}</Label>
-              <NativeSelect
-                id={`${baseId}-customer`}
+              <PartyCombobox
+                key={`${slug}:${legalEntityId ?? 'default'}`}
                 value={form.partyId}
-                required
-                className="min-h-11"
-                onChange={(e) => setForm((prev) => ({ ...prev, partyId: e.target.value }))}
-                data-testid="recurring-invoice-customer"
-              >
-                <NativeSelectOption value="">{t('fields.customerChoose')}</NativeSelectOption>
-                {(customersQuery.data?.items ?? []).map((customer) => (
-                  <NativeSelectOption key={customer.id} value={customer.id}>
-                    {customer.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+                onChange={(partyId) => setForm((prev) => ({ ...prev, partyId }))}
+                noneLabel={t('fields.customerChoose')}
+                enabled={orgMatchesSlug && formOpen}
+                inputProps={{
+                  id: `${baseId}-customer`,
+                  required: true,
+                  className: 'mt-0 min-h-11 focus-visible:ring-2 focus-visible:ring-ring',
+                }}
+                testId="recurring-invoice-customer"
+              />
             </div>
 
             <div className="space-y-1">
@@ -739,9 +744,9 @@ export function RecurringInvoicesPanel({
           >
             {templates.map((tpl) => (
               <TableRow key={tpl.id} data-testid="recurring-invoice-row">
-                <TableCell data-label={t('columns.template')}>
-                  <div className="font-medium text-foreground">{tpl.label}</div>
-                  {tpl.partyName && <div className="text-xs text-muted-foreground">{tpl.partyName}</div>}
+                <TableCell data-label={t('columns.template')} className="min-w-0">
+                  <div className="break-words font-medium text-foreground">{tpl.label}</div>
+                  {tpl.partyName && <div className="break-words text-xs text-muted-foreground">{tpl.partyName}</div>}
                 </TableCell>
                 <TableCell data-label={t('columns.schedule')} className="tabular-nums text-xs">
                   <div>
@@ -750,7 +755,7 @@ export function RecurringInvoicesPanel({
                   <div className="text-muted-foreground">{f.date(tpl.invoiceDate)}</div>
                 </TableCell>
                 <TableCell data-label={t('columns.total')} className="text-right tabular-nums">
-                  <div className="font-medium">{f.money(tpl.total, tpl.currency)}</div>
+                  <div className="whitespace-nowrap font-medium">{f.money(tpl.total, tpl.currency)}</div>
                   {tpl.autoPaymentLink && (
                     <Badge variant="outline" className="mt-1 text-xs">
                       {t('paymentLinkBadge')}

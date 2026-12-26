@@ -36,7 +36,7 @@ import {
   type UserActor,
 } from '@ludy/kernel-runtime';
 import { acquireChannelLocksForStoredRow } from './advisory-lock.ts';
-import { agentCommands } from './agents.ts';
+import { buildAgentCommands } from './agents.ts';
 import { channelCommands } from './channels.ts';
 import { extensionCommands } from './extension.ts';
 import { mcpCommands } from './mcp.ts';
@@ -65,7 +65,17 @@ import { extractionCommands, legalEntityMoveRefused, readAgainIn, refuseWhileRee
 import { ingestFileRow, zIngestFile } from './files.ts';
 import { createOrgCommand, myOrgs, orgCreateCommand, type OrgCreateLimits, type OrgSummary } from './identity.ts';
 import { syncExternalOrgCommand, syncExternalOrgSystemCommand } from './external-org-sync.ts';
-import { acceptInvite, createInvite, inviteCreateCommand, revokeInvite, type InviteLimits } from './invites.ts';
+import {
+  acceptInvite,
+  createInvite,
+  inviteAcceptCommand,
+  inviteCreateCommand,
+  revokeInvite,
+  type InviteLimits,
+  type SeatCeilingSnapshot,
+  type SeatCeilingSnapshotReader,
+  type SeatCeilingSnapshotResult,
+} from './invites.ts';
 import { mailCommands, queueContactMail, queueMemberMail } from './mail.ts';
 import { mailReplyStopCommands } from './mail-reply-stop.ts';
 import { auditLogCommands } from './audit-log.ts';
@@ -91,14 +101,19 @@ import { homeLayoutCommands, type HomeLayoutAppsOptions } from './home-layout.ts
 import { memberNavPrefsCommands } from './member-nav-prefs.ts';
 import { legalEntityCommands } from './legal-entities.ts';
 import { numberingCommands } from './numbering.ts';
-import { cancelMemberVyRuns, memberVyCommands } from './member-vy.ts';
+import { buildMemberVyCommands, cancelMemberVyRuns } from './member-vy.ts';
 import { roleCommands } from './roles.ts';
 import { calendarCommands } from './calendar.ts';
 import { dropMemberCalendarConnections } from './calendar-connections.ts';
 import { meetingPlatformCommands } from './meeting-platform.ts';
 import { proposalReminderCommands } from './proposal-reminders.ts';
 import { PROPOSAL_PREPARERS, REQUESTABLE, preparedCoAuthors, preparedEntity, resubmitProposal, zPreparedProposal } from './proposal-resubmit.ts';
-import { aiBudgetCommands } from './ai-budget.ts';
+import {
+  buildAiBudgetCommands,
+  type BillingSnapshotForAi,
+  type BillingSnapshotPort,
+  type CommercialAiBudget,
+} from './ai-budget.ts';
 import { DEFAULT_UPLOAD_BYTES_PER_DAY, admitUpload, admitUploadCommand, assertUploadCapNotReached, usageCommands } from './usage-limits.ts';
 import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
@@ -1420,7 +1435,6 @@ export async function revokeOwnSessionsWithoutOrg(runtime: Runtime, actor: UserA
 
 const otherKernelCommands = [
   revokeInvite,
-  acceptInvite,
   changeMemberRole,
   removeMember,
   ingestFile,
@@ -1446,7 +1460,6 @@ const otherKernelCommands = [
   resubmitProposal,
   revokeSession,
   ...offboardingCommands,
-  ...agentCommands,
   ...channelCommands,
   ...extensionCommands,
   ...mcpCommands,
@@ -1460,7 +1473,6 @@ const otherKernelCommands = [
   ...legalEntityCommands,
   ...numberingCommands,
   ...roleCommands,
-  ...memberVyCommands,
   ...calendarCommands,
   ...meetingPlatformCommands,
   setAddress,
@@ -1476,7 +1488,6 @@ const otherKernelCommands = [
   ...taxCalendarCommands,
   ...auditLogCommands,
   ...usageCommands,
-  ...aiBudgetCommands,
   ...userStatusCommands,
   ...personalDataCommands,
   ...subjectKeyCommands,
@@ -1495,6 +1506,54 @@ const otherKernelCommands = [
 // options.uploadBeginLimits the presigned upload grant rate (default DEFAULT_UPLOAD_BEGIN_LIMITS), options.inviteLimits
 // the invite mails one address may get from all orgs (default DEFAULT_INVITE_LIMITS), options.messageIdDomain the
 // right-hand side of the Message-ID of the mail the kernel records (default DEFAULT_MESSAGE_ID_DOMAIN).
+type KernelBillingSnapshotResult =
+  | { readonly kind: 'self_host' }
+  | {
+      readonly kind: 'fresh';
+      readonly snapshot: {
+        readonly quotas?: SeatCeilingSnapshot['quotas'] | undefined;
+        readonly aiBudget?: CommercialAiBudget | undefined;
+      };
+      readonly fetchedAt?: number | undefined;
+    }
+  | {
+      readonly kind: 'stale';
+      readonly snapshot: {
+        readonly quotas?: SeatCeilingSnapshot['quotas'] | undefined;
+        readonly aiBudget?: CommercialAiBudget | undefined;
+      };
+      readonly fetchedAt?: number | undefined;
+    }
+  | { readonly kind: 'unavailable'; readonly reason?: string | undefined };
+
+type KernelBillingSnapshotPort = (orgId: string) => Promise<KernelBillingSnapshotResult>;
+
+function toSeatSnapshotReader(port: KernelBillingSnapshotPort | undefined): SeatCeilingSnapshotReader | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<SeatCeilingSnapshotResult> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return { kind: 'unavailable' };
+    if (!res.snapshot.quotas) return { kind: 'unavailable' };
+    return { kind: res.kind, snapshot: { quotas: res.snapshot.quotas } };
+  };
+}
+
+function toAiSnapshotPort(port: KernelBillingSnapshotPort | undefined): BillingSnapshotPort | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<BillingSnapshotForAi> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return res.reason !== undefined ? { kind: 'unavailable', reason: res.reason } : { kind: 'unavailable' };
+    if (!res.snapshot.aiBudget) return { kind: 'unavailable' };
+    return {
+      kind: res.kind,
+      snapshot: { aiBudget: res.snapshot.aiBudget },
+      ...(res.fetchedAt !== undefined ? { fetchedAt: res.fetchedAt } : {}),
+    };
+  };
+}
+
 export function buildKernelCommands(
   options: {
     orgCreateLimits?: OrgCreateLimits;
@@ -1510,18 +1569,29 @@ export function buildKernelCommands(
     appBusy?: Readonly<Record<string, AppBusyProbe>>;
     // Deployment modules and org entitlements for effective module checks (kernel.member.home_layout.save).
     apps?: HomeLayoutAppsOptions;
+    // Server-side billing snapshot reader for commercial quota hooks (seat ceiling in invites + AiMeter cap/overage, #12738).
+    billingSnapshot?: KernelBillingSnapshotPort | undefined;
     // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
     youtubeOrgDailyBudget?: number | undefined;
   } = {},
 ): CommandDef<any, any>[] {
+  const seatBillingSnapshot = toSeatSnapshotReader(options.billingSnapshot);
+  const aiBillingSnapshot = toAiSnapshotPort(options.billingSnapshot);
   return [
     options.orgCreateLimits || options.shippedModules
       ? orgCreateCommand(options.orgCreateLimits, options.shippedModules ? { shipped: options.shippedModules } : {})
       : createOrgCommand,
-    options.inviteLimits || options.messageIdDomain
-      ? inviteCreateCommand(options.inviteLimits, { messageIdDomain: options.messageIdDomain })
+    options.inviteLimits || options.messageIdDomain || seatBillingSnapshot
+      ? inviteCreateCommand(options.inviteLimits, {
+          messageIdDomain: options.messageIdDomain,
+          billingSnapshot: seatBillingSnapshot,
+        })
       : createInvite,
+    seatBillingSnapshot ? inviteAcceptCommand({ billingSnapshot: seatBillingSnapshot }) : acceptInvite,
     ...otherKernelCommands,
+    ...buildAgentCommands({ billingSnapshot: aiBillingSnapshot }),
+    ...buildMemberVyCommands({ billingSnapshot: aiBillingSnapshot }),
+    ...buildAiBudgetCommands({ billingSnapshot: aiBillingSnapshot }),
   ...zaloShareInfoCommands,
     ...(options.youtubeOrgDailyBudget !== undefined ? buildConversationCommands({ youtubeOrgDailyBudget: options.youtubeOrgDailyBudget }) : conversationCommands),
     ...taxLookupCommands,

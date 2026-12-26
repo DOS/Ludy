@@ -80,16 +80,16 @@ export function CashVsAccrualBridgeCard({
     <section aria-labelledby={headingId} className={cn('mt-6', className)}>
       <Card className="accounting-panel-reveal p-4" data-testid="cash-vs-accrual-bridge-card">
         <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-3">
-          <div className="min-w-0 space-y-1">
+          <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 id={headingId} className="text-sm font-semibold text-foreground">
+              <h2 id={headingId} className="break-words text-sm font-semibold text-foreground">
                 {t('bridge.title')}
               </h2>
               <Badge variant="secondary" className="accounting-status-badge text-xs" data-testid="cash-vs-accrual-bridge-badge">
                 {activeBasis === 'cash' ? t('basis.cash') : t('basis.accrual')}
               </Badge>
             </div>
-            <p className="text-xs text-subtle-foreground">{t('bridge.subtitle')}</p>
+            <p className="break-words text-xs text-subtle-foreground">{t('bridge.subtitle')}</p>
           </div>
           <Badge variant="outline" className="shrink-0 text-xs">
             {t('bridge.deterministicBadge')}
@@ -98,7 +98,7 @@ export function CashVsAccrualBridgeCard({
 
         <dl className="mt-3 divide-y divide-border/60 text-sm">
           <div className="flex flex-wrap items-baseline justify-between gap-2 py-2.5">
-            <dt className="font-medium text-foreground">{t('bridge.accrualProfit')}</dt>
+            <dt className="min-w-0 flex-1 break-words font-medium text-foreground">{t('bridge.accrualProfit')}</dt>
             <dd className="font-semibold tabular-nums whitespace-nowrap text-foreground" data-testid="bridge-accrual-profit">
               {f.money(bridge.accrualNetProfit)}
             </dd>
@@ -108,14 +108,14 @@ export function CashVsAccrualBridgeCard({
             <div key={row.key} className="flex flex-wrap items-start justify-between gap-2 py-2.5">
               <dt className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-foreground">{row.label}</span>
+                  <span className="break-words text-foreground">{row.label}</span>
                   {row.accountCode && (
                     <Badge variant="outline" className="font-mono text-xs" data-testid={`bridge-coa-${row.key}`}>
                       {row.accountCode}
                     </Badge>
                   )}
                 </div>
-                <p className="text-xs text-subtle-foreground">{row.hint}</p>
+                <p className="break-words text-xs text-subtle-foreground">{row.hint}</p>
               </dt>
               <dd
                 className={cn('font-medium tabular-nums whitespace-nowrap', toneForDelta(row.amount))}
@@ -127,7 +127,7 @@ export function CashVsAccrualBridgeCard({
           ))}
 
           <div className="flex flex-wrap items-baseline justify-between gap-2 pt-3">
-            <dt className="font-semibold text-foreground">{t('bridge.cashProfit')}</dt>
+            <dt className="min-w-0 flex-1 break-words font-semibold text-foreground">{t('bridge.cashProfit')}</dt>
             <dd
               className={cn(
                 'text-base font-semibold tabular-nums whitespace-nowrap',

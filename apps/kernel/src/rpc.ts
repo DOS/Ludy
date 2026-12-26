@@ -60,6 +60,7 @@ import {
   buildDeterministicSealExplanation,
   buildDeterministicStarterVariables,
   buildStarterDraftVariablesFromConfig,
+  classifyVietnamTaxStatus,
   getVnSmeStarterTemplate,
   isDynamicReflowStarterKind,
   neutralizeContractInputText,
@@ -70,7 +71,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignCounterpartyMstLookupResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -196,12 +197,13 @@ import {
   listUserExternalOrgs,
   myOrgs,
   offTaxLookupProvider,
+  acceptInviteWithSeatCeiling,
   previewInvite,
   revokeOwnSessionsWithoutOrg,
   sessionOrgs,
   syncUserExternalOrgs,
   upstreamAuth,
-  type AcceptedInvite,
+  type SeatCeilingSnapshotReader,
   type BulkApproveResult,
   type ChannelConnectInput,
   type ChannelConnectionView,
@@ -1503,7 +1505,7 @@ async function connectSocialEntries(
   connector: OAuthConnector,
   orgId: string,
   actor: UserActor,
-  entries: readonly { command: ChannelConnectInput; accountForSubscribe: () => ConnectedAccount; avatarUrl?: string }[],
+  entries: readonly { command: ChannelConnectInput; accountForSubscribe: () => ConnectedAccount; avatarUrl?: string; avatarDataUrl?: string }[],
   avatarSync?: { enabled: boolean; fetch: (url: string) => Promise<string | null> },
 ): Promise<{ connections: { connectionId: string; displayName: string; reconnected: boolean }[]; failed: { displayName: string; code: string }[] }> {
   const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
@@ -1520,9 +1522,10 @@ async function connectSocialEntries(
           console.warn('[channels] OAuth webhook subscribe failed', err instanceof Error ? err.name : typeof err);
         }
       }
-      if (avatarSync?.enabled && entry.avatarUrl && connections.length < 10) {
+      // A picture the account picker already loaded is stored as it is (#12694); only a missing one is downloaded, for the first ten.
+      if (avatarSync?.enabled && (entry.avatarDataUrl || (entry.avatarUrl && connections.length < 10))) {
         try {
-          const avatarDataUrl = await avatarSync.fetch(entry.avatarUrl);
+          const avatarDataUrl = entry.avatarDataUrl ?? (entry.avatarUrl ? await avatarSync.fetch(entry.avatarUrl) : null);
           if (avatarDataUrl) {
             await runtime.execute(
               'social.channel.set_avatar',
@@ -1642,6 +1645,8 @@ export function createRpcHandler(
   externalOrgSync?: { mode: 'off' | 'jwt'; db: Db },
   // Optional credential broker for HMAC-signed deal booking links (#8250). Falls back to channels.broker when omitted.
   dealBookingBroker?: DealBookingKeyBroker,
+  // Optional server-side billing snapshot reader for pre-lock seat ceiling resolution on invite.accept (#12738).
+  billingSnapshot?: SeatCeilingSnapshotReader,
 ) {
   const os = implement(contract).$context<RpcContext>();
   const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
@@ -9769,6 +9774,7 @@ export function createRpcHandler(
                 alreadyConnected: existingIds.has(a.externalAccountId),
                 ...(a.hasPaymentMethod !== undefined ? { hasPaymentMethod: a.hasPaymentMethod } : {}),
                 ...(a.billingWarning ? { billingWarning: a.billingWarning } : {}),
+                ...(a.avatarUrl ? { hasAvatar: true } : {}),
               })),
               connections: [],
               failed: skippedNotReadReady,
@@ -9825,6 +9831,7 @@ export function createRpcHandler(
               ...(pending.placeId ? { placeId: pending.placeId } : {}),
             }),
             ...(pending.avatarUrl ? { avatarUrl: pending.avatarUrl } : {}),
+            ...(pending.avatarDataUrl ? { avatarDataUrl: pending.avatarDataUrl } : {}),
           }));
           const { connections, failed } = await connectSocialEntries(runtime, connector, orgId, actor, entries, {
             enabled: social,
@@ -10115,9 +10122,7 @@ export function createRpcHandler(
         ),
       ),
       accept: os.invites.accept.handler(({ context, input }) =>
-        guard(() =>
-          runtime.executeOrgless<AcceptedInvite>('kernel.member.invite.accept', { token: input.token }, { actor: actorOf(context.user) }),
-        ),
+        guard(() => acceptInviteWithSeatCeiling(runtime, actorOf(context.user), input.token, billingSnapshot)),
       ),
     },
     sessions: {
@@ -12264,6 +12269,9 @@ export function createRpcHandler(
       ),
       batchCancel: os.disbursement.batchCancel.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_batch.cancel', input, { actor, orgId })),
+      ),
+      suggestBatch: os.disbursement.suggestBatch.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.disbursement.suggest_batch', input ?? {}, { actor, orgId })),
       ),
     },
     paymentCollection: {
@@ -21040,6 +21048,137 @@ export function createRpcHandler(
               titleOverride: input.titleOverride,
               idempotencyKey: input.idempotencyKey,
             });
+          }),
+        ),
+      },
+      counterparty: {
+        lookup_mst: os.sign.counterparty.lookup_mst.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            const adapter = getPartyTaxLookupAdapter(runtime);
+            const provider = adapter?.provider ?? offTaxLookupProvider;
+            const limiter = adapter?.limiter ?? defaultTaxLookupLimiter;
+
+            // 1. Short read tx: enforces org_app_on('sign'), PDPL 12-digit CCCD guard,
+            // first-party crm.party + confirmed ludy_sign history, and fresh tax_lookup_cache.
+            const local = await runtime.query<SignCounterpartyMstLookupResult>(
+              'sign.counterparty.lookup_mst',
+              { taxCode: input.taxCode, deploymentExternalEnabled: provider.id !== 'off' },
+              { actor, orgId },
+            );
+
+            if (
+              local.found ||
+              local.source === 'tax_cache' ||
+              !local.externalLookupAvailable ||
+              local.externalLookupNote !== null
+            ) {
+              return local;
+            }
+
+            // 2. External HTTPS lookup outside any PostgreSQL transaction.
+            const backoff = limiter.isBackedOff();
+            if (backoff.backedOff) {
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: 'unavailable',
+              };
+            }
+
+            const acquired = limiter.tryAcquire(orgId, actor.userId);
+            if (!acquired.ok) {
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: acquired.scope === 'backoff' ? 'unavailable' : 'rate_limited',
+              };
+            }
+
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), TAX_LOOKUP_TIMEOUT_MS);
+            let answer: TaxLookupResult;
+            try {
+              answer = await provider.lookup(local.normalizedTaxCode, controller.signal);
+            } catch (error) {
+              if (error instanceof DomainError) throw error;
+              if (error instanceof TaxLookupUpstreamError && error.kind === 'rate_limited') {
+                limiter.triggerBackoff(
+                  error.retryAfterSeconds !== undefined ? error.retryAfterSeconds * 1000 : undefined,
+                );
+              }
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: 'unavailable',
+              };
+            } finally {
+              clearTimeout(timer);
+            }
+
+            const household = isHouseholdTaxLookupResult(answer);
+            const orgPercent = Math.round((acquired.orgDailyCount / acquired.orgDailyLimit) * 100);
+            const effectivePercent = Math.max(orgPercent, answer.quotaUsedPercent ?? 0);
+            const quotaWarning = effectivePercent >= TAX_LOOKUP_QUOTA_WARN_PERCENT;
+            if (quotaWarning && limiter.shouldEmitQuotaWarning(orgId)) {
+              adapter?.onQuotaWarning?.({ orgId, provider: provider.id, usedPercent: effectivePercent });
+            }
+
+            // 3. Short write + metadata-only audit tx via kernel.party.tax_lookup.
+            const recorded = await runtime.execute<PartyTaxLookupResult>(
+              'kernel.party.tax_lookup',
+              {
+                mode: 'miss',
+                taxCode: local.normalizedTaxCode,
+                provider: provider.id,
+                found: answer.found,
+                name: answer.name,
+                address: answer.address,
+                statusText: answer.statusText,
+                source: answer.source,
+                household,
+                quotaWarning,
+              },
+              { actor, orgId },
+            );
+
+            if (recorded.household) {
+              return {
+                ...local,
+                found: false,
+                source: 'none',
+                externalLookupAttempted: true,
+                externalLookupNote: 'household_skipped',
+              };
+            }
+
+            const fetchedAt = new Date().toISOString();
+            if (!recorded.found || !recorded.name) {
+              return {
+                ...local,
+                found: false,
+                source: 'tax_registry',
+                externalLookupAttempted: true,
+                externalLookupNote: null,
+                fetchedAt,
+              };
+            }
+
+            const classified = classifyVietnamTaxStatus(recorded.statusText);
+            return {
+              found: true,
+              normalizedTaxCode: local.normalizedTaxCode,
+              codeKind: local.codeKind,
+              source: 'tax_registry',
+              legalName: recorded.name,
+              address: recorded.address,
+              taxStatus: classified.taxStatus,
+              taxStatusText: recorded.statusText,
+              inactiveWarning: classified.inactiveWarning,
+              externalLookupAvailable: true,
+              externalLookupAttempted: true,
+              externalLookupNote: null,
+              fetchedAt,
+            };
           }),
         ),
       },

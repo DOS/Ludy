@@ -680,8 +680,10 @@ export function SupplierPaymentsPanel({
       )}
       {orpc.disbursement && (
         <SupplierDisbursementPanel
+          legalEntityId={legalEntityId}
           selectedPayments={approved.filter((p) => picked.has(p.id))}
           selectedIds={[...picked]}
+          onSelectPaymentIds={(ids) => setPicked(new Set(ids))}
         />
       )}
     </section>
