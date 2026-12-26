@@ -21,6 +21,7 @@ import {
   canSupersedeDrawingRevision,
   canUploadDrawingRevision,
   computeBytesSha256Hex,
+  computeDrawingsFlushCooldownMs,
   computeDrawingsRetryDelayMs,
   computeNextDrawingsQueueRetryAt,
   countDrawingsQueueItems,
@@ -35,10 +36,12 @@ import {
   formatDrawingOutcomeError,
   isQueuedDrawingOpAutoRetryEligible,
   isValidProjectDrawingCode,
+  matchesReconciledServerRevision,
   MAX_DRAWING_REVISION_BYTES,
   PROJECT_DRAWING_CODE_PATTERN,
   PROJECT_DRAWING_DISCIPLINES,
   runDrawingAdvisorOnServer,
+  shouldApplyCachedDrawingDetail,
   sortDrawingRevisionsNewestFirst,
   suggestNextDrawingRevisionCode,
   uploadSingleDrawingRevisionOnServer,
@@ -1120,6 +1123,153 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
     expect(res.remainingCount).toBe(0);
   });
 
+  it('reconciles lost-response camera image upload even when server EXIF stripping changes sha256, and rejects other users', async () => {
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+    const rawCameraBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    const rawSha = await computeBytesSha256Hex(rawCameraBytes);
+    const strippedServerSha = 'f'.repeat(64); // Different hash after server strips EXIF metadata
+    expect(rawSha).not.toBe(strippedServerSha);
+
+    const enqTime = Date.parse('2026-12-26T10:00:00.000Z');
+    await queue.enqueueRevision(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionCode: 'REV-D',
+        revisionStatus: 'in_review',
+        changeSummary: 'Field camera photo',
+        reviewNote: '',
+        localUri: 'file:///tmp/photo.jpg',
+        filename: 'photo.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: rawCameraBytes.byteLength,
+        sha256: rawSha,
+        outcomeUnknown: true,
+      },
+      crypto,
+      enqTime,
+    );
+
+    const conflictFetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ code: 'PROJECT_DRAWING_REVISION_CODE_TAKEN', message: 'Revision exists' }),
+        { status: 409, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const matchingClient = makeClient({
+      get: vi.fn(async () => ({
+        drawing: makeDrawing(),
+        revisions: [
+          makeRevision({
+            revisionCode: 'REV-D',
+            status: 'in_review',
+            filename: 'photo.jpg',
+            mimeType: 'image/jpeg',
+            byteSize: rawCameraBytes.byteLength - 4,
+            sha256: strippedServerSha,
+            changeSummary: 'Field camera photo',
+            reviewNote: '',
+            createdBy: USER_A,
+            createdAt: '2026-12-26T10:00:03.000Z',
+          }),
+        ],
+        canManage: true,
+      })),
+    });
+
+    const reconciled = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: matchingClient,
+      getAccessToken: async () => 'tok',
+      blobPort: { readBytes: async () => rawCameraBytes },
+      fetchFn: conflictFetch,
+      forceRetry: true,
+      nowMs: () => enqTime + 5_000,
+    });
+    expect(reconciled.syncedCount).toBe(1);
+    expect(reconciled.remainingCount).toBe(0);
+
+    // Must NOT reconcile when the existing revision was uploaded by another user or was never sent (outcomeUnknown: false)
+    expect(
+      matchesReconciledServerRevision(
+        {
+          revisionCode: 'REV-D',
+          revisionStatus: 'in_review',
+          filename: 'photo.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 100,
+          sha256: rawSha,
+          changeSummary: 'Field camera photo',
+          reviewNote: '',
+          outcomeUnknown: true,
+          createdAt: enqTime,
+        },
+        makeRevision({
+          revisionCode: 'REV-D',
+          status: 'in_review',
+          filename: 'photo.jpg',
+          mimeType: 'image/jpeg',
+          byteSize: 90,
+          sha256: strippedServerSha,
+          changeSummary: 'Field camera photo',
+          reviewNote: '',
+          createdBy: USER_B,
+          createdAt: '2026-12-26T10:00:03.000Z',
+        }),
+        { userId: USER_A, nowMs: enqTime + 5_000 },
+      ),
+    ).toBe(false);
+
+    expect(
+      matchesReconciledServerRevision(
+        {
+          revisionCode: 'REV-D',
+          revisionStatus: 'in_review',
+          filename: 'photo.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 100,
+          sha256: rawSha,
+          changeSummary: 'Field camera photo',
+          reviewNote: '',
+          outcomeUnknown: false,
+          createdAt: enqTime,
+        },
+        makeRevision({
+          revisionCode: 'REV-D',
+          status: 'in_review',
+          filename: 'photo.jpg',
+          mimeType: 'image/jpeg',
+          byteSize: 90,
+          sha256: strippedServerSha,
+          changeSummary: 'Field camera photo',
+          reviewNote: '',
+          createdBy: USER_A,
+          createdAt: '2026-12-26T10:00:03.000Z',
+        }),
+        { userId: USER_A, nowMs: enqTime + 5_000 },
+      ),
+    ).toBe(false);
+  });
+
+  it('never downgrades live drawing detail to truncated cache on refresh and applies busy/storage_error flush cooldowns', () => {
+    expect(shouldApplyCachedDrawingDetail({ drawingId: DRAWING_ID_1, source: 'live' }, DRAWING_ID_1)).toBe(false);
+    expect(shouldApplyCachedDrawingDetail({ drawingId: DRAWING_ID_1, source: 'cache' }, DRAWING_ID_1)).toBe(true);
+    expect(shouldApplyCachedDrawingDetail({ drawingId: DRAWING_ID_1, source: 'live' }, DRAWING_ID_2)).toBe(true);
+    expect(shouldApplyCachedDrawingDetail({ drawingId: null, source: 'none' }, DRAWING_ID_1)).toBe(true);
+
+    expect(computeDrawingsFlushCooldownMs('busy')).toBe(2_000);
+    expect(computeDrawingsFlushCooldownMs('storage_error')).toBe(10_000);
+    expect(computeDrawingsFlushCooldownMs('offline')).toBe(10_000);
+    expect(computeDrawingsFlushCooldownMs('done')).toBe(0);
+    expect(computeDrawingsFlushCooldownMs('mfa')).toBe(0);
+  });
+
   it('preserves untouched long text on partial update, schedules open-sheet auto-retry, and prefers localized errors', () => {
     const longDesc = 'D'.repeat(2000);
     const original = makeDrawing({ description: longDesc, title: 'Original title' });
@@ -1388,8 +1538,10 @@ describe('Click-only @Vy (gm) IFC Readiness Advisor & DESIGN.md 1.1 compliance',
     expect(sheetSrc).toContain('handleFocusDrawingFromAdvisor');
     expect(sheetSrc).toContain('advisorResultsByKey');
 
-    // Open-sheet auto-retry, modal error visibility, partial update diff, and live-detail edit gating
+    // Open-sheet auto-retry, modal error visibility, partial update diff, live-detail protection, and cooldowns
     expect(sheetSrc).toContain('computeNextDrawingsQueueRetryAt');
+    expect(sheetSrc).toContain('computeDrawingsFlushCooldownMs');
+    expect(sheetSrc).toContain('shouldApplyCachedDrawingDetail');
     expect(sheetSrc).toContain('prevOfflineRef');
     expect(sheetSrc).toContain('approveError');
     expect(sheetSrc).toContain("setApproveNote('')");

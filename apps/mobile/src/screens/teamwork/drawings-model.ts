@@ -1265,6 +1265,7 @@ export interface QueuedDrawingRevisionUpload {
   lastErrorCode: string | null;
   lastError: string | null;
   retryable: boolean;
+  outcomeUnknown?: boolean;
   createdAt: number;
 }
 
@@ -1394,6 +1395,107 @@ export function computeNextDrawingsQueueRetryAt(
   return { eligibleNow: false, earliestRetryAt };
 }
 
+export function shouldApplyCachedDrawingDetail(
+  current: { drawingId: string | null; source: 'none' | 'cache' | 'live' },
+  targetDrawingId: string,
+): boolean {
+  return !(current.drawingId === targetDrawingId && current.source === 'live');
+}
+
+export function computeDrawingsFlushCooldownMs(
+  stoppedReason: DrawingsFlushStoppedReason,
+): number {
+  if (stoppedReason === 'busy') return 2_000;
+  if (stoppedReason === 'offline' || stoppedReason === 'storage_error') return 10_000;
+  return 0;
+}
+
+const REVISION_RECONCILE_WINDOW_MS = 120_000;
+const REVISION_METADATA_STRIP_OVERHEAD_BYTES = 64;
+
+/**
+ * Matches a queued revision upload against an existing server revision after a
+ * PROJECT_DRAWING_REVISION_CODE_TAKEN conflict.
+ * - PDFs are stored verbatim by the server, so an exact SHA-256 match is required.
+ * - Raster images (JPEG/PNG/WebP) have EXIF/metadata stripped server-side before hashing,
+ *   so raw and server hashes legitimately differ; when a prior send had an unknown outcome
+ *   (`outcomeUnknown === true`), we verify exact identity across revision code, authenticated
+ *   uploader (`createdBy === userId`), sanitized filename, MIME type, status, changeSummary,
+ *   reviewNote, bounded post-strip byte size, and creation-time window.
+ */
+export function matchesReconciledServerRevision(
+  item: Pick<
+    QueuedDrawingRevisionUpload,
+    | 'revisionCode'
+    | 'revisionStatus'
+    | 'filename'
+    | 'mimeType'
+    | 'sizeBytes'
+    | 'sha256'
+    | 'changeSummary'
+    | 'reviewNote'
+    | 'outcomeUnknown'
+    | 'createdAt'
+  >,
+  serverRevision: Pick<
+    DrawingRevisionItem,
+    | 'revisionCode'
+    | 'status'
+    | 'filename'
+    | 'mimeType'
+    | 'byteSize'
+    | 'sha256'
+    | 'changeSummary'
+    | 'reviewNote'
+    | 'createdBy'
+    | 'createdAt'
+  >,
+  context: { userId: string; nowMs: number },
+): boolean {
+  if (serverRevision.revisionCode.toLowerCase() !== item.revisionCode.toLowerCase()) {
+    return false;
+  }
+  if (item.sha256 && serverRevision.sha256.toLowerCase() === item.sha256.toLowerCase()) {
+    return true;
+  }
+  if (!item.outcomeUnknown || item.mimeType === 'application/pdf') {
+    return false;
+  }
+  if (serverRevision.createdBy !== context.userId) {
+    return false;
+  }
+  if (serverRevision.mimeType.toLowerCase() !== item.mimeType.toLowerCase()) {
+    return false;
+  }
+  if (serverRevision.status !== item.revisionStatus) {
+    return false;
+  }
+  const expectedFilename = sanitizeReceiptFilename(item.filename, item.mimeType);
+  if (serverRevision.filename !== expectedFilename) {
+    return false;
+  }
+  if (serverRevision.changeSummary.trim() !== item.changeSummary.trim()) {
+    return false;
+  }
+  if (serverRevision.reviewNote.trim() !== item.reviewNote.trim()) {
+    return false;
+  }
+  if (
+    serverRevision.byteSize <= 0 ||
+    serverRevision.byteSize > item.sizeBytes + REVISION_METADATA_STRIP_OVERHEAD_BYTES
+  ) {
+    return false;
+  }
+  const serverCreatedMs = Date.parse(serverRevision.createdAt);
+  if (!Number.isFinite(serverCreatedMs)) {
+    return false;
+  }
+  return (
+    serverCreatedMs >= item.createdAt - REVISION_RECONCILE_WINDOW_MS &&
+    serverCreatedMs <= context.nowMs + REVISION_RECONCILE_WINDOW_MS
+  );
+}
+
 export interface TeamworkDrawingsQueue {
   load(scope: TeamworkQueueScope): Promise<DrawingsQueueState>;
   save(scope: TeamworkQueueScope, state: DrawingsQueueState): Promise<void>;
@@ -1426,8 +1528,9 @@ export interface TeamworkDrawingsQueue {
       | 'lastErrorCode'
       | 'lastError'
       | 'retryable'
+      | 'outcomeUnknown'
       | 'createdAt'
-    >,
+    > & { outcomeUnknown?: boolean },
     crypto: RandomBytesPort,
     nowMs?: number,
   ): Promise<{ ok: true; item: QueuedDrawingRevisionUpload; state: DrawingsQueueState } | { ok: false; reason: 'duplicate' | 'full' | 'invalid_scope' }>;
@@ -1646,8 +1749,18 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
           return { ok: false as const, reason: 'full' as const };
         }
         const item: QueuedDrawingRevisionUpload = {
-          ...input,
+          projectId: input.projectId,
+          drawingId: input.drawingId,
+          drawingNumber: input.drawingNumber,
           revisionCode: input.revisionCode.trim(),
+          revisionStatus: input.revisionStatus,
+          changeSummary: input.changeSummary,
+          reviewNote: input.reviewNote,
+          localUri: input.localUri,
+          filename: input.filename,
+          mimeType: input.mimeType,
+          sizeBytes: input.sizeBytes,
+          sha256: input.sha256,
           localId: createIdempotencyKey(crypto),
           status: 'pending',
           attempts: 0,
@@ -1655,6 +1768,7 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
           lastErrorCode: null,
           lastError: null,
           retryable: true,
+          outcomeUnknown: Boolean(input.outcomeUnknown),
           createdAt: nowMs,
         };
         const next: DrawingsQueueState = {
@@ -3108,10 +3222,11 @@ export async function flushDrawingsQueue(deps: {
           break;
         }
 
-        // Lost-response replay reconciliation: if the server reports REVISION_CODE_TAKEN and we
-        // stored the file SHA-256 at enqueue time, check whether that exact revision + content
-        // already landed on the server and treat it as synced instead of stranding it as failed.
-        if (outcome.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' && item.sha256) {
+        // Lost-response replay reconciliation: if the server reports REVISION_CODE_TAKEN,
+        // verify whether this exact revision already landed on the server (by exact SHA-256 for
+        // PDFs/unstripped images, or by uploader + metadata + size/time window after server EXIF
+        // stripping for lost-response camera photos) and treat it as synced.
+        if (outcome.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' && (item.sha256 || item.outcomeUnknown)) {
           const checkOutcome = await getDrawingOnServer(
             deps.client,
             { projectId: item.projectId, drawingId: item.drawingId },
@@ -3119,10 +3234,8 @@ export async function flushDrawingsQueue(deps: {
           );
           if (
             checkOutcome.ok &&
-            checkOutcome.value.revisions.some(
-              (r) =>
-                r.revisionCode.toLowerCase() === item.revisionCode.toLowerCase() &&
-                r.sha256.toLowerCase() === item.sha256!.toLowerCase(),
+            checkOutcome.value.revisions.some((r) =>
+              matchesReconciledServerRevision(item, r, { userId: scope.userId, nowMs: now() }),
             )
           ) {
             syncedCount += 1;
@@ -3151,6 +3264,10 @@ export async function flushDrawingsQueue(deps: {
                   lastErrorCode: outcome.code,
                   lastError: outcome.message,
                   retryable,
+                  outcomeUnknown:
+                    Boolean(r.outcomeUnknown) ||
+                    outcome.kind === 'offline' ||
+                    outcome.kind === 'unknown',
                 }
               : r,
           ),
@@ -3224,33 +3341,6 @@ export async function flushDrawingsQueue(deps: {
         if (outcome.kind === 'mfa' || outcome.kind === 'auth') {
           stoppedReason = outcome.kind;
           break;
-        }
-
-        // Lost-response replay reconciliation: if the server reports REVISION_CODE_TAKEN and we
-        // stored the file SHA-256 at enqueue time, check whether that exact revision + content
-        // already landed on the server and treat it as synced instead of stranding it as failed.
-        if (outcome.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' && item.sha256) {
-          const checkOutcome = await getDrawingOnServer(
-            deps.client,
-            { projectId: item.projectId, drawingId: item.drawingId },
-            deps.onKernelError,
-          );
-          if (
-            checkOutcome.ok &&
-            checkOutcome.value.revisions.some(
-              (r) =>
-                r.revisionCode.toLowerCase() === item.revisionCode.toLowerCase() &&
-                r.sha256.toLowerCase() === item.sha256!.toLowerCase(),
-            )
-          ) {
-            syncedCount += 1;
-            const ok = await commitUpdate((fresh) => ({
-              ...fresh,
-              revisions: fresh.revisions.filter((r) => r.localId !== item.localId),
-            }));
-            if (!ok) break;
-            continue;
-          }
         }
 
         const nextAttempts = item.attempts + 1;

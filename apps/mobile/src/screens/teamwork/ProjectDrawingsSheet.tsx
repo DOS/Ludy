@@ -64,6 +64,7 @@ import {
   canSupersedeDrawingRevision,
   canUploadDrawingRevision,
   computeBytesSha256Hex,
+  computeDrawingsFlushCooldownMs,
   computeNextDrawingsQueueRetryAt,
   countDrawingsQueueItemsForProject,
   createDrawingOnServer,
@@ -88,6 +89,7 @@ import {
   isValidProjectDrawingCode,
   listDrawingsOnServer,
   PROJECT_DRAWING_DISCIPLINES,
+  shouldApplyCachedDrawingDetail,
   sortDrawingRevisionsNewestFirst,
   suggestNextDrawingRevisionCode,
   supersedeDrawingRevisionOnServer,
@@ -389,6 +391,10 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
 
   const loadSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
+  const detailStateRef = useRef<{ drawingId: string | null; source: 'none' | 'cache' | 'live' }>({
+    drawingId: null,
+    source: 'none',
+  });
   const previewAbortRef = useRef<AbortController | null>(null);
   const queueAuthPausedRef = useRef(false);
   const queueCooldownUntilRef = useRef(0);
@@ -406,6 +412,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   useEffect(() => {
     setAdvisorResultsByKey({});
     setDetailSource('none');
+    detailStateRef.current = { drawingId: null, source: 'none' };
     queueAuthPausedRef.current = false;
     queueCooldownUntilRef.current = 0;
   }, [projectId]);
@@ -502,12 +509,13 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       setDetailLoading(true);
 
       const startEpoch = cache.epoch();
-      if (queueScope) {
+      if (queueScope && shouldApplyCachedDrawingDetail(detailStateRef.current, drawingId)) {
         const cached = await cache.loadDetail(queueScope, projectId, drawingId).catch(() => null);
         if (detailSeqRef.current !== seq || !checkStillActive()) return;
-        if (cached) {
+        if (cached && shouldApplyCachedDrawingDetail(detailStateRef.current, drawingId)) {
+          detailStateRef.current = { drawingId, source: 'cache' };
           setDetail(cached);
-          setDetailSource((prev) => (prev === 'live' ? prev : 'cache'));
+          setDetailSource('cache');
           const defaultRevId =
             cached.drawing.currentRevision?.id ??
             sortDrawingRevisionsNewestFirst(cached.revisions)[0]?.id ??
@@ -534,6 +542,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           canManage: outcome.value.canManage,
           savedAt: Date.now(),
         };
+        detailStateRef.current = { drawingId, source: 'live' };
         setDetail(nextDetail);
         setDetailSource('live');
         setNeedsMfa(false);
@@ -552,6 +561,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           setNeedsMfa(true);
         } else if (outcome.kind === 'not-found' && queueScope) {
           void cache.evictDrawing(queueScope, projectId, drawingId).catch(() => undefined);
+          detailStateRef.current = { drawingId: null, source: 'none' };
           setSelectedDrawingId(null);
           setDetail(null);
           setDetailSource('none');
@@ -575,6 +585,13 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   useEffect(() => {
     void loadProjectList();
   }, [loadProjectList, refreshToken]);
+
+  // Reload open drawing detail when selected, reconnected, or refreshed after MFA
+  useEffect(() => {
+    if (selectedDrawingId) {
+      void loadDrawingDetail(selectedDrawingId);
+    }
+  }, [loadDrawingDetail, refreshToken, selectedDrawingId]);
 
   // Keep offline queue synced
   useEffect(() => {
@@ -654,13 +671,16 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       if (drawingId !== selectedDrawingId) {
         previewAbortRef.current?.abort();
         previewAbortRef.current = null;
+        detailStateRef.current = { drawingId: null, source: 'none' };
         setDetail(null);
         setDetailSource('none');
         setInspectedRevisionId(null);
         setPreviewState({ revisionId: null, loading: false, data: null, error: null });
       }
       setSelectedDrawingId(drawingId);
-      void loadDrawingDetail(drawingId);
+      if (drawingId === selectedDrawingId) {
+        void loadDrawingDetail(drawingId);
+      }
     },
     [loadDrawingDetail, selectedDrawingId],
   );
@@ -768,15 +788,17 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           onKernelError,
         });
         if (!checkStillActive()) return;
-        setQueueState(res.state);
+        const cooldownMs = computeDrawingsFlushCooldownMs(res.stoppedReason);
+        if (cooldownMs > 0) {
+          queueCooldownUntilRef.current = Date.now() + cooldownMs;
+        }
         if (res.stoppedReason === 'mfa' || res.stoppedReason === 'auth') {
           queueAuthPausedRef.current = true;
           if (res.stoppedReason === 'mfa') setNeedsMfa(true);
+          setQueueState(res.state);
           return;
         }
-        if (res.stoppedReason === 'offline') {
-          queueCooldownUntilRef.current = Date.now() + 10_000;
-        }
+        setQueueState(res.state);
         if (res.syncedCount > 0) {
           if (opts.showFeedback) {
             setFeedback({
@@ -827,11 +849,24 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     if (transitionedOnline || mfaCleared) {
       queueAuthPausedRef.current = false;
       queueCooldownUntilRef.current = 0;
-      if (!isOfflineOrReadOnly && !needsMfa && queueScope && projectQueueCount > 0) {
-        void runSheetQueueFlush({ forceRetry: true, showFeedback: false });
+      if (!isOfflineOrReadOnly && !needsMfa) {
+        if (selectedDrawingId) {
+          void loadDrawingDetail(selectedDrawingId);
+        }
+        if (queueScope && projectQueueCount > 0) {
+          void runSheetQueueFlush({ forceRetry: true, showFeedback: false });
+        }
       }
     }
-  }, [isOfflineOrReadOnly, needsMfa, projectQueueCount, queueScope, runSheetQueueFlush]);
+  }, [
+    isOfflineOrReadOnly,
+    loadDrawingDetail,
+    needsMfa,
+    projectQueueCount,
+    queueScope,
+    runSheetQueueFlush,
+    selectedDrawingId,
+  ]);
 
   // Schedule automatic backoff retry while the Drawings sheet stays open.
   useEffect(() => {
@@ -1144,7 +1179,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     setUploadingRevision(true);
     setUploadError(null);
     try {
-      const enqueueOffline = async () => {
+      const enqueueOffline = async (outcomeUnknown: boolean) => {
         if (!queueScope || !assetCheck.value.uri) {
           setUploadError(t('teamwork.drawings.error.offline'));
           return;
@@ -1174,6 +1209,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
             mimeType: assetCheck.value.mimeType,
             sizeBytes: assetCheck.value.sizeBytes,
             sha256,
+            outcomeUnknown,
           },
           crypto,
         );
@@ -1200,7 +1236,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       };
 
       if (isOfflineOrReadOnly) {
-        await enqueueOffline();
+        await enqueueOffline(false);
         return;
       }
 
@@ -1237,7 +1273,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         await loadDrawingDetail(activeDrawing.id);
         setInspectedRevisionId(outcome.value.revision.id);
       } else if (outcome.kind === 'offline') {
-        await enqueueOffline();
+        await enqueueOffline(true);
       } else {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
         setUploadError(formatDrawingOutcomeError(outcome, t, gmName));
@@ -1654,6 +1690,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         if (queueScope) {
           void cache.evictDrawing(queueScope, projectId, drawing.id).catch(() => undefined);
         }
+        detailStateRef.current = { drawingId: null, source: 'none' };
         setSelectedDrawingId(null);
         setDetail(null);
         setDetailSource('none');
@@ -2315,6 +2352,7 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
             <SecondaryButton
               label={t('teamwork.drawings.backToList')}
               onPress={() => {
+                detailStateRef.current = { drawingId: null, source: 'none' };
                 setSelectedDrawingId(null);
                 setDetail(null);
                 setDetailSource('none');
