@@ -13,6 +13,7 @@ import { PartyCombobox } from '../components/party-combobox.tsx';
 import { AdvanceOpenHint } from '../components/advance-open-hint.tsx';
 import { AmountInput } from '../components/amount-input.tsx';
 import { DateInput } from '../components/date-input.tsx';
+import { CostObjectTagInput, useOptionalActiveProjects } from '../components/finance/cost-object-tag-input.tsx';
 import { FormPanel } from '../components/form-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid } from '../components/ui.tsx';
@@ -20,6 +21,11 @@ import type { Locale } from '../i18n/locale.ts';
 import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { accountLabel, detectChartStyle, pickableAccounts } from '../lib/accounts.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  EMPTY_COST_OBJECT_DRAFT,
+  validateCostObjectDraft,
+  type CostObjectDraft,
+} from '../lib/costing-project-pnl.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { showDecimal } from '../lib/decimal-input.ts';
 import {
@@ -45,6 +51,7 @@ interface Line {
   credit: string;
   amountLocale: Locale;
   memo: string;
+  costObjectDraft: CostObjectDraft;
 }
 
 const newLine = (locale: Locale, account = ''): Line => ({
@@ -55,6 +62,7 @@ const newLine = (locale: Locale, account = ''): Line => ({
   credit: '',
   amountLocale: locale,
   memo: '',
+  costObjectDraft: { ...EMPTY_COST_OBJECT_DRAFT },
 });
 
 const formatCopyAmount = (value: string, locale: Locale, currency: string): string => {
@@ -150,6 +158,7 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
 
   const effectiveDate = isCalendarDate(date) ? date : defaultDate;
   const canQueryTenant = entity.ready && orgMatchesSlug;
+  const activeProjects = useOptionalActiveProjects(canQueryTenant);
   const booksEffective = useQuery({
     ...orpc.booksRegime.effective.queryOptions({
       input: { legalEntityId: entity.legalEntityId, date: effectiveDate },
@@ -205,6 +214,8 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
     lines: lines.map((l) => ({ account: account(l), partyId: l.partyId, debit: l.debit, credit: l.credit, amountLocale: l.amountLocale })),
   };
   const problem = journalFormProblem(form, bookCurrency, locale, chartRegime);
+  const lineCostObjectValidations = lines.map((l) => validateCostObjectDraft(l.costObjectDraft));
+  const hasCostObjectError = lineCostObjectValidations.some((res) => !res.ok);
   const imbalance = journalImbalance(form.lines, bookCurrency, locale);
   const autoBalancePlan = orgMatchesSlug ? planJournalAutoBalance(form.lines, bookCurrency, locale) : null;
   const advancePartyIds = orgMatchesSlug
@@ -298,8 +309,8 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
       onSubmit={(event) => {
         event.preventDefault();
         flushSync(() => setTouched(true));
-        if (problem) focusFirstInvalid(event.currentTarget);
-        if (problem || !canQueryTenant) return;
+        if (problem || hasCostObjectError) focusFirstInvalid(event.currentTarget);
+        if (problem || hasCostObjectError || !canQueryTenant) return;
         setSubmittedScopeKey(scopeKey);
         request.mutate({
           command: 'finance.journal_voucher.record',
@@ -307,13 +318,18 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
           input: {
             date,
             description: description.trim(),
-            lines: lines.map((l) => ({
-              account: account(l),
-              partyId: l.partyId || null,
-              debit: journalAmount(l.debit, bookCurrency, l.amountLocale),
-              credit: journalAmount(l.credit, bookCurrency, l.amountLocale),
-              ...(l.memo.trim() ? { memo: l.memo.trim() } : {}),
-            })),
+            lines: lines.map((l, idx) => {
+              const lv = lineCostObjectValidations[idx];
+              const costObject = lv?.ok && lv.value ? lv.value : null;
+              return {
+                account: account(l),
+                partyId: l.partyId || null,
+                debit: journalAmount(l.debit, bookCurrency, l.amountLocale),
+                credit: journalAmount(l.credit, bookCurrency, l.amountLocale),
+                ...(l.memo.trim() ? { memo: l.memo.trim() } : {}),
+                ...(costObject ? { costObject } : {}),
+              };
+            }),
             legalEntityId: entity.legalEntityId,
           },
         });
@@ -440,6 +456,20 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
                       />
                     </div>
                   )}
+                  <div className="min-w-0 sm:col-span-3">
+                    <CostObjectTagInput
+                      idPrefix={`${lineId}-co`}
+                      testIdPrefix={`journal-line-${line}-cost-object`}
+                      value={l.costObjectDraft}
+                      projects={activeProjects}
+                      error={
+                        touched && lineCostObjectValidations[i] && !lineCostObjectValidations[i]!.ok
+                          ? lineCostObjectValidations[i]!.error
+                          : null
+                      }
+                      onChange={(next) => setLine(l.key, { costObjectDraft: next })}
+                    />
+                  </div>
                   <div className="order-last flex justify-end sm:order-none sm:col-start-3 sm:row-start-1">
                     <Button
                       type="button"

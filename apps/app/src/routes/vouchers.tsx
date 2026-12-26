@@ -32,6 +32,7 @@ import { Table, TableBody, TableCell, TableRow } from '@ludy/ui/components/table
 import { AdvanceOpenHint } from '../components/advance-open-hint.tsx';
 import { AmountInput } from '../components/amount-input.tsx';
 import { BankAccountSuggestion } from '../components/bank-account-suggestion.tsx';
+import { CostObjectTagInput, useOptionalActiveProjects } from '../components/finance/cost-object-tag-input.tsx';
 import { ConfidenceReasonChips, ConfidenceTierBadge } from '../components/proposal-badges.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
@@ -46,6 +47,12 @@ import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { LY_VOUCHER_PREFILL_EVENT, consumeLyVoucherPrefill } from '../lib/ly-action-prefill.ts';
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
+import {
+  EMPTY_COST_OBJECT_DRAFT,
+  validateCostObjectDraft,
+  type CostObjectDraft,
+  type CostObjectValidationError,
+} from '../lib/costing-project-pnl.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { showDecimal } from '../lib/decimal-input.ts';
 import { isPrintableVoucherType } from '../lib/voucher-print.ts';
@@ -101,6 +108,8 @@ interface Line {
   // Locale active when `amount` was typed or formatted, so switching locale reformats without re-parsing (#11702).
   amountLocale: Locale;
   memo: string;
+  costObjectDraft: CostObjectDraft;
+  costObjectOptOut: boolean;
   fxDocumentId: string;
   fxForeignAmount: string;
   fxRateText: string;
@@ -112,6 +121,8 @@ const newLine = (account: string, amountLocale: Locale): Line => ({
   amount: '',
   amountLocale,
   memo: '',
+  costObjectDraft: { ...EMPTY_COST_OBJECT_DRAFT },
+  costObjectOptOut: false,
   fxDocumentId: '',
   fxForeignAmount: '',
   fxRateText: '',
@@ -231,6 +242,8 @@ export function VoucherFormPanel({
   const [partyId, setPartyId] = useState(fromLine?.suggested?.party.id ?? copy?.partyId ?? '');
   const [personName, setPersonName] = useState(copy?.personName ?? '');
   const [description, setDescription] = useState(prefill?.description ?? copy?.description ?? '');
+  const [costObjectDraft, setCostObjectDraft] = useState<CostObjectDraft>(() => ({ ...EMPTY_COST_OBJECT_DRAFT }));
+  const activeProjects = useOptionalActiveProjects(entity.ready && orgMatchesSlug);
   const [lines, setLines] = useState<Line[]>(() =>
     prefill
       ? [{ ...newLine(prefill.counterAccount, locale), amount: formatCanonicalForInput(prefill.amount) }]
@@ -439,7 +452,38 @@ export function VoucherFormPanel({
   );
   const control = (field: FormField) => fieldControl(idOf(field), { error: Boolean(fields.of(field)) });
   const formLevel = touched ? (voucherFieldError(form, 'lines', root, bookCurrency, locale, regime) ?? totalProblem) : null;
-  const journal = previewVoucherJournal(form, { currency: bookCurrency, locale });
+  const voucherCostObjectValidation = validateCostObjectDraft(costObjectDraft);
+  const voucherCostObjectError: CostObjectValidationError | null =
+    touched && !voucherCostObjectValidation.ok ? voucherCostObjectValidation.error : null;
+  const voucherCostObjectValue = voucherCostObjectValidation.ok ? voucherCostObjectValidation.value : null;
+  const lineCostObjectValidations = lines.map((l) =>
+    l.costObjectOptOut && voucherCostObjectValue
+      ? ({ ok: true as const, value: null })
+      : validateCostObjectDraft(l.costObjectDraft),
+  );
+  const hasCostObjectError =
+    !voucherCostObjectValidation.ok || lineCostObjectValidations.some((res) => !res.ok);
+  const journal = previewVoucherJournal(
+    {
+      ...form,
+      costObject: voucherCostObjectValue,
+      lines: form.lines.map((fl, idx) => {
+        const line = lines[idx];
+        const lv = lineCostObjectValidations[idx];
+        const optOutActive = Boolean(line?.costObjectOptOut && voucherCostObjectValue);
+        const lineTag = optOutActive
+          ? null
+          : lv?.ok && lv.value
+            ? lv.value
+            : undefined;
+        return {
+          ...fl,
+          ...(lineTag !== undefined ? { costObject: lineTag } : {}),
+        };
+      }),
+    },
+    { currency: bookCurrency, locale },
+  );
   const duplicate = findDuplicateVoucher(dayVouchers.data?.items ?? [], { type, date, total, partyId, personName }, bookCurrency);
   const advancePartyIds = voucherAdvancePartyIds({ type, partyId, lines }, parties.data);
   const accountName = (code: string) => chart.find((a) => a.code === code)?.name ?? '';
@@ -488,6 +532,7 @@ export function VoucherFormPanel({
                   setIdempotencyKey(crypto.randomUUID());
                   setDescription('');
                   setPersonName('');
+                  setCostObjectDraft({ ...EMPTY_COST_OBJECT_DRAFT });
                   setLines([newLine(defaultCounterAccount(type, regime), locale)]);
                   setTouched(false);
                   fields.reset();
@@ -525,8 +570,8 @@ export function VoucherFormPanel({
         event.preventDefault();
         const fieldsOk = fields.checkAll(['date', 'cashAccount', 'description', ...lines.map((l) => `line:${l.key}` as const), 'party']);
         flushSync(() => setTouched(true));
-        if (!fieldsOk) focusFirstInvalid(event.currentTarget);
-        if (problem || !entity.ready) return;
+        if (!fieldsOk || hasCostObjectError) focusFirstInvalid(event.currentTarget);
+        if (problem || hasCostObjectError || !entity.ready) return;
         request.mutate({
           command: 'finance.voucher.record',
           idempotencyKey,
@@ -537,13 +582,22 @@ export function VoucherFormPanel({
             partyId: partyId || null,
             ...(personName.trim() ? { personName: personName.trim() } : {}),
             description: description.trim(),
+            ...(voucherCostObjectValue ? { costObject: voucherCostObjectValue } : {}),
             lines: lines.map((l, idx) => {
               const comp = lineComputations[idx];
               const fx = comp?.fxSettlement;
+              const lv = lineCostObjectValidations[idx];
+              const optOutActive = l.costObjectOptOut && Boolean(voucherCostObjectValue);
+              const lineCostObject = optOutActive
+                ? null
+                : lv?.ok && lv.value
+                  ? lv.value
+                  : undefined;
               return {
                 account: l.account,
                 amount: fx ? fx.paidVnd : normalizeAmount(l.amount, bookCurrency, l.amountLocale),
                 ...(l.memo.trim() ? { memo: l.memo.trim() } : {}),
+                ...(lineCostObject !== undefined ? { costObject: lineCostObject } : {}),
                 ...(fx ? { fxSettlement: { documentId: fx.documentId, foreignAmount: fx.foreignAmount, exchangeRate: fx.settlementRate } } : {}),
               };
             }),
@@ -831,6 +885,26 @@ export function VoucherFormPanel({
             {fields.of('description')}
           </FieldError>
         </div>
+        <div className="sm:col-span-2">
+          <CostObjectTagInput
+            idPrefix={`${ids}-voucher-cost-object`}
+            testIdPrefix="voucher-cost-object"
+            label={t('form.costObjectLabel')}
+            value={costObjectDraft}
+            onChange={(next) => {
+              setCostObjectDraft(next);
+              if (next.kind === '') {
+                setLines((current) =>
+                  current.some((line) => line.costObjectOptOut)
+                    ? current.map((line) => (line.costObjectOptOut ? { ...line, costObjectOptOut: false } : line))
+                    : current,
+                );
+              }
+            }}
+            projects={activeProjects}
+            error={voucherCostObjectError}
+          />
+        </div>
       </div>
 
       <div>
@@ -1023,6 +1097,46 @@ export function VoucherFormPanel({
                   </div>
                 )}
                 <FieldError id={idOf(lineField)}>{fields.of(lineField)}</FieldError>
+                {details && (() => {
+                  const optOutActive = l.costObjectOptOut && Boolean(voucherCostObjectValue);
+                  return (
+                  <div className="ml-2 space-y-1.5 rounded-md border border-border/50 bg-muted/20 p-2">
+                    <CostObjectTagInput
+                      idPrefix={`${ids}-line-${l.key}-co`}
+                      testIdPrefix={`voucher-line-${i + 1}-cost-object`}
+                      label={t('form.lineCostObjectLabel', { line: String(i + 1) })}
+                      noneLabel={voucherCostObjectValue ? t('form.costObjectInherit') : undefined}
+                      value={optOutActive ? EMPTY_COST_OBJECT_DRAFT : l.costObjectDraft}
+                      disabled={optOutActive}
+                      projects={activeProjects}
+                      error={
+                        touched && !optOutActive && lineCostObjectValidations[i] && !lineCostObjectValidations[i]!.ok
+                          ? lineCostObjectValidations[i]!.error
+                          : null
+                      }
+                      onChange={(next) => setLine(l.key, { costObjectDraft: next, costObjectOptOut: false })}
+                    />
+                    {voucherCostObjectValue && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-7"
+                        aria-pressed={optOutActive}
+                        data-testid={`voucher-line-${i + 1}-cost-object-optout`}
+                        onClick={() =>
+                          setLine(l.key, {
+                            costObjectOptOut: !optOutActive,
+                            ...(optOutActive ? {} : { costObjectDraft: { ...EMPTY_COST_OBJECT_DRAFT } }),
+                          })
+                        }
+                      >
+                        {optOutActive ? t('form.costObjectRestoreDefault') : t('form.costObjectClearForLine')}
+                      </Button>
+                    )}
+                  </div>
+                  );
+                })()}
               </Fragment>
             );
           })}

@@ -306,6 +306,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'customers',
       'accountingPartnerInbox',
       'journalVoucher',
+      'costObject',
       'financeCosting',
       'marketplaceVatRate',
       'voucherRecovery',

@@ -19,6 +19,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { previewAdvanceJournalLines, previewAdvanceRefundJournalLines } from '../lib/accounting-advances.ts';
 import { orpc } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
+import { CostObjectTagBadge } from './finance/cost-object-tag-input.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { LoadError } from './ui.tsx';
 
@@ -386,6 +387,12 @@ export function ExpenseClaimProposalCard({
                       )}
                       {!isIntl && line.vatNonCashRisk && <Badge variant="warning">{ta('flags.nonCashVatRiskShort')}</Badge>}
                       {line.missingVatInvoice && <Badge variant="warning">{ta('flags.missingVatInvoiceShort')}</Badge>}
+                      {!line.purchaseDocumentId && (
+                        <CostObjectTagBadge
+                          tag={line.costObject}
+                          testId={`expense-claim-line-cost-object-${line.lineNo}`}
+                        />
+                      )}
                     </div>
                   </TableCell>
                   <TableCell className="px-2 py-2 text-foreground">
