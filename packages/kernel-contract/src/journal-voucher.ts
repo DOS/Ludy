@@ -5,7 +5,7 @@
 // entry. The finance module decides every rule; the shapes here are shared with the SPA.
 import { z } from 'zod';
 import { CIT_RATE_FIRST_YEAR } from './finance-cit-estimate.ts';
-import { JOURNAL_VOUCHER_MAX_LINES, zAccountCode, zDepreciationHeldBack, zExchangeRate, zId, zJournalAmount, zJournalVoucherProposal, zLocalDate, zVatPeriod } from './schemas.ts';
+import { JOURNAL_VOUCHER_MAX_LINES, zAccountCode, zCostObjectTag, zDepreciationHeldBack, zExchangeRate, zId, zJournalAmount, zJournalVoucherProposal, zLocalDate, zVatPeriod } from './schemas.ts';
 
 // The proposal kind and the command its approval runs.
 export const JOURNAL_VOUCHER_KIND = 'finance.journal_voucher';
@@ -20,6 +20,8 @@ export const zJournalVoucherLineRequest = z.object({
   credit: zJournalAmount,
   // Diễn giải of the line; the voucher's reason when empty.
   memo: z.string().trim().max(300).optional(),
+  // Optional costing dimension tag for project/contract/department P&L (#13187).
+  costObject: zCostObjectTag.nullable().optional(),
 });
 export type JournalVoucherLineRequest = z.infer<typeof zJournalVoucherLineRequest>;
 

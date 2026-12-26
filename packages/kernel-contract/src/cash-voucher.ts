@@ -7,6 +7,7 @@ import {
   VOUCHER_MAX_LINES,
   zAccountCode,
   zBankMatchedBy,
+  zCostObjectTag,
   zExchangeRate,
   zId,
   zLocalDate,
@@ -51,6 +52,8 @@ export const zCashVoucherRequest = z.object({
   // How the party of a voucher made from a bank line was found (#2385). The server checks a claimed `vy` against the
   // matcher and keeps `manual` otherwise.
   matchedBy: zBankMatchedBy.optional(),
+  // Optional voucher-level costing dimension tag (#13187), inherited by lines without their own tag.
+  costObject: zCostObjectTag.nullable().optional(),
   // The legal entity whose books the voucher goes to (#1280), as in zLegalEntityChoice; a voucher made from a bank line
   // is in the line's entity.
   legalEntityId: zId.optional(),

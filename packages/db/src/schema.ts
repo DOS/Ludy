@@ -656,6 +656,9 @@ export interface StoredCashVoucherFxSettlement {
   fxDiffVnd: string;
 }
 
+export const COST_OBJECT_KINDS = ['project', 'contract', 'department'] as const;
+export type CostObjectKind = (typeof COST_OBJECT_KINDS)[number];
+
 export type CashVoucherTable = Refine<
   G.FinanceCashVoucherTable,
   {
@@ -667,8 +670,16 @@ export type CashVoucherTable = Refine<
     number_period: ColumnType<string, never, never>;
     number_allocation_id: ColumnType<string | null, never, never>;
     fx_settlements: ColumnType<StoredCashVoucherFxSettlement[] | null, StoredCashVoucherFxSettlement[] | null | undefined, never>;
+    cost_object_kind: ColumnType<CostObjectKind | null, CostObjectKind | null | undefined, never>;
   },
   'number' | 'legal_entity_id' | 'number_period' | 'number_allocation_id' | 'fx_settlements'
+>;
+
+export type JournalLineTable = Refine<
+  G.FinanceJournalLineTable,
+  {
+    cost_object_kind: ColumnType<CostObjectKind | null, never, never>;
+  }
 >;
 
 // The accountant's marks on input invoices that need proof of non-cash payment (#917). Append-only; the latest mark
@@ -728,6 +739,7 @@ export type ExpenseClaimLineTable = Refine<
   G.FinanceExpenseClaimLineTable,
   {
     payment_method: ColumnType<ExpenseClaimLinePaymentMethod, ExpenseClaimLinePaymentMethod, ExpenseClaimLinePaymentMethod>;
+    cost_object_kind: ColumnType<CostObjectKind | null, CostObjectKind | null | undefined, CostObjectKind | null>;
   }
 >;
 
@@ -1566,7 +1578,14 @@ export type BankLineVoucherLinkTable = Refine<G.FinanceBankLineVoucherLinkTable,
 // The disposal voucher proposal of a fixed asset's end (#6715): append-only, the latest row of an asset is the live link; the entity is the asset's, filled by the database.
 export type FixedAssetEndProposalTable = Refine<G.FinanceFixedAssetEndProposalTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type DepreciationLineTable = Refine<G.FinanceDepreciationLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
-export type PurchaseLineTable = Refine<G.FinancePurchaseLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+export type PurchaseLineTable = Refine<
+  G.FinancePurchaseLineTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    cost_object_kind: ColumnType<CostObjectKind | null, CostObjectKind | null | undefined, never>;
+  },
+  'legal_entity_id'
+>;
 export type PurchaseTaxRateTable = Refine<G.FinancePurchaseTaxRateTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type PurchaseDocumentVoidTable = Refine<G.FinancePurchaseDocumentVoidTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 
@@ -6576,6 +6595,7 @@ type Refined = Tables<{
   'ludy_kernel.zalo_broadcast_opt_out': ZaloBroadcastOptOutTable;
   'ludy_finance.purchase_document': PurchaseDocumentTable;
   'ludy_finance.journal_entry': JournalEntryTable;
+  'ludy_finance.journal_line': JournalLineTable;
   'ludy_finance.org_account': OrgAccountTable;
   'ludy_finance.cash_voucher': CashVoucherTable;
   'ludy_finance.fixed_asset': FixedAssetTable;
