@@ -75104,7 +75104,7 @@ export const vi = {
       periodLabel: 'Kỳ',
       analyzeWithVy: 'Hỏi {gm} phân tích',
       title: 'Tổng hợp Ngân sách & Thực chi ({period})',
-      subtitle: 'Doanh thu, giá vốn, chi phí vận hành và lợi nhuận ròng từ sổ cái đã ghi sổ ({currency}).',
+      subtitle: 'Doanh thu, giá vốn, chi phí vận hành và lợi nhuận hoạt động (chưa gồm tài chính/khác và thuế TNDN) ({currency}).',
       kind: {
         revenue: 'Doanh thu',
         cogs: 'Giá vốn',
@@ -75120,7 +75120,7 @@ export const vi = {
       statusCol: 'Trạng thái',
       grossProfit: 'Lợi nhuận gộp',
       opexTotal: 'Tổng chi phí vận hành',
-      netProfit: 'Lợi nhuận ròng',
+      netProfit: 'Lợi nhuận hoạt động',
       marginLabel: 'Biên {percent}%',
       manualMonthsHint: '{manual}/{total} tháng đặt tay',
       editTarget: 'Sửa mục tiêu',

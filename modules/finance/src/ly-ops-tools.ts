@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Tenant-scoped, read-only Ly Finance tool registry (Wave 67a, #7913).
-// Exposes a closed catalog of 8 read-only Finance queries executed strictly through
+// Exposes a closed catalog of 9 read-only Finance queries executed strictly through
 // Runtime.query() as the caller's UserActor + orgId (never Runtime.execute(), zero write tools).
 // Every tool output is bounded and passed through PiiShield before leaving this boundary.
 import { sql } from 'kysely';
@@ -155,7 +155,7 @@ export const LY_FINANCE_TOOLS: Readonly<Record<LyFinanceToolName, LyFinanceToolD
   }),
   ly_budget_variance: Object.freeze({
     name: 'ly_budget_variance',
-    description: 'Read Monthly, Quarterly, or YTD Budget vs Actual summary (Revenue, COGS, OpEx, Net Profit) and deterministic alerts.',
+    description: 'Read Monthly, Quarterly, or YTD Budget vs Actual summary (Revenue, COGS, OpEx, Operating profit before finance/other items & CIT) and deterministic alerts.',
     queries: ['finance.expense_budgets.rollup'],
     traceLabel: { vi: 'Kiểm tra chênh lệch ngân sách', en: 'Check budget variance' },
     inputSchema: zLyBudgetVarianceInput,

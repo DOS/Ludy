@@ -419,7 +419,7 @@ export function BudgetRollupSummaryPanel({
           {line.percentUsed === null ? '-' : `${line.percentUsed}%`}
         </TableCell>
         <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
-          {`>= ${String(line.warningPct)}%`}
+          {isRev ? `< ${String(line.warningPct)}%` : `>= ${String(line.warningPct)}%`}
         </TableCell>
         <TableCell>
           <Badge variant={rollupStatusVariant(line.status)} data-testid={`rollup-status-${line.category}`}>
@@ -477,6 +477,11 @@ export function BudgetRollupSummaryPanel({
                 {`${t(`categories.${alert.category}`)}: ${t(`rollup.alertKind.${alert.kind}`)}`}
               </Badge>
             ))}
+            {rollup.alerts.length > 4 ? (
+              <Badge variant="outline" className="tabular-nums" data-testid="budgets-rollup-alerts-more">
+                {`+${String(rollup.alerts.length - 4)}`}
+              </Badge>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -527,7 +532,9 @@ export function BudgetRollupSummaryPanel({
             <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
               {rollup.summary.opexTotal.percentUsed === null ? '-' : `${rollup.summary.opexTotal.percentUsed}%`}
             </TableCell>
-            <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">{'>= 80%'}</TableCell>
+            <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+              {`>= ${String(EXPENSE_BUDGET_WARNING_PCT_DEFAULT)}%`}
+            </TableCell>
             <TableCell>
               <Badge variant={rollupStatusVariant(rollup.summary.opexTotal.status)}>
                 {t(`status.${rollup.summary.opexTotal.status}`)}

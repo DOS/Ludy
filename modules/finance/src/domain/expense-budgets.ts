@@ -544,9 +544,14 @@ export function evaluateRevenueStatus(
     return { variance: text(variance), percentUsed, status: 'ok' };
   }
 
+  // Cross-multiplied exact check against expected pace after >= 10% of the period has elapsed
+  // (prevents noisy Day 1 shortfall alarms before sales start posting).
   const warn = new Decimal(warningPct);
   let status: ExpenseBudgetStatus = 'ok';
   if (periodState === 'active' && elapsedDays !== null && elapsedDays > 0) {
+    if (elapsedDays * 10 < totalDays) {
+      return { variance: text(variance), percentUsed, status: 'ok' };
+    }
     const lhs = actual.times(totalDays);
     const pace = budget.times(elapsedDays);
     if (lhs.times(HUNDRED).lessThan(pace.times(warn))) {
@@ -671,6 +676,7 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
     opexByMonth.set(row.month, sums);
   }
 
+  // Multi-month warning threshold policy: the latest manual month's warning_pct in the period applies.
   const latestWarningPct = (category: BudgetLineCategory): number => {
     for (let i = resolved.months.length - 1; i >= 0; i -= 1) {
       const hit = manualByKey.get(`${resolved.months[i]}:${category}`);
@@ -743,7 +749,8 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
     }
   };
 
-  // 1. Revenue line
+  // 1. Revenue line (only evaluate target status/alerts when every month in the period has a manual target,
+  // avoiding false shortfall/surplus alarms when coverage is empty or partial).
   let revBudget = ZERO;
   let revActual = ZERO;
   let revManualMonths = 0;
@@ -757,14 +764,26 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
     if (ledger) revActual = revActual.plus(ledger.revenue);
   }
   const revWarningPct = latestWarningPct('revenue_target');
-  const revEval = evaluateRevenueStatus(
-    revActual,
-    revBudget,
-    revWarningPct,
-    resolved.periodState,
-    resolved.elapsedDays,
-    resolved.totalDays,
-  );
+  const revFullCoverage = revManualMonths === resolved.months.length;
+  const revEval = revFullCoverage
+    ? evaluateRevenueStatus(
+        revActual,
+        revBudget,
+        revWarningPct,
+        resolved.periodState,
+        resolved.elapsedDays,
+        resolved.totalDays,
+      )
+    : {
+        variance: text(revActual.minus(revBudget)),
+        percentUsed:
+          revManualMonths > 0 && revBudget.greaterThan(ZERO)
+            ? revActual.lessThan(ZERO)
+              ? '0.0'
+              : revActual.dividedBy(revBudget).times(HUNDRED).toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1)
+            : null,
+        status: 'ok' as ExpenseBudgetStatus,
+      };
   const revenueLine: BudgetRollupLine = {
     category: 'revenue_target',
     kind: 'revenue',
@@ -779,7 +798,7 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
     monthsInPeriod: resolved.months.length,
     accountPrefixes: [...revenueAccountPrefixes(regime)],
   };
-  if (revenueLine.status === 'over') {
+  if (revFullCoverage && revenueLine.status === 'over') {
     alerts.push({
       category: 'revenue_target',
       kind: 'revenue_shortfall',
@@ -791,7 +810,7 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
       projectedPercent: projectedPercentFor(revActual, revBudget),
       warningPct: revWarningPct,
     });
-  } else if (revenueLine.status === 'warning') {
+  } else if (revFullCoverage && revenueLine.status === 'warning') {
     alerts.push({
       category: 'revenue_target',
       kind: 'revenue_below_pace',
@@ -805,7 +824,8 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
     });
   }
 
-  // 2. COGS line
+  // 2. COGS line (has no 3-month default fallback: only evaluate status/alerts when every month in the period
+  // has an explicit COGS target, avoiding false critical over_budget alarms on unbudgeted 632/5000 postings).
   let cogsBudget = ZERO;
   let cogsActual = ZERO;
   let cogsManualMonths = 0;
@@ -819,7 +839,19 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
     if (ledger) cogsActual = cogsActual.plus(ledger.cogs);
   }
   const cogsWarningPct = latestWarningPct('cogs_target');
-  const cogsEval = evaluateBudgetStatus(cogsActual, cogsBudget, cogsWarningPct);
+  const cogsFullCoverage = cogsManualMonths === resolved.months.length;
+  const cogsEval = cogsFullCoverage
+    ? evaluateBudgetStatus(cogsActual, cogsBudget, cogsWarningPct)
+    : {
+        remaining: text(cogsBudget.minus(cogsActual)),
+        percentUsed:
+          cogsManualMonths > 0 && cogsBudget.greaterThan(ZERO)
+            ? cogsActual.lessThan(ZERO)
+              ? '0.0'
+              : cogsActual.dividedBy(cogsBudget).times(HUNDRED).toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1)
+            : null,
+        status: 'ok' as ExpenseBudgetStatus,
+      };
   const cogsLine: BudgetRollupLine = {
     category: 'cogs_target',
     kind: 'cogs',
@@ -834,7 +866,9 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
     monthsInPeriod: resolved.months.length,
     accountPrefixes: [...cogsAccountPrefixes(regime)],
   };
-  maybePushExpenseAlert(cogsLine, cogsActual, cogsBudget);
+  if (cogsFullCoverage) {
+    maybePushExpenseAlert(cogsLine, cogsActual, cogsBudget);
+  }
 
   // 3. 7 OpEx categories (with trailing 3-month zero-setup fallback per month when no manual row)
   const defaultMonthsCache = new Map<string, string[]>();

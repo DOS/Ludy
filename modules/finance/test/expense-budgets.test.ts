@@ -241,6 +241,50 @@ describe('expense-budgets domain engine', () => {
     expect(evaluateRevenueStatus(new Decimal('50000000'), new Decimal('100000000'), 80, 'active', 15, 30).status).toBe('ok');
     expect(evaluateRevenueStatus(new Decimal('45000000'), new Decimal('100000000'), 80, 'active', 15, 30).status).toBe('warning');
     expect(evaluateRevenueStatus(new Decimal('35000000'), new Decimal('100000000'), 80, 'active', 15, 30).status).toBe('over');
+
+    // Active Day 1 (< 10% elapsed): zero sales does not fire noisy critical shortfall
+    expect(evaluateRevenueStatus(new Decimal('0'), new Decimal('100000000'), 80, 'active', 1, 30).status).toBe('ok');
+    expect(evaluateRevenueStatus(new Decimal('0'), new Decimal('100000000'), 80, 'active', 3, 30).status).toBe('over');
+  });
+
+  it('suppresses false alarms when COGS/revenue targets are missing or only partially set across a quarter', () => {
+    const books = [{ regime: 'tt133', chartVersion: '2026.1', effectiveFrom: '2025-01-01' }];
+    const noTargets = buildBudgetRollup({
+      period: '2026-Q1',
+      today: '2026-04-15',
+      books,
+      booksStart: '2026-01-01',
+      manualEntries: [],
+      monthlyLedger: [
+        { month: '2026-01', revenue: '50000000', cogs: '30000000', opexRows: [] },
+        { month: '2026-02', revenue: '50000000', cogs: '30000000', opexRows: [] },
+        { month: '2026-03', revenue: '50000000', cogs: '30000000', opexRows: [] },
+      ],
+    });
+    expect(noTargets.summary.revenue.status).toBe('ok');
+    expect(noTargets.summary.cogs.status).toBe('ok');
+    expect(noTargets.alerts).toHaveLength(0);
+
+    const partial = buildBudgetRollup({
+      period: '2026-Q1',
+      today: '2026-04-15',
+      books,
+      booksStart: '2026-01-01',
+      manualEntries: [
+        { periodYm: '2026-01', category: 'revenue_target', budgetAmount: '100000000', warningPct: 80 },
+        { periodYm: '2026-01', category: 'cogs_target', budgetAmount: '20000000', warningPct: 80 },
+      ],
+      monthlyLedger: [
+        { month: '2026-01', revenue: '40000000', cogs: '30000000', opexRows: [] },
+        { month: '2026-02', revenue: '40000000', cogs: '30000000', opexRows: [] },
+        { month: '2026-03', revenue: '40000000', cogs: '30000000', opexRows: [] },
+      ],
+    });
+    expect(partial.summary.revenue.monthsWithManual).toBe(1);
+    expect(partial.summary.revenue.status).toBe('ok');
+    expect(partial.summary.cogs.monthsWithManual).toBe(1);
+    expect(partial.summary.cogs.status).toBe('ok');
+    expect(partial.alerts).toHaveLength(0);
   });
 
   it('builds quarterly rollup across Revenue, COGS, OpEx, Gross Profit, Net Profit, and alerts for VN & Global', () => {

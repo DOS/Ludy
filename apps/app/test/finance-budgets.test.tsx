@@ -860,7 +860,8 @@ describe('Wave 29-4 Quarterly/YTD rollup, warningPct, CSV, and Vy handoff (#1318
     expect(htmlVi).toContain('data-testid="rollup-row-net-profit"');
     expect(htmlVi).toContain('data-testid="rollup-alert-revenue_target"');
     expect(htmlVi).toContain('Hụt doanh thu');
-    expect(htmlVi).toContain('>= 85%');
+    expect(htmlVi).toContain('&lt; 85%');
+    expect(htmlVi).toContain('Lợi nhuận hoạt động');
     expect(htmlVi).not.toContain('Hỏi Ly');
 
     const htmlEn = await renderHtml(
@@ -868,7 +869,7 @@ describe('Wave 29-4 Quarterly/YTD rollup, warningPct, CSV, and Vy handoff (#1318
       'en',
     );
     expect(htmlEn).toContain('Revenue shortfall');
-    expect(htmlEn).toContain('Net profit');
+    expect(htmlEn).toContain('Operating profit');
     expect(htmlEn).not.toContain('rollup-edit-revenue_target');
   });
 });

@@ -219,6 +219,7 @@ export const zBudgetRollupSummary = z.object({
     status: zExpenseBudgetStatus,
   }),
   grossProfit: zBudgetRollupProfitBlock,
+  // Operating profit before finance/other items (515/635/711/811) and CIT (821): revenue - cogs - opexTotal.
   netProfit: zBudgetRollupProfitBlock,
   flaggedCount: z.number().int().nonnegative(),
   warningCount: z.number().int().nonnegative(),

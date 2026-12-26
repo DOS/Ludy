@@ -158,13 +158,13 @@ export function buildBudgetVyPrompt(input: {
   if (lang === 'en') {
     const scope = granularity === 'year' ? `YTD ${period}` : granularity === 'quarter' ? `quarter ${period}` : `month ${period}`;
     if (alertsCount === 0) {
-      return `Analyze Budget vs Actual (Revenue, COGS, OpEx, Net Profit) for ${scope}.`;
+      return `Analyze Budget vs Actual (Revenue, COGS, OpEx, Operating profit) for ${scope}.`;
     }
     return `Analyze Budget vs Actual for ${scope} focusing on ${String(alertsCount)} flagged variance alert(s) (${String(criticalCount)} critical) and suggest concrete actions.`;
   }
   const scope = granularity === 'year' ? `lũy kế năm ${period}` : granularity === 'quarter' ? `quý ${period}` : `tháng ${period}`;
   if (alertsCount === 0) {
-    return `Phân tích Ngân sách & Thực chi (Doanh thu, Giá vốn, Chi phí, Lợi nhuận ròng) cho ${scope}.`;
+    return `Phân tích Ngân sách & Thực chi (Doanh thu, Giá vốn, Chi phí, Lợi nhuận hoạt động) cho ${scope}.`;
   }
   return `Phân tích Ngân sách & Thực chi ${scope}, tập trung vào ${String(alertsCount)} cảnh báo lệch (${String(criticalCount)} nghiêm trọng) và đề xuất hướng xử lý.`;
 }

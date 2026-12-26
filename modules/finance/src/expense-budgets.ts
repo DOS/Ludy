@@ -98,30 +98,39 @@ function isOpexCategory(cat: BudgetLineCategory): cat is ExpenseBudgetCategory {
 }
 
 // Single UNION ALL query reading Revenue, COGS, and OpEx net amounts per month using each month's active regime.
+// Target months are clamped to `toDate` so active / historical `asOf` rollups never leak later postings into actuals.
 async function rollupMonthlyLedgerAmounts(
   ctx: QueryContext,
   entity: string,
   months: readonly string[],
   books: readonly BooksRow[],
+  targetMonths: ReadonlySet<string>,
+  toDate: string,
 ): Promise<RollupMonthLedgerAmounts[]> {
   if (months.length === 0) return [];
+  const includedMonths: string[] = [];
   const monthRegimes = new Map<string, ExpenseBudgetRegime>();
-  const parts = months.map((month) => {
+  const parts = [];
+  for (const month of months) {
     const { from, to } = monthBounds(month);
+    const isTarget = targetMonths.has(month);
+    if (isTarget && from > toDate) continue;
+    const effectiveTo = isTarget && to > toDate ? toDate : to;
+    includedMonths.push(month);
     const regime = accountingBooksOnDate(books, to).regime;
     monthRegimes.set(month, regime);
     const prefixes = budgetRollupAccountPrefixes(regime);
-    return balances(ctx, entity, from, to, true, prefixes, undefined, regime).select(sql.lit(month).as('part'));
-  });
+    parts.push(balances(ctx, entity, from, effectiveTo, true, prefixes, undefined, regime).select(sql.lit(month).as('part')));
+  }
   const [first, ...rest] = parts;
   if (!first) return [];
   let query = first;
   for (const part of rest) query = query.unionAll(part);
   const rows = await query.orderBy('part').orderBy('account_code').execute();
 
-  const revByMonth = new Map<string, DecimalValue>(months.map((m) => [m, new Decimal(0)]));
-  const cogsByMonth = new Map<string, DecimalValue>(months.map((m) => [m, new Decimal(0)]));
-  const opexByMonth = new Map<string, Map<string, DecimalValue>>(months.map((m) => [m, new Map()]));
+  const revByMonth = new Map<string, DecimalValue>(includedMonths.map((m) => [m, new Decimal(0)]));
+  const cogsByMonth = new Map<string, DecimalValue>(includedMonths.map((m) => [m, new Decimal(0)]));
+  const opexByMonth = new Map<string, Map<string, DecimalValue>>(includedMonths.map((m) => [m, new Map()]));
 
   for (const row of rows) {
     const m = row.part as string;
@@ -144,7 +153,7 @@ async function rollupMonthlyLedgerAmounts(
     }
   }
 
-  return months.map((month) => ({
+  return includedMonths.map((month) => ({
     month,
     revenue: text(revByMonth.get(month) ?? new Decimal(0)),
     cogs: text(cogsByMonth.get(month) ?? new Decimal(0)),
@@ -248,7 +257,8 @@ export async function financeExpenseBudgetsRollup(
     }
   }
   const allMonths = [...monthSet].sort();
-  const monthlyLedger = await rollupMonthlyLedgerAmounts(ctx, entity, allMonths, books);
+  const targetMonthsSet = new Set<string>(resolved.months);
+  const monthlyLedger = await rollupMonthlyLedgerAmounts(ctx, entity, allMonths, books, targetMonthsSet, resolved.toDate);
 
   const built = buildBudgetRollup({
     period: input.period,
@@ -378,6 +388,10 @@ export const financeExpenseBudgetResetDefaultsCommand = defineCommand({
 
     if (input.category !== undefined) {
       del = del.where('category', '=', input.category);
+    } else {
+      // Month-wide reset only clears the 7 OpEx categories that fall back to 3-month defaults;
+      // revenue_target and cogs_target have no 3-month default and must never be silently wiped.
+      del = del.where('category', 'in', [...EXPENSE_BUDGET_CATEGORIES]);
     }
 
     const removed = await del.returning(['category']).execute();

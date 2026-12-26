@@ -958,6 +958,7 @@ export function FinanceBudgetsPage() {
   };
 
   const handleAnalyzeWithVy = () => {
+    if (!orgMatchesSlug) return;
     const alertsCount = rollupData?.alerts.length ?? 0;
     const criticalCount = rollupData?.alerts.filter((a) => a.severity === 'critical').length ?? 0;
     dispatchOpenVyDrawer({

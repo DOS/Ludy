@@ -75071,7 +75071,7 @@ export const en = {
       periodLabel: 'Period',
       analyzeWithVy: 'Ask {gm} to analyze',
       title: 'Budget vs Actual summary ({period})',
-      subtitle: 'Revenue, COGS, operating expenses, and net profit from posted books ({currency}).',
+      subtitle: 'Revenue, COGS, operating expenses, and operating profit (excl. finance/other items & CIT) from posted books ({currency}).',
       kind: {
         revenue: 'Revenue',
         cogs: 'COGS',
@@ -75087,7 +75087,7 @@ export const en = {
       statusCol: 'Status',
       grossProfit: 'Gross profit',
       opexTotal: 'Total operating expenses',
-      netProfit: 'Net profit',
+      netProfit: 'Operating profit',
       marginLabel: '{percent}% margin',
       manualMonthsHint: '{manual}/{total} mo custom',
       editTarget: 'Edit target',

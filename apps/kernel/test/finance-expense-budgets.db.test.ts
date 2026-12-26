@@ -342,5 +342,20 @@ suite('monthly operating expense budgets (#7929, Wave 65a)', () => {
     const otherEntity = await getRollup(o, '2026-Q1', { legalEntityId: o.secondEntity, asOf: '2026-04-15' });
     expect(otherEntity.summary.revenue.budget).toBe('0');
     expect(otherEntity.summary.revenue.actual).toBe('0');
+
+    // Historical asOf inside an active quarter excludes later postings in the same month and later months
+    const midQuarter = await getRollup(o, '2026-Q1', { asOf: '2026-02-15' });
+    expect(midQuarter.periodState).toBe('active');
+    expect(midQuarter.toDate).toBe('2026-02-15');
+    expect(midQuarter.summary.revenue.actual).toBe('150000000'); // Jan 70M + Feb 10 80M; excludes Mar 10 60M
+    expect(midQuarter.summary.cogs.actual).toBe('70000000'); // Jan 35M + Feb 15 35M; excludes Mar 15 30M
+    expect(midQuarter.summary.opexTotal.actual).toBe('12000000'); // Jan 20 12M; excludes Feb 20 12M & Mar 20 12M
+
+    // Month-wide reset_defaults clears OpEx defaults only and preserves revenue_target & cogs_target
+    const resetRes = await resetBudgets(o, { month: '2026-01' });
+    expect(resetRes.categoriesReset).toEqual(['ads']);
+    const afterJanReset = await getRollup(o, '2026-01', { asOf: '2026-04-15' });
+    expect(afterJanReset.summary.revenue.budget).toBe('100000000');
+    expect(afterJanReset.summary.cogs.budget).toBe('40000000');
   });
 });
