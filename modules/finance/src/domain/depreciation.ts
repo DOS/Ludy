@@ -72,3 +72,550 @@ export function monthAmount(asset: ScheduledAsset, month: string, bookCurrency =
 export function remainingValue(cost: Money, posted: readonly Money[]): Money {
   return canonical(posted.reduce((acc, p) => acc.minus(money(p)), money(cost)));
 }
+
+export type DepreciationPreflightAnomalyCode =
+  | 'missing_useful_life'
+  | 'already_fully_amortized'
+  | 'unposted_prior_month_gap'
+  | 'mid_month_disposal_proration';
+
+export type DepreciationPreflightAnomalySeverity = 'blocking' | 'warning' | 'info';
+
+export type DepreciationPreflightItemStatus = 'due' | 'posted' | 'fully_amortized' | 'held_back' | 'not_due';
+
+export interface DepreciationPreflightPostedLine {
+  readonly month: string;
+  readonly amount: Money;
+}
+
+export interface DepreciationPreflightAssetInput {
+  readonly id: string;
+  readonly kind: 'fixed_asset' | 'prepaid_cost';
+  readonly name: string;
+  readonly cost: Money;
+  readonly assetAccount: string;
+  readonly accumulatedAccount: string | null;
+  readonly expenseAccount: string;
+  readonly startMonth: string;
+  readonly months: number;
+  readonly endedMonth: string | null;
+  readonly broughtForwardAmount?: Money | undefined;
+  readonly broughtForwardMonths?: number | undefined;
+  readonly livePostedMonths: readonly DepreciationPreflightPostedLine[];
+  readonly targetMonthReversed?: boolean | undefined;
+}
+
+export interface DepreciationPreflightAnomaly {
+  readonly code: DepreciationPreflightAnomalyCode;
+  readonly severity: DepreciationPreflightAnomalySeverity;
+  readonly assetId: string;
+  readonly assetName: string;
+  readonly kind: 'fixed_asset' | 'prepaid_cost';
+  readonly account: string;
+  readonly missingMonths?: readonly string[] | undefined;
+}
+
+export interface DepreciationPreflightItem {
+  readonly assetId: string;
+  readonly kind: 'fixed_asset' | 'prepaid_cost';
+  readonly name: string;
+  readonly assetAccount: string;
+  readonly accumulatedAccount: string | null;
+  readonly expenseAccount: string;
+  readonly startMonth: string;
+  readonly lastMonth: string;
+  readonly months: number;
+  readonly endedMonth: string | null;
+  readonly cost: Money;
+  readonly openingAccumulated: Money;
+  readonly openingNbv: Money;
+  readonly monthlyCharge: Money;
+  readonly alreadyPostedThisMonth: boolean;
+  readonly postedThisMonthAmount: Money;
+  readonly closingAccumulated: Money;
+  readonly closingNbv: Money;
+  readonly status: DepreciationPreflightItemStatus;
+  readonly anomalyCodes: readonly DepreciationPreflightAnomalyCode[];
+}
+
+export interface DepreciationPreflightKindSummary {
+  readonly assetCount: number;
+  readonly dueCount: number;
+  readonly postedCount: number;
+  readonly fullyAmortizedCount: number;
+  readonly totalCost: Money;
+  readonly openingAccumulated: Money;
+  readonly openingNbv: Money;
+  readonly dueMonthlyCharge: Money;
+  readonly postedThisMonthTotal: Money;
+  readonly closingAccumulated: Money;
+  readonly closingNbv: Money;
+}
+
+export interface DepreciationPreflightSummary {
+  readonly month: string;
+  readonly currency: string;
+  readonly totalCost: Money;
+  readonly openingAccumulated: Money;
+  readonly openingNbv: Money;
+  readonly dueMonthlyCharge: Money;
+  readonly postedThisMonthTotal: Money;
+  readonly closingAccumulated: Money;
+  readonly closingNbv: Money;
+  readonly dueCount: number;
+  readonly postedCount: number;
+  readonly fullyAmortizedCount: number;
+  readonly heldBackCount: number;
+  readonly fixedAssets: DepreciationPreflightKindSummary;
+  readonly prepaidCosts: DepreciationPreflightKindSummary;
+  readonly anomalies: readonly DepreciationPreflightAnomaly[];
+  readonly items: readonly DepreciationPreflightItem[];
+  readonly canPrepareProposal: boolean;
+}
+
+function summarizeKind(items: readonly DepreciationPreflightItem[]): DepreciationPreflightKindSummary {
+  let dueCount = 0;
+  let postedCount = 0;
+  let fullyAmortizedCount = 0;
+  let totalCost = money(0);
+  let openingAccumulated = money(0);
+  let openingNbv = money(0);
+  let dueMonthlyCharge = money(0);
+  let postedThisMonthTotal = money(0);
+  let closingAccumulated = money(0);
+  let closingNbv = money(0);
+
+  for (const item of items) {
+    if (item.status === 'due') dueCount += 1;
+    if (item.status === 'posted') postedCount += 1;
+    if (item.status === 'fully_amortized') fullyAmortizedCount += 1;
+    totalCost = totalCost.plus(money(item.cost));
+    openingAccumulated = openingAccumulated.plus(money(item.openingAccumulated));
+    openingNbv = openingNbv.plus(money(item.openingNbv));
+    if (item.status === 'due') dueMonthlyCharge = dueMonthlyCharge.plus(money(item.monthlyCharge));
+    postedThisMonthTotal = postedThisMonthTotal.plus(money(item.postedThisMonthAmount));
+    closingAccumulated = closingAccumulated.plus(money(item.closingAccumulated));
+    closingNbv = closingNbv.plus(money(item.closingNbv));
+  }
+
+  return {
+    assetCount: items.length,
+    dueCount,
+    postedCount,
+    fullyAmortizedCount,
+    totalCost: canonical(totalCost),
+    openingAccumulated: canonical(openingAccumulated),
+    openingNbv: canonical(openingNbv),
+    dueMonthlyCharge: canonical(dueMonthlyCharge),
+    postedThisMonthTotal: canonical(postedThisMonthTotal),
+    closingAccumulated: canonical(closingAccumulated),
+    closingNbv: canonical(closingNbv),
+  };
+}
+
+// Pure deterministic monthly pre-flight analysis for fixed assets (214/1510/1610) and prepaid expenses (242/1300) (#13048).
+// Computes exact decimal.js NBV roll-forwards and detects anomalies with 100% parity when AI is off.
+export function buildDepreciationPreflight(input: {
+  readonly month: string;
+  readonly currency?: string | undefined;
+  readonly assets: readonly DepreciationPreflightAssetInput[];
+}): DepreciationPreflightSummary {
+  const targetFirst = firstOfMonth(input.month);
+  const monthShort = targetFirst.slice(0, 7);
+  const currency = (input.currency ?? 'VND').trim().toUpperCase() || 'VND';
+
+  const anomalies: DepreciationPreflightAnomaly[] = [];
+  const items: DepreciationPreflightItem[] = [];
+  let heldBackCount = 0;
+  let hasBlockingAnomaly = false;
+
+  for (const asset of input.assets) {
+    const startFirst = firstOfMonth(asset.startMonth);
+    const endedFirst = asset.endedMonth !== null ? firstOfMonth(asset.endedMonth) : null;
+    const costDec = money(asset.cost);
+    const broughtDec = money(asset.broughtForwardAmount ?? '0');
+
+    let priorLive = money(0);
+    let targetLive = money(0);
+    const liveMonthSet = new Set<string>();
+    for (const line of asset.livePostedMonths) {
+      const mFirst = firstOfMonth(line.month);
+      liveMonthSet.add(mFirst);
+      if (mFirst < targetFirst) {
+        priorLive = priorLive.plus(money(line.amount));
+      } else if (mFirst === targetFirst) {
+        targetLive = targetLive.plus(money(line.amount));
+      }
+    }
+
+    const openingAccumDec = broughtDec.plus(priorLive);
+    const openingNbvDec = costDec.minus(openingAccumDec);
+    const openingAccumulated = canonical(openingAccumDec);
+    const openingNbv = canonical(openingNbvDec);
+    const alreadyPostedThisMonth = liveMonthSet.has(targetFirst);
+    const postedThisMonthAmount = alreadyPostedThisMonth ? canonical(targetLive) : '0';
+    const itemAnomalyCodes: DepreciationPreflightAnomalyCode[] = [];
+    const primaryAccount = asset.accumulatedAccount ?? asset.assetAccount;
+
+    // 1. Missing or invalid useful life (blocking).
+    if (!Number.isInteger(asset.months) || asset.months <= 0) {
+      hasBlockingAnomaly = true;
+      itemAnomalyCodes.push('missing_useful_life');
+      anomalies.push({
+        code: 'missing_useful_life',
+        severity: 'blocking',
+        assetId: asset.id,
+        assetName: asset.name,
+        kind: asset.kind,
+        account: primaryAccount,
+      });
+      const closingAccumDec = openingAccumDec.plus(money(postedThisMonthAmount));
+      items.push({
+        assetId: asset.id,
+        kind: asset.kind,
+        name: asset.name,
+        assetAccount: asset.assetAccount,
+        accumulatedAccount: asset.accumulatedAccount,
+        expenseAccount: asset.expenseAccount,
+        startMonth: startFirst.slice(0, 7),
+        lastMonth: startFirst.slice(0, 7),
+        months: asset.months,
+        endedMonth: endedFirst ? endedFirst.slice(0, 7) : null,
+        cost: canonical(costDec),
+        openingAccumulated,
+        openingNbv,
+        monthlyCharge: '0',
+        alreadyPostedThisMonth,
+        postedThisMonthAmount,
+        closingAccumulated: canonical(closingAccumDec),
+        closingNbv: canonical(costDec.minus(closingAccumDec)),
+        status: alreadyPostedThisMonth ? 'posted' : 'not_due',
+        anomalyCodes: itemAnomalyCodes,
+      });
+      continue;
+    }
+
+    const sched: ScheduledAsset = {
+      cost: canonical(costDec),
+      startMonth: startFirst,
+      months: asset.months,
+      endedMonth: endedFirst,
+      ...(asset.broughtForwardAmount !== undefined ? { broughtForwardAmount: asset.broughtForwardAmount } : {}),
+      ...(asset.broughtForwardMonths !== undefined ? { broughtForwardMonths: asset.broughtForwardMonths } : {}),
+    };
+    const plannedLastFirst = lastMonth(sched);
+    const scheduledAmount = monthAmount(sched, targetFirst, currency);
+    const hasScheduledCharge = !money(scheduledAmount).isZero();
+    const isHeldBack = !alreadyPostedThisMonth && asset.targetMonthReversed === true && endedFirst !== null && hasScheduledCharge;
+
+    // 2. Mid-month disposal / early end in target month (warning: verify disposal day proration vs full-month convention).
+    if (endedFirst !== null && endedFirst === targetFirst) {
+      itemAnomalyCodes.push('mid_month_disposal_proration');
+      anomalies.push({
+        code: 'mid_month_disposal_proration',
+        severity: 'warning',
+        assetId: asset.id,
+        assetName: asset.name,
+        kind: asset.kind,
+        account: primaryAccount,
+      });
+    }
+
+    // 3. Already fully amortized / depreciated (info: active un-ended asset with 0 remaining value or past useful life).
+    const pastUsefulLife = monthsBetween(startFirst, targetFirst) >= asset.months;
+    const isFullyAmortized =
+      !alreadyPostedThisMonth &&
+      (openingNbvDec.lessThanOrEqualTo(0) || (!hasScheduledCharge && pastUsefulLife && endedFirst === null));
+    if (isFullyAmortized && (endedFirst === null || endedFirst >= targetFirst) && startFirst <= targetFirst) {
+      itemAnomalyCodes.push('already_fully_amortized');
+      anomalies.push({
+        code: 'already_fully_amortized',
+        severity: 'info',
+        assetId: asset.id,
+        assetName: asset.name,
+        kind: asset.kind,
+        account: primaryAccount,
+      });
+    }
+
+    // 4. Unposted prior-month gap (warning: scheduled months before targetMonth were never posted).
+    const firstSched = firstScheduledMonth({
+      startMonth: startFirst,
+      broughtForwardMonths: asset.broughtForwardMonths,
+    });
+    const prevMonth = addMonths(targetFirst, -1);
+    const capEnd = endedFirst !== null && endedFirst < plannedLastFirst ? endedFirst : plannedLastFirst;
+    const checkEnd = prevMonth < capEnd ? prevMonth : capEnd;
+    if (firstSched <= checkEnd && openingNbvDec.greaterThan(0)) {
+      const missingMonths: string[] = [];
+      let cursor = firstSched;
+      let guard = 0;
+      while (cursor <= checkEnd && guard < 600) {
+        if (!liveMonthSet.has(cursor) && !money(monthAmount(sched, cursor, currency)).isZero()) {
+          missingMonths.push(cursor.slice(0, 7));
+        }
+        cursor = addMonths(cursor, 1);
+        guard += 1;
+      }
+      if (missingMonths.length > 0) {
+        itemAnomalyCodes.push('unposted_prior_month_gap');
+        anomalies.push({
+          code: 'unposted_prior_month_gap',
+          severity: 'warning',
+          assetId: asset.id,
+          assetName: asset.name,
+          kind: asset.kind,
+          account: primaryAccount,
+          missingMonths,
+        });
+      }
+    }
+
+    let status: DepreciationPreflightItemStatus;
+    let monthlyCharge: Money = '0';
+    if (alreadyPostedThisMonth) {
+      status = 'posted';
+    } else if (isHeldBack) {
+      status = 'held_back';
+      heldBackCount += 1;
+    } else if (hasScheduledCharge && openingNbvDec.greaterThan(0)) {
+      status = 'due';
+      monthlyCharge = scheduledAmount;
+    } else if (isFullyAmortized) {
+      status = 'fully_amortized';
+    } else {
+      status = 'not_due';
+    }
+
+    const periodAddition = alreadyPostedThisMonth ? money(postedThisMonthAmount) : money(monthlyCharge);
+    const closingAccumDec = openingAccumDec.plus(periodAddition);
+    const closingNbvDec = costDec.minus(closingAccumDec);
+
+    items.push({
+      assetId: asset.id,
+      kind: asset.kind,
+      name: asset.name,
+      assetAccount: asset.assetAccount,
+      accumulatedAccount: asset.accumulatedAccount,
+      expenseAccount: asset.expenseAccount,
+      startMonth: startFirst.slice(0, 7),
+      lastMonth: plannedLastFirst.slice(0, 7),
+      months: asset.months,
+      endedMonth: endedFirst ? endedFirst.slice(0, 7) : null,
+      cost: canonical(costDec),
+      openingAccumulated,
+      openingNbv,
+      monthlyCharge,
+      alreadyPostedThisMonth,
+      postedThisMonthAmount,
+      closingAccumulated: canonical(closingAccumDec),
+      closingNbv: canonical(closingNbvDec),
+      status,
+      anomalyCodes: itemAnomalyCodes,
+    });
+  }
+
+  const fixedAssets = summarizeKind(items.filter((i) => i.kind === 'fixed_asset'));
+  const prepaidCosts = summarizeKind(items.filter((i) => i.kind === 'prepaid_cost'));
+  const allSummary = summarizeKind(items);
+
+  return {
+    month: monthShort,
+    currency,
+    totalCost: allSummary.totalCost,
+    openingAccumulated: allSummary.openingAccumulated,
+    openingNbv: allSummary.openingNbv,
+    dueMonthlyCharge: allSummary.dueMonthlyCharge,
+    postedThisMonthTotal: allSummary.postedThisMonthTotal,
+    closingAccumulated: allSummary.closingAccumulated,
+    closingNbv: allSummary.closingNbv,
+    dueCount: allSummary.dueCount,
+    postedCount: allSummary.postedCount,
+    fullyAmortizedCount: allSummary.fullyAmortizedCount,
+    heldBackCount,
+    fixedAssets,
+    prepaidCosts,
+    anomalies,
+    items,
+    canPrepareProposal: allSummary.dueCount > 0 && !hasBlockingAnomaly,
+  };
+}
+
+// Formula-safe RFC-4180 CRLF UTF-8 BOM workpaper CSV builder for monthly depreciation & prepaid amortization (#13048).
+const CSV_UTF8_BOM = '\uFEFF';
+const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+const LEADING_MASK_RE = /^[\s\p{Cc}\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180E\u2800\u3164\uFFA0]+/u;
+const CSV_NEEDS_QUOTE_RE = /[",;\t\r\n]/;
+const CANONICAL_DEC_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+
+export function neutralizeWorkpaperCsvText(raw: string): string {
+  if (raw.length === 0) return '';
+  const unmasked = raw.replace(LEADING_MASK_RE, '');
+  if (FORMULA_PREFIX_RE.test(raw) || FORMULA_PREFIX_RE.test(raw.trimStart()) || FORMULA_PREFIX_RE.test(unmasked)) {
+    return `'${raw}`;
+  }
+  return raw;
+}
+
+export function escapeWorkpaperCsvCell(raw: string | null | undefined): string {
+  const safe = neutralizeWorkpaperCsvText(raw ?? '');
+  if (CSV_NEEDS_QUOTE_RE.test(safe)) {
+    return `"${safe.replaceAll('"', '""')}"`;
+  }
+  return safe;
+}
+
+function formatWorkpaperDecimalCell(raw: Money): string {
+  const trimmed = raw.trim();
+  if (trimmed === '') return '0';
+  if (CANONICAL_DEC_RE.test(trimmed)) {
+    return trimmed === '-0' ? '0' : trimmed;
+  }
+  try {
+    const canon = canonical(money(trimmed));
+    return CANONICAL_DEC_RE.test(canon) ? canon : escapeWorkpaperCsvCell(raw);
+  } catch {
+    return escapeWorkpaperCsvCell(raw);
+  }
+}
+
+export interface DepreciationWorkpaperCsvLabels {
+  readonly headers?: Partial<Record<
+    | 'month'
+    | 'name'
+    | 'kind'
+    | 'assetAccount'
+    | 'accumulatedAccount'
+    | 'expenseAccount'
+    | 'startMonth'
+    | 'lastMonth'
+    | 'months'
+    | 'status'
+    | 'cost'
+    | 'openingAccumulated'
+    | 'openingNbv'
+    | 'monthlyCharge'
+    | 'postedThisMonth'
+    | 'closingAccumulated'
+    | 'closingNbv'
+    | 'currency'
+    | 'anomalies',
+    string
+  >> | undefined;
+  readonly totalRowLabel?: string | undefined;
+}
+
+const DEFAULT_WORKPAPER_HEADERS = {
+  month: 'Month',
+  name: 'Asset / Prepaid Name',
+  kind: 'Kind',
+  assetAccount: 'Asset Account',
+  accumulatedAccount: 'Accumulated Account',
+  expenseAccount: 'Expense Account',
+  startMonth: 'Start Month',
+  lastMonth: 'Last Month',
+  months: 'Useful Life (Months)',
+  status: 'Status',
+  cost: 'Cost',
+  openingAccumulated: 'Opening Accumulated',
+  openingNbv: 'Opening NBV',
+  monthlyCharge: 'Monthly Charge Due',
+  postedThisMonth: 'Posted This Month',
+  closingAccumulated: 'Closing Accumulated',
+  closingNbv: 'Closing NBV',
+  currency: 'Currency',
+  anomalies: 'Pre-flight Anomalies',
+} as const;
+
+export function buildDepreciationWorkpaperCsv(
+  summary: Pick<
+    DepreciationPreflightSummary,
+    | 'month'
+    | 'currency'
+    | 'totalCost'
+    | 'openingAccumulated'
+    | 'openingNbv'
+    | 'dueMonthlyCharge'
+    | 'postedThisMonthTotal'
+    | 'closingAccumulated'
+    | 'closingNbv'
+    | 'items'
+  >,
+  labels?: DepreciationWorkpaperCsvLabels,
+): string {
+  const h = { ...DEFAULT_WORKPAPER_HEADERS, ...labels?.headers };
+  const headerRow = [
+    h.month,
+    h.name,
+    h.kind,
+    h.assetAccount,
+    h.accumulatedAccount,
+    h.expenseAccount,
+    h.startMonth,
+    h.lastMonth,
+    h.months,
+    h.status,
+    h.cost,
+    h.openingAccumulated,
+    h.openingNbv,
+    h.monthlyCharge,
+    h.postedThisMonth,
+    h.closingAccumulated,
+    h.closingNbv,
+    h.currency,
+    h.anomalies,
+  ];
+  const lines: string[] = [headerRow.map(escapeWorkpaperCsvCell).join(',')];
+
+  for (const item of summary.items) {
+    lines.push(
+      [
+        escapeWorkpaperCsvCell(summary.month),
+        escapeWorkpaperCsvCell(item.name),
+        escapeWorkpaperCsvCell(item.kind),
+        escapeWorkpaperCsvCell(item.assetAccount),
+        escapeWorkpaperCsvCell(item.accumulatedAccount ?? ''),
+        escapeWorkpaperCsvCell(item.expenseAccount),
+        escapeWorkpaperCsvCell(item.startMonth),
+        escapeWorkpaperCsvCell(item.lastMonth),
+        String(Number.isInteger(item.months) ? item.months : 0),
+        escapeWorkpaperCsvCell(item.status),
+        formatWorkpaperDecimalCell(item.cost),
+        formatWorkpaperDecimalCell(item.openingAccumulated),
+        formatWorkpaperDecimalCell(item.openingNbv),
+        formatWorkpaperDecimalCell(item.monthlyCharge),
+        formatWorkpaperDecimalCell(item.postedThisMonthAmount),
+        formatWorkpaperDecimalCell(item.closingAccumulated),
+        formatWorkpaperDecimalCell(item.closingNbv),
+        escapeWorkpaperCsvCell(summary.currency),
+        escapeWorkpaperCsvCell(item.anomalyCodes.join('; ')),
+      ].join(','),
+    );
+  }
+
+  lines.push(
+    [
+      escapeWorkpaperCsvCell(summary.month),
+      escapeWorkpaperCsvCell(labels?.totalRowLabel ?? 'TOTAL'),
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      formatWorkpaperDecimalCell(summary.totalCost),
+      formatWorkpaperDecimalCell(summary.openingAccumulated),
+      formatWorkpaperDecimalCell(summary.openingNbv),
+      formatWorkpaperDecimalCell(summary.dueMonthlyCharge),
+      formatWorkpaperDecimalCell(summary.postedThisMonthTotal),
+      formatWorkpaperDecimalCell(summary.closingAccumulated),
+      formatWorkpaperDecimalCell(summary.closingNbv),
+      escapeWorkpaperCsvCell(summary.currency),
+      '',
+    ].join(','),
+  );
+
+  return `${CSV_UTF8_BOM}${lines.join('\r\n')}\r\n`;
+}
