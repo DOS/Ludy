@@ -50209,6 +50209,7 @@ export const vi = {
       findingsRegionLabel: 'Danh sách phát hiện bản vẽ thiếu IFC và phiên bản chờ duyệt',
       findingsHeading: 'Điểm cần kiểm tra ({count})',
       findingsEmpty: 'Tất cả bản vẽ trong phạm vi đã có IFC hiện hành và không có phiên bản tồn đọng.',
+      findingsEmptyNoActive: 'Chưa có bản vẽ đang hoạt động trong phạm vi này; hãy tạo bản vẽ và tải phiên bản IFC trước.',
       recommendationsRegionLabel: 'Gợi ý thứ tự rà soát bản vẽ',
       recommendationsHeading: 'Gợi ý rà soát ({count})',
       recommendationsEmpty: 'Không có mục nào cần xử lý thêm trong phạm vi đã chọn.',

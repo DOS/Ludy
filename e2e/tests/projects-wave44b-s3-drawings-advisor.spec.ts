@@ -162,11 +162,11 @@ test('Wave 44B Slice 3 E2E: Click-Only @Vy Drawing IFC Advisor, Focus Navigation
   await expect(drawingDialog).toBeHidden();
 
   await page.getByTestId('drawing-revision-upload-open-btn').click();
-  const uploadDialog = page.getByTestId('drawing-upload-dialog');
+  const uploadDialog = page.getByTestId('drawing-revision-upload-dialog');
   await waitOpacitySettled(uploadDialog);
-  await uploadDialog.getByTestId('drawing-upload-code').fill('REV-B');
+  await uploadDialog.getByTestId('drawing-upload-revision-code').fill('REV-B');
   await uploadDialog.getByTestId('drawing-upload-status').selectOption('in_review');
-  await uploadDialog.getByTestId('drawing-upload-file').setInputFiles({
+  await uploadDialog.getByTestId('drawing-upload-file-input').setInputFiles({
     name: 'a-101-rev-b.png',
     mimeType: 'image/png',
     buffer: TINY_PNG_BUFFER,
@@ -213,6 +213,7 @@ test('Wave 44B Slice 3 E2E: Click-Only @Vy Drawing IFC Advisor, Focus Navigation
   // 5) Desktop (1440x900) & Mobile (375x812) light/dark WCAG 2.2 AA + overflow + 44px touch target audit
   const touchIds = [
     'drawings-vy-advise-btn',
+    'drawings-vy-scope-select',
     'drawings-vy-copy-checklist-btn',
   ];
   const problems: string[] = [];

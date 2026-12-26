@@ -182,7 +182,7 @@ suite(
         },
       );
       const rev1Id = randomUUID();
-      const rev1StorageKey = `projects/${projectId}/${rev1Id}`;
+      const rev1StorageKey = `projects/${orgId}/${rev1Id}`;
       const rev1Sha = sha256Of('a-101-rev-b');
       await exec<ProjectDrawingRevisionMutateResult>(
         orgId,
@@ -203,7 +203,28 @@ suite(
           reviewNote: 'PRIVATE-REVIEW-NOTE-NEVER-LEAK',
         },
       );
-      // Age rev1 by 10 days so stalePending triggers
+      // Age rev1 by 10 days so stalePending triggers, AND add a brand-new draft REV-C on A-101
+      // to verify mixed-status revision targeting (pending_review_revision must badge REV-B,
+      // while stale_draft_revision badges REV-C with its own independent age!).
+      const rev1DraftId = randomUUID();
+      await exec<ProjectDrawingRevisionMutateResult>(
+        orgId,
+        owner.userId,
+        'projects.drawing_revision.create',
+        {
+          projectId,
+          drawingId: d1.drawing.id,
+          revisionId: rev1DraftId,
+          revisionCode: 'REV-C',
+          status: 'draft',
+          storageKey: `projects/${orgId}/${rev1DraftId}`,
+          filename: 'a-101-rev-c-draft.pdf',
+          mimeType: 'application/pdf',
+          byteSize: 1024,
+          sha256: sha256Of('a-101-rev-c-draft'),
+          changeSummary: 'Bản nháp ghi chú chi tiết',
+        },
+      );
       await withAdmin(async (c) => {
         await c.query(
           `UPDATE ludy_projects.project_drawing_revisions
@@ -238,7 +259,7 @@ suite(
             revisionId: rid,
             revisionCode: `REV-0${i}`,
             status: 'in_review',
-            storageKey: `projects/${projectId}/${rid}`,
+            storageKey: `projects/${orgId}/${rid}`,
             filename: `e-204-rev-0${i}.pdf`,
             mimeType: 'application/pdf',
             byteSize: 1024,
@@ -264,7 +285,7 @@ suite(
           revisionId: d2DraftId,
           revisionCode: 'REV-05-D',
           status: 'draft',
-          storageKey: `projects/${projectId}/${d2DraftId}`,
+          storageKey: `projects/${orgId}/${d2DraftId}`,
           filename: 'e-204-rev-05-draft.pdf',
           mimeType: 'application/pdf',
           byteSize: 1024,
@@ -299,11 +320,24 @@ suite(
       expect(source.stats.missingIfc).toBe(1);
       expect(source.stats.portalVisibleMissingIfc).toBe(1);
       expect(source.stats.pendingInReviewRevisions).toBe(1);
-      expect(source.stats.pendingDraftRevisions).toBe(1);
+      expect(source.stats.pendingDraftRevisions).toBe(2);
       expect(source.stats.stalePendingRevisions).toBe(1);
       expect(source.stats.highChurnDrawings).toBe(1);
       expect(source.stats.disciplinesTotal).toBe(2);
       expect(source.stats.disciplinesFullyReady).toBe(1);
+      // Verify mixed-status revision targeting on A-101:
+      // pending_review_revision must badge REV-B (in_review), NOT the newer REV-C (draft)!
+      const a101ReviewFinding = source.deterministicFindings.find(
+        (f) => f.drawingId === d1.drawing.id && f.category === 'pending_review_revision',
+      );
+      const a101DraftFinding = source.deterministicFindings.find(
+        (f) => f.drawingId === d1.drawing.id && f.category === 'stale_draft_revision',
+      );
+      expect(a101ReviewFinding?.revisionCode).toBe('REV-B');
+      expect(a101ReviewFinding?.revisionId).toBe(rev1Id);
+      expect(a101ReviewFinding?.severity).toBe('critical');
+      expect(a101DraftFinding?.revisionCode).toBe('REV-C');
+      expect(a101DraftFinding?.revisionId).toBe(rev1DraftId);
       expect(new Set(source.verifiedCategories)).toEqual(
         new Set([
           'portal_visible_missing_ifc',
@@ -333,9 +367,8 @@ suite(
       // Metered @Vy execution under 'projects.drawing_advisor' via withAiScope
       const meteredFeatures: string[] = [];
       const fakeMeter: AiMeter = {
-        check: async (_orgId, feature) => {
-          meteredFeatures.push(feature);
-          return { allowed: true };
+        admit: async (call) => {
+          meteredFeatures.push(call.feature);
         },
         record: async () => {},
       };
@@ -348,10 +381,10 @@ suite(
                 'Rủi ro bản vẽ IFC ở mức cao: có 1 bản vẽ bật cổng khách hàng nhưng chưa có IFC hiện hành và 1 phiên bản chờ duyệt quá hạn.',
               highlights: [
                 'A-101 đang bật cổng khách hàng nhưng chưa có bản IFC hiện hành.',
-                'E-204 có 3 phiên bản bị thay thế và 1 bản nháp chờ xử lý.',
+                'E-204 có 3 phiên bản bị thay thế và 2 bản nháp chờ xử lý trong phạm vi.',
               ],
               checklistDraft:
-                'Danh sách kiểm tra bản vẽ IFC: 1. Mở A-101 kiểm tra REV-B rồi duyệt IFC thủ công. 2. Đối chiếu bản IFC REV-04 của E-204.',
+                'Danh sách kiểm tra bản vẽ IFC: mở A-101 kiểm tra REV-B rồi duyệt IFC thủ công; đối chiếu bản IFC REV-04 của E-204.',
               recommendations: [
                 {
                   priority: 'high',
@@ -376,13 +409,13 @@ suite(
               ],
               verifiedCategories: [...agentInput.verifiedCategories],
             },
-            usage: { input: 120, output: 85, model: 'test-vy' },
+            usage: { inputTokens: 120, outputTokens: 85 },
           })),
       });
 
       const aiRes = zProjectDrawingAdvisorResult.parse(
         await prepareProjectDrawingAdvisor(
-          projectDrawingAdvisorAi(reader, new DraftBudget(5, 60_000)),
+          projectDrawingAdvisorAi(reader, new DraftBudget({ perUserPerMinute: 5 })),
           orgId,
           owner.userId,
           source,
@@ -398,10 +431,10 @@ suite(
       expect(aiRes.humanApprovalRequired).toBe(true);
       expect(meteredFeatures).toEqual(['projects.drawing_advisor']);
 
-      // Fallbacks: ai_off, ai_paused, budget_exhausted, busy, provider_refused, provider_unavailable
+      // Fallbacks: ai_off, ai_paused, budget_exhausted, busy, provider_refused
       const offRes = zProjectDrawingAdvisorResult.parse(
         await prepareProjectDrawingAdvisor(
-          projectDrawingAdvisorAi(null, new DraftBudget(5, 60_000)),
+          projectDrawingAdvisorAi(null, new DraftBudget({ perUserPerMinute: 5 })),
           orgId,
           owner.userId,
           source,
@@ -414,7 +447,7 @@ suite(
 
       const pausedRes = zProjectDrawingAdvisorResult.parse(
         await prepareProjectDrawingAdvisor(
-          projectDrawingAdvisorAi(reader, new DraftBudget(5, 60_000)),
+          projectDrawingAdvisorAi(reader, new DraftBudget({ perUserPerMinute: 5 })),
           orgId,
           owner.userId,
           { ...source, aiStopped: true },
@@ -425,7 +458,7 @@ suite(
 
       const budgetRes = zProjectDrawingAdvisorResult.parse(
         await prepareProjectDrawingAdvisor(
-          projectDrawingAdvisorAi(reader, new DraftBudget(5, 60_000)),
+          projectDrawingAdvisorAi(reader, new DraftBudget({ perUserPerMinute: 5 })),
           orgId,
           owner.userId,
           { ...source, aiBudgetSpent: true },
@@ -434,16 +467,19 @@ suite(
       );
       expect(budgetRes.aiState).toBe('budget_exhausted');
 
-      const zeroBudget = new DraftBudget(0, 60_000);
+      const busyBudget = new DraftBudget({ perUserPerMinute: 1 });
+      const heldTicket = busyBudget.take(orgId, owner.userId);
+      expect(heldTicket.allowed).toBe(true);
       const busyRes = zProjectDrawingAdvisorResult.parse(
         await prepareProjectDrawingAdvisor(
-          projectDrawingAdvisorAi(reader, zeroBudget),
+          projectDrawingAdvisorAi(reader, busyBudget),
           orgId,
           owner.userId,
           source,
           'vi',
         ),
       );
+      heldTicket.release();
       expect(busyRes.aiState).toBe('busy');
 
       const refusedReader = new InboxReader(null, {
@@ -455,12 +491,12 @@ suite(
             recommendations: [],
             verifiedCategories: [...agentInput.verifiedCategories],
           },
-          usage: { input: 20, output: 20, model: 'test-vy' },
+          usage: { inputTokens: 20, outputTokens: 20 },
         }),
       });
       const refusedRes = zProjectDrawingAdvisorResult.parse(
         await prepareProjectDrawingAdvisor(
-          projectDrawingAdvisorAi(refusedReader, new DraftBudget(5, 60_000)),
+          projectDrawingAdvisorAi(refusedReader, new DraftBudget({ perUserPerMinute: 5 })),
           orgId,
           owner.userId,
           source,
@@ -469,6 +505,23 @@ suite(
       );
       expect(refusedRes.mode).toBe('deterministic_fallback');
       expect(refusedRes.aiState).toBe('provider_refused');
+
+      // Empty project (0 active drawings): verdict='attention' (NOT 'ready') and aiAllowed=false (no AI spend)
+      const { projectId: emptyProjectId } = await exec<{ projectId: string }>(
+        orgId,
+        owner.userId,
+        'projects.project.create',
+        { name: 'Dự án Chưa Có Bản Vẽ', visibility: 'org' },
+      );
+      const emptySource = await query<ProjectDrawingAdvisorSource>(
+        orgId,
+        owner.userId,
+        'projects.drawing_advisor.source',
+        { projectId: emptyProjectId, locale: 'vi' },
+      );
+      expect(emptySource.stats.activeDrawings).toBe(0);
+      expect(emptySource.verdict).toBe('attention');
+      expect(emptySource.aiAllowed).toBe(false);
 
       // Clean 'ready' project verdict when every active drawing has current IFC and zero pending revisions
       const { projectId: cleanProjectId } = await exec<{ projectId: string }>(
@@ -496,7 +549,7 @@ suite(
         revisionId: cleanRevId,
         revisionCode: 'REV-01',
         status: 'in_review',
-        storageKey: `projects/${cleanProjectId}/${cleanRevId}`,
+        storageKey: `projects/${orgId}/${cleanRevId}`,
         filename: 's-101-rev-01.pdf',
         mimeType: 'application/pdf',
         byteSize: 1024,

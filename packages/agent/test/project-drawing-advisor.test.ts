@@ -301,14 +301,19 @@ describe('Projects Wave 44B S3: @Vy Drawing Revision Checklist & IFC Advisor (#1
     expect(prompt).not.toContain('sha256');
   });
 
-  it('accepts valid verified model output and rehydrates drawingNumber and discipline from server data', () => {
+  it('accepts valid verified model output, rehydrates drawingNumber and discipline, and enforces server-side priority', () => {
     const input = makeInput();
-    const res = verifyProjectDrawingAdvisorOutput(input, makeGoodOutput());
+    const out = makeGoodOutput();
+    // Even if model downgrades a critical drawing to 'low', verifier enforces server-derived 'high'
+    out.recommendations[0]!.priority = 'low';
+    const res = verifyProjectDrawingAdvisorOutput(out, input);
     expect(res).not.toBeNull();
     if (!res) return;
     expect(res.recommendations).toHaveLength(2);
     expect(res.recommendations[0]?.drawingNumber).toBe('A-101');
     expect(res.recommendations[0]?.discipline).toBe('architectural');
+    expect(res.recommendations[0]?.priority).toBe('high');
+    expect(res.recommendations[1]?.priority).toBe('medium');
     expect(res.recommendations[0]?.tainted).toBe(true);
     expect(res.recommendations[0]?.humanApprovalRequired).toBe(true);
   });
@@ -319,74 +324,82 @@ describe('Projects Wave 44B S3: @Vy Drawing Revision Checklist & IFC Advisor (#1
     // Fabricated drawingId
     const badId = makeGoodOutput();
     badId.recommendations[0]!.drawingId = UNKNOWN_ID;
-    expect(verifyProjectDrawingAdvisorOutput(input, badId)).toBeNull();
+    expect(verifyProjectDrawingAdvisorOutput(badId, input)).toBeNull();
 
     // Mismatched verifiedCategories
     const badCats = makeGoodOutput();
     badCats.verifiedCategories = ['missing_ifc'];
-    expect(verifyProjectDrawingAdvisorOutput(input, badCats)).toBeNull();
+    expect(verifyProjectDrawingAdvisorOutput(badCats, input)).toBeNull();
 
     // Dropping critical drawing A-101
     const missingCritical = makeGoodOutput();
     missingCritical.recommendations = [missingCritical.recommendations[1]!];
-    expect(verifyProjectDrawingAdvisorOutput(input, missingCritical)).toBeNull();
+    expect(verifyProjectDrawingAdvisorOutput(missingCritical, input)).toBeNull();
 
     // Autonomous write claim (claiming Vy approved IFC automatically)
     const autoApprove = makeGoodOutput();
     autoApprove.summary = 'Đã tự động phê duyệt bản vẽ IFC A-101 cho dự án.';
-    expect(verifyProjectDrawingAdvisorOutput(input, autoApprove)).toBeNull();
+    expect(verifyProjectDrawingAdvisorOutput(autoApprove, input)).toBeNull();
 
     // Storage key or SHA-256 leak in output
     const shaLeak = makeGoodOutput();
     shaLeak.checklistDraft = `Kiểm tra bản vẽ ${'ab'.repeat(32)}`;
-    expect(verifyProjectDrawingAdvisorOutput(input, shaLeak)).toBeNull();
+    expect(verifyProjectDrawingAdvisorOutput(shaLeak, input)).toBeNull();
 
     // Invented currency / money figure
     const moneyLeak = makeGoodOutput();
     moneyLeak.summary = 'Chi phí sửa bản vẽ A-101 khoảng 5000000 VND.';
-    expect(verifyProjectDrawingAdvisorOutput(input, moneyLeak)).toBeNull();
+    expect(verifyProjectDrawingAdvisorOutput(moneyLeak, input)).toBeNull();
 
     // Email or URL leak
     const emailLeak = makeGoodOutput();
     emailLeak.highlights = ['Gửi bản vẽ tới test@example.com để duyệt.'];
-    expect(verifyProjectDrawingAdvisorOutput(input, emailLeak)).toBeNull();
+    expect(verifyProjectDrawingAdvisorOutput(emailLeak, input)).toBeNull();
   });
 
   it('returns deterministic fallback cleanly on ai_off, budget_exhausted, provider_refused, and provider_unavailable, and rethrows AiMeterMissingError', async () => {
     const input = makeInput();
 
-    const off = await runProjectDrawingAdvisor(input, null);
+    const off = await runProjectDrawingAdvisor(input, { generate: null });
     expect(off.mode).toBe('deterministic_fallback');
     expect(off.fallbackReason).toBe('ai_off');
     expect(off.tainted).toBe(true);
     expect(off.humanApprovalRequired).toBe(true);
     expect(off.recommendations).toEqual(input.deterministicRecommendations);
 
-    const budget = await runProjectDrawingAdvisor(input, async () => {
-      throw new AiBudgetExhaustedError('org-1', 'projects.drawing_advisor');
+    const budget = await runProjectDrawingAdvisor(input, {
+      generate: async () => {
+        throw new AiBudgetExhaustedError('org', null);
+      },
     });
     expect(budget.mode).toBe('deterministic_fallback');
     expect(budget.fallbackReason).toBe('budget_exhausted');
 
-    const refused = await runProjectDrawingAdvisor(input, async () => ({
-      output: {
-        ...makeGoodOutput(),
-        summary: 'Đã tự động phê duyệt IFC và gửi cho khách hàng.',
-      },
-      usage: { input: 10, output: 10, model: 'test-model' },
-    }));
+    const refused = await runProjectDrawingAdvisor(input, {
+      generate: async () => ({
+        output: {
+          ...makeGoodOutput(),
+          summary: 'Đã tự động phê duyệt IFC và gửi cho khách hàng.',
+        },
+        usage: { inputTokens: 10, outputTokens: 10 },
+      }),
+    });
     expect(refused.mode).toBe('deterministic_fallback');
     expect(refused.fallbackReason).toBe('provider_refused');
 
-    const unavailable = await runProjectDrawingAdvisor(input, async () => {
-      throw new Error('upstream timeout');
+    const unavailable = await runProjectDrawingAdvisor(input, {
+      generate: async () => {
+        throw new Error('upstream timeout');
+      },
     });
     expect(unavailable.mode).toBe('deterministic_fallback');
     expect(unavailable.fallbackReason).toBe('provider_unavailable');
 
     await expect(
-      runProjectDrawingAdvisor(input, async () => {
-        throw new AiMeterMissingError('projects.drawing_advisor');
+      runProjectDrawingAdvisor(input, {
+        generate: async () => {
+          throw new AiMeterMissingError('projects.drawing_advisor');
+        },
       }),
     ).rejects.toThrow(AiMeterMissingError);
 

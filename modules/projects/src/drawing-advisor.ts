@@ -250,6 +250,12 @@ interface RawDrawingAdvisorRow {
   pending_in_review_count: number;
   stale_pending_count: number;
   oldest_pending_created_at: Date | string | null;
+  oldest_in_review_id: string | null;
+  oldest_in_review_code: string | null;
+  oldest_in_review_created_at: Date | string | null;
+  oldest_draft_id: string | null;
+  oldest_draft_code: string | null;
+  oldest_draft_created_at: Date | string | null;
   current_ifc_code: string | null;
   current_ifc_approved_at: Date | string | null;
   current_ifc_approved_by: string | null;
@@ -303,8 +309,9 @@ function buildDeterministicHighlights(args: {
   locale: 'vi' | 'en';
   stats: ProjectDrawingAdvisorStats;
   drawingsTruncated: boolean;
+  findingsTruncated: boolean;
 }): string[] {
-  const { locale, stats, drawingsTruncated } = args;
+  const { locale, stats, drawingsTruncated, findingsTruncated } = args;
   const out: string[] = [];
   if (locale === 'en') {
     out.push(
@@ -330,6 +337,11 @@ function buildDeterministicHighlights(args: {
         'Bounded 200-drawing scan applied to detailed findings; summary totals reflect all drawings in this scope.',
       );
     }
+    if (findingsTruncated) {
+      out.push(
+        `Showing top ${PROJECT_DRAWING_ADVISOR_FINDINGS_MAX} highest-severity findings; severity counts reflect all detected findings.`,
+      );
+    }
   } else {
     out.push(
       `Độ phủ IFC: ${stats.withCurrentIfc}/${stats.activeDrawings} bản vẽ đang hoạt động có IFC hiện hành (${stats.disciplinesFullyReady}/${stats.disciplinesTotal} bộ môn đủ IFC).`,
@@ -352,6 +364,11 @@ function buildDeterministicHighlights(args: {
     if (drawingsTruncated) {
       out.push(
         'Đã giới hạn quét chi tiết 200 bản vẽ ưu tiên rủi ro cao; các chỉ số tổng hợp vẫn tính trên toàn bộ dự án.',
+      );
+    }
+    if (findingsTruncated) {
+      out.push(
+        `Chỉ hiển thị ${PROJECT_DRAWING_ADVISOR_FINDINGS_MAX} cảnh báo nghiêm trọng nhất; bộ đếm mức độ phản ánh toàn bộ cảnh báo đã phát hiện.`,
       );
     }
   }
@@ -700,6 +717,30 @@ export const projectDrawingAdvisorSource = defineQuery({
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.project_id = ${project.id}::uuid
           ORDER BY r.drawing_id, r.created_at DESC, r.id DESC
+        ),
+        oldest_in_review AS (
+          SELECT DISTINCT ON (r.drawing_id)
+            r.drawing_id,
+            r.id,
+            r.revision_code,
+            r.created_at
+          FROM ludy_projects.project_drawing_revisions r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.project_id = ${project.id}::uuid
+            AND r.status = 'in_review'
+          ORDER BY r.drawing_id, r.created_at ASC, r.id ASC
+        ),
+        oldest_draft AS (
+          SELECT DISTINCT ON (r.drawing_id)
+            r.drawing_id,
+            r.id,
+            r.revision_code,
+            r.created_at
+          FROM ludy_projects.project_drawing_revisions r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.project_id = ${project.id}::uuid
+            AND r.status = 'draft'
+          ORDER BY r.drawing_id, r.created_at ASC, r.id ASC
         )
         SELECT
           d.id::text AS id,
@@ -716,6 +757,12 @@ export const projectDrawingAdvisorSource = defineQuery({
           COALESCE(ra.pending_in_review_count, 0)::int AS pending_in_review_count,
           COALESCE(ra.stale_pending_count, 0)::int AS stale_pending_count,
           ra.oldest_pending_created_at,
+          oir.id::text AS oldest_in_review_id,
+          oir.revision_code AS oldest_in_review_code,
+          oir.created_at AS oldest_in_review_created_at,
+          od.id::text AS oldest_draft_id,
+          od.revision_code AS oldest_draft_code,
+          od.created_at AS oldest_draft_created_at,
           ci.revision_code AS current_ifc_code,
           ci.approved_at AS current_ifc_approved_at,
           ci.approved_by::text AS current_ifc_approved_by,
@@ -729,6 +776,8 @@ export const projectDrawingAdvisorSource = defineQuery({
         LEFT JOIN rev_agg ra ON ra.drawing_id = d.id
         LEFT JOIN curr_ifc ci ON ci.drawing_id = d.id
         LEFT JOIN latest_rev lr ON lr.drawing_id = d.id
+        LEFT JOIN oldest_in_review oir ON oir.drawing_id = d.id
+        LEFT JOIN oldest_draft od ON od.drawing_id = d.id
         WHERE d.org_id = ${ctx.orgId}::uuid
           AND d.project_id = ${project.id}::uuid
           AND (d.status = 'active' OR ${scopedDrawingId !== null ? sql`TRUE` : sql`FALSE`})
@@ -795,11 +844,37 @@ export const projectDrawingAdvisorSource = defineQuery({
       200,
     );
 
+    const pendingMetaByDrawing = new Map<
+      string,
+      {
+        oldestInReviewId: string | null;
+        oldestInReviewCode: string | null;
+        oldestInReviewAgeDays: number;
+        oldestDraftId: string | null;
+        oldestDraftCode: string | null;
+        oldestDraftAgeDays: number;
+      }
+    >();
+
     const drawings: ProjectDrawingAdvisorDrawingSource[] = rawDrawingRows.map((row) => {
       const oldestPendingDate = row.oldest_pending_created_at
         ? toVietnamDateIso(row.oldest_pending_created_at)
         : null;
       const oldestPendingAgeDays = oldestPendingDate ? diffIsoDays(oldestPendingDate, asOfDate) : 0;
+      const oldestInReviewDate = row.oldest_in_review_created_at
+        ? toVietnamDateIso(row.oldest_in_review_created_at)
+        : null;
+      const oldestDraftDate = row.oldest_draft_created_at
+        ? toVietnamDateIso(row.oldest_draft_created_at)
+        : null;
+      pendingMetaByDrawing.set(row.id, {
+        oldestInReviewId: row.oldest_in_review_id ?? null,
+        oldestInReviewCode: row.oldest_in_review_code ?? null,
+        oldestInReviewAgeDays: oldestInReviewDate ? diffIsoDays(oldestInReviewDate, asOfDate) : 0,
+        oldestDraftId: row.oldest_draft_id ?? null,
+        oldestDraftCode: row.oldest_draft_code ?? null,
+        oldestDraftAgeDays: oldestDraftDate ? diffIsoDays(oldestDraftDate, asOfDate) : 0,
+      });
       return {
         id: row.id,
         drawingNumber: row.drawing_number,
@@ -906,19 +981,21 @@ export const projectDrawingAdvisorSource = defineQuery({
       }
 
       if (d.pendingInReviewCount > 0) {
-        const isStale = d.oldestPendingAgeDays >= PROJECT_DRAWING_ADVISOR_STALE_PENDING_DAYS;
+        const pendingMeta = pendingMetaByDrawing.get(d.id);
+        const inReviewAgeDays = pendingMeta?.oldestInReviewAgeDays ?? 0;
+        const isStale = inReviewAgeDays >= PROJECT_DRAWING_ADVISOR_STALE_PENDING_DAYS;
         pushFinding({
           severity: isStale ? 'critical' : 'warn',
           category: 'pending_review_revision',
           drawingId: d.id,
           drawingNumber: d.drawingNumber,
-          revisionId: d.latestRevisionId,
-          revisionCode: d.latestRevisionCode,
+          revisionId: pendingMeta?.oldestInReviewId ?? d.latestRevisionId,
+          revisionCode: pendingMeta?.oldestInReviewCode ?? d.latestRevisionCode,
           discipline: d.discipline,
           title: sliceUtf16Safe(
             locale === 'en'
-              ? `${d.drawingNumber}: ${d.pendingInReviewCount} revision(s) awaiting IFC review${isStale ? ` (${d.oldestPendingAgeDays}d)` : ''}`
-              : `${d.drawingNumber}: ${d.pendingInReviewCount} phiên bản chờ duyệt IFC${isStale ? ` (${d.oldestPendingAgeDays} ngày)` : ''}`,
+              ? `${d.drawingNumber}: ${d.pendingInReviewCount} revision(s) awaiting IFC review${isStale ? ` (${inReviewAgeDays}d)` : ''}`
+              : `${d.drawingNumber}: ${d.pendingInReviewCount} phiên bản chờ duyệt IFC${isStale ? ` (${inReviewAgeDays} ngày)` : ''}`,
             200,
           ),
           detail: sliceUtf16Safe(
@@ -931,15 +1008,17 @@ export const projectDrawingAdvisorSource = defineQuery({
       }
 
       if (d.pendingDraftCount > 0) {
+        const pendingMeta = pendingMetaByDrawing.get(d.id);
+        const draftAgeDays = pendingMeta?.oldestDraftAgeDays ?? 0;
         const isStaleOrNewer =
-          d.oldestPendingAgeDays >= PROJECT_DRAWING_ADVISOR_STALE_PENDING_DAYS || !hasCurrentIfc;
+          draftAgeDays >= PROJECT_DRAWING_ADVISOR_STALE_PENDING_DAYS || !hasCurrentIfc;
         pushFinding({
           severity: isStaleOrNewer ? 'warn' : 'info',
           category: 'stale_draft_revision',
           drawingId: d.id,
           drawingNumber: d.drawingNumber,
-          revisionId: d.latestRevisionId,
-          revisionCode: d.latestRevisionCode,
+          revisionId: pendingMeta?.oldestDraftId ?? d.latestRevisionId,
+          revisionCode: pendingMeta?.oldestDraftCode ?? d.latestRevisionCode,
           discipline: d.discipline,
           title: sliceUtf16Safe(
             locale === 'en'
@@ -949,8 +1028,8 @@ export const projectDrawingAdvisorSource = defineQuery({
           ),
           detail: sliceUtf16Safe(
             locale === 'en'
-              ? `${d.drawingNumber} (${d.title}) still has ${d.pendingDraftCount} draft revision(s)${d.oldestPendingAgeDays > 0 ? ` (oldest ${d.oldestPendingAgeDays} day(s))` : ''}. Confirm whether to review or remove.`
-              : `${d.drawingNumber} (${d.title}) vẫn còn ${d.pendingDraftCount} bản nháp${d.oldestPendingAgeDays > 0 ? ` (lâu nhất ${d.oldestPendingAgeDays} ngày)` : ''}. Cần xác nhận để chuyển duyệt hoặc dọn bỏ.`,
+              ? `${d.drawingNumber} (${d.title}) still has ${d.pendingDraftCount} draft revision(s)${draftAgeDays > 0 ? ` (oldest ${draftAgeDays} day(s))` : ''}. Confirm whether to review or remove.`
+              : `${d.drawingNumber} (${d.title}) vẫn còn ${d.pendingDraftCount} bản nháp${draftAgeDays > 0 ? ` (lâu nhất ${draftAgeDays} ngày)` : ''}. Cần xác nhận để chuyển duyệt hoặc dọn bỏ.`,
             500,
           ),
         });
@@ -1016,6 +1095,16 @@ export const projectDrawingAdvisorSource = defineQuery({
         (a.drawingNumber ?? 'zzz').localeCompare(b.drawingNumber ?? 'zzz'),
     );
 
+    const findingsTruncated = rawFindings.length > PROJECT_DRAWING_ADVISOR_FINDINGS_MAX;
+    let criticalCount = 0;
+    let warnCount = 0;
+    let infoCount = 0;
+    for (const f of rawFindings) {
+      if (f.severity === 'critical') criticalCount += 1;
+      else if (f.severity === 'warn') warnCount += 1;
+      else infoCount += 1;
+    }
+
     const deterministicFindings: ProjectDrawingAdvisorFinding[] = rawFindings
       .slice(0, PROJECT_DRAWING_ADVISOR_FINDINGS_MAX)
       .map((item, idx) => ({
@@ -1023,15 +1112,7 @@ export const projectDrawingAdvisorSource = defineQuery({
         ...item,
       }));
 
-    const verifiedCategories = [...new Set(deterministicFindings.map((f) => f.category))];
-    let criticalCount = 0;
-    let warnCount = 0;
-    let infoCount = 0;
-    for (const f of deterministicFindings) {
-      if (f.severity === 'critical') criticalCount += 1;
-      else if (f.severity === 'warn') warnCount += 1;
-      else infoCount += 1;
-    }
+    const verifiedCategories = [...new Set(rawFindings.map((f) => f.category))];
 
     const st = statsRows[0];
     const disciplinesTotal = disciplineCoverage.length;
@@ -1059,21 +1140,24 @@ export const projectDrawingAdvisorSource = defineQuery({
     };
 
     const verdict: ProjectDrawingAdvisorVerdict =
-      stats.portalVisibleMissingIfc > 0 || criticalCount > 0
-        ? 'critical'
-        : stats.missingIfc > 0 ||
-            stats.pendingInReviewRevisions > 0 ||
-            stats.pendingDraftRevisions > 0 ||
-            stats.highChurnDrawings > 0 ||
-            warnCount > 0
-          ? 'attention'
-          : 'ready';
+      stats.activeDrawings === 0
+        ? 'attention'
+        : stats.portalVisibleMissingIfc > 0 || criticalCount > 0
+          ? 'critical'
+          : stats.missingIfc > 0 ||
+              stats.pendingInReviewRevisions > 0 ||
+              stats.pendingDraftRevisions > 0 ||
+              stats.highChurnDrawings > 0 ||
+              warnCount > 0
+            ? 'attention'
+            : 'ready';
 
     const deterministicSummary = buildDeterministicSummary({ locale, verdict, stats });
     const deterministicHighlights = buildDeterministicHighlights({
       locale,
       stats,
       drawingsTruncated,
+      findingsTruncated,
     });
     const deterministicChecklistDraft = buildDeterministicChecklistDraft({
       locale,
@@ -1088,8 +1172,9 @@ export const projectDrawingAdvisorSource = defineQuery({
       findings: deterministicFindings,
     });
 
-    // Archived projects remain readable with 100% deterministic checklist without burning org AI budget.
-    const aiAllowed = project.status !== 'archived' && aiAccess.reason !== 'forbidden';
+    // Archived projects or empty active scopes remain readable with 100% deterministic output without burning org AI budget.
+    const aiAllowed =
+      project.status !== 'archived' && stats.activeDrawings > 0 && aiAccess.reason !== 'forbidden';
 
     return {
       projectId: project.id,

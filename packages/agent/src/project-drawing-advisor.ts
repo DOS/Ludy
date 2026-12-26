@@ -544,7 +544,7 @@ export function projectDrawingAdvisorInstructions(locale: 'vi' | 'en'): string {
     '2. STRICT READ-ONLY & HUMAN-IN-THE-LOOP BOUNDARY: You NEVER approve IFC revisions, supersede revisions, archive or delete drawings, toggle client portal visibility, or mutate any record. Every recommendation is guidance for a human to open the drawing and act manually.',
     '3. Every recommendation MUST reference ONLY a valid drawingId from the provided allowlist (max 10 recommendations, no invented IDs), and its categories MUST belong to the deterministic findings on that exact drawing. Every critical deterministic finding drawing MUST be covered by at least one recommendation. If there are zero findings, recommendations MUST be an empty array [].',
     '4. NEVER claim you already approved IFC, superseded, archived, deleted, toggled portal visibility, published, updated drawings, created tasks/notes, paid, or sent messages.',
-    '5. Plain text only: no markdown headings/bullets/bold, no URLs or emails or phones or tax codes or bank accounts or UUIDs or storage keys or SHA-256 hashes in prose, no em/en dashes, no currency amounts, no written number words (use exact digits from the prompt only), and never call yourself an assistant or trợ lý.',
+    '5. Plain text only: no markdown headings/bullets/bold, no URLs or emails or phones or tax codes or bank accounts or UUIDs or storage keys or SHA-256 hashes in prose, no em/en dashes, no currency amounts, no written number words, do not number checklist lines with digits not present in the prompt (use plain sentences or "- " items instead), and never call yourself an assistant or trợ lý.',
   ].join('\n');
 }
 
@@ -665,6 +665,9 @@ export function verifyProjectDrawingAdvisorOutput(
     string,
     Set<ProjectDrawingAdvisorIssueCategoryAgent>
   >();
+  const topSeverityByDrawing = new Map<string, ProjectDrawingAdvisorSeverityAgent>();
+  const severityScore = (s: ProjectDrawingAdvisorSeverityAgent): number =>
+    s === 'critical' ? 0 : s === 'warn' ? 1 : 2;
   for (const f of input.deterministicFindings) {
     if (!f.drawingId) continue;
     let bucket = findingCategoriesByDrawing.get(f.drawingId);
@@ -673,6 +676,10 @@ export function verifyProjectDrawingAdvisorOutput(
       findingCategoriesByDrawing.set(f.drawingId, bucket);
     }
     bucket.add(f.category);
+    const prevSev = topSeverityByDrawing.get(f.drawingId);
+    if (!prevSev || severityScore(f.severity) < severityScore(prevSev)) {
+      topSeverityByDrawing.set(f.drawingId, f.severity);
+    }
   }
 
   // 3. Validate and rehydrate recommendations
@@ -740,9 +747,15 @@ export function verifyProjectDrawingAdvisorOutput(
 
     coveredDrawings.add(drawing.id);
 
+    // Derive priority strictly server-side from the drawing's top deterministic finding severity
+    // so untrusted drawing titles/change summaries cannot downgrade a critical drawing to low.
+    const topSev = topSeverityByDrawing.get(drawing.id) ?? 'info';
+    const derivedPriority: ProjectDrawingAdvisorPriorityAgent =
+      topSev === 'critical' ? 'high' : topSev === 'warn' ? 'medium' : 'low';
+
     verifiedRecommendations.push({
       id: `rec-${i + 1}`,
-      priority: raw.priority,
+      priority: derivedPriority,
       drawingId: drawing.id,
       drawingNumber: drawing.drawingNumber,
       discipline: drawing.discipline,

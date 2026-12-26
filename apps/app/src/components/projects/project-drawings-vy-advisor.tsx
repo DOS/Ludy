@@ -395,7 +395,7 @@ export function ProjectDrawingsVyAdvisor({
             <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
             {result && (
               <Badge
-                variant={result.mode === 'ai' ? 'default' : 'secondary'}
+                variant={result.mode === 'ai' ? 'proposal' : 'secondary'}
                 data-testid="drawings-vy-mode-badge"
               >
                 {aiStateLabel(result.aiState)}
@@ -666,7 +666,9 @@ export function ProjectDrawingsVyAdvisor({
                   className="text-xs text-muted-foreground"
                   data-testid="drawings-vy-findings-empty"
                 >
-                  {t('findingsEmpty')}
+                  {result.stats.activeDrawings === 0
+                    ? t('findingsEmptyNoActive')
+                    : t('findingsEmpty')}
                 </p>
               ) : (
                 <div className="space-y-2">

@@ -50177,6 +50177,7 @@ export const en = {
       findingsRegionLabel: 'Drawing IFC readiness and pending revision findings',
       findingsHeading: 'Findings ({count})',
       findingsEmpty: 'All drawings in this scope have a current approved IFC revision and no pending revisions.',
+      findingsEmptyNoActive: 'No active drawings in this scope yet; add drawings and upload IFC revisions to run readiness checks.',
       recommendationsRegionLabel: 'Prioritized drawing review recommendations',
       recommendationsHeading: 'Recommended checks ({count})',
       recommendationsEmpty: 'No follow-up drawing checks are needed for this scope.',

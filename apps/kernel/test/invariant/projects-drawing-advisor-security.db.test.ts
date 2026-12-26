@@ -237,7 +237,7 @@ suite(
         },
       );
       const secretRevId = randomUUID();
-      const secretStorageKey = `projects/${projOrg}/${secretRevId}`;
+      const secretStorageKey = `projects/${orgA}/${secretRevId}`;
       const secretSha = sha256Of('secret-pdf-payload');
       await exec(orgA, ownerA.userId, 'projects.drawing_revision.create', {
         projectId: projOrg,
@@ -375,7 +375,7 @@ suite(
         },
       });
       const archivedResult = await prepareProjectDrawingAdvisor(
-        projectDrawingAdvisorAi(archivedReader, new DraftBudget(5, 60_000)),
+        projectDrawingAdvisorAi(archivedReader, new DraftBudget({ perUserPerMinute: 5 })),
         orgA,
         ownerA.userId,
         archivedSource,
@@ -403,14 +403,14 @@ suite(
               })),
               verifiedCategories: agentInput.verifiedCategories,
             },
-            usage: { input: 10, output: 10, model: 'test' },
+            usage: { inputTokens: 10, outputTokens: 10 },
           })),
       });
 
       // Without meter scope -> AiMeterMissingError propagates fail-closed
       await expect(
         prepareProjectDrawingAdvisor(
-          projectDrawingAdvisorAi(meteredReader, new DraftBudget(5, 60_000)),
+          projectDrawingAdvisorAi(meteredReader, new DraftBudget({ perUserPerMinute: 5 })),
           orgA,
           ownerA.userId,
           memberSource,
@@ -420,13 +420,13 @@ suite(
 
       // Exhausted meter -> degrades gracefully to deterministic budget_exhausted
       const exhaustedMeter: AiMeter = {
-        check: async () => {
-          throw new AiBudgetExhaustedError(orgA, 'projects.drawing_advisor');
+        admit: async () => {
+          throw new AiBudgetExhaustedError('org', null);
         },
         record: async () => {},
       };
       const degraded = await prepareProjectDrawingAdvisor(
-        projectDrawingAdvisorAi(meteredReader, new DraftBudget(5, 60_000)),
+        projectDrawingAdvisorAi(meteredReader, new DraftBudget({ perUserPerMinute: 5 })),
         orgA,
         ownerA.userId,
         memberSource,
