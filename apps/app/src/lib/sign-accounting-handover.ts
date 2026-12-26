@@ -698,7 +698,12 @@ export function buildAccountingHandoverCsv(
     const readinessLabel = READINESS_LABELS[locale][item.readinessStatus] ?? item.readinessStatus;
     const gapsText = describeItemGaps(item, locale).join('; ');
     const matrix = item.taxAuditMatrix;
-    const taxScore = matrix && matrix.applicable ? `${matrix.completeCount}/${matrix.totalCount}` : naText;
+    const taxScore =
+      matrix && matrix.applicable
+        ? locale === 'en'
+          ? `${matrix.completeCount} of ${matrix.totalCount}`
+          : `${matrix.completeCount} trên ${matrix.totalCount}`
+        : naText;
     const taxMissing =
       matrix && matrix.applicable
         ? matrix.missingPieces.map((p) => TAX_PIECE_LABELS[locale][p]).join('; ')

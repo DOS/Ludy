@@ -242,13 +242,13 @@ describe('sign-audit-dossier-matrix: filtering, CSV export, and SSR UI (#13134)'
     const csvVi = buildAccountingHandoverCsv(readiness, 'Quý 2/2026', 'vi');
     expect(csvVi).toContain('Hồ sơ thuế (4/4),Thuế: Hợp đồng,Thuế: Nghiệm thu,Thuế: Hóa đơn VAT / Phiếu chi,Thuế: Chứng từ ngân hàng,Thuế: Hạng mục thiếu');
     expect(csvVi).toContain("'=SUM(A1:A2)");
-    expect(csvVi).toContain('4/4,Có,Có,Có,Có,');
+    expect(csvVi).toContain('4 trên 4,Có,Có,Có,Có,');
     expect(csvVi).toContain("'@evil-minutes");
     expect(csvVi).toContain('Không áp dụng,Không áp dụng,Không áp dụng,Không áp dụng,Không áp dụng,');
 
     const csvEn = buildAccountingHandoverCsv(readiness, 'Q2 2026', 'en');
     expect(csvEn).toContain('Tax Audit (4/4),Tax: Contract,Tax: Acceptance,Tax: VAT Invoice / Bill,Tax: Bank Proof,Tax: Missing Pieces');
-    expect(csvEn).toContain('4/4,Present,Present,Present,Present,');
+    expect(csvEn).toContain('4 of 4,Present,Present,Present,Present,');
   });
 
   it('renders 4/4 badges, missing-piece filters, and accessible mobile touch targets in AuditDossierDialog', () => {

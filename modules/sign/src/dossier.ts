@@ -38,7 +38,13 @@ const CONFIDENTIAL_SOURCE_KINDS = ['hr_contract', 'meeting_minutes'] as const;
 const FORMULA_TOTAL_EXCLUDE_RE = /\b(?:sub\s*total|tam\s*tinh|chua\s*thue|pre\s*tax|vat|thue|tax|discount|chiet\s*khau)\b/i;
 const FORMULA_TOTAL_KEY_RE = /\b(?:grand\s*total|contract\s*value|total\s*amount|tong\s*cong|tong\s*gia\s*tri|gia\s*tri\s*hop\s*dong|tong\s*thanh\s*toan|thanh\s*tien|tong|total)\b/i;
 const MST_FIELD_RE = /(?:^|[\s.])(?:mst|tax\s*code|ma\s*so\s*thue|taxcode)(?:$|[\s.])/i;
-const ACCEPTANCE_TITLE_RE = /\b(?:nghiem thu|thanh ly|ban giao|acceptance|liquidation|handover)\b/i;
+const ACCEPTANCE_TITLE_RE = /\b(?:bien ban (?:nghiem thu|thanh ly|ban giao)|acceptance (?:certificate|minutes|report|protocol)|liquidation (?:minutes|agreement|report)|handover (?:minutes|certificate|report)|final settlement)\b/i;
+const ACCEPTANCE_TITLE_EXCLUDE_RE = /\b(?:gia han|dieu chinh|sua doi|extension|amendment)\b/i;
+
+function isAcceptanceEnvelopeTitle(title: string | null | undefined): boolean {
+  const norm = normalizeLabelText(title);
+  return Boolean(norm && ACCEPTANCE_TITLE_RE.test(norm) && !ACCEPTANCE_TITLE_EXCLUDE_RE.test(norm));
+}
 const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|bill|vat invoice|hoa don vat)\b/i;
 const INVOICE_DIACRITIC_VAT_RE = /(?:^|[\s._/-])vat(?:$|[\s._/-])/i;
 const INVOICE_NON_TAX_VAT_RE = /\bvat\s+(?:tu|lieu|dung|pham|chat|the)\b/i;
@@ -202,7 +208,7 @@ export function buildAuditDossierCsv(items: readonly SignDossierEnvelopeItem[]):
       : item.relationshipKind ?? null;
     const readinessSummary =
       r.missingItems.length > 0 ? `${r.readinessStatus}: ${r.missingItems.join('; ')}` : r.readinessStatus;
-    const taxScore = m && m.applicable ? `${m.completeCount}/${m.totalCount}` : 'N/A';
+    const taxScore = m && m.applicable ? `${m.completeCount} of ${m.totalCount}` : 'N/A';
     const taxMissing = m && m.applicable ? m.missingPieces.join('; ') : '';
 
     return [
@@ -439,8 +445,7 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
   const isSelfAcceptanceParent =
     Boolean(input.parentEnvelopeId) &&
     (input.relationshipKind === 'termination' ||
-      (input.relationshipKind === 'addendum' &&
-        ACCEPTANCE_TITLE_RE.test(normalizeLabelText(input.title))));
+      (input.relationshipKind === 'addendum' && isAcceptanceEnvelopeTitle(input.title)));
 
   let acceptance: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
   if (isSignedContract && input.sourceKind === 'project_acceptance') {
@@ -989,7 +994,7 @@ async function hydrateDossierEnvelopes(
       !isConfidentialChild &&
       isSealedChild &&
       child.relationship_kind === 'addendum' &&
-      ACCEPTANCE_TITLE_RE.test(normalizeLabelText(child.title))
+      isAcceptanceEnvelopeTitle(child.title)
     ) {
       acceptanceParents.add(child.parent_envelope_id);
     }
@@ -1062,15 +1067,27 @@ async function hydrateDossierEnvelopes(
   const uniqueIds = [...new Set(collectedIds.filter(Boolean))];
   const readableIds = uniqueIds.length > 0 ? await filterReadableSignFileIds(ctx.trx, uniqueIds) : new Set<string>();
 
-  if (options.includeFiles && readableIds.size > 0) {
+  let ownedReadableIds = readableIds;
+  if (readableIds.size > 0) {
     const allowedList = [...readableIds];
-    const fileRows = await ctx.trx
-      .selectFrom('ludy_kernel.file')
-      .select(['id', 'storage_key', 'generation', 'sha256', 'size_bytes', 'filename', 'content_type'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', allowedList)
-      .execute();
-    fileMetaById = new Map(fileRows.map((f) => [f.id, f]));
+    if (options.includeFiles) {
+      const fileRows = await ctx.trx
+        .selectFrom('ludy_kernel.file')
+        .select(['id', 'storage_key', 'generation', 'sha256', 'size_bytes', 'filename', 'content_type'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', allowedList)
+        .execute();
+      fileMetaById = new Map(fileRows.map((f) => [f.id, f]));
+      ownedReadableIds = new Set(fileRows.map((f) => f.id));
+    } else {
+      const fileRows = await ctx.trx
+        .selectFrom('ludy_kernel.file')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', allowedList)
+        .execute();
+      ownedReadableIds = new Set(fileRows.map((f) => f.id));
+    }
   }
 
   const kycByEnv = new Map<string, typeof activeKycChecks>();
@@ -1095,7 +1112,7 @@ async function hydrateDossierEnvelopes(
           (f) =>
             f.field_type === 'attachment' &&
             Boolean(f.attachment_file_id) &&
-            readableIds.has(f.attachment_file_id!),
+            ownedReadableIds.has(f.attachment_file_id!),
         );
     const hasReadableInvoiceAttachment = readableAttachments.some(
       (f) => classifyTaxAttachmentEvidence(f.label, f.attachment_filename).isInvoice,
@@ -1104,7 +1121,7 @@ async function hydrateDossierEnvelopes(
       (f) => classifyTaxAttachmentEvidence(f.label, f.attachment_filename).isBankProof,
     );
     const hasReadableDepositProof = Boolean(
-      dep?.signer_proof_file_id && readableIds.has(dep.signer_proof_file_id),
+      dep?.signer_proof_file_id && ownedReadableIds.has(dep.signer_proof_file_id),
     );
 
     const hasMissingCoreSource = docs.length === 0 && !env.source_file_id;

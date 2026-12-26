@@ -136,6 +136,8 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       ['renewal', 'Gia hạn hợp đồng 2027'],
       ['revision', 'Sửa đổi điều khoản giá'],
       ['addendum', 'Phụ lục điều chỉnh nhân sự'],
+      ['addendum', 'Phụ lục gia hạn thời gian bàn giao'],
+      ['addendum', 'Phụ lục điều chỉnh điều khoản nghiệm thu'],
     ] as const) {
       const nonAcceptance = computeTaxAuditMatrix({
         sourceKind: 'standalone',
@@ -379,7 +381,7 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain('Tax Audit Score (4/4),Tax: Contract,Tax: Acceptance,Tax: VAT Invoice / Bill,Tax: Bank Proof,Tax: Missing Pieces');
     expect(csv).toContain(`"'=HYPERLINK(""https://evil.example"",""HD"")"`);
-    expect(csv).toContain('2/4,present,missing,missing (draft),present,acceptance; invoice');
+    expect(csv).toContain('2 of 4,present,missing,missing (draft),present,acceptance; invoice');
   });
 });
 
@@ -737,7 +739,7 @@ suite('eSign Wave 55A tax audit matrix on PostgreSQL 17 (#13134)', () => {
     await adminReplica(
       `INSERT INTO ludy_sign.envelope_deposit (
          org_id, envelope_id, amount, currency, memo_token, signer_proof_file_id, signer_proof_filename, signer_proof_sha256
-       ) VALUES ($1::uuid, $2::uuid, 5000000, 'VND', 'CK-FORN1', $3::uuid, 'unc-foreign.pdf', $4)`,
+       ) VALUES ($1::uuid, $2::uuid, 5000000, 'VND', 'CK-FOREIGN1', $3::uuid, 'unc-foreign.pdf', $4)`,
       [orgA, foreignEnv, foreignFile.fileId, foreignFile.sha256],
     );
     // Negative filename attachments (vat tu & vietqr) must not credit invoice or bankProof
