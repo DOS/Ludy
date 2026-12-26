@@ -514,6 +514,8 @@ async function loadReadyCollectionSnippetsByParty(
         keptParty.as('kept_id'),
         'va.id',
         'va.provider',
+        'va.scope_kind',
+        'va.reference_id',
         'va.bank_code',
         'va.account_number',
         'va.account_name',
@@ -550,15 +552,15 @@ async function loadReadyCollectionSnippetsByParty(
       .where('pci.provider', '=', 'tingee')
       .where('pci.status', 'in', ['pending', 'partial'])
       .where('pci.dispatch_status', '=', 'ready')
+      .where((eb) => eb.or([eb('pci.expires_at', 'is', null), eb('pci.expires_at', '>', sql<Date>`now()`)]))
       .where(sql<boolean>`pci.party_id = ANY(${sql.val(allIds)}::uuid[])`)
       .orderBy('pci.created_at', 'desc')
       .orderBy('pci.id', 'desc')
       .execute(),
   ]);
 
-  const vaByParty = new Map<string, ReminderVirtualAccountCandidate>();
+  const vasByParty = new Map<string, Array<{ scopeKind: string; referenceId: string; candidate: ReminderVirtualAccountCandidate }>>();
   for (const row of vaRows) {
-    if (vaByParty.has(row.kept_id)) continue;
     const candidate: ReminderVirtualAccountCandidate = {
       id: row.id,
       provider: row.provider,
@@ -568,9 +570,11 @@ async function loadReadyCollectionSnippetsByParty(
       status: row.status,
       dispatchStatus: row.dispatch_status,
     };
-    if (isReadyTingeeVirtualAccount(candidate)) {
-      vaByParty.set(row.kept_id, candidate);
-    }
+    if (!isReadyTingeeVirtualAccount(candidate)) continue;
+    const list = vasByParty.get(row.kept_id);
+    const entry = { scopeKind: row.scope_kind, referenceId: row.reference_id, candidate };
+    if (list) list.push(entry);
+    else vasByParty.set(row.kept_id, [entry]);
   }
 
   const intentsByParty = new Map<string, Array<{ referenceKind: string; referenceId: string; candidate: ReminderCollectionIntentCandidate }>>();
@@ -592,13 +596,25 @@ async function loadReadyCollectionSnippetsByParty(
   }
 
   for (const customer of customers) {
-    const va = vaByParty.get(customer.partyId) ?? null;
-    const partyIntents = intentsByParty.get(customer.partyId) ?? [];
     const invoiceIds = new Set(customer.stageInvoices.map((i) => i.id));
-    const matchedIntent =
-      partyIntents.find((i) => i.referenceKind === 'invoice' && invoiceIds.has(i.referenceId))?.candidate ??
-      partyIntents[0]?.candidate ??
-      null;
+    const partyVas = vasByParty.get(customer.partyId) ?? [];
+    const partnerVa = partyVas.find((v) => v.scopeKind === 'partner')?.candidate ?? null;
+    const singleInvoiceVa =
+      customer.stageInvoices.length === 1
+        ? (partyVas.find((v) => v.scopeKind === 'invoice' && invoiceIds.has(v.referenceId))?.candidate ?? null)
+        : null;
+    // Prefer an exact single-invoice VA when reminding 1 invoice, else the customer-wide partner VA.
+    // Never attach an invoice-scoped VA belonging to an unrelated invoice.
+    const va = singleInvoiceVa ?? partnerVa;
+
+    const partyIntents = intentsByParty.get(customer.partyId) ?? [];
+    const invoiceIntent =
+      partyIntents.find((i) => i.referenceKind === 'invoice' && invoiceIds.has(i.referenceId))?.candidate ?? null;
+    const manualIntent = partyIntents.find((i) => i.referenceKind === 'manual')?.candidate ?? null;
+    // Only attach an open intent tied to an invoice in this reminder or a customer-level manual intent
+    // (never an unrelated invoice, quote, sales_order, or deposit intent).
+    const matchedIntent = invoiceIntent ?? manualIntent;
+
     const lang = reminderLang(customer.stageInvoices, localizationPack);
     const snippet = buildReadyCollectionSnippet({
       lang,

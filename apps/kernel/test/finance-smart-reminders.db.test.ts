@@ -496,7 +496,8 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
         [o.orgId, randomUUID(), o.entity, cUpcoming, o.owner],
       );
 
-      // Unready VAs & intents for cOver7: queued, failed, PENDING-*, and sandbox (ALL must be strictly excluded).
+      // Unready VAs & intents for cOver7: queued, failed, PENDING-*, sandbox, expired, and unrelated invoice/quote scope (ALL must be strictly excluded).
+      const unrelatedRefId = randomUUID();
       await c.query(
         `INSERT INTO ludy_finance.virtual_account_assignment
          (org_id, id, legal_entity_id, provider, scope_kind, reference_id, party_id, account_number, account_name, bank_code, status, dispatch_status, created_by)
@@ -504,16 +505,19 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
            ($1, $2, $3, 'tingee', 'partner', $4, $4, 'PENDING-001', 'CONG TY QUA HAN', 'MB', 'active', 'queued', $5),
            ($1, $6, $3, 'tingee', 'partner', $4, $4, '888811112222', 'CONG TY QUA HAN', 'MB', 'active', 'failed', $5),
            ($1, $7, $3, 'tingee', 'partner', $4, $4, 'PENDING-READY', 'CONG TY QUA HAN', 'MB', 'active', 'ready', $5),
-           ($1, $8, $3, 'sandbox', 'partner', $4, $4, '888899990000', 'CONG TY QUA HAN', 'MB', 'active', 'ready', $5)`,
-        [o.orgId, randomUUID(), o.entity, cOver7, o.owner, randomUUID(), randomUUID(), randomUUID()],
+           ($1, $8, $3, 'sandbox', 'partner', $4, $4, '888899990000', 'CONG TY QUA HAN', 'MB', 'active', 'ready', $5),
+           ($1, $9, $3, 'tingee', 'invoice', $10, $4, '888855556666', 'UNRELATED INVOICE VA', 'MB', 'active', 'ready', $5)`,
+        [o.orgId, randomUUID(), o.entity, cOver7, o.owner, randomUUID(), randomUUID(), randomUUID(), randomUUID(), unrelatedRefId],
       );
       await c.query(
         `INSERT INTO ludy_finance.payment_collection_intent
-         (org_id, id, legal_entity_id, provider, reference_kind, reference_id, party_id, amount, currency, status, dispatch_status, payment_url, bank_code, description, created_by)
+         (org_id, id, legal_entity_id, provider, reference_kind, reference_id, party_id, amount, currency, status, dispatch_status, payment_url, bank_code, expires_at, description, created_by)
          VALUES
-           ($1, $2, $3, 'tingee', 'manual', $4, $4, 2500000, 'VND', 'pending', 'queued', 'https://pay.tingee.vn/i/queued202', 'MB', 'Queued', $5),
-           ($1, $6, $3, 'sandbox', 'manual', $4, $4, 2500000, 'VND', 'pending', 'ready', 'https://sandbox.tingee.ludy.local/pay/sbx', 'MB', 'Sandbox', $5)`,
-        [o.orgId, randomUUID(), o.entity, cOver7, o.owner, randomUUID()],
+           ($1, $2, $3, 'tingee', 'manual', $4, $4, 2500000, 'VND', 'pending', 'queued', 'https://pay.tingee.vn/i/queued202', 'MB', NULL, 'Queued', $5),
+           ($1, $6, $3, 'sandbox', 'manual', $4, $4, 2500000, 'VND', 'pending', 'ready', 'https://sandbox.tingee.ludy.local/pay/sbx', 'MB', NULL, 'Sandbox', $5),
+           ($1, $7, $3, 'tingee', 'manual', $4, $4, 2500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/expired202', 'MB', now() - interval '1 hour', 'Expired', $5),
+           ($1, $8, $3, 'tingee', 'quote', $9, $4, 2500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/quote202', 'MB', NULL, 'Unrelated quote', $5)`,
+        [o.orgId, randomUUID(), o.entity, cOver7, o.owner, randomUUID(), randomUUID(), randomUUID(), unrelatedRefId],
       );
 
       // Ready Tingee VA on branchId for cOver30 (different legal_entity_id -> must NOT leak into o.entity).
