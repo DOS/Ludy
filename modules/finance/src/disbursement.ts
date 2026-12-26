@@ -1201,6 +1201,49 @@ export const disbursementItemClaimForSubmit = defineCommand({
   },
 });
 
+export const disbursementBatchRequeueDue = defineCommand({
+  name: 'finance.disbursement_batch.requeue_due',
+  input: z.strictObject({ batchId: zUuid }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: SYSTEM_ONLY,
+  handler: async (ctx, input) => {
+    const { rows } = await sql<{ id: string; provider: DisbursementProviderDb; ready: boolean }>`
+      SELECT b.id,
+             b.provider,
+             (
+               b.status = 'queued'
+               AND (b.hold_until IS NULL OR b.hold_until <= pg_catalog.now())
+               AND EXISTS (
+                 SELECT 1 FROM ludy_finance.disbursement_batch_item i
+                 WHERE i.org_id = b.org_id AND i.batch_id = b.id AND i.status = 'queued'
+               )
+               AND NOT EXISTS (
+                 SELECT 1
+                 FROM ludy_finance.disbursement_batch_item i
+                 JOIN ludy_finance.supplier_payment p
+                   ON p.org_id = i.org_id AND p.id = i.supplier_payment_id
+                 WHERE i.org_id = b.org_id
+                   AND i.batch_id = b.id
+                   AND i.status = 'queued'
+                   AND p.payable_after IS NOT NULL
+                   AND p.payable_after > pg_catalog.now()
+               )
+             ) AS ready
+      FROM ludy_finance.disbursement_batch b
+      WHERE b.org_id = ${ctx.orgId}::uuid AND b.id = ${input.batchId}::uuid
+    `.execute(ctx.trx);
+    const batch = rows[0];
+    if (!batch || !batch.ready) return { requeued: false as const };
+    await ctx.emit(DISBURSEMENT_EVENT_QUEUED, {
+      batchId: batch.id,
+      provider: batch.provider,
+      carryOver: true,
+    });
+    return { requeued: true as const };
+  },
+});
+
 export const disbursementSweepStaleSubmitting = defineCommand({
   name: 'finance.disbursement.sweep_stale_submitting',
   input: z.strictObject({}),
@@ -1395,10 +1438,13 @@ export const disbursementReconcileStatus = defineCommand({
     const amountMismatch =
       input.reportedAmount !== undefined && !money(input.reportedAmount).eq(money(item.amount));
 
-    // P1 guard: once a webhook flagged AMOUNT_MISMATCH, a subsequent status poll (without reportedAmount)
-    // must NEVER clear ambiguous -> succeeded or create a voucher proposal.
-    if (!amountMismatch && item.provider_code === 'AMOUNT_MISMATCH') {
-      return { duplicate: false, found: true, status: 'ambiguous' as const, voucherProposalId: item.voucher_proposal_id };
+    // P1 guard: once a webhook flagged AMOUNT_MISMATCH or LATE_MISMATCH_DUPLICATE, a subsequent status poll
+    // or non-mismatch webhook must NEVER clear it or create a voucher proposal without human amount confirmation.
+    if (
+      !amountMismatch &&
+      (item.provider_code === 'AMOUNT_MISMATCH' || item.provider_code === 'LATE_MISMATCH_DUPLICATE')
+    ) {
+      return { duplicate: false, found: true, status: item.status, voucherProposalId: item.voucher_proposal_id };
     }
 
     // P1 guard: allow retry when succeeded item still has voucher_proposal_id === null (e.g. after PERIOD_LOCKED),
@@ -1794,12 +1840,13 @@ export const disbursementItemResolveAmbiguous = defineCommand({
 
     if (input.resolution === 'failed' && voucherProposalId) {
       const state = await voucherProposalState(ctx.trx, ctx.orgId, voucherProposalId);
-      // Block only while an unreversed posted voucher exists (or an approved proposal has not yet been reversed).
-      if (state.hasUnreversedVoucher || (state.status === 'approved' && !state.hasAnyVoucher)) {
+      // Once a voucher proposal has been approved or posted, supplier_payment is permanently paid
+      // (supplier_payment_guard forbids leaving paid), so automatic unlock via failed is impossible.
+      if (state.hasAnyVoucher || state.status === 'approved') {
         throw new DomainError(
           'DISBURSEMENT_VOUCHER_ALREADY_POSTED',
           409,
-          'Khoản chi này đã có phiếu chi được duyệt hoặc ghi sổ; hãy hạch toán đảo phiếu chi trước khi xác nhận thất bại',
+          'Khoản chi này đã có phiếu chi được duyệt hoặc ghi sổ nên không thể mở khóa tự động; hãy xử lý điều chỉnh kế toán thủ công',
         );
       }
       if (state.status === 'pending') {
@@ -2294,6 +2341,7 @@ export const disbursementCommands = [
   disbursementBatchApproveDispatch,
   disbursementBatchCancel,
   disbursementBatchMarkSubmitting,
+  disbursementBatchRequeueDue,
   disbursementItemClaimForSubmit,
   disbursementSweepStaleSubmitting,
   disbursementReconcileStatus,

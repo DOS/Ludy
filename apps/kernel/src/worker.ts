@@ -1411,10 +1411,10 @@ export async function relayDisbursementHookNotices(
   return { processed, hadError };
 }
 
-export async function dispatchDueQueuedDisbursementBatches(
-  deps: DisbursementWorkerDeps,
+export async function requeueDueQueuedDisbursementBatches(
+  deps: Pick<DisbursementWorkerDeps, 'workerDb' | 'runtime' | 'providers'>,
   limit: number = 50,
-): Promise<{ dispatched: number }> {
+): Promise<{ requeued: number }> {
   const enabledProviders: string[] = [];
   if (isLiveTingeeDisbursementEnabled() && deps.providers.disbursement_tingee) {
     enabledProviders.push('disbursement_tingee');
@@ -1422,7 +1422,7 @@ export async function dispatchDueQueuedDisbursementBatches(
   if (isSandboxDisbursementEnabled() && deps.providers.disbursement_sandbox) {
     enabledProviders.push('disbursement_sandbox');
   }
-  if (enabledProviders.length === 0) return { dispatched: 0 };
+  if (enabledProviders.length === 0) return { requeued: 0 };
 
   const { rows } = await sql<{
     org_id: string;
@@ -1433,16 +1433,20 @@ export async function dispatchDueQueuedDisbursementBatches(
     FROM ludy_finance.disbursement_due_queued_batches(${limit}::int, ${enabledProviders}::text[])
   `.execute(deps.workerDb);
 
-  let dispatched = 0;
+  let requeued = 0;
   for (const row of rows) {
     try {
-      await runDisbursementDispatch(deps, { orgId: row.org_id, batchId: row.batch_id });
-      dispatched++;
+      const res = await deps.runtime.execute<{ requeued: boolean }>(
+        'finance.disbursement_batch.requeue_due',
+        { batchId: row.batch_id },
+        { actor: DISBURSEMENT_SYSTEM, orgId: row.org_id },
+      );
+      if (res.requeued) requeued++;
     } catch (error) {
-      console.error('[payment-disbursement-reconcile] carry-over dispatch failed:', error instanceof Error ? error.name : 'error');
+      console.error('[payment-disbursement-reconcile] carry-over requeue failed:', error instanceof Error ? error.name : 'error');
     }
   }
-  return { dispatched };
+  return { requeued };
 }
 
 export async function pollDisbursementInFlightItems(
@@ -4354,10 +4358,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         // 1. Transactionally claim and verify parked webhook notices (1 notice per trx; rollback preserves notice on transient error).
         const { hadError: hookError } = await relayDisbursementHookNotices(disbursementDeps);
 
-        // 2. Dispatch carry-over queued batches whose 24h hold or Vietnam-day cap deferral is now due.
-        await dispatchDueQueuedDisbursementBatches(disbursementDeps, 50);
-
-        // 3. Recover stale submitting items (>2 minutes) -> ambiguous via Runtime.execute() without blind re-posting.
+        // 2. Recover stale submitting items (>2 minutes) -> ambiguous via Runtime.execute() without blind re-posting.
         const { rows: staleOrgs } = await sql<{ org_id: string }>`
           SELECT org_id FROM ludy_finance.disbursement_stale_submitting_orgs(50)
         `.execute(deps.workerDb);
@@ -4371,6 +4372,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
         // 3. Fairly poll in-flight submitted/ambiguous items and retry voucher proposal creation for succeeded items missing voucher_proposal_id.
         const { stillInFlight } = await pollDisbursementInFlightItems(disbursementDeps, 50);
+
+        // 4. Emit carry-over queued events to the outbox so the dispatch worker (never this read-only reconcile worker)
+        //    processes due HELD / daily-cap batches asynchronously with per-batch singletonKey deduplication.
+        await requeueDueQueuedDisbursementBatches(disbursementDeps, 50);
         if (stillInFlight || hookError) {
           await boss.send(
             QUEUES.financeDisbursementReconcile,

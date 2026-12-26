@@ -26,9 +26,9 @@ import {
 } from '@ludy/payment-disbursement';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import {
-  dispatchDueQueuedDisbursementBatches,
   pollDisbursementInFlightItems,
   relayDisbursementHookNotices,
+  requeueDueQueuedDisbursementBatches,
   resolveCanonicalTingeeBankCode,
   runDisbursementDispatch,
 } from '../src/worker.ts';
@@ -1270,11 +1270,29 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
         }));
       },
     };
-    const { dispatched } = await dispatchDueQueuedDisbursementBatches(
-      { workerDb, runtime: workerRt, broker: vault, providers: { disbursement_sandbox: carryOverProvider } },
-      50,
-    );
-    expect(dispatched).toBeGreaterThanOrEqual(1);
+    const carryOverDeps = {
+      workerDb,
+      runtime: workerRt,
+      broker: vault,
+      providers: { disbursement_sandbox: carryOverProvider },
+    };
+    const { requeued } = await requeueDueQueuedDisbursementBatches(carryOverDeps, 50);
+    expect(requeued).toBeGreaterThanOrEqual(1);
+    const outboxBatchIds = await admin(async (c) => {
+      const r = await c.query<{ batch_id: string }>(
+        `SELECT payload ->> 'batchId' AS batch_id
+         FROM ludy_kernel.outbox_event
+         WHERE org_id = $1 AND type = 'finance.disbursement_batch.queued' AND (payload ->> 'carryOver') = 'true'`,
+        [org.orgId],
+      );
+      return r.rows.map((row) => row.batch_id);
+    });
+    expect(outboxBatchIds).toContain(dueBatchId);
+    expect(outboxBatchIds).not.toContain(heldBatchId);
+
+    // Running the dispatch worker for dueBatchId and heldBatchId dispatches only dueBatchId.
+    await runDisbursementDispatch(carryOverDeps, { orgId: org.orgId, batchId: dueBatchId });
+    await runDisbursementDispatch(carryOverDeps, { orgId: org.orgId, batchId: heldBatchId });
     const [dueStatus, heldStatus] = await admin(async (c) => {
       const r1 = await c.query<{ status: string }>(
         'SELECT status FROM ludy_finance.disbursement_batch WHERE org_id = $1 AND id = $2',
@@ -1306,10 +1324,8 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       { maxBatchAmountVnd: '50000000', maxDailyAmountVnd: '50000000' },
       { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
     );
-    await dispatchDueQueuedDisbursementBatches(
-      { workerDb, runtime: workerRt, broker: vault, providers: { disbursement_sandbox: carryOverProvider } },
-      50,
-    );
+    await runDisbursementDispatch(carryOverDeps, { orgId: org.orgId, batchId: capBatch1 });
+    await runDisbursementDispatch(carryOverDeps, { orgId: org.orgId, batchId: capBatch2 });
     const [cap1Status, cap2Status] = await admin(async (c) => {
       const r1 = await c.query<{ status: string }>(
         'SELECT status FROM ludy_finance.disbursement_batch WHERE org_id = $1 AND id = $2',
