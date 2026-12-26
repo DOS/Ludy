@@ -265,6 +265,28 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       source: 'standalone_acceptance',
     });
 
+    const contractWithAcceptanceMention = computeTaxAuditMatrix({
+      sourceKind: 'standalone',
+      title: 'Hợp đồng dịch vụ kèm biên bản nghiệm thu',
+      status: 'completed',
+      sealStatus: 'sealed',
+      parentEnvelopeId: null,
+      hasChildAcceptance: false,
+      postSealState: null,
+      hasReadableInvoiceAttachment: false,
+      hasReadableDepositProof: false,
+      hasPaidInstallment: false,
+      hasReadableBankProofAttachment: false,
+    });
+    expect(contractWithAcceptanceMention.contract).toEqual({
+      status: 'present',
+      source: 'sealed_envelope',
+    });
+    expect(contractWithAcceptanceMention.acceptance).toEqual({
+      status: 'missing',
+      source: 'none',
+    });
+
     const paperOnly = computeTaxAuditMatrix({
       sourceKind: 'external_archived',
       status: 'completed',
@@ -439,6 +461,22 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       isBankProof: false,
     });
     expect(classifyTaxAttachmentEvidence(null, 'Giấy đề nghị thanh toán hóa đơn 001.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'Giấy đề nghị thanh toán theo hóa đơn 001.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'Đề nghị thanh toán tiền hóa đơn 001.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'Thông tin chuyển khoản hóa đơn 001.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'payment request invoice 001.pdf')).toEqual({
       isInvoice: false,
       isBankProof: false,
     });
@@ -928,6 +966,30 @@ suite('eSign Wave 55A tax audit matrix on PostgreSQL 17 (#13134)', () => {
       completeCount: 1,
       invoice: { status: 'missing', source: 'none' },
       bankProof: { status: 'missing', source: 'none' },
+    });
+
+    // Linked termination child of a failed-seal parent must NOT earn contract: present
+    const failedParent = await createSealedEnvelope(ownerA, orgA, 'HD cha niem phong loi');
+    await adminReplica(
+      `UPDATE ludy_sign.envelope SET seal_status = 'failed' WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, failedParent],
+    );
+    const termOfFailedParent = await createSealedEnvelope(ownerA, orgA, 'Biên bản thanh lý HD loi', {
+      parentEnvelopeId: failedParent,
+      relationshipKind: 'termination',
+    });
+
+    const resFailedParent = await runtime.query<SignDossierReadinessResult>(
+      'sign.dossier.readiness',
+      { dateFrom: '2026-04-01', dateTo: '2026-06-30' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(
+      resFailedParent.items.find((i) => i.envelopeId === termOfFailedParent)?.taxAuditMatrix,
+    ).toMatchObject({
+      completeCount: 1,
+      contract: { status: 'missing', source: 'none' },
+      acceptance: { status: 'present', source: 'parent_envelope' },
     });
   });
 });

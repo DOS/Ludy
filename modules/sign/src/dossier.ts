@@ -40,6 +40,7 @@ const FORMULA_TOTAL_KEY_RE = /\b(?:grand\s*total|contract\s*value|total\s*amount
 const MST_FIELD_RE = /(?:^|[\s.])(?:mst|tax\s*code|ma\s*so\s*thue|taxcode)(?:$|[\s.])/i;
 const ACCEPTANCE_TITLE_RE = /\b(?:bien ban (?:nghiem thu|thanh ly|ban giao)|acceptance (?:certificate|minutes|report|protocol)|liquidation (?:minutes|agreement|report)|handover (?:minutes|certificate|report)|final settlement)\b/i;
 const ACCEPTANCE_TITLE_EXCLUDE_RE = /\b(?:gia han|dieu chinh|sua doi|extension|amendment)\b/i;
+const CONTRACT_TITLE_PREFIX_RE = /^(?:hop dong|contract|agreement)\b/i;
 const PROJECT_CHANGE_ORDER_TITLE_RE = /\b(?:phu luc|change order|addendum)\b/i;
 
 function isAcceptanceEnvelopeTitle(title: string | null | undefined): boolean {
@@ -47,7 +48,7 @@ function isAcceptanceEnvelopeTitle(title: string | null | undefined): boolean {
   return Boolean(norm && ACCEPTANCE_TITLE_RE.test(norm) && !ACCEPTANCE_TITLE_EXCLUDE_RE.test(norm));
 }
 const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|vat invoice|hoa don vat)\b/i;
-const INVOICE_REQUEST_EXCLUDE_RE = /\b(?:(?:thong tin|de nghi|yeu cau)\s+(?:xuat\s+|thanh toan\s+)?(?:hoa don|hoadon|gtgt|e ?invoice)|(?:invoice|vat)\s+(?:request|info|information))\b/i;
+const INVOICE_REQUEST_EXCLUDE_RE = /\b(?:(?:thong tin|de nghi|yeu cau)\s+(?:(?:xuat|thanh toan|chuyen khoan)\s+)?(?:(?:tien|theo|cho|cac)\s+)?(?:hoa don|hoadon|gtgt|e ?invoice|invoice)|payment\s+request|(?:invoice|vat)\s+(?:request|info|information)|huong dan\s+(?:thanh toan|xuat\s+hoa don))\b/i;
 const NON_INVOICE_BILL_RECEIPT_EXCLUDE_RE = /\b(?:bill of (?:lading|materials|quantities)|(?:delivery|goods|warehouse) receipt)\b/i;
 const INVOICE_DIACRITIC_VAT_RE = /(?:^|[\s._/-])vat(?:$|[\s._/-])/i;
 const INVOICE_NON_TAX_VAT_RE = /\bvat[\s./_-]+(?:tu|lieu|dung|pham|chat|the)\b/i;
@@ -71,8 +72,10 @@ export function classifyTaxAttachmentEvidence(
   const desc = normalizeLabelText(rawCombined.replace(/\./g, ' '));
   if (!desc) return { isInvoice: false, isBankProof: false };
   const nfcLower = rawCombined.normalize('NFC').toLowerCase();
-  const isBankProof =
-    BANK_PROOF_ATTACHMENT_RE.test(desc) && !BANK_REQUEST_EXCLUDE_RE.test(desc);
+  if (BANK_REQUEST_EXCLUDE_RE.test(desc)) {
+    return { isInvoice: false, isBankProof: false };
+  }
+  const isBankProof = BANK_PROOF_ATTACHMENT_RE.test(desc);
   if (INVOICE_REQUEST_EXCLUDE_RE.test(desc)) {
     return { isInvoice: false, isBankProof };
   }
@@ -438,6 +441,7 @@ export interface ComputeTaxAuditMatrixInput {
   readonly sealStatus: SignDossierEnvelopeReadiness['sealStatus'];
   readonly restrictedCoreFiles?: boolean | undefined;
   readonly parentEnvelopeId: string | null;
+  readonly hasSignedSealedParent?: boolean | undefined;
   readonly relationshipKind?: string | null | undefined;
   readonly hasChildAcceptance: boolean;
   readonly postSealState: {
@@ -476,24 +480,27 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
     (isAcceptanceEnvelopeTitle(input.title) ||
       !PROJECT_CHANGE_ORDER_TITLE_RE.test(normalizeLabelText(input.title)));
   const isStandaloneAcceptanceDoc =
-    !input.parentEnvelopeId && !isProjectAcceptanceDoc && isAcceptanceEnvelopeTitle(input.title);
+    !input.parentEnvelopeId &&
+    !isProjectAcceptanceDoc &&
+    !CONTRACT_TITLE_PREFIX_RE.test(normalizeLabelText(input.title)) &&
+    isAcceptanceEnvelopeTitle(input.title);
+  const isSelfAcceptanceParent =
+    Boolean(input.parentEnvelopeId) &&
+    (input.relationshipKind === 'termination' ||
+      (input.relationshipKind === 'addendum' && isAcceptanceEnvelopeTitle(input.title)));
 
   let contract: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
-  if (
-    isSignedContract &&
-    !isStandaloneAcceptanceDoc &&
-    (!isProjectAcceptanceDoc || Boolean(input.parentEnvelopeId))
-  ) {
+  if (isProjectAcceptanceDoc || isSelfAcceptanceParent) {
+    // Linked acceptance/liquidation envelopes earn contract credit only when the parent itself is signed, sealed, and readable.
+    if (Boolean(input.parentEnvelopeId) && input.hasSignedSealedParent === true) {
+      contract = { status: 'present', source: 'sealed_envelope' };
+    }
+  } else if (isSignedContract && !isStandaloneAcceptanceDoc) {
     contract =
       input.sourceKind === 'external_archived'
         ? { status: 'present', source: 'external_archived' }
         : { status: 'present', source: 'sealed_envelope' };
   }
-
-  const isSelfAcceptanceParent =
-    Boolean(input.parentEnvelopeId) &&
-    (input.relationshipKind === 'termination' ||
-      (input.relationshipKind === 'addendum' && isAcceptanceEnvelopeTitle(input.title)));
 
   let acceptance: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
   if (isSignedContract && isProjectAcceptanceDoc) {
@@ -583,6 +590,7 @@ interface ComputeDossierReadinessInput {
   }[];
   readonly hasChildFollowup: boolean;
   readonly hasChildAcceptance?: boolean | undefined;
+  readonly hasSignedSealedParent?: boolean | undefined;
   readonly postSealState?: {
     readonly salesInvoiceDraftId: string | null;
     readonly expenseBillRefId: string | null;
@@ -785,6 +793,7 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
     sealStatus: input.sealStatus,
     restrictedCoreFiles: input.restrictedCoreFiles,
     parentEnvelopeId: input.parentEnvelopeId,
+    hasSignedSealedParent: input.hasSignedSealedParent,
     relationshipKind: input.relationshipKind,
     hasChildAcceptance: input.hasChildAcceptance ?? input.hasChildFollowup,
     postSealState: input.postSealState ?? null,
@@ -880,12 +889,21 @@ async function hydrateDossierEnvelopes(
   const nonConfidentialIds = envRows
     .filter((r) => !isConfidentialSourceKind(r.source_kind))
     .map((r) => r.id);
+  const parentIdsToCheck = [
+    ...new Set(
+      envRows
+        .filter((r) => !isConfidentialSourceKind(r.source_kind) && Boolean(r.parent_envelope_id))
+        .map((r) => r.parent_envelope_id!),
+    ),
+  ];
 
   const [
     obligations,
     fields,
     kycChecks,
     childFollowups,
+    parentEnvelopes,
+    parentDocs,
     deposits,
     postSealRows,
     paidInstallmentRows,
@@ -943,6 +961,30 @@ async function hydrateDossierEnvelopes(
       .where('status', '=', 'completed')
       .where('relationship_kind', 'in', ['termination', 'addendum'])
       .execute(),
+    parentIdsToCheck.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_sign.envelope')
+          .select([
+            'id',
+            'status',
+            'seal_status',
+            'source_kind',
+            'source_file_id',
+            'sealed_file_id',
+            'certificate_file_id',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', parentIdsToCheck)
+          .execute()
+      : Promise.resolve([]),
+    parentIdsToCheck.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_sign.envelope_document')
+          .select(['envelope_id', 'file_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', 'in', parentIdsToCheck)
+          .execute()
+      : Promise.resolve([]),
     nonConfidentialIds.length > 0
       ? ctx.trx
           .selectFrom('ludy_sign.envelope_deposit')
@@ -1113,6 +1155,18 @@ async function hydrateDossierEnvelopes(
   for (const k of activeKycChecks) {
     collectedIds.push(k.file_id);
   }
+  const parentDocsByEnv = new Map<string, string[]>();
+  for (const pd of parentDocs) {
+    const arr = parentDocsByEnv.get(pd.envelope_id) ?? [];
+    arr.push(pd.file_id);
+    parentDocsByEnv.set(pd.envelope_id, arr);
+    collectedIds.push(pd.file_id);
+  }
+  for (const parent of parentEnvelopes) {
+    if (parent.source_file_id) collectedIds.push(parent.source_file_id);
+    if (parent.sealed_file_id) collectedIds.push(parent.sealed_file_id);
+    if (parent.certificate_file_id) collectedIds.push(parent.certificate_file_id);
+  }
 
   const uniqueIds = [...new Set(collectedIds.filter(Boolean))];
   const readableIds = uniqueIds.length > 0 ? await filterReadableSignFileIds(ctx.trx, uniqueIds) : new Set<string>();
@@ -1137,6 +1191,25 @@ async function hydrateDossierEnvelopes(
         .where('id', 'in', allowedList)
         .execute();
       ownedReadableIds = new Set(fileRows.map((f) => f.id));
+    }
+  }
+
+  const signedSealedParentIds = new Set<string>();
+  for (const parent of parentEnvelopes) {
+    if (isConfidentialSourceKind(parent.source_kind)) continue;
+    const isCompletedSealed =
+      parent.status === 'completed' &&
+      (parent.source_kind === 'external_archived' || parent.seal_status === 'sealed');
+    if (!isCompletedSealed) continue;
+    const pDocs = parentDocsByEnv.get(parent.id) ?? [];
+    const pCoreIds = [
+      ...(parent.sealed_file_id ? [parent.sealed_file_id] : []),
+      ...(parent.certificate_file_id ? [parent.certificate_file_id] : []),
+      ...(pDocs.length > 0 ? pDocs : parent.source_file_id ? [parent.source_file_id] : []),
+    ];
+    const hasMissingParentSource = pDocs.length === 0 && !parent.source_file_id;
+    if (!hasMissingParentSource && pCoreIds.every((id) => ownedReadableIds.has(id))) {
+      signedSealedParentIds.add(parent.id);
     }
   }
 
@@ -1219,6 +1292,9 @@ async function hydrateDossierEnvelopes(
       })),
       hasChildFollowup: followupParents.has(env.id),
       hasChildAcceptance: acceptanceParents.has(env.id),
+      hasSignedSealedParent: env.parent_envelope_id
+        ? signedSealedParentIds.has(env.parent_envelope_id)
+        : false,
       postSealState: postSeal
         ? {
             salesInvoiceDraftId: postSeal.sales_invoice_draft_id,
