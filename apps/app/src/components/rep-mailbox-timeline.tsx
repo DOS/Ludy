@@ -224,6 +224,15 @@ function MessageRow({
   );
 }
 
+/** Selects the active mailbox connection that matches the replied message, falling back to the first active connection. */
+export function resolveReplyConnectionId(
+  activeConnections: ReadonlyArray<{ id: string }>,
+  messageConnectionId: string | null,
+): string {
+  const matched = messageConnectionId ? activeConnections.find((c) => c.id === messageConnectionId) : undefined;
+  return (matched ?? activeConnections[0])?.id ?? '';
+}
+
 export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
   const t = useTranslations('repMailbox');
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -305,9 +314,8 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
   };
 
   const openReplyComposer = (message: RepMailboxMessageView) => {
-    const firstConn = data?.activeConnections[0];
     setReplyToMessageId(message.id);
-    setSelectedConnectionId(firstConn?.id ?? '');
+    setSelectedConnectionId(resolveReplyConnectionId(data?.activeConnections ?? [], message.connectionId));
     const recipient =
       message.direction === 'inbound'
         ? message.fromEmail
@@ -388,6 +396,7 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
                 value={selectedConnectionId || data.activeConnections[0]?.id || ''}
                 onChange={(e) => setSelectedConnectionId(e.target.value)}
                 className="w-full"
+                data-testid="rep-mailbox-reply-connection"
               >
                 {data.activeConnections.map((c) => (
                   <NativeSelectOption key={c.id} value={c.id}>

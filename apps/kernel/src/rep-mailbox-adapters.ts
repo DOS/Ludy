@@ -508,9 +508,10 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       orderedIds.push(id);
     };
 
-    let nextCursor = args.cursor;
-
     const historyCursorMatch = args.cursor ? /^(\d{1,32})(?::skip:(\d{1,6}))?$/.exec(args.cursor) : null;
+    // Treat any unrecognized cursor (e.g. a leftover sandbox cursor after switching to live Gmail) as null
+    // so Gmail performs a clean initial sync instead of silently returning zero messages forever.
+    let nextCursor: string | null = historyCursorMatch ? args.cursor : null;
     if (historyCursorMatch) {
       const startHistoryId = historyCursorMatch[1]!;
       const initialSkip = historyCursorMatch[2] ? Number.parseInt(historyCursorMatch[2], 10) : 0;
@@ -785,7 +786,14 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       this.requestFn,
       this.egressOverrides,
     );
-    if (res.status < 200 || res.status >= 300 || !res.data?.id) {
+    if (res.status >= 500 || (res.status >= 200 && res.status < 300 && !res.data?.id)) {
+      throw new DomainError(
+        'MAILBOX_SEND_UNKNOWN',
+        502,
+        `Gmail send returned ambiguous status (HTTP ${res.status}); check Sent folder before resending`,
+      );
+    }
+    if (res.status < 200 || res.status >= 300) {
       throw new DomainError('MAILBOX_SEND_FAILED', res.status === 401 ? 401 : 502, `Gmail send failed (HTTP ${res.status})`);
     }
     return {
@@ -1350,6 +1358,13 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       this.requestFn,
       this.egressOverrides,
     );
+    if (sendRes.status >= 500) {
+      throw new DomainError(
+        'MAILBOX_SEND_UNKNOWN',
+        502,
+        `Microsoft Graph draft send returned ambiguous status (HTTP ${sendRes.status}); check Sent folder before resending`,
+      );
+    }
     if (sendRes.status < 200 || sendRes.status >= 300) {
       throw new DomainError(
         'MAILBOX_SEND_FAILED',

@@ -293,12 +293,12 @@ export async function runRepMailboxSyncJob(
           replyToProviderMessageId: claimedMsg.replyToProviderMessageId,
         });
       } catch (error) {
-        // Definite provider HTTP rejection (DomainError) reports the rejection directly; ambiguous transport/timeout
-        // errors (where the provider may already have accepted the email) warn the rep to check Sent before resending.
-        const isDefiniteRejection = error instanceof DomainError;
+        // Definite provider 4xx rejection reports the error directly; ambiguous transport, timeout, 5xx, or
+        // unparseable 2xx outcomes (MAILBOX_SEND_UNKNOWN) warn the rep to check Sent before resending.
+        const isDefiniteRejection = error instanceof DomainError && error.code !== 'MAILBOX_SEND_UNKNOWN';
         const reason = isDefiniteRejection
           ? error.message.slice(0, 480)
-          : 'Delivery status unknown after network or timeout error; check Sent folder before resending';
+          : 'Delivery status unknown after network, timeout, or server error; check Sent folder before resending';
         await deps.runtime.execute(
           'crm.rep_mailbox.reply_mark',
           { messageId: reply.id, deliveryStatus: 'send_failed', sendError: reason },
@@ -352,6 +352,7 @@ export async function runRepMailboxSyncJob(
       'crm.rep_mailbox.ingest_batch',
       {
         connectionId: connection.id,
+        expectedConnectedAt: connection.connectedAt,
         nextSyncCursor: delta.nextCursor,
         messages: delta.messages,
       },

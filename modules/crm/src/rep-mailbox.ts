@@ -586,6 +586,7 @@ async function loadInternalFenceSets(
       .selectFrom('ludy_crm.rep_mailbox_connection')
       .select('mailbox_email')
       .where('org_id', '=', ctx.orgId)
+      .where('sandbox_mode', '=', false)
       .execute(),
     ctx.trx
       .selectFrom('ludy_kernel.member_invite')
@@ -1086,6 +1087,7 @@ export const repMailboxIngestBatch = defineCommand({
   name: 'crm.rep_mailbox.ingest_batch',
   input: z.strictObject({
     connectionId: zId,
+    expectedConnectedAt: z.iso.datetime().optional(),
     nextSyncCursor: z.string().max(4096).nullable().optional(),
     messages: z.array(zIncomingMailboxMessage).max(100),
   }),
@@ -1094,14 +1096,28 @@ export const repMailboxIngestBatch = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     requireSystem(ctx);
-    const conn = await ctx.trx
-      .selectFrom('ludy_crm.rep_mailbox_connection')
-      .select(['id', 'member_id', 'mailbox_email', 'excluded_domains', 'default_visibility', 'status'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.connectionId)
-      .executeTakeFirst();
+    const { rows: connRows } = await sql<{
+      id: string;
+      member_id: string;
+      mailbox_email: string;
+      excluded_domains: unknown;
+      default_visibility: string;
+      status: string;
+      connected_at: Date | string;
+    }>`
+      SELECT id, member_id, mailbox_email, excluded_domains, default_visibility, status, connected_at
+        FROM ludy_crm.rep_mailbox_connection
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${input.connectionId}::uuid
+       FOR UPDATE`.execute(ctx.trx);
+    const conn = connRows[0];
 
-    if (!conn || conn.status !== 'active') {
+    // Skip stale sync batches when the connection is no longer active or was reconnected since the job started.
+    if (
+      !conn ||
+      conn.status !== 'active' ||
+      (input.expectedConnectedAt !== undefined && isoOf(conn.connected_at) !== input.expectedConnectedAt)
+    ) {
       return { ingested: 0, dropped: input.messages.length, queuedExtract: 0 };
     }
 

@@ -868,6 +868,84 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
         ?.visibility,
     ).toBe('private_to_rep');
 
+    // Stale expectedConnectedAt in ingest_batch is skipped without overwriting sync_cursor.
+    const staleIngest = await worker.execute<{ ingested: number; dropped: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        expectedConnectedAt: '2020-01-01T00:00:00.000Z',
+        nextSyncCursor: 'sandbox:v1:stale-overwrite',
+        messages: [
+          {
+            providerMessageId: 'msg-should-skip-stale',
+            threadId: 'th-stale',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.keeper'),
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Stale job',
+            bodyHtml: null,
+            bodyText: 'Must not ingest',
+            sentAt: '2026-12-26T09:16:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(staleIngest.ingested).toBe(0);
+    const cursorRow = await adminPool.query<{ sync_cursor: string | null }>(
+      'SELECT sync_cursor FROM ludy_crm.rep_mailbox_connection WHERE org_id = $1 AND id = $2',
+      [orgId, mergeConn.id],
+    );
+    expect(cursorRow.rows[0]?.sync_cursor).toBe('merge-c4');
+
+    // Sandbox connection on a custom customer domain must NOT poison loadInternalFenceSets for the org.
+    const { partyId: customDomainContactId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Chị Trang Customer', email: 'trang@partner-client.example' },
+      { actor: asUser(owner), orgId },
+    );
+    await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: 'spoof@partner-client.example',
+        displayName: 'Sandbox Spoof',
+        scopes: ['sandbox'],
+        expiresAt: null,
+        sandboxMode: true,
+        credential: null,
+      },
+      { actor: asUser(repB), orgId },
+    );
+    const afterSandboxDomainIngest = await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c5',
+        messages: [
+          {
+            providerMessageId: 'msg-custom-domain-still-ingests',
+            threadId: 'th-custom-domain',
+            direction: 'inbound',
+            fromEmail: 'trang@partner-client.example',
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Quote request',
+            bodyHtml: null,
+            bodyText: 'Sandbox mailbox on partner-client.example must not block real customer mail',
+            sentAt: '2026-12-26T09:18:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(afterSandboxDomainIngest.ingested).toBe(1);
+    const trangTimeline = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: customDomainContactId },
+      { actor: asUser(repA), orgId },
+    );
+    expect(trangTimeline.messages.some((m) => m.providerMessageId === 'msg-custom-domain-still-ingests')).toBe(true);
+
     // 1. Stale 'sending' reply (>15 min) is recovered to 'send_failed' without auto-resending via rep_mailbox_fail_stale_sending.
     const stuckReply = await api.execute<RepMailboxMessageView>(
       'crm.rep_mailbox.reply_send',

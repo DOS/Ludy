@@ -1095,5 +1095,137 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(batch2.messages).toHaveLength(10);
     expect(batch2.messages[0]?.providerMessageId).toBe('gm-bulk-50');
     expect(batch2.nextCursor).toBe('999');
+
+    // 6. Gmail treats unrecognized cursor (e.g. leftover sandbox:v1:1) as null and runs clean initial sync.
+    const gmailResetCalls: string[] = [];
+    const gmailReset = new GmailMailboxAdapter({
+      clientId: 'g-cid',
+      clientSecret: 'g-secret',
+      requestFn: async (url) => {
+        gmailResetCalls.push(url);
+        if (url.includes('/profile')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ historyId: '12345' })),
+            truncated: false,
+          };
+        }
+        if (url.includes('/messages?')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ messages: [] })),
+            truncated: false,
+          };
+        }
+        return {
+          url,
+          status: 404,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from('{}'),
+          truncated: false,
+        };
+      },
+    });
+    const resetDelta = await gmailReset.syncDelta({
+      accessToken: 't',
+      mailboxEmail: 'rep@sales.example',
+      cursor: 'sandbox:v1:1',
+    });
+    expect(resetDelta.nextCursor).toBe('12345');
+    expect(gmailResetCalls.some((u) => u.includes('/profile'))).toBe(true);
+    expect(gmailResetCalls.some((u) => u.includes('/messages?'))).toBe(true);
+
+    // 7. Ambiguous final-send outcomes (5xx or Gmail 2xx without id) throw MAILBOX_SEND_UNKNOWN so sync warns rep to check Sent.
+    const gmail500 = new GmailMailboxAdapter({
+      clientId: 'g-cid',
+      clientSecret: 'g-secret',
+      requestFn: async (url) => ({
+        url,
+        status: 503,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from('{}'),
+        truncated: false,
+      }),
+    });
+    await expect(
+      gmail500.sendReply({
+        accessToken: 't',
+        fromEmail: 'rep@sales.example',
+        toEmail: 'buyer@client.example',
+        subject: 'Hi',
+        bodyText: 'Body',
+        threadId: 'ludy-thread-1',
+        replyToProviderMessageId: null,
+      }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_UNKNOWN' });
+
+    const gmail200NoId = new GmailMailboxAdapter({
+      clientId: 'g-cid',
+      clientSecret: 'g-secret',
+      requestFn: async (url) => ({
+        url,
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from('not-json'),
+        truncated: false,
+      }),
+    });
+    await expect(
+      gmail200NoId.sendReply({
+        accessToken: 't',
+        fromEmail: 'rep@sales.example',
+        toEmail: 'buyer@client.example',
+        subject: 'Hi',
+        bodyText: 'Body',
+        threadId: 'ludy-thread-1',
+        replyToProviderMessageId: null,
+      }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_UNKNOWN' });
+
+    const outlook500Send = new OutlookMailboxAdapter({
+      clientId: 'ms-cid',
+      clientSecret: 'ms-secret',
+      tenant: 'common',
+      requestFn: async (url) => {
+        if (url.endsWith('/send')) {
+          return {
+            url,
+            status: 502,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from('{}'),
+            truncated: false,
+          };
+        }
+        return {
+          url,
+          status: 201,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ id: 'draft-500', conversationId: 'conv-500' })),
+          truncated: false,
+        };
+      },
+    });
+    await expect(
+      outlook500Send.sendReply({
+        accessToken: 't',
+        fromEmail: 'rep@sales.example',
+        toEmail: 'buyer@client.example',
+        subject: 'Hi',
+        bodyText: 'Body',
+        threadId: 'ludy-thread-1',
+        replyToProviderMessageId: null,
+      }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_UNKNOWN' });
   });
 });
