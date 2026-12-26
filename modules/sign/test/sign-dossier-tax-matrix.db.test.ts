@@ -872,7 +872,7 @@ suite('eSign Wave 55A tax audit matrix on PostgreSQL 17 (#13134)', () => {
         cert.storageKey,
         cert.generation,
         cert.sha256,
-        `CS-${created.envelopeId.slice(0, 8).toUpperCase()}`,
+        `CS-${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`,
       ],
     );
     return created.envelopeId;
