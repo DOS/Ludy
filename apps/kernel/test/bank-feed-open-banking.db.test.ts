@@ -58,8 +58,10 @@ suite('Global Open Banking connect flows (#12947)', () => {
   const dbName = `ludy_test_open_banking_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let app: ReturnType<typeof createHttpApp>;
   let runtime: Runtime;
+  let workerRuntime: Runtime;
   let vault: CredentialVault;
   let hostedProviders: ReturnType<typeof bankFeedHostedProviders>;
   let lastGocardlessRef = '';
@@ -67,7 +69,7 @@ suite('Global Open Banking connect flows (#12947)', () => {
   let wiseStatementStatus = 200;
   let wiseFailBalanceId: string | null = null;
   let wiseConnectionId = '';
-  const stripeAccountId = 'acct_test_global_1';
+  const stripeAccountId = 'acct_1TestGlobal01';
 
   const owner: Account = { subject: randomUUID(), email: 'owner@open-banking.test', session: randomUUID(), userId: '' };
   const member: Account = { subject: randomUUID(), email: 'member@open-banking.test', session: randomUUID(), userId: '' };
@@ -189,11 +191,17 @@ suite('Global Open Banking connect flows (#12947)', () => {
     appUrlObj.password = 'test-app-pw';
     pool = createPool({ connectionString: appUrlObj.toString(), max: 4 });
     const db = createDb(pool);
+    const workerUrlObj = new URL(adminUrl);
+    workerUrlObj.username = 'ludy_worker';
+    workerUrlObj.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerUrlObj.toString(), max: 4 });
+    const workerDb = createDb(workerPool);
     const registered = {
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     };
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' as const }).register(registered);
+    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' as const }).register(registered);
     const config = loadConfig({
       DATABASE_URL: appUrlObj.toString(),
       AUTH_JWT_SECRET: SECRET,
@@ -253,6 +261,7 @@ suite('Global Open Banking connect flows (#12947)', () => {
   }, 120_000);
 
   afterAll(async () => {
+    await workerPool?.end();
     await pool?.end();
     if (ADMIN) {
       const root = new pg.Client({ connectionString: ADMIN });
@@ -316,7 +325,7 @@ suite('Global Open Banking connect flows (#12947)', () => {
     expect(connectionId).not.toBe('');
 
     // Initial sync records listed accounts with their ISO 4217 currencies.
-    await runBankFeedSync({ runtime, broker: vault, providers: hostedProviders }, { orgId, connectionId });
+    await runBankFeedSync({ runtime: workerRuntime, broker: vault, providers: hostedProviders }, { orgId, connectionId });
     const listedRes = await rpc('bankFeeds/listed', owner, { connectionId });
     expect(listedRes.status).toBe(200);
     const listed = listedRes.body as unknown as Array<{ externalAccountId: string; currency: string | null }>;
@@ -352,7 +361,7 @@ suite('Global Open Banking connect flows (#12947)', () => {
     // When the first balance fails with 403/upstream, the second balance must still sync and store its lines.
     wiseFailBalanceId = '2002';
     try {
-      await expect(runBankFeedSync({ runtime, broker: vault, providers: hostedProviders }, { orgId, connectionId })).rejects.toThrow();
+      await expect(runBankFeedSync({ runtime: workerRuntime, broker: vault, providers: hostedProviders }, { orgId, connectionId })).rejects.toThrow();
     } finally {
       wiseFailBalanceId = null;
     }

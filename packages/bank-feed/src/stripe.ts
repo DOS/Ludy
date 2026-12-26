@@ -43,7 +43,7 @@ export interface StripeOptions {
 
 const fail = (kind: BankFeedErrorKind, message: string) => new StripeError(kind, message);
 
-const STRIPE_ACCOUNT_ID = /^acct_[A-Za-z0-9]{1,64}$/;
+const STRIPE_ACCOUNT_ID = /^acct_[A-Za-z0-9_]{1,64}$/;
 
 // The sealed secret of a connection: {"apiToken": "rk_...", "accountId"?: "acct_..."}. A malformed one, or a key that is not a restricted one, is refused without echoing it.
 export function parseStripeSecret(secret: string): { apiToken: string; accountId?: string } {
