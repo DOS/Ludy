@@ -628,19 +628,53 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
     subject: string;
     bodyText: string;
     threadId: string;
+    replyToProviderMessageId?: string | null;
   }): Promise<RepMailboxSendResult> {
     const safeFrom = sanitizeHeaderValue(args.fromEmail);
     const safeTo = sanitizeHeaderValue(args.toEmail);
     const safeSubject = sanitizeHeaderValue(args.subject);
-    const rfc2822 = [
+
+    // Best-effort lookup of parent RFC 2822 Message-ID / References so external clients thread replies properly.
+    let inReplyTo: string | null = null;
+    let references: string | null = null;
+    if (args.replyToProviderMessageId && !args.replyToProviderMessageId.startsWith('pending:')) {
+      try {
+        const metaRes = await providerJsonRequest<{
+          payload?: { headers?: Array<{ name?: string; value?: string }> };
+        }>(
+          'gmail',
+          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(args.replyToProviderMessageId)}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References`,
+          { method: 'GET', headers: { authorization: `Bearer ${args.accessToken}` } },
+          this.requestFn,
+          this.egressOverrides,
+        );
+        if (metaRes.status === 200 && metaRes.data?.payload?.headers) {
+          const hdr = (name: string) =>
+            metaRes.data?.payload?.headers?.find((h) => h.name?.toLowerCase() === name)?.value ?? '';
+          const parentMsgId = sanitizeHeaderValue(hdr('message-id')).slice(0, 512);
+          const parentRefs = sanitizeHeaderValue(hdr('references')).slice(0, 1500);
+          if (parentMsgId) {
+            inReplyTo = parentMsgId;
+            references = parentRefs ? `${parentRefs} ${parentMsgId}` : parentMsgId;
+          }
+        }
+      } catch {
+        // Non-fatal: still send the reply with Gmail threadId if parent metadata is unavailable.
+      }
+    }
+
+    const rfc2822Lines = [
       `From: ${safeFrom}`,
       `To: ${safeTo}`,
       `Subject: =?UTF-8?B?${Buffer.from(safeSubject, 'utf8').toString('base64')}?=`,
+      ...(inReplyTo ? [`In-Reply-To: ${inReplyTo}`] : []),
+      ...(references ? [`References: ${references}`] : []),
       'MIME-Version: 1.0',
       'Content-Type: text/plain; charset="UTF-8"',
       '',
       args.bodyText,
-    ].join('\r\n');
+    ];
+    const rfc2822 = rfc2822Lines.join('\r\n');
     const raw = Buffer.from(rfc2822, 'utf8').toString('base64url');
     const payload: Record<string, string> = { raw };
     if (args.threadId && !args.threadId.startsWith('ludy-thread-')) {
@@ -822,13 +856,35 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
   }): Promise<RepMailboxSyncResult> {
     // First sync (no cursor): fetch the 25 newest messages (desc) so the rep immediately sees current
     // customer threads without burning days/AI budget walking years of historical mail.
-    // Incremental sync (ISO cursor): query lastModifiedDateTime ge <cursor> ordered asc and follow
-    // @odata.nextLink across up to 4 pages (capped at 50 messages) so tied timestamps are never dropped;
-    // ON CONFLICT DO NOTHING deduplicates boundary rows safely.
+    // Incremental sync (ISO cursor or validated @odata.nextLink continuation cursor): query
+    // lastModifiedDateTime ge <cursor> ordered asc and follow @odata.nextLink across up to 2 pages
+    // (capped at MAX_SYNC_MESSAGES = 50). If Graph returns another @odata.nextLink when capped, persist
+    // that validated URL as nextCursor so the next sync continues seamlessly even across >50 tied timestamps.
+    let resumeLinkCursor: string | null = null;
+    if (args.cursor && args.cursor.length <= 4096 && args.cursor.startsWith('https://graph.microsoft.com/v1.0/me/messages')) {
+      try {
+        resumeLinkCursor = assertAllowedMailboxUrl('outlook', args.cursor).toString();
+      } catch {
+        resumeLinkCursor = null;
+      }
+    }
     const isoCursor =
-      args.cursor && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(args.cursor) && !Number.isNaN(Date.parse(args.cursor))
+      !resumeLinkCursor &&
+      args.cursor &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(args.cursor) &&
+      !Number.isNaN(Date.parse(args.cursor))
         ? args.cursor
         : null;
+    const isIncremental = Boolean(isoCursor || resumeLinkCursor);
+
+    // Fallback ISO timestamp extracted from a resumeLinkCursor's $filter if the final continuation page is empty.
+    let resumeFallbackIso: string | null = null;
+    if (resumeLinkCursor) {
+      const m = /lastModifiedDateTime\s+ge\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)/.exec(
+        new URL(resumeLinkCursor).searchParams.get('$filter') ?? '',
+      );
+      if (m?.[1] && !Number.isNaN(Date.parse(m[1]))) resumeFallbackIso = m[1];
+    }
 
     type GraphMessageItem = {
       id?: string;
@@ -864,6 +920,18 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       return `https://graph.microsoft.com/v1.0/me/messages?${params.toString()}`;
     };
 
+    const rewriteUrlForRetry = (rawUrl: string, top: number, includeBody: boolean): string => {
+      const parsed = new URL(rawUrl);
+      parsed.searchParams.set('$top', String(top));
+      parsed.searchParams.set(
+        '$select',
+        includeBody
+          ? 'id,conversationId,isDraft,from,toRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime'
+          : 'id,conversationId,isDraft,from,toRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime',
+      );
+      return parsed.toString();
+    };
+
     const fetchPage = async (url: string, fallbackTop?: number): Promise<GraphMessagesBody> => {
       const reqHeaders = {
         authorization: `Bearer ${args.accessToken}`,
@@ -880,12 +948,12 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
         );
       } catch (error) {
         if (!isEgressSizeLimitError(error)) throw error;
-        // One oversized Outlook page (> 1.5 MB) must never stall the cursor: retry with a smaller $top,
-        // and if still too large, drop `body` from $select and rely on `bodyPreview`.
+        // One oversized Outlook page (> 1.5 MB) must never stall the cursor: retry with a smaller $top
+        // (preserving any $skiptoken on @odata.nextLink), and if still too large drop `body` from $select.
         try {
           res = await providerJsonRequest<GraphMessagesBody>(
             'outlook',
-            buildQueryUrl(fallbackTop ?? 5, true),
+            rewriteUrlForRetry(url, fallbackTop ?? 5, true),
             { method: 'GET', headers: reqHeaders },
             this.requestFn,
             this.egressOverrides,
@@ -894,7 +962,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
           if (!isEgressSizeLimitError(retryErr)) throw retryErr;
           res = await providerJsonRequest<GraphMessagesBody>(
             'outlook',
-            buildQueryUrl(fallbackTop ?? 5, false),
+            rewriteUrlForRetry(url, fallbackTop ?? 5, false),
             { method: 'GET', headers: reqHeaders },
             this.requestFn,
             this.egressOverrides,
@@ -909,30 +977,55 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     };
 
     const collected: GraphMessageItem[] = [];
-    const maxPages = isoCursor ? 4 : 1;
-    let pageUrl: string | null = buildQueryUrl(25, true);
+    const maxPages = isIncremental ? 4 : 1;
+    let pageUrl: string | null = resumeLinkCursor ?? buildQueryUrl(25, true);
+    let continuationLink: string | null = null;
+
     for (let page = 0; page < maxPages && pageUrl && collected.length < MAX_SYNC_MESSAGES; page += 1) {
       const data = await fetchPage(pageUrl, 5);
-      for (const item of data.value ?? []) {
+      const items = data.value ?? [];
+      let consumedAll = true;
+      for (const item of items) {
+        if (collected.length >= MAX_SYNC_MESSAGES) {
+          consumedAll = false;
+          break;
+        }
         collected.push(item);
-        if (collected.length >= MAX_SYNC_MESSAGES) break;
       }
-      if (!isoCursor || collected.length >= MAX_SYNC_MESSAGES) break;
-      const rawNext = data['@odata.nextLink'];
-      if (!rawNext) {
+      if (!isIncremental) {
         pageUrl = null;
         break;
       }
-      try {
-        pageUrl = assertAllowedMailboxUrl('outlook', rawNext).toString();
-      } catch {
-        pageUrl = null;
+      const rawNext = data['@odata.nextLink'];
+      let validatedNext: string | null = null;
+      if (rawNext && rawNext.length <= 4096) {
+        try {
+          validatedNext = assertAllowedMailboxUrl('outlook', rawNext).toString();
+        } catch {
+          validatedNext = null;
+        }
       }
+      if (!validatedNext) {
+        pageUrl = null;
+        break;
+      }
+      if (!consumedAll) {
+        // Stay on the current pageUrl if a single page unexpectedly exceeded MAX_SYNC_MESSAGES.
+        continuationLink = pageUrl.length <= 4096 ? pageUrl : null;
+        pageUrl = null;
+        break;
+      }
+      if (collected.length >= MAX_SYNC_MESSAGES || page + 1 >= maxPages) {
+        continuationLink = validatedNext;
+        pageUrl = null;
+        break;
+      }
+      pageUrl = validatedNext;
     }
 
     const ownEmail = args.mailboxEmail.trim().toLowerCase();
     const out: RepMailboxNormalizedMessage[] = [];
-    let latestCursor = isoCursor;
+    let latestCursor = isoCursor ?? resumeFallbackIso;
     for (const m of collected) {
       const modRaw = m.lastModifiedDateTime ?? m.sentDateTime ?? m.receivedDateTime;
       if (modRaw && !Number.isNaN(Date.parse(modRaw))) {
@@ -969,7 +1062,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       });
     }
 
-    return { messages: out, nextCursor: latestCursor };
+    return { messages: out, nextCursor: continuationLink ?? latestCursor };
   }
 
   async sendReply(args: {

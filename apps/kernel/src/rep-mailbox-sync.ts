@@ -23,6 +23,7 @@ import {
 
 const SYSTEM: Actor = { type: 'system' };
 const REFRESH_MARGIN_MS = 5 * 60_000;
+const PENDING_REPLY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export interface RepMailboxSyncJob {
   orgId: string;
@@ -56,6 +57,7 @@ interface WorkerContextResult {
     toEmails: string[];
     subject: string;
     bodyText: string;
+    createdAt: string;
   }>;
   sampleContacts: Array<{ name: string; email: string }>;
 }
@@ -213,6 +215,21 @@ export async function runRepMailboxSyncJob(
         { actor: SYSTEM, orgId: job.orgId },
       );
       if (!claim.claimed) continue;
+
+      // Never fire stale queued replies days later after an outage or long pause; fail cleanly so rep can confirm & retry.
+      const queuedAtMs = Date.parse(reply.createdAt);
+      if (!Number.isNaN(queuedAtMs) && Date.now() - queuedAtMs > PENDING_REPLY_MAX_AGE_MS) {
+        await deps.runtime.execute(
+          'crm.rep_mailbox.reply_mark',
+          {
+            messageId: reply.id,
+            deliveryStatus: 'send_failed',
+            sendError: 'Reply expired after 24 hours without delivery; please resend manually',
+          },
+          { actor: SYSTEM, orgId: job.orgId },
+        );
+        continue;
+      }
 
       const toEmail = reply.toEmails[0];
       if (!toEmail) {
@@ -397,23 +414,33 @@ export async function syncDueRepMailboxes(deps: {
   let synced = 0;
   let disconnected = 0;
   let failed = 0;
-  // rep_mailbox_sync_due orders disconnecting first, then last_synced_at ASC NULLS FIRST,
-  // so every synced connection advances to the back of the queue with zero starvation beyond 200 mailboxes.
-  const { rows: dueRows } = await sql<{ org_id: string; connection_id: string }>`
-    SELECT org_id, connection_id
-      FROM ludy_crm.rep_mailbox_sync_due(NULL::uuid, NULL::uuid, 200)`.execute(deps.workerDb);
-  for (const row of dueRows) {
-    try {
-      const res = await runRepMailboxSyncJob(
-        { runtime: deps.runtime, broker: deps.broker, ...(deps.adapters ? { adapters: deps.adapters } : {}) },
-        { orgId: row.org_id, connectionId: row.connection_id },
-        { skipOutboundReplies: true },
-      );
-      if (res.disconnected) disconnected += 1;
-      else if (res.synced) synced += 1;
-    } catch {
-      failed += 1;
+  let afterOrg: string | null = null;
+  let afterId: string | null = null;
+  const PAGE_SIZE = 50;
+  const MAX_PAGES = 20;
+
+  // Keyset-paginate by (org_id, id) so failing or adapter-less connections never starve healthy mailboxes.
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const { rows: dueRows } = await sql<{ org_id: string; connection_id: string }>`
+      SELECT org_id, connection_id
+        FROM ludy_crm.rep_mailbox_sync_due(${afterOrg}::uuid, ${afterId}::uuid, ${PAGE_SIZE})`.execute(deps.workerDb);
+    if (dueRows.length === 0) break;
+    for (const row of dueRows) {
+      try {
+        const res = await runRepMailboxSyncJob(
+          { runtime: deps.runtime, broker: deps.broker, ...(deps.adapters ? { adapters: deps.adapters } : {}) },
+          { orgId: row.org_id, connectionId: row.connection_id },
+        );
+        if (res.disconnected) disconnected += 1;
+        else if (res.synced) synced += 1;
+      } catch {
+        failed += 1;
+      }
     }
+    const last = dueRows.at(-1);
+    if (!last || dueRows.length < PAGE_SIZE) break;
+    afterOrg = last.org_id;
+    afterId = last.connection_id;
   }
   return { orphansDropped, synced, disconnected, failed };
 }

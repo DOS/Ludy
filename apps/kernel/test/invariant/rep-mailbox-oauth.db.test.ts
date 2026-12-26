@@ -22,6 +22,7 @@ import { migrate } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { CredentialVault, DomainError, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { resealCredentials } from '../../src/credential-reseal.ts';
 import { contextToken } from './fixtures/context-token.ts';
 import {
   createDbClient,
@@ -55,7 +56,9 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
   let api: Runtime;
   let worker: Runtime;
   let appDb: Db;
-  const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
+  let workerDb: Db;
+  const key1 = parseVaultKey(randomBytes(32).toString('base64'));
+  const vault = new CredentialVault([key1]);
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const system = { type: 'system' as const, component: 'rep-mailbox-inv-test' };
 
@@ -165,7 +168,8 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
     };
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
-    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(defs);
+    workerDb = createDb(workerPool);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(defs);
   });
 
   afterAll(async () => {
@@ -200,6 +204,10 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
              'ludy_crm.rep_mailbox_credential_put(uuid, text, bytea)',
              'ludy_crm.rep_mailbox_credential_drop(uuid)',
              'ludy_crm.rep_mailbox_credential_get(uuid)',
+             'ludy_crm.rep_mailbox_credential_key_counts()',
+             'ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea)',
+             'ludy_crm.rep_mailbox_credential_reseal_due(text, integer, timestamptz, uuid)',
+             'ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid)',
              'ludy_crm.rep_mailbox_sync_due(uuid, uuid, integer)',
              'ludy_crm.rep_mailbox_drop_orphans(integer)',
              'ludy_crm.rep_mailbox_on_party_erased()'
@@ -214,8 +222,12 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
       { fn: 'ludy_crm.rep_mailbox_credential_drop(uuid)', role: 'ludy_app' },
       { fn: 'ludy_crm.rep_mailbox_credential_drop(uuid)', role: 'ludy_worker' },
       { fn: 'ludy_crm.rep_mailbox_credential_get(uuid)', role: 'ludy_worker' },
+      { fn: 'ludy_crm.rep_mailbox_credential_key_counts()', role: 'ludy_worker' },
       { fn: 'ludy_crm.rep_mailbox_credential_put(uuid, text, bytea)', role: 'ludy_app' },
       { fn: 'ludy_crm.rep_mailbox_credential_put(uuid, text, bytea)', role: 'ludy_worker' },
+      { fn: 'ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea)', role: 'ludy_worker' },
+      { fn: 'ludy_crm.rep_mailbox_credential_reseal_due(text, integer, timestamptz, uuid)', role: 'ludy_worker' },
+      { fn: 'ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid)', role: 'ludy_worker' },
       { fn: 'ludy_crm.rep_mailbox_drop_orphans(integer)', role: 'ludy_worker' },
       { fn: 'ludy_crm.rep_mailbox_oauth_begin(text, text, text, integer)', role: 'ludy_app' },
       { fn: 'ludy_crm.rep_mailbox_oauth_consume(text, text)', role: 'ludy_app' },
@@ -625,5 +637,56 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
         [conn.id],
       ),
     ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
+  });
+
+  it('reseals rep_mailbox_credential under CREDENTIAL_KEY rotation and reports unopenable keys', async () => {
+    const { orgId, others } = await orgWith(['member']);
+    const rep = others[0]!;
+    const mailboxEmail = `rep-rotate-${randomUUID().slice(0, 6)}@sales.example`;
+    const sealed = vault.seal(SECRET, {
+      orgId,
+      provider: 'rep_mailbox_gmail',
+      externalAccountId: mailboxEmail,
+    });
+
+    const conn = await api.execute<{ id: string }>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail,
+        displayName: 'Rep Rotate Gmail',
+        scopes: ['openid', 'email'],
+        expiresAt: null,
+        sandboxMode: false,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      },
+      { actor: asUser(rep), orgId },
+    );
+
+    // Without previous key, resealCredentials reports key1 as unopenable active credential.
+    const key2 = parseVaultKey(randomBytes(32).toString('base64'));
+    const onlyKey2 = new CredentialVault([key2]);
+    const unopenableCheck = await resealCredentials({ runtime: worker, broker: onlyKey2, workerDb });
+    expect(unopenableCheck.unopenable.some((k) => k.keyId === key1.id && k.active >= 1)).toBe(true);
+
+    // With [key2, key1], resealCredentials rotates rep_mailbox_credential from key1 -> key2.
+    const rotated = new CredentialVault([key2, key1]);
+    const pass = await resealCredentials({ runtime: worker, broker: rotated, workerDb });
+    expect(pass.resealed).toBeGreaterThanOrEqual(1);
+    expect(pass.failed).toBe(0);
+    expect(pass.leftActive).toBe(0);
+
+    // Verify stored row now uses key2 and decrypts cleanly with onlyKey2.
+    const after = await worker.query<{ credential: { keyId: string; envelope: string } | null }>(
+      'crm.rep_mailbox.worker_context',
+      { connectionId: conn.id },
+      { actor: system, orgId },
+    );
+    expect(after.credential?.keyId).toBe(key2.id);
+    const plain = onlyKey2.open(
+      { keyId: after.credential!.keyId, envelope: Buffer.from(after.credential!.envelope, 'base64') },
+      { orgId, provider: 'rep_mailbox_gmail', externalAccountId: mailboxEmail },
+    );
+    expect(plain).toBe(SECRET);
   });
 });

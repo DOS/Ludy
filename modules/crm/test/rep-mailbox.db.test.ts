@@ -200,6 +200,19 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(updated.excludedDomains).toEqual(['blocked-partner.example', 'secret@blocked.example']);
     expect(updated.defaultVisibility).toBe('private_to_rep');
 
+    // Malformed exclusion entry (e.g. URL with scheme) is rejected with 422 instead of silently dropped.
+    await expect(
+      api.execute(
+        'crm.rep_mailbox.update_settings',
+        {
+          connectionId: conn.id,
+          excludedDomains: ['https://bank.vn'],
+          defaultVisibility: 'private_to_rep',
+        },
+        { actor: asUser(repA), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_EXCLUDED_ENTRY', status: 422 });
+
     // Also create a second contact on an excluded domain to prove excluded list drops even known contacts.
     await api.execute<{ partyId: string }>(
       'kernel.party.create',
@@ -522,8 +535,18 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(afterDealDelete.proposals.length).toBeGreaterThanOrEqual(2);
     expect(afterDealDelete.proposals.every((p) => p.dealId === null)).toBe(true);
 
-    // Re-create a sandbox connection to verify ludy_kernel.org_purge cleans up all 4 rep_mailbox tables.
-    await api.execute<RepMailboxConnectionView>(
+    // Merged duplicate contact keeps pre-merge email history on keeper timeline AND routes future mail to keeper.
+    const { partyId: keeperContactId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Minh Keeper', email: consumerEmail('minh.keeper') },
+      { actor: asUser(owner), orgId },
+    );
+    const { partyId: dupContactId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Anh Minh Dup', email: consumerEmail('minh.dup') },
+      { actor: asUser(owner), orgId },
+    );
+    const mergeConn = await api.execute<RepMailboxConnectionView>(
       'crm.rep_mailbox.connect',
       {
         provider: 'outlook',
@@ -535,6 +558,70 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
         credential: null,
       },
       { actor: asUser(repA), orgId },
+    );
+    // Ingest one email on the duplicate contact before merge.
+    const preMergeIngest = await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c1',
+        messages: [
+          {
+            providerMessageId: 'msg-pre-merge',
+            threadId: 'th-merge-1',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.dup'),
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Before merge',
+            bodyHtml: null,
+            bodyText: 'Pre-merge thread on duplicate record',
+            sentAt: '2026-12-26T09:00:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(preMergeIngest.ingested).toBe(1);
+
+    // Mark dupContactId as merged into keeperContactId.
+    await adminPool.query(
+      'UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2',
+      [orgId, dupContactId, keeperContactId],
+    );
+
+    // Ingest a new email addressed from the merged duplicate's email -> must resolve to keeperContactId.
+    const postMergeIngest = await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c2',
+        messages: [
+          {
+            providerMessageId: 'msg-post-merge',
+            threadId: 'th-merge-2',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.dup'),
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'After merge',
+            bodyHtml: null,
+            bodyText: 'Post-merge thread routed to keeper',
+            sentAt: '2026-12-26T09:05:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(postMergeIngest.ingested).toBe(1);
+
+    // Keeper contact timeline surfaces BOTH pre-merge (duplicate contact_id) and post-merge (keeper contact_id) emails.
+    const keeperTimeline = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(repA), orgId },
+    );
+    expect(keeperTimeline.messages.map((m) => m.providerMessageId)).toEqual(['msg-post-merge', 'msg-pre-merge']);
+    expect(keeperTimeline.messages.find((m) => m.providerMessageId === 'msg-post-merge')?.contactId).toBe(
+      keeperContactId,
     );
 
     await adminPool.query(

@@ -606,7 +606,7 @@ AS $$
         )
       )
     )
-  ORDER BY (c.status = 'disconnecting') DESC, c.last_synced_at ASC NULLS FIRST, c.org_id ASC, c.id ASC
+  ORDER BY c.org_id ASC, c.id ASC
   LIMIT LEAST(GREATEST(p_limit, 1), 1000)
 $$;
 
@@ -643,10 +643,191 @@ BEGIN
   RETURN v_count;
 END $$;
 
+-- Worker-only credential-reseal helpers for CREDENTIAL_KEY rotation (#776, #13111).
+-- Never granted to ludy_app or tenant roles; callable solely by ludy_worker inside worker reseal passes.
+-- migration-lint: cross-module #13111 rep_mailbox_credential_reseal_due joins ludy_kernel.tenant
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_credential_reseal_due(
+  p_key_id text,
+  p_limit integer,
+  p_after_sealed timestamptz,
+  p_after_id uuid
+)
+RETURNS TABLE (org_id uuid, connection_id uuid, key_id text, sealed_at timestamptz)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'REP_MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT k.org_id, k.id AS connection_id, k.key_id, k.sealed_at
+  FROM ludy_crm.rep_mailbox_credential k
+  JOIN ludy_crm.rep_mailbox_connection c
+    ON c.org_id = k.org_id
+   AND c.id = k.id
+   AND NOT c.sandbox_mode
+   AND c.status IN ('active', 'paused', 'disconnecting')
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = k.org_id
+   AND t.status IN ('active', 'offboarding')
+  WHERE k.key_id <> p_key_id
+    AND (p_after_sealed IS NULL OR (k.sealed_at, k.id) > (p_after_sealed, p_after_id))
+  ORDER BY k.sealed_at, k.id
+  LIMIT LEAST(GREATEST(p_limit, 1), 1000);
+END $$;
+
+-- migration-lint: cross-module #13111 rep_mailbox_credential_key_counts joins ludy_kernel.tenant
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_credential_key_counts()
+RETURNS TABLE (key_id text, active bigint, inactive bigint)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'REP_MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT k.key_id,
+    pg_catalog.count(*) FILTER (
+      WHERE c.id IS NOT NULL
+        AND NOT c.sandbox_mode
+        AND c.status IN ('active', 'paused', 'disconnecting')
+        AND t.status IN ('active', 'offboarding')
+    ),
+    pg_catalog.count(*) FILTER (
+      WHERE c.id IS NULL
+        OR c.sandbox_mode
+        OR c.status NOT IN ('active', 'paused', 'disconnecting')
+        OR t.status IS NULL
+        OR t.status NOT IN ('active', 'offboarding')
+    )
+  FROM ludy_crm.rep_mailbox_credential k
+  LEFT JOIN ludy_crm.rep_mailbox_connection c ON c.org_id = k.org_id AND c.id = k.id
+  LEFT JOIN ludy_kernel.tenant t ON t.org_id = k.org_id
+  GROUP BY k.key_id;
+END $$;
+
+-- migration-lint: cross-module #13111 rep_mailbox_credential_reseal_get joins ludy_kernel.tenant
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_credential_reseal_get(
+  p_org uuid,
+  p_connection_id uuid
+)
+RETURNS TABLE (connection_id uuid, provider text, mailbox_email text, key_id text, envelope bytea)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'REP_MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT k.id AS connection_id, c.provider, c.mailbox_email, k.key_id, k.envelope
+  FROM ludy_crm.rep_mailbox_credential k
+  JOIN ludy_crm.rep_mailbox_connection c
+    ON c.org_id = k.org_id
+   AND c.id = k.id
+   AND NOT c.sandbox_mode
+   AND c.status IN ('active', 'paused', 'disconnecting')
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = k.org_id
+   AND t.status IN ('active', 'offboarding')
+  WHERE k.org_id = p_org AND k.id = p_connection_id;
+END $$;
+
+-- migration-lint: cross-module #13111 rep_mailbox_credential_reseal checks ludy_kernel.tenant
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_credential_reseal(
+  p_org uuid,
+  p_connection_id uuid,
+  p_from_key_id text,
+  p_from_sha256 text,
+  p_key_id text,
+  p_envelope bytea
+)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_cred ludy_crm.rep_mailbox_credential%ROWTYPE;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'REP_MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO v_cred
+  FROM ludy_crm.rep_mailbox_credential k
+  WHERE k.org_id = p_org AND k.id = p_connection_id
+  FOR UPDATE;
+  IF NOT FOUND
+     OR v_cred.key_id IS DISTINCT FROM p_from_key_id
+     OR p_from_key_id = p_key_id
+     OR pg_catalog.encode(pg_catalog.sha256(v_cred.envelope), 'hex') IS DISTINCT FROM p_from_sha256
+     OR NOT EXISTS (
+       SELECT 1
+       FROM ludy_crm.rep_mailbox_connection c
+       JOIN ludy_kernel.tenant t ON t.org_id = c.org_id
+       WHERE c.org_id = p_org
+         AND c.id = p_connection_id
+         AND NOT c.sandbox_mode
+         AND c.status IN ('active', 'paused', 'disconnecting')
+         AND t.status IN ('active', 'offboarding')
+     ) THEN
+    RETURN false;
+  END IF;
+  UPDATE ludy_crm.rep_mailbox_credential k
+  SET key_id = p_key_id,
+      envelope = p_envelope,
+      sealed_at = pg_catalog.now()
+  WHERE k.org_id = p_org AND k.id = p_connection_id;
+  RETURN true;
+END $$;
+
+REVOKE ALL ON FUNCTION
+  ludy_crm.rep_mailbox_credential_reseal_due(text, integer, timestamptz, uuid),
+  ludy_crm.rep_mailbox_credential_key_counts(),
+  ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid),
+  ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea)
+FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
+       OR rolname IN ('anon', 'authenticated', 'supabase_etl_admin', 'supabase_read_only_user')
+  LOOP
+    EXECUTE pg_catalog.format(
+      'REVOKE ALL ON FUNCTION '
+      'ludy_crm.rep_mailbox_credential_reseal_due(text, integer, timestamptz, uuid), '
+      'ludy_crm.rep_mailbox_credential_key_counts(), '
+      'ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid), '
+      'ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea) FROM %I',
+      v_role
+    );
+  END LOOP;
+END $$;
+
+GRANT EXECUTE ON FUNCTION
+  ludy_crm.rep_mailbox_credential_reseal_due(text, integer, timestamptz, uuid),
+  ludy_crm.rep_mailbox_credential_key_counts(),
+  ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid),
+  ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea)
+TO ludy_worker;
+
 -- Synchronous PDPL erasure trigger: when a contact is erased (party.erased_at transitions NULL -> NOT NULL),
--- redact ALL synced mailbox messages and Dy proposals for that contact across every rep, including other reps'
--- private_to_rep rows, without exposing any private text to the owner/admin caller. Trigger-only (zero EXECUTE
--- grants to any application or worker role).
+-- redact ALL synced mailbox messages and Dy proposals for that contact (and any merged duplicates pointing to it)
+-- across every rep, including other reps' private_to_rep rows, without exposing any private text to the caller.
+-- Trigger-only (zero EXECUTE grants to any application or worker role).
+-- migration-lint: cross-module #13111 rep_mailbox_on_party_erased checks merged duplicate ids in ludy_kernel.party
 CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_on_party_erased()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -663,14 +844,26 @@ BEGIN
            body_text = '[đã xoá]',
            updated_at = pg_catalog.now()
      WHERE org_id = NEW.org_id
-       AND contact_id = NEW.id;
+       AND (
+         contact_id = NEW.id
+         OR contact_id IN (
+           SELECT p.id FROM ludy_kernel.party p
+            WHERE p.org_id = NEW.org_id AND p.duplicate_of = NEW.id
+         )
+       );
 
     UPDATE ludy_crm.rep_mailbox_proposal
        SET summary = '[đã xoá]',
            proposed_task_title = NULL,
            updated_at = pg_catalog.now()
      WHERE org_id = NEW.org_id
-       AND contact_id = NEW.id;
+       AND (
+         contact_id = NEW.id
+         OR contact_id IN (
+           SELECT p.id FROM ludy_kernel.party p
+            WHERE p.org_id = NEW.org_id AND p.duplicate_of = NEW.id
+         )
+       );
   END IF;
   RETURN NEW;
 END $$;

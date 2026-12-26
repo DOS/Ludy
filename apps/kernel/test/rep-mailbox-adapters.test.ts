@@ -523,4 +523,154 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(inc.messages[0]?.toEmails.every((e) => e.length <= 254)).toBe(true);
     expect(inc.messages[1]?.providerMessageId).toBe('ms-p2');
   });
+
+  it('persists Outlook @odata.nextLink continuation cursor across >50 tied timestamps and adds Gmail In-Reply-To/References headers', async () => {
+    // 1. Outlook >50 messages sharing the exact same lastModifiedDateTime advance cleanly across sync runs.
+    const makeBatch = (startIdx: number, count: number, modified: string) =>
+      Array.from({ length: count }, (_, i) => ({
+        id: `ms-tied-${startIdx + i}`,
+        conversationId: `ms-conv-${startIdx + i}`,
+        isDraft: false,
+        subject: `Tied ${startIdx + i}`,
+        lastModifiedDateTime: modified,
+        from: { emailAddress: { address: 'buyer@client.example' } },
+        toRecipients: [{ emailAddress: { address: 'rep@company.example' } }],
+        body: { contentType: 'text', content: `Item ${startIdx + i}` },
+      }));
+
+    const seenUrls: string[] = [];
+    const tiedReq: RepMailboxRequestFn = async (url) => {
+      seenUrls.push(url);
+      if (url.includes('$skiptoken=p2')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              value: makeBatch(25, 25, '2026-12-26T12:00:00.000Z'),
+              '@odata.nextLink':
+                'https://graph.microsoft.com/v1.0/me/messages?$top=25&$filter=lastModifiedDateTime+ge+2026-12-26T12:00:00.000Z&$skiptoken=p3',
+            }),
+          ),
+          truncated: false,
+        };
+      }
+      if (url.includes('$skiptoken=p3')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              value: makeBatch(50, 10, '2026-12-26T12:00:00.000Z'),
+            }),
+          ),
+          truncated: false,
+        };
+      }
+      return {
+        url,
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(
+          JSON.stringify({
+            value: makeBatch(0, 25, '2026-12-26T12:00:00.000Z'),
+            '@odata.nextLink':
+              'https://graph.microsoft.com/v1.0/me/messages?$top=25&$filter=lastModifiedDateTime+ge+2026-12-26T12:00:00.000Z&$skiptoken=p2',
+          }),
+        ),
+        truncated: false,
+      };
+    };
+
+    const outlook = new OutlookMailboxAdapter({
+      clientId: 'ms-cid',
+      clientSecret: 'ms-secret',
+      tenant: 'common',
+      requestFn: tiedReq,
+    });
+    const run1 = await outlook.syncDelta({
+      accessToken: 'ms-token',
+      mailboxEmail: 'rep@company.example',
+      cursor: '2026-12-26T12:00:00.000Z',
+    });
+    expect(run1.messages).toHaveLength(50);
+    expect(run1.nextCursor).toContain('$skiptoken=p3');
+
+    const run2 = await outlook.syncDelta({
+      accessToken: 'ms-token',
+      mailboxEmail: 'rep@company.example',
+      cursor: run1.nextCursor,
+    });
+    expect(run2.messages).toHaveLength(10);
+    expect(run2.messages[0]?.providerMessageId).toBe('ms-tied-50');
+    expect(run2.nextCursor).toBe('2026-12-26T12:00:00.000Z');
+    expect(seenUrls.some((u) => u.includes('$skiptoken=p3'))).toBe(true);
+
+    // 2. Gmail sendReply includes In-Reply-To and References headers when replyToProviderMessageId is provided.
+    let capturedRaw = '';
+    const gmailReq: RepMailboxRequestFn = async (url, req) => {
+      if (url.includes('/messages/gm-parent-1?format=metadata')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              payload: {
+                headers: [
+                  { name: 'Message-ID', value: '<parent-001@client.example>' },
+                  { name: 'References', value: '<root-000@client.example>' },
+                ],
+              },
+            }),
+          ),
+          truncated: false,
+        };
+      }
+      if (url.endsWith('/messages/send')) {
+        const bodyJson = JSON.parse(req.body?.toString('utf8') ?? '{}') as { raw?: string };
+        capturedRaw = bodyJson.raw ? Buffer.from(bodyJson.raw, 'base64url').toString('utf8') : '';
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ id: 'gm-reply-2', threadId: 'th-1' })),
+          truncated: false,
+        };
+      }
+      return {
+        url,
+        status: 404,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from('{}'),
+        truncated: false,
+      };
+    };
+
+    const gmail = new GmailMailboxAdapter({
+      clientId: 'gmail-cid',
+      clientSecret: 'gmail-secret',
+      requestFn: gmailReq,
+    });
+    const sent = await gmail.sendReply({
+      accessToken: 'ya29.test',
+      fromEmail: 'rep@sales.example',
+      toEmail: 'buyer@client.example',
+      subject: 'Re: Proposal',
+      bodyText: 'See attached details.',
+      threadId: 'th-1',
+      replyToProviderMessageId: 'gm-parent-1',
+    });
+    expect(sent.providerMessageId).toBe('gm-reply-2');
+    expect(capturedRaw).toContain('In-Reply-To: <parent-001@client.example>');
+    expect(capturedRaw).toContain('References: <root-000@client.example> <parent-001@client.example>');
+  });
 });

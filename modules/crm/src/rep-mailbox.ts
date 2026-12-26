@@ -57,6 +57,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
+import { resolveCanonicalPartyClusterIds, resolveCanonicalPartyClusters } from './party-cluster.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 export const REP_MAILBOX_OAUTH_ATTEMPT_SECONDS = 600;
@@ -305,12 +306,11 @@ export function sanitizeEmailHtmlToText(raw: string | null | undefined, maxChars
     }
     const tagName = lower.slice(nameStart, p);
 
-    // Find tag closing '>' linearly; if none exists, drop malformed '<' and continue linearly (zero O(n^2) rescan).
+    // Find tag closing '>' linearly; if none exists, no more '>' remain in the string so append the rest and finish in O(n).
     const gt = src.indexOf('>', p);
     if (gt === -1) {
-      parts.push(' ');
-      i = lt + 1;
-      continue;
+      parts.push(' ', src.slice(lt + 1));
+      break;
     }
 
     if (!isClosing && DANGEROUS_BLOCK_TAGS.has(tagName)) {
@@ -787,6 +787,16 @@ export const repMailboxUpdateSettings = defineCommand({
   access: EDITORS,
   handler: async (ctx, input): Promise<RepMailboxConnectionView> => {
     const userId = requireHumanUser(ctx);
+    for (const raw of input.excludedDomains) {
+      if (raw.trim() === '') continue;
+      if (!normalizeExcludedEntry(raw)) {
+        throw new DomainError(
+          'INVALID_EXCLUDED_ENTRY',
+          422,
+          `Mục loại trừ không hợp lệ (${plainLine(raw, 80)}). Hãy nhập tên miền (ví dụ: bank.vn) hoặc địa chỉ email đầy đủ.`,
+        );
+      }
+    }
     const normalizedExcluded = normalizeExcludedList(input.excludedDomains);
 
     const { rows } = await sql<ConnectionRow>`
@@ -841,6 +851,9 @@ export const repMailboxSetPaused = defineCommand({
     const conn = rows[0];
     if (!conn) {
       throw new DomainError('MAILBOX_STATE_INVALID', 409, 'Không thể tạm dừng hoặc kích hoạt lại kết nối hộp thư ở trạng thái hiện tại');
+    }
+    if (!input.paused) {
+      await ctx.emit(REP_MAILBOX_SYNC_REQUESTED_EVENT, { connectionId: conn.id });
     }
     ctx.audit({ connectionId: conn.id, status: nextStatus });
     return toConnectionView(conn);
@@ -1108,53 +1121,76 @@ export const repMailboxIngestBatch = defineCommand({
     const candidateEmails = [...candidateEmailSet];
     const contactEmailMap = new Map<string, { partyId: string; isPerson: boolean }>();
     const openDealByParty = new Map<string, string>();
+    const liveCanonicalIds = new Set<string>();
 
     if (candidateEmails.length > 0) {
+      // Match both canonical contacts and merged duplicate records (COALESCE(duplicate_of, id) resolves to the
+      // one-level canonical keeper enforced by party_duplicate_guard).
       const [partyRows, cpRows] = await Promise.all([
-        sql<{ id: string; kind: string; email: string | null }>`
-          SELECT id, kind, email
+        sql<{ canonical_id: string; kind: string; email: string | null }>`
+          SELECT COALESCE(duplicate_of, id) AS canonical_id, kind, email
             FROM ludy_kernel.party
            WHERE org_id = ${ctx.orgId}::uuid
              AND erased_at IS NULL
-             AND duplicate_of IS NULL
              AND email IS NOT NULL
              AND pg_catalog.lower(email) = ANY(${candidateEmails}::text[])`.execute(ctx.trx),
-        sql<{ party_id: string; kind: string; value_norm: string | null }>`
-          SELECT cp.party_id, p.kind, cp.value_norm
+        sql<{ canonical_id: string; kind: string; value_norm: string | null }>`
+          SELECT COALESCE(p.duplicate_of, p.id) AS canonical_id, p.kind, cp.value_norm
             FROM ludy_kernel.contact_point cp
             JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
            WHERE cp.org_id = ${ctx.orgId}::uuid
              AND cp.kind = 'email'
              AND cp.erased_at IS NULL
              AND cp.value_norm = ANY(${candidateEmails}::text[])
-             AND p.erased_at IS NULL
-             AND p.duplicate_of IS NULL`.execute(ctx.trx),
+             AND p.erased_at IS NULL`.execute(ctx.trx),
       ]);
 
-      const registerContact = (emailRaw: string | null, partyId: string, kind: string) => {
+      const registerContact = (emailRaw: string | null, canonicalId: string, kind: string) => {
         const norm = normalizeEmailAddress(emailRaw);
         if (!norm) return;
         const isPerson = kind === 'person';
         const existing = contactEmailMap.get(norm);
         if (!existing || (!existing.isPerson && isPerson)) {
-          contactEmailMap.set(norm, { partyId, isPerson });
+          contactEmailMap.set(norm, { partyId: canonicalId, isPerson });
         }
       };
-      for (const p of partyRows.rows) registerContact(p.email, p.id, p.kind);
-      for (const cp of cpRows.rows) registerContact(cp.value_norm, cp.party_id, cp.kind);
+      for (const p of partyRows.rows) registerContact(p.email, p.canonical_id, p.kind);
+      for (const cp of cpRows.rows) registerContact(cp.value_norm, cp.canonical_id, cp.kind);
 
-      const matchedPartyIds = [...new Set([...contactEmailMap.values()].map((v) => v.partyId))];
-      if (matchedPartyIds.length > 0) {
-        const openDealRows = await sql<{ party_id: string; deal_id: string }>`
-          SELECT DISTINCT ON (d.party_id) d.party_id, d.id AS deal_id
-            FROM ludy_crm.deal d
-            JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
-           WHERE d.org_id = ${ctx.orgId}::uuid
-             AND d.party_id = ANY(${matchedPartyIds}::uuid[])
-             AND d.closed_at IS NULL
-             AND s.kind = 'open'
-           ORDER BY d.party_id, d.updated_at DESC, d.id DESC`.execute(ctx.trx);
-        for (const r of openDealRows.rows) openDealByParty.set(r.party_id, r.deal_id);
+      const candidateCanonicalIds = [...new Set([...contactEmailMap.values()].map((v) => v.partyId))];
+      if (candidateCanonicalIds.length > 0) {
+        // Lock canonical contacts FOR SHARE in deterministic order so concurrent PDPL erasure serializes
+        // cleanly with message ingestion (erased contacts are skipped; post-commit erasure triggers redact).
+        const lockedCanonical = await sql<{ id: string }>`
+          SELECT id
+            FROM ludy_kernel.party
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND id = ANY(${candidateCanonicalIds}::uuid[])
+             AND erased_at IS NULL
+             AND duplicate_of IS NULL
+           ORDER BY id ASC
+           FOR SHARE`.execute(ctx.trx);
+        for (const r of lockedCanonical.rows) liveCanonicalIds.add(r.id);
+
+        const matchedPartyIds = [...liveCanonicalIds];
+        if (matchedPartyIds.length > 0) {
+          const cluster = await resolveCanonicalPartyClusters(ctx, matchedPartyIds);
+          const canonicalByMember = new Map(cluster.map((c) => [c.memberId, c.canonicalId]));
+          const allClusterIds = cluster.length > 0 ? cluster.map((c) => c.memberId) : matchedPartyIds;
+          const openDealRows = await sql<{ party_id: string; deal_id: string }>`
+            SELECT DISTINCT ON (d.party_id) d.party_id, d.id AS deal_id
+              FROM ludy_crm.deal d
+              JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+             WHERE d.org_id = ${ctx.orgId}::uuid
+               AND d.party_id = ANY(${allClusterIds}::uuid[])
+               AND d.closed_at IS NULL
+               AND s.kind = 'open'
+             ORDER BY d.party_id, d.updated_at DESC, d.id DESC`.execute(ctx.trx);
+          for (const r of openDealRows.rows) {
+            const canonical = canonicalByMember.get(r.party_id) ?? r.party_id;
+            if (!openDealByParty.has(canonical)) openDealByParty.set(canonical, r.deal_id);
+          }
+        }
       }
     }
 
@@ -1162,11 +1198,11 @@ export const repMailboxIngestBatch = defineCommand({
     let queuedExtract = 0;
 
     for (const { msg, fromEmail, toEmails, counterparties } of preparedMessages) {
-      // Contact-only ingestion: must match an existing non-erased CRM Contact.
+      // Contact-only ingestion: must match an existing non-erased canonical CRM Contact.
       let matchedContactId: string | null = null;
       for (const addr of counterparties) {
         const hit = contactEmailMap.get(addr);
-        if (hit) {
+        if (hit && liveCanonicalIds.has(hit.partyId)) {
           matchedContactId = hit.partyId;
           break;
         }
@@ -1277,15 +1313,30 @@ export const repMailboxReplySend = defineCommand({
       throw new DomainError('RECIPIENT_EXCLUDED', 422, 'Địa chỉ người nhận thuộc danh sách loại trừ hoặc tên miền nội bộ');
     }
 
-    const contact = await ctx.trx
-      .selectFrom('ludy_kernel.party')
-      .select(['id', 'erased_at', 'name'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.contactId)
-      .executeTakeFirst();
-    if (!contact || contact.erased_at !== null || contact.name === ERASED_PARTY_NAME) {
+    const { rows: contactRows } = await sql<{ id: string; duplicate_of: string | null; erased_at: Date | string | null; name: string }>`
+      SELECT id, duplicate_of, erased_at, name
+        FROM ludy_kernel.party
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${input.contactId}::uuid
+       FOR SHARE`.execute(ctx.trx);
+    const rawContact = contactRows[0];
+    if (!rawContact || rawContact.erased_at !== null || rawContact.name === ERASED_PARTY_NAME) {
       throw new DomainError('CONTACT_NOT_FOUND', 404, 'Không tìm thấy liên hệ CRM hợp lệ');
     }
+    const canonicalContactId = rawContact.duplicate_of ?? rawContact.id;
+    if (rawContact.duplicate_of) {
+      const { rows: keeperRows } = await sql<{ id: string; erased_at: Date | string | null; name: string }>`
+        SELECT id, erased_at, name
+          FROM ludy_kernel.party
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND id = ${canonicalContactId}::uuid
+         FOR SHARE`.execute(ctx.trx);
+      const keeper = keeperRows[0];
+      if (!keeper || keeper.erased_at !== null || keeper.name === ERASED_PARTY_NAME) {
+        throw new DomainError('CONTACT_NOT_FOUND', 404, 'Không tìm thấy liên hệ CRM hợp lệ');
+      }
+    }
+    const contact = { id: canonicalContactId };
 
     let dealId: string | null = input.dealId ?? null;
     if (dealId !== null) {
@@ -1301,13 +1352,20 @@ export const repMailboxReplySend = defineCommand({
     let threadId = `ludy-thread-${ctx.now.getTime()}`;
     let replyToProviderMessageId: string | null = null;
     if (input.replyToMessageId) {
-      const prev = await ctx.trx
-        .selectFrom('ludy_crm.rep_mailbox_message')
-        .select(['thread_id', 'deal_id', 'connection_id', 'provider_message_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.replyToMessageId)
-        .where('contact_id', '=', input.contactId)
-        .executeTakeFirst();
+      const clusterIds = await resolveCanonicalPartyClusterIds(ctx, contact.id);
+      const allowedContactIds = clusterIds.length > 0 ? clusterIds : [contact.id];
+      const { rows: prevRows } = await sql<{
+        thread_id: string;
+        deal_id: string | null;
+        connection_id: string | null;
+        provider_message_id: string;
+      }>`
+        SELECT thread_id, deal_id, connection_id, provider_message_id
+          FROM ludy_crm.rep_mailbox_message
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND id = ${input.replyToMessageId}::uuid
+           AND contact_id = ANY(${allowedContactIds}::uuid[])`.execute(ctx.trx);
+      const prev = prevRows[0];
       if (!prev) {
         throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy email gốc để phản hồi');
       }
@@ -1514,14 +1572,47 @@ export const repMailboxProposalStage = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     requireSystem(ctx);
-    const msg = await ctx.trx
-      .selectFrom('ludy_crm.rep_mailbox_message')
-      .select(['id', 'contact_id', 'deal_id', 'member_id', 'visibility'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.messageId)
-      .executeTakeFirst();
+    // Lock parent message FOR SHARE so visibility cannot diverge mid-transaction with visibility_set,
+    // and lock the contact FOR SHARE so PDPL erasure cannot race with staging a proposal.
+    const { rows: msgRows } = await sql<{
+      id: string;
+      contact_id: string;
+      deal_id: string | null;
+      member_id: string;
+      visibility: RepMailboxVisibility;
+    }>`
+      SELECT id, contact_id, deal_id, member_id, visibility
+        FROM ludy_crm.rep_mailbox_message
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${input.messageId}::uuid
+       FOR SHARE`.execute(ctx.trx);
+    const msg = msgRows[0];
     if (!msg) {
       throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Email đồng bộ không còn tồn tại');
+    }
+
+    const { rows: partyRows } = await sql<{ id: string; duplicate_of: string | null; erased_at: Date | string | null }>`
+      SELECT id, duplicate_of, erased_at
+        FROM ludy_kernel.party
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${msg.contact_id}::uuid
+       FOR SHARE`.execute(ctx.trx);
+    const party = partyRows[0];
+    if (!party || party.erased_at !== null) {
+      ctx.audit({ messageId: msg.id, proposalId: null, skippedErased: true });
+      return { proposalId: null };
+    }
+    if (party.duplicate_of) {
+      const { rows: keeperRows } = await sql<{ erased_at: Date | string | null }>`
+        SELECT erased_at
+          FROM ludy_kernel.party
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND id = ${party.duplicate_of}::uuid
+         FOR SHARE`.execute(ctx.trx);
+      if (!keeperRows[0] || keeperRows[0].erased_at !== null) {
+        ctx.audit({ messageId: msg.id, proposalId: null, skippedErased: true });
+        return { proposalId: null };
+      }
     }
 
     let validStageId: string | null = null;
@@ -1564,7 +1655,8 @@ export const repMailboxProposalStage = defineCommand({
         ${ctx.now}
       )
       ON CONFLICT (org_id, message_id, kind) DO UPDATE
-        SET summary = EXCLUDED.summary,
+        SET visibility = EXCLUDED.visibility,
+            summary = EXCLUDED.summary,
             proposed_task_title = EXCLUDED.proposed_task_title,
             proposed_due_date = EXCLUDED.proposed_due_date,
             proposed_stage_id = EXCLUDED.proposed_stage_id,
@@ -1731,6 +1823,12 @@ async function loadTimeline(
   const viewerUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
   const boundedLimit = Math.max(1, Math.min(100, limit));
 
+  let contactClusterIds: string[] = [];
+  if (!filter.dealId && filter.contactId) {
+    const resolved = await resolveCanonicalPartyClusterIds(ctx, filter.contactId);
+    contactClusterIds = resolved.length > 0 ? resolved : [filter.contactId];
+  }
+
   const msgRows = filter.dealId
     ? await sql<MessageRow>`
         SELECT id, connection_id, member_id, provider_message_id, thread_id,
@@ -1749,7 +1847,7 @@ async function loadTimeline(
                send_error, created_at
           FROM ludy_crm.rep_mailbox_message
          WHERE org_id = ${ctx.orgId}::uuid
-           AND contact_id = ${filter.contactId!}::uuid
+           AND contact_id = ANY(${contactClusterIds}::uuid[])
          ORDER BY sent_at DESC, id DESC
          LIMIT ${boundedLimit}`.execute(ctx.trx);
 
@@ -1773,7 +1871,7 @@ async function loadTimeline(
           FROM ludy_crm.rep_mailbox_proposal p
           LEFT JOIN ludy_crm.pipeline_stage s ON s.org_id = p.org_id AND s.id = p.proposed_stage_id
          WHERE p.org_id = ${ctx.orgId}::uuid
-           AND p.contact_id = ${filter.contactId!}::uuid
+           AND p.contact_id = ANY(${contactClusterIds}::uuid[])
          ORDER BY (p.status = 'pending') DESC, p.created_at DESC
          LIMIT 50`.execute(ctx.trx);
 
@@ -1905,6 +2003,7 @@ export const repMailboxWorkerContext = defineQuery({
         toEmails: r.to_emails,
         subject: r.subject,
         bodyText: r.body_text,
+        createdAt: isoOf(r.created_at),
       })),
       sampleContacts: sampleContactEmails,
     };
