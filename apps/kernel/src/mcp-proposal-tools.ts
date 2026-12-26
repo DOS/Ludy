@@ -194,6 +194,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.affiliate.send_settlement_notice_approved',
+    tool: 'ludy_crm_affiliate_send_settlement_notice',
+    title: 'Propose sending a monthly CTV / KOC affiliate commission statement email',
+    description:
+      'Proposes sending a grounded monthly commission statement email to an external CTV / KOC collaborator (affiliatePartnerId and statementMonth YYYY-MM from `engage.affiliate_settlement_due` wake events or `ludy_crm_affiliates`; omit subject/body to use Ludy\'s deterministic grounded template, or pass custom subject/body together with exact `expectedNetPayableVnd` and `expectedSettled` from `ludy_crm_affiliates` so stale statements or settled-state flips are rejected at approval time). When an owner/admin approves, Ludy refuses if the net payable or settled status changed, the statement is empty, the partner is erased or has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.zns_remind_approved',
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',

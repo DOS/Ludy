@@ -1194,6 +1194,8 @@ export const zEngageProposalAbout = z.object({
     'giftCard',
     'giftCardBalance',
     'giftCardExpiresAt',
+    'affiliatePartner',
+    'statementMonth',
     'citationState',
     'recipientMismatch',
     'conversationMoved',

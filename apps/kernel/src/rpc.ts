@@ -701,6 +701,7 @@ import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booki
 import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai.ts';
 import { draftGroupSessionPromo, draftGroupSessionWaitlistOffer, groupSessionAi } from './group-session-ai.ts';
 import { draftGiftCardExpiryReminder, draftGiftCardPromoCopy, giftCardAi } from './gift-card-ai.ts';
+import { affiliateAi, draftAffiliatePromoKit, draftAffiliateSettlementNotice } from './affiliate-ai.ts';
 import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
   crmFeedbackAi,
@@ -2404,6 +2405,19 @@ export function createRpcHandler(
             : {}),
           ...(conversationReader.giftCardPromoWords
             ? { giftCardPromoWords: conversationReader.giftCardPromoWords.bind(conversationReader) }
+            : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const affiliateCoworker = affiliateAi(
+    conversationReader?.affiliatePromoKitWords || conversationReader?.affiliateSettlementWords
+      ? {
+          ...(conversationReader.affiliatePromoKitWords
+            ? { affiliatePromoKitWords: conversationReader.affiliatePromoKitWords.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.affiliateSettlementWords
+            ? { affiliateSettlementWords: conversationReader.affiliateSettlementWords.bind(conversationReader) }
             : {}),
         }
       : null,
@@ -6962,6 +6976,36 @@ export function createRpcHandler(
         sendExpiryReminder: os.crm.giftCards.sendExpiryReminder.handler(crmCommand('crm.gift_card.send_expiry_reminder')),
         draftPromoCopy: os.crm.giftCards.draftPromoCopy.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => draftGiftCardPromoCopy(runtime, giftCardCoworker, orgId, actor, input)),
+        ),
+      },
+      affiliates: {
+        partnerList: os.crm.affiliates.partnerList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.partner_list', input, { actor, orgId })),
+        ),
+        partnerGet: os.crm.affiliates.partnerGet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.partner_get', input, { actor, orgId })),
+        ),
+        partnerRegister: os.crm.affiliates.partnerRegister.handler(crmCommand('crm.affiliate.partner_register')),
+        partnerUpdate: os.crm.affiliates.partnerUpdate.handler(crmCommand('crm.affiliate.partner_update')),
+        partnerSetStatus: os.crm.affiliates.partnerSetStatus.handler(crmCommand('crm.affiliate.partner_set_status')),
+        attributeOrder: os.crm.affiliates.attributeOrder.handler(crmCommand('crm.affiliate.attribute_order')),
+        monthlyStatement: os.crm.affiliates.monthlyStatement.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.monthly_statement', input, { actor, orgId })),
+        ),
+        settleMonth: os.crm.affiliates.settleMonth.handler(crmCommand('crm.affiliate.settle_month')),
+        statementCsv: os.crm.affiliates.statementCsv.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.statement_csv', input, { actor, orgId })),
+        ),
+        draftPromoKit: os.crm.affiliates.draftPromoKit.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftAffiliatePromoKit(runtime, affiliateCoworker, orgId, actor, input)),
+        ),
+        draftSettlementNotice: os.crm.affiliates.draftSettlementNotice.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            draftAffiliateSettlementNotice(runtime, affiliateCoworker, orgId, actor, input),
+          ),
+        ),
+        sendSettlementNotice: os.crm.affiliates.sendSettlementNotice.handler(
+          crmCommand('crm.affiliate.send_settlement_notice'),
         ),
       },
       customerPortal: {

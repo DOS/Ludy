@@ -16,6 +16,7 @@ import {
   LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
   LANDING_PAGE_SLUG,
   WEB_CHAT_WIDGET_KEY,
+  sanitizeAffiliateCode,
   sanitizeReferralCode,
   zPublicVerifiedTestimonial,
   type LandingPageAccent,
@@ -122,6 +123,8 @@ const zLandingCheckoutBody = z.strictObject({
   giftCardCode: zOptionalClean(32),
   referralCode: zOptionalClean(32),
   ref: zOptionalClean(32),
+  affiliateCode: zOptionalClean(32),
+  ctv: zOptionalClean(32),
   consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
   consentVersion: z.literal(LANDING_PAGE_CONSENT_VERSION),
   utm_source: zOptionalClean(120),
@@ -242,6 +245,7 @@ export interface LandingPageRenderState {
   readonly utms?: LandingPageUtms | undefined;
   readonly referrerHost?: string | null | undefined;
   readonly referralCode?: string | null | undefined;
+  readonly affiliateCode?: string | null | undefined;
   readonly turnstileSiteKey?: string | null | undefined;
 }
 
@@ -691,6 +695,7 @@ export async function landingPageCheckout(
     promoCode: rawPromoCode,
     giftCardCode: rawGiftCardCode,
     referralCode: sanitizeReferralCode(r.referralCode ?? r.ref),
+    affiliateCode: sanitizeAffiliateCode(r.affiliateCode ?? r.ctv),
     consentVersion: r.consentVersion,
     utmSource: sanitizeUtmToken(r.utmSource || r.utm_source),
     utmMedium: sanitizeUtmToken(r.utmMedium || r.utm_medium),
@@ -960,6 +965,10 @@ ${item.comment ? `<p class="testimonial-quote">${escapeHtml(item.comment)}</p>` 
   const hiddenReferralCode = sanitizedRef
     ? `<input type="hidden" name="referralCode" value="${escapeHtml(sanitizedRef)}">`
     : '';
+  const sanitizedCtv = sanitizeAffiliateCode(state.affiliateCode);
+  const hiddenAffiliateCode = sanitizedCtv
+    ? `<input type="hidden" name="affiliateCode" value="${escapeHtml(sanitizedCtv)}">`
+    : '';
 
   const promoCodeFieldHtml = view.allowPromoCode
     ? `<div class="field"><label for="lp-promo-code">Mã ưu đãi (tùy chọn)</label><input id="lp-promo-code" name="promoCode" type="text" maxlength="32" autocomplete="off" value="${escapeHtml((values.promoCode ?? '').slice(0, 32))}"></div>`
@@ -1040,6 +1049,7 @@ ${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` :
 ${hiddenUtms}
 ${hiddenReferrer}
 ${hiddenReferralCode}
+${hiddenAffiliateCode}
 ${catalogListHtml}
 ${
   view.allowPromoCode

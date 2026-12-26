@@ -18,6 +18,7 @@ import { QUOTE_PAYMENT_STATUSES } from './crm-quotes.ts';
 import { RETAINER_CADENCES } from './crm-retainers.ts';
 import { SESSION_CREDIT_ENTRY_KINDS } from './crm-service-packs.ts';
 import { GIFT_CARD_KINDS, GIFT_CARD_LEDGER_ENTRY_KINDS } from './crm-gift-cards.ts';
+import { zCustomerPortalPublicAffiliate } from './crm-affiliates.ts';
 import { zId, zLocalizationPack } from './schemas.ts';
 
 export const CUSTOMER_PORTAL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -263,6 +264,7 @@ export const zCustomerPortalPublicHub = z.strictObject({
   retainers: z.array(zCustomerPortalPublicRetainer),
   bookings: z.array(zCustomerPortalPublicBooking),
   referral: zCustomerPortalPublicReferral.nullable().optional(),
+  affiliate: zCustomerPortalPublicAffiliate.nullable().optional(),
   servicePacks: z.array(zCustomerPortalPublicServicePack).default([]),
   giftCards: z.array(zCustomerPortalPublicGiftCard).default([]),
 });
