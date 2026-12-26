@@ -82,6 +82,9 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // (step 0, the PENDING_DEPS rule below), so the base copy of this suite already knows it when the field lands.
   agentProvisioning: ['provider:agent_gateway'],
   extract: [],
+  // Boolean feature flag (AGENT_GATEWAY_VISION_ENABLED, #13114 Slice 3a) passed to internal ludy-extract preparation
+  // (no network egress of its own; pre-registered via PENDING_DEPS Step 0 before PR #13178 lands).
+  coworkerVision: [],
   inboundDomain: [],
   // Supabase Auth.
   revoker: [],
@@ -202,6 +205,7 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
 // base copy already knows it. Remove the entry once the field is on the base branch.
 export const PENDING_DEPS: Readonly<Record<string, string>> = {
   meetingsBriefWriter: '#5073',
+  coworkerVision: '#13114',
 };
 
 // What the classification of WorkerDeps gets wrong (#1663), given its top-level fields: a field DEPS_REACH does not
