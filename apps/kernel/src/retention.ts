@@ -334,8 +334,10 @@ export async function sweepExpiredCoworkerAttachments(
     const keys = rows[0]?.blob_keys ?? [];
     deletedRows += batchDeleted;
 
-    const cutoff = new Date(Date.now() - 3_600_000);
+    const stillReferenced = keys.length > 0 ? await referencedCoworkerBlobs(workerDb, keys) : new Set<string>();
+    const cutoff = new Date(Date.now() - ORG_ORPHAN_MAX_AGE_HOURS * 3_600_000);
     for (const key of keys) {
+      if (stillReferenced.has(key)) continue;
       try {
         if (store.deleteIfUnmodifiedBefore) {
           const removed = await store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' });

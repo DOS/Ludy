@@ -64,6 +64,7 @@ import { actorOf, type AuthUser } from './auth.ts';
 import { ConcurrencyLimiter } from './concurrency.ts';
 import { isAllowedAppOrigin, type Config } from './config.ts';
 import {
+  ATTACHMENT_TURN_USER_TEXT_MAX_BYTES,
   ATTACHMENT_UPLOAD_MAX_BODY_BYTES,
   assertWorkflowMimeAllowed,
   buildFramedTurnMessage,
@@ -141,6 +142,13 @@ const zSendMessageBody = z
         code: 'custom',
         path: ['text'],
         message: 'Message text is required when no attachments are provided',
+      });
+    }
+    if (hasAttachments && textBytes > ATTACHMENT_TURN_USER_TEXT_MAX_BYTES) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['text'],
+        message: `Message text must be at most ${ATTACHMENT_TURN_USER_TEXT_MAX_BYTES} UTF-8 bytes when attachments are included`,
       });
     }
   });
@@ -994,6 +1002,22 @@ export function mountCoworkerChatRoutes(
           };
           if (!first.done) trackUsage(first.value);
 
+          // Link attachments as soon as the gateway accepts the turn (first event received), so interrupted
+          // or aborted streams do not leave already-sent files stuck in the 10-pending thread cap.
+          if (uniqueAttachmentIds.length > 0) {
+            await runtime
+              .execute(
+                'kernel.coworker.attachment.link',
+                {
+                  threadId: thread.id,
+                  attachmentIds: uniqueAttachmentIds,
+                  messageId: observedMessageId ?? idempotencyKey,
+                },
+                { actor, orgId },
+              )
+              .catch(() => {});
+          }
+
           let firstPending = first.done ? null : first.value;
           let streamFinished = first.done;
 
@@ -1023,19 +1047,6 @@ export function mountCoworkerChatRoutes(
                   };
                   const reservationId = await trackedMeter.admit(call);
                   await trackedMeter.record(call, observedUsage, typeof reservationId === 'string' ? reservationId : undefined);
-                }
-                if (uniqueAttachmentIds.length > 0) {
-                  await runtime
-                    .execute(
-                      'kernel.coworker.attachment.link',
-                      {
-                        threadId: thread.id,
-                        attachmentIds: uniqueAttachmentIds,
-                        messageId: observedMessageId ?? idempotencyKey,
-                      },
-                      { actor, orgId },
-                    )
-                    .catch(() => {});
                 }
                 await runtime
                   .execute('kernel.coworker.thread.update', { threadId: thread.id, touch: true }, { actor, orgId })
@@ -1398,16 +1409,29 @@ export function mountCoworkerChatRoutes(
           throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
         }
 
-        const bytes = await readVerified(
-          deps.store,
-          {
-            key: attachment.storageKey,
-            generation: attachment.generation,
-            sha256: attachment.sha256,
-          },
-          attachment.sizeBytes,
-        );
+        const rateKey = `${orgId}:${user.userId}`;
+        const rateDecision = attachmentUploadLimiter.take(rateKey);
+        if (!rateDecision.allowed) {
+          c.header('retry-after', String(rateDecision.retryAfterSeconds));
+          throw new DomainError('RATE_LIMITED', 429, 'Bạn thực hiện quá nhiều thao tác tệp đính kèm, hãy thử lại sau');
+        }
+        const releaseDispatchSlot = attachmentExtractSlots.tryAcquire(rateKey);
+        if (!releaseDispatchSlot) {
+          c.header('retry-after', String(TURN_BUSY_RETRY_SECONDS));
+          throw new DomainError('RATE_LIMITED', 429, 'Đang xử lý tệp đính kèm khác của bạn, hãy chờ trong giây lát');
+        }
+
+        let bytes: Uint8Array | null = null;
         try {
+          bytes = await readVerified(
+            deps.store,
+            {
+              key: attachment.storageKey,
+              generation: attachment.generation,
+              sha256: attachment.sha256,
+            },
+            attachment.sizeBytes,
+          );
           if (target === 'finance_inbox') {
             if (!deps.ingestFile) {
               throw new DomainError('SERVICE_UNAVAILABLE', 503, 'Chức năng nạp tệp vào Tài chính chưa sẵn sàng');
@@ -1439,6 +1463,7 @@ export function mountCoworkerChatRoutes(
               );
               return c.json({ target, result: ingested }, 201);
             }
+            await runtime.query('sign.docx_convert.authorize', {}, { actor, orgId });
             if (!deps.extract) {
               throw new DomainError('EXTRACT_UNAVAILABLE', 503, 'Dịch vụ chuyển đổi Word sang PDF chưa sẵn sàng');
             }
@@ -1515,7 +1540,8 @@ export function mountCoworkerChatRoutes(
           );
           return c.json({ target, result: { status: 'pending', jobId } }, 202);
         } finally {
-          bytes.fill(0);
+          bytes?.fill(0);
+          releaseDispatchSlot();
         }
       } catch (error) {
         return respondError(c, problem, error);

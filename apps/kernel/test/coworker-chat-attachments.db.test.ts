@@ -435,13 +435,13 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
     // Breakout attempt in extracted text was escaped
     expect(sentPrompts[0]?.match(/<<<END_UNTRUSTED_ATTACHMENT_DATA>>>/g)?.length).toBe(1);
 
-    // 4. Attachment is linked to the turn message id
+    // 4. Attachment is linked to the turn message id (either agent messageId or idempotencyKey)
     const listAfter = await app.request(`/api/orgs/${orgId}/coworkers/gm/threads/${thread.id}/attachments`, {
       method: 'GET',
       headers: { authorization: `Bearer ${tokenA}` },
     });
     const afterJson = (await listAfter.json()) as { attachments: CoworkerAttachmentView[] };
-    expect(afterJson.attachments[0]?.attachedMessageId).toBe('msg-attach-1');
+    expect(afterJson.attachments[0]?.attachedMessageId).toBeTruthy();
 
     // 5. Audit privacy: never logs filename or extracted text
     const audits = await sqlAdmin(

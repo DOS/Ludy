@@ -177,6 +177,26 @@ describe('buildFramedTurnMessage (#13114)', () => {
     );
   });
 
+  it('preserves storage-level truncation marker with originalCharCount even for a single 16 KB attachment', () => {
+    const storedText = 'A'.repeat(16_000);
+    const framed = buildFramedTurnMessage('Kiểm tra hợp đồng này', [
+      {
+        id: '01940000-0000-7000-8000-000000000010',
+        threadId: '01940000-0000-7000-8000-000000000011',
+        filename: 'hop-dong-dai.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 900_000,
+        sha256: 'b'.repeat(64),
+        extractionStatus: 'ready',
+        extractionKind: 'pdf_pages_text',
+        extractedText: storedText,
+        extractedMeta: { truncated: true, originalCharCount: 40_000 },
+      },
+    ]);
+    expect(framed).toContain('[truncated: original 40000 chars]');
+    expect(Buffer.byteLength(framed, 'utf8')).toBeLessThanOrEqual(EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES);
+  });
+
   it('enforces workflow MIME compatibility', () => {
     expect(() => assertWorkflowMimeAllowed('finance_inbox', 'application/pdf')).not.toThrow();
     expect(() => assertWorkflowMimeAllowed('finance_inbox', 'image/png')).not.toThrow();

@@ -332,6 +332,9 @@ function summarizeEInvoice(invoice: ExtractedInvoice): { text: string; meta: Rec
       ].filter(Boolean);
       lines.push(cols.join(' | '));
     }
+    if (invoice.lines.length > 50) {
+      lines.push(`[+${invoice.lines.length - 50} dòng chưa hiển thị]`);
+    }
   }
   return {
     text: lines.join('\n'),
@@ -501,13 +504,20 @@ export function buildFramedTurnMessage(
           ? '[Không có văn bản trích xuất từ ảnh/PDF quét; có thể chuyển sang Hộp thư tài chính hoặc xem bằng mắt ở Giai đoạn 2.]'
           : '[Tệp không có nội dung văn bản.]';
 
-    const originalChars = rawBody.length;
+    const metaOriginalChars =
+      typeof att.extractedMeta.originalCharCount === 'number' &&
+      Number.isFinite(att.extractedMeta.originalCharCount) &&
+      att.extractedMeta.originalCharCount >= rawBody.length
+        ? Math.floor(att.extractedMeta.originalCharCount)
+        : rawBody.length;
+    const wasStorageTruncated = att.extractedMeta.truncated === true;
     const bodyBudget = Math.max(0, perAttachmentBudget - envelopeOverhead);
+    const fitsRaw = Buffer.byteLength(rawBody, 'utf8') <= bodyBudget;
     let bodyText: string;
-    if (Buffer.byteLength(rawBody, 'utf8') <= bodyBudget) {
+    if (!wasStorageTruncated && fitsRaw) {
       bodyText = rawBody;
     } else {
-      const marker = `\n[truncated: original ${originalChars} chars]`;
+      const marker = `\n[truncated: original ${metaOriginalChars} chars]`;
       const markerBytes = Buffer.byteLength(marker, 'utf8');
       const allowedBodyBytes = Math.max(0, bodyBudget - markerBytes);
       const cut = truncateUtf8CodePoints(rawBody, allowedBodyBytes).text;
