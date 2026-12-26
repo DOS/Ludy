@@ -504,10 +504,12 @@ describe('Working Capital Workbench by localization pack & regime (#12108)', () 
     expect(html).not.toContain('data-testid="working-capital-regime-badge"');
     expect(html).not.toMatch(VN_ONLY_WC);
 
+    const baseUs = makeWorkingCapitalFixture('us_gaap');
     const emptyData: FinanceWorkingCapitalOut = {
-      ...makeWorkingCapitalFixture('us_gaap'),
-      arAging: { ...makeWorkingCapitalFixture('us_gaap').arAging, totalOpen: '0', advances: '0', datedTotal: '0', overdueTotal: '0' },
-      apAging: { ...makeWorkingCapitalFixture('us_gaap').apAging, totalOpen: '0', advances: '0', datedTotal: '0', overdueTotal: '0' },
+      ...baseUs,
+      arAging: { ...baseUs.arAging, totalOpen: '0', advances: '0', datedTotal: '0', overdueTotal: '0' },
+      apAging: { ...baseUs.apAging, totalOpen: '0', advances: '0', datedTotal: '0', overdueTotal: '0' },
+      ratios: { ...baseUs.ratios, closingInventory: '0', dioDays: null, cashConversionCycleDays: null, cccIncludesInventory: false },
     };
     state.qc.setQueryData(['financeWorkingCapital', 'workbench', {}], emptyData);
     const emptyHtml = render(<WorkingCapitalWorkbench slug="acme" ready isGlobalPack activeRegime="us_gaap" />, 'en', 'USD');

@@ -301,7 +301,7 @@ const SAMPLE_WORKBENCH: FinanceWorkingCapitalOut = {
       partyId: SUPPLIER_A_ID,
       partyName: 'Nhà cung cấp Vật tư Việt',
       totalOpenAp: '35000000',
-      dueSoonAmount: '35000000',
+      dueSoonAmount: '25000000',
       overdueAmount: '10000000',
       earliestDueDate: '2026-11-20',
       daysUntilDue: -5,
@@ -1104,5 +1104,19 @@ describe('working-capital-csv (#12111)', () => {
     expect(workingCapitalExecutiveCsvFilename('2026-11', '2026-11-25', 'acme')).toBe(
       'acme-working-capital-executive-2026-11-2026-11-25.csv',
     );
+
+    // Cash-only SME with inventory + live CCC is NOT treated as empty
+    const cashOnlyInventory: FinanceWorkingCapitalOut = {
+      ...EMPTY_WORKBENCH,
+      ratios: {
+        ...EMPTY_WORKBENCH.ratios,
+        closingInventory: '50000000',
+        dioDays: '15.0',
+        cashConversionCycleDays: '15.0',
+        cccIncludesInventory: true,
+      },
+    };
+    expect(isEmptyWorkingCapital(EMPTY_WORKBENCH)).toBe(true);
+    expect(isEmptyWorkingCapital(cashOnlyInventory)).toBe(false);
   });
 });

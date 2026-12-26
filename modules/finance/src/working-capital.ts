@@ -370,9 +370,12 @@ async function readPeriodPurchasesTotal(
   return canonical(total.gt(ZERO) ? total : ZERO);
 }
 
+const VN_INVENTORY_ACCOUNT_PREFIXES = ['151', '152', '153', '154', '155', '156', '157'] as const;
+
 /**
  * Closing GL inventory balance as of `asOf` across regime-aware inventory accounts
- * (VN TT133/TT99: 152/153/155/156; Global: 1200/1210/1220/1230), strictly scoped to org_id + legal_entity_id.
+ * (VN B01-DNN TT133/TT99: 151/152/153/154/155/156/157; Global: 1200/1210/1220/1230),
+ * strictly scoped to org_id + legal_entity_id.
  */
 async function readClosingInventoryBalance(
   ctx: QueryContext,
@@ -380,7 +383,16 @@ async function readClosingInventoryBalance(
   asOf: string,
   regime: AccountingRegime,
 ): Promise<string> {
-  const accounts = inventoryHealthAccountsFor(regime);
+  const prefixes: readonly string[] = isInternationalRegime(regime)
+    ? (() => {
+        const accounts = inventoryHealthAccountsFor(regime);
+        return [accounts.rawMaterials, accounts.toolsOrWip, accounts.finishedGoods, accounts.merchandise];
+      })()
+    : VN_INVENTORY_ACCOUNT_PREFIXES;
+  const accountPredicate = sql.join(
+    prefixes.map((prefix) => prefixConditionSql(sql.ref('l.account_code'), prefix)),
+    sql` OR `,
+  );
   const { rows } = await sql<{ closing_inventory: string }>`
     SELECT COALESCE(pg_catalog.sum(l.debit - l.credit), 0)::text AS closing_inventory
     FROM ludy_finance.journal_line l
@@ -389,12 +401,7 @@ async function readClosingInventoryBalance(
     WHERE l.org_id = ${ctx.orgId}::uuid
       AND l.legal_entity_id = ${entity}::uuid
       AND j.entry_date <= ${asOf}::date
-      AND (
-        ${prefixConditionSql(sql.ref('l.account_code'), accounts.rawMaterials)}
-        OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.toolsOrWip)}
-        OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.finishedGoods)}
-        OR ${prefixConditionSql(sql.ref('l.account_code'), accounts.merchandise)}
-      )`.execute(ctx.trx);
+      AND (${accountPredicate})`.execute(ctx.trx);
 
   return canonical(money(rows[0]?.closing_inventory ?? '0'));
 }

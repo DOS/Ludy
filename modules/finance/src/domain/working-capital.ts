@@ -641,11 +641,11 @@ export function buildTopUpcomingSupplierPayables(
     const entry = ensure(inv.partyId, inv.partyName);
     entry.totalOpenAp = entry.totalOpenAp.plus(amount);
     entry.openInvoiceCount += 1;
+    if (inv.dueDate === null) continue;
     const daysUntilDue = 0 - Math.trunc(inv.daysOverdue);
     if (daysUntilDue < 0) {
       entry.overdueAmount = entry.overdueAmount.plus(amount);
-    }
-    if (daysUntilDue <= windowDays) {
+    } else if (daysUntilDue <= windowDays) {
       entry.dueSoonAmount = entry.dueSoonAmount.plus(amount);
     }
     if (entry.minDaysUntilDue === null || daysUntilDue < entry.minDaysUntilDue) {

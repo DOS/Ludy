@@ -125,7 +125,9 @@ export function isEmptyWorkingCapital(data: FinanceWorkingCapitalOut): boolean {
     isZeroMoney(data.arAging.totalOpen) &&
     isZeroMoney(data.apAging.totalOpen) &&
     isZeroMoney(data.arAging.advances) &&
-    isZeroMoney(data.apAging.advances)
+    isZeroMoney(data.apAging.advances) &&
+    isZeroMoney(data.ratios.closingInventory) &&
+    data.ratios.cashConversionCycleDays === null
   );
 }
 

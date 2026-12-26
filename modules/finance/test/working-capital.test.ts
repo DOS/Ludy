@@ -437,6 +437,7 @@ describe('working-capital domain engine (#10960)', () => {
       { partyId: SUPP_B, partyName: 'Later Vendor', amountDue: '80000000', daysOverdue: -20, dueDate: '2026-08-20' },
       { partyId: SUPP_A, partyName: 'Urgent Vendor', amountDue: '25000000', daysOverdue: 5, dueDate: '2026-07-26' },
       { partyId: '33333333-3333-4333-8333-333333333333', partyName: 'Due Today Vendor', amountDue: '15000000', daysOverdue: 0, dueDate: '2026-07-31' },
+      { partyId: '33333333-3333-4333-8333-333333333335', partyName: 'Null Due Vendor', amountDue: '12000000', daysOverdue: 0, dueDate: null },
     ];
     const upcoming = buildTopUpcomingSupplierPayables(apInvoices, [
       { partyId: '33333333-3333-4333-8333-333333333334', partyName: 'Undated Vendor', amount: '99000000' },
@@ -446,12 +447,19 @@ describe('working-capital domain engine (#10960)', () => {
       'Due Today Vendor',
       'Later Vendor',
       'Undated Vendor',
+      'Null Due Vendor',
     ]);
     expect(upcoming[0]!.daysUntilDue).toBe(-5);
     expect(upcoming[0]!.overdueAmount).toBe('25000000');
+    expect(upcoming[0]!.dueSoonAmount).toBe('0');
     expect(upcoming[1]!.daysUntilDue).toBe(0);
+    expect(upcoming[1]!.dueSoonAmount).toBe('15000000');
     expect(upcoming[2]!.daysUntilDue).toBe(20);
+    expect(upcoming[2]!.dueSoonAmount).toBe('80000000');
     expect(upcoming[3]!.daysUntilDue).toBeNull();
+    expect(upcoming[4]!.daysUntilDue).toBeNull();
+    expect(upcoming[4]!.dueSoonAmount).toBe('0');
+    expect(upcoming[4]!.overdueAmount).toBe('0');
   });
 
   it('builds a formula-safe executive CSV neutralizing injection payloads and raw UUIDs (#13050)', () => {
