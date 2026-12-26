@@ -53,6 +53,7 @@ export const SIGN_ENVELOPE_TABLE = columns([
   'expired_at',
   'share_summary_with_signers',
   'shared_summary_json',
+  'seller_contact_json',
   'retained_org_visible',
   'retained_reader_ids',
   'pending_merge_values_json',
@@ -200,6 +201,7 @@ export const SIGN_ENVELOPE_DOCUMENT_TABLE = columns([
   'page_count',
   'page_dimensions_json',
   'detected_tags_json',
+  'packet_role',
   'created_at',
   'updated_at',
 ]);

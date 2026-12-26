@@ -11864,6 +11864,7 @@ export interface SignEnvelopeDocumentTable {
   page_count: number | null;
   page_dimensions_json: ColumnType<unknown, string | null | undefined, string | null>;
   detected_tags_json: ColumnType<unknown, string | null | undefined, string | null>;
+  packet_role: Generated<string>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -12021,6 +12022,7 @@ export interface SignEnvelopeTable {
   decline_acknowledged_by: string | null;
   share_summary_with_signers: Generated<boolean>;
   shared_summary_json: ColumnType<unknown, string | null | undefined, string | null>;
+  seller_contact_json: ColumnType<unknown, string | null | undefined, string | null>;
   allow_delegation: Generated<boolean>;
   retained_org_visible: boolean | null;
   retained_reader_ids: string[] | null;

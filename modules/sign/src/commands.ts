@@ -8,6 +8,8 @@ import {
   SIGN_DELIVERY_MODES,
   SIGN_FIELD_TYPES,
   SIGN_ROUTING_MODES,
+  sanitizeSignSellerContact,
+  zSignSellerContact,
   SIGN_SIGNER_ROLES,
   SIGN_SOURCE_KINDS,
   type MemberRole,
@@ -1186,6 +1188,7 @@ const zEnvelopeUpdate = z.strictObject({
   allowDelegation: z.boolean().optional(),
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
   autoRemindBeforeExpiry: z.boolean().optional(),
+  sellerContact: zSignSellerContact.nullable().optional(),
 });
 
 const envelopeUpdate = defineCommand({
@@ -1204,6 +1207,7 @@ const envelopeUpdate = defineCommand({
       'allow_delegation',
       'expires_at',
       'auto_remind_before_expiry',
+      'seller_contact_json',
       'version',
       'updated_at',
     ]),
@@ -1228,6 +1232,33 @@ const envelopeUpdate = defineCommand({
     const nextRoutingMode = input.routingMode ?? row.routing_mode;
     const nextAutoRemind = input.autoRemindBeforeExpiry ?? row.auto_remind_before_expiry;
     const nextAllowDelegation = input.allowDelegation ?? row.allow_delegation;
+    if (
+      input.sellerContact !== undefined &&
+      input.sellerContact !== null &&
+      (row.source_kind === 'hr_contract' || row.source_kind === 'meeting_minutes')
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Public seller contact details cannot be attached to confidential HR or meeting minutes envelopes',
+      );
+    }
+    const sanitizedSellerContact =
+      input.sellerContact === undefined
+        ? undefined
+        : input.sellerContact === null
+          ? null
+          : sanitizeSignSellerContact(input.sellerContact);
+    const nextSellerContactJson =
+      sanitizedSellerContact === undefined
+        ? undefined
+        : sanitizedSellerContact === null
+          ? null
+          : JSON.stringify(sanitizedSellerContact);
+    const currentSellerContactJson =
+      row.seller_contact_json === null || row.seller_contact_json === undefined
+        ? null
+        : JSON.stringify(sanitizeSignSellerContact(row.seller_contact_json));
     const changed: string[] = [];
     if (nextTitle !== row.title) changed.push('title');
     if (nextSubject !== row.subject) changed.push('subject');
@@ -1240,6 +1271,9 @@ const envelopeUpdate = defineCommand({
       if (oldIso !== newIso) changed.push('expires_at');
     }
     if (nextAutoRemind !== row.auto_remind_before_expiry) changed.push('auto_remind_before_expiry');
+    if (nextSellerContactJson !== undefined && nextSellerContactJson !== currentSellerContactJson) {
+      changed.push('seller_contact_json');
+    }
     if (changed.length === 0) {
       ctx.audit({ envelopeId: row.id, changed: [], version: row.version });
       return { envelopeId: row.id, version: row.version };
@@ -1255,6 +1289,7 @@ const envelopeUpdate = defineCommand({
         allow_delegation: nextAllowDelegation,
         expires_at: nextExpiresAt,
         auto_remind_before_expiry: nextAutoRemind,
+        ...(nextSellerContactJson !== undefined ? { seller_contact_json: nextSellerContactJson } : {}),
         version: nextVersion,
         updated_at: ctx.now,
       })
@@ -1745,7 +1780,7 @@ export const fieldSet = defineCommand({
 
     const packetDocs = await ctx.trx
       .selectFrom('ludy_sign.envelope_document')
-      .select(['id', 'doc_index', 'inspect_status', 'page_count'])
+      .select(['id', 'doc_index', 'inspect_status', 'page_count', 'packet_role'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .orderBy('doc_index', 'asc')
@@ -1779,6 +1814,13 @@ export const fieldSet = defineCommand({
         if (!targetDoc) {
           throw new DomainError('SIGN_DOCUMENT_NOT_FOUND', 404, `Document ${targetDocId} does not belong to envelope ${row.id}`);
         }
+        if (targetDoc.packet_role === 'intro_deck') {
+          throw new DomainError(
+            'SIGN_INVALID_FIELD',
+            422,
+            'Read-only intro deck documents cannot hold signer fields',
+          );
+        }
         if (targetDoc.inspect_status === 'failed') {
           throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Cannot place fields on a packet document whose inspection failed');
         }
@@ -1790,6 +1832,13 @@ export const fieldSet = defineCommand({
           );
         }
       } else {
+        if (firstDoc?.packet_role === 'intro_deck') {
+          throw new DomainError(
+            'SIGN_INVALID_FIELD',
+            422,
+            'Read-only intro deck documents cannot hold signer fields',
+          );
+        }
         const effectivePages = firstDoc ? firstDoc.page_count : row.page_count;
         if (effectivePages !== null && f.pageNumber > effectivePages) {
           throw new DomainError(
@@ -2018,6 +2067,26 @@ const envelopeSend = defineCommand({
       .where('envelope_id', '=', row.id)
       .forShare()
       .execute();
+
+    const introDocs = await ctx.trx
+      .selectFrom('ludy_sign.envelope_document')
+      .select(['id', 'doc_index'])
+      .where('org_id', '=', ctx.orgId)
+      .where('envelope_id', '=', row.id)
+      .where('packet_role', '=', 'intro_deck')
+      .forShare()
+      .execute();
+    if (introDocs.length > 0) {
+      const introDocIds = new Set(introDocs.map((d) => d.id));
+      const doc1IsIntro = introDocs.some((d) => d.doc_index === 1);
+      if (fields.some((f) => (f.document_id !== null ? introDocIds.has(f.document_id) : doc1IsIntro))) {
+        throw new DomainError(
+          'SIGN_INVALID_FIELD',
+          422,
+          'Read-only intro deck documents cannot hold signer fields',
+        );
+      }
+    }
 
     return sendDraftEnvelope(ctx, { envelope: row, signers, fields, userId });
   },

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit and SSR tests for Wave 55C folded 1-link closing hub polish (#13136):
 // read-only Intro Deck packet tab badge, Seller Contact strip with strict URL/field allowlisting,
-// and 1-tap same-origin quote-to-sign bridge on accepted quotes.
+// and non-token public quote-to-sign bridge on accepted quotes (ZERO bearer signer tokens on /-/quote).
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -96,7 +96,9 @@ const DOC_2_ID = '01900000-0000-7000-8000-000000000902';
 const SIGN_TOKEN = 's'.repeat(43);
 const QUOTE_TOKEN = 'q'.repeat(43);
 
-function baseReadyView(overrides: Partial<Extract<PublicSignViewState, { state: 'ready' }>> = {}): Extract<PublicSignViewState, { state: 'ready' }> {
+function baseReadyView(
+  overrides: Partial<Extract<PublicSignViewState, { state: 'ready' }>> = {},
+): Extract<PublicSignViewState, { state: 'ready' }> {
   return {
     state: 'ready',
     orgName: 'Cong ty TNHH Hoa Mai',
@@ -116,6 +118,8 @@ function baseReadyView(overrides: Partial<Extract<PublicSignViewState, { state: 
         pageCount: 3,
         pageDimensions: [{ pageNumber: 1, widthPt: 595, heightPt: 842 }],
         sourceSha256: 'a'.repeat(64),
+        packetRole: 'contract',
+        isReadOnly: false,
       },
       {
         id: DOC_2_ID,
@@ -180,7 +184,7 @@ function baseCeremonyProps(viewState: Extract<PublicSignViewState, { state: 'rea
   };
 }
 
-function baseQuoteDoc(overrides: Record<string, unknown> = {}): QuoteDocument {
+function baseQuoteDoc(overrides: Partial<QuoteDocument> = {}): QuoteDocument {
   return {
     number: 'BG-2026-0196',
     revision: 1,
@@ -224,7 +228,7 @@ function baseQuoteDoc(overrides: Record<string, unknown> = {}): QuoteDocument {
     acceptedByName: 'Nguyễn Văn A',
     acceptedAt: '2026-12-02T03:00:00.000Z',
     ...overrides,
-  } as QuoteDocument;
+  };
 }
 
 describe('Seller contact strip & URL sanitizers (#13136)', () => {
@@ -269,14 +273,14 @@ describe('Seller contact strip & URL sanitizers (#13136)', () => {
       name: 'Nguyen Minh',
       role: 'Quan ly kinh doanh',
       phone: '0912345678',
-      zalo: 'https://zalo.me/0912345678',
+      zaloUrl: 'https://zalo.me/0912345678',
       email: 'minh@hoamai.test',
     });
     expect(sanitizePublicSellerContact({ name: 'Org Only' })).toBeNull();
     expect(sanitizePublicSellerContact(null, 'Org Only')).toBeNull();
     expect(sanitizePublicSellerContact({ phone: '0912\u0000345678' })).toBeNull();
     expect(sanitizePublicSellerContact({ phone: 'javascript:alert(1)', email: 'bad?bcc=attacker@example.com' })).toBeNull();
-    expect(sanitizePublicSellerContact({ phone: '0912345678', zalo: 'https://evil.example/x' })?.zalo).toBeNull();
+    expect(sanitizePublicSellerContact({ phone: '0912345678', zaloUrl: 'https://evil.example/x' })?.zaloUrl).toBeNull();
   });
 
   it('renders accessible VI/EN SellerContactStrip with min-h-11 links and zero internal secrets', () => {
@@ -308,6 +312,7 @@ describe('Seller contact strip & URL sanitizers (#13136)', () => {
 
     expect(renderVi(<SellerContactStrip contact={null} />)).toBe('');
   });
+
   it('preserves sanitized sellerContact and explicit intro-deck document flags through publicSignApi.view()', async () => {
     vi.stubGlobal(
       'fetch',
@@ -338,6 +343,8 @@ describe('Seller contact strip & URL sanitizers (#13136)', () => {
                 pageCount: 3,
                 pageDimensions: [{ pageNumber: 1, widthPt: 595, heightPt: 842 }],
                 sourceSha256: 'a'.repeat(64),
+                packetRole: 'contract',
+                isReadOnly: false,
               },
               {
                 id: DOC_2_ID,
@@ -364,10 +371,10 @@ describe('Seller contact strip & URL sanitizers (#13136)', () => {
       name: 'Le Hoang',
       role: 'Phu trach hop dong',
       phone: '0987654321',
-      zalo: 'https://zalo.me/0987654321',
+      zaloUrl: 'https://zalo.me/0987654321',
       email: 'hoang@hoamai.test',
     });
-    expect(view.documents?.[0]?.packetRole).toBeUndefined();
+    expect(view.documents?.[0]?.packetRole).toBe('contract');
     expect(view.documents?.[0]?.isReadOnly).toBeUndefined();
     expect(view.documents?.[1]?.packetRole).toBe('intro_deck');
     expect(view.documents?.[1]?.isReadOnly).toBe(true);
@@ -378,10 +385,10 @@ describe('Intro Deck packet tab badge (#13136)', () => {
   it('requires explicit server flags and never mislabels contracts containing intro-like words', () => {
     expect(isIntroDeckPacketDoc({ packetRole: 'intro_deck' })).toBe(true);
     expect(isIntroDeckPacketDoc({ isReadOnly: true })).toBe(true);
-    expect(isIntroDeckPacketDoc({ packetRole: 'signable', isReadOnly: false })).toBe(false);
+    expect(isIntroDeckPacketDoc({ packetRole: 'contract', isReadOnly: false })).toBe(false);
+    expect(isIntroDeckPacketDoc({ packetRole: 'appendix', isReadOnly: false })).toBe(false);
     expect(isIntroDeckPacketDoc({})).toBe(false);
-    // Regression: referral contract ("giới thiệu") and catalogue addendum with zero fields for current signer.
-    expect(isIntroDeckPacketDoc({ packetRole: undefined, isReadOnly: undefined })).toBe(false);
+
     const referralContractHtml = renderVi(
       <SignPacketTabs
         items={[
@@ -424,7 +431,7 @@ describe('Intro Deck packet tab badge (#13136)', () => {
             pageCount: 3,
             remainingRequiredCount: 1,
             totalRequiredCount: 1,
-            packetRole: 'signable',
+            packetRole: 'contract',
           },
           {
             key: DOC_2_ID,
@@ -518,60 +525,84 @@ describe('Intro Deck packet tab badge (#13136)', () => {
   });
 });
 
-describe('Quote-to-sign 1-tap bridge (#13136)', () => {
-  it('allows only same-origin /-/sign or /#/sign paths without query strings', () => {
-    expect(resolveSafeQuoteSignBridgeUrl(`/-/sign#${SIGN_TOKEN}`)).toBe(`/-/sign#${SIGN_TOKEN}`);
-    expect(resolveSafeQuoteSignBridgeUrl(`/#/sign#${SIGN_TOKEN}`)).toBe(`/-/sign#${SIGN_TOKEN}`);
-    expect(
-      resolveSafeQuoteSignBridgeUrl(`https://app.ludy.vn/-/sign#${SIGN_TOKEN}`, {
-        currentOrigin: 'https://app.ludy.vn',
-      }),
-    ).toBe(`/-/sign#${SIGN_TOKEN}`);
+describe('Quote-to-sign non-token bridge (#13136)', () => {
+  it('allows only non-token public hub paths (/-/sign/p/<orgSlug>) and rejects bearer tokens', () => {
+    expect(resolveSafeQuoteSignBridgeUrl('/-/sign/p/hoa-mai')).toBe('/-/sign/p/hoa-mai');
+    expect(resolveSafeQuoteSignBridgeUrl('/-/sign/p/acme2026')).toBe('/-/sign/p/acme2026');
 
+    expect(resolveSafeQuoteSignBridgeUrl(`/-/sign#${SIGN_TOKEN}`)).toBeNull();
+    expect(resolveSafeQuoteSignBridgeUrl(`/#/sign#${SIGN_TOKEN}`)).toBeNull();
     expect(resolveSafeQuoteSignBridgeUrl('/-/sign')).toBeNull();
-    expect(resolveSafeQuoteSignBridgeUrl('/#/sign')).toBeNull();
-    expect(
-      resolveSafeQuoteSignBridgeUrl(`https://evil.example/-/sign#${SIGN_TOKEN}`, {
-        currentOrigin: 'https://app.ludy.vn',
-      }),
-    ).toBeNull();
-    expect(resolveSafeQuoteSignBridgeUrl(`//evil.example/-/sign#${SIGN_TOKEN}`)).toBeNull();
-    expect(resolveSafeQuoteSignBridgeUrl(`/-/sign?token=${SIGN_TOKEN}`)).toBeNull();
-    expect(resolveSafeQuoteSignBridgeUrl('/-/sign#short')).toBeNull();
+    expect(resolveSafeQuoteSignBridgeUrl('/-/sign/p/hoa-mai?token=abc')).toBeNull();
+    expect(resolveSafeQuoteSignBridgeUrl('/-/sign/p/hoa-mai#secret')).toBeNull();
+    expect(resolveSafeQuoteSignBridgeUrl('https://evil.example/-/sign/p/hoa-mai')).toBeNull();
+    expect(resolveSafeQuoteSignBridgeUrl('//evil.example/-/sign/p/hoa-mai')).toBeNull();
     expect(resolveSafeQuoteSignBridgeUrl('javascript:alert(1)')).toBeNull();
-    expect(resolveSafeQuoteSignBridgeUrl('/-/sign\\evil')).toBeNull();
-    expect(resolveSafeQuoteSignBridgeUrl('/other/path')).toBeNull();
 
-    expect(extractQuoteLinkedSignBridgeUrl({ linkedSignUrl: `/-/sign#${SIGN_TOKEN}` })).toBe(`/-/sign#${SIGN_TOKEN}`);
-    expect(extractQuoteLinkedSignBridgeUrl({ signingUrl: `/-/sign#${SIGN_TOKEN}` })).toBeNull();
-    expect(extractQuoteLinkedSignBridgeUrl({ linkedSignUrl: '/-/sign' })).toBeNull();
-    expect(extractQuoteLinkedSignBridgeUrl({ linkedSignUrl: 'https://evil.example/-/sign' })).toBeNull();
+    expect(extractQuoteLinkedSignBridgeUrl({ signBridge: { directSignPath: '/-/sign/p/hoa-mai' } })).toBe(
+      '/-/sign/p/hoa-mai',
+    );
+    expect(extractQuoteLinkedSignBridgeUrl({ signBridge: { directSignPath: `/-/sign#${SIGN_TOKEN}` } })).toBeNull();
+    expect(extractQuoteLinkedSignBridgeUrl({ signBridge: { directSignPath: null } })).toBeNull();
   });
 
-  it('renders the 1-tap bridge only on accepted quotes with a safe linked signing URL', () => {
+  it('renders 1-tap public-hub button or safe personal-link status banner strictly on accepted quotes', () => {
     vi.stubGlobal('window', {
       location: { hash: `#${QUOTE_TOKEN}`, origin: 'https://app.ludy.vn' },
       localStorage: { getItem: () => null, setItem: () => undefined },
     });
 
-    const acceptedWithBridge = baseQuoteDoc({ linkedSignUrl: `/-/sign#${SIGN_TOKEN}` });
-    apiState.current.setQueryData(['quote-document', QUOTE_TOKEN], acceptedWithBridge);
-    const viHtml = renderVi(<QuoteDocumentPage />, apiState.current);
-    expect(viHtml).toContain('data-testid="quote-to-sign-bridge"');
-    expect(viHtml).toContain(`href="/-/sign#${SIGN_TOKEN}"`);
-    expect(viHtml).toContain('referrerpolicy="no-referrer"');
-    expect(viHtml).toContain('min-h-11');
-    expect(viHtml).toContain('Mở trang ký hợp đồng');
+    const acceptedPublicHub = baseQuoteDoc({
+      signBridge: {
+        envelopeTitle: 'Hợp đồng dịch vụ 2026',
+        status: 'sent',
+        directSignPath: '/-/sign/p/hoa-mai',
+      },
+    });
+    apiState.current.setQueryData(['quote-document', QUOTE_TOKEN], acceptedPublicHub);
+    const viHubHtml = renderVi(<QuoteDocumentPage />, apiState.current);
+    expect(viHubHtml).toContain('data-testid="quote-to-sign-bridge"');
+    expect(viHubHtml).toContain('href="/-/sign/p/hoa-mai"');
+    expect(viHubHtml).toContain('referrerpolicy="no-referrer"');
+    expect(viHubHtml).toContain('min-h-11');
+    expect(viHubHtml).toContain('Mở trang ký hợp đồng');
 
-    const enHtml = renderEn(<QuoteDocumentPage />, apiState.current);
-    expect(enHtml).toContain('Open signing ceremony');
+    const enHubHtml = renderEn(<QuoteDocumentPage />, apiState.current);
+    expect(enHubHtml).toContain('Open signing ceremony');
 
-    const sentWithBridge = baseQuoteDoc({ status: 'sent', linkedSignUrl: `/-/sign#${SIGN_TOKEN}` });
+    const acceptedPersonalOnly = baseQuoteDoc({
+      signBridge: {
+        envelopeTitle: 'Hợp đồng dịch vụ 2026',
+        status: 'sent',
+        directSignPath: null,
+      },
+    });
+    apiState.current.setQueryData(['quote-document', QUOTE_TOKEN], acceptedPersonalOnly);
+    const viPersonalHtml = renderVi(<QuoteDocumentPage />, apiState.current);
+    expect(viPersonalHtml).toContain('data-testid="quote-to-sign-bridge"');
+    expect(viPersonalHtml).not.toContain('data-testid="quote-to-sign-bridge-btn"');
+    expect(viPersonalHtml).toContain('liên kết ký riêng');
+    expect(viPersonalHtml).not.toContain(SIGN_TOKEN);
+
+    const acceptedCompleted = baseQuoteDoc({
+      signBridge: {
+        envelopeTitle: 'Hợp đồng dịch vụ 2026',
+        status: 'completed',
+        directSignPath: null,
+      },
+    });
+    apiState.current.setQueryData(['quote-document', QUOTE_TOKEN], acceptedCompleted);
+    expect(renderVi(<QuoteDocumentPage />, apiState.current)).toContain('đã được ký hoàn tất');
+
+    const sentWithBridge = baseQuoteDoc({
+      status: 'sent',
+      signBridge: {
+        envelopeTitle: 'Hợp đồng dịch vụ 2026',
+        status: 'sent',
+        directSignPath: '/-/sign/p/hoa-mai',
+      },
+    });
     apiState.current.setQueryData(['quote-document', QUOTE_TOKEN], sentWithBridge);
-    expect(renderVi(<QuoteDocumentPage />, apiState.current)).not.toContain('data-testid="quote-to-sign-bridge"');
-
-    const acceptedUnsafe = baseQuoteDoc({ linkedSignUrl: 'https://evil.example/-/sign' });
-    apiState.current.setQueryData(['quote-document', QUOTE_TOKEN], acceptedUnsafe);
     expect(renderVi(<QuoteDocumentPage />, apiState.current)).not.toContain('data-testid="quote-to-sign-bridge"');
   });
 });

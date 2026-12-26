@@ -23,7 +23,13 @@ import {
   SIGN_MAX_PAGES,
   SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
+  safeSignMailtoHref,
+  safeSignTelHref,
+  safeSignZaloHref,
   sanitizeSignPublicBranding,
+  sanitizeSignSellerContact,
+  type SignPacketRole,
+  type SignSellerContact,
   zSignDirectIntakeSchema,
   zSignFieldValidation,
   zSignPricingTableConfig,
@@ -734,131 +740,17 @@ export interface PublicSignField {
   attachment?: PublicSignFieldAttachment | null | undefined;
 }
 
-export interface PublicSellerContact {
-  name?: string | null | undefined;
-  role?: string | null | undefined;
-  phone?: string | null | undefined;
-  zalo?: string | null | undefined;
-  email?: string | null | undefined;
-}
-
-const SELLER_EMAIL_SAFE_PATTERN = /^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
-const SELLER_ZALO_SLUG_PATTERN = /^\/[A-Za-z0-9._-]{3,64}$/;
-
-function hasSellerControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
-function cleanSellerText(raw: unknown, maxLen: number): string | null {
-  if (typeof raw !== 'string') return null;
-  if (hasSellerControlChar(raw)) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  return trimmed.slice(0, maxLen);
-}
-
-/** Validates a phone string before placing it in a `tel:` link (digits, leading +, spaces, dots, dashes, parens only). */
-export function safeTelHref(phone: string | null | undefined): string | null {
-  const cleaned = cleanSellerText(phone, 32);
-  if (!cleaned || !/^\+?[\d\s.()-]+$/.test(cleaned)) return null;
-  const digits = cleaned.replace(/[^\d+]/g, '');
-  if (!/^\+?\d{6,15}$/.test(digits)) return null;
-  return `tel:${digits}`;
-}
-
-/** Validates an email address before placing it in a `mailto:` link (blocks query injection and control chars). */
-export function safeMailtoHref(email: string | null | undefined): string | null {
-  const cleaned = cleanSellerText(email, 254);
-  if (!cleaned || !SELLER_EMAIL_SAFE_PATTERN.test(cleaned)) return null;
-  const [local, domain] = cleaned.split('@');
-  if (!local || !domain || local.startsWith('.') || local.endsWith('.') || local.includes('..')) {
-    return null;
-  }
-  const labels = domain.split('.');
-  if (labels.some((label) => !label || label.startsWith('-') || label.endsWith('-'))) {
-    return null;
-  }
-  return `mailto:${cleaned}`;
-}
-
-/**
- * Validates a Zalo contact handle/URL or Vietnamese mobile number into a safe `https://zalo.me/...` URL.
- * Rejects non-https schemes, alternate hostnames, userinfo, query parameters, fragments, and path traversal.
- */
-export function safeZaloHref(zaloOrPhone: string | null | undefined): string | null {
-  const cleaned = cleanSellerText(zaloOrPhone, 120);
-  if (!cleaned) return null;
-
-  if (/^https?:\/\//i.test(cleaned) || cleaned.startsWith('//')) {
-    if (!cleaned.toLowerCase().startsWith('https://')) return null;
-    try {
-      const parsed = new URL(cleaned);
-      if (parsed.protocol !== 'https:') return null;
-      if (parsed.hostname.toLowerCase() !== 'zalo.me') return null;
-      if (parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return null;
-      if (parsed.search !== '' || parsed.hash !== '') return null;
-      if (!SELLER_ZALO_SLUG_PATTERN.test(parsed.pathname) || parsed.pathname.includes('..')) return null;
-      return `https://zalo.me${parsed.pathname}`;
-    } catch {
-      return null;
-    }
-  }
-
-  const telHref = safeTelHref(cleaned);
-  if (telHref) {
-    const digits = telHref.slice('tel:'.length).replace(/^\+84/, '0');
-    if (/^0[35789]\d{8}$/.test(digits)) {
-      return `https://zalo.me/${digits}`;
-    }
-  }
-  return null;
-}
-
-/**
- * Extracts strictly allowlisted public seller contact fields from an untrusted payload.
- * Drops all unknown properties so internal org notes, IDs, or tokens can never reach the DOM.
- * Returns `null` when no actionable valid contact detail (role, phone, Zalo, or email) is present.
- */
-export function sanitizePublicSellerContact(
-  raw: unknown,
-  fallbackName?: string | null | undefined,
-): PublicSellerContact | null {
-  const obj =
-    typeof raw === 'object' && raw !== null && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>)
-      : null;
-  if (!obj) return null;
-
-  const name = cleanSellerText(obj.name, 120) ?? cleanSellerText(fallbackName, 120);
-  const role = cleanSellerText(obj.role, 80);
-  const rawPhone = cleanSellerText(obj.phone, 32);
-  const phone = safeTelHref(rawPhone) ? rawPhone : null;
-  const rawZalo = cleanSellerText(obj.zalo, 120);
-  const hasExplicitZalo =
-    obj.zalo !== undefined && obj.zalo !== null && (typeof obj.zalo !== 'string' || obj.zalo.trim() !== '');
-  const zalo = hasExplicitZalo ? safeZaloHref(rawZalo) : safeZaloHref(phone);
-  const rawEmail = cleanSellerText(obj.email, 254);
-  const email = safeMailtoHref(rawEmail) ? rawEmail : null;
-
-  if (!role && !phone && !zalo && !email) {
-    return null;
-  }
-
-  return {
-    name: name ?? null,
-    role: role ?? null,
-    phone,
-    zalo,
-    email,
-  };
-}
+export {
+  safeSignMailtoHref as safeMailtoHref,
+  safeSignTelHref as safeTelHref,
+  safeSignZaloHref as safeZaloHref,
+  sanitizeSignSellerContact as sanitizePublicSellerContact,
+  type SignPacketRole,
+  type SignSellerContact as PublicSellerContact,
+};
 
 export interface PublicSignPacketDocument extends SignPublicDocument {
-  packetRole?: 'signable' | 'intro_deck' | undefined;
+  packetRole?: SignPacketRole | undefined;
   isReadOnly?: boolean | undefined;
 }
 
@@ -887,7 +779,7 @@ export type PublicSignViewState =
       pageCount: number;
       pageDimensions?: Array<{ pageNumber: number; widthPt: number; heightPt: number }>;
       documents?: readonly PublicSignPacketDocument[] | undefined;
-      sellerContact?: PublicSellerContact | null | undefined;
+      sellerContact?: SignSellerContact | null | undefined;
       requireEmailOtp?: boolean;
       otpVerified?: boolean;
       allowDelegation?: boolean | undefined;
@@ -962,6 +854,7 @@ export type PublicSignViewState =
       deposit?: SignPublicDepositSummary | null;
       installments?: readonly SignPublicInstallmentItem[];
       installmentBank?: SignPublicInstallmentBank | null;
+      sellerContact?: SignSellerContact | null | undefined;
     }
   | {
       state: 'preparing' | 'prepare_failed';
@@ -3262,13 +3155,15 @@ export const publicSignApi = {
             const pageDimensions = Array.isArray(d.pageDimensions)
               ? (d.pageDimensions as Array<{ pageNumber: number; widthPt: number; heightPt: number }>)
               : [];
-            const packetRole =
+            const packetRole: SignPacketRole | undefined =
               d.packetRole === 'intro_deck'
-                ? ('intro_deck' as const)
-                : d.packetRole === 'signable'
-                  ? ('signable' as const)
-                  : undefined;
-            const isReadOnly = d.isReadOnly === true ? true : undefined;
+                ? 'intro_deck'
+                : d.packetRole === 'appendix'
+                  ? 'appendix'
+                  : d.packetRole === 'contract'
+                    ? 'contract'
+                    : undefined;
+            const isReadOnly = packetRole === 'intro_deck' || d.isReadOnly === true ? true : undefined;
             return [
               {
                 id: typeof d.id === 'string' ? d.id : null,
@@ -3286,7 +3181,7 @@ export const publicSignApi = {
       const sharedSummary = normalizePublicSharedSummary(raw.sharedSummary);
       const branding = raw.branding !== undefined ? sanitizeSignPublicBranding(raw.branding) : undefined;
       const orgName = typeof raw.orgName === 'string' ? raw.orgName : '';
-      const sellerContact = sanitizePublicSellerContact(raw.sellerContact, branding?.displayName || orgName);
+      const sellerContact = sanitizeSignSellerContact(raw.sellerContact, branding?.displayName || orgName);
       return {
         state: 'ready',
         orgName,
@@ -3356,10 +3251,16 @@ export const publicSignApi = {
               signedAt: typeof entry.signedAt === 'string' ? entry.signedAt : null,
             }))
         : undefined;
+      const orgName = typeof raw.orgName === 'string' ? raw.orgName : undefined;
+      const sellerContact = sanitizeSignSellerContact(
+        raw.sellerContact,
+        branding?.displayName || orgName || null,
+      );
       return {
         state: 'already_completed',
-        ...(typeof raw.orgName === 'string' ? { orgName: raw.orgName } : {}),
+        ...(orgName !== undefined ? { orgName } : {}),
         ...(branding !== undefined ? { branding } : {}),
+        ...(sellerContact ? { sellerContact } : {}),
         title: String(raw.title ?? ''),
         status: String(raw.status ?? 'completed'),
         ...(raw.signerRole === 'approver' || raw.signerRole === 'signer' ? { signerRole: raw.signerRole } : {}),

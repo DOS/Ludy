@@ -27291,7 +27291,9 @@ export const vi = {
     },
     signBridge: {
       title: 'Tiếp tục ký hợp đồng điện tử',
-      hint: 'Báo giá đã được chấp nhận. Bạn có thể chuyển thẳng sang bước ký hợp đồng chỉ với 1 chạm.',
+      hint: 'Báo giá đã được chấp nhận. Bạn có thể mở trang ký hợp đồng công khai chỉ với 1 chạm và xác minh danh tính trước khi ký.',
+      personalLinkHint: 'Hợp đồng "{title}" đã sẵn sàng ký: mở liên kết ký riêng đã gửi qua email hoặc Zalo của bạn.',
+      completedHint: 'Hợp đồng "{title}" đã được ký hoàn tất.',
       button: 'Mở trang ký hợp đồng',
     },
     revisionRequested: 'Đã yêu cầu sửa đổi',

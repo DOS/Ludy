@@ -27262,7 +27262,9 @@ export const en = {
     },
     signBridge: {
       title: 'Continue to eSign ceremony',
-      hint: 'This quote has been accepted. Jump directly into the linked signing ceremony in one tap.',
+      hint: 'This quote has been accepted. Open the public signing hub in one tap and verify your identity before signing.',
+      personalLinkHint: 'Contract "{title}" is ready to sign: open the personal signing link sent to your email or Zalo.',
+      completedHint: 'Contract "{title}" has been fully signed.',
       button: 'Open signing ceremony',
     },
     revisionRequested: 'Revision requested',

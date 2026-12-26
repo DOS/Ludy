@@ -15,7 +15,7 @@ export interface SignPacketTabItem {
   badgeCount?: number | null;
   remainingRequiredCount?: number | null;
   totalRequiredCount?: number | null;
-  packetRole?: 'signable' | 'intro_deck' | undefined;
+  packetRole?: 'contract' | 'intro_deck' | 'appendix' | undefined;
   isReadOnly?: boolean | undefined;
 }
 

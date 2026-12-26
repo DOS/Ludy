@@ -745,6 +745,7 @@ export const envelopeGet = defineQuery({
           'ed.page_count',
           'ed.page_dimensions_json',
           'ed.detected_tags_json',
+          'ed.packet_role',
           'ed.created_at',
           'ed.updated_at',
           'f.size_bytes',
@@ -821,6 +822,12 @@ export const envelopeGet = defineQuery({
             pageDimensions: parsePageDimensions(d.page_dimensions_json),
             detectedTags: parseDetectedTags(d.detected_tags_json, d.page_count),
             sizeBytes: Number.isFinite(Number(d.size_bytes)) ? Number(d.size_bytes) : null,
+            packetRole:
+              d.packet_role === 'intro_deck'
+                ? ('intro_deck' as const)
+                : d.packet_role === 'appendix'
+                  ? ('appendix' as const)
+                  : ('contract' as const),
             createdAt: new Date(d.created_at).toISOString(),
             updatedAt: new Date(d.updated_at).toISOString(),
           }))
@@ -837,6 +844,7 @@ export const envelopeGet = defineQuery({
               pageDimensions: parsePageDimensions(env.page_dimensions_json),
               detectedTags: parseDetectedTags(env.detected_tags_json, env.page_count),
               sizeBytes: baseFile && Number.isFinite(Number(baseFile.size_bytes)) ? Number(baseFile.size_bytes) : null,
+              packetRole: 'contract' as const,
               createdAt: new Date(env.created_at).toISOString(),
               updatedAt: new Date(env.updated_at).toISOString(),
             },

@@ -33,7 +33,7 @@ export function SellerContactStrip({ contact, className }: SellerContactStripPro
 
   const telHref = safeTelHref(sanitized.phone);
   const mailHref = safeMailtoHref(sanitized.email);
-  const zaloHref = safeZaloHref(sanitized.zalo);
+  const zaloHref = safeZaloHref(sanitized.zaloUrl);
 
   return (
     <section
