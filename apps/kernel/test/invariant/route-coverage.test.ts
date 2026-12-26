@@ -348,6 +348,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/projects/portal/rfi-submittal/decide':
+    'Projects Wave 45B Step 0 (#13133): Client Portal RFI & Submittal sign-off decision endpoint (POST JSON with portal capability token, rate limit before body cap, publicPageAllowed org_app_on(projects) + entitlement -> opaque 404, OTP check when allowed_emails is configured, and tainted portal_decision entry recorded via ludy_projects.portal_rfi_submittal_decide)',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
