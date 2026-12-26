@@ -2272,6 +2272,7 @@ export function MeetingDetailPage() {
                 slug={slug}
                 meetingId={meeting.id}
                 meetingTitle={meeting.title}
+                visibility={meeting.visibility}
                 isRecorder={meeting.isRecorder}
                 orgRole={orgQuery.data?.role}
                 orgId={orgQuery.data?.orgId ?? ''}

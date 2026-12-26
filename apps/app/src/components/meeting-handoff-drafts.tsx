@@ -26,6 +26,7 @@ import {
   type Highlight,
   type MeetingLink,
   type MeetingResults,
+  type MeetingVisibility,
   type SignStarterTemplateKind,
   type TranscriptSegment,
 } from '@ludy/kernel-contract';
@@ -50,7 +51,7 @@ import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import {
   HANDOFF_TASK_DESCRIPTION_MAX,
   HANDOFF_TASK_TITLE_MAX,
-  assembleEsignReferenceBrief,
+  assembleEsignReferenceBriefWithMeta,
   assembleProjectTaskDraft,
   assembleQuoteDraftNotesWithMeta,
   buildHandoffCrmContacts,
@@ -92,6 +93,7 @@ export interface MeetingHandoffDraftsProps {
   slug: string;
   meetingId: string;
   meetingTitle: string;
+  visibility?: MeetingVisibility | undefined;
   isRecorder: boolean;
   orgRole: string | null | undefined;
   orgId?: string | undefined;
@@ -155,12 +157,14 @@ function MeetingHandoffDraftsInner({
   slug,
   meetingId,
   meetingTitle,
+  visibility,
   isRecorder,
   orgId,
   orgName = '',
   results: resultsProp,
   mountCacheEpoch,
 }: MeetingHandoffDraftsProps & { orgId: string; mountCacheEpoch: number }) {
+  const isRestrictedVisibility = visibility !== 'org';
   const locale = resolveHandoffLocale(useLocale());
   const copy = getMeetingHandoffCopy(locale);
   const navigate = useNavigate();
@@ -170,6 +174,7 @@ function MeetingHandoffDraftsInner({
 
   const [openKind, setOpenKind] = useState<HandoffDraftKind | null>(null);
   const [drafterOpen, setDrafterOpen] = useState(false);
+  const [audienceConfirmed, setAudienceConfirmed] = useState(false);
   const [liveAnnouncement, setLiveAnnouncement] = useState<{ seq: number; text: string }>({ seq: 0, text: '' });
 
   // Evidence checkbox selections (reset whenever dialog opens for a kind).
@@ -188,7 +193,7 @@ function MeetingHandoffDraftsInner({
   const [esignBrief, setEsignBrief] = useState('');
   const [esignBriefEdited, setEsignBriefEdited] = useState(false);
 
-  // Project Task form state + partial-failure retry state.
+  // Project Task form state (atomic projects.createTask with stable idempotency key across retries).
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [taskTitle, setTaskTitle] = useState('');
   const [taskTitleEdited, setTaskTitleEdited] = useState(false);
@@ -199,13 +204,9 @@ function MeetingHandoffDraftsInner({
   const [taskChecklistText, setTaskChecklistText] = useState('');
   const [taskChecklistEdited, setTaskChecklistEdited] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
-  const [createdTaskId, setCreatedTaskId] = useState<string | null>(null);
-  const [attachFailedOnce, setAttachFailedOnce] = useState(false);
   const [completedTaskResult, setCompletedTaskResult] = useState<{ projectId: string; taskId: string } | null>(null);
 
   const createKeyRef = useRef<string | null>(null);
-  const createdTaskIdRef = useRef<string | null>(null);
-  const attachKeysByProjectRef = useRef<Map<string, string>>(new Map());
   const quoteInFlightRef = useRef(false);
   const taskInFlightRef = useRef(false);
   const mountedRef = useRef(true);
@@ -399,14 +400,13 @@ function MeetingHandoffDraftsInner({
     [linked.parties, mergedSearchedParties, linkedDealQuery.data, copy.unnamedRecord],
   );
 
-  // Lazy projects.list ONLY when opening Project Task dialog WITHOUT a usable linked project,
-  // or after an attach failure so the user can pick an alternative project without creating an orphan task.
+  // Lazy projects.list ONLY when opening Project Task dialog WITHOUT a usable linked project.
   const needsProjectsList =
     openKind === 'project_task' &&
     modules.projects &&
     !linksQuery.isPending &&
     !linkedProjectPending &&
-    (linked.project === null || linkedProjectUnavailable || attachFailedOnce);
+    (linked.project === null || linkedProjectUnavailable);
   const projectsListQuery = useQuery({
     ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'] } }),
     enabled: needsProjectsList,
@@ -521,9 +521,9 @@ function MeetingHandoffDraftsInner({
   );
   const assembledQuoteNotes = quoteDraftAssembly.notes;
 
-  const assembledEsignBrief = useMemo(
+  const esignBriefAssembly = useMemo(
     () =>
-      assembleEsignReferenceBrief({
+      assembleEsignReferenceBriefWithMeta({
         locale,
         meetingTitle,
         templateLabel: copy.templateKindLabels[effectiveSignKind],
@@ -549,6 +549,7 @@ function MeetingHandoffDraftsInner({
       checkedHighlights,
     ],
   );
+  const assembledEsignBrief = esignBriefAssembly.text;
 
   const safeOrigin =
     typeof window !== 'undefined' &&
@@ -585,14 +586,13 @@ function MeetingHandoffDraftsInner({
   }, [openKind, esignBriefEdited, assembledEsignBrief]);
 
   useEffect(() => {
-    if (openKind !== 'project_task' || createdTaskId !== null) return;
+    if (openKind !== 'project_task') return;
     if (!taskTitleEdited) setTaskTitle(assembledProjectTask.title);
     if (!taskDescriptionEdited) setTaskDescription(assembledProjectTask.description);
     if (!taskDueDateEdited) setTaskDueDate(assembledProjectTask.dueDate);
     if (!taskChecklistEdited) setTaskChecklistText(assembledProjectTask.checklistText);
   }, [
     openKind,
-    createdTaskId,
     assembledProjectTask,
     taskTitleEdited,
     taskDescriptionEdited,
@@ -637,46 +637,27 @@ function MeetingHandoffDraftsInner({
     },
   });
 
+  // Atomic project-scoped task creation (projects.createTask) prevents private-project RLS exposure
+  // and orphan tasks; a stable idempotencyKey is reused on retries until inputs change.
   const submitProjectTaskMutation = useMutation({
     mutationFn: async (vars: {
       projectId: string;
-      existingTaskId: string | null;
       title: string;
       description: string;
       dueIso: string | undefined;
       checklist: ReturnType<typeof parseProjectTaskChecklist>;
-      createKey: string;
-      attachKey: string;
+      idempotencyKey: string;
       scope: ScopeGuard;
-    }): Promise<{ projectId: string; taskId: string; retriedAttach: boolean }> => {
-      let taskId = vars.existingTaskId;
-      const retriedAttach = taskId !== null;
-      if (taskId === null) {
-        const created = await orpc.tasks.create.call({
-          title: vars.title,
-          ...(vars.description ? { description: vars.description } : {}),
-          assigneePositionId: null,
-          ...(vars.dueIso ? { due: vars.dueIso } : {}),
-          ...(vars.checklist.length > 0 ? { checklist: vars.checklist } : {}),
-          idempotencyKey: vars.createKey,
-        });
-        taskId = created.taskId;
-        if (isSameScope(vars.scope)) {
-          createdTaskIdRef.current = taskId;
-          setCreatedTaskId(taskId);
-        }
-        if (getCacheEpoch(queryClient) === vars.scope.cacheEpoch) {
-          void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
-        }
-      }
-
-      await orpc.projects.addTask.call({
+    }): Promise<{ projectId: string; taskId: string }> =>
+      orpc.projects.createTask.call({
         projectId: vars.projectId,
-        taskId,
-        idempotencyKey: vars.attachKey,
-      });
-      return { projectId: vars.projectId, taskId, retriedAttach };
-    },
+        title: vars.title,
+        ...(vars.description ? { description: vars.description } : {}),
+        assigneePositionId: null,
+        ...(vars.dueIso ? { due: vars.dueIso } : {}),
+        ...(vars.checklist.length > 0 ? { checklist: vars.checklist } : {}),
+        idempotencyKey: vars.idempotencyKey,
+      }),
     onMutate: () => {
       setTaskError(null);
     },
@@ -690,15 +671,11 @@ function MeetingHandoffDraftsInner({
       }
       if (!isSameScope(vars.scope)) return;
       setCompletedTaskResult({ projectId: res.projectId, taskId: res.taskId });
-      const msg = res.retriedAttach ? copy.projectTask.attachedRetryToast : copy.projectTask.createdToast;
-      toast(msg, 'success');
-      announce(msg);
+      toast(copy.projectTask.createdToast, 'success');
+      announce(copy.projectTask.createdToast);
     },
     onError: (err, vars) => {
       if (!isSameScope(vars.scope)) return;
-      if (createdTaskIdRef.current !== null || vars.existingTaskId !== null) {
-        setAttachFailedOnce(true);
-      }
       setTaskError(errorMessage(err));
     },
     onSettled: (_data, _err, vars) => {
@@ -714,6 +691,7 @@ function MeetingHandoffDraftsInner({
 
   const openDialog = (kind: HandoffDraftKind) => {
     setOpenKind(kind);
+    setAudienceConfirmed(false);
     setEvidenceInitializedForKind(null);
     setQuoteError(null);
     setQuoteNotesEdited(false);
@@ -728,12 +706,8 @@ function MeetingHandoffDraftsInner({
     setTaskDescriptionEdited(false);
     setTaskDueDateEdited(false);
     setTaskChecklistEdited(false);
-    setCreatedTaskId(null);
-    createdTaskIdRef.current = null;
-    setAttachFailedOnce(false);
     setCompletedTaskResult(null);
     createKeyRef.current = null;
-    attachKeysByProjectRef.current.clear();
   };
 
   const handleCloseDialog = (nextOpen: boolean) => {
@@ -748,9 +722,7 @@ function MeetingHandoffDraftsInner({
     id: string,
     checked: boolean,
   ) => {
-    if (createdTaskId === null) {
-      createKeyRef.current = null;
-    }
+    createKeyRef.current = null;
     setter((prev) => {
       const next = new Set(prev);
       if (checked) next.add(id);
@@ -809,15 +781,19 @@ function MeetingHandoffDraftsInner({
   const hasAnyEvidence =
     evidence.decisions.length > 0 || evidence.actionItems.length > 0 || evidence.highlights.length > 0;
 
+  const audienceBlocked = isRestrictedVisibility && !audienceConfirmed;
   const quoteBlockedByLoading = linksQuery.isPending || (evidenceLoading && !quoteNotesEdited);
   const taskUserEdited = taskTitleEdited || taskDescriptionEdited || taskDueDateEdited || taskChecklistEdited;
   const projectsLoading = linksQuery.isPending || linkedProjectPending || (needsProjectsList && projectsListQuery.isPending);
-  const taskBlockedByLoading =
-    projectsLoading || (createdTaskId === null && evidenceLoading && !taskUserEdited);
+  const taskBlockedByLoading = projectsLoading || (evidenceLoading && !taskUserEdited);
 
   const handleSaveQuoteDraft = (e: FormEvent) => {
     e.preventDefault();
     if (quoteInFlightRef.current || saveQuoteMutation.isPending || quoteBlockedByLoading || !linked.deal) return;
+    if (audienceBlocked) {
+      setQuoteError(copy.audienceAckRequiredError);
+      return;
+    }
     quoteInFlightRef.current = true;
     const cleanNotes = sanitizeHandoffMultiline(quoteNotes, QUOTE_TEXT_MAX);
     saveQuoteMutation.mutate({
@@ -843,49 +819,43 @@ function MeetingHandoffDraftsInner({
     ) {
       return;
     }
+    if (audienceBlocked) {
+      setTaskError(copy.audienceAckRequiredError);
+      return;
+    }
     if (!effectiveProjectId) {
       setTaskError(copy.projectTask.projectRequiredError);
       return;
     }
 
-    const existingTaskId = createdTaskIdRef.current ?? createdTaskId;
     const cleanTitle = sanitizeHandoffLine(taskTitle, HANDOFF_TASK_TITLE_MAX);
-    if (existingTaskId === null && !cleanTitle) {
+    if (!cleanTitle) {
       setTaskError(copy.projectTask.titleRequiredError);
       return;
     }
 
     const trimmedDue = taskDueDate.trim();
-    if (existingTaskId === null && trimmedDue !== '' && normalizeHandoffIsoDay(trimmedDue) === null) {
+    if (trimmedDue !== '' && normalizeHandoffIsoDay(trimmedDue) === null) {
       setTaskError(copy.projectTask.dueDateInvalidError);
       return;
     }
 
     const cleanDescription = sanitizeHandoffMultiline(taskDescription, HANDOFF_TASK_DESCRIPTION_MAX);
-    const dueIso = existingTaskId === null ? handoffDayToDueIso(trimmedDue) : undefined;
-    const checklist = existingTaskId === null ? parseProjectTaskChecklist(taskChecklistText) : [];
+    const dueIso = handoffDayToDueIso(trimmedDue);
+    const checklist = parseProjectTaskChecklist(taskChecklistText);
 
     if (!createKeyRef.current) {
       createKeyRef.current = createHandoffUuid();
-    }
-    const createKey = createKeyRef.current;
-
-    let attachKey = attachKeysByProjectRef.current.get(effectiveProjectId);
-    if (!attachKey || attachKey === createKey) {
-      attachKey = createHandoffUuid(createKey);
-      attachKeysByProjectRef.current.set(effectiveProjectId, attachKey);
     }
 
     taskInFlightRef.current = true;
     submitProjectTaskMutation.mutate({
       projectId: effectiveProjectId,
-      existingTaskId,
       title: cleanTitle,
       description: cleanDescription,
       dueIso,
       checklist,
-      createKey,
-      attachKey,
+      idempotencyKey: createKeyRef.current,
       scope: captureScope(),
     });
   };
@@ -949,9 +919,7 @@ function MeetingHandoffDraftsInner({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-foreground">{copy.evidenceSectionTitle}</span>
-                  {(openKind === 'quote' || openKind === 'esign') && (
-                    <span className="text-xs text-muted-foreground">{copy.evidencePublishedNote}</span>
-                  )}
+                  <span className="text-xs text-muted-foreground">{copy.evidencePublishedNote}</span>
                 </div>
 
                 {evidenceLoading ? (
@@ -997,7 +965,6 @@ function MeetingHandoffDraftsInner({
                                   id={checkboxId}
                                   className="mt-0.5"
                                   checked={isChecked}
-                                  disabled={createdTaskId !== null}
                                   onCheckedChange={(next) =>
                                     toggleSelection(setSelectedDecisionIds, decision.id, Boolean(next))
                                   }
@@ -1029,7 +996,6 @@ function MeetingHandoffDraftsInner({
                                   id={checkboxId}
                                   className="mt-0.5"
                                   checked={isChecked}
-                                  disabled={createdTaskId !== null}
                                   onCheckedChange={(next) =>
                                     toggleSelection(setSelectedItemIds, item.id, Boolean(next))
                                   }
@@ -1043,11 +1009,6 @@ function MeetingHandoffDraftsInner({
                                   {item.whenDate && (
                                     <Badge variant="outline" className="text-xs tabular-nums">
                                       {item.whenDate}
-                                    </Badge>
-                                  )}
-                                  {item.stage === 'draft' && (
-                                    <Badge variant="secondary" className="text-xs">
-                                      {copy.draftBadge}
                                     </Badge>
                                   )}
                                 </Label>
@@ -1071,7 +1032,6 @@ function MeetingHandoffDraftsInner({
                                   id={checkboxId}
                                   className="mt-0.5"
                                   checked={isChecked}
-                                  disabled={createdTaskId !== null}
                                   onCheckedChange={(next) =>
                                     toggleSelection(setSelectedHighlightIds, hl.id, Boolean(next))
                                   }
@@ -1218,6 +1178,32 @@ function MeetingHandoffDraftsInner({
                     )}
                   </div>
 
+                  {isRestrictedVisibility && (
+                    <Alert className="p-3 text-xs" data-testid="handoff-audience-warning">
+                      <AlertDescription className="space-y-2 text-xs text-foreground">
+                        <p>{copy.audienceWarningBody}</p>
+                        <div className="flex items-start gap-2">
+                          <Checkbox
+                            id={`${idPrefix}-quote-audience-ack`}
+                            className="mt-0.5"
+                            checked={audienceConfirmed}
+                            onCheckedChange={(next) => {
+                              setAudienceConfirmed(Boolean(next));
+                              setQuoteError(null);
+                            }}
+                            data-testid="handoff-audience-ack-checkbox"
+                          />
+                          <Label
+                            htmlFor={`${idPrefix}-quote-audience-ack`}
+                            className="block min-w-0 flex-1 cursor-pointer break-words text-xs leading-snug font-medium text-foreground"
+                          >
+                            {copy.audienceAckLabel}
+                          </Label>
+                        </div>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
                   {quoteError && (
                     <div data-testid="handoff-quote-error">
                       <ErrorText>{quoteError}</ErrorText>
@@ -1253,7 +1239,7 @@ function MeetingHandoffDraftsInner({
                         type="submit"
                         size="sm"
                         loading={saveQuoteMutation.isPending}
-                        disabled={saveQuoteMutation.isPending || quoteBlockedByLoading}
+                        disabled={saveQuoteMutation.isPending || quoteBlockedByLoading || audienceBlocked}
                         className="text-xs max-md:min-h-11"
                         data-testid="handoff-quote-save"
                       >
@@ -1356,7 +1342,19 @@ function MeetingHandoffDraftsInner({
                       className="max-md:text-base md:text-xs"
                       data-testid="handoff-esign-brief"
                     />
+                    {!esignBriefEdited && esignBriefAssembly.truncated && (
+                      <p className="text-xs text-muted-foreground" data-testid="handoff-esign-truncated-notice">
+                        {copy.esign.truncatedNotice}
+                      </p>
+                    )}
                     <p className="text-xs text-muted-foreground">{copy.esign.neverAutoSendHint}</p>
+                    {isRestrictedVisibility && (
+                      <Alert className="p-2.5 text-xs" data-testid="handoff-audience-warning">
+                        <AlertDescription className="text-xs text-foreground">
+                          {copy.audienceWarningBody}
+                        </AlertDescription>
+                      </Alert>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -1483,6 +1481,24 @@ function MeetingHandoffDraftsInner({
                           <p className="text-xs text-muted-foreground" data-testid="handoff-projects-loading">
                             {copy.projectTask.projectsLoading}
                           </p>
+                        ) : needsProjectsList && projectsListQuery.isError ? (
+                          <Alert variant="destructive" className="p-3 text-xs" data-testid="handoff-projects-error">
+                            <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+                              <span>{copy.projectTask.projectsError}</span>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                className="text-xs max-md:min-h-11"
+                                onClick={() => {
+                                  void projectsListQuery.refetch();
+                                }}
+                                data-testid="handoff-projects-retry"
+                              >
+                                {copy.retryButton}
+                              </Button>
+                            </AlertDescription>
+                          </Alert>
                         ) : projectOptions.length === 0 ? (
                           <Alert className="p-3 text-xs" data-testid="handoff-no-projects-alert">
                             <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
@@ -1501,7 +1517,10 @@ function MeetingHandoffDraftsInner({
                             id={`${idPrefix}-project-select`}
                             value={effectiveProjectId}
                             disabled={submitProjectTaskMutation.isPending}
-                            onChange={(e) => setSelectedProjectId(e.target.value)}
+                            onChange={(e) => {
+                              createKeyRef.current = null;
+                              setSelectedProjectId(e.target.value);
+                            }}
                             className="w-full text-xs max-md:min-h-11"
                             data-testid="handoff-task-project-select"
                           >
@@ -1514,22 +1533,6 @@ function MeetingHandoffDraftsInner({
                         )}
                       </div>
 
-                      {createdTaskId !== null && attachFailedOnce && (
-                        <Alert variant="destructive" className="p-3 text-xs" data-testid="handoff-task-partial-failure">
-                          <AlertDescription className="space-y-2 text-xs text-foreground">
-                            <p>{copy.projectTask.partialFailureNotice}</p>
-                            <Link
-                              to="/$slug/tasks/$id"
-                              params={{ slug, id: createdTaskId }}
-                              className="inline-flex items-center font-medium text-link underline max-md:min-h-11"
-                              data-testid="handoff-task-partial-open-task"
-                            >
-                              {copy.projectTask.openTaskLink}
-                            </Link>
-                          </AlertDescription>
-                        </Alert>
-                      )}
-
                       <div className="space-y-1.5">
                         <Label htmlFor={`${idPrefix}-task-title`} className="text-xs font-medium">
                           {copy.projectTask.titleLabel}
@@ -1539,9 +1542,9 @@ function MeetingHandoffDraftsInner({
                           value={taskTitle}
                           maxLength={HANDOFF_TASK_TITLE_MAX}
                           placeholder={copy.projectTask.titlePlaceholder}
-                          disabled={submitProjectTaskMutation.isPending || createdTaskId !== null}
+                          disabled={submitProjectTaskMutation.isPending}
                           onChange={(e) => {
-                            if (createdTaskId === null) createKeyRef.current = null;
+                            createKeyRef.current = null;
                             setTaskTitleEdited(true);
                             setTaskTitle(e.target.value);
                           }}
@@ -1555,29 +1558,28 @@ function MeetingHandoffDraftsInner({
                           <Label htmlFor={`${idPrefix}-task-desc`} className="text-xs font-medium">
                             {copy.projectTask.descriptionLabel}
                           </Label>
-                          {(taskTitleEdited || taskDescriptionEdited || taskDueDateEdited || taskChecklistEdited) &&
-                            createdTaskId === null && (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                className="text-xs max-md:min-h-11"
-                                onClick={() => {
-                                  if (createdTaskId === null) createKeyRef.current = null;
-                                  setTaskTitleEdited(false);
-                                  setTaskDescriptionEdited(false);
-                                  setTaskDueDateEdited(false);
-                                  setTaskChecklistEdited(false);
-                                  setTaskTitle(assembledProjectTask.title);
-                                  setTaskDescription(assembledProjectTask.description);
-                                  setTaskDueDate(assembledProjectTask.dueDate);
-                                  setTaskChecklistText(assembledProjectTask.checklistText);
-                                }}
-                                data-testid="handoff-task-resync"
-                              >
-                                {copy.resyncEvidenceButton}
-                              </Button>
-                            )}
+                          {(taskTitleEdited || taskDescriptionEdited || taskDueDateEdited || taskChecklistEdited) && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              className="text-xs max-md:min-h-11"
+                              onClick={() => {
+                                createKeyRef.current = null;
+                                setTaskTitleEdited(false);
+                                setTaskDescriptionEdited(false);
+                                setTaskDueDateEdited(false);
+                                setTaskChecklistEdited(false);
+                                setTaskTitle(assembledProjectTask.title);
+                                setTaskDescription(assembledProjectTask.description);
+                                setTaskDueDate(assembledProjectTask.dueDate);
+                                setTaskChecklistText(assembledProjectTask.checklistText);
+                              }}
+                              data-testid="handoff-task-resync"
+                            >
+                              {copy.resyncEvidenceButton}
+                            </Button>
+                          )}
                         </div>
                         <Textarea
                           id={`${idPrefix}-task-desc`}
@@ -1585,15 +1587,20 @@ function MeetingHandoffDraftsInner({
                           maxLength={HANDOFF_TASK_DESCRIPTION_MAX}
                           value={taskDescription}
                           placeholder={copy.projectTask.descriptionPlaceholder}
-                          disabled={submitProjectTaskMutation.isPending || createdTaskId !== null}
+                          disabled={submitProjectTaskMutation.isPending}
                           onChange={(e) => {
-                            if (createdTaskId === null) createKeyRef.current = null;
+                            createKeyRef.current = null;
                             setTaskDescriptionEdited(true);
                             setTaskDescription(e.target.value);
                           }}
                           className="max-md:text-base md:text-xs"
                           data-testid="handoff-task-description"
                         />
+                        {!taskDescriptionEdited && assembledProjectTask.descriptionTruncated && (
+                          <p className="text-xs text-muted-foreground" data-testid="handoff-task-truncated-notice">
+                            {copy.projectTask.descriptionTruncatedNotice}
+                          </p>
+                        )}
                       </div>
 
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1605,9 +1612,9 @@ function MeetingHandoffDraftsInner({
                             id={`${idPrefix}-task-due`}
                             kind="day"
                             value={taskDueDate}
-                            disabled={submitProjectTaskMutation.isPending || createdTaskId !== null}
+                            disabled={submitProjectTaskMutation.isPending}
                             onChange={(next) => {
-                              if (createdTaskId === null) createKeyRef.current = null;
+                              createKeyRef.current = null;
                               setTaskDueDateEdited(true);
                               setTaskDueDate(next);
                             }}
@@ -1625,9 +1632,9 @@ function MeetingHandoffDraftsInner({
                             rows={3}
                             value={taskChecklistText}
                             placeholder={copy.projectTask.checklistPlaceholder}
-                            disabled={submitProjectTaskMutation.isPending || createdTaskId !== null}
+                            disabled={submitProjectTaskMutation.isPending}
                             onChange={(e) => {
-                              if (createdTaskId === null) createKeyRef.current = null;
+                              createKeyRef.current = null;
                               setTaskChecklistEdited(true);
                               setTaskChecklistText(e.target.value);
                             }}
@@ -1637,6 +1644,32 @@ function MeetingHandoffDraftsInner({
                           <p className="text-xs text-muted-foreground">{copy.projectTask.checklistHint}</p>
                         </div>
                       </div>
+
+                      {isRestrictedVisibility && (
+                        <Alert className="p-3 text-xs" data-testid="handoff-audience-warning">
+                          <AlertDescription className="space-y-2 text-xs text-foreground">
+                            <p>{copy.audienceWarningBody}</p>
+                            <div className="flex items-start gap-2">
+                              <Checkbox
+                                id={`${idPrefix}-task-audience-ack`}
+                                className="mt-0.5"
+                                checked={audienceConfirmed}
+                                onCheckedChange={(next) => {
+                                  setAudienceConfirmed(Boolean(next));
+                                  setTaskError(null);
+                                }}
+                                data-testid="handoff-audience-ack-checkbox"
+                              />
+                              <Label
+                                htmlFor={`${idPrefix}-task-audience-ack`}
+                                className="block min-w-0 flex-1 cursor-pointer break-words text-xs leading-snug font-medium text-foreground"
+                              >
+                                {copy.audienceAckLabel}
+                              </Label>
+                            </div>
+                          </AlertDescription>
+                        </Alert>
+                      )}
 
                       {taskError && (
                         <div data-testid="handoff-task-error">
@@ -1663,14 +1696,15 @@ function MeetingHandoffDraftsInner({
                         size="sm"
                         loading={submitProjectTaskMutation.isPending}
                         disabled={
-                          submitProjectTaskMutation.isPending || taskBlockedByLoading || projectOptions.length === 0
+                          submitProjectTaskMutation.isPending ||
+                          taskBlockedByLoading ||
+                          audienceBlocked ||
+                          projectOptions.length === 0
                         }
                         className="text-xs max-md:min-h-11"
                         data-testid="handoff-task-submit"
                       >
-                        {createdTaskId !== null && attachFailedOnce
-                          ? copy.projectTask.retryAttachButton
-                          : copy.projectTask.submitButton}
+                        {copy.projectTask.submitButton}
                       </Button>
                     )}
                   </DialogFooter>

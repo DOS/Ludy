@@ -363,11 +363,11 @@ export function handoffDayToDueIso(raw: string | null | undefined): string | und
 }
 
 /**
- * Resolves selectable meeting evidence for a handoff kind:
- * - Published decisions ONLY (`results.published.decisions`, ADR-0047).
- * - Visible open action items (`results.items`: non-dismissed, taskId === null; published-only for external Quote/eSign).
- * - Marked highlights resolved against transcript lines with `[mm:ss]` timestamps, skipping redacted/empty lines
- *   (and skipping unpublished draft transcript lines for external Quote/eSign).
+ * Resolves selectable meeting evidence for a handoff kind (ADR-0047 published-only boundary):
+ * - Published decisions ONLY (`results.published.decisions`).
+ * - Published open action items ONLY (`results.items`: stage === 'published', non-dismissed, taskId === null).
+ *   Unpublished draft items stay in `meetings.action_item.accept` so AI taint is preserved (ADR-0047 section 8).
+ * - Marked highlights resolved against published, non-redacted transcript lines with `[mm:ss]` timestamps.
  */
 export function buildHandoffEvidenceBundle(input: {
   kind: HandoffDraftKind;
@@ -376,8 +376,6 @@ export function buildHandoffEvidenceBundle(input: {
   highlights: readonly Highlight[] | null | undefined;
   segments: readonly TranscriptSegment[] | null | undefined;
 }): HandoffEvidenceBundle {
-  const externalPublishedOnly = input.kind === 'quote' || input.kind === 'esign';
-
   const decisions: HandoffDecisionEvidence[] = [];
   const rawDecisions = input.results?.published?.decisions ?? [];
   for (let i = 0; i < rawDecisions.length && decisions.length < HANDOFF_MAX_DECISIONS; i += 1) {
@@ -392,8 +390,7 @@ export function buildHandoffEvidenceBundle(input: {
     if (actionItems.length >= HANDOFF_MAX_ACTION_ITEMS) break;
     if (item.status === 'dismissed') continue;
     if (item.taskId !== null) continue;
-    if (externalPublishedOnly && item.stage !== 'published') continue;
-    if (!externalPublishedOnly && !input.isRecorder && item.stage !== 'published') continue;
+    if (item.stage !== 'published') continue;
     const title = sanitizeHandoffLine(item.title, HANDOFF_TASK_TITLE_MAX);
     if (title === '' || isRedactedTranscriptText(title)) continue;
     const who = sanitizeHandoffLine(item.who, 80);
@@ -418,8 +415,7 @@ export function buildHandoffEvidenceBundle(input: {
   const eligibleSegments: TranscriptSegment[] = [];
   for (const seg of input.segments ?? []) {
     if (!seg || typeof seg !== 'object') continue;
-    if (externalPublishedOnly && seg.stage !== 'published') continue;
-    if (!externalPublishedOnly && !input.isRecorder && seg.stage !== 'published') continue;
+    if (seg.stage !== 'published') continue;
     if (typeof seg.startSeconds !== 'number' || !Number.isFinite(seg.startSeconds) || seg.startSeconds < 0) continue;
     if (isRedactedTranscriptText(seg.text)) continue;
     eligibleSegments.push(seg);
@@ -736,49 +732,34 @@ export function buildHandoffCrmContacts(input: {
   return out;
 }
 
+export interface BoundedTextAssemblyResult {
+  readonly text: string;
+  readonly truncated: boolean;
+}
+
 export interface QuoteDraftNotesResult {
   readonly notes: string;
   readonly truncated: boolean;
 }
 
 /**
- * Assembles customer-facing reference notes for a Quote draft, strictly within `QUOTE_TEXT_MAX` without
- * cutting lines mid-sentence, reserving room for `[mm:ss]` citations, and reporting `truncated` when any
- * selected lines could not fit.
+ * Shared whole-line section assembler with bounded length and reserved space for timestamped citations
+ * so citations and links are never cut mid-line or silently dropped by long decision lists.
  */
-export function assembleQuoteDraftNotesWithMeta(input: {
-  locale: MeetingHandoffLocale;
-  meetingTitle: string;
-  decisions: readonly HandoffDecisionEvidence[];
-  actionItems: readonly HandoffActionItemEvidence[];
-  highlights: readonly HandoffHighlightEvidence[];
-}): QuoteDraftNotesResult {
-  const isVi = input.locale === 'vi';
-  const cleanTitle = sanitizeHandoffLine(input.meetingTitle, 160);
-  const header = cleanTitle ? (isVi ? `Tham chiếu cuộc họp: ${cleanTitle}` : `Meeting reference: ${cleanTitle}`) : '';
+function assembleBoundedSections(input: {
+  maxChars: number;
+  header: string;
+  decisionHeading: string;
+  decisionLines: readonly string[];
+  itemHeading: string;
+  itemLines: readonly string[];
+  highlightHeading: string;
+  highlightLines: readonly string[];
+}): BoundedTextAssemblyResult {
+  const { maxChars, header, decisionHeading, decisionLines, itemHeading, itemLines, highlightHeading, highlightLines } =
+    input;
 
-  const decisionHeading = isVi ? 'Quyết định đã thống nhất:' : 'Agreed decisions:';
-  const decisionLines = input.decisions
-    .map((d) => `- ${sanitizeHandoffLine(d.text, 240)}`)
-    .filter((l) => l.length > 2);
-
-  const itemHeading = isVi ? 'Hạng mục cần triển khai:' : 'Open follow-up items:';
-  const itemLines = input.actionItems
-    .map((item) => {
-      const dueSuffix = item.whenDate ? ` (${item.whenDate})` : '';
-      return `- ${sanitizeHandoffLine(item.title, 200)}${dueSuffix}`;
-    })
-    .filter((l) => l.length > 2);
-
-  const highlightHeading = isVi ? 'Trích dẫn cuộc họp:' : 'Meeting citations:';
-  const highlightLines = input.highlights
-    .map((hl) => {
-      const speaker = hl.speakerLabel ? `${hl.speakerLabel}: ` : '';
-      return `- [${hl.timestampLabel}] ${speaker}"${sanitizeHandoffLine(hl.text, 260)}"`;
-    })
-    .filter((l) => l.length > 4);
-
-  const buildSections = (dLines: string[], iLines: string[], hLines: string[]): string => {
+  const buildSections = (dLines: readonly string[], iLines: readonly string[], hLines: readonly string[]): string => {
     const sections: string[] = [];
     if (header) sections.push(header);
     if (dLines.length > 0) sections.push([decisionHeading, ...dLines].join('\n'));
@@ -788,8 +769,8 @@ export function assembleQuoteDraftNotesWithMeta(input: {
   };
 
   const full = buildSections(decisionLines, itemLines, highlightLines);
-  if (full.length <= QUOTE_TEXT_MAX) {
-    return { notes: full, truncated: false };
+  if (full.length <= maxChars) {
+    return { text: full, truncated: false };
   }
 
   const fitLinesWithin = (
@@ -809,8 +790,7 @@ export function assembleQuoteDraftNotesWithMeta(input: {
     return { kept, used: kept.length > 0 ? used : 0 };
   };
 
-  // Reserve room for at least the header + highlight citations so [mm:ss] citations are not silently wiped out.
-  let remaining = QUOTE_TEXT_MAX;
+  let remaining = maxChars;
   if (header) {
     remaining -= header.length;
   }
@@ -821,7 +801,7 @@ export function assembleQuoteDraftNotesWithMeta(input: {
     const minHighlightNeeded = highlightHeading.length + 1 + highlightLines[0]!.length;
     const highlightBudget = Math.min(
       Math.max(0, remaining - sep),
-      Math.max(minHighlightNeeded, Math.floor(QUOTE_TEXT_MAX * 0.4)),
+      Math.max(minHighlightNeeded, Math.floor(maxChars * 0.4)),
     );
     const fitted = fitLinesWithin(highlightHeading, highlightLines, highlightBudget);
     reservedHighlights = fitted.kept;
@@ -850,7 +830,6 @@ export function assembleQuoteDraftNotesWithMeta(input: {
     }
   }
 
-  // Use any leftover space to append additional whole highlight lines.
   const keptHighlights = [...reservedHighlights];
   for (let i = reservedHighlights.length; i < highlightLines.length; i += 1) {
     const candidate = highlightLines[i]!;
@@ -861,12 +840,56 @@ export function assembleQuoteDraftNotesWithMeta(input: {
     remaining -= extra;
   }
 
-  const bounded = clampCodePointText(buildSections(keptDecisions, keptItems, keptHighlights), QUOTE_TEXT_MAX);
+  const bounded = clampCodePointText(buildSections(keptDecisions, keptItems, keptHighlights), maxChars);
   const truncated =
     keptDecisions.length < decisionLines.length ||
     keptItems.length < itemLines.length ||
     keptHighlights.length < highlightLines.length;
-  return { notes: bounded, truncated };
+  return { text: bounded, truncated };
+}
+
+/**
+ * Assembles customer-facing reference notes for a Quote draft, strictly within `QUOTE_TEXT_MAX` without
+ * cutting lines mid-sentence, reserving room for `[mm:ss]` citations, and reporting `truncated` when any
+ * selected lines could not fit.
+ */
+export function assembleQuoteDraftNotesWithMeta(input: {
+  locale: MeetingHandoffLocale;
+  meetingTitle: string;
+  decisions: readonly HandoffDecisionEvidence[];
+  actionItems: readonly HandoffActionItemEvidence[];
+  highlights: readonly HandoffHighlightEvidence[];
+}): QuoteDraftNotesResult {
+  const isVi = input.locale === 'vi';
+  const cleanTitle = sanitizeHandoffLine(input.meetingTitle, 160);
+  const header = cleanTitle ? (isVi ? `Tham chiếu cuộc họp: ${cleanTitle}` : `Meeting reference: ${cleanTitle}`) : '';
+  const decisionLines = input.decisions
+    .map((d) => `- ${sanitizeHandoffLine(d.text, 240)}`)
+    .filter((l) => l.length > 2);
+  const itemLines = input.actionItems
+    .map((item) => {
+      const dueSuffix = item.whenDate ? ` (${item.whenDate})` : '';
+      return `- ${sanitizeHandoffLine(item.title, 200)}${dueSuffix}`;
+    })
+    .filter((l) => l.length > 2);
+  const highlightLines = input.highlights
+    .map((hl) => {
+      const speaker = hl.speakerLabel ? `${hl.speakerLabel}: ` : '';
+      return `- [${hl.timestampLabel}] ${speaker}"${sanitizeHandoffLine(hl.text, 260)}"`;
+    })
+    .filter((l) => l.length > 4);
+
+  const res = assembleBoundedSections({
+    maxChars: QUOTE_TEXT_MAX,
+    header,
+    decisionHeading: isVi ? 'Quyết định đã thống nhất:' : 'Agreed decisions:',
+    decisionLines,
+    itemHeading: isVi ? 'Hạng mục cần triển khai:' : 'Open follow-up items:',
+    itemLines,
+    highlightHeading: isVi ? 'Trích dẫn cuộc họp:' : 'Meeting citations:',
+    highlightLines,
+  });
+  return { notes: res.text, truncated: res.truncated };
 }
 
 /**
@@ -884,9 +907,10 @@ export function assembleQuoteDraftNotes(input: {
 }
 
 /**
- * Assembles a reviewable cited reference brief for eSign starter contracts, strictly from published evidence.
+ * Assembles a reviewable cited reference brief for eSign starter contracts, strictly from published evidence,
+ * fitted whole-line within `HANDOFF_ESIGN_BRIEF_MAX` with reserved citation budget.
  */
-export function assembleEsignReferenceBrief(input: {
+export function assembleEsignReferenceBriefWithMeta(input: {
   locale: MeetingHandoffLocale;
   meetingTitle: string;
   templateLabel: string;
@@ -895,9 +919,8 @@ export function assembleEsignReferenceBrief(input: {
   decisions: readonly HandoffDecisionEvidence[];
   actionItems: readonly HandoffActionItemEvidence[];
   highlights: readonly HandoffHighlightEvidence[];
-}): string {
+}): BoundedTextAssemblyResult {
   const isVi = input.locale === 'vi';
-  const sections: string[] = [];
   const headerLines: string[] = [];
   const cleanTitle = sanitizeHandoffLine(input.meetingTitle, 160);
   if (cleanTitle) {
@@ -914,34 +937,43 @@ export function assembleEsignReferenceBrief(input: {
   if (input.dealLabel) {
     headerLines.push(isVi ? `Cơ hội liên quan: ${input.dealLabel}` : `Linked deal: ${input.dealLabel}`);
   }
-  sections.push(headerLines.join('\n'));
 
-  if (input.decisions.length > 0) {
-    const heading = isVi ? 'Điều khoản / quyết định đã công bố:' : 'Published decisions:';
-    const lines = input.decisions.map((d) => `- ${sanitizeHandoffLine(d.text, 260)}`).filter((l) => l.length > 2);
-    if (lines.length > 0) sections.push([heading, ...lines].join('\n'));
-  }
+  const decisionLines = input.decisions
+    .map((d) => `- ${sanitizeHandoffLine(d.text, 260)}`)
+    .filter((l) => l.length > 2);
+  const itemLines = input.actionItems
+    .map((item) => `- ${sanitizeHandoffLine(item.title, 220)}${item.whenDate ? ` (${item.whenDate})` : ''}`)
+    .filter((l) => l.length > 2);
+  const highlightLines = input.highlights
+    .map((hl) => {
+      const speaker = hl.speakerLabel ? `${hl.speakerLabel}: ` : '';
+      return `- [${hl.timestampLabel}] ${speaker}"${sanitizeHandoffLine(hl.text, 280)}"`;
+    })
+    .filter((l) => l.length > 4);
 
-  if (input.actionItems.length > 0) {
-    const heading = isVi ? 'Đầu việc cần cam kết:' : 'Open items to cover:';
-    const lines = input.actionItems
-      .map((item) => `- ${sanitizeHandoffLine(item.title, 220)}${item.whenDate ? ` (${item.whenDate})` : ''}`)
-      .filter((l) => l.length > 2);
-    if (lines.length > 0) sections.push([heading, ...lines].join('\n'));
-  }
+  return assembleBoundedSections({
+    maxChars: HANDOFF_ESIGN_BRIEF_MAX,
+    header: sanitizeHandoffMultiline(headerLines.join('\n')),
+    decisionHeading: isVi ? 'Điều khoản / quyết định đã công bố:' : 'Published decisions:',
+    decisionLines,
+    itemHeading: isVi ? 'Đầu việc cần cam kết:' : 'Open items to cover:',
+    itemLines,
+    highlightHeading: isVi ? 'Trích dẫn có mốc thời gian:' : 'Timestamped citations:',
+    highlightLines,
+  });
+}
 
-  if (input.highlights.length > 0) {
-    const heading = isVi ? 'Trích dẫn có mốc thời gian:' : 'Timestamped citations:';
-    const lines = input.highlights
-      .map((hl) => {
-        const speaker = hl.speakerLabel ? `${hl.speakerLabel}: ` : '';
-        return `- [${hl.timestampLabel}] ${speaker}"${sanitizeHandoffLine(hl.text, 280)}"`;
-      })
-      .filter((l) => l.length > 4);
-    if (lines.length > 0) sections.push([heading, ...lines].join('\n'));
-  }
-
-  return sanitizeHandoffMultiline(sections.join('\n\n'), HANDOFF_ESIGN_BRIEF_MAX);
+export function assembleEsignReferenceBrief(input: {
+  locale: MeetingHandoffLocale;
+  meetingTitle: string;
+  templateLabel: string;
+  partyLabels: readonly string[];
+  dealLabel: string | null;
+  decisions: readonly HandoffDecisionEvidence[];
+  actionItems: readonly HandoffActionItemEvidence[];
+  highlights: readonly HandoffHighlightEvidence[];
+}): string {
+  return assembleEsignReferenceBriefWithMeta(input).text;
 }
 
 /** Builds an in-org meeting deep-link path (or full URL when a safe http/https origin is passed) with `?t=<sec>`. */
@@ -975,6 +1007,7 @@ export function assembleProjectTaskDraft(input: {
 }): {
   title: string;
   description: string;
+  descriptionTruncated: boolean;
   dueDate: string;
   checklistText: string;
 } {
@@ -991,51 +1024,47 @@ export function assembleProjectTaskDraft(input: {
 
   const safeOrigin =
     typeof input.origin === 'string' && /^https?:\/\/[^\s/]+$/i.test(input.origin.trim()) ? input.origin.trim() : '';
-  const sections: string[] = [];
   const baseMeetingLink = `${safeOrigin}/${encodeURIComponent(input.slug)}/meetings/${encodeURIComponent(input.meetingId)}`;
-  sections.push(
-    isVi
-      ? `Nguồn cuộc họp: ${cleanMeetingTitle || input.meetingId} (${baseMeetingLink})`
-      : `Source meeting: ${cleanMeetingTitle || input.meetingId} (${baseMeetingLink})`,
-  );
+  const header = isVi
+    ? `Nguồn cuộc họp: ${cleanMeetingTitle || input.meetingId} (${baseMeetingLink})`
+    : `Source meeting: ${cleanMeetingTitle || input.meetingId} (${baseMeetingLink})`;
 
-  if (input.decisions.length > 0) {
-    const heading = isVi ? 'Quyết định đã thống nhất:' : 'Agreed decisions:';
-    const lines = input.decisions.map((d) => `- ${sanitizeHandoffLine(d.text, 300)}`).filter((l) => l.length > 2);
-    if (lines.length > 0) sections.push([heading, ...lines].join('\n'));
-  }
+  const decisionLines = input.decisions
+    .map((d) => `- ${sanitizeHandoffLine(d.text, 300)}`)
+    .filter((l) => l.length > 2);
 
-  if (input.actionItems.length > 0) {
-    const heading = isVi ? 'Hạng mục hành động:' : 'Action items:';
-    const lines = input.actionItems
-      .map((item) => {
-        const meta: string[] = [];
-        if (item.who) meta.push(item.who);
-        if (item.whenDate) meta.push(item.whenDate);
-        if (item.transcriptSeconds !== null) {
-          const ts = formatTimestampMmSs(item.transcriptSeconds);
-          meta.push(`[${ts}] ${buildMeetingTimestampPath(input.slug, input.meetingId, item.transcriptSeconds, safeOrigin)}`);
-        }
-        const suffix = meta.length > 0 ? ` (${meta.join(' | ')})` : '';
-        return `- ${sanitizeHandoffLine(item.title, 260)}${suffix}`;
-      })
-      .filter((l) => l.length > 2);
-    if (lines.length > 0) sections.push([heading, ...lines].join('\n'));
-  }
+  const itemLines = input.actionItems
+    .map((item) => {
+      const meta: string[] = [];
+      if (item.who) meta.push(item.who);
+      if (item.whenDate) meta.push(item.whenDate);
+      if (item.transcriptSeconds !== null) {
+        const ts = formatTimestampMmSs(item.transcriptSeconds);
+        meta.push(`[${ts}] ${buildMeetingTimestampPath(input.slug, input.meetingId, item.transcriptSeconds, safeOrigin)}`);
+      }
+      const suffix = meta.length > 0 ? ` (${meta.join(' | ')})` : '';
+      return `- ${sanitizeHandoffLine(item.title, 260)}${suffix}`;
+    })
+    .filter((l) => l.length > 2);
 
-  if (input.highlights.length > 0) {
-    const heading = isVi ? 'Trích dẫn có mốc thời gian:' : 'Timestamped citations:';
-    const lines = input.highlights
-      .map((hl) => {
-        const link = buildMeetingTimestampPath(input.slug, input.meetingId, hl.startSeconds, safeOrigin);
-        const speaker = hl.speakerLabel ? `${hl.speakerLabel}: ` : '';
-        return `- [${hl.timestampLabel}] ${speaker}"${sanitizeHandoffLine(hl.text, 300)}" (${link})`;
-      })
-      .filter((l) => l.length > 4);
-    if (lines.length > 0) sections.push([heading, ...lines].join('\n'));
-  }
+  const highlightLines = input.highlights
+    .map((hl) => {
+      const link = buildMeetingTimestampPath(input.slug, input.meetingId, hl.startSeconds, safeOrigin);
+      const speaker = hl.speakerLabel ? `${hl.speakerLabel}: ` : '';
+      return `- [${hl.timestampLabel}] ${speaker}"${sanitizeHandoffLine(hl.text, 300)}" (${link})`;
+    })
+    .filter((l) => l.length > 4);
 
-  const description = sanitizeHandoffMultiline(sections.join('\n\n'), HANDOFF_TASK_DESCRIPTION_MAX);
+  const assembled = assembleBoundedSections({
+    maxChars: HANDOFF_TASK_DESCRIPTION_MAX,
+    header,
+    decisionHeading: isVi ? 'Quyết định đã thống nhất:' : 'Agreed decisions:',
+    decisionLines,
+    itemHeading: isVi ? 'Hạng mục hành động:' : 'Action items:',
+    itemLines,
+    highlightHeading: isVi ? 'Trích dẫn có mốc thời gian:' : 'Timestamped citations:',
+    highlightLines,
+  });
 
   const checklistLines: string[] = [];
   for (const item of input.actionItems) {
@@ -1046,7 +1075,8 @@ export function assembleProjectTaskDraft(input: {
 
   return {
     title,
-    description,
+    description: assembled.text,
+    descriptionTruncated: assembled.truncated,
     dueDate,
     checklistText: checklistLines.join('\n'),
   };
@@ -1105,6 +1135,9 @@ export interface MeetingHandoffCopy {
   readonly evidenceActionItemsLabel: string;
   readonly evidenceHighlightsLabel: string;
   readonly evidencePublishedNote: string;
+  readonly audienceWarningBody: string;
+  readonly audienceAckLabel: string;
+  readonly audienceAckRequiredError: string;
   readonly resyncEvidenceButton: string;
   readonly draftBadge: string;
   readonly unnamedRecord: string;
@@ -1131,6 +1164,7 @@ export interface MeetingHandoffCopy {
     readonly suggestedBadge: string;
     readonly briefLabel: string;
     readonly briefPlaceholder: string;
+    readonly truncatedNotice: string;
     readonly copyBriefButton: string;
     readonly openDrafterButton: string;
     readonly openTemplatesLink: string;
@@ -1142,6 +1176,7 @@ export interface MeetingHandoffCopy {
     readonly projectLabel: string;
     readonly projectPlaceholder: string;
     readonly projectsLoading: string;
+    readonly projectsError: string;
     readonly linkedProjectUnavailableNotice: string;
     readonly noProjectsNotice: string;
     readonly openProjectsLink: string;
@@ -1151,6 +1186,7 @@ export interface MeetingHandoffCopy {
     readonly projectRequiredError: string;
     readonly descriptionLabel: string;
     readonly descriptionPlaceholder: string;
+    readonly descriptionTruncatedNotice: string;
     readonly dueDateLabel: string;
     readonly dueDateInvalidError: string;
     readonly checklistLabel: string;
@@ -1231,7 +1267,10 @@ const VI_COPY: MeetingHandoffCopy = {
   evidenceDecisionsLabel: 'Quyết định đã công bố',
   evidenceActionItemsLabel: 'Hạng mục cần làm',
   evidenceHighlightsLabel: 'Đoạn đánh dấu có mốc thời gian',
-  evidencePublishedNote: 'Bản nháp đối ngoại chỉ dùng nội dung đã công bố và bỏ qua dòng đã ẩn thông tin nhạy cảm.',
+  evidencePublishedNote: 'Chỉ dùng nội dung đã công bố (ADR-0047) và bỏ qua dòng đã ẩn thông tin nhạy cảm.',
+  audienceWarningBody: 'Cuộc họp này giới hạn cho người tham dự. Báo giá, hợp đồng hoặc công việc dự án có thể hiển thị cho nhiều thành viên hơn trong tổ chức.',
+  audienceAckLabel: 'Tôi xác nhận chia sẻ nội dung đã chọn sang chứng từ / công việc này.',
+  audienceAckRequiredError: 'Vui lòng đánh dấu xác nhận chia sẻ nội dung từ cuộc họp giới hạn người dự trước khi lưu.',
   resyncEvidenceButton: 'Cập nhật lại theo mục đã chọn',
   draftBadge: 'Nháp',
   unnamedRecord: 'Bản ghi chưa đặt tên',
@@ -1258,6 +1297,7 @@ const VI_COPY: MeetingHandoffCopy = {
     suggestedBadge: 'Gợi ý theo nội dung họp',
     briefLabel: 'Tóm tắt trích dẫn tham chiếu (đã công bố)',
     briefPlaceholder: 'Tóm tắt quyết định và trích dẫn có mốc thời gian để đối chiếu khi soạn hợp đồng...',
+    truncatedNotice: 'Một số mục đã chọn vượt quá giới hạn ký tự tóm tắt nên đã được lược gọn theo từng dòng để giữ lại trích dẫn mốc thời gian.',
     copyBriefButton: 'Sao chép tóm tắt trích dẫn',
     openDrafterButton: 'Mở trình soạn Hợp đồng',
     openTemplatesLink: 'Thư viện mẫu ký số',
@@ -1269,6 +1309,7 @@ const VI_COPY: MeetingHandoffCopy = {
     projectLabel: 'Dự án tiếp nhận',
     projectPlaceholder: 'Chọn một dự án...',
     projectsLoading: 'Đang tải danh sách dự án...',
+    projectsError: 'Không thể tải danh sách dự án. Vui lòng thử lại.',
     linkedProjectUnavailableNotice: 'Dự án gắn với cuộc họp hiện đã lưu trữ hoặc không khả dụng. Vui lòng chọn một dự án đang hoạt động bên dưới.',
     noProjectsNotice: 'Chưa tìm thấy dự án đang hoạt động để gắn công việc.',
     openProjectsLink: 'Mở danh sách Dự án',
@@ -1278,6 +1319,7 @@ const VI_COPY: MeetingHandoffCopy = {
     projectRequiredError: 'Vui lòng chọn dự án tiếp nhận công việc.',
     descriptionLabel: 'Mô tả kèm liên kết mốc thời gian cuộc họp',
     descriptionPlaceholder: 'Mô tả chi tiết và liên kết mốc thời gian để đội ngũ kiểm tra lại...',
+    descriptionTruncatedNotice: 'Một số mục đã chọn vượt quá giới hạn ký tự mô tả nên đã được lược gọn theo từng dòng để giữ lại liên kết mốc thời gian.',
     dueDateLabel: 'Hạn hoàn thành (tùy chọn)',
     dueDateInvalidError: 'Ngày hạn hoàn thành không hợp lệ (định dạng YYYY-MM-DD hoặc dd/mm/yyyy).',
     checklistLabel: 'Danh sách việc con (tùy chọn, mỗi dòng 1 mục)',
@@ -1324,7 +1366,10 @@ const EN_COPY: MeetingHandoffCopy = {
   evidenceDecisionsLabel: 'Published decisions',
   evidenceActionItemsLabel: 'Open action items',
   evidenceHighlightsLabel: 'Timestamped highlights',
-  evidencePublishedNote: 'External drafts use published content only and exclude redacted transcript lines.',
+  evidencePublishedNote: 'Uses published content only (ADR-0047) and excludes redacted transcript lines.',
+  audienceWarningBody: 'This meeting is restricted to attendees. Quotes, contracts, or project tasks may be visible to a wider audience in your organization.',
+  audienceAckLabel: 'I confirm sharing the selected content into this record.',
+  audienceAckRequiredError: 'Please confirm sharing content from this attendees-only meeting before saving.',
   resyncEvidenceButton: 'Refresh from selected evidence',
   draftBadge: 'Draft',
   unnamedRecord: 'Unnamed record',
@@ -1351,6 +1396,7 @@ const EN_COPY: MeetingHandoffCopy = {
     suggestedBadge: 'Suggested from meeting',
     briefLabel: 'Cited reference brief (published only)',
     briefPlaceholder: 'Published decisions and timestamped citations to reference while drafting...',
+    truncatedNotice: 'Some selected lines exceeded the brief limit and were omitted whole-line to keep timestamped citations intact.',
     copyBriefButton: 'Copy cited brief',
     openDrafterButton: 'Open Contract Drafter',
     openTemplatesLink: 'eSign Templates',
@@ -1362,6 +1408,7 @@ const EN_COPY: MeetingHandoffCopy = {
     projectLabel: 'Target Project',
     projectPlaceholder: 'Select a project...',
     projectsLoading: 'Loading active projects...',
+    projectsError: 'Could not load projects. Please retry.',
     linkedProjectUnavailableNotice: 'The linked project is archived or unavailable. Please choose an active project below.',
     noProjectsNotice: 'No active projects available to attach this task.',
     openProjectsLink: 'Open Projects',
@@ -1371,6 +1418,7 @@ const EN_COPY: MeetingHandoffCopy = {
     projectRequiredError: 'Please select a project.',
     descriptionLabel: 'Description with meeting timestamp links',
     descriptionPlaceholder: 'Structured task description with meeting citations...',
+    descriptionTruncatedNotice: 'Some selected lines exceeded the task description limit and were omitted whole-line to keep timestamp links intact.',
     dueDateLabel: 'Due date (optional)',
     dueDateInvalidError: 'Please enter a valid due date (YYYY-MM-DD or dd/mm/yyyy).',
     checklistLabel: 'Checklist items (optional, one per line)',

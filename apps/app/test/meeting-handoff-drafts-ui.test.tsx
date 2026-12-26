@@ -45,8 +45,7 @@ const state = vi.hoisted(() => ({
   drafterProps: null as null | Record<string, unknown>,
   handlers: {
     'crm.quotes.save': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
-    'tasks.create': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
-    'projects.addTask': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
+    'projects.createTask': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
     'projects.list': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
     'projects.get': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
     'crm.parties.search': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
@@ -154,9 +153,8 @@ vi.mock('../src/lib/api.ts', async () => {
             const handler = state.handlers[route as keyof typeof state.handlers];
             if (handler) return handler(payload);
             if (route === 'crm.quotes.save') return { id: QUOTE_ID, dealId: payload.dealId };
-            if (route === 'tasks.create') return { taskId: TASK_ID };
-            if (route === 'projects.addTask') {
-              return { projectId: payload.projectId, taskId: payload.taskId, added: true };
+            if (route === 'projects.createTask') {
+              return { projectId: payload.projectId, taskId: TASK_ID };
             }
             return {};
           };
@@ -450,8 +448,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     state.drafterProps = null;
     state.handlers = {
       'crm.quotes.save': null,
-      'tasks.create': null,
-      'projects.addTask': null,
+      'projects.createTask': null,
       'projects.list': null,
       'projects.get': null,
       'crm.parties.search': null,
@@ -575,6 +572,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
         orgId="org-1"
         meetingId={MEETING_ID_A}
         meetingTitle="Họp báo giá Minh Châu"
+        visibility="org"
         isRecorder={true}
         orgRole="owner"
         results={makeResults()}
@@ -648,6 +646,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
         orgId="org-1"
         meetingId={MEETING_ID_A}
         meetingTitle="Họp tư vấn Minh Châu"
+        visibility="org"
         isRecorder={true}
         orgRole="admin"
         results={makeResults()}
@@ -694,6 +693,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
         orgId="org-1"
         meetingId={MEETING_ID_A}
         meetingTitle="Họp tư vấn Minh Châu"
+        visibility="org"
         isRecorder={true}
         orgRole="admin"
         results={makeResults()}
@@ -725,6 +725,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
         orgName="Công ty Ludy"
         meetingId={MEETING_ID_A}
         meetingTitle="Họp ký thỏa thuận bảo mật NDA"
+        visibility="org"
         isRecorder={true}
         orgRole="owner"
         results={makeResults()}
@@ -768,15 +769,15 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     expect(state.mutationsCalled).toHaveLength(0);
   });
 
-  it('lazy-loads projects.list ONLY when unlinked, uses distinct UUID idempotency keys, and safely retries partial failure without duplicating tasks', async () => {
+  it('lazy-loads projects.list ONLY when unlinked, creates tasks atomically via projects.createTask, and reuses the same idempotencyKey across retries', async () => {
     seedMeetingCache({ links: [] });
-    let addTaskAttempt = 0;
-    state.handlers['projects.addTask'] = async (input) => {
-      addTaskAttempt += 1;
-      if (addTaskAttempt === 1) {
+    let createAttempt = 0;
+    state.handlers['projects.createTask'] = async (input) => {
+      createAttempt += 1;
+      if (createAttempt === 1) {
         throw new Error('Transient network error');
       }
-      return { projectId: input.projectId, taskId: input.taskId, added: true };
+      return { projectId: input.projectId, taskId: TASK_ID };
     };
 
     await renderComponent(
@@ -785,6 +786,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
         orgId="org-1"
         meetingId={MEETING_ID_A}
         meetingTitle="Họp triển khai ERP"
+        visibility="org"
         isRecorder={true}
         orgRole="member"
         results={makeResults()}
@@ -805,33 +807,30 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
       `/acme/meetings/${MEETING_ID_A}?t=65`,
     );
 
-    // Attempt 1: tasks.create succeeds, projects.addTask fails.
+    // Attempt 1: atomic projects.createTask fails transiently.
     const form = findByTestId(container, 'meeting-handoff-project-task-form')!;
     await act(async () => {
       submitForm(form);
     });
     await flushAsync();
 
-    expect(state.mutationsCalled.map((m) => m.route)).toEqual(['tasks.create', 'projects.addTask']);
-    const createCall = state.mutationsCalled[0]!;
-    const firstAttachCall = state.mutationsCalled[1]!;
-    expect(createCall.input.assigneePositionId).toBeNull();
-    expect(typeof createCall.input.idempotencyKey).toBe('string');
-    expect(typeof firstAttachCall.input.idempotencyKey).toBe('string');
-    expect(createCall.input.idempotencyKey).not.toBe(firstAttachCall.input.idempotencyKey);
-    expect(findByTestId(container, 'handoff-task-partial-failure')).not.toBeNull();
+    expect(state.mutationsCalled.map((m) => m.route)).toEqual(['projects.createTask']);
+    const firstCall = state.mutationsCalled[0]!;
+    expect(firstCall.input.projectId).toBe(PROJECT_ID_2);
+    expect(firstCall.input.assigneePositionId).toBeNull();
+    expect(typeof firstCall.input.idempotencyKey).toBe('string');
+    expect(findByTestId(container, 'handoff-task-error')).not.toBeNull();
 
-    // Attempt 2 (retry): skips tasks.create completely and ONLY calls projects.addTask with preserved taskId.
+    // Attempt 2 (retry): reuses the exact same idempotencyKey so server deduplicates cleanly.
     await act(async () => {
       submitForm(findByTestId(container, 'meeting-handoff-project-task-form')!);
     });
     await flushAsync();
 
-    expect(state.mutationsCalled.map((m) => m.route)).toEqual(['tasks.create', 'projects.addTask', 'projects.addTask']);
-    const retryAttachCall = state.mutationsCalled[2]!;
-    expect(retryAttachCall.input.taskId).toBe(TASK_ID);
-    expect(retryAttachCall.input.projectId).toBe(PROJECT_ID_2);
-    expect(retryAttachCall.input.idempotencyKey).toBe(firstAttachCall.input.idempotencyKey);
+    expect(state.mutationsCalled.map((m) => m.route)).toEqual(['projects.createTask', 'projects.createTask']);
+    const retryCall = state.mutationsCalled[1]!;
+    expect(retryCall.input.projectId).toBe(PROJECT_ID_2);
+    expect(retryCall.input.idempotencyKey).toBe(firstCall.input.idempotencyKey);
 
     expect(findByTestId(container, 'handoff-task-success')).not.toBeNull();
     expect(findByTestId(container, 'handoff-task-open-project')?.getAttribute('href')).toBe(
@@ -840,7 +839,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     expect(findByTestId(container, 'handoff-task-open-task')?.getAttribute('href')).toBe(`/acme/tasks/${TASK_ID}`);
   });
 
-  it('drops an archived linked project, falls back to projects.list, and avoids creating an orphan task', async () => {
+  it('drops an archived linked project, falls back to projects.list, and shows retry on projects.list failure', async () => {
     seedMeetingCache({
       links: [makeLink('project', PROJECT_ID, null)],
     });
@@ -849,6 +848,16 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
       name: 'Dự án cũ đã lưu trữ',
       status: 'archived',
     });
+    let listAttempts = 0;
+    state.handlers['projects.list'] = async () => {
+      listAttempts += 1;
+      if (listAttempts === 1) throw new Error('Projects service unavailable');
+      return {
+        projects: [{ id: PROJECT_ID_2, name: 'Triển khai ERP Q2', status: 'active' }],
+        canWrite: true,
+        truncated: false,
+      };
+    };
 
     await renderComponent(
       <MeetingHandoffDrafts
@@ -856,6 +865,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
         orgId="org-1"
         meetingId={MEETING_ID_A}
         meetingTitle="Họp triển khai ERP"
+        visibility="org"
         isRecorder={true}
         orgRole="member"
         results={makeResults()}
@@ -869,10 +879,19 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     });
     await flushAsync();
 
-    // Checked linked project via projects.get, detected archived, fell back to projects.list, and dropped archived project.
+    // Checked linked project via projects.get, detected archived, fell back to projects.list which failed first.
     expect(state.queriesCalled.some((q) => q.route === 'projects.get')).toBe(true);
     expect(state.queriesCalled.some((q) => q.route === 'projects.list')).toBe(true);
     expect(findByTestId(container, 'handoff-linked-project-unavailable')).not.toBeNull();
+    expect(findByTestId(container, 'handoff-projects-error')).not.toBeNull();
+    expect(findByTestId(container, 'handoff-no-projects-alert')).toBeNull();
+
+    // Clicking Retry refetches projects.list and loads active fallback project cleanly.
+    await act(async () => {
+      clickNode(findByTestId(container, 'handoff-projects-retry')!);
+    });
+    await flushAsync();
+
     expect(findByTestId(container, 'handoff-task-project-select')?.value).toBe(PROJECT_ID_2);
 
     await act(async () => {
@@ -880,50 +899,73 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     });
     await flushAsync();
 
-    expect(state.mutationsCalled.map((m) => m.route)).toEqual(['tasks.create', 'projects.addTask']);
-    expect(state.mutationsCalled[1]?.input.projectId).toBe(PROJECT_ID_2);
+    expect(state.mutationsCalled.map((m) => m.route)).toEqual(['projects.createTask']);
+    expect(state.mutationsCalled[0]?.input.projectId).toBe(PROJECT_ID_2);
   });
 
-  it('does not show a false partial-failure alert while projects.addTask is in flight', async () => {
-    seedMeetingCache({ links: [] });
-    let resolveAddTask!: (value: unknown) => void;
-    state.handlers['projects.addTask'] = () =>
-      new Promise((resolve) => {
-        resolveAddTask = resolve;
-      });
-
+  it('requires explicit audience acknowledgement before saving Quote or Project Task for attendees-only meetings', async () => {
+    seedMeetingCache();
     await renderComponent(
       <MeetingHandoffDrafts
         slug="acme"
         orgId="org-1"
         meetingId={MEETING_ID_A}
-        meetingTitle="Họp triển khai ERP"
+        meetingTitle="Họp riêng khách hàng"
+        visibility="attendees"
         isRecorder={true}
-        orgRole="member"
+        orgRole="owner"
         results={makeResults()}
       />,
     );
 
+    // 1. Quote dialog blocks submit until audience checkbox is ticked.
+    await act(async () => {
+      clickNode(findByTestId(container, 'meeting-handoff-open-quote')!);
+    });
+    await flushAsync();
+
+    expect(findByTestId(container, 'handoff-audience-warning')).not.toBeNull();
+    await act(async () => {
+      submitForm(findByTestId(container, 'meeting-handoff-quote-form')!);
+    });
+    await flushAsync();
+    expect(state.mutationsCalled).toHaveLength(0);
+    expect(findByTestId(container, 'handoff-quote-error')).not.toBeNull();
+
+    // Tick acknowledgement -> Quote save succeeds.
+    await act(async () => {
+      clickNode(findByTestId(container, 'handoff-audience-ack-checkbox')!);
+    });
+    await flushAsync();
+    await act(async () => {
+      submitForm(findByTestId(container, 'meeting-handoff-quote-form')!);
+    });
+    await flushAsync();
+    expect(state.mutationsCalled.map((m) => m.route)).toEqual(['crm.quotes.save']);
+
+    // 2. Project Task dialog ALSO resets acknowledgement and blocks submit until ticked.
     await act(async () => {
       clickNode(findByTestId(container, 'meeting-handoff-open-project_task')!);
     });
     await flushAsync();
 
+    expect(findByTestId(container, 'handoff-audience-warning')).not.toBeNull();
     await act(async () => {
       submitForm(findByTestId(container, 'meeting-handoff-project-task-form')!);
     });
     await flushAsync();
-
-    // tasks.create finished and projects.addTask is still pending: NO destructive partial-failure alert!
-    expect(state.mutationsCalled.map((m) => m.route)).toEqual(['tasks.create', 'projects.addTask']);
-    expect(findByTestId(container, 'handoff-task-partial-failure')).toBeNull();
+    expect(state.mutationsCalled.map((m) => m.route)).toEqual(['crm.quotes.save']);
+    expect(findByTestId(container, 'handoff-task-error')).not.toBeNull();
 
     await act(async () => {
-      resolveAddTask({ projectId: PROJECT_ID_2, taskId: TASK_ID, added: true });
+      clickNode(findByTestId(container, 'handoff-audience-ack-checkbox')!);
     });
     await flushAsync();
-
-    expect(findByTestId(container, 'handoff-task-success')).not.toBeNull();
+    await act(async () => {
+      submitForm(findByTestId(container, 'meeting-handoff-project-task-form')!);
+    });
+    await flushAsync();
+    expect(state.mutationsCalled.map((m) => m.route)).toEqual(['crm.quotes.save', 'projects.createTask']);
   });
 
   it('fences stale Quote save completions when org/meeting/cacheEpoch switches mid-flight and resets dialog state cleanly', async () => {
@@ -940,6 +982,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
         orgId="org-1"
         meetingId={MEETING_ID_A}
         meetingTitle="Họp A"
+        visibility="org"
         isRecorder={true}
         orgRole="owner"
         results={makeResults()}
@@ -963,6 +1006,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
         orgId="org-2"
         meetingId={MEETING_ID_B}
         meetingTitle="Họp B"
+        visibility="org"
         isRecorder={true}
         orgRole="owner"
         results={makeResults({ meetingId: MEETING_ID_B })}

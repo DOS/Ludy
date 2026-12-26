@@ -16,6 +16,7 @@ import {
 } from '@ludy/kernel-contract';
 import {
   assembleEsignReferenceBrief,
+  assembleEsignReferenceBriefWithMeta,
   assembleProjectTaskDraft,
   assembleQuoteDraftNotes,
   assembleQuoteDraftNotesWithMeta,
@@ -217,7 +218,7 @@ describe('meeting-handoff-drafts pure engine (#13103)', () => {
     expect(quoteBundle.highlights[0]?.highlightId).toBe('hl-clean');
     expect(quoteBundle.highlights[0]?.timestampLabel).toBe('01:05');
 
-    // Internal Project Task for recorder sees visible open items (published + own draft), still excludes dismissed, existing taskId, and redacted lines.
+    // Project Task ALSO enforces published-only boundary (ADR-0047 section 8) so unreviewed AI drafts never lose taint on create.
     const taskBundleRecorder = buildHandoffEvidenceBundle({
       kind: 'project_task',
       isRecorder: true,
@@ -225,13 +226,10 @@ describe('meeting-handoff-drafts pure engine (#13103)', () => {
       highlights,
       segments,
     });
-    expect(taskBundleRecorder.actionItems.map((i) => i.title)).toEqual([
-      'Gửi báo giá chi tiết',
-      'Việc nháp riêng của người ghi',
-    ]);
-    expect(taskBundleRecorder.highlights.map((h) => h.highlightId)).toEqual(['hl-clean', 'hl-draft']);
+    expect(taskBundleRecorder.actionItems.map((i) => i.title)).toEqual(['Gửi báo giá chi tiết']);
+    expect(taskBundleRecorder.highlights.map((h) => h.highlightId)).toEqual(['hl-clean']);
 
-    // Non-recorder reader never sees draft items or draft transcript highlights even on Project Task.
+    // Non-recorder reader also sees only published, non-redacted items and highlights.
     const taskBundleReader = buildHandoffEvidenceBundle({
       kind: 'project_task',
       isRecorder: false,
@@ -330,6 +328,36 @@ describe('meeting-handoff-drafts pure engine (#13103)', () => {
     });
     expect(brief).toContain('Thỏa thuận bảo mật hai chiều (NDA)');
     expect(brief).toContain('[01:25] An: "Hai bên thống nhất ký NDA trước thứ Sáu."');
+
+    // Long eSign brief reserves space for citations and reports truncated: true without cutting mid-line.
+    const longEsignDecisions = Array.from({ length: 18 }, (_, idx) => ({
+      id: `decision:${idx}`,
+      index: idx,
+      text: `${idx + 1}. ${'Điều khoản bảo mật dữ liệu khách hàng và phạt vi phạm hợp đồng '.repeat(4)}`,
+    }));
+    const esignMeta = assembleEsignReferenceBriefWithMeta({
+      locale: 'vi',
+      meetingTitle: 'Họp ký NDA với Minh Châu',
+      templateLabel: 'Thỏa thuận bảo mật hai chiều (NDA)',
+      partyLabels: ['Công ty TNHH Minh Châu'],
+      dealLabel: 'Gói ERP 2026',
+      decisions: longEsignDecisions,
+      actionItems: [],
+      highlights: [
+        {
+          id: 'highlight:1',
+          highlightId: '1',
+          startSeconds: 85,
+          endSeconds: 95,
+          timestampLabel: '01:25',
+          speakerLabel: 'An',
+          text: 'Hai bên thống nhất ký NDA trước thứ Sáu.',
+          stage: 'published',
+        },
+      ],
+    });
+    expect(esignMeta.truncated).toBe(true);
+    expect(esignMeta.text).toContain('[01:25]');
 
     const taskDraft = assembleProjectTaskDraft({
       locale: 'vi',
