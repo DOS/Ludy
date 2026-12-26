@@ -63,8 +63,40 @@ export const HR_TODAY_WATCH_HREFS: Readonly<Record<string, string>> = {
   'hr-job-pay-change-scheduled-due': '/hr/employees?tab=directory&filter=scheduled_changes',
 };
 
-export function hrTodayWatchHref(id: string): string | null {
-  return Object.hasOwn(HR_TODAY_WATCH_HREFS, id) ? (HR_TODAY_WATCH_HREFS[id] ?? null) : null;
+// Stage 45 S45-3 (#12891): The two content-free attendance & pre-payroll freeze watches (#12890) reach Vy as Today items.
+// Canonical hrefs preserve a valid server-supplied `&month=YYYY-MM` rollover parameter when present.
+export const HR_ATTENDANCE_WORKBENCH_WATCH_HREFS: Readonly<Record<string, string>> = {
+  'hr-attendance-exceptions-pending': '/hr/attendance?view=exceptions',
+  'hr-attendance-pre-payroll-unfrozen': '/hr/attendance?view=exceptions&focus=freeze',
+};
+
+const WATCH_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+export function hrAttendanceWorkbenchWatchHref(id: string, rawHref?: string | null): string | null {
+  if (!Object.hasOwn(HR_ATTENDANCE_WORKBENCH_WATCH_HREFS, id)) return null;
+  const canonical = HR_ATTENDANCE_WORKBENCH_WATCH_HREFS[id] ?? null;
+  if (canonical === null) return null;
+  if (rawHref) {
+    const safeRaw = safeHrHref(rawHref);
+    if (safeRaw !== null) {
+      const qIdx = safeRaw.indexOf('?');
+      if (qIdx >= 0) {
+        const query = safeRaw.slice(qIdx + 1).split('#', 1)[0] ?? '';
+        const month = new URLSearchParams(query).get('month')?.trim() ?? '';
+        if (WATCH_MONTH_RE.test(month)) {
+          return safeHrHref(`${canonical}&month=${month}`);
+        }
+      }
+    }
+  }
+  return safeHrHref(canonical);
+}
+
+export function hrTodayWatchHref(id: string, rawHref?: string | null): string | null {
+  if (Object.hasOwn(HR_TODAY_WATCH_HREFS, id)) {
+    return HR_TODAY_WATCH_HREFS[id] ?? null;
+  }
+  return hrAttendanceWorkbenchWatchHref(id, rawHref);
 }
 
 // An in-app HR path only: `/hr` or below it, no scheme, host, protocol-relative start, backslash, dot segment, whitespace or

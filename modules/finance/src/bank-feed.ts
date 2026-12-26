@@ -27,12 +27,15 @@ import { acquireAdvisoryXactLock, advisoryLockKey } from '@ludy/kernel';
 import { BANK_FEED_FIRST_PULL_DAYS, isBankFeedProviderId, vietnamToday, zBankFeedDisconnect, zBankFeedPullOutcome, zBankFeedHookSet, zBankFeedMap, zBankFeedRecordAccounts, zBankFeedRecordOutcome, zBankFeedRecordPull, zId, type BankFeedAccountView, type BankFeedConnectionView, type BankFeedHookCreated, type BankFeedHookStatus, type BankFeedListedAccount, type BankImportResult } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { feedAccountNumber, listedAccountNumber } from './account-number.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { bankFeedTurnedBad } from './domain/bank-feed-stop.ts';
 import { bankAccount, ingestFeedLines } from './bank.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+// Domestic VN and sandbox adapters always report VND; legacy listed rows with NULL currency default to VND only for these.
+const VND_ONLY_PROVIDERS: ReadonlySet<string> = new Set(['bank_sandbox', 'bank_tingee', 'bank_sepay']);
 
 // One answer for a mapping in another entity, whether the caller can read that mapping or row security hides it (#2079).
 const accountMapped = () => new DomainError('BANK_FEED_ACCOUNT_MAPPED', 409, 'Tài khoản này đã gắn với một pháp nhân khác; hãy gỡ liên kết trước');
@@ -77,12 +80,32 @@ export const bankFeedMap = defineCommand({
     // Only an account the connection reaches, as the worker listed it with the credential.
     const listed = await ctx.trx
       .selectFrom('ludy_finance.bank_feed_listed_account')
-      .select(['id', 'account_number'])
+      .select(['id', 'account_number', 'currency'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connection.id)
       .where('external_account_id', '=', input.externalAccountId)
       .executeTakeFirst();
     if (!listed) throw new DomainError('BANK_FEED_ACCOUNT_UNKNOWN', 422, 'Kết nối này không có tài khoản đó; hãy chọn một tài khoản trong danh sách');
+    // Currency safety (#12927): refuse mapping a balance whose ISO 4217 currency differs from the org's book currency
+    // (or whose currency is unknown on a multi-currency provider) so 100 USD can never be stored as 100 VND.
+    const bookCurrency = await orgBookCurrency(ctx);
+    const effectiveCurrency = listed.currency ?? (VND_ONLY_PROVIDERS.has(connection.provider) ? 'VND' : null);
+    if (effectiveCurrency === null) {
+      throw new DomainError(
+        'BANK_FEED_CURRENCY_UNKNOWN',
+        422,
+        `Không xác định được đồng tiền của tài khoản nguồn giao dịch; hãy đồng bộ lại danh sách tài khoản trước khi gắn với ${input.bankAccount}`,
+        { bookCurrency, bankAccount: input.bankAccount },
+      );
+    }
+    if (effectiveCurrency !== bookCurrency) {
+      throw new DomainError(
+        'BANK_FEED_CURRENCY_MISMATCH',
+        422,
+        `Tài khoản nguồn giao dịch dùng đồng tiền ${effectiveCurrency}, khác với đồng tiền ghi sổ ${bookCurrency} của tài khoản ${input.bankAccount}`,
+        { feedCurrency: effectiveCurrency, bookCurrency, bankAccount: input.bankAccount },
+      );
+    }
     // A number recorded on a bank account (#2183) is on that account alone: the feed account's digits, when they are one,
     // may not put it on another. The digits are taken as the statement path takes them (every non-digit dropped), so an id
     // such as SBX-7770001111 counts as the number 7770001111. The lock is the recording's own (bank-account-number.ts), so
@@ -285,12 +308,12 @@ export const bankFeedListed = defineQuery({
   handler: async (ctx, input): Promise<Array<BankFeedListedAccount & { listedAt: string }>> => {
     const rows = await ctx.trx
       .selectFrom('ludy_finance.bank_feed_listed_account')
-      .select(['external_account_id', 'display_name', 'listed_at'])
+      .select(['external_account_id', 'display_name', 'currency', 'listed_at'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', input.connectionId)
       .orderBy('external_account_id')
       .execute();
-    return rows.map((r) => ({ externalAccountId: r.external_account_id, displayName: r.display_name, listedAt: new Date(r.listed_at).toISOString() }));
+    return rows.map((r) => ({ externalAccountId: r.external_account_id, displayName: r.display_name, currency: r.currency, listedAt: new Date(r.listed_at).toISOString() }));
   },
 });
 
@@ -351,11 +374,24 @@ export const bankFeedRecordAccounts = defineCommand({
     const ids = input.accounts.map((a) => a.externalAccountId);
     if (new Set(ids).size !== ids.length) throw new DomainError('BANK_FEED_INVALID', 422, 'Nguồn giao dịch ngân hàng gửi một tài khoản hai lần');
     for (const account of input.accounts) {
+      const currency = account.currency ?? null;
       await ctx.trx
         .insertInto('ludy_finance.bank_feed_listed_account')
-        .values({ org_id: ctx.orgId, channel_connection_id: connection.id, external_account_id: account.externalAccountId, display_name: account.displayName, account_number: listedAccountNumber(account.accountNumber) })
+        .values({
+          org_id: ctx.orgId,
+          channel_connection_id: connection.id,
+          external_account_id: account.externalAccountId,
+          display_name: account.displayName,
+          account_number: listedAccountNumber(account.accountNumber),
+          currency,
+        })
         .onConflict((oc) =>
-          oc.columns(['org_id', 'channel_connection_id', 'external_account_id']).doUpdateSet({ display_name: account.displayName, listed_at: ctx.now, account_number: listedAccountNumber(account.accountNumber) }),
+          oc.columns(['org_id', 'channel_connection_id', 'external_account_id']).doUpdateSet({
+            display_name: account.displayName,
+            listed_at: ctx.now,
+            account_number: listedAccountNumber(account.accountNumber),
+            currency,
+          }),
         )
         .execute();
     }

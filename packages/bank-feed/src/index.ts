@@ -80,6 +80,8 @@ export interface BankFeedAccount {
   // How the books learn the account's number (the digits a statement file is matched on, #2183). Left out: the account's external id IS its number (the test feed, Tingee). A string: the provider names the account by an
   // opaque id of its own (SePay's), and this is the number it reports with the grouping separators (spaces, dots, dashes) removed ('' when it reports none), so the id's digits are never read as a number.
   accountNumber?: string;
+  // ISO 4217 3-letter uppercase currency code of the account, when reported by the provider (#12927).
+  currency?: string;
 }
 
 // One transaction as the bank reports it: a signed decimal amount (money in positive), the balance after it when the
@@ -90,6 +92,8 @@ export interface BankFeedTransaction {
   amount: string;
   balance: string | null;
   reference: string;
+  // ISO 4217 3-letter uppercase currency code of the transaction, when reported by the provider (#12927).
+  currency?: string;
 }
 
 // A pull: the transactions after the cursor, oldest first, the cursor to pull from next time, and whether more are
@@ -281,8 +285,8 @@ export function bankFeedHostedProviders(options: {
 // and reports, for each day, the same transactions every time it is asked (references derived from the account and
 // the day), so overlapping pulls and statement files exercise the dedupe. The cursor is the last day pulled.
 const SANDBOX_ACCOUNTS: readonly BankFeedAccount[] = [
-  { externalAccountId: 'SBX-001', displayName: 'Sandbox Bank 001' },
-  { externalAccountId: 'SBX-002', displayName: 'Sandbox Bank 002' },
+  { externalAccountId: 'SBX-001', displayName: 'Sandbox Bank 001', currency: 'VND' },
+  { externalAccountId: 'SBX-002', displayName: 'Sandbox Bank 002', currency: 'VND' },
 ];
 // Days a pull covers at most, and the days a first pull goes back.
 const SANDBOX_PAGE_DAYS = 31;
@@ -299,9 +303,9 @@ function sandboxDay(account: string, day: string): BankFeedTransaction[] {
   const seed = createHash('sha256').update(`${account}|${day}`).digest();
   const compact = day.replaceAll('-', '');
   const lines: BankFeedTransaction[] = [
-    { date: day, description: 'Khach hang chuyen khoan', amount: String(100_000 * (1 + (seed[0] as number))), balance: null, reference: `${account}-${compact}-1` },
+    { date: day, description: 'Khach hang chuyen khoan', amount: String(100_000 * (1 + (seed[0] as number))), balance: null, reference: `${account}-${compact}-1`, currency: 'VND' },
   ];
-  if ((seed[1] as number) % 2 === 0) lines.push({ date: day, description: 'Phi dich vu', amount: '-11000', balance: null, reference: `${account}-${compact}-2` });
+  if ((seed[1] as number) % 2 === 0) lines.push({ date: day, description: 'Phi dich vu', amount: '-11000', balance: null, reference: `${account}-${compact}-2`, currency: 'VND' });
   return lines;
 }
 

@@ -72,7 +72,7 @@ export function safeTodayHref(href: string): string | null {
 export function safeTodayItemPath(slug: string, item: Pick<TodayItem, 'app' | 'id' | 'href'>): string | null {
   const safe = safeTodayHref(item.href);
   if (safe === null) return null;
-  const watchHref = item.app === 'hr' ? hrTodayWatchHref(item.id) : null;
+  const watchHref = item.app === 'hr' ? hrTodayWatchHref(item.id, safe) : null;
   if (watchHref !== null) return todayPath(slug, watchHref);
   if (item.app === 'hr' && safe === '/hr/employees') {
     if (item.id === 'probation-ending') return todayPath(slug, '/hr/employees?focus=probation');
