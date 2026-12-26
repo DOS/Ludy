@@ -7278,6 +7278,7 @@ export const SIGN_DOSSIER_TAX_AUDIT_EVIDENCE_SOURCES = [
   'post_seal_sales_invoice',
   'post_seal_sales_invoice_draft',
   'post_seal_expense_bill',
+  'post_seal_expense_bill_unverified',
   'attachment_invoice',
   'deposit_proof',
   'paid_installment',

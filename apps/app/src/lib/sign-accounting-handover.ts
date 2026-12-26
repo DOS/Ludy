@@ -592,6 +592,9 @@ function formatTaxPieceLabel(
   if (piece.source === 'post_seal_sales_invoice_draft') {
     return locale === 'en' ? 'Missing (draft)' : 'Thiếu (nháp)';
   }
+  if (piece.source === 'post_seal_expense_bill_unverified') {
+    return locale === 'en' ? 'Missing (bill ref unverified)' : 'Thiếu (chưa xác minh phiếu chi)';
+  }
   if (piece.source === 'paid_installment_unverified') {
     return locale === 'en' ? 'Missing (paid, no file)' : 'Thiếu (đã ghi thu, chưa có tệp)';
   }

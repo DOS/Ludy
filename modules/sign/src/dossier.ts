@@ -39,19 +39,27 @@ const FORMULA_TOTAL_EXCLUDE_RE = /\b(?:sub\s*total|tam\s*tinh|chua\s*thue|pre\s*
 const FORMULA_TOTAL_KEY_RE = /\b(?:grand\s*total|contract\s*value|total\s*amount|tong\s*cong|tong\s*gia\s*tri|gia\s*tri\s*hop\s*dong|tong\s*thanh\s*toan|thanh\s*tien|tong|total)\b/i;
 const MST_FIELD_RE = /(?:^|[\s.])(?:mst|tax\s*code|ma\s*so\s*thue|taxcode)(?:$|[\s.])/i;
 const ACCEPTANCE_TITLE_RE = /\b(?:nghiem thu|thanh ly|ban giao|acceptance|liquidation|handover)\b/i;
-const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|vat|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|bill)\b/i;
+const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|bill|vat invoice|hoa don vat)\b/i;
+const INVOICE_DIACRITIC_VAT_RE = /(?:^|[\s._/-])vat(?:$|[\s._/-])/i;
+const INVOICE_NON_TAX_VAT_RE = /\bvat\s+(?:tu|lieu|dung|pham|chat|the)\b/i;
 const INVOICE_WEAK_RECEIPT_RE = /\breceipt\b/i;
-const BANK_PROOF_ATTACHMENT_RE = /\b(?:unc|uy nhiem chi|chung tu ngan hang|chuyen khoan|sao ke|bank proof|bank receipt|transfer proof|payment proof|wire receipt|vietqr|giay bao no|giay bao co)\b/i;
+const BANK_PROOF_ATTACHMENT_RE = /\b(?:unc|uy nhiem chi|chung tu ngan hang|chuyen khoan|sao ke|bank proof|bank receipt|transfer proof|payment proof|wire receipt|giay bao no|giay bao co)\b/i;
 
 export function classifyTaxAttachmentEvidence(
   label: string | null | undefined,
   filename: string | null | undefined,
 ): { readonly isInvoice: boolean; readonly isBankProof: boolean } {
-  const desc = normalizeLabelText(`${label ?? ''} ${filename ?? ''}`);
+  const rawCombined = `${label ?? ''} ${filename ?? ''}`;
+  const desc = normalizeLabelText(rawCombined);
   if (!desc) return { isInvoice: false, isBankProof: false };
+  const nfcLower = rawCombined.normalize('NFC').toLowerCase();
   const isBankProof = BANK_PROOF_ATTACHMENT_RE.test(desc);
+  // Require diacritic-preserving "vat" (so Vietnamese "vật tư"/"vật liệu" never match) and reject ASCII "vat tu/lieu/...".
+  const hasExplicitVat =
+    INVOICE_DIACRITIC_VAT_RE.test(nfcLower) && !INVOICE_NON_TAX_VAT_RE.test(desc);
   const isInvoice =
     INVOICE_STRONG_ATTACHMENT_RE.test(desc) ||
+    hasExplicitVat ||
     (!isBankProof && INVOICE_WEAK_RECEIPT_RE.test(desc));
   return { isInvoice, isBankProof };
 }
@@ -177,6 +185,7 @@ const SIGN_DOSSIER_CSV_HEADERS = [
 function formatTaxPieceCsvValue(piece: SignDossierTaxAuditPieceItem | undefined): string {
   if (!piece || piece.status === 'not_applicable') return 'N/A';
   if (piece.source === 'post_seal_sales_invoice_draft') return 'missing (draft)';
+  if (piece.source === 'post_seal_expense_bill_unverified') return 'missing (bill ref unverified)';
   if (piece.source === 'paid_installment_unverified') return 'missing (paid unverified)';
   return piece.status;
 }
@@ -446,7 +455,8 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
   if (input.hasReadableInvoiceAttachment) {
     invoice = { status: 'present', source: 'attachment_invoice' };
   } else if (input.postSealState?.expenseBillRefId) {
-    invoice = { status: 'present', source: 'post_seal_expense_bill' };
+    // post_seal.record_action stores an unverified bill UUID without checking ludy_finance; keep missing until file/posting verified.
+    invoice = { status: 'missing', source: 'post_seal_expense_bill_unverified' };
   } else if (input.postSealState?.salesInvoiceDraftId) {
     // Only an unissued draft ID is recorded in post_seal_state; keep missing so it never yields a false 4/4.
     invoice = { status: 'missing', source: 'post_seal_sales_invoice_draft' };
@@ -872,7 +882,7 @@ async function hydrateDossierEnvelopes(
       .execute(),
     ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['parent_envelope_id', 'relationship_kind', 'status', 'title', 'source_kind'])
+      .select(['parent_envelope_id', 'relationship_kind', 'status', 'seal_status', 'title', 'source_kind'])
       .where('org_id', '=', ctx.orgId)
       .where('parent_envelope_id', 'in', envIds)
       .where('status', '=', 'completed')
@@ -967,14 +977,17 @@ async function hydrateDossierEnvelopes(
   for (const child of childFollowups) {
     if (!child.parent_envelope_id) continue;
     const isConfidentialChild = isConfidentialSourceKind(child.source_kind);
+    const isSealedChild =
+      child.source_kind === 'external_archived' || child.seal_status === 'sealed';
     if (child.relationship_kind === 'termination') {
       // Preserve existing hasChildFollowup behavior for confidential HR/meeting envelopes.
       followupParents.add(child.parent_envelope_id);
-      if (!isConfidentialChild) {
+      if (!isConfidentialChild && isSealedChild) {
         acceptanceParents.add(child.parent_envelope_id);
       }
     } else if (
       !isConfidentialChild &&
+      isSealedChild &&
       child.relationship_kind === 'addendum' &&
       ACCEPTANCE_TITLE_RE.test(normalizeLabelText(child.title))
     ) {

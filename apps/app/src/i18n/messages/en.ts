@@ -68896,6 +68896,7 @@ export const en = {
         },
         sourceHint: {
           post_seal_sales_invoice_draft: 'Draft',
+          post_seal_expense_bill_unverified: 'Unverified ref',
           paid_installment_unverified: 'Paid (no file)',
         },
       },

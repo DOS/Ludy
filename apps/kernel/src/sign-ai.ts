@@ -3145,7 +3145,7 @@ export async function analyzeSignAuditReadiness(
     const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
       summarize({
         language: language ?? 'vi',
-        totalMatched: aiCandidates.length,
+        totalMatched: filters.includeConfidential ? aiCandidates.length : readiness.totalMatched,
         readyCount: aiReadyCount,
         incompleteCount: aiIncompleteCount,
         attentionCount: aiAttentionCount,

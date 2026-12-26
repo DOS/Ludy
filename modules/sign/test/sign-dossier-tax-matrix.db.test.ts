@@ -191,11 +191,15 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       hasReadableBankProofAttachment: true,
     });
 
-    expect(matrix.completeCount).toBe(4);
-    expect(matrix.isComplete).toBe(true);
+    expect(matrix.completeCount).toBe(3);
+    expect(matrix.isComplete).toBe(false);
     expect(matrix.acceptance).toEqual({ status: 'present', source: 'project_acceptance' });
-    expect(matrix.invoice).toEqual({ status: 'present', source: 'post_seal_expense_bill' });
+    expect(matrix.invoice).toEqual({
+      status: 'missing',
+      source: 'post_seal_expense_bill_unverified',
+    });
     expect(matrix.bankProof).toEqual({ status: 'present', source: 'attachment_bank_proof' });
+    expect(matrix.missingPieces).toEqual(['invoice']);
 
     const paperOnly = computeTaxAuditMatrix({
       sourceKind: 'external_archived',
@@ -281,7 +285,7 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
     }
   });
 
-  it('does not double-count bank-receipt.pdf or wire_receipt.pdf as VAT invoices', () => {
+  it('does not double-count bank-receipt.pdf or wire_receipt.pdf, nor match vat tu/vat lieu or vietqr', () => {
     expect(classifyTaxAttachmentEvidence(null, 'bank-receipt.pdf')).toEqual({
       isInvoice: false,
       isBankProof: true,
@@ -290,7 +294,23 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       isInvoice: false,
       isBankProof: true,
     });
+    expect(classifyTaxAttachmentEvidence('Danh mục vật tư', 'danh-muc-vat-tu.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence('Biên bản giao nhận vật liệu', 'materials.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'vietqr.png')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
     expect(classifyTaxAttachmentEvidence('Hóa đơn VAT', 'vat-invoice-001.pdf')).toEqual({
+      isInvoice: true,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence('Thuế VAT', 'tax-doc.pdf')).toEqual({
       isInvoice: true,
       isBankProof: false,
     });
@@ -618,5 +638,129 @@ suite('eSign Wave 55A tax audit matrix on PostgreSQL 17 (#13134)', () => {
       { actor: asUser(ownerB), orgId: orgB },
     );
     expect(resB.items).toHaveLength(0);
+  });
+
+  it('requires sealed child acceptance and verifies deposit proof and readable attachments in DB', async () => {
+    const parentPendingChild = await createSealedEnvelope(ownerA, orgA, 'HD co nghiem thu cho niem phong');
+    const childPending = await createSealedEnvelope(ownerA, orgA, 'Biên bản nghiệm thu pending', {
+      parentEnvelopeId: parentPendingChild,
+      relationshipKind: 'addendum',
+    });
+    await adminReplica(
+      `UPDATE ludy_sign.envelope SET seal_status = 'pending' WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, childPending],
+    );
+
+    const parentFailedChild = await createSealedEnvelope(ownerA, orgA, 'HD co nghiem thu loi niem phong');
+    const childFailed = await createSealedEnvelope(ownerA, orgA, 'Biên bản nghiệm thu failed', {
+      parentEnvelopeId: parentFailedChild,
+      relationshipKind: 'addendum',
+    });
+    await adminReplica(
+      `UPDATE ludy_sign.envelope SET seal_status = 'failed' WHERE org_id = $1::uuid AND id = $2::uuid`,
+      [orgA, childFailed],
+    );
+
+    const fullEnv = await createSealedEnvelope(ownerA, orgA, 'HD du chung tu doc duoc');
+    await createSealedEnvelope(ownerA, orgA, 'Biên bản nghiệm thu hoàn tất', {
+      parentEnvelopeId: fullEnv,
+      relationshipKind: 'addendum',
+    });
+
+    const proofPdf = await ingestPdf(ownerA, orgA, `deposit-proof-${randomUUID()}`);
+    await adminReplica(
+      `INSERT INTO ludy_sign.envelope_deposit (
+         org_id, envelope_id, amount, currency, memo_token, signer_proof_file_id, signer_proof_filename, signer_proof_sha256
+       ) VALUES ($1::uuid, $2::uuid, 5000000, 'VND', 'CK-PROOF1', $3::uuid, 'unc-chuyen-khoan.pdf', $4)`,
+      [orgA, fullEnv, proofPdf.fileId, proofPdf.sha256],
+    );
+
+    const signerId = randomUUID();
+    const invoicePdf = await ingestPdf(ownerA, orgA, `hoa-don-gtgt-${randomUUID()}`);
+    await adminReplica(
+      `INSERT INTO ludy_sign.signer (org_id, id, envelope_id, routing_order, signer_role, role_label, name, status)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 1, 'signer', 'Bên B', 'Signer B', 'signed')`,
+      [orgA, signerId, fullEnv],
+    );
+    await adminReplica(
+      `INSERT INTO ludy_sign.field (
+         org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm,
+         label, attachment_file_id, attachment_filename, attachment_content_type, attachment_size_bytes, attachment_sha256
+       ) VALUES ($1::uuid, $2::uuid, $3::uuid, 'attachment', 1, 0.1, 0.1, 0.2, 0.05,
+         'Hóa đơn GTGT', $4::uuid, 'hoa-don-gtgt-001.pdf', 'application/pdf', 120, $5)`,
+      [orgA, fullEnv, signerId, invoicePdf.fileId, invoicePdf.sha256],
+    );
+
+    const res = await runtime.query<SignDossierReadinessResult>(
+      'sign.dossier.readiness',
+      { dateFrom: '2026-04-01', dateTo: '2026-06-30' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    expect(res.items.find((i) => i.envelopeId === parentPendingChild)?.taxAuditMatrix).toMatchObject({
+      completeCount: 1,
+      acceptance: { status: 'missing', source: 'none' },
+    });
+    expect(res.items.find((i) => i.envelopeId === parentFailedChild)?.taxAuditMatrix).toMatchObject({
+      completeCount: 1,
+      acceptance: { status: 'missing', source: 'none' },
+    });
+    expect(res.items.find((i) => i.envelopeId === fullEnv)?.taxAuditMatrix).toMatchObject({
+      applicable: true,
+      completeCount: 4,
+      totalCount: 4,
+      isComplete: true,
+      contract: { status: 'present', source: 'sealed_envelope' },
+      acceptance: { status: 'present', source: 'child_acceptance' },
+      invoice: { status: 'present', source: 'attachment_invoice' },
+      bankProof: { status: 'present', source: 'deposit_proof' },
+      missingPieces: [],
+    });
+
+    // Cross-org unreadable attachment/proof must not credit invoice or bankProof
+    const foreignEnv = await createSealedEnvelope(ownerA, orgA, 'HD tep khac org');
+    const foreignSignerId = randomUUID();
+    const foreignFile = await ingestPdf(ownerB, orgB, `foreign-invoice-${randomUUID()}`);
+    await adminReplica(
+      `INSERT INTO ludy_sign.signer (org_id, id, envelope_id, routing_order, signer_role, role_label, name, status)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 1, 'signer', 'Bên B', 'Signer B', 'signed')`,
+      [orgA, foreignSignerId, foreignEnv],
+    );
+    await adminReplica(
+      `INSERT INTO ludy_sign.field (
+         org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm,
+         label, attachment_file_id, attachment_filename, attachment_content_type, attachment_size_bytes, attachment_sha256
+       ) VALUES ($1::uuid, $2::uuid, $3::uuid, 'attachment', 1, 0.1, 0.1, 0.2, 0.05,
+         'Hóa đơn GTGT', $4::uuid, 'hoa-don-gtgt-foreign.pdf', 'application/pdf', 120, $5)`,
+      [orgA, foreignEnv, foreignSignerId, foreignFile.fileId, foreignFile.sha256],
+    );
+    await adminReplica(
+      `INSERT INTO ludy_sign.envelope_deposit (
+         org_id, envelope_id, amount, currency, memo_token, signer_proof_file_id, signer_proof_filename, signer_proof_sha256
+       ) VALUES ($1::uuid, $2::uuid, 5000000, 'VND', 'CK-FORN1', $3::uuid, 'unc-foreign.pdf', $4)`,
+      [orgA, foreignEnv, foreignFile.fileId, foreignFile.sha256],
+    );
+    // Negative filename attachments (vat tu & vietqr) must not credit invoice or bankProof
+    await adminReplica(
+      `INSERT INTO ludy_sign.field (
+         org_id, envelope_id, signer_id, field_type, page_number, x_norm, y_norm, w_norm, h_norm,
+         label, attachment_file_id, attachment_filename, attachment_content_type, attachment_size_bytes, attachment_sha256
+       ) VALUES ($1::uuid, $2::uuid, $3::uuid, 'attachment', 1, 0.1, 0.2, 0.2, 0.05,
+         'Danh mục vật tư', $4::uuid, 'danh-muc-vat-tu.pdf', 'application/pdf', 120, $5),
+         ($1::uuid, $2::uuid, $3::uuid, 'attachment', 1, 0.1, 0.3, 0.2, 0.05,
+         'Mã thanh toán', $4::uuid, 'vietqr.png', 'image/png', 120, $5)`,
+      [orgA, foreignEnv, foreignSignerId, proofPdf.fileId, proofPdf.sha256],
+    );
+
+    const resForeign = await runtime.query<SignDossierReadinessResult>(
+      'sign.dossier.readiness',
+      { dateFrom: '2026-04-01', dateTo: '2026-06-30' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(resForeign.items.find((i) => i.envelopeId === foreignEnv)?.taxAuditMatrix).toMatchObject({
+      completeCount: 1,
+      invoice: { status: 'missing', source: 'none' },
+      bankProof: { status: 'missing', source: 'none' },
+    });
   });
 });

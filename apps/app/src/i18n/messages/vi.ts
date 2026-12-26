@@ -68929,6 +68929,7 @@ export const vi = {
         },
         sourceHint: {
           post_seal_sales_invoice_draft: 'Nháp',
+          post_seal_expense_bill_unverified: 'Chưa xác minh',
           paid_installment_unverified: 'Đã ghi thu',
         },
       },

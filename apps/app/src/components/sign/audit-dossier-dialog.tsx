@@ -626,13 +626,17 @@ export function AuditDossierDialog({
                                       const present = piece.status === 'present';
                                       const isDraftInvoice =
                                         piece.source === 'post_seal_sales_invoice_draft';
+                                      const isUnverifiedBillRef =
+                                        piece.source === 'post_seal_expense_bill_unverified';
                                       const isUnverifiedPaid =
                                         piece.source === 'paid_installment_unverified';
                                       const hintKey = isDraftInvoice
                                         ? 'taxMatrix.sourceHint.post_seal_sales_invoice_draft'
-                                        : isUnverifiedPaid
-                                          ? 'taxMatrix.sourceHint.paid_installment_unverified'
-                                          : null;
+                                        : isUnverifiedBillRef
+                                          ? 'taxMatrix.sourceHint.post_seal_expense_bill_unverified'
+                                          : isUnverifiedPaid
+                                            ? 'taxMatrix.sourceHint.paid_installment_unverified'
+                                            : null;
                                       const fullLabel = t(`taxMatrix.pieces.${key}`);
                                       const statusLabel = hintKey
                                         ? t(hintKey)
