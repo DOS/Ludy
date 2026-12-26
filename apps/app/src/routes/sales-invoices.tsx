@@ -38,6 +38,7 @@ import { closesNoticeConfirm } from '../lib/notice-confirm.ts';
 import { useDebouncedValue } from '../lib/use-debounced-value.ts';
 import { appendSource, bookingDay, bookingSourceText, dealSourceText } from '../lib/invoice-crm-source.ts';
 import { ClientError, client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient, uploadAgreement } from '../lib/api.ts';
+import { ApiError } from '../lib/errors.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { formatSalesInvoicePrefillDescription, type SalesInvoiceHandoffSearch } from '../lib/project-acceptance-pdf.ts';
 import {
@@ -448,7 +449,7 @@ export function LateSaleNotice({ id, reason, error, onChange }: { id: string; re
   );
 }
 
-function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPrefill, quickRetail = false, isInternational = false, onClose }: { initial: FormState; originalNumber: string | null; series: Array<{ id: string; templateNo: string; symbol: string; description: string; isDefault: boolean }>; legalEntityId: string | undefined; handoffPrefill?: { active: boolean; reference: string | null; sourceKind?: string | null }; quickRetail?: boolean; isInternational?: boolean | undefined; onClose: () => void }) {
+function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPrefill, quickRetail = false, isInternational = false, onClose }: { initial: FormState; originalNumber: string | null; series: Array<{ id: string; templateNo: string; symbol: string; description: string; isDefault: boolean }>; legalEntityId: string | undefined; handoffPrefill?: { active: boolean; reference: string | null; sourceKind?: string | null; envelopeId?: string | null }; quickRetail?: boolean; isInternational?: boolean | undefined; onClose: () => void }) {
   const t = useTranslations('salesInvoices');
   const tSeries = useTranslations('einvoiceSeries');
   const f = useFormat();
@@ -474,9 +475,38 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
   const check = useQuery({ ...orpc.einvoice.drafts.check.queryOptions({ input }), placeholderData: (previous) => previous });
   const draftCurrency = form.currency ?? check.data?.currency ?? (isInternational ? undefined : 'VND');
   const formatDraftMoney = (amount: string) => (draftCurrency ? f.money(amount, draftCurrency) : f.money(amount));
+  const savedEnvelopeDraftIdRef = useRef<string | null>(null);
   const save = useMutation({
-    mutationFn: () => client.einvoice.drafts.save({ ...toInput(form, locale), draftId: form.draftId, legalEntityId: legalEntityId ?? null }),
+    mutationFn: async () => {
+      const envelopeId = handoffPrefill?.envelopeId ?? null;
+      const targetDraftId = form.draftId ?? savedEnvelopeDraftIdRef.current;
+      if (envelopeId && !targetDraftId) {
+        const current = await client.sign.post_seal.get({ envelopeId });
+        if (current.state.salesInvoiceDraftId) {
+          throw new ApiError('SIGN_POST_SEAL_INVOICE_ALREADY_RECORDED', 409, null);
+        }
+      }
+      const saved = await client.einvoice.drafts.save({
+        ...toInput(form, locale),
+        draftId: targetDraftId,
+        legalEntityId: legalEntityId ?? null,
+      });
+      const savedDraftId = saved?.id ?? targetDraftId;
+      if (envelopeId && !form.draftId && savedDraftId) {
+        savedEnvelopeDraftIdRef.current = savedDraftId;
+        await client.sign.post_seal.record_action({
+          envelopeId,
+          salesInvoiceDraftId: savedDraftId,
+          idempotencyKey: `post-seal-invoice:${envelopeId}:${savedDraftId}`,
+        });
+        savedEnvelopeDraftIdRef.current = null;
+        void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', envelopeId] });
+      }
+    },
     onSuccess: async () => {
+      if (handoffPrefill?.envelopeId && typeof window !== 'undefined' && window.location.search) {
+        window.history.replaceState(null, '', window.location.pathname);
+      }
       await refresh();
       onClose();
     },
@@ -1940,6 +1970,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                   active: true,
                   reference: prefill?.reference?.trim() || null,
                   sourceKind: prefill?.sourceKind ?? null,
+                  envelopeId: prefill?.envelopeId ?? null,
                 },
               }
             : {})}

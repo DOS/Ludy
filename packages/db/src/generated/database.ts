@@ -625,6 +625,7 @@ export interface LudySignSchema {
   'ludy_sign.envelope_installment': SignEnvelopeInstallmentTable;
   'ludy_sign.envelope_obligation': SignEnvelopeObligationTable;
   'ludy_sign.envelope_page_text': SignEnvelopePageTextTable;
+  'ludy_sign.envelope_post_seal_state': SignEnvelopePostSealStateTable;
   'ludy_sign.envelope_star': SignEnvelopeStarTable;
   'ludy_sign.field': SignFieldTable;
   'ludy_sign.folder': SignFolderTable;
@@ -11869,6 +11870,21 @@ export interface SignEnvelopePageTextTable {
   page_text: Generated<string>;
   search: ColumnType<string | null, never, never>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_sign.envelope_post_seal_state */
+export interface SignEnvelopePostSealStateTable {
+  org_id: string;
+  id: Generated<string>;
+  envelope_id: string;
+  contract_direction: Generated<string>;
+  sales_invoice_draft_id: string | null;
+  expense_bill_ref_id: string | null;
+  project_id: string | null;
+  crm_synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  ops_status: Generated<string>;
+  updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

@@ -549,6 +549,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_conversation_comment_automation.sql',
       // #13028 (Projects Wave 44B Slice 1): org_purge restates the full table list adding ludy_projects.project_drawing_revisions and project_drawings ahead of project and unioning revision storage keys into blob cleanup, preserving the meetings translation policy intact.
       'ludy_projects_drawing_revisions.sql',
+      // #13039 (eSign Wave 54A Slice 189): org_purge restates the full table list adding ludy_sign.envelope_post_seal_state ahead of ludy_sign.envelope, preserving the meetings translation policy intact.
+      'ludy_kernel_org_purge_post_seal_state.sql',
     ]);
   });
 });
