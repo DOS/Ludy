@@ -71,6 +71,7 @@ import {
 } from '../../lib/sign-bulk-csv.ts';
 import { toast } from '../../lib/toast.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { MstLookupChip } from './mst-lookup-chip.tsx';
 import { SignBulkPreflightPanel, formatPreflightRowIssue } from './SignBulkPreflightPanel.tsx';
 import { SignBulkTeamPicker } from './SignBulkTeamPicker.tsx';
 import { VyInviteComposer } from './vy-invite-composer.tsx';
@@ -88,6 +89,46 @@ function utf8ByteLength(value: string): number {
 
 function isRpcErrorCode(error: unknown, code: string): boolean {
   return (error as { code?: unknown } | null)?.code === code;
+}
+
+const BULK_MST_VAR_RE = /^(?:(?:party[_-]?[ab]|ben[_-]?[ab]|company|counterparty|org)[_-]?)?(?:mst|tax[_-]?code|taxcode|ma[_-]?so[_-]?thue)(?:[_-]?(?:a|b))?$/i;
+const BULK_COMPANY_NAME_BASE_RE = /^(?:company[_-]?name|ten[_-]?cong[_-]?ty|legal[_-]?name|organization|company|ten[_-]?doanh[_-]?nghiep|name)$/i;
+const BULK_ADDRESS_BASE_RE = /^(?:address|dia[_-]?chi|invoice[_-]?address|company[_-]?address|dia[_-]?chi[_-]?hoa[_-]?don)$/i;
+
+function extractBulkPartyTag(variableName: string): 'a' | 'b' | null {
+  const lower = variableName.trim().toLowerCase();
+  if (/^(?:party[_-]?a|ben[_-]?a)[_-]/.test(lower) || /[_-](?:party[_-]?a|ben[_-]?a|a)$/.test(lower)) return 'a';
+  if (/^(?:party[_-]?b|ben[_-]?b)[_-]/.test(lower) || /[_-](?:party[_-]?b|ben[_-]?b|b)$/.test(lower)) return 'b';
+  return null;
+}
+
+function stripBulkPartyTag(variableName: string): string {
+  return variableName
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:party[_-]?[ab]|ben[_-]?[ab]|counterparty)[_-]+/, '')
+    .replace(/[_-]+(?:party[_-]?[ab]|ben[_-]?[ab]|[ab])$/, '');
+}
+
+function isBulkMstVariable(variableName: string): boolean {
+  return BULK_MST_VAR_RE.test(variableName.trim());
+}
+
+function findPairedBulkMergeVariable(
+  mstVariable: string,
+  allVariables: readonly string[],
+  kind: 'company_name' | 'address',
+): string | undefined {
+  const mstTag = extractBulkPartyTag(mstVariable);
+  const baseRe = kind === 'company_name' ? BULK_COMPANY_NAME_BASE_RE : BULK_ADDRESS_BASE_RE;
+  return allVariables.find((candidate) => {
+    if (candidate === mstVariable) return false;
+    const candTag = extractBulkPartyTag(candidate);
+    if (mstTag !== candTag) return false;
+    const stripped = stripBulkPartyTag(candidate);
+    if (kind === 'company_name' && stripped === 'name' && mstTag === null) return false;
+    return baseRe.test(stripped);
+  });
 }
 
 type WizardStep = 1 | 2 | 3 | 4 | 5;
@@ -1798,60 +1839,132 @@ export function SignBulkWizard({
                       <TableCell data-label={t('colMergeValues')} className="space-y-1 text-xs">
                         {sourceMode === 'crm' && row.crmPartyId ? (
                           <div className="grid grid-cols-1 gap-1.5">
-                            {mergeVariables.map((v) => (
-                              <Input
-                                key={v}
-                                className="min-h-11 text-xs"
-                                aria-label={`${row.sanitizedName} - ${v}`}
-                                placeholder={v}
-                                value={crmMergeOverrides[row.crmPartyId!]?.[v] ?? ''}
-                                onChange={(e) => {
-                                  const partyId = row.crmPartyId!;
-                                  const val = e.target.value;
-                                  setLastCleanSummary(null);
-                                  setCrmMergeOverrides((prev) => ({
-                                    ...prev,
-                                    [partyId]: {
-                                      ...prev[partyId],
-                                      [v]: val,
-                                    },
-                                  }));
-                                }}
-                              />
-                            ))}
+                            {mergeVariables.map((v) => {
+                              const partyId = row.crmPartyId!;
+                              const val = crmMergeOverrides[partyId]?.[v] ?? '';
+                              const companyVar = isBulkMstVariable(v)
+                                ? findPairedBulkMergeVariable(v, mergeVariables, 'company_name')
+                                : undefined;
+                              const addressVar = isBulkMstVariable(v)
+                                ? findPairedBulkMergeVariable(v, mergeVariables, 'address')
+                                : undefined;
+                              return (
+                                <div key={v} className="space-y-1">
+                                  <Input
+                                    className="min-h-11 text-xs"
+                                    aria-label={`${row.sanitizedName} - ${v}`}
+                                    placeholder={v}
+                                    value={val}
+                                    onChange={(e) => {
+                                      const nextVal = e.target.value;
+                                      setLastCleanSummary(null);
+                                      setCrmMergeOverrides((prev) => ({
+                                        ...prev,
+                                        [partyId]: {
+                                          ...prev[partyId],
+                                          [v]: nextVal,
+                                        },
+                                      }));
+                                    }}
+                                  />
+                                  {isBulkMstVariable(v) ? (
+                                    <MstLookupChip
+                                      compact
+                                      taxCode={val}
+                                      currentName={companyVar ? (crmMergeOverrides[partyId]?.[companyVar] ?? '') : undefined}
+                                      currentAddress={addressVar ? (crmMergeOverrides[partyId]?.[addressVar] ?? '') : undefined}
+                                      testIdPrefix={`bulk-crm-mst-${row.rowIndex}-${v}`}
+                                      onApply={(fields) => {
+                                        setLastCleanSummary(null);
+                                        setCrmMergeOverrides((prev) => ({
+                                          ...prev,
+                                          [partyId]: {
+                                            ...prev[partyId],
+                                            [v]: fields.normalizedTaxCode,
+                                            ...(companyVar && fields.legalName !== undefined ? { [companyVar]: fields.legalName } : {}),
+                                            ...(addressVar && fields.address !== undefined ? { [addressVar]: fields.address } : {}),
+                                          },
+                                        }));
+                                      }}
+                                    />
+                                  ) : null}
+                                </div>
+                              );
+                            })}
                           </div>
                         ) : sourceMode === 'team' && selectedTeamUserIdByRowIndex.has(row.rowIndex) ? (
                           <div className="grid grid-cols-1 gap-1.5">
                             {mergeVariables.map((v) => {
                               const teamUserId = selectedTeamUserIdByRowIndex.get(row.rowIndex)!;
+                              const val = teamMergeOverrides[teamUserId]?.[v] ?? '';
+                              const companyVar = isBulkMstVariable(v)
+                                ? findPairedBulkMergeVariable(v, mergeVariables, 'company_name')
+                                : undefined;
+                              const addressVar = isBulkMstVariable(v)
+                                ? findPairedBulkMergeVariable(v, mergeVariables, 'address')
+                                : undefined;
                               return (
-                                <Input
-                                  key={v}
-                                  className="min-h-11 text-xs"
-                                  aria-label={`${row.sanitizedName} - ${v}`}
-                                  placeholder={v}
-                                  value={teamMergeOverrides[teamUserId]?.[v] ?? ''}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setLastCleanSummary(null);
-                                    setTeamMergeOverrides((prev) => ({
-                                      ...prev,
-                                      [teamUserId]: {
-                                        ...prev[teamUserId],
-                                        [v]: val,
-                                      },
-                                    }));
-                                  }}
-                                />
+                                <div key={v} className="space-y-1">
+                                  <Input
+                                    className="min-h-11 text-xs"
+                                    aria-label={`${row.sanitizedName} - ${v}`}
+                                    placeholder={v}
+                                    value={val}
+                                    onChange={(e) => {
+                                      const nextVal = e.target.value;
+                                      setLastCleanSummary(null);
+                                      setTeamMergeOverrides((prev) => ({
+                                        ...prev,
+                                        [teamUserId]: {
+                                          ...prev[teamUserId],
+                                          [v]: nextVal,
+                                        },
+                                      }));
+                                    }}
+                                  />
+                                  {isBulkMstVariable(v) ? (
+                                    <MstLookupChip
+                                      compact
+                                      taxCode={val}
+                                      currentName={companyVar ? (teamMergeOverrides[teamUserId]?.[companyVar] ?? '') : undefined}
+                                      currentAddress={addressVar ? (teamMergeOverrides[teamUserId]?.[addressVar] ?? '') : undefined}
+                                      testIdPrefix={`bulk-team-mst-${row.rowIndex}-${v}`}
+                                      onApply={(fields) => {
+                                        setLastCleanSummary(null);
+                                        setTeamMergeOverrides((prev) => ({
+                                          ...prev,
+                                          [teamUserId]: {
+                                            ...prev[teamUserId],
+                                            [v]: fields.normalizedTaxCode,
+                                            ...(companyVar && fields.legalName !== undefined ? { [companyVar]: fields.legalName } : {}),
+                                            ...(addressVar && fields.address !== undefined ? { [addressVar]: fields.address } : {}),
+                                          },
+                                        }));
+                                      }}
+                                    />
+                                  ) : null}
+                                </div>
                               );
                             })}
                           </div>
                         ) : (
-                          mergeVariables.map((v) => (
-                            <div key={v} className="truncate text-muted-foreground">
-                              <span className="font-mono">{v}:</span> {row.sanitizedMergeValues[v] ?? '-'}
-                            </div>
-                          ))
+                          mergeVariables.map((v) => {
+                            const cellVal = row.sanitizedMergeValues[v] ?? '';
+                            return (
+                              <div key={v} className="space-y-1">
+                                <div className="truncate text-muted-foreground">
+                                  <span className="font-mono">{v}:</span> {cellVal || '-'}
+                                </div>
+                                {isBulkMstVariable(v) && cellVal ? (
+                                  <MstLookupChip
+                                    compact
+                                    taxCode={cellVal}
+                                    testIdPrefix={`bulk-file-mst-${row.rowIndex}-${v}`}
+                                  />
+                                ) : null}
+                              </div>
+                            );
+                          })
                         )}
                       </TableCell>
                     ) : null}

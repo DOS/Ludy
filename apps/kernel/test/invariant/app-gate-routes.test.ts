@@ -249,6 +249,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #12504 (Wave G1, graduated from Step 0 #12533): public landing page mini-catalog checkout and promo preview routes gated via dual-module social+crm org_app_on + entitlement + SQL definers -> opaque 404.
   '/p/:slug/checkout': { app: 'social+crm', gate: 'sql', why: '#12504 (Wave G1, graduated from Step 0 #12533: publicPageAllowed(social) + landingPageCheckoutAllowed(social+crm) + ludy_social.landing_page_checkout gate org_app_on(social) AND org_app_on(crm) + billing entitlements -> opaque 404)' },
   '/p/:slug/promo-check': { app: 'social+crm', gate: 'sql', why: '#12504 (Wave G1, graduated from Step 0 #12533: publicPageAllowed(social) + landingPageCheckoutAllowed(social+crm) + ludy_social.landing_page_promo_preview gate org_app_on(social) AND org_app_on(crm) + billing entitlements -> opaque 404)' },
+  // #12849 (Wave I5, Step 0): public restock waitlist form of a sold-out mini-catalog item; Step 1 moves it from 'pending' to 'sql'.
+  '/p/:slug/restock-waitlist': { app: 'social+crm', gate: 'pending', why: '#12849 (Wave I5 Step 0: publicPageAllowed(social) + landingPageCheckoutAllowed(social+crm) + ludy_social.landing_page_restock_waitlist_join gate org_app_on(social) AND org_app_on(crm) + billing entitlements -> opaque 404)' },
   // #12508 (Wave G4, graduated from Step 0 #12532): public post-order/post-booking CSAT feedback link and Customer Hub feedback submission routes gated via publicPageAllowed + SQL definers.
   '/api/feedback/view': { app: 'crm', gate: 'sql', why: '#12508 (Wave G4: ludy_crm.public_page_org(feedback_link) + runtime.appEntitled + feedback_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
   '/api/feedback/submit': { app: 'crm', gate: 'sql', why: '#12508 (Wave G4: ludy_crm.public_page_org(feedback_link) + runtime.appEntitled + feedback_link_submit gate org_app_on(crm) + entitlement -> opaque 404)' },
@@ -260,9 +262,13 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/q/:code': { app: 'social', gate: 'sql', why: '#12630 (Wave H4: ludy_social.public_page_org(campaign_qr) + runtime.appEntitled + campaign_qr_resolve gate org_app_on(social) and crm entitlement for booking_page targets -> opaque 404)' },
   // #12629 (Wave H3, graduated from Step 0 #12638): public digital gift card and prepaid store credit balance view gated via publicPageAllowed + SQL definer.
   '/api/gift-card/view': { app: 'crm', gate: 'sql', why: '#12629 (Wave H3: ludy_crm.public_page_org(gift_card_link) + runtime.appEntitled + gift_card_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
-  // #12907 (Wave 25-0 Step 0, Refs #12908): Tingee live payment collection webhook (:hookKey) and sandbox-only (:orgId) routes; Wave 25-1 moves them from 'pending' to 'sql'/'dropped'.
-  '/api/payment-collection/:provider/webhook/:hookKey': { app: 'finance', gate: 'pending', why: '#12907 / #12908 (Wave 25-1 Step 0: ludy_finance.payment_collection_hook_lookup + payment_collection_hook_put_notice gate org_app_on(finance) -> opaque 404)' },
-  '/api/payment-collection/:provider/webhook/:orgId': { app: 'finance', gate: 'pending', why: '#12907 / #12908 (Wave 25-1 Step 0: sandbox-only payment collection webhook route, dev/tests only, Runtime.execute enforces finance module gate)' },
+  // #12908 (Wave 25-1, graduated from Step 0 #12907): Tingee live payment collection webhook (:hookKey) and sandbox-only (:orgId) routes.
+  '/api/payment-collection/:provider/webhook/:hookKey': { app: 'finance', gate: 'sql', why: '#12908 (Wave 25-1: ludy_finance.payment_collection_hook_lookup + payment_collection_hook_put_notice gate org_app_on(finance) -> opaque 404)' },
+  '/api/payment-collection/:provider/webhook/:orgId': { app: 'finance', gate: 'dropped', why: '#12908 (Wave 25-1: sandbox-only payment collection webhook route, dev/tests only; drops with 404 when sandbox hooks are off or finance module is off)' },
+  // #12946 (Wave 26-1, graduated from Step 0 #12945, docs/plan/tingee-disbursement.md): Tingee supplier batch payout signed webhook (:hookKey).
+  '/api/payment-disbursement/:provider/webhook/:hookKey': { app: 'finance', gate: 'sql', why: '#12946 (graduated from #12945: ludy_finance.disbursement_hook_lookup + disbursement_hook_put_notice gate org_app_on(finance) -> opaque 404)' },
+  // #12738 (Slice 1D Step 0): optional signed internal billing cache-invalidation route; Step 1 moves this route from 'pending' to app: 'kernel', gate: 'kernel'.
+  '/api/internal/billing/invalidate': { app: 'pending', gate: 'pending', why: '#12738 (Slice 1D Step 0 pre-registration for optional signed internal billing cache-invalidation route; Step 1 moves to app kernel / gate kernel)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

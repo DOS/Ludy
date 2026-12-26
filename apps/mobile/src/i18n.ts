@@ -3,6 +3,7 @@
 // {name} is replaced by a value; text is rendered as text, never as markup. Avoid em/en dashes.
 import { HR_ATTENDANCE_EXT_MESSAGES } from './screens/hr/i18n-attendance-ext.ts';
 import { HR_ATTENDANCE_PAY_MESSAGES } from './screens/hr/i18n-attendance-pay.ts';
+import { HR_ATTENDANCE_WORKBENCH_MESSAGES } from './screens/hr/i18n-attendance-workbench.ts';
 import { HR_BUDGET_FORECAST_MESSAGES } from './screens/hr/i18n-budget-forecast.ts';
 import { HR_COMMISSION_MESSAGES } from './screens/hr/i18n-commission.ts';
 import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
@@ -48,6 +49,10 @@ import {
   PUNCH_HANDOVER_MESSAGES_EN,
   PUNCH_HANDOVER_MESSAGES_VI,
 } from './screens/teamwork/i18n-punch-handover.ts';
+import {
+  EQUIPMENT_MESSAGES_EN,
+  EQUIPMENT_MESSAGES_VI,
+} from './screens/teamwork/i18n-equipment.ts';
 import { VY_MESSAGES_EN, VY_MESSAGES_VI } from './screens/vy/i18n-vy.ts';
 
 export const LOCALES = ['vi', 'en'] as const;
@@ -2943,6 +2948,7 @@ const vi = {
   ...HR_TRIPS_ADVANCE_MESSAGES.vi,
   ...HR_PAYROLL_CLOSE_MESSAGES.vi,
   ...HR_ATTENDANCE_PAY_MESSAGES.vi,
+  ...HR_ATTENDANCE_WORKBENCH_MESSAGES.vi,
   ...TEAMWORK_MESSAGES_VI,
   ...SNAGS_WARRANTY_MESSAGES_VI,
   ...PROOFS_MESSAGES_VI,
@@ -2950,6 +2956,7 @@ const vi = {
   ...SUBCONTRACTS_MESSAGES_VI,
   ...MATERIALS_MESSAGES_VI,
   ...PUNCH_HANDOVER_MESSAGES_VI,
+  ...EQUIPMENT_MESSAGES_VI,
   ...TEAMWORK_BOQ_MESSAGES.vi,
   ...VY_MESSAGES_VI,
   ...MESSENGER_MESSAGES_VI,
@@ -5846,6 +5853,7 @@ const en: Record<MessageKey, string> = {
   ...HR_TRIPS_ADVANCE_MESSAGES.en,
   ...HR_PAYROLL_CLOSE_MESSAGES.en,
   ...HR_ATTENDANCE_PAY_MESSAGES.en,
+  ...HR_ATTENDANCE_WORKBENCH_MESSAGES.en,
   ...TEAMWORK_MESSAGES_EN,
   ...SNAGS_WARRANTY_MESSAGES_EN,
   ...PROOFS_MESSAGES_EN,
@@ -5853,6 +5861,7 @@ const en: Record<MessageKey, string> = {
   ...SUBCONTRACTS_MESSAGES_EN,
   ...MATERIALS_MESSAGES_EN,
   ...PUNCH_HANDOVER_MESSAGES_EN,
+  ...EQUIPMENT_MESSAGES_EN,
   ...TEAMWORK_BOQ_MESSAGES.en,
   ...VY_MESSAGES_EN,
   ...MESSENGER_MESSAGES_EN,

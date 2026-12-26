@@ -26,6 +26,14 @@ import {
   type CampaignQrCopyAiDraftInput,
 } from './social-campaign-qr-copy.ts';
 import {
+  draftMarketingCampaignKitWithUy,
+  summarizeMarketingCampaignRoiWithUy,
+  type MarketingCampaignKitAiInput,
+  type MarketingCampaignKitCheckResult,
+  type MarketingCampaignRoiBriefCheckResult,
+  type MarketingCampaignRoiBriefInput,
+} from './social-marketing-campaign-ai.ts';
+import {
   draftLandingCatalogCopyWithUy,
   type LandingCatalogCopyAiDraftCheckResult,
   type LandingCatalogCopyAiDraftInput,
@@ -590,6 +598,24 @@ export class SocialWriter {
   // strictly outside DB transactions, metered under social.campaign_qr_copy_draft, fail-closed on unsafe output.
   draftCampaignQrCopy(input: CampaignQrCopyAiDraftInput): Promise<CampaignQrCopyAiDraftCheckResult> {
     return draftCampaignQrCopyWithUy(this.aiConfig, input);
+  }
+
+  // Uy's multi-channel starter campaign kit draft (#12848, Wave I4): strictly draft-only, metered under
+  // social.marketing_campaign_kit_draft, fail-closed on unsafe output.
+  draftMarketingCampaignKit(
+    input: MarketingCampaignKitAiInput,
+    onUsage?: AiUsageSink,
+  ): Promise<MarketingCampaignKitCheckResult> {
+    return draftMarketingCampaignKitWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  // Uy's zero-PII post-campaign combined ROI brief (#12848, Wave I4): metered under
+  // social.marketing_campaign_roi_brief, strictly figure-grounded, fail-closed on ungrounded output.
+  summarizeMarketingCampaignRoi(
+    input: MarketingCampaignRoiBriefInput,
+    onUsage?: AiUsageSink,
+  ): Promise<MarketingCampaignRoiBriefCheckResult> {
+    return summarizeMarketingCampaignRoiWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
   }
 
   // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1): strictly outside DB transactions, metered

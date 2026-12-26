@@ -17,7 +17,9 @@ import { z } from 'zod';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { bookingsOfDay, countRecentlyEndedConfirmedBookings } from './bookings.ts';
 import { queryDueBackCustomers } from './due-back.ts';
+import { queryLifecycleDueSummary } from './lifecycle.ts';
 import { countNextSteps, loadNextSteps } from './next-steps.ts';
+import { openDiscountRequests } from './quote-discount.ts';
 import { queryDueReviewAsks } from './review-asks.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -174,6 +176,22 @@ export const crmToday = defineQuery({
         });
       }
       const isManager = ctx.role === 'owner' || ctx.role === 'admin';
+      // Discounts above the org's threshold that a member asked an owner or an admin to approve (#11936): drafts asked about as they now stand, oldest first.
+      if (isManager) {
+        const asked = await openDiscountRequests(ctx, DEAL_ITEMS);
+        for (const quote of asked) {
+          items.push({
+            kind: 'flag',
+            app: 'crm',
+            id: `quote-discount:${quote.id}`,
+            title: { key: 'crm.quoteDiscountApproval' },
+            severity: 'warn',
+            amount: quote.total,
+            currency: quote.currency,
+            href: `/deals/${quote.deal_id}?quote=${quote.id}`,
+          });
+        }
+      }
       const shipmentCounts = await sql<{ failed_orders: string; delivered_unmarked_orders: string }>`
         SELECT
           COUNT(DISTINCT CASE WHEN s.status = 'delivery_failed' THEN o.id END)::text AS failed_orders,
@@ -352,6 +370,19 @@ export const crmToday = defineQuery({
             id: 'customers-due-back',
             title: { key: 'crm.customersDueBack', params: { count: dueBack.length } },
             count: dueBack.length,
+            severity: 'info',
+            href: '/deals?tab=next',
+          });
+        }
+        // Upcoming customer birthdays and consumable product reorders due (#12846, Wave I2): 100% AI-off deterministic Home flag.
+        const lifecycleSummary = await queryLifecycleDueSummary(ctx, { now, includeMailSuppression: true });
+        if (lifecycleSummary.total > 0) {
+          items.push({
+            kind: 'flag',
+            app: 'crm',
+            id: 'lifecycle-due',
+            title: { key: 'crm.lifecycleDue', params: { count: lifecycleSummary.total } },
+            count: lifecycleSummary.total,
             severity: 'info',
             href: '/deals?tab=next',
           });

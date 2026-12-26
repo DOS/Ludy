@@ -324,6 +324,7 @@ export function clusterUncapturedComments(
     readonly conversations: Set<string>;
     readonly sampleComments: string[];
     readonly sampleConversationIds: string[];
+    readonly sampleSourceConversationIds: Set<string>;
     readonly sampleMessages: Array<{ id: string; bodySha256: string }>;
     readonly seenSamples: Set<string>;
     readonly extraPhrases: Map<string, number>;
@@ -393,6 +394,7 @@ export function clusterUncapturedComments(
           conversations: new Set(),
           sampleComments: [],
           sampleConversationIds: [],
+          sampleSourceConversationIds: new Set(),
           sampleMessages: [],
           seenSamples: new Set(),
           extraPhrases: new Map(),
@@ -415,6 +417,7 @@ export function clusterUncapturedComments(
       ) {
         bucket.seenSamples.add(scrubbed);
         bucket.sampleComments.push(scrubbed.slice(0, 280));
+        bucket.sampleSourceConversationIds.add(sample.conversationId);
         if (sample.messageId) {
           bucket.sampleMessages.push({
             id: sample.messageId,
@@ -461,6 +464,11 @@ export function clusterUncapturedComments(
     if (b.instagramCount > 0) channels.push('instagram');
     if (channels.length === 0) channels.push('facebook_page', 'instagram');
 
+    const sourceConversationIds = [
+      ...b.sampleSourceConversationIds,
+      ...b.sampleConversationIds.filter((id) => !b.sampleSourceConversationIds.has(id)),
+    ].slice(0, 25);
+
     picked.push({
       clusterKey: b.key,
       title: `Bình luận "${b.phrase}"`.slice(0, CONVERSATION_COMMENT_NAME_MAX),
@@ -471,7 +479,7 @@ export function clusterUncapturedComments(
       channels,
       sampleCount: b.conversations.size,
       sampleComments: b.sampleComments,
-      sourceConversationIds: b.sampleConversationIds,
+      sourceConversationIds,
       sourceMessages: b.sampleMessages,
     });
   }

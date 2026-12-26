@@ -92,6 +92,12 @@ import {
   secondOf,
   type MeetingHighlights,
 } from './highlights.ts';
+import {
+  buildCachedMomentItemsFromHighlights,
+  buildCachedMomentItemsFromNotes,
+  resolveInitialSeekJumpTarget,
+} from './instant-search-model.ts';
+import { getRegisteredMomentsSearchCache } from './moments-search-cache.ts';
 import { MeetingBriefCard } from './MeetingBriefCard.tsx';
 import { MeetingChaptersCard } from './MeetingChaptersCard.tsx';
 import { MeetingContextHistoryCard } from './MeetingContextHistoryCard.tsx';
@@ -136,6 +142,12 @@ import { SeriesFollowThroughCard } from './SeriesFollowThroughCard.tsx';
 import { SmartShareAudienceCard } from './SmartShareAudienceCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import { SpeakingStyleCard } from './SpeakingStyleCard.tsx';
+import { MobileCallScorecardCard } from './MobileCallScorecardCard.tsx';
+import {
+  buildScorecardTranscriptSignature,
+  readScorecardLinksFromQueryClient,
+  subscribeScorecardLinksCache,
+} from './sme-templates-scorecard-model.ts';
 import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
 import {
   aggregateSpeakers,
@@ -236,6 +248,7 @@ interface MeetingDetailScreenProps {
   initialMeeting?: MeetingListItem | null;
   initialSegmentId?: string | null;
   initialSearchQuery?: string | null;
+  initialSeekSeconds?: number | null;
   initialSummaryRunId?: string | null;
   serverUrl: string;
   orgSlug: string;
@@ -784,6 +797,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     initialMeeting,
     initialSegmentId = null,
     initialSearchQuery = null,
+    initialSeekSeconds = null,
     initialSummaryRunId = null,
     serverUrl,
     orgSlug,
@@ -801,10 +815,19 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const momentsCache = getRegisteredMomentsSearchCache();
   const hasUserId = Boolean(userId && userId.trim().length > 0);
+  const targetSeekSeconds =
+    typeof initialSeekSeconds === 'number' &&
+    Number.isFinite(initialSeekSeconds) &&
+    initialSeekSeconds >= 0
+      ? initialSeekSeconds
+      : null;
 
   const [activeTab, setActiveTab] = useState<MeetingDetailMobileTab>(() =>
-    resolveInitialMobileMeetingTab(isValidUuid(initialSegmentId) ? initialSegmentId : null),
+    targetSeekSeconds !== null
+      ? 'transcript'
+      : resolveInitialMobileMeetingTab(isValidUuid(initialSegmentId) ? initialSegmentId : null),
   );
   const [cachedDetail, setCachedDetail] = useState<CachedMeetingDetail | null>(null);
   const [cachedListLinks, setCachedListLinks] = useState<readonly CachedMeetingLink[] | null>(null);
@@ -901,6 +924,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     text: string;
   } | null>(null);
   const [wordReplaceModalOpen, setWordReplaceModalOpen] = useState(false);
+  const [transcriptEditRevision, setTranscriptEditRevision] = useState(0);
+  const [redactionRevision, setRedactionRevision] = useState(0);
   const [wordReplaceFeedback, setWordReplaceFeedback] = useState<{
     tone: 'info' | 'danger';
     text: string;
@@ -981,6 +1006,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const pendingScrollSegmentIdRef = useRef<string | null>(null);
   const lastScrolledYRef = useRef<number | null>(null);
   const userScrolledRef = useRef(false);
+  const primedInitialSeekKeyRef = useRef<string | null>(null);
+  const scrolledInitialSeekKeyRef = useRef<string | null>(null);
 
   const resetRenameEditor = useCallback(() => {
     renameActingRef.current = false;
@@ -1082,8 +1109,14 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     pendingScrollSegmentIdRef.current = null;
     lastScrolledYRef.current = null;
     userScrolledRef.current = false;
-    // initialSegmentId is synced via the dedicated [targetSegmentId, meetingId] effect below.
-    setActiveTab(resolveInitialMobileMeetingTab(isValidUuid(initialSegmentId) ? initialSegmentId : null));
+    primedInitialSeekKeyRef.current = null;
+    scrolledInitialSeekKeyRef.current = null;
+    // initialSegmentId and initialSeekSeconds are synced via the dedicated effect below.
+    setActiveTab(
+      targetSeekSeconds !== null
+        ? 'transcript'
+        : resolveInitialMobileMeetingTab(isValidUuid(initialSegmentId) ? initialSegmentId : null),
+    );
     setCachedDetail(null);
     setCachedListLinks(null);
     setCacheLoaded(false);
@@ -1110,6 +1143,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setEditingSegment(null);
     setLineEditFeedback(null);
     setWordReplaceModalOpen(false);
+    setTranscriptEditRevision(0);
+    setRedactionRevision(0);
     setWordReplaceFeedback(null);
     setRedactionModalOpen(false);
     setChatRecapModalOpen(false);
@@ -1471,17 +1506,19 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   const targetSegmentId = isValidUuid(initialSegmentId) ? initialSegmentId : null;
 
   useEffect(() => {
-    if (targetSegmentId) {
+    if (targetSegmentId || targetSeekSeconds !== null) {
       setActiveTab('transcript');
     }
     focusedSegmentYRef.current = null;
     lastScrolledYRef.current = null;
     userScrolledRef.current = false;
+    primedInitialSeekKeyRef.current = null;
+    scrolledInitialSeekKeyRef.current = null;
     setWindowAnchorSegmentId(null);
     setExtraBefore(0);
     setExtraAfter(0);
     setJumpToken((n) => n + 1);
-  }, [targetSegmentId, meetingId]);
+  }, [targetSegmentId, targetSeekSeconds, meetingId]);
 
   useEffect(() => {
     if (activeTab !== 'transcript') {
@@ -1531,7 +1568,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     !detailModuleDisabled &&
     !detailNotFound &&
     !detailAuthError &&
-    Boolean(cachedOrInitialMeeting?.hasTranscript || targetSegmentId);
+    Boolean(cachedOrInitialMeeting?.hasTranscript || targetSegmentId || targetSeekSeconds !== null);
 
   // `meetings.transcript.get` is an audited read; keep staleTime long and refetchOnWindowFocus disabled.
   const transcriptQuery = useQuery<
@@ -1710,15 +1747,48 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     () => buildTranscriptContentSignature(transcript),
     [transcript],
   );
+  const scorecardTranscriptSignature = useMemo(
+    () => buildScorecardTranscriptSignature(transcript),
+    [transcript],
+  );
+  const [scorecardLinksTick, setScorecardLinksTick] = useState(0);
+  useEffect(
+    () =>
+      subscribeScorecardLinksCache(
+        qc,
+        { serverUrl, orgSlug, userId, meetingId },
+        () => setScorecardLinksTick((n) => n + 1),
+      ),
+    [qc, serverUrl, orgSlug, userId, meetingId],
+  );
+  const scorecardLinks = useMemo(
+    () =>
+      readScorecardLinksFromQueryClient(
+        qc,
+        { serverUrl, orgSlug, userId, meetingId },
+        initialMeeting?.links ?? cachedListLinks ?? null,
+      ),
+    [qc, serverUrl, orgSlug, userId, meetingId, initialMeeting?.links, cachedListLinks, scorecardLinksTick],
+  );
   const effectiveIsRecorder = transcript?.isRecorder ?? isRecorder;
   const distinctSpeakerLabels = useMemo(
     () => collectDistinctSpeakerLabels(transcriptSegments, { stage: 'draft' }),
     [transcriptSegments],
   );
-  const resolvedFocusedSegmentId = useMemo(
+  const initialJumpTarget = useMemo(
+    () =>
+      resolveInitialSeekJumpTarget({
+        initialSegmentId: targetSegmentId,
+        initialSeekSeconds: targetSeekSeconds,
+        segments: transcriptSegments,
+      }),
+    [targetSegmentId, targetSeekSeconds, transcriptSegments],
+  );
+  const resolvedExplicitSegmentId = useMemo(
     () => resolveFocusedSegmentId(transcriptSegments, targetSegmentId),
     [transcriptSegments, targetSegmentId],
   );
+  const resolvedFocusedSegmentId = initialJumpTarget.segmentId ?? resolvedExplicitSegmentId;
   const resolvedContextJumpSegmentId = useMemo(
     () => resolveFocusedSegmentId(transcriptSegments, contextJumpSegmentId),
     [transcriptSegments, contextJumpSegmentId],
@@ -1730,7 +1800,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     isReadOnly: effectiveReadOnly,
     accessRevoked,
   });
-  const transcriptJumpMissing = Boolean(targetSegmentId && transcript && !resolvedFocusedSegmentId);
+  const transcriptJumpMissing = Boolean(targetSegmentId && transcript && !resolvedExplicitSegmentId);
   const showAskVyCard = canShowMeetingAskVy({
     meeting,
     hasTranscriptSegments: transcriptSegments.length > 0,
@@ -2658,6 +2728,219 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     maybeScrollToFocusedSegment();
   }, [activeTab, resolvedFocusedSegmentId, jumpToken]);
 
+  useEffect(() => {
+    if (targetSeekSeconds === null) return;
+    if (!initialJumpTarget.segmentId) return;
+    const scrollKey = `${meetingId}:${targetSegmentId ?? ''}:${targetSeekSeconds}:${initialJumpTarget.segmentId}`;
+    if (scrolledInitialSeekKeyRef.current === scrollKey) return;
+    scrolledInitialSeekKeyRef.current = scrollKey;
+    const segIdx = transcriptSegments.findIndex((seg) => seg.id === initialJumpTarget.segmentId);
+    if (segIdx < 0) return;
+    if (isAnyTranscriptFilterActive) {
+      clearAllTranscriptFilters();
+    }
+    userScrolledRef.current = false;
+    if (!transcriptWindow.items.some((seg) => seg.id === initialJumpTarget.segmentId)) {
+      segmentYMapRef.current = resetSegmentYMapForJump(
+        segmentYMapRef.current,
+        initialJumpTarget.segmentId,
+        segIdx,
+      );
+      setExtraBefore(0);
+      setExtraAfter(0);
+      pendingScrollSegmentIdRef.current = initialJumpTarget.segmentId;
+      setWindowAnchorSegmentId(initialJumpTarget.segmentId);
+    } else {
+      scrollOrQueueSegment(initialJumpTarget.segmentId);
+    }
+  }, [
+    meetingId,
+    targetSegmentId,
+    targetSeekSeconds,
+    initialJumpTarget.segmentId,
+    transcriptSegments,
+    transcriptWindow.items,
+    isAnyTranscriptFilterActive,
+  ]);
+
+  useEffect(() => {
+    if (targetSeekSeconds === null || !canPlayAudio || !audioTarget) return;
+    const targetSeconds = initialJumpTarget.targetSeconds ?? targetSeekSeconds;
+    const seekKey = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}:${targetSeconds}`;
+    if (primedInitialSeekKeyRef.current === seekKey) return;
+    primedInitialSeekKeyRef.current = seekKey;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    void activeAudioPort
+      .seekTo(targetSeconds, audioTarget)
+      .then((outcome) => {
+        handleAudioActionOutcome(outcome, activeScope, startEpoch);
+      })
+      .catch(() => undefined);
+  }, [
+    serverUrl,
+    orgSlug,
+    userId,
+    meetingId,
+    targetSeekSeconds,
+    initialJumpTarget.targetSeconds,
+    canPlayAudio,
+    audioTarget,
+    activeAudioPort,
+  ]);
+
+  useEffect(() => {
+    if (
+      !momentsCache ||
+      role === 'viewer' ||
+      effectiveReadOnly ||
+      accessRevoked ||
+      !hasUserId ||
+      !userId ||
+      !meeting ||
+      !highlightsQuery.data ||
+      !transcript
+    ) {
+      return;
+    }
+    const startMeetingsEpoch = meetingsCache.epoch();
+    const startMomentsEpoch = momentsCache.epoch();
+    const nowMs = Date.now();
+    const items = buildCachedMomentItemsFromHighlights({
+      meetingId,
+      meetingTitle: meeting.title,
+      heldAt: meeting.startedAt ?? meeting.createdAt ?? '',
+      highlights: highlightsQuery.data.highlights,
+      segments: transcriptSegments,
+      cachedAt: nowMs,
+    });
+    void momentsCache
+      .upsertMeetingHighlights({
+        serverUrl,
+        orgSlug,
+        userId,
+        savedAt: nowMs,
+        meetingId,
+        meetingTitle: meeting.title,
+        heldAt: meeting.startedAt ?? meeting.createdAt ?? '',
+        items,
+        expectedEpoch: startMomentsEpoch,
+        isSessionStillActive: () => {
+          const s = session.state();
+          const currentBound = session.boundUserId();
+          return (
+            s.status === 'active' &&
+            !s.readOnly &&
+            s.serverUrl === serverUrl &&
+            s.orgSlug === orgSlug &&
+            currentBound === userId &&
+            meetingsCache.epoch() === startMeetingsEpoch
+          );
+        },
+      })
+      .catch(() => undefined);
+  }, [
+    momentsCache,
+    role,
+    effectiveReadOnly,
+    accessRevoked,
+    hasUserId,
+    userId,
+    serverUrl,
+    orgSlug,
+    meetingId,
+    meeting,
+    highlightsQuery.data,
+    transcript,
+    transcriptSegments,
+  ]);
+
+  useEffect(() => {
+    if (
+      !momentsCache ||
+      role === 'viewer' ||
+      !effectiveIsRecorder ||
+      effectiveReadOnly ||
+      accessRevoked ||
+      !hasUserId ||
+      !userId ||
+      !meeting
+    ) {
+      return;
+    }
+    const notesKey = ['meetings', 'notes', serverUrl, orgSlug, userId, meetingId] as const;
+    const syncNotesBody = (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return;
+      const body = (raw as { body?: unknown }).body;
+      if (typeof body !== 'string') return;
+      const startMeetingsEpoch = meetingsCache.epoch();
+      const startMomentsEpoch = momentsCache.epoch();
+      const nowMs = Date.now();
+      const items = buildCachedMomentItemsFromNotes({
+        meetingId,
+        meetingTitle: meeting.title,
+        heldAt: meeting.startedAt ?? meeting.createdAt ?? '',
+        notesBody: body,
+        cachedAt: nowMs,
+      });
+      void momentsCache
+        .upsertMeetingMarkers({
+          serverUrl,
+          orgSlug,
+          userId,
+          savedAt: nowMs,
+          meetingId,
+          meetingTitle: meeting.title,
+          heldAt: meeting.startedAt ?? meeting.createdAt ?? '',
+          items,
+          expectedEpoch: startMomentsEpoch,
+          isSessionStillActive: () => {
+            const s = session.state();
+            const currentBound = session.boundUserId();
+            return (
+              s.status === 'active' &&
+              !s.readOnly &&
+              s.serverUrl === serverUrl &&
+              s.orgSlug === orgSlug &&
+              currentBound === userId &&
+              meetingsCache.epoch() === startMeetingsEpoch
+            );
+          },
+        })
+        .catch(() => undefined);
+    };
+
+    const existing = qc.getQueryData(notesKey);
+    if (existing) syncNotesBody(existing);
+
+    const queryCache = typeof qc.getQueryCache === 'function' ? qc.getQueryCache() : null;
+    if (!queryCache || typeof queryCache.subscribe !== 'function') return;
+    return queryCache.subscribe((event) => {
+      if (event.type !== 'updated') return;
+      const key = event.query.queryKey;
+      if (
+        Array.isArray(key) &&
+        key.length === notesKey.length &&
+        key.every((part, idx) => part === notesKey[idx])
+      ) {
+        syncNotesBody(event.query.state.data);
+      }
+    });
+  }, [
+    momentsCache,
+    qc,
+    role,
+    effectiveIsRecorder,
+    effectiveReadOnly,
+    accessRevoked,
+    hasUserId,
+    userId,
+    serverUrl,
+    orgSlug,
+    meetingId,
+    meeting,
+  ]);
+
   function handleJumpToFocusedSegment() {
     if (!resolvedFocusedSegmentId) return;
     setActiveTab('transcript');
@@ -3215,6 +3498,9 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   }) {
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (result.text !== undefined) {
+      setTranscriptEditRevision((n) => n + 1);
+    }
     qc.setQueryData<MeetingTranscript>(transcriptQueryKey, (prev) => {
       if (!prev) return prev;
       return {
@@ -3264,6 +3550,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
     setCachedDetail(null);
     setEditingSegment(null);
+    setTranscriptEditRevision((n) => n + 1);
     setWordReplaceFeedback({
       tone: 'info',
       text: t('meetings.detail.wordReplace.bannerSuccess', {
@@ -3310,6 +3597,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
     setCachedDetail(null);
     setLastRedactedSummary(result);
+    setRedactionRevision((n) => n + 1);
     setEditingSegment(null);
     setWordReplaceModalOpen(false);
     setChatRecapModalOpen(false);
@@ -3337,6 +3625,15 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       meetingId,
       expectedEpoch: startEpoch,
     });
+    const registeredMomentsCache = getRegisteredMomentsSearchCache();
+    if (registeredMomentsCache) {
+      void registeredMomentsCache.evictMeeting({
+        serverUrl,
+        orgSlug,
+        userId,
+        meetingId,
+      });
+    }
     evictNotFoundMeetingQueries(qc, {
       serverUrl,
       orgSlug,
@@ -3464,6 +3761,17 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
         expectedEpoch: startEpoch,
       })
       .catch(() => undefined);
+    const registeredMomentsCache = getRegisteredMomentsSearchCache();
+    if (registeredMomentsCache) {
+      await registeredMomentsCache
+        .evictMeeting({
+          serverUrl,
+          orgSlug,
+          userId,
+          meetingId: deletedId,
+        })
+        .catch(() => undefined);
+    }
     evictDeletedMeetingQueries(qc, {
       serverUrl,
       orgSlug,
@@ -6131,6 +6439,33 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               sharePort={activeSharePort}
               onScopeRevoked={handleScopeRevokedFromDraft}
               onMeetingNotFound={handleMeetingNotFoundFromDraft}
+            />
+          ) : null}
+
+          {role !== 'viewer' && !accessRevoked && !resultsRestricted ? (
+            <MobileCallScorecardCard
+              key={`call-scorecard:${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`}
+              meetingId={meetingId}
+              meetingTitle={meeting.title}
+              summaryTemplate={meeting.summaryTemplate}
+              serverUrl={serverUrl}
+              orgSlug={orgSlug}
+              userId={userId}
+              role={role}
+              locale={locale}
+              transcriptSegments={transcriptSegments}
+              results={results}
+              links={scorecardLinks}
+              transcriptSignature={scorecardTranscriptSignature}
+              transcriptLoading={shouldLoadTranscript && transcriptQuery.isPending}
+              preserveOnTranscriptEdit={wordReplaceModalOpen || editingSegment !== null}
+              transcriptEditRevision={transcriptEditRevision}
+              redactionRevision={redactionRevision}
+              isReadOnly={effectiveReadOnly}
+              resultsRestricted={resultsRestricted}
+              accessRevoked={accessRevoked}
+              sharePort={activeSharePort}
+              onJumpToSecond={handleJumpToChapter}
             />
           ) : null}
 

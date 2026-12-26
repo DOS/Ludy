@@ -63,7 +63,7 @@ export function CeremonyDraftResumeBanner({
           type="button"
           size="sm"
           variant="default"
-          className="min-h-11 px-3.5 [overflow-wrap:anywhere]"
+          className="h-auto min-h-11 max-w-full whitespace-normal px-3.5 [overflow-wrap:anywhere]"
           onClick={onRestore}
           data-testid="ceremony-draft-resume-restore-btn"
         >
@@ -73,7 +73,7 @@ export function CeremonyDraftResumeBanner({
           type="button"
           size="sm"
           variant="outline"
-          className="min-h-11 px-3.5 [overflow-wrap:anywhere]"
+          className="h-auto min-h-11 max-w-full whitespace-normal px-3.5 [overflow-wrap:anywhere]"
           onClick={onDiscard}
           data-testid="ceremony-draft-resume-discard-btn"
         >

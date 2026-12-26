@@ -302,6 +302,223 @@ export function notUnsubscribedEmailSql(
         )`;
 }
 
+// SQL predicate requiring at least one active, non-archived subscribed Email marketing topic on the canonical party
+// cluster (#12846). Lives in the kernel so CRM never names `ludy_email.*` directly (ADR-0031, plan §5.4).
+export function subscribedEmailMarketingSql(
+  ctx: Pick<QueryContext, 'orgId' | 'installed'>,
+  canonicalPartyCol: ReturnType<typeof sql.raw>,
+): ReturnType<typeof sql> {
+  if (!ctx.installed('email')) return sql`AND false`;
+  return sql`
+    AND EXISTS (
+      SELECT 1
+      FROM ludy_kernel.party pm_opt
+      JOIN ludy_kernel.contact_point cp_opt
+        ON cp_opt.org_id = ${ctx.orgId}::uuid
+       AND cp_opt.party_id = pm_opt.id
+       AND cp_opt.kind = 'email'
+       AND cp_opt.erased_at IS NULL
+       AND cp_opt.value_norm IS NOT NULL
+       AND pg_catalog.btrim(cp_opt.value_norm) <> ''
+      JOIN ludy_email.subscription sub_opt
+        ON sub_opt.org_id = cp_opt.org_id
+       AND sub_opt.contact_point_id = cp_opt.id
+       AND sub_opt.status = 'subscribed'
+      JOIN ludy_email.topic tp_opt
+        ON tp_opt.org_id = sub_opt.org_id
+       AND tp_opt.id = sub_opt.topic_id
+       AND tp_opt.archived_at IS NULL
+      WHERE pm_opt.org_id = ${ctx.orgId}::uuid
+        AND pm_opt.erased_at IS NULL
+        AND COALESCE(pm_opt.duplicate_of, pm_opt.id) = ${canonicalPartyCol}
+    )
+  `;
+}
+
+// LATERAL join fragment resolving the preferred active subscribed marketing email contact_point (`sub_cp.contact_point_id`,
+// `sub_cp.email`) for a canonical party cluster (#12846). Lives in the kernel so CRM never names `ludy_email.*` directly.
+export function subscribedEmailMarketingLateralSql(
+  ctx: Pick<QueryContext, 'orgId' | 'installed'>,
+  canonicalPartyCol: ReturnType<typeof sql.raw>,
+  preferredEmailCol: ReturnType<typeof sql.raw>,
+): ReturnType<typeof sql> {
+  if (!ctx.installed('email')) {
+    return sql`JOIN LATERAL (SELECT NULL::uuid AS contact_point_id, NULL::text AS email WHERE false) sub_cp ON true`;
+  }
+  return sql`
+    JOIN LATERAL (
+      SELECT
+        cp_opt.id AS contact_point_id,
+        pg_catalog.btrim(cp_opt.value_norm) AS email
+      FROM ludy_kernel.party pm_opt
+      JOIN ludy_kernel.contact_point cp_opt
+        ON cp_opt.org_id = ${ctx.orgId}::uuid
+       AND cp_opt.party_id = pm_opt.id
+       AND cp_opt.kind = 'email'
+       AND cp_opt.erased_at IS NULL
+       AND cp_opt.value_norm IS NOT NULL
+       AND pg_catalog.btrim(cp_opt.value_norm) <> ''
+      JOIN ludy_email.subscription sub_opt
+        ON sub_opt.org_id = cp_opt.org_id
+       AND sub_opt.contact_point_id = cp_opt.id
+       AND sub_opt.status = 'subscribed'
+      JOIN ludy_email.topic tp_opt
+        ON tp_opt.org_id = sub_opt.org_id
+       AND tp_opt.id = sub_opt.topic_id
+       AND tp_opt.archived_at IS NULL
+      WHERE pm_opt.org_id = ${ctx.orgId}::uuid
+        AND pm_opt.erased_at IS NULL
+        AND COALESCE(pm_opt.duplicate_of, pm_opt.id) = ${canonicalPartyCol}
+      ORDER BY
+        (${preferredEmailCol} IS NOT NULL AND pg_catalog.btrim(${preferredEmailCol}) <> '' AND pg_catalog.lower(pg_catalog.btrim(cp_opt.value_norm)) = pg_catalog.lower(pg_catalog.btrim(${preferredEmailCol}))) DESC,
+        (pm_opt.duplicate_of IS NULL) DESC,
+        tp_opt.is_default DESC,
+        sub_opt.updated_at DESC,
+        cp_opt.id ASC
+      LIMIT 1
+    ) sub_cp ON true
+  `;
+}
+
+// Resolves a single active subscribed marketing email contact point and topic for a canonical party (optionally pinned to
+// `pinnedContactPointId`). Lives in the kernel so CRM never names `ludy_email.*` directly (#12846).
+export async function resolveSubscribedMarketingTarget(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'appEnabled'>,
+  canonicalPartyId: string,
+  preferredEmail: string | null,
+  pinnedContactPointId: string | null = null,
+): Promise<{ contactPointId: string; topicId: string; email: string } | null> {
+  if (!ctx.installed('email')) return null;
+  if (ctx.appEnabled && !(await ctx.appEnabled('email'))) return null;
+  const preferredNorm = preferredEmail?.trim().toLowerCase() || null;
+  const res = await sql<{
+    contact_point_id: string;
+    topic_id: string;
+    email: string;
+  }>`
+    SELECT
+      cp.id AS contact_point_id,
+      s.topic_id,
+      cp.value_norm AS email
+    FROM ludy_kernel.party p
+    JOIN ludy_kernel.contact_point cp
+      ON cp.org_id = p.org_id
+     AND cp.party_id = p.id
+     AND cp.kind = 'email'
+     AND cp.erased_at IS NULL
+     AND cp.value_norm IS NOT NULL
+     AND pg_catalog.btrim(cp.value_norm) <> ''
+    JOIN ludy_email.subscription s
+      ON s.org_id = cp.org_id
+     AND s.contact_point_id = cp.id
+     AND s.status = 'subscribed'
+    JOIN ludy_email.topic tp
+      ON tp.org_id = s.org_id
+     AND tp.id = s.topic_id
+     AND tp.archived_at IS NULL
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.erased_at IS NULL
+      AND COALESCE(p.duplicate_of, p.id) = ${canonicalPartyId}::uuid
+      AND (${pinnedContactPointId}::uuid IS NULL OR cp.id = ${pinnedContactPointId}::uuid)
+    ORDER BY
+      (${preferredNorm !== null}::boolean AND pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = ${preferredNorm}) DESC,
+      (p.duplicate_of IS NULL) DESC,
+      tp.is_default DESC,
+      s.updated_at DESC,
+      cp.id ASC
+    LIMIT 1
+  `.execute(ctx.trx);
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    contactPointId: row.contact_point_id,
+    topicId: row.topic_id,
+    email: row.email.trim(),
+  };
+}
+
+// Resolves the canonical email contact_point to pass to `email.sequence.enroll` for a given Email sequence, distinguishing
+// missing sequence, merged-duplicate subscription conflict, and missing email (#12846).
+export async function resolveEmailSequenceContactPoint(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed'>,
+  sequenceId: string,
+  canonicalPartyId: string,
+  preferredEmail: string | null,
+): Promise<
+  | { ok: true; contactPointId: string }
+  | { ok: false; reason: 'sequence_not_found' | 'merged_subscription' | 'no_email' }
+> {
+  if (!ctx.installed('email')) return { ok: false, reason: 'sequence_not_found' };
+  const seq = await ctx.trx
+    .selectFrom('ludy_email.sequence')
+    .select(['id', 'topic_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', sequenceId)
+    .executeTakeFirst();
+  if (!seq) return { ok: false, reason: 'sequence_not_found' };
+
+  const preferredEmailNorm = preferredEmail?.trim().toLowerCase() || null;
+  const subscribedCpRes = await sql<{ id: string }>`
+    SELECT cp.id
+    FROM ludy_kernel.contact_point cp
+    JOIN ludy_email.subscription s
+      ON s.org_id = cp.org_id
+     AND s.contact_point_id = cp.id
+     AND s.topic_id = ${seq.topic_id}::uuid
+     AND s.status = 'subscribed'
+    WHERE cp.org_id = ${ctx.orgId}::uuid
+      AND cp.party_id = ${canonicalPartyId}::uuid
+      AND cp.kind = 'email'
+      AND cp.erased_at IS NULL
+      AND cp.value_norm IS NOT NULL
+      AND pg_catalog.btrim(cp.value_norm) <> ''
+    ORDER BY
+      (${preferredEmailNorm !== null}::boolean AND pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = ${preferredEmailNorm}) DESC,
+      s.updated_at DESC
+    LIMIT 1
+  `.execute(ctx.trx);
+
+  if (subscribedCpRes.rows[0]) {
+    return { ok: true, contactPointId: subscribedCpRes.rows[0].id };
+  }
+
+  const dupSubscribedRes = await sql<{ id: string }>`
+    SELECT cp.id
+    FROM ludy_kernel.party p
+    JOIN ludy_kernel.contact_point cp
+      ON cp.org_id = p.org_id
+     AND cp.party_id = p.id
+     AND cp.kind = 'email'
+     AND cp.erased_at IS NULL
+     AND cp.value_norm IS NOT NULL
+    JOIN ludy_email.subscription s
+      ON s.org_id = cp.org_id
+     AND s.contact_point_id = cp.id
+     AND s.topic_id = ${seq.topic_id}::uuid
+     AND s.status = 'subscribed'
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.duplicate_of = ${canonicalPartyId}::uuid
+      AND p.erased_at IS NULL
+    LIMIT 1
+  `.execute(ctx.trx);
+  if (dupSubscribedRes.rows[0]) {
+    return { ok: false, reason: 'merged_subscription' };
+  }
+
+  const fallbackCp = await ctx.trx
+    .selectFrom('ludy_kernel.contact_point')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('party_id', '=', canonicalPartyId)
+    .where('kind', '=', 'email')
+    .where('erased_at', 'is', null)
+    .where('value_norm', 'is not', null)
+    .orderBy('created_at', 'desc')
+    .executeTakeFirst();
+  if (!fallbackCp) return { ok: false, reason: 'no_email' };
+  return { ok: true, contactPointId: fallbackCp.id };
+}
+
 export interface MailToSend {
   stream: MailStream;
   // The command that sends it and the record it is about.

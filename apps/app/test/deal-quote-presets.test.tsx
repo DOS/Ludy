@@ -58,6 +58,7 @@ const samplePresets: QuotePreset[] = [
     unit: 'tháng',
     unitPrice: '2500000',
     vatRate: '10%',
+    reorderCycleDays: null,
     active: true,
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',

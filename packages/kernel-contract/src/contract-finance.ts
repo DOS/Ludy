@@ -14,6 +14,16 @@ import {
 import { zBooksConfigureGlobalInput, zBooksConfigureGlobalResult, zBooksEffective, zBooksEffectiveInput } from './finance-books.ts';
 import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 import {
+  zPeriodReviewQueryCreateInput,
+  zPeriodReviewQueryReplyInput,
+  zPeriodReviewQueryResolveInput,
+  zPeriodReviewQueryRow,
+  zPeriodReviewSignoffSetInput,
+  zPeriodReviewSignoffView,
+  zPeriodReviewSummaryInput,
+  zPeriodReviewSummaryOut,
+} from './period-review.ts';
+import {
   zAdvanceRequestCancelInput,
   zAdvanceRequestCreateInput,
   zAdvanceRequestGetInput,
@@ -36,7 +46,12 @@ import {
   zCreatePaymentCollectionIntentInput,
   zListPaymentCollectionIntentsInput,
   zListVirtualAccountsInput,
+  zPaymentCollectionHookCreated,
+  zPaymentCollectionHookInput,
+  zPaymentCollectionHookStatus,
   zPaymentCollectionIntentView,
+  zRequestLivePaymentLinkInput,
+  zRequestLiveVirtualAccountInput,
   zVirtualAccountAssignmentView,
 } from './payment-collection.ts';
 import {
@@ -546,6 +561,16 @@ import {
   zFinanceRecurringExpenseTemplatesListInput,
 } from './finance-expense-budgets.ts';
 import {
+  zFinanceRecurringInvoiceGenerateDraftsInput,
+  zFinanceRecurringInvoiceGenerateDraftsResult,
+  zFinanceRecurringInvoiceTemplateRemoveInput,
+  zFinanceRecurringInvoiceTemplateRemoved,
+  zFinanceRecurringInvoiceTemplateSaved,
+  zFinanceRecurringInvoiceTemplateSetInput,
+  zFinanceRecurringInvoiceTemplatesList,
+  zFinanceRecurringInvoiceTemplatesListInput,
+} from './recurring-invoices.ts';
+import {
   zFinanceUnusualEntries,
   zFinanceUnusualEntriesExplainAsk,
   zFinanceUnusualEntriesInput,
@@ -673,6 +698,16 @@ import {
   zBankFeedAccountView,
   zBankFeedConnectTingee,
   zBankFeedConnectSepay,
+  zBankFeedConnectWise,
+  zBankFeedConnectStripe,
+  zBankFeedPlaidLinkStart,
+  zBankFeedPlaidLinkStartResult,
+  zBankFeedPlaidLinkComplete,
+  zBankFeedGocardlessInstitutions,
+  zBankFeedGocardlessInstitution,
+  zBankFeedGocardlessStart,
+  zBankFeedGocardlessStartResult,
+  zBankFeedGocardlessComplete,
   zBankFeedTestTingee,
   zBankFeedTestSepay,
   zBankFeedConnectionView,
@@ -707,6 +742,7 @@ import {
   zBankStatementImport,
   zBankStatementParsePdfInput,
   zBankStatementParsePdfResult,
+  zBankFeedCurrency,
   zBankUnlinkVoucherInput,
   zBankUnlinkVoucherResult,
   zStatementLines,
@@ -749,6 +785,13 @@ import {
 } from './finance-balance-confirmation.ts';
 
 export const financeContractParts = {
+  periodReview: {
+    summary: oc.input(zPeriodReviewSummaryInput).output(zPeriodReviewSummaryOut),
+    queryCreate: oc.input(zPeriodReviewQueryCreateInput).output(zPeriodReviewQueryRow),
+    queryReply: oc.input(zPeriodReviewQueryReplyInput).output(zPeriodReviewQueryRow),
+    queryResolve: oc.input(zPeriodReviewQueryResolveInput).output(zPeriodReviewQueryRow),
+    signoffSet: oc.input(zPeriodReviewSignoffSetInput).output(zPeriodReviewSignoffView),
+  },
   documentRequests: {
     create: oc.input(zDocumentRequestCreateInput).output(zDocumentRequestCreateResult),
     cancel: oc.input(zDocumentRequestCancelInput).output(z.object({ success: z.boolean() })),
@@ -942,13 +985,158 @@ export const financeContractParts = {
     // Explicit MFA-gated hand-over confirmation after paying via VietQR (#10711); stamps export_count/first_exported_at for settlement matching and double-payment protection.
     confirmVietqrHandover: oc.input(zSupplierPaymentVietQrHandover).output(zSupplierPaymentVietQrHandoverResult),
   },
+  disbursement: {
+    limitGet: oc.input(z.strictObject({})).output(
+      z.object({
+        maxBatchAmountVnd: z.string(),
+        maxDailyAmountVnd: z.string(),
+        isCustom: z.boolean(),
+        updatedAt: z.string().nullable(),
+        dailySpentVnd: z.string(),
+        systemCeilingBatchVnd: z.string(),
+        systemCeilingDailyVnd: z.string(),
+        liveEnabled: z.boolean(),
+        sandboxEnabled: z.boolean(),
+      }),
+    ),
+    limitUpdate: oc
+      .input(z.strictObject({ maxBatchAmountVnd: z.string(), maxDailyAmountVnd: z.string() }))
+      .output(z.object({ maxBatchAmountVnd: z.string(), maxDailyAmountVnd: z.string() })),
+    batchList: oc.input(z.strictObject({ limit: z.number().int().min(1).max(100).default(50) }).optional()).output(
+      z.array(
+        z.object({
+          id: zId,
+          legalEntityId: zId,
+          provider: z.enum(['disbursement_tingee', 'disbursement_sandbox']),
+          proposalId: zId,
+          approvedBy: zId.nullable(),
+          totalAmount: z.string(),
+          currency: z.literal('VND'),
+          holdUntil: z.string().nullable(),
+          status: z.enum(['queued', 'submitting', 'submitted', 'partial', 'succeeded', 'failed', 'ambiguous', 'cancelled']),
+          createdAt: z.string(),
+          updatedAt: z.string(),
+          items: z.array(
+            z.object({
+              id: zId,
+              supplierPaymentId: zId,
+              purchaseDocumentId: zId,
+              idempotencyKey: z.string(),
+              amount: z.string(),
+              status: z.enum(['queued', 'submitting', 'submitted', 'succeeded', 'failed', 'ambiguous', 'cancelled']),
+              providerTxId: z.string().nullable(),
+              providerCode: z.string().nullable(),
+              settledAt: z.string().nullable(),
+              voucherProposalId: zId.nullable(),
+            }),
+          ),
+        }),
+      ),
+    ),
+    batchPrepare: oc
+      .input(
+        z.strictObject({
+          provider: z.enum(['disbursement_tingee', 'disbursement_sandbox']),
+          supplierPaymentIds: z.array(zId).min(1).max(100),
+        }),
+      )
+      .output(
+        z.object({
+          proposalId: zId,
+        }),
+      ),
+    batchCancel: oc
+      .input(z.strictObject({ batchId: zId, reason: z.string().trim().min(1).max(300) }))
+      .output(z.object({ batchId: zId, status: z.literal('cancelled') })),
+    suggestBatch: oc
+      .input(z.strictObject({ legalEntityId: zId.optional() }).optional())
+      .output(
+        z.object({
+          legalEntityId: zId.nullable(),
+          asOfDate: z.string(),
+          maxBatchAmountVnd: z.string(),
+          maxDailyAmountVnd: z.string(),
+          dailySpentVnd: z.string(),
+          remainingDailyVnd: z.string(),
+          effectiveBatchCapVnd: z.string(),
+          suggested: z.array(
+            z.object({
+              paymentId: zId,
+              partyId: zId,
+              supplierName: z.string(),
+              purchaseDocumentId: zId,
+              invoiceNumber: z.string(),
+              invoiceDate: z.string(),
+              dueDate: z.string().nullable(),
+              daysUntilDue: z.number().int().nullable(),
+              urgency: z.enum(['overdue', 'due_soon', 'upcoming', 'no_due_date']),
+              amount: z.string(),
+              currency: z.string(),
+              bankName: z.string().nullable(),
+              last4: z.string().nullable(),
+            }),
+          ),
+          flagged: z.array(
+            z.object({
+              paymentId: zId,
+              partyId: zId,
+              supplierName: z.string(),
+              purchaseDocumentId: zId,
+              invoiceNumber: z.string(),
+              invoiceDate: z.string(),
+              dueDate: z.string().nullable(),
+              daysUntilDue: z.number().int().nullable(),
+              urgency: z.enum(['overdue', 'due_soon', 'upcoming', 'no_due_date']),
+              amount: z.string(),
+              currency: z.string(),
+              bankName: z.string().nullable(),
+              last4: z.string().nullable(),
+              reasons: z.array(
+                z.enum([
+                  'HOLD_24H',
+                  'CAP_EXCEEDED_BATCH',
+                  'CAP_EXCEEDED_DAILY',
+                  'DUPLICATE_INVOICE_RISK',
+                  'DUPLICATE_AMOUNT_RISK',
+                  'BANK_ACCOUNT_INACTIVE',
+                  'ALREADY_IN_DISBURSEMENT',
+                  'ALREADY_EXPORTED',
+                  'NON_VND_CURRENCY',
+                  'VOIDED_DOCUMENT',
+                  'AMOUNT_MISMATCH',
+                ]),
+              ),
+              payableAfter: z.string().nullable(),
+            }),
+          ),
+          summary: z.object({
+            totalCandidates: z.number().int(),
+            suggestedCount: z.number().int(),
+            suggestedTotalVnd: z.string(),
+            flaggedCount: z.number().int(),
+            flaggedTotalVnd: z.string(),
+            overdueSuggestedCount: z.number().int(),
+            dueSoonSuggestedCount: z.number().int(),
+            heldCount: z.number().int(),
+            capExceededCount: z.number().int(),
+            duplicateRiskCount: z.number().int(),
+            missingBankCount: z.number().int(),
+            alreadyInDisbursementCount: z.number().int(),
+          }),
+        }),
+      ),
+  },
   paymentCollection: {
     createIntent: oc.input(zCreatePaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
+    requestLiveLink: oc.input(zRequestLivePaymentLinkInput).output(zPaymentCollectionIntentView),
     cancelIntent: oc.input(zCancelPaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
     listIntents: oc.input(zListPaymentCollectionIntentsInput.optional()).output(z.array(zPaymentCollectionIntentView)),
     assignVa: oc.input(zAssignVirtualAccountInput).output(zVirtualAccountAssignmentView),
+    requestLiveVa: oc.input(zRequestLiveVirtualAccountInput).output(zVirtualAccountAssignmentView),
     closeVa: oc.input(zCloseVirtualAccountInput).output(zVirtualAccountAssignmentView),
     listVas: oc.input(zListVirtualAccountsInput.optional()).output(z.array(zVirtualAccountAssignmentView)),
+    hookStatus: oc.input(zPaymentCollectionHookInput).output(zPaymentCollectionHookStatus),
+    rotateHook: oc.input(zPaymentCollectionHookInput).output(zPaymentCollectionHookCreated),
   },
   paymentReminders: {
     list: oc.input(z.object({ legalEntityId: zId.optional(), stage: zReminderStage.optional() }).optional()).output(zPaymentReminderList),
@@ -1592,6 +1780,16 @@ export const financeContractParts = {
     templateRemove: oc.input(zFinanceRecurringExpenseTemplateRemoveInput).output(zFinanceRecurringExpenseTemplateRemoved),
     generateDrafts: oc.input(zFinanceRecurringExpenseGenerateDraftsInput).output(zFinanceRecurringExpenseGenerateDraftsResult),
   },
+  // Recurring customer invoice templates and idempotent draft generator (Wave 25-5; Refs #12904):
+  // templatesList is read-only for all roles; templateSet/templateRemove are R1 user-only writes for owners/admins;
+  // generateDrafts creates unissued sales invoice drafts and optional pending payment-collection intent drafts idempotently
+  // per (template_id, period_ym) and NEVER auto-issues e-invoices or auto-posts journal entries.
+  financeRecurringInvoices: {
+    templatesList: oc.input(zFinanceRecurringInvoiceTemplatesListInput).output(zFinanceRecurringInvoiceTemplatesList),
+    templateSet: oc.input(zFinanceRecurringInvoiceTemplateSetInput).output(zFinanceRecurringInvoiceTemplateSaved),
+    templateRemove: oc.input(zFinanceRecurringInvoiceTemplateRemoveInput).output(zFinanceRecurringInvoiceTemplateRemoved),
+    generateDrafts: oc.input(zFinanceRecurringInvoiceGenerateDraftsInput).output(zFinanceRecurringInvoiceGenerateDraftsResult),
+  },
   // The monthly review of posted entries that look unusual (#5182) on the Tổng quan: get answers the entries of one ended month that five rules flag (a second copy of an invoice, a manual voucher on a control
   // account, an amount far outside the usual range, an account never used with this party or kind of voucher, an entry typed on a day off), ranked and capped in SQL, every role, read only; explain is the finance
   // coworker's one possible thing to look at per hit, asked of the model outside any transaction, and a note that states a number, a date, a name or says the entry is wrong is dropped; review is a person's
@@ -1851,10 +2049,24 @@ export const financeContractParts = {
     connectSepay: oc.input(zBankFeedConnectSepay).output(z.object({ connectionId: zId })),
     // Stateless pre-save probe for an unsaved SePay draft (#8835): owner/admin only, fixed origin via guardedRequest, rate-limited, zero DB writes, never echoes secrets.
     testSepay: oc.input(zBankFeedTestSepay).output(zConnectorProbeResult),
+    // Connects a Wise Business read-only API token (Wave 26-2, #12947).
+    connectWise: oc.input(zBankFeedConnectWise).output(z.object({ connectionId: zId })),
+    // Connects a Stripe restricted read-only key (rk_live_ or rk_test_; Wave 26-2, #12947).
+    connectStripe: oc.input(zBankFeedConnectStripe).output(z.object({ connectionId: zId })),
+    // Starts a read-only Plaid Link session with one-time CSRF state bound to org + user (Wave 26-2, #12947).
+    plaidLinkStart: oc.input(zBankFeedPlaidLinkStart).output(zBankFeedPlaidLinkStartResult),
+    // Completes a read-only Plaid Link session: consumes CSRF state, exchanges public_token, and seals access_token.
+    plaidLinkComplete: oc.input(zBankFeedPlaidLinkComplete).output(z.object({ connectionId: zId })),
+    // Lists UK/EU Open Banking institutions available through GoCardless Bank Account Data for a country.
+    gocardlessInstitutions: oc.input(zBankFeedGocardlessInstitutions).output(z.array(zBankFeedGocardlessInstitution)),
+    // Starts a read-only GoCardless Bank Account Data OAuth requisition bound to a one-time CSRF state nonce.
+    gocardlessStart: oc.input(zBankFeedGocardlessStart).output(zBankFeedGocardlessStartResult),
+    // Completes a GoCardless Bank Account Data OAuth callback: consumes CSRF state, verifies linked status, and seals requisition.
+    gocardlessComplete: oc.input(zBankFeedGocardlessComplete).output(z.object({ connectionId: zId })),
     // The accounts a connection reaches, as the worker last listed them.
     listed: oc
       .input(z.object({ connectionId: zId }))
-      .output(z.array(z.object({ externalAccountId: z.string(), displayName: z.string(), listedAt: z.string() }))),
+      .output(z.array(z.object({ externalAccountId: z.string(), displayName: z.string(), currency: zBankFeedCurrency.nullable().optional(), listedAt: z.string() }))),
     // The webhook hook key of a connection whose provider signs notices with the customer's own secret (Tingee, #4203): makes the hook or replaces its key, and answers the key once (only its SHA-256 is kept; the old address stops at
     // once). No idempotency key: a replay would hand the secret out again. Owners and admins.
     hookSet: oc.input(zBankFeedHookSet).output(zBankFeedHookCreated),

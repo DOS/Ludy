@@ -509,6 +509,7 @@ export function CompanyDetailPage() {
             <ContactLifecycleEditor
               key={`lc-${company.id}`}
               partyId={company.id}
+              partyKind={company.kind}
               initialProfile={company.profile}
               canEdit={canEdit}
             />

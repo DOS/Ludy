@@ -116,6 +116,7 @@ import {
 } from './schemas.ts';
 import { SOCIAL_PACK_OCCASIONS, zEngageWakeOccasions, zSocialPackOccasion } from './engage-wake.ts';
 import { socialCampaignQrContract } from './social-campaign-qr.ts';
+import { socialCampaignsContract } from './social-campaigns.ts';
 import { socialLandingPagesContract } from './social-landing-pages.ts';
 import { socialListeningContract } from './social-listening.ts';
 
@@ -827,4 +828,6 @@ export const socialContract = {
   landingPages: socialLandingPagesContract,
   // Offline-to-online campaign QR studio & printable counter/packaging cards (/q/<code>) (#12630).
   campaignQr: socialCampaignQrContract,
+  // Unified multi-channel campaign workspace & combined ROI board (#12848, Wave I4).
+  campaigns: socialCampaignsContract,
 };

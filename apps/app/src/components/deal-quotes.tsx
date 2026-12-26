@@ -238,6 +238,7 @@ function fromQuote(quote: Quote, pricedIn: string | null = quote.currency ?? nul
     discount: l.discountPercent === '0' ? '' : l.discountPercent,
     vatRate: l.vatRate ?? '10%',
     stockItemId: l.stockItemId,
+    quotePresetId: l.quotePresetId ?? null,
     stockUnit: l.stockItemId && l.unit?.trim() ? l.unit : null,
     baseUnitPrice: null,
     basePriceCurrency: null,
@@ -278,6 +279,7 @@ function toInput(line: LineDraft): QuoteLineInput {
     ...(line.discount.trim() ? { discountPercent: decimal(line.discount) } : {}),
     vatRate: line.vatRate,
     stockItemId: isStockUnitMismatch(line) ? null : line.stockItemId,
+    ...(line.quotePresetId ? { quotePresetId: line.quotePresetId } : {}),
     ...(line.optional ? { optional: true, selected: line.selected } : {}),
     ...(warrantyMonths !== null ? { warrantyMonths } : {}),
   };
@@ -568,6 +570,7 @@ type SentState = { link: QuoteLinkCreated | null; mailed: string | null };
 export function QuoteEditor({
   quote,
   canEdit,
+  canManage,
   sent,
   onSent,
   onClose,
@@ -585,6 +588,7 @@ export function QuoteEditor({
 }: {
   quote: Quote;
   canEdit: boolean;
+  canManage?: boolean | undefined;
   sent: SentState | null;
   onSent: (done: SentState) => void;
   onClose: () => void;
@@ -1854,7 +1858,7 @@ export function QuoteEditor({
             {!readOnly && !sent && meetingsInstalled() && (
               <QuoteMinutesCheck key={`${quote.id}-${quote.version}`} quoteId={quote.id} quoteVersion={quote.version} dirty={dirty} />
             )}
-            {!readOnly && !sent && <QuoteSendPanel quote={quote} dirty={dirty} onSent={(done) => onSent({ link: done.link, mailed: done.mailed })} />}
+            {!readOnly && !sent && <QuoteSendPanel quote={quote} dirty={dirty} canManage={canManage ?? false} onSent={(done) => onSent({ link: done.link, mailed: done.mailed })} />}
             {!isDraft && <QuoteLinks quote={quote} canEdit={canEdit} />}
           </div>
         </div>
@@ -2352,7 +2356,12 @@ export function DealQuotes({
     }
     return recentAcceptedOrders[quoteId];
   };
-  const opened = useQuery({ ...orpc.crm.quotes.get.queryOptions({ input: { quoteId: openId ?? '' } }), enabled: openId !== null });
+  const opened = useQuery({
+    ...orpc.crm.quotes.get.queryOptions({ input: { quoteId: openId ?? '' } }),
+    enabled: openId !== null,
+    // While a member waits for a discount approval (#11936) the answer comes from someone else's screen; the editor is keyed by version, so unsaved text stays.
+    refetchInterval: (query) => (!canManage && query.state.data?.discountApproval?.state === 'requested' ? 30_000 : false),
+  });
   const create = useMutation(
     orpc.crm.quotes.save.mutationOptions({
       onSuccess: (quote) => {
@@ -2496,6 +2505,7 @@ export function DealQuotes({
             key={`${opened.data.id}:${opened.data.version}`}
             quote={opened.data}
             canEdit={canEdit}
+            canManage={canManage}
             sent={sentFor?.quoteId === opened.data.id ? sentFor : null}
             fallbackCurrency={dealCurrency}
             orgBaseCurrency={org.data?.baseCurrency}

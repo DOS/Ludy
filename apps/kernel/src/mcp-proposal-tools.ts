@@ -194,6 +194,24 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.affiliate.send_settlement_notice_approved',
+    tool: 'ludy_crm_affiliate_send_settlement_notice',
+    title: 'Propose sending a monthly CTV / KOC affiliate commission statement email',
+    description:
+      'Proposes sending a grounded monthly commission statement email to an external CTV / KOC collaborator (affiliatePartnerId and statementMonth YYYY-MM from `engage.affiliate_settlement_due` wake events or `ludy_crm_affiliates`; omit subject/body to use Ludy\'s deterministic grounded template, or pass custom subject/body together with exact `expectedNetPayableVnd` and `expectedSettled` from `ludy_crm_affiliates` so stale statements or settled-state flips are rejected at approval time). When an owner/admin approves, Ludy refuses if the net payable or settled status changed, the statement is empty, the partner is erased or has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.lifecycle.send_reminder_approved',
+    tool: 'ludy_crm_lifecycle_send_reminder',
+    title: 'Propose sending a 1-to-1 birthday perk or consumable reorder reminder email',
+    description:
+      'Proposes sending ONE grounded 1-to-1 customer birthday perk or consumable product reorder reminder email (partyId, pinned contactPointId, kind: birthday | reorder, cycleKey, dueOn, optional quotePresetId/sourceOrderId from `ludy_crm_lifecycle_due`, optional party-restricted promoCodeId, and optional published `/p/<slug>` checkoutSlug). Omit subject/body to use Ludy\'s deterministic template, or supply custom subject/body for human review. When a person approves, Ludy refuses if the customer is erased, the pinned contactPointId changed or is no longer subscribed, the address is suppressed or unsubscribed (fail-closed), the promo code belongs to another party, or a reminder for that cycle was already sent.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.zns_remind_approved',
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',

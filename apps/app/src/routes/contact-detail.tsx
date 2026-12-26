@@ -557,6 +557,7 @@ export function ContactDetailPage() {
             <ContactLifecycleEditor
               key={`lc-${contact.id}`}
               partyId={contact.id}
+              partyKind={contact.kind}
               initialProfile={contact.profile}
               canEdit={canEdit}
             />

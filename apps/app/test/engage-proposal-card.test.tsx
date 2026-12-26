@@ -603,6 +603,8 @@ describe('typed renderers on every kind of card (#8200)', () => {
     { kind: 'crm.service_pack_renewal_send', view: { command: 'crm.service_pack.send_renewal_approved', about: about(['servicePack', 'Gói 10 buổi Pilates'], ['servicePackRemaining', '2/10'], ['servicePackExpiresAt', '2027-01-15'], ['party', 'Nguyễn Thị Khách']), fields: [f('packId', U(43)), f('subject', 'Nhắc gia hạn gói 10 buổi Pilates'), f('body', 'Gói còn 2/10 buổi, hết hạn 2027-01-15.', true), f('createQuote', 'true')] } },
     { kind: 'crm.group_session_waitlist_offer_send', view: { command: 'crm.group_session.send_waitlist_offer_approved', about: about(['groupSession', 'Workshop Gốm Thủ Công'], ['groupSessionStartsAt', '2027-02-10T02:00:00Z'], ['groupSessionCapacity', '9/10 (còn 1)'], ['guest', 'Nguyễn Thị Học Viên']), fields: [f('registrationId', U(44)), f('subject', 'Còn chỗ trống cho Workshop Gốm Thủ Công'), f('body', 'Hiện còn 1/10 chỗ trống, mời bạn xác nhận giữ chỗ.', true)] } },
     { kind: 'crm.gift_card_expiry_reminder_send', view: { command: 'crm.gift_card.send_expiry_reminder_approved', about: about(['giftCard', 'GC-TET2027'], ['giftCardBalance', '500000.00 VND'], ['giftCardExpiresAt', '2027-01-31'], ['party', 'Nguyễn Thị Khách']), fields: [f('giftCardId', U(44)), f('subject', 'Nhắc sử dụng thẻ quà tặng GC-TET2027'), f('body', 'Thẻ quà tặng còn 500.000 đ, hết hạn 2027-01-31.', true)] } },
+    { kind: 'crm.affiliate_settlement_notice_send', view: { command: 'crm.affiliate.send_settlement_notice_approved', about: about(['affiliatePartner', 'KOC_LAN (10%)'], ['statementMonth', '2027-06'], ['party', 'Nguyễn Thị Lan']), fields: [f('affiliatePartnerId', U(45)), f('statementMonth', '2027-06'), f('expectedNetPayableVnd', '1500000'), f('subject', 'Đối soát hoa hồng CTV tháng 2027-06'), f('body', 'Tổng hoa hồng ròng kỳ 2027-06 là 1.500.000 đ.', true)] } },
+    { kind: 'crm.lifecycle_reminder_send', view: { command: 'crm.lifecycle.send_reminder_approved', about: about(['lifecycleKind', 'birthday'], ['dueOn', '2027-06-12'], ['promoCode', 'BDAY-202706'], ['checkoutPath', '/p/cham-soc-da'], ['party', 'Nguyễn Thị Khách']), fields: [f('partyId', U(46)), f('kind', 'birthday'), f('cycleKey', 'bday:2027'), f('dueOn', '2027-06-12'), f('subject', 'Chúc mừng sinh nhật Nguyễn Thị Khách'), f('body', 'Chúc mừng sinh nhật kèm mã ưu đãi BDAY-202706.', true)] } },
     { kind: 'crm.booking_zns_remind', view: { command: 'crm.booking.zns_remind_approved', about: about(['guest', 'Nguyễn Văn Khách']), fields: [f('bookingId', U(14))] } },
     { kind: 'crm.whatsapp_template_send', view: { command: 'crm.whatsapp.template_send_approved', about: about(['whatsappNoticeType', 'order_confirmation'], ['whatsappTemplate', 'Xác nhận đơn hàng'], ['whatsappCost', '400.00 VND'], ['whatsappConsent', 'proven:...003'], ['order', 'DH-2026-0001']), fields: [f('noticeType', 'order_confirmation'), f('orderId', U(15))] } },
     { kind: 'crm.order_shipment_create', view: { command: 'crm.order.shipment_create_approved', about: about(['order', 'DH-2026-0001'], ['quotedFee', '32832000.00 VND']), fields: [f('orderId', U(15)), f('shipmentId', U(16)), f('quotedFeeVnd', '32832000.00'), f('codAmountVnd', '1250000.00')] } },
@@ -686,6 +688,18 @@ describe('typed renderers on every kind of card (#8200)', () => {
     expect(render('en', 'pending', flagged, base.kind)).toContain('Warning: ');
     expect(render('en', 'pending', flagged, base.kind)).toContain('not the customer');
     expect(render('en', 'pending', base.view, base.kind)).not.toContain('engage-recipient-mismatch');
+    expect(vi).not.toContain('engageAbout');
+  });
+
+  it('says when a quote is discounted above the org\'s threshold (#11936), in both languages, and nothing otherwise', () => {
+    const base = KINDS.find((k) => k.kind === 'crm.quote_send')!;
+    const flagged: EngageProposalView = { ...base.view, about: [...base.view.about, { label: 'requiresDiscountApproval', value: '12.5% > 10%' }] };
+    const vi = render('vi', 'pending', flagged, base.kind);
+    expect(vi).toContain('data-testid="engage-discount-above"');
+    expect(vi).toContain('Cảnh báo: ');
+    expect(vi).toContain('vượt ngưỡng bạn đặt (12.5% &gt; 10%)');
+    expect(render('en', 'pending', flagged, base.kind)).toContain('above your threshold (12.5% &gt; 10%)');
+    expect(render('en', 'pending', base.view, base.kind)).not.toContain('engage-discount-above');
     expect(vi).not.toContain('engageAbout');
   });
 

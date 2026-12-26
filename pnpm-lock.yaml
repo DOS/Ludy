@@ -677,6 +677,9 @@ importers:
       '@ludy/payment-collection':
         specifier: workspace:*
         version: link:../../packages/payment-collection
+      '@ludy/payment-disbursement':
+        specifier: workspace:*
+        version: link:../../packages/payment-disbursement
       '@ludy/sign':
         specifier: workspace:*
         version: link:../../packages/sign
@@ -1113,6 +1116,9 @@ importers:
       '@ludy/kernel-runtime':
         specifier: workspace:*
         version: link:../../packages/kernel-runtime
+      '@ludy/l10n-vn':
+        specifier: workspace:*
+        version: link:../../packages/l10n-vn
       kysely:
         specifier: 'catalog:'
         version: 0.29.6
@@ -1289,6 +1295,8 @@ importers:
   packages/misa-amis: {}
 
   packages/payment-collection: {}
+
+  packages/payment-disbursement: {}
 
   packages/sign: {}
 

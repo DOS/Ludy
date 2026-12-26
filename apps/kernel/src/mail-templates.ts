@@ -43,6 +43,8 @@ import {
   groupSessionWaitlistOfferMailTemplate,
 } from './group-session-waitlist-mail.ts';
 import { GIFT_CARD_EXPIRY_MAIL_TEMPLATE, giftCardExpiryMailTemplate } from './gift-card-expiry-mail.ts';
+import { AFFILIATE_SETTLEMENT_MAIL_TEMPLATE, affiliateSettlementMailTemplate } from './affiliate-settlement-mail.ts';
+import { LIFECYCLE_REMINDER_MAIL_TEMPLATE, lifecycleReminderMailTemplate } from './lifecycle-reminder-mail.ts';
 import { reportMailTemplate } from './report-mail.ts';
 import { signMailTemplates } from './sign-mail.ts';
 import { morningMailTemplate } from './morning-mail.ts';
@@ -90,6 +92,10 @@ export const MAIL_TEMPLATES: MailTemplates = {
   [GROUP_SESSION_WAITLIST_OFFER_MAIL_TEMPLATE]: groupSessionWaitlistOfferMailTemplate,
   // Grounded digital gift card / prepaid store credit expiry reminder email (#12629, Wave H3).
   [GIFT_CARD_EXPIRY_MAIL_TEMPLATE]: giftCardExpiryMailTemplate,
+  // Grounded monthly CTV / KOC affiliate commission statement email (#12847, Wave I3).
+  [AFFILIATE_SETTLEMENT_MAIL_TEMPLATE]: affiliateSettlementMailTemplate,
+  // Grounded 1-to-1 customer birthday perk or consumable reorder reminder email (#12846, Wave I2).
+  [LIFECYCLE_REMINDER_MAIL_TEMPLATE]: lifecycleReminderMailTemplate,
   // The follow-up of a meeting, sent by the recorder's click with the published summary (L3, #2590).
   [FOLLOWUP_MAIL_TEMPLATE]: followupMailTemplate,
   // The recorder's "minutes draft ready" mail: a fixed line and the link, no title and no text of the draft (#3730).

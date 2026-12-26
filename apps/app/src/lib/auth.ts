@@ -69,7 +69,7 @@ export interface PublicConfig {
   taxPortalSync?: boolean;
   // The offline sandbox channel can be connected (CHANNEL_SANDBOX); `oauth` lists the providers connected through
   // their OAuth dialog that the server has app credentials for.
-  bankFeeds?: { sandbox: boolean; tingee?: boolean; sepay?: boolean };
+  bankFeeds?: { sandbox: boolean; tingee?: boolean; sepay?: boolean; wise?: boolean; stripe?: boolean; plaid?: boolean; gocardless?: boolean };
   // The ad platforms the deployment offers (ADR-0040): the offline sandbox.
   ads?: { sandbox: boolean };
   channels?: { sandbox: boolean; bluesky?: boolean; telegram?: boolean; mastodon?: boolean; discord?: boolean; wordpress?: boolean; whatsapp?: boolean; oauth?: string[] };
@@ -168,7 +168,7 @@ subscribeToCeremonyIsolation(() => {
   }
 });
 
-const THIRD_PARTY_OAUTH_CALLBACK_RE = /^\/(?:channels|calendar|meetings|marketplace)\/oauth\/[^/]+\/callback\/?$/;
+const THIRD_PARTY_OAUTH_CALLBACK_RE = /^\/(?:channels|calendar|bank-feed|meetings|marketplace)\/oauth\/[^/]+\/callback\/?$/;
 
 // Third-party integration OAuth callbacks (channels, calendar, meetings, marketplace) carry their own query params
 // (`code`, `error`, `state`) for the callback route to read and scrub; auth-js and settleCallback must not consume them.

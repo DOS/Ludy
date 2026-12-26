@@ -42,6 +42,8 @@ const READ_FAULT_KEY = {
   'crm.wake.order_milestones': 'crm_wake_order_milestones',
   'crm.wake.order_return_claims': 'crm_wake_order_return_claims',
   'crm.wake.gift_cards': 'crm_wake_gift_cards',
+  'crm.wake.affiliates': 'crm_wake_affiliates',
+  'crm.wake.lifecycle_due': 'crm_wake_lifecycle_due',
   'email.mcp.campaigns': 'email_mcp_campaigns',
   'email.wake.facts': 'email_wake_facts',
   'social.wake.facts': 'social_wake_facts',

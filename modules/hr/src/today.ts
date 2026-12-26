@@ -55,6 +55,7 @@ import { loadBudgetWatchesForScope } from './payroll-budget.ts';
 import { loadGuidedPayrollTodayWatchSignals } from './payroll-guided.ts';
 import { loadJobPayChangeTodayWatchSignals } from './job-pay-changes.ts';
 import { loadLeaveCalendarTodayWatchSignals } from './leave-calendar.ts';
+import { loadAttendanceWorkbenchTodayWatchSignals } from './attendance-workbench.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 import { loadManagedLocationSet } from './work-locations.ts';
 
@@ -1241,6 +1242,49 @@ export async function hrTodayItemsForManager(
     });
   }
 
+  // Stage 45 S45-2 (#12890): 2 content-free Vy attendance exception & pre-payroll freeze watches (counts + month only; zero PII).
+  const attendanceWorkbenchWatches = await loadAttendanceWorkbenchTodayWatchSignals(
+    ctx,
+    todayVn,
+    now,
+    'hr_admin',
+  );
+  if (attendanceWorkbenchWatches.exceptionsPendingCount > 0) {
+    const exceptionsHref =
+      attendanceWorkbenchWatches.exceptionsMonth !== attendanceWorkbenchWatches.currentMonth
+        ? `/hr/attendance?view=exceptions&month=${attendanceWorkbenchWatches.exceptionsMonth}`
+        : '/hr/attendance?view=exceptions';
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-attendance-exceptions-pending',
+      title: hrTitle('attendanceExceptionsPending', {
+        count: attendanceWorkbenchWatches.exceptionsPendingCount,
+      }),
+      count: attendanceWorkbenchWatches.exceptionsPendingCount,
+      severity: 'warn',
+      href: exceptionsHref,
+    });
+  }
+  if (attendanceWorkbenchWatches.prePayrollUnfrozenCount > 0) {
+    const freezeHref =
+      attendanceWorkbenchWatches.prePayrollMonth !== attendanceWorkbenchWatches.currentMonth
+        ? `/hr/attendance?view=exceptions&focus=freeze&month=${attendanceWorkbenchWatches.prePayrollMonth}`
+        : '/hr/attendance?view=exceptions&focus=freeze';
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-attendance-pre-payroll-unfrozen',
+      title: hrTitle('attendancePrePayrollUnfrozen', {
+        count: attendanceWorkbenchWatches.prePayrollUnfrozenCount,
+        month: attendanceWorkbenchWatches.prePayrollMonth,
+      }),
+      count: attendanceWorkbenchWatches.prePayrollUnfrozenCount,
+      severity: attendanceWorkbenchWatches.prePayrollHasBlockers ? 'block' : 'warn',
+      href: freezeHref,
+    });
+  }
+
   return items;
 }
 
@@ -1395,8 +1439,11 @@ export async function hrTodayItemsForL1Manager(
     }
   }
 
-  // Stage 44 S44-2 (#12704): L1 manager + active hr_operational delegate content-free leave calendar watches.
-  const leaveCalWatches = await loadLeaveCalendarTodayWatchSignals(ctx, todayVn, now, 'l1_manager');
+  // Stage 44 S44-2 (#12704) + Stage 45 S45-2 (#12890): L1 manager + active hr_operational delegate content-free watches.
+  const [leaveCalWatches, attendanceWorkbenchWatches] = await Promise.all([
+    loadLeaveCalendarTodayWatchSignals(ctx, todayVn, now, 'l1_manager'),
+    loadAttendanceWorkbenchTodayWatchSignals(ctx, todayVn, now, 'l1_manager'),
+  ]);
   if (leaveCalWatches.overlapRiskDepartmentCount > 0) {
     out.push({
       app: 'hr',
@@ -1423,6 +1470,23 @@ export async function hrTodayItemsForL1Manager(
         ? { dueAt: `${leaveCalWatches.pendingOverdueEarliestDate}${HR_DUE_TIME}` }
         : {}),
       href: '/hr/attendance?tab=approvals&view=leave-calendar&filter=overdue',
+    });
+  }
+  if (attendanceWorkbenchWatches.exceptionsPendingCount > 0) {
+    const exceptionsHref =
+      attendanceWorkbenchWatches.exceptionsMonth !== attendanceWorkbenchWatches.currentMonth
+        ? `/hr/attendance?view=exceptions&month=${attendanceWorkbenchWatches.exceptionsMonth}`
+        : '/hr/attendance?view=exceptions';
+    out.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-attendance-exceptions-pending',
+      title: hrTitle('attendanceExceptionsPending', {
+        count: attendanceWorkbenchWatches.exceptionsPendingCount,
+      }),
+      count: attendanceWorkbenchWatches.exceptionsPendingCount,
+      severity: 'warn',
+      href: exceptionsHref,
     });
   }
 

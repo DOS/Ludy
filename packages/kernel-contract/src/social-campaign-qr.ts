@@ -179,6 +179,7 @@ export const zCampaignQrSummary = z.strictObject({
   targetPath: z.string(),
   publicPath: z.string(),
   utmCampaign: z.string(),
+  affiliateCode: z.string().nullable().optional(),
   headline: z.string(),
   ctaText: z.string(),
   status: z.enum(CAMPAIGN_QR_STATUSES),
@@ -245,6 +246,13 @@ export const zCampaignQrCreateInput = z.strictObject({
   targetKind: z.enum(CAMPAIGN_QR_TARGET_KINDS),
   targetSlug: z.string().trim().toLowerCase().regex(CAMPAIGN_QR_TARGET_SLUG_RE, 'invalid target slug'),
   utmCampaign: zCampaignQrUtmCampaign.optional(),
+  affiliateCode: z
+    .string()
+    .trim()
+    .transform((s) => s.toUpperCase())
+    .refine((s) => /^[A-Z0-9_-]{3,32}$/.test(s), 'invalid affiliate code')
+    .nullable()
+    .optional(),
   headline: zSafeText(0, 120).optional(),
   ctaText: zSafeText(0, 80).optional(),
 });
@@ -257,6 +265,13 @@ export const zCampaignQrUpdateInput = z.strictObject({
   targetKind: z.enum(CAMPAIGN_QR_TARGET_KINDS).optional(),
   targetSlug: z.string().trim().toLowerCase().regex(CAMPAIGN_QR_TARGET_SLUG_RE, 'invalid target slug').optional(),
   utmCampaign: zCampaignQrUtmCampaign.optional(),
+  affiliateCode: z
+    .string()
+    .trim()
+    .transform((s) => s.toUpperCase())
+    .refine((s) => /^[A-Z0-9_-]{3,32}$/.test(s), 'invalid affiliate code')
+    .nullable()
+    .optional(),
   headline: zSafeText(0, 120).optional(),
   ctaText: zSafeText(0, 80).optional(),
 });

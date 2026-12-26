@@ -17,14 +17,14 @@ import {
   type TbSupportingRollForwardOut,
   type WebChatWidgetView,
 } from '@ludy/kernel-contract';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import { ResponseHeadersPlugin } from '@orpc/server/plugins';
 import type { Db } from '@ludy/db';
 import { EXTRACT_LIMITS, encodePdfTransformInput, type ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView } from '@ludy/kernel-contract';
-import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFeed, sandboxBankFeed, stripeBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
@@ -59,6 +59,7 @@ import {
   assertSignCaProviderAllowed,
   buildDeterministicSealExplanation,
   buildDeterministicStarterVariables,
+  classifyVietnamTaxStatus,
   getVnSmeStarterTemplate,
   neutralizeContractInputText,
   normalizeCatalogBaseUrl,
@@ -68,7 +69,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignCounterpartyMstLookupResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -127,7 +128,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceRecurringInvoiceTemplatesList, FinanceRecurringInvoiceTemplateSaved, FinanceRecurringInvoiceTemplateRemoved, FinanceRecurringInvoiceGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
@@ -142,6 +143,10 @@ import {
   type EmailWriterBlock,
   type CampaignQrCopyAiDraftCheckResult,
   type CampaignQrCopyAiDraftInput,
+  type MarketingCampaignKitAiInput,
+  type MarketingCampaignKitCheckResult,
+  type MarketingCampaignRoiBriefCheckResult,
+  type MarketingCampaignRoiBriefInput,
   type LandingCatalogCopyAiDraftCheckResult,
   type LandingCatalogCopyAiDraftInput,
   type LandingPageAiDraftCheckResult,
@@ -171,11 +176,14 @@ import {
 import { CAPABILITIES, isProvider as isSocialProvider, strictestAltTextLimit } from '@ludy/mod-social/contract';
 import {
   SOCIAL_LISTENING_BINDING_PROVIDER,
+  buildDeterministicCampaignKit,
   buildDeterministicCampaignQrCopy,
   type LandingPageDetail,
+  type MarketingCampaignDetail,
+  type MarketingCampaignPreset,
   type SocialListeningSource,
 } from '@ludy/kernel-contract';
-import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type LabelSuggestContext, type PeriodSummaryData } from '@ludy/mod-social';
+import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type CampaignRoiBriefSourceOutput, type LabelSuggestContext, type PeriodSummaryData } from '@ludy/mod-social';
 import {
   TAX_LOOKUP_QUOTA_WARN_PERCENT,
   TAX_LOOKUP_TIMEOUT_MS,
@@ -189,12 +197,13 @@ import {
   listUserExternalOrgs,
   myOrgs,
   offTaxLookupProvider,
+  acceptInviteWithSeatCeiling,
   previewInvite,
   revokeOwnSessionsWithoutOrg,
   sessionOrgs,
   syncUserExternalOrgs,
   upstreamAuth,
-  type AcceptedInvite,
+  type SeatCeilingSnapshotReader,
   type BulkApproveResult,
   type ChannelConnectInput,
   type ChannelConnectionView,
@@ -234,7 +243,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, buildOrderShipmentRecommendation, readLogoImage, renderQuotePdf, selectFreshShippingQuoteCandidates, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectPunchHandoverAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectPunchHandoverAdvisorSource, ProjectEquipmentAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -301,6 +310,11 @@ import {
   hrLeaveCalendarAi,
   type HrLeaveCalendarBriefPorts,
 } from './hr-leave-calendar-ai.ts';
+import {
+  generateHrAttendanceWorkbenchBrief,
+  hrAttendanceWorkbenchAi,
+  type HrAttendanceWorkbenchBriefPorts,
+} from './hr-attendance-workbench-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -504,6 +518,7 @@ import type {
   HrGuidedPayrollBriefSourceData,
   HrJobPayChangeBriefSourceData,
   HrTeamLeaveCalendarBriefSourceData,
+  HrAttendanceWorkbenchBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -521,6 +536,11 @@ import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
+import {
+  lifecycleAi,
+  suggestLifecycleBirthdayCampaignForOrg,
+  suggestLifecycleMessageForParty,
+} from './lifecycle-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
 import { crmCustomFieldsAi, suggestCrmCustomFieldsWithDy } from './crm-custom-fields-ai.ts';
 import type { AttributionBriefSourceOutput, CrmCustomFieldSuggestSource, PromoAiStatusResult } from '@ludy/mod-crm';
@@ -580,6 +600,10 @@ import {
   prepareProjectPunchHandoverAdvisor,
   projectPunchHandoverAdvisorAi,
 } from './project-punch-handover-advisor-ai.ts';
+import {
+  prepareProjectEquipmentAdvisor,
+  projectEquipmentAdvisorAi,
+} from './project-equipment-advisor-ai.ts';
 import {
   prepareProjectImportAssist,
   projectImportAssistAi,
@@ -685,6 +709,7 @@ import { bookingDepositAi, draftBookingDepositReminderForBooking } from './booki
 import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai.ts';
 import { draftGroupSessionPromo, draftGroupSessionWaitlistOffer, groupSessionAi } from './group-session-ai.ts';
 import { draftGiftCardExpiryReminder, draftGiftCardPromoCopy, giftCardAi } from './gift-card-ai.ts';
+import { affiliateAi, draftAffiliatePromoKit, draftAffiliateSettlementNotice } from './affiliate-ai.ts';
 import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
   crmFeedbackAi,
@@ -890,6 +915,33 @@ function sepayConnectError(error: unknown): DomainError {
   }
 }
 
+function globalBankFeedConnectError(providerLabel: string, error: unknown): DomainError {
+  if (!(error instanceof BankFeedError)) {
+    return new DomainError('BANK_FEED_UPSTREAM', 503, `Không gọi được ${providerLabel} lúc này; hãy thử lại sau`);
+  }
+  switch (error.kind) {
+    case 'credentials':
+      return new DomainError('BANK_FEED_CREDENTIALS', 422, `${providerLabel} không chấp nhận thông tin kết nối này; hãy kiểm tra lại quyền chỉ đọc và thử lại`);
+    case 'config':
+      return new DomainError('BANK_FEED_CONFIG', 422, `Thông tin kết nối ${providerLabel} chưa hợp lệ hoặc chưa được cấu hình`);
+    case 'rate_limited':
+      return new DomainError('BANK_FEED_RATE_LIMITED', 429, `${providerLabel} báo gọi quá nhanh; hãy thử lại sau ít phút`);
+    default:
+      return new DomainError('BANK_FEED_UPSTREAM', 503, `Không gọi được ${providerLabel} lúc này; hãy thử lại sau`);
+  }
+}
+
+// Prefix GoCardless requisition ids stored in oauth_state.code_verifier so every value fits the 43..128 char verifier constraint.
+const GOCARDLESS_VERIFIER_PREFIX = 'gocardless-requisition-id-0000000000-';
+const encodeGocardlessVerifier = (requisitionId: string): string => {
+  if (requisitionId.length < 6 || requisitionId.length > 91) {
+    throw new DomainError('BANK_FEED_UPSTREAM', 503, 'GoCardless trả về mã kết nối không hợp lệ; hãy thử lại sau');
+  }
+  return `${GOCARDLESS_VERIFIER_PREFIX}${requisitionId}`;
+};
+const decodeGocardlessVerifier = (verifier: string | null): string | null =>
+  verifier !== null && verifier.startsWith(GOCARDLESS_VERIFIER_PREFIX) ? verifier.slice(GOCARDLESS_VERIFIER_PREFIX.length) : null;
+
 export interface RpcContext {
   user: AuthUser;
   orgSlug: string | null;
@@ -1001,6 +1053,10 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     draftLandingCatalogCopy?: (input: LandingCatalogCopyAiDraftInput) => Promise<LandingCatalogCopyAiDraftCheckResult>;
     // Uy's placement-matched print-card headline & CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4).
     draftCampaignQrCopy?: (input: CampaignQrCopyAiDraftInput) => Promise<CampaignQrCopyAiDraftCheckResult>;
+    // Uy's multi-channel starter campaign kit draft (#12848, Wave I4), strictly draft-only.
+    draftMarketingCampaignKit?: (input: MarketingCampaignKitAiInput) => Promise<MarketingCampaignKitCheckResult>;
+    // Uy's zero-PII post-campaign combined ROI brief (#12848, Wave I4).
+    summarizeMarketingCampaignRoi?: (input: MarketingCampaignRoiBriefInput) => Promise<MarketingCampaignRoiBriefCheckResult>;
     // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
     draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
     // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4).
@@ -1457,7 +1513,7 @@ async function connectSocialEntries(
   connector: OAuthConnector,
   orgId: string,
   actor: UserActor,
-  entries: readonly { command: ChannelConnectInput; accountForSubscribe: () => ConnectedAccount; avatarUrl?: string }[],
+  entries: readonly { command: ChannelConnectInput; accountForSubscribe: () => ConnectedAccount; avatarUrl?: string; avatarDataUrl?: string }[],
   avatarSync?: { enabled: boolean; fetch: (url: string) => Promise<string | null> },
 ): Promise<{ connections: { connectionId: string; displayName: string; reconnected: boolean }[]; failed: { displayName: string; code: string }[] }> {
   const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
@@ -1474,9 +1530,10 @@ async function connectSocialEntries(
           console.warn('[channels] OAuth webhook subscribe failed', err instanceof Error ? err.name : typeof err);
         }
       }
-      if (avatarSync?.enabled && entry.avatarUrl && connections.length < 10) {
+      // A picture the account picker already loaded is stored as it is (#12694); only a missing one is downloaded, for the first ten.
+      if (avatarSync?.enabled && (entry.avatarDataUrl || (entry.avatarUrl && connections.length < 10))) {
         try {
-          const avatarDataUrl = await avatarSync.fetch(entry.avatarUrl);
+          const avatarDataUrl = entry.avatarDataUrl ?? (entry.avatarUrl ? await avatarSync.fetch(entry.avatarUrl) : null);
           if (avatarDataUrl) {
             await runtime.execute(
               'social.channel.set_avatar',
@@ -1596,6 +1653,8 @@ export function createRpcHandler(
   externalOrgSync?: { mode: 'off' | 'jwt'; db: Db },
   // Optional credential broker for HMAC-signed deal booking links (#8250). Falls back to channels.broker when omitted.
   dealBookingBroker?: DealBookingKeyBroker,
+  // Optional server-side billing snapshot reader for pre-lock seat ceiling resolution on invite.accept (#12738).
+  billingSnapshot?: SeatCeilingSnapshotReader,
 ) {
   const os = implement(contract).$context<RpcContext>();
   const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
@@ -1612,6 +1671,9 @@ export function createRpcHandler(
   // The same for SePay, which allows 3 calls a second per address: connecting makes one read call, so an org may try a few times a minute and the whole deployment a few more.
   const sepayConnectsPerOrg = new RateLimiter({ perMinute: 5, ...connectClock });
   const sepayConnectsAll = new RateLimiter({ perMinute: 30, maxKeys: 1, ...connectClock });
+  // Global Open Banking (Wise, Stripe, Plaid, GoCardless) connect & OAuth start/complete rate limits (#12947).
+  const globalBankConnectsPerOrg = new RateLimiter({ perMinute: 10, ...connectClock });
+  const globalBankConnectsAll = new RateLimiter({ perMinute: 60, maxKeys: 1, ...connectClock });
   // Per-org and deployment-wide rate limits on live outbound BYO email provider health checks (#11940).
   const emailProviderTestsPerOrg = new RateLimiter({ perMinute: 10, ...connectClock });
   const emailProviderTestsAll = new RateLimiter({ perMinute: 60, maxKeys: 1, ...connectClock });
@@ -1965,6 +2027,15 @@ export function createRpcHandler(
   const leaveCalendarAi = hrLeaveCalendarAi(
     conversationReader?.hrLeaveCalendarBrief
       ? { hrLeaveCalendarBrief: conversationReader.hrLeaveCalendarBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const attendanceWorkbenchAi = hrAttendanceWorkbenchAi(
+    conversationReader?.hrAttendanceWorkbenchBrief
+      ? {
+          hrAttendanceWorkbenchBrief:
+            conversationReader.hrAttendanceWorkbenchBrief.bind(conversationReader),
+        }
       : null,
     suggestionBudget(),
   );
@@ -2349,6 +2420,36 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const affiliateCoworker = affiliateAi(
+    conversationReader?.affiliatePromoKitWords || conversationReader?.affiliateSettlementWords
+      ? {
+          ...(conversationReader.affiliatePromoKitWords
+            ? { affiliatePromoKitWords: conversationReader.affiliatePromoKitWords.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.affiliateSettlementWords
+            ? { affiliateSettlementWords: conversationReader.affiliateSettlementWords.bind(conversationReader) }
+            : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const lifecycleCoworker = lifecycleAi(
+    conversationReader?.lifecycleMessageWords || conversationReader?.lifecycleBirthdayCampaignWords
+      ? {
+          ...(conversationReader.lifecycleMessageWords
+            ? { lifecycleMessageWords: conversationReader.lifecycleMessageWords.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.lifecycleBirthdayCampaignWords
+            ? {
+                lifecycleBirthdayCampaignWords: conversationReader.lifecycleBirthdayCampaignWords.bind(
+                  conversationReader,
+                ),
+              }
+            : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const customerPortalCoworker = customerPortalAi(
     conversationReader?.customerPortalSuggestWords
       ? { customerPortalSuggestWords: conversationReader.customerPortalSuggestWords.bind(conversationReader) }
@@ -2661,6 +2762,15 @@ export function createRpcHandler(
       ? {
           projectPunchHandoverAdvisor:
             conversationReader.projectPunchHandoverAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectEquipmentAdvisorCoworker = projectEquipmentAdvisorAi(
+    conversationReader?.projectEquipmentAdvisor
+      ? {
+          projectEquipmentAdvisor:
+            conversationReader.projectEquipmentAdvisor.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -3279,6 +3389,27 @@ export function createRpcHandler(
       ).aiStopped,
     record: (input) =>
       runtime.execute('hr.team.leave_calendar.brief_audit', input, { actor, orgId }),
+  });
+  const hrAttendanceWorkbenchPorts = (
+    orgId: string,
+    actor: UserActor,
+  ): HrAttendanceWorkbenchBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrAttendanceWorkbenchBriefSourceData>(
+        'hr.attendance.exception_workbench.brief_read',
+        input,
+        { actor, orgId },
+      ),
+    isAiStopped: async (statusInput) =>
+      (
+        await runtime.query<{ aiStopped: boolean }>(
+          'hr.attendance.exception_workbench.ai_status',
+          statusInput,
+          { actor, orgId },
+        )
+      ).aiStopped,
+    record: (input) =>
+      runtime.execute('hr.attendance.exception_workbench.brief_audit', input, { actor, orgId }),
   });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
@@ -4597,6 +4728,23 @@ export function createRpcHandler(
           ),
           batchApproveClean: os.hr.attendance.exceptionWorkbench.batchApproveClean.handler(
             hrCommand('hr.attendance.exception_workbench.batch_approve_clean'),
+          ),
+          aiStatus: os.hr.attendance.exceptionWorkbench.aiStatus.handler(
+            hrQuery('hr.attendance.exception_workbench.ai_status'),
+          ),
+          brief: os.hr.attendance.exceptionWorkbench.brief.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrAttendanceWorkbenchBrief(
+                attendanceWorkbenchAi,
+                hrAttendanceWorkbenchPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
           ),
         },
         corrections: {
@@ -6857,6 +7005,55 @@ export function createRpcHandler(
           inCrm(context, (orgId, actor) => draftGiftCardPromoCopy(runtime, giftCardCoworker, orgId, actor, input)),
         ),
       },
+      affiliates: {
+        partnerList: os.crm.affiliates.partnerList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.partner_list', input, { actor, orgId })),
+        ),
+        partnerGet: os.crm.affiliates.partnerGet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.partner_get', input, { actor, orgId })),
+        ),
+        partnerRegister: os.crm.affiliates.partnerRegister.handler(crmCommand('crm.affiliate.partner_register')),
+        partnerUpdate: os.crm.affiliates.partnerUpdate.handler(crmCommand('crm.affiliate.partner_update')),
+        partnerSetStatus: os.crm.affiliates.partnerSetStatus.handler(crmCommand('crm.affiliate.partner_set_status')),
+        attributeOrder: os.crm.affiliates.attributeOrder.handler(crmCommand('crm.affiliate.attribute_order')),
+        monthlyStatement: os.crm.affiliates.monthlyStatement.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.monthly_statement', input, { actor, orgId })),
+        ),
+        settleMonth: os.crm.affiliates.settleMonth.handler(crmCommand('crm.affiliate.settle_month')),
+        statementCsv: os.crm.affiliates.statementCsv.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.affiliate.statement_csv', input, { actor, orgId })),
+        ),
+        draftPromoKit: os.crm.affiliates.draftPromoKit.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => draftAffiliatePromoKit(runtime, affiliateCoworker, orgId, actor, input)),
+        ),
+        draftSettlementNotice: os.crm.affiliates.draftSettlementNotice.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            draftAffiliateSettlementNotice(runtime, affiliateCoworker, orgId, actor, input),
+          ),
+        ),
+        sendSettlementNotice: os.crm.affiliates.sendSettlementNotice.handler(
+          crmCommand('crm.affiliate.send_settlement_notice'),
+        ),
+      },
+      lifecycle: {
+        dueList: os.crm.lifecycle.dueList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.lifecycle.due_list', input, { actor, orgId })),
+        ),
+        issueVoucher: os.crm.lifecycle.issueVoucher.handler(crmCommand('crm.lifecycle.issue_voucher')),
+        enrollSequence: os.crm.lifecycle.enrollSequence.handler(crmCommand('crm.lifecycle.enroll_sequence')),
+        snooze: os.crm.lifecycle.snooze.handler(crmCommand('crm.lifecycle.snooze')),
+        sendReminder: os.crm.lifecycle.sendReminder.handler(crmCommand('crm.lifecycle.send_reminder')),
+        suggestMessage: os.crm.lifecycle.suggestMessage.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            suggestLifecycleMessageForParty(runtime, lifecycleCoworker, orgId, actor, input),
+          ),
+        ),
+        suggestBirthdayCampaign: os.crm.lifecycle.suggestBirthdayCampaign.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            suggestLifecycleBirthdayCampaignForOrg(runtime, lifecycleCoworker, orgId, actor, input),
+          ),
+        ),
+      },
       customerPortal: {
         listLinks: os.crm.customerPortal.listLinks.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.customer_portal.links_list', input, { actor, orgId })),
@@ -7039,6 +7236,8 @@ export function createRpcHandler(
         decline: os.crm.quotes.decline.handler(crmCommand('crm.quote.decline')),
         confirmPayment: os.crm.quotes.confirmPayment.handler(crmCommand('crm.quote.confirm_payment')),
         dismissPaymentProposal: os.crm.quotes.dismissPaymentProposal.handler(crmCommand('crm.quote.dismiss_payment_proposal')),
+        requestDiscountApproval: os.crm.quotes.requestDiscountApproval.handler(crmCommand('crm.quote.request_discount_approval')),
+        decideDiscount: os.crm.quotes.decideDiscount.handler(crmCommand('crm.quote.decide_discount')),
         syncPaymentMatches: os.crm.quotes.syncPaymentMatches.handler(crmCommand('crm.quote.sync_payment_matches')),
         setSetting: os.crm.quotes.setSetting.handler(crmCommand('crm.quote_setting.set')),
         setLogo: os.crm.quotes.setLogo.handler(crmCommand('crm.quote_setting.logo_set')),
@@ -8667,6 +8866,453 @@ export function createRpcHandler(
           }),
         ),
       },
+      campaigns: {
+        list: os.social.campaigns.list.handler(socialQuery('social.campaign.list')),
+        get: os.social.campaigns.get.handler(socialQuery('social.campaign.get')),
+        assetOptions: os.social.campaigns.assetOptions.handler(socialQuery('social.campaign.asset_options')),
+        create: os.social.campaigns.create.handler(socialCommand('social.campaign.create')),
+        update: os.social.campaigns.update.handler(socialCommand('social.campaign.update')),
+        archive: os.social.campaigns.archive.handler(socialCommand('social.campaign.archive')),
+        linkItem: os.social.campaigns.linkItem.handler(socialCommand('social.campaign.link_item')),
+        unlinkItem: os.social.campaigns.unlinkItem.handler(socialCommand('social.campaign.unlink_item')),
+        draftKit: os.social.campaigns.draftKit.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới dùng được bộ bản nháp chiến dịch bằng AI');
+            }
+            const status = await runtime.query<{
+              campaignId: string;
+              campaignName: string;
+              status: 'draft' | 'ready' | 'active' | 'completed' | 'archived';
+              utmCampaign: string;
+              occasionPreset: MarketingCampaignPreset | null;
+              goalSummary: string | null;
+              aiStopped: boolean;
+              aiAutoDraftOff: boolean;
+              aiBudgetSpent: boolean;
+              brandVoice: { description: string; useWords: string[]; avoidWords: string[] } | null;
+            }>('social.campaign.ai_status', { campaignId: input.campaignId }, { actor, orgId });
+            if (status.status === 'archived') {
+              throw new DomainError('CAMPAIGN_ARCHIVED', 409, 'Chiến dịch đã lưu trữ không thể soạn thêm bộ bản nháp');
+            }
+            const fallback = buildDeterministicCampaignKit({
+              campaignName: status.campaignName,
+              utmCampaign: status.utmCampaign,
+              occasionPreset: status.occasionPreset,
+              goalSummary: status.goalSummary,
+              offerHint: input.offerHint ?? null,
+              language: input.language,
+            });
+            if (!socialWriter?.draftMarketingCampaignKit) {
+              return { state: 'off' as const, draft: null, fallback };
+            }
+            if (status.aiStopped || status.aiAutoDraftOff) {
+              return { state: 'paused' as const, draft: null, fallback };
+            }
+            if (status.aiBudgetSpent) {
+              return { state: 'budget' as const, draft: null, fallback };
+            }
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              return { state: 'busy' as const, draft: null, fallback };
+            }
+            try {
+              const res = await socialWriter.draftMarketingCampaignKit({
+                campaignName: status.campaignName,
+                utmCampaign: status.utmCampaign,
+                occasionPreset: status.occasionPreset,
+                goalSummary: status.goalSummary,
+                offerHint: input.offerHint ?? null,
+                language: input.language,
+                brandVoice: status.brandVoice,
+              });
+              if (res.kind !== 'ok') {
+                return { state: 'refused' as const, draft: null, fallback };
+              }
+              return { state: 'ok' as const, draft: res.draft, fallback };
+            } catch (error: unknown) {
+              if (error instanceof AiBudgetExhaustedError) {
+                return { state: 'budget' as const, draft: null, fallback };
+              }
+              if (error instanceof Error && error.name === 'AiMeterMissingError') {
+                throw error;
+              }
+              console.error('[social-ai] marketing campaign kit draft failed', error instanceof Error ? error.name : typeof error);
+              return { state: 'failed' as const, draft: null, fallback };
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
+        saveKitDrafts: os.social.campaigns.saveKitDrafts.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới lưu được bộ bản nháp chiến dịch');
+            }
+            const { item: campaign } = await runtime.query<{ item: MarketingCampaignDetail }>(
+              'social.campaign.get',
+              { id: input.campaignId },
+              { actor, orgId },
+            );
+            if (campaign.status === 'archived') {
+              throw new DomainError('CAMPAIGN_ARCHIVED', 409, 'Chiến dịch đã lưu trữ không thể lưu thêm bản nháp');
+            }
+
+            // Server-derived AI origin (fail-closed): never trust a client-supplied originAi=false unless
+            // the submitted kit matches the server's exact deterministic non-AI template.
+            const deterministicTemplate = buildDeterministicCampaignKit({
+              campaignName: campaign.name,
+              utmCampaign: campaign.utmCampaign,
+              occasionPreset: campaign.occasionPreset,
+              goalSummary: campaign.goalSummary,
+              offerHint: input.offerHint ?? null,
+              language: input.language,
+            });
+            const isAiOrigin =
+              input.originAi !== false || JSON.stringify(input.kit) !== JSON.stringify(deterministicTemplate);
+
+            // Separate per-step payload hashes scoped by client requestId so retries of the same
+            // submission are idempotent while later re-saves create fresh drafts instead of replaying stale keys.
+            const reqScope = input.requestId ?? randomBytes(12).toString('hex');
+            const hashPayload = (payload: unknown): string =>
+              createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
+
+            const channelIds = [...new Set(input.socialChannelIds ?? [])].sort();
+            const willCreateLp = input.createLandingPage && (role === 'owner' || role === 'admin');
+            const willCreatePosts = channelIds.length > 0;
+            const willCreateEmail = Boolean(input.emailTopicId && input.emailAudienceId);
+            const plannedItemCount =
+              (willCreateLp ? 1 : 0) +
+              (willCreatePosts ? input.kit.socialPosts.length : 0) +
+              (willCreateEmail ? 1 : 0);
+            if (plannedItemCount > 0) {
+              // Run an idempotent upfront capacity pre-check once per requestId so an over-capacity
+              // request fails fast with zero drafts written, while a retry of the same requestId near
+              // the 100-item limit replays this check instead of double-counting already-linked items.
+              // (This does not hold a cross-request lock; each link_item still enforces the 100-item
+              // cap under a row lock, and any concurrent cap hit is reported cleanly in skippedReasons.)
+              const capHash = hashPayload({
+                campaignId: campaign.id,
+                reqScope,
+                plannedItemCount,
+                willCreateLp,
+                channelIds,
+                emailTopicId: willCreateEmail ? input.emailTopicId : null,
+                emailAudienceId: willCreateEmail ? input.emailAudienceId : null,
+              });
+              await runtime.execute(
+                'social.campaign.assert_kit_capacity',
+                { campaignId: campaign.id, plannedItemCount },
+                { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${capHash}:capacity` },
+              );
+            }
+
+            let createdLandingPageId: string | null = null;
+            let createdLandingPageSlug: string | null = null;
+            const createdSocialPostIds: string[] = [];
+            let createdEmailCampaignId: string | null = null;
+            const skippedReasons: string[] = [];
+
+            // 1. Landing Page draft (strictly draft status, never auto-published).
+            if (input.createLandingPage) {
+              if (role !== 'owner' && role !== 'admin') {
+                skippedReasons.push('Trang đích chỉ do chủ sở hữu hoặc quản trị viên tạo; đã bỏ qua tạo bản nháp trang đích.');
+              } else {
+                const rawBase = campaign.utmCampaign
+                  .toLowerCase()
+                  .replace(/[^a-z0-9-]+/g, '-')
+                  .replace(/-{2,}/g, '-')
+                  .replace(/^-+|-+$/g, '')
+                  .slice(0, 48)
+                  .replace(/-+$/g, '');
+                const cleanBase = rawBase.length >= 3 ? rawBase : `cd-${rawBase || 'campaign'}`;
+                const lpPayloadBase = {
+                  title: input.kit.landingPage.title.slice(0, 120),
+                  headline: input.kit.landingPage.headline.slice(0, 160),
+                  subheadline: input.kit.landingPage.subheadline.slice(0, 400),
+                  offerTitle: input.kit.landingPage.offerTitle.slice(0, 120),
+                  offerHighlight: input.kit.landingPage.offerHighlight.slice(0, 120),
+                  ctaLabel: input.kit.landingPage.ctaLabel.slice(0, 60),
+                  allowPromoCode: true,
+                  sourceTag: campaign.utmCampaign.slice(0, 80),
+                  tainted: isAiOrigin,
+                };
+                const lpHash = hashPayload({ campaignId: campaign.id, reqScope, lpPayloadBase });
+                let createdPage: LandingPageDetail | null = null;
+                for (let attempt = 0; attempt < 3; attempt += 1) {
+                  const suffix = hashPayload({ lpHash, attempt }).slice(0, 6);
+                  const candidateSlug =
+                    attempt === 0
+                      ? cleanBase
+                      : `${cleanBase.slice(0, 50).replace(/-+$/g, '')}-${suffix}`;
+                  try {
+                    createdPage = await runtime.execute<LandingPageDetail>(
+                      'social.landing_page.create',
+                      { slug: candidateSlug, ...lpPayloadBase },
+                      { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${lpHash}:lp:${attempt}` },
+                    );
+                    break;
+                  } catch (error: unknown) {
+                    if (
+                      error instanceof DomainError &&
+                      (error.code === 'LANDING_PAGE_SLUG_TAKEN' || error.code === 'LANDING_PAGE_SLUG_RESERVED') &&
+                      attempt < 2
+                    ) {
+                      continue;
+                    }
+                    throw error;
+                  }
+                }
+                if (createdPage) {
+                  createdLandingPageId = createdPage.id;
+                  createdLandingPageSlug = createdPage.slug;
+                  try {
+                    await runtime.execute(
+                      'social.campaign.link_item',
+                      { campaignId: campaign.id, assetKind: 'landing_page', assetId: createdPage.id },
+                      { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${lpHash}:lp-link:${createdPage.id}` },
+                    );
+                  } catch (error: unknown) {
+                    if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED') {
+                      // Idempotent retry: already linked.
+                    } else if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEMS_LIMIT_REACHED') {
+                      skippedReasons.push(
+                        'Đã tạo bản nháp trang đích nhưng không thể gắn vào chiến dịch vì chiến dịch vừa chạm giới hạn 100 tài sản.',
+                      );
+                    } else {
+                      throw error;
+                    }
+                  }
+                }
+              }
+            }
+
+            // Resolve canonical landing page URL (newly created in step 1 or already linked to this campaign)
+            // so both social post drafts and the email CTA button carry the tagged campaign landing link.
+            const existingLpPath =
+              campaign.items.find(
+                (it) =>
+                  it.assetKind === 'landing_page' &&
+                  typeof it.slugOrCode === 'string' &&
+                  it.slugOrCode.startsWith('/p/'),
+              )?.slugOrCode ?? null;
+            const lpPath = createdLandingPageSlug ? `/p/${createdLandingPageSlug}` : existingLpPath;
+            const rawOrigin = (channels?.apiUrl ?? channels?.publicUrl ?? '').trim().replace(/\/+$/, '');
+            let landingPageUrl: string | null = null;
+            if (lpPath && /^https?:\/\//i.test(rawOrigin)) {
+              try {
+                const parsed = new URL(`${rawOrigin}${lpPath}`);
+                if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                  landingPageUrl = parsed.toString();
+                }
+              } catch {
+                landingPageUrl = null;
+              }
+            }
+            let socialPostLinkUrl: string | null = null;
+            if (landingPageUrl) {
+              try {
+                const tagged = new URL(landingPageUrl);
+                tagged.searchParams.set('utm_campaign', campaign.utmCampaign);
+                socialPostLinkUrl = tagged.toString().slice(0, 2048);
+              } catch {
+                socialPostLinkUrl = null;
+              }
+            }
+
+            // 2. Social Post drafts (up to 3 posts, strictly draft status awaiting human approval).
+            if (!willCreatePosts) {
+              skippedReasons.push('Chưa chọn kênh mạng xã hội; đã bỏ qua tạo bài đăng nháp.');
+            } else {
+              for (let postIndex = 0; postIndex < input.kit.socialPosts.length; postIndex += 1) {
+                const postDraft = input.kit.socialPosts[postIndex]!;
+                const postPayload = {
+                  title: postDraft.title.slice(0, 500),
+                  body: postDraft.body.slice(0, 100_000),
+                  ...(socialPostLinkUrl ? { linkUrl: socialPostLinkUrl } : {}),
+                  channels: channelIds.map((connectionId) => ({ connectionId })),
+                  origin: isAiOrigin ? 'ai' : 'human',
+                  ...(isAiOrigin ? { aiAssisted: true as const } : {}),
+                };
+                const postHash = hashPayload({ campaignId: campaign.id, reqScope, postIndex, postPayload });
+                try {
+                  const createdPost = await runtime.execute<{ postId: string }>(
+                    'social.post.create',
+                    postPayload,
+                    { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${postHash}:post:${postIndex}` },
+                  );
+                  createdSocialPostIds.push(createdPost.postId);
+                  try {
+                    await runtime.execute(
+                      'social.campaign.link_item',
+                      { campaignId: campaign.id, assetKind: 'social_post', assetId: createdPost.postId },
+                      { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${postHash}:post-link:${createdPost.postId}` },
+                    );
+                  } catch (error: unknown) {
+                    if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED') {
+                      // Idempotent retry: already linked.
+                    } else if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEMS_LIMIT_REACHED') {
+                      skippedReasons.push(
+                        'Đã tạo bài đăng nháp nhưng không thể gắn thêm vào chiến dịch vì chiến dịch vừa chạm giới hạn 100 tài sản.',
+                      );
+                      break;
+                    } else {
+                      throw error;
+                    }
+                  }
+                } catch (error: unknown) {
+                  if (error instanceof DomainError && (createdLandingPageId !== null || createdSocialPostIds.length > 0)) {
+                    skippedReasons.push(`Không thể tạo thêm bài đăng nháp (${error.message}).`);
+                    break;
+                  }
+                  throw error;
+                }
+              }
+            }
+
+            // 3. Email Campaign draft (strictly draft status, never scheduled or sent).
+            if (!willCreateEmail) {
+              skippedReasons.push('Chưa chọn chủ đề hoặc nhóm nhận email; đã bỏ qua tạo email chiến dịch nháp.');
+            } else {
+              try {
+                const emailBlocks: Array<
+                  | { type: 'heading'; level: 2; text: string }
+                  | { type: 'text'; text: string; promotional: true }
+                  | { type: 'button'; label: string; url: string; promotional: true }
+                > = [
+                  { type: 'heading', level: 2, text: input.kit.email.subject.slice(0, 500) },
+                  { type: 'text', text: input.kit.email.bodyParagraph.slice(0, 5000), promotional: true },
+                ];
+                if (landingPageUrl && input.kit.email.ctaLabel.trim().length > 0) {
+                  emailBlocks.push({
+                    type: 'button',
+                    label: input.kit.email.ctaLabel.trim().slice(0, 120),
+                    url: landingPageUrl.slice(0, 1000),
+                    promotional: true,
+                  });
+                }
+                const emailPayload = {
+                  name: input.kit.email.name.slice(0, 120),
+                  topicId: input.emailTopicId!,
+                  audienceId: input.emailAudienceId!,
+                  subject: input.kit.email.subject.slice(0, 240),
+                  preheader: input.kit.email.preheader.slice(0, 240),
+                  blocks: emailBlocks,
+                  aiDrafted: isAiOrigin,
+                  utmEnabled: true,
+                  utmCampaign: campaign.utmCampaign.slice(0, 80),
+                };
+                const emailHash = hashPayload({ campaignId: campaign.id, reqScope, emailPayload });
+                const createdEmail = await runtime.execute<{ id: string }>(
+                  'email.campaign.create',
+                  emailPayload,
+                  { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${emailHash}:email` },
+                );
+                createdEmailCampaignId = createdEmail.id;
+                try {
+                  await runtime.execute(
+                    'social.campaign.link_item',
+                    { campaignId: campaign.id, assetKind: 'email_campaign', assetId: createdEmail.id },
+                    { actor, orgId, idempotencyKey: `campaign-kit:${campaign.id}:${emailHash}:email-link:${createdEmail.id}` },
+                  );
+                } catch (error: unknown) {
+                  if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEM_ALREADY_LINKED') {
+                    // Idempotent retry: already linked.
+                  } else if (error instanceof DomainError && error.code === 'CAMPAIGN_ITEMS_LIMIT_REACHED') {
+                    skippedReasons.push(
+                      'Đã tạo bản nháp email nhưng không thể gắn vào chiến dịch vì chiến dịch vừa chạm giới hạn 100 tài sản.',
+                    );
+                  } else {
+                    throw error;
+                  }
+                }
+              } catch (error: unknown) {
+                if (
+                  error instanceof DomainError &&
+                  (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED' || error.code === 'UNKNOWN_COMMAND')
+                ) {
+                  skippedReasons.push('Ứng dụng Email chưa được bật trong tổ chức; đã bỏ qua tạo email chiến dịch nháp.');
+                } else if (
+                  error instanceof DomainError &&
+                  (createdLandingPageId !== null || createdSocialPostIds.length > 0)
+                ) {
+                  skippedReasons.push(`Không thể tạo email chiến dịch nháp (${error.message}).`);
+                } else {
+                  throw error;
+                }
+              }
+            }
+
+            // 4. Promo code is never auto-created or activated; owner creates it manually in CRM Promo Codes.
+            return {
+              createdLandingPageId,
+              createdSocialPostIds,
+              createdEmailCampaignId,
+              skippedReasons,
+              promoSuggestion: input.kit.promoSuggestion,
+            };
+          }),
+        ),
+        roiBrief: os.social.campaigns.roiBrief.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới tạo được tóm tắt hiệu quả chiến dịch');
+            }
+            const source = await runtime.query<CampaignRoiBriefSourceOutput>(
+              'social.campaign.roi_brief_source',
+              input,
+              { actor, orgId },
+            );
+            const fallback = {
+              summary: source.deterministicSummary,
+              takeaways: source.deterministicTakeaways,
+            };
+            if (!socialWriter?.summarizeMarketingCampaignRoi) {
+              return { state: 'off' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+            }
+            if (source.aiStopped || source.aiAutoDraftOff) {
+              return { state: 'paused' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+            }
+            if (source.aiBudgetSpent) {
+              return { state: 'budget' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+            }
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              return { state: 'busy' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+            }
+            try {
+              const res = await socialWriter.summarizeMarketingCampaignRoi({
+                campaignName: source.campaignName,
+                utmCampaign: source.utmCampaign,
+                fromDay: source.roi.fromDay,
+                toDay: source.roi.toDay,
+                language: source.language,
+                warningCount: source.warningCount,
+                roi: source.roi,
+                allowedFigures: source.allowedFigures,
+              });
+              if (res.kind !== 'ok') {
+                return { state: 'refused' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+              }
+              return { state: 'ok' as const, summary: res.summary, takeaways: res.takeaways, tainted: true };
+            } catch (error: unknown) {
+              if (error instanceof AiBudgetExhaustedError) {
+                return { state: 'budget' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+              }
+              if (error instanceof Error && error.name === 'AiMeterMissingError') {
+                throw error;
+              }
+              console.error('[social-ai] marketing campaign ROI brief failed', error instanceof Error ? error.name : typeof error);
+              return { state: 'failed' as const, summary: fallback.summary, takeaways: fallback.takeaways, tainted: false };
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
+      },
       savedViews: {
         list: os.social.savedViews.list.handler(socialQuery('social.saved_view.list')),
         save: os.social.savedViews.save.handler(socialCommand('social.saved_view.save')),
@@ -9217,6 +9863,7 @@ export function createRpcHandler(
                 alreadyConnected: existingIds.has(a.externalAccountId),
                 ...(a.hasPaymentMethod !== undefined ? { hasPaymentMethod: a.hasPaymentMethod } : {}),
                 ...(a.billingWarning ? { billingWarning: a.billingWarning } : {}),
+                ...(a.avatarUrl ? { hasAvatar: true } : {}),
               })),
               connections: [],
               failed: skippedNotReadReady,
@@ -9273,6 +9920,7 @@ export function createRpcHandler(
               ...(pending.placeId ? { placeId: pending.placeId } : {}),
             }),
             ...(pending.avatarUrl ? { avatarUrl: pending.avatarUrl } : {}),
+            ...(pending.avatarDataUrl ? { avatarDataUrl: pending.avatarDataUrl } : {}),
           }));
           const { connections, failed } = await connectSocialEntries(runtime, connector, orgId, actor, entries, {
             enabled: social,
@@ -9563,9 +10211,7 @@ export function createRpcHandler(
         ),
       ),
       accept: os.invites.accept.handler(({ context, input }) =>
-        guard(() =>
-          runtime.executeOrgless<AcceptedInvite>('kernel.member.invite.accept', { token: input.token }, { actor: actorOf(context.user) }),
-        ),
+        guard(() => acceptInviteWithSeatCeiling(runtime, actorOf(context.user), input.token, billingSnapshot)),
       ),
     },
     sessions: {
@@ -10244,6 +10890,23 @@ export function createRpcHandler(
     adInvoicePosting: {
       postingStatus: os.adInvoicePosting.postingStatus.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.ad_invoice.posting_status', input, { actor, orgId })),
+      ),
+    },
+    financePeriodReview: {
+      summary: os.financePeriodReview.summary.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.period_review.summary', input, { actor, orgId })),
+      ),
+      queryCreate: os.financePeriodReview.queryCreate.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.period_review.query_create', input, { actor, orgId })),
+      ),
+      queryReply: os.financePeriodReview.queryReply.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.period_review.query_reply', input, { actor, orgId })),
+      ),
+      queryResolve: os.financePeriodReview.queryResolve.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.period_review.query_resolve', input, { actor, orgId })),
+      ),
+      signoffSet: os.financePeriodReview.signoffSet.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.period_review.signoff_set', input, { actor, orgId })),
       ),
     },
     financeDocumentRequests: {
@@ -11369,6 +12032,20 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringExpenseGenerateDraftsResult>('finance.recurring_expense.generate_drafts', input, { actor, orgId })),
       ),
     },
+    financeRecurringInvoices: {
+      templatesList: os.financeRecurringInvoices.templatesList.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query<FinanceRecurringInvoiceTemplatesList>('finance.recurring_invoice_templates.list', input, { actor, orgId })),
+      ),
+      templateSet: os.financeRecurringInvoices.templateSet.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringInvoiceTemplateSaved>('finance.recurring_invoice_template.set', input, { actor, orgId })),
+      ),
+      templateRemove: os.financeRecurringInvoices.templateRemove.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringInvoiceTemplateRemoved>('finance.recurring_invoice_template.remove', input, { actor, orgId })),
+      ),
+      generateDrafts: os.financeRecurringInvoices.generateDrafts.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringInvoiceGenerateDraftsResult>('finance.recurring_invoice.generate_drafts', input, { actor, orgId })),
+      ),
+    },
     financeUnusualEntries: {
       get: os.financeUnusualEntries.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceUnusualEntries>('finance.unusual_entries.list', input, { actor, orgId }))),
       // The notes are asked of the model outside any transaction, from the hits the review read in the member's own one (their legal entities only).
@@ -11687,9 +12364,39 @@ export function createRpcHandler(
         return inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.vietqr.confirm_handover', input, { actor, orgId }));
       }),
     },
+    disbursement: {
+      limitGet: os.disbursement.limitGet.handler(({ context }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.disbursement_limit.get', {}, { actor, orgId })),
+      ),
+      limitUpdate: os.disbursement.limitUpdate.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_limit.update', input, { actor, orgId })),
+      ),
+      batchList: os.disbursement.batchList.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.disbursement_batch.list', input ?? { limit: 50 }, { actor, orgId })),
+      ),
+      batchPrepare: os.disbursement.batchPrepare.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const created = await runtime.execute<{ proposalId: string }>(
+            'kernel.proposal.request',
+            { command: 'finance.disbursement_batch.approve_dispatch', input },
+            { actor, orgId },
+          );
+          return { proposalId: created.proposalId };
+        }),
+      ),
+      batchCancel: os.disbursement.batchCancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_batch.cancel', input, { actor, orgId })),
+      ),
+      suggestBatch: os.disbursement.suggestBatch.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.disbursement.suggest_batch', input ?? {}, { actor, orgId })),
+      ),
+    },
     paymentCollection: {
       createIntent: os.paymentCollection.createIntent.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.create_intent', input, { actor, orgId })),
+      ),
+      requestLiveLink: os.paymentCollection.requestLiveLink.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.request_live_link', input, { actor, orgId })),
       ),
       cancelIntent: os.paymentCollection.cancelIntent.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.cancel_intent', input, { actor, orgId })),
@@ -11700,12 +12407,22 @@ export function createRpcHandler(
       assignVa: os.paymentCollection.assignVa.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.assign_va', input, { actor, orgId })),
       ),
+      requestLiveVa: os.paymentCollection.requestLiveVa.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.request_live_va', input, { actor, orgId })),
+      ),
       closeVa: os.paymentCollection.closeVa.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.close_va', input, { actor, orgId })),
       ),
       listVas: os.paymentCollection.listVas.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.payment_collection.list_vas', input ?? {}, { actor, orgId })),
       ),
+      hookStatus: os.paymentCollection.hookStatus.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.payment_collection.hook_status', input, { actor, orgId })),
+      ),
+      rotateHook: os.paymentCollection.rotateHook.handler(({ context, input }) => {
+        context.resHeaders?.set('cache-control', 'private, no-store');
+        return inFinance(context, (orgId, actor) => runtime.execute('finance.payment_collection.hook_set', input, { actor, orgId }));
+      }),
     },
     paymentReminders: {
       list: os.paymentReminders.list.handler(({ context, input }) =>
@@ -13431,6 +14148,285 @@ export function createRpcHandler(
             orgId,
             input,
           );
+        }),
+      ),
+      // Connects a Wise Business read-only API token (Wave 26-2, #12947).
+      connectWise: os.bankFeeds.connectWise.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối Wise Business');
+          }
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_wise')) throw new DomainError('BANK_FEED_WISE_DISABLED', 404, 'Nguồn giao dịch Wise Business chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const provider = hosted.bank_wise as BankFeedProvider;
+          const secret = JSON.stringify({ apiToken: input.apiToken });
+          const listed = await provider.accounts(secret).catch((error: unknown) => {
+            throw globalBankFeedConnectError('Wise Business', error);
+          });
+          const wiseProfileId = listed[0]?.externalAccountId.split(':')[0] ?? '';
+          if (!wiseProfileId) throw new DomainError('BANK_FEED_WISE_NO_ACCOUNT', 422, 'Mã API Wise này chưa có số dư tiền tệ nào đang hoạt động');
+          // Probe one statement window at connect time so SCA-locked tokens fail fast (#12927).
+          if (provider.check) {
+            await provider.check(secret).catch((error: unknown) => {
+              throw globalBankFeedConnectError('Wise Business', error);
+            });
+          }
+          const externalAccountId = `wise-${wiseProfileId}`;
+          const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
+          const command: ChannelConnectInput = {
+            provider: provider.id,
+            externalAccountId,
+            displayName: input.displayName ?? 'Wise Business',
+            scopes: [],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
+      // Connects a Stripe restricted read-only key (rk_live_ or rk_test_; Wave 26-2, #12947).
+      connectStripe: os.bankFeeds.connectStripe.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối Stripe');
+          }
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_stripe')) throw new DomainError('BANK_FEED_STRIPE_DISABLED', 404, 'Nguồn giao dịch Stripe chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const provider = hosted.bank_stripe as ReturnType<typeof stripeBankFeed>;
+          const probeSecret = JSON.stringify({ apiToken: input.apiToken });
+          let stripeAccountId: string;
+          try {
+            stripeAccountId = await provider.accountId(probeSecret);
+          } catch (error) {
+            throw globalBankFeedConnectError('Stripe', error);
+          }
+          const secret = JSON.stringify({ apiToken: input.apiToken, accountId: stripeAccountId });
+          try {
+            await (provider.check ? provider.check(secret) : provider.accounts(secret));
+          } catch (error) {
+            throw globalBankFeedConnectError('Stripe', error);
+          }
+          const stripeMode = input.apiToken.startsWith('rk_live_') ? 'live' : 'test';
+          // Key the connection by the Stripe account id (and live/test mode) rather than key hash (#12927).
+          const externalAccountId = `stripe-${stripeMode}-${stripeAccountId}`;
+          const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
+          const command: ChannelConnectInput = {
+            provider: provider.id,
+            externalAccountId,
+            displayName: input.displayName ?? 'Stripe',
+            scopes: [],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
+      // Starts a strictly read-only Plaid Link session with one-time CSRF state bound to org + user (Wave 26-2, #12947).
+      plaidLinkStart: os.bankFeeds.plaidLinkStart.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối Plaid');
+          }
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_plaid')) throw new DomainError('BANK_FEED_PLAID_DISABLED', 404, 'Nguồn giao dịch Plaid chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const provider = hosted.bank_plaid as ReturnType<typeof plaidBankFeed>;
+          const attempt = newOAuthAttempt(false);
+          const begun = await runtime.execute<{ attemptId: string; expiresAt: string }>(
+            'kernel.channel.oauth_begin',
+            { provider: 'bank_plaid', stateHash: attempt.stateHash, codeVerifier: null },
+            { actor, orgId },
+          );
+          const created = await provider
+            .createLinkToken({
+              clientUserId: orgId,
+              clientName: 'Ludy',
+              countryCodes: input.countryCodes,
+              ...(input.clientId && input.secret ? { clientId: input.clientId, secret: input.secret } : {}),
+            })
+            .catch((error: unknown) => {
+              throw globalBankFeedConnectError('Plaid', error);
+            });
+          return { linkToken: created.linkToken, state: attempt.state, expiresAt: begun.expiresAt };
+        }),
+      ),
+      // Completes a read-only Plaid Link session: consumes one-time CSRF state, exchanges public_token, and seals access_token.
+      plaidLinkComplete: os.bankFeeds.plaidLinkComplete.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối Plaid');
+          }
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_plaid')) throw new DomainError('BANK_FEED_PLAID_DISABLED', 404, 'Nguồn giao dịch Plaid chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          // Consume CSRF state BEFORE exchanging public_token so every state works at most once.
+          await runtime.execute<{ codeVerifier: string | null }>(
+            'kernel.channel.oauth_consume',
+            { provider: 'bank_plaid', stateHash: oauthStateHash(input.state) },
+            { actor, orgId },
+          );
+          const provider = hosted.bank_plaid as ReturnType<typeof plaidBankFeed>;
+          const exchanged = await provider
+            .exchangePublicToken({
+              publicToken: input.publicToken,
+              ...(input.clientId && input.secret ? { clientId: input.clientId, secret: input.secret } : {}),
+            })
+            .catch((error: unknown) => {
+              throw globalBankFeedConnectError('Plaid', error);
+            });
+          const secret = JSON.stringify({
+            accessToken: exchanged.accessToken,
+            ...(input.clientId && input.secret ? { clientId: input.clientId, secret: input.secret } : {}),
+          });
+          const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId: exchanged.itemId });
+          const command: ChannelConnectInput = {
+            provider: provider.id,
+            externalAccountId: exchanged.itemId,
+            displayName: input.displayName ?? 'Plaid',
+            scopes: ['transactions'],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
+      // Lists UK/EU Open Banking institutions available via GoCardless Bank Account Data.
+      gocardlessInstitutions: os.bankFeeds.gocardlessInstitutions.handler(({ context, input }) =>
+        inFinance(context, async (orgId) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_gocardless')) throw new DomainError('BANK_FEED_GOCARDLESS_DISABLED', 404, 'Nguồn giao dịch GoCardless chưa được bật trên máy chủ này');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const provider = hosted.bank_gocardless as ReturnType<typeof gocardlessBankFeed>;
+          return provider
+            .listInstitutions(
+              input.country,
+              input.secretId && input.secretKey ? { secretId: input.secretId, secretKey: input.secretKey } : undefined,
+            )
+            .catch((error: unknown) => {
+              throw globalBankFeedConnectError('GoCardless', error);
+            });
+        }),
+      ),
+      // Starts a read-only GoCardless Bank Account Data OAuth requisition bound to a one-time CSRF state nonce.
+      gocardlessStart: os.bankFeeds.gocardlessStart.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối GoCardless');
+          }
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_gocardless')) throw new DomainError('BANK_FEED_GOCARDLESS_DISABLED', 404, 'Nguồn giao dịch GoCardless chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const provider = hosted.bank_gocardless as ReturnType<typeof gocardlessBankFeed>;
+          const attempt = newOAuthAttempt(false);
+          const publicOrigin = (channels.publicUrl ?? '').replace(/\/+$/, '');
+          if (!publicOrigin) throw new DomainError('BANK_FEED_CONFIG', 503, 'Chưa cấu hình địa chỉ công khai (APP_URL) để hoàn tất OAuth GoCardless');
+          const redirectUri = `${publicOrigin}/bank-feed/oauth/bank_gocardless/callback?state=${encodeURIComponent(attempt.state)}`;
+          const created = await provider
+            .createRequisition({
+              redirectUri,
+              institutionId: input.institutionId,
+              reference: attempt.state,
+              ...(input.secretId && input.secretKey ? { secretId: input.secretId, secretKey: input.secretKey } : {}),
+            })
+            .catch((error: unknown) => {
+              throw globalBankFeedConnectError('GoCardless', error);
+            });
+          // Store server-bound requisitionId alongside CSRF stateHash so completion never trusts a client-supplied id.
+          const begun = await runtime.execute<{ attemptId: string; expiresAt: string }>(
+            'kernel.channel.oauth_begin',
+            { provider: 'bank_gocardless', stateHash: attempt.stateHash, codeVerifier: encodeGocardlessVerifier(created.requisitionId) },
+            { actor, orgId },
+          );
+          return { authorizeUrl: created.link, state: attempt.state, requisitionId: created.requisitionId, expiresAt: begun.expiresAt };
+        }),
+      ),
+      // Completes a GoCardless Bank Account Data OAuth callback: consumes CSRF state, verifies linked status, and seals requisition.
+      gocardlessComplete: os.bankFeeds.gocardlessComplete.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được nguồn giao dịch ngân hàng');
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối GoCardless');
+          }
+          const hosted = channels?.bankFeedHosted;
+          if (!channels || !hosted || !Object.hasOwn(hosted, 'bank_gocardless')) throw new DomainError('BANK_FEED_GOCARDLESS_DISABLED', 404, 'Nguồn giao dịch GoCardless chưa được bật trên máy chủ này');
+          if (channels.broker.id === 'none') throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          const own = globalBankConnectsPerOrg.take(orgId);
+          const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
+          if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
+          const consumed = await runtime.execute<{ codeVerifier: string | null }>(
+            'kernel.channel.oauth_consume',
+            { provider: 'bank_gocardless', stateHash: oauthStateHash(input.state) },
+            { actor, orgId },
+          );
+          const requisitionId = decodeGocardlessVerifier(consumed.codeVerifier);
+          if (!requisitionId) {
+            throw new DomainError('OAUTH_STATE_INVALID', 400, 'Lượt kết nối GoCardless không hợp lệ hoặc đã hết hạn, hãy bắt đầu lại');
+          }
+          const provider = hosted.bank_gocardless as ReturnType<typeof gocardlessBankFeed>;
+          const reqStatus = await provider
+            .getRequisition(
+              requisitionId,
+              input.secretId && input.secretKey ? { secretId: input.secretId, secretKey: input.secretKey } : undefined,
+            )
+            .catch((error: unknown) => {
+              throw globalBankFeedConnectError('GoCardless', error);
+            });
+          if (reqStatus.reference !== input.state) {
+            throw new DomainError('OAUTH_STATE_INVALID', 400, 'Mã xác thực kết nối GoCardless không khớp, hãy bắt đầu lại');
+          }
+          if (reqStatus.status !== 'LN' || reqStatus.accounts.length === 0) {
+            throw new DomainError('BANK_FEED_GOCARDLESS_NOT_LINKED', 422, 'Ngân hàng chưa hoàn tất cấp quyền đọc giao dịch trên GoCardless; hãy thử lại');
+          }
+          const secret = JSON.stringify({
+            requisitionId,
+            ...(input.secretId && input.secretKey ? { secretId: input.secretId, secretKey: input.secretKey } : {}),
+          });
+          const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId: requisitionId });
+          const command: ChannelConnectInput = {
+            provider: provider.id,
+            externalAccountId: requisitionId,
+            displayName: input.displayName ?? 'GoCardless',
+            scopes: ['ais'],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
         }),
       ),
       // The webhook hook key (#4203): no idempotency key, so a replay never hands the secret out again; the answer is the key, shown once.
@@ -17832,6 +18828,73 @@ export function createRpcHandler(
           projectsCommand('projects.punch_handover.apply_proposal'),
         ),
       },
+      equipmentAssets: {
+        list: os.projects.equipmentAssets.list.handler(
+          projectsQuery('projects.equipment_asset.list'),
+        ),
+        get: os.projects.equipmentAssets.get.handler(projectsQuery('projects.equipment_asset.get')),
+        create: os.projects.equipmentAssets.create.handler(
+          projectsCommand('projects.equipment_asset.create'),
+        ),
+        update: os.projects.equipmentAssets.update.handler(
+          projectsCommand('projects.equipment_asset.update'),
+        ),
+        delete: os.projects.equipmentAssets.delete.handler(
+          projectsCommand('projects.equipment_asset.delete'),
+        ),
+      },
+      equipmentCheckouts: {
+        list: os.projects.equipmentCheckouts.list.handler(
+          projectsQuery('projects.equipment_checkout.list'),
+        ),
+        get: os.projects.equipmentCheckouts.get.handler(
+          projectsQuery('projects.equipment_checkout.get'),
+        ),
+        summary: os.projects.equipmentCheckouts.summary.handler(
+          projectsQuery('projects.equipment_checkout.summary'),
+        ),
+        create: os.projects.equipmentCheckouts.create.handler(
+          projectsCommand('projects.equipment_checkout.create'),
+        ),
+        update: os.projects.equipmentCheckouts.update.handler(
+          projectsCommand('projects.equipment_checkout.update'),
+        ),
+        returnCheckout: os.projects.equipmentCheckouts.returnCheckout.handler(
+          projectsCommand('projects.equipment_checkout.return'),
+        ),
+        cancel: os.projects.equipmentCheckouts.cancel.handler(
+          projectsCommand('projects.equipment_checkout.cancel'),
+        ),
+        deletePhoto: os.projects.equipmentCheckouts.deletePhoto.handler(
+          projectsCommand('projects.equipment_photo.delete'),
+        ),
+      },
+      equipmentAdvisor: {
+        analyze: os.projects.equipmentAdvisor.analyze.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectEquipmentAdvisorSource>(
+              'projects.equipment_advisor.source',
+              {
+                projectId: input.projectId,
+                ...(input.checkoutId ? { checkoutId: input.checkoutId } : {}),
+                ...(input.assetId ? { assetId: input.assetId } : {}),
+                ...(input.locale ? { locale: input.locale } : {}),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectEquipmentAdvisor(
+              projectEquipmentAdvisorCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+        applyProposal: os.projects.equipmentAdvisor.applyProposal.handler(
+          projectsCommand('projects.equipment_advisor.apply_proposal'),
+        ),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
@@ -19113,6 +20176,9 @@ export function createRpcHandler(
       obligation: {
         get: os.sign.obligation.get.handler(signQuery('sign.obligation.get')),
         renewals_list: os.sign.obligation.renewals_list.handler(signQuery('sign.obligation.renewals_list')),
+        pending_proposals: {
+          list: os.sign.obligation.pending_proposals.list.handler(signQuery('sign.obligation.pending_proposals.list')),
+        },
         renewal_brief: os.sign.obligation.renewal_brief.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             getSignRenewalBrief({
@@ -19135,12 +20201,14 @@ export function createRpcHandler(
               actor,
               envelopeId: input.envelopeId,
               ...(input.pages ? { pages: input.pages } : {}),
+              ...(input.visionPages ? { visionPages: input.visionPages } : {}),
               meter: 'runtime',
               ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
             }),
           ),
         ),
         upsert: os.sign.obligation.upsert.handler(signCommand('sign.obligation.upsert')),
+        batch_confirm: os.sign.obligation.batch_confirm.handler(signCommand('sign.obligation.batch_confirm')),
         dismiss_proposal: os.sign.obligation.dismiss_proposal.handler(signCommand('sign.obligation.dismiss_proposal')),
         complete_item: os.sign.obligation.complete_item.handler(signCommand('sign.obligation.complete_item')),
       },
@@ -19940,6 +21008,137 @@ export function createRpcHandler(
               titleOverride: input.titleOverride,
               idempotencyKey: input.idempotencyKey,
             });
+          }),
+        ),
+      },
+      counterparty: {
+        lookup_mst: os.sign.counterparty.lookup_mst.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            const adapter = getPartyTaxLookupAdapter(runtime);
+            const provider = adapter?.provider ?? offTaxLookupProvider;
+            const limiter = adapter?.limiter ?? defaultTaxLookupLimiter;
+
+            // 1. Short read tx: enforces org_app_on('sign'), PDPL 12-digit CCCD guard,
+            // first-party crm.party + confirmed ludy_sign history, and fresh tax_lookup_cache.
+            const local = await runtime.query<SignCounterpartyMstLookupResult>(
+              'sign.counterparty.lookup_mst',
+              { taxCode: input.taxCode, deploymentExternalEnabled: provider.id !== 'off' },
+              { actor, orgId },
+            );
+
+            if (
+              local.found ||
+              local.source === 'tax_cache' ||
+              !local.externalLookupAvailable ||
+              local.externalLookupNote !== null
+            ) {
+              return local;
+            }
+
+            // 2. External HTTPS lookup outside any PostgreSQL transaction.
+            const backoff = limiter.isBackedOff();
+            if (backoff.backedOff) {
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: 'unavailable',
+              };
+            }
+
+            const acquired = limiter.tryAcquire(orgId, actor.userId);
+            if (!acquired.ok) {
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: acquired.scope === 'backoff' ? 'unavailable' : 'rate_limited',
+              };
+            }
+
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), TAX_LOOKUP_TIMEOUT_MS);
+            let answer: TaxLookupResult;
+            try {
+              answer = await provider.lookup(local.normalizedTaxCode, controller.signal);
+            } catch (error) {
+              if (error instanceof DomainError) throw error;
+              if (error instanceof TaxLookupUpstreamError && error.kind === 'rate_limited') {
+                limiter.triggerBackoff(
+                  error.retryAfterSeconds !== undefined ? error.retryAfterSeconds * 1000 : undefined,
+                );
+              }
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: 'unavailable',
+              };
+            } finally {
+              clearTimeout(timer);
+            }
+
+            const household = isHouseholdTaxLookupResult(answer);
+            const orgPercent = Math.round((acquired.orgDailyCount / acquired.orgDailyLimit) * 100);
+            const effectivePercent = Math.max(orgPercent, answer.quotaUsedPercent ?? 0);
+            const quotaWarning = effectivePercent >= TAX_LOOKUP_QUOTA_WARN_PERCENT;
+            if (quotaWarning && limiter.shouldEmitQuotaWarning(orgId)) {
+              adapter?.onQuotaWarning?.({ orgId, provider: provider.id, usedPercent: effectivePercent });
+            }
+
+            // 3. Short write + metadata-only audit tx via kernel.party.tax_lookup.
+            const recorded = await runtime.execute<PartyTaxLookupResult>(
+              'kernel.party.tax_lookup',
+              {
+                mode: 'miss',
+                taxCode: local.normalizedTaxCode,
+                provider: provider.id,
+                found: answer.found,
+                name: answer.name,
+                address: answer.address,
+                statusText: answer.statusText,
+                source: answer.source,
+                household,
+                quotaWarning,
+              },
+              { actor, orgId },
+            );
+
+            if (recorded.household) {
+              return {
+                ...local,
+                found: false,
+                source: 'none',
+                externalLookupAttempted: true,
+                externalLookupNote: 'household_skipped',
+              };
+            }
+
+            const fetchedAt = new Date().toISOString();
+            if (!recorded.found || !recorded.name) {
+              return {
+                ...local,
+                found: false,
+                source: 'tax_registry',
+                externalLookupAttempted: true,
+                externalLookupNote: null,
+                fetchedAt,
+              };
+            }
+
+            const classified = classifyVietnamTaxStatus(recorded.statusText);
+            return {
+              found: true,
+              normalizedTaxCode: local.normalizedTaxCode,
+              codeKind: local.codeKind,
+              source: 'tax_registry',
+              legalName: recorded.name,
+              address: recorded.address,
+              taxStatus: classified.taxStatus,
+              taxStatusText: recorded.statusText,
+              inactiveWarning: classified.inactiveWarning,
+              externalLookupAvailable: true,
+              externalLookupAttempted: true,
+              externalLookupNote: null,
+              fetchedAt,
+            };
           }),
         ),
       },

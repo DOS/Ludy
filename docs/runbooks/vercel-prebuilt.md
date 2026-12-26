@@ -70,9 +70,9 @@ Use a dedicated, long-lived, team-scoped Vercel Access Token for CI. Because cre
 
 ### Token expiry log
 
-| Environment(s) | Token name | Scope | Created (UTC) | Expires (UTC) | Renew by (UTC) | Notes |
+| Environment(s) | Token name | Scope | Rotated / Created (UTC) | Expires (UTC) | Renew by (UTC) | Notes |
 |---|---|---|---|---|---|---|
-| `vercel-beta`, `vercel-production` | _Pending owner-approved swap (#12650)_ | Team-scoped | _TBD_ | _TBD_ | _TBD (30 days before expiry)_ | Fill in after replacing CLI OAuth token with 1-year team-scoped Access Token |
+| `vercel-production`, `vercel-beta` | `ludy-ci-prebuilt-2026-12` (Classic Personal Access Token) | `MetaDOS` | `2026-12-25` | `2027-12-25` | `2027-12-11` (calendar reminder 14 days prior) | Rotated under [#12650](https://github.com/DOS/Ludy/issues/12650). Verified green: `deploy-vercel-prebuilt.yml` on `dev` (`#51740334007`), `main` (`#51783176065`), `release` (`#51786756275`), and `deploy.yml` pre-flight check passed on `v0.3.98` and `v0.3.99`. |
 
 ## Roll back
 

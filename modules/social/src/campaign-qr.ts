@@ -240,6 +240,7 @@ interface RawCampaignQrRow {
   target_kind: SocialCampaignQrTargetKind;
   target_slug: string;
   utm_campaign: string;
+  affiliate_code: string | null;
   headline: string;
   cta_text: string;
   status: SocialCampaignQrStatus;
@@ -268,6 +269,7 @@ function toSummary(
     targetPath: targetPathOf(row.target_kind, row.target_slug, orgSlug, isBioFeedback),
     publicPath: `/q/${row.code}`,
     utmCampaign: row.utm_campaign,
+    affiliateCode: row.affiliate_code ?? null,
     headline: row.headline,
     ctaText: row.cta_text,
     status: row.status,
@@ -434,6 +436,7 @@ export const campaignQrList = defineQuery({
         'target_kind',
         'target_slug',
         'utm_campaign',
+        'affiliate_code',
         'headline',
         'cta_text',
         'status',
@@ -543,6 +546,7 @@ export const campaignQrGet = defineQuery({
         'target_kind',
         'target_slug',
         'utm_campaign',
+        'affiliate_code',
         'headline',
         'cta_text',
         'status',
@@ -596,6 +600,11 @@ export const campaignQrCreate = defineCommand({
   access: EDITORS,
   handler: async (ctx, input): Promise<{ item: CampaignQrSummary }> => {
     const userId = userOf(ctx.actor);
+    if (input.affiliateCode !== undefined && input.affiliateCode !== null) {
+      if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới được gắn mã CTV vào mã QR chiến dịch');
+      }
+    }
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_social.campaign_qr:${ctx.orgId}`}, 0))`.execute(ctx.trx);
 
     const activeRes = await ctx.trx
@@ -642,6 +651,7 @@ export const campaignQrCreate = defineCommand({
           target_kind: input.targetKind,
           target_slug: input.targetSlug,
           utm_campaign: utmCampaign,
+          affiliate_code: input.affiliateCode ?? null,
           headline,
           cta_text: ctaText,
           status: 'active',
@@ -660,6 +670,7 @@ export const campaignQrCreate = defineCommand({
           'target_kind',
           'target_slug',
           'utm_campaign',
+          'affiliate_code',
           'headline',
           'cta_text',
           'status',
@@ -709,6 +720,7 @@ export const campaignQrUpdate = defineCommand({
         'target_kind',
         'target_slug',
         'utm_campaign',
+        'affiliate_code',
         'headline',
         'cta_text',
         'status',
@@ -718,10 +730,40 @@ export const campaignQrUpdate = defineCommand({
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
+      .forUpdate()
       .executeTakeFirst();
 
     if (!existing) {
       throw new DomainError('CAMPAIGN_QR_NOT_FOUND', 404, 'Không tìm thấy mã QR chiến dịch này');
+    }
+
+    const nextAffiliateCode = input.affiliateCode !== undefined ? input.affiliateCode : existing.affiliate_code;
+    if (nextAffiliateCode !== existing.affiliate_code) {
+      if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới được thay đổi mã CTV gắn trên mã QR chiến dịch');
+      }
+      if (ctx.installed('crm')) {
+        let linkedPartner: { code: string } | null = null;
+        try {
+          const res = await ctx.query<{ code: string } | null>('crm.affiliate.partner_by_qr', {
+            campaignQrCode: existing.code,
+          });
+          if (res.status === 'ok') {
+            linkedPartner = res.value;
+          }
+        } catch (error: unknown) {
+          if (!(error instanceof DomainError && (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED'))) {
+            throw error;
+          }
+        }
+        if (linkedPartner && linkedPartner.code !== nextAffiliateCode) {
+          throw new DomainError(
+            'CAMPAIGN_QR_AFFILIATE_MISMATCH',
+            409,
+            `Mã QR này đang gắn với cộng tác viên ${linkedPartner.code}; hãy gỡ liên kết QR trên hồ sơ CTV trước khi đổi mã`,
+          );
+        }
+      }
     }
 
     const nextTargetKind = input.targetKind ?? existing.target_kind;
@@ -739,6 +781,7 @@ export const campaignQrUpdate = defineCommand({
         target_kind: nextTargetKind,
         target_slug: nextTargetSlug,
         utm_campaign: input.utmCampaign ?? existing.utm_campaign,
+        affiliate_code: input.affiliateCode !== undefined ? input.affiliateCode : existing.affiliate_code,
         headline: input.headline !== undefined ? input.headline.trim() : existing.headline,
         cta_text: input.ctaText !== undefined ? input.ctaText.trim() : existing.cta_text,
         updated_by: userId,
@@ -754,6 +797,7 @@ export const campaignQrUpdate = defineCommand({
         'target_kind',
         'target_slug',
         'utm_campaign',
+        'affiliate_code',
         'headline',
         'cta_text',
         'status',
@@ -803,6 +847,7 @@ export const campaignQrArchive = defineCommand({
         'target_kind',
         'target_slug',
         'utm_campaign',
+        'affiliate_code',
         'headline',
         'cta_text',
         'status',
@@ -855,6 +900,7 @@ export const campaignQrArchive = defineCommand({
         'target_kind',
         'target_slug',
         'utm_campaign',
+        'affiliate_code',
         'headline',
         'cta_text',
         'status',
@@ -994,11 +1040,36 @@ export const campaignQrAiStatus = defineQuery({
   },
 });
 
+export const campaignQrGetByCode = defineQuery({
+  name: 'social.campaign_qr.get_by_code',
+  input: z.strictObject({ code: z.string().trim().min(1).max(32) }),
+  access: ALL,
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{ id: string; code: string; affiliateCode: string | null; status: string } | null> => {
+    const row = await ctx.trx
+      .selectFrom('ludy_social.campaign_qr')
+      .select(['id', 'code', 'affiliate_code', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('code', '=', input.code)
+      .executeTakeFirst();
+    if (!row) return null;
+    return {
+      id: row.id,
+      code: row.code,
+      affiliateCode: row.affiliate_code,
+      status: row.status,
+    };
+  },
+});
+
 export const campaignQrCommands = [campaignQrCreate, campaignQrUpdate, campaignQrArchive];
 export const campaignQrQueries = [
   campaignQrTargets,
   campaignQrList,
   campaignQrGet,
+  campaignQrGetByCode,
   campaignQrAttributionSummary,
   campaignQrAiStatus,
 ];

@@ -768,11 +768,14 @@ export type SignDirectFieldValues = z.infer<typeof zSignDirectFieldValues>;
 export const SIGN_DIRECT_INTAKE_FIELD_TYPES = [
   'text',
   'tax_code',
+  'cccd',
   'email',
   'phone',
   'address',
   'number',
   'date',
+  'dropdown',
+  'checkbox',
 ] as const;
 export type SignDirectIntakeFieldType = (typeof SIGN_DIRECT_INTAKE_FIELD_TYPES)[number];
 export const zSignDirectIntakeFieldType = z.enum(SIGN_DIRECT_INTAKE_FIELD_TYPES);
@@ -780,6 +783,10 @@ export const zSignDirectIntakeFieldType = z.enum(SIGN_DIRECT_INTAKE_FIELD_TYPES)
 export const SIGN_DIRECT_INTAKE_MAX_FIELDS = 30;
 export const SIGN_DIRECT_INTAKE_MAX_LENGTH = 500;
 export const SIGN_DIRECT_INTAKE_DEFAULT_MAX_LENGTH = 200;
+export const SIGN_DIRECT_INTAKE_MAX_SECTION_LENGTH = 80;
+export const SIGN_DIRECT_INTAKE_MAX_OPTIONS = 20;
+export const SIGN_DIRECT_INTAKE_MAX_OPTION_LENGTH = 100;
+export const SIGN_DIRECT_INTAKE_MAX_SHOW_WHEN_LENGTH = 120;
 
 const SIGN_DIRECT_INTAKE_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const SIGN_DIRECT_INTAKE_RESERVED_KEYS = new Set(['__proto__', `${'construc'}tor`, 'prototype']);
@@ -798,6 +805,21 @@ export const zSignDirectIntakeFieldKey = z
   .regex(SIGN_DIRECT_INTAKE_KEY_PATTERN, 'Intake field key must start with a letter and use letters, digits, or _')
   .refine((k) => !SIGN_DIRECT_INTAKE_RESERVED_KEYS.has(k.toLowerCase()), 'Reserved intake field key');
 
+export type SignDirectIntakeShowWhen = {
+  key: string;
+  equals: string;
+};
+
+export const zSignDirectIntakeShowWhen: z.ZodType<SignDirectIntakeShowWhen, SignDirectIntakeShowWhen> = z.strictObject({
+  key: zSignDirectIntakeFieldKey,
+  equals: z
+    .string()
+    .trim()
+    .min(1)
+    .max(SIGN_DIRECT_INTAKE_MAX_SHOW_WHEN_LENGTH)
+    .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed'),
+});
+
 export type ZSignDirectIntakeFieldShape = {
   key: string;
   label: string;
@@ -805,26 +827,77 @@ export type ZSignDirectIntakeFieldShape = {
   required: boolean;
   maxLength?: number | null | undefined;
   placeholder?: string | null | undefined;
+  section?: string | null | undefined;
+  options?: string[] | null | undefined;
+  showWhen?: SignDirectIntakeShowWhen | null | undefined;
 };
 
-export const zSignDirectIntakeField: z.ZodType<ZSignDirectIntakeFieldShape, ZSignDirectIntakeFieldShape> = z.strictObject({
-  key: zSignDirectIntakeFieldKey,
-  label: z
-    .string()
-    .trim()
-    .min(1)
-    .max(120)
-    .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed'),
-  type: zSignDirectIntakeFieldType,
-  required: z.boolean(),
-  maxLength: z.number().int().min(1).max(SIGN_DIRECT_INTAKE_MAX_LENGTH).nullable().optional(),
-  placeholder: z
-    .string()
-    .max(120)
-    .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed')
-    .nullable()
-    .optional(),
-});
+export const zSignDirectIntakeField: z.ZodType<ZSignDirectIntakeFieldShape, ZSignDirectIntakeFieldShape> = z
+  .strictObject({
+    key: zSignDirectIntakeFieldKey,
+    label: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed'),
+    type: zSignDirectIntakeFieldType,
+    required: z.boolean(),
+    maxLength: z.number().int().min(1).max(SIGN_DIRECT_INTAKE_MAX_LENGTH).nullable().optional(),
+    placeholder: z
+      .string()
+      .max(120)
+      .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed')
+      .nullable()
+      .optional(),
+    section: z
+      .string()
+      .trim()
+      .min(1)
+      .max(SIGN_DIRECT_INTAKE_MAX_SECTION_LENGTH)
+      .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed')
+      .nullable()
+      .optional(),
+    options: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(SIGN_DIRECT_INTAKE_MAX_OPTION_LENGTH)
+          .refine((v) => !hasIntakeControlChar(v), 'Control characters are not allowed'),
+      )
+      .min(1)
+      .max(SIGN_DIRECT_INTAKE_MAX_OPTIONS)
+      .refine((opts) => new Set(opts).size === opts.length, 'Dropdown options must be unique')
+      .nullable()
+      .optional(),
+    showWhen: zSignDirectIntakeShowWhen.nullable().optional(),
+  })
+  .superRefine((field, ctx) => {
+    if (field.type === 'dropdown') {
+      if (!field.options || field.options.length === 0) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['options'],
+          message: 'Dropdown intake fields require at least one option',
+        });
+      }
+    } else if (field.options !== undefined && field.options !== null) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['options'],
+        message: 'Options are only allowed for dropdown intake fields',
+      });
+    }
+    if (field.showWhen && field.showWhen.key === field.key) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['showWhen', 'key'],
+        message: 'showWhen cannot reference the same field key',
+      });
+    }
+  });
 
 export type SignDirectIntakeField = z.infer<typeof zSignDirectIntakeField>;
 
@@ -832,14 +905,41 @@ export const zSignDirectIntakeSchema = z
   .array(zSignDirectIntakeField)
   .min(1)
   .max(SIGN_DIRECT_INTAKE_MAX_FIELDS)
-  .refine((items) => {
+  .superRefine((items, ctx) => {
     const seen = new Set<string>();
+    const conditionalKeys = new Set<string>();
     for (const item of items) {
-      if (seen.has(item.key)) return false;
+      if (seen.has(item.key)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Intake field keys must be unique',
+        });
+        return;
+      }
       seen.add(item.key);
+      if (item.showWhen) {
+        conditionalKeys.add(item.key);
+      }
     }
-    return true;
-  }, 'Intake field keys must be unique');
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item?.showWhen) {
+        if (!seen.has(item.showWhen.key)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [i, 'showWhen', 'key'],
+            message: 'showWhen must reference an existing intake field key',
+          });
+        } else if (conditionalKeys.has(item.showWhen.key)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [i, 'showWhen', 'key'],
+            message: 'showWhen must reference an unconditional intake field',
+          });
+        }
+      }
+    }
+  });
 
 export const zSignDirectIntakeValues = z
   .record(
@@ -4466,6 +4566,7 @@ export const zSignObligationItemStatus = z.enum(SIGN_OBLIGATION_ITEM_STATUSES);
 
 export const SIGN_OBLIGATION_CITATION_FIELDS = [
   'counterpartyName',
+  'counterpartyTaxCode',
   'effectiveDate',
   'expiryDate',
   'renewalNoticeDays',
@@ -4473,6 +4574,11 @@ export const SIGN_OBLIGATION_CITATION_FIELDS = [
   'contractValue',
 ] as const;
 export const zSignObligationCitationField = z.enum(SIGN_OBLIGATION_CITATION_FIELDS);
+
+export const SIGN_OBLIGATION_BATCH_CONFIRM_MAX = 20;
+export const zSignObligationTaxCode = z
+  .string()
+  .regex(/^\d{10}(\d{3})?$/, 'Counterparty tax code (MST) must be 10 or 13 digits');
 
 export const SIGN_OBLIGATION_AI_OUTCOMES = [
   'used',
@@ -4568,6 +4674,7 @@ export const zSignProposedObligationItem: z.ZodType<ZSignProposedObligationItemS
 
 export type SignObligationProposalContract = {
   counterpartyName: string | null;
+  counterpartyTaxCode?: string | null | undefined;
   effectiveDate: string | null;
   expiryDate: string | null;
   renewalNoticeDays: number | null;
@@ -4592,6 +4699,7 @@ export const zSignObligationProposal: z.ZodType<
   SignObligationProposalContract
 > = z.strictObject({
   counterpartyName: z.string().nullable(),
+  counterpartyTaxCode: zSignObligationTaxCode.nullable().optional(),
   effectiveDate: zSignObligationDate.nullable(),
   expiryDate: zSignObligationDate.nullable(),
   renewalNoticeDays: z.number().int().min(0).max(365).nullable(),
@@ -4610,6 +4718,7 @@ export type SignEnvelopeObligationRecordContract = {
   envelopeId: string;
   status: (typeof SIGN_OBLIGATION_STATUSES)[number];
   counterpartyName: string | null;
+  counterpartyTaxCode?: string | null | undefined;
   effectiveDate: string | null;
   expiryDate: string | null;
   renewalNoticeDays: number | null;
@@ -4637,6 +4746,7 @@ export const zSignEnvelopeObligationRecord: z.ZodType<
   envelopeId: zId,
   status: zSignObligationStatus,
   counterpartyName: z.string().nullable(),
+  counterpartyTaxCode: zSignObligationTaxCode.nullable().optional(),
   effectiveDate: zSignObligationDate.nullable(),
   expiryDate: zSignObligationDate.nullable(),
   renewalNoticeDays: z.number().int().min(0).max(365).nullable(),
@@ -4823,12 +4933,37 @@ export const zSignRenewalBriefResult: z.ZodType<SignRenewalBriefResult, SignRene
     language: z.enum(['vi', 'en']),
   });
 
+export const SIGN_OBLIGATION_VISION_MAX_PAGES = 3;
+export const SIGN_OBLIGATION_VISION_MAX_DIM_PX = 1280;
+export const SIGN_OBLIGATION_VISION_MAX_IMAGE_BYTES = 350 * 1024;
+export const SIGN_OBLIGATION_VISION_MAX_BASE64_CHARS = 480_000;
+
+export interface SignObligationVisionPageInput {
+  page: number;
+  mediaType: 'image/png' | 'image/jpeg';
+  dataBase64: string;
+  widthPx: number;
+  heightPx: number;
+}
+
+export const zSignObligationVisionPage: z.ZodType<
+  SignObligationVisionPageInput,
+  SignObligationVisionPageInput
+> = z.strictObject({
+  page: z.number().int().min(1).max(SIGN_MAX_PAGES),
+  mediaType: z.enum(['image/png', 'image/jpeg']),
+  dataBase64: z.string().min(16).max(SIGN_OBLIGATION_VISION_MAX_BASE64_CHARS),
+  widthPx: z.number().int().min(1).max(SIGN_OBLIGATION_VISION_MAX_DIM_PX),
+  heightPx: z.number().int().min(1).max(SIGN_OBLIGATION_VISION_MAX_DIM_PX),
+});
+
 export const zSignObligationExtractInput = z.strictObject({
   envelopeId: zId,
   pages: z
     .array(z.strictObject({ page: z.number().int().min(1).max(SIGN_MAX_PAGES), text: z.string().max(250_000) }))
     .max(SIGN_MAX_PAGES)
     .optional(),
+  visionPages: z.array(zSignObligationVisionPage).max(SIGN_OBLIGATION_VISION_MAX_PAGES).optional(),
 });
 
 export type ZSignObligationExtractResultShape = {
@@ -4866,6 +5001,7 @@ export const zSignObligationItemInput = z.strictObject({
 export const zSignObligationUpsertInput = z.strictObject({
   envelopeId: zId,
   counterpartyName: z.string().trim().min(1).max(300).nullable().optional(),
+  counterpartyTaxCode: z.string().trim().max(32).nullable().optional(),
   effectiveDate: zSignObligationDate.nullable().optional(),
   expiryDate: zSignObligationDate.nullable().optional(),
   renewalNoticeDays: z.number().int().min(0).max(365).nullable().optional(),
@@ -4874,6 +5010,72 @@ export const zSignObligationUpsertInput = z.strictObject({
   currency: zSignCurrencyCode.default('VND'),
   obligations: z.array(zSignObligationItemInput).max(50).default([]),
   idempotencyKey: zId.optional(),
+});
+
+export const zSignObligationBatchConfirmItem = z.strictObject({
+  envelopeId: zId,
+  counterpartyName: z.string().trim().min(1).max(300).nullable().optional(),
+  counterpartyTaxCode: z.string().trim().max(32).nullable().optional(),
+  effectiveDate: zSignObligationDate.nullable().optional(),
+  expiryDate: zSignObligationDate.nullable().optional(),
+  renewalNoticeDays: z.number().int().min(0).max(365).nullable().optional(),
+  autoRenew: z.boolean().default(false),
+  contractValue: z.string().trim().max(64).nullable().optional(),
+  currency: zSignCurrencyCode.default('VND'),
+  obligations: z.array(zSignObligationItemInput).max(50).default([]),
+});
+
+export const zSignObligationBatchConfirmInput = z.strictObject({
+  items: z.array(zSignObligationBatchConfirmItem).min(1).max(SIGN_OBLIGATION_BATCH_CONFIRM_MAX),
+  idempotencyKey: zId.optional(),
+});
+
+export type SignObligationBatchConfirmResult = {
+  confirmedCount: number;
+  obligations: SignEnvelopeObligationRecordContract[];
+};
+export const zSignObligationBatchConfirmResult: z.ZodType<
+  SignObligationBatchConfirmResult,
+  SignObligationBatchConfirmResult
+> = z.strictObject({
+  confirmedCount: z.number().int().min(0).max(SIGN_OBLIGATION_BATCH_CONFIRM_MAX),
+  obligations: z.array(zSignEnvelopeObligationRecord),
+});
+
+export type SignObligationPendingProposalsListInput = {
+  limit?: number | undefined;
+  sourceKind?: (typeof SIGN_SOURCE_KINDS)[number] | undefined;
+};
+export const zSignObligationPendingProposalsListInput: z.ZodType<
+  SignObligationPendingProposalsListInput,
+  SignObligationPendingProposalsListInput
+> = z.strictObject({
+  limit: z.number().int().min(1).max(100).optional(),
+  sourceKind: zSignSourceKind.optional(),
+});
+
+export type SignObligationPendingProposalItem = {
+  envelope: ZSignEnvelopeSummaryShape;
+  obligation: SignEnvelopeObligationRecordContract;
+};
+export const zSignObligationPendingProposalItem: z.ZodType<
+  SignObligationPendingProposalItem,
+  SignObligationPendingProposalItem
+> = z.strictObject({
+  envelope: zSignEnvelopeSummary,
+  obligation: zSignEnvelopeObligationRecord,
+});
+
+export type SignObligationPendingProposalsListResult = {
+  items: SignObligationPendingProposalItem[];
+  totalCount: number;
+};
+export const zSignObligationPendingProposalsListResult: z.ZodType<
+  SignObligationPendingProposalsListResult,
+  SignObligationPendingProposalsListResult
+> = z.strictObject({
+  items: z.array(zSignObligationPendingProposalItem),
+  totalCount: z.number().int().min(0),
 });
 
 export const zSignObligationDismissInput = z.strictObject({
@@ -5149,6 +5351,7 @@ export type SignVaultMatchItem = {
   completedAt: string | null;
   updatedAt: string;
   counterpartyName: string | null;
+  counterpartyTaxCode?: string | null | undefined;
   effectiveDate: string | null;
   expiryDate: string | null;
   renewalNoticeDays: number | null;
@@ -5167,6 +5370,7 @@ export const zSignVaultMatchItem: z.ZodType<SignVaultMatchItem, SignVaultMatchIt
   completedAt: z.string().nullable(),
   updatedAt: z.string(),
   counterpartyName: z.string().nullable(),
+  counterpartyTaxCode: zSignObligationTaxCode.nullable().optional(),
   effectiveDate: zSignObligationDate.nullable(),
   expiryDate: zSignObligationDate.nullable(),
   renewalNoticeDays: z.number().int().nullable(),
@@ -8599,6 +8803,8 @@ export type SignCounterpartyLineageNode = {
   currency: string | null;
   obligationStatus: string | null;
   sourceFileId: string | null;
+  signerEmails?: string[] | undefined;
+  signerRoleLabels?: string[] | undefined;
 };
 export const zSignCounterpartyLineageNode: z.ZodType<
   SignCounterpartyLineageNode,
@@ -8619,6 +8825,8 @@ export const zSignCounterpartyLineageNode: z.ZodType<
   currency: z.string().nullable(),
   obligationStatus: z.string().nullable(),
   sourceFileId: zId.nullable(),
+  signerEmails: z.array(z.string()).optional(),
+  signerRoleLabels: z.array(z.string()).optional(),
 });
 
 export type SignCounterpartyLatestTerms = {
@@ -9761,4 +9969,72 @@ export const zSignEnvelopeChangeRequestsSummarizeResult: z.ZodType<
   ai: z.enum(['used', 'off', 'budget', 'busy', 'failed', 'no_requests']),
   summaryText: z.string().nullable(),
   tainted: z.literal(true),
+});
+
+export const SIGN_COUNTERPARTY_MST_LOOKUP_SOURCES = [
+  'crm_party',
+  'sign_history',
+  'tax_cache',
+  'tax_registry',
+  'none',
+] as const;
+export type SignCounterpartyMstLookupSource = (typeof SIGN_COUNTERPARTY_MST_LOOKUP_SOURCES)[number];
+export const zSignCounterpartyMstLookupSource = z.enum(SIGN_COUNTERPARTY_MST_LOOKUP_SOURCES);
+
+export const SIGN_COUNTERPARTY_MST_TAX_STATUSES = ['active', 'inactive', 'unknown'] as const;
+export type SignCounterpartyMstTaxStatus = (typeof SIGN_COUNTERPARTY_MST_TAX_STATUSES)[number];
+export const zSignCounterpartyMstTaxStatus = z.enum(SIGN_COUNTERPARTY_MST_TAX_STATUSES);
+
+export const SIGN_COUNTERPARTY_MST_EXTERNAL_NOTES = [
+  'disabled',
+  'org_disabled',
+  'rate_limited',
+  'unavailable',
+  'household_skipped',
+] as const;
+export type SignCounterpartyMstExternalNote = (typeof SIGN_COUNTERPARTY_MST_EXTERNAL_NOTES)[number];
+export const zSignCounterpartyMstExternalNote = z.enum(SIGN_COUNTERPARTY_MST_EXTERNAL_NOTES);
+
+export type SignCounterpartyMstLookupInput = {
+  taxCode: string;
+};
+export const zSignCounterpartyMstLookupInput: z.ZodType<
+  SignCounterpartyMstLookupInput,
+  SignCounterpartyMstLookupInput
+> = z.strictObject({
+  taxCode: z.string().trim().min(1).max(40),
+});
+
+export type SignCounterpartyMstLookupResult = {
+  found: boolean;
+  normalizedTaxCode: string;
+  codeKind: 'enterprise_10' | 'branch_13';
+  source: SignCounterpartyMstLookupSource;
+  legalName: string | null;
+  address: string | null;
+  taxStatus: SignCounterpartyMstTaxStatus;
+  taxStatusText: string | null;
+  inactiveWarning: boolean;
+  externalLookupAvailable: boolean;
+  externalLookupAttempted: boolean;
+  externalLookupNote: SignCounterpartyMstExternalNote | null;
+  fetchedAt: string | null;
+};
+export const zSignCounterpartyMstLookupResult: z.ZodType<
+  SignCounterpartyMstLookupResult,
+  SignCounterpartyMstLookupResult
+> = z.strictObject({
+  found: z.boolean(),
+  normalizedTaxCode: z.string().min(10).max(14),
+  codeKind: z.enum(['enterprise_10', 'branch_13']),
+  source: zSignCounterpartyMstLookupSource,
+  legalName: z.string().nullable(),
+  address: z.string().nullable(),
+  taxStatus: zSignCounterpartyMstTaxStatus,
+  taxStatusText: z.string().nullable(),
+  inactiveWarning: z.boolean(),
+  externalLookupAvailable: z.boolean(),
+  externalLookupAttempted: z.boolean(),
+  externalLookupNote: zSignCounterpartyMstExternalNote.nullable(),
+  fetchedAt: z.string().nullable(),
 });

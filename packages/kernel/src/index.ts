@@ -118,6 +118,7 @@ export {
   COWORKER_EXTERNAL_GRANT_MODES,
   COWORKER_EXTERNAL_ID_MAX_LEN,
   COWORKER_THREAD_TITLE_MAX_LEN,
+  buildCoworkerChatQueries,
   coworkerChatCommands,
   coworkerChatPreflight,
   coworkerChatQueries,
@@ -183,6 +184,17 @@ export {
 export { lockChartChanges } from './task-reroute.ts';
 export { type ZaloBroadcastBeginResult } from './zalo-broadcast.ts';
 export { wakeCandidateThreads } from './engage-wake.ts';
+export {
+  DEPLOYMENT_DEFAULT_SETTER,
+  SELF_HOST_BILLING_SNAPSHOT,
+  buildAiBudgetCommands,
+  buildAiBudgetQueries,
+  type BillingSnapshotForAi,
+  type BillingSnapshotPort,
+  type CommercialAiBudget,
+  type PendingAiOverageEvent,
+} from './ai-budget.ts';
+export { buildMemberVyCommands, buildMemberVyQueries } from './member-vy.ts';
 export {
   EXTERNAL_CONNECTOR_ID_RE,
   externalConnectorCommands,

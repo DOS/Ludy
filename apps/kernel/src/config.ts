@@ -625,6 +625,17 @@ const schema = z.object({
   BANK_FEED_SEPAY: z.enum(['true', 'false']).default('false'),
   // Points the SePay adapter at SePay's sandbox host instead of production, for the UAT run (S5): only with BANK_FEED_SEPAY=true, never on a public deployment.
   BANK_FEED_SEPAY_SANDBOX: z.enum(['true', 'false']).default('false'),
+  // Global read-only bank feeds (ADR-0039, Wave 26-2 #12947): all off by default so `docker compose up` reaches no external host.
+  BANK_FEED_WISE: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_WISE_SANDBOX: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_STRIPE: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_PLAID: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_PLAID_SANDBOX: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_PLAID_CLIENT_ID: optional,
+  BANK_FEED_PLAID_SECRET: optional,
+  BANK_FEED_GOCARDLESS: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_GOCARDLESS_SECRET_ID: optional,
+  BANK_FEED_GOCARDLESS_SECRET_KEY: optional,
   // The offline sandbox ad platform (ADR-0040, #2217): connect a test ad account and read made-up daily figures without any
   // platform account. Left out, it is on for a local PUBLIC_URL and off for a public one (compose passes it through empty). Its figures
   // reach no books: the ads screen only shows them beside the ledger's total.
@@ -1182,6 +1193,15 @@ const schema = z.object({
   GITHUB_APP_SLUG: optional.pipe(z.string().regex(/^[a-z0-9-]{1,100}$/, 'GITHUB_APP_SLUG is a GitHub App URL slug').optional()),
   GITHUB_APP_WEBHOOK_SECRET: optional.pipe(z.string().min(16).max(500).optional()),
   GITHUB_APP_WEBHOOK_SECRET_PREVIOUS: optional.pipe(z.string().min(16).max(500).optional()),
+  // Vendor-neutral signed HTTP billing entitlements and usage reporting (docs/plan/ludy-cloud-billing-entitlements.md, #12738).
+  // Unset by default so self-hosted deployments run with selfHostBilling and zero external billing dependencies.
+  BILLING_ENTITLEMENTS_URL: optional,
+  BILLING_ENTITLEMENTS_KEY_ID: optional,
+  BILLING_ENTITLEMENTS_SECRET: optional,
+  BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID: optional,
+  BILLING_ENTITLEMENTS_PREVIOUS_SECRET: optional,
+  BILLING_AI_CURRENCY: optional.pipe(z.enum(['VND', 'USD']).optional()),
+  BILLING_USAGE_REPORT_URL: optional,
   // Role passwords applied by `migrate` (self-host).
   LUDY_APP_DB_PASSWORD: optional,
   LUDY_WORKER_DB_PASSWORD: optional,
@@ -1785,6 +1805,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.BANK_FEED_SEPAY === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
     throw new Error('BANK_FEED_SEPAY=true seals each org\'s SePay token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
   }
+  if (config.BANK_FEED_WISE_SANDBOX === 'true' && config.BANK_FEED_WISE !== 'true') throw new Error('BANK_FEED_WISE_SANDBOX=true is set without BANK_FEED_WISE=true');
+  if (config.BANK_FEED_WISE === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_WISE=true seals each org\'s Wise token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (config.BANK_FEED_STRIPE === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_STRIPE=true seals each org\'s Stripe restricted key: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (config.BANK_FEED_PLAID_SANDBOX === 'true' && config.BANK_FEED_PLAID !== 'true') throw new Error('BANK_FEED_PLAID_SANDBOX=true is set without BANK_FEED_PLAID=true');
+  if (Boolean(config.BANK_FEED_PLAID_CLIENT_ID) !== Boolean(config.BANK_FEED_PLAID_SECRET)) {
+    throw new Error('set both BANK_FEED_PLAID_CLIENT_ID and BANK_FEED_PLAID_SECRET, or neither');
+  }
+  if (config.BANK_FEED_PLAID === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_PLAID=true seals each org\'s Plaid token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (Boolean(config.BANK_FEED_GOCARDLESS_SECRET_ID) !== Boolean(config.BANK_FEED_GOCARDLESS_SECRET_KEY)) {
+    throw new Error('set both BANK_FEED_GOCARDLESS_SECRET_ID and BANK_FEED_GOCARDLESS_SECRET_KEY, or neither');
+  }
+  if (config.BANK_FEED_GOCARDLESS === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_GOCARDLESS=true seals each org\'s GoCardless requisition: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
   if (Boolean(config.CHANNEL_ZALO_APP_ID) !== Boolean(config.CHANNEL_ZALO_APP_SECRET)) throw new Error('set both CHANNEL_ZALO_APP_ID and CHANNEL_ZALO_APP_SECRET, or neither');
   if (config.CHANNEL_ZALO_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_ZALO_APP_ID)) throw new Error('CHANNEL_ZALO_APP_ID is the numeric id of the Zalo app');
   if (config.CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS !== undefined) {
@@ -1971,6 +2011,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (config.BANK_FEED_SEPAY_SANDBOX === 'true') {
       throw new Error('BANK_FEED_SEPAY_SANDBOX=true reads SePay\'s test environment; it is for the UAT run only');
     }
+    if (config.BANK_FEED_WISE_SANDBOX === 'true') {
+      throw new Error('BANK_FEED_WISE_SANDBOX=true reads Wise\'s sandbox environment; it is for local/UAT runs only');
+    }
+    if (config.BANK_FEED_PLAID_SANDBOX === 'true') {
+      throw new Error('BANK_FEED_PLAID_SANDBOX=true reads Plaid\'s sandbox environment; it is for local/UAT runs only');
+    }
     // ADR-0039 point 3: the sandbox feed writes made-up bank lines, so it stays on development deployments.
     if (config.BANK_FEED_SANDBOX === 'true') {
       throw new Error('BANK_FEED_SANDBOX=true writes made-up bank lines into the books; it is for local development only');
@@ -2099,7 +2145,106 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (live && !config.PUBLIC_AUTH_ANON_KEY && isHostedSupabase(live)) {
     throw new Error('hosted Supabase Auth needs PUBLIC_AUTH_ANON_KEY (the publishable key) for the R3 live check');
   }
+  validateBillingConfig(config, env);
   return config;
+}
+
+const BILLING_KEY_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+function validateBillingEndpointUrl(
+  name: 'BILLING_ENTITLEMENTS_URL' | 'BILLING_USAGE_REPORT_URL',
+  raw: string,
+  config: Pick<Config, 'PUBLIC_URL'>,
+  env: NodeJS.ProcessEnv,
+): void {
+  if (!URL.canParse(raw)) {
+    throw new Error(`${name} is not a valid URL`);
+  }
+  const url = new URL(raw);
+  if (url.username !== '' || url.password !== '') {
+    throw new Error(`${name} must not include userinfo credentials`);
+  }
+  if (url.search !== '' || raw.includes('?')) {
+    throw new Error(`${name} must not include a query string`);
+  }
+  if (url.hash !== '' || raw.includes('#')) {
+    throw new Error(`${name} must not include a URL fragment`);
+  }
+  const allowLoopbackHttp = env.NODE_ENV === 'test' && isLocalUrl(raw);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && allowLoopbackHttp)) {
+    throw new Error(`${name} must use https (http is allowed only on loopback when NODE_ENV=test)`);
+  }
+  if (!isLocalUrl(config.PUBLIC_URL) && isLocalUrl(raw)) {
+    throw new Error(`${name} must not be a localhost address on a public PUBLIC_URL`);
+  }
+}
+
+function validateBillingConfig(config: Config, env: NodeJS.ProcessEnv): void {
+  const hasUrl = config.BILLING_ENTITLEMENTS_URL !== undefined;
+  const hasPrevKeyId = config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID !== undefined;
+  const hasPrevSecret = config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET !== undefined;
+
+  if (!hasUrl) {
+    if (
+      config.BILLING_ENTITLEMENTS_KEY_ID !== undefined ||
+      config.BILLING_ENTITLEMENTS_SECRET !== undefined ||
+      hasPrevKeyId ||
+      hasPrevSecret ||
+      config.BILLING_AI_CURRENCY !== undefined ||
+      config.BILLING_USAGE_REPORT_URL !== undefined
+    ) {
+      throw new Error('BILLING_* settings require BILLING_ENTITLEMENTS_URL');
+    }
+    return;
+  }
+
+  validateBillingEndpointUrl('BILLING_ENTITLEMENTS_URL', config.BILLING_ENTITLEMENTS_URL as string, config, env);
+
+  if (config.BILLING_ENTITLEMENTS_KEY_ID === undefined) {
+    throw new Error('BILLING_ENTITLEMENTS_URL requires BILLING_ENTITLEMENTS_KEY_ID');
+  }
+  if (!BILLING_KEY_ID_RE.test(config.BILLING_ENTITLEMENTS_KEY_ID)) {
+    throw new Error('BILLING_ENTITLEMENTS_KEY_ID must be 1 to 64 characters of letters, digits, ., _, or -');
+  }
+  if (config.BILLING_ENTITLEMENTS_SECRET === undefined) {
+    throw new Error('BILLING_ENTITLEMENTS_URL requires BILLING_ENTITLEMENTS_SECRET');
+  }
+  if (config.BILLING_ENTITLEMENTS_SECRET.length < 32) {
+    throw new Error('BILLING_ENTITLEMENTS_SECRET must be at least 32 characters');
+  }
+  if (/change-?me/i.test(config.BILLING_ENTITLEMENTS_SECRET)) {
+    throw new Error('BILLING_ENTITLEMENTS_SECRET still has a sample value');
+  }
+  if (config.BILLING_AI_CURRENCY === undefined) {
+    throw new Error('BILLING_ENTITLEMENTS_URL requires BILLING_AI_CURRENCY (VND or USD)');
+  }
+
+  if (hasPrevKeyId !== hasPrevSecret) {
+    throw new Error('set both BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID and BILLING_ENTITLEMENTS_PREVIOUS_SECRET, or neither');
+  }
+  if (hasPrevKeyId && hasPrevSecret) {
+    const prevKeyId = config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID as string;
+    const prevSecret = config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET as string;
+    if (!BILLING_KEY_ID_RE.test(prevKeyId)) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID must be 1 to 64 characters of letters, digits, ., _, or -');
+    }
+    if (prevKeyId === config.BILLING_ENTITLEMENTS_KEY_ID) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID must differ from BILLING_ENTITLEMENTS_KEY_ID');
+    }
+    if (prevSecret.length < 32) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_SECRET must be at least 32 characters');
+    }
+    if (/change-?me/i.test(prevSecret)) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_SECRET still has a sample value');
+    }
+    if (prevSecret === config.BILLING_ENTITLEMENTS_SECRET) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_SECRET must differ from BILLING_ENTITLEMENTS_SECRET');
+    }
+  }
+
+  if (config.BILLING_USAGE_REPORT_URL !== undefined) {
+    validateBillingEndpointUrl('BILLING_USAGE_REPORT_URL', config.BILLING_USAGE_REPORT_URL, config, env);
+  }
 }
 
 // The domains CHANNEL_ZALO_MEDIA_HOSTS names, in lower case; none when it is unset.
