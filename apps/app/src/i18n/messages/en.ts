@@ -70757,7 +70757,7 @@ export const en = {
       subtitle: 'Verify effective, probation, and expiry dates after sealing (0 AI).',
       employeeLabel: 'Linked employee',
       loadingEmployeeHint: 'Loading contract details from Ludy HR...',
-      unlinkedEmployeeHint: 'Not linked to a current labor contract term (may be another HR document). Open Ludy HR to review.',
+      unlinkedEmployeeHint: 'No current contract term matches (future-dated terms appear on their start date). Open Ludy HR.',
       effectiveDateLabel: 'Effective date',
       probationEndLabel: 'Probation end',
       expiryDateLabel: 'Expiry date',
@@ -70779,7 +70779,7 @@ export const en = {
       probationReminderCreatedToast: 'Added deterministic probation-end reminder to this envelope.',
       expiryReminderCreatedToast: 'Added deterministic contract expiry reminder to this envelope.',
       pendingProposalBlockedHint: 'A pending proposal exists on this envelope. Review it in Obligations before syncing dates.',
-      nd337FooterNote: 'The Decree 337/2025/ND-CP notice above remains in effect; confidential HR records never use AI.',
+      nd337FooterNote: 'The Decree 337/2025/ND-CP notice above remains in effect; this date sync card does not use AI.',
     },
     vault: {
       heading: 'Contract Vault search & Q&A',

@@ -138,7 +138,7 @@ function makeEmployee(overrides: Partial<HrEmployeeSummary> = {}): HrEmployeeSum
       id: '01900000-0000-7000-8000-000000000201',
       effectiveFrom: '2026-01-15',
       contractType: 'fixed_term',
-      region: 1,
+      region: 'I',
       baseWage: '18500000',
       payFunction: 'admin',
       payBasis: 'monthly',
@@ -150,7 +150,7 @@ function makeEmployee(overrides: Partial<HrEmployeeSummary> = {}): HrEmployeeSum
       termMonths: 12,
       contractEndOn: '2027-01-14',
       fixedTermSequence: 1,
-      probationRoleTier: 'college_plus',
+      probationRoleTier: 'college_or_above',
       probationEndOn: '2026-03-15',
       probationWage: '15725000',
     },
@@ -477,7 +477,7 @@ describe('HrContractPostSealCard SSR rendering (#13042)', () => {
   it('disables write buttons while employeesQuery is pending or errored, and shows error separately from unlinked state', async () => {
     // 1. Pending employeesQuery with a saved expiry date in obligation must keep write buttons disabled.
     testState.qc.setQueryData(['sign', 'obligation', SEALED_HR_ENVELOPE.id], {
-      obligation: makeObligation({ status: 'draft' }),
+      obligation: makeObligation({ status: 'proposed' }),
     });
     const pendingHtml = renderWithIntl(
       <HrContractPostSealCard slug="acme" envelope={SEALED_HR_ENVELOPE} role="owner" />,
@@ -510,7 +510,7 @@ describe('HrContractPostSealCard SSR rendering (#13042)', () => {
     testState.qc.setQueryData(['hr', 'payroll', 'employees', 'list', { status: 'all', limit: 500 }], [emp]);
     testState.qc.setQueryData(['sign', 'obligation', SEALED_HR_ENVELOPE.id], {
       obligation: makeObligation({
-        status: 'draft',
+        status: 'proposed',
         proposal: {
           counterpartyName: 'Nguyễn Minh Anh',
           counterpartyTaxCode: null,
@@ -521,6 +521,7 @@ describe('HrContractPostSealCard SSR rendering (#13042)', () => {
           contractValue: null,
           currency: 'VND',
           obligations: [],
+          citations: [],
           proposedByAi: true,
         },
       }),
