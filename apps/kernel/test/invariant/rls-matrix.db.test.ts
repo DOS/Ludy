@@ -362,6 +362,9 @@ const PENDING_TABLES = new Set<string>([
   // #12670 Step 0 (#12626) -> Slice 1 (Wave 42B): ludy_projects.project_punch_items, project_punch_item_photos, and project_handovers graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_handovers).
   // #12912 Step 0 (#12883) -> Slice 1 (Wave 43B): ludy_projects.project_equipment_assets, project_equipment_checkouts, and project_equipment_photos graduated to active RLS checks under user/system read + briefing_sealed_closed (plus #2604 project_visibility on checkouts and photos).
   // #13028 Step 0 (#13006) -> Slice 1 (Wave 44B): ludy_projects.project_drawings and project_drawing_revisions graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
+  // #13133 (Projects Wave 45B Step 0): per-project RFI & submittal register and append-only entry log under #2604 project_visibility + user/system read + briefing_sealed_closed (entry table is APPEND_ONLY). Land before their tables.
+  'ludy_projects.project_rfi_submittal',
+  'ludy_projects.project_rfi_submittal_entry',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -680,6 +683,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_punch_item_photos', () => 'false'], // Projects Wave 42B Step 0 (#12626); per-punch-item before/after/verification site photos, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_punch_items', () => 'false'], // Projects Wave 42B Step 0 (#12626); per-project punch/snag list items, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_rfi_submittal', () => 'false'], // Projects Wave 45B Step 0 (#13133); per-project RFI & submittal register, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_rfi_submittal_entry', () => 'false'], // Projects Wave 45B Step 0 (#13133); append-only RFI & submittal entries and client portal decisions, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_saved_view', () => 'false'], // Projects Software Delivery Pro (#6483 / #6484 / #6486, ADR-0065); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_site_log', () => 'false'], // Projects Wave 39B Step 0 (#12301); per-project daily site logs, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_site_log_photo', () => 'false'], // Projects Wave 39B Step 0 (#12301); per-site-log before/after progress photos, read in user and system contexts only, agent contexts read none.
@@ -1108,6 +1113,8 @@ const APPEND_ONLY = new Set<string>([
   'ludy_kernel.ai_step',
   // #6178 (meetings sample on first use): per-member write-once dismissal marker (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
   'ludy_meetings.sample_dismissal',
+  // #13133 (Projects Wave 45B Step 0): append-only RFI & submittal thread entries and client portal sign-off decisions (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
+  'ludy_projects.project_rfi_submittal_entry',
   // #3330 / #3323 (eSign): hash-chained signing ledger per envelope (SELECT and INSERT only; no runtime role holds UPDATE or DELETE).
   'ludy_sign.signing_event',
 ]);
@@ -1169,6 +1176,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_milestone',
   'ludy_projects.project_punch_item_photos',
   'ludy_projects.project_punch_items',
+  'ludy_projects.project_rfi_submittal',
   'ludy_projects.project_saved_view',
   'ludy_projects.project_site_log',
   'ludy_projects.project_site_log_photo',
@@ -1281,6 +1289,7 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_milestone', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_punch_item_photos', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_punch_items', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_rfi_submittal', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_saved_view', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_site_log', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_site_log_photo', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -2119,6 +2128,39 @@ const projectsDrawingRevisionRow = (
     created_by: o.owner,
   };
 };
+const projectsRfiSubmittalRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  seq_no: 1,
+  code: 'RFI-001',
+  kind: 'rfi',
+  title: `RLS matrix RFI ${tag()}`,
+  description: 'RLS matrix RFI question',
+  discipline: 'architectural',
+  spec_section: '',
+  ball_in_court: 'internal',
+  status: 'open',
+  portal_visible: 'false',
+  portal_decision_allowed: 'false',
+  tainted: 'false',
+  created_by: o.owner,
+});
+const projectsRfiSubmittalEntryRow = (
+  o: { id: string; owner: string },
+  projectId: string,
+  rfiSubmittalId: string,
+) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  rfi_submittal_id: rfiSubmittalId,
+  entry_kind: 'question',
+  body: 'RLS matrix RFI clarification entry',
+  portal_visible: 'false',
+  tainted: 'false',
+  actor_user_id: o.owner,
+});
 const projectsEquipmentAssetRow = (o: { id: string; owner: string }) => ({
   org_id: o.id,
   id: randomUUID(),
@@ -12740,6 +12782,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 45B Step 0 (#13133): per-project RFI & submittal register under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_rfi_submittal': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix RFI updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsRfiSubmittalRow(o, project.id),
+      };
+    },
+  },
+  // Projects Wave 45B Step 0 (#13133): append-only RFI & submittal entries and client portal sign-off decisions under #2604 project_visibility + user/system read + briefing_sealed_closed (APPEND_ONLY); lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_rfi_submittal_entry': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const rfi = projectsRfiSubmittalRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_rfi_submittal', values: rfi },
+        ],
+        row: projectsRfiSubmittalEntryRow(o, project.id, rfi.id),
+      };
+    },
+  },
   // Projects Software Delivery Pro Slice 1 (#6483 / #6484 Step 0 / #6486, ADR-0065): project-scoped saved views with #2604 project_visibility; lands in PENDING_TABLES before its migration.
   'ludy_projects.project_saved_view': {
     update: { set: 'view_mode = view_mode', blindSet: "view_mode = 'list'" },
@@ -16775,6 +16842,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 : {}),
               ...(table === 'ludy_projects.project_drawing_revisions' && 'revision_code' in baseRow
                 ? { revision_code: `REV-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
+              ...(table === 'ludy_projects.project_rfi_submittal' && 'code' in baseRow
+                ? { code: `RFI-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` }
                 : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),
