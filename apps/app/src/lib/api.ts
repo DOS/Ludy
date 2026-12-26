@@ -166,6 +166,12 @@ export async function fetchFile(fileId: string): Promise<Blob> {
   return (await apiFetch(`/api/files/${fileId}`)).blob();
 }
 
+// The picture of an account waiting to be picked after an OAuth grant (#12694), from Ludy's own address.
+export async function fetchOAuthSelectionAvatar(slug: string, selectionId: string, externalAccountId: string): Promise<Blob> {
+  const path = `/api/channels/oauth-selections/${encodeURIComponent(selectionId)}/accounts/${encodeURIComponent(externalAccountId)}/avatar`;
+  return (await apiFetch(path, { orgSlug: slug })).blob();
+}
+
 // A customer's attachment of a conversation message (#2357, #9833): the kernel streams it after the same authorization as the
 // thread (a member who may not read the thread gets a 404). Documents always download as attachments; images/audio/video are
 // shown from object URLs with strict sandbox CSP and never rendered as HTML.
