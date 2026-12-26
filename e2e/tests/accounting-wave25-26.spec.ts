@@ -157,7 +157,8 @@ test('Waves 25-26 Accounting screens pass 1440px & 375px layout, touch-target, a
     );
 
     // 2. Statements: Dual Cash + Accrual P&L toggle
-    await targetPage.goto(`/${slug}/ledger?tab=statements`);
+    await targetPage.goto(`/${slug}/ledger`);
+    await targetPage.getByRole('tab', { name: 'Báo cáo tài chính' }).click();
     await expect(targetPage.getByTestId('statements-basis-toggle')).toBeVisible();
     await targetPage.getByTestId('statements-basis-cash').click();
     await expect(targetPage.getByTestId('statements-cash-basis-panel')).toBeVisible();

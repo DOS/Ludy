@@ -893,7 +893,7 @@ suite('Waves 25-26 offline sandbox E2E integration (#13003)', () => {
           date: '2026-10-28',
           desc: 'Monthly depreciation',
           lines: [
-            ['6424', '1000000', '0', null],
+            ['6422', '1000000', '0', null],
             ['2141', '0', '1000000', null],
           ],
         },
