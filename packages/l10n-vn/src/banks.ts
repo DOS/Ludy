@@ -95,6 +95,7 @@ export const VN_BANK_BINS: Readonly<Record<string, string>> = {
 };
 
 const BIN_BY_CODE: ReadonlyMap<string, string> = new Map(Object.entries(VN_BANK_BINS));
+const CODE_BY_BIN: ReadonlyMap<string, string> = new Map(Object.entries(VN_BANK_BINS).map(([code, bin]) => [bin, code]));
 
 /** The verified BIN of a bank of the list by its code, or undefined for a bank without one (and for a code that is not a bank of the list). */
 export const vietQrBinOf = (code: string): string | undefined => BIN_BY_CODE.get(code);
@@ -178,4 +179,33 @@ export function searchBanks(query: string): readonly VnBank[] {
   });
   const first = fold(query);
   return [...hits.filter((bank) => fold(bank.code) === first || fold(bank.shortName) === first), ...hits.filter((bank) => fold(bank.code) !== first && fold(bank.shortName) !== first)];
+}
+
+/**
+ * Deterministically resolves a stored bank name, canonical code, or 6-digit NAPAS BIN
+ * to a verified transfer-supported canonical code in VN_BANKS + VN_BANK_BINS.
+ * Returns null when unmapped, ambiguous, or not transfer-supported (fail closed).
+ */
+export function resolveCanonicalVnBankCode(rawBankName: string): string | null {
+  const trimmed = rawBankName.trim();
+  if (!trimmed) return null;
+
+  const upper = trimmed.toUpperCase();
+  const byCode = BY_CODE.get(upper);
+  if (byCode) {
+    return BIN_BY_CODE.has(byCode.code) ? byCode.code : null;
+  }
+
+  if (/^\d{6}$/.test(trimmed)) {
+    return CODE_BY_BIN.get(trimmed) ?? null;
+  }
+
+  const folded = fold(trimmed);
+  for (const bank of VN_BANKS) {
+    if (fold(bank.shortName) === folded || fold(bank.name) === folded) {
+      return BIN_BY_CODE.has(bank.code) ? bank.code : null;
+    }
+  }
+
+  return null;
 }

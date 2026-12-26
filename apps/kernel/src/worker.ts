@@ -18,7 +18,7 @@ import { HR_NOTIFICATION_REMINDERS_SWEEP_MS, runHrNotificationRemindersSweep } f
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { DOCUMENT_REQUEST_REMINDER_SWEEP_MS, EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isLiveTingeeDisbursementEnabled, isMisaChannelProvider, isSandboxDisbursementEnabled, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepFinanceDocumentRequestReminders, sweepPeriodClosing } from '@ludy/mod-finance';
-import { VN_BANKS, VN_BANK_BINS, bankByCode } from '@ludy/l10n-vn';
+import { resolveCanonicalVnBankCode } from '@ludy/l10n-vn';
 import type { PaymentDisbursementProvider } from '@ludy/payment-disbursement';
 import { DISBURSEMENT_HOOK_CLAIM_LIMIT, type DisbursementHookClaimedNotice } from './payment-disbursement-webhook.ts';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
@@ -1051,48 +1051,12 @@ export interface PaymentCollectionHookRelayDeps {
 
 const DISBURSEMENT_SYSTEM = { type: 'system' as const, component: 'finance.disbursement.worker' };
 
-const BIN_TO_BANK_CODE: ReadonlyMap<string, string> = new Map(
-  Object.entries(VN_BANK_BINS).map(([code, bin]) => [bin, code]),
-);
-
-const foldBankText = (text: string): string =>
-  text
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
-
 /**
  * Deterministically resolves a stored supplier bank name, code, or 6-digit NAPAS BIN
  * to a verified canonical bank code in VN_BANKS + VN_BANK_BINS.
  * Returns null when unmapped, ambiguous, or not transfer-supported (fail closed).
  */
-export function resolveCanonicalTingeeBankCode(rawBankName: string): string | null {
-  const trimmed = rawBankName.trim();
-  if (!trimmed) return null;
-
-  const upper = trimmed.toUpperCase();
-  const byCode = bankByCode(upper);
-  if (byCode) {
-    return Object.hasOwn(VN_BANK_BINS, byCode.code) ? byCode.code : null;
-  }
-
-  if (/^\d{6}$/.test(trimmed)) {
-    return BIN_TO_BANK_CODE.get(trimmed) ?? null;
-  }
-
-  const folded = foldBankText(trimmed);
-  for (const bank of VN_BANKS) {
-    if (foldBankText(bank.shortName) === folded || foldBankText(bank.name) === folded) {
-      return Object.hasOwn(VN_BANK_BINS, bank.code) ? bank.code : null;
-    }
-  }
-
-  return null;
-}
+export const resolveCanonicalTingeeBankCode = resolveCanonicalVnBankCode;
 
 const SUPPLIER_BANK_HOLDER_PLACE = 'crove_finance.supplier_bank_account.account_holder_sealed';
 const SUPPLIER_BANK_NUMBER_PLACE = 'crove_finance.supplier_bank_account.number_sealed';
@@ -1404,6 +1368,35 @@ export async function relayDisbursementHookNotices(
     }
   }
   return { processed, hadError };
+}
+
+export async function enqueueDueQueuedDisbursementBatches(
+  workerDb: Db,
+  boss: JobSender,
+  limit: number = 50,
+): Promise<{ enqueued: number }> {
+  const { rows } = await sql<{
+    org_id: string;
+    batch_id: string;
+    provider: 'disbursement_tingee' | 'disbursement_sandbox';
+  }>`
+    SELECT org_id, batch_id, provider
+    FROM ludy_finance.disbursement_due_queued_batches(${limit}::int)
+  `.execute(workerDb);
+  let enqueued = 0;
+  for (const row of rows) {
+    if (row.provider === 'disbursement_tingee' && !isLiveTingeeDisbursementEnabled()) continue;
+    if (row.provider === 'disbursement_sandbox' && !isSandboxDisbursementEnabled()) continue;
+    await boss.send(
+      QUEUES.financeDisbursementDispatch,
+      { orgId: row.org_id, batchId: row.batch_id },
+      {
+        singletonKey: jobKey(row.org_id, QUEUES.financeDisbursementDispatch, row.batch_id),
+      },
+    );
+    enqueued++;
+  }
+  return { enqueued };
 }
 
 export async function pollDisbursementInFlightItems(
@@ -4315,7 +4308,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         // 1. Transactionally claim and verify parked webhook notices (1 notice per trx; rollback preserves notice on transient error).
         const { hadError: hookError } = await relayDisbursementHookNotices(disbursementDeps);
 
-        // 2. Recover stale submitting items (>2 minutes) -> ambiguous via Runtime.execute() without blind re-posting.
+        // 2. Re-enqueue carry-over queued batches whose 24h hold or Vietnam-day cap deferral is now due.
+        await enqueueDueQueuedDisbursementBatches(deps.workerDb, boss, 50);
+
+        // 3. Recover stale submitting items (>2 minutes) -> ambiguous via Runtime.execute() without blind re-posting.
         const { rows: staleOrgs } = await sql<{ org_id: string }>`
           SELECT org_id FROM ludy_finance.disbursement_stale_submitting_orgs(50)
         `.execute(deps.workerDb);
@@ -8066,6 +8062,27 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         }
       } catch (error) {
         console.log(`[payment-collection-hook] relay failed (${error instanceof Error ? error.name : 'unknown'})`);
+      }
+      // Signed supplier disbursement webhooks (Wave 26-1, #12946, #13037): drain parked notices promptly
+      // when disbursement_hook_put_notice notifies ludy_outbox so 100-item batches never wait 5 minutes.
+      const relayDisbProviders: Record<string, PaymentDisbursementProvider> = {
+        ...(deps.channels?.paymentDisbursementSandbox ? { [deps.channels.paymentDisbursementSandbox.id]: deps.channels.paymentDisbursementSandbox } : {}),
+        ...(deps.channels?.paymentDisbursement ? { [deps.channels.paymentDisbursement.id]: deps.channels.paymentDisbursement } : {}),
+      };
+      try {
+        if (finance && deps.channels?.broker && Object.keys(relayDisbProviders).length > 0) {
+          const { processed } = await relayDisbursementHookNotices({
+            workerDb: deps.workerDb,
+            runtime: deps.runtime,
+            broker: deps.channels.broker,
+            providers: relayDisbProviders,
+          });
+          if (processed > 0) {
+            console.log(`[payment-disbursement-hook] ${processed} notice(s) relayed`);
+          }
+        }
+      } catch (error) {
+        console.log(`[payment-disbursement-hook] relay failed (${error instanceof Error ? error.name : 'unknown'})`);
       }
       // A signed push of a marketplace (TikTok Shop, Shopee, Lazada; #4327, S3a of #4315): the route stored the raw push under the hook key of one connection; here the connection's sealed secret is opened, the HMAC is checked
       // (constant-time) and the push must name the connection's own shop or seller, and each connection with a good push gets ONE coalesced poll (ids only: the body is never in a job). A refused one is counted on its hook after the batch

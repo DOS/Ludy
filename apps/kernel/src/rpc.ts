@@ -12450,6 +12450,63 @@ export function createRpcHandler(
       batchCancel: os.disbursement.batchCancel.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_batch.cancel', input, { actor, orgId })),
       ),
+      itemResolveAmbiguous: os.disbursement.itemResolveAmbiguous.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_item.resolve_ambiguous', input, { actor, orgId })),
+      ),
+      connectionGet: os.disbursement.connectionGet.handler(({ context }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.disbursement.connection_get', {}, { actor, orgId })),
+      ),
+      connectTingee: os.disbursement.connectTingee.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới kết nối được kênh chi hộ Tingee');
+          }
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối chi hộ Tingee');
+          }
+          if (!channels || channels.broker.id === 'none') {
+            throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          }
+          const hasControl = (text: string) => [...text].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f);
+          if (hasControl(input.clientId) || hasControl(input.secretToken)) {
+            throw new DomainError('VALIDATION', 422, 'Thông tin kết nối Tingee chứa ký tự không hợp lệ');
+          }
+          const secret = JSON.stringify({ clientId: input.clientId, secretToken: input.secretToken });
+          const sealed = channels.broker.seal(secret, { orgId, provider: 'disbursement_tingee', externalAccountId: input.clientId });
+          const command: ChannelConnectInput = {
+            provider: 'disbursement_tingee',
+            externalAccountId: input.clientId,
+            displayName: input.displayName ?? 'Tingee Chi hộ',
+            scopes: [],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
+      disconnectTingee: os.disbursement.disconnectTingee.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới ngắt kết nối kênh chi hộ Tingee');
+          }
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để ngắt kết nối chi hộ Tingee');
+          }
+          const existing = await runtime.query<{ connectionId: string } | null>(
+            'finance.disbursement.connection_get',
+            { connectionId: input.connectionId },
+            { actor, orgId },
+          );
+          if (!existing) {
+            throw new DomainError('DISBURSEMENT_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối chi hộ Tingee');
+          }
+          await runtime.execute('kernel.channel.disconnect', { connectionId: existing.connectionId }, { actor, orgId });
+          return { connectionId: existing.connectionId, status: 'revoked' as const };
+        }),
+      ),
       suggestBatch: os.disbursement.suggestBatch.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.disbursement.suggest_batch', input ?? {}, { actor, orgId })),
       ),
