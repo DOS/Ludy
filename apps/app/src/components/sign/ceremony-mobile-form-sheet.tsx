@@ -138,10 +138,10 @@ export function CeremonyMobileStep2QuickBar({
 
   return (
     <Card
-      className="border-primary/30 bg-primary/5 shadow-sm"
+      className="min-w-0 border-primary/30 bg-primary/5 shadow-sm"
       data-testid="ceremony-mobile-step2-sign-bar"
     >
-      <CardContent className="space-y-2.5 p-3">
+      <CardContent className="min-w-0 space-y-2.5 p-3">
         <div className="flex min-w-0 items-center justify-between gap-2">
           <p className="min-w-0 flex-1 text-xs font-semibold text-foreground [overflow-wrap:anywhere]">
             {tMobile('step2QuickBarTitle')}
@@ -150,7 +150,7 @@ export function CeremonyMobileStep2QuickBar({
             type="button"
             variant="ghost"
             size="sm"
-            className="min-h-11 shrink-0 px-2.5 text-xs"
+            className="h-auto min-h-11 max-w-full shrink whitespace-normal px-2.5 text-xs [overflow-wrap:anywhere]"
             onClick={onBackToForm}
             data-testid="ceremony-step2-back-to-form-btn"
           >
@@ -163,7 +163,10 @@ export function CeremonyMobileStep2QuickBar({
               <Button
                 type="button"
                 size="sm"
-                className={cn('min-h-11 flex-1', ctaBrandClassName)}
+                className={cn(
+                  'h-auto min-h-11 max-w-full flex-auto whitespace-normal [overflow-wrap:anywhere]',
+                  ctaBrandClassName,
+                )}
                 style={ctaBrandStyle}
                 onClick={onApplySavedKit}
                 data-testid="ceremony-step2-saved-kit-btn"
@@ -175,7 +178,10 @@ export function CeremonyMobileStep2QuickBar({
               <Button
                 type="button"
                 size="sm"
-                className={cn('min-h-11 flex-1', !hasSavedKit ? ctaBrandClassName : '')}
+                className={cn(
+                  'h-auto min-h-11 max-w-full flex-auto whitespace-normal [overflow-wrap:anywhere]',
+                  !hasSavedKit ? ctaBrandClassName : '',
+                )}
                 style={!hasSavedKit ? ctaBrandStyle : undefined}
                 variant={hasSavedKit ? 'outline' : 'default'}
                 onClick={() => onOpenPad(unfilledSignatureFieldId)}
@@ -189,7 +195,7 @@ export function CeremonyMobileStep2QuickBar({
                 type="button"
                 size="sm"
                 variant="secondary"
-                className="min-h-11 flex-1"
+                className="h-auto min-h-11 max-w-full flex-auto whitespace-normal [overflow-wrap:anywhere]"
                 onClick={() => {
                   if (canApplyRemainingInitials) {
                     onApplyRemainingInitials();
@@ -207,7 +213,7 @@ export function CeremonyMobileStep2QuickBar({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="min-h-11 flex-1"
+                className="h-auto min-h-11 max-w-full flex-auto whitespace-normal [overflow-wrap:anywhere]"
                 onClick={() => onOpenPad(unfilledStampFieldId)}
                 data-testid="ceremony-step2-stamp-btn"
               >
@@ -839,7 +845,7 @@ export function CeremonyMobileFormSheet({
     <div
       ref={sheetRef}
       tabIndex={-1}
-      className="scroll-mt-36 space-y-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28"
+      className="min-w-0 scroll-mt-36 space-y-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:scroll-mt-28"
       data-testid="ceremony-mobile-form-sheet"
     >
       <Card className="border-primary/30 bg-card shadow-sm">
@@ -926,7 +932,7 @@ export function CeremonyMobileFormSheet({
         <CardContent className="pt-0">
           <Button
             type="button"
-            className={cn('min-h-11 w-full', ctaBrandClassName)}
+            className={cn('h-auto min-h-11 w-full max-w-full whitespace-normal [overflow-wrap:anywhere]', ctaBrandClassName)}
             style={ctaBrandStyle}
             onClick={onProceedToPdfAndSign}
             data-testid="mobile-form-step2-cta"

@@ -561,6 +561,8 @@ export const AI_FEATURES = {
   'hr.leave_calendar_brief': 'hr',
   // Ly's pseudonymized Stage 45 attendance exception, overtime, and pre-payroll freeze brief (#12890 Stage 45 S45-2): reads E1..En / D1..Dn aliases, localization pack, ISO dates/months, decimal hours, closed statuses, and integer counts only (0 names, 0 reasons, 0 GPS, 0 salaries, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.
   'hr.attendance_workbench_brief': 'hr',
+  // Ly's pseudonymized Stage 46 recruiting pipeline brief (#13064 Stage 46 S46-2): reads C1..Cn / O1..On / D1..Dn aliases, localization pack, ISO date, stage enums, dwell days, overdue hours, expiry days, and integer counts only (0 candidate names, emails, phones, notes, job titles, salaries, or IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback, and #1210 Vy-only refusal guard.
+  'hr.recruiting_pipeline_brief': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

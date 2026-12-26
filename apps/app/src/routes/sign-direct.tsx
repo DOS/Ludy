@@ -1090,7 +1090,7 @@ export function SignDirectReadyView({
 
               {groupedIntakeSections.length > 0 ? (
                 <div
-                  className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5"
+                  className="min-w-0 space-y-3 rounded-lg border border-border bg-muted/20 p-3.5"
                   data-testid="direct-intake-form-section"
                 >
                   <div className="space-y-0.5">
@@ -1287,10 +1287,10 @@ export function SignDirectReadyView({
                         return (
                           <fieldset
                             key={`sec-${group.section}-${groupIdx}`}
-                            className="space-y-2.5 rounded-lg border border-border bg-card p-3"
+                            className="min-w-0 space-y-2.5 rounded-lg border border-border bg-card p-3"
                             data-testid="direct-intake-section-card"
                           >
-                            <legend className="px-1 text-xs font-semibold text-foreground">
+                            <legend className="max-w-full px-1 text-xs font-semibold text-foreground [overflow-wrap:anywhere]">
                               {group.section}
                             </legend>
                             {sectionFields}
