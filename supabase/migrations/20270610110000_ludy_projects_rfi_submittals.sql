@@ -2847,7 +2847,7 @@ GRANT EXECUTE ON FUNCTION ludy_projects.portal_link_open_v2(text, text) TO ludy_
 --    ludy_projects.project_rfi_submittal in FK-safe order ahead of
 --    project_drawings, project_milestone, project, and ludy_kernel.task.
 -- ---------------------------------------------------------------------------
--- migration-lint: cross-module #13145 org_purge restates the full cross-module table list from 20270610090000_ludy_crm_lead_scoring.sql adding ludy_projects.project_rfi_submittal_entry and ludy_projects.project_rfi_submittal ahead of project_drawings, project_milestone, project, and ludy_kernel.task
+-- migration-lint: cross-module #13145 org_purge restates the full cross-module table list from 20270610100000_ludy_kernel_member_coworker_attachment.sql adding ludy_projects.project_rfi_submittal_entry and ludy_projects.project_rfi_submittal ahead of project_drawings, project_milestone, project, and ludy_kernel.task
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -2878,6 +2878,7 @@ DECLARE
   v_note_attachment_keys text[];
   v_project_attachment_keys text[];
   v_hr_cv_keys text[];
+  v_coworker_attachment_keys text[];
   v_prev_lc_messages text;
   v_pin_lc_messages boolean := false;
   -- Rows of these tables are deleted whole, in this order (children before the rows they reference).
@@ -2912,7 +2913,7 @@ DECLARE
     'ludy_crm.dy_action_bundle', 'ludy_crm.pre_meeting_brief',
     'ludy_kernel.saved_reply', 'ludy_kernel.web_chat_session', 'ludy_kernel.web_chat_widget', 'ludy_kernel.conversation_routing_cursor', 'ludy_kernel.conversation_routing_rule', 'ludy_kernel.conversation_setting', 'ludy_kernel.member_availability', 'ludy_kernel.conversation_composing', 'ludy_kernel.conversation_draft', 'ludy_kernel.contact_share_consent', 'ludy_kernel.conversation_note', 'ludy_kernel.conversation_read', 'ludy_kernel.conversation_attachment', 'ludy_kernel.conversation_comment_log', 'ludy_kernel.conversation_comment_opt_out', 'ludy_kernel.conversation_comment_suggestion', 'ludy_kernel.conversation_faq_hit', 'ludy_kernel.conversation_faq_suggestion', 'ludy_kernel.conversation_message', 'ludy_kernel.conversation', 'ludy_kernel.conversation_comment_rule', 'ludy_kernel.conversation_faq_rule', 'ludy_kernel.conversation_identity', 'ludy_kernel.channel_access',
     'ludy_finance.ad_invoice_posting', 'ludy_ads.ad_style_profile', 'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_account',
-    'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.member_nav_prefs', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
+    'ludy_kernel.member_coworker_attachment', 'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.member_nav_prefs', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.project_rfi_submittal_entry', 'ludy_projects.project_rfi_submittal',
     'ludy_projects.project_drawing_revisions', 'ludy_projects.project_drawings',
@@ -3377,6 +3378,9 @@ BEGIN
     WHERE c.org_id = v_org AND c.cv_storage_key IS NOT NULL AND c.cv_storage_key LIKE 'org/' || v_org::text || '/%'
       AND NOT EXISTS (SELECT 1 FROM ludy_kernel.file k WHERE k.org_id = v_org AND k.id = ANY (v_keep_file) AND k.storage_key = c.cv_storage_key)
     ORDER BY 1);
+  v_coworker_attachment_keys := ARRAY(
+    SELECT DISTINCT a.storage_key FROM ludy_kernel.member_coworker_attachment a
+    WHERE a.org_id = v_org AND a.storage_key LIKE 'coworker/' || v_org::text || '/%' ORDER BY 1);
 
   INSERT INTO ludy_kernel.coworker_agent_end (org_id, coworker_key, external_agent_id)
   SELECT e.org_id, e.coworker_key, e.external_agent_id
@@ -3466,7 +3470,7 @@ BEGIN
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_kernel.file', v_n);
   v_keys := ARRAY(
     SELECT DISTINCT x FROM pg_catalog.unnest(COALESCE(v_keys, ARRAY[]::text[]) || v_hr_cv_keys) AS x ORDER BY 1
-  ) || v_conversation_keys || v_note_attachment_keys || v_project_attachment_keys;
+  ) || v_conversation_keys || v_note_attachment_keys || v_project_attachment_keys || v_coworker_attachment_keys;
 
   DELETE FROM ludy_kernel.inbound_message m WHERE m.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;

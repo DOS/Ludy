@@ -187,6 +187,7 @@ const zRfiCode = z
 
 const zExpectedUpdatedAt = z
   .string()
+  .trim()
   .min(1)
   .max(64)
   .refine(noNul, 'NUL is not allowed');
