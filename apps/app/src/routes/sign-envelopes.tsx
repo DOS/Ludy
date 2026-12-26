@@ -2757,6 +2757,7 @@ export function SignEnvelopesPage() {
   );
   const [smartView, setSmartView] = useState<EnvelopeSmartView>(initialFilters.smartView);
   const [postSealApprovalItem, setPostSealApprovalItem] = useState<SignPostSealPendingItem | null>(null);
+  const mountPostSealApprovalDrawer = useEverOpened(postSealApprovalItem !== null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFolderId, setActiveFolderId] = useState<string | null>(initialFilters.folderId);
   const [starredOnly, setStarredOnly] = useState<boolean>(initialFilters.starredOnly);
@@ -3680,7 +3681,7 @@ export function SignEnvelopesPage() {
   const pendingPostSealQuery = useQuery({
     queryKey: ['sign', 'post-seal-pending-list', slug],
     queryFn: () => signApi.listPendingPostSeal({ limit: 100 }),
-    enabled: Boolean(slug),
+    enabled: Boolean(slug && typeof signApi.listPendingPostSeal === 'function'),
     retry: false,
   });
   const pendingPostSealItems: readonly SignPostSealPendingItem[] = pendingPostSealQuery.data?.items ?? [];
@@ -6495,7 +6496,7 @@ export function SignEnvelopesPage() {
           teamMembers={orgQuery.data?.slug === slug ? orgQuery.data.members : undefined}
         />
       ) : null}
-      {slug ? (
+      {slug && mountPostSealApprovalDrawer ? (
         <PostSealApprovalDrawer
           open={postSealApprovalItem !== null}
           onOpenChange={(nextOpen) => {
