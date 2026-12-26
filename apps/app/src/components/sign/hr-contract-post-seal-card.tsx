@@ -80,8 +80,13 @@ function normalizeIsoDay(value: string | null | undefined): string | null {
 
 /**
  * Matches a sealed hr_contract envelope to its exact HR employee record using sourceId only
- * (employment terms ID first, then employee ID). Never guesses by display name so confidential
- * employee contract dates are never attributed to the wrong person.
+ * (active employment terms ID first, then employee ID). Never guesses by display name so
+ * confidential employee contract dates are never attributed to the wrong person.
+ *
+ * Note: Issue #13042 is strictly apps/app-only (0 shared-core/backend edits), so lookup uses
+ * the existing `hr.payroll.employees.list` read. Future-dated or superseded employment rows
+ * (where `emp.current` is null or points to another term) fall back cleanly to the Ludy HR
+ * contracts directory link rather than misattributing another person's dates.
  */
 export function resolveHrContractEmployeeMatch(
   employees: readonly HrEmployeeSummary[],
@@ -124,6 +129,11 @@ export function resolveHrContractDateSummary(input: {
   };
 }
 
+const REMINDER_PREFIXES: Record<HrContractReminderKind, readonly string[]> = {
+  probation: ['đánh giá hết thử việc', 'probation review'],
+  expiry: ['rà soát hết hạn hđlđ', 'labor contract expiry review'],
+};
+
 function normalizeReminderTitle(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLowerCase();
 }
@@ -142,18 +152,22 @@ export function buildHrContractReminderTitle(
   return `${prefix}: ${subject}`.slice(0, 300);
 }
 
+/**
+ * Detects an existing deterministic HR contract reminder by kind + dueDate across both VI/EN
+ * prefixes (independent of locale switches or employee display-name edits).
+ */
 export function hasHrContractReminder(
   obligation: SignEnvelopeObligationRecordContract | null,
-  expectedTitle: string,
+  kind: HrContractReminderKind,
   dueDate: string | null,
 ): boolean {
   if (!obligation || !dueDate) return false;
-  const targetTitle = normalizeReminderTitle(expectedTitle);
-  return obligation.obligations.some(
-    (item) =>
-      normalizeReminderTitle(item.title) === targetTitle &&
-      normalizeIsoDay(item.dueDate) === dueDate,
-  );
+  const prefixes = REMINDER_PREFIXES[kind];
+  return obligation.obligations.some((item) => {
+    if (normalizeIsoDay(item.dueDate) !== dueDate) return false;
+    const normalized = normalizeReminderTitle(item.title);
+    return prefixes.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}:`));
+  });
 }
 
 export function buildHrContractObligationUpsertInput(input: {
@@ -161,7 +175,7 @@ export function buildHrContractObligationUpsertInput(input: {
   existingObligation: SignEnvelopeObligationRecordContract | null;
   employee: HrEmployeeSummary | null;
   dates: Pick<HrContractDateSummary, 'effectiveDate' | 'expiryDate'>;
-  reminder?: { title: string; dueDate: string } | null | undefined;
+  reminder?: { kind: HrContractReminderKind; title: string; dueDate: string } | null | undefined;
 }): Parameters<typeof signApi.upsertObligation>[0] {
   const existing = input.existingObligation;
   const preservedItems: Array<{
@@ -184,7 +198,7 @@ export function buildHrContractObligationUpsertInput(input: {
 
   if (
     input.reminder &&
-    !hasHrContractReminder(existing, input.reminder.title, input.reminder.dueDate)
+    !hasHrContractReminder(existing, input.reminder.kind, input.reminder.dueDate)
   ) {
     preservedItems.push({
       title: input.reminder.title.slice(0, 300),
@@ -285,12 +299,12 @@ export function HrContractPostSealCard({ slug, envelope, role }: HrContractPostS
 
   const probationReminderExists = hasHrContractReminder(
     obligation,
-    probationReminderTitle,
+    'probation',
     dates.probationEndDate,
   );
   const expiryReminderExists = hasHrContractReminder(
     obligation,
-    expiryReminderTitle,
+    'expiry',
     dates.expiryDate,
   );
 
@@ -298,9 +312,9 @@ export function HrContractPostSealCard({ slug, envelope, role }: HrContractPostS
     mutationFn: async (action: { kind: 'confirm_dates' | 'probation_reminder' | 'expiry_reminder' }) => {
       const reminder =
         action.kind === 'probation_reminder' && dates.probationEndDate
-          ? { title: probationReminderTitle, dueDate: dates.probationEndDate }
+          ? { kind: 'probation' as const, title: probationReminderTitle, dueDate: dates.probationEndDate }
           : action.kind === 'expiry_reminder' && dates.expiryDate
-            ? { title: expiryReminderTitle, dueDate: dates.expiryDate }
+            ? { kind: 'expiry' as const, title: expiryReminderTitle, dueDate: dates.expiryDate }
             : null;
       const payload = buildHrContractObligationUpsertInput({
         envelopeId: envelope.id,
@@ -313,7 +327,11 @@ export function HrContractPostSealCard({ slug, envelope, role }: HrContractPostS
       return action.kind;
     },
     onSuccess: async (kind) => {
-      await queryClient.invalidateQueries({ queryKey: ['sign', 'obligation', envelope.id] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['sign', 'obligation', envelope.id] }),
+        queryClient.invalidateQueries({ queryKey: ['sign', 'renewals'] }),
+        queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+      ]);
       if (kind === 'probation_reminder') {
         toast(t('probationReminderCreatedToast'));
       } else if (kind === 'expiry_reminder') {
@@ -330,7 +348,11 @@ export function HrContractPostSealCard({ slug, envelope, role }: HrContractPostS
   if (!eligible) return null;
 
   const hasConfirmableDates = Boolean(dates.effectiveDate || dates.expiryDate);
-  const obligationUnavailable = obligationQuery.isPending || obligationQuery.isError;
+  const writesUnavailable =
+    obligationQuery.isPending ||
+    obligationQuery.isError ||
+    employeesQuery.isPending ||
+    employeesQuery.isError;
   const employeeMeta = [matchedEmployee?.jobTitle, matchedEmployee?.departmentName]
     .filter((part): part is string => Boolean(part && part.trim().length > 0))
     .join(' · ');
@@ -370,12 +392,16 @@ export function HrContractPostSealCard({ slug, envelope, role }: HrContractPostS
               </p>
             ) : null}
           </div>
+        ) : employeesQuery.isError ? (
+          <div data-testid="hr-contract-post-seal-employee-error">
+            <ErrorText>{errorMessage(employeesQuery.error)}</ErrorText>
+          </div>
         ) : (
           <p
             className="rounded-md border border-border bg-muted/20 p-2.5 text-muted-foreground [overflow-wrap:anywhere]"
             data-testid="hr-contract-post-seal-unlinked-note"
           >
-            {employeesQuery.isLoading ? t('loadingEmployeeHint') : t('unlinkedEmployeeHint')}
+            {employeesQuery.isPending ? t('loadingEmployeeHint') : t('unlinkedEmployeeHint')}
           </p>
         )}
 
@@ -459,7 +485,7 @@ export function HrContractPostSealCard({ slug, envelope, role }: HrContractPostS
               size="sm"
               variant="outline"
               className="min-h-11 whitespace-normal"
-              disabled={dates.datesConfirmed || obligationUnavailable || syncMutation.isPending}
+              disabled={dates.datesConfirmed || writesUnavailable || syncMutation.isPending}
               loading={syncMutation.isPending && syncMutation.variables?.kind === 'confirm_dates'}
               onClick={() => syncMutation.mutate({ kind: 'confirm_dates' })}
               data-testid="hr-contract-confirm-dates-btn"
@@ -474,7 +500,7 @@ export function HrContractPostSealCard({ slug, envelope, role }: HrContractPostS
               size="sm"
               variant="outline"
               className="min-h-11 whitespace-normal"
-              disabled={probationReminderExists || obligationUnavailable || syncMutation.isPending}
+              disabled={probationReminderExists || writesUnavailable || syncMutation.isPending}
               loading={syncMutation.isPending && syncMutation.variables?.kind === 'probation_reminder'}
               onClick={() => syncMutation.mutate({ kind: 'probation_reminder' })}
               data-testid="hr-contract-probation-reminder-btn"
@@ -491,7 +517,7 @@ export function HrContractPostSealCard({ slug, envelope, role }: HrContractPostS
               size="sm"
               variant="outline"
               className="min-h-11 whitespace-normal"
-              disabled={expiryReminderExists || obligationUnavailable || syncMutation.isPending}
+              disabled={expiryReminderExists || writesUnavailable || syncMutation.isPending}
               loading={syncMutation.isPending && syncMutation.variables?.kind === 'expiry_reminder'}
               onClick={() => syncMutation.mutate({ kind: 'expiry_reminder' })}
               data-testid="hr-contract-expiry-reminder-btn"

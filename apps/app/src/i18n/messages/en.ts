@@ -70757,7 +70757,7 @@ export const en = {
       subtitle: 'Verify effective, probation, and expiry dates after sealing (0 AI).',
       employeeLabel: 'Linked employee',
       loadingEmployeeHint: 'Loading contract details from Ludy HR...',
-      unlinkedEmployeeHint: 'Not linked to a current employment term. Open Ludy HR to review manually.',
+      unlinkedEmployeeHint: 'No current employment term matches (may start later or be superseded). Open Ludy HR to review.',
       effectiveDateLabel: 'Effective date',
       probationEndLabel: 'Probation end',
       expiryDateLabel: 'Expiry date',

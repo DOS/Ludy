@@ -70790,7 +70790,7 @@ export const vi = {
       subtitle: 'Đối chiếu ngày hiệu lực, thử việc và hết hạn sau niêm phong (0 AI).',
       employeeLabel: 'Nhân sự liên kết',
       loadingEmployeeHint: 'Đang tải thông tin hợp đồng từ Ludy Nhân sự...',
-      unlinkedEmployeeHint: 'Hồ sơ chưa gắn kỳ hợp đồng hiện tại. Mở Ludy Nhân sự để đối chiếu thủ công.',
+      unlinkedEmployeeHint: 'Hồ sơ chưa khớp kỳ hợp đồng đang hiệu lực (hoặc sẽ hiệu lực sau). Mở Ludy Nhân sự để đối chiếu.',
       effectiveDateLabel: 'Ngày hiệu lực',
       probationEndLabel: 'Hết thử việc',
       expiryDateLabel: 'Ngày hết hạn',

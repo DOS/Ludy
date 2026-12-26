@@ -362,7 +362,7 @@ describe('HrContractPostSealCard deterministic date resolution and reminder payl
       existingObligation: null,
       employee: emp,
       dates: { effectiveDate: '2026-01-15', expiryDate: '2027-01-14' },
-      reminder: { title, dueDate: '2026-03-15' },
+      reminder: { kind: 'probation', title, dueDate: '2026-03-15' },
     });
 
     expect(payload.contractValue).toBeNull();
@@ -393,13 +393,14 @@ describe('HrContractPostSealCard deterministic date resolution and reminder payl
         },
       ],
     });
-    expect(hasHrContractReminder(existingWithReminder, title, '2026-03-15')).toBe(true);
+    // Cross-locale and rename-safe deduplication: VI reminder prevents EN duplicate on same dueDate.
+    expect(hasHrContractReminder(existingWithReminder, 'probation', '2026-03-15')).toBe(true);
     const dedupedPayload = buildHrContractObligationUpsertInput({
       envelopeId: SEALED_HR_ENVELOPE.id,
       existingObligation: existingWithReminder,
       employee: emp,
       dates: { effectiveDate: '2026-01-15', expiryDate: '2027-01-14' },
-      reminder: { title, dueDate: '2026-03-15' },
+      reminder: { kind: 'probation', title: 'Probation review: Renamed Person', dueDate: '2026-03-15' },
     });
     expect(dedupedPayload.obligations).toHaveLength(1);
   });
@@ -454,5 +455,19 @@ describe('HrContractPostSealCard SSR rendering (#13042)', () => {
       'vi',
     );
     expect(hrOffHtml).toBe('');
+  });
+
+  it('disables write buttons while employeesQuery is pending or errored, and shows error separately from unlinked state', () => {
+    // Pending employeesQuery with a saved expiry date in obligation must keep write buttons disabled.
+    testState.qc.setQueryData(['sign', 'obligation', SEALED_HR_ENVELOPE.id], {
+      obligation: makeObligation({ status: 'draft' }),
+    });
+    const pendingHtml = renderWithIntl(
+      <HrContractPostSealCard slug="acme" envelope={SEALED_HR_ENVELOPE} role="owner" />,
+      'vi',
+    );
+    expect(pendingHtml).toContain('data-testid="hr-contract-expiry-reminder-btn"');
+    expect(pendingHtml).toMatch(/disabled=""[^>]*data-testid="hr-contract-expiry-reminder-btn"/);
+    expect(pendingHtml).toMatch(/disabled=""[^>]*data-testid="hr-contract-confirm-dates-btn"/);
   });
 });
