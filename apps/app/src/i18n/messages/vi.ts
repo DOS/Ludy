@@ -988,6 +988,8 @@ export const vi = {
         leavePendingOverdue: '{count, plural, other {# đơn nghỉ phép chờ duyệt quá 48 giờ hoặc sắp bắt đầu trong 3 ngày}}',
         attendanceExceptionsPending: '{count, plural, other {# ngoại lệ chấm công hoặc làm thêm giờ đang chờ xử lý}}',
         attendancePrePayrollUnfrozen: '{count, plural, other {Bảng công tháng {month} còn # điểm chặn hoặc kỳ công chưa khóa trước khi tính lương}}',
+        recruitingSlaBottleneck: '{count, plural, other {# ứng viên chậm tiến độ vòng tuyển dụng hoặc quá hạn phiếu đánh giá phỏng vấn}}',
+        recruitingOfferReadyToHire: '{count, plural, other {# thư mời nhận việc sắp hết hạn, sẵn sàng tuyển hoặc nhân sự mới thiếu hồ sơ tiếp nhận}}',
       },
       meetings: {
         draftsWaiting: '{count, plural, other {# biên bản nháp}} đang chờ bạn công bố',
@@ -39973,6 +39975,7 @@ export const vi = {
       hr_job_pay_change_brief: 'Tóm tắt kiểm tra rủi ro của một thay đổi công việc hoặc lương (chỉ mã ẩn danh E1..En, D1..Dn, L1..Ln)',
       hr_leave_calendar_brief: 'Tóm tắt 4 kiểm tra độ phủ, SLA duyệt đơn, số phép và tuân thủ lịch nghỉ phép (chỉ mã ẩn danh E1..En, D1..Dn)',
       hr_attendance_workbench_brief: 'Tóm tắt 4 kiểm tra ngoại lệ chấm công, làm thêm giờ và khóa công trước kỳ lương (chỉ mã ẩn danh E1..En, D1..Dn)',
+      hr_recruiting_pipeline_brief: 'Tóm tắt 4 kiểm tra SLA tuyển dụng, phiếu phỏng vấn quá hạn, thư mời nhận việc và onboarding (chỉ mã ẩn danh C1..Cn, O1..On, D1..Dn)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -62432,7 +62435,10 @@ export const vi = {
           list: 'Xem danh sách vị trí tuyển dụng',
         },
         pipeline: {
+          ai_status: 'Kiểm tra trạng thái AI và ngân sách cho kiểm tra bảng tuyển dụng',
           board: 'Xem bảng tuyển dụng trực quan theo 6 giai đoạn và chỉ số tồn đọng',
+          brief_audit: 'Ghi nhận một lần chạy tóm tắt kiểm tra bảng tuyển dụng (chỉ số đếm và chế độ AI, không lưu PII)',
+          brief_read: 'Đọc dữ liệu ẩn danh (C1..Cn, O1..On, D1..Dn) cho 4 kiểm tra bảng tuyển dụng',
         },
         scorecard: {
           create: 'Ghi nhận phiếu đánh giá phỏng vấn chuẩn hóa (3-5 tiêu chí)',
