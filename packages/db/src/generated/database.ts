@@ -12343,6 +12343,7 @@ export interface SignTemplateTable {
   source_docx_sha256: string | null;
   merge_variables_json: ColumnType<unknown, string | undefined, string>;
   approval_mode: Generated<string>;
+  starter_config_json: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_social.account_snapshot */

@@ -435,4 +435,192 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
     const otherList = await query<PaymentReminderList>(other, 'finance.payment_reminders.list', {});
     expect(otherList.customers).toEqual([]);
   });
+
+  it('buckets 3d/7d/30d cadence stages, links active recurring invoice templates, attaches only ready Tingee snippets, and isolates tenants and legal entities (#13047)', async () => {
+    const o = await org();
+    const other = await org();
+
+    const cUpcoming = await customer(o, 'Công ty Định Kỳ Sắp Hạn', 'upcoming@example.test');
+    const cOver7 = await customer(o, 'Công ty Quá Hạn 7 Ngày', 'over7@example.test');
+    const cOver30 = await customer(o, 'Công ty Quá Hạn 30 Ngày', 'over30@example.test');
+
+    await sale(o, cUpcoming, '201', dated(-2), '1000000'); // upcoming_3d
+    await sale(o, cOver7, '202', dated(10), '2500000'); // overdue_7d
+    await sale(o, cOver30, '203', dated(35), '4000000'); // overdue_30d
+
+    // Create a second legal entity in `o` to verify legal_entity_id scoping.
+    const branchId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default, created_by)
+         VALUES ($1, $2, 'Chi nhánh 2', false, $3)`,
+        [o.orgId, branchId, o.owner],
+      ),
+    );
+
+    const readyTemplateId = randomUUID();
+    const sampleLinesJson = JSON.stringify([
+      { description: 'Phí dịch vụ định kỳ', quantity: '1', unitPrice: '1000000', vatRate: '0' },
+    ]);
+    await admin(async (c) => {
+      // Active recurring invoice template on o.entity for cUpcoming.
+      await c.query(
+        `INSERT INTO ludy_finance.recurring_invoice_template
+         (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by)
+         VALUES ($1, $2, $3, $4, 'Phí bảo trì hàng tháng', 'monthly', 5, 'VND', $5::jsonb, true, true, $6)`,
+        [o.orgId, readyTemplateId, o.entity, cUpcoming, sampleLinesJson, o.owner],
+      );
+      // Inactive template on o.entity for cOver7 (must be excluded).
+      await c.query(
+        `INSERT INTO ludy_finance.recurring_invoice_template
+         (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by)
+         VALUES ($1, $2, $3, $4, 'Mẫu tạm dừng', 'monthly', 10, 'VND', $5::jsonb, false, false, $6)`,
+        [o.orgId, randomUUID(), o.entity, cOver7, sampleLinesJson, o.owner],
+      );
+      // Active template on branchId for cOver30 (different legal_entity_id -> must NOT leak into o.entity).
+      await c.query(
+        `INSERT INTO ludy_finance.recurring_invoice_template
+         (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by)
+         VALUES ($1, $2, $3, $4, 'Mẫu chi nhánh 2', 'monthly', 15, 'VND', $5::jsonb, true, true, $6)`,
+        [o.orgId, randomUUID(), branchId, cOver30, sampleLinesJson, o.owner],
+      );
+
+      // Ready Tingee VA + ready Tingee payment link for cUpcoming.
+      await c.query(
+        `INSERT INTO ludy_finance.virtual_account_assignment
+         (org_id, id, legal_entity_id, provider, scope_kind, reference_id, party_id, account_number, account_name, bank_code, status, dispatch_status, created_by)
+         VALUES ($1, $2, $3, 'tingee', 'partner', $4::text, $4::uuid, '888877776666', 'CONG TY DINH KY', 'MB', 'active', 'ready', $5)`,
+        [o.orgId, randomUUID(), o.entity, cUpcoming, o.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+         (org_id, id, legal_entity_id, provider, reference_kind, reference_id, party_id, amount, currency, status, dispatch_status, payment_url, bank_code, description, created_by)
+         VALUES ($1, $2, $3, 'tingee', 'manual', $4::text, $4::uuid, 1000000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/upcoming201', 'MB', 'Thu tien HD 201', $5)`,
+        [o.orgId, randomUUID(), o.entity, cUpcoming, o.owner],
+      );
+
+      // Unready VAs & intents for cOver7: queued, failed, PENDING-*, sandbox, expired, and unrelated invoice/quote scope (ALL must be strictly excluded).
+      const unrelatedRefId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.virtual_account_assignment
+         (org_id, id, legal_entity_id, provider, scope_kind, reference_id, party_id, account_number, account_name, bank_code, status, dispatch_status, created_by)
+         VALUES
+           ($1, $2, $3, 'tingee', 'partner', $4::text, $4::uuid, 'PENDING-001', 'CONG TY QUA HAN', 'MB', 'active', 'queued', $5),
+           ($1, $6, $3, 'tingee', 'partner', $4::text, $4::uuid, '888811112222', 'CONG TY QUA HAN', 'MB', 'active', 'failed', $5),
+           ($1, $7, $3, 'tingee', 'partner', $4::text, $4::uuid, 'PENDING-READY', 'CONG TY QUA HAN', 'MB', 'active', 'ready', $5),
+           ($1, $8, $3, 'sandbox', 'partner', $4::text, $4::uuid, '888899990000', 'CONG TY QUA HAN', 'MB', 'active', 'ready', $5),
+           ($1, $9, $3, 'tingee', 'invoice', $10::text, $4::uuid, '888855556666', 'UNRELATED INVOICE VA', 'MB', 'active', 'ready', $5)`,
+        [o.orgId, randomUUID(), o.entity, cOver7, o.owner, randomUUID(), randomUUID(), randomUUID(), randomUUID(), unrelatedRefId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+         (org_id, id, legal_entity_id, provider, reference_kind, reference_id, party_id, amount, currency, status, dispatch_status, payment_url, bank_code, expires_at, description, created_by)
+         VALUES
+           ($1, $2, $3, 'tingee', 'manual', $4::text, $4::uuid, 2500000, 'VND', 'pending', 'queued', 'https://pay.tingee.vn/i/queued202', 'MB', NULL, 'Queued', $5),
+           ($1, $6, $3, 'sandbox', 'manual', $4::text, $4::uuid, 2500000, 'VND', 'pending', 'ready', 'https://sandbox.tingee.ludy.local/pay/sbx', 'MB', NULL, 'Sandbox', $5),
+           ($1, $7, $3, 'tingee', 'manual', $4::text, $4::uuid, 2500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/expired202', 'MB', now() - interval '1 hour', 'Expired', $5),
+           ($1, $8, $3, 'tingee', 'quote', $9::text, $4::uuid, 2500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/quote202', 'MB', NULL, 'Unrelated quote', $5),
+           ($1, $10, $3, 'tingee', 'manual', $4::text, $4::uuid, 999000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/wrongamount202', 'MB', NULL, 'Mismatched amount', $5)`,
+        [o.orgId, randomUUID(), o.entity, cOver7, o.owner, randomUUID(), randomUUID(), randomUUID(), unrelatedRefId, randomUUID()],
+      );
+
+      // Ready Tingee VA on branchId for cOver30 (different legal_entity_id -> must NOT leak into o.entity).
+      await c.query(
+        `INSERT INTO ludy_finance.virtual_account_assignment
+         (org_id, id, legal_entity_id, provider, scope_kind, reference_id, party_id, account_number, account_name, bank_code, status, dispatch_status, created_by)
+         VALUES ($1, $2, $3, 'tingee', 'partner', $4::text, $4::uuid, '888833334444', 'BRANCH VA', 'VCB', 'active', 'ready', $5)`,
+        [o.orgId, randomUUID(), branchId, cOver30, o.owner],
+      );
+    });
+
+    const listed = await query<PaymentReminderList>(o, 'finance.payment_reminders.list', { legalEntityId: o.entity });
+    expect(listed.cadenceSummary).toEqual({
+      upcoming_3d: {
+        stage: 'upcoming_3d',
+        count: 1,
+        total: '1000000',
+        partyIds: [cUpcoming],
+        recurringCount: 1,
+        readySnippetCount: 1,
+      },
+      overdue_7d: {
+        stage: 'overdue_7d',
+        count: 1,
+        total: '2500000',
+        partyIds: [cOver7],
+        recurringCount: 0,
+        readySnippetCount: 0,
+      },
+      overdue_30d: {
+        stage: 'overdue_30d',
+        count: 1,
+        total: '4000000',
+        partyIds: [cOver30],
+        recurringCount: 0,
+        readySnippetCount: 0,
+      },
+      totalCount: 3,
+      totalAmount: '7500000',
+    });
+
+    const byId = new Map(listed.customers.map((c) => [c.partyId, c]));
+    expect(byId.get(cUpcoming)?.cadenceStage).toBe('upcoming_3d');
+    expect(byId.get(cUpcoming)?.recurringTemplate).toEqual({
+      id: readyTemplateId,
+      label: 'Phí bảo trì hàng tháng',
+      frequency: 'monthly',
+      dayOfMonth: 5,
+    });
+    expect(byId.get(cUpcoming)?.collectionSnippet).toMatchObject({
+      paymentUrl: 'https://pay.tingee.vn/i/upcoming201',
+      vaBankCode: 'MB',
+      vaAccountNumber: '888877776666',
+      vaAccountName: 'CONG TY DINH KY',
+    });
+
+    expect(byId.get(cOver7)?.cadenceStage).toBe('overdue_7d');
+    expect(byId.get(cOver7)?.recurringTemplate).toBeNull();
+    expect(byId.get(cOver7)?.collectionSnippet).toBeNull();
+
+    expect(byId.get(cOver30)?.cadenceStage).toBe('overdue_30d');
+    expect(byId.get(cOver30)?.recurringTemplate).toBeNull();
+    expect(byId.get(cOver30)?.collectionSnippet).toBeNull();
+
+    // Draft also carries cadenceStage, recurringTemplate, and ready Tingee collectionSnippet.
+    const draftUpcoming = await query<PaymentReminderDraft>(o, 'finance.payment_reminder.draft', {
+      partyId: cUpcoming,
+      legalEntityId: o.entity,
+    });
+    expect(draftUpcoming.cadenceStage).toBe('upcoming_3d');
+    expect(draftUpcoming.recurringTemplate?.id).toBe(readyTemplateId);
+    expect(draftUpcoming.collectionSnippet?.vaAccountNumber).toBe('888877776666');
+
+    // Multi-invoice combined reminder must NOT attach a single-invoice Tingee payment intent (amount mismatch).
+    await sale(o, cOver30, '204', dated(40), '1500000');
+    const cOver30DocId = await admin(async (c) =>
+      (await c.query<{ id: string }>(
+        "SELECT id FROM ludy_finance.purchase_document WHERE org_id = $1 AND legal_entity_id = $2 AND party_id = $3 AND invoice_number = '204'",
+        [o.orgId, o.entity, cOver30],
+      )).rows[0]!.id,
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+         (org_id, id, legal_entity_id, provider, reference_kind, reference_id, party_id, amount, currency, status, dispatch_status, payment_url, bank_code, description, created_by)
+         VALUES ($1, $2, $3, 'tingee', 'invoice', $4, $5, 1500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/single204', 'MB', 'Single invoice 204', $6)`,
+        [o.orgId, randomUUID(), o.entity, cOver30DocId, cOver30, o.owner],
+      ),
+    );
+    const listedMulti = await query<PaymentReminderList>(o, 'finance.payment_reminders.list', { legalEntityId: o.entity });
+    const multiOver30 = listedMulti.customers.find((c) => c.partyId === cOver30);
+    expect(multiOver30?.invoiceCount).toBe(2);
+    expect(multiOver30?.total).toBe('5500000');
+    expect(multiOver30?.collectionSnippet).toBeNull();
+
+    // Cross-org isolation: other org sees empty cadenceSummary and zero customers.
+    const otherListed = await query<PaymentReminderList>(other, 'finance.payment_reminders.list', {});
+    expect(otherListed.customers).toEqual([]);
+    expect(otherListed.cadenceSummary?.totalCount).toBe(0);
+    expect(otherListed.cadenceSummary?.totalAmount).toBe('0');
+  });
 });

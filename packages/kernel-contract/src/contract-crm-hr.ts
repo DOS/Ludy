@@ -66,6 +66,12 @@ import {
   zQuietCustomerSettingSet,
 } from './crm-pre-meeting-brief.ts';
 import {
+  zHrRecruitingCandidateDetail360Input,
+  zHrRecruitingCandidateDetail360Result,
+  zHrRecruitingPipelineBoardInput,
+  zHrRecruitingPipelineBoardResult,
+} from './hr-stage46.ts';
+import {
   zHrAttendanceBonusPolicyActionResult,
   zHrAttendanceBonusPolicyCreate,
   zHrAttendanceBonusPolicyList,
@@ -3082,6 +3088,9 @@ export const hrContract = {
   // Lightweight recruiting (#3425, Stage 3 slice 3b-2): openings, candidate pipeline, calendar interviews,
   // 1-click hire to payroll employee + initial employment, and Ly pseudonymized screening brief.
   recruiting: {
+    pipeline: {
+      board: oc.input(zHrRecruitingPipelineBoardInput).output(zHrRecruitingPipelineBoardResult),
+    },
     openings: {
       list: oc.input(zHrOpeningList).output(z.array(zHrOpeningView)),
       add: oc.input(zHrOpeningAdd).output(zHrOpeningWritten),
@@ -3091,6 +3100,7 @@ export const hrContract = {
     candidates: {
       list: oc.input(zHrCandidateList).output(z.array(zHrCandidateView)),
       get: oc.input(zHrCandidateRef).output(zHrCandidateView),
+      detail360: oc.input(zHrRecruitingCandidateDetail360Input).output(zHrRecruitingCandidateDetail360Result),
       add: oc.input(zHrCandidateAdd).output(zHrCandidateWritten),
       edit: oc.input(zHrCandidateEdit).output(zHrCandidateWritten),
       moveStage: oc.input(zHrCandidateMoveStage).output(zHrCandidateWritten),
