@@ -643,7 +643,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
     onSuccess: async (_res, vars, ctx) => {
       if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       setFillTargetId(null);
-      setFillTargetMeta(null);
+      setFillTargetMetaState(null);
       setFillNote('');
       toast(t('toasts.checkoutFilled', { name: vars.item.employeeName }), 'success');
       await invalidateAll();
@@ -653,7 +653,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
       const code = (err as { code?: string } | null)?.code;
       if (code === 'HR_ATTENDANCE_CONFLICT') {
         setFillTargetId(null);
-        setFillTargetMeta(null);
+        setFillTargetMetaState(null);
         toast(t('toasts.checkoutConflict'), 'error');
         void invalidateAll();
         return;
@@ -1260,7 +1260,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
                                   className={WORKBENCH_PHONE_BTN}
                                   onClick={() => {
                                     setFillTargetId(null);
-                                    setFillTargetMeta(null);
+                                    setFillTargetMetaState(null);
                                   }}
                                 >
                                   {t('item.cancelInlineBtn')}
@@ -1443,7 +1443,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
                                 onClick={() => {
                                   if (isFillingThis) {
                                     setFillTargetId(null);
-                                    setFillTargetMeta(null);
+                                    setFillTargetMetaState(null);
                                   } else {
                                     const matched = attendanceLogs?.find(
                                       (row) =>

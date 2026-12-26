@@ -1158,7 +1158,7 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
     // End empA2 employment after dispute (not erased).
     await adminPool.query(
       `UPDATE ludy_hr.payroll_employee
-          SET status = 'ended'
+          SET status = 'ended', ended_on = '2026-04-30'
         WHERE org_id = $1 AND id = $2`,
       [o.orgId, empA2],
     );
