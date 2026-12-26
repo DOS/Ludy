@@ -89,9 +89,12 @@ export async function signOut(page: Page): Promise<void> {
     const topBar = page.getByRole('banner');
     await topBar.getByRole('button', { name: /^Tài khoản:/ }).click();
     await topBar.getByRole('button', { name: 'Đăng xuất', exact: true }).click();
-    return;
+  } else {
+    await page.getByRole('button', { name: 'Đăng xuất', exact: true }).click();
   }
-  await page.getByRole('button', { name: 'Đăng xuất', exact: true }).click();
+  // Wait for the async revoke and local session clear to finish and navigate to /login before the caller continues;
+  // otherwise an immediate page.goto('/login') can abort logout mid-flight and bounce signed-in back to '/'.
+  await expect(page).toHaveURL(/\/login(?:\?|$)/);
 }
 
 // The screen offers "Một mình tôi" (only Tài chính, Cộng tác and Ludy AI on) by default (#4802); the specs that follow in an org use every app, so the helper
