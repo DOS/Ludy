@@ -8275,6 +8275,7 @@ export interface KernelOrgCoworkerEntitlementTable {
   updated_by: string | null;
   external_grant_mode: Generated<string>;
   removal_pending: Generated<boolean>;
+  billing_entitled: Generated<boolean>;
 }
 
 /** ludy_kernel.org_external_link */

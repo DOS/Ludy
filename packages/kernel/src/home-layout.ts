@@ -35,6 +35,10 @@ const FINANCE_TAX_ROLE_KEYS = [
 
 export type EntitlementsPort = (orgId: string) => Promise<readonly string[]>;
 
+export interface EntitlementsReader extends EntitlementsPort {
+  invalidate(orgId: string): void;
+}
+
 export type HomeLayoutAppsOptions = Pick<OrgAppsOptions, 'deployment' | 'entitlements'> & {
   readonly entitlementsReader?: EntitlementsPort | undefined;
 };
@@ -179,26 +183,32 @@ const SHARED_ENTITLEMENTS_READERS = new WeakSet<EntitlementsPort>();
 export function createEntitlementsReader(
   port: EntitlementsPort,
   clock: () => number = () => Date.now(),
-): EntitlementsPort {
+): EntitlementsReader {
   const cache = new Map<string, { keys: readonly string[]; at: number; failed: boolean }>();
   const inflight = new Map<string, Promise<readonly string[]>>();
+  const generations = new Map<string, number>();
   let lastLoggedAt = 0;
 
-  const remember = (orgId: string, keys: readonly string[], at: number, failed: boolean) => {
-    cache.delete(orgId);
-    cache.set(orgId, { keys, at, failed });
+  const normalizeKey = (orgId: string) => orgId.toLowerCase();
+  const currentGeneration = (key: string) => generations.get(key) ?? 0;
+
+  const remember = (key: string, keys: readonly string[], at: number, failed: boolean) => {
+    cache.delete(key);
+    cache.set(key, { keys, at, failed });
     if (cache.size > ENTITLEMENT_CACHE_MAX) {
       const oldest = cache.keys().next().value;
       if (oldest !== undefined) cache.delete(oldest);
     }
   };
 
-  const reader: EntitlementsPort = async (orgId: string): Promise<readonly string[]> => {
+  const readerFn = async (orgId: string): Promise<readonly string[]> => {
+    const key = normalizeKey(orgId);
     const now = clock();
-    const cached = cache.get(orgId);
+    const cached = cache.get(key);
     if (cached && now - cached.at < ENTITLEMENT_TTL_MS) return cached.keys;
-    const running = inflight.get(orgId);
+    const running = inflight.get(key);
     if (running) return running;
+    const gen = currentGeneration(key);
 
     const call = (async (): Promise<readonly string[]> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -213,7 +223,9 @@ export function createEntitlementsReader(
           throw new Error('invalid entitlements payload');
         }
         const keys: readonly string[] = Object.freeze([...answer]);
-        remember(orgId, keys, clock(), false);
+        if (currentGeneration(key) === gen) {
+          remember(key, keys, clock(), false);
+        }
         return keys;
       } catch (error) {
         const errAt = clock();
@@ -226,18 +238,33 @@ export function createEntitlementsReader(
           });
         }
         const fallback = cached?.keys ?? ['full'];
-        remember(orgId, fallback, errAt - ENTITLEMENT_TTL_MS + ENTITLEMENT_RETRY_MS, true);
+        if (currentGeneration(key) === gen) {
+          remember(key, fallback, errAt - ENTITLEMENT_TTL_MS + ENTITLEMENT_RETRY_MS, true);
+        }
         return fallback;
       } finally {
         if (timer !== undefined) clearTimeout(timer);
       }
     })().finally(() => {
-      inflight.delete(orgId);
+      if (inflight.get(key) === call) inflight.delete(key);
     });
 
-    inflight.set(orgId, call);
+    inflight.set(key, call);
     return call;
   };
+  const reader: EntitlementsReader = Object.assign(readerFn, {
+    invalidate(orgId: string): void {
+      const key = normalizeKey(orgId);
+      generations.delete(key);
+      generations.set(key, currentGeneration(key) + 1);
+      if (generations.size > ENTITLEMENT_CACHE_MAX) {
+        const oldest = generations.keys().next().value;
+        if (oldest !== undefined) generations.delete(oldest);
+      }
+      inflight.delete(key);
+      cache.delete(key);
+    },
+  });
   SHARED_ENTITLEMENTS_READERS.add(reader);
   return reader;
 }

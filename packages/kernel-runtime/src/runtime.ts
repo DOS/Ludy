@@ -1944,6 +1944,7 @@ export class Runtime {
   readonly #entitlementCache = new Map<string, { keys: readonly string[]; at: number; failed?: boolean }>();
   // One port call at a time per org: concurrent callers share it.
   readonly #entitlementInflight = new Map<string, Promise<readonly string[]>>();
+  readonly #entitlementGenerations = new Map<string, number>();
   #entitlementFailureLoggedAt = 0;
   #appsOffColumn = false;
   // appOn's answer per org, shared by the callers of one sweep.
@@ -2341,22 +2342,42 @@ export class Runtime {
   // switched back on a moment ago is never read as still off.
   async appOn(orgId: string, module: string, options: { fresh?: boolean } = {}): Promise<boolean> {
     if (module === 'kernel') return true;
+    const key = orgId.toLowerCase();
     const now = Date.now();
-    const hit = this.#appsOnCache.get(orgId);
+    const hit = this.#appsOnCache.get(key);
     if (hit && !options.fresh && now - hit.at < 5_000) return (await hit.modules).has(module);
+    const gen = this.#entitlementGenerations.get(key) ?? 0;
     const modules = this.effectiveModules(orgId).then((list) => new Set(list) as ReadonlySet<string>);
-    this.#appsOnCache.delete(orgId);
-    this.#appsOnCache.set(orgId, { at: now, modules });
-    if (this.#appsOnCache.size > 2_000) {
-      const oldest = this.#appsOnCache.keys().next().value;
-      if (oldest !== undefined) this.#appsOnCache.delete(oldest);
+    if ((this.#entitlementGenerations.get(key) ?? 0) === gen) {
+      this.#appsOnCache.delete(key);
+      this.#appsOnCache.set(key, { at: now, modules });
+      if (this.#appsOnCache.size > 2_000) {
+        const oldest = this.#appsOnCache.keys().next().value;
+        if (oldest !== undefined) this.#appsOnCache.delete(oldest);
+      }
     }
     try {
       return (await modules).has(module);
     } catch (error) {
-      this.#appsOnCache.delete(orgId);
+      if (this.#appsOnCache.get(key)?.modules === modules) this.#appsOnCache.delete(key);
       throw error;
     }
+  }
+
+  // Clears this process's cached billing entitlements and derived appOn state for one org (#12738 Slice 1D).
+  // Bumps a per-org generation counter so any inflight fetch started before invalidation never writes stale data back.
+  invalidateEntitlements(orgId: string): void {
+    const key = orgId.toLowerCase();
+    const nextGen = (this.#entitlementGenerations.get(key) ?? 0) + 1;
+    this.#entitlementGenerations.delete(key);
+    this.#entitlementGenerations.set(key, nextGen);
+    if (this.#entitlementGenerations.size > ENTITLEMENT_CACHE_MAX) {
+      const oldest = this.#entitlementGenerations.keys().next().value;
+      if (oldest !== undefined) this.#entitlementGenerations.delete(oldest);
+    }
+    this.#entitlementInflight.delete(key);
+    this.#entitlementCache.delete(key);
+    this.#appsOnCache.delete(key);
   }
 
   // Whether this runtime registered `module` and the org holds a billing entitlement for it (ADR-0053 section 2).
@@ -2376,16 +2397,20 @@ export class Runtime {
   private entitlementsOf(orgId: string, actor: Actor | null): Promise<readonly string[]> {
     const port = this.#entitlementsPort;
     if (!port) return Promise.resolve(['full']);
+    const key = orgId.toLowerCase();
     const now = Date.now();
-    const cached = this.#entitlementCache.get(orgId);
+    const cached = this.#entitlementCache.get(key);
     if (cached && now - cached.at < ENTITLEMENT_TTL_MS) return Promise.resolve(cached.keys);
-    const running = this.#entitlementInflight.get(orgId);
+    const running = this.#entitlementInflight.get(key);
     if (running) return running;
-    const call = this.askEntitlements(orgId, port, cached?.keys, now).finally(() => this.#entitlementInflight.delete(orgId));
-    this.#entitlementInflight.set(orgId, call);
+    const gen = this.#entitlementGenerations.get(key) ?? 0;
+    const call = this.askEntitlements(orgId, key, gen, port, cached?.keys, now).finally(() => {
+      if (this.#entitlementInflight.get(key) === call) this.#entitlementInflight.delete(key);
+    });
+    this.#entitlementInflight.set(key, call);
     // The note belongs to the call that started the port call, and its actor.
     void call.then((keys) => {
-      const failed = this.#entitlementCache.get(orgId)?.failed === true;
+      const failed = this.#entitlementCache.get(key)?.failed === true;
       if (failed && keys && actor && actor.type !== 'system' && Date.now() - this.#entitlementFailureNotedAt > 60_000) {
         this.#entitlementFailureNotedAt = Date.now();
         setImmediate(() => void this.noteSecurityEvent('runtime.entitlements', actor, orgId, 'ENTITLEMENTS_UNAVAILABLE'));
@@ -2394,11 +2419,12 @@ export class Runtime {
     return call;
   }
 
-  private async askEntitlements(orgId: string, port: (orgId: string) => Promise<readonly string[]>, last: readonly string[] | undefined, now: number): Promise<readonly string[]> {
+  private async askEntitlements(orgId: string, key: string, gen: number, port: (orgId: string) => Promise<readonly string[]>, last: readonly string[] | undefined, now: number): Promise<readonly string[]> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const remember = (keys: readonly string[], at: number, failed: boolean) => {
-      this.#entitlementCache.delete(orgId);
-      this.#entitlementCache.set(orgId, { keys, at, failed });
+      if ((this.#entitlementGenerations.get(key) ?? 0) !== gen) return;
+      this.#entitlementCache.delete(key);
+      this.#entitlementCache.set(key, { keys, at, failed });
       if (this.#entitlementCache.size > ENTITLEMENT_CACHE_MAX) {
         const oldest = this.#entitlementCache.keys().next().value;
         if (oldest !== undefined) this.#entitlementCache.delete(oldest);

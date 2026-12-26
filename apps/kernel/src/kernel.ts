@@ -110,6 +110,7 @@ import {
   offTaxLookupProvider,
   setMeetingPlatformVideoImport,
   setMessageIdDomain,
+  type EntitlementsReader,
   type OverviewContribution,
   type PartyTaxLookupOptions,
   type TaxLookupProvider,
@@ -171,6 +172,7 @@ import {
   type BillingSnapshot,
   type BillingSnapshotResult,
 } from './billing-http.ts';
+import { startBillingInvalidateListener } from './billing-invalidate.ts';
 import { AVAILABLE_MODULES, appUrl, assertExportKey, assertSplitRoles, extractConcurrency, isLocalUrl, usageLimits, zaloMediaHostsOf, type Config, type ModuleId } from './config.ts';
 import { resolveContextTokenKey } from './context-token-key.ts';
 import { registerRuntimeExtractClient } from './hr-id-ocr.ts';
@@ -497,6 +499,7 @@ export function defaultPartyTaxLookupProvider(
 export function moduleDefinitions(
   config: Config,
   billing: Billing = selfHostBilling,
+  homeLayoutReader?: EntitlementsReader,
 ): ModuleDefinitions {
   // Mail a module queues (the scheduled report, #704) gets the deployment's Message-ID domain too.
   setMessageIdDomain(messageIdDomain(config));
@@ -551,7 +554,8 @@ export function moduleDefinitions(
   const all: Record<ModuleId, () => ModuleDefinitions> = {
     kernel: () => {
       // Share one 60s ADR-0053 entitlement reader cache between homeLayoutGetQuery and homeLayoutSaveCommand.
-      const homeLayoutEntitlementsReader = createEntitlementsReader((orgId) => billing.entitlements(orgId));
+      const homeLayoutEntitlementsReader =
+        homeLayoutReader ?? createEntitlementsReader((orgId) => billing.entitlements(orgId));
       const billingSnapshot = billing.snapshot
         ? (orgId: string) => billing.snapshot!(orgId)
         : SELF_HOST_BILLING_SNAPSHOT;
@@ -669,10 +673,11 @@ export function serverRuntime(
   config: Config,
   options: Omit<RuntimeOptions, 'absentModules' | 'manifests' | 'entitlements'> & {
     billing?: Billing;
+    homeLayoutEntitlementsReader?: EntitlementsReader;
     partyTaxLookup?: PartyTaxLookupOptions | null;
   },
 ): Runtime {
-  const { billing, partyTaxLookup, ...runtimeOptions } = options;
+  const { billing, homeLayoutEntitlementsReader, partyTaxLookup, ...runtimeOptions } = options;
   // Modules this build ships that LUDY_MODULES leaves out (ADR-0031).
   const absentModules = AVAILABLE_MODULES.filter((module) => !config.LUDY_MODULES.includes(module));
   const runtime = new Runtime(cells, {
@@ -690,7 +695,7 @@ export function serverRuntime(
     subjectVault: subjectVaultOf(config),
     // Every declared write must name a manifest table with that manifest's column classes (P04, #1710).
     manifests: moduleManifests(config).map((manifest) => manifest.tables),
-  }).register(moduleDefinitions(config, billing));
+  }).register(moduleDefinitions(config, billing, homeLayoutEntitlementsReader));
   // A command registry that does not fit together (a reviser naming no proposal command, two revisers for one
   // command) fails the boot (#216). Revisers of commands in modules this deployment leaves out are not checked.
   runtime.validate({ absentModules });
@@ -1610,10 +1615,12 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
   ) {
     const pool = createPool({ connectionString, applicationName, max, resetOnRelease: config.DB_RESET_ON_RELEASE === 'true', discardTemp: config.LUDY_SHARED_DATABASE === 'true' });
     const db = createDb(pool);
+    const homeLayoutEntitlementsReader = createEntitlementsReader((orgId) => resolved.billing.entitlements(orgId));
     // One database is the control plane and the only cell (Decision 14, plan §3.6).
     const runtime = serverRuntime(singleCell(db), config, {
       // The org's entitlements, for kernel.org.apps (ADR-0053).
       billing: resolved.billing,
+      homeLayoutEntitlementsReader,
       ...(partyTaxLookup ? { partyTaxLookup } : {}),
       // Approval audit rows name the build their policy ran under (plan §4.7, #1402).
       build: config.LUDY_BUILD ?? 'dev',
@@ -1636,7 +1643,12 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         windowSeconds: config.REFUSAL_AUDIT_WINDOW_SECONDS,
       },
     });
-    return { pool, db, runtime };
+    const invalidateBillingOrg = (orgId: string): void => {
+      resolved.billing.invalidate?.(orgId);
+      runtime.invalidateEntitlements(orgId);
+      homeLayoutEntitlementsReader.invalidate(orgId);
+    };
+    return { pool, db, runtime, invalidateBillingOrg };
   }
 
   async function start(role: ServerRole): Promise<() => Promise<void>> {
@@ -1680,7 +1692,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
 
     try {
       if (api) {
-        const { pool, db, runtime } = buildRuntime(
+        const { pool, db, runtime, invalidateBillingOrg } = buildRuntime(
           config.DATABASE_URL,
           'crove-api',
           config.DATABASE_POOL_MAX,
@@ -1732,6 +1744,19 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         const whatsappCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.whatsapp);
         // The MCP endpoint's authorization server (ADR-0051 decision 2, #2975), only when the deployment turned it on (OAUTH_SERVER=on, keys and cookie secrets checked at load).
         const oauth = config.OAUTH_SERVER === 'on' ? await createOauthServer(config, (fn) => runtime.orgless(fn)) : null;
+        const httpBilling = failOpenHttpBilling(resolved.billing);
+        const invalidateApiBillingOrg = (orgId: string): void => {
+          httpBilling.invalidate?.(orgId);
+          invalidateBillingOrg(orgId);
+        };
+        if (config.BILLING_ENTITLEMENTS_URL) {
+          const listenUrl = config.DATABASE_LISTEN_URL ?? config.DATABASE_URL;
+          const billingListener = await startBillingInvalidateListener({
+            connectionString: listenUrl,
+            onInvalidate: invalidateApiBillingOrg,
+          });
+          stops.push(() => billingListener.close());
+        }
         const app = createHttpApp({
           config,
           ...(oauth ? { oauth } : {}),
@@ -1740,7 +1765,29 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           authenticate,
           pool,
           db,
-          billing: failOpenHttpBilling(resolved.billing),
+          billing: httpBilling,
+          billingSnapshot: resolved.billing.snapshot
+            ? (orgId) => resolved.billing.snapshot!(orgId)
+            : SELF_HOST_BILLING_SNAPSHOT,
+          ...(config.BILLING_ENTITLEMENTS_URL &&
+          config.BILLING_ENTITLEMENTS_KEY_ID &&
+          config.BILLING_ENTITLEMENTS_SECRET
+            ? {
+                billingInvalidate: {
+                  keys: {
+                    keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+                    secret: config.BILLING_ENTITLEMENTS_SECRET,
+                    ...(config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID && config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET
+                      ? {
+                          previousKeyId: config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID,
+                          previousSecret: config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET,
+                        }
+                      : {}),
+                  },
+                  onInvalidate: invalidateApiBillingOrg,
+                },
+              }
+            : {}),
           // The meetings media route seals and opens with the same broker as the worker's reseal pass. The 'none' broker
           // is left out so the route keeps its own fallback (createCredentialBroker(config)).
           ...(resolved.broker.id !== 'none' ? { broker: resolved.broker } : {}),
@@ -1933,7 +1980,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         // The instance the heartbeat names is in every system audit row this worker writes (#1951), cut to what fits in
         // the connections' application_name, so both name it alike.
         const instance = hostname().slice(0, 50);
-        const { pool, db, runtime } = buildRuntime(workerUrl, workerApplicationName(instance), config.WORKER_DATABASE_POOL_MAX, 'worker', resolved.partyTaxLookup);
+        const { pool, db, runtime, invalidateBillingOrg: invalidateWorkerBillingOrg } = buildRuntime(workerUrl, workerApplicationName(instance), config.WORKER_DATABASE_POOL_MAX, 'worker', resolved.partyTaxLookup);
         stops.push(() => pool.end());
         await assertRlsEnforced(pool);
         await assertSystemContextAccess(pool, 'granted');
@@ -1989,6 +2036,10 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
               billingSnapshot: resolved.billing.snapshot
                 ? (orgId) => resolved.billing.snapshot!(orgId)
                 : SELF_HOST_BILLING_SNAPSHOT,
+              billingCoworkerSnapshot: resolved.billing.snapshot
+                ? (orgId) => resolved.billing.snapshot!(orgId)
+                : SELF_HOST_BILLING_SNAPSHOT,
+              billingInvalidate: invalidateWorkerBillingOrg,
               billingCommercial: Boolean(config.BILLING_ENTITLEMENTS_URL),
               ...(config.BILLING_USAGE_REPORT_URL && config.BILLING_ENTITLEMENTS_KEY_ID && config.BILLING_ENTITLEMENTS_SECRET
                 ? {

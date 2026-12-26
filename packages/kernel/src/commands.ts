@@ -121,7 +121,12 @@ import { hrMinutesAttachCommands } from './hr-minutes-attach.ts';
 import { orgApiKeyCommands } from './api-keys.ts';
 import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
-import { coworkerChatCommands } from './coworker-chat.ts';
+import {
+  buildCoworkerChatCommands,
+  type CoworkerBillingEntitlementItem,
+  type CoworkerBillingSnapshotPort,
+  type CoworkerBillingSnapshotResult,
+} from './coworker-chat.ts';
 import { externalConnectorCommands } from './external-connectors.ts';
 import { externalMcpCommands } from './external-mcp.ts';
 import { emitProposalDecided } from './proposal-decided.ts';
@@ -1494,7 +1499,6 @@ const otherKernelCommands = [
   ...hrMinutesAttachCommands,
   ...orgApiKeyCommands,
   ...partnerConnectCommands,
-  ...coworkerChatCommands,
   ...externalConnectorCommands,
   ...externalMcpCommands,
   syncExternalOrgCommand,
@@ -1513,6 +1517,7 @@ type KernelBillingSnapshotResult =
       readonly snapshot: {
         readonly quotas?: SeatCeilingSnapshot['quotas'] | undefined;
         readonly aiBudget?: CommercialAiBudget | undefined;
+        readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
       };
       readonly fetchedAt?: number | undefined;
     }
@@ -1521,6 +1526,7 @@ type KernelBillingSnapshotResult =
       readonly snapshot: {
         readonly quotas?: SeatCeilingSnapshot['quotas'] | undefined;
         readonly aiBudget?: CommercialAiBudget | undefined;
+        readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
       };
       readonly fetchedAt?: number | undefined;
     }
@@ -1554,6 +1560,20 @@ function toAiSnapshotPort(port: KernelBillingSnapshotPort | undefined): BillingS
   };
 }
 
+function toCoworkerSnapshotPort(port: KernelBillingSnapshotPort | undefined): CoworkerBillingSnapshotPort | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<CoworkerBillingSnapshotResult> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return res.reason !== undefined ? { kind: 'unavailable', reason: res.reason } : { kind: 'unavailable' };
+    if (!res.snapshot.coworkers) return { kind: 'unavailable' };
+    return {
+      kind: res.kind,
+      snapshot: { coworkers: res.snapshot.coworkers },
+    };
+  };
+}
+
 export function buildKernelCommands(
   options: {
     orgCreateLimits?: OrgCreateLimits;
@@ -1577,6 +1597,7 @@ export function buildKernelCommands(
 ): CommandDef<any, any>[] {
   const seatBillingSnapshot = toSeatSnapshotReader(options.billingSnapshot);
   const aiBillingSnapshot = toAiSnapshotPort(options.billingSnapshot);
+  const coworkerBillingSnapshot = toCoworkerSnapshotPort(options.billingSnapshot);
   return [
     options.orgCreateLimits || options.shippedModules
       ? orgCreateCommand(options.orgCreateLimits, options.shippedModules ? { shipped: options.shippedModules } : {})
@@ -1589,6 +1610,7 @@ export function buildKernelCommands(
       : createInvite,
     seatBillingSnapshot ? inviteAcceptCommand({ billingSnapshot: seatBillingSnapshot }) : acceptInvite,
     ...otherKernelCommands,
+    ...buildCoworkerChatCommands({ billingSnapshot: coworkerBillingSnapshot }),
     ...buildAgentCommands({ billingSnapshot: aiBillingSnapshot }),
     ...buildMemberVyCommands({ billingSnapshot: aiBillingSnapshot }),
     ...buildAiBudgetCommands({ billingSnapshot: aiBillingSnapshot }),
