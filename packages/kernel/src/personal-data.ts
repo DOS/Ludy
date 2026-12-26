@@ -13743,8 +13743,9 @@ export const personalDataErase = defineCommand({
       add('ludy_crm.rep_style_profile.default_sign_off', clearedRepSignOffs.length);
     }
 
-    // 2-Way Sales Rep Mailbox Sync (#13111, Wave J4): redact visible synced messages and Dy proposals matching the
-    // erased contact(s), email address, or free-text mentions. RLS keeps private_to_rep rows of other reps isolated.
+    // 2-Way Sales Rep Mailbox Sync (#13111, Wave J4): linked-contact erasure triggers ludy_crm.rep_mailbox_on_party_erased
+    // synchronously in SQL (redacting ALL matching rows including other reps' private_to_rep emails and proposals without
+    // exposing private content to the caller). This pass additionally redacts visible rows matched by email/free-text probes.
     {
       const mailboxPartyIds = parties.map((p) => p.id);
       const probeEmail = probe.kind === 'email' ? probe.email : null;

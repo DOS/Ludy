@@ -227,13 +227,15 @@ export function extractBareEmail(headerValue: string | null | undefined): string
   const bracketMatch = /<([^<>\s]+@[^<>\s]+)>/.exec(headerValue);
   const candidate = (bracketMatch?.[1] ?? headerValue).trim().toLowerCase();
   const tokenMatch = /[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.exec(candidate);
-  return tokenMatch ? tokenMatch[0].toLowerCase() : null;
+  if (!tokenMatch) return null;
+  const normalized = tokenMatch[0].toLowerCase();
+  return normalized.length >= 3 && normalized.length <= 254 ? normalized : null;
 }
 
 export function extractEmailList(headerValue: string | null | undefined): string[] {
   if (!headerValue) return [];
   const matches = headerValue.match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi) ?? [];
-  return [...new Set(matches.map((m) => m.toLowerCase()))].slice(0, 50);
+  return [...new Set(matches.map((m) => m.toLowerCase()).filter((m) => m.length >= 3 && m.length <= 254))].slice(0, 50);
 }
 
 function decodeBase64UrlUtf8(raw: string | undefined): string {
@@ -466,16 +468,28 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         if (histRes.data.historyId) latestMailboxHistoryId = histRes.data.historyId;
 
         for (const h of histRes.data.history ?? []) {
+          const recordIds: string[] = [];
           for (const added of h.messagesAdded ?? []) {
             const labels = added.message?.labelIds ?? [];
             if (labels.some((lbl) => GMAIL_EXCLUDED_LABELS.has(lbl))) continue;
-            addMessageId(added.message?.id);
+            const id = added.message?.id;
+            if (id && !seenIds.has(id) && !recordIds.includes(id)) recordIds.push(id);
           }
-          if (h.id) lastProcessedHistoryId = h.id;
-          if (orderedIds.length >= MAX_SYNC_MESSAGES) {
+          // Stop BEFORE accepting a record that would exceed MAX_SYNC_MESSAGES so we never advance
+          // lastProcessedHistoryId past dropped overflow messages (always accept at least 1 record if empty).
+          if (orderedIds.length > 0 && orderedIds.length + recordIds.length > MAX_SYNC_MESSAGES) {
             capped = true;
             break;
           }
+          const overflowedSingleRecord = orderedIds.length === 0 && recordIds.length > MAX_SYNC_MESSAGES;
+          for (const id of recordIds.slice(0, MAX_SYNC_MESSAGES)) {
+            addMessageId(id);
+          }
+          if (overflowedSingleRecord) {
+            capped = true;
+            break;
+          }
+          if (h.id) lastProcessedHistoryId = h.id;
         }
         if (capped) break;
         if (!histRes.data.nextPageToken) {
@@ -806,62 +820,120 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     mailboxEmail: string;
     cursor: string | null;
   }): Promise<RepMailboxSyncResult> {
-    // Query /v1.0/me/messages ordered by lastModifiedDateTime asc across Inbox + Sent Items
-    // (Graph does not support root /me/messages/delta across folders). Request plain-text bodies
-    // and immutable message IDs so responses stay compact and dedupe cleanly with outbound replies.
+    // First sync (no cursor): fetch the 25 newest messages (desc) so the rep immediately sees current
+    // customer threads without burning days/AI budget walking years of historical mail.
+    // Incremental sync (ISO cursor): query lastModifiedDateTime ge <cursor> ordered asc and follow
+    // @odata.nextLink across up to 4 pages (capped at 50 messages) so tied timestamps are never dropped;
+    // ON CONFLICT DO NOTHING deduplicates boundary rows safely.
     const isoCursor =
       args.cursor && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(args.cursor) && !Number.isNaN(Date.parse(args.cursor))
         ? args.cursor
         : null;
 
-    const params = new URLSearchParams({
-      $top: '25',
-      $select: 'id,conversationId,isDraft,from,toRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime',
-      $orderby: 'lastModifiedDateTime asc',
-    });
-    if (isoCursor) {
-      params.set('$filter', `lastModifiedDateTime gt ${isoCursor}`);
-    }
-    const targetUrl = `https://graph.microsoft.com/v1.0/me/messages?${params.toString()}`;
-
-    type GraphMessagesBody = {
-      value?: Array<{
-        id?: string;
-        conversationId?: string;
-        isDraft?: boolean;
-        from?: { emailAddress?: { address?: string } };
-        toRecipients?: Array<{ emailAddress?: { address?: string } }>;
-        subject?: string;
-        body?: { contentType?: string; content?: string };
-        bodyPreview?: string;
-        receivedDateTime?: string;
-        sentDateTime?: string;
-        lastModifiedDateTime?: string;
-      }>;
+    type GraphMessageItem = {
+      id?: string;
+      conversationId?: string;
+      isDraft?: boolean;
+      from?: { emailAddress?: { address?: string } };
+      toRecipients?: Array<{ emailAddress?: { address?: string } }>;
+      subject?: string;
+      body?: { contentType?: string; content?: string };
+      bodyPreview?: string;
+      receivedDateTime?: string;
+      sentDateTime?: string;
+      lastModifiedDateTime?: string;
     };
 
-    const res = await providerJsonRequest<GraphMessagesBody>(
-      'outlook',
-      targetUrl,
-      {
-        method: 'GET',
-        headers: {
-          authorization: `Bearer ${args.accessToken}`,
-          Prefer: 'outlook.body-content-type="text", IdType="ImmutableId"',
-        },
-      },
-      this.requestFn,
-      this.egressOverrides,
-    );
-    if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft 365 access token expired');
-    if (res.status < 200 || res.status >= 300 || !res.data) {
-      throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Microsoft Graph sync failed (HTTP ${res.status})`);
+    type GraphMessagesBody = {
+      value?: GraphMessageItem[];
+      '@odata.nextLink'?: string;
+    };
+
+    const buildQueryUrl = (top: number, includeBody: boolean): string => {
+      const fields = includeBody
+        ? 'id,conversationId,isDraft,from,toRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime'
+        : 'id,conversationId,isDraft,from,toRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime';
+      const params = new URLSearchParams({
+        $top: String(top),
+        $select: fields,
+        $orderby: isoCursor ? 'lastModifiedDateTime asc' : 'lastModifiedDateTime desc',
+      });
+      if (isoCursor) {
+        params.set('$filter', `lastModifiedDateTime ge ${isoCursor}`);
+      }
+      return `https://graph.microsoft.com/v1.0/me/messages?${params.toString()}`;
+    };
+
+    const fetchPage = async (url: string, fallbackTop?: number): Promise<GraphMessagesBody> => {
+      const reqHeaders = {
+        authorization: `Bearer ${args.accessToken}`,
+        Prefer: 'outlook.body-content-type="text", IdType="ImmutableId"',
+      };
+      let res: { status: number; data: GraphMessagesBody | null };
+      try {
+        res = await providerJsonRequest<GraphMessagesBody>(
+          'outlook',
+          url,
+          { method: 'GET', headers: reqHeaders },
+          this.requestFn,
+          this.egressOverrides,
+        );
+      } catch (error) {
+        if (!isEgressSizeLimitError(error)) throw error;
+        // One oversized Outlook page (> 1.5 MB) must never stall the cursor: retry with a smaller $top,
+        // and if still too large, drop `body` from $select and rely on `bodyPreview`.
+        try {
+          res = await providerJsonRequest<GraphMessagesBody>(
+            'outlook',
+            buildQueryUrl(fallbackTop ?? 5, true),
+            { method: 'GET', headers: reqHeaders },
+            this.requestFn,
+            this.egressOverrides,
+          );
+        } catch (retryErr) {
+          if (!isEgressSizeLimitError(retryErr)) throw retryErr;
+          res = await providerJsonRequest<GraphMessagesBody>(
+            'outlook',
+            buildQueryUrl(fallbackTop ?? 5, false),
+            { method: 'GET', headers: reqHeaders },
+            this.requestFn,
+            this.egressOverrides,
+          );
+        }
+      }
+      if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft 365 access token expired');
+      if (res.status < 200 || res.status >= 300 || !res.data) {
+        throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Microsoft Graph sync failed (HTTP ${res.status})`);
+      }
+      return res.data;
+    };
+
+    const collected: GraphMessageItem[] = [];
+    const maxPages = isoCursor ? 4 : 1;
+    let pageUrl: string | null = buildQueryUrl(25, true);
+    for (let page = 0; page < maxPages && pageUrl && collected.length < MAX_SYNC_MESSAGES; page += 1) {
+      const data = await fetchPage(pageUrl, 5);
+      for (const item of data.value ?? []) {
+        collected.push(item);
+        if (collected.length >= MAX_SYNC_MESSAGES) break;
+      }
+      if (!isoCursor || collected.length >= MAX_SYNC_MESSAGES) break;
+      const rawNext = data['@odata.nextLink'];
+      if (!rawNext) {
+        pageUrl = null;
+        break;
+      }
+      try {
+        pageUrl = assertAllowedMailboxUrl('outlook', rawNext).toString();
+      } catch {
+        pageUrl = null;
+      }
     }
 
     const ownEmail = args.mailboxEmail.trim().toLowerCase();
     const out: RepMailboxNormalizedMessage[] = [];
     let latestCursor = isoCursor;
-    for (const m of (res.data.value ?? []).slice(0, 25)) {
+    for (const m of collected) {
       const modRaw = m.lastModifiedDateTime ?? m.sentDateTime ?? m.receivedDateTime;
       if (modRaw && !Number.isNaN(Date.parse(modRaw))) {
         const modIso = new Date(modRaw).toISOString();
@@ -869,9 +941,13 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       }
       if (!m.id || m.isDraft === true) continue;
       const fromEmail = extractBareEmail(m.from?.emailAddress?.address);
-      const toEmails = (m.toRecipients ?? [])
-        .map((r) => extractBareEmail(r.emailAddress?.address))
-        .filter((e): e is string => e !== null);
+      const toEmails = [
+        ...new Set(
+          (m.toRecipients ?? [])
+            .map((r) => extractBareEmail(r.emailAddress?.address))
+            .filter((e): e is string => e !== null),
+        ),
+      ].slice(0, 50);
       if (!fromEmail || toEmails.length === 0) continue;
 
       const direction: 'inbound' | 'outbound' = fromEmail === ownEmail ? 'outbound' : 'inbound';

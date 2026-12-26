@@ -4,6 +4,7 @@
 // header CRLF stripping, OAuth PKCE URL generation, token exchange, delta sync, and reply sending.
 import { describe, expect, it } from 'vitest';
 import type { EgressOptions } from '@ludy/kernel-runtime';
+import { sanitizeEmailHtmlToText, sanitizePlainEmailText } from '@ludy/mod-crm';
 import {
   GmailMailboxAdapter,
   OutlookMailboxAdapter,
@@ -274,6 +275,8 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(synced.nextCursor).toBe('2026-12-26T09:15:00.000Z');
     const syncCall = calls.find((c) => c.url.startsWith('https://graph.microsoft.com/v1.0/me/messages?'));
     expect(syncCall?.headers?.Prefer).toContain('IdType="ImmutableId"');
+    // First sync (cursor=null) fetches newest messages first (desc).
+    expect(syncCall?.url).toContain('lastModifiedDateTime+desc');
 
     const sent = await adapter.sendReply({
       accessToken: exchanged.secret.accessToken,
@@ -424,5 +427,100 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
       threadId: 'sandbox-thread-gmail-mai@customer.example',
     });
     expect(sent.providerMessageId).toMatch(/^sandbox-gmail-sent-/);
+  });
+
+  it('handles Outlook incremental nextLink pagination, recipient capping at 50, oversized fallback, and linear-time HTML sanitizer', async () => {
+    // 1. Adversarial malformed HTML (100k '<', '<!--', '<svg>') completes in linear time with zero ReDoS,
+    //    emoji bodies stay within UTF-16 limit, and plain-text replies preserve '<' and '>'.
+    const adversarial = '<'.repeat(50_000) + '<!--'.repeat(10_000) + '<svg>'.repeat(5_000) + '<p>Safe text</p>';
+    const start = Date.now();
+    const cleaned = sanitizeEmailHtmlToText(adversarial, 20_000);
+    expect(Date.now() - start).toBeLessThan(1_000);
+    expect(cleaned).not.toContain('<script');
+
+    const emojiBody = '😀'.repeat(15_000); // 30,000 UTF-16 units
+    const boundedEmoji = sanitizeEmailHtmlToText(emojiBody, 20_000);
+    expect(boundedEmoji.length).toBeLessThanOrEqual(20_000);
+
+    expect(sanitizePlainEmailText('a < b and c > d <user@example.com>')).toBe('a < b and c > d <user@example.com>');
+
+    // 2. Outlook incremental sync follows @odata.nextLink, caps >50 recipients, and drops >254-char emails.
+    const manyRecipients = Array.from({ length: 65 }, (_, idx) => ({
+      emailAddress: { address: `r${idx}@client.example` },
+    }));
+    manyRecipients.push({ emailAddress: { address: `${'a'.repeat(250)}@client.example` } });
+
+    let sizeAttempt = 0;
+    const outlookReq: RepMailboxRequestFn = async (url) => {
+      if (url.includes('$top=25') && sizeAttempt === 0) {
+        sizeAttempt += 1;
+        throw new Error('Response exceeded maxBytes limit');
+      }
+      if (url.includes('$top=5') && !url.includes('page=2')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              value: [
+                {
+                  id: 'ms-p1',
+                  conversationId: 'ms-c1',
+                  isDraft: false,
+                  subject: 'Page 1',
+                  lastModifiedDateTime: '2026-12-26T10:00:00Z',
+                  from: { emailAddress: { address: 'buyer@client.example' } },
+                  toRecipients: manyRecipients,
+                  bodyPreview: 'Preview 1',
+                },
+              ],
+              '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/messages?page=2',
+            }),
+          ),
+          truncated: false,
+        };
+      }
+      return {
+        url,
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(
+          JSON.stringify({
+            value: [
+              {
+                id: 'ms-p2',
+                conversationId: 'ms-c2',
+                isDraft: false,
+                subject: 'Page 2 tied timestamp',
+                lastModifiedDateTime: '2026-12-26T10:00:00Z',
+                from: { emailAddress: { address: 'buyer@client.example' } },
+                toRecipients: [{ emailAddress: { address: 'rep@company.example' } }],
+                body: { contentType: 'text', content: 'Second tied item' },
+              },
+            ],
+          }),
+        ),
+        truncated: false,
+      };
+    };
+
+    const outlook = new OutlookMailboxAdapter({
+      clientId: 'ms-cid',
+      clientSecret: 'ms-secret',
+      tenant: 'common',
+      requestFn: outlookReq,
+    });
+    const inc = await outlook.syncDelta({
+      accessToken: 'ms-token',
+      mailboxEmail: 'rep@company.example',
+      cursor: '2026-12-26T09:00:00.000Z',
+    });
+    expect(inc.messages).toHaveLength(2);
+    expect(inc.messages[0]?.toEmails).toHaveLength(50);
+    expect(inc.messages[0]?.toEmails.every((e) => e.length <= 254)).toBe(true);
+    expect(inc.messages[1]?.providerMessageId).toBe('ms-p2');
   });
 });

@@ -213,29 +213,137 @@ function stripControlChars(input: string): string {
   return out;
 }
 
+const DANGEROUS_BLOCK_TAGS = new Set([
+  'script',
+  'style',
+  'iframe',
+  'object',
+  'embed',
+  'noscript',
+  'svg',
+  'math',
+  'template',
+  'head',
+]);
+
+const NEWLINE_BLOCK_TAGS = new Set([
+  'br',
+  'p',
+  'div',
+  'li',
+  'tr',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'blockquote',
+  'section',
+  'article',
+  'header',
+  'footer',
+]);
+
+/** Bounds a string by UTF-16 code units (matching Zod `.max()`), never splitting a UTF-16 surrogate pair. */
+function truncateUtf16(input: string, maxUnits: number): string {
+  if (input.length <= maxUnits) return input;
+  let end = maxUnits;
+  if (end > 0) {
+    const last = input.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
+  return input.slice(0, end).trimEnd();
+}
+
 /**
- * Converts untrusted raw HTML or plain-text email bodies into safe plain text before persistence:
- * drops script/style/iframe/object/embed/svg/comment blocks, strips all HTML tags and dangerous
- * URI schemes, removes control characters/NULs, and bounds output length (zero raw HTML stored).
+ * Linear-time O(n) HTML-to-plain-text tokenizer: strips HTML comments, dangerous block elements
+ * (`script`, `style`, `iframe`, `svg`, etc.), and all remaining tags without backtracking regexes,
+ * decodes basic HTML entities, neutralizes dangerous URI schemes, removes control characters, and
+ * bounds output by UTF-16 length (matching Zod schemas).
  */
 export function sanitizeEmailHtmlToText(raw: string | null | undefined, maxChars = 20_000): string {
   if (!raw) return '';
-  let text = String(raw).replaceAll('\0', '').replace(/\r\n?/g, '\n');
+  const src = String(raw).replaceAll('\0', '').replace(/\r\n?/g, '\n');
+  const lower = src.toLowerCase();
+  const len = src.length;
+  const parts: string[] = [];
 
-  // Remove dangerous element blocks completely (content included).
-  text = text
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(script|style|iframe|object|embed|noscript|svg|math|template|head)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<(script|style|iframe|object|embed|svg|link|meta|base)\b[^>]*\/?>/gi, ' ');
+  let i = 0;
+  while (i < len) {
+    const lt = src.indexOf('<', i);
+    if (lt === -1) {
+      parts.push(src.slice(i));
+      break;
+    }
+    if (lt > i) {
+      parts.push(src.slice(i, lt));
+    }
 
-  // Convert structural HTML breaks into newlines for readable plain text.
-  text = text
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|li|tr|h[1-6]|blockquote|section|article|header|footer)>/gi, '\n')
-    .replace(/<(?:p|div|li|tr|h[1-6]|blockquote)\b[^>]*>/gi, '\n');
+    // HTML comment: <!-- ... --> (unclosed comment drops to end in O(1)).
+    if (src.startsWith('<!--', lt)) {
+      const endComment = src.indexOf('-->', lt + 4);
+      if (endComment === -1) break;
+      parts.push(' ');
+      i = endComment + 3;
+      continue;
+    }
 
-  // Strip all remaining tags (including unclosed/malformed tag fragments).
-  text = text.replace(/<[^>]*>/g, ' ').replace(/[<>]/g, ' ');
+    // Parse optional leading '/' and tag name linearly.
+    let p = lt + 1;
+    let isClosing = false;
+    if (p < len && src[p] === '/') {
+      isClosing = true;
+      p += 1;
+    }
+    const nameStart = p;
+    while (p < len) {
+      const code = lower.charCodeAt(p);
+      const isAlphaNum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+      if (!isAlphaNum) break;
+      p += 1;
+    }
+    const tagName = lower.slice(nameStart, p);
+
+    // Find tag closing '>' linearly; if none exists, drop malformed '<' and continue linearly (zero O(n^2) rescan).
+    const gt = src.indexOf('>', p);
+    if (gt === -1) {
+      parts.push(' ');
+      i = lt + 1;
+      continue;
+    }
+
+    if (!isClosing && DANGEROUS_BLOCK_TAGS.has(tagName)) {
+      // Self-closing dangerous tag (<svg ... />) skips only the tag; otherwise skip through matching </tagName>.
+      const selfClosing = gt > lt && src[gt - 1] === '/';
+      if (!selfClosing) {
+        const closeNeedle = `</${tagName}`;
+        let closeIdx = lower.indexOf(closeNeedle, gt + 1);
+        while (closeIdx !== -1) {
+          const after = closeIdx + closeNeedle.length;
+          const nextCh = after < len ? lower[after] : '';
+          if (nextCh === '>' || nextCh === ' ' || nextCh === '\t' || nextCh === '\n' || nextCh === '/') {
+            const closeGt = src.indexOf('>', after);
+            i = closeGt === -1 ? len : closeGt + 1;
+            break;
+          }
+          closeIdx = lower.indexOf(closeNeedle, after);
+        }
+        if (closeIdx === -1) break;
+        parts.push(' ');
+        continue;
+      }
+    }
+
+    if (NEWLINE_BLOCK_TAGS.has(tagName)) {
+      parts.push('\n');
+    } else {
+      parts.push(' ');
+    }
+    i = gt + 1;
+  }
+
+  let text = parts.join('').replace(/[<>]/g, ' ');
   text = decodeBasicHtmlEntities(text);
 
   // Neutralize dangerous script/data schemes if present after entity decoding.
@@ -249,10 +357,17 @@ export function sanitizeEmailHtmlToText(raw: string | null | undefined, maxChars
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  if (Array.from(text).length > maxChars) {
-    text = Array.from(text).slice(0, maxChars).join('').trim();
-  }
-  return text;
+  return truncateUtf16(text, maxChars);
+}
+
+/**
+ * Sanitizes human-authored plain-text email subjects and replies without stripping `<` / `>` characters
+ * (preserving expressions like `a < b and c > d` or `<name@example.com>`).
+ */
+export function sanitizePlainEmailText(raw: string | null | undefined, maxChars = 12_000): string {
+  if (!raw) return '';
+  const normalized = stripControlChars(String(raw).replaceAll('\0', '').replace(/\r\n?/g, '\n')).trim();
+  return truncateUtf16(normalized, maxChars);
 }
 
 export function buildEmailSnippet(bodyText: string, fallbackSubject = ''): string {
@@ -628,7 +743,13 @@ export const repMailboxConnect = defineCommand({
             scopes = EXCLUDED.scopes,
             status = 'active',
             status_reason = NULL,
+            sandbox_mode = EXCLUDED.sandbox_mode,
+            sync_cursor = CASE
+              WHEN ludy_crm.rep_mailbox_connection.sandbox_mode IS DISTINCT FROM EXCLUDED.sandbox_mode THEN NULL
+              ELSE ludy_crm.rep_mailbox_connection.sync_cursor
+            END,
             expires_at = EXCLUDED.expires_at,
+            connected_at = EXCLUDED.connected_at,
             updated_at = EXCLUDED.updated_at
       RETURNING id, member_id, provider, mailbox_email, display_name, scopes,
                 excluded_domains, default_visibility, sync_cursor, status, status_reason,
@@ -832,6 +953,7 @@ export const repMailboxMarkConnection = defineCommand({
   name: 'crm.rep_mailbox.mark_connection',
   input: z.strictObject({
     connectionId: zId,
+    expectedConnectedAt: z.iso.datetime().optional(),
     status: z.enum(REP_MAILBOX_STATUSES).optional(),
     statusReason: z.string().max(500).nullable().optional(),
     syncCursor: z.string().max(4096).nullable().optional(),
@@ -849,16 +971,24 @@ export const repMailboxMarkConnection = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     requireSystem(ctx);
-    const { rows } = await sql<{ status: RepMailboxStatus }>`
-      SELECT status
+    const { rows } = await sql<{ status: RepMailboxStatus; connected_at: Date | string }>`
+      SELECT status, connected_at
         FROM ludy_crm.rep_mailbox_connection
        WHERE org_id = ${ctx.orgId}::uuid
          AND id = ${input.connectionId}::uuid
        FOR UPDATE`.execute(ctx.trx);
     const current = rows[0];
-    // Never overwrite a connection that has already transitioned to paused, expired, or disconnecting.
-    if (!current || current.status !== 'active') {
-      ctx.audit({ connectionId: input.connectionId, status: input.status ?? null, skippedStatus: current?.status ?? 'missing' });
+    // Never overwrite a connection that transitioned away from active or was reconnected since the job started.
+    if (
+      !current ||
+      current.status !== 'active' ||
+      (input.expectedConnectedAt !== undefined && isoOf(current.connected_at) !== input.expectedConnectedAt)
+    ) {
+      ctx.audit({
+        connectionId: input.connectionId,
+        status: input.status ?? null,
+        skippedStatus: current?.status ?? 'missing',
+      });
       return { connectionId: input.connectionId, updated: false };
     }
     if (input.credential) {
@@ -893,8 +1023,8 @@ const zIncomingMailboxMessage = z.strictObject({
   providerMessageId: z.string().min(1).max(256),
   threadId: z.string().min(1).max(256),
   direction: z.enum(REP_MAILBOX_DIRECTIONS),
-  fromEmail: z.string().min(3).max(254),
-  toEmails: z.array(z.string().min(3).max(254)).max(50),
+  fromEmail: z.string().min(1).max(512),
+  toEmails: z.array(z.string().min(1).max(512)).max(200),
   subject: z.string().max(1000).default(''),
   bodyHtml: z.string().max(120_000).nullable().optional(),
   bodyText: z.string().max(120_000).nullable().optional(),
@@ -955,7 +1085,9 @@ export const repMailboxIngestBatch = defineCommand({
 
     for (const msg of input.messages) {
       const fromEmail = normalizeEmailAddress(msg.fromEmail);
-      const toEmails = msg.toEmails.map(normalizeEmailAddress).filter((e): e is string => e !== null);
+      const toEmails = [
+        ...new Set(msg.toEmails.map(normalizeEmailAddress).filter((e): e is string => e !== null)),
+      ].slice(0, 50);
       if (!fromEmail || toEmails.length === 0) {
         dropped += 1;
         continue;
@@ -1188,8 +1320,8 @@ export const repMailboxReplySend = defineCommand({
       if (dealId === null && prev.deal_id !== null) dealId = prev.deal_id;
     }
 
-    const subject = plainLine(sanitizeEmailHtmlToText(input.subject, 300), 300);
-    const bodyText = sanitizeEmailHtmlToText(input.bodyText, 12_000);
+    const subject = plainLine(sanitizePlainEmailText(input.subject, 300), 300);
+    const bodyText = sanitizePlainEmailText(input.bodyText, 12_000);
     if (!subject || !bodyText) {
       throw new DomainError('EMPTY_REPLY', 422, 'Tiêu đề và nội dung email phản hồi không được để trống');
     }
@@ -1284,6 +1416,30 @@ export const repMailboxReplyMark = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     requireSystem(ctx);
+    const { rows: targetRows } = await sql<{ id: string; member_id: string; delivery_status: RepMailboxDeliveryStatus }>`
+      SELECT id, member_id, delivery_status
+        FROM ludy_crm.rep_mailbox_message
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${input.messageId}::uuid
+       FOR UPDATE`.execute(ctx.trx);
+    const target = targetRows[0];
+    if (!target || (target.delivery_status !== 'sending' && target.delivery_status !== 'pending_send')) {
+      ctx.audit({ messageId: input.messageId, deliveryStatus: input.deliveryStatus, skipped: true });
+      return { messageId: input.messageId, deliveryStatus: input.deliveryStatus };
+    }
+
+    // Reconcile if a concurrent sweep already ingested this just-sent message under providerMessageId:
+    // remove the duplicate ingested row in the same transaction so the reply row takes ownership cleanly.
+    if (input.deliveryStatus === 'sent' && input.providerMessageId) {
+      await ctx.trx
+        .deleteFrom('ludy_crm.rep_mailbox_message')
+        .where('org_id', '=', ctx.orgId)
+        .where('member_id', '=', target.member_id)
+        .where('provider_message_id', '=', input.providerMessageId)
+        .where('id', '!=', target.id)
+        .execute();
+    }
+
     const patch: Record<string, unknown> = {
       delivery_status: input.deliveryStatus,
       send_error: input.deliveryStatus === 'sent' ? null : (input.sendError ?? 'Send failed'),
@@ -1296,8 +1452,7 @@ export const repMailboxReplyMark = defineCommand({
       .updateTable('ludy_crm.rep_mailbox_message')
       .set(patch)
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.messageId)
-      .where('delivery_status', 'in', ['sending', 'pending_send'])
+      .where('id', '=', target.id)
       .execute();
 
     ctx.audit({ messageId: input.messageId, deliveryStatus: input.deliveryStatus });
@@ -1737,6 +1892,7 @@ export const repMailboxWorkerContext = defineQuery({
         status: conn.status,
         sandboxMode: conn.sandbox_mode,
         expiresAt: conn.expires_at ? isoOf(conn.expires_at) : null,
+        connectedAt: isoOf(conn.connected_at),
       },
       credential: cred
         ? { keyId: cred.key_id, envelope: Buffer.from(cred.envelope).toString('base64') }

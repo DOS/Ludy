@@ -45,6 +45,7 @@ interface WorkerContextResult {
     status: 'active' | 'paused' | 'expired' | 'disconnecting';
     sandboxMode: boolean;
     expiresAt: string | null;
+    connectedAt: string;
   };
   credential: { keyId: string; envelope: string } | null;
   pendingReplies: Array<{
@@ -149,7 +150,12 @@ export async function runRepMailboxSyncJob(
     if (!secret) {
       await deps.runtime.execute(
         'crm.rep_mailbox.mark_connection',
-        { connectionId: connection.id, status: 'expired', statusReason: 'Credential could not be opened; reconnect mailbox' },
+        {
+          connectionId: connection.id,
+          expectedConnectedAt: connection.connectedAt,
+          status: 'expired',
+          statusReason: 'Credential could not be opened; reconnect mailbox',
+        },
         { actor: SYSTEM, orgId: job.orgId },
       );
       return { synced: false, sent: 0, ingested: 0, disconnected: false };
@@ -170,6 +176,7 @@ export async function runRepMailboxSyncJob(
             'crm.rep_mailbox.mark_connection',
             {
               connectionId: connection.id,
+              expectedConnectedAt: connection.connectedAt,
               expiresAt: refreshed.expiresAt,
               credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
             },
@@ -181,7 +188,12 @@ export async function runRepMailboxSyncJob(
         if (isExpired) {
           await deps.runtime.execute(
             'crm.rep_mailbox.mark_connection',
-            { connectionId: connection.id, status: 'expired', statusReason: 'OAuth refresh rejected; reconnect mailbox' },
+            {
+              connectionId: connection.id,
+              expectedConnectedAt: connection.connectedAt,
+              status: 'expired',
+              statusReason: 'OAuth refresh rejected; reconnect mailbox',
+            },
             { actor: SYSTEM, orgId: job.orgId },
           );
           return { synced: false, sent: 0, ingested: 0, disconnected: false };
@@ -233,7 +245,12 @@ export async function runRepMailboxSyncJob(
         if (error instanceof DomainError && error.status === 401) {
           await deps.runtime.execute(
             'crm.rep_mailbox.mark_connection',
-            { connectionId: connection.id, status: 'expired', statusReason: 'Mailbox token expired while sending' },
+            {
+              connectionId: connection.id,
+              expectedConnectedAt: connection.connectedAt,
+              status: 'expired',
+              statusReason: 'Mailbox token expired while sending',
+            },
             { actor: SYSTEM, orgId: job.orgId },
           );
           return { synced: false, sent: sentCount, ingested: 0, disconnected: false };
@@ -283,7 +300,12 @@ export async function runRepMailboxSyncJob(
     if (error instanceof DomainError && error.status === 401) {
       await deps.runtime.execute(
         'crm.rep_mailbox.mark_connection',
-        { connectionId: connection.id, status: 'expired', statusReason: 'Mailbox token expired during sync' },
+        {
+          connectionId: connection.id,
+          expectedConnectedAt: connection.connectedAt,
+          status: 'expired',
+          statusReason: 'Mailbox token expired during sync',
+        },
         { actor: SYSTEM, orgId: job.orgId },
       );
       return { synced: false, sent: sentCount, ingested: 0, disconnected: false };
@@ -375,30 +397,23 @@ export async function syncDueRepMailboxes(deps: {
   let synced = 0;
   let disconnected = 0;
   let failed = 0;
-  let afterOrg: string | null = null;
-  let afterId: string | null = null;
-  const pageSize = 50;
-  for (let page = 0; page < 4; page += 1) {
-    const { rows: dueRows } = await sql<{ org_id: string; connection_id: string }>`
-      SELECT org_id, connection_id
-        FROM ludy_crm.rep_mailbox_sync_due(${afterOrg}::uuid, ${afterId}::uuid, ${pageSize})`.execute(deps.workerDb);
-    if (dueRows.length === 0) break;
-    for (const row of dueRows) {
-      afterOrg = row.org_id;
-      afterId = row.connection_id;
-      try {
-        const res = await runRepMailboxSyncJob(
-          { runtime: deps.runtime, broker: deps.broker, ...(deps.adapters ? { adapters: deps.adapters } : {}) },
-          { orgId: row.org_id, connectionId: row.connection_id },
-          { skipOutboundReplies: true },
-        );
-        if (res.disconnected) disconnected += 1;
-        else if (res.synced) synced += 1;
-      } catch {
-        failed += 1;
-      }
+  // rep_mailbox_sync_due orders disconnecting first, then last_synced_at ASC NULLS FIRST,
+  // so every synced connection advances to the back of the queue with zero starvation beyond 200 mailboxes.
+  const { rows: dueRows } = await sql<{ org_id: string; connection_id: string }>`
+    SELECT org_id, connection_id
+      FROM ludy_crm.rep_mailbox_sync_due(NULL::uuid, NULL::uuid, 200)`.execute(deps.workerDb);
+  for (const row of dueRows) {
+    try {
+      const res = await runRepMailboxSyncJob(
+        { runtime: deps.runtime, broker: deps.broker, ...(deps.adapters ? { adapters: deps.adapters } : {}) },
+        { orgId: row.org_id, connectionId: row.connection_id },
+        { skipOutboundReplies: true },
+      );
+      if (res.disconnected) disconnected += 1;
+      else if (res.synced) synced += 1;
+    } catch {
+      failed += 1;
     }
-    if (dueRows.length < pageSize) break;
   }
   return { orphansDropped, synced, disconnected, failed };
 }

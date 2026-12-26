@@ -2432,10 +2432,10 @@ export interface CrmRepMailboxConnectionTable {
   sync_cursor: string | null;
   status: Generated<string>;
   status_reason: string | null;
-  sandbox_mode: ColumnType<boolean, boolean | undefined, NotGranted>;
+  sandbox_mode: Generated<boolean>;
   expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  connected_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  connected_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

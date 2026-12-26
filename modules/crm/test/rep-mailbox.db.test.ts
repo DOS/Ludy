@@ -330,7 +330,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       ),
     ).rejects.toBeInstanceOf(DomainError);
 
-    // Rep A queues an explicit human reply -> worker marks it sent.
+    // Rep A queues an explicit human reply containing plain-text '<' and '>' characters (preserved verbatim).
     const reply = await api.execute<RepMailboxMessageView>(
       'crm.rep_mailbox.reply_send',
       {
@@ -340,13 +340,14 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
         replyToMessageId: msgId,
         toEmail: consumerEmail('huong.buyer'),
         subject: 'Re: Hoi bao gia goi CRM',
-        bodyText: 'Em gui chi bao gia chi tiet dinh kem.',
+        bodyText: 'Em gui chi bao gia: tier A < 100 user va tier B > 100 user (<sales@partner.example>).',
         visibility: 'shared_with_crm',
       },
       { actor: asUser(repA), orgId },
     );
     expect(reply.deliveryStatus).toBe('pending_send');
     expect(reply.direction).toBe('outbound');
+    expect(reply.bodyText).toContain('tier A < 100 user va tier B > 100 user (<sales@partner.example>)');
 
     // Worker atomically claims pending reply exactly once before marking sent.
     const firstClaim = await worker.execute<{ claimed: boolean }>(
@@ -361,6 +362,29 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     expect(firstClaim.claimed).toBe(true);
     expect(secondClaim.claimed).toBe(false);
+
+    // Simulate a concurrent sweep ingesting the just-sent email before reply_mark runs; reply_mark reconciles without duplicate.
+    await worker.execute(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'cursor-2',
+        messages: [
+          {
+            providerMessageId: 'gm-sent-99',
+            threadId: 'thread-huong-1',
+            direction: 'outbound',
+            fromEmail: consumerEmail('repa.sales'),
+            toEmails: [consumerEmail('huong.buyer')],
+            subject: 'Re: Hoi bao gia goi CRM',
+            bodyHtml: null,
+            bodyText: 'Em gui chi bao gia.',
+            sentAt: '2026-12-26T08:30:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
 
     await worker.execute(
       'crm.rep_mailbox.reply_mark',
@@ -415,7 +439,23 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     expect(approvedStage.movedDealId).toBe(deal.id);
 
-    // PDPL personal-data erasure scrubs synced message content for the erased contact.
+    // Flip msgId back to private_to_rep so we prove owner PDPL erasure synchronously redacts ANOTHER rep's
+    // private_to_rep messages AND proposals via z_rep_mailbox_party_erased without exposing them to the owner.
+    await api.execute(
+      'crm.rep_mailbox.visibility_set',
+      { messageId: msgId, visibility: 'private_to_rep' },
+      { actor: asUser(repA), orgId },
+    );
+
+    // Owner cannot read Rep A's private_to_rep message before erasure.
+    const ownerBeforeErase = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId },
+      { actor: asUser(owner), orgId },
+    );
+    expect(ownerBeforeErase.messages.some((m) => m.id === msgId)).toBe(false);
+
+    // PDPL personal-data erasure by owner scrubs BOTH shared AND Rep A's private_to_rep messages & proposals.
     await api.execute(
       'kernel.personal_data.erase',
       { value: consumerEmail('huong.buyer') },
@@ -426,8 +466,25 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       { contactId },
       { actor: asUser(repA), orgId },
     );
-    expect(afterErase.messages[0]?.fromEmail).toBe('[đã xoá]');
-    expect(afterErase.messages[0]?.bodyText).toBe('[đã xoá]');
+    const erasedPrivateMsg = afterErase.messages.find((m) => m.id === msgId);
+    expect(erasedPrivateMsg?.fromEmail).toBe('[đã xoá]');
+    expect(erasedPrivateMsg?.bodyText).toBe('[đã xoá]');
+    const erasedPrivateProp = afterErase.proposals.find((p) => p.messageId === msgId);
+    expect(erasedPrivateProp?.summary).toBe('[đã xoá]');
+    expect(erasedPrivateProp?.proposedTaskTitle).toBeNull();
+
+    // Stale worker mark_connection with outdated expectedConnectedAt is ignored (prevents post-reconnect overwrite).
+    const staleMark = await worker.execute<{ updated: boolean }>(
+      'crm.rep_mailbox.mark_connection',
+      {
+        connectionId: conn.id,
+        expectedConnectedAt: '2020-01-01T00:00:00.000Z',
+        status: 'expired',
+        statusReason: 'Stale job 401',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(staleMark.updated).toBe(false);
 
     // Pause and disconnect sandbox mailbox (sandbox disconnects immediately).
     const paused = await api.execute<RepMailboxConnectionView>(

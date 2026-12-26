@@ -201,7 +201,8 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
              'ludy_crm.rep_mailbox_credential_drop(uuid)',
              'ludy_crm.rep_mailbox_credential_get(uuid)',
              'ludy_crm.rep_mailbox_sync_due(uuid, uuid, integer)',
-             'ludy_crm.rep_mailbox_drop_orphans(integer)'
+             'ludy_crm.rep_mailbox_drop_orphans(integer)',
+             'ludy_crm.rep_mailbox_on_party_erased()'
            ]) f,
            unnest($1::text[]) r
           WHERE has_function_privilege(r, f, 'EXECUTE')

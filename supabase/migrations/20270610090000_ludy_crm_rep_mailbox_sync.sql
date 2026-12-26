@@ -61,7 +61,7 @@ CREATE INDEX IF NOT EXISTS rep_mailbox_connection_member_idx
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_crm.rep_mailbox_connection');
 REVOKE UPDATE ON ludy_crm.rep_mailbox_connection FROM ludy_tenant;
-GRANT UPDATE (display_name, scopes, excluded_domains, default_visibility, sync_cursor, status, status_reason, expires_at, last_synced_at, updated_at)
+GRANT UPDATE (display_name, scopes, excluded_domains, default_visibility, sync_cursor, status, status_reason, sandbox_mode, expires_at, last_synced_at, connected_at, updated_at)
   ON ludy_crm.rep_mailbox_connection TO ludy_tenant;
 
 DROP POLICY IF EXISTS mcp_sealed_closed ON ludy_crm.rep_mailbox_connection;
@@ -606,7 +606,7 @@ AS $$
         )
       )
     )
-  ORDER BY c.org_id, c.id
+  ORDER BY (c.status = 'disconnecting') DESC, c.last_synced_at ASC NULLS FIRST, c.org_id ASC, c.id ASC
   LIMIT LEAST(GREATEST(p_limit, 1), 1000)
 $$;
 
@@ -624,7 +624,7 @@ BEGIN
   WITH orphans AS (
     SELECT c.org_id, c.id
     FROM ludy_crm.rep_mailbox_connection c
-    WHERE c.status IN ('active', 'paused')
+    WHERE c.status IN ('active', 'paused', 'expired')
       AND NOT EXISTS (
         SELECT 1 FROM ludy_kernel.tenant_member m
         JOIN ludy_kernel.user_account u ON u.id = m.user_id
@@ -642,6 +642,60 @@ BEGIN
   GET DIAGNOSTICS v_count = ROW_COUNT;
   RETURN v_count;
 END $$;
+
+-- Synchronous PDPL erasure trigger: when a contact is erased (party.erased_at transitions NULL -> NOT NULL),
+-- redact ALL synced mailbox messages and Dy proposals for that contact across every rep, including other reps'
+-- private_to_rep rows, without exposing any private text to the owner/admin caller. Trigger-only (zero EXECUTE
+-- grants to any application or worker role).
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_on_party_erased()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL THEN
+    UPDATE ludy_crm.rep_mailbox_message
+       SET from_email = '[đã xoá]',
+           to_emails = ARRAY[]::text[],
+           subject = '[đã xoá]',
+           snippet = '[đã xoá]',
+           body_text = '[đã xoá]',
+           updated_at = pg_catalog.now()
+     WHERE org_id = NEW.org_id
+       AND contact_id = NEW.id;
+
+    UPDATE ludy_crm.rep_mailbox_proposal
+       SET summary = '[đã xoá]',
+           proposed_task_title = NULL,
+           updated_at = pg_catalog.now()
+     WHERE org_id = NEW.org_id
+       AND contact_id = NEW.id;
+  END IF;
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_on_party_erased() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE rolname LIKE 'ludy\_%' ESCAPE '\' AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_on_party_erased() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+-- migration-lint: cross-module #13111 attach PDPL erasure trigger to ludy_kernel.party so private_to_rep rows are redacted synchronously on contact erasure
+DROP TRIGGER IF EXISTS z_rep_mailbox_party_erased ON ludy_kernel.party;
+-- migration-lint: cross-module #13111 attach PDPL erasure trigger to ludy_kernel.party so private_to_rep rows are redacted synchronously on contact erasure
+CREATE TRIGGER z_rep_mailbox_party_erased
+  AFTER UPDATE OF erased_at ON ludy_kernel.party
+  FOR EACH ROW
+  WHEN (OLD.erased_at IS NULL AND NEW.erased_at IS NOT NULL)
+  EXECUTE FUNCTION ludy_crm.rep_mailbox_on_party_erased();
 
 REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_oauth_begin(text, text, text, integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker;
 REVOKE ALL ON FUNCTION ludy_crm.rep_mailbox_oauth_consume(text, text) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker;
