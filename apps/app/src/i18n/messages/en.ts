@@ -75094,6 +75094,7 @@ export const en = {
       marginLabel: '{percent}% margin',
       manualMonthsHint: '{manual}/{total} mo custom',
       partialTarget: 'Incomplete target',
+      wipExcludedNote: 'Reconciliation: Operating profit excludes WIP inventory movement (154/1220) of {amount} included in OpEx above.',
       editTarget: 'Edit target',
       warningThresholdChip: 'Alert >= {percent}%',
       alertsTitle: '{count} deterministic variance alert(s)',

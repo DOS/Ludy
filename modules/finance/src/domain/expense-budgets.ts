@@ -916,6 +916,7 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
   let pnlOpexBudgetTotal = ZERO;
   let pnlOpexActualTotal = ZERO;
   let allOpexFullyCovered = true;
+  let hasManualCapWithWip = false;
 
   const opexCategories: BudgetRollupLine[] = EXPENSE_BUDGET_CATEGORIES.map((category) => {
     let catBudget = ZERO;
@@ -928,8 +929,9 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
 
     for (const m of resolved.months) {
       const actualM = opexByMonth.get(m)?.get(category) ?? ZERO;
+      const pnlActualM = pnlOpexByMonth.get(m)?.get(category) ?? ZERO;
       catActual = catActual.plus(actualM);
-      catPnlActual = catPnlActual.plus(pnlOpexByMonth.get(m)?.get(category) ?? ZERO);
+      catPnlActual = catPnlActual.plus(pnlActualM);
 
       const manual = manualByKey.get(`${m}:${category}`);
       if (manual) {
@@ -937,6 +939,20 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
         catPnlBudget = catPnlBudget.plus(manual.budgetAmount);
         manualMonths += 1;
         coveredMonths += 1;
+        if (!actualM.equals(pnlActualM)) {
+          hasManualCapWithWip = true;
+        } else {
+          const dMonths = defaultsFor(m);
+          if (
+            dMonths.some((dm) => {
+              const da = opexByMonth.get(dm)?.get(category) ?? ZERO;
+              const dp = pnlOpexByMonth.get(dm)?.get(category) ?? ZERO;
+              return !da.equals(dp);
+            })
+          ) {
+            hasManualCapWithWip = true;
+          }
+        }
       } else {
         const dMonths = defaultsFor(m);
         if (dMonths.length > 0) {
@@ -996,7 +1012,8 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
         status: 'ok' as ExpenseBudgetStatus,
       };
   const grossTargetsComplete = revFullCoverage && cogsFullCoverage;
-  const netTargetsComplete = grossTargetsComplete && allOpexFullyCovered;
+  const netTargetsComplete = grossTargetsComplete && allOpexFullyCovered && !hasManualCapWithWip;
+  const wipExcluded = opexActualTotal.minus(pnlOpexActualTotal);
   const grossProfit = profitBlock(
     grossTargetsComplete ? revBudget.minus(cogsBudget) : null,
     revActual.minus(cogsActual),
@@ -1048,6 +1065,7 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
       },
       grossProfit,
       netProfit,
+      wipExcluded: text(wipExcluded),
       flaggedCount: warningCount + overCount,
       warningCount,
       overCount,

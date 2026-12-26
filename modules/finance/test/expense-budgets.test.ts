@@ -431,5 +431,26 @@ describe('expense-budgets domain engine', () => {
       ],
     });
     expect(period2.summary.netProfit.actual).toBe('80000000'); // 200M - 100M - 20M = 80M
+    expect(period2.summary.wipExcluded).toBe('-100000000');
+
+    // Manual cap on a category with WIP (1541) makes netProfit.budget null so target & actual stay on compatible bases
+    const manualWithWip = buildBudgetRollup({
+      period: '2026-04',
+      today: '2026-05-10',
+      books,
+      booksStart: '2025-10-01',
+      manualEntries: [
+        { periodYm: '2026-04', category: 'revenue_target', budgetAmount: '200000000', warningPct: 80 },
+        { periodYm: '2026-04', category: 'cogs_target', budgetAmount: '0', warningPct: 80 },
+        { periodYm: '2026-04', category: 'payroll_bhxh', budgetAmount: '100000000', warningPct: 80 },
+      ],
+      monthlyLedger: [
+        { month: '2026-04', revenue: '200000000', cogs: '0', opexRows: [{ accountCode: '1541', net: '100000000' }] },
+      ],
+    });
+    expect(manualWithWip.summary.wipExcluded).toBe('100000000');
+    expect(manualWithWip.summary.netProfit.actual).toBe('200000000');
+    expect(manualWithWip.summary.netProfit.budget).toBeNull();
+    expect(manualWithWip.summary.netProfit.variance).toBeNull();
   });
 });

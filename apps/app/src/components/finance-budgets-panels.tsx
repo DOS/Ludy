@@ -617,6 +617,11 @@ export function BudgetRollupSummaryPanel({
           </TableRow>
         </DataTable>
       </div>
+      {rollup.summary.wipExcluded && rollup.summary.wipExcluded !== '0' ? (
+        <p className="text-xs text-muted-foreground" data-testid="budgets-rollup-wip-note">
+          {t('rollup.wipExcludedNote', { amount: f.money(rollup.summary.wipExcluded, currency) })}
+        </p>
+      ) : null}
     </section>
   );
 }

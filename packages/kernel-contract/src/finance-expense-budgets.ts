@@ -220,8 +220,10 @@ export const zBudgetRollupSummary = z.object({
     status: zExpenseBudgetStatus,
   }),
   grossProfit: zBudgetRollupProfitBlock,
-  // Operating profit before finance/other items (515/635/711/811) and CIT (821): revenue - cogs - opexTotal.
+  // Operating profit before finance/other items (515/635/711/811), CIT (821), and WIP inventory (154/1220).
   netProfit: zBudgetRollupProfitBlock,
+  // Net WIP inventory movement (154/1220) included in opexTotal.actual but excluded from netProfit.actual.
+  wipExcluded: zRollupMoney.optional(),
   flaggedCount: z.number().int().nonnegative(),
   warningCount: z.number().int().nonnegative(),
   overCount: z.number().int().nonnegative(),

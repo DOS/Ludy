@@ -561,6 +561,23 @@ async function runBudgetVariance(
   const rec = asRecord(raw);
   const allAlerts = asArray(rec['alerts']);
   const slicedAlerts = allAlerts.slice(0, input.limit);
+  const opexRows = asArray(rec['opexCategories']);
+  const opexCoverageComplete =
+    opexRows.length === 0
+      ? true
+      : opexRows.every((row) => {
+          const r = asRecord(row);
+          const inPeriod = typeof r['monthsInPeriod'] === 'number' ? r['monthsInPeriod'] : 1;
+          const covered = typeof r['coveredMonths'] === 'number' ? r['coveredMonths'] : inPeriod;
+          return covered >= inPeriod;
+        });
+
+  const rawSummary = asRecord(rec['summary']);
+  const rawOpexTotal = asRecord(rawSummary['opexTotal']);
+  const summary =
+    !opexCoverageComplete && Object.keys(rawOpexTotal).length > 0
+      ? { ...rawSummary, opexTotal: { ...rawOpexTotal, status: null } }
+      : (rec['summary'] ?? null);
 
   const payload = {
     legalEntityId: rec['legalEntityId'] ?? legalEntityId ?? null,
@@ -571,7 +588,8 @@ async function runBudgetVariance(
     toDate: rec['toDate'] ?? null,
     regime: rec['regime'] ?? null,
     currency: rec['currency'] ?? null,
-    summary: rec['summary'] ?? null,
+    opexCoverageComplete,
+    summary,
     alerts: slicedAlerts,
     totalAlerts: allAlerts.length,
   };

@@ -75127,6 +75127,7 @@ export const vi = {
       marginLabel: 'Biên {percent}%',
       manualMonthsHint: '{manual}/{total} tháng đặt tay',
       partialTarget: 'Chưa đủ kỳ',
+      wipExcludedNote: 'Đối chiếu: Lợi nhuận hoạt động không gồm dở dang tồn kho (154/1220) {amount} đang nằm trong tổng chi phí phía trên.',
       editTarget: 'Sửa mục tiêu',
       warningThresholdChip: 'Cảnh báo >= {percent}%',
       alertsTitle: '{count} cảnh báo lệch ngân sách',
