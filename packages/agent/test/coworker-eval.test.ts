@@ -436,6 +436,23 @@ function createStubRuntime() {
       output: { lead: 'Da em gui anh/chi bang doi soat hoa hong cong tac vien ky nay a.', closing: 'Cam on anh/chi da dong hanh cung ben em a.' },
       usage: zeroUsage,
     }),
+    lifecycleMessage: async () => ({
+      output: {
+        lead: 'Chúc anh/chị ngày sinh nhật thật ấm áp và nhiều niềm vui bên gia đình ạ.',
+        closing: 'Khi nào cần tư vấn chọn sản phẩm phù hợp, anh/chị cứ nhắn trực tiếp cho bên em nhé.',
+      },
+      usage: zeroUsage,
+    }),
+    lifecycleBirthdayCampaign: async () => ({
+      output: {
+        subject: 'Chúc mừng sinh nhật và gửi tặng món quà tri ân',
+        previewText: 'Quà sinh nhật nhỏ dành riêng cho khách hàng sinh nhật trong tháng',
+        lead: 'Nhân dịp sinh nhật trong tháng này, cửa hàng kính chúc anh/chị thật nhiều sức khỏe và niềm vui.',
+        closing: 'Anh/chị có thể mở liên kết bên dưới hoặc phản hồi ngay khi cần đội ngũ hỗ trợ nhé.',
+        ctaLabel: 'Nhận quà sinh nhật',
+      },
+      usage: zeroUsage,
+    }),
     customerPortalSuggest: async () => ({
       output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,

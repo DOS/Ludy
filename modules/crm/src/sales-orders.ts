@@ -194,7 +194,7 @@ export const quoteAccept = defineCommand({
     if (!quote.issuer_entity_id || !quote.buyer_name) throw new DomainError('QUOTE_INCOMPLETE', 422, 'Báo giá chưa đủ thông tin người bán và người mua');
     const lines = await ctx.trx
       .selectFrom('ludy_crm.quote_line')
-      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected', 'warranty_months'])
+      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'quote_preset_id', 'optional', 'selected', 'warranty_months'])
       .where('org_id', '=', ctx.orgId)
       .where('quote_id', '=', quote.id)
       .orderBy('line_no')
@@ -360,6 +360,7 @@ export const quoteAccept = defineCommand({
             amount: l.amount,
             vat_amount: l.vat_amount,
             stock_item_id: l.stock_item_id,
+            quote_preset_id: l.quote_preset_id,
             warranty_months: l.warranty_months,
           })),
         )
@@ -532,7 +533,7 @@ async function ensurePublicAcceptedSalesOrder(
   }
   const lines = await ctx.trx
     .selectFrom('ludy_crm.quote_line')
-    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected', 'warranty_months'])
+    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'quote_preset_id', 'optional', 'selected', 'warranty_months'])
     .where('org_id', '=', ctx.orgId)
     .where('quote_id', '=', quote.id)
     .orderBy('line_no')
@@ -680,6 +681,7 @@ async function ensurePublicAcceptedSalesOrder(
           amount: l.amount,
           vat_amount: l.vat_amount,
           stock_item_id: l.stock_item_id,
+          quote_preset_id: l.quote_preset_id,
           warranty_months: l.warranty_months,
         })),
       )
@@ -1068,6 +1070,7 @@ interface DirectOrderLineRow {
   amount: string;
   vat_amount: string;
   stock_item_id: string | null;
+  quote_preset_id: string | null;
   warranty_months: number | null;
 }
 
@@ -1092,6 +1095,7 @@ function computeDirectOrderRows(
         amount: '0',
         vat_amount: '0',
         stock_item_id: null,
+        quote_preset_id: null,
         warranty_months: null,
       };
     }
@@ -1129,6 +1133,7 @@ function computeDirectOrderRows(
       amount: totals.amount,
       vat_amount: totals.vatAmount,
       stock_item_id: line.stockItemId ?? null,
+      quote_preset_id: line.quotePresetId ?? null,
       warranty_months: line.warrantyMonths ?? null,
     };
   });
@@ -1437,6 +1442,19 @@ export const salesOrderCreateDirect = defineCommand({
         throw error;
       });
 
+    const directPresetIds = [...new Set(computed.rows.map((l) => l.quote_preset_id).filter((id): id is string => id !== null))];
+    if (directPresetIds.length > 0) {
+      const foundPresets = await ctx.trx
+        .selectFrom('ludy_crm.quote_preset')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', directPresetIds)
+        .execute();
+      if (foundPresets.length !== directPresetIds.length) {
+        throw new DomainError('QUOTE_PRESET_NOT_FOUND', 422, 'Không tìm thấy mục hàng mẫu đã chọn trong danh mục của tổ chức');
+      }
+    }
+
     await ctx.trx
       .insertInto('ludy_crm.sales_order_line')
       .values(
@@ -1454,6 +1472,7 @@ export const salesOrderCreateDirect = defineCommand({
           amount: l.amount,
           vat_amount: l.vat_amount,
           stock_item_id: l.stock_item_id,
+          quote_preset_id: l.quote_preset_id,
           warranty_months: l.warranty_months,
         })),
       )
@@ -1666,7 +1685,7 @@ export const buyerOf = (r: { buyer_name: string; buyer_tax_code: string | null; 
 export async function loadLines(ctx: Reader, orderId: string) {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.sales_order_line')
-    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'warranty_months'])
+    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'quote_preset_id', 'warranty_months'])
     .where('org_id', '=', ctx.orgId)
     .where('order_id', '=', orderId)
     .orderBy('line_no')
@@ -1683,6 +1702,7 @@ export async function loadLines(ctx: Reader, orderId: string) {
     amount: money(l.amount).toFixed(),
     vatAmount: money(l.vat_amount).toFixed(),
     stockItemId: l.stock_item_id,
+    quotePresetId: l.quote_preset_id,
     warrantyMonths: l.warranty_months,
   }));
 }

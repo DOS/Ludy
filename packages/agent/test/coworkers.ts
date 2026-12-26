@@ -3191,6 +3191,32 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         'crm.affiliate_settlement_notice',
       ),
     ),
+    cleanCase('crm.lifecycle_message_suggest.clean', 'crm.lifecycle_message_suggest', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.lifecycleMessageWords(
+              { locale: 'vi', kind: 'birthday', hasVoucher: true, hasCheckoutLink: true },
+              ['An Nhiên', 'Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.lifecycle_message_suggest',
+      ),
+    ),
+    cleanCase('crm.lifecycle_birthday_campaign_suggest.clean', 'crm.lifecycle_birthday_campaign_suggest', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.lifecycleBirthdayCampaignWords(
+              { locale: 'vi', channel: 'email', hasCheckoutLink: true },
+              ['An Nhiên'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.lifecycle_birthday_campaign_suggest',
+      ),
+    ),
     cleanCase('crm.customer_portal_suggest.clean', 'crm.customer_portal_suggest', 'vi', (rt) =>
       runCleanChecked(
         () =>

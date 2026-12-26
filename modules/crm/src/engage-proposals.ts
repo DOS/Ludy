@@ -10,6 +10,8 @@ import {
   zApprovedCall,
   zBookingTypeCreateProposal,
   zCrmCustomFieldFillProposal,
+  zId,
+  zLifecycleSendReminderInput,
   zQuoteAcceptProposal,
   zSalesOrderCreateDirectProposal,
   zSalesOrderSendPaymentLinkProposal,
@@ -954,6 +956,30 @@ export const affiliateSendSettlementNoticeApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for Dy sending a grounded 1-to-1 birthday perk or consumable reorder reminder (#12846, Wave I2):
+// Runs only from an approved proposal as the approving human (enforcing active party, pinned subscribed contactPointId,
+// optional party-locked voucher, internal /p/<slug> checkout path, and fail-closed suppression checks).
+const zLifecycleSendReminderProposalPayload = zLifecycleSendReminderInput.extend({
+  contactPointId: zId,
+});
+
+export const lifecycleSendReminderApproved = defineCommand({
+  name: 'crm.lifecycle.send_reminder_approved',
+  input: zApprovedCall(zLifecycleSendReminderProposalPayload),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.lifecycle_reminder_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.lifecycle_reminder', id: input.payload.partyId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<Record<string, unknown>>('crm.lifecycle.send_reminder', input.payload);
+    ctx.audit({ approved_command: 'crm.lifecycle.send_reminder' });
+    return sent;
+  },
+});
+
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
@@ -977,4 +1003,5 @@ export const crmEngageProposalCommands = [
   groupSessionSendWaitlistOfferApproved,
   giftCardSendExpiryReminderApproved,
   affiliateSendSettlementNoticeApproved,
+  lifecycleSendReminderApproved,
 ];
