@@ -25,7 +25,7 @@ import {
   type ExternalAgentStreamEvent,
   withAiScope,
 } from '@ludy/agent';
-import type { ExtractClient } from '@ludy/extract-contract';
+import { ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
 import {
   COWORKER_ATTACHMENT_MAX_PER_TURN,
   COWORKER_EXTERNAL_ID_MAX_LEN,
@@ -46,7 +46,7 @@ import {
   type CoworkerEntitlementView,
   type CoworkerThreadView,
 } from '@ludy/kernel';
-import { COWORKER_ROSTER, plainLine, zId, type UploadPurpose } from '@ludy/kernel-contract';
+import { COWORKER_ROSTER, HR_CV_MAX_BYTES, plainLine, zId, type UploadPurpose } from '@ludy/kernel-contract';
 import {
   DomainError,
   coworkerAttachmentKey,
@@ -78,6 +78,7 @@ import {
   getSharedWebsiteProbe,
 } from './crm-company-dossier.ts';
 import { RateLimiter } from './rate-limit.ts';
+import { getRuntimeExtractClient } from './hr-id-ocr.ts';
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 
 const SUBJECT_MAX_LEN = 256;
@@ -1285,7 +1286,8 @@ export function mountCoworkerChatRoutes(
 
           // Extract in sandbox BEFORE admitting quota or writing to BlobStore so corrupt/encrypted files
           // or extractor outages never leave orphaned blobs behind.
-          const extracted = await extractCoworkerAttachment(deps.extract, validated, bytes);
+          const extractClient = deps.extract ?? getRuntimeExtractClient(runtime);
+          const extracted = await extractCoworkerAttachment(extractClient, validated, bytes);
 
           // Check daily org upload cap before writing bytes to BlobStore (no sha256: coworker/ is separate from ludy_kernel.file).
           await runtime.execute<{ counted: boolean }>(
@@ -1464,10 +1466,19 @@ export function mountCoworkerChatRoutes(
               return c.json({ target, result: ingested }, 201);
             }
             await runtime.query('sign.docx_convert.authorize', {}, { actor, orgId });
-            if (!deps.extract) {
+            const extractClient = deps.extract ?? getRuntimeExtractClient(runtime);
+            if (!extractClient) {
               throw new DomainError('EXTRACT_UNAVAILABLE', 503, 'Dịch vụ chuyển đổi Word sang PDF chưa sẵn sàng');
             }
-            const converted = await deps.extract.extract('docx_to_pdf', bytes);
+            let converted: Awaited<ReturnType<ExtractClient['extract']>>;
+            try {
+              converted = await extractClient.extract('docx_to_pdf', bytes);
+            } catch (error) {
+              if (error instanceof ExtractServiceError) {
+                throw new DomainError('EXTRACT_UNAVAILABLE', 503, 'Dịch vụ chuyển đổi Word sang PDF tạm thời không phản hồi');
+              }
+              throw error;
+            }
             if (!converted.ok || converted.kind !== 'docx_to_pdf') {
               throw new DomainError('ATTACHMENT_INVALID', 422, 'Không chuyển được tệp Word sang PDF để tạo bản nháp ký');
             }
@@ -1508,6 +1519,9 @@ export function mountCoworkerChatRoutes(
           }
 
           // target === 'hr_cv'
+          if (bytes.byteLength > HR_CV_MAX_BYTES) {
+            throw new DomainError('ATTACHMENT_TOO_LARGE', 413, 'Tệp CV vượt quá giới hạn 10 MB của phân hệ Tuyển dụng');
+          }
           await runtime.query(
             'hr.recruiting.cv_extract.authorize',
             {

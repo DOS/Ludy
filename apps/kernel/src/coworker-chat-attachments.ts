@@ -8,7 +8,7 @@ import {
   stripInvisibleFormat,
 } from '@ludy/agent';
 import type { CoworkerAttachmentExtractionStatus } from '@ludy/db';
-import type { ExtractClient, ExtractKind, ExtractedInvoice } from '@ludy/extract-contract';
+import { ExtractServiceError, type ExtractClient, type ExtractKind, type ExtractedInvoice } from '@ludy/extract-contract';
 import {
   COWORKER_ATTACHMENT_MAX_BYTES,
   COWORKER_ATTACHMENT_MAX_EXTRACTED_BYTES,
@@ -112,6 +112,17 @@ export function truncateUtf8CodePoints(input: string, maxBytes: number): { text:
   return { text: out, truncated: true };
 }
 
+function sanitizeAttachmentFilename(raw: string): string {
+  const full = plainLine(raw || '', 512);
+  if (!full) return '';
+  if (full.length <= 120) return full;
+  const ext = fileExtension(full);
+  if (!ext || ext.length >= 20) return full.slice(0, 120).trim();
+  const maxStem = Math.max(1, 120 - ext.length);
+  const stem = full.slice(0, full.length - ext.length).slice(0, maxStem).trim();
+  return `${stem || 'attachment'}${ext}`;
+}
+
 /**
  * Validates extension, declared MIME type, magic bytes, and per-type size cap before storage or extraction.
  */
@@ -120,7 +131,7 @@ export function validateCoworkerAttachmentUpload(input: {
   declaredMime: string | null | undefined;
   bytes: Uint8Array;
 }): ValidatedCoworkerAttachment {
-  const sanitizedFilename = plainLine(input.filename || '', 120);
+  const sanitizedFilename = sanitizeAttachmentFilename(input.filename || '');
   if (!sanitizedFilename) {
     throw new DomainError('ATTACHMENT_INVALID', 422, 'Tên tệp đính kèm không hợp lệ');
   }
@@ -387,7 +398,19 @@ export async function extractCoworkerAttachment(
     );
   }
 
-  const res = await extract.extract(validated.extractKind, bytes);
+  let res: Awaited<ReturnType<ExtractClient['extract']>>;
+  try {
+    res = await extract.extract(validated.extractKind, bytes);
+  } catch (error) {
+    if (error instanceof ExtractServiceError) {
+      throw new DomainError(
+        'EXTRACT_UNAVAILABLE',
+        503,
+        'Dịch vụ trích xuất tệp tạm thời không phản hồi, hãy thử lại sau',
+      );
+    }
+    throw error;
+  }
   if (!res.ok) {
     if (res.code === 'invalid' || res.code === 'too_large' || res.code === 'memory' || res.code === 'timeout') {
       throw new DomainError(

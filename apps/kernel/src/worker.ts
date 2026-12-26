@@ -2504,7 +2504,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await sweepStaging(deps.store);
       await sweepInboundBlobs(deps.store, deps.workerDb);
       await sweepTmpBlobs(deps.store);
-      await sweepExpiredCoworkerAttachments(deps.store, deps.workerDb);
+      await sweepExpiredCoworkerAttachments(deps.store, deps.workerDb).catch((error: unknown) => {
+        opsAlert('[retention] ALERT coworker attachment expiry sweep failed; the error is in the worker log', error);
+      });
       await sweepCoworkerOrphanBlobs(deps.store, deps.workerDb);
       await sweepOrgOrphanBlobs(deps.store, deps.workerDb);
       await expireExports(deps.store, deps.runtime, exportRetentionDays);

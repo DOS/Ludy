@@ -2,12 +2,14 @@
 // Unit tests for Vy chat attachment validation, magic-byte/MIME/size checks, and tainted-data framing (#13114).
 import { describe, expect, it } from 'vitest';
 import { EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES } from '@ludy/agent';
+import { ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
 import {
   ATTACHMENT_TURN_CONTENT_MAX_BYTES,
   ATTACHMENT_TURN_USER_TEXT_MAX_BYTES,
   DEFAULT_ATTACHMENT_ONLY_PROMPT,
   assertWorkflowMimeAllowed,
   buildFramedTurnMessage,
+  extractCoworkerAttachment,
   truncateUtf8CodePoints,
   validateCoworkerAttachmentUpload,
 } from '../src/coworker-chat-attachments.ts';
@@ -195,6 +197,27 @@ describe('buildFramedTurnMessage (#13114)', () => {
     ]);
     expect(framed).toContain('[truncated: original 40000 chars]');
     expect(Buffer.byteLength(framed, 'utf8')).toBeLessThanOrEqual(EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES);
+  });
+
+  it('preserves file extension when shortening filenames longer than 120 chars and maps ExtractServiceError to 503', async () => {
+    const longName = `${'hop-dong-'.repeat(20)}final.pdf`;
+    const validated = validateCoworkerAttachmentUpload({
+      filename: longName,
+      declaredMime: 'application/pdf',
+      bytes: PDF_BYTES,
+    });
+    expect(validated.filename.endsWith('.pdf')).toBe(true);
+    expect(validated.filename.length).toBeLessThanOrEqual(120);
+
+    const failingExtract: ExtractClient = {
+      async extract() {
+        throw new ExtractServiceError('busy', 'sandbox overloaded');
+      },
+    };
+    await expect(extractCoworkerAttachment(failingExtract, validated, PDF_BYTES)).rejects.toMatchObject({
+      code: 'EXTRACT_UNAVAILABLE',
+      status: 503,
+    });
   });
 
   it('enforces workflow MIME compatibility', () => {

@@ -31,6 +31,7 @@ import {
 import { memberMeter } from '../src/ai-meter.ts';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
+import { registerRuntimeExtractClient } from '../src/hr-id-ocr.ts';
 import { createHttpApp } from '../src/http.ts';
 import { sweepCoworkerOrphanBlobs, sweepExpiredCoworkerAttachments } from '../src/retention.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
@@ -321,11 +322,11 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
       WEB_DIST: '/nonexistent',
     });
 
+    registerRuntimeExtractClient(runtime, fakeExtract);
     app = createHttpApp({
       config: baseConfig,
       runtime,
       store,
-      extract: fakeExtract,
       authenticate: createAuthenticator(baseConfig, db),
       pool,
       aiEnabled: true,

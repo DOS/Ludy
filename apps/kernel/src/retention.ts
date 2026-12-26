@@ -397,7 +397,6 @@ export async function sweepCoworkerOrphanBlobs(
     maxPages: limits.maxPages ?? BLOB_SWEEP_MAX_PAGES,
     deleteOptions: { retention: 'expire' },
     recheckBeforeDelete: true,
-    suppressMaxPagesAlert: true,
   });
 }
 
