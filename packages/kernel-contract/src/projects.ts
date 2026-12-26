@@ -25,6 +25,7 @@ import {
 import { zHrWorkloadHoliday } from './hr.ts';
 import { zHrOkrQuarter } from './hr-okr.ts';
 import { zProjectGoalAlignmentBadge, zProjectGoalHrAlignment, zProjectGoalStatus } from './projects-goals.ts';
+import { zProjectHandoverSnapshotSnags } from './projects-snags-warranty.ts';
 import { zAccountCode, zExchangeRate, zId, zLocalDate, zMoney, zPositionStatus, zRole, zTaskChecklist, zTaskChecklistStepView, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_NAME_MAX = 200;
@@ -4217,6 +4218,7 @@ export * from './projects-meta-fields.ts';
 export const zProjectExpense = z.object({
   id: zId,
   projectId: zId,
+  budgetLineId: zId.nullable(),
   category: zProjectExpenseCategory,
   title: z.string(),
   vendorName: z.string().nullable(),
@@ -4241,6 +4243,7 @@ export type ProjectExpense = z.infer<typeof zProjectExpense>;
 export const zProjectExpenseListInput = z
   .strictObject({
     projectId: zId,
+    budgetLineId: zId.optional(),
     category: zProjectExpenseCategory.optional(),
     from: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
     to: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
@@ -4269,6 +4272,7 @@ export type ProjectExpenseListResult = z.infer<typeof zProjectExpenseListResult>
 
 export const zProjectExpenseCreateInput = z.strictObject({
   projectId: zId,
+  budgetLineId: zId.nullable().optional(),
   category: zProjectExpenseCategory,
   title: z.string().trim().min(1).max(PROJECT_EXPENSE_TITLE_MAX),
   vendorName: z.string().trim().max(PROJECT_EXPENSE_VENDOR_MAX).nullable().optional(),
@@ -4283,6 +4287,7 @@ export type ProjectExpenseCreateInput = z.input<typeof zProjectExpenseCreateInpu
 export const zProjectExpenseUpdateFields = z.strictObject({
   projectId: zId,
   expenseId: zId,
+  budgetLineId: zId.nullable().optional(),
   category: zProjectExpenseCategory.optional(),
   title: z.string().trim().min(1).max(PROJECT_EXPENSE_TITLE_MAX).optional(),
   vendorName: z.string().trim().max(PROJECT_EXPENSE_VENDOR_MAX).nullable().optional(),
@@ -4294,6 +4299,7 @@ export const zProjectExpenseUpdateFields = z.strictObject({
 });
 
 export const validProjectExpenseUpdateInput = (v: {
+  budgetLineId?: string | null | undefined;
   category?: ProjectExpenseCategory | undefined;
   title?: string | undefined;
   vendorName?: string | null | undefined;
@@ -4303,6 +4309,7 @@ export const validProjectExpenseUpdateInput = (v: {
   billable?: boolean | undefined;
   note?: string | null | undefined;
 }): boolean =>
+  v.budgetLineId !== undefined ||
   v.category !== undefined ||
   v.title !== undefined ||
   v.vendorName !== undefined ||
@@ -4978,6 +4985,7 @@ export const zProjectHandoverPackSnapshot = z.object({
   portal: zProjectHandoverSnapshotPortal,
   internalMargin: zProjectMarginSummary.nullable(),
   esign: zProjectHandoverSnapshotEsign.nullable().optional(),
+  snags: zProjectHandoverSnapshotSnags.optional(),
 });
 export type ProjectHandoverPackSnapshot = z.infer<typeof zProjectHandoverPackSnapshot>;
 
@@ -5032,6 +5040,7 @@ export type ProjectHandoverPackGetInput = z.input<typeof zProjectHandoverPackGet
 export const zProjectHandoverPackMutateResult = z.object({
   pack: zProjectHandoverPack,
   canManage: z.boolean(),
+  openCriticalSnagCount: z.number().int().nonnegative().optional(),
 });
 export type ProjectHandoverPackMutateResult = z.infer<typeof zProjectHandoverPackMutateResult>;
 
@@ -5077,6 +5086,7 @@ export const zProjectHandoverPackPublishToPortalInput = z.strictObject({
   packId: zId,
   portalLinkId: zId.optional(),
   title: z.string().trim().min(1).max(200).optional(),
+  requireZeroCriticalSnags: z.boolean().optional(),
 });
 export type ProjectHandoverPackPublishToPortalInput = z.input<typeof zProjectHandoverPackPublishToPortalInput>;
 
@@ -5085,6 +5095,7 @@ export const zProjectHandoverPackPublishToPortalResult = z.object({
   portalUpdateId: zId,
   portalLinkId: zId,
   publishedAt: z.string(),
+  openCriticalSnagCount: z.number().int().nonnegative().optional(),
 });
 export type ProjectHandoverPackPublishToPortalResult = z.infer<typeof zProjectHandoverPackPublishToPortalResult>;
 
@@ -5260,6 +5271,7 @@ export const zProjectCreateFromCrmQuoteFields = z.strictObject({
   builtinKey: zBuiltinProjectTemplateKey.optional(),
   playbookId: zId.optional(),
   createMilestonesFromLines: z.boolean().optional(),
+  createBudgetLinesFromQuote: z.boolean().optional(),
   selectedLineNos: z.array(z.number().int().min(1)).max(PROJECT_CRM_QUOTE_SELECTED_LINES_MAX).optional(),
   enableClientPortal: z.boolean().optional(),
   portalLabel: z
@@ -5320,6 +5332,7 @@ export const zProjectCreateFromCrmQuoteResult = z.object({
   budgetCurrency: zProjectBudgetCurrency,
   taskIds: z.array(zId),
   createdMilestonesCount: z.number().int().nonnegative(),
+  createdBudgetLinesCount: z.number().int().nonnegative(),
   playbookRunId: zId.nullable(),
   playbookTasksCreatedCount: z.number().int().nonnegative(),
   portalLinkId: zId.nullable(),
@@ -6129,7 +6142,7 @@ export const zProjectHandoverEmailContact = z.strictObject({
   email: z.string().nullable(),
   erased: z.boolean(),
   suppressed: z.boolean(),
-  suppressionScope: z.enum(['all', 'marketing']).nullable(),
+  suppressionScope: z.enum(['all', 'marketing', 'followup']).nullable(),
   suppressionReason: z.string().nullable(),
 });
 export type ProjectHandoverEmailContact = z.infer<typeof zProjectHandoverEmailContact>;

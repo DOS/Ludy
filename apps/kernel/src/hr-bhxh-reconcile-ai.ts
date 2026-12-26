@@ -88,6 +88,14 @@ export async function explainHrPayrollBhxhReconcileWithLy(
     ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
   });
 
+  if (source.regime !== 'tt133' && source.regime !== 'tt99') {
+    throw new DomainError(
+      'HR_GLOBAL_PAYROLL_NOT_ENABLED',
+      422,
+      'Giải trình đối chiếu BHXH theo quỹ hiện chỉ hỗ trợ chế độ kế toán Việt Nam (TT133/TT99)',
+    );
+  }
+
   // Strip legalEntityId, legalEntityName, glWarning, and c12.reconcileId before passing anything to @ludy/agent.
   const promptInput: HrPayrollBhxhReconcileExplainPromptInput = {
     language: lang,

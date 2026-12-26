@@ -32,7 +32,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
       Object.fromEntries(
         Object.values(QUEUES).map((name) => [
           name,
-          name === QUEUES.signPdfInspect || name === QUEUES.signPdfSeal || name === QUEUES.signCaReconcile || name === QUEUES.signBulkDispatch
+          name === QUEUES.signPdfInspect || name === QUEUES.signPdfSeal || name === QUEUES.signPdfSealCsc || name === QUEUES.signCaReconcile || name === QUEUES.signBulkDispatch
             ? 'exclusive'
             : name === QUEUES.agentWake ||
                 name === QUEUES.adsSync ||
@@ -45,6 +45,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
                 name === QUEUES.meetingHook ||
                 name === QUEUES.meetingChat ||
                 name === QUEUES.meetingsImport ||
+                name === QUEUES.messengerHookDeliver ||
                 name === QUEUES.projectsGithubHydrate ||
                 name === QUEUES.projectsGithubOutbound ||
                 name === QUEUES.projectsPortalZnsDeliver ||
@@ -65,6 +66,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
     expect(queueOptions(QUEUES.adsAutoboost)).toBe('{"policy":"stately","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signPdfInspect)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signPdfSeal)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
+    expect(queueOptions(QUEUES.signPdfSealCsc)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signCaReconcile)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.signBulkDispatch)).toBe('{"policy":"exclusive","deadLetter":"kernel-job.dlq"}');
     expect(queueOptions(QUEUES.crmDyBundleGenerate)).toBe('{"policy":"stately","deadLetter":"kernel-job.dlq"}');
@@ -89,7 +91,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
       expect(AVAILABLE_MODULES as readonly string[], queue).toContain(queue.split('-')[0]);
     }
     // health() lists the optional modules, whose queues alone can drop out of its job age: every module but kernel that works a queue.
-    const sql = readFileSync(join(MIGRATIONS, '20270412090000_ludy_kernel_health_email.sql'), 'utf8');
+    const sql = readFileSync(join(MIGRATIONS, '20270604190000_ludy_messenger_apps_webhooks.sql'), 'utf8');
     const listed = /<> ALL \(ARRAY\[([^\]]*)\]\)/.exec(sql)?.[1]?.split(',').map((m) => m.trim().replaceAll("'", ''));
     const working = new Set([...Object.values(QUEUES), ...SOCIAL_PUBLISH_QUEUES, ...MAIL_QUEUES].map((queue) => queue.split('-')[0]));
     expect(listed?.sort()).toEqual(AVAILABLE_MODULES.filter((m) => m !== 'kernel' && working.has(m)).sort());

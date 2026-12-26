@@ -33,6 +33,7 @@ import {
   SignDirectReadyView,
   validateDirectStartForm,
 } from './sign-direct.tsx';
+import { rememberDirectHandoffReceiptMeta } from '../features/sign/post-sign-receipt.ts';
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -571,6 +572,10 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         ...(checked.mergeValues ? { mergeValues: checked.mergeValues } : {}),
       });
       if (itemSessionRef.current !== session) return;
+      rememberDirectHandoffReceiptMeta({
+        hasCountersigner: Boolean(snapshotView.hasCountersigner),
+        countersignerRoleLabel: snapshotView.countersignerRoleLabel ?? null,
+      });
       handoffDirectSigningToken(started.signingToken, (opts) => navigate(opts as never));
     } catch (error) {
       if (itemSessionRef.current !== session) return;

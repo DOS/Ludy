@@ -82,7 +82,7 @@ type BrandedToken = 'brand' | 'brandSlug' | CoworkerKey;
 type HasBrandedToken = `${string}{${BrandedToken}}${string}`;
 type HasCoworkerToken = `${string}{${CoworkerKey}}${string}`;
 type FillCoworkersIfPresent<S extends string> = S extends HasCoworkerToken ? FillCoworkers<S> : S;
-type FillBranded<S extends string> = S extends HasBrandedToken
+export type FillBranded<S extends string> = S extends HasBrandedToken
   ? FillCoworkersIfPresent<FillSlug<FillBrand<S>>>
   : S;
 // Guard with a single `{` check before expanding the 8-way BrandedToken union so plain leaves (~83% of the catalog)

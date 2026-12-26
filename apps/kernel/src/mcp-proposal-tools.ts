@@ -7,11 +7,11 @@
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { conversationProposalCommands } from '@ludy/kernel';
-import type { EmailSequenceStepInput, McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
+import type { DirectOrderLineInput, EmailSequenceStepInput, EmailSequenceTriggerConfig, EmailSequenceTriggerKind, McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
-import { crmEngageProposalCommands } from '@ludy/mod-crm';
-import { assertEmailSequenceProposalStepsValid, emailEngageProposalCommands } from '@ludy/mod-email';
+import { assertDirectOrderProposalLinesValid, crmEngageProposalCommands } from '@ludy/mod-crm';
+import { assertEmailSequenceProposalStepsValid, assertEmailSequenceProposalTriggerValid, emailEngageProposalCommands } from '@ludy/mod-email';
 import { occasionPackApplyApproved, postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -43,7 +43,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_conversation_reply',
     title: 'Propose a reply to a customer',
     description:
-      'Proposes a reply to a customer in an inbox thread (conversationId from ludy_conversations_list; body: the exact text the customer will read; lastSeenSeq: the number of the last message you read, so a newer message refuses the reply; draftId and savedReplyId are optional; ludy_saved_replies lists the business\'s own saved answers, and its id goes in savedReplyId when your reply is that text). Customer-facing: write it as the organization would, in the customer\'s language, with no placeholders left. On a comment thread (kind comment_thread in ludy_conversations_list) the reply is PUBLIC under the post: everyone who sees the post can read it, so keep it short and never put a customer\'s phone number, email or order details in it (offer ludy_conversation_reply_privately or a private channel for those). A reply that still holds the {tên} placeholder is refused at once. The platform\'s reply window and its length limit for that channel are checked only when a person approves: a reply that is too long is refused then and stays pending, so keep the text within the limit.' +
+      'Proposes a reply to a customer in an inbox thread (conversationId from ludy_conversations_list; body: the exact text the customer will read; lastSeenSeq: the number of the last message you read, so a newer message refuses the reply; draftId, savedReplyId, and citedItemIds are optional; ludy_saved_replies lists the business\'s own saved answers, and its id goes in savedReplyId when your reply is that text; when answering a price or stock question using ludy_items_list, pass the cited item IDs in citedItemIds and state stock as provisional on hand now without guaranteeing availability; the approval card deterministically checks every price/stock figure against those sources and flags mismatches or availability promises with a red flag that blocks one-click approval). Customer-facing: write it as the organization would, in the customer\'s language, with no placeholders left. On a comment thread (kind comment_thread in ludy_conversations_list) the reply is PUBLIC under the post: everyone who sees the post can read it, so keep it short and never put a customer\'s phone number, email or order details in it (offer ludy_conversation_reply_privately or a private channel for those). A reply that still holds the {tên} placeholder is refused at once. The platform\'s reply window and its length limit for that channel are checked only when a person approves: a reply that is too long is refused then and stays pending, so keep the text within the limit.' +
       HOW,
   },
   {
@@ -51,7 +51,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_conversation_reply_privately',
     title: 'Propose a private reply to a comment',
     description:
-      'Proposes a private Messenger reply to a customer\'s comment on a Facebook Page post (messageId: the id of the comment message from ludy_conversation; body: the exact text). Allowed by the platform only within seven days of the comment.' + HOW,
+      'Proposes a private Messenger reply to a customer\'s comment on a Facebook Page post (messageId: the id of the comment message from ludy_conversation; body: the exact text; citedItemIds is optional — when answering a price or stock question using ludy_items_list, pass the cited item IDs in citedItemIds so the approval card and approval gate deterministically ground figures against those sources). Allowed by the platform only within seven days of the comment.' + HOW,
   },
   {
     command: 'kernel.conversation.hide_approved',
@@ -108,6 +108,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.sales_order.create_direct_approved',
+    tool: 'ludy_sales_order_create_direct',
+    title: 'Propose creating a direct sales order from a chat conversation',
+    description:
+      'Proposes creating a confirmed sales order directly from an Inbox conversation without a prior quote or deal (conversationId and messageId from ludy_conversation: messageId MUST cite the customer\'s own incoming, non-removed message asking to place the order; lines: 1 to 20 lines and <= 7500 serialized JSON chars with at least one priced item line having kind "item", description, quantity and unitPrice as decimal strings and vatRate (required on every item line: take it from the quote presets or the customer\'s earlier orders, otherwise ask the person), optional unit, discountPercent, and stockItemId; currency is required (ludy_about gives the base currency) so the approver sees exactly the total that will be stored; optional partyId, dealId, buyerName, buyerPhone, buyerAddress, buyerEmail, orderDate, acceptedVia). When a person approves, the server verifies the cited message, auto-creates and links a person contact if the thread is unlinked, allocates the DH-YYYY-NNNN order number, and computes all totals deterministically via decimal.js. Never propose it for a message that only asks a price or has not confirmed items.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.event_type.create_approved',
     tool: 'ludy_booking_type_create',
     title: 'Propose creating a booking event type',
@@ -149,6 +158,69 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.booking.send_deposit_reminder_approved',
+    tool: 'ludy_booking_send_deposit_reminder',
+    title: 'Propose sending a deposit reminder email for a pending booking hold',
+    description:
+      'Proposes sending ONE transactional deposit reminder email to the guest of an awaiting_deposit booking whose deposit is still pending and unexpired (bookingId from `engage.booking_deposit_pending` wake events or `ludy_bookings_list`; optional short note up to 500 characters) using Ludy\'s fixed template with exact VND deposit amount, LDYDL transfer memo, hold expiry time, and public manage/VietQR link (#m=<token>). Use after `engage.booking_deposit_pending` when `depositRemindedAt` is null. When a person approves, Ludy refuses if the booking is no longer awaiting a pending unexpired deposit, already received a deposit reminder, has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.service_pack.send_renewal_approved',
+    tool: 'ludy_crm_service_pack_send_renewal',
+    title: 'Propose sending a prepaid service package renewal reminder email',
+    description:
+      'Proposes sending a grounded renewal reminder email (and optionally creating a draft renewal quote when `createQuote: true`) for a customer service pack (packId from `engage.pack_low_or_expiring` wake events or `ludy_crm_service_packs`; optional subject and body grounded strictly on exact remainingSessions and expiresAt, or omit to use Ludy\'s deterministic grounded template). When a person approves, Ludy refuses if the pack is cancelled, the customer is erased or has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.group_session.send_waitlist_offer_approved',
+    tool: 'ludy_crm_group_session_send_waitlist_offer',
+    title: 'Propose sending a waitlist seat-opening offer email for a group session',
+    description:
+      'Proposes sending ONE grounded transactional waitlist seat-opening offer email to the waitlisted attendee named by registrationId (from `engage.session_waitlist_opening` wake events or `ludy_crm_group_sessions`; required subject and body grounded strictly on exact remainingSeats and maxAttendees). When a person approves, Ludy refuses if the session is no longer scheduled or has no remaining seats, the registration is not waitlisted, the customer is erased or has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.gift_card.send_expiry_reminder_approved',
+    tool: 'ludy_crm_gift_card_send_expiry_reminder',
+    title: 'Propose sending a digital gift card or store credit expiry reminder email',
+    description:
+      'Proposes sending a grounded expiry reminder email for an active digital gift card or prepaid store credit wallet (giftCardId from `engage.gift_card_expiring` wake events or `ludy_crm_gift_cards`; omit subject/body to use Ludy\'s deterministic grounded template, or pass custom subject/body together with exact `expectedBalanceAmount` and optional `expectedExpiresAt` from `ludy_crm_gift_cards` so stale balances are rejected at approval time). When a person approves, Ludy refuses if the card balance/expiry changed, is voided/expired/depleted, the customer is erased or has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.affiliate.send_settlement_notice_approved',
+    tool: 'ludy_crm_affiliate_send_settlement_notice',
+    title: 'Propose sending a monthly CTV / KOC affiliate commission statement email',
+    description:
+      'Proposes sending a grounded monthly commission statement email to an external CTV / KOC collaborator (affiliatePartnerId and statementMonth YYYY-MM from `engage.affiliate_settlement_due` wake events or `ludy_crm_affiliates`; omit subject/body to use Ludy\'s deterministic grounded template, or pass custom subject/body together with exact `expectedNetPayableVnd` and `expectedSettled` from `ludy_crm_affiliates` so stale statements or settled-state flips are rejected at approval time). When an owner/admin approves, Ludy refuses if the net payable or settled status changed, the statement is empty, the partner is erased or has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.lifecycle.send_reminder_approved',
+    tool: 'ludy_crm_lifecycle_send_reminder',
+    title: 'Propose sending a 1-to-1 birthday perk or consumable reorder reminder email',
+    description:
+      'Proposes sending ONE grounded 1-to-1 customer birthday perk or consumable product reorder reminder email (partyId, pinned contactPointId, kind: birthday | reorder, cycleKey, dueOn, optional quotePresetId/sourceOrderId from `ludy_crm_lifecycle_due`, optional party-restricted promoCodeId, and optional published `/p/<slug>` checkoutSlug). Omit subject/body to use Ludy\'s deterministic template, or supply custom subject/body for human review. When a person approves, Ludy refuses if the customer is erased, the pinned contactPointId changed or is no longer subscribed, the address is suppressed or unsubscribed (fail-closed), the promo code belongs to another party, or a reminder for that cycle was already sent.' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.restock_waitlist.send_notice_approved',
+    tool: 'ludy_crm_restock_waitlist_send_notice',
+    title: 'Propose sending a back-in-stock restock waitlist email notice',
+    description:
+      'Proposes sending a grounded back-in-stock email notice to one opted-in contact waiting on a restocked mini-catalog item (waitlistId from `ludy_crm_restock_waitlist`; omit subject/bodyText to use Ludy\'s deterministic grounded template, or pass custom subject/bodyText). When a person approves, Ludy verifies the item is back in stock, the waitlist entry is still waiting, the contact is not PDPL-erased and has a valid non-suppressed email, then queues the transactional notice email (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.zns_remind_approved',
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',
@@ -178,9 +250,9 @@ const SPECS: readonly ToolSpec[] = [
   {
     command: 'crm.order.shipment_create_approved',
     tool: 'ludy_order_shipment_create',
-    title: 'Propose creating a GHN shipment from a sales order',
+    title: 'Propose creating a carrier shipment from a sales order',
     description:
-      'Proposes creating a GHN (Giao Hang Nhanh) shipment for a confirmed sales order from a fresh server-side GHN fee quote (orderId from ludy_sales_orders_list and shipmentId in status "quoted" from ludy_order_shipment_quote + ludy_order_shipments, under 30 minutes old). Takes no fee argument: the approval card reads GHN\'s quoted fee and quote time directly from the database, and any optional parcel/recipient field that differs from the quoted row is refused (SHIPMENT_QUOTE_MISMATCH). Only one live shipment per order is allowed (SHIPMENT_ALREADY_LIVE). A person approves before GHN is called. COD accounting posting is not done here. After approval, read ludy_order_shipments to get the trackingCode and propose the customer message via ludy_conversation_reply.' +
+      'Proposes creating a carrier shipment (GHN, GHTK, or Viettel Post) for a confirmed sales order from a fresh server-side carrier fee quote (orderId from ludy_sales_orders_list and shipmentId in status "quoted" from ludy_order_shipment_quote + ludy_order_shipments, under 30 minutes old). Takes no fee argument: the approval card reads the carrier, quoted fee, and quote time directly from the database, and any optional parcel/recipient field that differs from the quoted row is refused (SHIPMENT_QUOTE_MISMATCH). Only one live shipment per order is allowed (SHIPMENT_ALREADY_LIVE). A person approves before the carrier is called. COD accounting posting is not done here. After approval, read ludy_order_shipments to get the trackingCode and propose the customer message via ludy_conversation_reply.' +
       HOW,
     module: 'crm',
   },
@@ -189,7 +261,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_sales_order_deliver',
     title: 'Propose marking a sales order goods line delivered',
     description:
-      'Proposes marking ONE goods line of a confirmed sales order delivered (orderId and lineNo from ludy_sales_order; optional deliveredOn as YYYY-MM-DD, never before the order date or after today). Use after GHN reports delivered via engage.shipment_update or ludy_order_shipments. Records delivery ONLY when a person approves: it never moves stock and never posts COD accounting.' +
+      'Proposes marking ONE goods line of a confirmed sales order delivered (orderId and lineNo from ludy_sales_order; optional positive decimal `quantity` up to the line\'s `remainingQuantity` for partial deliveries or post-reversal re-deliveries, defaulting to full remaining quantity when omitted; optional deliveredOn as YYYY-MM-DD, never before the order date or after today). Use after GHN reports delivered via engage.shipment_update or ludy_order_shipments, or when a partial batch leaves. Records delivery ONLY when a person approves: it never moves stock and never posts COD accounting.' +
       HOW,
     module: 'crm',
   },
@@ -199,6 +271,33 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Propose cancelling a confirmed sales order',
     description:
       'Proposes cancelling a confirmed sales order with a reason (orderId and version from ludy_sales_order; reason: short text why the order is cancelled, e.g. after GHN returned, cancelled, or lost the shipment). Refused when a person approves if the order changed since (stale version) or already has an unreversed delivery.' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.sales_order.confirm_approved',
+    tool: 'ludy_sales_order_confirm',
+    title: 'Propose confirming a pending self-service sales order',
+    description:
+      'Proposes confirming a self-service landing-page sales order currently in status "pending_confirmation" (orderId from `engage.self_service_order_placed` wake events or `ludy_sales_orders_list`; optional short note up to 500 characters). When an owner or admin approves, Ludy transitions the order to "confirmed", recomputes customer loyalty tier, and emits the order-confirmed event (never auto-posts ledger, invoice, or stock). Refused at approval if the order is already confirmed or cancelled.' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.sales_order.send_payment_link_approved',
+    tool: 'ludy_order_send_payment_link',
+    title: 'Propose sending a sales order payment and tracking link',
+    description:
+      'Proposes sending a polite payment reminder with the public order tracking and VietQR payment link (/-/order#<token>) to a customer in a person-linked Inbox conversation (orderId from ludy_sales_orders_list; optional milestoneId from ludy_order_milestones or engage.order_milestone_due when targeting one pending payment milestone; conversationId from ludy_conversations_list; message: concise customer-facing reminder text - you may reference the exact order number e.g. DH-2027-0001 and exact payment code e.g. LDYDH... or LDYM..., but NEVER include URLs, domains, bank account numbers, phone numbers, or invented amounts because Ludy appends the official server-built URL automatically; optional lastSeenSeq from ludy_conversation). When a person approves, Ludy creates a fresh active order link, appends the official server-built URL, and sends the reply via the conversation channel. Refused at approval if the order is cancelled or already paid/proposed, if the targeted milestone is already settled or proposed, or if the conversation is not linked by a person to the order\'s customer.' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.custom_field.fill_approved',
+    tool: 'ludy_crm_custom_field_fill_propose',
+    title: 'Propose filling CRM custom field values with citations',
+    description:
+      'Proposes filling 1 to 10 typed custom field values on ONE existing CRM Contact, Company, or Deal (`entityType`: "contact" | "company" | "deal", `entityId`, and `values`: array of `{ fieldId, value, citation, sourceKind?, sourceId? }` using field definitions from `ludy_crm_custom_fields`). Every entry must cite the source fact (`citation`) and match the field type (text, integer/decimal string, YYYY-MM-DD date, boolean, or exact select option key). A person approves in Ludy before any value is saved; human-verified values are never overwritten by AI proposals (refused with VERIFIED_VALUE_PROTECTED).' +
       HOW,
     module: 'crm',
   },
@@ -251,7 +350,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_email_sequence_draft_propose',
     title: 'Propose creating a draft Email drip sequence',
     description:
-      'Proposes creating ONE NEW draft Email drip sequence (name, topicId from ludy_email_topics, optional triggerKind/stopOnReply/stopOnUnsubscribe/utm*, and 1 to 10 contiguous steps numbered 1..N with delayHours, locale, subject, optional preheader, and safe blocks; serialized steps JSON at most 7500 chars with zero blocking lint errors). Every proposed text is untrusted AI-drafted content: approving creates the sequence ONLY in status "draft" with aiDrafted=true and approvedContentHash=null. It NEVER submits, activates, or sends any email: a person must still review, submit, and approve the sequence in Ludy before any contact is enrolled or emailed.' +
+      'Proposes creating ONE NEW draft Email drip sequence (name, topicId from ludy_email_topics, optional triggerKind in topic_subscribed/tag_added/deal_won/deal_lost/manual_api, optional triggerConfig such as { tag } for tag_added or { stageId } for deal_won/deal_lost, stopOnReply/stopOnUnsubscribe/utm*, and 1 to 10 contiguous steps numbered 1..N with delayHours, locale, subject, optional preheader, and safe blocks; serialized steps JSON at most 7500 chars with zero blocking lint errors). Every proposed text is untrusted AI-drafted content: approving creates the sequence ONLY in status "draft" with aiDrafted=true and approvedContentHash=null. It NEVER submits, activates, or sends any email: a person must still review, submit, and approve the sequence in Ludy before any contact is enrolled or emailed.' +
       HOW,
     module: 'email',
   },
@@ -471,7 +570,14 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
           }
         }
         if (spec.command === 'email.sequence.create_approved') {
+          assertEmailSequenceProposalTriggerValid(
+            args.triggerKind as EmailSequenceTriggerKind | undefined,
+            args.triggerConfig as EmailSequenceTriggerConfig | null | undefined,
+          );
           assertEmailSequenceProposalStepsValid(args.steps as readonly EmailSequenceStepInput[]);
+        }
+        if (spec.command === 'crm.sales_order.create_direct_approved') {
+          assertDirectOrderProposalLinesValid(args.lines as readonly DirectOrderLineInput[]);
         }
         return await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId });
       },

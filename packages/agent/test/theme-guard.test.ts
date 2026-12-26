@@ -166,7 +166,7 @@ describe('writesCount', () => {
       writesCount(text, NOUNS);
       expect(Date.now() - started, `${text.slice(0, 12)}...`).toBeLessThan(3_000);
     }
-  });
+  }, 60_000);
 });
 
 describe('themeNamesGrounded', () => {

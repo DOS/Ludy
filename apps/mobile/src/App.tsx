@@ -11,6 +11,7 @@ import {
   captureController,
   contactsCache,
   conversationsCache,
+  dealsCache,
   deviceAudioPlayer,
   heldRecordingStore,
   meetingRecordingController,
@@ -20,9 +21,20 @@ import {
   session,
   stepUp,
   teamworkBriefCache,
+  teamworkBoqCache,
   teamworkCache,
   teamworkCaptureQueue,
+  teamworkMaterialsQueue,
+  teamworkPunchHandoverQueue,
+  teamworkEquipmentQueue,
+  teamworkDrawingsCache,
+  teamworkDrawingsQueue,
   teamworkEodCache,
+  teamworkFieldOpsCache,
+  teamworkProofsCache,
+  teamworkSiteLogPhotoController,
+  teamworkSiteLogsCache,
+  teamworkSnagsWarrantyCache,
   teamworkManagerApprovalsCache,
   teamworkPhotoController,
   teamworkProjectsCache,
@@ -30,6 +42,10 @@ import {
   teamworkTimeQueue,
 } from './runtime.ts';
 import { wipeLocalMobileData } from './screens/account/model.ts';
+import { sharedMaterialReceiptsIdempotencyStore } from './screens/teamwork/materials-model.ts';
+import { sharedPunchHandoverIdempotencyStore } from './screens/teamwork/punch-handover-model.ts';
+import { sharedEquipmentIdempotencyStore } from './screens/teamwork/equipment-model.ts';
+import { sharedDrawingsIdempotencyStore } from './screens/teamwork/drawings-model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
 import { wipeVyAndMessengerQueries } from './screens/vy/model.ts';
 import { HomeScreen, LockScreen, SignInScreen } from './ui/screens.tsx';
@@ -86,20 +102,37 @@ export default function App() {
         void deviceAudioRecorder.dispose();
         void deviceAudioPlayer.dispose();
         queryClient.removeQueries({ queryKey: ['contacts'] });
+        queryClient.removeQueries({ queryKey: ['deals'] });
         queryClient.removeQueries({ queryKey: ['meetings'] });
         queryClient.removeQueries({ queryKey: ['hr'] });
         queryClient.removeQueries({ queryKey: ['teamwork'] });
         wipeVyAndMessengerQueries((filter) => queryClient.removeQueries(filter));
+        void dealsCache.clear();
         void meetingsCache.clear();
         // Issue #10091 tenancy requirement: strictly wipe both Teamwork read cache and offline quick-capture queue on org switch so no org data lingers across tenants.
         void teamworkCache.clear();
         void teamworkBriefCache.clear();
         void teamworkEodCache.clear();
         void teamworkProjectsCache.clear();
+        void teamworkBoqCache.clear();
+        void teamworkFieldOpsCache.clear();
+        void teamworkProofsCache.clear();
+        void teamworkSiteLogsCache.clear();
+        void teamworkSnagsWarrantyCache.clear();
         void teamworkManagerApprovalsCache.clear();
         void teamworkSopCache.clear();
         void teamworkCaptureQueue.clear();
+        void teamworkMaterialsQueue.clear();
+        sharedMaterialReceiptsIdempotencyStore.clearAll();
+        void teamworkPunchHandoverQueue.clear();
+        sharedPunchHandoverIdempotencyStore.clearAll();
+        void teamworkEquipmentQueue.clear();
+        sharedEquipmentIdempotencyStore.clearAll();
+        void teamworkDrawingsCache.clear();
+        void teamworkDrawingsQueue.clear();
+        sharedDrawingsIdempotencyStore.clearAll();
         void teamworkPhotoController.clearAll();
+        void teamworkSiteLogPhotoController.clearAll();
         void teamworkTimeQueue.clear();
       }
       previousScope.current = activeScope;
@@ -113,6 +146,7 @@ export default function App() {
         clearApprovalsCache: () => approvalsCache.clear(),
         clearContactsCache: () => contactsCache.clear(),
         clearConversationsCache: () => conversationsCache.clear(),
+        clearDealsCache: () => dealsCache.clear(),
         clearMeetingsCache: () => meetingsCache.clear(),
         clearMeetingRecordingQueue: () => meetingRecordingController.clearAll(),
         clearCaptureQueue: () => captureController.clearAll(),
@@ -120,10 +154,33 @@ export default function App() {
         clearTeamworkBriefCache: () => teamworkBriefCache.clear(),
         clearTeamworkEodCache: () => teamworkEodCache.clear(),
         clearTeamworkProjectsCache: () => teamworkProjectsCache.clear(),
+        clearTeamworkBoqCache: () => teamworkBoqCache.clear(),
+        clearTeamworkFieldOpsCache: () => teamworkFieldOpsCache.clear(),
+        clearTeamworkSnagsWarrantyCache: () => teamworkSnagsWarrantyCache.clear(),
+        clearTeamworkProofsCache: () => teamworkProofsCache.clear(),
+        clearTeamworkSiteLogsCache: () => teamworkSiteLogsCache.clear(),
         clearTeamworkManagerApprovalsCache: () => teamworkManagerApprovalsCache.clear(),
         clearTeamworkSopCache: () => teamworkSopCache.clear(),
         clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
+        clearTeamworkMaterialsQueue: async () => {
+          sharedMaterialReceiptsIdempotencyStore.clearAll();
+          await teamworkMaterialsQueue.clear();
+        },
+        clearTeamworkPunchHandoverQueue: async () => {
+          sharedPunchHandoverIdempotencyStore.clearAll();
+          await teamworkPunchHandoverQueue.clear();
+        },
+        clearTeamworkEquipmentQueue: async () => {
+          sharedEquipmentIdempotencyStore.clearAll();
+          await teamworkEquipmentQueue.clear();
+        },
+        clearTeamworkDrawingsCache: () => teamworkDrawingsCache.clear(),
+        clearTeamworkDrawingsQueue: async () => {
+          sharedDrawingsIdempotencyStore.clearAll();
+          await teamworkDrawingsQueue.clear();
+        },
         clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
+        clearTeamworkSiteLogPhotoQueue: () => teamworkSiteLogPhotoController.clearAll(),
         clearTeamworkTimeQueue: () => teamworkTimeQueue.clear(),
         clearDeploymentAi: () => clearDeploymentAiCache(),
       });

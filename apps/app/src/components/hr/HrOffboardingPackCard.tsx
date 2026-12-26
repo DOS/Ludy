@@ -435,25 +435,25 @@ export function HrOffboardingPackCard({
             <div>
               <dt className="text-muted-foreground">{t('netPayLabel')}</dt>
               <dd className="font-medium tabular-nums text-foreground">
-                {f.money(summary.totalFinalPayNet, 'VND')}
+                {f.money(summary.totalFinalPayNet)}
               </dd>
             </div>
             <div>
               <dt className="text-muted-foreground">{t('leavePayoutLabel')}</dt>
               <dd className="font-medium tabular-nums text-foreground">
-                {f.money(summary.totalUnusedLeavePayout, 'VND')}
+                {f.money(summary.totalUnusedLeavePayout)}
               </dd>
             </div>
             <div>
               <dt className="text-muted-foreground">{t('advanceClawbackLabel')}</dt>
               <dd className="font-medium tabular-nums text-foreground">
-                {f.money(summary.totalAdvanceClawback, 'VND')}
+                {f.money(summary.totalAdvanceClawback)}
               </dd>
             </div>
             <div>
               <dt className="text-muted-foreground">{t('severanceLabel')}</dt>
               <dd className="font-medium tabular-nums text-foreground">
-                {f.money(summary.totalSeverance, 'VND')}
+                {f.money(summary.totalSeverance)}
               </dd>
             </div>
           </dl>
@@ -514,8 +514,8 @@ export function HrOffboardingPackCard({
                       {emp.endedOn ? f.date(emp.endedOn) : '-'}
                     </TableCell>
                     <TableCell>{statusBadge}</TableCell>
-                    <TableCell className={NUM}>{f.money(emp.totalSettlementAmount, 'VND')}</TableCell>
-                    <TableCell className={NUM}>{f.money(emp.openSalaryAdvanceAmount, 'VND')}</TableCell>
+                    <TableCell className={NUM}>{f.money(emp.totalSettlementAmount)}</TableCell>
+                    <TableCell className={NUM}>{f.money(emp.openSalaryAdvanceAmount)}</TableCell>
                     <TableCell className={NUM}>{String(emp.blockingItemsCount)}</TableCell>
                     <TableCell className="text-xs">
                       <div className="flex flex-wrap gap-1">

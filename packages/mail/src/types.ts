@@ -32,6 +32,11 @@ export interface OutboundMail {
   // RFC 2919 mailing list identifier (e.g. "<topic-id.domain>") and Gmail Feedback-ID for bulk campaign mail (#544).
   listId?: string;
   feedbackId?: string;
+  // Logical sending stream so providers with separate transactional/broadcast streams (e.g. Postmark) route cleanly (#11939).
+  stream?: 'system' | 'transactional' | 'marketing';
+  // Optional provider-level categorization tag and bounded string metadata (e.g. Postmark Tag / Metadata, #11939).
+  tag?: string;
+  metadata?: Readonly<Record<string, string>>;
   // Optional org DKIM key for direct SMTP signing (#540, #544); never logged.
   dkim?: { domainName: string; keySelector: string; privateKey: string };
 }
@@ -48,14 +53,21 @@ export interface MailAttachment {
 // of the same mail, 'never' when a repeat may deliver it twice.
 export type RetrySafety = 'safe' | 'idempotent' | 'reconcile_only' | 'never';
 
-export type MailErrorKind = 'invalid_recipient' | 'suppressed_by_provider' | 'rate_limited' | 'auth' | 'bad_request' | 'transient';
+export type MailErrorKind =
+  | 'invalid_recipient'
+  | 'suppressed_by_provider'
+  | 'rate_limited'
+  | 'auth'
+  | 'unverified_sender'
+  | 'bad_request'
+  | 'transient';
 
 // 'rejected': the provider did not take the mail, for the reason `error` names (`transient` and `rate_limited` may
 // succeed later). 'unknown': the provider may have taken it (a timeout, a 5xx after the request was sent).
 // `code` is safe to log and to store: an error code and status, never a message.
 export type SendResult =
   | { status: 'accepted'; providerMessageId?: string }
-  | { status: 'rejected'; error: MailErrorKind; code: string; retryAfterMs?: number }
+  | { status: 'rejected'; error: MailErrorKind; code: string; retryAfterMs?: number; suppressionScope?: 'all' | 'marketing' }
   | { status: 'unknown'; code: string };
 
 // Delivery events (Email plan §3.2): the kinds E2 records. Unsubscribes and clicks come with E6 and E8.
@@ -86,6 +98,12 @@ export class WebhookRejected extends Error {
     this.name = 'WebhookRejected';
     this.reason = reason;
   }
+}
+
+export interface EmailProviderHealthCheckResult {
+  ok: boolean;
+  status: 'ok' | 'auth_error' | 'error';
+  code: string;
 }
 
 export interface MailProvider {

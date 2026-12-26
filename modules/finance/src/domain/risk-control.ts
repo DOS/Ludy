@@ -85,11 +85,19 @@ export function normalizeRiskInvoiceNumber(raw: string): string {
 export function resolveRiskControlThreshold(
   dateOrMonth: string,
   overrideVnd?: string | undefined,
+  localizationPack?: string | undefined,
 ): RiskControlThresholdRule {
   if (overrideVnd !== undefined) {
     return {
       amount: canonical(money(overrideVnd)),
       citation: CUSTOM_THRESHOLD_CITATION,
+    };
+  }
+  const pack = (localizationPack ?? 'vn').trim().toLowerCase();
+  if (pack !== 'vn') {
+    return {
+      amount: '0',
+      citation: '',
     };
   }
   const effectiveDate = dateOrMonth.length === 7 ? `${dateOrMonth}-01` : dateOrMonth;
@@ -300,7 +308,7 @@ export function findHighValueMissingTaxCode(
     const hasTaxCode = doc.taxCode !== null && doc.taxCode.trim().length > 0;
     if (hasTaxCode) continue;
 
-    const thresholdRule = resolveRiskControlThreshold(doc.invoiceDate, thresholdVnd);
+    const thresholdRule = resolveRiskControlThreshold(doc.invoiceDate, thresholdVnd, localizationPack);
     const resolved = resolveRiskControlDocVnd(doc, book);
 
     if (resolved.missingExchangeRate || resolved.totalVnd === null) {
@@ -413,7 +421,11 @@ export function evaluateRiskControlSummary(input: EvaluateRiskControlInput): Fin
   const staleDays = input.staleDays ?? RISK_CONTROL_DEFAULT_STALE_DAYS;
   const bookCurrency = (input.bookCurrency ?? BOOK_CURRENCY).trim().toUpperCase();
   const localizationPack = (input.localizationPack ?? 'vn').trim().toLowerCase();
-  const periodThreshold = resolveRiskControlThreshold(input.month, input.highValueThresholdVnd);
+  const periodThreshold = resolveRiskControlThreshold(
+    input.month,
+    input.highValueThresholdVnd,
+    localizationPack,
+  );
   const duplicateInvoices = findDuplicateSupplierInvoices(input.purchaseDocs, bookCurrency);
   const highValueMissingTaxCode = findHighValueMissingTaxCode(input.purchaseDocs, input.highValueThresholdVnd, {
     bookCurrency,

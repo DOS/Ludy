@@ -124,4 +124,65 @@ describe('finance-capitalization-guard-ai (#10815)', () => {
     expect(first.candidates[0]?.reclassificationProposal).toEqual(report.candidates[0]?.reclassificationProposal);
     expect(second.candidates[0]?.classification.verdict).toBe('valid_period_service');
   });
+
+  it('propagates isGlobal: true to AI classifier for Global orgs including Global+VND on fallback TT133 chart (#12440)', async () => {
+    const globalVndReport = detectCapitalizationCandidates({
+      legalEntityId: LE_ID,
+      regime: 'tt133',
+      chartVersion: '2026.1',
+      bookCurrency: 'VND',
+      localizationPack: 'global',
+      fromDate: '2026-03-01',
+      toDate: '2026-03-31',
+      lockedThrough: null,
+      openFallbackDate: '2026-03-31',
+      language: 'en',
+      lines: [
+        {
+          entryId: ENTRY_ID,
+          lineNo: 1,
+          entryDate: '2026-03-10',
+          sourceType: 'finance.purchase_document',
+          sourceId: '44444444-4444-4444-8444-444444444441',
+          invoiceNumber: 'INV-900',
+          invoiceSeries: null,
+          partyId: '55555555-5555-4555-8555-555555555551',
+          partyName: 'Acme Hardware Corp.',
+          partyTaxCode: null,
+          accountCode: '6422',
+          debitAmount: '40000000',
+          creditAmount: '0',
+          description: 'Dell rack server',
+        },
+      ],
+      priorReclassifications: [],
+    });
+
+    expect(globalVndReport.localizationPack).toBe('global');
+    let seenIsGlobal: boolean | undefined;
+    const ai = capitalizationGuardAi(
+      {
+        classifyCapitalizationGuard: async (facts) => {
+          seenIsGlobal = facts.isGlobal;
+          return {
+            kind: 'suggestions',
+            items: [
+              {
+                row: 1,
+                verdict: 'tscd_211_213',
+                usefulLifeMonths: 36,
+                confidence: 'medium',
+                reason: 'Suggested fixed asset capitalization to 211 over 36 months per policy.',
+              },
+            ],
+          };
+        },
+      },
+      new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 20 }),
+    );
+
+    const enriched = await enrichCapitalizationGuardWithLy(ai, ORG_ID, USER_ID, globalVndReport, 'en', () => 1_000);
+    expect(seenIsGlobal).toBe(true);
+    expect(enriched.ai).toBe('used');
+  });
 });

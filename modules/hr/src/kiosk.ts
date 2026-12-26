@@ -31,6 +31,7 @@ import {
   type HrKioskDeviceRotateToken,
   type HrKioskDeviceStatus,
   type HrKioskDeviceView,
+  type HrKioskOfflinePunchBranchSummary,
   type HrKioskOfflinePunchDecide,
   type HrKioskOfflinePunchDecideItemResult,
   type HrKioskOfflinePunchDecideResult,
@@ -1206,7 +1207,7 @@ export const kioskOfflinePunchList = defineQuery({
       .where('op.org_id', '=', ctx.orgId)
       .where('op.legal_entity_id', '=', legalEntityId);
 
-    let pendingQ = ctx.trx
+    let pendingByBranchQ = ctx.trx
       .selectFrom('ludy_hr.kiosk_offline_punch as op')
       .innerJoin('ludy_hr.kiosk_device as d', (join) =>
         join
@@ -1214,28 +1215,30 @@ export const kioskOfflinePunchList = defineQuery({
           .onRef('d.legal_entity_id', '=', 'op.legal_entity_id')
           .onRef('d.id', '=', 'op.kiosk_device_id'),
       )
-      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .select([
+        'd.work_location_id',
+        sql<number>`pg_catalog.count(*)::int`.as('total'),
+      ])
       .where('op.org_id', '=', ctx.orgId)
       .where('op.legal_entity_id', '=', legalEntityId)
       .where('op.review_status', '=', 'pending');
 
     if (!isAdmin) {
       listQ = listQ.where('d.work_location_id', 'in', managedLocationIds);
-      pendingQ = pendingQ.where('d.work_location_id', 'in', managedLocationIds);
+      pendingByBranchQ = pendingByBranchQ.where('d.work_location_id', 'in', managedLocationIds);
     }
     if (parsed.workLocationId) {
       listQ = listQ.where('d.work_location_id', '=', parsed.workLocationId);
-      pendingQ = pendingQ.where('d.work_location_id', '=', parsed.workLocationId);
     }
     if (parsed.kioskDeviceId) {
       listQ = listQ.where('op.kiosk_device_id', '=', parsed.kioskDeviceId);
-      pendingQ = pendingQ.where('op.kiosk_device_id', '=', parsed.kioskDeviceId);
+      pendingByBranchQ = pendingByBranchQ.where('op.kiosk_device_id', '=', parsed.kioskDeviceId);
     }
     if (parsed.reviewStatus) {
       listQ = listQ.where('op.review_status', '=', parsed.reviewStatus);
     }
 
-    const [rawRows, pendingRow] = await Promise.all([
+    const [rawRows, pendingByBranchRows] = await Promise.all([
       listQ
         .orderBy(sql`op.review_status = 'pending'`, 'desc')
         .orderBy('op.device_recorded_at', 'desc')
@@ -1243,15 +1246,58 @@ export const kioskOfflinePunchList = defineQuery({
         .limit(parsed.limit + 1)
         .offset(parsed.offset)
         .execute(),
-      pendingQ.executeTakeFirst(),
+      pendingByBranchQ.groupBy('d.work_location_id').execute(),
     ]);
 
     const hasMore = rawRows.length > parsed.limit;
     const rows = rawRows.slice(0, parsed.limit);
-    const pendingCount = Number(pendingRow?.total ?? 0);
+    const totalPendingCount = pendingByBranchRows.reduce((sum, r) => sum + Number(r.total ?? 0), 0);
+    const pendingCount = parsed.workLocationId
+      ? Number(
+          pendingByBranchRows.find((r) => r.work_location_id === parsed.workLocationId)?.total ?? 0,
+        )
+      : totalPendingCount;
+
+    const nonNullBranchPendingRows = pendingByBranchRows.filter(
+      (r): r is { work_location_id: string; total: number } =>
+        r.work_location_id !== null && Number(r.total ?? 0) > 0,
+    );
+
+    const locIdsToLoad = [
+      ...rows.map((r) => r.work_location_id),
+      ...nonNullBranchPendingRows.map((r) => r.work_location_id),
+    ];
+    const locMap =
+      locIdsToLoad.length > 0
+        ? await loadWorkLocationLabels(ctx.trx, ctx.orgId, locIdsToLoad)
+        : new Map<string, { code: string; name: string }>();
+
+    const pendingBranches: HrKioskOfflinePunchBranchSummary[] = nonNullBranchPendingRows
+      .map((r) => {
+        const loc = locMap.get(r.work_location_id);
+        return {
+          workLocationId: r.work_location_id,
+          workLocationCode: loc?.code ?? null,
+          workLocationName: loc?.name ?? null,
+          pendingCount: Number(r.total ?? 0),
+        };
+      })
+      .sort((a, b) => {
+        const nameA = a.workLocationName ?? a.workLocationCode ?? a.workLocationId;
+        const nameB = b.workLocationName ?? b.workLocationCode ?? b.workLocationId;
+        const cmp = nameA.localeCompare(nameB);
+        return cmp !== 0 ? cmp : a.workLocationId.localeCompare(b.workLocationId);
+      });
 
     if (rows.length === 0) {
-      return { legalEntityId, items: [], pendingCount, hasMore: false };
+      return {
+        legalEntityId,
+        items: [],
+        pendingCount,
+        totalPendingCount,
+        pendingBranches,
+        hasMore: false,
+      };
     }
 
     let metaRows: KioskPinMetaRow[] = [];
@@ -1266,11 +1312,6 @@ export const kioskOfflinePunchList = defineQuery({
       mapKioskDefinerError(error);
     }
     const metaByEmp = new Map(metaRows.map((m) => [m.employee_id, m]));
-    const locMap = await loadWorkLocationLabels(
-      ctx.trx,
-      ctx.orgId,
-      rows.map((r) => r.work_location_id),
-    );
 
     const items: HrKioskOfflinePunchView[] = rows.map((r) => {
       const meta = metaByEmp.get(r.employee_id);
@@ -1304,7 +1345,7 @@ export const kioskOfflinePunchList = defineQuery({
       };
     });
 
-    return { legalEntityId, items, pendingCount, hasMore };
+    return { legalEntityId, items, pendingCount, totalPendingCount, pendingBranches, hasMore };
   },
 });
 

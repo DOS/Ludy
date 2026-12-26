@@ -12,14 +12,67 @@ import {
   type RecurringSalesInvoiceStatus,
   type RecurringSalesInvoiceUpdateInput,
 } from '@ludy/kernel-contract';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, normalizeVatRate, parseVatRate, ratePercent } from '@ludy/l10n-vn';
 import type { Locale } from '../i18n/locale.ts';
 import { decimalToSend, readDecimal, showDecimal } from './decimal-input.ts';
 
 export const RECURRING_SALES_FILTERS = ['all', 'active', 'paused', 'ended'] as const;
 export type RecurringSalesFilter = (typeof RECURRING_SALES_FILTERS)[number];
 
+export const RECURRING_SALES_CADENCE_FILTERS = ['all', 'monthly', 'quarterly', 'yearly'] as const;
+export type RecurringSalesCadenceFilter = (typeof RECURRING_SALES_CADENCE_FILTERS)[number];
+
+export interface RecurringSalesCadenceCounts {
+  all: number;
+  monthly: number;
+  quarterly: number;
+  yearly: number;
+}
+
+export interface RecurringSalesCurrencySummary {
+  currency: string;
+  scheduleCount: number;
+  cycleTotal: string;
+  estimatedMrr: string;
+}
+
+export interface RecurringSalesFilteredSummary {
+  scheduleCount: number;
+  byCurrency: RecurringSalesCurrencySummary[];
+}
+
 export const RECURRING_SALES_VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
+
+// Rates offered to an org on the Global pack (as on Sales invoices, #12085). They are suggestions: any percentage from
+// 0 to 100, with up to six decimals, may be typed.
+export const RECURRING_SALES_INTL_TAX_RATES = ['0%', '5%', '7%', '8%', '9%', '10%', '15%', '20%'] as const;
+
+const EXEMPT_WORDS = new Set(['kct', 'exempt', 'tax-exempt', 'tax exempt', 'not subject to tax', 'không chịu thuế', 'khong chiu thue', 'miễn thuế', 'mien thue']);
+const UNDECLARED_WORDS = new Set(['kkknt', 'not declared', 'không kê khai', 'khong ke khai']);
+const INTL_RATE_RE = /^(?:khac:)?(\d{1,3}(?:\.\d{1,6})?) ?%?$/;
+
+/**
+ * Reads a tax rate typed by a person on a Global org ("8.25", "7,5%", "Exempt") into the code the server stores, or null
+ * when it is not a rate from 0% to 100%. The server keeps a rate outside the Vietnam list as KHAC:<ratio>%.
+ */
+export function normalizeIntlTaxRate(raw: string): string | null {
+  const text = raw.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (EXEMPT_WORDS.has(text)) return 'KCT';
+  if (UNDECLARED_WORDS.has(text)) return 'KKKNT';
+  const match = INTL_RATE_RE.exec(text.replace(/(\d),(\d)/, '$1.$2'));
+  if (!match?.[1]) return null;
+  const parsed = parseVatRate(match[1]);
+  if (parsed.kind !== 'percent') return null;
+  const plain = `${parsed.percent.toFixed()}%`;
+  return normalizeVatRate(plain) ?? `KHAC:${plain}`;
+}
+
+/** The stored rate as a Global org reads it: "KHAC:8.25%" is "8.25%", and the exemption codes are their labels. */
+export function intlTaxRateText(rate: string, labels: { exempt: string; undeclared: string }): string {
+  if (rate === 'KCT') return labels.exempt;
+  if (rate === 'KKKNT') return labels.undeclared;
+  return rate.replace(/^KHAC:(?=[\d.]+%$)/, '');
+}
 
 export interface RecurringScheduleLineForm {
   id: string;
@@ -47,6 +100,7 @@ export interface RecurringScheduleFormState {
   buyerEmail: string;
   lines: RecurringScheduleLineForm[];
   note: string;
+  attachPaymentLink: boolean;
 }
 
 export interface RecurringScheduleFormErrors {
@@ -56,7 +110,7 @@ export interface RecurringScheduleFormErrors {
   endDate?: 'beforeStart';
   buyerName?: 'required';
   buyerEmail?: 'tooShort';
-  lines?: 'invalid';
+  lines?: 'invalid' | 'taxRate';
 }
 
 let lineKeySeq = 0;
@@ -65,27 +119,55 @@ export function nextLineKey(): string {
   return `line-${lineKeySeq}`;
 }
 
-export function blankRecurringLine(): RecurringScheduleLineForm {
+export function blankRecurringLine(isInternational = false): RecurringScheduleLineForm {
   return {
     id: nextLineKey(),
     description: '',
     unit: '',
     quantity: '1',
     unitPrice: '',
-    vatRate: '10%',
+    vatRate: isInternational ? '0%' : '10%',
   };
 }
 
-function normalizeScheduleCurrency(currency: string | undefined): string {
+export function normalizeScheduleCurrency(currency: string | undefined, fallback = 'VND'): string {
   const code = currency?.trim().toUpperCase();
-  return code && code.length > 0 ? code : 'VND';
+  if (code && code.length > 0) return code;
+  const fallbackCode = fallback.trim().toUpperCase();
+  return fallbackCode.length > 0 ? fallbackCode : 'VND';
 }
 
-function scheduleMinorUnits(currency: string | undefined): number {
+export function scheduleMinorUnits(currency: string | undefined): number {
   return CURRENCY_MINOR_UNITS[normalizeScheduleCurrency(currency)] ?? 0;
 }
 
-export function blankRecurringForm(defaultSeriesId = '', currency = 'VND'): RecurringScheduleFormState {
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+function parseStrictDecimal(raw: string | null | undefined): InstanceType<typeof Decimal> | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || !STRICT_DECIMAL_RE.test(trimmed)) return null;
+  try {
+    const dec = new Decimal(trimmed);
+    return dec.isFinite() ? dec : null;
+  } catch {
+    return null;
+  }
+}
+
+function foldSearchText(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+}
+
+export function blankRecurringForm(
+  defaultSeriesId = '',
+  currency = 'VND',
+  isInternational = false,
+): RecurringScheduleFormState {
   return {
     id: null,
     currency: normalizeScheduleCurrency(currency),
@@ -101,8 +183,9 @@ export function blankRecurringForm(defaultSeriesId = '', currency = 'VND'): Recu
     buyerTaxCode: '',
     buyerAddress: '',
     buyerEmail: '',
-    lines: [blankRecurringLine()],
+    lines: [blankRecurringLine(isInternational)],
     note: '',
+    attachPaymentLink: false,
   };
 }
 
@@ -137,6 +220,7 @@ export function recurringFormFromSchedule(
           }))
         : [blankRecurringLine()],
     note: schedule.note ?? '',
+    attachPaymentLink: Boolean(schedule.attachPaymentLink),
   };
 }
 
@@ -168,14 +252,9 @@ export function computeMonthlyEstimatedVnd(
   return sum.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP).toFixed(minor);
 }
 
+// A rate that cannot be sent (above 100%, unreadable) previews as no tax, as the server's own reader does.
 function parseVatRateDecimal(vatRate: string) {
-  const trimmed = vatRate.trim().toUpperCase();
-  if (trimmed === 'KCT' || trimmed === 'KKKNT' || trimmed === '0%') return new Decimal(0);
-  const pct = /^(\d+(?:\.\d+)?)%$/.exec(trimmed);
-  if (pct?.[1]) return new Decimal(pct[1]).div(100);
-  const khac = /^KHAC:(\d+(?:\.\d+)?)%?$/.exec(trimmed);
-  if (khac?.[1]) return new Decimal(khac[1]).div(100);
-  return new Decimal(0);
+  return ratePercent(normalizeIntlTaxRate(vatRate) ?? vatRate).div(100);
 }
 
 /**
@@ -215,25 +294,155 @@ export function computeLineDraftTotals(
   };
 }
 
+/**
+ * Computes estimated monthly recurring revenue for a single schedule using Decimal arithmetic:
+ * active schedules contribute monthly = total, quarterly = total / 3, yearly = total / 12,
+ * rounded to currency minor units; paused and ended schedules contribute zero MRR.
+ */
+export function computeScheduleEstimatedMrr(
+  schedule: Pick<RecurringSalesInvoice, 'status' | 'total' | 'cadence' | 'currency'>,
+  fallbackCurrency = 'VND',
+): string {
+  const currency = normalizeScheduleCurrency(schedule.currency, fallbackCurrency);
+  const minor = scheduleMinorUnits(currency);
+  if (schedule.status !== 'active') {
+    return new Decimal(0).toFixed(minor);
+  }
+  const total = parseStrictDecimal(schedule.total);
+  if (total === null) {
+    return new Decimal(0).toFixed(minor);
+  }
+  const monthly =
+    schedule.cadence === 'monthly'
+      ? total
+      : schedule.cadence === 'quarterly'
+        ? total.div(3)
+        : total.div(12);
+  const rounded = monthly.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
+  return rounded.isZero() ? new Decimal(0).toFixed(minor) : rounded.toFixed(minor);
+}
+
+/**
+ * Counts schedules across cadence filter pills (all / monthly / quarterly / yearly).
+ */
+export function summarizeRecurringCadences(
+  items: readonly Pick<RecurringSalesInvoice, 'cadence'>[],
+): RecurringSalesCadenceCounts {
+  let monthly = 0;
+  let quarterly = 0;
+  let yearly = 0;
+  for (const item of items) {
+    if (item.cadence === 'monthly') monthly += 1;
+    else if (item.cadence === 'quarterly') quarterly += 1;
+    else if (item.cadence === 'yearly') yearly += 1;
+  }
+  return {
+    all: items.length,
+    monthly,
+    quarterly,
+    yearly,
+  };
+}
+
+/**
+ * Computes filtered cycle totals (all visible rows) and active estimated MRR (active schedules only)
+ * strictly via decimal.js, grouped by currency when the filtered subset contains mixed currencies.
+ */
+export function summarizeFilteredRecurringSchedules(
+  items: readonly Pick<RecurringSalesInvoice, 'status' | 'total' | 'cadence' | 'currency'>[],
+  defaultCurrency = 'VND',
+): RecurringSalesFilteredSummary {
+  const primaryCurrency = normalizeScheduleCurrency(defaultCurrency);
+  const buckets = new Map<
+    string,
+    {
+      scheduleCount: number;
+      cycleSum: InstanceType<typeof Decimal>;
+      monthlySum: InstanceType<typeof Decimal>;
+      quarterlySum: InstanceType<typeof Decimal>;
+      yearlySum: InstanceType<typeof Decimal>;
+    }
+  >();
+
+  for (const item of items) {
+    const currency = normalizeScheduleCurrency(item.currency, primaryCurrency);
+    let bucket = buckets.get(currency);
+    if (!bucket) {
+      bucket = {
+        scheduleCount: 0,
+        cycleSum: new Decimal(0),
+        monthlySum: new Decimal(0),
+        quarterlySum: new Decimal(0),
+        yearlySum: new Decimal(0),
+      };
+      buckets.set(currency, bucket);
+    }
+    bucket.scheduleCount += 1;
+    const total = parseStrictDecimal(item.total);
+    if (total === null) continue;
+    bucket.cycleSum = bucket.cycleSum.plus(total);
+    if (item.status !== 'active') continue;
+    if (item.cadence === 'monthly') {
+      bucket.monthlySum = bucket.monthlySum.plus(total);
+    } else if (item.cadence === 'quarterly') {
+      bucket.quarterlySum = bucket.quarterlySum.plus(total);
+    } else {
+      bucket.yearlySum = bucket.yearlySum.plus(total);
+    }
+  }
+
+  const currencies = [...buckets.keys()].sort((a, b) => {
+    if (a === primaryCurrency && b !== primaryCurrency) return -1;
+    if (b === primaryCurrency && a !== primaryCurrency) return 1;
+    return a.localeCompare(b);
+  });
+
+  const byCurrency: RecurringSalesCurrencySummary[] = currencies.map((currency) => {
+    const bucket = buckets.get(currency)!;
+    const minor = scheduleMinorUnits(currency);
+    const cycleRounded = bucket.cycleSum.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
+    // Combine exact monthly/quarterly/yearly sums before a single division by 12 so repeating
+    // decimals never truncate below exact half-minor-unit ROUND_HALF_UP boundaries.
+    const mrrExact = bucket.monthlySum
+      .times(12)
+      .plus(bucket.quarterlySum.times(4))
+      .plus(bucket.yearlySum)
+      .div(12);
+    const mrrRounded = mrrExact.toDecimalPlaces(minor, Decimal.ROUND_HALF_UP);
+    return {
+      currency,
+      scheduleCount: bucket.scheduleCount,
+      cycleTotal: cycleRounded.isZero() ? new Decimal(0).toFixed(minor) : cycleRounded.toFixed(minor),
+      estimatedMrr: mrrRounded.isZero() ? new Decimal(0).toFixed(minor) : mrrRounded.toFixed(minor),
+    };
+  });
+
+  return {
+    scheduleCount: items.length,
+    byCurrency,
+  };
+}
+
 export function filterRecurringSchedules(
   items: readonly RecurringSalesInvoice[],
   statusFilter: RecurringSalesFilter,
   query: string,
+  cadenceFilter: RecurringSalesCadenceFilter = 'all',
 ): RecurringSalesInvoice[] {
   const needle = query.trim().toLowerCase();
+  const foldedNeedle = foldSearchText(needle);
   return items.filter((item) => {
     if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+    if (cadenceFilter !== 'all' && item.cadence !== cadenceFilter) return false;
     if (needle === '') return true;
-    const haystack = [
+    const joined = [
       item.name,
       item.buyer.name ?? '',
       item.buyer.taxCode ?? '',
       item.buyer.email ?? '',
       item.note ?? '',
-    ]
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(needle);
+    ].join(' ');
+    return joined.toLowerCase().includes(needle) || foldSearchText(joined).includes(foldedNeedle);
   });
 }
 
@@ -266,6 +475,7 @@ export function isRecurringLineUnitPriceInvalid(unitPrice: string, locale: Local
 export function validateRecurringScheduleForm(
   form: RecurringScheduleFormState,
   locale: Locale,
+  isInternational = false,
 ): RecurringScheduleFormErrors {
   const errors: RecurringScheduleFormErrors = {};
   if (form.name.trim() === '') errors.name = 'required';
@@ -294,6 +504,7 @@ export function validateRecurringScheduleForm(
         errors.lines = 'invalid';
         break;
       }
+      if (isInternational && normalizeIntlTaxRate(line.vatRate) === null) errors.lines = 'taxRate';
     }
   }
   return errors;
@@ -309,6 +520,7 @@ export function buildCreateSchedulePayload(
   locale: Locale,
   legalEntityId: string | undefined,
   currency?: string,
+  isInternational = false,
 ): RecurringSalesInvoiceCreateInput {
   return {
     ...(legalEntityId ? { legalEntityId } : {}),
@@ -317,7 +529,8 @@ export function buildCreateSchedulePayload(
     dayOfMonth: Number(form.dayOfMonth),
     startDate: form.startDate,
     endDate: form.endDate === '' ? null : form.endDate,
-    seriesId: form.seriesId === '' ? null : form.seriesId,
+    // An invoice series belongs to Vietnam e-invoices, and a Global org has no picker to see or clear one.
+    seriesId: isInternational || form.seriesId === '' ? null : form.seriesId,
     currency: normalizeScheduleCurrency(currency ?? form.currency),
     buyer:
       form.buyerKind === 'consumer'
@@ -335,9 +548,10 @@ export function buildCreateSchedulePayload(
       unit: orNull(line.unit),
       quantity: decimalToSend(line.quantity, locale),
       unitPrice: decimalToSend(line.unitPrice, locale),
-      vatRate: line.vatRate,
+      vatRate: isInternational ? (normalizeIntlTaxRate(line.vatRate) ?? line.vatRate) : line.vatRate,
     })),
     note: orNull(form.note),
+    attachPaymentLink: isInternational ? false : form.attachPaymentLink,
   };
 }
 
@@ -347,9 +561,10 @@ export function buildUpdateSchedulePayload(
   locale: Locale,
   legalEntityId: string | undefined,
   currency?: string,
+  isInternational = false,
 ): RecurringSalesInvoiceUpdateInput {
   return {
     id,
-    ...buildCreateSchedulePayload(form, locale, legalEntityId, currency),
+    ...buildCreateSchedulePayload(form, locale, legalEntityId, currency, isInternational),
   };
 }

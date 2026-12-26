@@ -10,7 +10,9 @@ import {
   PAYROLL_RULES,
   calculatePerWorkedDayAllowance,
   evaluateAttendanceBonusPolicy,
+  formatPayrollAmount,
   money,
+  payrollCurrencyMinorUnits,
   resolveRecurringAllowanceCap,
   toMoney,
   type AllowanceExemptionCode,
@@ -52,7 +54,7 @@ import {
   type MonthlyEmployeeSnapshotMetrics,
 } from './attendance.ts';
 import { materializeDraftBranchAllocations } from './branch-payroll-cost.ts';
-import { loadHolidayOverrides } from './holidays.ts';
+import { loadHolidayOverrides, orgIncludeVietnamHolidays } from './holidays.ts';
 import { MANAGERS, userOf } from './employees.ts';
 import { BRANCH_ALLOCATION_WRITE_COLUMNS, hrManifest } from './manifest.ts';
 import { isoDate as iso, monthEnd, monthStart } from './payroll-dates.ts';
@@ -63,6 +65,8 @@ import {
   effectiveWorkedDaysForAllowances,
   figuresOf,
   loadActiveRecurringAllowancesByEmployee,
+  loadGlobalRulesForRun,
+  rulesForEmployee,
   loadRun,
   loadRunMeta,
   lockOvertimeRun,
@@ -153,6 +157,8 @@ function evaluatePerDayAllowancesForEmployee(
   rawRows: readonly RawPerDayAllowanceRow[],
   workedDays: string,
   month: string,
+  minorUnits = 0,
+  skipStatutoryCap = false,
 ): {
   items: HrAttendancePayPerDayAllowanceItem[];
   totalAmount: string;
@@ -167,6 +173,8 @@ function evaluatePerDayAllowancesForEmployee(
   let totalTaxExempt = money('0');
   let totalTaxable = money('0');
   let mealCapExceeded = false;
+  const fmtAmt = (v: ReturnType<typeof money>) =>
+    minorUnits > 0 ? formatPayrollAmount(v, minorUnits) : toMoney(v);
 
   for (const row of rawRows) {
     if (row.effective_from !== null && iso(row.effective_from) > end) continue;
@@ -175,16 +183,22 @@ function evaluatePerDayAllowancesForEmployee(
     const calc = calculatePerWorkedDayAllowance({
       code: row.code,
       dailyRate: row.amount,
-      dailyTaxExemptRate: row.tax_exempt_amount,
+      dailyTaxExemptRate: skipStatutoryCap ? '0' : row.tax_exempt_amount,
       workedDays,
       prorateCapDays: row.prorate_cap_days,
       month,
+      minorUnits,
     });
 
+    const itemTaxExempt = skipStatutoryCap ? '0' : calc.taxExemptAmount;
+    const itemTaxable = skipStatutoryCap ? calc.amount : calc.taxableAmount;
+    const itemCapLimit = skipStatutoryCap ? null : money(calc.capLimit).gt(0) ? calc.capLimit : null;
+    const itemCapExceeded = skipStatutoryCap ? false : calc.capExceeded;
+
     totalAmount = totalAmount.plus(calc.amount);
-    totalTaxExempt = totalTaxExempt.plus(calc.taxExemptAmount);
-    totalTaxable = totalTaxable.plus(calc.taxableAmount);
-    if (row.code === 'lunch' && calc.capExceeded) {
+    totalTaxExempt = totalTaxExempt.plus(itemTaxExempt);
+    totalTaxable = totalTaxable.plus(itemTaxable);
+    if (!skipStatutoryCap && row.code === 'lunch' && calc.capExceeded) {
       mealCapExceeded = true;
     }
 
@@ -197,30 +211,32 @@ function evaluatePerDayAllowancesForEmployee(
       effectiveDays: calc.effectiveDays,
       capped: calc.capped,
       amount: calc.amount,
-      taxExemptAmount: calc.taxExemptAmount,
-      taxableAmount: calc.taxableAmount,
-      capLimit: money(calc.capLimit).gt(0) ? calc.capLimit : null,
-      capExceeded: calc.capExceeded,
+      taxExemptAmount: itemTaxExempt,
+      taxableAmount: itemTaxable,
+      capLimit: itemCapLimit,
+      capExceeded: itemCapExceeded,
     });
   }
 
   return {
     items,
-    totalAmount: toMoney(totalAmount),
-    totalTaxExempt: toMoney(totalTaxExempt),
-    totalTaxable: toMoney(totalTaxable),
+    totalAmount: fmtAmt(totalAmount),
+    totalTaxExempt: fmtAmt(totalTaxExempt),
+    totalTaxable: fmtAmt(totalTaxable),
     mealCapExceeded,
   };
 }
 
-function currentPerDayAllowanceSum(inputs: HrPayrollInputs): string {
+function currentPerDayAllowanceSum(inputs: HrPayrollInputs, minorUnits = 0): string {
   let total = money('0');
   for (const a of inputs.allowances) {
     if (a.calcBasis === 'per_worked_day') {
       total = total.plus(money(a.amount));
     }
   }
-  return toMoney(total.toDecimalPlaces(0));
+  return minorUnits > 0
+    ? formatPayrollAmount(total, minorUnits)
+    : toMoney(total.toDecimalPlaces(0));
 }
 
 function isAllowancesManualOverride(existing: HrPayrollInputs): boolean {
@@ -237,7 +253,7 @@ function isAttendanceBonusManualOverride(existing: HrPayrollInputs): boolean {
   );
 }
 
-async function computeRunAttendancePayPreviewData(
+export async function computeRunAttendancePayPreviewData(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   runId: string,
 ): Promise<{
@@ -249,7 +265,7 @@ async function computeRunAttendancePayPreviewData(
 }> {
   const runRow = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
-    .select(['id', 'legal_entity_id', 'month', 'status', 'working_days'])
+    .select(['id', 'legal_entity_id', 'month', 'status', 'working_days', 'currency', 'localization_pack'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', runId)
     .executeTakeFirst();
@@ -440,6 +456,9 @@ async function computeRunAttendancePayPreviewData(
       run.month,
     );
 
+    const runMinorUnits = payrollCurrencyMinorUnits(runRow.currency);
+    const fmtRunAmt = (v: ReturnType<typeof money>) =>
+      runMinorUnits > 0 ? formatPayrollAmount(v, runMinorUnits) : toMoney(v);
     let qualified = false;
     let nearMiss = false;
     let nearMissReason: string | null = null;
@@ -455,6 +474,7 @@ async function computeRunAttendancePayPreviewData(
           maxUnpaidLeaveDays: resolved.policy.max_unpaid_leave_days,
           minWorkedDays: resolved.policy.min_worked_days,
           allowMissingCheckout: resolved.policy.allow_missing_checkout,
+          minorUnits: runMinorUnits,
         },
         {
           lateCount,
@@ -479,8 +499,8 @@ async function computeRunAttendancePayPreviewData(
       computedBonusByLineId.set(line.id, computedAttendanceBonus);
     }
 
-    const currentAttendanceBonus = toMoney(money(existing.attendanceBonus ?? '0').toDecimalPlaces(0));
-    const attendanceBonusDiff = toMoney(
+    const currentAttendanceBonus = fmtRunAmt(money(existing.attendanceBonus ?? '0').toDecimalPlaces(runMinorUnits));
+    const attendanceBonusDiff = fmtRunAmt(
       money(computedAttendanceBonus).minus(money(currentAttendanceBonus)),
     );
     const attendanceBonusManualOverride = isAttendanceBonusManualOverride(existing);
@@ -489,9 +509,11 @@ async function computeRunAttendancePayPreviewData(
       perDayByEmp.get(line.employee_id) ?? [],
       workedDays,
       run.month,
+      runMinorUnits,
+      runRow.localization_pack === 'global',
     );
-    const currentPerDay = currentPerDayAllowanceSum(existing);
-    const perDayDiff = toMoney(money(perDayEval.totalAmount).minus(money(currentPerDay)));
+    const currentPerDay = currentPerDayAllowanceSum(existing, runMinorUnits);
+    const perDayDiff = fmtRunAmt(money(perDayEval.totalAmount).minus(money(currentPerDay)));
     const allowancesManualOverride = isAllowancesManualOverride(existing);
 
     if (attendanceBonusManualOverride || allowancesManualOverride) {
@@ -617,7 +639,7 @@ export async function computeNearMissCountForEntity(
   const [draftRun, policyRows] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id'])
+      .select(['id', 'currency'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('month', '=', month)
@@ -695,6 +717,7 @@ export async function computeNearMissCountForEntity(
       { homeLocationId: e.home_location_id ?? null, departmentId: e.department_id ?? null },
     ]),
   );
+  const draftMinorUnits = payrollCurrencyMinorUnits(draftRun.currency);
   let count = 0;
   for (const snap of snapshots) {
     const empMeta = metaByEmp.get(snap.employeeId);
@@ -713,6 +736,7 @@ export async function computeNearMissCountForEntity(
         maxUnpaidLeaveDays: resolved.policy.max_unpaid_leave_days,
         minWorkedDays: resolved.policy.min_worked_days,
         allowMissingCheckout: resolved.policy.allow_missing_checkout,
+        minorUnits: draftMinorUnits,
       },
       {
         lateCount: snap.lateCount,
@@ -746,6 +770,358 @@ export const hrPayrollAttendancePayPreview = defineQuery({
   },
 });
 
+export interface SyncAttendancePayCoreResult {
+  runId: string;
+  month: string;
+  updatedLineCount: number;
+  syncedAttendanceBonusLines: number;
+  syncedPerDayAllowanceLines: number;
+  skippedManualOverrideLines: number;
+  branchAllocationCount: number;
+  nearMissCount: number;
+  hasAnySourceData: boolean;
+}
+
+interface AttendancePayLinePatch {
+  nextAttendanceBonus: HrPayrollInputs['attendanceBonus'];
+  nextAttendanceBonusFromPolicy: HrPayrollInputs['attendanceBonusFromPolicy'];
+  nextAllowances: HrPayrollInputs['allowances'];
+  nextAllowancesFromCatalog: HrPayrollInputs['allowancesFromCatalog'];
+  nextAttendanceWorkedDays: HrPayrollInputs['attendanceWorkedDays'];
+  bonusChanged: boolean;
+  allowancesChanged: boolean;
+  bonusSkipped: boolean;
+  allowancesSkipped: boolean;
+}
+
+function computeAttendancePayLinePatch(args: {
+  existing: HrPayrollInputs;
+  hasSnapshot: boolean;
+  workedDays: string | undefined;
+  hasComputedBonus: boolean;
+  computedBonus: string;
+  catalogList: HrPayrollInputs['allowances'] | undefined;
+  resetThis: boolean;
+}): AttendancePayLinePatch {
+  const { existing, hasSnapshot, workedDays, hasComputedBonus, computedBonus, catalogList, resetThis } = args;
+  let nextAttendanceBonus = existing.attendanceBonus;
+  let nextAttendanceBonusFromPolicy = existing.attendanceBonusFromPolicy;
+  let bonusSkipped = false;
+  const bonusManualOverride = isAttendanceBonusManualOverride(existing);
+  if (hasComputedBonus) {
+    if (!bonusManualOverride || resetThis) {
+      nextAttendanceBonus = computedBonus;
+      nextAttendanceBonusFromPolicy = true;
+    } else {
+      bonusSkipped = true;
+    }
+  } else if ((existing.attendanceBonusFromPolicy === true && !bonusManualOverride) || resetThis) {
+    nextAttendanceBonus = '0';
+    nextAttendanceBonusFromPolicy = true;
+  }
+
+  let nextAllowances = existing.allowances;
+  let nextAllowancesFromCatalog = existing.allowancesFromCatalog;
+  let nextAttendanceWorkedDays = existing.attendanceWorkedDays;
+  let allowancesSkipped = false;
+  if (hasSnapshot || existing.attendanceWorkedDays != null) {
+    const hasPerDayCatalog =
+      catalogList !== undefined && catalogList.some((a) => a.calcBasis === 'per_worked_day');
+    const hadPerDayExisting = existing.allowances.some((a) => a.calcBasis === 'per_worked_day');
+    const allowancesManualOverride = isAllowancesManualOverride(existing);
+
+    if (!allowancesManualOverride || resetThis) {
+      if (hasPerDayCatalog || hadPerDayExisting || existing.attendanceWorkedDays != null) {
+        nextAllowances = catalogList ?? [];
+        // Match Stage 8C (`syncStage8cPatch`): empty catalog clears `allowancesFromCatalog` to `undefined`
+        // so repeated `sync_all` calls never flip-flop between Stage 8C and attendance-pay.
+        nextAllowancesFromCatalog = nextAllowances.length > 0 ? true : undefined;
+        nextAttendanceWorkedDays = hasSnapshot ? (workedDays ?? null) : null;
+      }
+    } else if (hasPerDayCatalog || hadPerDayExisting) {
+      allowancesSkipped = true;
+    }
+  }
+
+  const bonusChanged =
+    nextAttendanceBonus !== existing.attendanceBonus ||
+    nextAttendanceBonusFromPolicy !== existing.attendanceBonusFromPolicy;
+  const allowancesChanged =
+    nextAllowancesFromCatalog !== existing.allowancesFromCatalog ||
+    nextAttendanceWorkedDays !== existing.attendanceWorkedDays ||
+    JSON.stringify(nextAllowances) !== JSON.stringify(existing.allowances);
+
+  return {
+    nextAttendanceBonus,
+    nextAttendanceBonusFromPolicy,
+    nextAllowances,
+    nextAllowancesFromCatalog,
+    nextAttendanceWorkedDays,
+    bonusChanged,
+    allowancesChanged,
+    bonusSkipped,
+    allowancesSkipped,
+  };
+}
+
+/**
+ * Read-only counter of draft VN pay lines that `syncAttendancePayForDraftRunCore` would update
+ * (excluding preserved manual overrides). Performs zero locks, zero writes, and zero PII unsealing.
+ */
+export async function countUnsyncedAttendancePayLinesCore(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  runId: string,
+): Promise<number> {
+  const payRun = await ctx.trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select(['id', 'legal_entity_id', 'month', 'status', 'working_days', 'currency', 'localization_pack'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', runId)
+    .executeTakeFirst();
+  if (!payRun || payRun.status !== 'draft' || payRun.localization_pack === 'global') {
+    return 0;
+  }
+
+  const [lines, people, previewData] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_line')
+      .select(['id', 'employee_id', 'inputs'])
+      .where('org_id', '=', ctx.orgId)
+      .where('run_id', '=', payRun.id)
+      .where('kind', '=', 'pay')
+      .execute(),
+    peopleOf(ctx, payRun.legal_entity_id, payRun.month).then(
+      (list) => new Map(list.map((p) => [p.employeeId, p])),
+    ),
+    computeRunAttendancePayPreviewData(ctx, payRun.id),
+  ]);
+  if (lines.length === 0) return 0;
+
+  const { workedDaysByEmployee, computedBonusByLineId } = previewData;
+  const allowanceWorkedDays = new Map<string, string>(workedDaysByEmployee);
+  const allowanceRefreshEmpIds: string[] = [];
+  const seenRefreshEmp = new Set<string>();
+  for (const line of lines) {
+    const existingLine = parseInputs(line.inputs);
+    const hasSnap = workedDaysByEmployee.has(line.employee_id);
+    if (!hasSnap && existingLine.attendanceWorkedDays == null) continue;
+    if (!seenRefreshEmp.has(line.employee_id)) {
+      seenRefreshEmp.add(line.employee_id);
+      allowanceRefreshEmpIds.push(line.employee_id);
+    }
+    if (!hasSnap) {
+      allowanceWorkedDays.set(
+        line.employee_id,
+        effectiveWorkedDaysForAllowances(payRun.working_days, {
+          ...existingLine,
+          attendanceWorkedDays: null,
+        }),
+      );
+    }
+  }
+  const catalogAllowancesByEmp =
+    allowanceRefreshEmpIds.length === 0
+      ? new Map<string, HrPayrollInputs['allowances']>()
+      : await loadActiveRecurringAllowancesByEmployee(
+          ctx,
+          allowanceRefreshEmpIds,
+          payRun.legal_entity_id,
+          payRun.month,
+          {
+            defaultWorkingDays: payRun.working_days,
+            workedDaysByEmployee: allowanceWorkedDays,
+            currency: payRun.currency,
+          },
+        );
+
+  let unsyncedCount = 0;
+  for (const line of lines) {
+    if (!people.has(line.employee_id)) continue;
+    const patch = computeAttendancePayLinePatch({
+      existing: parseInputs(line.inputs),
+      hasSnapshot: workedDaysByEmployee.has(line.employee_id),
+      workedDays: workedDaysByEmployee.get(line.employee_id),
+      hasComputedBonus: computedBonusByLineId.has(line.id),
+      computedBonus: computedBonusByLineId.get(line.id) ?? '0',
+      catalogList: catalogAllowancesByEmp.get(line.employee_id),
+      resetThis: false,
+    });
+    if (patch.bonusChanged || patch.allowancesChanged) {
+      unsyncedCount += 1;
+    }
+  }
+  return unsyncedCount;
+}
+
+export async function syncAttendancePayForDraftRunCore(
+  ctx: Parameters<typeof applyBatchLineUpdates>[0],
+  runId: string,
+  options?: { resetManualOverridesForLineId?: string | undefined; skipLock?: boolean | undefined },
+): Promise<SyncAttendancePayCoreResult> {
+  if (!options?.skipLock) {
+    const meta = await loadRunMeta(ctx, runId);
+    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
+  }
+  const payRun = await loadRun(ctx, runId);
+  if (payRun.status !== 'draft') throw notDraft();
+
+  // Lock draft pay lines FOR UPDATE before reading preview data to eliminate TOCTOU races.
+  const [lines, people] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_line')
+      .select(LINE_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('run_id', '=', payRun.id)
+      .where('kind', '=', 'pay')
+      .forUpdate()
+      .execute(),
+    peopleOf(ctx, payRun.legal_entity_id, payRun.month).then(
+      (list) => new Map(list.map((p) => [p.employeeId, p])),
+    ),
+  ]);
+
+  if (options?.resetManualOverridesForLineId !== undefined) {
+    const targetLine = lines.find((l) => l.id === options.resetManualOverridesForLineId);
+    if (!targetLine) {
+      throw new DomainError('HR_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng lương này');
+    }
+    if (!people.has(targetLine.employee_id)) {
+      throw new DomainError(
+        'HR_RUN_STALE',
+        409,
+        'Nhân sự của dòng lương này không còn nằm trong kỳ tính lương; hãy tính lại bảng lương trước',
+      );
+    }
+  }
+
+  const { preview, workedDaysByEmployee, computedBonusByLineId } =
+    await computeRunAttendancePayPreviewData(ctx, payRun.id);
+
+  const allowanceWorkedDays = new Map<string, string>(workedDaysByEmployee);
+  const allowanceRefreshEmpIds: string[] = [];
+  const seenRefreshEmp = new Set<string>();
+  for (const line of lines) {
+    const existingLine = parseInputs(line.inputs);
+    const hasSnap = workedDaysByEmployee.has(line.employee_id);
+    if (!hasSnap && existingLine.attendanceWorkedDays == null) continue;
+    if (!seenRefreshEmp.has(line.employee_id)) {
+      seenRefreshEmp.add(line.employee_id);
+      allowanceRefreshEmpIds.push(line.employee_id);
+    }
+    if (!hasSnap) {
+      allowanceWorkedDays.set(
+        line.employee_id,
+        effectiveWorkedDaysForAllowances(payRun.working_days, {
+          ...existingLine,
+          attendanceWorkedDays: null,
+        }),
+      );
+    }
+  }
+  const catalogAllowancesByEmp = await loadActiveRecurringAllowancesByEmployee(
+    ctx,
+    allowanceRefreshEmpIds,
+    payRun.legal_entity_id,
+    payRun.month,
+    {
+      defaultWorkingDays: payRun.working_days,
+      workedDaysByEmployee: allowanceWorkedDays,
+      currency: payRun.currency,
+    },
+  );
+
+  const globalRules = await loadGlobalRulesForRun(
+    ctx,
+    payRun,
+    lines.map((l) => l.employee_id),
+  );
+  const updates: {
+    lineId: string;
+    employmentId: string;
+    inputs: HrPayrollInputs;
+    figures: ReturnType<typeof figuresOf>;
+  }[] = [];
+  let syncedAttendanceBonusLines = 0;
+  let syncedPerDayAllowanceLines = 0;
+  let skippedManualOverrideLines = 0;
+
+  for (const line of lines) {
+    const person = people.get(line.employee_id);
+    if (!person) continue;
+
+    const existing = parseInputs(line.inputs);
+    const patch = computeAttendancePayLinePatch({
+      existing,
+      hasSnapshot: workedDaysByEmployee.has(line.employee_id),
+      workedDays: workedDaysByEmployee.get(line.employee_id),
+      hasComputedBonus: computedBonusByLineId.has(line.id),
+      computedBonus: computedBonusByLineId.get(line.id) ?? '0',
+      catalogList: catalogAllowancesByEmp.get(line.employee_id),
+      resetThis: options?.resetManualOverridesForLineId === line.id,
+    });
+
+    if (patch.bonusSkipped || patch.allowancesSkipped) {
+      skippedManualOverrideLines += 1;
+    }
+
+    if (!patch.bonusChanged && !patch.allowancesChanged) {
+      continue;
+    }
+    if (patch.bonusChanged) syncedAttendanceBonusLines += 1;
+    if (patch.allowancesChanged) syncedPerDayAllowanceLines += 1;
+
+    const mergedRaw: Record<string, unknown> = {
+      ...existing,
+      attendanceBonus: patch.nextAttendanceBonus,
+      attendanceBonusFromPolicy: patch.nextAttendanceBonusFromPolicy,
+      allowances: patch.nextAllowances,
+      ...(patch.nextAttendanceWorkedDays !== undefined
+        ? { attendanceWorkedDays: patch.nextAttendanceWorkedDays }
+        : {}),
+    };
+    if (patch.nextAllowancesFromCatalog === undefined) {
+      delete mergedRaw.allowancesFromCatalog;
+    } else {
+      mergedRaw.allowancesFromCatalog = patch.nextAllowancesFromCatalog;
+    }
+    const merged = zHrPayrollInputs.parse(mergedRaw);
+
+    updates.push({
+      lineId: line.id,
+      employmentId: person.terms.id,
+      inputs: merged,
+      figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
+        localizationPack: payRun.localization_pack,
+        currency: payRun.currency,
+        globalRules: rulesForEmployee(globalRules, line.employee_id),
+      }),
+    });
+  }
+
+  await applyBatchLineUpdates(ctx, payRun.id, updates);
+
+  const branchAllocationCount = await materializeDraftBranchAllocations(ctx, {
+    id: payRun.id,
+    legal_entity_id: payRun.legal_entity_id,
+    month: payRun.month,
+  });
+
+  const hasAnySourceData =
+    workedDaysByEmployee.size > 0 || computedBonusByLineId.size > 0 || branchAllocationCount > 0;
+
+  return {
+    runId: payRun.id,
+    month: payRun.month,
+    updatedLineCount: updates.length,
+    syncedAttendanceBonusLines,
+    syncedPerDayAllowanceLines,
+    skippedManualOverrideLines,
+    branchAllocationCount,
+    nearMissCount: preview.totals.nearMissCount,
+    hasAnySourceData,
+  };
+}
+
 export const hrPayrollRunSyncAttendancePay = defineCommand({
   name: 'hr.payroll.run.sync_attendance_pay',
   input: zHrRunSyncAttendancePay,
@@ -767,201 +1143,29 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
   ): Promise<HrRunSyncAttendancePayResult> => {
     userOf(ctx.actor);
     const parsed = zHrRunSyncAttendancePay.parse(input);
-    const meta = await loadRunMeta(ctx, parsed.runId);
-    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
-    const payRun = await loadRun(ctx, parsed.runId);
-    if (payRun.status !== 'draft') throw notDraft();
-
-    // Lock draft pay lines FOR UPDATE before reading preview data to eliminate TOCTOU races.
-    const [lines, people] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_hr.payroll_line')
-        .select(LINE_COLUMNS)
-        .where('org_id', '=', ctx.orgId)
-        .where('run_id', '=', payRun.id)
-        .where('kind', '=', 'pay')
-        .forUpdate()
-        .execute(),
-      peopleOf(ctx, payRun.legal_entity_id, payRun.month).then(
-        (list) => new Map(list.map((p) => [p.employeeId, p])),
-      ),
-    ]);
-
-    if (parsed.resetManualOverridesForLineId !== undefined) {
-      const targetLine = lines.find((l) => l.id === parsed.resetManualOverridesForLineId);
-      if (!targetLine) {
-        throw new DomainError('HR_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng lương này');
-      }
-      if (!people.has(targetLine.employee_id)) {
-        throw new DomainError(
-          'HR_RUN_STALE',
-          409,
-          'Nhân sự của dòng lương này không còn nằm trong kỳ tính lương; hãy tính lại bảng lương trước',
-        );
-      }
-    }
-
-    const { preview, workedDaysByEmployee, computedBonusByLineId } =
-      await computeRunAttendancePayPreviewData(ctx, payRun.id);
-
-    // Load active catalog allowances for locked pay lines that have an active attendance snapshot
-    // or previously had attendanceWorkedDays synced (so removing all logs or ending employment
-    // resets per-worked-day allowances using `working_days - unpaidLeaveDays - daysNotEmployed - bhxhDays`,
-    // never overpaying at full `payRun.working_days`).
-    const allowanceWorkedDays = new Map<string, string>(workedDaysByEmployee);
-    const allowanceRefreshEmpIds: string[] = [];
-    const seenRefreshEmp = new Set<string>();
-    for (const line of lines) {
-      const existingLine = parseInputs(line.inputs);
-      const hasSnap = workedDaysByEmployee.has(line.employee_id);
-      if (!hasSnap && existingLine.attendanceWorkedDays == null) continue;
-      if (!seenRefreshEmp.has(line.employee_id)) {
-        seenRefreshEmp.add(line.employee_id);
-        allowanceRefreshEmpIds.push(line.employee_id);
-      }
-      if (!hasSnap) {
-        allowanceWorkedDays.set(
-          line.employee_id,
-          effectiveWorkedDaysForAllowances(payRun.working_days, {
-            ...existingLine,
-            attendanceWorkedDays: null,
-          }),
-        );
-      }
-    }
-    const catalogAllowancesByEmp = await loadActiveRecurringAllowancesByEmployee(
-      ctx,
-      allowanceRefreshEmpIds,
-      payRun.legal_entity_id,
-      payRun.month,
-      {
-        defaultWorkingDays: payRun.working_days,
-        workedDaysByEmployee: allowanceWorkedDays,
-      },
-    );
-
-    const updates: {
-      lineId: string;
-      employmentId: string;
-      inputs: HrPayrollInputs;
-      figures: ReturnType<typeof figuresOf>;
-    }[] = [];
-    let syncedAttendanceBonusLines = 0;
-    let syncedPerDayAllowanceLines = 0;
-    let skippedManualOverrideLines = 0;
-
-    for (const line of lines) {
-      const person = people.get(line.employee_id);
-      if (!person) continue;
-
-      const hasSnapshot = workedDaysByEmployee.has(line.employee_id);
-      const existing = parseInputs(line.inputs);
-      const resetThis = parsed.resetManualOverridesForLineId === line.id;
-      const hasComputedBonus = computedBonusByLineId.has(line.id);
-      const computedBonus = computedBonusByLineId.get(line.id) ?? '0';
-
-      let nextAttendanceBonus = existing.attendanceBonus;
-      let nextAttendanceBonusFromPolicy = existing.attendanceBonusFromPolicy;
-      let bonusSkipped = false;
-      const bonusManualOverride = isAttendanceBonusManualOverride(existing);
-      if (hasComputedBonus) {
-        if (!bonusManualOverride || resetThis) {
-          nextAttendanceBonus = computedBonus;
-          nextAttendanceBonusFromPolicy = true;
-        } else {
-          bonusSkipped = true;
-        }
-      } else if ((existing.attendanceBonusFromPolicy === true && !bonusManualOverride) || resetThis) {
-        // Clear a previously policy-synced bonus when no policy matches anymore or logs were removed,
-        // while never clobbering a manual override unless explicitly reset.
-        nextAttendanceBonus = '0';
-        nextAttendanceBonusFromPolicy = true;
-      }
-
-      let nextAllowances = existing.allowances;
-      let nextAllowancesFromCatalog = existing.allowancesFromCatalog;
-      let nextAttendanceWorkedDays = existing.attendanceWorkedDays;
-      let allowancesSkipped = false;
-      if (hasSnapshot || existing.attendanceWorkedDays != null) {
-        const catalogList = catalogAllowancesByEmp.get(line.employee_id);
-        const hasPerDayCatalog =
-          catalogList !== undefined && catalogList.some((a) => a.calcBasis === 'per_worked_day');
-        const hadPerDayExisting = existing.allowances.some((a) => a.calcBasis === 'per_worked_day');
-        const allowancesManualOverride = isAllowancesManualOverride(existing);
-
-        if (!allowancesManualOverride || resetThis) {
-          if (hasPerDayCatalog || hadPerDayExisting || existing.attendanceWorkedDays != null) {
-            nextAllowances = catalogList ?? [];
-            nextAllowancesFromCatalog = true;
-            nextAttendanceWorkedDays = hasSnapshot ? (workedDaysByEmployee.get(line.employee_id) ?? null) : null;
-          }
-        } else if (hasPerDayCatalog || hadPerDayExisting) {
-          allowancesSkipped = true;
-        }
-      }
-
-      if (bonusSkipped || allowancesSkipped) {
-        skippedManualOverrideLines += 1;
-      }
-
-      const bonusChanged =
-        nextAttendanceBonus !== existing.attendanceBonus ||
-        nextAttendanceBonusFromPolicy !== existing.attendanceBonusFromPolicy;
-      const allowancesChanged =
-        nextAllowancesFromCatalog !== existing.allowancesFromCatalog ||
-        nextAttendanceWorkedDays !== existing.attendanceWorkedDays ||
-        JSON.stringify(nextAllowances) !== JSON.stringify(existing.allowances);
-
-      if (!bonusChanged && !allowancesChanged) {
-        continue;
-      }
-      if (bonusChanged) syncedAttendanceBonusLines += 1;
-      if (allowancesChanged) syncedPerDayAllowanceLines += 1;
-
-      const merged = zHrPayrollInputs.parse({
-        ...existing,
-        attendanceBonus: nextAttendanceBonus,
-        attendanceBonusFromPolicy: nextAttendanceBonusFromPolicy,
-        allowances: nextAllowances,
-        allowancesFromCatalog: nextAllowancesFromCatalog,
-        ...(nextAttendanceWorkedDays !== undefined ? { attendanceWorkedDays: nextAttendanceWorkedDays } : {}),
-      });
-
-      updates.push({
-        lineId: line.id,
-        employmentId: person.terms.id,
-        inputs: merged,
-        figures: figuresOf(person, merged, payRun.month, payRun.working_days),
-      });
-    }
-
-    await applyBatchLineUpdates(ctx, payRun.id, updates);
-
-    const branchAllocationCount = await materializeDraftBranchAllocations(ctx, {
-      id: payRun.id,
-      legal_entity_id: payRun.legal_entity_id,
-      month: payRun.month,
+    const res = await syncAttendancePayForDraftRunCore(ctx, parsed.runId, {
+      resetManualOverridesForLineId: parsed.resetManualOverridesForLineId,
     });
 
     // Zero raw VND amounts in WORM audit_event.
     ctx.audit({
-      month: payRun.month,
-      updatedLineCount: updates.length,
-      syncedAttendanceBonusLines,
-      syncedPerDayAllowanceLines,
-      skippedManualOverrideLines,
-      branchAllocationCount,
-      nearMissCount: preview.totals.nearMissCount,
+      month: res.month,
+      updatedLineCount: res.updatedLineCount,
+      syncedAttendanceBonusLines: res.syncedAttendanceBonusLines,
+      syncedPerDayAllowanceLines: res.syncedPerDayAllowanceLines,
+      skippedManualOverrideLines: res.skippedManualOverrideLines,
+      branchAllocationCount: res.branchAllocationCount,
+      nearMissCount: res.nearMissCount,
       resetLineRequested: parsed.resetManualOverridesForLineId !== undefined,
     });
 
     return zHrRunSyncAttendancePayResult.parse({
-      runId: payRun.id,
-      lines: updates.length,
-      syncedAttendanceBonusLines,
-      syncedPerDayAllowanceLines,
-      skippedManualOverrideLines,
-      branchAllocationCount,
+      runId: res.runId,
+      lines: res.updatedLineCount,
+      syncedAttendanceBonusLines: res.syncedAttendanceBonusLines,
+      syncedPerDayAllowanceLines: res.syncedPerDayAllowanceLines,
+      skippedManualOverrideLines: res.skippedManualOverrideLines,
+      branchAllocationCount: res.branchAllocationCount,
     });
   },
 });
@@ -986,7 +1190,7 @@ export const hrSelfAttendancePayGet = defineQuery({
     // Note: `computeMonthlyTimesheetSnapshots` reads owner/admin-only RLS tables (`payroll_leave_entry`, draft `payroll_run`),
     // so `hr.self.attendance_pay.get` reads only member-scoped tables directly. `payroll_run` returns `working_days`
     // under member RLS once approved/paid/closed and falls back to `HR_DEFAULT_WORKING_DAYS` while draft/absent.
-    const [empLocRow, visibleRunRow, logRows, shiftRows, leaveRows, policyRows, perDayRows, holidayOverrides] =
+    const [empLocRow, visibleRunRow, logRows, shiftRows, leaveRows, policyRows, perDayRows, holidayOverrides, includeVietnamDefaults] =
       await Promise.all([
         ctx.trx
           .selectFrom('ludy_hr.payroll_employee')
@@ -1091,6 +1295,7 @@ export const hrSelfAttendancePayGet = defineQuery({
         .orderBy('id', 'asc')
         .execute(),
       loadHolidayOverrides(ctx.trx, ctx.orgId, selfEmp.legal_entity_id, start, end),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
 
     const shiftByDate = new Map<string, ShiftTemplateWindow>();
@@ -1127,7 +1332,7 @@ export const hrSelfAttendancePayGet = defineQuery({
       const mins = Math.max(0, Math.min(1440, r.worked_minutes));
       // Mirror `computeEmployeeAttendanceRollup`: only `normal_day` logs accrue worked days
       // (Sundays and statutory/org holidays count as rest/holiday overtime, not standard worked days).
-      if (resolveEffectiveDayKind(workDate, holidayOverrides) === 'normal_day') {
+      if (resolveEffectiveDayKind(workDate, holidayOverrides, includeVietnamDefaults) === 'normal_day') {
         if (r.status === 'present') {
           workedDaysDec = workedDaysDec.plus('1');
         } else if (r.status === 'half_day') {
@@ -1167,6 +1372,16 @@ export const hrSelfAttendancePayGet = defineQuery({
     const paidLeaveStr = paidLeaveDec.toDecimalPlaces(2).toFixed(2);
     const unpaidLeaveStr = unpaidLeaveDec.toDecimalPlaces(2).toFixed(2);
 
+    const tenantLocale = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['base_currency', 'localization_pack'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const isGlobal = tenantLocale?.localization_pack === 'global';
+    const selfMinorUnits = payrollCurrencyMinorUnits(tenantLocale?.base_currency ?? 'VND');
+    const fmtSelfAmt = (v: ReturnType<typeof money>) =>
+      selfMinorUnits > 0 ? formatPayrollAmount(v, selfMinorUnits) : toMoney(v);
+
     const homeLocationId = empLocRow?.home_location_id ?? null;
     const resolved = resolveEffectiveAttendanceBonusPolicy(
       policyRows as AttendanceBonusPolicyRow[],
@@ -1185,6 +1400,7 @@ export const hrSelfAttendancePayGet = defineQuery({
           maxUnpaidLeaveDays: resolved.policy.max_unpaid_leave_days,
           minWorkedDays: resolved.policy.min_worked_days,
           allowMissingCheckout: resolved.policy.allow_missing_checkout,
+          minorUnits: selfMinorUnits,
         },
         {
           lateCount,
@@ -1204,7 +1420,7 @@ export const hrSelfAttendancePayGet = defineQuery({
         policyId: resolved.policy.id,
         policyName: resolved.policy.name,
         policyScope: resolved.scope,
-        bonusAmount: toMoney(money(resolved.policy.bonus_amount).toDecimalPlaces(0)),
+        bonusAmount: fmtSelfAmt(money(resolved.policy.bonus_amount).toDecimalPlaces(selfMinorUnits)),
         thresholds: {
           maxLateCount: resolved.policy.max_late_count,
           maxEarlyLeaveCount: resolved.policy.max_early_leave_count,
@@ -1242,10 +1458,13 @@ export const hrSelfAttendancePayGet = defineQuery({
       })),
       workedDaysStr,
       month,
+      selfMinorUnits,
+      isGlobal,
     );
 
-    const { cap: mealCapStr } = resolveRecurringAllowanceCap('lunch', month, PAYROLL_RULES);
-    const mealCap = money(mealCapStr);
+    const mealCap = isGlobal
+      ? money('0')
+      : money(resolveRecurringAllowanceCap('lunch', month, PAYROLL_RULES).cap);
     let mealAccrued = money('0');
     let mealTaxExemptUsed = money('0');
     for (const item of perDayEval.items) {
@@ -1254,9 +1473,10 @@ export const hrSelfAttendancePayGet = defineQuery({
         mealTaxExemptUsed = mealTaxExemptUsed.plus(item.taxExemptAmount);
       }
     }
-    const mealCapRemaining = mealCap.gt(mealTaxExemptUsed)
-      ? mealCap.minus(mealTaxExemptUsed)
-      : money('0');
+    const mealCapRemaining =
+      !isGlobal && mealCap.gt(mealTaxExemptUsed)
+        ? mealCap.minus(mealTaxExemptUsed)
+        : money('0');
 
     return zHrSelfAttendancePayResult.parse({
       month,
@@ -1293,10 +1513,10 @@ export const hrSelfAttendancePayGet = defineQuery({
         accruedTotal: perDayEval.totalAmount,
         taxExemptTotal: perDayEval.totalTaxExempt,
         taxableTotal: perDayEval.totalTaxable,
-        mealCapMonthlyLimit: toMoney(mealCap),
-        mealAccruedAmount: toMoney(mealAccrued),
-        mealTaxExemptUsed: toMoney(mealTaxExemptUsed),
-        mealCapRemaining: toMoney(mealCapRemaining),
+        mealCapMonthlyLimit: fmtSelfAmt(mealCap),
+        mealAccruedAmount: fmtSelfAmt(mealAccrued),
+        mealTaxExemptUsed: fmtSelfAmt(mealTaxExemptUsed),
+        mealCapRemaining: fmtSelfAmt(mealCapRemaining),
         mealCapExceeded: perDayEval.mealCapExceeded,
       },
     });

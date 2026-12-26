@@ -9,6 +9,7 @@ import { Badge, Body, PrimaryButton, SecondaryButton, SectionHeading } from '../
 import { styles, usePalette } from '../../ui/theme.ts';
 import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { preBriefText } from './i18n-pre-brief-followup.ts';
 import {
   agendaJoinUrlPlatformLabel,
   formatUpcomingEventTimeWindow,
@@ -27,6 +28,7 @@ export interface UpcomingMeetingsCardProps {
   nowMs?: number;
   onOpenMeeting: (meetingId: string) => void | Promise<unknown>;
   onRecordEvent: (event: UpcomingAgendaEvent) => void | Promise<unknown>;
+  onOpenBrief?: (event: UpcomingAgendaEvent) => void | Promise<unknown>;
 }
 
 function isUpcomingWhitespaceControl(code: number): boolean {
@@ -201,6 +203,7 @@ export function UpcomingMeetingsCard(props: UpcomingMeetingsCardProps) {
     nowMs,
     onOpenMeeting,
     onRecordEvent,
+    onOpenBrief,
   } = props;
   const palette = usePalette();
   const [expandedState, setExpandedState] = useState<{
@@ -213,6 +216,7 @@ export function UpcomingMeetingsCard(props: UpcomingMeetingsCardProps) {
   const epochRef = useRef(0);
   const openTapLockedRef = useRef(false);
   const recordTapLockedRef = useRef(false);
+  const briefTapLockedRef = useRef(false);
 
   const normalizedPendingAgendaIds = useMemo(
     () => normalizePendingAgendaIds(pendingAgendaIds),
@@ -261,6 +265,7 @@ export function UpcomingMeetingsCard(props: UpcomingMeetingsCardProps) {
       epochRef.current += 1;
       openTapLockedRef.current = false;
       recordTapLockedRef.current = false;
+      briefTapLockedRef.current = false;
     };
   }, []);
 
@@ -268,6 +273,7 @@ export function UpcomingMeetingsCard(props: UpcomingMeetingsCardProps) {
     epochRef.current += 1;
     openTapLockedRef.current = false;
     recordTapLockedRef.current = false;
+    briefTapLockedRef.current = false;
     setOpenTapLocked((prev) => (prev ? false : prev));
     setExpandedState((prev) =>
       prev.scopeKey === scopeKey && !prev.expanded ? prev : { scopeKey, expanded: false },
@@ -376,6 +382,36 @@ export function UpcomingMeetingsCard(props: UpcomingMeetingsCardProps) {
     }
   }
 
+  function handleOpenBrief(event: UpcomingAgendaEvent): void {
+    if (!onOpenBrief || briefTapLockedRef.current) {
+      return;
+    }
+    const epoch = epochRef.current;
+    briefTapLockedRef.current = true;
+    const release = () => {
+      if (epochRef.current === epoch) {
+        briefTapLockedRef.current = false;
+      }
+    };
+    let handedOffToPromise = false;
+    let threw = false;
+    try {
+      const result = onOpenBrief(event);
+      if (isPromiseLike(result)) {
+        handedOffToPromise = true;
+        void Promise.resolve(result).then(release, release);
+      }
+    } catch (err) {
+      threw = true;
+      release();
+      throw err;
+    } finally {
+      if (!handedOffToPromise && !threw) {
+        queueMicrotask(release);
+      }
+    }
+  }
+
   const {
     visibleEvents,
     hasMorePreview,
@@ -466,16 +502,45 @@ export function UpcomingMeetingsCard(props: UpcomingMeetingsCardProps) {
                     {t('meetings.upcoming.recordedOpenLabel')}
                   </Text>
                 </Pressable>
-              ) : showRecordCta ? (
-                <PrimaryButton
-                  label={t('meetings.upcoming.recordButton')}
-                  accessibilityLabel={t('meetings.upcoming.recordA11y', { title: displayTitle })}
-                  accessibilityHint={
-                    isRecordingActive ? t('meetings.upcoming.recordingActiveHint') : undefined
-                  }
-                  disabled={isRecordingActive}
-                  onPress={() => handleRecordEvent(event, isPendingUpload, recordedMeetingId)}
-                />
+              ) : showRecordCta || onOpenBrief ? (
+                <View style={styles.actionsRow}>
+                  {showRecordCta ? (
+                    <PrimaryButton
+                      label={t('meetings.upcoming.recordButton')}
+                      accessibilityLabel={t('meetings.upcoming.recordA11y', { title: displayTitle })}
+                      accessibilityHint={
+                        isRecordingActive ? t('meetings.upcoming.recordingActiveHint') : undefined
+                      }
+                      disabled={isRecordingActive}
+                      onPress={() => handleRecordEvent(event, isPendingUpload, recordedMeetingId)}
+                    />
+                  ) : null}
+                  {onOpenBrief ? (
+                    <Pressable
+                      testID={`upcoming-brief-btn-${eventKey}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={preBriefText(locale, 'preBriefTriggerA11y', {
+                        title: displayTitle,
+                      })}
+                      onPress={() => handleOpenBrief(event)}
+                      style={{
+                        minHeight: 48,
+                        minWidth: 48,
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: palette.border,
+                        backgroundColor: palette.surface,
+                        paddingHorizontal: 14,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Text style={{ fontSize: 14, fontWeight: '600', color: palette.text }}>
+                        {preBriefText(locale, 'preBriefTrigger')}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               ) : null}
             </View>
           );

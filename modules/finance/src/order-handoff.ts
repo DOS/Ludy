@@ -14,12 +14,14 @@ import {
   CURRENCY_MINOR_UNITS,
   EINVOICE_DRAFT_MAX_LINES,
   ORDER_SOURCE_KIND,
+  isGlobalPack,
   zEInvoiceDraftFromOrder,
   zOrderLineInvoiceStates,
   zOrderLineInvoiceStatesInput,
   zStockMoveFromOrderLine,
   type EInvoiceDraft,
   type OrderLineInvoiceStates,
+  type SalesOrder,
   type SalesOrderHandoff,
   type SalesOrderHandoffLine,
   type StockMoveFromOrderLineResult,
@@ -27,8 +29,9 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { computeLineTotals, money, sumLineTotals } from '@ludy/l10n-vn';
+import { minorUnits, orgLocale } from './book-currency.ts';
 import { computeDraft } from './domain/einvoice-draft.ts';
-import { moveQuantity, movableQuantity, oppositeQuantity } from './domain/stock.ts';
+import { moveQuantity, movableQuantity, oppositeQuantity, sameUnit } from './domain/stock.ts';
 import { loadDraft, toDraftInput } from './einvoice-drafts.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
@@ -57,7 +60,8 @@ function decimal(value: string): ReturnType<typeof money> {
 // What the code recomputes from the lines of the payload must equal what the payload says: every item line's amount and VAT, a text line's none, and the totals as the sum of the
 // lines. A payload read from the CRM and carried by the browser can be forged, but only by someone who can already write any draft by hand; this keeps a stale or damaged one out.
 export function verifyHandoff(handoff: SalesOrderHandoff): void {
-  const minorUnits = CURRENCY_MINOR_UNITS[handoff.currency] ?? 0;
+  const handoffCurrency = handoff.currency.trim().toUpperCase();
+  const scale = Object.hasOwn(CURRENCY_MINOR_UNITS, handoffCurrency) ? CURRENCY_MINOR_UNITS[handoffCurrency]! : 0;
   const seen = new Set<number>();
   for (const line of handoff.lines) {
     if (seen.has(line.lineNo)) throw mismatch();
@@ -69,7 +73,7 @@ export function verifyHandoff(handoff: SalesOrderHandoff): void {
     if (line.quantity === null || line.unitPrice === null || line.vatRate === null) throw mismatch();
     let computed: ReturnType<typeof computeLineTotals>;
     try {
-      computed = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate, discountPercent: line.discountPercent, minorUnits });
+      computed = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate, discountPercent: line.discountPercent, minorUnits: scale });
     } catch {
       throw mismatch();
     }
@@ -81,7 +85,16 @@ export function verifyHandoff(handoff: SalesOrderHandoff): void {
   } catch {
     throw mismatch();
   }
-  if (!decimal(totals.subtotal).equals(decimal(handoff.subtotal)) || !decimal(totals.vatAmount).equals(decimal(handoff.vatAmount)) || !decimal(totals.total).equals(decimal(handoff.total))) throw mismatch();
+  const promoDiscount = handoff.promoDiscountAmount ? decimal(handoff.promoDiscountAmount) : money('0');
+  if (promoDiscount.lessThan(0) || promoDiscount.greaterThan(decimal(totals.subtotal))) throw mismatch();
+  const expectedTotal = decimal(totals.total).minus(promoDiscount);
+  if (
+    !decimal(totals.subtotal).equals(decimal(handoff.subtotal)) ||
+    !decimal(totals.vatAmount).equals(decimal(handoff.vatAmount)) ||
+    !expectedTotal.equals(decimal(handoff.total))
+  ) {
+    throw mismatch();
+  }
 }
 
 const hasDiscount = (line: SalesOrderHandoffLine): boolean => decimal(line.discountPercent).greaterThan(0) || decimal(line.discountAmount).greaterThan(0);
@@ -96,10 +109,48 @@ export const einvoiceDraftFromOrder = defineCommand({
   handler: async (ctx, input): Promise<EInvoiceDraft> => {
     const { handoff } = input;
     verifyHandoff(handoff);
-    if (handoff.currency !== 'VND') {
-      throw new DomainError('EINVOICE_CURRENCY_UNSUPPORTED', 422, 'Hóa đơn điện tử Việt Nam chỉ hỗ trợ đơn hàng bằng VND');
+    const handoffCurrency = handoff.currency.trim().toUpperCase();
+    const locale = await orgLocale(ctx);
+    const international = isGlobalPack({ localizationPack: locale.localizationPack });
+    const orgCurrency = international ? locale.baseCurrency : 'VND';
+    if (handoffCurrency !== orgCurrency) {
+      throw new DomainError(
+        'EINVOICE_CURRENCY_UNSUPPORTED',
+        422,
+        international
+          ? `Sales invoice draft currency (${handoffCurrency}) does not match organization book currency (${orgCurrency})`
+          : `Bản nháp hóa đơn bán ra từ đơn hàng phải khớp đồng tiền ghi sổ của tổ chức (${orgCurrency}), không hỗ trợ đơn hàng bằng ${handoffCurrency}`,
+        { currency: handoffCurrency, orgCurrency },
+      );
     }
     const entity = await resolveLegalEntity(ctx, handoff.legalEntityId);
+    // Serialize with crm.sales_order.cancel (#8198, ADR-0050 A7) before writing draft rows so a concurrent cancel and
+    // fresh draft cannot both succeed, and verify the real CRM order exists and is still confirmed under the same legal entity.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crm.sales_order.einvoice:${ctx.orgId.toLowerCase()}:${handoff.orderId.toLowerCase()}`}, 0))`.execute(ctx.trx);
+    if (ctx.installed('crm') && (!ctx.appEnabled || (await ctx.appEnabled('crm')))) {
+      const orderLookup = await ctx.query<SalesOrder>('crm.sales_order.get', { orderId: handoff.orderId });
+      if (orderLookup.status === 'ok') {
+        if (orderLookup.value.status === 'pending_confirmation') {
+          throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Đơn hàng đang chờ xác nhận; hãy xác nhận đơn hàng trước khi lập hóa đơn');
+        }
+        if (orderLookup.value.status !== 'confirmed') {
+          throw new DomainError('ORDER_CANCELLED', 409, 'Đơn hàng đã hủy nên không lập hóa đơn được');
+        }
+        if (orderLookup.value.issuerEntityId !== entity) {
+          throw mismatch();
+        }
+        if (orderLookup.value.currency && orderLookup.value.currency.trim().toUpperCase() !== handoffCurrency) {
+          throw mismatch();
+        }
+        if (orderLookup.value.promoDiscountAmount && decimal(orderLookup.value.promoDiscountAmount).greaterThan(0)) {
+          throw new DomainError(
+            'ORDER_PROMO_DISCOUNTED',
+            422,
+            'Đơn hàng có mã giảm giá chưa tự lập hóa đơn nháp được; vui lòng lập hóa đơn thủ công bên Kế toán theo quy định thuế GTGT áp dụng',
+          );
+        }
+      }
+    }
 
     // The order's lines that are on a draft already (a draft that was deleted took its lines with it, so they are open again).
     const claimed = new Set(
@@ -131,7 +182,15 @@ export const einvoiceDraftFromOrder = defineCommand({
       chosen = handoff.lines.filter((l) => l.kind === 'item' && !claimed.has(l.lineNo));
       if (chosen.length === 0) throw new DomainError('ORDER_NOTHING_TO_INVOICE', 409, 'Đơn hàng không còn dòng nào chưa lập hóa đơn');
     }
-    // A line with a discount waits for the discount column of the draft (ADR-0050 A2): the person gives the net price instead.
+    // A line or order-level promo discount waits for the discount column of the draft (ADR-0050 A2): the person gives the net price instead.
+    const promoDiscount = handoff.promoDiscountAmount ? decimal(handoff.promoDiscountAmount) : money('0');
+    if (promoDiscount.greaterThan(0)) {
+      throw new DomainError(
+        'ORDER_PROMO_DISCOUNTED',
+        422,
+        'Đơn hàng có mã giảm giá chưa tự lập hóa đơn nháp được; vui lòng lập hóa đơn thủ công bên Kế toán theo quy định thuế GTGT áp dụng',
+      );
+    }
     const discounted = chosen.filter(hasDiscount).map((l) => l.lineNo);
     if (discounted.length > 0) {
       throw new DomainError('ORDER_LINE_DISCOUNTED', 422, 'Dòng có chiết khấu chưa lập hóa đơn được, hãy nhập đơn giá sau chiết khấu trong báo giá', { lineNos: discounted });
@@ -147,13 +206,17 @@ export const einvoiceDraftFromOrder = defineCommand({
       .where('is_default', '=', true)
       .executeTakeFirst();
     // The buyer as the order froze it: a consumer carries no details; a business keeps its tax code, name and address for the checks to read (a gap is an issue on the draft).
-    const draft = toDraftInput({
-      date: today,
-      seriesId: series?.id ?? null,
-      buyer: { kind: handoff.buyer.kind, partyId: null, taxCode: handoff.buyer.taxCode, name: handoff.buyer.name, address: handoff.buyer.address, email: handoff.buyer.email, identity: null },
-      lines: chosen.map((l) => ({ description: l.description, unit: l.unit, quantity: l.quantity ?? '0', unitPrice: l.unitPrice ?? '0', vatRate: l.vatRate ?? '' })),
-    });
-    const computed = computeDraft(draft.lines);
+    const draft = toDraftInput(
+      {
+        date: today,
+        seriesId: series?.id ?? null,
+        buyer: { kind: handoff.buyer.kind, partyId: null, taxCode: handoff.buyer.taxCode, name: handoff.buyer.name, address: handoff.buyer.address, email: handoff.buyer.email, identity: null },
+        lines: chosen.map((l) => ({ description: l.description, unit: l.unit, quantity: l.quantity ?? '0', unitPrice: l.unitPrice ?? '0', vatRate: l.vatRate ?? '' })),
+      },
+      { currency: orgCurrency, international },
+    );
+    const scale = orgCurrency in CURRENCY_MINOR_UNITS ? minorUnits(orgCurrency) : 0;
+    const computed = computeDraft(draft.lines, { minorUnits: scale });
     // The amounts the database can hold (20 digits with 4 decimals), as in finance.einvoice_draft.save.
     if ([computed.subtotal, computed.vatAmount, computed.total, ...computed.lines.flatMap((l) => [l.amount, l.vatAmount])].some((v) => money(v).abs().toFixed(0).length > 15)) {
       throw new DomainError('EINVOICE_TOTAL_TOO_LARGE', 422, 'Số tiền của hóa đơn quá lớn');
@@ -210,7 +273,7 @@ export const einvoiceDraftFromOrder = defineCommand({
       if (pgCode(error) === '23514') throw new DomainError('EINVOICE_DRAFT_INVALID', 422, 'Bản nháp có giá trị không hợp lệ');
       throw error;
     }
-    ctx.audit({ draftId, orderId: handoff.orderId, legalEntityId: entity, lines: computed.lines.length });
+    ctx.audit({ draftId, orderId: handoff.orderId, legalEntityId: entity, currency: draft.currency, lines: computed.lines.length });
     return loadDraft(ctx, draftId, today);
   },
 });
@@ -276,7 +339,9 @@ export const stockMoveFromOrderLine = defineCommand({
         if (error instanceof DomainError && error.code === 'STOCK_ITEM_NOT_FOUND') return null;
         throw error;
       });
-      if (item && item.legal_entity_id === entity && item.active) target = { itemId: item.id, factor: '1' };
+      if (item && item.legal_entity_id === entity && item.active && (!line.unit?.trim() || sameUnit(line.unit, item.unit))) {
+        target = { itemId: item.id, factor: '1' };
+      }
     }
     target ??= await matchLineItem(ctx, entity, { description: line.description, unit: line.unit });
     if (!target) throw new DomainError('STOCK_ORDER_LINE_NO_ITEM', 422, 'Chưa biết dòng này là mặt hàng kho nào, hãy gán tên hàng này cho một mặt hàng rồi thử lại', { lineNo });
@@ -323,8 +388,9 @@ export async function orderSourcesOfInvoice(ctx: CommandContext, legalEntityId: 
   return sources;
 }
 
-// Which lines of these orders a draft holds, and whether the draft is issued (#3477, ADR-0050): the order screen's per-line label and the reason it does not offer to cancel a drafted
-// order. A hint for the screen, never the rule: `draft_from_order` still refuses a line twice (ORDER_LINE_ALREADY_INVOICED) and the cancel rule is the CRM's. It runs on the caller's
+// Which lines of these orders a draft holds, and whether the draft is issued (#3477, #8198, ADR-0050): used both by the
+// order screen's per-line label and by `crm.sales_order.cancel` (via `ctx.query`) to refuse cancelling an invoiced or drafted
+// order without cross-module table reads. `draft_from_order` still refuses a line twice (ORDER_LINE_ALREADY_INVOICED). It runs on the caller's
 // transaction, so the tables' own policies apply (organisation isolation and the legal-entity scope: a member limited to some entities sees only the drafts of those). An order is
 // asked by id and never listed, so this walks no draft and reconciles nothing. `issued` is the draft's `issued` state; every other state keeps the line held and reads `draft`
 // (a deleted draft took its lines with it, so its lines are not listed and read as open). Only ids, a line number and a state leave: no number, buyer, amount or text.

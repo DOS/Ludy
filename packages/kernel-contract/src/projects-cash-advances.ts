@@ -113,6 +113,7 @@ export const zProjectCashAdvance = z.object({
   projectId: zId,
   taskId: zId.nullable(),
   milestoneId: zId.nullable(),
+  budgetLineId: zId.nullable(),
   recipientUserId: zId.nullable(),
   recipientPartyId: zId.nullable(),
   recipientName: z.string(),
@@ -165,6 +166,7 @@ export type ProjectCashAdvanceSettlement = z.infer<typeof zProjectCashAdvanceSet
 
 export const zProjectCashAdvanceListInput = z.object({
   projectId: zId,
+  budgetLineId: zId.optional(),
   status: zProjectCashAdvanceStatus.optional(),
   limit: z.number().int().min(1).max(PROJECT_CASH_ADVANCE_LIST_MAX).optional(),
   offset: z.number().int().min(0).optional(),
@@ -231,6 +233,7 @@ export const zProjectCashAdvanceCreateInput = z.object({
   projectId: zId,
   taskId: zId.nullable().optional(),
   milestoneId: zId.nullable().optional(),
+  budgetLineId: zId.nullable().optional(),
   recipientUserId: zId.nullable().optional(),
   recipientPartyId: zId.nullable().optional(),
   recipientName: z
@@ -265,6 +268,7 @@ export const zProjectCashAdvanceUpdateInput = z.object({
   advanceId: zId,
   taskId: zId.nullable().optional(),
   milestoneId: zId.nullable().optional(),
+  budgetLineId: zId.nullable().optional(),
   recipientUserId: zId.nullable().optional(),
   recipientPartyId: zId.nullable().optional(),
   recipientName: z
@@ -310,6 +314,7 @@ export type ProjectCashAdvanceCancelInput = z.infer<typeof zProjectCashAdvanceCa
 export const zProjectCashAdvanceSettleExpenseInput = z.object({
   projectId: zId,
   advanceId: zId,
+  budgetLineId: zId.nullable().optional(),
   category: zProjectExpenseCategory,
   title: z
     .string()

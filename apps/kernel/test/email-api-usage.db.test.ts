@@ -493,6 +493,7 @@ SUITE('email.api_usage.overview DB + RPC integration (#10559)', () => {
     expect(ownerOverview.counts).toEqual({
       total: 7,
       queued: 1,
+      scheduled: 0,
       sending: 1,
       sent: 0,
       delivered: 1,
@@ -501,6 +502,7 @@ SUITE('email.api_usage.overview DB + RPC integration (#10559)', () => {
       failed: 1,
       suppressed: 1,
       ambiguous: 0,
+      cancelled: 0,
     });
     expect(ownerOverview.filteredTotal).toBe(7);
     expect(ownerOverview.messages).toHaveLength(7);

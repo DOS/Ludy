@@ -19,9 +19,13 @@
 // and never cuts off a transcription or a summary (#3029).
 import { sql } from 'kysely';
 import {
+  ITEM_TITLE_MAX,
   ITEMS_PER_MEETING_MAX,
   LIVE_CHUNK_MAX_COUNT,
   LIVE_WINDOW_PIECES,
+  RESULT_DECISION_MAX,
+  RESULT_DECISIONS_MAX,
+  RESULT_SUMMARY_MAX,
   zLiveNotesAsk,
   zLiveNotesInput,
   zLiveRef,
@@ -327,6 +331,13 @@ export const liveStatus = defineQuery({
   },
 });
 
+/** The text cut to `max` code points (a pictograph is one, though two UTF-16 units: the bounds of the stored notes count characters as the database does); the same string when it fits. */
+function clipCodePoints(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const points = Array.from(text);
+  return points.length <= max ? text : points.slice(0, max).join('');
+}
+
 // The lines the running notes have not read yet, with the notes as they stand: what the model is given and all it is given (the new text and the previous notes
 // only, ADR-0052 section 2, so the cost of a refresh does not grow with the meeting). A line is new when it was written after the run that made the live draft was
 // STARTED (not after the draft was copied: a line the ticks copy while the model is working must be read by the next refresh, not skipped); a line the last refresh also
@@ -389,8 +400,17 @@ async function notesInput(ctx: CommandContext | QueryContext, meetingId: string,
     // after the meeting reads the whole transcript.
     lines = (await query.orderBy('seq', 'desc').limit(LIVE_NOTES_LINES_MAX).execute()).reverse();
   }
+  // The draft is written with these bounds (the live notes writer cuts at them in code points, the database holds the summary and the item titles to them in characters, and 50 decisions at most), and the contract states them (#11876), so
+  // a stored draft that passed them parses. The clip is the safety net for a row that did not (an older writer): the notes are read cut, never refused, so one odd row cannot stop the live notes of a meeting. A text that fits is returned as it is,
+  // so the key of the previous notes (#5932) does not change for any draft that holds the bounds.
   const previous = draft
-    ? { summary: typeof draft.summary === 'string' ? draft.summary : '', decisions: parseDraftDecisions(draft.decisions), items: items.map((i) => i.title) }
+    ? {
+        summary: clipCodePoints(typeof draft.summary === 'string' ? draft.summary : '', RESULT_SUMMARY_MAX),
+        decisions: parseDraftDecisions(draft.decisions)
+          .slice(0, RESULT_DECISIONS_MAX)
+          .map((d) => clipCodePoints(d, RESULT_DECISION_MAX)),
+        items: items.map((i) => clipCodePoints(i.title, ITEM_TITLE_MAX)),
+      }
     : null;
   const shown = lines.map((l) => ({ startSeconds: l.start_seconds, endSeconds: l.end_seconds, text: l.text }));
   return zLiveNotesInput.parse({

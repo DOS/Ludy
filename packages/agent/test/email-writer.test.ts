@@ -534,6 +534,67 @@ describe('EmailWriter (#546, Email E9)', () => {
     expect(await leakingWriter.summarizeCampaign(req)).toEqual({ kind: 'none', code: 'LINK' });
   });
 
+  it('grounds top clicked link counts and shares in Uy campaign summary without exposing raw URLs (#11818)', async () => {
+    const dummyConfig: AiConfig = { baseURL: 'http://127.0.0.1:1', apiKey: 'test', model: 'm', maxRetries: 0 };
+    const seenPrompts: string[] = [];
+    const writer = new EmailWriter(
+      dummyConfig,
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async () => ({ output: null }),
+      async ({ prompt }) => {
+        seenPrompts.push(prompt);
+        return {
+          output: {
+            overview: 'Chiến dịch gửi 100 thư, đạt 95 thư tới hộp thư và 20 lượt nhấp trên 2 liên kết.',
+            takeaways: [
+              'Liên kết dẫn đầu thu hút 15 lượt nhấp (chiếm 75% tổng lượt nhấp).',
+              'Liên kết đứng sau đạt 5 lượt nhấp (25%); nên giữ nút kêu gọi hành động nổi bật ở đầu thư.',
+            ],
+          },
+        };
+      },
+    );
+
+    const result = await writer.summarizeCampaign({
+      campaignName: 'Ra mắt sản phẩm mới',
+      status: 'sent',
+      language: 'vi',
+      sentCount: 100,
+      deliveredCount: 95,
+      bouncedCount: 5,
+      hardBouncedCount: 2,
+      softBouncedCount: 3,
+      complainedCount: 0,
+      unsubscribedCount: 0,
+      clickTrackingEnabled: true,
+      totalClicks: 20,
+      clickedLinksCount: 2,
+      topLinkClicks: [15, 5],
+      openTrackingEnabled: false,
+      openCount: 0,
+    });
+
+    expect(result).toEqual({
+      kind: 'summary',
+      summary: {
+        overview: 'Chiến dịch gửi 100 thư, đạt 95 thư tới hộp thư và 20 lượt nhấp trên 2 liên kết.',
+        takeaways: [
+          'Liên kết dẫn đầu thu hút 15 lượt nhấp (chiếm 75% tổng lượt nhấp).',
+          'Liên kết đứng sau đạt 5 lượt nhấp (25%); nên giữ nút kêu gọi hành động nổi bật ở đầu thư.',
+        ],
+        tainted: true,
+      },
+    });
+    expect(seenPrompts[0]).toContain('Distinct tracked links clicked: 2');
+    expect(seenPrompts[0]).toContain('Top clicked link clicks: 15');
+    expect(seenPrompts[0]).toContain('Top clicked link share: 75%');
+    expect(seenPrompts[0]).not.toContain('http://');
+    expect(seenPrompts[0]).not.toContain('https://');
+  });
+
   it('summarizes aggregate sequence funnel under email.sequence_funnel_summary meter and rejects invented figures, open/click claims, links, or em dashes (#10762)', async () => {
     const dummyConfig: AiConfig = { baseURL: 'http://127.0.0.1:1', apiKey: 'test', model: 'm', maxRetries: 0 };
     const { meter, calls, recorded } = recordMeter();

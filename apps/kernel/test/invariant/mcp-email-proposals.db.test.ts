@@ -5,7 +5,7 @@
 // `email.campaign.pause_approved` (`ludy_email_campaign_pause`).
 // Pinned here:
 //   - DB catalog and policy registration: all 3 twins are present in `ludy_kernel.mcp_proposal_command`,
-//     `ludy_kernel.approval_command_policy`, and `ludy_kernel.approval_command_live`, with `APPROVAL_POLICY_VERSION = 38`.
+//     `ludy_kernel.approval_command_policy`, and `ludy_kernel.approval_command_live`, with `APPROVAL_POLICY_VERSION = 43`.
 //   - Zero auto-execution (RED TEAM): calling any of the 3 tools leaves ONE pending, tainted proposal stamped with the grant,
 //     changes zero email rows, and a rejection never mutates state and blocks later approval.
 //   - Approval E2E with fresh MFA (including second-approver execution): `email.sequence.create_approved` forces `ai_drafted = true`,
@@ -24,7 +24,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { approvalPolicies, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { CredentialVault, DomainError, Runtime, generateVaultKey, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { EMAIL_DKIM_PROVIDER, configureEmail, emailCommands, emailQueries, newDomainMaterial } from '@ludy/mod-email';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
@@ -436,7 +436,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 
-    // Approval audit records APPROVAL_POLICY_VERSION = 38.
+    // Approval audit records APPROVAL_POLICY_VERSION = 53 (#12946 disbursement batch + #12847 Wave I3 + #12846 Wave I2 + #12849 Wave I5 graduated from Step 0 #12884).
     const approveAudit = (
       await sqlAdmin<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
@@ -444,7 +444,22 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
       )
     ).rows;
     expect(approveAudit).toHaveLength(1);
-    expect(approveAudit[0]?.detail.policy_version).toBe(38);
+    const registeredPolicies = approvalPolicies();
+    expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.create_direct_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.custom_field.fill_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.retainer.renewal_approve')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.send_payment_link_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.booking.send_deposit_reminder_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.sales_order.confirm_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.service_pack.send_renewal_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.group_session.send_waitlist_offer_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.gift_card.send_expiry_reminder_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'finance.disbursement_batch.approve_dispatch')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved')).toBe(true);
+    const hasAdsConversionActionProposal = registeredPolicies.some((p) => p.command === 'ads.conversion.destination_action_approved');
+    expect(approveAudit[0]?.detail.policy_version).toBe(53 + Number(hasAdsConversionActionProposal));
 
     // Second approval is refused and never runs again.
     await refusal(approve(draftAsk.proposalId, 'owner'));

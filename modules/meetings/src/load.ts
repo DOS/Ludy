@@ -26,7 +26,7 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 import { vnDay, vnDayStart } from './retention.ts';
 import { openItemsOfBatch } from './series.ts';
 import { occupiedMinutes } from './today.ts';
-import { userOf } from './transcript.ts';
+import { clockNow, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 type Trx = QueryContext['trx'];
 
@@ -45,27 +45,58 @@ const SERIES_ROWS_MAX = 2_000;
 const SERIES_LOOKED_AT_MAX = 30;
 // Max UUIDs per sequential = ANY(...::uuid[]) query batch on ctx.trx.
 export const UUID_LOOKUP_BATCH_MAX = 500;
+// Strip variation selectors (U+FE00..U+FE0F, U+E0100..U+E01EF), invisible Hangul/Mongolian/Braille fillers,
+// and Mongolian free variation selectors (U+180B..U+180D kept outside [...] for lint) in addition to stripUnsafeUnicode.
+const EXTRA_INVISIBLE_RE = /(?:[\u115f\u1160\u180e\u180f\u2800\u3164\uffa0]|[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u180b|\u180c|\u180d)+/gu;
 
-function isValidDate(value: Date): boolean {
-  if (!(value instanceof Date)) return false;
-  const ms = value.getTime();
-  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS;
+function readProp(target: unknown, key: string): unknown {
+  if (typeof target !== 'object' || target === null) return undefined;
+  try {
+    return (target as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
 }
 
-function parseValidDate(value: Date | string | null): Date | null {
-  if (value === null) return null;
-  if (typeof value === 'string' && value.trim() === '') return null;
-  const date = value instanceof Date ? value : new Date(value);
+function canonicalId(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+}
+
+/** Strips lone surrogates, controls, BiDi/zero-width invisibles, tags, variation selectors, and invisible fillers, collapses whitespace, composes NFC, and trims. */
+export function cleanLoadTitle(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return stripUnsafeUnicode(raw)
+    .replace(EXTRA_INVISIBLE_RE, '')
+    .replace(/[\p{Zl}\p{Zp}\s]+/gu, ' ')
+    .normalize('NFC')
+    .trim();
+}
+
+function isValidDate(value: unknown): value is Date {
+  if (!(value instanceof Date)) return false;
+  try {
+    const ms = value.getTime();
+    return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS;
+  } catch {
+    return false;
+  }
+}
+
+function parseValidDate(value: unknown): Date | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) return isValidDate(value) ? value : null;
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const date = new Date(value);
   return isValidDate(date) ? date : null;
 }
 
-function safeNonNegInt(value: number): number {
-  if (!Number.isFinite(value) || value <= 0) return 0;
+function safeNonNegInt(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
   return Math.floor(value);
 }
 
-function normalizeDurationSeconds(value: number | null): number | null {
-  if (value === null || !Number.isFinite(value) || value <= 0) return null;
+function normalizeDurationSeconds(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
   const rounded = Math.round(value);
   if (!Number.isFinite(rounded) || rounded <= 0) return null;
   return Math.min(rounded, MAX_MEETING_SECONDS);
@@ -87,7 +118,7 @@ function uniqueNonBlankIds(ids: readonly string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of ids) {
-    const id = raw.trim();
+    const id = canonicalId(raw);
     if (id !== '' && !seen.has(id)) {
       seen.add(id);
       out.push(id);
@@ -113,10 +144,10 @@ export interface HeldMeeting {
 
 /** The length of a meeting in seconds: the recorded length, else the end minus the start; null when neither exists or it is not positive. */
 export function lengthSeconds(row: { started_at: Date | string | null; ended_at: Date | string | null; length_seconds: number | null }): number | null {
-  const recorded = normalizeDurationSeconds(row.length_seconds);
+  const recorded = normalizeDurationSeconds(readProp(row, 'length_seconds'));
   if (recorded !== null) return recorded;
-  const startedAt = parseValidDate(row.started_at);
-  const endedAt = parseValidDate(row.ended_at);
+  const startedAt = parseValidDate(readProp(row, 'started_at'));
+  const endedAt = parseValidDate(readProp(row, 'ended_at'));
   if (startedAt === null || endedAt === null) return null;
   return normalizeDurationSeconds((endedAt.getTime() - startedAt.getTime()) / 1000);
 }
@@ -145,20 +176,58 @@ export function weekBounds(now: Date, weeksBack: number): { start: string; last:
  * first, then by id. Pure.
  */
 export function memberFigures(meetings: readonly HeldMeeting[], readersOf: ReadonlyMap<string, readonly string[]>): LoadMember[] {
+  const normalizedReaders = new Map<string, string[]>();
+  if (typeof readersOf === 'object' && readersOf !== null && typeof readersOf.entries === 'function') {
+    try {
+      for (const [rawMeetingId, rawList] of readersOf.entries()) {
+        const meetingId = canonicalId(rawMeetingId);
+        if (meetingId === '' || !Array.isArray(rawList)) continue;
+        let bucket = normalizedReaders.get(meetingId);
+        for (let i = 0; i < rawList.length; i += 1) {
+          let rawReaderId: unknown;
+          try {
+            rawReaderId = rawList[i];
+          } catch {
+            continue;
+          }
+          const readerId = canonicalId(rawReaderId);
+          if (readerId === '') continue;
+          if (!bucket) {
+            bucket = [];
+            normalizedReaders.set(meetingId, bucket);
+          }
+          bucket.push(readerId);
+        }
+      }
+    } catch {
+      // Ignore malformed map iterators safely.
+    }
+  }
   const byMember = new Map<string, Array<{ startsAt: string; endsAt: string }>>();
-  for (const meeting of meetings) {
-    if (!isValidDate(meeting.startedAt)) continue;
-    const seconds = normalizeDurationSeconds(meeting.seconds);
+  if (!Array.isArray(meetings)) return [];
+  for (let i = 0; i < meetings.length; i += 1) {
+    let meeting: unknown;
+    try {
+      meeting = meetings[i];
+    } catch {
+      continue;
+    }
+    const meetingId = canonicalId(readProp(meeting, 'id'));
+    if (meetingId === '') continue;
+    const startedAt = readProp(meeting, 'startedAt');
+    if (!isValidDate(startedAt)) continue;
+    const seconds = normalizeDurationSeconds(readProp(meeting, 'seconds'));
     if (seconds === null) continue;
-    const endMs = meeting.startedAt.getTime() + seconds * 1000;
+    const endMs = startedAt.getTime() + seconds * 1000;
     if (!Number.isFinite(endMs)) continue;
-    const span = { startsAt: meeting.startedAt.toISOString(), endsAt: new Date(endMs).toISOString() };
+    const endDate = new Date(endMs);
+    if (!Number.isFinite(endDate.getTime())) continue;
+    const span = { startsAt: startedAt.toISOString(), endsAt: endDate.toISOString() };
     const participants = new Set<string>();
-    const recorderId = meeting.recorderUserId.trim();
+    const recorderId = canonicalId(readProp(meeting, 'recorderUserId'));
     if (recorderId !== '') participants.add(recorderId);
-    for (const rawReaderId of readersOf.get(meeting.id) ?? []) {
-      const readerId = rawReaderId.trim();
-      if (readerId !== '') participants.add(readerId);
+    for (const readerId of normalizedReaders.get(meetingId) ?? []) {
+      participants.add(readerId);
     }
     for (const userId of participants) {
       const spans = byMember.get(userId);
@@ -186,26 +255,47 @@ export interface SeriesMeeting extends HeldMeeting {
  * What the signals say about one series, or null when there are too few meetings or no signal. `openLatestTwo` is the number of open published items of its last two meetings, latest first. Pure.
  */
 export function assessSeries(seriesId: string, meetings: readonly SeriesMeeting[], openLatestTwo: readonly [number, number]): LoadSeries | null {
-  const validMeetings = meetings.filter((m) => isValidDate(m.startedAt));
+  const normalizedSeriesId = canonicalId(seriesId);
+  if (normalizedSeriesId === '' || !Array.isArray(meetings)) return null;
+  const validMeetings: SeriesMeeting[] = [];
+  for (let i = 0; i < meetings.length; i += 1) {
+    let raw: unknown;
+    try {
+      raw = meetings[i];
+    } catch {
+      continue;
+    }
+    const id = canonicalId(readProp(raw, 'id'));
+    if (id === '') continue;
+    const startedAt = readProp(raw, 'startedAt');
+    if (!isValidDate(startedAt)) continue;
+    validMeetings.push({
+      id,
+      recorderUserId: canonicalId(readProp(raw, 'recorderUserId')),
+      startedAt,
+      seconds: normalizeDurationSeconds(readProp(raw, 'seconds')),
+      title: cleanLoadTitle(readProp(raw, 'title')),
+      orgWide: readProp(raw, 'orgWide') === true,
+      readers: safeNonNegInt(readProp(raw, 'readers')),
+      published: readProp(raw, 'published') === true,
+    });
+  }
   if (validMeetings.length < LOAD_SERIES_MIN_MEETINGS) return null;
   const latest = [...validMeetings].sort(compareMeetingsNewestFirst)[0];
   if (!latest) return null;
   const soloMeetings = validMeetings.filter((m) => !m.orgWide && m.readers === 0).length;
   const withMinutes = validMeetings.filter((m) => m.published).length;
-  const open0 = safeNonNegInt(openLatestTwo[0]);
-  const open1 = safeNonNegInt(openLatestTwo[1]);
+  const open0 = safeNonNegInt(readProp(openLatestTwo, '0'));
+  const open1 = safeNonNegInt(readProp(openLatestTwo, '1'));
   const signals: LoadSignal[] = [];
   if (soloMeetings * 2 >= validMeetings.length) signals.push('few_people');
   if (withMinutes * 2 < validMeetings.length) signals.push('no_minutes');
   if (open0 >= LOAD_ITEMS_PILING && open1 >= LOAD_ITEMS_PILING) signals.push('items_piling');
   if (signals.length === 0) return null;
-  const lengths = validMeetings.flatMap((m) => {
-    const seconds = normalizeDurationSeconds(m.seconds);
-    return seconds !== null ? [seconds] : [];
-  });
+  const lengths = validMeetings.flatMap((m) => (m.seconds !== null ? [m.seconds] : []));
   const averageMinutes = lengths.length === 0 ? 0 : Math.round(lengths.reduce((a, b) => a + b, 0) / lengths.length / 60);
   return {
-    seriesId,
+    seriesId: normalizedSeriesId,
     latestMeetingId: latest.id,
     title: latest.title,
     meetings: validMeetings.length,
@@ -220,21 +310,23 @@ export function assessSeries(seriesId: string, meetings: readonly SeriesMeeting[
 // The readers of each meeting among `ids`, read under the caller's own row security (a reader row of a meeting the caller does not read is not there).
 async function readersByMeeting(trx: Trx, orgId: string, ids: readonly string[]): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>();
+  const canonicalOrgId = canonicalId(orgId);
   const uniqueIds = uniqueNonBlankIds(ids);
   for (let i = 0; i < uniqueIds.length; i += UUID_LOOKUP_BATCH_MAX) {
     const chunk = uniqueIds.slice(i, i + UUID_LOOKUP_BATCH_MAX);
     const rows = await trx
       .selectFrom('ludy_meetings.meeting_reader')
       .select(['meeting_id', 'user_id'])
-      .where('org_id', '=', orgId)
+      .where('org_id', '=', canonicalOrgId)
       .where(sql<boolean>`meeting_id = ANY(${sql.val(chunk)}::uuid[])`)
       .execute();
     for (const row of rows) {
-      const userId = row.user_id.trim();
-      if (userId === '') continue;
-      const list = out.get(row.meeting_id);
+      const meetingId = canonicalId(readProp(row, 'meeting_id'));
+      const userId = canonicalId(readProp(row, 'user_id'));
+      if (meetingId === '' || userId === '') continue;
+      const list = out.get(meetingId);
       if (list) list.push(userId);
-      else out.set(row.meeting_id, [userId]);
+      else out.set(meetingId, [userId]);
     }
   }
   return out;
@@ -242,6 +334,7 @@ async function readersByMeeting(trx: Trx, orgId: string, ids: readonly string[])
 
 async function publishedMeetingIds(trx: Trx, orgId: string, ids: readonly string[]): Promise<Set<string>> {
   const published = new Set<string>();
+  const canonicalOrgId = canonicalId(orgId);
   const uniqueIds = uniqueNonBlankIds(ids);
   for (let i = 0; i < uniqueIds.length; i += UUID_LOOKUP_BATCH_MAX) {
     const chunk = uniqueIds.slice(i, i + UUID_LOOKUP_BATCH_MAX);
@@ -249,22 +342,28 @@ async function publishedMeetingIds(trx: Trx, orgId: string, ids: readonly string
       .selectFrom('ludy_meetings.meeting_result')
       .select('meeting_id')
       .distinct()
-      .where('org_id', '=', orgId)
+      .where('org_id', '=', canonicalOrgId)
       .where('stage', '=', 'published')
       .where(sql<boolean>`meeting_id = ANY(${sql.val(chunk)}::uuid[])`)
       .execute();
-    for (const r of results) published.add(r.meeting_id);
+    for (const r of results) {
+      const meetingId = canonicalId(readProp(r, 'meeting_id'));
+      if (meetingId !== '') published.add(meetingId);
+    }
     const remaining = chunk.filter((id) => !published.has(id));
     if (remaining.length === 0) continue;
     const items = await trx
       .selectFrom('ludy_meetings.action_item')
       .select('meeting_id')
       .distinct()
-      .where('org_id', '=', orgId)
+      .where('org_id', '=', canonicalOrgId)
       .where('stage', '=', 'published')
       .where(sql<boolean>`meeting_id = ANY(${sql.val(remaining)}::uuid[])`)
       .execute();
-    for (const r of items) published.add(r.meeting_id);
+    for (const r of items) {
+      const meetingId = canonicalId(readProp(r, 'meeting_id'));
+      if (meetingId !== '') published.add(meetingId);
+    }
   }
   return published;
 }
@@ -276,7 +375,8 @@ export const loadWeek = defineQuery({
   sensitive: true,
   handler: async (ctx, input): Promise<LoadWeek> => {
     userOf(ctx.actor);
-    const now = new Date();
+    const orgId = canonicalId(ctx.orgId);
+    const now = clockNow(ctx);
     const week = weekBounds(now, input.weeksBack);
     // A meeting whose text period has ended is gone for every reader (as in openMeeting); the nightly purge may not have run yet.
     const today = vnDay(now);
@@ -284,7 +384,7 @@ export const loadWeek = defineQuery({
       ctx.trx
         .selectFrom('ludy_meetings.meeting as m')
         .select(['m.id', 'm.recorder_user_id', 'm.title', 'm.visibility', 'm.series_id', 'm.started_at', 'm.ended_at', 'm.length_seconds'])
-        .where('m.org_id', '=', ctx.orgId)
+        .where('m.org_id', '=', orgId)
         .where('m.started_at', 'is not', null)
         .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]));
     const held = (row: {
@@ -294,9 +394,9 @@ export const loadWeek = defineQuery({
       ended_at: Date | string | null;
       length_seconds: number | null;
     }): HeldMeeting | null => {
-      const id = row.id.trim();
-      const startedAt = parseValidDate(row.started_at);
-      const recorderUserId = row.recorder_user_id.trim();
+      const id = canonicalId(readProp(row, 'id'));
+      const startedAt = parseValidDate(readProp(row, 'started_at'));
+      const recorderUserId = canonicalId(readProp(row, 'recorder_user_id'));
       if (id === '' || startedAt === null || recorderUserId === '') return null;
       return {
         id,
@@ -338,12 +438,13 @@ export const loadWeek = defineQuery({
     // The series with enough meetings, the ones with most meetings first.
     const bySeries = new Map<string, Array<{ row: (typeof seriesRows)[number]; meeting: HeldMeeting }>>();
     for (const row of seriesRows) {
-      if (row.series_id === null) continue;
+      const seriesId = canonicalId(readProp(row, 'series_id'));
+      if (seriesId === '') continue;
       const meeting = held(row);
       if (meeting === null) continue;
-      const list = bySeries.get(row.series_id);
+      const list = bySeries.get(seriesId);
       if (list) list.push({ row, meeting });
-      else bySeries.set(row.series_id, [{ row, meeting }]);
+      else bySeries.set(seriesId, [{ row, meeting }]);
     }
     const eligible = [...bySeries]
       .filter(([, rows]) => rows.length >= LOAD_SERIES_MIN_MEETINGS)
@@ -352,15 +453,15 @@ export const loadWeek = defineQuery({
     const candidates = looked.rows;
     const seriesIds = uniqueNonBlankIds(candidates.flatMap(([, rows]) => rows.map(({ meeting }) => meeting.id)));
 
-    const readers = await readersByMeeting(ctx.trx, ctx.orgId, [...weekMeetings.filter((m) => m.seconds !== null).map((m) => m.id), ...seriesIds]);
-    const published = await publishedMeetingIds(ctx.trx, ctx.orgId, seriesIds);
+    const readers = await readersByMeeting(ctx.trx, orgId, [...weekMeetings.filter((m) => m.seconds !== null).map((m) => m.id), ...seriesIds]);
+    const published = await publishedMeetingIds(ctx.trx, orgId, seriesIds);
 
     const members = memberFigures(weekMeetings, readers);
     const prepared = candidates.map(([seriesId, rows]) => {
       const meetings: SeriesMeeting[] = rows.map(({ row, meeting }) => ({
         ...meeting,
-        title: row.title,
-        orgWide: row.visibility === 'org',
+        title: cleanLoadTitle(readProp(row, 'title')),
+        orgWide: readProp(row, 'visibility') === 'org',
         readers: new Set((readers.get(meeting.id) ?? []).filter((id) => id !== meeting.recorderUserId)).size,
         published: published.has(meeting.id),
       }));
@@ -369,12 +470,18 @@ export const loadWeek = defineQuery({
     });
     const openByMeeting = await openItemsOfBatch(
       ctx.trx,
-      ctx.orgId,
+      orgId,
       prepared.flatMap(({ first, second }) => [...(first ? [first.id] : []), ...(second ? [second.id] : [])]),
     );
+    const openCountByMeeting = new Map<string, number>();
+    for (const [rawMeetingId, list] of openByMeeting.entries()) {
+      const meetingId = canonicalId(rawMeetingId);
+      if (meetingId === '') continue;
+      openCountByMeeting.set(meetingId, (openCountByMeeting.get(meetingId) ?? 0) + list.length);
+    }
     const series: LoadSeries[] = [];
     for (const { seriesId, meetings, first, second } of prepared) {
-      const open: [number, number] = [first ? (openByMeeting.get(first.id) ?? []).length : 0, second ? (openByMeeting.get(second.id) ?? []).length : 0];
+      const open: [number, number] = [first ? (openCountByMeeting.get(first.id) ?? 0) : 0, second ? (openCountByMeeting.get(second.id) ?? 0) : 0];
       const assessed = assessSeries(seriesId, meetings, open);
       if (assessed) series.push(assessed);
     }

@@ -6,6 +6,7 @@ import { useId, useState, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import {
@@ -40,6 +41,7 @@ export interface VyTasksRailProps {
   items?: readonly VyRailItem[];
   /** Legacy task list prop kept for standalone unit tests. */
   tasks?: readonly TaskItem[];
+  isPending?: boolean | undefined;
   onSelectItem?: (item: VyRailItem) => void;
   onSelectTask?: (task: TaskItem) => void;
 }
@@ -56,10 +58,12 @@ export function VyTasksRail({
   onFilterChange,
   items,
   tasks,
+  isPending = false,
   onSelectItem,
   onSelectTask,
 }: VyTasksRailProps) {
   const t = useTranslations('vyWorkspace.tasksRail');
+  const tc = useTranslations('common');
   const idBase = useId();
   const [collapsedSections, setCollapsedSections] = useState<Partial<Record<VyRailSection, boolean>>>({});
 
@@ -119,7 +123,7 @@ export function VyTasksRail({
     <aside
       aria-label={t('title')}
       data-testid="vy-tasks-rail"
-      className="flex max-h-[40vh] w-full shrink-0 flex-col border-t border-border bg-muted/20 lg:h-full lg:max-h-none lg:w-80 lg:border-t-0 lg:border-l"
+      className="flex max-h-[40vh] w-full shrink-0 flex-col border-t border-border bg-muted/20 lg:h-full lg:max-h-none lg:w-[22rem] lg:border-t-0 lg:border-l"
     >
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
@@ -134,7 +138,7 @@ export function VyTasksRail({
           role="tablist"
           aria-label={t('filterLabel')}
           data-testid="vy-rail-filter-tabs"
-          className="grid grid-cols-4 gap-1 rounded-lg bg-muted/60 p-1"
+          className="flex flex-wrap items-center gap-1 rounded-lg bg-muted/60 p-1"
         >
           {VY_RAIL_FILTERS.map((tab, index) => {
             const selected = activeFilter === tab;
@@ -151,14 +155,14 @@ export function VyTasksRail({
                 onClick={() => onFilterChange(tab)}
                 onKeyDown={(event) => handleTabKeyDown(event, index)}
                 className={cn(
-                  'inline-flex items-center justify-center truncate rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                  'inline-flex flex-auto items-center justify-center whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-w-11',
                   PHONE_TARGET,
                   selected
                     ? 'bg-background text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground',
                 )}
               >
-                <span className="truncate">{t(`tabs.${tab}`)}</span>
+                <span>{t(`tabs.${tab}`)}</span>
               </button>
             );
           })}
@@ -169,9 +173,19 @@ export function VyTasksRail({
         id={`${idBase}-panel`}
         role="tabpanel"
         aria-labelledby={`${idBase}-tab-${activeFilter}`}
-        className="flex-1 overflow-y-auto"
+        className="app-shell-scroll flex-1 overflow-y-auto"
       >
-        {groups.length === 0 ? (
+        {isPending && railItems.length === 0 ? (
+          <div aria-busy="true" data-testid="vy-rail-skeleton" className="divide-y divide-border/60">
+            <span className="sr-only">{tc('loading')}</span>
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="space-y-2 px-4 py-3">
+                <Skeleton className="h-4 w-4/5" />
+                <Skeleton className="h-3 w-1/2" />
+              </div>
+            ))}
+          </div>
+        ) : groups.length === 0 ? (
           <div className="p-8 text-center text-sm text-muted-foreground" data-testid="vy-rail-empty">
             {t('empty')}
           </div>

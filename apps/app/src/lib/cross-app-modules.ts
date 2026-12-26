@@ -22,7 +22,7 @@ export function useCrossAppModuleEnabled(moduleId: string, active = true): boole
     retry: false,
   });
   if (!deployed) return false;
-  return orgApps.data?.apps.find((app) => app.id === moduleId)?.effective === true;
+  return orgApps.data?.apps?.find((app) => app.id === moduleId)?.effective === true;
 }
 
 export function useProjectsAppEnabled(active = true): boolean {
@@ -43,4 +43,8 @@ export function useNotesAppEnabled(active = true): boolean {
 
 export function useMessengerAppEnabled(active = true): boolean {
   return useCrossAppModuleEnabled('messenger', active);
+}
+
+export function useFinanceAppEnabled(active = true): boolean {
+  return useCrossAppModuleEnabled('finance', active);
 }

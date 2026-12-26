@@ -17,6 +17,7 @@ import { inventsLink } from './link-guard.ts';
 import { namesGrounded } from './meeting-chat-recap.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const OPEN_FOCUS_LIMITS = {
   // At most this many rows are given (the contract's OPEN_FOCUS_ROWS_MAX): the first rows of the list.
@@ -86,7 +87,7 @@ function jsonObject(raw: string): Record<string, unknown> {
 }
 
 // Case and marks folded, đ as d: the words a claim is read by.
-const fold = (text: string): string => text.normalize('NFKC').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/đ/gu, 'd');
+const fold = (text: string): string => safeNormalize(safeNormalize(text, 'NFKC'), 'NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/đ/gu, 'd');
 const edge = '(?<![a-z0-9])';
 const tail = '(?![a-z0-9])';
 // What a reason may claim about a row besides its figures and day words: each claim is true only for the rows it fits.

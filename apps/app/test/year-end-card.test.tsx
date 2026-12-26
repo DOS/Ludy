@@ -63,6 +63,7 @@ const NONE = (ai: YearEndNote['ai']): YearEndNote => ({ ai, text: null, order: [
 
 async function render(checklist: YearEnd | null, note: YearEndNote | null, locale: 'vi' | 'en', open = READY): Promise<string> {
   cache.current.clear();
+  cache.current.setQueryData(['org', 'get'], { slug: 'demo', role: 'owner', localizationPack: 'vn', baseCurrency: 'VND' });
   setActiveLocale(locale);
   if (checklist) cache.current.setQueryData(['financeYearEnd', 'get'], checklist, { updatedAt: 1000 });
   // The note is asked again whenever the set of items to do now changes, so its key carries that set.
@@ -229,6 +230,7 @@ describe('the year-end checklist card', () => {
 
   it('shows a retry button 44 px high when the checklist cannot be read', async () => {
     cache.current.clear();
+    cache.current.setQueryData(['org', 'get'], { slug: 'demo', role: 'owner', localizationPack: 'vn', baseCurrency: 'VND' });
     cache.current
       .getQueryCache()
       .build(cache.current, { queryKey: ['financeYearEnd', 'get'] })
@@ -302,6 +304,7 @@ describe('the year-end checklist card', () => {
       entities: [{ id: '0190a000-0000-7000-8000-000000000099', name: 'Hộ KD', isDefault: false, kind: 'household' }],
     };
     cache.current.clear();
+    cache.current.setQueryData(['org', 'get'], { slug: 'demo', role: 'owner', localizationPack: 'vn', baseCurrency: 'VND' });
     setActiveLocale('en');
     cache.current.setQueryData(['org', 'taxProfile'], { obligations: ['household_return'], fiscalYearEndMonth: 3 });
     cache.current.setQueryData(['financeYearEnd', 'get'], { ...CHECKLIST, year: 2025 }, { updatedAt: 1000 });

@@ -16,10 +16,58 @@ function isTerminalState(status: HrAddendumView['esignStatus']): status is Esign
   return status === 'declined' || status === 'voided' || status === 'expired';
 }
 
+export function vietnamTodayIso(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
+export function isSettledNonPayLinkedAddendum(
+  item: Pick<
+    HrAddendumView,
+    | 'esignStatus'
+    | 'syncedEmploymentId'
+    | 'signedPdfFileId'
+    | 'newPayRate'
+    | 'effectiveOn'
+    | 'linkedChangeStatus'
+    | 'linkedChangeHasPay'
+  >,
+  todayVn: string = vietnamTodayIso(),
+): boolean {
+  if (
+    item.syncedEmploymentId !== null ||
+    item.esignStatus !== 'completed' ||
+    item.signedPdfFileId === null ||
+    item.newPayRate !== null ||
+    item.linkedChangeHasPay !== false
+  ) {
+    return false;
+  }
+  return (
+    item.linkedChangeStatus === 'applied' ||
+    (item.linkedChangeStatus === 'scheduled' && item.effectiveOn > todayVn)
+  );
+}
+
 export function HrAddendumEsignStatusBadge({
   item,
 }: {
-  item: Pick<HrAddendumView, 'signEnvelopeId' | 'esignStatus' | 'syncedEmploymentId' | 'syncedAt'>;
+  item: Pick<
+    HrAddendumView,
+    | 'signEnvelopeId'
+    | 'esignStatus'
+    | 'syncedEmploymentId'
+    | 'syncedAt'
+    | 'signedPdfFileId'
+    | 'newPayRate'
+    | 'effectiveOn'
+    | 'linkedChangeStatus'
+    | 'linkedChangeHasPay'
+  >;
 }) {
   const t = useTranslations('hrEmployees.addendum');
   const f = useFormat();
@@ -36,6 +84,19 @@ export function HrAddendumEsignStatusBadge({
           </span>
         )}
       </span>
+    );
+  }
+
+  if (isSettledNonPayLinkedAddendum(item)) {
+    const isApplied = item.linkedChangeStatus === 'applied';
+    return (
+      <Badge
+        variant="success"
+        data-testid="hr-addendum-esign-sync-badge"
+        data-state={isApplied ? 'completed_no_pay' : 'scheduled_no_pay'}
+      >
+        {isApplied ? t('esignCompletedNoPaySync') : t('esignCompletedScheduledNoPay')}
+      </Badge>
     );
   }
 

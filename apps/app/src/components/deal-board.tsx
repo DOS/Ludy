@@ -413,6 +413,7 @@ export function DealBoard({
   members,
   canEdit,
   enabled = true,
+  pipelineId,
   filters,
   sort = null,
   cardFields,
@@ -427,6 +428,7 @@ export function DealBoard({
   canEdit: boolean;
   // Wait for initial pipeline setup on a brand-new org so the board does not cache empty columns before stages exist.
   enabled?: boolean | undefined;
+  pipelineId?: string | undefined;
   // Opens the screen's "Thêm deal"; clicking a column's `+` button passes that stage's id.
   onAdd: (stageId?: string) => void;
   // Opens the Deals CSV import modal (#10560) from the empty board state.
@@ -456,7 +458,10 @@ export function DealBoard({
     onColumnCalcChange?.(next);
   };
   // A saved view's filter (K3): the board shows the deals the list shows for it, and its cache entry is the view's own.
-  const boardInput = filters ? { filters } : {};
+  const boardInput = {
+    ...(filters ? { filters } : {}),
+    ...(pipelineId ? { pipelineId } : {}),
+  };
   const boardKey = orpc.crm.deals.board.queryKey({ input: boardInput });
   const board = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: boardInput }), enabled });
   const [dragging, setDragging] = useState<Deal | null>(null);

@@ -361,6 +361,9 @@ export const projectUpdate = defineCommand({
         existingWorkOrder,
         existingCashAdvance,
         existingMaterialIssue,
+        existingBudgetLine,
+        existingSubcontract,
+        existingMaterialReceipt,
       ] = await Promise.all([
         ctx.trx
           .selectFrom('ludy_projects.project_expense')
@@ -401,18 +404,42 @@ export const projectUpdate = defineCommand({
           .where('status', '!=', 'voided')
           .limit(1)
           .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_projects.project_budget_line')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', row.id)
+          .limit(1)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_projects.project_subcontract')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', row.id)
+          .limit(1)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_projects.project_material_receipt')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', row.id)
+          .limit(1)
+          .executeTakeFirst(),
       ]);
       if (
         existingExpense ||
         existingCostTimeEntry ||
         existingWorkOrder ||
         existingCashAdvance ||
-        existingMaterialIssue
+        existingMaterialIssue ||
+        existingBudgetLine ||
+        existingSubcontract ||
+        existingMaterialReceipt
       ) {
         throw new DomainError(
           'PROJECT_EXPENSE_CURRENCY_MISMATCH',
           409,
-          'Không thể đổi đơn vị tiền tệ dự toán khi dự án đã có chi phí, đơn giá vốn theo giờ, lệnh giao việc, tạm ứng hoặc vật tư đang hiệu lực',
+          'Không thể đổi đơn vị tiền tệ dự toán khi dự án đã có chi phí, đơn giá vốn theo giờ, lệnh giao việc, tạm ứng, vật tư, hạng mục dự toán hoặc gói thầu phụ',
         );
       }
     }
@@ -854,13 +881,16 @@ export const projectTaskRemove = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_task_field_value', ['org_id', 'project_id', 'task_id']),
     // Cascading DELETE on task_attachment fires task_attachment_enqueue_cleanup into task_attachment_blob_cleanup.
     tableWrite(TABLES, 'ludy_projects', 'task_attachment_blob_cleanup', ['org_id', 'storage_key', 'queued_at', 'not_before']),
-    // Removing a task from a project clears task_id via ON DELETE SET NULL (task_id) on ludy_projects.time_entry
-    // and ludy_projects.project_work_order, and clears linked_task_id on ludy_projects.portal_feedback.
+    // Removing a task from a project clears task_id via ON DELETE SET NULL (task_id) on ludy_projects.time_entry,
+    // ludy_projects.project_work_order, and ludy_projects.project_punch_items, and clears linked_task_id on ludy_projects.portal_feedback.
     tableWrite(TABLES, 'ludy_projects', 'time_entry', ['task_id']),
     tableWrite(TABLES, 'ludy_projects', 'portal_feedback', ['linked_task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_work_order', ['task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_cash_advance', ['task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_material_issue', ['task_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_snag', ['linked_task_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_deliverable_proof_pin', ['linked_task_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_punch_items', ['task_id']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ projectId: string; taskId: string; removed: boolean }> => {
@@ -2136,6 +2166,11 @@ export const projectMemberCompletedTasks = defineQuery({
          AND t.completed_by IS NOT NULL
          AND t.completed_by = ${input.userId}::uuid
          AND t.done_at IS NOT NULL
+         AND NOT (
+           COALESCE(t.source_ref ->> 'type', '') = 'projects.import'
+           AND COALESCE(t.source_ref ->> 'importedDone', '') = 'true'
+           AND t.done_at = t.created_at
+         )
          AND t.done_at >= (${input.from}::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
          AND t.done_at < ((${input.to}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')`.execute(ctx.trx);
 
@@ -2167,6 +2202,11 @@ export const projectMemberCompletedTasks = defineQuery({
          AND t.completed_by IS NOT NULL
          AND t.completed_by = ${input.userId}::uuid
          AND t.done_at IS NOT NULL
+         AND NOT (
+           COALESCE(t.source_ref ->> 'type', '') = 'projects.import'
+           AND COALESCE(t.source_ref ->> 'importedDone', '') = 'true'
+           AND t.done_at = t.created_at
+         )
          AND t.done_at >= (${input.from}::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
          AND t.done_at < ((${input.to}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
        ORDER BY t.done_at DESC, t.id DESC

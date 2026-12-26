@@ -207,4 +207,56 @@ suite('brought-forward depreciation against 214 of the opening entry (#6792)', (
     expect(await check(b)).toBeNull();
     expect(await closeItem(b, '2026-01')).toBeUndefined();
   });
+
+  it('reconciles brought-forward depreciation on 1510 for an international US GAAP (USD) org (#12202)', async () => {
+    const owner = await person('us-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `US GAAP Assets ${randomUUID().slice(0, 6)}`, randomUUID(), 'team', {
+      countryCode: 'US',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    });
+    const member = await person('us-member');
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [orgId, member]));
+    const usOrg: Org = { orgId, owner, member };
+
+    await rt.execute(
+      'finance.books.configure_global',
+      { regime: 'us_gaap', fiscalYearEndMonth: 12 },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    await rt.execute(
+      'finance.opening_balance.post',
+      {
+        asOf: '2025-12-31',
+        rows: [
+          row(1, '1500', '2400.00', ''),
+          row(2, '1510', '', '800.50'),
+          row(3, '3000', '', '1599.50'),
+        ],
+      },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    await create(usOrg, {
+      kind: 'fixed_asset',
+      name: 'MacBook Pro Fleet',
+      cost: '2400.00',
+      assetAccount: '1500',
+      accumulatedAccount: '1510',
+      expenseAccount: '6200',
+      startMonth: '2025-01',
+      months: 36,
+      broughtForward: { amount: '800.50', months: 12 },
+    });
+
+    expect(await check(usOrg)).toEqual({
+      openingDate: '2025-12-31',
+      accounts: [{ account: '1510', registered: '800.5', opening: '800.5', difference: '0' }],
+      differences: [],
+      moved: [],
+      open: 0,
+    });
+    expect(await closeItem(usOrg, '2026-01')).toEqual({ key: 'opening_depreciation', count: 0, period: null });
+  });
 });

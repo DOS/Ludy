@@ -177,5 +177,30 @@ describe('HR Stage 17C Ly pre-boarding readiness AI UI (#7796)', () => {
     expect(enHtml).toContain(en.hrPreboarding.aiReadiness.advisoryNote);
     expect(enHtml).toContain('hr-preboarding-ai-truncated');
     expect(enHtml).toContain('hr-preboarding-ai-prompt-truncated');
+
+    // Stage 41 S41-2: E1..En active employee alias legend renders even when invites list is empty
+    const empOnlyHtml = renderWithLocale(
+      'en',
+      <HrPreboardingAiPanel
+        initialResultOverride={{
+          ...SAMPLE_RESULT,
+          invites: [],
+          employees: [
+            {
+              alias: 'E1',
+              employeeId: '00000000-0000-4000-8000-000000000099',
+              displayName: 'Alex Onboarding Gap',
+              completenessDone: 2,
+              completenessTotal: 5,
+              payrollBlockingMissing: ['taxCode', 'bankPayout'],
+              hasPendingInvite: false,
+              hasSubmittedInvite: false,
+            },
+          ],
+        }}
+      />,
+    ).replaceAll('&amp;', '&');
+    expect(empOnlyHtml).toContain('hr-preboarding-ai-aliases');
+    expect(empOnlyHtml).toContain('E1: Alex Onboarding Gap');
   });
 });

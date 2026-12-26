@@ -12,7 +12,7 @@ import type { RuleStatus } from './rule-types.ts';
 
 type Decimal = ReturnType<typeof money>;
 
-export const PAYROLL_REGIMES = ['tt133', 'tt99'] as const;
+export const PAYROLL_REGIMES = ['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme'] as const;
 export type PayrollRegime = (typeof PAYROLL_REGIMES)[number];
 
 /** What an employee's work is for: it picks the expense account of the person's pay. `admin` is the default. */
@@ -92,6 +92,66 @@ export const PAYROLL_POSTING_MAPS: Record<PayrollRegime, PostingMap> = {
     bank: '112',
     adjustments: { status: 'commentary', cite: ADJUSTMENT_RULE_CITE },
   },
+  us_gaap: {
+    regime: 'us_gaap',
+    status: 'confirmed',
+    cite: 'Canonical 4-digit US GAAP chart in modules/finance/src/domain/account-map.ts (5000 COGS, 6100 Selling, 6200 G&A, 6300 Operating, 2110 Salaries & Wages Payable, 2120 Payroll Taxes & Benefits Payable, 2220 Withholding Tax Payable, 1130 Employee Advances, 2390 Other Current Liabilities, 1000 Cash, 1010 Bank).',
+    expense: { admin: '6200', sales: '6100', production: '5000', overhead: '6300', construction: '5000' },
+    wages: '2110',
+    social: '2120',
+    health: '2120',
+    unemployment: '2120',
+    union: '2120',
+    pit: '2220',
+    advance: '1130',
+    otherDeductions: '2390',
+    cash: '1000',
+    bank: '1010',
+    adjustments: {
+      status: 'confirmed',
+      cite: 'Accrual payroll adjustments under US GAAP post in the current run period using the same 4-digit expense and payroll payable accounts.',
+    },
+  },
+  uk_gaap: {
+    regime: 'uk_gaap',
+    status: 'confirmed',
+    cite: 'Canonical 4-digit UK GAAP (FRS 102) chart in modules/finance/src/domain/account-map.ts (5000 Cost of Sales, 6100 Distribution, 6200 Admin, 6300 Other Operating Charges, 2110 Net Wages Payable, 2120 National Insurance & Pension Payable, 2220 PAYE & Withholding Tax Payable, 1130 Staff Advances, 2390 Other Creditors, 1000 Cash in Hand, 1010 Cash at Bank).',
+    expense: { admin: '6200', sales: '6100', production: '5000', overhead: '6300', construction: '5000' },
+    wages: '2110',
+    social: '2120',
+    health: '2120',
+    unemployment: '2120',
+    union: '2120',
+    pit: '2220',
+    advance: '1130',
+    otherDeductions: '2390',
+    cash: '1000',
+    bank: '1010',
+    adjustments: {
+      status: 'confirmed',
+      cite: 'Accrual payroll adjustments under UK GAAP post in the current run period using the same 4-digit expense and payroll payable accounts.',
+    },
+  },
+  ifrs_sme: {
+    regime: 'ifrs_sme',
+    status: 'confirmed',
+    cite: 'Canonical 4-digit IFRS for SMEs chart in modules/finance/src/domain/account-map.ts (5000 Cost of Sales, 6100 Distribution & Selling, 6200 Admin, 6300 Other Operating Expenses, 2110 Employee Benefits Payable, 2120 Social Security Contributions Payable, 2220 Withholding Tax Payable, 1130 Employee Advances, 2390 Other Payables, 1000 Cash on Hand, 1010 Cash at Bank).',
+    expense: { admin: '6200', sales: '6100', production: '5000', overhead: '6300', construction: '5000' },
+    wages: '2110',
+    social: '2120',
+    health: '2120',
+    unemployment: '2120',
+    union: '2120',
+    pit: '2220',
+    advance: '1130',
+    otherDeductions: '2390',
+    cash: '1000',
+    bank: '1010',
+    adjustments: {
+      status: 'confirmed',
+      cite: 'Accrual payroll adjustments under IFRS for SMEs post in the current run period using the same 4-digit expense and payroll payable accounts.',
+    },
+  },
 };
 
 /** A payment in cash of this many dong or more is not deductible for corporate income tax (plan row 19, commentary until #2535). */
@@ -132,10 +192,26 @@ export interface PostingTotals {
 export type PaymentKind = 'net_pay' | 'insurance' | 'union' | 'tax';
 
 /** Words of the reason on a pay run's payment voucher (lý do chi): the month and what is paid, never a person's name. */
-export function payrollPaymentReason(kind: PaymentKind, month: string): string {
+export function payrollPaymentReason(
+  kind: PaymentKind,
+  month: string,
+  localizationPack: 'vn' | 'global' = 'vn',
+): string {
   if (!MONTH.test(month)) throw new Error(`not a month (YYYY-MM): ${month}`);
   const [year, m] = month.split('-') as [string, string];
   const label = `${m}/${year}`;
+  if (localizationPack === 'global') {
+    switch (kind) {
+      case 'net_pay':
+        return `Payroll net pay disbursement for ${label}`;
+      case 'insurance':
+        return `Payroll benefit and insurance remittance for ${label}`;
+      case 'union':
+        return `Payroll union remittance for ${label}`;
+      case 'tax':
+        return `Payroll withholding tax remittance for ${label}`;
+    }
+  }
   switch (kind) {
     case 'net_pay':
       return `Chi lương tháng ${label}`;
@@ -261,7 +337,14 @@ export function buildPosting(regime: PayrollRegime, lines: readonly PostingLine[
   }
   const obligations: Obligation[] = [];
   const add = (kind: PaymentKind, debits: { account: string; amount: Decimal }[]) => {
-    const live = debits.filter((d) => !d.amount.isZero());
+    const merged = new Map<string, Decimal>();
+    for (const d of debits) {
+      if (d.amount.isZero()) continue;
+      merged.set(d.account, (merged.get(d.account) ?? ZERO()).plus(d.amount));
+    }
+    const live = [...merged.entries()]
+      .filter(([, amt]) => !amt.isZero())
+      .map(([account, amount]) => ({ account, amount }));
     const amount = live.reduce((acc, d) => acc.plus(d.amount), ZERO());
     if (!amount.isZero()) obligations.push({ kind, amount: toMoney(amount), debits: live.map((d) => ({ account: d.account, amount: toMoney(d.amount) })) });
   };

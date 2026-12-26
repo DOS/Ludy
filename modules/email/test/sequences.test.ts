@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 import {
   EMAIL_SEQUENCE_MAX_DELAY_HOURS,
   EMAIL_SEQUENCE_MAX_STEPS,
+  EMAIL_SEQUENCE_TRIGGER_KINDS,
+  normalizeEmailSequenceTriggerConfig,
   zEmailSequenceCreateCall,
   zEmailSequenceDecideCall,
   zEmailSequenceStepInput,
@@ -132,5 +134,84 @@ describe('Email drip sequence hashing and contracts (#8770)', () => {
         idempotencyKey: randomUUID(),
       }).success,
     ).toBe(false);
+  });
+
+  it('validates all 5 CRM trigger kinds, triggerConfig bounds, and backward-compatible content hashing (#11817)', () => {
+    expect(EMAIL_SEQUENCE_TRIGGER_KINDS).toEqual([
+      'topic_subscribed',
+      'tag_added',
+      'deal_won',
+      'deal_lost',
+      'manual_api',
+    ]);
+
+    const stageId = randomUUID();
+    expect(normalizeEmailSequenceTriggerConfig('topic_subscribed', null)).toEqual({ ok: true, value: null });
+    expect(normalizeEmailSequenceTriggerConfig('topic_subscribed', undefined)).toEqual({ ok: true, value: null });
+    expect(normalizeEmailSequenceTriggerConfig('topic_subscribed', { tag: 'VIP' }).ok).toBe(false);
+    expect(normalizeEmailSequenceTriggerConfig('manual_api', null)).toEqual({ ok: true, value: null });
+    expect(normalizeEmailSequenceTriggerConfig('manual_api', { stageId }).ok).toBe(false);
+
+    expect(normalizeEmailSequenceTriggerConfig('tag_added', { tag: '  VIP   Client  ' })).toEqual({
+      ok: true,
+      value: { tag: 'VIP Client' },
+    });
+    expect(normalizeEmailSequenceTriggerConfig('tag_added', null).ok).toBe(false);
+    expect(normalizeEmailSequenceTriggerConfig('tag_added', { tag: '   ' }).ok).toBe(false);
+    expect(normalizeEmailSequenceTriggerConfig('tag_added', { tag: 'a'.repeat(51) }).ok).toBe(false);
+    expect(normalizeEmailSequenceTriggerConfig('tag_added', { tag: 'VIP', stageId }).ok).toBe(false);
+
+    expect(normalizeEmailSequenceTriggerConfig('deal_won', null)).toEqual({ ok: true, value: null });
+    expect(normalizeEmailSequenceTriggerConfig('deal_won', { stageId })).toEqual({ ok: true, value: { stageId } });
+    expect(normalizeEmailSequenceTriggerConfig('deal_lost', { stageId })).toEqual({ ok: true, value: { stageId } });
+    expect(normalizeEmailSequenceTriggerConfig('deal_won', { tag: 'VIP' }).ok).toBe(false);
+
+    // Content hash keeps 100% backward compatibility when triggerConfig is null/undefined,
+    // and changes when triggerKind or triggerConfig changes.
+    const topicId = randomUUID();
+    const step = {
+      stepOrder: 1,
+      delayHours: 0,
+      locale: 'vi' as const,
+      subject: 'Chào mừng',
+      preheader: null,
+      blocks: [{ type: 'text' as const, text: 'Nội dung' }],
+    };
+    const stepHash = computeSequenceStepContentHash(step);
+    const legacyHash = computeSequenceContentHash({
+      topicId,
+      triggerKind: 'topic_subscribed',
+      stopOnReply: true,
+      stopOnUnsubscribe: true,
+      steps: [{ ...step, contentHash: stepHash }],
+    });
+    const nullConfigHash = computeSequenceContentHash({
+      topicId,
+      triggerKind: 'topic_subscribed',
+      triggerConfig: null,
+      stopOnReply: true,
+      stopOnUnsubscribe: true,
+      steps: [{ ...step, contentHash: stepHash }],
+    });
+    expect(nullConfigHash).toBe(legacyHash);
+
+    const tagVipHash = computeSequenceContentHash({
+      topicId,
+      triggerKind: 'tag_added',
+      triggerConfig: { tag: 'VIP' },
+      stopOnReply: true,
+      stopOnUnsubscribe: true,
+      steps: [{ ...step, contentHash: stepHash }],
+    });
+    const tagTrialHash = computeSequenceContentHash({
+      topicId,
+      triggerKind: 'tag_added',
+      triggerConfig: { tag: 'Trial' },
+      stopOnReply: true,
+      stopOnUnsubscribe: true,
+      steps: [{ ...step, contentHash: stepHash }],
+    });
+    expect(tagVipHash).not.toBe(legacyHash);
+    expect(tagVipHash).not.toBe(tagTrialHash);
   });
 });

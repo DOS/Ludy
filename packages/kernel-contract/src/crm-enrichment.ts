@@ -322,7 +322,7 @@ export const zEmailRiskWarning = z.strictObject({
   partyVersion: z.number().int().min(1),
   email: z.string().max(254),
   suppressed: z.boolean(),
-  suppressionScope: z.enum(['all', 'marketing']).nullable(),
+  suppressionScope: z.enum(['all', 'marketing', 'followup']).nullable(),
   suppressionReason: z.enum(HYGIENE_EMAIL_SUPPRESSION_REASONS).nullable(),
   suppressedAt: z.iso.datetime({ offset: true }).nullable(),
   mxStatus: z.enum(MX_HEALTH_STATUSES),

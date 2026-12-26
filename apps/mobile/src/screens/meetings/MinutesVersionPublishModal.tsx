@@ -5,8 +5,10 @@
 // "Copy original" per segment), validates completeness/hidden chars/size, and publishes via
 // `meetings.minutesVersion.publish`.
 
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, ScrollView, Text, TextInput, View } from 'react-native';
+import type { SessionState } from '../../auth/session.ts';
 import { clientFor, meetingsCache, session, t } from '../../runtime.ts';
 import {
   Badge,
@@ -27,8 +29,11 @@ import {
 import { hasVisibleHermesText } from './hermes-unicode.ts';
 import {
   buildMinutesVersionPublishPayload,
+  clearRevokedMeetingsQueries,
+  evictNotFoundMeetingQueries,
   prefillMinutesVersionDraft,
   safeMeetingErrorKey,
+  stripMinutesVersionHiddenAndLoneSurrogates,
   TRANSLATION_SEGMENT_TEXT_MAX,
   translationLanguageNameKey,
   type MinutesVersion,
@@ -102,6 +107,52 @@ function deduplicateTargetLanguages(
   return unique;
 }
 
+/**
+ * True only when the live session is an active, online session of exactly this user, server and
+ * organization. Checked while rendering, so bilingual text never shows for another tenant or user.
+ */
+export function isStrictlyBoundPublishSession(
+  state: SessionState,
+  boundUserId: string | null,
+  props: { userId: string | null; serverUrl: string; orgSlug: string },
+): boolean {
+  const { userId, serverUrl, orgSlug } = props;
+  return (
+    typeof userId === 'string' &&
+    userId.trim().length > 0 &&
+    boundUserId === userId &&
+    state.status === 'active' &&
+    !state.readOnly &&
+    typeof serverUrl === 'string' &&
+    serverUrl.length > 0 &&
+    state.serverUrl === serverUrl &&
+    typeof orgSlug === 'string' &&
+    orgSlug.length > 0 &&
+    state.orgSlug === orgSlug
+  );
+}
+
+/**
+ * Original text to show and to copy: line breaks unified, and only the hidden characters publishing
+ * refuses (controls, bidi, tags, fillers) and lone surrogates removed. Indentation and emoji stay.
+ */
+export function cleanPublishSegmentText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return stripMinutesVersionHiddenAndLoneSurrogates(raw.replace(/\r\n?|[\u0085\u2028\u2029]/g, '\n'));
+}
+
+/** Own, non-blank run id of a language, or null. */
+export function publishRunIdFor(
+  runIdsByLanguage: Readonly<Record<string, unknown>>,
+  language: TranslationTarget,
+): string | null {
+  if (!Object.hasOwn(runIdsByLanguage, language)) return null;
+  const raw = runIdsByLanguage[language];
+  if (typeof raw !== 'string') return null;
+  const runId = raw.trim();
+  return runId.length > 0 ? runId : null;
+}
+
 export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProps) {
   const {
     visible,
@@ -127,6 +178,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
   } = props;
 
   const palette = usePalette();
+  const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
 
@@ -142,6 +194,10 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
 
   const mountedRef = useRef(true);
   const sourceLoadSeqRef = useRef(0);
+  const reloadingRef = useRef(false);
+  const closeRequestedRef = useRef(false);
+  const observedEpochRef = useRef(meetingsCache.epoch());
+  const visibleRef = useRef(visible);
   const publishActingRef = useRef(false);
   const publishSeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
@@ -180,12 +236,16 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
     !resultsRestricted &&
     !isReadOnly &&
     !accessRevoked;
-  const isOpen = visible && canPublish;
+  const sessionBound = isBoundOnlineTenantSession();
+  const isOpen = visible && canPublish && sessionBound;
+  const renderEpoch = meetingsCache.epoch();
+  visibleRef.current = visible;
 
   function resetModalState() {
     sourceLoadSeqRef.current += 1;
     publishSeqRef.current += 1;
     publishActingRef.current = false;
+    reloadingRef.current = false;
     setSource(null);
     setSourceLoading(false);
     setSourceError(null);
@@ -195,8 +255,40 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
     setIsStaleError(false);
   }
 
+  // Several guards can trip for one transition; the parent is asked to close once per opening.
+  function requestCloseOnce() {
+    if (closeRequestedRef.current) return;
+    closeRequestedRef.current = true;
+    onCloseRef.current();
+  }
+
+  function resetAndClose() {
+    resetModalState();
+    requestCloseOnce();
+  }
+
+  function handleScopeRevokedTeardown() {
+    clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+    resetModalState();
+    onScopeRevokedRef.current();
+    requestCloseOnce();
+  }
+
+  function handleMeetingNotFoundTeardown() {
+    evictNotFoundMeetingQueries(qc, { serverUrl, orgSlug, meetingId });
+    resetModalState();
+    onMeetingNotFoundRef.current();
+    requestCloseOnce();
+  }
+
+  useEffect(() => {
+    if (!visible) closeRequestedRef.current = false;
+  }, [visible]);
+
   useEffect(() => {
     scopeRef.current = currentScope;
+    observedEpochRef.current = meetingsCache.epoch();
+    closeRequestedRef.current = false;
     resetModalState();
   }, [currentScope]);
 
@@ -244,49 +336,52 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       wasOpenRef.current = true;
+      observedEpochRef.current = meetingsCache.epoch();
       setSelectedLang(effectiveLang);
       setSubmitError(null);
       setIsStaleError(false);
     } else if (!isOpen && wasOpenRef.current) {
       wasOpenRef.current = false;
-      resetModalState();
       if (visible) {
-        onCloseRef.current();
+        resetAndClose();
+      } else {
+        resetModalState();
       }
+    } else if (visible && canPublish && !sessionBound) {
+      resetAndClose();
     } else if (isOpen && selectedLang !== effectiveLang) {
       resetModalState();
       setSelectedLang(effectiveLang);
     }
-  }, [isOpen, visible, effectiveLang, selectedLang]);
+  }, [isOpen, visible, canPublish, sessionBound, effectiveLang, selectedLang]);
 
   function isBoundOnlineTenantSession(): boolean {
-    const cur = session.state();
-    const bound = session.boundUserId();
-    return (
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      typeof userId === 'string' &&
-      userId.length > 0 &&
-      typeof serverUrl === 'string' &&
-      serverUrl.length > 0 &&
-      typeof orgSlug === 'string' &&
-      orgSlug.length > 0 &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      bound !== null &&
-      bound === userId
-    );
+    return isStrictlyBoundPublishSession(session.state(), session.boundUserId(), {
+      userId,
+      serverUrl,
+      orgSlug,
+    });
   }
 
+  // Stays subscribed while hidden, so a cache wipe between two openings is never missed.
   useEffect(() => {
-    if (!visible) return;
     return session.subscribe(() => {
-      if (!isBoundOnlineTenantSession() && mountedRef.current) {
-        resetModalState();
-        onCloseRef.current();
+      if (!mountedRef.current) return;
+      const liveEpoch = meetingsCache.epoch();
+      const epochChanged = liveEpoch !== observedEpochRef.current;
+      observedEpochRef.current = liveEpoch;
+      if (visibleRef.current && (epochChanged || !isBoundOnlineTenantSession())) {
+        resetAndClose();
       }
     });
-  }, [visible, serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgSlug, userId]);
+
+  // `meetingsCache.clearScope` bumps the epoch without a session event: catch it on the next render.
+  useEffect(() => {
+    if (!isOpen || renderEpoch === observedEpochRef.current) return;
+    observedEpochRef.current = renderEpoch;
+    resetAndClose();
+  }, [isOpen, renderEpoch]);
 
   function isSameOnlineTenantEpoch(startEpoch: number): boolean {
     return meetingsCache.epoch() === startEpoch && isBoundOnlineTenantSession();
@@ -295,18 +390,20 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
   useEffect(() => {
     if (!isOpen) {
       sourceLoadSeqRef.current += 1;
+      reloadingRef.current = false;
       setSourceLoading(false);
       return;
     }
-    const startEpoch = meetingsCache.epoch();
+    if (closeRequestedRef.current) return;
+    const startEpoch = observedEpochRef.current;
     if (!isSameOnlineTenantEpoch(startEpoch)) {
-      resetModalState();
-      onCloseRef.current();
+      resetAndClose();
       return;
     }
     const activeScope = currentScope;
     const targetLang = effectiveLang;
     const seq = ++sourceLoadSeqRef.current;
+    reloadingRef.current = true;
     setSourceLoading(true);
     setSourceError(null);
     setSubmitError(null);
@@ -345,23 +442,19 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
         ) {
           return;
         }
+        reloadingRef.current = false;
         setSourceLoading(false);
         if (!isSameOnlineTenantEpoch(startEpoch)) {
-          resetModalState();
-          onCloseRef.current();
+          resetAndClose();
           return;
         }
         if (!outcome.ok) {
           if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-            resetModalState();
-            onScopeRevokedRef.current();
-            onCloseRef.current();
+            handleScopeRevokedTeardown();
             return;
           }
           if (outcome.reason === 'not-found') {
-            resetModalState();
-            onMeetingNotFoundRef.current();
-            onCloseRef.current();
+            handleMeetingNotFoundTeardown();
             return;
           }
           setSource(null);
@@ -395,10 +488,10 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
           return;
         }
         if (!isSameOnlineTenantEpoch(startEpoch)) {
-          resetModalState();
-          onCloseRef.current();
+          resetAndClose();
           return;
         }
+        reloadingRef.current = false;
         setSourceLoading(false);
         setSource(null);
         setDraft({});
@@ -442,6 +535,21 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
     source.to !== effectiveLang ||
     missingCount > 0;
 
+  function handleReloadSource() {
+    if (
+      reloadingRef.current ||
+      submitting ||
+      publishActingRef.current ||
+      sourceLoading ||
+      isReadOnly ||
+      accessRevoked
+    ) {
+      return;
+    }
+    reloadingRef.current = true;
+    setReloadTick((n) => n + 1);
+  }
+
   function handleRequestClose() {
     if (submitting || publishActingRef.current) return;
     resetModalState();
@@ -481,10 +589,9 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
       return;
     }
 
-    const startEpoch = meetingsCache.epoch();
+    const startEpoch = observedEpochRef.current;
     if (!isSameOnlineTenantEpoch(startEpoch)) {
-      resetModalState();
-      onCloseRef.current();
+      resetAndClose();
       return;
     }
 
@@ -497,13 +604,9 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
       return;
     }
 
-    const matchedFresh =
-      freshTranslations.find(
-        (tr) => tr.stage === 'published' && !tr.stale && tr.to === source.to,
-      ) ?? null;
     const runId =
-      matchedFresh && Object.hasOwn(runIdsByLanguage, source.to)
-        ? (runIdsByLanguage[source.to] ?? null)
+      sourceFresh && sourceFresh.to === source.to
+        ? publishRunIdFor(runIdsByLanguage, source.to)
         : null;
     const precheck = buildMinutesVersionPublishPayload({
       meetingId,
@@ -583,22 +686,17 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
         return;
       }
       if (!isSameOnlineTenantEpoch(startEpoch)) {
-        resetModalState();
-        onCloseRef.current();
+        resetAndClose();
         return;
       }
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          resetModalState();
-          onScopeRevokedRef.current();
-          onCloseRef.current();
+          handleScopeRevokedTeardown();
           return;
         }
         if (outcome.reason === 'not-found') {
-          resetModalState();
-          onMeetingNotFoundRef.current();
-          onCloseRef.current();
+          handleMeetingNotFoundTeardown();
           return;
         }
         if (
@@ -623,8 +721,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
         return;
       }
       if (!isSameOnlineTenantEpoch(startEpoch)) {
-        resetModalState();
-        onCloseRef.current();
+        resetAndClose();
         return;
       }
       setSubmitError(t(safeMeetingErrorKey('refused')));
@@ -637,6 +734,14 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
       }
     }
   }
+
+  // Effects scrub state after a commit; until then nothing of the old tenant, meeting or cache
+  // epoch, and no error of a read-only or revoked view, may render.
+  const contentLive =
+    isOpen && scopeRef.current === currentScope && renderEpoch === observedEpochRef.current;
+  const shownSource = contentLive ? source : null;
+  const shownSourceError = contentLive ? sourceError : null;
+  const shownSubmitError = contentLive ? submitError : null;
 
   let decisionIndex = 0;
   let itemIndex = 0;
@@ -704,29 +809,24 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
               />
               <Body tone="muted">{t('meetings.detail.minutesVersion.modal.loadingSource')}</Body>
             </View>
-          ) : sourceError ? (
+          ) : shownSourceError ? (
             <View style={{ gap: 8 }}>
               <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
                 <Banner tone="danger">
-                  <Body tone="danger">{sourceError}</Body>
+                  <Body tone="danger">{shownSourceError}</Body>
                 </Banner>
               </View>
               <View style={{ alignSelf: 'flex-start' }}>
                 <SecondaryButton
                   label={t('meetings.detail.minutesVersion.modal.reloadSource')}
                   disabled={submitting || isReadOnly || sourceLoading}
-                  onPress={() => {
-                    if (submitting || publishActingRef.current || isReadOnly || sourceLoading) {
-                      return;
-                    }
-                    setReloadTick((n) => n + 1);
-                  }}
+                  onPress={handleReloadSource}
                 />
               </View>
             </View>
-          ) : source ? (
+          ) : shownSource ? (
             <View style={{ gap: 12 }}>
-              {source.segments.map((seg) => {
+              {shownSource.segments.map((seg) => {
                 if (seg.key.startsWith('decision:')) decisionIndex += 1;
                 if (seg.key.startsWith('item:')) itemIndex += 1;
                 const heading = segmentTitleLabel(seg.key, decisionIndex, itemIndex);
@@ -753,6 +853,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                       </Text>
                       <SecondaryButton
                         label={t('meetings.detail.minutesVersion.modal.copyOriginal')}
+                        accessibilityLabel={`${t('meetings.detail.minutesVersion.modal.copyOriginal')}: ${heading}`}
                         disabled={submitting || isReadOnly || sourceLoading}
                         onPress={() => {
                           if (
@@ -763,24 +864,36 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                           ) {
                             return;
                           }
-                          setDraft((prev) => ({ ...prev, [seg.key]: seg.text }));
+                          // Publishing refuses hidden characters, and the recorder could not see them to delete them.
+                          setDraft((prev) => ({
+                            ...prev,
+                            [seg.key]: cleanPublishSegmentText(seg.text),
+                          }));
                           if (submitError && !isStaleError) setSubmitError(null);
                         }}
                       />
                     </View>
 
                     <Text style={[styles.meta, { color: palette.muted }]}>
-                      {`${t('meetings.detail.minutesVersion.modal.originalLabel')} ${seg.text}`}
+                      {`${t('meetings.detail.minutesVersion.modal.originalLabel')} ${cleanPublishSegmentText(seg.text)}`}
                     </Text>
 
                     {aiSeg?.state === 'warn' ? (
-                      <Banner tone="warn">
+                      <Banner
+                        tone="warn"
+                        accessibilityRole="alert"
+                        accessibilityLiveRegion="polite"
+                      >
                         <Body tone="warning">
                           {t('meetings.detail.minutesVersion.modal.warnHint')}
                         </Body>
                       </Banner>
                     ) : aiSeg?.state === 'refused' ? (
-                      <Banner tone="warn">
+                      <Banner
+                        tone="warn"
+                        accessibilityRole="alert"
+                        accessibilityLiveRegion="polite"
+                      >
                         <Body tone="warning">
                           {t('meetings.detail.minutesVersion.modal.refusedHint')}
                         </Body>
@@ -834,27 +947,17 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                 </View>
               ) : null}
 
-              {submitError ? (
+              {shownSubmitError ? (
                 <View accessibilityRole="alert" accessibilityLiveRegion="assertive">
                   <Banner tone="danger">
                     <View style={{ gap: 8 }}>
-                      <Body tone="danger">{submitError}</Body>
+                      <Body tone="danger">{shownSubmitError}</Body>
                       {isStaleError ? (
                         <View style={{ alignSelf: 'flex-start' }}>
                           <SecondaryButton
                             label={t('meetings.detail.minutesVersion.modal.reloadSource')}
                             disabled={submitting || sourceLoading || isReadOnly}
-                            onPress={() => {
-                              if (
-                                submitting ||
-                                publishActingRef.current ||
-                                sourceLoading ||
-                                isReadOnly
-                              ) {
-                                return;
-                              }
-                              setReloadTick((n) => n + 1);
-                            }}
+                            onPress={handleReloadSource}
                           />
                         </View>
                       ) : null}

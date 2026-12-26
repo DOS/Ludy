@@ -40,6 +40,9 @@ vi.mock('@tanstack/react-router', async (importOriginal) => ({
 // A card of another app, or one with its own tests, as a marker: what is checked here is which tab holds it.
 const stub = (name: string) => () => <div data-card={name} />;
 vi.mock('../src/components/conversation-retention.tsx', () => ({ ConversationRetentionCard: stub('conversation-retention') }));
+vi.mock('../src/components/conversation-faq-card.tsx', () => ({ ConversationFaqCard: stub('conversation-faq') }));
+vi.mock('../src/components/conversation-comment-automation-card.tsx', () => ({ ConversationCommentAutomationCard: stub('conversation-comment-automation') }));
+vi.mock('../src/components/conversation-routing-card.tsx', () => ({ ConversationRoutingCard: stub('conversation-routing') }));
 vi.mock('../src/components/engage-wake-rules.tsx', () => ({ EngageWakeRulesCard: stub('engage-wake-rules') }));
 vi.mock('../src/components/extension-devices.tsx', () => ({ ExtensionDevices: stub('extension-devices') }));
 vi.mock('../src/components/meeting-platforms.tsx', () => ({ MeetingPlatforms: stub('meeting-platforms') }));
@@ -175,7 +178,10 @@ describe('which cards each tab of Settings holds', () => {
       ['#quote-settings', 'quotes', ['quote-settings']],
       ['#booking-event-types', 'bookings', ['working-hours', 'event-types']],
       ['#booking-settings', 'bookings', ['working-hours', 'event-types']],
-      ['#sales-process', 'sales', ['sales-process', 'engage-wake-rules']],
+      ['#sales-process', 'sales', ['sales-process', 'engage-wake-rules', 'conversation-faq', 'conversation-comment-automation', 'conversation-routing']],
+      ['#conversation-faq', 'sales', ['sales-process', 'engage-wake-rules', 'conversation-faq', 'conversation-comment-automation', 'conversation-routing']],
+      ['#conversation-comment-automation', 'sales', ['sales-process', 'engage-wake-rules', 'conversation-faq', 'conversation-comment-automation', 'conversation-routing']],
+      ['#conversation-routing', 'sales', ['sales-process', 'engage-wake-rules', 'conversation-faq', 'conversation-comment-automation', 'conversation-routing']],
     ] as const) {
       loc.hash = hash;
       try {
@@ -287,7 +293,7 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
     for (const page of ['SettingsOrgPage', 'SettingsMembersPage', 'SettingsAppsPage', 'SettingsSalesPage', 'SettingsAccountingPage', 'SettingsConnectionsPage', 'SettingsSecurityPage'] as const) {
       const html = render(page);
       expect(html, page).toContain('data-slot="page-canvas"');
-      expect(html, page).toContain('class="grid max-w-4xl gap-6"');
+      expect(html, page).toContain('class="grid w-full min-w-0 max-w-4xl grid-cols-1 gap-6 *:min-w-0"');
       expect(html, page).not.toContain('lg:grid-cols-2');
     }
   });
@@ -330,7 +336,7 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
     expect(localHtml).not.toContain('org-slug-synced-hint');
 
     const localAdmin = render('SettingsOrgPage', 'admin', 'vi', false);
-    expect(localAdmin).toContain('<dd class="font-mono text-foreground">acme</dd>');
+    expect(localAdmin).toContain('<dd class="break-all font-mono text-foreground">acme</dd>');
     expect(localAdmin).not.toContain('data-testid="org-slug-edit"');
 
     const syncedVi = render('SettingsOrgPage', 'owner', 'vi', true);

@@ -1,12 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "git": {
-    "deploymentEnabled": {
-      "**": false,
-      "main": true,
-      "dev": true,
-      "release": true
-    }
+    "deploymentEnabled": false
   },
   "framework": "vite",
   "buildCommand": "pnpm build",
@@ -41,6 +36,15 @@
         {
           "key": "Strict-Transport-Security",
           "value": "max-age=15552000; includeSubDomains"
+        }
+      ]
+    },
+    {
+      "source": "/assets/h/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
         }
       ]
     },

@@ -25,6 +25,12 @@ import { DealImportDialog } from '../components/deal-import-dialog.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
+import { DealRenewalsTab } from '../components/deal-renewals-tab.tsx';
+import { HotLeadsQueue } from '../components/hot-leads-queue.tsx';
+import { PromoCodesTab } from '../components/promo-codes-tab.tsx';
+import { ReferralProgramPanel } from '../components/referral-program-panel.tsx';
+import { ServicePacksTab } from '../components/service-packs-tab.tsx';
+import { PriceListsBundlesTab } from '../components/price-lists-bundles-tab.tsx';
 import { DealsAnalyticsTab } from '../components/deals-analytics-tab.tsx';
 import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { PipelineStagesDialog } from '../components/pipeline-stages-dialog.tsx';
@@ -37,6 +43,7 @@ import { useDealDisplayPrefs } from '../lib/deal-display-prefs.ts';
 import { DEAL_SOON_DAYS, EMPTY_DEAL_FILTER, astToDealFilter, dealFilterToAst, type DealFilterState } from '../lib/deal-filter.ts';
 import { dealTopTabOf, isDealOverdue, isEmptyBoard, normalizeDealView, readDealTarget, readDealView, showAllClosed, withDealView, type DealOverviewView, type DealTopTab, type DealView } from '../lib/deal-board.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
+import { activePipelinesOf, activeStagesOf, defaultPipelineOf, normalizePipelines, stagesForPipeline } from '../lib/pipelines.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { AiWrittenBadge } from '../components/ai-written-badge.tsx';
@@ -46,7 +53,7 @@ const SCOPE = 'crm.deal';
 // The search waits for a pause in typing, so one request goes out per word and not per key.
 const SEARCH_PAUSE_MS = 300;
 
-function DealRow({ deal, hygiene, stages, members, canEdit, canDelete, columns, selected, selectDisabled, onSelect, onOpen }: { deal: Deal; hygiene?: CrmHygieneBatchItem | null; stages: readonly PipelineStage[]; members: readonly Member[]; canEdit: boolean; canDelete: boolean; columns: number; selected: boolean; selectDisabled: boolean; onSelect: (checked: boolean) => void; onOpen: () => void }) {
+function DealRow({ deal, hygiene, stages, showPipelineName, pipelineArchived, members, canEdit, canDelete, columns, selected, selectDisabled, onSelect, onOpen }: { deal: Deal; hygiene?: CrmHygieneBatchItem | null; stages: readonly PipelineStage[]; showPipelineName?: boolean | undefined; pipelineArchived?: boolean | undefined; members: readonly Member[]; canEdit: boolean; canDelete: boolean; columns: number; selected: boolean; selectDisabled: boolean; onSelect: (checked: boolean) => void; onOpen: () => void }) {
   const t = useTranslations('deals');
   const { locale } = useLocaleSetting();
   // A move into a lost stage asks for an optional reason first.
@@ -96,6 +103,11 @@ function DealRow({ deal, hygiene, stages, members, canEdit, canDelete, columns, 
               </Badge>
             </>
           )}
+          {showPipelineName && deal.pipelineName && (
+            <p className="text-xs text-muted-foreground" data-testid="deal-row-pipeline">
+              {deal.pipelineName}
+            </p>
+          )}
           {deal.lostReason && <p className="text-xs text-muted-foreground">{t('lostReason', { reason: deal.lostReason })}</p>}
         </TableCell>
         <TableCell className="text-sm">
@@ -107,7 +119,7 @@ function DealRow({ deal, hygiene, stages, members, canEdit, canDelete, columns, 
           <DealPartyDuplicate deal={deal} canEdit={canEdit} />
         </TableCell>
         <TableCell className="text-sm">
-          {canEdit ? (
+          {canEdit && !pipelineArchived ? (
             <NativeSelect size="sm" aria-label={t('stageOf', { title: deal.title })} value={deal.stageId} disabled={move.isPending} onChange={(e) => pick(e.target.value)}>
               {stages.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -266,7 +278,36 @@ export function DealsPage() {
     setView(next === 'analytics' ? 'analytics' : lastOverviewView);
   };
   const nextCount = useNextStepCount();
-  const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: {} }));
+  const pipelinesQuery = useQuery(orpc.crm.pipeline.list.queryOptions({ input: {} }));
+  const pipelines = normalizePipelines(pipelinesQuery.data);
+  const activePipelines = activePipelinesOf(pipelines);
+  const activePipelineIds = useMemo(() => new Set(activePipelines.map((p) => p.id)), [activePipelines]);
+  const hasMultiplePipelines = activePipelines.length >= 2;
+  const defaultPipeline = defaultPipelineOf(activePipelines);
+  const [pickedPipelineId, setPickedPipelineId] = useState<string | 'all' | null>(null);
+  const validPickedPipelineId =
+    pickedPipelineId && pickedPipelineId !== 'all' && activePipelines.some((p) => p.id === pickedPipelineId)
+      ? pickedPipelineId
+      : null;
+  const boardPipelineId = hasMultiplePipelines ? (validPickedPipelineId ?? defaultPipeline?.id) : undefined;
+  const listOrAnalyticsPipelineId = hasMultiplePipelines ? (validPickedPipelineId ?? undefined) : undefined;
+  const activePipelineForDialogs = view === 'board' ? boardPipelineId : (listOrAnalyticsPipelineId ?? defaultPipeline?.id);
+  const stagesQueryInput =
+    view === 'board' && boardPipelineId
+      ? { pipelineId: boardPipelineId }
+      : listOrAnalyticsPipelineId
+        ? { pipelineId: listOrAnalyticsPipelineId }
+        : {};
+  const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: stagesQueryInput }));
+  // When the Deals list is filtered to a single pipeline in a multi-pipeline org, load all pipelines' stages
+  // for DealBulkBar so users can bulk-move deals across active pipelines without clearing the filter (#12026).
+  const needsAllStagesForBulk =
+    canEdit &&
+    ((view === 'list' && hasMultiplePipelines && Boolean(listOrAnalyticsPipelineId)) || view === 'renewals');
+  const allStages = useQuery({
+    ...orpc.crm.pipeline.stages.queryOptions({ input: {} }),
+    enabled: needsAllStagesForBulk,
+  });
   // The first member to open the screen in an org with no pipeline gets the default stages.
   const setup = useMutation(
     orpc.crm.pipeline.setup.mutationOptions({
@@ -280,7 +321,7 @@ export function DealsPage() {
     }),
   );
   const { mutate: setupStages } = setup;
-  const needsSetup = canEdit && stages.data?.length === 0;
+  const needsSetup = canEdit && !boardPipelineId && !listOrAnalyticsPipelineId && stages.data?.length === 0;
   const pipelineReady = (!needsSetup || setup.isError) && !setup.isPending;
   useEffect(() => {
     if (needsSetup) setupStages({});
@@ -315,6 +356,7 @@ export function DealsPage() {
     appliedViewRef.current = null;
     setBar(EMPTY_DEAL_FILTER);
     setSort(null);
+    setPickedPipelineId(null);
     setSelectedIds(new Set());
     setViewSelection({ key: scopeKey, id: readInitialView() });
     // Re-initialize view selection when switching org.
@@ -372,7 +414,7 @@ export function DealsPage() {
   const searchTerm = useDebounced(bar.search.trim(), SEARCH_PAUSE_MS);
   const applied: FilterAst = dealFilterToAst({ ...bar, search: searchTerm });
   const viewed = applied.all.length > 0 || sort !== null;
-  const selectionResetKey = `${slug}|${view}|${JSON.stringify(applied)}|${JSON.stringify(sort)}`;
+  const selectionResetKey = `${slug}|${view}|${pickedPipelineId ?? ''}|${JSON.stringify(applied)}|${JSON.stringify(sort)}`;
   const prevSelectionResetRef = useRef(selectionResetKey);
   useEffect(() => {
     if (prevSelectionResetRef.current === selectionResetKey) return;
@@ -383,11 +425,23 @@ export function DealsPage() {
     setBar(astToDealFilter(next));
     setSort(nextSort);
   };
+  const dealCustomFieldsQuery = useQuery({
+    ...orpc.crm.crmCustomFields.list.queryOptions({ input: { entityType: 'deal' } }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const dealCustomFields = Array.isArray(dealCustomFieldsQuery.data) ? dealCustomFieldsQuery.data : [];
   const deals = useInfiniteQuery({
     ...orpc.crm.deals.list.infiniteOptions({
       // With a filter or a sort the list pages by the last deal and its sort value; without, the newest-first cursor of before.
-      input: (cursor: DealCursor | undefined) =>
-        viewed ? { filters: applied, ...(sort ? { sort } : {}), ...(cursor ? { after: { id: cursor.id, value: cursor.value ?? null } } : {}) } : cursor ? { cursor } : {},
+      input: (cursor: DealCursor | undefined) => {
+        const scope = listOrAnalyticsPipelineId ? { pipelineId: listOrAnalyticsPipelineId } : {};
+        return viewed
+          ? { ...scope, filters: applied, ...(sort ? { sort } : {}), ...(cursor ? { after: { id: cursor.id, value: cursor.value ?? null } } : {}) }
+          : cursor
+            ? { ...scope, cursor }
+            : scope;
+      },
       initialPageParam: undefined as DealCursor | undefined,
       getNextPageParam: (page) => page.next ?? undefined,
       placeholderData: keepPreviousData,
@@ -404,7 +458,8 @@ export function DealsPage() {
   });
   const hygieneByParty = useMemo(() => indexHygieneBatch(hygieneBatch.data), [hygieneBatch.data]);
   // An org with no deal sees one action, the empty state's: the header's "Thêm deal" waits until there is a deal (#3647). The board's answer is the one DealBoard reads.
-  const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: pipelineReady && (view === 'board' || stagesOpen) });
+  const plainBoardInput = boardPipelineId ? { pipelineId: boardPipelineId } : {};
+  const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: plainBoardInput }), enabled: pipelineReady && (view === 'board' || stagesOpen) });
   const dealCountsByStage = useMemo(() => {
     if (!plainBoard.data) return undefined;
     const counts = new Map<string, number>();
@@ -418,14 +473,15 @@ export function DealsPage() {
     view === 'board'
       ? !filtered && !plainBoard.error && (!pipelineReady || isEmptyBoard(plainBoard.data))
       : view === 'list' && !filtered && !deals.isPending && !stages.isPending && !deals.error && !stages.error && rows.length === 0;
+  const isAllPipelinesScope = hasMultiplePipelines && !listOrAnalyticsPipelineId;
   const openStatusKpi = (status: 'open' | 'won' | 'lost', ownerUserId?: string | null) => {
     setBar({ ...EMPTY_DEAL_FILTER, status, owner: ownerUserId ?? '' });
     setSort(null);
     appliedViewRef.current = null;
     handleActiveViewChange(null);
     setViewClear((n) => n + 1);
-    // Board closed columns only cover the last 30 days, so won/lost KPI drill-downs open the full list view.
-    setView(status === 'open' && wideScreen() ? 'board' : 'list');
+    // Board closed columns only cover the last 30 days and board always scopes to one pipeline, so won/lost or All-pipelines drill-downs open list view.
+    setView(status === 'open' && wideScreen() && !isAllPipelinesScope ? 'board' : 'list');
   };
   const openOverdueKpi = (ownerUserId?: string | null) => {
     setBar({ ...EMPTY_DEAL_FILTER, close: 'overdue', owner: ownerUserId ?? '' });
@@ -433,7 +489,7 @@ export function DealsPage() {
     appliedViewRef.current = null;
     handleActiveViewChange(null);
     setViewClear((n) => n + 1);
-    setView(wideScreen() ? 'board' : 'list');
+    setView(wideScreen() && !isAllPipelinesScope ? 'board' : 'list');
   };
   const selectedDeals = useMemo(() => rows.filter((d) => selectedIds.has(d.id)).slice(0, DEAL_BULK_MAX), [rows, selectedIds]);
   const selectedIdSet = useMemo(() => new Set(selectedDeals.map((d) => d.id)), [selectedDeals]);
@@ -463,6 +519,7 @@ export function DealsPage() {
   );
   const head = [selectAllHeader, t('columns.title'), t('columns.party'), t('columns.stage'), t('columns.amount'), t('columns.expectedClose'), t('columns.owner'), ...(canEdit ? [''] : [])];
   const stageList = stages.data ?? [];
+  const bulkStageList = needsAllStagesForBulk ? (allStages.data ?? stageList) : stageList;
 
   return (
     <div
@@ -492,15 +549,54 @@ export function DealsPage() {
               <TabsList className="scroll-fade-x max-w-full justify-start overflow-x-auto" aria-label={t('view.label')}>
                 <TabsTrigger value="board">{t('view.board')}</TabsTrigger>
                 <TabsTrigger value="list">{t('view.list')}</TabsTrigger>
+                <TabsTrigger value="hot_leads" data-testid="hot-leads-tab">
+                  {t('view.hotLeads')}
+                </TabsTrigger>
                 <TabsTrigger value="next" data-testid="next-steps-tab">
                   {nextCount > 0 ? t('view.nextCount', { count: String(nextCount) }) : t('view.next')}
+                </TabsTrigger>
+                <TabsTrigger value="renewals" data-testid="renewals-tab">
+                  {t('view.renewals')}
+                </TabsTrigger>
+                <TabsTrigger value="promos" data-testid="promos-tab">
+                  {t('view.promos')}
+                </TabsTrigger>
+                <TabsTrigger value="referrals" data-testid="referrals-tab">
+                  {t('view.referrals')}
+                </TabsTrigger>
+                <TabsTrigger value="packs" data-testid="packs-tab">
+                  {t('view.packs')}
+                </TabsTrigger>
+                <TabsTrigger value="pricing" data-testid="pricing-tab">
+                  {t('view.pricing')}
                 </TabsTrigger>
               </TabsList>
             </Tabs>
           )}
+          {hasMultiplePipelines && view !== 'hot_leads' && view !== 'next' && view !== 'renewals' && view !== 'promos' && view !== 'referrals' && view !== 'packs' && view !== 'pricing' && (
+            <NativeSelect
+              size="sm"
+              aria-label={t('pipeline.switcherLabel')}
+              data-testid="deals-pipeline-switcher"
+              className={`w-auto min-w-40 ${PHONE_TARGET}`}
+              value={view === 'board' ? (boardPipelineId ?? '') : (listOrAnalyticsPipelineId ?? 'all')}
+              onChange={(e) => {
+                const next = e.target.value;
+                setPickedPipelineId(next === 'all' ? 'all' : next);
+                if (bar.stage) setBar((prev) => ({ ...prev, stage: '' }));
+              }}
+            >
+              {view !== 'board' && <option value="all">{t('pipeline.allPipelines')}</option>}
+              {activePipelines.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </NativeSelect>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {canManage && !noDeals && (view === 'board' || view === 'list') && (
+          {canManage && (!noDeals || hasMultiplePipelines) && (view === 'board' || view === 'list') && (
             <Button
               type="button"
               variant="outline"
@@ -530,12 +626,31 @@ export function DealsPage() {
           )}
         </div>
       </header>
-      {view === 'next' ? (
+      {view === 'hot_leads' ? (
+        <HotLeadsQueue slug={slug} canEdit={canEdit} canManage={canManage} />
+      ) : view === 'next' ? (
         <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
+      ) : view === 'renewals' ? (
+        <DealRenewalsTab
+          slug={slug}
+          canEdit={canEdit}
+          pipelines={activePipelines}
+          allStages={allStages.data ?? stageList}
+        />
+      ) : view === 'promos' ? (
+        <PromoCodesTab canEdit={canEdit} baseCurrency={baseCurrency} />
+      ) : view === 'referrals' ? (
+        <ReferralProgramPanel canManage={canManage} canEdit={canEdit} />
+      ) : view === 'packs' ? (
+        <ServicePacksTab slug={slug} canEdit={canEdit} canManage={canManage} baseCurrency={baseCurrency} />
+      ) : view === 'pricing' ? (
+        <PriceListsBundlesTab canManage={canManage} baseCurrency={baseCurrency} />
       ) : view === 'analytics' ? (
         <DealsAnalyticsTab
           key={slug}
           members={members}
+          pipelineId={listOrAnalyticsPipelineId ?? null}
+          pipelines={activePipelines}
           canUseInsights={canEdit}
           onOpenDeal={(dealId) => openDealDetail(dealId)}
           onOpenStatus={openStatusKpi}
@@ -549,12 +664,13 @@ export function DealsPage() {
               setBar={setBar}
               sort={sort}
               setSort={setSort}
-              stages={stageList}
+              stages={listOrAnalyticsPipelineId ? stageList : activeStagesOf(stageList, activePipelines)}
               members={members}
               view={view === 'board' ? 'board' : 'list'}
               cardFields={displayPrefs.cardFields}
               onToggleCardField={displayPrefsActions.toggleCardField}
               onResetCardFields={displayPrefsActions.resetCardFields}
+              customFields={dealCustomFields}
               onClearAll={() => {
                 setBar(EMPTY_DEAL_FILTER);
                 setSort(null);
@@ -583,6 +699,7 @@ export function DealsPage() {
           {view === 'board' ? (
             <DealBoard
               enabled={pipelineReady}
+              pipelineId={boardPipelineId}
               members={members}
               canEdit={canEdit}
               sort={sort}
@@ -594,6 +711,9 @@ export function DealsPage() {
               onOpen={(deal) => openDealDetail(deal.id)}
               filters={applied.all.length > 0 ? applied : undefined}
               onShowAll={(kind) => {
+                if (hasMultiplePipelines && boardPipelineId && !validPickedPipelineId) {
+                  setPickedPipelineId(boardPipelineId);
+                }
                 setBar(showAllClosed(kind));
                 setSort(null);
                 appliedViewRef.current = null;
@@ -625,9 +745,11 @@ export function DealsPage() {
                 selectedDeals={selectedDeals}
                 cappedAtMax={cappedAtMax}
                 canEdit={canEdit}
-                stages={stageList}
+                stages={bulkStageList}
+                pipelines={activePipelines}
                 members={members}
                 orgSlug={slug}
+                hasCustomFields={!dealCustomFieldsQuery.isSuccess || dealCustomFields.length > 0}
                 onClearSelection={() => setSelectedIds(new Set())}
               />
               <DataTable head={head} numeric={[4]} stacked>
@@ -638,7 +760,9 @@ export function DealsPage() {
                       key={d.id}
                       deal={d}
                       hygiene={hygieneByParty.get(d.partyId) ?? null}
-                      stages={stageList}
+                      stages={stagesForPipeline(stageList, d.pipelineId)}
+                      showPipelineName={(hasMultiplePipelines && !listOrAnalyticsPipelineId) || Boolean(d.pipelineId && activePipelineIds.size > 0 && !activePipelineIds.has(d.pipelineId))}
+                      pipelineArchived={Boolean(d.pipelineId && activePipelineIds.size > 0 && !activePipelineIds.has(d.pipelineId))}
                       members={members}
                       canEdit={canEdit}
                       canDelete={d.canDelete}
@@ -667,16 +791,26 @@ export function DealsPage() {
         onOpenChange={(open) => setCreateDialog(open ? createDialog : { open: false })}
         members={members}
         stages={stages.data}
+        pipelines={activePipelines}
+        initialPipelineId={activePipelineForDialogs ?? null}
         initialStageId={createDialog.initialStageId ?? null}
         baseCurrency={baseCurrency}
       />
-      <DealImportDialog open={importOpen} onOpenChange={setImportOpen} stages={stageList} baseCurrency={baseCurrency} />
+      <DealImportDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        stages={stageList}
+        pipelines={activePipelines}
+        pipelineId={activePipelineForDialogs ?? null}
+        baseCurrency={baseCurrency}
+      />
       {canManage && (
         <PipelineStagesDialog
           open={stagesOpen}
           onOpenChange={setStagesOpen}
           slug={slug}
           dealCountsByStage={dealCountsByStage}
+          initialPipelineId={activePipelineForDialogs ?? null}
         />
       )}
     </div>

@@ -211,7 +211,8 @@ export function InstallmentScheduleCard({
   }, [seriesQuery.data, entityId]);
 
   const normalizedInitialTotal = normalizePositiveWholeVnd(initialTotalAmount);
-  const linkedQuoteTotal = normalizePositiveWholeVnd(linkedQuoteQuery.data?.total);
+  const linkedQuoteIsVnd = linkedQuoteQuery.data?.currency?.trim().toUpperCase() === 'VND';
+  const linkedQuoteTotal = linkedQuoteIsVnd ? normalizePositiveWholeVnd(linkedQuoteQuery.data?.total) : null;
   const suggestedTotal = normalizedInitialTotal ?? linkedQuoteTotal;
   const validInitialPreset = isSignInstallmentPreset(initialPreset) ? initialPreset : null;
 

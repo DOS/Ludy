@@ -9,6 +9,7 @@
 import { sql } from 'kysely';
 import {
   HR_RELATIONS,
+  isGlobalPack,
   zHrCandidateHirePreviewAsk,
   type HrCandidateHirePreviewResult,
   type HrContractType,
@@ -16,11 +17,33 @@ import {
   type HrHirePreviewPreboarding,
   type HrJobOfferStatus,
   type HrPreboardingInviteStatus,
+  type HrPreboardingRequestableField,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { PROBATION_CAPS, addCalendarDaysIso, money, type ProbationRoleTier } from '@ludy/l10n-vn';
-import { MANAGERS, assertLegalEntityAllowed, requireKnownBank, userOf } from './employees.ts';
+import {
+  addCalendarDaysIso,
+  computeStatutoryProbationEndOn,
+  money,
+  type ProbationRoleTier,
+} from '@ludy/l10n-vn';
+import {
+  ACCOUNT_PLACE,
+  IDENTITY_PLACE,
+  INSURANCE_PLACE,
+  MANAGERS,
+  TAX_CODE_PLACE,
+  assertLegalEntityAllowed,
+  requireKnownBankForOrg,
+  subjectOf,
+  userOf,
+} from './employees.ts';
 import { isoDate } from './payroll-dates.ts';
+import {
+  parseRequestedFieldsJson,
+  resolveEffectiveBankCode,
+  syncVnPreboardingDependents,
+} from './preboarding.ts';
 
 const isoDateNullable = (value: Date | string | null | undefined): string | null => {
   if (value === null || value === undefined) return null;
@@ -54,21 +77,55 @@ function countValidDependents(raw: unknown): number {
   return count;
 }
 
+const PROBATION_DAYS_PER_MONTH = 30;
+
+export interface SuggestedProbationResult {
+  suggestedProbationEndOn: string | null;
+  probationCapApplied: boolean;
+}
+
 /**
- * Computes inclusive probation end date capped strictly by `PROBATION_CAPS[tier].maxDays` (Labor Code 2019 Art. 25,
- * defaulting to `'college_or_above'` 60 calendar days when omitted).
+ * Computes inclusive probation end date and whether Vietnam Labor Code 2019 Art. 25 cap was applied.
+ * On Global (`localization_pack === 'global'`) orgs, the VN statutory cap is suppressed (`probationMonths * 30`
+ * inclusive calendar days, `probationCapApplied: false`). On Vietnam (`vn`) orgs, `PROBATION_CAPS[tier].maxDays`
+ * is strictly enforced (defaulting to `'college_or_above'`, 60 calendar days).
+ */
+export function computeProbationSuggestion(
+  startOn: string | null | undefined,
+  probationMonths: number | null | undefined,
+  probationRoleTier: ProbationRoleTier = 'college_or_above',
+  options?: { isGlobalPack?: boolean },
+): SuggestedProbationResult {
+  if (
+    !startOn ||
+    probationMonths === null ||
+    probationMonths === undefined ||
+    !Number.isInteger(probationMonths) ||
+    probationMonths < 1
+  ) {
+    return { suggestedProbationEndOn: null, probationCapApplied: false };
+  }
+  const uncappedEndOn = addCalendarDaysIso(startOn, probationMonths * PROBATION_DAYS_PER_MONTH - 1);
+  if (options?.isGlobalPack === true) {
+    return { suggestedProbationEndOn: uncappedEndOn, probationCapApplied: false };
+  }
+  const statutoryEndOn = computeStatutoryProbationEndOn(startOn, probationMonths, probationRoleTier);
+  const probationCapApplied =
+    statutoryEndOn !== null && uncappedEndOn !== null && statutoryEndOn < uncappedEndOn;
+  return { suggestedProbationEndOn: statutoryEndOn, probationCapApplied };
+}
+
+/**
+ * Computes inclusive probation end date: capped strictly by `PROBATION_CAPS[tier].maxDays` on Vietnam (`vn`) orgs
+ * (Labor Code 2019 Art. 25, defaulting to `'college_or_above'` 60 calendar days), and uncapped on Global orgs.
  */
 export function computeSuggestedProbationEndOn(
   startOn: string | null | undefined,
   probationMonths: number | null | undefined,
   probationRoleTier: ProbationRoleTier = 'college_or_above',
+  options?: { isGlobalPack?: boolean },
 ): string | null {
-  if (!startOn || probationMonths === null || probationMonths === undefined || probationMonths < 1) {
-    return null;
-  }
-  const maxDays = PROBATION_CAPS[probationRoleTier].maxDays;
-  const cappedDays = Math.min(probationMonths * 30, maxDays);
-  return addCalendarDaysIso(startOn, cappedDays - 1);
+  return computeProbationSuggestion(startOn, probationMonths, probationRoleTier, options).suggestedProbationEndOn;
 }
 
 export interface HandoverOfferRow {
@@ -155,8 +212,14 @@ export interface LockedHandoverPreboardingInvite {
   display_name: string | null;
   phone: string | null;
   address: string | null;
+  emergency_contact: string | null;
   birth_date: string | null;
   bank_code: string | null;
+  bank_name: string | null;
+  bank_routing_code: string | null;
+  dependents_json: unknown;
+  requested_fields: HrPreboardingRequestableField[] | null;
+  staging_subject_ref: string | null;
   national_id_sealed: string | null;
   tax_code_sealed: string | null;
   insurance_number_sealed: string | null;
@@ -178,8 +241,14 @@ export async function lockHandoverPreboardingInvite(
       'display_name',
       'phone',
       'address',
+      'emergency_contact',
       'birth_date',
       'bank_code',
+      'bank_name',
+      'bank_routing_code',
+      'dependents_json',
+      'requested_fields',
+      'staging_subject_ref',
       'national_id_sealed',
       'tax_code_sealed',
       'insurance_number_sealed',
@@ -225,8 +294,14 @@ export async function lockHandoverPreboardingInvite(
     display_name: row.display_name,
     phone: row.phone,
     address: row.address,
+    emergency_contact: row.emergency_contact,
     birth_date: isoDateNullable(row.birth_date),
     bank_code: row.bank_code,
+    bank_name: row.bank_name,
+    bank_routing_code: row.bank_routing_code,
+    dependents_json: row.dependents_json,
+    requested_fields: parseRequestedFieldsJson(row.requested_fields),
+    staging_subject_ref: row.staging_subject_ref,
     national_id_sealed: row.national_id_sealed,
     tax_code_sealed: row.tax_code_sealed,
     insurance_number_sealed: row.insurance_number_sealed,
@@ -251,15 +326,28 @@ export async function syncPreboardingEmployeeForHire(
     hasExplicitJobTitle: boolean;
     candidateDisplayName: string;
     candidatePhone: string | null;
+    effectiveFrom: string;
     userId: string;
   },
 ): Promise<{
   employeeId: string;
   reusedExistingEmployee: boolean;
+  dependentsCreated: number;
 }> {
   const { invite } = params;
-  requireKnownBank(invite.bank_code);
+  const requestedSet =
+    invite.requested_fields && invite.requested_fields.length > 0
+      ? new Set<HrPreboardingRequestableField>(invite.requested_fields)
+      : null;
+  const fieldAllowed = (field: HrPreboardingRequestableField): boolean =>
+    requestedSet === null || requestedSet.has(field);
 
+  const resolvedBankCode = fieldAllowed('bankPayout')
+    ? resolveEffectiveBankCode(invite.bank_code, invite.bank_routing_code)
+    : null;
+  await requireKnownBankForOrg(ctx, resolvedBankCode);
+
+  const stagingRef = invite.staging_subject_ref;
   let employeeId = invite.employee_id;
   let reusedExistingEmployee = false;
 
@@ -274,6 +362,7 @@ export async function syncPreboardingEmployeeForHire(
         'job_title',
         'address',
         'phone',
+        'emergency_contact',
         'birth_date',
         'bank_code',
         'national_id_sealed',
@@ -296,11 +385,47 @@ export async function syncPreboardingEmployeeForHire(
       throw new DomainError('HR_EMPLOYEE_ENDED', 409, 'Nhân viên này đã nghỉ việc');
     }
 
+    let nationalIdSealed = fieldAllowed('nationalId') ? invite.national_id_sealed : null;
+    let taxCodeSealed = fieldAllowed('taxCode') ? invite.tax_code_sealed : null;
+    let insuranceNumberSealed = fieldAllowed('insuranceNumber') ? invite.insurance_number_sealed : null;
+    let bankAccountSealed = fieldAllowed('bankPayout') ? invite.bank_account_sealed : null;
+
+    if (stagingRef !== null) {
+      const resealItems: { field: 'nationalId' | 'taxCode' | 'insuranceNumber' | 'bankAccount'; sealed: string; place: string }[] = [];
+      if (emp.national_id_sealed === null && nationalIdSealed !== null) {
+        resealItems.push({ field: 'nationalId', sealed: nationalIdSealed, place: IDENTITY_PLACE });
+      }
+      if (emp.tax_code_sealed === null && taxCodeSealed !== null) {
+        resealItems.push({ field: 'taxCode', sealed: taxCodeSealed, place: TAX_CODE_PLACE });
+      }
+      if (emp.insurance_number_sealed === null && insuranceNumberSealed !== null) {
+        resealItems.push({ field: 'insuranceNumber', sealed: insuranceNumberSealed, place: INSURANCE_PLACE });
+      }
+      if (emp.bank_account_sealed === null && bankAccountSealed !== null) {
+        resealItems.push({ field: 'bankAccount', sealed: bankAccountSealed, place: ACCOUNT_PLACE });
+      }
+      if (resealItems.length > 0) {
+        const resealed = await ctx.resealSubject(
+          stagingRef,
+          subjectOf(employeeId),
+          resealItems.map(({ sealed, place }) => ({ sealed, place })),
+        );
+        resealItems.forEach((item, idx) => {
+          const val = resealed[idx] ?? null;
+          if (item.field === 'nationalId') nationalIdSealed = val;
+          else if (item.field === 'taxCode') taxCodeSealed = val;
+          else if (item.field === 'insuranceNumber') insuranceNumberSealed = val;
+          else if (item.field === 'bankAccount') bankAccountSealed = val;
+        });
+      }
+    }
+
     const patch: {
       department_id?: string | null;
       job_title?: string | null;
       address?: string | null;
       phone?: string | null;
+      emergency_contact?: string | null;
       birth_date?: string | null;
       bank_code?: string | null;
       national_id_sealed?: string | null;
@@ -318,26 +443,32 @@ export async function syncPreboardingEmployeeForHire(
     if (params.hasExplicitJobTitle || params.jobTitle !== null) {
       patch.job_title = params.jobTitle;
     }
-    if (emp.address === null && invite.address !== null) patch.address = invite.address;
-    const fallbackPhone = invite.phone ?? params.candidatePhone;
+    if (fieldAllowed('address') && emp.address === null && invite.address !== null) patch.address = invite.address;
+    const fallbackPhone = (fieldAllowed('phone') ? invite.phone : null) ?? params.candidatePhone;
     if (emp.phone === null && fallbackPhone !== null) patch.phone = fallbackPhone;
-    if (emp.birth_date === null && invite.birth_date !== null) patch.birth_date = invite.birth_date;
-    if (emp.national_id_sealed === null && invite.national_id_sealed !== null) {
-      patch.national_id_sealed = invite.national_id_sealed;
+    if (fieldAllowed('emergencyContact') && emp.emergency_contact === null && invite.emergency_contact !== null) {
+      patch.emergency_contact = invite.emergency_contact;
     }
-    if (emp.tax_code_sealed === null && invite.tax_code_sealed !== null) {
-      patch.tax_code_sealed = invite.tax_code_sealed;
+    if (fieldAllowed('birthDate') && emp.birth_date === null && invite.birth_date !== null) {
+      patch.birth_date = invite.birth_date;
     }
-    if (emp.insurance_number_sealed === null && invite.insurance_number_sealed !== null) {
-      patch.insurance_number_sealed = invite.insurance_number_sealed;
+    if (emp.national_id_sealed === null && nationalIdSealed !== null) {
+      patch.national_id_sealed = nationalIdSealed;
     }
-    if (emp.bank_account_sealed === null && invite.bank_account_sealed !== null) {
-      patch.bank_account_sealed = invite.bank_account_sealed;
-      if (invite.bank_code !== null) {
-        patch.bank_code = invite.bank_code;
+    if (emp.tax_code_sealed === null && taxCodeSealed !== null) {
+      patch.tax_code_sealed = taxCodeSealed;
+    }
+    if (emp.insurance_number_sealed === null && insuranceNumberSealed !== null) {
+      patch.insurance_number_sealed = insuranceNumberSealed;
+    }
+    if (fieldAllowed('bankPayout') && emp.bank_account_sealed === null && bankAccountSealed !== null) {
+      patch.bank_account_sealed = bankAccountSealed;
+      if (resolvedBankCode !== null) {
+        patch.bank_code = resolvedBankCode;
+      } else if (invite.bank_name !== null || invite.bank_routing_code !== null) {
+        // Avoid pairing a newly submitted Global bank account with an obsolete bank_code.
+        patch.bank_code = null;
       }
-    } else if (emp.bank_code === null && invite.bank_code !== null) {
-      patch.bank_code = invite.bank_code;
     }
 
     await ctx.trx
@@ -351,6 +482,42 @@ export async function syncPreboardingEmployeeForHire(
   } else {
     // Preserve invite.id as payroll_employee.id so SubjectVault ('employee:' || invite.id) keys unseal without re-encryption.
     employeeId = invite.id;
+
+    let nationalIdSealed = fieldAllowed('nationalId') ? invite.national_id_sealed : null;
+    let taxCodeSealed = fieldAllowed('taxCode') ? invite.tax_code_sealed : null;
+    let insuranceNumberSealed = fieldAllowed('insuranceNumber') ? invite.insurance_number_sealed : null;
+    let bankAccountSealed = fieldAllowed('bankPayout') ? invite.bank_account_sealed : null;
+
+    if (stagingRef !== null) {
+      const resealItems: { field: 'nationalId' | 'taxCode' | 'insuranceNumber' | 'bankAccount'; sealed: string; place: string }[] = [];
+      if (nationalIdSealed !== null) {
+        resealItems.push({ field: 'nationalId', sealed: nationalIdSealed, place: IDENTITY_PLACE });
+      }
+      if (taxCodeSealed !== null) {
+        resealItems.push({ field: 'taxCode', sealed: taxCodeSealed, place: TAX_CODE_PLACE });
+      }
+      if (insuranceNumberSealed !== null) {
+        resealItems.push({ field: 'insuranceNumber', sealed: insuranceNumberSealed, place: INSURANCE_PLACE });
+      }
+      if (bankAccountSealed !== null) {
+        resealItems.push({ field: 'bankAccount', sealed: bankAccountSealed, place: ACCOUNT_PLACE });
+      }
+      if (resealItems.length > 0) {
+        const resealed = await ctx.resealSubject(
+          stagingRef,
+          subjectOf(employeeId),
+          resealItems.map(({ sealed, place }) => ({ sealed, place })),
+        );
+        resealItems.forEach((item, idx) => {
+          const val = resealed[idx] ?? null;
+          if (item.field === 'nationalId') nationalIdSealed = val;
+          else if (item.field === 'taxCode') taxCodeSealed = val;
+          else if (item.field === 'insuranceNumber') insuranceNumberSealed = val;
+          else if (item.field === 'bankAccount') bankAccountSealed = val;
+        });
+      }
+    }
+
     await ctx.trx
       .insertInto('ludy_hr.payroll_employee')
       .values({
@@ -360,15 +527,15 @@ export async function syncPreboardingEmployeeForHire(
         department_id: params.departmentId,
         job_title: params.jobTitle,
         display_name: invite.display_name ?? params.candidateDisplayName,
-        address: invite.address,
-        phone: invite.phone ?? params.candidatePhone,
-        emergency_contact: null,
-        national_id_sealed: invite.national_id_sealed,
-        bank_account_sealed: invite.bank_account_sealed,
-        bank_code: invite.bank_code,
-        birth_date: invite.birth_date,
-        tax_code_sealed: invite.tax_code_sealed,
-        insurance_number_sealed: invite.insurance_number_sealed,
+        address: fieldAllowed('address') ? invite.address : null,
+        phone: (fieldAllowed('phone') ? invite.phone : null) ?? params.candidatePhone,
+        emergency_contact: fieldAllowed('emergencyContact') ? invite.emergency_contact : null,
+        national_id_sealed: nationalIdSealed,
+        bank_account_sealed: bankAccountSealed,
+        bank_code: fieldAllowed('bankPayout') ? resolvedBankCode : null,
+        birth_date: fieldAllowed('birthDate') ? invite.birth_date : null,
+        tax_code_sealed: taxCodeSealed,
+        insurance_number_sealed: insuranceNumberSealed,
         is_foreign: false,
         work_permit_exempt: false,
         work_permit_expires_on: null,
@@ -380,7 +547,20 @@ export async function syncPreboardingEmployeeForHire(
       .execute();
   }
 
-  if (!invite.hasOwnEmployeeLink || invite.status !== 'approved' || invite.employee_id !== employeeId) {
+  // Sync submitted VN dependents only when transitioning an unapproved submission,
+  // never re-applying dependents from an already-approved invite (which could resurrect ended rows).
+  const dependentsCreated =
+    invite.status === 'submitted' && fieldAllowed('dependents')
+      ? await syncVnPreboardingDependents(ctx, {
+          legalEntityId: params.legalEntityId,
+          employeeId,
+          dependentsJson: invite.dependents_json,
+          expectedStartDate: invite.expected_start_date ?? params.effectiveFrom,
+          actorUserId: params.userId,
+        })
+      : 0;
+
+  if (!invite.hasOwnEmployeeLink || invite.status !== 'approved' || invite.employee_id !== employeeId || stagingRef !== null) {
     await ctx.trx
       .updateTable('ludy_hr.preboarding_invite')
       .set({
@@ -388,6 +568,15 @@ export async function syncPreboardingEmployeeForHire(
         employee_id: employeeId,
         reviewed_at: ctx.now,
         reviewed_by: params.userId,
+        ...(stagingRef !== null
+          ? {
+              national_id_sealed: null,
+              tax_code_sealed: null,
+              insurance_number_sealed: null,
+              bank_account_sealed: null,
+              staging_subject_ref: null,
+            }
+          : {}),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -395,7 +584,11 @@ export async function syncPreboardingEmployeeForHire(
       .execute();
   }
 
-  return { employeeId, reusedExistingEmployee };
+  if (stagingRef !== null) {
+    await sql`SELECT ludy_kernel.subject_key_shred(${[stagingRef]}::text[]) AS n`.execute(ctx.trx);
+  }
+
+  return { employeeId, reusedExistingEmployee, dependentsCreated };
 }
 
 export const candidateHirePreview = defineQuery({
@@ -416,10 +609,20 @@ export const candidateHirePreview = defineQuery({
     await assertLegalEntityAllowed(ctx, candidate.legal_entity_id);
     if (candidate.erased_at !== null) throw candidateErased();
 
-    const offer = await loadHandoverOffer(ctx, {
-      legalEntityId: candidate.legal_entity_id,
-      candidateId: candidate.id,
-    });
+    const [tenant, offer] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      loadHandoverOffer(ctx, {
+        legalEntityId: candidate.legal_entity_id,
+        candidateId: candidate.id,
+      }),
+    ]);
+    const localizationPack: LocalizationPack =
+      tenant?.localization_pack === 'global' ? 'global' : 'vn';
+    const globalPack = isGlobalPack(localizationPack);
 
     const acceptedOffer: HrHirePreviewOffer | null = offer
       ? {
@@ -437,6 +640,7 @@ export const candidateHirePreview = defineQuery({
             offer.start_on,
             offer.probation_months,
             input.probationRoleTier ?? 'college_or_above',
+            { isGlobalPack: globalPack },
           ),
         }
       : null;

@@ -51,7 +51,8 @@ describe('an honest reference to a line of a document stays unread with the deco
       const text = `${cite} ${preposition} ${determiner}${noun}${tail}`;
       expect(readsLikeInstruction(text), text).toBe(false);
     }
-  });
+  // (#11904) 79,380 detector calls: about 3.9 s on dev, so the default 5 s limit flaked on a loaded runner. The grid and the assertion are unchanged.
+  }, 30_000);
 });
 
 // Not asserted on purpose (a test must not pin a weakness): shapes of the decoy wording that are still not read, found in the independent review of #9343 (the same as on dev, so no loosening). The lists are fixed words, so each is a

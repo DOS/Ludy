@@ -12,6 +12,7 @@ import { inventsLink } from './link-guard.ts';
 import { checkCatchUp, CatchUpError } from './meeting-catch-up.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 const CHAT_RECAP_LINES_MAX = 6;
 const CHAT_RECAP_SHORT_LINES_MAX = 3;
@@ -37,8 +38,7 @@ export class ChatRecapError extends Error {
 }
 
 const fold = (text: string): string =>
-  text
-    .normalize('NFD')
+  safeNormalize(text, 'NFD')
     .replace(/\p{M}/gu, '')
     .replace(/đ/gu, 'd')
     .replace(/Đ/gu, 'D')
@@ -64,9 +64,9 @@ const LOOK_ALIKE = /[\u0250-\u02AF\u1D00-\u1DBF]/u;
  * either); a line that fails falls back to the code-built list.
  */
 export function namesGrounded(text: string, citedText: string): boolean {
-  const cited = new Set(citedText.normalize('NFKC').split(WORD_SPLIT).flatMap((w) => w.split(NAME_GLUE)).map((w) => fold(w)).filter((w) => w !== ''));
+  const cited = new Set(safeNormalize(citedText, 'NFKC').split(WORD_SPLIT).flatMap((w) => w.split(NAME_GLUE)).map((w) => fold(w)).filter((w) => w !== ''));
   let sentenceStart = true;
-  for (const raw of text.normalize('NFKC').split(/\s+/u)) {
+  for (const raw of safeNormalize(text, 'NFKC').split(/\s+/u)) {
     let first = true;
     for (const part of raw.split(WORD_SPLIT)) {
       if (part === '') continue;

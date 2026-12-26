@@ -52,13 +52,14 @@ export const preparePayrollPayment = defineCommand({
       .where(sql<string>`request_input ->> 'kind'`, '=', input.kind)
       .executeTakeFirst();
     if (open) throw new DomainError('HR_PAYMENT_OPEN', 409, 'Khoản này của bảng lương đã có một đề xuất chi đang chờ duyệt');
-    const cashLarge = cashLargeOf(input.kind, nets);
-    const reason = payrollPaymentReason(input.kind, payrollRun.month);
+    const cashLarge = payrollRun.localization_pack === 'global' ? 0 : cashLargeOf(input.kind, nets);
+    const reason = payrollPaymentReason(input.kind, payrollRun.month, payrollRun.localization_pack);
     const draft = await ctx.run<{ kind: string; command: string; title: string; payload: Record<string, unknown> }>('finance.payroll_payment.prepare', {
       runId: input.runId,
       paymentKind: input.kind,
       month: payrollRun.month,
       regime,
+      localizationPack: payrollRun.localization_pack,
       cashLarge,
       request: {
         type: input.type,
@@ -100,7 +101,7 @@ export const verifyPayrollPayment = defineCommand({
       lines: obligation.debits.map((d) => ({ account: d.account, amount: d.amount })),
       total: obligation.amount,
       // How many people's net pay is at the cash limit or above: finance rebuilds the cash flag from it, so a proposal written without the flag is refused.
-      cashLarge: kind === 'net_pay' ? cashLarge : 0,
+      cashLarge: kind === 'net_pay' && payrollRun.localization_pack !== 'global' ? cashLarge : 0,
     };
   },
 });

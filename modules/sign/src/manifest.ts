@@ -321,6 +321,20 @@ export const SIGN_ENVELOPE_STAR_TABLE = columns([
   'created_at',
 ]);
 
+export const SIGN_ENVELOPE_POST_SEAL_STATE_TABLE = columns([
+  'org_id',
+  'id',
+  'envelope_id',
+  'contract_direction',
+  'sales_invoice_draft_id',
+  'expense_bill_ref_id',
+  'project_id',
+  'crm_synced_at',
+  'ops_status',
+  'updated_by',
+  'updated_at',
+]);
+
 export const SIGN_REMINDER_SETTINGS_TABLE = columns([
   'org_id',
   'id',
@@ -385,6 +399,28 @@ export const SIGN_DEPOSIT_PROFILE_TABLE = columns(
     bank_code: 'payment',
     account_number: 'payment',
     account_holder: 'pii',
+  },
+);
+
+export const SIGN_ENVELOPE_CHANGE_REQUEST_TABLE = columns(
+  [
+    'org_id',
+    'id',
+    'envelope_id',
+    'signer_id',
+    'page_number',
+    'status',
+    'resolved_by',
+    'resolved_at',
+    'created_at',
+    'updated_at',
+  ],
+  {
+    clause_excerpt: 'pii',
+    comment: 'pii',
+    author_label: 'pii',
+    signer_identity_hash: 'sensitive',
+    author_email_hash: 'sensitive',
   },
 );
 
@@ -625,6 +661,7 @@ export const signManifest = defineModule({
         'envelope_id',
         'signer_id',
         'ca_connection_id',
+        'member_ca_connection_id',
         'provider',
         'idempotency_key',
         'digest_sha256',
@@ -662,6 +699,7 @@ export const signManifest = defineModule({
       envelope: SIGN_ENVELOPE_TABLE,
       envelope_anchor_receipt: SIGN_ENVELOPE_ANCHOR_RECEIPT_TABLE,
       envelope_approval_step: SIGN_ENVELOPE_APPROVAL_STEP_TABLE,
+      envelope_change_request: SIGN_ENVELOPE_CHANGE_REQUEST_TABLE,
       envelope_comment: SIGN_ENVELOPE_COMMENT_TABLE,
       envelope_deposit: SIGN_ENVELOPE_DEPOSIT_TABLE,
       envelope_document: SIGN_ENVELOPE_DOCUMENT_TABLE,
@@ -691,7 +729,7 @@ export const signManifest = defineModule({
           'created_at',
           'updated_at',
         ],
-        { counterparty_name: 'pii' },
+        { counterparty_name: 'pii', counterparty_tax_code: 'national_id_if_individual' },
       ),
       envelope_page_text: columns(
         [
@@ -709,6 +747,7 @@ export const signManifest = defineModule({
         ],
         { page_text: 'pii' },
       ),
+      envelope_post_seal_state: SIGN_ENVELOPE_POST_SEAL_STATE_TABLE,
       envelope_star: SIGN_ENVELOPE_STAR_TABLE,
       field: SIGN_FIELD_TABLE,
       folder: SIGN_FOLDER_TABLE,
@@ -728,6 +767,23 @@ export const signManifest = defineModule({
           'updated_at',
         ],
         { findings_json: 'pii' },
+      ),
+      member_ca_connection: columns(
+        [
+          'org_id',
+          'id',
+          'owner_user_id',
+          'provider',
+          'label',
+          'cert_ref',
+          'status',
+          'key_id',
+          'last_test_state',
+          'last_tested_at',
+          'created_at',
+          'updated_at',
+        ],
+        { secret_envelope: 'sensitive' },
       ),
       member_signature: SIGN_MEMBER_SIGNATURE_TABLE,
       messaging_delivery: columns([
@@ -864,6 +920,7 @@ export const signManifest = defineModule({
         'source_docx_generation',
         'source_docx_sha256',
         'merge_variables_json',
+        'starter_config_json',
         'approval_mode',
         'status',
         'version',
@@ -1008,6 +1065,7 @@ export const signManifest = defineModule({
     { type: 'sign.envelope_obligation', table: 'envelope_obligation', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.folder', table: 'folder', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.kyc_check', table: 'kyc_check', legalEntityScoped: false, audit: 'command' },
+    { type: 'sign.member_ca_connection', table: 'member_ca_connection', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.member_signature', table: 'member_signature', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.org_stamp', table: 'org_stamp', legalEntityScoped: false, audit: 'command' },
     { type: 'sign.playbook_check', table: 'playbook_check', legalEntityScoped: false, audit: 'command' },

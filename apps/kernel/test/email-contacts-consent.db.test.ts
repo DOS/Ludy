@@ -119,6 +119,72 @@ suite('email contacts, consent, forms, csv import, and PDPL erasure (#542)', () 
     await root.end();
   });
 
+  it('treats a followup suppression (a stop reply to a follow-up email, #12178) as no bar to opting in, while a manual marketing suppression still is', async () => {
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: `Theo dõi ${randomUUID().slice(0, 6)}`, preferenceText: 'Kiểm thử phạm vi followup', isDefault: false },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    await admin(
+      "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash('fu-optin@example.com'), 'followup', 'manual'), ($1, ludy_kernel.mail_address_hash('fu-blocked@example.com'), 'marketing', 'manual')",
+      [a.orgId],
+    );
+    const create = (email: string) =>
+      api.execute<EmailContact>('email.contact.create', { email, name: 'Khách Theo Dõi', topicIds: [topic.id], consentBasis: 'in_person' }, { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() });
+    await expect(create('fu-optin@example.com')).resolves.toMatchObject({ valueNorm: 'fu-optin@example.com' });
+    await expect(create('fu-blocked@example.com')).rejects.toMatchObject({ code: 'CONTACT_SUPPRESSED' });
+    // The double opt-in token of a contact is issued too (opt_in_token_put ignores a followup row), while a manual marketing row on another address still refuses it (OPT_IN_SUPERSEDED).
+    const pending = async (email: string) => {
+      await api.execute<EmailImportCommitResult>(
+        'email.import.commit',
+        { topicId: topic.id, consentMode: 'double_opt_in', rows: [{ email, name: 'Khách Mã Xác Nhận' }] },
+        { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+      );
+      const contact = (await api.query<EmailContactList>('email.contact.list', { query: email }, { actor: asUser(a.userId), orgId: a.orgId })).contacts[0]!;
+      const mails = await admin<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND to_hash = ludy_kernel.mail_address_hash($2) AND template_key = 'email.signup_confirm' ORDER BY created_at DESC, id DESC`,
+        [a.orgId, email],
+      );
+      return { contact, mailId: mails[0]!.id };
+    };
+    const issue = (p: { contact: { id: string }; mailId: string }) =>
+      worker.execute('email.opt_in_token.issue', { contactPointId: p.contact.id, topicId: topic.id, messageId: p.mailId, wrapKey: 'd'.repeat(64) }, { actor: SYSTEM, orgId: a.orgId, idempotencyKey: randomUUID() });
+    const stopped = await pending('fu-token@example.com');
+    const held = await pending('fu-token-blocked@example.com');
+    await admin(
+      "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash('fu-token@example.com'), 'followup', 'manual'), ($1, ludy_kernel.mail_address_hash('fu-token-blocked@example.com'), 'marketing', 'manual')",
+      [a.orgId],
+    );
+    await expect(issue(stopped)).resolves.toMatchObject({ sealedToken: expect.any(String) });
+    await expect(issue(held)).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
+  });
+
+  it('lists a contact whose only suppression is a followup stop (#12178) as not suppressed and previews its import as mailable, while a marketing suppression still counts (#12195)', async () => {
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: `Danh sách ${randomUUID().slice(0, 6)}`, preferenceText: 'Kiểm thử phạm vi followup', isDefault: false },
+      { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() },
+    );
+    const create = (email: string) =>
+      api.execute<EmailContact>('email.contact.create', { email, name: 'Khách Danh Sách', topicIds: [topic.id], consentBasis: 'in_person' }, { actor: asUser(a.userId), orgId: a.orgId, idempotencyKey: randomUUID() });
+    await create('fu-list@example.com');
+    await create('mk-list@example.com');
+    await admin(
+      "INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash('fu-list@example.com'), 'followup', 'manual'), ($1, ludy_kernel.mail_address_hash('mk-list@example.com'), 'marketing', 'manual')",
+      [a.orgId],
+    );
+    const listed = async (email: string) => (await api.query<EmailContactList>('email.contact.list', { query: email }, { actor: asUser(a.userId), orgId: a.orgId })).contacts[0]!;
+    expect(await listed('fu-list@example.com')).toMatchObject({ suppressed: false, suppressionScope: null });
+    expect(await listed('mk-list@example.com')).toMatchObject({ suppressed: true, suppressionScope: 'marketing' });
+    // The import preview counts only the marketing one as suppressed.
+    const preview = await api.query<EmailImportPreviewResult>(
+      'email.import.preview',
+      { topicId: topic.id, rows: [{ email: 'fu-list@example.com', name: 'Một' }, { email: 'mk-list@example.com', name: 'Hai' }] },
+      { actor: asUser(a.userId), orgId: a.orgId },
+    );
+    expect(preview.suppressedCount).toBe(1);
+  });
+
   it('syncs contact_point from party edits and allows SME non-unique addresses across parties', async () => {
     const p1 = await api.execute<{ partyId: string }>('kernel.party.create', { kind: 'person', name: 'Lan Một', email: 'shared@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });
     const p2 = await api.execute<{ partyId: string }>('kernel.party.create', { kind: 'person', name: 'Lan Hai', email: 'SHARED@example.com' }, { actor: asUser(a.userId), orgId: a.orgId });

@@ -36,10 +36,12 @@ export function recurringSalesBriefFacts(
   summary: RecurringSalesInvoiceSummary,
   language: 'vi' | 'en',
   currency: string = 'VND',
+  localizationPack?: 'vn' | 'global' | undefined,
 ): RecurringSalesBriefFacts {
   return {
     language,
     ...(currency !== 'VND' ? { currency } : {}),
+    ...(localizationPack ? { localizationPack } : {}),
     asOfDate: summary.asOfDate,
     horizonDays: summary.horizonDays,
     activeScheduleCount: summary.activeScheduleCount,
@@ -61,8 +63,9 @@ export async function explainRecurringSalesBrief(
   language: 'vi' | 'en',
   now: () => number = Date.now,
   currency: string = 'VND',
+  localizationPack?: 'vn' | 'global' | undefined,
 ): Promise<RecurringSalesBriefExplanation> {
-  const facts = recurringSalesBriefFacts(summary, language, currency);
+  const facts = recurringSalesBriefFacts(summary, language, currency, localizationPack);
   const fallbackText = recurringSalesBriefFallbackText(facts);
   const answer = (
     state: RecurringSalesBriefExplanation['ai'],
@@ -76,7 +79,8 @@ export async function explainRecurringSalesBrief(
   if (recurringSalesBriefQuiet(facts)) return answer('quiet', null);
   if (!ai.reader) return answer('off', null);
 
-  const key = `${orgId}\n${summary.legalEntityId}\n${language}\n${recurringSalesBriefFactsText(facts)}`;
+  const packKey = localizationPack === 'global' ? 'global' : 'vn';
+  const key = `${orgId}\n${summary.legalEntityId}\n${language}\n${packKey}\n${recurringSalesBriefFactsText(facts)}`;
   const hit = ai.kept.get(key);
   if (hit && now() - hit.at < hit.ttl) {
     return hit.text === null ? answer('failed', null) : answer('used', hit.text);

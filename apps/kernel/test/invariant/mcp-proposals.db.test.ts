@@ -144,6 +144,30 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'email.sequence.create_approved': 'ludy.engage.write',
       'email.sequence.pause_approved': 'ludy.engage.write',
       'email.campaign.pause_approved': 'ludy.engage.write',
+      // #12121 (graduated from Step 0 #12139): proposal-only twin for Dy to propose creating a direct Sales Order from an Inbox conversation (without a quote), run as the approver once approved (R2).
+      'crm.sales_order.create_direct_approved': 'ludy.engage.write',
+      // #12122 (Wave D2, graduated from Step 0 #12140): proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal with source citations (R2: runs only from an approved proposal, as the approver, and never silently overwrites human-verified values).
+      'crm.custom_field.fill_approved': 'ludy.engage.write',
+      // #12303 (Wave E1, graduated from Step 0 #12323): proposal-only twin for Dy to propose sending a confirmed unpaid Sales Order's public tracking/payment link and VietQR reminder to the customer in Inbox (R2: runs only from an approved proposal, as the approver).
+      'crm.sales_order.send_payment_link_approved': 'ludy.engage.write',
+      // #12388 (Wave F2, Step 0): proposal-only twin for Dy to propose sending one deposit payment reminder email for a booking awaiting deposit hold (R2: runs only from an approved proposal, as the approver).
+      'crm.booking.send_deposit_reminder_approved': 'ludy.engage.write',
+      // #12504 (Wave G1, graduated from Step 0 #12533): proposal-only twin for Dy to propose confirming a pending self-service landing-page Sales Order (R2: runs only from an approved proposal, as the approver; never auto-posts ledger, invoice, or stock).
+      'crm.sales_order.confirm_approved': 'ludy.engage.write',
+      // #12506 (Wave G2, graduated from Step 0 #12528): proposal-only twin for Dy to propose sending a grounded prepaid service package renewal reminder/offer for a low-session or expiring pack (R2: runs only from an approved proposal, as the approver).
+      'crm.service_pack.send_renewal_approved': 'ludy.engage.write',
+      // #12628 (Wave H2, graduated from Step 0 #12646): proposal-only twin for Dy to propose sending a grounded waitlist seat-offer message to the next waitlisted attendee after a cancellation opening (R2: runs only from an approved proposal, as the approver).
+      'crm.group_session.send_waitlist_offer_approved': 'ludy.engage.write',
+      // #12629 (Wave H3, graduated from Step 0 #12638): proposal-only twin for Dy to propose sending a grounded gift card or store credit expiry reminder before expiration (R2: runs only from an approved proposal, as the approver).
+      'crm.gift_card.send_expiry_reminder_approved': 'ludy.engage.write',
+      // #12847 (Wave I3, Step 0): proposal-only twin for Dy to propose sending a grounded monthly CTV/KOC commission settlement summary message (R2: runs only from an approved proposal, as the approver).
+      'crm.affiliate.send_settlement_notice_approved': 'ludy.engage.write',
+      // #12846 (Wave I2, Step 0): proposal-only twin for Dy to propose sending a grounded 1-to-1 birthday perk or consumable reorder reminder with optional single-use voucher and /p/<slug> checkout link (R2: runs only from an approved proposal, as the approver).
+      'crm.lifecycle.send_reminder_approved': 'ludy.engage.write',
+      // #12849 (Wave I5, graduated from Step 0 #12884): proposal-only twin for Dy to propose sending a back-in-stock notice to one opted-in restock waitlist contact (R2: runs only from an approved proposal, as the approver).
+      'crm.restock_waitlist.send_notice_approved': 'ludy.engage.write',
+      // #13108 (Wave J1, Step 0): proposal-only twin for Uy to propose pausing/resuming a degraded outbound Ad Conversions API destination or updating its conversion milestone triggers (R2: runs only from an approved proposal, as the approver).
+      'ads.conversion.destination_action_approved': 'ludy.ads.draft',
     };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');

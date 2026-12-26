@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Contract parity tests between External Email API v1.2 routes in apps/kernel/src/http.ts
-// and docs/integrations/email-api-v1.openapi.yaml (#10874).
+// Contract parity tests between External Email API v1.3 routes in apps/kernel/src/http.ts
+// and docs/integrations/email-api-v1.openapi.yaml (#10874, #11819).
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,7 +94,7 @@ function formatRouteKey(op: RouteOp): string {
   return `${op.method} ${op.path}`;
 }
 
-describe('External Email API v1.2 OpenAPI 3.1 contract parity (#10874)', () => {
+describe('External Email API v1.3 OpenAPI 3.1 contract parity (#10874, #11819)', () => {
   const httpSource = readFileSync(HTTP_SRC_PATH, 'utf8');
   const openApiYaml = readFileSync(OPENAPI_PATH, 'utf8');
 
@@ -105,9 +105,9 @@ describe('External Email API v1.2 OpenAPI 3.1 contract parity (#10874)', () => {
     const uniqueHttpPaths = new Set(httpRoutes.map((r) => r.path));
     const uniqueOpenApiPaths = new Set(openApiRoutes.map((r) => r.path));
 
-    expect(uniqueHttpPaths.size).toBe(9);
-    expect(uniqueOpenApiPaths.size).toBe(9);
-    expect(httpRoutes.length).toBe(10);
+    expect(uniqueHttpPaths.size).toBe(12);
+    expect(uniqueOpenApiPaths.size).toBe(12);
+    expect(httpRoutes.length).toBe(13);
 
     const httpKeys = httpRoutes.map(formatRouteKey).sort();
     const openApiKeys = openApiRoutes.map(formatRouteKey).sort();
@@ -200,6 +200,13 @@ describe('External Email API v1.2 OpenAPI 3.1 contract parity (#10874)', () => {
     >;
     expect(contactProps['email']?.['type']).toEqual(['string', 'null']);
     expect(contactProps['partyKind']?.['type']).toEqual(['string', 'null']);
+    expect(schemas['EmailTag']).toBeDefined();
+    expect(schemas['EmailTagList']).toBeDefined();
+    expect(schemas['EmailSendBatchRequest']).toBeDefined();
+    expect(schemas['EmailSendBatchResponse']).toBeDefined();
+    expect(schemas['EmailMessageCancelResponse']).toBeDefined();
+    expect(schemas['EmailSuppressionsListResponse']).toBeDefined();
+    expect(runtimeSpec.info.version).toBe('1.3.0');
 
     expect(runtimeSpec.servers).toEqual([
       { url: 'https://mail.acme.example', description: 'Active validated Ludy API server origin' },

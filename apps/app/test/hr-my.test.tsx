@@ -49,9 +49,13 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
-const { HrSelfServicePage, SelfPayslipDetail, buildDeterministicPayslipExplanation, isValidSelfLeaveDays } = await import(
-  '../src/routes/hr-my.tsx'
-);
+const {
+  HrSelfServicePage,
+  SelfPayslipDetail,
+  buildDeterministicPayslipExplanation,
+  computeSelfLeaveSpanMetrics,
+  isValidSelfLeaveDays,
+} = await import('../src/routes/hr-my.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 const { formatMoney } = await import('../src/lib/format.ts');
@@ -383,5 +387,12 @@ describe('HR self-service portal UI (#4300)', () => {
     expect(ssrVi).toContain('data-testid="hr-my-payslip-explanation"');
     expect(ssrVi).toContain('cộng hoàn chi công tác không chịu thuế');
     expect(ssrVi).toContain('3.000.000');
+  });
+
+  it('computes leave span workdays without Vietnam defaults for global orgs and holds prefill until org pack loads (#11624)', () => {
+    // 2026-04-28 (Tue), 2026-04-29 (Wed), 2026-04-30 (Thu, VN Reunification Day).
+    expect(computeSelfLeaveSpanMetrics('2026-04-28', '2026-04-30', undefined, true, false)).toBeNull();
+    expect(computeSelfLeaveSpanMetrics('2026-04-28', '2026-04-30', undefined, true, true)?.workdays).toBe(3);
+    expect(computeSelfLeaveSpanMetrics('2026-04-28', '2026-04-30', undefined, false, true)?.workdays).toBe(2);
   });
 });

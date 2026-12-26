@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { isMailAddress } from './mail-address.ts';
 import { phoneKey } from './phone.ts';
 import { zId, zTaskStatus } from './schemas.ts';
+import { zConversationCommentAutoCandidate } from './conversation-comment-automation.ts';
 
 export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email', 'lead'] as const;
 export type ConversationKind = (typeof CONVERSATION_KINDS)[number];
@@ -45,6 +46,7 @@ export const TIKTOK_SHOP_CS_READ_SCOPE = 'seller.cs.read';
 export const TIKTOK_SHOP_CS_WRITE_SCOPE = 'seller.cs.write';
 export const TIKTOK_SHOP_RETENTION_DAYS = 90;
 export const CONVERSATION_NOTE_MAX = 5_000;
+export const CONVERSATION_NOTE_MENTIONS_MAX = 20;
 export const CONVERSATION_EVENTS_MAX = 1_000;
 export const CONVERSATION_LIST_MAX = 100;
 export const CONVERSATION_BULK_MAX = 50;
@@ -152,15 +154,27 @@ export const CONVERSATION_PROVIDER_RULES: Readonly<Record<string, ConversationPr
   // Bio page inquiry form (#6828): direct inquiry from the public link-in-bio page. No external platform behind it,
   // so replies are drafted and sent by hand through the customer's phone or linked channel, with no reply window or hide action.
   bio_inquiry: { kinds: ['direct'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: null },
+  // Campaign landing page lead form (#12123): read-only lead intake from public /p/<slug> pages, feeding CRM pipelines and waking Dy.
+  landing_page: { kinds: ['lead'], replyMax: 0, canHide: false, windowHours: null },
+  // Website live chat widget (#12307, Wave E5): two-way direct chat embedded on /p/<slug>, /b/<slug>, and allowed external origins.
+  // Visitor sessions stay active for 7 days (168h) after the last visitor message, so replies close once the session expires.
+  web_chat: { kinds: ['direct'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: 168 },
 };
 // Customer email (#2439, plan section 6.7): a conversation channel with no platform behind it, so no reply window and nothing to hide; a
 // reply goes out through the kernel mail pipeline, not an adapter. The connection is made when the first mail arrives.
 export const EMAIL_PROVIDER = 'email';
 // Public bio page inquiry form (#6828, owner decision 2026-12-06): virtual direct channel created on first inquiry.
 export const BIO_INQUIRY_PROVIDER = 'bio_inquiry';
+// Public campaign landing page lead form (#12123): virtual lead channel created on first submission.
+export const LANDING_PAGE_PROVIDER = 'landing_page';
+// Public landing page mini-catalog checkout (#12504, Wave G1): zero-PII worker intake notice for attribution & Dy wake.
+export const LANDING_PAGE_CHECKOUT_PROVIDER = 'landing_page_checkout';
 // Consent wording version stored on each ludy_social.bio_inquiry row. Final Vietnamese consent wording is pending lawyer review (#62).
 export const BIO_INQUIRY_CONSENT_VERSION = 'v1-draft-pending-62';
 export const BIO_INQUIRY_CONSENT_LINE_VI = 'Tôi đồng ý gửi tên, số điện thoại và nội dung tin nhắn này để cửa hàng liên hệ tư vấn.';
+// Consent wording version stored on each ludy_social.landing_page_submission row. Final Vietnamese consent wording is pending lawyer review (#62).
+export const LANDING_PAGE_CONSENT_VERSION = 'v1-draft-pending-62';
+export const LANDING_PAGE_CONSENT_LINE_VI = 'Tôi đồng ý gửi thông tin liên hệ trên biểu mẫu này để doanh nghiệp liên hệ tư vấn.';
 // A customer's reply names earlier Message-IDs; at most this many are kept and looked up.
 export const EMAIL_REFS_MAX = 50;
 export const EMAIL_SUBJECT_MAX = 300;
@@ -259,6 +273,7 @@ export const zConversationEvent = z.strictObject({
   edited: z.boolean().optional(),
   hidden: z.boolean().optional(),
   hiddenOnly: z.boolean().optional(),
+  moderation: z.boolean().optional(),
   existingOnly: z.boolean().optional(),
   // The images the customer's message carries (CV5c, #2357); each is fetched later by the worker and shown beside the message's text.
   attachments: z.array(zConversationEventImage).max(CONVERSATION_ATTACHMENTS_MAX).optional(),
@@ -327,8 +342,39 @@ export const zConversationBioInquiryIngest = z.strictObject({
   message: zText(2000).pipe(z.string().min(1)),
   consentVersion: zText(64).pipe(z.string().min(1)),
   consentedAt: z.iso.datetime({ offset: true }),
+  utmSource: zText(120).nullable().optional(),
+  utmMedium: zText(120).nullable().optional(),
+  utmCampaign: zText(120).nullable().optional(),
+  utmContent: zText(120).nullable().optional(),
+  referrerHost: zText(253).nullable().optional(),
 });
 export type ConversationBioInquiryIngestInput = z.infer<typeof zConversationBioInquiryIngest>;
+// What the conversations worker hands the core for one public campaign landing page lead submission (#12123): the org was resolved
+// strictly from the published landing page by ludy_social.landing_page_submit, never from visitor input.
+export const zConversationLandingPageLeadIngest = z.strictObject({
+  submissionId: zId,
+  pageId: zId,
+  slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/),
+  pageTitle: zText(120).pipe(z.string().min(1)),
+  sourceTag: zText(80).nullable().optional(),
+  name: zText(120).nullable().optional(),
+  email: zText(254).nullable().optional(),
+  phone: zText(30).nullable().optional(),
+  company: zText(160).nullable().optional(),
+  note: zText(2000).nullable().optional(),
+  consentVersion: zText(64).pipe(z.string().min(1)),
+  consentedAt: z.iso.datetime({ offset: true }),
+  emailMarketingConsent: z.boolean().default(false),
+  utmSource: zText(120).nullable().optional(),
+  utmMedium: zText(120).nullable().optional(),
+  utmCampaign: zText(120).nullable().optional(),
+  utmContent: zText(120).nullable().optional(),
+  utmTerm: zText(120).nullable().optional(),
+  referrerHost: zText(253).nullable().optional(),
+  promoCode: zText(32).nullable().optional(),
+  promoCodeId: zId.nullable().optional(),
+});
+export type ConversationLandingPageLeadIngestInput = z.infer<typeof zConversationLandingPageLeadIngest>;
 // Meta Lead Ads (#8175): one read-only `lead` thread per leadgen submission, with form answers stored as one tainted
 // inbound message, form/ad names as context, deterministic contact match/create, and an auto-opened first-stage deal.
 export const LEAD_DEAL_DEFAULT_TITLE = 'Khách để lại thông tin';
@@ -459,6 +505,10 @@ export const zConversationAwayReplyEnqueue = z.strictObject({
   predatesResolution: z.boolean(),
 });
 export type ConversationAwayReplyEnqueue = z.infer<typeof zConversationAwayReplyEnqueue>;
+export const zConversationFaqReplyEnqueue = zConversationAwayReplyEnqueue.extend({
+  inboundMessageId: zId,
+});
+export type ConversationFaqReplyEnqueue = z.infer<typeof zConversationFaqReplyEnqueue>;
 export const zConversationIngested = z.strictObject({
   stored: z.number().int().min(0),
   duplicates: z.number().int().min(0),
@@ -469,13 +519,64 @@ export const zConversationIngested = z.strictObject({
   images: z.array(z.strictObject({ attachmentId: zId, storageKey: z.string().min(1).max(200) })).optional(),
   // Live inbound direct messages that may qualify for an away auto-reply via the R2/external system command kernel.conversation.away_reply_enqueue (#6830).
   awayReplyCandidates: z.array(zConversationAwayReplyEnqueue).optional(),
+  // Live inbound direct messages that may qualify for an owner-approved fixed keyword/FAQ auto-reply via kernel.conversation.faq_reply_enqueue (#12306).
+  faqReplyCandidates: z.array(zConversationFaqReplyEnqueue).optional(),
+  // Live inbound FB/IG comments that may qualify for anti-sniping phone auto-hide and/or keyword comment-to-DM private reply (#12845).
+  commentAutoCandidates: z.array(zConversationCommentAutoCandidate).optional(),
 });
 export type ConversationIngested = z.infer<typeof zConversationIngested>;
+
+// Verified inline raster customer avatar data URL bounds (#11991): mirrors #9013 channel avatar CHECK
+// constraint (PNG/JPEG/WebP binary magic bytes only, never SVG or HTML, <= 96 KiB raw / <= 128 KiB data URL).
+export const CONVERSATION_AVATAR_MAX_BYTES = 131_072;
+export const CONVERSATION_AVATAR_RAW_MAX_BYTES = 98_304;
+const CONVERSATION_AVATAR_DATA_URL_RE = /^data:(image\/(?:png|jpeg|webp));base64,((?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)$/;
+
+/** Validates an inline raster customer avatar data URL (PNG/JPEG/WebP magic bytes, canonical base64, bounded bytes). */
+export function isValidConversationAvatarDataUrl(url: string): boolean {
+  if (url.length > CONVERSATION_AVATAR_MAX_BYTES) return false;
+  const match = CONVERSATION_AVATAR_DATA_URL_RE.exec(url);
+  if (!match) return false;
+  const mime = match[1] as 'image/png' | 'image/jpeg' | 'image/webp';
+  const data = match[2] as string;
+  if (data.length < 16) return false;
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+  const rawBytes = (data.length / 4) * 3 - padding;
+  if (rawBytes <= 0 || rawBytes > CONVERSATION_AVATAR_RAW_MAX_BYTES) return false;
+  let head: string;
+  try {
+    head = atob(data.slice(0, 16));
+  } catch {
+    return false;
+  }
+  const b = Uint8Array.from(head, (ch) => ch.charCodeAt(0));
+  if (mime === 'image/png') {
+    return b.byteLength >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a;
+  }
+  if (mime === 'image/jpeg') {
+    return b.byteLength >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+  }
+  return (
+    b.byteLength >= 12 &&
+    b[0] === 0x52 &&
+    b[1] === 0x49 &&
+    b[2] === 0x46 &&
+    b[3] === 0x46 &&
+    b[8] === 0x57 &&
+    b[9] === 0x45 &&
+    b[10] === 0x42 &&
+    b[11] === 0x50
+  );
+}
 
 // What a thread's customer looks like on screen: the platform's name when it gave one, else a short tail of its id.
 export const zConversationContact = z.strictObject({
   identityId: zId.nullable(),
   displayName: z.string().nullable(),
+  // Verified inline raster customer avatar cached server-side (#11991), populated on thread detail (`conversation.get`) and null on lightweight list responses (`conversation.list`).
+  avatarDataUrl: z.string().nullable().optional(),
+  // Cache-busting version token (`avatar_synced_at` ISO timestamp) when an active non-erased avatar exists (#11991); list rows fetch missing avatars once via `conversations.avatars`.
+  avatarVersion: z.string().nullable().optional(),
   idTail: z.string(),
   partyId: zId.nullable(),
   partyName: z.string().nullable(),
@@ -565,6 +666,8 @@ export const zConversationMessage = z.strictObject({
   // who is not always the thread's contact. Null for the org's own messages.
   authorName: z.string().nullable(),
   authorTail: z.string().nullable(),
+  // Identity id of the customer who authored this message, used to look up deduplicated avatars on ConversationDetail.authorAvatars (#11991).
+  authorIdentityId: zId.nullable().optional(),
   body: z.string(),
   attachments: z.array(zConversationAttachmentView),
   sentAt: z.iso.datetime({ offset: true }),
@@ -578,13 +681,27 @@ export const zConversationMessage = z.strictObject({
   removed: z.boolean(),
   // Fixed Zalo OA share-info card template marker (#8183) when this outbound message is a share-info card.
   templateKind: z.enum(['zalo_share_info']).nullable().optional(),
+  // Auto-reply metadata (#6830, #12306, #12845) so the thread timeline clearly marks owner-approved fixed automated replies.
+  isAutoReply: z.boolean().optional(),
+  autoReplyKind: z.enum(['away', 'faq', 'comment_keyword']).nullable().optional(),
+  autoReplyRuleId: zId.nullable().optional(),
+  // Reason a comment was automatically hidden by anti-sniping automation (#12845), cleared on manual unhide.
+  autoHiddenReason: z.enum(['vn_phone']).nullable().optional(),
   // The private-reply conversation started from this comment (CV4, #2308), when the reader may see it.
   privateReplyConversationId: zId.nullable().optional(),
 });
 export type ConversationMessage = z.infer<typeof zConversationMessage>;
 
 // `actorOrigin` 'mcp' and `tainted`: a connected AI app wrote the note under the name of the person who connected it; the screen says so (#4149).
-export const zConversationNote = z.strictObject({ id: zId, authorUserId: zId, body: z.string(), createdAt: z.iso.datetime({ offset: true }), actorOrigin: z.enum(['ui', 'mcp']), tainted: z.boolean() });
+export const zConversationNote = z.strictObject({
+  id: zId,
+  authorUserId: zId,
+  body: z.string(),
+  createdAt: z.iso.datetime({ offset: true }),
+  actorOrigin: z.enum(['ui', 'mcp']),
+  tainted: z.boolean(),
+  mentionedUserIds: z.array(zId).max(CONVERSATION_NOTE_MENTIONS_MAX).optional(),
+});
 export type ConversationNote = z.infer<typeof zConversationNote>;
 
 // Vy's draft of a reply (CV8, #2310) and privacy-safe human-approved outcome measurement (#7951).
@@ -658,18 +775,22 @@ export const SAVED_REPLY_NAME_PLACEHOLDER = '{tên}';
 export const SAVED_REPLY_COMPANY_PLACEHOLDER = '{công_ty}';
 export const SAVED_REPLY_BOOKING_PLACEHOLDER = '{lịch_hẹn}';
 export const SAVED_REPLY_DEAL_PLACEHOLDER = '{cơ_hội}';
+export const SAVED_REPLY_PORTAL_URL_PLACEHOLDER = '{{party.portal_url}}';
 export const SAVED_REPLY_PLACEHOLDERS = [
   SAVED_REPLY_NAME_PLACEHOLDER,
   SAVED_REPLY_COMPANY_PLACEHOLDER,
   SAVED_REPLY_BOOKING_PLACEHOLDER,
   SAVED_REPLY_DEAL_PLACEHOLDER,
+  SAVED_REPLY_PORTAL_URL_PLACEHOLDER,
 ] as const;
-// One or two braces each side ("{tên}", "{{tên}}"): bounded, so a text of many braces cannot make the match slow.
+// One or two braces each side ("{tên}", "{{tên}}", "{{party.portal_url}}"): bounded, so a text of many braces cannot make the match slow.
 const NAME_PLACEHOLDER = /\{{1,2}[^\S\n]*t[eê]n[^\S\n]*\}{1,2}/giu;
-const MERGE_PLACEHOLDERS = /\{{1,2}[^\S\n]*(?:(t[eê]n)|(c[oô]ng[ \t_]+ty|company(?:[ \t_]+name)?)|(l[iị]ch[ \t_]+h[eẹ]n|(?:next[ \t_]+)?booking)|(c[oơ][ \t_]+h[oộ]i|(?:open[ \t_]+)?deal))[^\S\n]*\}{1,2}/giu;
+const MERGE_PLACEHOLDERS = /\{{1,2}[^\S\n]*(?:(t[eê]n)|(c[oô]ng[ \t_]+ty|company(?:[ \t_]+name)?)|(l[iị]ch[ \t_]+h[eẹ]n|(?:next[ \t_]+)?booking)|(c[oơ][ \t_]+h[oộ]i|(?:open[ \t_]+)?deal)|(party\.portal_url|c[oổ]ng[ \t_]+kh[aá]ch[ \t_]+h[aà]ng))[^\S\n]*\}{1,2}/giu;
 // The longest merge value put into a reply: untrusted CRM/platform text of any length is sanitized to one line of plain text.
 const FILLED_NAME_MAX = 100;
 const FILLED_DEAL_MAX = 120;
+const FILLED_PORTAL_URL_MAX = 240;
+const PORTAL_URL_HASH_RE = /^(?:https?:\/\/[^\s/?#]+\/-\/customer#[A-Za-z0-9_-]{43}|\/-\/customer#[A-Za-z0-9_-]{43})$/;
 const MISSING_MARK = '\uE000';
 
 /** Picks the contact name used to fill `{tên}`: the linked contact's name first, else the name the platform gave, or null when neither is usable. */
@@ -729,22 +850,31 @@ export interface SavedReplyMergeValues {
   companyName?: string | null | undefined;
   nextBookingTime?: string | null | undefined;
   openDealTitle?: string | null | undefined;
+  portalUrl?: string | null | undefined;
 }
 
-/** Fills all saved reply merge fields (`{tên}`, `{công_ty}`, `{lịch_hẹn}`, `{cơ_hội}`) as plain text with safe fallbacks for missing values. */
+function usablePortalUrl(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > FILLED_PORTAL_URL_MAX) return null;
+  return PORTAL_URL_HASH_RE.test(trimmed) ? trimmed : null;
+}
+
+/** Fills all saved reply merge fields (`{tên}`, `{công_ty}`, `{lịch_hẹn}`, `{cơ_hội}`, `{{party.portal_url}}`) as plain text with safe fallbacks for missing values. */
 export function fillSavedReplyPlaceholders(text: string, values: SavedReplyMergeValues): string {
   const body = text.normalize('NFC');
   const contact = usableMergeValue(values.contactName, FILLED_NAME_MAX);
   const company = usableMergeValue(values.companyName, FILLED_NAME_MAX);
   const booking = usableMergeValue(values.nextBookingTime, FILLED_NAME_MAX);
   const deal = usableMergeValue(values.openDealTitle, FILLED_DEAL_MAX);
+  const portalUrl = usablePortalUrl(values.portalUrl);
   let matched = false;
   let hasMissing = false;
   const replaced = body
     .replaceAll(MISSING_MARK, '')
     .replace(
       MERGE_PLACEHOLDERS,
-      (_m: string, gName?: string, gCompany?: string, gBooking?: string, gDeal?: string) => {
+      (_m: string, gName?: string, gCompany?: string, gBooking?: string, gDeal?: string, gPortal?: string) => {
         matched = true;
         const val =
           gName !== undefined
@@ -755,7 +885,9 @@ export function fillSavedReplyPlaceholders(text: string, values: SavedReplyMerge
                 ? booking
                 : gDeal !== undefined
                   ? deal
-                  : null;
+                  : gPortal !== undefined
+                    ? portalUrl
+                    : null;
         if (val !== null) return val;
         hasMissing = true;
         return MISSING_MARK;
@@ -853,12 +985,16 @@ export const zConversationSavedReplyContext = z.strictObject({
   companyName: z.string().nullable(),
   nextBookingAt: z.iso.datetime({ offset: true }).nullable(),
   openDealTitle: z.string().nullable(),
+  hasActivePortalLink: z.boolean().optional(),
+  activePortalLinkId: zId.nullable().optional(),
 });
 export type ConversationSavedReplyContext = z.infer<typeof zConversationSavedReplyContext>;
 
 export const zConversationDetail = z.strictObject({
   conversation: zConversationSummary,
   messages: z.array(zConversationMessage),
+  // Deduplicated raster avatars for additional customer authors in comment threads whose identity differs from conversation.contact.identityId (#11991).
+  authorAvatars: z.record(zId, z.string().refine(isValidConversationAvatarDataUrl, 'Invalid raster avatar data URL')).optional(),
   notes: z.array(zConversationNote),
   // The comment thread a private reply continues, when the reader may see it.
   parentId: zId.nullable(),
@@ -926,6 +1062,15 @@ export const zConversationList = z.strictObject({
 export const zConversationListed = z.strictObject({ conversations: z.array(zConversationSummary), more: z.boolean(), searchPartial: z.boolean().optional() });
 export type ConversationListed = z.infer<typeof zConversationListed>;
 
+export const CONVERSATION_AVATARS_BATCH_MAX = 100;
+export const zConversationAvatars = z.strictObject({
+  identityIds: z.array(zId).min(1).max(CONVERSATION_AVATARS_BATCH_MAX),
+});
+export const zConversationAvatarsResult = z.strictObject({
+  avatars: z.record(zId, z.string()),
+});
+export type ConversationAvatarsResult = z.infer<typeof zConversationAvatarsResult>;
+
 export const zConversationCounts = z.strictObject({
   kind: zConversationKind.optional(),
   connectionId: zId.optional(),
@@ -940,6 +1085,43 @@ export const zConversationCounted = z.strictObject({
   unread: z.number().int(),
 });
 export type ConversationCounted = z.infer<typeof zConversationCounted>;
+
+// Grouped facet counts for the 3-column Customer Inbox (#12162): assignee views (open threads),
+// status counts, kind counts, and per-channel open/unread counts scoped strictly to channels and
+// conversations visible to the caller under tenant RLS and conversation_access RBAC.
+export const zConversationInboxFacetsInput = z.strictObject({
+  status: zConversationStatus.optional(),
+  kind: zConversationKind.optional(),
+  connectionId: zId.optional(),
+});
+export type ConversationInboxFacetsInput = z.infer<typeof zConversationInboxFacetsInput>;
+export const zConversationChannelFacet = z.strictObject({
+  connectionId: zId,
+  provider: z.string(),
+  displayName: z.string(),
+  openCount: z.number().int().min(0),
+  unreadCount: z.number().int().min(0),
+});
+export type ConversationChannelFacet = z.infer<typeof zConversationChannelFacet>;
+export const zConversationInboxFacets = z.strictObject({
+  byAssignee: z.strictObject({
+    me: z.number().int().min(0),
+    unassigned: z.number().int().min(0),
+  }),
+  byStatus: z.strictObject({
+    new: z.number().int().min(0),
+    pending: z.number().int().min(0),
+    resolved: z.number().int().min(0),
+  }),
+  byKind: z.strictObject({
+    comment_thread: z.number().int().min(0),
+    direct: z.number().int().min(0),
+    email: z.number().int().min(0),
+    lead: z.number().int().min(0),
+  }),
+  byChannel: z.array(zConversationChannelFacet),
+});
+export type ConversationInboxFacets = z.infer<typeof zConversationInboxFacets>;
 
 // The comment threads still New (nobody has answered or resolved them) under each of the posts a screen shows (#3298): one grouped read for the whole
 // page of the post list or the calendar. Only a post with at least one is listed; a count carries no text and no name.
@@ -967,6 +1149,8 @@ export const zConversationReply = z
     draftId: zId.optional(),
     // The saved reply this reply began from: its use count goes up.
     savedReplyId: zId.optional(),
+    // Optional verified stock item IDs read from `ludy_items_list` when an AI coworker drafts a price or stock answer (#6821).
+    citedItemIds: z.array(zId).min(1).max(20).optional(),
     // Bounded client-measured active review/editing time and wall-clock elapsed time (#7951).
     activeMs: z.number().int().min(0).max(CONVERSATION_REPLY_ACTIVE_MS_MAX).optional(),
     elapsedMs: z.number().int().min(0).max(CONVERSATION_REPLY_ELAPSED_MS_MAX).optional(),
@@ -981,6 +1165,8 @@ export const zConversationReplied = z.strictObject({ messageId: zId, seq: z.numb
 export const zConversationPrivateReply = z.strictObject({
   messageId: zId,
   body: z.string().trim().min(1).max(CONVERSATION_FACEBOOK_DIRECT_MAX).refine(noNul, 'NUL character'),
+  // Optional verified stock item IDs read from `ludy_items_list` when an AI coworker drafts a price or stock answer (#6821).
+  citedItemIds: z.array(zId).min(1).max(20).optional(),
 });
 export const zConversationPrivateReplied = z.strictObject({
   conversationId: zId,
@@ -1015,7 +1201,15 @@ export const zConversationBulkResult = z.strictObject({
   skipped: z.array(z.strictObject({ conversationId: zId, reason: z.enum(CONVERSATION_BULK_SKIP_REASONS) })),
 });
 export type ConversationBulkResult = z.infer<typeof zConversationBulkResult>;
-export const zConversationNoteAdd = z.strictObject({ conversationId: zId, body: z.string().trim().min(1).max(CONVERSATION_NOTE_MAX).refine(noNul, 'NUL character') });
+export const zMcpConversationNoteAdd = z.strictObject({
+  conversationId: zId,
+  body: z.string().trim().min(1).max(CONVERSATION_NOTE_MAX).refine(noNul, 'NUL character'),
+});
+export const zConversationNoteAdd = z.strictObject({
+  conversationId: zId,
+  body: z.string().trim().min(1).max(CONVERSATION_NOTE_MAX).refine(noNul, 'NUL character'),
+  mentionedUserIds: z.array(zId).max(CONVERSATION_NOTE_MENTIONS_MAX).optional(),
+});
 export const zConversationLinkContact = z.strictObject({ conversationId: zId, partyId: zId.nullable() });
 // "Create task" from a conversation (CV3, #3295, plan docs/plan/conversations.md section 4 point 2): a person's own title (never the customer's words, which a task
 // would show to every member), the seat that does it (none: the owner at the root of the chart) and a due date. The task links back to the thread.
@@ -1195,7 +1389,11 @@ export const zConversationProfileApply = z.strictObject({
   identityId: zId,
   // The name the platform gave, or null when it has none (a definitive answer); `retry` leaves it to be asked again.
   displayName: z.string().trim().min(1).max(200).refine(noNul, 'NUL character').nullable(),
+  // Verified inline raster customer avatar data URL (PNG/JPEG/WebP only, <= 131,072 bytes), or null when unavailable (#11991).
+  avatarDataUrl: z.string().refine(isValidConversationAvatarDataUrl, 'Invalid raster avatar data URL').nullable().optional(),
   retry: z.boolean().default(false),
+  // True when displayName is settled but a transient CDN download error should allow bounded avatar retry (#11991).
+  avatarRetry: z.boolean().optional(),
 });
 // The images of a customer's messages (CV5c, #2357): the relay hands the worker one pending image to fetch (kernel.conversation.attachment_request,
 // which marks it handed out and emits the event the queue takes, ids only), the job reads its address (a query), fetches it, stores the bytes and
@@ -1764,3 +1962,519 @@ export const zConversationCampaignReplyRecordedEvent = z.strictObject({
   campaignMailMessageId: zId,
 });
 export type ConversationCampaignReplyRecordedEvent = z.infer<typeof zConversationCampaignReplyRecordedEvent>;
+
+// Smart routing & team auto-assignment rules, optional overdue-reply threshold, and Uy workload bottleneck digest (#12124, Wave D4).
+// Auto-assignment is OFF by default so 1-person OPCs need zero setup; routing is 100% deterministic (0 model calls per message).
+export const CONVERSATION_ROUTING_PROVIDERS = [
+  'sandbox',
+  'facebook_page',
+  'instagram',
+  'threads',
+  'zalo_oa',
+  'whatsapp',
+  'telegram',
+  'youtube',
+  'google_business',
+  'tiktok_shop',
+  'email',
+  'bio_inquiry',
+  'landing_page',
+  'web_chat',
+] as const;
+export type ConversationRoutingProvider = (typeof CONVERSATION_ROUTING_PROVIDERS)[number];
+export const CONVERSATION_ROUTING_ASSIGN_MODES = ['member', 'round_robin'] as const;
+export type ConversationRoutingAssignMode = (typeof CONVERSATION_ROUTING_ASSIGN_MODES)[number];
+export const CONVERSATION_ROUTING_FALLBACK_MODES = ['unassigned', 'round_robin'] as const;
+export type ConversationRoutingFallbackMode = (typeof CONVERSATION_ROUTING_FALLBACK_MODES)[number];
+export const CONVERSATION_ROUTING_RULES_MAX = 50;
+export const CONVERSATION_ROUTING_NAME_MAX = 120;
+export const CONVERSATION_ROUTING_KEYWORDS_MAX = 20;
+export const CONVERSATION_ROUTING_KEYWORD_MAX = 60;
+export const CONVERSATION_ROUTING_POOL_MAX = 50;
+export const OVERDUE_REPLY_MINUTES_MIN = 5;
+export const OVERDUE_REPLY_MINUTES_MAX = 10_080;
+export const OVERDUE_REPLY_DEFAULT_MINUTES = 30;
+export const WORKLOAD_DIGEST_DAYS_DEFAULT = 7;
+export const WORKLOAD_DIGEST_DAYS_MIN = 1;
+export const WORKLOAD_DIGEST_DAYS_MAX = 30;
+export const ROUTING_PROPOSAL_ACTIONS = ['create_rule', 'enable_round_robin_fallback'] as const;
+export type RoutingProposalAction = (typeof ROUTING_PROPOSAL_ACTIONS)[number];
+
+export const zConversationRoutingProvider = z.enum(CONVERSATION_ROUTING_PROVIDERS);
+export const zConversationRoutingAssignMode = z.enum(CONVERSATION_ROUTING_ASSIGN_MODES);
+export const zConversationRoutingFallbackMode = z.enum(CONVERSATION_ROUTING_FALLBACK_MODES);
+
+export const zConversationRoutingSettings = z.strictObject({
+  routingEnabled: z.boolean(),
+  fallbackMode: zConversationRoutingFallbackMode,
+  overdueReplyMinutes: z.number().int().min(OVERDUE_REPLY_MINUTES_MIN).max(OVERDUE_REPLY_MINUTES_MAX).nullable(),
+});
+export type ConversationRoutingSettings = z.infer<typeof zConversationRoutingSettings>;
+
+const zRoutingKeyword = z.string().trim().min(1).max(CONVERSATION_ROUTING_KEYWORD_MAX).refine(noNul, 'NUL character');
+const zRoutingKeywords = z
+  .array(zRoutingKeyword)
+  .max(CONVERSATION_ROUTING_KEYWORDS_MAX)
+  .transform((items) => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of items) {
+      const key = item.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+    return out;
+  });
+
+const zRoutingPool = z
+  .array(zId)
+  .max(CONVERSATION_ROUTING_POOL_MAX)
+  .transform((items) => [...new Set(items)]);
+
+export const zConversationRoutingRuleView = z.strictObject({
+  id: zId,
+  name: z.string(),
+  priority: z.number().int(),
+  enabled: z.boolean(),
+  channelProvider: zConversationRoutingProvider.nullable(),
+  channelConnectionId: zId.nullable(),
+  conversationKind: zConversationKind.nullable(),
+  keywordTags: z.array(z.string()),
+  assignMode: zConversationRoutingAssignMode,
+  assigneeUserId: zId.nullable(),
+  poolUserIds: z.array(zId),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ConversationRoutingRuleView = z.infer<typeof zConversationRoutingRuleView>;
+
+export const zConversationRoutingRuleList = z.strictObject({
+  rules: z.array(zConversationRoutingRuleView),
+});
+export type ConversationRoutingRuleList = z.infer<typeof zConversationRoutingRuleList>;
+
+const routingRuleModeRefinement = (
+  value: { assignMode: ConversationRoutingAssignMode; assigneeUserId: string | null },
+  ctx: z.RefinementCtx,
+) => {
+  if (value.assignMode === 'member' && value.assigneeUserId === null) {
+    ctx.addIssue({ code: 'custom', path: ['assigneeUserId'], message: 'assigneeUserId is required when assignMode is member' });
+  }
+  if (value.assignMode === 'round_robin' && value.assigneeUserId !== null) {
+    ctx.addIssue({ code: 'custom', path: ['assigneeUserId'], message: 'assigneeUserId must be null when assignMode is round_robin' });
+  }
+};
+
+export const zConversationRoutingRuleCreate = z
+  .strictObject({
+    name: z.string().trim().min(1).max(CONVERSATION_ROUTING_NAME_MAX).refine(noNul, 'NUL character'),
+    priority: z.number().int().min(0).max(10_000).optional(),
+    enabled: z.boolean().default(true),
+    channelProvider: zConversationRoutingProvider.nullable().default(null),
+    channelConnectionId: zId.nullable().default(null),
+    conversationKind: zConversationKind.nullable().default(null),
+    keywordTags: zRoutingKeywords.default([]),
+    assignMode: zConversationRoutingAssignMode,
+    assigneeUserId: zId.nullable().default(null),
+    poolUserIds: zRoutingPool.default([]),
+  })
+  .superRefine(routingRuleModeRefinement);
+export type ConversationRoutingRuleCreateInput = z.input<typeof zConversationRoutingRuleCreate>;
+
+export const zConversationRoutingRuleUpdate = z
+  .strictObject({
+    id: zId,
+    name: z.string().trim().min(1).max(CONVERSATION_ROUTING_NAME_MAX).refine(noNul, 'NUL character'),
+    priority: z.number().int().min(0).max(10_000).optional(),
+    enabled: z.boolean(),
+    channelProvider: zConversationRoutingProvider.nullable(),
+    channelConnectionId: zId.nullable(),
+    conversationKind: zConversationKind.nullable(),
+    keywordTags: zRoutingKeywords,
+    assignMode: zConversationRoutingAssignMode,
+    assigneeUserId: zId.nullable(),
+    poolUserIds: zRoutingPool,
+  })
+  .superRefine(routingRuleModeRefinement);
+export type ConversationRoutingRuleUpdateInput = z.input<typeof zConversationRoutingRuleUpdate>;
+
+export const zConversationRoutingRuleDelete = z.strictObject({ id: zId });
+export type ConversationRoutingRuleDeleteInput = z.infer<typeof zConversationRoutingRuleDelete>;
+
+export const zConversationRoutingRuleReorder = z.strictObject({
+  ruleIds: z
+    .array(zId)
+    .min(1)
+    .max(CONVERSATION_ROUTING_RULES_MAX)
+    .refine((ids) => new Set(ids).size === ids.length, 'Duplicate ruleIds'),
+});
+export type ConversationRoutingRuleReorderInput = z.infer<typeof zConversationRoutingRuleReorder>;
+
+export const zConversationAutoAssign = z.strictObject({
+  conversationId: zId,
+  force: z.boolean().optional(),
+});
+export type ConversationAutoAssignInput = z.infer<typeof zConversationAutoAssign>;
+
+export const zConversationAutoAssigned = z.strictObject({
+  conversationId: zId,
+  assigned: z.boolean(),
+  assigneeUserId: zId.nullable(),
+  matchedRuleId: zId.nullable(),
+  strategy: z.enum(['rule_member', 'rule_round_robin', 'fallback_round_robin', 'none']),
+  skippedReason: z.enum(['disabled', 'already_assigned', 'manual_override', 'no_eligible_member', 'no_match']).nullable(),
+});
+export type ConversationAutoAssigned = z.infer<typeof zConversationAutoAssigned>;
+
+export const zConversationWorkloadDigestInput = z.strictObject({
+  days: z.number().int().min(WORKLOAD_DIGEST_DAYS_MIN).max(WORKLOAD_DIGEST_DAYS_MAX).default(WORKLOAD_DIGEST_DAYS_DEFAULT),
+});
+export type ConversationWorkloadDigestInput = z.input<typeof zConversationWorkloadDigestInput>;
+
+export const zWorkloadMemberStat = z.strictObject({
+  userId: zId,
+  displayName: z.string(),
+  available: z.boolean(),
+  openCount: z.number().int().min(0),
+  newCount: z.number().int().min(0),
+  overdueCount: z.number().int().min(0),
+  repliedCount: z.number().int().min(0),
+  medianFirstReplyMinutes: z.number().int().min(0).nullable(),
+  sharePercent: z.number().int().min(0).max(100),
+});
+export type WorkloadMemberStat = z.infer<typeof zWorkloadMemberStat>;
+
+export const zWorkloadChannelStat = z.strictObject({
+  provider: z.string(),
+  openCount: z.number().int().min(0),
+  unassignedCount: z.number().int().min(0),
+  overdueCount: z.number().int().min(0),
+  medianFirstReplyMinutes: z.number().int().min(0).nullable(),
+});
+export type WorkloadChannelStat = z.infer<typeof zWorkloadChannelStat>;
+
+export const zConversationWorkloadDigest = z.strictObject({
+  windowDays: z.number().int().min(WORKLOAD_DIGEST_DAYS_MIN).max(WORKLOAD_DIGEST_DAYS_MAX),
+  generatedAt: z.string(),
+  routingEnabled: z.boolean(),
+  fallbackMode: zConversationRoutingFallbackMode,
+  overdueReplyMinutes: z.number().int().min(OVERDUE_REPLY_MINUTES_MIN).max(OVERDUE_REPLY_MINUTES_MAX).nullable(),
+  activeRuleCount: z.number().int().min(0),
+  totalOpen: z.number().int().min(0),
+  totalNew: z.number().int().min(0),
+  totalUnassigned: z.number().int().min(0),
+  totalOverdue: z.number().int().min(0),
+  medianFirstReplyMinutes: z.number().int().min(0).nullable(),
+  members: z.array(zWorkloadMemberStat),
+  channels: z.array(zWorkloadChannelStat),
+});
+export type ConversationWorkloadDigest = z.infer<typeof zConversationWorkloadDigest>;
+
+export const zConversationRoutingProposal = z.strictObject({
+  action: z.enum(ROUTING_PROPOSAL_ACTIONS),
+  title: z.string().min(1).max(140),
+  reason: z.string().min(1).max(400),
+  suggestedRule: z
+    .strictObject({
+      name: z.string().min(1).max(CONVERSATION_ROUTING_NAME_MAX),
+      channelProvider: zConversationRoutingProvider.nullable(),
+      conversationKind: zConversationKind.nullable(),
+      assignMode: zConversationRoutingAssignMode,
+      assigneeUserId: zId.nullable(),
+      poolUserIds: z.array(zId).max(CONVERSATION_ROUTING_POOL_MAX),
+    })
+    .nullable(),
+});
+export type ConversationRoutingProposal = z.infer<typeof zConversationRoutingProposal>;
+
+export const zConversationWorkloadDigestAiResult = z.strictObject({
+  status: z.enum(['ok', 'ai_off', 'budget_exceeded', 'unavailable']),
+  tainted: z.literal(true),
+  summary: z.string().nullable(),
+  bottlenecks: z.array(z.string().max(300)).max(5),
+  proposals: z.array(zConversationRoutingProposal).max(3),
+  reasonCode: z.string().nullable(),
+});
+export type ConversationWorkloadDigestAiResult = z.infer<typeof zConversationWorkloadDigestAiResult>;
+
+// Owner-approved fixed keyword/FAQ auto-replies and Uy/Dy weekly repeated-question mining (#12306, Wave E4).
+// Auto-replies send ONLY exact, deterministic, owner-approved fixed text (never AI free-text auto-send).
+export const CONVERSATION_FAQ_RULES_MAX = 50;
+export const CONVERSATION_FAQ_NAME_MAX = 120;
+export const CONVERSATION_FAQ_KEYWORDS_MAX = 20;
+export const CONVERSATION_FAQ_KEYWORD_MAX = 80;
+export const CONVERSATION_FAQ_REPLY_TEXT_MAX = 1000;
+export const CONVERSATION_FAQ_COOLDOWN_MIN_MINUTES = 1;
+export const CONVERSATION_FAQ_COOLDOWN_MAX_MINUTES = 1440;
+export const CONVERSATION_FAQ_COOLDOWN_DEFAULT_MINUTES = 15;
+export const CONVERSATION_FAQ_HUMAN_SILENCE_MIN_MINUTES = 5;
+export const CONVERSATION_FAQ_HUMAN_SILENCE_MAX_MINUTES = 1440;
+export const CONVERSATION_FAQ_HUMAN_SILENCE_DEFAULT_MINUTES = 60;
+export const CONVERSATION_FAQ_SUGGESTIONS_MAX = 20;
+export const CONVERSATION_FAQ_SAMPLE_QUESTIONS_MAX = 5;
+export const CONVERSATION_FAQ_MATCH_MODES = ['contains', 'exact'] as const;
+export type ConversationFaqMatchMode = (typeof CONVERSATION_FAQ_MATCH_MODES)[number];
+export const CONVERSATION_FAQ_TEMPLATE_KEYS = ['hours', 'address', 'shipping', 'pricing'] as const;
+export type ConversationFaqTemplateKey = (typeof CONVERSATION_FAQ_TEMPLATE_KEYS)[number];
+export const CONVERSATION_FAQ_ALLOWED_CHANNELS = ['facebook_page', 'zalo_oa'] as const;
+export type ConversationFaqChannel = (typeof CONVERSATION_FAQ_ALLOWED_CHANNELS)[number];
+export const CONVERSATION_FAQ_SUGGESTION_COWORKERS = ['uy', 'dy'] as const;
+export type ConversationFaqSuggestionCoworker = (typeof CONVERSATION_FAQ_SUGGESTION_COWORKERS)[number];
+export const CONVERSATION_FAQ_SUGGESTION_SOURCES = ['deterministic', 'ai'] as const;
+export type ConversationFaqSuggestionSource = (typeof CONVERSATION_FAQ_SUGGESTION_SOURCES)[number];
+export const CONVERSATION_FAQ_SUGGESTION_STATUSES = ['pending', 'approved', 'dismissed'] as const;
+export type ConversationFaqSuggestionStatus = (typeof CONVERSATION_FAQ_SUGGESTION_STATUSES)[number];
+
+export interface ConversationFaqStarterTemplate {
+  readonly key: ConversationFaqTemplateKey;
+  readonly nameVi: string;
+  readonly nameEn: string;
+  readonly keywords: readonly string[];
+  readonly matchMode: ConversationFaqMatchMode;
+  readonly replyTextVi: string;
+  readonly replyTextEn: string;
+}
+
+// Disabled-by-default zero-setup starter templates for solo sellers and SMEs in Vietnam.
+export const CONVERSATION_FAQ_STARTER_TEMPLATES: readonly ConversationFaqStarterTemplate[] = [
+  {
+    key: 'hours',
+    nameVi: 'Giờ mở cửa',
+    nameEn: 'Opening hours',
+    keywords: ['gio mo cua', 'may gio dong cua', 'lam viec thu may', 'opening hours'],
+    matchMode: 'contains',
+    replyTextVi: 'Chào anh/chị, shop mở cửa từ 08:30 đến 21:00 tất cả các ngày trong tuần. Nhân viên sẽ hỗ trợ thêm cho mình ngay ạ.',
+    replyTextEn: 'Hi! We are open daily from 08:30 to 21:00. A team member will follow up with you shortly.',
+  },
+  {
+    key: 'address',
+    nameVi: 'Địa chỉ cửa hàng',
+    nameEn: 'Store address',
+    keywords: ['dia chi', 'o dau', 'chi nhanh', 'store address'],
+    matchMode: 'contains',
+    replyTextVi: 'Chào anh/chị, cửa hàng ở tại [nhập địa chỉ của bạn]. Anh/chị nhắn nhu cầu để nhân viên hỗ trợ nhanh nhất ạ.',
+    replyTextEn: 'Hi! Our store is located at [enter your store address]. Let us know what you need and our team will help shortly.',
+  },
+  {
+    key: 'shipping',
+    nameVi: 'Phí giao hàng & thời gian ship',
+    nameEn: 'Shipping & delivery',
+    keywords: ['phi ship', 'giao hang', 'bao lau nhan duoc', 'shipping fee'],
+    matchMode: 'contains',
+    replyTextVi: 'Chào anh/chị, shop giao nội thành trong 1-2 ngày và tỉnh thành khác từ 2-4 ngày. Anh/chị gửi khu vực nhận hàng để shop báo phí ship chính xác ạ.',
+    replyTextEn: 'Hi! Local delivery takes 1-2 days and nationwide shipping takes 2-4 days. Share your delivery area and our team will confirm the exact shipping fee.',
+  },
+  {
+    key: 'pricing',
+    nameVi: 'Bảng giá & tư vấn sản phẩm',
+    nameEn: 'Pricing & catalog',
+    keywords: ['bao nhieu tien', 'gia sao', 'bang gia', 'price list'],
+    matchMode: 'contains',
+    replyTextVi: 'Chào anh/chị, anh/chị cho shop xin tên sản phẩm hoặc mẫu mình quan tâm để nhân viên gửi báo giá chi tiết ngay ạ.',
+    replyTextEn: 'Hi! Please share the product or model you are interested in and our team will send you the detailed price shortly.',
+  },
+] as const;
+
+const zFaqKeyword = z.string().trim().min(1).max(CONVERSATION_FAQ_KEYWORD_MAX);
+const zFaqKeywords = z
+  .array(zFaqKeyword)
+  .min(1)
+  .max(CONVERSATION_FAQ_KEYWORDS_MAX);
+const zFaqChannels = z
+  .array(z.enum(CONVERSATION_FAQ_ALLOWED_CHANNELS))
+  .min(1)
+  .max(CONVERSATION_FAQ_ALLOWED_CHANNELS.length)
+  .transform((channels) => [...new Set(channels)]);
+const zFaqMatchMode = z.enum(CONVERSATION_FAQ_MATCH_MODES);
+const zFaqTemplateKey = z.enum(CONVERSATION_FAQ_TEMPLATE_KEYS);
+const zFaqReplyText = z.string().trim().min(1).max(CONVERSATION_FAQ_REPLY_TEXT_MAX);
+
+export const zConversationFaqSettings = z.strictObject({
+  enabled: z.boolean(),
+  cooldownMinutes: z.number().int().min(CONVERSATION_FAQ_COOLDOWN_MIN_MINUTES).max(CONVERSATION_FAQ_COOLDOWN_MAX_MINUTES),
+  humanSilenceMinutes: z.number().int().min(CONVERSATION_FAQ_HUMAN_SILENCE_MIN_MINUTES).max(CONVERSATION_FAQ_HUMAN_SILENCE_MAX_MINUTES),
+  miningLastWeek: z.string().regex(/^[0-9]{4}-W[0-9]{2}$/).nullable(),
+});
+export type ConversationFaqSettings = z.infer<typeof zConversationFaqSettings>;
+
+export const zConversationFaqSettingsSet = z.strictObject({
+  enabled: z.boolean(),
+  cooldownMinutes: z.number().int().min(CONVERSATION_FAQ_COOLDOWN_MIN_MINUTES).max(CONVERSATION_FAQ_COOLDOWN_MAX_MINUTES),
+  humanSilenceMinutes: z.number().int().min(CONVERSATION_FAQ_HUMAN_SILENCE_MIN_MINUTES).max(CONVERSATION_FAQ_HUMAN_SILENCE_MAX_MINUTES),
+});
+export type ConversationFaqSettingsSetInput = z.infer<typeof zConversationFaqSettingsSet>;
+
+export const zConversationFaqRuleView = z.strictObject({
+  id: zId,
+  name: z.string(),
+  priority: z.number().int().min(0).max(1000),
+  matchMode: zFaqMatchMode,
+  keywords: z.array(z.string()),
+  replyText: z.string(),
+  channels: z.array(z.enum(CONVERSATION_FAQ_ALLOWED_CHANNELS)),
+  enabled: z.boolean(),
+  approved: z.boolean(),
+  approvedAt: z.iso.datetime({ offset: true }).nullable(),
+  approvedBy: zId.nullable(),
+  templateKey: zFaqTemplateKey.nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+  updatedAt: z.iso.datetime({ offset: true }),
+});
+export type ConversationFaqRuleView = z.infer<typeof zConversationFaqRuleView>;
+
+export const zConversationFaqRuleList = z.strictObject({
+  rules: z.array(zConversationFaqRuleView),
+});
+export type ConversationFaqRuleList = z.infer<typeof zConversationFaqRuleList>;
+
+export const zConversationFaqRuleCreate = z.strictObject({
+  name: z.string().trim().min(1).max(CONVERSATION_FAQ_NAME_MAX),
+  priority: z.number().int().min(0).max(1000).optional(),
+  matchMode: zFaqMatchMode.default('contains'),
+  keywords: zFaqKeywords,
+  replyText: zFaqReplyText,
+  channels: zFaqChannels.default(['facebook_page', 'zalo_oa']),
+  enabled: z.boolean().default(false),
+  approveNow: z.boolean().default(false),
+  templateKey: zFaqTemplateKey.nullable().optional(),
+});
+export type ConversationFaqRuleCreateInput = z.input<typeof zConversationFaqRuleCreate>;
+
+export const zConversationFaqRuleUpdate = z.strictObject({
+  id: zId,
+  name: z.string().trim().min(1).max(CONVERSATION_FAQ_NAME_MAX),
+  priority: z.number().int().min(0).max(1000),
+  matchMode: zFaqMatchMode,
+  keywords: zFaqKeywords,
+  replyText: zFaqReplyText,
+  channels: zFaqChannels,
+  enabled: z.boolean(),
+  approveNow: z.boolean().optional(),
+  expectedUpdatedAt: z.string().datetime().optional(),
+});
+export type ConversationFaqRuleUpdateInput = z.input<typeof zConversationFaqRuleUpdate>;
+
+export const zConversationFaqRuleApprove = z.strictObject({
+  id: zId,
+  replyText: zFaqReplyText,
+  enabled: z.boolean().optional(),
+  expectedUpdatedAt: z.string().datetime().optional(),
+});
+export type ConversationFaqRuleApproveInput = z.infer<typeof zConversationFaqRuleApprove>;
+
+export const zConversationFaqRuleDelete = z.strictObject({
+  id: zId,
+});
+export type ConversationFaqRuleDeleteInput = z.infer<typeof zConversationFaqRuleDelete>;
+
+export const zConversationFaqTestMatchInput = z.strictObject({
+  messageText: z.string().trim().min(1).max(2000),
+  channel: z.enum(CONVERSATION_FAQ_ALLOWED_CHANNELS).optional(),
+  includeInactive: z.boolean().optional(),
+});
+export type ConversationFaqTestMatchInput = z.infer<typeof zConversationFaqTestMatchInput>;
+
+export const zConversationFaqTestMatchResult = z.strictObject({
+  matched: z.boolean(),
+  ruleId: zId.nullable(),
+  ruleName: z.string().nullable(),
+  matchedKeyword: z.string().nullable(),
+  matchMode: zFaqMatchMode.nullable(),
+  replyText: z.string().nullable(),
+  wouldSend: z.boolean(),
+  skipReason: z.enum(['faq_disabled', 'rule_disabled', 'rule_unapproved', 'channel_not_allowed', 'no_match']).nullable(),
+});
+export type ConversationFaqTestMatchResult = z.infer<typeof zConversationFaqTestMatchResult>;
+
+export const zConversationFaqSuggestionView = z.strictObject({
+  id: zId,
+  weekKey: z.string(),
+  clusterKey: z.string(),
+  coworker: z.enum(CONVERSATION_FAQ_SUGGESTION_COWORKERS),
+  title: z.string(),
+  keywords: z.array(z.string()),
+  matchMode: zFaqMatchMode,
+  suggestedReply: z.string(),
+  sampleCount: z.number().int().min(1),
+  sampleQuestions: z.array(z.string()),
+  source: z.enum(CONVERSATION_FAQ_SUGGESTION_SOURCES),
+  tainted: z.literal(true),
+  status: z.enum(CONVERSATION_FAQ_SUGGESTION_STATUSES),
+  approvedRuleId: zId.nullable(),
+  decidedAt: z.iso.datetime({ offset: true }).nullable(),
+  decidedBy: zId.nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+});
+export type ConversationFaqSuggestionView = z.infer<typeof zConversationFaqSuggestionView>;
+
+export const zConversationFaqSuggestionList = z.strictObject({
+  suggestions: z.array(zConversationFaqSuggestionView),
+});
+export type ConversationFaqSuggestionList = z.infer<typeof zConversationFaqSuggestionList>;
+
+export const zConversationFaqMineInput = z.strictObject({
+  days: z.number().int().min(7).max(30).default(14),
+});
+export type ConversationFaqMineInput = z.input<typeof zConversationFaqMineInput>;
+
+export const zConversationFaqMineResult = z.strictObject({
+  status: z.enum(['ok', 'no_candidates', 'ai_off_deterministic', 'budget_exceeded_deterministic']),
+  weekKey: z.string(),
+  scannedMessages: z.number().int().min(0),
+  createdCount: z.number().int().min(0),
+  source: z.enum(CONVERSATION_FAQ_SUGGESTION_SOURCES),
+  suggestions: z.array(zConversationFaqSuggestionView),
+});
+export type ConversationFaqMineResult = z.infer<typeof zConversationFaqMineResult>;
+
+export const zConversationFaqSuggestionApprove = z.strictObject({
+  id: zId,
+  name: z.string().trim().min(1).max(CONVERSATION_FAQ_NAME_MAX),
+  keywords: zFaqKeywords,
+  matchMode: zFaqMatchMode.default('contains'),
+  replyText: zFaqReplyText,
+  channels: zFaqChannels.default(['facebook_page', 'zalo_oa']),
+  enabled: z.boolean().default(true),
+});
+export type ConversationFaqSuggestionApproveInput = z.input<typeof zConversationFaqSuggestionApprove>;
+
+export const zConversationFaqSuggestionDismiss = z.strictObject({
+  id: zId,
+});
+export type ConversationFaqSuggestionDismissInput = z.infer<typeof zConversationFaqSuggestionDismiss>;
+
+export const zConversationFaqMineSourceMessage = z.strictObject({
+  id: zId,
+  bodySha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+export const zConversationFaqMineCluster = z.strictObject({
+  clusterKey: z.string().trim().min(1).max(120),
+  title: z.string().min(1).max(CONVERSATION_FAQ_NAME_MAX),
+  keywords: zFaqKeywords,
+  matchMode: zFaqMatchMode,
+  suggestedReply: zFaqReplyText,
+  sampleCount: z.number().int().min(1),
+  sampleQuestions: z.array(z.string().min(1).max(300)).max(CONVERSATION_FAQ_SAMPLE_QUESTIONS_MAX),
+  sourceConversationIds: z.array(zId).max(25).default([]),
+  sourceMessages: z.array(zConversationFaqMineSourceMessage).max(CONVERSATION_FAQ_SAMPLE_QUESTIONS_MAX).default([]),
+  coworker: z.enum(CONVERSATION_FAQ_SUGGESTION_COWORKERS),
+});
+export type ConversationFaqMineCluster = z.infer<typeof zConversationFaqMineCluster>;
+
+export const zConversationFaqMineCandidatesOutput = z.strictObject({
+  weekKey: z.string(),
+  scannedMessages: z.number().int().min(0),
+  existingKeywords: z.array(z.string()),
+  clusters: z.array(zConversationFaqMineCluster).max(10),
+});
+export type ConversationFaqMineCandidatesOutput = z.infer<typeof zConversationFaqMineCandidatesOutput>;
+
+export const zConversationFaqSuggestionsStoreInput = z.strictObject({
+  weekKey: z.string().regex(/^[0-9]{4}-W[0-9]{2}$/),
+  days: z.number().int().min(1).max(90).default(14),
+  source: z.enum(CONVERSATION_FAQ_SUGGESTION_SOURCES),
+  items: z.array(zConversationFaqMineCluster).max(10),
+});
+export type ConversationFaqSuggestionsStoreInput = z.infer<typeof zConversationFaqSuggestionsStoreInput>;

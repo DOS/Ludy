@@ -10,6 +10,7 @@ import { X509Certificate, createPrivateKey, sign as cryptoSign, verify as crypto
 import { createSecureContext } from 'node:tls';
 import {
   DomainError,
+  EgressError,
   egressFetch,
   type CredentialBroker,
   type EgressOptions,
@@ -216,6 +217,13 @@ export function assertSafeCscBaseUrl(rawUrl: string): string {
       'URL dịch vụ CSC Cloud HSM bắt buộc dùng HTTPS và không chứa thông tin đăng nhập',
     );
   }
+  if (parsed.port !== '' && parsed.port !== '443') {
+    throw new DomainError(
+      'SIGN_SEAL_CSC_URL_BLOCKED',
+      422,
+      'URL dịch vụ CSC Cloud HSM chỉ hỗ trợ cổng HTTPS mặc định (443)',
+    );
+  }
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
     host === 'localhost' ||
@@ -380,6 +388,44 @@ export async function signDigestWithCscCloudHsm(input: {
   subFilter: 'ETSI.CAdES.detached' | 'adbe.pkcs7.detached';
 }> {
   const safeBase = assertSafeCscBaseUrl(input.cscBaseUrl);
+  const trimmedSecret = input.cscApiSecret.trim();
+  if (!trimmedSecret || !/^[\x21-\x7e]+$/.test(trimmedSecret)) {
+    throw new DomainError(
+      'SIGN_SEAL_CSC_AUTH_OR_CONFIG',
+      422,
+      'CSC Cloud HSM API secret is empty or contains invalid HTTP header characters',
+    );
+  }
+  if (!input.certPem || !input.certPem.trim()) {
+    throw new DomainError(
+      'SIGN_SEAL_CSC_CERT_REQUIRED',
+      422,
+      'CSC Cloud HSM requires a configured X.509 certificate chain to verify and assemble PAdES signatures',
+    );
+  }
+  const certMeta = parseAndValidateSealCertPem(input.certPem);
+  const leafCert = new X509Certificate(Buffer.from(certMeta.chainDer[0]!));
+  const keyType = leafCert.publicKey.asymmetricKeyType;
+  let signAlgo: string;
+  if (keyType === 'ec') {
+    signAlgo = '1.2.840.10045.4.3.2';
+  } else if (keyType === 'rsa') {
+    signAlgo = '1.2.840.113549.1.1.11';
+  } else {
+    throw new DomainError(
+      'SIGN_SEAL_INVALID_CERT',
+      422,
+      `Unsupported CSC certificate public key type: ${keyType ?? 'unknown'}`,
+    );
+  }
+
+  const prepared = preparePadesSignedAttrs({
+    digestSha256: input.digestSha256,
+    certificateChainDer: certMeta.chainDer,
+  });
+  const signedAttrsDer = prepared.signedAttrsDer;
+  const hashHexToSign = prepared.signedAttrsSetSha256;
+
   const egressOpts: EgressOptions & { httpsOnly?: boolean } = {
     httpsOnly: true,
     timeoutMs: 15_000,
@@ -389,44 +435,43 @@ export async function signDigestWithCscCloudHsm(input: {
   };
   const fetcher = input.fetchImpl ?? egressFetch(egressOpts);
 
-  const certMeta = input.certPem ? parseAndValidateSealCertPem(input.certPem) : null;
-  let signedAttrsDer: Uint8Array | undefined;
-  let hashHexToSign = input.digestSha256;
-  if (certMeta) {
-    const prepared = preparePadesSignedAttrs({
-      digestSha256: input.digestSha256,
-      certificateChainDer: certMeta.chainDer,
-    });
-    signedAttrsDer = prepared.signedAttrsDer;
-    hashHexToSign = prepared.signedAttrsSetSha256;
-  }
-
-  let signAlgo = '1.2.840.113549.1.1.11';
-  if (certMeta && input.certPem) {
-    const leafBlock = extractPemCertificateBlocks(input.certPem)[0];
-    const leafCert = leafBlock ? new X509Certificate(leafBlock) : null;
-    if (leafCert?.publicKey.asymmetricKeyType === 'ec') {
-      signAlgo = '1.2.840.10045.4.3.2';
-    }
-  }
   const hashBase64 = Buffer.from(hashHexToSign, 'hex').toString('base64');
   const signUrl = `${safeBase}/csc/v1/signatures/signHash`;
-  const response = await fetcher(signUrl, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      accept: 'application/json',
-      authorization: `Bearer ${input.cscApiSecret}`,
-    },
-    body: JSON.stringify({
-      credentialID: input.cscCredentialId,
-      hash: [hashBase64],
-      hashAlgo: '2.16.840.1.101.3.4.2.1',
-      signAlgo,
-    }),
-  });
+  let response: Response;
+  try {
+    response = await fetcher(signUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        authorization: `Bearer ${trimmedSecret}`,
+      },
+      body: JSON.stringify({
+        credentialID: input.cscCredentialId,
+        hash: [hashBase64],
+        hashAlgo: '2.16.840.1.101.3.4.2.1',
+        signAlgo,
+      }),
+    });
+  } catch (error) {
+    if (error instanceof DomainError || error instanceof EgressError) {
+      throw error;
+    }
+    throw new DomainError(
+      'SIGN_SEAL_CSC_FAILED',
+      503,
+      'CSC Cloud HSM signing request failed due to a transport error',
+    );
+  }
 
   if (!response.ok) {
+    if (response.status >= 300 && response.status < 400) {
+      throw new DomainError(
+        'SIGN_SEAL_CSC_URL_BLOCKED',
+        422,
+        `CSC Cloud HSM endpoint redirected with HTTP ${response.status}`,
+      );
+    }
     if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
       throw new DomainError(
         'SIGN_SEAL_CSC_AUTH_OR_CONFIG',
@@ -452,13 +497,6 @@ export async function signDigestWithCscCloudHsm(input: {
     );
   }
   const sigBytes = new Uint8Array(Buffer.from(firstSigB64, 'base64'));
-  if (!certMeta || !signedAttrsDer) {
-    throw new DomainError(
-      'SIGN_SEAL_CSC_CERT_REQUIRED',
-      422,
-      'CSC Cloud HSM requires a configured X.509 certificate chain to verify and assemble PAdES signatures',
-    );
-  }
   if (isCmsSignedDataDer(sigBytes)) {
     throw new DomainError(
       'SIGN_SEAL_CSC_SIGNATURE_MISMATCH',
@@ -468,7 +506,6 @@ export async function signDigestWithCscCloudHsm(input: {
   }
   const canonicalSet = Uint8Array.from(signedAttrsDer);
   canonicalSet[0] = 0x31;
-  const leafCert = new X509Certificate(Buffer.from(certMeta.chainDer[0]!));
   let signatureValid = false;
   try {
     signatureValid = cryptoVerify('sha256', Buffer.from(canonicalSet), leafCert.publicKey, Buffer.from(sigBytes));

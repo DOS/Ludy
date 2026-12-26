@@ -2,7 +2,7 @@
 // Carry-over banner for opening balance invoice breakdowns (#6906, slice 2 of #6898).
 // Shown on /opening-balance for owners and admins when an opening entry is in force and inert invoices remain on a reversed opening entry.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -13,7 +13,11 @@ import { DataTable, ErrorText, Notice, RowsSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 
-export function OpeningInvoiceCarryOverBanner({ defaultOpen = false }: { defaultOpen?: boolean } = {}) {
+export function OpeningInvoiceCarryOverBanner({
+  defaultOpen = false,
+  enabled = true,
+  bookCurrency,
+}: { defaultOpen?: boolean; enabled?: boolean; bookCurrency?: string | undefined } = {}) {
   const t = useTranslations('openingBalance.carryOver');
   const f = useFormat();
   const entity = useChosenEntity();
@@ -21,13 +25,13 @@ export function OpeningInvoiceCarryOverBanner({ defaultOpen = false }: { default
 
   const list = useQuery({
     ...orpc.openingInvoice.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }),
-    enabled: entity.ready,
+    enabled: enabled && entity.ready,
   });
 
   const hasInert = Boolean(list.data?.openingEntry && list.data.inertInvoices > 0);
   const preview = useQuery({
     ...orpc.openingInvoice.carryOverPreview.queryOptions({ input: { legalEntityId: entity.legalEntityId } }),
-    enabled: entity.ready && hasInert,
+    enabled: enabled && entity.ready && hasInert,
   });
 
   const carryOver = useMutation(
@@ -38,7 +42,17 @@ export function OpeningInvoiceCarryOverBanner({ defaultOpen = false }: { default
     }),
   );
 
-  if (!entity.ready) return null;
+  const resetCarryOver = carryOver.reset;
+  const prevEntityRef = useRef(entity.legalEntityId);
+  useEffect(() => {
+    if (prevEntityRef.current !== entity.legalEntityId) {
+      prevEntityRef.current = entity.legalEntityId;
+      setShowDetails(defaultOpen);
+      resetCarryOver();
+    }
+  }, [entity.legalEntityId, defaultOpen, resetCarryOver]);
+
+  if (!enabled || !entity.ready) return null;
   if (!hasInert && !carryOver.data) return null;
 
   const previewData = preview.data;
@@ -139,7 +153,7 @@ export function OpeningInvoiceCarryOverBanner({ defaultOpen = false }: { default
                         <TableCell className="font-mono text-muted-foreground">{item.accountCode}</TableCell>
                         <TableCell className="font-mono text-foreground">{item.invoiceNumber}</TableCell>
                         <TableCell className="text-muted-foreground tabular-nums">{f.date(item.issueDate)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{f.money(item.amount)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{f.money(item.amount, bookCurrency)}</TableCell>
                       </TableRow>
                     ))}
                   </DataTable>
@@ -166,7 +180,7 @@ export function OpeningInvoiceCarryOverBanner({ defaultOpen = false }: { default
                         <TableCell className="font-mono text-muted-foreground">{item.accountCode}</TableCell>
                         <TableCell className="font-mono text-foreground">{item.invoiceNumber}</TableCell>
                         <TableCell className="text-muted-foreground tabular-nums">{f.date(item.issueDate)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{f.money(item.amount)}</TableCell>
+                        <TableCell className="text-right tabular-nums">{f.money(item.amount, bookCurrency)}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">{t(`reasons.${item.reason}`)}</TableCell>
                       </TableRow>
                     ))}

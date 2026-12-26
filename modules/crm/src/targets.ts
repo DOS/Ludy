@@ -29,6 +29,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 import { DEFAULT_CRM_CURRENCY, loadOrgBaseCurrency } from './org-currency.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -44,6 +45,10 @@ interface PartyProfileRow {
   target_owner_user_id: string | null;
   target_notes: string | null;
   tags: string[];
+  price_list_id: string | null;
+  birth_month: number | null;
+  birth_day: number | null;
+  birth_year: number | null;
   archived_at: Date | string | null;
   updated_at: Date | string;
 }
@@ -173,6 +178,10 @@ function partyProfileView(row: PartyProfileRow): PartyProfile {
     targetOwnerUserId: row.target_owner_user_id,
     targetNotes: row.target_notes,
     tags: row.tags ?? [],
+    priceListId: row.price_list_id,
+    birthMonth: row.birth_month ?? null,
+    birthDay: row.birth_day ?? null,
+    birthYear: row.birth_year ?? null,
     archivedAt: row.archived_at ? isoString(row.archived_at) : null,
     updatedAt: isoString(row.updated_at),
   };
@@ -356,14 +365,45 @@ export const partyProfileGet = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<PartyProfile | null> => {
     const partyId = await resolveCanonicalPartyId(ctx, input.partyId);
-    const res = await sql<PartyProfileRow>`
-      SELECT pp.id, pp.party_id, pp.lifecycle_stage, pp.target_tier, pp.target_owner_user_id, pp.target_notes, pp.tags, pp.archived_at, pp.updated_at
-      FROM ludy_crm.party_profile pp
-      WHERE pp.org_id = ${ctx.orgId}::uuid AND pp.party_id = ${partyId}::uuid
-      LIMIT 1
-    `.execute(ctx.trx);
+    const [res, bdayRes] = await Promise.all([
+      sql<PartyProfileRow>`
+        SELECT pp.id, pp.party_id, pp.lifecycle_stage, pp.target_tier, pp.target_owner_user_id, pp.target_notes, pp.tags, pp.price_list_id, pp.birth_month, pp.birth_day, pp.birth_year, pp.archived_at, pp.updated_at
+        FROM ludy_crm.party_profile pp
+        WHERE pp.org_id = ${ctx.orgId}::uuid AND pp.party_id = ${partyId}::uuid
+        LIMIT 1
+      `.execute(ctx.trx),
+      sql<PartyProfileRow>`
+        SELECT pp.id, pp.party_id, pp.lifecycle_stage, pp.target_tier, pp.target_owner_user_id, pp.target_notes, pp.tags, pp.price_list_id, pp.birth_month, pp.birth_day, pp.birth_year, pp.archived_at, pp.updated_at
+        FROM ludy_crm.party_profile pp
+        JOIN ludy_kernel.party p0
+          ON p0.org_id = pp.org_id
+         AND p0.id = pp.party_id
+        WHERE pp.org_id = ${ctx.orgId}::uuid
+          AND COALESCE(p0.duplicate_of, p0.id) = ${partyId}::uuid
+          AND pp.birth_month IS NOT NULL
+          AND pp.birth_day IS NOT NULL
+          AND pp.archived_at IS NULL
+        ORDER BY (p0.duplicate_of IS NULL) DESC, pp.updated_at DESC
+        LIMIT 1
+      `.execute(ctx.trx),
+    ]);
     const row = res.rows[0];
-    return row ? partyProfileView(row) : null;
+    const effBday = bdayRes.rows[0];
+    if (row) {
+      if (row.birth_month === null && effBday) {
+        return partyProfileView({
+          ...row,
+          birth_month: effBday.birth_month,
+          birth_day: effBday.birth_day,
+          birth_year: effBday.birth_year,
+        });
+      }
+      return partyProfileView(row);
+    }
+    if (effBday) {
+      return partyProfileView({ ...effBday, party_id: partyId });
+    }
+    return null;
   },
 });
 
@@ -381,22 +421,45 @@ export const partyProfileSet = defineCommand({
     const hasOwner = input.targetOwnerUserId !== undefined;
     const hasNotes = input.targetNotes !== undefined;
     const hasTags = input.tags !== undefined;
+    const hasBirthday = input.birthMonth !== undefined || input.birthDay !== undefined || input.birthYear !== undefined;
     const targetTier: TargetAccountTier | null = hasTier ? (input.targetTier ?? null) : null;
     const targetOwnerUserId: string | null = hasOwner ? (input.targetOwnerUserId ?? null) : null;
     const targetNotes = hasNotes ? normalizeTargetNotes(input.targetNotes) : null;
+    const birthMonth: number | null = hasBirthday ? (input.birthMonth ?? null) : null;
+    const birthDay: number | null = hasBirthday ? (input.birthDay ?? null) : null;
+    const birthYear: number | null = hasBirthday ? (input.birthYear ?? null) : null;
+    if (birthMonth !== null || birthDay !== null || birthYear !== null) {
+      const partyRow = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('kind')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', partyId)
+        .executeTakeFirst();
+      if (partyRow && partyRow.kind !== 'person') {
+        throw new DomainError('VALIDATION', 422, 'Chỉ lưu ngày sinh cho liên hệ cá nhân');
+      }
+    }
     let normalizedTags: string[] = [];
+    let existingTagKeys = new Set<string>();
     if (hasTags) {
       const parsed = normalizePartyTags(input.tags ?? []);
       if (parsed === null) {
         throw new DomainError('PARTY_TAG_INVALID', 422, 'Thẻ không hợp lệ (tối đa 50 ký tự, không chứa ký tự điều khiển)');
       }
       normalizedTags = parsed;
+      const existingProfile = await sql<{ tags: string[] | null }>`
+        SELECT pp.tags
+        FROM ludy_crm.party_profile pp
+        WHERE pp.org_id = ${ctx.orgId}::uuid AND pp.party_id = ${partyId}::uuid
+        LIMIT 1
+      `.execute(ctx.trx);
+      existingTagKeys = new Set((existingProfile.rows[0]?.tags ?? []).map((t) => t.toLowerCase()));
     }
     if (targetOwnerUserId !== null) await assertOrgMember(ctx, targetOwnerUserId);
 
     const res = await sql<PartyProfileRow>`
       INSERT INTO ludy_crm.party_profile (
-        org_id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, tags, updated_by, created_at, updated_at
+        org_id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, tags, birth_month, birth_day, birth_year, updated_by, created_at, updated_at
       )
       VALUES (
         ${ctx.orgId}::uuid,
@@ -406,6 +469,9 @@ export const partyProfileSet = defineCommand({
         ${targetOwnerUserId}::uuid,
         ${targetNotes},
         ${normalizedTags}::text[],
+        ${birthMonth}::smallint,
+        ${birthDay}::smallint,
+        ${birthYear}::smallint,
         ${actorUserId}::uuid,
         ${ctx.now},
         ${ctx.now}
@@ -416,12 +482,43 @@ export const partyProfileSet = defineCommand({
         target_owner_user_id = CASE WHEN ${hasOwner}::boolean THEN EXCLUDED.target_owner_user_id ELSE ludy_crm.party_profile.target_owner_user_id END,
         target_notes = CASE WHEN ${hasNotes}::boolean THEN EXCLUDED.target_notes ELSE ludy_crm.party_profile.target_notes END,
         tags = CASE WHEN ${hasTags}::boolean THEN EXCLUDED.tags ELSE ludy_crm.party_profile.tags END,
+        birth_month = CASE WHEN ${hasBirthday}::boolean THEN EXCLUDED.birth_month ELSE ludy_crm.party_profile.birth_month END,
+        birth_day = CASE WHEN ${hasBirthday}::boolean THEN EXCLUDED.birth_day ELSE ludy_crm.party_profile.birth_day END,
+        birth_year = CASE WHEN ${hasBirthday}::boolean THEN EXCLUDED.birth_year ELSE ludy_crm.party_profile.birth_year END,
         updated_by = EXCLUDED.updated_by,
         updated_at = EXCLUDED.updated_at
-      RETURNING id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, tags, archived_at, updated_at
+      RETURNING id, party_id, lifecycle_stage, target_tier, target_owner_user_id, target_notes, tags, price_list_id, birth_month, birth_day, birth_year, archived_at, updated_at
     `.execute(ctx.trx);
 
     const saved = res.rows[0]!;
+    if (hasBirthday) {
+      // Clear stale birthday values on merged duplicate profiles so clearing or changing the keeper's
+      // birthday never resurrects an older duplicate's birthday in lifecycle queries or profile reads.
+      await sql`
+        UPDATE ludy_crm.party_profile pp
+        SET birth_month = NULL,
+            birth_day = NULL,
+            birth_year = NULL,
+            updated_by = ${actorUserId}::uuid,
+            updated_at = ${ctx.now}
+        FROM ludy_kernel.party p0
+        WHERE pp.org_id = ${ctx.orgId}::uuid
+          AND p0.org_id = pp.org_id
+          AND p0.id = pp.party_id
+          AND p0.duplicate_of = ${partyId}::uuid
+          AND (pp.birth_month IS NOT NULL OR pp.birth_day IS NOT NULL OR pp.birth_year IS NOT NULL)
+      `.execute(ctx.trx);
+    }
+    if (hasTags) {
+      const addedTags = normalizedTags.filter((t) => !existingTagKeys.has(t.toLowerCase()));
+      if (addedTags.length > 0) {
+        await triggerEmailSequencesForCrm(ctx, {
+          triggerKind: 'tag_added',
+          partyIds: [partyId],
+          tags: addedTags,
+        });
+      }
+    }
     ctx.audit({ profileId: saved.id, partyId, lifecycleStage: saved.lifecycle_stage, targetTier: saved.target_tier });
     return partyProfileView(saved);
   },

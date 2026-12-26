@@ -9,8 +9,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { Deal, PipelineStage, Quote, QuoteDecided, QuoteSent, SalesOrder } from '@ludy/kernel-contract';
+import type { Deal, PipelineStage, Quote, QuoteDecided, QuoteSent, SalesOrder, SalesOrderDeliveryChanged } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
@@ -27,6 +28,9 @@ const RLO = '\u202e';
 const BEL = '\u0007';
 const DIRTY = `${ZWSP}${RLO}${BEL}`;
 const DECIMAL = /^-?\d+(\.\d+)?$/;
+const NON_NEG_DECIMAL = /^\d+(\.\d+)?$/;
+const POS_DECIMAL = /^(?:0*[1-9]\d*(?:\.\d+)?|0+\.0*[1-9]\d*)$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MICRO_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -35,6 +39,7 @@ const dec = (value: unknown): string => String(value).replace(/(\.\d*?)0+$/, '$1
 const ORDER_SUMMARY_KEYS = [
   'cancelledAt',
   'confirmedAt',
+  'conversationId',
   'createdAt',
   'currency',
   'dealId',
@@ -47,7 +52,9 @@ const ORDER_SUMMARY_KEYS = [
   'orderDate',
   'partyId',
   'partyName',
+  'paymentStatus',
   'quoteId',
+  'sourceChannel',
   'status',
   'subtotal',
   'tainted',
@@ -94,15 +101,50 @@ function expectZnsConsent(full: McpSalesOrderFull): void {
   expect(consent.phoneLast3 === null || (typeof consent.phoneLast3 === 'string' && /^\d{3}$/.test(consent.phoneLast3))).toBe(true);
 }
 const BUYER_KEYS = ['kind', 'name', 'taxCode'].sort();
-const LINE_KEYS = ['amount', 'description', 'discountPercent', 'kind', 'lineNo', 'quantity', 'unit', 'unitPrice', 'vatAmount', 'vatRate'].sort();
-const DELIVERY_KEYS = ['deliveredOn', 'lineNo', 'reversed'].sort();
+const LINE_KEYS = [
+  'amount',
+  'deliveredQuantity',
+  'description',
+  'discountPercent',
+  'kind',
+  'lineNo',
+  'quantity',
+  'remainingQuantity',
+  'unit',
+  'unitPrice',
+  'vatAmount',
+  'vatRate',
+].sort();
+const DELIVERY_KEYS = ['deliveredOn', 'id', 'lineNo', 'quantity', 'reversed'].sort();
+
+function expectLineQuantities(line: Record<string, unknown>): void {
+  expect(Object.keys(line).sort(), String(line.lineNo)).toEqual(LINE_KEYS);
+  if (line.kind === 'item') {
+    expect(typeof line.quantity === 'string' && POS_DECIMAL.test(line.quantity), String(line.lineNo)).toBe(true);
+    expect(typeof line.deliveredQuantity === 'string' && NON_NEG_DECIMAL.test(line.deliveredQuantity), String(line.lineNo)).toBe(true);
+    expect(typeof line.remainingQuantity === 'string' && NON_NEG_DECIMAL.test(line.remainingQuantity), String(line.lineNo)).toBe(true);
+    expect(
+      money(line.deliveredQuantity as string).plus(line.remainingQuantity as string).equals(money(line.quantity as string)),
+      `line ${String(line.lineNo)} delivered + remaining === quantity`,
+    ).toBe(true);
+  } else {
+    expect(line.deliveredQuantity, String(line.lineNo)).toBeNull();
+    expect(line.remainingQuantity, String(line.lineNo)).toBeNull();
+  }
+}
+
+function expectDeliveryFields(delivery: Record<string, unknown>): void {
+  expect(Object.keys(delivery).sort()).toEqual(DELIVERY_KEYS);
+  expect(typeof delivery.id === 'string' && UUID_RE.test(delivery.id)).toBe(true);
+  expect(typeof delivery.quantity === 'string' && POS_DECIMAL.test(delivery.quantity)).toBe(true);
+}
 
 interface McpSalesOrderSummary {
   id: string;
   number: string;
-  quoteId: string;
-  dealId: string;
-  dealTitle: string;
+  quoteId: string | null;
+  dealId: string | null;
+  dealTitle: string | null;
   partyId: string;
   partyName: string;
   orderDate: string;
@@ -111,12 +153,16 @@ interface McpSalesOrderSummary {
   vatAmount: string;
   total: string;
   currency: string;
+  paymentStatus: 'unpaid' | 'proposed' | 'paid';
+  paymentCode: string | null;
   lineCount: number;
   deliverableLineCount: number;
   deliveredLineCount: number;
   version: number;
   confirmedAt: string;
   cancelledAt: string | null;
+  conversationId: string | null;
+  sourceChannel: string | null;
   createdAt: string;
   updatedAt: string;
   tainted: boolean;
@@ -132,7 +178,7 @@ interface McpSalesOrderFull extends McpSalesOrderSummary {
   acceptedVia: string | null;
   cancelReason: string | null;
   lines: Array<Record<string, unknown>>;
-  deliveries: Array<{ lineNo: number; deliveredOn: string; reversed: boolean }>;
+  deliveries: Array<{ id: string; lineNo: number; quantity: string; deliveredOn: string; reversed: boolean }>;
 }
 
 suite('the CRM sales order MCP reads (#6707)', () => {
@@ -387,6 +433,9 @@ suite('the CRM sales order MCP reads (#6707)', () => {
       const listed = await listOrders('owner', 'company');
       for (const o of listed.orders) {
         expect(Object.keys(o).sort(), o.id).toEqual(ORDER_SUMMARY_KEYS);
+        expect(o.paymentStatus, o.id).toBe('unpaid');
+        expect(o.conversationId, o.id).toBeNull();
+        expect(o.sourceChannel, o.id).toBeNull();
         expect(o.orderDate, o.id).toMatch(DAY_RE);
         expect(o.currency).toBe('VND');
         expect(o.tainted).toBe(true);
@@ -508,6 +557,9 @@ suite('the CRM sales order MCP reads (#6707)', () => {
     it('reads a confirmed business order with buyer, lines, deliveries (including reversed), scrubbed text, and zero forbidden fields', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o1 });
       expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      expect(full.paymentStatus).toBe('unpaid');
+      expect(full.conversationId).toBeNull();
+      expect(full.sourceChannel).toBeNull();
       expectZnsSends(full);
       expectZnsConsent(full);
       expect(full.tainted).toBe(true);
@@ -527,7 +579,7 @@ suite('the CRM sales order MCP reads (#6707)', () => {
 
       expect(full.lines.map((l) => l.lineNo)).toEqual([1, 2, 3]);
       for (const l of full.lines) {
-        expect(Object.keys(l).sort(), String(l.lineNo)).toEqual(LINE_KEYS);
+        expectLineQuantities(l);
         expect(typeof l.amount).toBe('string');
         expect(typeof l.vatAmount).toBe('string');
         expect(String(l.amount)).toMatch(DECIMAL);
@@ -535,14 +587,28 @@ suite('the CRM sales order MCP reads (#6707)', () => {
         noHidden(l.description as string, l.unit as string | null);
       }
       expect(full.lines[0]).toMatchObject({ kind: 'item', description: 'Phần mềm quản lý', unit: 'gói', discountPercent: '10', vatRate: '10%' });
+      expect(dec(full.lines[0]?.deliveredQuantity)).toBe('2');
+      expect(dec(full.lines[0]?.remainingQuantity)).toBe('0');
+      expect(dec(full.lines[1]?.deliveredQuantity)).toBe('0');
+      expect(dec(full.lines[1]?.remainingQuantity)).toBe('1');
       expect(dec(full.lines[0]?.amount)).toBe('2700000');
       expect(dec(full.lines[0]?.vatAmount)).toBe('270000');
-      expect(full.lines[2]).toMatchObject({ kind: 'text', description: 'Giao hàng trong giờ hành chính', quantity: null, unitPrice: null, vatRate: null });
+      expect(full.lines[2]).toMatchObject({
+        kind: 'text',
+        description: 'Giao hàng trong giờ hành chính',
+        quantity: null,
+        deliveredQuantity: null,
+        remainingQuantity: null,
+        unitPrice: null,
+        vatRate: null,
+      });
 
       expect(full.deliveries).toHaveLength(2);
-      for (const d of full.deliveries) expect(Object.keys(d).sort()).toEqual(DELIVERY_KEYS);
+      for (const d of full.deliveries) expectDeliveryFields(d);
       expect(full.deliveries.find((d) => d.lineNo === 1)).toMatchObject({ lineNo: 1, reversed: false });
+      expect(dec(full.deliveries.find((d) => d.lineNo === 1)?.quantity)).toBe('2');
       expect(full.deliveries.find((d) => d.lineNo === 2)).toMatchObject({ lineNo: 2, reversed: true });
+      expect(dec(full.deliveries.find((d) => d.lineNo === 2)?.quantity)).toBe('1');
       expect(full.deliveries[0]?.deliveredOn).toMatch(DAY_RE);
 
       const json = JSON.stringify(full);
@@ -573,6 +639,9 @@ suite('the CRM sales order MCP reads (#6707)', () => {
     it('reads a cancelled consumer order with consumer buyer kind, acceptedVia, and scrubbed cancelReason', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o2 });
       expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      expect(full.paymentStatus).toBe('unpaid');
+      expect(full.conversationId).toBeNull();
+      expect(full.sourceChannel).toBeNull();
       expectZnsSends(full);
       expectZnsConsent(full);
       expect(full).toMatchObject({
@@ -587,8 +656,79 @@ suite('the CRM sales order MCP reads (#6707)', () => {
         deliveries: [],
       });
       expect(full.cancelledAt).not.toBeNull();
+      for (const l of full.lines) expectLineQuantities(l);
+      expect(dec(full.lines[0]?.deliveredQuantity)).toBe('0');
+      expect(dec(full.lines[0]?.remainingQuantity)).toBe('1');
       noHidden(full.cancelReason, full.buyer.name);
       expect(await getOrder('admin', 'company', { orderId: order.o2 })).toEqual(full);
+    });
+
+    it('tracks partial, reversed, and re-delivered quantities with delivered + remaining === quantity and counts only fully delivered lines (#11937)', async () => {
+      const asMember = { actor: { type: 'user', userId: users.member, aal: 'aal1' } as UserActor, orgId: orgA };
+      const q0 = await runtime.execute<Quote>('crm.quote.save', { dealId: deal.d1, lines: [] }, asMember);
+      const q1 = await runtime.execute<Quote>(
+        'crm.quote.save',
+        {
+          quoteId: q0.id,
+          version: q0.version,
+          lines: [{ kind: 'item', description: 'Hàng giao từng phần', unit: 'cái', quantity: '100', unitPrice: '10000', vatRate: '0%' }],
+        },
+        asMember,
+      );
+      const sent = await runtime.execute<QuoteSent>('crm.quote.send', { quoteId: q1.id, version: q1.version, via: 'link' }, asMember);
+      const decided = await runtime.execute<QuoteDecided>('crm.quote.accept', { quoteId: sent.quote.id, version: sent.quote.version }, asMember);
+      const partialOrderId = decided.orderId as string;
+      try {
+        // Partial delivery: 60 of 100 -> deliveredLineCount stays 0, deliveredQuantity=60, remainingQuantity=40.
+        const first = await runtime.execute<SalesOrderDeliveryChanged>(
+          'crm.sales_order.deliver',
+          { orderId: partialOrderId, lineNo: 1, quantity: '60' },
+          asMember,
+        );
+        const partial = await getOrder('owner', 'company', { orderId: partialOrderId });
+        expect(partial.deliverableLineCount).toBe(1);
+        expect(partial.deliveredLineCount).toBe(0);
+        for (const l of partial.lines) expectLineQuantities(l);
+        for (const d of partial.deliveries) expectDeliveryFields(d);
+        expect(dec(partial.lines[0]?.deliveredQuantity)).toBe('60');
+        expect(dec(partial.lines[0]?.remainingQuantity)).toBe('40');
+        expect(partial.deliveries).toHaveLength(1);
+        expect(partial.deliveries[0]).toMatchObject({ id: first.delivery.id, lineNo: 1, reversed: false });
+        expect(dec(partial.deliveries[0]?.quantity)).toBe('60');
+
+        // Reversal by exact deliveryId restores remainingQuantity=100.
+        await runtime.execute('crm.sales_order.undeliver', { orderId: partialOrderId, lineNo: 1, deliveryId: first.delivery.id }, asMember);
+        const afterReverse = await getOrder('owner', 'company', { orderId: partialOrderId });
+        expect(afterReverse.deliveredLineCount).toBe(0);
+        for (const l of afterReverse.lines) expectLineQuantities(l);
+        for (const d of afterReverse.deliveries) expectDeliveryFields(d);
+        expect(dec(afterReverse.lines[0]?.deliveredQuantity)).toBe('0');
+        expect(dec(afterReverse.lines[0]?.remainingQuantity)).toBe('100');
+        expect(afterReverse.deliveries[0]).toMatchObject({ id: first.delivery.id, reversed: true });
+
+        // Re-deliver in two batches (60 + 40) -> deliveredLineCount becomes 1, remainingQuantity=0.
+        const redeliv1 = await runtime.execute<SalesOrderDeliveryChanged>(
+          'crm.sales_order.deliver',
+          { orderId: partialOrderId, lineNo: 1, quantity: '60' },
+          asMember,
+        );
+        const redeliv2 = await runtime.execute<SalesOrderDeliveryChanged>(
+          'crm.sales_order.deliver',
+          { orderId: partialOrderId, lineNo: 1, quantity: '40' },
+          asMember,
+        );
+        const full = await getOrder('owner', 'company', { orderId: partialOrderId });
+        expect(full.deliveredLineCount).toBe(1);
+        for (const l of full.lines) expectLineQuantities(l);
+        for (const d of full.deliveries) expectDeliveryFields(d);
+        expect(dec(full.lines[0]?.deliveredQuantity)).toBe('100');
+        expect(dec(full.lines[0]?.remainingQuantity)).toBe('0');
+        expect(full.deliveries).toHaveLength(3);
+        expect(full.deliveries.filter((d) => !d.reversed).map((d) => d.id)).toEqual([redeliv1.delivery.id, redeliv2.delivery.id]);
+      } finally {
+        await sqlAdmin('DELETE FROM ludy_crm.sales_order WHERE org_id = $1 AND id = $2', [orgA, partialOrderId]);
+        await sqlAdmin('DELETE FROM ludy_crm.quote WHERE org_id = $1 AND id = $2', [orgA, q0.id]);
+      }
     });
 
     it('exposes unknown ZNS order sends with exact allowlisted keys and zero PII or internal leakage (#8366)', async () => {
@@ -609,6 +749,9 @@ suite('the CRM sales order MCP reads (#6707)', () => {
       try {
         const full = await getOrder('owner', 'company', { orderId: order.o1 });
         expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+        expect(full.paymentStatus).toBe('unpaid');
+        expect(full.conversationId).toBeNull();
+        expect(full.sourceChannel).toBeNull();
         expectZnsSends(full);
         const sends = (full as unknown as { znsSends: Array<Record<string, unknown>> }).znsSends;
         expect(sends).toHaveLength(1);

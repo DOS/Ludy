@@ -13,6 +13,7 @@
 // Nothing here is read by the system or by Vy: the recorder reads their own pieces, as they read their own recording. Nothing is AI: no run, no meter, no budget.
 import { sql } from 'kysely';
 import {
+  LIVE_CHUNK_MAX_COUNT,
   LIVE_CHUNK_WINDOW_SECONDS,
   zLiveRef,
   zMeetingLiveAssemble,
@@ -26,13 +27,20 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, fileKey, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { lockMeetingMedia, recordSealedMedia } from './media-record.ts';
-import { vnDay } from './retention.ts';
+import { dayText, vnDay } from './retention.ts';
+import { clockNow, userOf } from './transcript.ts';
 
 const ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
-function userOf(actor: CommandContext['actor'] | QueryContext['actor']): string {
-  if (actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
-  return actor.userId;
+function normalizeId(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+function toDate(value: unknown): Date {
+  if (value instanceof Date) return value;
+  if (typeof value === 'string' && value.trim() !== '') return new Date(value);
+  if (typeof value === 'number' && Number.isFinite(value)) return new Date(value);
+  return new Date(Number.NaN);
 }
 
 export interface AssemblePiece {
@@ -54,6 +62,7 @@ export interface AssembleFacts {
 // What the meeting holds and whether its pieces may be joined now. The caller has opened the meeting; the reads are the recorder's (the pieces' policies admit nobody else, so for
 // anyone else the list is empty and the reason is `no_pieces`).
 export async function assembleFacts(ctx: CommandContext | QueryContext, meetingId: string, now: Date): Promise<AssembleFacts> {
+  const clock = clockNow({ trx: ctx.trx, orgId: ctx.orgId, now });
   const meeting = await ctx.trx
     .selectFrom('ludy_meetings.meeting')
     .select(['recorder_user_id', 'started_at', sql<string>`audio_retention_date::text`.as('audio_day'), sql<string | null>`text_retention_date::text`.as('text_day')])
@@ -67,26 +76,52 @@ export async function assembleFacts(ctx: CommandContext | QueryContext, meetingI
     .where('org_id', '=', ctx.orgId)
     .where('meeting_id', '=', meetingId)
     .orderBy('seq')
+    .limit(LIVE_CHUNK_MAX_COUNT)
     .execute();
-  const pieces: AssemblePiece[] = rows.map((r) => ({ seq: r.seq, lengthSeconds: r.length_seconds, fileId: r.file_id, sizeBytes: Number(r.size_bytes), createdAt: new Date(r.created_at) }));
+  const pieces: AssemblePiece[] = [];
+  for (const row of rows) {
+    const rawSeq: unknown = row.seq;
+    const seq = typeof rawSeq === 'number' ? rawSeq : typeof rawSeq === 'string' && rawSeq.trim() !== '' ? Number(rawSeq) : Number.NaN;
+    if (!Number.isSafeInteger(seq) || seq < 0 || seq >= LIVE_CHUNK_MAX_COUNT) continue;
+    pieces.push({
+      seq,
+      lengthSeconds: row.length_seconds,
+      fileId: row.file_id,
+      sizeBytes: Number(row.size_bytes),
+      createdAt: toDate(row.created_at),
+    });
+  }
   // The numbers between 0 and the last piece that no piece holds: a lost piece, reported and never fatal (except piece 0).
   const have = new Set(pieces.map((p) => p.seq));
   const last = pieces.at(-1)?.seq ?? -1;
+  const cappedLast = Math.min(last, LIVE_CHUNK_MAX_COUNT - 1);
   const missing: number[] = [];
-  for (let seq = 0; seq <= last; seq += 1) if (!have.has(seq)) missing.push(seq);
+  for (let seq = 0; seq <= cappedLast; seq += 1) if (!have.has(seq)) missing.push(seq);
   const { rows: ended } = await sql<{ done: boolean }>`
     SELECT (EXISTS (SELECT 1 FROM ludy_meetings.audio_segment WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${meetingId}::uuid)
          OR EXISTS (SELECT 1 FROM ludy_meetings.meeting_video WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${meetingId}::uuid)) AS done`.execute(ctx.trx);
   // The window counts from the start; a meeting with no start time counts from its last piece, so the final recording is never raced.
-  const lastPieceAt = pieces.reduce<number>((at, p) => Math.max(at, p.createdAt.getTime()), 0);
-  const reference = meeting.started_at ? new Date(meeting.started_at).getTime() : lastPieceAt;
+  // Any non-finite timestamp fails closed as still_recording so corrupt dates can never open the assembly gate early.
+  let lastPieceAt = Number.NaN;
+  for (const piece of pieces) {
+    const ts = piece.createdAt.getTime();
+    if (!Number.isFinite(ts)) {
+      lastPieceAt = Number.NaN;
+      break;
+    }
+    lastPieceAt = Number.isNaN(lastPieceAt) ? ts : Math.max(lastPieceAt, ts);
+  }
+  const reference = meeting.started_at !== null && meeting.started_at !== undefined ? toDate(meeting.started_at).getTime() : lastPieceAt;
+  const today = vnDay(clock);
+  const audioDay = dayText(meeting.audio_day);
+  const textDay = meeting.text_day !== null && meeting.text_day !== undefined ? dayText(meeting.text_day) : null;
   let reason: LiveAssembleReason | null = null;
-  if (meeting.audio_day <= vnDay(now) || (meeting.text_day !== null && meeting.text_day <= vnDay(now))) reason = 'expired';
+  if (audioDay <= today || (textDay !== null && textDay <= today)) reason = 'expired';
   else if (ended[0]?.done === true) reason = 'audio_recorded';
   else if (pieces.length === 0) reason = 'no_pieces';
-  else if (now.getTime() <= reference + LIVE_CHUNK_WINDOW_SECONDS * 1000) reason = 'still_recording';
+  else if (!Number.isFinite(reference) || clock.getTime() <= reference + LIVE_CHUNK_WINDOW_SECONDS * 1000) reason = 'still_recording';
   else if (!have.has(0)) reason = 'first_piece_missing';
-  return { recorderUserId: meeting.recorder_user_id, audioDay: meeting.audio_day, pieces, missing, reason };
+  return { recorderUserId: meeting.recorder_user_id, audioDay, pieces, missing, reason };
 }
 
 export function assembleState(facts: AssembleFacts): LiveAssembleState {
@@ -110,7 +145,9 @@ export function refuseAssemble(reason: LiveAssembleReason): DomainError {
 }
 
 function recorderOnly(ctx: CommandContext | QueryContext, facts: AssembleFacts): void {
-  if (facts.recorderUserId !== userOf(ctx.actor)) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can join its live pieces');
+  if (normalizeId(facts.recorderUserId) !== normalizeId(userOf(ctx.actor))) {
+    throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can join its live pieces');
+  }
 }
 
 export const liveAssemblePlan = defineQuery({
@@ -121,7 +158,10 @@ export const liveAssemblePlan = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<LiveAssemblePlan> => {
-    const facts = await assembleFacts(ctx, input.meetingId, new Date());
+    userOf(ctx.actor);
+    // An extension token never reads wrapped piece keys or joins pieces: the click is the app's.
+    if (ctx.actor.type === 'user' && ctx.actor.extension) throw new DomainError('FORBIDDEN', 403, 'Only the app can join live pieces');
+    const facts = await assembleFacts(ctx, input.meetingId, clockNow(ctx));
     recorderOnly(ctx, facts);
     if (facts.reason) throw refuseAssemble(facts.reason);
     const files = await ctx.trx
@@ -130,7 +170,7 @@ export const liveAssemblePlan = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('id', 'in', facts.pieces.map((p) => p.fileId))
       .execute();
-    const byFile = new Map(files.map((f) => [f.id, f]));
+    const byFile = new Map(files.map((f) => [normalizeId(f.id), f]));
     const seqs = facts.pieces.map((p) => p.seq);
     const keyRows =
       seqs.length === 0
@@ -147,7 +187,7 @@ export const liveAssemblePlan = defineQuery({
     const missing = [...facts.missing];
     const leftOut: number[] = [];
     for (const piece of facts.pieces) {
-      const file = byFile.get(piece.fileId);
+      const file = byFile.get(normalizeId(piece.fileId));
       const key = byKey.get(piece.seq);
       // A piece with no file row or no key is lost as far as the recording goes: it is a gap, and piece 0 cannot be one.
       if (!file || !key) {
@@ -188,24 +228,37 @@ export const liveAssembleRecord = defineCommand({
     if (ctx.actor.type === 'user' && ctx.actor.extension) throw new DomainError('FORBIDDEN', 403, 'Only the app can join live pieces');
     // The lock first, so a final upload or a piece in flight is either committed before the check below or waits for this transaction.
     await lockMeetingMedia(ctx, input.meetingId);
-    const facts = await assembleFacts(ctx, input.meetingId, ctx.now);
+    const facts = await assembleFacts(ctx, input.meetingId, clockNow(ctx));
     recorderOnly(ctx, facts);
     if (facts.reason) throw refuseAssemble(facts.reason);
-    // The set the route joined is the set that is here now (no piece can arrive after the window, so a difference is a retry of another click or a delete).
-    const held = new Set(facts.pieces.map((p) => p.seq));
-    if (facts.pieces.length !== input.pieces + input.leftOut.length || (facts.pieces.at(-1)?.seq ?? -1) !== input.lastSeq || input.leftOut.some((seq) => !held.has(seq))) {
+    // Reject duplicate leftOut entries (prevents inflating leftOut.length to bypass piece accounting) and piece 0 (container header).
+    const uniqueLeftOut = new Set(input.leftOut);
+    if (uniqueLeftOut.size !== input.leftOut.length) {
       throw new DomainError('LIVE_PIECES_CHANGED', 409, 'The live pieces changed while they were joined; try again');
     }
-    if (input.storageKey !== fileKey(ctx.orgId, input.sha256)) throw new DomainError('INVALID_STORAGE_KEY', 400, 'Storage key must match org and sha256');
+    if (uniqueLeftOut.has(0)) {
+      throw refuseAssemble('first_piece_missing');
+    }
+    // The set the route joined is the set that is here now (no piece can arrive after the window, so a difference is a retry of another click or a delete).
+    const held = new Set(facts.pieces.map((p) => p.seq));
+    if (
+      facts.pieces.length !== input.pieces + uniqueLeftOut.size ||
+      (facts.pieces.at(-1)?.seq ?? -1) !== input.lastSeq ||
+      [...uniqueLeftOut].some((seq) => !held.has(seq))
+    ) {
+      throw new DomainError('LIVE_PIECES_CHANGED', 409, 'The live pieces changed while they were joined; try again');
+    }
+    const normalizedSha256 = input.sha256.toLowerCase();
+    if (input.storageKey !== fileKey(ctx.orgId, normalizedSha256)) throw new DomainError('INVALID_STORAGE_KEY', 400, 'Storage key must match org and sha256');
     const { fileId, liveChunksDiscarded } = await recordSealedMedia(ctx, {
       userId,
       meetingId: input.meetingId,
       audioRetentionDay: facts.audioDay,
       joinedFromPieces: true,
-      input: { kind: 'audio', ...input },
+      input: { kind: 'audio', ...input, sha256: normalizedSha256 },
     });
     // The numbers no piece holds and the ones the route left out (their key or file is gone): the recording has a gap at each.
-    const missing = [...new Set([...facts.missing, ...input.leftOut])].sort((a, b) => a - b);
+    const missing = [...new Set([...facts.missing, ...uniqueLeftOut])].sort((a, b) => a - b);
     // Ids and numbers only: no key, no storage address, no audio. The numbers of the pieces that were missing say where the recording has a gap.
     ctx.audit({ meetingId: input.meetingId, fileId, pieces: input.pieces, discarded: liveChunksDiscarded, missing: missing.length, ...(missing.length > 0 ? { missingSeqs: missing.slice(0, 50) } : {}) });
     return zMeetingLiveAssembled.parse({ meetingId: input.meetingId, fileId, pieces: input.pieces, missing, lengthSeconds: input.lengthSeconds });

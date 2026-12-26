@@ -10,7 +10,7 @@ import {
   SIGN_BULK_MAX_RECIPIENTS,
   SIGN_BULK_MAX_RETRY_ATTEMPTS,
   SIGN_BULK_MFA_THRESHOLD,
-  SIGN_BULK_RECIPIENT_STATUSES,
+  SIGN_BULK_OPS_STATUSES,
   SIGN_COMMENT_BODY_MAX,
   SIGN_COMMENT_QUOTE_MAX,
   SIGN_DEPOSIT_DUE_DAYS_MAX,
@@ -43,6 +43,7 @@ import {
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
   type SignCounterpartyLineageResult,
+  type SignCounterpartyMstLookupResult,
   type SignDriveImportCompletedResult,
   type SignDriveImportResult,
   type SignEnvelopeApprovalConfigureInput,
@@ -97,19 +98,26 @@ import {
   type SignTemplateApproverRecord,
   type SignTemplateApproversSetInput,
   type SignTemplateApproversSetResult,
+  type SignBulkAnomalySummaryInput,
+  type SignBulkAnomalySummaryResult,
+  type SignBulkCancelPendingResult,
   type SignBulkCancelResult,
   type SignBulkCheckListInput,
   type SignBulkCheckListResult,
   type SignBulkCreateInput,
   type SignBulkCreateResult,
+  type SignBulkExportCsvInput,
+  type SignBulkExportCsvResult,
   type SignBulkGetResult,
   type SignBulkListInput,
   type SignBulkListResult,
   type SignBulkMintLinkResult,
+  type SignBulkOpsStatus,
   type SignBulkRecipientStatus,
   type SignBulkRetryFailedResult,
   type SignBulkSourceKind,
   type SignBulkStatus,
+  type SignBulkStatusBreakdown,
   type SignBulkSummary,
   type SignCommentDraftReplyResult,
   type SignCommentReplyResult,
@@ -170,8 +178,11 @@ import {
   type SignInPersonStatusOutput,
   type SignKycAttachmentSlotContract,
   type SignKycListResultContract,
+  type SignObligationPendingProposalItem,
+  type SignObligationPendingProposalsListInput,
   type SignObligationProposalContract,
   type SignObligationRenewalListItem,
+  type SignObligationVisionPageInput,
   type SignPacketConsistencyCheckInput,
   type SignPacketConsistencyCheckResult,
   type SignPlaybookAiOutcome,
@@ -181,9 +192,19 @@ import {
   type SignPlaybookRulesListResult,
   type SignPlaybookSeverityContract,
   type SignPlaybookVerdictContract,
+  type SignPublicChangeRequestResult,
   type SignPublicCommentItem,
   type SignPublicCommentResult,
+  type SignChangeRequestResolveStatus,
+  type SignEnvelopeChangeRequestResolveResult,
+  type SignEnvelopeChangeRequestsListResult,
+  type SignEnvelopeChangeRequestsSummarizeResult,
   type SignPostSealDraftResult,
+  type SignPostSealGetResult,
+  type SignPostSealPendingListInput,
+  type SignPostSealPendingListResult,
+  type SignPostSealRecordActionInput,
+  type SignPostSealRecordActionResult,
   type SignPublicBranding,
   type SignPublicDepositNoticeResult,
   type SignPublicDepositSummary,
@@ -250,8 +271,15 @@ export {
   SIGN_BULK_MAX_RECIPIENTS,
   SIGN_BULK_MAX_RETRY_ATTEMPTS,
   SIGN_BULK_MFA_THRESHOLD,
-  SIGN_BULK_RECIPIENT_STATUSES,
+  SIGN_BULK_OPS_STATUSES,
   SIGN_DEPOSIT_DUE_DAYS_MAX,
+  type SignBulkAnomalySummaryInput,
+  type SignBulkAnomalySummaryResult,
+  type SignBulkCancelPendingResult,
+  type SignBulkExportCsvInput,
+  type SignBulkExportCsvResult,
+  type SignBulkOpsStatus,
+  type SignBulkStatusBreakdown,
   SIGN_DEPOSIT_MEMO_TOKEN_PATTERN,
   SIGN_DEPOSIT_NOTE_MAX,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
@@ -318,6 +346,8 @@ export type {
   SignDrafterProposeResult,
   SignDrafterRenderPdfResult,
   SignEnvelopeDepositRecordContract,
+  SignObligationPendingProposalItem,
+  SignObligationPendingProposalsListInput,
   SignEnvelopeInstallmentRecordContract,
   SignInstallmentBankSummaryContract,
   SignInstallmentDraftItemInput,
@@ -789,10 +819,16 @@ export type PublicSignViewState =
       title: string;
       status: string;
       signerRole?: SignSignerRole;
+      signerName?: string;
+      roleLabel?: string;
       inPerson?: boolean;
+      signedAt?: string | null;
       completedAt?: string | null;
       hasSealedPdf?: boolean;
       hasCertificate?: boolean;
+      sealedSha256?: string | null;
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
       signers?: readonly SignPublicSignerProgress[];
       deposit?: SignPublicDepositSummary | null;
       installments?: readonly SignPublicInstallmentItem[];
@@ -830,6 +866,20 @@ export interface PublicCertificateVerifyResponse {
   signerCount?: number;
   eventCount?: number;
   anchorReceipt?: SignHashAnchorReceipt | undefined;
+}
+
+export function formatSignSessionError(err: unknown, locale: 'vi' | 'en'): string | null {
+  if (err instanceof SignSessionMismatchError) {
+    return locale === 'en'
+      ? 'Your sign-in session changed. Please reload the page and try again.'
+      : 'Phiên đăng nhập đã thay đổi. Vui lòng tải lại trang và thử lại.';
+  }
+  if (err instanceof SignSessionUnverifiedError) {
+    return locale === 'en'
+      ? 'Could not verify your current sign-in session. Please sign in again and try again.'
+      : 'Không thể xác minh phiên đăng nhập hiện tại. Vui lòng đăng nhập lại và thử lại.';
+  }
+  return null;
 }
 
 export class SignSessionMismatchError extends Error {
@@ -991,6 +1041,22 @@ export async function fetchUserScopeForSession(
     orgId,
     sessionId: after.sessionId,
   };
+}
+
+function resolveScopedSignClient(
+  orgSlug?: string | null,
+  expectedSessionId?: string | null,
+): ContractRouterClient<typeof contract> {
+  const resolvedOrg = orgSlug === undefined ? getCurrentOrg() : orgSlug;
+  if (expectedSessionId !== undefined) {
+    return createORPCClient<ContractRouterClient<typeof contract>>(
+      new RPCLink({
+        url: `${serverOrigin(true)}/api/rpc`,
+        headers: () => resolvePinnedRequestHeaders(resolvedOrg, expectedSessionId),
+      }),
+    );
+  }
+  return orgSlug && typeof clientForOrg === 'function' ? clientForOrg(orgSlug) : client;
 }
 
 export async function uploadSignPdf(
@@ -1185,6 +1251,25 @@ export async function downloadSignEnvelopeDossierZip(
   return response.blob();
 }
 
+export async function downloadSignEnvelopeKycAuditPdf(
+  envelopeId: string,
+  locale?: 'vi' | 'en',
+  orgSlug?: string | null,
+): Promise<Blob> {
+  const qs = locale ? `?locale=${encodeURIComponent(locale)}` : '';
+  const response = await retryWhileBusy(
+    () =>
+      apiFetch(
+        `/api/sign/envelopes/${encodeURIComponent(envelopeId)}/kyc-audit.pdf${qs}`,
+        orgSlug === undefined ? {} : { orgSlug },
+      ),
+    EXPORT_BUSY_DELAYS_MS,
+    undefined,
+    ['EXPORT_BUSY'],
+  );
+  return response.blob();
+}
+
 export async function downloadSignAuditDossierZip(
   filters: SignDossierFilterInput = {},
   orgSlug?: string | null,
@@ -1230,7 +1315,11 @@ export const signApi = {
   getFieldResponses: (
     input: SignEnvelopeFieldResponsesInput = {},
   ): Promise<SignEnvelopeFieldResponsesResult> => client.sign.envelope.field_responses(input),
-  getEnvelope: (envelopeId: string) => client.sign.envelope.get({ envelopeId }),
+  getEnvelope: (
+    envelopeId: string,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.get({ envelopeId }),
   getEnvelopeEvents: (envelopeId: string) => client.sign.envelope.events({ envelopeId }),
   verifyEnvelope: (envelopeId: string) => client.sign.envelope.verify({ envelopeId }),
   createEnvelope: (
@@ -1300,8 +1389,13 @@ export const signApi = {
     pages: Array<{ sourcePage: number; rotateDeg: 0 | 90 | 180 | 270 }>;
     confirmDropAffectedFields?: boolean;
   }) => client.sign.envelope.prep_pages({ ...input, idempotencyKey: crypto.randomUUID() }),
-  sendEnvelope: (envelopeId: string, options?: Omit<SignEnvelopeSendInput, 'envelopeId'>) =>
-    client.sign.envelope.send({
+  sendEnvelope: (
+    envelopeId: string,
+    options?: Omit<SignEnvelopeSendInput, 'envelopeId'>,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.send({
       envelopeId,
       ...(options?.expectedVersion !== undefined ? { expectedVersion: options.expectedVersion } : {}),
       ...(options?.expectedScheduledSendAt !== undefined
@@ -1313,8 +1407,10 @@ export const signApi = {
     envelopeId: string,
     signerId?: string,
     options?: { subject?: string | null; message?: string | null },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
   ) =>
-    client.sign.envelope.remind({
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.remind({
       envelopeId,
       ...(signerId ? { signerId } : {}),
       ...(options?.subject !== undefined ? { subject: options.subject } : {}),
@@ -1386,8 +1482,8 @@ export const signApi = {
       signerRole: SignSignerRole;
       roleLabel?: string;
       name: string;
-      email?: string;
-      phone?: string;
+      email?: string | null | undefined;
+      phone?: string | null | undefined;
       deliveryMode: SignDeliveryMode;
       requireEmailOtp: boolean;
       passcode?: string | null;
@@ -1414,8 +1510,10 @@ export const signApi = {
     envelopeId: string,
     signerId: string,
     options?: { onlyIfNoFields?: boolean },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
   ) =>
-    client.sign.signer.remove({
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.signer.remove({
       envelopeId,
       signerId,
       ...(options?.onlyIfNoFields !== undefined ? { onlyIfNoFields: options.onlyIfNoFields } : {}),
@@ -1464,7 +1562,14 @@ export const signApi = {
       validation?: SignFieldValidation | null;
       prefillValue?: string | null;
     }>,
-  ) => client.sign.field.set({ envelopeId, fields, idempotencyKey: crypto.randomUUID() }),
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.field.set({
+      envelopeId,
+      fields,
+      idempotencyKey: crypto.randomUUID(),
+    }),
   suggestAiLogic: (envelopeId: string): Promise<SignAiSuggestLogicResult> =>
     client.sign.ai.suggest_logic({ envelopeId }),
   analyzeAi: async (
@@ -1488,26 +1593,42 @@ export const signApi = {
     client.sign.drafter.proposeClauses(input),
   prefillFromBrief: (input: SignDrafterPrefillFromBriefInput): Promise<SignDrafterPrefillFromBriefResult> =>
     client.sign.drafter.prefillFromBrief(input),
-  renderStarterContractPdf: (input: SignContractDraftVariables): Promise<SignDrafterRenderPdfResult> =>
-    client.sign.drafter.renderPdf(input),
-  renderFollowupPdf: (input: SignFollowupRenderPdfInput): Promise<SignDrafterRenderPdfResult> =>
-    client.sign.drafter.renderFollowupPdf(input),
+  renderStarterContractPdf: (
+    input: SignContractDraftVariables,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ): Promise<SignDrafterRenderPdfResult> =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.drafter.renderPdf(input),
+  renderFollowupPdf: (
+    input: SignFollowupRenderPdfInput,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ): Promise<SignDrafterRenderPdfResult> =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.drafter.renderFollowupPdf(input),
   proposeFollowupDraft: (input: SignFollowupDraftAiInput): Promise<SignFollowupDraftAiResult> =>
     client.sign.drafter.proposeFollowup(input),
-  createFollowupEnvelope: (input: {
-    parentEnvelopeId: string;
-    relationshipKind: SignFollowupRelationshipKind;
-    title: string;
-    subject?: string | null | undefined;
-    message?: string | null | undefined;
-    sourceFileId: string;
-    sourceDocxSha256?: string | undefined;
-    copySigners?: boolean | undefined;
-    routingMode?: SignRoutingMode | undefined;
-    allowDelegation?: boolean | undefined;
-    autoRemindBeforeExpiry?: boolean | undefined;
-    expiresAt?: string | null | undefined;
-  }) => client.sign.envelope.create_followup({ ...input, idempotencyKey: crypto.randomUUID() }),
+  createFollowupEnvelope: (
+    input: {
+      parentEnvelopeId: string;
+      relationshipKind: SignFollowupRelationshipKind;
+      title: string;
+      subject?: string | null | undefined;
+      message?: string | null | undefined;
+      sourceFileId: string;
+      sourceDocxSha256?: string | undefined;
+      copySigners?: boolean | undefined;
+      routingMode?: SignRoutingMode | undefined;
+      allowDelegation?: boolean | undefined;
+      autoRemindBeforeExpiry?: boolean | undefined;
+      expiresAt?: string | null | undefined;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.create_followup({
+      ...input,
+      idempotencyKey: crypto.randomUUID(),
+    }),
   createRevisionEnvelope: (input: {
     parentEnvelopeId: string;
     title?: string | undefined;
@@ -1519,11 +1640,18 @@ export const signApi = {
     expiresAt?: string | null | undefined;
   }): Promise<SignEnvelopeCreateRevisionResult> =>
     client.sign.envelope.create_revision({ ...input, idempotencyKey: crypto.randomUUID() }),
-  duplicateEnvelope: (input: {
-    envelopeId: string;
-    title?: string | undefined;
-  }): Promise<SignEnvelopeDuplicateResult> =>
-    client.sign.envelope.duplicate({ ...input, idempotencyKey: crypto.randomUUID() }),
+  duplicateEnvelope: (
+    input: {
+      envelopeId: string;
+      title?: string | undefined;
+    },
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ): Promise<SignEnvelopeDuplicateResult> =>
+    resolveScopedSignClient(orgSlug, expectedSessionId).sign.envelope.duplicate({
+      ...input,
+      idempotencyKey: crypto.randomUUID(),
+    }),
   listEnvelopeComments: (envelopeId: string): Promise<{ comments: readonly SignEnvelopeCommentRecord[] }> =>
     client.sign.comment.list({ envelopeId }),
   replyEnvelopeComment: (input: {
@@ -1544,10 +1672,25 @@ export const signApi = {
     language?: 'vi' | 'en' | undefined;
     pages?: Array<{ page: number; text: string }> | undefined;
   }): Promise<SignCommentDraftReplyResult> => client.sign.comment.draft_reply(input),
+  listChangeRequests: (envelopeId: string): Promise<SignEnvelopeChangeRequestsListResult> =>
+    client.sign.changeRequest.list({ envelopeId }),
+  resolveChangeRequest: (input: {
+    envelopeId: string;
+    requestId: string;
+    status: SignChangeRequestResolveStatus;
+  }): Promise<SignEnvelopeChangeRequestResolveResult> =>
+    client.sign.changeRequest.resolve({ ...input, idempotencyKey: crypto.randomUUID() }),
+  summarizeChangeRequests: (input: {
+    envelopeId: string;
+    language?: 'vi' | 'en' | undefined;
+  }): Promise<SignEnvelopeChangeRequestsSummarizeResult> =>
+    client.sign.changeRequest.summarize(input),
   getEnvelopeLineage: (envelopeId: string): Promise<SignEnvelopeLineageResult> =>
     client.sign.envelope.lineage({ envelopeId }),
   getCounterpartyLineage: (input: { search?: string | undefined; limit?: number | undefined } = {}): Promise<SignCounterpartyLineageResult> =>
     client.sign.envelope.counterparty_lineage(input),
+  lookupCounterpartyMst: (taxCode: string): Promise<SignCounterpartyMstLookupResult> =>
+    client.sign.counterparty.lookup_mst({ taxCode }),
   starterCatalog: (): Promise<SignStarterCatalogResult> => client.sign.template.starterCatalog(),
   installStarter: (input: SignTemplateInstallStarterInput): Promise<SignTemplateInstallStarterResult> =>
     client.sign.template.installStarter(input),
@@ -1563,7 +1706,11 @@ export const signApi = {
     }),
   listTemplates: (input: { status?: SignTemplateStatus; query?: string; limit?: number } = {}) =>
     client.sign.template.list(input),
-  getTemplate: (templateId: string) => client.sign.template.get({ templateId }),
+  getTemplate: (
+    templateId: string,
+    orgSlug?: string | null,
+    expectedSessionId?: string | null,
+  ) => resolveScopedSignClient(orgSlug, expectedSessionId).sign.template.get({ templateId }),
   createTemplate: (input: {
     title: string;
     description?: string | null;
@@ -1581,6 +1728,18 @@ export const signApi = {
     copyFieldLogic?: boolean;
     status?: 'draft' | 'active';
   }) => client.sign.template.create({ ...input, idempotencyKey: crypto.randomUUID() }),
+  createTemplateFromEnvelope: (input: {
+    envelopeId: string;
+    title?: string;
+    description?: string | null;
+    routingMode?: SignRoutingMode;
+    allowDelegation?: boolean;
+    subject?: string | null;
+    message?: string | null;
+    expiresInHours?: number | null;
+    roleLabelStyle?: 'party_vi' | 'signer_en';
+    status?: 'draft' | 'active';
+  }) => client.sign.template.create_from_envelope({ ...input, idempotencyKey: crypto.randomUUID() }),
   duplicateTemplate: (input: {
     sourceTemplateId: string;
     title: string;
@@ -1694,7 +1853,10 @@ export const signApi = {
     mergeValues?: Record<string, string>;
     quoteItems?: SignQuoteTableRowInput[];
     quoteCurrency?: string;
-  }) => client.sign.template.instantiate(input),
+  },
+  orgSlug?: string | null,
+  expectedSessionId?: string | null,
+  ) => resolveScopedSignClient(orgSlug, expectedSessionId).sign.template.instantiate(input),
   prefillTemplateVariables: (input: SignTemplatePrefillInput): Promise<SignTemplatePrefillResult> =>
     client.sign.template.prefill(input),
   setTemplateDirectLink: (input: {
@@ -1726,19 +1888,66 @@ export const signApi = {
   testCaConnection: (connectionId: string) => client.sign.ca.test_connection({ connectionId }),
   verifyMisaCaOtp: (input: { connectionId: string; otp: string; challengeId?: string }) =>
     client.sign.ca.verify_misa_otp(input),
+  getMemberCaSettings: () => client.sign.ca.member_settings(),
+  saveMemberCaConnection: (input: {
+    provider: SignCaProvider;
+    label: string;
+    certRef?: string;
+    status?: SignCaConnectionStatus;
+    credentials?: SignCaCredentialsInput;
+  }) => client.sign.ca.member_save_connection({ status: 'active', ...input }),
+  disableMemberCaConnection: (connectionId: string) => client.sign.ca.member_disable_connection({ connectionId }),
+  testMemberCaConnection: (connectionId: string) => client.sign.ca.member_test_connection({ connectionId }),
+  verifyMemberMisaCaOtp: (input: { connectionId: string; otp: string; challengeId?: string }) =>
+    client.sign.ca.member_verify_misa_otp(input),
   listCaRequests: (envelopeId: string) => client.sign.ca.list_requests({ envelopeId }),
-  initiateCaRequest: (input: { envelopeId: string; caConnectionId?: string; signerId?: string }) =>
-    client.sign.ca.initiate_request({ ...input, idempotencyKey: crypto.randomUUID() }),
+  initiateCaRequest: (input: {
+    envelopeId: string;
+    caScope?: 'org' | 'member';
+    caConnectionId?: string;
+    memberCaConnectionId?: string;
+    signerId?: string;
+  }) => client.sign.ca.initiate_request({ ...input, idempotencyKey: crypto.randomUUID() }),
   getObligation: (envelopeId: string) => client.sign.obligation.get({ envelopeId }),
   listRenewalEnvelopes: (input: { limit?: number } = {}) => client.sign.obligation.renewals_list(input),
-  extractObligations: (envelopeId: string, pages?: ReadonlyArray<{ page: number; text: string }>) =>
+  listPendingObligationProposals: (input: SignObligationPendingProposalsListInput = {}) =>
+    client.sign.obligation.pending_proposals.list(input),
+  batchConfirmObligations: (input: {
+    items: Array<{
+      envelopeId: string;
+      counterpartyName?: string | null;
+      counterpartyTaxCode?: string | null;
+      effectiveDate?: string | null;
+      expiryDate?: string | null;
+      renewalNoticeDays?: number | null;
+      autoRenew?: boolean;
+      contractValue?: string | null;
+      currency?: string;
+      obligations?: Array<{
+        id?: string;
+        title: string;
+        dueDate?: string | null;
+        status?: 'pending' | 'completed';
+        pageNumber?: number | null;
+        quoteExcerpt?: string | null;
+        proposedByAi?: boolean;
+      }>;
+    }>;
+  }) => client.sign.obligation.batch_confirm({ ...input, idempotencyKey: crypto.randomUUID() }),
+  extractObligations: (
+    envelopeId: string,
+    pages?: ReadonlyArray<{ page: number; text: string }>,
+    visionPages?: ReadonlyArray<SignObligationVisionPageInput>,
+  ) =>
     client.sign.obligation.extract({
       envelopeId,
       ...(pages && pages.length > 0 ? { pages: [...pages] } : {}),
+      ...(visionPages && visionPages.length > 0 ? { visionPages: [...visionPages] } : {}),
     }),
   upsertObligation: (input: {
     envelopeId: string;
     counterpartyName?: string | null;
+    counterpartyTaxCode?: string | null;
     effectiveDate?: string | null;
     expiryDate?: string | null;
     renewalNoticeDays?: number | null;
@@ -1931,6 +2140,15 @@ export const signApi = {
     client.sign.deposit.clear({ envelopeId }),
   draftPostSealSummary: (envelopeId: string, language?: 'vi' | 'en') =>
     client.sign.ai.post_seal_draft({ envelopeId, ...(language ? { language } : {}) }),
+  getPostSealState: (envelopeId: string): Promise<SignPostSealGetResult> =>
+    client.sign.post_seal.get({ envelopeId }),
+  recordPostSealAction: (input: SignPostSealRecordActionInput): Promise<SignPostSealRecordActionResult> =>
+    client.sign.post_seal.record_action({
+      ...input,
+      idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
+    }),
+  listPendingPostSeal: (input: SignPostSealPendingListInput = {}): Promise<SignPostSealPendingListResult> =>
+    client.sign.post_seal.pending_list(input),
   checkIntake: (input: { templateId?: string; envelopeId?: string; language?: 'vi' | 'en' }) =>
     client.sign.ai.intake_check({ ...input, language: input.language ?? 'vi' }),
   getDossierReadiness: (input: SignDossierFilterInput = {}) =>
@@ -1948,8 +2166,14 @@ export const signApi = {
     }),
   cancelBulkBatch: (bulkSendId: string): Promise<SignBulkCancelResult> =>
     client.sign.bulk.cancel({ bulkSendId, idempotencyKey: crypto.randomUUID() }),
+  cancelPendingBulkBatch: (input: { bulkSendId: string; reason?: string }): Promise<SignBulkCancelPendingResult> =>
+    client.sign.bulk.cancel_pending({ ...input, idempotencyKey: crypto.randomUUID() }),
   retryFailedBulkBatch: (input: { bulkSendId: string; recipientIds?: string[] }): Promise<SignBulkRetryFailedResult> =>
     client.sign.bulk.retry_failed({ ...input, idempotencyKey: crypto.randomUUID() }),
+  exportBulkCsv: (input: SignBulkExportCsvInput): Promise<SignBulkExportCsvResult> =>
+    client.sign.bulk.export_csv(input),
+  getBulkAnomalySummary: (input: SignBulkAnomalySummaryInput): Promise<SignBulkAnomalySummaryResult> =>
+    client.sign.bulk.anomaly_summary(input),
   mintBulkRecipientLink: (input: {
     bulkSendId: string;
     recipientId: string;
@@ -2220,13 +2444,25 @@ export function useCreateSignBulkMutation() {
   });
 }
 
-export function useCancelSignBulkMutation() {
+export function useCancelPendingSignBulkMutation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (bulkSendId: string) => signApi.cancelBulkBatch(bulkSendId),
-    onSuccess: async (_res, bulkSendId) => {
-      await invalidateSignBulkQueries(qc, bulkSendId);
+    mutationFn: (input: { bulkSendId: string; reason?: string }) => signApi.cancelPendingBulkBatch(input),
+    onSuccess: async (_res, vars) => {
+      await invalidateSignBulkQueries(qc, vars.bulkSendId);
     },
+  });
+}
+
+export function useExportSignBulkCsvMutation() {
+  return useMutation({
+    mutationFn: (input: SignBulkExportCsvInput) => signApi.exportBulkCsv(input),
+  });
+}
+
+export function useSignBulkAnomalySummaryMutation() {
+  return useMutation({
+    mutationFn: (input: SignBulkAnomalySummaryInput) => signApi.getBulkAnomalySummary(input),
   });
 }
 
@@ -2653,9 +2889,16 @@ export interface SignTemplateSummary {
   documentCount?: number | undefined;
   roleCount: number;
   nonCcRoleCount: number;
+  signerRoleCount?: number | undefined;
+  signerRolesWithoutFields?: number | undefined;
+  signerRolesWithoutSignature?: number | undefined;
+  anyDocumentInspectFailed?: boolean | undefined;
+  anyDocumentInspectPending?: boolean | undefined;
   fieldCount: number;
   hasSourceDocx?: boolean;
   mergeVariables?: string[];
+  isStarterReflow?: boolean | undefined;
+  starterKind?: string | null | undefined;
   directLink: {
     enabled: boolean;
     requireEmailOtp: boolean;
@@ -2691,6 +2934,7 @@ export interface SignTemplateDetail {
     sourceDocxFileId?: string | null;
     sourceDocxSha256?: string | null;
     mergeVariables?: string[];
+    starterConfig?: unknown;
     pageCount: number | null;
     pageDimensions: Array<{ page: number; widthPt: number; heightPt: number; rotation: number }> | null;
     detectedTags?: SignDetectedTag[];
@@ -2978,10 +3222,15 @@ export const publicSignApi = {
         title: String(raw.title ?? ''),
         status: String(raw.status ?? 'completed'),
         ...(raw.signerRole === 'approver' || raw.signerRole === 'signer' ? { signerRole: raw.signerRole } : {}),
+        ...(typeof raw.signerName === 'string' && raw.signerName.trim() ? { signerName: raw.signerName.trim() } : {}),
+        ...(typeof raw.roleLabel === 'string' && raw.roleLabel.trim() ? { roleLabel: raw.roleLabel.trim() } : {}),
         ...(raw.inPerson === true ? { inPerson: true } : {}),
         completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
         hasSealedPdf: raw.hasSealedPdf === true,
         hasCertificate: raw.hasCertificate === true,
+        ...(typeof raw.sealedSha256 === 'string' && raw.sealedSha256.trim()
+          ? { sealedSha256: raw.sealedSha256.trim() }
+          : {}),
         ...(rawSigners && rawSigners.length > 0 ? { signers: rawSigners } : {}),
         deposit: normalizePublicDepositSummary(raw.deposit),
         ...(Array.isArray(raw.installments)
@@ -3174,6 +3423,19 @@ export const publicSignApi = {
       input,
     ),
 
+  submitChangeRequest: (input: {
+    token: string;
+    pageNumber: number;
+    clauseExcerpt?: string | undefined;
+    comment: string;
+  }) =>
+    postPublicJson<SignPublicChangeRequestResult>('/api/public/sign/change-request', {
+      token: input.token,
+      pageNumber: input.pageNumber,
+      clauseExcerpt: input.clauseExcerpt ?? '',
+      comment: input.comment,
+    }),
+
   delegate: (input: { token: string; delegateName: string; delegateEmail: string; reason: string }) =>
     postPublicJson<{
       signerId: string;
@@ -3267,6 +3529,23 @@ export type PublicDirectSignViewState =
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       sharedSummary?: SignSharedSummary | null;
+    }
+  | {
+      state: 'already_completed';
+      orgName?: string;
+      branding?: SignPublicBranding | null | undefined;
+      title: string;
+      status: string;
+      signerRole?: 'signer' | 'approver';
+      signerName?: string;
+      roleLabel?: string;
+      completedAt?: string | null;
+      hasSealedPdf?: boolean;
+      hasCertificate?: boolean;
+      sealedSha256?: string | null;
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
+      signers?: readonly SignPublicSignerProgress[];
     };
 
 export interface PublicDirectOtpRequestResult {
@@ -3372,6 +3651,44 @@ function publicHubPathOf(orgSlug: string): string {
 
 function normalizePublicDirectView(raw: Record<string, unknown>): PublicDirectSignViewState {
   const branding = raw.branding !== undefined ? sanitizeSignPublicBranding(raw.branding) : undefined;
+  if (raw.state === 'already_completed') {
+    const rawSigners = Array.isArray(raw.signers)
+      ? (raw.signers as Record<string, unknown>[])
+          .filter(
+            (entry): entry is Record<string, unknown> =>
+              Boolean(entry && typeof entry === 'object' && typeof entry.name === 'string' && typeof entry.status === 'string'),
+          )
+          .map((entry): SignPublicSignerProgress => ({
+            name: String(entry.name),
+            roleLabel: typeof entry.roleLabel === 'string' ? entry.roleLabel : '',
+            signerRole: entry.signerRole === 'approver' ? 'approver' : 'signer',
+            routingOrder: typeof entry.routingOrder === 'number' ? entry.routingOrder : 1,
+            status: String(entry.status),
+            signedAt: typeof entry.signedAt === 'string' ? entry.signedAt : null,
+          }))
+      : undefined;
+    return {
+      state: 'already_completed',
+      ...(typeof raw.orgName === 'string' ? { orgName: raw.orgName } : {}),
+      ...(branding !== undefined ? { branding } : {}),
+      title: String(raw.title ?? ''),
+      status: String(raw.status ?? 'completed'),
+      ...(raw.signerRole === 'approver' || raw.signerRole === 'signer' ? { signerRole: raw.signerRole } : {}),
+      ...(typeof raw.signerName === 'string' && raw.signerName.trim() ? { signerName: raw.signerName.trim() } : {}),
+      ...(typeof raw.roleLabel === 'string' && raw.roleLabel.trim() ? { roleLabel: raw.roleLabel.trim() } : {}),
+      completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
+      hasSealedPdf: raw.hasSealedPdf === true,
+      hasCertificate: raw.hasCertificate === true,
+      ...(typeof raw.sealedSha256 === 'string' && raw.sealedSha256.trim()
+        ? { sealedSha256: raw.sealedSha256.trim() }
+        : {}),
+      ...(typeof raw.hasCountersigner === 'boolean' ? { hasCountersigner: raw.hasCountersigner } : {}),
+      ...(raw.countersignerRoleLabel !== undefined
+        ? { countersignerRoleLabel: typeof raw.countersignerRoleLabel === 'string' ? raw.countersignerRoleLabel : null }
+        : {}),
+      ...(rawSigners && rawSigners.length > 0 ? { signers: rawSigners } : {}),
+    };
+  }
   if (raw.state === 'otp_required') {
     return {
       state: 'otp_required',

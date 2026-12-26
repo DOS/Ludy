@@ -2,20 +2,70 @@
 // The bank feed card in Settings (ADR-0039, #2099): what the screen works out from the API's answers. The server
 // decides every rule; these only choose what to show.
 import { BANK_FEED_FIRST_PULL_DAYS, vietnamToday, type BankFeedAccountView } from '@ludy/kernel-contract';
-import type { ChartAccount } from './accounts.ts';
+import { detectChartStyle, type ChartAccount } from './accounts.ts';
 
 // A bank feed adapter this deployment offers (`/api/config` bankFeeds): none, and the card is not drawn at all, so
 // `docker compose up` shows nothing about banks.
-type BankFeedConfig = { sandbox: boolean; tingee?: boolean | undefined; sepay?: boolean | undefined };
-export const bankFeedOffered = (config: { bankFeeds?: BankFeedConfig | undefined }): boolean => Boolean(config.bankFeeds?.sandbox || config.bankFeeds?.tingee || config.bankFeeds?.sepay);
+type BankFeedConfig = {
+  sandbox: boolean;
+  tingee?: boolean | undefined;
+  sepay?: boolean | undefined;
+  wise?: boolean | undefined;
+  stripe?: boolean | undefined;
+  plaid?: boolean | undefined;
+  gocardless?: boolean | undefined;
+};
+export const bankFeedOffered = (config: { bankFeeds?: BankFeedConfig | undefined }): boolean =>
+  Boolean(
+    config.bankFeeds?.sandbox ||
+      config.bankFeeds?.tingee ||
+      config.bankFeeds?.sepay ||
+      config.bankFeeds?.wise ||
+      config.bankFeeds?.stripe ||
+      config.bankFeeds?.plaid ||
+      config.bankFeeds?.gocardless,
+  );
 
 // Whether Settings draws the card: the finance module is on and the deployment offers a feed.
 export const showsBankFeeds = (config: { modules: readonly string[]; bankFeeds?: BankFeedConfig | undefined }): boolean => config.modules.includes('finance') && bankFeedOffered(config);
 
-// The org's bank accounts a feed can fill: TT133 accounts under 112 and their sub-accounts (the 112 group itself holds
-// none), those in use, plus the one already mapped even if it was deactivated since, so the picker is never blank.
-export function bankAccountChoices(accounts: readonly ChartAccount[], current?: string | null): ChartAccount[] {
-  return accounts.filter((a) => a.rootCode.startsWith('112') && a.code !== '112' && (a.active || a.code === current));
+export interface BankAccountChoicesOptions {
+  // Explicit chart mode: true for international standards (1010/1010.*), false for Vietnam (112x),
+  // or undefined to infer from the loaded chart rows.
+  international?: boolean | undefined;
+  // Keep inactive bank accounts too (for historical filters such as Bank Matched).
+  includeInactive?: boolean | undefined;
+}
+
+export function isInternationalBankAccount(account: Pick<ChartAccount, 'code' | 'rootCode'>): boolean {
+  return (
+    account.code === '1010' ||
+    account.code.startsWith('1010.') ||
+    account.rootCode === '1010' ||
+    account.rootCode.startsWith('1010.')
+  );
+}
+
+export function isVietnamBankAccount(account: Pick<ChartAccount, 'code' | 'rootCode'>): boolean {
+  return account.rootCode.startsWith('112') && account.code !== '112';
+}
+
+// The org's bank accounts: under Vietnam regimes TT133/TT99 accounts under 112 (excluding the 112 group header);
+// under Global international regimes (US GAAP, UK GAAP, IFRS for SMEs), account 1010 and any 1010.* sub-accounts.
+// By default keeps active accounts plus the one already selected (`current`) so pickers never go blank; pass
+// `includeInactive: true` for historical read-only filters.
+export function bankAccountChoices(
+  accounts: readonly ChartAccount[],
+  current?: string | null,
+  options?: BankAccountChoicesOptions,
+): ChartAccount[] {
+  const useInternational =
+    options?.international !== undefined
+      ? options.international
+      : detectChartStyle(accounts) === 'global';
+  const includeInactive = options?.includeInactive === true;
+  const matchesAccount = useInternational ? isInternationalBankAccount : isVietnamBankAccount;
+  return accounts.filter((a) => matchesAccount(a) && (includeInactive || a.active || a.code === current));
 }
 
 export interface FeedAccountRow {
@@ -52,8 +102,27 @@ export function feedFromMin(provider: string, mapped: BankFeedAccountView | null
   return new Date(Date.parse(`${vietnamToday(now)}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
 }
 
-// The name of a hosted feed's provider as the screen says it, for the webhook block and the disconnect note (a provider the screen does not know is shown as Tingee, the first).
-export const feedProviderName = (provider: string): string => (provider === 'bank_sepay' ? 'SePay' : 'Tingee');
+// The name of a hosted feed's provider as the screen says it, for the webhook block and the disconnect note.
+export const feedProviderName = (provider: string): string => {
+  switch (provider) {
+    case 'bank_tingee':
+      return 'Tingee';
+    case 'bank_sepay':
+      return 'SePay';
+    case 'bank_wise':
+      return 'Wise Business';
+    case 'bank_stripe':
+      return 'Stripe';
+    case 'bank_plaid':
+      return 'Plaid';
+    case 'bank_gocardless':
+      return 'GoCardless';
+    case 'bank_sandbox':
+      return 'Sandbox';
+    default:
+      return 'Nguồn giao dịch ngân hàng';
+  }
+};
 
 // Whether a provider's webhook is set up on this screen (#4204, #5492): the hosted feeds that sign notices with the customer's own secret.
 export const hasFeedHook = (provider: string): boolean => provider === 'bank_tingee' || provider === 'bank_sepay';

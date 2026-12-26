@@ -10,6 +10,13 @@ import { formatMoney, type Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus } from '../approvals/model.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import {
+  formatHrMoneyOrZero,
+  isGlobalHrPack,
+  normalizeHrCurrency,
+  resolveHrCurrency,
+  type HrLocalizationPack,
+} from './currency.ts';
+import {
   classifyHrActionError,
   formatDecimalString,
   hrFailureMessageKey,
@@ -386,9 +393,36 @@ export function formatBudgetVnd(
   locale: Locale = 'vi',
   currency = 'VND',
 ): string {
-  const code = currency.trim().toUpperCase() || 'VND';
-  const formatted = formatMoney(raw, code, locale);
-  return formatted || formatMoney('0', code, locale);
+  const code = normalizeHrCurrency(currency);
+  if (code === 'VND') {
+    const formatted = formatMoney(raw, 'VND', locale);
+    return formatted || formatMoney('0', 'VND', locale);
+  }
+  return formatHrMoneyOrZero(raw, code, locale);
+}
+
+/**
+ * Hides Vietnam-only Tet 13th-month cliff tags for Global Mode organizations.
+ */
+export function filterBudgetCliffReasonsForPack(
+  reasons: readonly HrBudgetCliffReason[],
+  pack: HrLocalizationPack,
+): HrBudgetCliffReason[] {
+  if (isGlobalHrPack(pack)) {
+    return reasons.filter((reason) => reason !== 'tet_payout');
+  }
+  return [...reasons];
+}
+
+/**
+ * Hides the Vietnam-only Tet payout cliff total callout for Global Mode organizations.
+ */
+export function shouldShowTetCliffCallout(
+  totalTetPayoutCliffVnd: string | null | undefined,
+  pack: HrLocalizationPack,
+): boolean {
+  if (isGlobalHrPack(pack)) return false;
+  return isNonZeroDecimal(totalTetPayoutCliffVnd);
 }
 
 export function formatUnsignedBudgetVnd(
@@ -659,13 +693,15 @@ export function buildDeterministicBudgetBrief(
   forecast: HrBudgetForecastResult,
   locale: Locale,
   reason: Exclude<HrBudgetBriefAiReason, 'ok'> = 'off',
+  orgBaseCurrency?: string | null,
 ): HrBudgetBriefResult {
   const vi = locale === 'vi';
+  const currency = resolveHrCurrency(forecast.currency, orgBaseCurrency);
   const cur = forecast.currentMonthVariance;
   const checks = resolveDeterministicBudgetChecks(forecast);
-  const committed = formatBudgetVnd(cur.actualPlusCommittedVnd, locale);
-  const peakAmount = formatBudgetVnd(forecast.totals.peakCashOutflowVnd, locale);
-  const totalOutflow = formatBudgetVnd(forecast.totals.totalCashOutflowVnd, locale);
+  const committed = formatBudgetVnd(cur.actualPlusCommittedVnd, locale, currency);
+  const peakAmount = formatBudgetVnd(forecast.totals.peakCashOutflowVnd, locale, currency);
+  const totalOutflow = formatBudgetVnd(forecast.totals.totalCashOutflowVnd, locale, currency);
 
   const summary = vi
     ? `Dự báo quỹ lương ${forecast.horizonMonths} tháng từ ${forecast.startMonth}: thực chi và cam kết tháng hiện tại là ${committed}, tổng dòng tiền dự kiến ${totalOutflow}, cao điểm vào ${forecast.totals.peakMonth} (${peakAmount}).`
@@ -673,7 +709,7 @@ export function buildDeterministicBudgetBrief(
 
   const highlights: string[] = [];
   if (cur.budgetCapVnd !== null) {
-    const cap = formatBudgetVnd(cur.budgetCapVnd, locale);
+    const cap = formatBudgetVnd(cur.budgetCapVnd, locale, currency);
     const util = cur.utilizationCommittedPct
       ? formatBudgetDecimal(cur.utilizationCommittedPct, locale)
       : '0';
@@ -703,8 +739,8 @@ export function buildDeterministicBudgetBrief(
     const first = forecast.cashCliffs60d[0]!;
     highlights.push(
       vi
-        ? `Cảnh báo đỉnh chi 60 ngày vào ${first.month}: dự chi ${formatBudgetVnd(first.projectedOutflowVnd, locale)} (tăng ${formatBudgetVnd(first.spikeVnd, locale)}).`
-        : `60-day cash cliff in ${first.month}: projected ${formatBudgetVnd(first.projectedOutflowVnd, locale)} (+${formatBudgetVnd(first.spikeVnd, locale)}).`,
+        ? `Cảnh báo đỉnh chi 60 ngày vào ${first.month}: dự chi ${formatBudgetVnd(first.projectedOutflowVnd, locale, currency)} (tăng ${formatBudgetVnd(first.spikeVnd, locale, currency)}).`
+        : `60-day cash cliff in ${first.month}: projected ${formatBudgetVnd(first.projectedOutflowVnd, locale, currency)} (+${formatBudgetVnd(first.spikeVnd, locale, currency)}).`,
     );
   }
 

@@ -1,7 +1,12 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 import { cspMeta } from './vite-csp.ts';
+import { i18nSplitPlugin } from './vite-i18n-split.ts';
+
+const appRootDir = path.dirname(fileURLToPath(import.meta.url));
 
 const api = process.env.LUDY_API_URL ?? 'http://localhost:8080';
 // The build this bundle ships with (#2261). On Vercel Production the release commit; the page compares it with the API's
@@ -44,7 +49,7 @@ function manualChunks(id: string): string | undefined {
 }
 
 export default defineConfig({
-  plugins: [browserLocaleCatalogPlugin(), react(), tailwindcss(), cspMeta(process.env)],
+  plugins: [browserLocaleCatalogPlugin(), i18nSplitPlugin(appRootDir), react(), tailwindcss(), cspMeta(process.env)],
   define: { 'import.meta.env.VITE_BUILD': JSON.stringify(build) },
   server: {
     port: 5173,
@@ -52,12 +57,19 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    // Emit content-hashed Vite build outputs under /assets/h/ so Vercel and the self-hosted kernel can serve them
+    // with `Cache-Control: public, max-age=31536000, immutable` while fixed-name public/assets/* files stay
+    // revalidated (#12173).
+    assetsDir: 'assets/h',
     sourcemap: false,
     // Fonts always ship as files: the kernel's CSP (default-src 'self') would block a font inlined as a data: URI,
     // which Vite does by default for assets under 4 KB.
     assetsInlineLimit: (file) => (file.endsWith('.woff2') ? false : undefined),
     rollupOptions: {
       output: {
+        entryFileNames: 'assets/h/[name]-[hash].js',
+        chunkFileNames: 'assets/h/[name]-[hash].js',
+        assetFileNames: 'assets/h/[name]-[hash][extname]',
         manualChunks,
       },
     },

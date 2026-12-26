@@ -4,14 +4,28 @@
 // most. Every figure comes from the books (finance.overview); the sentence is read from the same figures by the model and hidden when there is no model, the
 // AI budget is spent or its text was refused, so the cards and charts never wait for it.
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import { OVERVIEW_RANGES, isGlobalPack, type FinanceOverview, type OverviewComparison, type OverviewFigure, type OverviewRange } from '@ludy/kernel-contract';
+import {
+  ACCOUNTING_STANDARD_META,
+  OVERVIEW_RANGES,
+  isGlobalPack,
+  isInternationalRegime,
+  type AccountingBasis,
+  type FinanceOverview,
+  type InternationalAccountingRegime,
+  type OverviewComparison,
+  type OverviewFigure,
+  type OverviewRange,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
@@ -20,12 +34,15 @@ import { BooksHealthCard } from '../components/books-health-card.tsx';
 import { AccountingWorkbench } from '../components/accounting-workbench.tsx';
 import { AskBooksPanel } from '../components/ask-books-card.tsx';
 import { CashForecastCard } from '../components/cash-forecast-card.tsx';
+import { CashVsAccrualBridgeCard } from '../components/cash-vs-accrual-bridge.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { FrequentReportsCard } from '../components/frequent-reports-card.tsx';
 import { MonthCloseCard } from '../components/month-close-card.tsx';
 import { YearEndCard } from '../components/year-end-card.tsx';
 import { BadDebtProvisionCard } from '../components/bad-debt-provision-card.tsx';
 import { GlobalFinanceSetupCard } from '../components/finance/global-finance-setup-card.tsx';
+import { ExecutiveKpiStrip } from '../components/finance/executive-kpi-strip.tsx';
+import { PartnerRequestsPanel } from '../components/finance/partner-requests-panel.tsx';
 import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
@@ -37,7 +54,7 @@ import { StaffAdvancesCard } from './staff-advances-card.tsx';
 import { CashCountCard } from '../components/cash-count-card.tsx';
 import { CardSkeleton, Empty, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { GlobalFinanceInfoNote } from '../components/vn-only-guard.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { OVERVIEW_CARDS, chartBars, chartHasData, directionOf, monthNumber, percentSize, toneOf, type Direction, type OverviewCard } from '../lib/finance-overview.ts';
@@ -47,22 +64,162 @@ const OVERVIEW_TABS = ['overview', 'workingCapital', 'books'] as const;
 
 const TONE_CLASS = { good: 'text-success', bad: 'text-destructive', neutral: 'text-muted-foreground' } as const;
 const ARROW: Record<Direction, string> = { up: '▲', down: '▼', flat: '■' };
+const INTL_CARD_COA_HINT: Readonly<Partial<Record<OverviewCard, string>>> = {
+  cash: '1000/1010',
+  receivables: '1100',
+  payables: '2000',
+};
+const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+type MonthNum = (typeof MONTHS)[number];
+
+function toMonthKey(month: number): `months.m${MonthNum}` {
+  const safe = (month >= 1 && month <= 12 ? Math.trunc(month) : 12) as MonthNum;
+  return `months.m${safe}`;
+}
+
+export function InternationalOverviewBanner({
+  slug,
+  regime,
+  fiscalYearEndMonth,
+  chartVersion,
+}: {
+  slug: string;
+  regime: InternationalAccountingRegime;
+  fiscalYearEndMonth: number;
+  chartVersion: string;
+}) {
+  const t = useTranslations('financeOverview');
+  const tg = useTranslations('globalBooks');
+  const meta = ACCOUNTING_STANDARD_META[regime];
+  return (
+    <Card className="accounting-panel-reveal mb-6 p-4" data-testid="overview-intl-banner">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="secondary" className="accounting-status-badge" data-testid="overview-intl-standard-badge">
+              {meta.displayLabel}
+            </Badge>
+            <span className="text-xs text-muted-foreground">
+              {t('intl.metaSummary', {
+                version: chartVersion,
+                month: tg(toMonthKey(fiscalYearEndMonth)),
+              })}
+            </span>
+          </div>
+          <p className="text-sm font-medium text-foreground">{t('intl.bannerTitle')}</p>
+          <p className="text-xs text-muted-foreground">{t('intl.bannerSubtitle', { standard: meta.shortLabel })}</p>
+          <div className="flex flex-wrap items-center gap-1.5 pt-1" data-testid="overview-intl-coa-hints">
+            <span className="text-xs text-subtle-foreground">{t('intl.coaHintsLabel')}</span>
+            <Badge variant="outline" className="font-mono text-xs">
+              1000/1010 · {t('intl.coaCashBank')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              1100 · {t('intl.coaAr')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              2000 · {t('intl.coaAp')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              4000 · {t('intl.coaRevenue')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              5000 · {t('intl.coaCogs')}
+            </Badge>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/$slug/ledger"
+            params={{ slug }}
+            search={{ report: 'statements' }}
+            className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}
+            data-testid="overview-intl-statements-link"
+          >
+            {t('intl.openStatements')}
+          </Link>
+          <Link
+            to="/$slug/accounting/reports"
+            params={{ slug }}
+            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}
+            data-testid="overview-intl-reports-link"
+          >
+            {t('intl.openReportsHub')}
+          </Link>
+          <Link
+            to="/$slug/accounting/tax-calendar"
+            params={{ slug }}
+            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}
+            data-testid="overview-intl-tax-calendar-link"
+          >
+            {t('intl.openFilingReminders')}
+          </Link>
+          <Link
+            to="/$slug/settings/accounting"
+            params={{ slug }}
+            hash="books-regime"
+            className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}
+            data-testid="overview-intl-settings-link"
+          >
+            {t('intl.openSettings')}
+          </Link>
+        </div>
+      </div>
+    </Card>
+  );
+}
 
 // What a card links to: the screen behind its figure.
 function CardLink({ card, slug, label }: { card: OverviewCard; slug: string; label: string }) {
-  const className = 'mt-auto text-xs text-link hover:underline';
-  if (card === 'cash') return <Link to="/$slug/bank" params={{ slug }} className={className}>{label}</Link>;
-  if (card === 'profit') return <Link to="/$slug/ledger" params={{ slug }} search={{ report: 'statements' }} className={className}>{label}</Link>;
-  if (card === 'receivables') return <Link to="/$slug/customers" params={{ slug }} className={className}>{label}</Link>;
-  return <Link to="/$slug/vendors" params={{ slug }} className={className}>{label}</Link>;
+  if (card === 'cash') {
+    return (
+      <Link to="/$slug/bank" params={{ slug }} className="mt-auto inline-flex min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11">
+        {label}
+      </Link>
+    );
+  }
+  if (card === 'profit') {
+    return (
+      <Link to="/$slug/ledger" params={{ slug }} search={{ report: 'statements' }} className="mt-auto inline-flex min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11">
+        {label}
+      </Link>
+    );
+  }
+  if (card === 'receivables') {
+    return (
+      <Link to="/$slug/customers" params={{ slug }} className="mt-auto inline-flex min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11">
+        {label}
+      </Link>
+    );
+  }
+  return (
+    <Link to="/$slug/vendors" params={{ slug }} className="mt-auto inline-flex min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 pointer-coarse:min-h-11">
+      {label}
+    </Link>
+  );
 }
 
-export function FigureCard({ card, figure, slug, comparison }: { card: OverviewCard; figure: OverviewFigure; slug: string; comparison: OverviewComparison }) {
+export function FigureCard({
+  card,
+  figure,
+  slug,
+  comparison,
+  isInternational = false,
+  basis = 'accrual',
+}: {
+  card: OverviewCard;
+  figure: OverviewFigure;
+  slug: string;
+  comparison: OverviewComparison;
+  isInternational?: boolean | undefined;
+  basis?: AccountingBasis | undefined;
+}) {
   const t = useTranslations('financeOverview');
   const f = useFormat();
   const direction = directionOf(figure);
   const percent = percentSize(figure);
   const tone = TONE_CLASS[toneOf(card, direction)];
+  const coaHint = isInternational ? INTL_CARD_COA_HINT[card] : undefined;
+  const labelKey = card === 'profit' && basis === 'cash' ? 'profitCash' : card;
   // The change in words: the size in percent of the period it is compared with (named: the 30 days before, last month, last quarter, the same period last year), or the
   // amount when that period was 0.
   const against = t(`against.${comparison}`);
@@ -75,14 +232,21 @@ export function FigureCard({ card, figure, slug, comparison }: { card: OverviewC
         : t(`change.${direction}New`, { amount: f.money(figure.change.replace(/^-/, '')), was });
   return (
     <Card className="flex h-full flex-col gap-1.5 p-4 accounting-card-hover" data-testid={`overview-card-${card}`}>
-      <span className="text-sm font-medium text-muted-foreground">{t(`cards.${card}.label`)}</span>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-medium text-muted-foreground">{t(`cards.${labelKey}.label`)}</span>
+        {coaHint && (
+          <Badge variant="outline" className="accounting-status-badge shrink-0 font-mono text-xs" data-testid={`overview-card-coa-${card}`}>
+            {coaHint}
+          </Badge>
+        )}
+      </div>
       <span className="text-2xl font-semibold tabular-nums whitespace-nowrap text-foreground">{f.money(figure.amount)}</span>
       <span className={cn('text-xs tabular-nums', tone)}>
         <span aria-hidden="true">{ARROW[direction]} </span>
         {change}
       </span>
       <span className="text-xs text-subtle-foreground">{t('before', { label: t(`wasCap.${comparison}`), amount: f.money(figure.previous) })}</span>
-      <CardLink card={card} slug={slug} label={t(`cards.${card}.open`)} />
+      <CardLink card={card} slug={slug} label={t(`cards.${labelKey}.open`)} />
     </Card>
   );
 }
@@ -96,10 +260,10 @@ function FirstSteps({ slug }: { slug: string }) {
       hint={t('empty.hint')}
       action={
         <div className="flex flex-wrap justify-center gap-2">
-          <Link to="/$slug/inbox" params={{ slug }} className={buttonVariants()}>
+          <Link to="/$slug/inbox" params={{ slug }} className={cn(buttonVariants(), 'min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}>
             {t('empty.upload')}
           </Link>
-          <Link to="/$slug/bank" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
+          <Link to="/$slug/bank" params={{ slug }} className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 md:min-h-9 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring')}>
             {t('empty.statement')}
           </Link>
         </div>
@@ -227,7 +391,7 @@ function Explanation({ input, ready, version }: { input: { range: OverviewRange;
   const explain = useQuery({ ...base, queryKey: [...base.queryKey, version], enabled: ready, staleTime: Infinity, retry: false });
   if (explain.data?.ai !== 'used' || !explain.data.text) return null;
   return (
-    <Card className="mt-6 p-4" data-testid="overview-explanation">
+    <Card className="accounting-panel-reveal mt-6 p-4" data-testid="overview-explanation">
       <p className="text-xs font-medium text-muted-foreground">{t('explain.title')}</p>
       <p className="mt-1 text-sm text-foreground">{explain.data.text}</p>
       <p className="mt-2 text-xs text-subtle-foreground">{t('explain.note')}</p>
@@ -235,14 +399,32 @@ function Explanation({ input, ready, version }: { input: { range: OverviewRange;
   );
 }
 
-export function OverviewCards({ data, slug }: { data: FinanceOverview; slug: string }) {
+export function OverviewCards({
+  data,
+  slug,
+  isInternational = false,
+  basis = 'accrual',
+}: {
+  data: FinanceOverview;
+  slug: string;
+  isInternational?: boolean | undefined;
+  basis?: AccountingBasis | undefined;
+}) {
   const t = useTranslations('financeOverview');
   if (data.empty) return null;
   return (
     <>
       <StatStrip columns={4}>
         {OVERVIEW_CARDS.map((card) => (
-          <FigureCard key={card} card={card} figure={data[card]} slug={slug} comparison={data.comparison} />
+          <FigureCard
+            key={card}
+            card={card}
+            figure={data[card]}
+            slug={slug}
+            comparison={data.comparison}
+            isInternational={isInternational}
+            basis={data.basis ?? basis}
+          />
         ))}
       </StatStrip>
       {data.unmapped > 0 && (
@@ -251,7 +433,7 @@ export function OverviewCards({ data, slug }: { data: FinanceOverview; slug: str
           count={data.unmapped}
           title={t('unmappedTitle')}
           defaultOpen
-          className="mt-3"
+          className="accounting-panel-reveal mt-3"
         >
           <p>{t('unmapped', { count: data.unmapped })}</p>
         </CollapsibleAlertBar>
@@ -262,7 +444,7 @@ export function OverviewCards({ data, slug }: { data: FinanceOverview; slug: str
           title={t('mixedChartsTitle')}
           defaultOpen
           role="status"
-          className="mt-3"
+          className="accounting-panel-reveal mt-3"
           data-testid="overview-mixed-charts"
         >
           <p>{t('mixedCharts')}</p>
@@ -279,11 +461,31 @@ export function AccountingOverviewPage() {
   const entity = useChosenEntity();
   const chosenKind = (entity.entities.find((e) => e.id === entity.legalEntityId) ?? (entity.entities.length === 1 ? entity.entities[0] : undefined))?.kind;
   const [range, setRange] = useState<OverviewRange>('last_30_days');
+  const [basis, setBasis] = useState<AccountingBasis>('accrual');
   const [activeTab, setActiveTab] = useUrlTab(OVERVIEW_TABS, 'overview');
-  const input = { range, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
+  useEffect(() => {
+    setBasis('accrual');
+  }, [slug, entity.legalEntityId]);
+  const input = { range, basis, ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}) };
   const live = useStreamLive();
+  const orgCurrency = useOrgCurrency();
   const org = useQuery(orpc.org.get.queryOptions());
-  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const bookCurrency = orgMatchesSlug
+    ? normalizeOrgCurrency(org.data?.baseCurrency ?? orgCurrency)
+    : 'VND';
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+    }),
+    enabled: isGlobalOrg && entity.ready,
+  });
+  const activeIntlRegime: InternationalAccountingRegime | null =
+    isGlobalOrg && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
+      ? booksEffective.data.regime
+      : null;
+  const isInternational = activeIntlRegime !== null;
   const overview = useQuery({ ...orpc.financeOverview.get.queryOptions({ input }), enabled: entity.ready, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
   const data = overview.data;
 
@@ -294,25 +496,59 @@ export function AccountingOverviewPage() {
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
         actions={
-          <label className="flex items-center gap-2 text-xs text-subtle-foreground">
-            <span className="whitespace-nowrap">{t('range.label')}</span>
-            <NativeSelect className="w-36 text-xs" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
-              {OVERVIEW_RANGES.map((r) => (
-                <NativeSelectOption key={r} value={r}>
-                  {t(`range.${r}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedControl
+              value={basis}
+              onValueChange={setBasis}
+              size="sm"
+              className="pointer-coarse:h-auto"
+              aria-label={t('basis.label')}
+              data-testid="overview-basis-toggle"
+            >
+              <SegmentedControlItem
+                value="accrual"
+                className="pointer-coarse:min-h-11"
+                data-testid="overview-basis-accrual"
+              >
+                {t('basis.accrual')}
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                value="cash"
+                className="pointer-coarse:min-h-11"
+                data-testid="overview-basis-cash"
+              >
+                {t('basis.cash')}
+              </SegmentedControlItem>
+            </SegmentedControl>
+            <label className="flex items-center gap-2 text-xs text-subtle-foreground">
+              <span className="whitespace-nowrap">{t('range.label')}</span>
+              <NativeSelect className="w-36 min-h-11 text-xs md:min-h-8 pointer-coarse:[&_select]:min-h-11" value={range} onChange={(e) => setRange(e.target.value as OverviewRange)}>
+                {OVERVIEW_RANGES.map((r) => (
+                  <NativeSelectOption key={r} value={r}>
+                    {t(`range.${r}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </label>
+          </div>
         }
       />
-      <BooksHealthCard slug={slug} />
-      {isGlobalOrg && <GlobalFinanceInfoNote className="mb-4" />}
+      <BooksHealthCard slug={slug} isGlobalPack={isGlobalOrg} />
+      {isGlobalOrg && !activeIntlRegime && <GlobalFinanceInfoNote className="mb-4" />}
+      {activeIntlRegime && booksEffective.data && (
+        <InternationalOverviewBanner
+          slug={slug}
+          regime={activeIntlRegime}
+          fiscalYearEndMonth={booksEffective.data.fiscalYearEndMonth}
+          chartVersion={booksEffective.data.version}
+        />
+      )}
       {isGlobalOrg && (
         <GlobalFinanceSetupCard
           key={`global-finance-setup:${slug}:${entity.legalEntityId ?? 'default'}`}
           isGlobalOrg={isGlobalOrg}
           role={org.data?.role}
+          slug={slug}
           countryCode={org.data?.countryCode}
           legalEntityId={entity.legalEntityId}
           entityKind={chosenKind}
@@ -320,20 +556,31 @@ export function AccountingOverviewPage() {
           ready={entity.ready}
         />
       )}
-      <AccountingWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+      <AccountingWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} isGlobalPack={isGlobalOrg} />
+      <PartnerRequestsPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} role={org.data?.role} />
       {overview.isError && <LoadError error={overview.error} refetch={overview.refetch} isFetching={overview.isFetching} />}
+      <p
+        role="status"
+        aria-live="polite"
+        data-testid="accounting-overview-live-status"
+        className={data ? 'mb-3 text-xs text-subtle-foreground' : 'sr-only'}
+      >
+        {data ? t('period', { from: f.date(data.from), to: f.date(data.to), previousFrom: f.date(data.previousFrom), previousTo: f.date(data.previousTo) }) : ''}
+      </p>
       {!data && !overview.isError && (
-        <StatStrip columns={4} aria-busy="true">
-          {OVERVIEW_CARDS.map((card) => (
-            <CardSkeleton key={card} />
-          ))}
-        </StatStrip>
+        <div aria-busy="true" className="accounting-shimmer space-y-3" data-testid="accounting-overview-skeleton">
+          <Skeleton className="h-4 w-72 max-w-full" />
+          <StatStrip columns={4}>
+            {OVERVIEW_CARDS.map((card) => (
+              <CardSkeleton key={card} className="min-h-[156px]" />
+            ))}
+          </StatStrip>
+        </div>
       )}
       {data && (
         <>
-          <p className="mb-3 text-xs text-subtle-foreground">{t('period', { from: f.date(data.from), to: f.date(data.to), previousFrom: f.date(data.previousFrom), previousTo: f.date(data.previousTo) })}</p>
           {/* With no ledger data the next steps stand alone: four cards of 0 and "no change" say nothing (#3602). */}
-          <OverviewCards data={data} slug={slug} />
+          <OverviewCards data={data} slug={slug} isInternational={isInternational} basis={basis} />
           {data.empty && activeTab !== 'workingCapital' ? (
             <div className="mt-8">
               <FirstSteps slug={slug} />
@@ -345,35 +592,46 @@ export function AccountingOverviewPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="min-h-11"
+                  className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => setActiveTab('overview')}
                   data-testid="working-capital-back-to-overview"
                 >
                   {t('tabs.overview')}
                 </Button>
               </div>
-              <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+              <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} isGlobalPack={isGlobalOrg} activeRegime={activeIntlRegime} />
             </div>
           ) : (
             <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof OVERVIEW_TABS)[number])} className="mt-2">
               <div className="-mb-1 overflow-x-auto pb-1">
                 <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
-                  <TabsTrigger value="overview" className="flex-none min-h-11 px-3" data-testid="overview-tab-overview">
+                  <TabsTrigger value="overview" className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="overview-tab-overview">
                     {t('tabs.overview')}
                   </TabsTrigger>
                   <TabsTrigger
                     value="workingCapital"
-                    className="flex-none min-h-11 px-3"
+                    className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
                     data-testid="overview-tab-workingCapital"
                   >
                     {t('tabs.workingCapital')}
                   </TabsTrigger>
-                  <TabsTrigger value="books" className="flex-none min-h-11 px-3" data-testid="overview-tab-books">
+                  <TabsTrigger value="books" className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="overview-tab-books">
                     {t('tabs.books')}
                   </TabsTrigger>
                 </TabsList>
               </div>
               <TabsContent value="overview" className="pt-2 accounting-entry-reveal">
+                <ExecutiveKpiStrip
+                  data={data}
+                  slug={slug}
+                  legalEntityId={entity.legalEntityId}
+                  orgMatchesSlug={orgMatchesSlug}
+                  bookCurrency={bookCurrency}
+                  activeRegime={activeIntlRegime}
+                />
+                {orgMatchesSlug && data.cashBridge && (
+                  <CashVsAccrualBridgeCard bridge={data.cashBridge} activeBasis={data.basis ?? basis} />
+                )}
                 <Explanation input={input} ready={entity.ready} version={overview.dataUpdatedAt} />
                 <AskBooksPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <CashForecastCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
@@ -381,10 +639,10 @@ export function AccountingOverviewPage() {
                 <ExpenseMix expenses={data.expenses} />
                 <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
-                <FrequentReportsCard slug={slug} isGlobalPack={isGlobalOrg} />
+                <FrequentReportsCard slug={slug} isGlobalPack={isGlobalOrg} activeRegime={activeIntlRegime} />
               </TabsContent>
               <TabsContent value="workingCapital" className="pt-4 accounting-entry-reveal">
-                <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} isGlobalPack={isGlobalOrg} activeRegime={activeIntlRegime} />
               </TabsContent>
               <TabsContent value="books" className="pt-2 accounting-entry-reveal">
                 <MonthCloseCard slug={slug} />

@@ -15,6 +15,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { triggerEmailSequencesForCrm } from './email-sequence-trigger.ts';
 
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -149,14 +150,26 @@ export const contactBulkUpdate = defineCommand({
 
     if (input.action === 'add_tags') {
       const updates: Array<{ party_id: string; tags: string[] }> = [];
+      const partiesByAddedTagSet = new Map<string, { tags: string[]; partyIds: string[] }>();
       for (const partyId of uniqueIds) {
         const existing = profileByParty.get(partyId)?.tags ?? [];
+        const existingLower = new Set(existing.map((t) => t.toLowerCase()));
         const next = mergeTags(existing, normalizedTags);
         if (next.length > PARTY_TAGS_MAX_PER_PARTY) {
           throw new DomainError('PARTY_TAGS_LIMIT', 422, `Mỗi liên hệ hoặc công ty chỉ được gắn tối đa ${PARTY_TAGS_MAX_PER_PARTY} thẻ`);
         }
         if (!sameTagList(existing, next)) {
           updates.push({ party_id: partyId, tags: next });
+          const addedForParty = normalizedTags.filter((tag) => !existingLower.has(tag.toLowerCase()));
+          if (addedForParty.length > 0) {
+            const setKey = addedForParty.map((t) => t.toLowerCase()).join('\0');
+            const group = partiesByAddedTagSet.get(setKey);
+            if (group) {
+              group.partyIds.push(partyId);
+            } else {
+              partiesByAddedTagSet.set(setKey, { tags: addedForParty, partyIds: [partyId] });
+            }
+          }
         }
       }
 
@@ -177,6 +190,14 @@ export const contactBulkUpdate = defineCommand({
             updated_by = EXCLUDED.updated_by,
             updated_at = EXCLUDED.updated_at
         `.execute(ctx.trx);
+
+        for (const group of partiesByAddedTagSet.values()) {
+          await triggerEmailSequencesForCrm(ctx, {
+            triggerKind: 'tag_added',
+            partyIds: group.partyIds,
+            tags: group.tags,
+          });
+        }
       }
 
       const updatedSet = new Set(updates.map((u) => u.party_id));

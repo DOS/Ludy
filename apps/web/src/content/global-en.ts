@@ -100,6 +100,24 @@ export const globalEn: Dictionary = {
         : card,
     ),
   },
+  pricing: {
+    ...en.pricing,
+    platformStrip: {
+      ...en.pricing.platformStrip,
+      note: `Operational apps and ${N.gm} unlock immediately at signup; non-VND book-currency Ludy Finance is rolling out next.`,
+    },
+    coworkers: {
+      ...en.pricing.coworkers,
+      items: en.pricing.coworkers.items.map((item) =>
+        item.key === 'finance'
+          ? {
+              ...item,
+              summary: 'Reviews payroll variances and Ludy HRM records today; non-VND book-currency Ludy Finance bookkeeping is rolling out next.',
+            }
+          : item,
+      ),
+    },
+  },
   footer: {
     ...en.footer,
     tagline: 'AI-native Business OS for solo founders and small businesses worldwide. Open source under AGPL-3.0.',

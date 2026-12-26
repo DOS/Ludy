@@ -245,6 +245,7 @@ vi.mock('../src/lib/api.ts', async () => {
     }),
     extractMeetingTranscriptDocx: vi.fn(),
     sendLiveChunk: vi.fn(),
+    assembleLivePieces: vi.fn(),
   };
 });
 

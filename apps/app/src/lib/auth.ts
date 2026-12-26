@@ -44,6 +44,10 @@ export interface PublicConfig {
   meetingsDesktopCapture?: boolean;
   // The deployment runs the MCP endpoint (#2975): Settings lists the AI apps connected to the org.
   mcpEnabled?: boolean;
+  // External Agent Gateway (DOS Claw) is configured (AGENT_GATEWAY_URL, #5682, #11756); false/absent in standalone self-host mode.
+  externalAgentEnabled?: boolean;
+  // Automatic coworker provisioning via the External Agent Gateway (#7289); false/absent in standalone self-host mode.
+  externalAgentProvisioning?: boolean;
   // Cloudflare Turnstile's site key for the booking form (TURNSTILE_SITE_KEY, #1353); null when the deployment sets none.
   turnstileSiteKey?: string | null;
   // Google Picker for the audio of a Google Meet recording (#3174, ADR-0025 amendment): public browser values of the Google project; null when the deployment sets none.
@@ -65,7 +69,7 @@ export interface PublicConfig {
   taxPortalSync?: boolean;
   // The offline sandbox channel can be connected (CHANNEL_SANDBOX); `oauth` lists the providers connected through
   // their OAuth dialog that the server has app credentials for.
-  bankFeeds?: { sandbox: boolean; tingee?: boolean; sepay?: boolean };
+  bankFeeds?: { sandbox: boolean; tingee?: boolean; sepay?: boolean; wise?: boolean; stripe?: boolean; plaid?: boolean; gocardless?: boolean };
   // The ad platforms the deployment offers (ADR-0040): the offline sandbox.
   ads?: { sandbox: boolean };
   channels?: { sandbox: boolean; bluesky?: boolean; telegram?: boolean; mastodon?: boolean; discord?: boolean; wordpress?: boolean; whatsapp?: boolean; oauth?: string[] };
@@ -164,7 +168,7 @@ subscribeToCeremonyIsolation(() => {
   }
 });
 
-const THIRD_PARTY_OAUTH_CALLBACK_RE = /^\/(?:channels|calendar|meetings|marketplace)\/oauth\/[^/]+\/callback\/?$/;
+const THIRD_PARTY_OAUTH_CALLBACK_RE = /^\/(?:channels|calendar|bank-feed|meetings|marketplace)\/oauth\/[^/]+\/callback\/?$/;
 
 // Third-party integration OAuth callbacks (channels, calendar, meetings, marketplace) carry their own query params
 // (`code`, `error`, `state`) for the callback route to read and scrub; auth-js and settleCallback must not consume them.

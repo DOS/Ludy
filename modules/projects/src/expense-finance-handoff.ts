@@ -1138,6 +1138,7 @@ export const projectExpenseCreatePassthroughInvoiceDraft = defineCommand({
       SELECT
         pe.id,
         pe.project_id,
+        pe.budget_line_id,
         pe.category,
         pe.title,
         pe.vendor_name,
@@ -1390,6 +1391,7 @@ export const projectExpenseUnmarkBilled = defineCommand({
       SELECT
         pe.id,
         pe.project_id,
+        pe.budget_line_id,
         pe.category,
         pe.title,
         pe.vendor_name,

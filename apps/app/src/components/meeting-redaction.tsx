@@ -3,11 +3,12 @@
 // deterministic detection only (works with AI off), recorder-only, never blocks publish,
 // zero original text kept on confirm, and drops the recorder's private Vy results and draft translations.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   REDACTION_CANDIDATES_MAX,
   REDACTION_SELECTIONS_MAX,
+  isReservedOrgSlug,
   type ActionItemView,
   type Chapter,
   type MeetingResults,
@@ -26,6 +27,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@ludy/ui/components/input';
 import { ErrorText, Notice } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import {
   clearFilteredRedactionKeys,
@@ -35,6 +38,7 @@ import {
   selectFilteredRedactionKeys,
   type RedactionSurfaceBucket,
 } from '../lib/meeting-cleanup-workbench.ts';
+import { readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 // Sensitive read that records an audit row: avoid refetching on window focus or remount.
@@ -78,6 +82,110 @@ const RELOADABLE_ERROR_CODES = new Set([
   'REDACTION_PUBLISHED_IMMUTABLE',
 ]);
 
+const MAX_ERROR_DEPTH = 6;
+const MAX_ERROR_NODES = 32;
+const ERROR_WRAPPER_KEYS = ['data', 'cause', 'error', 'response'] as const;
+const TASK_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/i;
+const DEFAULT_EXCERPT_RADIUS = 36;
+const MAX_EXCERPT_RADIUS = 200;
+
+// Strips C0/C1 controls, BiDi overrides/isolates, invisible format marks, blank fillers, and lone surrogates
+// while preserving valid emoji ZWJ and subdivision flag sequences.
+const DISPLAY_LINE_BREAKS_RE = /(?:\r\n|[\t\n\r\v\f\u0085\u2028\u2029])+/gu;
+const DISPLAY_UNSAFE_RE =
+  /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,6}\u{E007F})|((?!\u200D)\p{Cf}|(?<!\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)\u200D|\u200D(?!\p{Extended_Pictographic})|\p{Cc}|\p{Cs}|[\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFFA0\u{E0000}-\u{E007F}])/gu;
+const DISPLAY_VARIATION_SELECTORS_RE = /[\uFE00-\uFE0F]/gu;
+const DISPLAY_WHITESPACE_RUN_RE = /\s+/gu;
+
+export type RedactionOrgFence = {
+  orgScope: string;
+  cacheEpoch: number;
+};
+
+function readOrgScope(): string {
+  const live = readLiveOrgSlug();
+  const slug = live !== undefined ? live : getCurrentOrg();
+  return typeof slug === 'string' ? slug.trim() : '';
+}
+
+function captureOrgFence(): RedactionOrgFence {
+  return {
+    orgScope: readOrgScope(),
+    cacheEpoch: getCacheEpoch(queryClient),
+  };
+}
+
+function isSameOrgFence(origin: RedactionOrgFence): boolean {
+  return readOrgScope() === origin.orgScope && getCacheEpoch(queryClient) === origin.cacheEpoch;
+}
+
+function makeFlightKey(orgScope: string, cacheEpoch: number, meetingId: string): string {
+  return JSON.stringify([orgScope, cacheEpoch, meetingId]);
+}
+
+function readFieldSafely(value: object, key: string): unknown {
+  try {
+    return (value as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeErrorMessage(err: unknown): string {
+  try {
+    return errorMessage(err);
+  } catch {
+    return errorMessage(null);
+  }
+}
+
+function clampNonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+function normalizeExcerptRadius(radius: number): number {
+  if (typeof radius !== 'number' || Number.isNaN(radius) || radius <= 0) return 0;
+  if (radius === Number.POSITIVE_INFINITY) return DEFAULT_EXCERPT_RADIUS;
+  if (!Number.isFinite(radius)) return 0;
+  return Math.min(MAX_EXCERPT_RADIUS, Math.floor(radius));
+}
+
+function isReloadableCode(value: unknown): boolean {
+  return typeof value === 'string' && RELOADABLE_ERROR_CODES.has(value.trim());
+}
+
+/** Strips BiDi overrides, C0/C1 controls, invisible fillers, and lone surrogates while keeping intentional spaces around excerpt marks. */
+export function sanitizeRedactionDisplaySegment(raw: unknown): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  const cleaned = raw
+    .replace(DISPLAY_LINE_BREAKS_RE, ' ')
+    .replace(DISPLAY_UNSAFE_RE, (_match, emojiTagSeq: string | undefined) => emojiTagSeq ?? '')
+    .normalize('NFC');
+  const withoutSelectors = cleaned.replace(DISPLAY_VARIATION_SELECTORS_RE, '');
+  return withoutSelectors.trim() === '' ? withoutSelectors : cleaned;
+}
+
+/** Strips unsafe display characters and collapses whitespace for single-line labels (speaker, mark, accessible names). */
+export function sanitizeRedactionDisplayLabel(raw: unknown): string {
+  const cleaned = sanitizeRedactionDisplaySegment(raw).replace(DISPLAY_WHITESPACE_RUN_RE, ' ').trim();
+  return cleaned.replace(DISPLAY_VARIATION_SELECTORS_RE, '').trim() === '' ? '' : cleaned;
+}
+
+/** Validates an org slug for task links against format rules and reserved root route segments. */
+export function resolveSafeTaskSlug(slug?: string): string | undefined {
+  const raw =
+    slug !== undefined
+      ? slug
+      : typeof window === 'undefined'
+        ? undefined
+        : /^(?:\/o)?\/([^/]+)/.exec(window.location?.pathname ?? '')?.[1];
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!TASK_SLUG_RE.test(trimmed)) return undefined;
+  if (isReservedOrgSlug(trimmed)) return undefined;
+  return trimmed;
+}
+
 export interface RedactionSurfaceSources {
   meetingTitle?: string | undefined;
   // The place the recorder set (#6039). The rough notes and the labels have no source here: their candidates show the match and its mark alone.
@@ -103,11 +211,12 @@ function candidateSelectionToken(c: Pick<RedactionCandidate, 'surface' | 'target
 }
 
 export function formatCandidateCount(count: number, truncated: boolean): string {
-  return truncated ? `${count}+` : String(count);
+  const safeCount = clampNonNegativeInt(count);
+  return truncated ? `${safeCount}+` : String(safeCount);
 }
 
 export function formatRedactionTimestamp(seconds: number): string {
-  const whole = Math.max(0, Math.floor(seconds));
+  const whole = clampNonNegativeInt(seconds);
   const h = Math.floor(whole / 3600);
   const m = Math.floor((whole % 3600) / 60);
   const s = whole % 60;
@@ -141,9 +250,30 @@ export function canQueryRedactCandidates(input: {
   return input.isRecorder && (!input.hasAnyPublished || input.hasAnyDraftSurface);
 }
 
+/** Detects reloadable REDACTION_* error codes across direct and nested oRPC data/cause/error/response wrappers with bounded depth and getter safety. */
 export function isRedactionReloadableError(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null | undefined)?.code;
-  return typeof code === 'string' && RELOADABLE_ERROR_CODES.has(code);
+  if (isReloadableCode(error)) return true;
+  if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return false;
+  const seen = new Set<object>();
+  const queue: Array<{ node: object; depth: number }> = [{ node: error, depth: 0 }];
+  for (let head = 0; head < queue.length && seen.size < MAX_ERROR_NODES; head += 1) {
+    const current = queue[head]!;
+    if (seen.has(current.node)) continue;
+    seen.add(current.node);
+
+    if (isReloadableCode(readFieldSafely(current.node, 'code'))) return true;
+    if (isReloadableCode(readFieldSafely(current.node, 'message'))) return true;
+
+    if (current.depth >= MAX_ERROR_DEPTH) continue;
+    for (const key of ERROR_WRAPPER_KEYS) {
+      const child = readFieldSafely(current.node, key);
+      if (isReloadableCode(child)) return true;
+      if (child !== null && (typeof child === 'object' || typeof child === 'function') && !seen.has(child)) {
+        queue.push({ node: child, depth: current.depth + 1 });
+      }
+    }
+  }
+  return false;
 }
 
 export function defaultSelectedKeys(candidates: readonly RedactionCandidate[]): Set<string> {
@@ -295,17 +425,32 @@ function buildExcerptFromChars(
   radius: number,
   chars: readonly string[] | undefined,
 ): RedactionExcerpt {
-  if (!sourceText || !chars) return { before: '', match: matchText, after: '' };
+  const rawMatch = typeof matchText === 'string' ? matchText : '';
+  const safeMatch = sanitizeRedactionDisplaySegment(rawMatch);
+  if (
+    !sourceText ||
+    !chars ||
+    typeof startPos !== 'number' ||
+    typeof endPos !== 'number' ||
+    !Number.isSafeInteger(startPos) ||
+    !Number.isSafeInteger(endPos) ||
+    startPos < 1 ||
+    endPos <= startPos
+  ) {
+    return { before: '', match: safeMatch, after: '' };
+  }
+  const safeRadius = normalizeExcerptRadius(radius);
+  if (safeRadius === 0) return { before: '', match: safeMatch, after: '' };
   const startIdx = startPos - 1;
   const endIdx = endPos - 1;
-  if (startIdx >= 0 && endIdx <= chars.length && startIdx < endIdx && chars.slice(startIdx, endIdx).join('') === matchText) {
-    const beforeStart = Math.max(0, startIdx - radius);
-    const afterEnd = Math.min(chars.length, endIdx + radius);
-    const before = `${beforeStart > 0 ? '...' : ''}${chars.slice(beforeStart, startIdx).join('')}`;
-    const after = `${chars.slice(endIdx, afterEnd).join('')}${afterEnd < chars.length ? '...' : ''}`;
-    return { before, match: matchText, after };
+  if (startIdx >= 0 && endIdx <= chars.length && startIdx < endIdx && chars.slice(startIdx, endIdx).join('') === rawMatch) {
+    const beforeStart = Math.max(0, startIdx - safeRadius);
+    const afterEnd = Math.min(chars.length, endIdx + safeRadius);
+    const before = `${beforeStart > 0 ? '...' : ''}${sanitizeRedactionDisplaySegment(chars.slice(beforeStart, startIdx).join(''))}`;
+    const after = `${sanitizeRedactionDisplaySegment(chars.slice(endIdx, afterEnd).join(''))}${afterEnd < chars.length ? '...' : ''}`;
+    return { before, match: safeMatch, after };
   }
-  return { before: '', match: matchText, after: '' };
+  return { before: '', match: safeMatch, after: '' };
 }
 
 // Builds a bounded context excerpt around a 1-based Unicode code point span returned by ludy_kernel.text_detect.
@@ -314,7 +459,7 @@ export function buildCandidateExcerpt(
   startPos: number,
   endPos: number,
   matchText: string,
-  radius = 36,
+  radius = DEFAULT_EXCERPT_RADIUS,
 ): RedactionExcerpt {
   return buildExcerptFromChars(
     sourceText,
@@ -322,7 +467,7 @@ export function buildCandidateExcerpt(
     endPos,
     matchText,
     radius,
-    sourceText ? Array.from(sourceText) : undefined,
+    typeof sourceText === 'string' && sourceText !== '' ? Array.from(sourceText) : undefined,
   );
 }
 
@@ -357,13 +502,27 @@ export function RedactionNudge({
   slug?: string;
 }) {
   const t = useTranslations('meetings.redaction');
-  const taskSlug = slug ?? (typeof window === 'undefined' ? undefined : /^(?:\/o)?\/([^/]+)/.exec(window.location?.pathname ?? '')?.[1]);
+  const taskSlug = resolveSafeTaskSlug(slug);
+  const safeCount = clampNonNegativeInt(count);
   const hasDone = Boolean(showDone && lastRedacted);
   const kindCounts = useMemo(
-    () => (count > 0 && candidates && candidates.length > 0 ? countRedactionKinds(candidates) : []),
-    [count, candidates],
+    () => (safeCount > 0 && candidates && candidates.length > 0 ? countRedactionKinds(candidates) : []),
+    [safeCount, candidates],
   );
-  if (count === 0 && !hasDone) return null;
+  if (safeCount === 0 && !hasDone) return null;
+
+  const safeTaskIds = (Array.isArray(lastRedacted?.taskIds) ? lastRedacted.taskIds : [])
+    .filter((id): id is string => typeof id === 'string')
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0 && id !== '.' && id !== '..');
+  const safeTasksOpenable = clampNonNegativeInt(lastRedacted?.tasksOpenable);
+  const safeRedactedCount = clampNonNegativeInt(lastRedacted?.redactedCount);
+  const safeDroppedVyResults = clampNonNegativeInt(lastRedacted?.droppedVyResults);
+  const safeCancelledVyRuns = clampNonNegativeInt(lastRedacted?.cancelledVyRuns);
+  const safeDroppedTranslations = clampNonNegativeInt(lastRedacted?.droppedTranslations);
+  const safeDroppedQueuedMails = clampNonNegativeInt(lastRedacted?.droppedQueuedMails);
+  const safeDroppedOwnNotes = clampNonNegativeInt(lastRedacted?.droppedOwnNotes);
+  const safeTasksKeepTitle = clampNonNegativeInt(lastRedacted?.tasksKeepTitle);
 
   return (
     <div className="space-y-2">
@@ -371,34 +530,41 @@ export function RedactionNudge({
         <div ref={doneRef} tabIndex={-1} className="outline-none" data-testid="redaction-done-status">
           <Notice>
             <div className="space-y-0.5 text-xs">
-              <p className="font-medium">{t('doneSummary', { count: lastRedacted.redactedCount })}</p>
-              {lastRedacted.droppedVyResults > 0 && <p>{t('doneVy', { count: lastRedacted.droppedVyResults })}</p>}
-              {lastRedacted.cancelledVyRuns > 0 && <p>{t('doneVyCancelled', { count: lastRedacted.cancelledVyRuns })}</p>}
-              {lastRedacted.droppedTranslations > 0 && <p>{t('doneTranslations', { count: lastRedacted.droppedTranslations })}</p>}
-              {lastRedacted.droppedQueuedMails > 0 && <p>{t('doneMails', { count: lastRedacted.droppedQueuedMails })}</p>}
-              {lastRedacted.droppedOwnNotes > 0 && <p data-testid="redaction-done-notes">{t('doneNotes', { count: lastRedacted.droppedOwnNotes })}</p>}
-              {lastRedacted.tasksKeepTitle > 0 && <p>{t('doneTasks', { count: lastRedacted.tasksKeepTitle })}</p>}
-              {taskSlug && lastRedacted.taskIds.length > 0 && (
+              <p className="font-medium">{t('doneSummary', { count: safeRedactedCount })}</p>
+              {safeDroppedVyResults > 0 && <p>{t('doneVy', { count: safeDroppedVyResults })}</p>}
+              {safeCancelledVyRuns > 0 && <p>{t('doneVyCancelled', { count: safeCancelledVyRuns })}</p>}
+              {safeDroppedTranslations > 0 && <p>{t('doneTranslations', { count: safeDroppedTranslations })}</p>}
+              {safeDroppedQueuedMails > 0 && <p>{t('doneMails', { count: safeDroppedQueuedMails })}</p>}
+              {safeDroppedOwnNotes > 0 && <p data-testid="redaction-done-notes">{t('doneNotes', { count: safeDroppedOwnNotes })}</p>}
+              {safeTasksKeepTitle > 0 && <p>{t('doneTasks', { count: safeTasksKeepTitle })}</p>}
+              {taskSlug && safeTaskIds.length > 0 && (
                 <ul className="list-inside list-disc" data-testid="redaction-task-links">
-                  {lastRedacted.taskIds.map((id, i) => (
-                    <li key={id}>
-                      <a href={`/${taskSlug}/tasks/${id}`} target="_blank" rel="noopener noreferrer" className={`text-link underline ${PHONE_TARGET}`}>
+                  {safeTaskIds.map((id, i) => (
+                    <li key={`${id}-${i}`}>
+                      <a
+                        href={`/${encodeURIComponent(taskSlug)}/tasks/${encodeURIComponent(id)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`text-link underline ${PHONE_TARGET}`}
+                      >
                         {t('doneTaskLink', { n: String(i + 1) })}
                       </a>
                     </li>
                   ))}
                 </ul>
               )}
-              {lastRedacted.tasksOpenable > lastRedacted.taskIds.length && <p data-testid="redaction-tasks-more">{t('doneTasksMore', { count: lastRedacted.tasksOpenable - lastRedacted.taskIds.length })}</p>}
+              {safeTasksOpenable > safeTaskIds.length && (
+                <p data-testid="redaction-tasks-more">{t('doneTasksMore', { count: safeTasksOpenable - safeTaskIds.length })}</p>
+              )}
               <p className="text-muted-foreground" data-testid="redaction-export-note">{t('doneExport')}</p>
             </div>
           </Notice>
         </div>
       )}
-      {count > 0 && (
+      {safeCount > 0 && (
         <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3 text-sm" data-testid={testId}>
           <div className="space-y-1">
-            <p className="font-medium text-foreground">{t('nudgeTitle', { count: formatCandidateCount(count, truncated) })}</p>
+            <p className="font-medium text-foreground">{t('nudgeTitle', { count: formatCandidateCount(safeCount, truncated) })}</p>
             <p className="text-xs text-muted-foreground">{t('nudgeHint')}</p>
             {kindCounts.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5 tabular-nums" data-testid={`${testId}-kinds`}>
@@ -426,6 +592,8 @@ interface PreparedCandidate {
   timeText: string | null;
   excerpt: RedactionExcerpt;
   excerptText: string;
+  safeMatchText: string;
+  safeMark: string;
   surfaceLabel: string;
   kindLabel: string;
 }
@@ -442,25 +610,30 @@ const CandidateRow = memo(function CandidateRow({
   onToggleKey: (key: string, checked: boolean) => void;
 }) {
   const t = useTranslations('meetings.redaction');
-  const { key, candidate, speaker, timeText, excerpt } = entry;
+  const { key, candidate, speaker, timeText, excerpt, safeMatchText, safeMark } = entry;
   const kindLabel = t(`kinds.${candidate.kind as RedactionKind}`);
 
   return (
     <li data-testid="redaction-candidate" data-surface={candidate.surface} data-kind={candidate.kind}>
-      <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-border bg-card p-3 text-sm">
-        <Checkbox
-          checked={checked}
-          disabled={disabled}
-          onCheckedChange={(next) => onToggleKey(key, next === true)}
-          aria-label={t('checkboxLabel', { kind: kindLabel, match: candidate.matchText })}
-          className="mt-1 max-md:size-5"
-        />
+      <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-border bg-card p-3 text-sm max-md:min-h-11">
+        <span className={`shrink-0 ${PHONE_TARGET} max-md:min-w-11 max-md:justify-center`}>
+          <Checkbox
+            checked={checked}
+            disabled={disabled}
+            onCheckedChange={(next) => onToggleKey(key, next === true)}
+            aria-label={t('checkboxLabel', { kind: kindLabel, match: safeMatchText })}
+            className="mt-1 max-md:mt-0 max-md:size-5"
+          />
+        </span>
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <Badge variant="outline">{kindLabel}</Badge>
-            {candidate.surface === 'meeting_result.decision' && candidate.decisionIndex !== null && (
-              <span>{t('decisionLabel', { number: String(candidate.decisionIndex + 1) })}</span>
-            )}
+            {candidate.surface === 'meeting_result.decision' &&
+              typeof candidate.decisionIndex === 'number' &&
+              Number.isInteger(candidate.decisionIndex) &&
+              candidate.decisionIndex >= 0 && (
+                <span>{t('decisionLabel', { number: String(candidate.decisionIndex + 1) })}</span>
+              )}
             {speaker && timeText !== null ? (
               <span>{t('speakerAt', { speaker, time: timeText })}</span>
             ) : speaker ? (
@@ -476,7 +649,7 @@ const CandidateRow = memo(function CandidateRow({
           </p>
           <p className="text-xs text-muted-foreground" data-testid="redaction-mark">
             {t('markPrefix')}{' '}
-            <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">{candidate.mark}</code>
+            <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">{safeMark}</code>
           </p>
         </div>
       </label>
@@ -523,6 +696,11 @@ export function RedactionReviewContent({
 }) {
   const t = useTranslations('meetings.redaction');
   const common = useTranslations('common');
+  const idPrefix = useId();
+  const kindFiltersLabelId = `${idPrefix}-kind-filters-label`;
+  const surfaceFiltersLabelId = `${idPrefix}-surface-filters-label`;
+  const searchInputId = `${idPrefix}-search`;
+  const searchLabelId = `${idPrefix}-search-label`;
   const candidates = data?.candidates ?? EMPTY_CANDIDATES;
 
   const [trackedMeetingId, setTrackedMeetingId] = useState<string | undefined>(data?.meetingId);
@@ -573,14 +751,32 @@ export function RedactionReviewContent({
           charsCache.set(source.text, chars);
         }
       }
-      const excerpt = buildExcerptFromChars(source.text, candidate.startPos, candidate.endPos, candidate.matchText, 36, chars);
+      const excerpt = buildExcerptFromChars(
+        source.text,
+        candidate.startPos,
+        candidate.endPos,
+        candidate.matchText,
+        DEFAULT_EXCERPT_RADIUS,
+        chars,
+      );
+      const safeSpeaker = sanitizeRedactionDisplayLabel(source.speaker) || undefined;
+      const safeMatchText = sanitizeRedactionDisplayLabel(candidate.matchText);
+      const safeMark = sanitizeRedactionDisplayLabel(candidate.mark);
+      const safeTimeText =
+        typeof candidate.startSeconds === 'number' &&
+        Number.isFinite(candidate.startSeconds) &&
+        candidate.startSeconds >= 0
+          ? formatRedactionTimestamp(candidate.startSeconds)
+          : null;
       const entry: PreparedCandidate = {
         key,
         candidate,
-        speaker: source.speaker,
-        timeText: candidate.startSeconds !== null ? formatRedactionTimestamp(candidate.startSeconds) : null,
+        speaker: safeSpeaker,
+        timeText: safeTimeText,
         excerpt,
         excerptText: `${excerpt.before}${excerpt.match}${excerpt.after}`,
+        safeMatchText,
+        safeMark,
         surfaceLabel: t(`surfaces.${SURFACE_KEYS[candidate.surface]}`),
         kindLabel: t(`kinds.${candidate.kind as RedactionKind}`),
       };
@@ -728,87 +924,111 @@ export function RedactionReviewContent({
       {candidates.length > 0 && (
         <div className="space-y-2" data-testid="redaction-filters">
           {kindCounts.length > 0 && (
-            <div role="group" aria-label={t('filterKindsLabel')} className="flex flex-wrap items-center gap-1.5" data-testid="redaction-kind-filters">
-              <Button
-                type="button"
-                size="sm"
-                variant={effectiveKindFilter === null ? 'default' : 'outline'}
-                className={PHONE_TARGET}
-                aria-pressed={effectiveKindFilter === null}
-                onClick={() => {
-                  setKindFilter(null);
-                  setSelectionStatus('');
-                }}
-                data-testid="redaction-kind-filter-all"
+            <div className="space-y-1">
+              <span id={kindFiltersLabelId} className="sr-only">
+                {t('filterKindsLabel')}
+              </span>
+              <div
+                role="group"
+                aria-labelledby={kindFiltersLabelId}
+                className="flex flex-wrap items-center gap-1.5"
+                data-testid="redaction-kind-filters"
               >
-                {t('filterAll', { count: String(candidates.length) })}
-              </Button>
-              {kindCounts.map(({ kind, count: kindCount }) => {
-                const pressed = effectiveKindFilter === kind;
-                return (
-                  <Button
-                    key={kind}
-                    type="button"
-                    size="sm"
-                    variant={pressed ? 'default' : 'outline'}
-                    className={PHONE_TARGET}
-                    aria-pressed={pressed}
-                    onClick={() => {
-                      setKindFilter((cur) => (cur === kind ? null : kind));
-                      setSelectionStatus('');
-                    }}
-                    data-testid={`redaction-kind-filter-${kind}`}
-                  >
-                    {t('filterItem', { label: t(`kinds.${kind}`), count: String(kindCount) })}
-                  </Button>
-                );
-              })}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={effectiveKindFilter === null ? 'default' : 'outline'}
+                  className={PHONE_TARGET}
+                  aria-pressed={effectiveKindFilter === null}
+                  onClick={() => {
+                    setKindFilter(null);
+                    setSelectionStatus('');
+                  }}
+                  data-testid="redaction-kind-filter-all"
+                >
+                  {t('filterAll', { count: String(candidates.length) })}
+                </Button>
+                {kindCounts.map(({ kind, count: kindCount }) => {
+                  const pressed = effectiveKindFilter === kind;
+                  return (
+                    <Button
+                      key={kind}
+                      type="button"
+                      size="sm"
+                      variant={pressed ? 'default' : 'outline'}
+                      className={PHONE_TARGET}
+                      aria-pressed={pressed}
+                      onClick={() => {
+                        setKindFilter((cur) => (cur === kind ? null : kind));
+                        setSelectionStatus('');
+                      }}
+                      data-testid={`redaction-kind-filter-${kind}`}
+                    >
+                      {t('filterItem', { label: t(`kinds.${kind}`), count: String(kindCount) })}
+                    </Button>
+                  );
+                })}
+              </div>
             </div>
           )}
 
           {surfaceCounts.length > 0 && (
-            <div role="group" aria-label={t('filterSurfacesLabel')} className="flex flex-wrap items-center gap-1.5" data-testid="redaction-surface-filters">
-              <Button
-                type="button"
-                size="sm"
-                variant={effectiveSurfaceFilter === null ? 'default' : 'outline'}
-                className={PHONE_TARGET}
-                aria-pressed={effectiveSurfaceFilter === null}
-                onClick={() => {
-                  setSurfaceFilter(null);
-                  setSelectionStatus('');
-                }}
-                data-testid="redaction-surface-filter-all"
+            <div className="space-y-1">
+              <span id={surfaceFiltersLabelId} className="sr-only">
+                {t('filterSurfacesLabel')}
+              </span>
+              <div
+                role="group"
+                aria-labelledby={surfaceFiltersLabelId}
+                className="flex flex-wrap items-center gap-1.5"
+                data-testid="redaction-surface-filters"
               >
-                {t('filterAll', { count: String(candidates.length) })}
-              </Button>
-              {surfaceCounts.map(({ bucket, count: bucketCount }) => {
-                const pressed = effectiveSurfaceFilter === bucket;
-                return (
-                  <Button
-                    key={bucket}
-                    type="button"
-                    size="sm"
-                    variant={pressed ? 'default' : 'outline'}
-                    className={PHONE_TARGET}
-                    aria-pressed={pressed}
-                    onClick={() => {
-                      setSurfaceFilter((cur) => (cur === bucket ? null : bucket));
-                      setSelectionStatus('');
-                    }}
-                    data-testid={`redaction-surface-filter-${bucket}`}
-                  >
-                    {t('filterItem', { label: t(`surfaceBuckets.${bucket}`), count: String(bucketCount) })}
-                  </Button>
-                );
-              })}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={effectiveSurfaceFilter === null ? 'default' : 'outline'}
+                  className={PHONE_TARGET}
+                  aria-pressed={effectiveSurfaceFilter === null}
+                  onClick={() => {
+                    setSurfaceFilter(null);
+                    setSelectionStatus('');
+                  }}
+                  data-testid="redaction-surface-filter-all"
+                >
+                  {t('filterAll', { count: String(candidates.length) })}
+                </Button>
+                {surfaceCounts.map(({ bucket, count: bucketCount }) => {
+                  const pressed = effectiveSurfaceFilter === bucket;
+                  return (
+                    <Button
+                      key={bucket}
+                      type="button"
+                      size="sm"
+                      variant={pressed ? 'default' : 'outline'}
+                      className={PHONE_TARGET}
+                      aria-pressed={pressed}
+                      onClick={() => {
+                        setSurfaceFilter((cur) => (cur === bucket ? null : bucket));
+                        setSelectionStatus('');
+                      }}
+                      data-testid={`redaction-surface-filter-${bucket}`}
+                    >
+                      {t('filterItem', { label: t(`surfaceBuckets.${bucket}`), count: String(bucketCount) })}
+                    </Button>
+                  );
+                })}
+              </div>
             </div>
           )}
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <label id={searchLabelId} htmlFor={searchInputId} className="sr-only">
+              {t('searchLabel')}
+            </label>
             <Input
+              id={searchInputId}
               type="search"
-              aria-label={t('searchLabel')}
+              aria-labelledby={searchLabelId}
               placeholder={t('searchPlaceholder')}
               value={searchQuery}
               maxLength={200}
@@ -843,6 +1063,7 @@ export function RedactionReviewContent({
                 size="sm"
                 variant="ghost"
                 className={PHONE_TARGET}
+                aria-controls={searchInputId}
                 onClick={() => {
                   setSearchQuery('');
                   setSelectionStatus('');
@@ -954,8 +1175,8 @@ export function RedactionReviewContent({
       )}
 
       {activeError ? (
-        <div className="space-y-2" data-testid="redaction-error">
-          <ErrorText>{errorMessage(activeError)}</ErrorText>
+        <div role="alert" className="space-y-2" data-testid="redaction-error">
+          <ErrorText>{safeErrorMessage(activeError)}</ErrorText>
           {showReload && (
             <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} loading={rescanPending} disabled={isSubmitting} onClick={onReload} data-testid="redaction-reload">
               {t('reloadPrompt')}
@@ -988,45 +1209,57 @@ interface RedactMutationVars {
   meetingId: string;
   items: RedactionSelection[];
   seq: number;
+  fence: RedactionOrgFence;
+  flightKey: string;
+}
+
+function invalidateIfSameOrg(
+  origin: RedactionOrgFence,
+  filters: Parameters<typeof queryClient.invalidateQueries>[0],
+): Promise<void> {
+  if (!isSameOrgFence(origin)) return Promise.resolve();
+  return queryClient.invalidateQueries(filters);
 }
 
 // Explicit per-meeting invalidation for the audited candidate scan and its source surfaces.
-function invalidateRedactionScanQueries(targetMeetingId: string) {
+function invalidateRedactionScanQueries(targetMeetingId: string, origin: RedactionOrgFence): Promise<void> {
+  if (!isSameOrgFence(origin)) return Promise.resolve();
   const input = { meetingId: targetMeetingId };
   return Promise.all([
-    queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input }) }),
-    queryClient.invalidateQueries({ queryKey: orpc.meetings.get.key({ input }) }),
-    queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.get.key({ input }) }),
-    queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key({ input }) }),
-    queryClient.invalidateQueries({ queryKey: orpc.meetings.results.chaptersGet.key({ input }) }),
-    queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key({ input }) }),
-    queryClient.invalidateQueries({ queryKey: orpc.meetings.label.list.key({ input }) }),
-  ]);
+    invalidateIfSameOrg(origin, { queryKey: orpc.meetings.transcript.redactCandidates.key({ input }) }),
+    invalidateIfSameOrg(origin, { queryKey: orpc.meetings.get.key({ input }) }),
+    invalidateIfSameOrg(origin, { queryKey: orpc.meetings.transcript.get.key({ input }) }),
+    invalidateIfSameOrg(origin, { queryKey: orpc.meetings.results.get.key({ input }) }),
+    invalidateIfSameOrg(origin, { queryKey: orpc.meetings.results.chaptersGet.key({ input }) }),
+    invalidateIfSameOrg(origin, { queryKey: orpc.meetings.results.notesGet.key({ input }) }),
+    invalidateIfSameOrg(origin, { queryKey: orpc.meetings.label.list.key({ input }) }),
+  ]).then(() => undefined);
 }
 
 // Per-meeting invalidation after redaction succeeds: awaits core scan/surface invalidations and triggers derived, target-scoped ask, and list/search refreshes without blocking dialog close.
-function invalidateRedactedMeetingQueries(targetMeetingId: string) {
+function invalidateRedactedMeetingQueries(targetMeetingId: string, origin: RedactionOrgFence): Promise<void> {
+  if (!isSameOrgFence(origin)) return Promise.resolve();
   const input = { meetingId: targetMeetingId };
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.translation.get.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.translation.status.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.translation.source.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.translation.transcriptGet.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.translation.transcriptStatus.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.chaptersStatus.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.speakerGuessStatus.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.speakerSuggestions.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.enhancePreview.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.followup.draft.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.followup.noteStatus.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.liveStatus.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.speakingStyle.get.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.tracker.hits.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.status.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.wordMatches.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.wordLookalikesStatus.key({ input }) });
-  void queryClient.invalidateQueries({
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.translation.get.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.translation.status.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.translation.source.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.translation.transcriptGet.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.translation.transcriptStatus.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.results.summaryStatus.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.results.chaptersStatus.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.results.speakerGuessStatus.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.results.speakerSuggestions.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.results.enhancePreview.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.notesMinutes.status.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.followup.draft.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.followup.noteStatus.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.liveStatus.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.speakingStyle.get.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.tracker.hits.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.transcript.status.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.transcript.wordMatches.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.transcript.wordLookalikesStatus.key({ input }) });
+  void invalidateIfSameOrg(origin, {
     queryKey: orpc.meetings.ask.lines.key(),
     predicate: (query) => {
       const opts = query.queryKey[1];
@@ -1037,12 +1270,12 @@ function invalidateRedactedMeetingQueries(targetMeetingId: string) {
       return true;
     },
   });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.highlight.list.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.label.suggestStatus.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.shareCheck.status.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.list.key() });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.search.key() });
-  return invalidateRedactionScanQueries(targetMeetingId);
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.highlight.list.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.label.suggestStatus.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.shareCheck.status.key({ input }) });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.list.key() });
+  void invalidateIfSameOrg(origin, { queryKey: orpc.meetings.search.key() });
+  return invalidateRedactionScanQueries(targetMeetingId, origin);
 }
 
 export function DraftRedactionDialog({
@@ -1064,6 +1297,8 @@ export function DraftRedactionDialog({
 }) {
   const t = useTranslations('meetings.redaction');
   const common = useTranslations('common');
+  const renderFence = captureOrgFence();
+  const flightKey = makeFlightKey(renderFence.orgScope, renderFence.cacheEpoch, meetingId);
   const candidatesQuery = useRedactCandidatesQuery(meetingId, enabled || open);
 
   const [selection, setSelection] = useState<{ selected: Set<string>; tokens: Map<string, string> }>(() => ({
@@ -1073,12 +1308,15 @@ export function DraftRedactionDialog({
   const [filterResetEpoch, setFilterResetEpoch] = useState(0);
   const [activeSeq, setActiveSeq] = useState(0);
   const [inFlightByMeeting, setInFlightByMeeting] = useState<Record<string, number>>({});
-  const [submitErrorState, setSubmitErrorState] = useState<{ meetingId: string; seq: number; error: unknown } | null>(null);
+  const [rescanInFlight, setRescanInFlight] = useState<Record<string, number>>({});
+  const [submitErrorState, setSubmitErrorState] = useState<{ flightKey: string; seq: number; error: unknown } | null>(null);
   const confirmedCloseRef = useRef(false);
-  const prevMeetingIdRef = useRef(meetingId);
+  const prevFlightKeyRef = useRef(flightKey);
   const mountedRef = useRef(false);
   const activeMeetingIdRef = useRef(meetingId);
   activeMeetingIdRef.current = meetingId;
+  const activeFlightKeyRef = useRef(flightKey);
+  activeFlightKeyRef.current = flightKey;
   const openRef = useRef(open);
   openRef.current = open;
   const onRedactedRef = useRef(onRedacted);
@@ -1088,6 +1326,8 @@ export function DraftRedactionDialog({
   const nextSeqRef = useRef(0);
   const activeSeqRef = useRef(0);
   const inFlightByMeetingRef = useRef<Map<string, number>>(new Map());
+  const nextRescanTokenRef = useRef(0);
+  const rescanInFlightRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1111,9 +1351,12 @@ export function DraftRedactionDialog({
         items,
       }),
     onSuccess: async (result, vars) => {
-      await invalidateRedactedMeetingQueries(vars.meetingId);
+      if (!isSameOrgFence(vars.fence)) return;
+      await invalidateRedactedMeetingQueries(vars.meetingId, vars.fence);
       if (
         !mountedRef.current ||
+        !isSameOrgFence(vars.fence) ||
+        activeFlightKeyRef.current !== vars.flightKey ||
         activeMeetingIdRef.current !== vars.meetingId ||
         activeSeqRef.current !== vars.seq
       ) {
@@ -1129,37 +1372,52 @@ export function DraftRedactionDialog({
       if (
         !mountedRef.current ||
         !openRef.current ||
+        !isSameOrgFence(vars.fence) ||
+        activeFlightKeyRef.current !== vars.flightKey ||
         activeMeetingIdRef.current !== vars.meetingId ||
         activeSeqRef.current !== vars.seq
       ) {
         return;
       }
-      setSubmitErrorState({ meetingId: vars.meetingId, seq: vars.seq, error });
+      setSubmitErrorState({ flightKey: vars.flightKey, seq: vars.seq, error });
     },
     onSettled: (_data, _error, vars) => {
-      if (inFlightByMeetingRef.current.get(vars.meetingId) === vars.seq) {
-        inFlightByMeetingRef.current.delete(vars.meetingId);
+      if (inFlightByMeetingRef.current.get(vars.flightKey) === vars.seq) {
+        inFlightByMeetingRef.current.delete(vars.flightKey);
       }
-      if (mountedRef.current) {
-        setInFlightByMeeting((cur) => {
-          if (cur[vars.meetingId] !== vars.seq) return cur;
-          const next = { ...cur };
-          delete next[vars.meetingId];
-          return next;
-        });
-      }
+      if (!mountedRef.current || !isSameOrgFence(vars.fence)) return;
+      setInFlightByMeeting((cur) => {
+        if (cur[vars.flightKey] !== vars.seq) return cur;
+        const next = { ...cur };
+        delete next[vars.flightKey];
+        return next;
+      });
     },
   });
 
-  const resetMutationState = useCallback((targetMeetingId: string) => {
+  const resetMutationState = useCallback((targetFlightKey: string) => {
     confirmedCloseRef.current = false;
     setSubmitErrorState(null);
-    const pendingSeq = inFlightByMeetingRef.current.get(targetMeetingId);
+    if (!rescanInFlightRef.current.has(targetFlightKey)) {
+      setRescanInFlight((cur) => {
+        if (cur[targetFlightKey] === undefined) return cur;
+        const next = { ...cur };
+        delete next[targetFlightKey];
+        return next;
+      });
+    }
+    const pendingSeq = inFlightByMeetingRef.current.get(targetFlightKey);
     if (pendingSeq !== undefined) {
       activeSeqRef.current = pendingSeq;
       setActiveSeq(pendingSeq);
       return;
     }
+    setInFlightByMeeting((cur) => {
+      if (cur[targetFlightKey] === undefined) return cur;
+      const next = { ...cur };
+      delete next[targetFlightKey];
+      return next;
+    });
     const nextSeq = nextSeqRef.current + 1;
     nextSeqRef.current = nextSeq;
     activeSeqRef.current = nextSeq;
@@ -1167,17 +1425,17 @@ export function DraftRedactionDialog({
     redactMutation.reset();
   }, [redactMutation.reset]);
 
-  // Initialize cleanly on open or meeting switch, and sync user toggles purely when candidates refetch (React StrictMode-safe).
+  // Initialize cleanly on open, meeting switch, or org/cache-epoch switch, and sync user toggles purely when candidates refetch (React StrictMode-safe).
   const wasOpenRef = useRef(false);
   useEffect(() => {
-    const meetingChanged = prevMeetingIdRef.current !== meetingId;
-    if (meetingChanged) {
-      prevMeetingIdRef.current = meetingId;
+    const scopeChanged = prevFlightKeyRef.current !== flightKey;
+    if (scopeChanged) {
+      prevFlightKeyRef.current = flightKey;
     }
     if (!open) {
       wasOpenRef.current = false;
-      if (meetingChanged) {
-        resetMutationState(meetingId);
+      if (scopeChanged) {
+        resetMutationState(flightKey);
         setFilterResetEpoch((n) => n + 1);
         setSelection({ selected: new Set(), tokens: new Map() });
       }
@@ -1185,25 +1443,27 @@ export function DraftRedactionDialog({
     }
     const justOpened = !wasOpenRef.current;
     wasOpenRef.current = true;
-    if (justOpened || meetingChanged) {
-      resetMutationState(meetingId);
+    if (justOpened || scopeChanged) {
+      resetMutationState(flightKey);
       setFilterResetEpoch((n) => n + 1);
       setSelection(syncSelectedKeys(candidates, new Set(), new Map()));
-      void candidatesQuery.refetch({ cancelRefetch: false });
+      if (isSameOrgFence(renderFence)) {
+        void candidatesQuery.refetch({ cancelRefetch: false });
+      }
       return;
     }
     setSelection((prev) => syncSelectedKeys(candidates, prev.selected, prev.tokens));
-  }, [open, meetingId, candidateFingerprint, candidatesQuery.dataUpdatedAt, resetMutationState]);
+  }, [open, flightKey, candidateFingerprint, candidatesQuery.dataUpdatedAt, resetMutationState]);
 
-  const activeInFlightSeq = inFlightByMeeting[meetingId];
+  const activeInFlightSeq = inFlightByMeeting[flightKey];
   const matchesActiveMutation =
-    redactMutation.variables?.meetingId === meetingId &&
+    redactMutation.variables?.flightKey === flightKey &&
     redactMutation.variables?.seq === activeSeq;
   const isSubmitting =
     activeInFlightSeq !== undefined ||
     (redactMutation.isPending && matchesActiveMutation);
   const submitError =
-    submitErrorState !== null && submitErrorState.meetingId === meetingId && submitErrorState.seq === activeSeq
+    submitErrorState !== null && submitErrorState.flightKey === flightKey && submitErrorState.seq === activeSeq
       ? submitErrorState.error
       : matchesActiveMutation
         ? redactMutation.error
@@ -1244,38 +1504,80 @@ export function DraftRedactionDialog({
     }));
   }, []);
 
+  const releaseRescanLock = (targetFlightKey: string, token: number, origin: RedactionOrgFence) => {
+    if (rescanInFlightRef.current.get(targetFlightKey) === token) {
+      rescanInFlightRef.current.delete(targetFlightKey);
+    }
+    if (!mountedRef.current || !isSameOrgFence(origin)) return;
+    setRescanInFlight((cur) => {
+      if (cur[targetFlightKey] !== token) return cur;
+      const next = { ...cur };
+      delete next[targetFlightKey];
+      return next;
+    });
+  };
+
+  const startScanInvalidation = (resetSelection: boolean) => {
+    if (!isSameOrgFence(renderFence)) return;
+    if (
+      isSubmitting ||
+      inFlightByMeetingRef.current.has(flightKey) ||
+      rescanInFlightRef.current.has(flightKey) ||
+      candidatesQuery.isFetching
+    ) {
+      return;
+    }
+    const token = nextRescanTokenRef.current + 1;
+    nextRescanTokenRef.current = token;
+    rescanInFlightRef.current.set(flightKey, token);
+    setRescanInFlight((cur) => ({ ...cur, [flightKey]: token }));
+    resetMutationState(flightKey);
+    if (resetSelection) {
+      setSelection({ selected: new Set(), tokens: new Map() });
+    }
+    let scanPromise: Promise<void>;
+    try {
+      scanPromise = invalidateRedactionScanQueries(meetingId, renderFence);
+    } catch {
+      releaseRescanLock(flightKey, token, renderFence);
+      return;
+    }
+    void scanPromise.then(
+      () => releaseRescanLock(flightKey, token, renderFence),
+      () => releaseRescanLock(flightKey, token, renderFence),
+    );
+  };
+
   const handleRescan = () => {
-    if (isSubmitting || inFlightByMeetingRef.current.has(meetingId)) return;
-    resetMutationState(meetingId);
-    void invalidateRedactionScanQueries(meetingId);
+    startScanInvalidation(false);
   };
 
   const handleReload = () => {
-    if (isSubmitting || inFlightByMeetingRef.current.has(meetingId)) return;
-    resetMutationState(meetingId);
-    setSelection({ selected: new Set(), tokens: new Map() });
-    void invalidateRedactionScanQueries(meetingId);
+    startScanInvalidation(true);
   };
 
   const handleConfirm = () => {
-    if (isSubmitting || inFlightByMeetingRef.current.has(meetingId)) return;
+    if (!isSameOrgFence(renderFence)) return;
+    if (isSubmitting || inFlightByMeetingRef.current.has(flightKey)) return;
     const items = resolveRedactionSubmitItems(candidates, selection.selected);
     if (!items) return;
     const seq = nextSeqRef.current + 1;
     nextSeqRef.current = seq;
     activeSeqRef.current = seq;
-    inFlightByMeetingRef.current.set(meetingId, seq);
+    inFlightByMeetingRef.current.set(flightKey, seq);
     setActiveSeq(seq);
     setSubmitErrorState(null);
-    setInFlightByMeeting((cur) => ({ ...cur, [meetingId]: seq }));
-    redactMutation.mutate({ meetingId, items, seq });
+    setInFlightByMeeting((cur) => ({ ...cur, [flightKey]: seq }));
+    redactMutation.mutate({ meetingId, items, seq, fence: renderFence, flightKey });
   };
+
+  const rescanPending = candidatesQuery.isFetching || rescanInFlight[flightKey] !== undefined;
 
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!isSubmitting && !inFlightByMeetingRef.current.has(meetingId)) onOpenChange(next);
+        if (!isSubmitting && !inFlightByMeetingRef.current.has(flightKey)) onOpenChange(next);
       }}
     >
       <DialogContent
@@ -1289,7 +1591,7 @@ export function DraftRedactionDialog({
           <DialogDescription>{t('dialogDesc')}</DialogDescription>
         </DialogHeader>
         <RedactionReviewContent
-          key={`${meetingId}-${filterResetEpoch}`}
+          key={`${flightKey}-${filterResetEpoch}`}
           data={activeData}
           isLoading={candidatesQuery.isPending}
           queryError={candidatesQuery.error}
@@ -1303,12 +1605,12 @@ export function DraftRedactionDialog({
           onRescan={handleRescan}
           onConfirm={handleConfirm}
           onCancel={() => {
-            if (!isSubmitting && !inFlightByMeetingRef.current.has(meetingId)) onOpenChange(false);
+            if (!isSubmitting && !inFlightByMeetingRef.current.has(flightKey)) onOpenChange(false);
           }}
           onReload={handleReload}
           isSubmitting={isSubmitting}
           submitError={submitError}
-          rescanPending={candidatesQuery.isFetching}
+          rescanPending={rescanPending}
         />
       </DialogContent>
     </Dialog>

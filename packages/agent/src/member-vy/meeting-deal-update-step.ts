@@ -3,6 +3,7 @@
 // Nothing checked that the step is about that item, so {"text": "Gửi báo giá cho chị Hoa", "item": 2} with item 2 "Ký hợp đồng" due 20/12 made a task due on 20/12 for the wrong job (the "line moved" case that
 // refuseMoved covers for translations). The step is tied to its item when it shares the key words of the item's title (at least half of them, the function words, honorifics and one-letter words left out) and
 // no other item shares more. A step that is not tied keeps its text, loses its date and names no item; the recorder reads it, edits it and sets the day by hand. Pure code, no model, linear in the texts.
+import { safeNormalize } from '../mark-run-cap.ts';
 
 // Function words, honorifics and the generic "khách" (customer), folded the way the words are compared: they say nothing about which action item a step is about.
 const FUNCTION_WORDS = new Set([
@@ -10,7 +11,7 @@ const FUNCTION_WORDS = new Set([
   'anh', 'chi', 'em', 'ong', 'ba', 'chu', 'ban', 'khach', 'the', 'an', 'to', 'for', 'and', 'of', 'with', 'on', 'in', 'at', 'by', 'from', 'mr', 'mrs', 'ms',
 ]);
 
-const fold = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gu, 'd').toLowerCase();
+const fold = (text: string): string => safeNormalize(text, 'NFD').replace(/\p{M}/gu, '').replace(/đ/gu, 'd').toLowerCase();
 
 function keyWords(text: string): Set<string> {
   return new Set((fold(text).match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => [...word].length >= 2 && !FUNCTION_WORDS.has(word)));

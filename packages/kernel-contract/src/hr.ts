@@ -62,8 +62,8 @@ export const HR_RETENTION_YEARS = 10;
 // What an erased name reads as: the row keeps a name (it cannot be empty), nothing ties it to the person.
 export const HR_ERASED_NAME = 'Đã xóa theo yêu cầu';
 
-// A wage as a decimal string of at most two decimals (VND has none in practice), never a JS number.
-export const zHrWage = z.string().regex(/^\d{1,16}(\.\d{1,2})?$/, 'decimal string');
+// A wage as a decimal string of at most four decimals (supports VND, USD/EUR/GBP 2dp, KWD/BHD 3dp, CLF 4dp), never a JS number.
+export const zHrWage = z.string().regex(/^\d{1,16}(\.\d{1,4})?$/, 'decimal string');
 // Contractual scheduled hours per day for hourly/part-time workers (> 0 and <= 24, at most 2 decimals; VN Labor Code Art. 112 paid public holidays).
 export function isValidScheduledHoursPerDay(value: string): boolean {
   const trimmed = value.trim();
@@ -79,10 +79,20 @@ export const zHrScheduledHoursPerDay = z
 // An identity number (CCCD, CMND or passport) as the person writes it, and a bank account number: both go into the sealed columns.
 export const zHrIdentityNumber = z.string().trim().min(6).max(30).regex(/^[A-Za-z0-9][A-Za-z0-9 .-]*$/, 'identity number');
 export const zHrAccountNumber = z.string().trim().min(6).max(34).regex(/^[A-Za-z0-9][A-Za-z0-9 .-]*$/, 'account number');
-// The tax code and the social insurance number (#2533): sealed like the identity number, since the tax code is in most cases that number.
-// A personal tax code and a social insurance number are 10 digits (the old numbers) or 12 (the identity number that replaces them), nothing else: a short or lettered value is refused here, not
-// stored sealed where nobody can look at it again.
-export const zHrTaxCode = z.string().trim().regex(/^(\d{10}|\d{12})$/, 'tax code: 10 or 12 digits');
+// The tax code and the social insurance number (#2533, #11944): sealed like the identity number.
+// Contract-level taxCode accepts both Vietnam 10/12-digit personal tax codes and Global alphanumeric tax IDs
+// (TIN, SSN, UTR, EIN, NIF, 4 to 30 characters). Vietnam org handlers strictly enforce 10/12 digits per org localization_pack.
+export const HR_VN_TAX_CODE_PATTERN = /^(\d{10}|\d{12})$/;
+export const HR_GLOBAL_TAX_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ./-]{3,29}$/;
+export function isValidVietnamTaxCode(value: string): boolean {
+  return HR_VN_TAX_CODE_PATTERN.test(value.trim());
+}
+export const zHrTaxCode = z
+  .string()
+  .trim()
+  .min(4)
+  .max(30)
+  .regex(HR_GLOBAL_TAX_CODE_PATTERN, 'tax code: 4 to 30 alphanumeric characters');
 export const zHrInsuranceNumber = z.string().trim().regex(/^(\d{10}|\d{12})$/, 'insurance number: 10 or 12 digits');
 export const zHrWorkPermitNumber = z.string().trim().min(4).max(30).regex(/^[A-Za-z0-9][A-Za-z0-9 ./-]*$/, 'work permit number');
 // A birth date from 1900-01-01 to today (Vietnam).
@@ -94,7 +104,8 @@ export const HR_JOB_TITLE_MAX = 160;
 const zName = z.string().trim().min(1).max(200);
 const zAddress = z.string().trim().min(1).max(500);
 const zPhone = z.string().trim().min(6).max(40).regex(/^[+0-9][0-9\s().-]{4,38}$/, 'phone number');
-const zEmergencyContact = z.string().trim().min(3).max(200).refine((v) => !v.includes('\u0000'), 'no NUL character');
+export const zHrEmergencyContact = z.string().trim().min(3).max(200).refine((v) => !v.includes('\u0000'), 'no NUL character');
+const zEmergencyContact = zHrEmergencyContact;
 export const zHrDepartmentName = z.string().trim().min(1).max(HR_DEPARTMENT_NAME_MAX).refine(noNul, 'no NUL character');
 export const zHrDepartmentCode = z.string().trim().min(1).max(HR_DEPARTMENT_CODE_MAX).regex(/^[A-Za-z0-9._-]+$/, 'department code');
 export const zHrJobTitle = z.string().trim().min(1).max(HR_JOB_TITLE_MAX).refine(noNul, 'no NUL character');
@@ -208,6 +219,7 @@ export const zHrBankCode = z.string().regex(/^[A-Z0-9]{2,12}$/, 'bank code: 2 to
 
 export const zHrEmployeeAdd = z.strictObject({
   displayName: zName,
+  userId: zId.optional(),
   address: zAddress.optional(),
   phone: zPhone.optional(),
   emergencyContact: zEmergencyContact.optional(),
@@ -318,10 +330,49 @@ export const zHrEmployeeLinkMember = z.strictObject({
 });
 export type HrEmployeeLinkMember = z.infer<typeof zHrEmployeeLinkMember>;
 
+export const zHrEmployeeLinkSummaryInput = z.strictObject({}).default({});
+export const zHrEmployeeLinkSummary = z.object({
+  totalCount: z.number().int().nonnegative(),
+  linkedUserIds: z.array(zId),
+});
+export type HrEmployeeLinkSummary = z.infer<typeof zHrEmployeeLinkSummary>;
+
+// Stage 41 (#11944): Deterministic VN vs Global employee onboarding completeness enums & directory filters.
+export const HR_PAYROLL_BLOCKING_FIELD_KEYS = [
+  'nationalId',
+  'bankPayout',
+  'taxCode',
+  'insuranceNumber',
+] as const;
+export type HrPayrollBlockingFieldKey = (typeof HR_PAYROLL_BLOCKING_FIELD_KEYS)[number];
+
+export const HR_PROFILE_DOC_MISSING_KEYS = [
+  'birthDate',
+  'phone',
+  'address',
+  'emergencyContact',
+  'cccd_id',
+  'tax_commitment_08',
+  'health_check',
+  'degree_certificate',
+] as const;
+export type HrProfileDocMissingKey = (typeof HR_PROFILE_DOC_MISSING_KEYS)[number];
+
+export const HR_EMPLOYEE_MISSING_FILTERS = ['payroll_blocking', 'docs', 'complete'] as const;
+export type HrEmployeeMissingFilter = (typeof HR_EMPLOYEE_MISSING_FILTERS)[number];
+
+export const HR_EMPLOYEE_ONBOARDING_FILTERS = ['pending', 'submitted'] as const;
+export type HrEmployeeOnboardingFilter = (typeof HR_EMPLOYEE_ONBOARDING_FILTERS)[number];
+
+export const HR_SELF_ONBOARDING_STATUSES = ['pending', 'submitted', 'approved', 'rejected', 'revoked'] as const;
+export type HrSelfOnboardingStatus = (typeof HR_SELF_ONBOARDING_STATUSES)[number];
+
 export const zHrEmployeeList = z.strictObject({
   status: z.enum(['active', 'ended', 'all']).default('active'),
   departmentId: zId.optional(),
   focus: z.enum(['probation', 'expiring']).optional(),
+  missing: z.enum(HR_EMPLOYEE_MISSING_FILTERS).optional(),
+  onboarding: z.enum(HR_EMPLOYEE_ONBOARDING_FILTERS).optional(),
   limit: z.number().int().min(1).max(500).default(200),
 });
 export type HrEmployeeList = z.input<typeof zHrEmployeeList>;
@@ -387,6 +438,12 @@ export const zHrEmployeeSummary = z.object({
   hasIdentityNumber: z.boolean(),
   hasAccountNumber: z.boolean(),
   contractAlerts: z.array(zHrContractAlert),
+  completenessDone: z.number().int().nonnegative().optional(),
+  completenessTotal: z.number().int().nonnegative().optional(),
+  payrollBlockingMissing: z.array(z.enum(HR_PAYROLL_BLOCKING_FIELD_KEYS)).optional(),
+  profileDocsMissing: z.array(z.enum(HR_PROFILE_DOC_MISSING_KEYS)).optional(),
+  latestSelfOnboardingStatus: z.enum(HR_SELF_ONBOARDING_STATUSES).nullable().optional(),
+  latestSelfOnboardingInviteId: zId.nullable().optional(),
 });
 export type HrEmployeeSummary = z.infer<typeof zHrEmployeeSummary>;
 
@@ -613,4 +670,6 @@ export const zHrWorkloadAvailabilityResult = z.object({
   holidays: z.array(zHrWorkloadHoliday),
 });
 export type HrWorkloadAvailabilityResult = z.infer<typeof zHrWorkloadAvailabilityResult>;
+
+export type * from './hr-stage46.ts';
 

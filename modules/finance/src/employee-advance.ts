@@ -6,6 +6,8 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  ADVANCE_REFUND_COMMAND,
+  ADVANCE_REFUND_KIND,
   ADVANCE_REQUEST_COMMAND,
   ADVANCE_REQUEST_KIND,
   EMPLOYEE_ADVANCE_LIST_MAX,
@@ -15,6 +17,9 @@ import {
   VOUCHER_COMMAND,
   VOUCHER_KIND,
   VOUCHER_MAX_LINES,
+  zAdvanceRefundApproveInput,
+  zAdvanceRefundPrepareInput,
+  zAdvanceRefundProposalPayload,
   zAdvanceRequestApproveInput,
   zAdvanceRequestCancelInput,
   zAdvanceRequestCreateInput,
@@ -31,6 +36,9 @@ import {
   zExpenseClaimListInput,
   zExpenseClaimPrepareInput,
   zExpenseClaimProposalPayload,
+  type AccountingRegime,
+  type AdvanceRefundApproveResult,
+  type AdvanceRefundProposalPayload,
   type AdvanceRequestApproveResult,
   type AdvanceRequestListResult,
   type AdvanceRequestProposalPayload,
@@ -50,18 +58,17 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { journalIsBalanced, money } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
-import { lockBooks } from './books.ts';
+import { booksOn, lockBooks, regimeOf } from './books.ts';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { recordVoucherPayload } from './cash-voucher.ts';
+import { isInternationalRegime } from './domain/account-map.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { reversedSource } from './source-entry.ts';
 import {
-  ADVANCE_ACCOUNT_CODE,
-  INPUT_VAT_ACCOUNT_CODE,
-  OTHER_PAYABLE_ACCOUNT_CODE,
-  SUPPLIER_PAYABLE_ACCOUNT_CODE,
+  advanceAccountsFor,
   buildSettlementJournalLines,
   computeClaimLinesDigest,
   evaluateAdvanceOverdue,
@@ -80,6 +87,24 @@ const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EXPENSE_CLAIM_SOURCE = 'finance.expense_claim';
 
+async function resolveRegimeOn(ctx: QueryContext, legalEntityId: string, date: string): Promise<AccountingRegime> {
+  return regimeOf(await booksOn(ctx, legalEntityId, date));
+}
+
+function cashBankAccountErrorMessage(regime: AccountingRegime, context: 'advance' | 'refund' | 'claim'): string {
+  const accounts = advanceAccountsFor(regime);
+  if (isInternationalRegime(regime)) {
+    return `Payout or receipt account must be a cash (${accounts.cash}) or bank (${accounts.bank}) account`;
+  }
+  if (context === 'refund') {
+    return 'Tài khoản thu hoàn ứng phải là tài khoản tiền mặt (111*) hoặc ngân hàng (112*)';
+  }
+  if (context === 'claim') {
+    return 'Cần chọn tài khoản tiền mặt (111*) hoặc ngân hàng (112*) để thu/chi chênh lệch hoặc hoàn chi';
+  }
+  return 'Tài khoản chi tạm ứng phải là tài khoản tiền mặt (111*) hoặc ngân hàng (112*)';
+}
+
 function collectClaimAccounts(
   kind: ExpenseClaimKindContract,
   lines: ReadonlyArray<{
@@ -90,7 +115,9 @@ function collectClaimAccounts(
     purchaseDocumentId: string | null;
   }>,
   payoutAccount: string | null,
+  regime?: AccountingRegime,
 ): string[] {
+  const regimeAccounts = advanceAccountsFor(regime);
   const accounts = new Set<string>(lines.map((l) => l.expenseAccount));
   const hasPrebookedDocs = lines.some((l) => l.purchaseDocumentId !== null);
   let expandedDirectVoucherLines = 0;
@@ -105,15 +132,15 @@ function collectClaimAccounts(
     }
   }
   if (kind === 'advance_settlement') {
-    accounts.add(ADVANCE_ACCOUNT_CODE);
+    accounts.add(regimeAccounts.advance);
   } else if (hasPrebookedDocs || expandedDirectVoucherLines > VOUCHER_MAX_LINES) {
-    accounts.add(OTHER_PAYABLE_ACCOUNT_CODE);
+    accounts.add(regimeAccounts.otherPayable);
   }
   if (hasPrebookedDocs) {
-    accounts.add(SUPPLIER_PAYABLE_ACCOUNT_CODE);
+    accounts.add(regimeAccounts.supplierPayable);
   }
   if (lines.some((l) => !l.purchaseDocumentId && l.vatDeductible && money(l.vatAmount).greaterThan(0))) {
-    accounts.add(INPUT_VAT_ACCOUNT_CODE);
+    accounts.add(regimeAccounts.inputVat);
   }
   if (payoutAccount) {
     accounts.add(payoutAccount);
@@ -413,8 +440,10 @@ export const advanceRequestCreate = defineCommand({
   handler: async (ctx, input): Promise<EmployeeAdvanceView> => {
     const bookCurrency = await orgBookCurrency(ctx);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    if (!isCashOrBankAccount(input.payoutAccount)) {
-      throw new DomainError('ADVANCE_INVALID', 422, 'Tài khoản chi tạm ứng phải là tài khoản tiền mặt (111*) hoặc ngân hàng (112*)');
+    const regime = await resolveRegimeOn(ctx, legalEntityId, input.advanceDate);
+    const accounts = advanceAccountsFor(regime);
+    if (!isCashOrBankAccount(input.payoutAccount, regime)) {
+      throw new DomainError('ADVANCE_INVALID', 422, cashBankAccountErrorMessage(regime, 'advance'));
     }
     const dueDate = input.dueDate ?? null;
     if (dueDate !== null && dueDate < input.advanceDate) {
@@ -427,7 +456,7 @@ export const advanceRequestCreate = defineCommand({
     assertBookAmount(amount, bookCurrency);
 
     const party = await resolveCanonicalParty(ctx, input.partyId);
-    await assertUsableAccounts(ctx, [input.payoutAccount, ADVANCE_ACCOUNT_CODE], { legalEntityId, date: input.advanceDate });
+    await assertUsableAccounts(ctx, [input.payoutAccount, accounts.advance], { legalEntityId, date: input.advanceDate });
 
     const inserted = await ctx.trx
       .insertInto('ludy_finance.employee_advance')
@@ -497,11 +526,13 @@ export const advanceRequestPrepare = defineCommand({
     }
 
     const legalEntityId = await resolveLegalEntity(ctx, row.legal_entity_id);
-    if (!isCashOrBankAccount(row.payout_account)) {
-      throw new DomainError('ADVANCE_INVALID', 422, 'Tài khoản chi tạm ứng phải là tài khoản 111* hoặc 112*');
+    const regime = await resolveRegimeOn(ctx, legalEntityId, row.advance_date);
+    const accounts = advanceAccountsFor(regime);
+    if (!isCashOrBankAccount(row.payout_account, regime)) {
+      throw new DomainError('ADVANCE_INVALID', 422, cashBankAccountErrorMessage(regime, 'advance'));
     }
     await assertPeriodOpen(ctx, legalEntityId, row.advance_date);
-    await assertUsableAccounts(ctx, [row.payout_account, ADVANCE_ACCOUNT_CODE], { legalEntityId, date: row.advance_date });
+    await assertUsableAccounts(ctx, [row.payout_account, accounts.advance], { legalEntityId, date: row.advance_date });
 
     const bookCurrency = await orgBookCurrency(ctx);
     const currency = (row.currency || bookCurrency).trim().toUpperCase();
@@ -562,7 +593,9 @@ export const advanceRequestApprove = defineCommand({
 
     const legalEntityId = await resolveLegalEntity(ctx, locked.legal_entity_id);
     await lockBooks(ctx, legalEntityId);
-    await refuseChangedBooks(ctx, payload, legalEntityId, [payload.payoutAccount, ADVANCE_ACCOUNT_CODE]);
+    const regime = await resolveRegimeOn(ctx, legalEntityId, locked.advance_date);
+    const accounts = advanceAccountsFor(regime);
+    await refuseChangedBooks(ctx, payload, legalEntityId, [payload.payoutAccount, accounts.advance]);
 
     // "Approve what you saw": refuse if the stored advance drifted after prepare.
     const storedAmount = canonical(money(locked.amount));
@@ -578,11 +611,11 @@ export const advanceRequestApprove = defineCommand({
       throw new DomainError('ADVANCE_CHANGED', 409, 'Thông tin đề nghị tạm ứng đã thay đổi từ lúc trình duyệt; hãy lập đề xuất mới');
     }
 
-    if (!isCashOrBankAccount(locked.payout_account)) {
-      throw new DomainError('ADVANCE_INVALID', 422, 'Tài khoản chi tạm ứng phải là tài khoản 111* hoặc 112*');
+    if (!isCashOrBankAccount(locked.payout_account, regime)) {
+      throw new DomainError('ADVANCE_INVALID', 422, cashBankAccountErrorMessage(regime, 'advance'));
     }
     await assertPeriodOpen(ctx, legalEntityId, locked.advance_date);
-    await assertUsableAccounts(ctx, [locked.payout_account, ADVANCE_ACCOUNT_CODE], { legalEntityId, date: locked.advance_date });
+    await assertUsableAccounts(ctx, [locked.payout_account, accounts.advance], { legalEntityId, date: locked.advance_date });
 
     const party = await ctx.trx
       .selectFrom('ludy_kernel.party')
@@ -595,14 +628,15 @@ export const advanceRequestApprove = defineCommand({
       throw new DomainError('PARTY_NOT_FOUND', 422, 'Không tìm thấy đối tượng tạm ứng');
     }
 
+    const intl = isInternationalRegime(regime);
     const voucherPayload = zCashVoucherProposal.parse({
-      type: voucherTypeForPayout(locked.payout_account, 'out'),
+      type: voucherTypeForPayout(locked.payout_account, 'out', regime),
       date: locked.advance_date,
       cashAccount: locked.payout_account,
       party: { id: party.id, name: party.name, taxCode: party.tax_code },
       personName: party.name.slice(0, 120),
-      description: `Chi tạm ứng nhân viên: ${locked.purpose}`.slice(0, 300),
-      lines: [{ account: ADVANCE_ACCOUNT_CODE, amount: storedAmount, memo: 'Tạm ứng nhân viên (TK 141)' }],
+      description: `${intl ? 'Employee advance' : 'Chi tạm ứng nhân viên'}: ${locked.purpose}`.slice(0, 300),
+      lines: [{ account: accounts.advance, amount: storedAmount, memo: intl ? 'Employee advance' : 'Tạm ứng nhân viên (TK 141)' }],
       total: storedAmount,
       legalEntityId,
       ...(payload.regime ? { regime: payload.regime } : {}),
@@ -637,6 +671,239 @@ export const advanceRequestApprove = defineCommand({
     });
     await ctx.emit('finance.advance_request.approved', {
       advanceId: updated.id,
+      voucherId: posted.voucherId,
+      journalEntryId: posted.journalEntryId,
+    });
+
+    return {
+      advance: toAdvanceView({ ...updated, party_name: party.name }, today),
+      voucherId: posted.voucherId,
+      journalEntryId: posted.journalEntryId,
+      voucherCode: posted.code,
+    };
+  },
+});
+
+export const advanceRequestRefundPrepare = defineCommand({
+  name: 'finance.advance_request.refund_prepare',
+  input: zAdvanceRefundPrepareInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: REQUESTERS,
+  handler: async (ctx, input) => {
+    const advanceId = input.advanceId.toLowerCase();
+    // Share the per-advance advisory lock with expenseClaimPrepare so a cash refund and an expense settlement
+    // cannot be prepared concurrently on the same open advance.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${EXPENSE_CLAIM_COMMAND}:advance:${advanceId}`}, 0))`.execute(ctx.trx);
+
+    const row = await loadAdvanceById(ctx, advanceId);
+    if (!row) {
+      throw new DomainError('ADVANCE_NOT_FOUND', 404, 'Không tìm thấy đề nghị tạm ứng');
+    }
+    if (row.status !== 'disbursed' && row.status !== 'partially_settled') {
+      throw new DomainError('ADVANCE_NOT_OPEN', 409, 'Khoản tạm ứng không còn số dư mở để hoàn ứng');
+    }
+
+    const pendingForAdvance = await ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('command', 'in', [EXPENSE_CLAIM_COMMAND, ADVANCE_REFUND_COMMAND])
+      .where('status', '=', 'pending')
+      .where(sql<string>`pg_catalog.lower(payload->>'advanceId')`, '=', advanceId)
+      .executeTakeFirst();
+    if (pendingForAdvance) {
+      throw new DomainError('ADVANCE_SETTLEMENT_PENDING', 409, 'Khoản tạm ứng này đang có đề nghị quyết toán hoặc hoàn ứng khác chờ duyệt', {
+        proposalId: pendingForAdvance.id,
+      });
+    }
+
+    const legalEntityId = await resolveLegalEntity(ctx, row.legal_entity_id);
+    const regime = await resolveRegimeOn(ctx, legalEntityId, input.refundDate);
+    const accounts = advanceAccountsFor(regime);
+    if (!isCashOrBankAccount(input.receiptAccount, regime)) {
+      throw new DomainError('ADVANCE_REFUND_INVALID', 422, cashBankAccountErrorMessage(regime, 'refund'));
+    }
+    if (input.refundDate < row.advance_date) {
+      throw new DomainError('ADVANCE_REFUND_INVALID', 422, 'Ngày thu hoàn ứng không được sớm hơn ngày tạm ứng');
+    }
+
+    const bookCurrency = await orgBookCurrency(ctx);
+    const currency = (row.currency || bookCurrency).trim().toUpperCase();
+    const refundAmount = money(input.amount);
+    if (!refundAmount.greaterThan(0)) {
+      throw new DomainError('ADVANCE_REFUND_INVALID', 422, 'Số tiền hoàn ứng phải lớn hơn 0');
+    }
+    const amount = canonical(refundAmount);
+    assertBookAmount(amount, bookCurrency);
+
+    const remaining = money(row.amount).minus(money(row.settled_amount));
+    if (remaining.lessThanOrEqualTo(0)) {
+      throw new DomainError('ADVANCE_NOT_OPEN', 409, 'Khoản tạm ứng đã quyết toán hết số dư');
+    }
+    if (refundAmount.greaterThan(remaining)) {
+      throw new DomainError('ADVANCE_REFUND_EXCEEDS_REMAINING', 409, 'Số tiền hoàn ứng vượt quá số dư tạm ứng còn lại', {
+        remainingAmount: canonical(remaining),
+      });
+    }
+
+    await assertPeriodOpen(ctx, legalEntityId, input.refundDate);
+    await assertUsableAccounts(ctx, [input.receiptAccount, accounts.advance], { legalEntityId, date: input.refundDate });
+
+    const defaultRefundPrefix = isInternationalRegime(regime) ? 'Employee advance refund' : 'Thu hoàn ứng tạm ứng';
+    const note = (input.note?.trim() || `${defaultRefundPrefix}: ${row.purpose}`).slice(0, 300);
+    const built: AdvanceRefundProposalPayload = zAdvanceRefundProposalPayload.parse({
+      advanceId: row.id,
+      legalEntityId,
+      partyId: row.party_id,
+      partyName: row.party_name.slice(0, 300),
+      date: input.refundDate,
+      amount,
+      total: amount,
+      currency,
+      receiptAccount: input.receiptAccount,
+      note,
+    });
+
+    const stamped = await stampBooks(ctx, built);
+    return {
+      kind: ADVANCE_REFUND_KIND,
+      command: ADVANCE_REFUND_COMMAND,
+      title: `Thu hoàn ứng tạm ứng ${amount} ${currency}`.slice(0, 300),
+      payload: stamped,
+      legalEntityId,
+    };
+  },
+});
+
+export const advanceRequestRefundApprove = defineCommand({
+  name: 'finance.advance_request.refund_approve',
+  input: zAdvanceRefundApproveInput,
+  risk: 'R3',
+  sideEffect: 'financial',
+  access: 'proposal',
+  proposalKind: ADVANCE_REFUND_KIND,
+  target: (input) => ({ type: 'finance.employee_advance', id: input.payload.advanceId }),
+  handler: async (ctx, { payload }): Promise<AdvanceRefundApproveResult> => {
+    if (!ctx.proposalId || ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
+    }
+    const advanceId = payload.advanceId.toLowerCase();
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${EXPENSE_CLAIM_COMMAND}:advance:${advanceId}`}, 0))`.execute(ctx.trx);
+
+    const locked = await ctx.trx
+      .selectFrom('ludy_finance.employee_advance')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', advanceId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!locked) {
+      throw new DomainError('ADVANCE_NOT_FOUND', 404, 'Không tìm thấy đề nghị tạm ứng');
+    }
+    if (locked.status !== 'disbursed' && locked.status !== 'partially_settled') {
+      throw new DomainError('ADVANCE_NOT_OPEN', 409, 'Khoản tạm ứng không còn số dư mở để hoàn ứng');
+    }
+
+    const legalEntityId = await resolveLegalEntity(ctx, locked.legal_entity_id);
+    await lockBooks(ctx, legalEntityId);
+    const regime = await resolveRegimeOn(ctx, legalEntityId, payload.date);
+    const accounts = advanceAccountsFor(regime);
+    await refuseChangedBooks(ctx, payload, legalEntityId, [payload.receiptAccount, accounts.advance]);
+
+    const bookCurrency = await orgBookCurrency(ctx);
+    const storedCurrency = (locked.currency || bookCurrency).trim().toUpperCase();
+    if (
+      locked.legal_entity_id !== payload.legalEntityId.toLowerCase() ||
+      locked.party_id !== payload.partyId.toLowerCase() ||
+      storedCurrency !== payload.currency.trim().toUpperCase()
+    ) {
+      throw new DomainError('ADVANCE_CHANGED', 409, 'Thông tin khoản tạm ứng đã thay đổi từ lúc trình duyệt; hãy lập đề xuất mới');
+    }
+
+    if (!isCashOrBankAccount(payload.receiptAccount, regime)) {
+      throw new DomainError('ADVANCE_REFUND_INVALID', 422, cashBankAccountErrorMessage(regime, 'refund'));
+    }
+    if (payload.date < locked.advance_date) {
+      throw new DomainError('ADVANCE_REFUND_INVALID', 422, 'Ngày thu hoàn ứng không được sớm hơn ngày tạm ứng');
+    }
+
+    const refundAmount = money(payload.amount);
+    if (!refundAmount.greaterThan(0)) {
+      throw new DomainError('ADVANCE_REFUND_INVALID', 422, 'Số tiền hoàn ứng phải lớn hơn 0');
+    }
+    const refundAmountStr = canonical(refundAmount);
+    assertBookAmount(refundAmountStr, bookCurrency);
+
+    const advanceTotal = money(locked.amount);
+    const currentSettled = money(locked.settled_amount);
+    const nextSettled = currentSettled.plus(refundAmount);
+    if (nextSettled.greaterThan(advanceTotal)) {
+      throw new DomainError('ADVANCE_REFUND_EXCEEDS_REMAINING', 409, 'Số tiền hoàn ứng vượt quá số dư tạm ứng còn lại', {
+        remainingAmount: canonical(advanceTotal.minus(currentSettled)),
+      });
+    }
+
+    await assertPeriodOpen(ctx, legalEntityId, payload.date);
+    await assertUsableAccounts(ctx, [payload.receiptAccount, accounts.advance], { legalEntityId, date: payload.date });
+
+    const party = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'name', 'tax_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', locked.party_id)
+      .forShare()
+      .executeTakeFirst();
+    if (!party) {
+      throw new DomainError('PARTY_NOT_FOUND', 422, 'Không tìm thấy đối tượng tạm ứng');
+    }
+
+    const intl = isInternationalRegime(regime);
+    const voucherPayload = zCashVoucherProposal.parse({
+      type: voucherTypeForPayout(payload.receiptAccount, 'in', regime),
+      date: payload.date,
+      cashAccount: payload.receiptAccount,
+      party: { id: party.id, name: party.name, taxCode: party.tax_code },
+      personName: party.name.slice(0, 120),
+      description: payload.note.slice(0, 300),
+      lines: [{ account: accounts.advance, amount: refundAmountStr, memo: intl ? 'Employee advance refund' : 'Hoàn ứng tạm ứng (TK 141)' }],
+      total: refundAmountStr,
+      legalEntityId,
+      ...(payload.regime ? { regime: payload.regime } : {}),
+      ...(payload.chartVersion ? { chartVersion: payload.chartVersion } : {}),
+    });
+
+    const posted = await recordVoucherPayload(ctx, voucherPayload);
+    const nextStatus: EmployeeAdvanceStatusContract = nextSettled.equals(advanceTotal) ? 'settled' : 'partially_settled';
+
+    const updated = await ctx.trx
+      .updateTable('ludy_finance.employee_advance')
+      .set({
+        settled_amount: canonical(nextSettled),
+        status: nextStatus,
+        updated_at: sql`pg_catalog.now()`,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', locked.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    const today = await databaseToday(ctx.trx);
+    ctx.audit({
+      advanceId: updated.id,
+      legalEntityId,
+      partyId: updated.party_id,
+      amount: refundAmountStr,
+      receiptAccount: payload.receiptAccount,
+      settledAmount: canonical(nextSettled),
+      status: nextStatus,
+      voucherId: posted.voucherId,
+      journalEntryId: posted.journalEntryId,
+    });
+    await ctx.emit('finance.advance_request.refunded', {
+      advanceId: updated.id,
+      amount: refundAmountStr,
+      status: nextStatus,
       voucherId: posted.voucherId,
       journalEntryId: posted.journalEntryId,
     });
@@ -770,7 +1037,7 @@ async function resolvePurchaseDocsForClaim(
   ctx: QueryContext,
   legalEntityId: string,
   docIds: readonly string[],
-  options: { excludeClaimId?: string; lock?: boolean; claimDate?: string } = {},
+  options: { excludeClaimId?: string; lock?: boolean; claimDate?: string; regime?: AccountingRegime | undefined } = {},
 ): Promise<Map<string, { supplierPartyId: string; total: string; openPayable: string }>> {
   const uniqueIds = [...new Set(docIds.map((id) => id.toLowerCase()))].sort();
   const map = new Map<string, { supplierPartyId: string; total: string; openPayable: string }>();
@@ -916,6 +1183,7 @@ async function resolvePurchaseDocsForClaim(
     );
   }
 
+  const apPrefix = advanceAccountsFor(options.regime).supplierPayable;
   const supplierIds = [...new Set(rows.map((r) => r.supplier_party_id))].sort();
   const balRes = await sql<{ supplier_party_id: string; open_payable: string }>`
     SELECT
@@ -925,7 +1193,7 @@ async function resolvePurchaseDocsForClaim(
     LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
     WHERE l.org_id = ${ctx.orgId}::uuid
       AND l.legal_entity_id = ${legalEntityId}::uuid
-      AND (l.account_code = '331' OR l.account_code LIKE '331%')
+      AND ${prefixConditionSql(sql.ref('l.account_code'), apPrefix)}
       AND coalesce(dp.duplicate_of, l.party_id) = ANY(${sql.val(supplierIds)}::uuid[])
     GROUP BY coalesce(dp.duplicate_of, l.party_id)`.execute(ctx.trx);
 
@@ -1003,6 +1271,7 @@ export const expenseClaimCreate = defineCommand({
   handler: async (ctx, input): Promise<ExpenseClaimDetailView> => {
     const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const regime = await resolveRegimeOn(ctx, legalEntityId, input.claimDate);
     const party = await resolveCanonicalParty(ctx, input.partyId);
 
     const advanceId = input.advanceId ? input.advanceId.toLowerCase() : null;
@@ -1040,7 +1309,7 @@ export const expenseClaimCreate = defineCommand({
     if (linkedDocIds.length !== new Set(linkedDocIds).size) {
       throw new DomainError('EXPENSE_CLAIM_INVALID_DOCUMENT', 422, 'Không thể chọn trùng một chứng từ mua vào nhiều lần trong cùng một đề nghị');
     }
-    const docMap = await resolvePurchaseDocsForClaim(ctx, legalEntityId, linkedDocIds, { lock: true, claimDate: input.claimDate });
+    const docMap = await resolvePurchaseDocsForClaim(ctx, legalEntityId, linkedDocIds, { lock: true, claimDate: input.claimDate, regime });
 
     const linkedFileIds = [...new Set(input.lines.flatMap((l) => (l.receiptFileId ? [l.receiptFileId.toLowerCase()] : [])))];
     if (linkedFileIds.length > 0) {
@@ -1102,19 +1371,15 @@ export const expenseClaimCreate = defineCommand({
 
     const payoutAccount = input.payoutAccount ?? null;
     if (deltaRes.value.needsPayoutAccount) {
-      if (!payoutAccount || !isCashOrBankAccount(payoutAccount)) {
-        throw new DomainError(
-          'EXPENSE_CLAIM_INVALID',
-          422,
-          'Cần chọn tài khoản tiền mặt (111*) hoặc ngân hàng (112*) để thu/chi chênh lệch hoặc hoàn chi',
-        );
+      if (!payoutAccount || !isCashOrBankAccount(payoutAccount, regime)) {
+        throw new DomainError('EXPENSE_CLAIM_INVALID', 422, cashBankAccountErrorMessage(regime, 'claim'));
       }
-    } else if (payoutAccount !== null && !isCashOrBankAccount(payoutAccount)) {
-      throw new DomainError('EXPENSE_CLAIM_INVALID', 422, 'Tài khoản tiền phải là 111* hoặc 112*');
+    } else if (payoutAccount !== null && !isCashOrBankAccount(payoutAccount, regime)) {
+      throw new DomainError('EXPENSE_CLAIM_INVALID', 422, cashBankAccountErrorMessage(regime, 'claim'));
     }
 
     // Validate every account against the legal entity's active chart on claimDate.
-    const accountsToCheck = collectClaimAccounts(input.kind, evaluated.lines, payoutAccount);
+    const accountsToCheck = collectClaimAccounts(input.kind, evaluated.lines, payoutAccount, regime);
     await assertUsableAccounts(ctx, accountsToCheck, { legalEntityId, date: input.claimDate });
 
     const insertedHeader = await ctx.trx
@@ -1242,7 +1507,7 @@ export const expenseClaimPrepare = defineCommand({
         .selectFrom('ludy_kernel.proposal')
         .select('id')
         .where('org_id', '=', ctx.orgId)
-        .where('command', '=', EXPENSE_CLAIM_COMMAND)
+        .where('command', 'in', [EXPENSE_CLAIM_COMMAND, ADVANCE_REFUND_COMMAND])
         .where('status', '=', 'pending')
         .where(sql<string>`pg_catalog.lower(payload->>'advanceId')`, '=', detail.advanceId.toLowerCase())
         .executeTakeFirst();
@@ -1286,8 +1551,9 @@ export const expenseClaimPrepare = defineCommand({
     if (!deltaRes.ok) {
       throw new DomainError(deltaRes.code, 422, deltaRes.message);
     }
-    if (deltaRes.value.needsPayoutAccount && (!detail.payoutAccount || !isCashOrBankAccount(detail.payoutAccount))) {
-      throw new DomainError('EXPENSE_CLAIM_INVALID', 422, 'Thiếu tài khoản tiền 111*/112* hợp lệ cho khoản thu/chi');
+    const regime = await resolveRegimeOn(ctx, legalEntityId, detail.claimDate);
+    if (deltaRes.value.needsPayoutAccount && (!detail.payoutAccount || !isCashOrBankAccount(detail.payoutAccount, regime))) {
+      throw new DomainError('EXPENSE_CLAIM_INVALID', 422, cashBankAccountErrorMessage(regime, 'claim'));
     }
 
     await assertPeriodOpen(ctx, legalEntityId, detail.claimDate);
@@ -1295,11 +1561,11 @@ export const expenseClaimPrepare = defineCommand({
       ctx,
       legalEntityId,
       detail.lines.flatMap((l) => (l.purchaseDocumentId ? [l.purchaseDocumentId] : [])),
-      { excludeClaimId: detail.id, lock: true, claimDate: detail.claimDate },
+      { excludeClaimId: detail.id, lock: true, claimDate: detail.claimDate, regime },
     );
     assertPurchaseDocLineBounds(evaluated.lines, prepareDocMap);
 
-    const accountsToCheck = collectClaimAccounts(detail.kind, evaluated.lines, detail.payoutAccount);
+    const accountsToCheck = collectClaimAccounts(detail.kind, evaluated.lines, detail.payoutAccount, regime);
     await assertUsableAccounts(ctx, accountsToCheck, { legalEntityId, date: detail.claimDate });
 
     const linesDigest = computeClaimLinesDigest({
@@ -1471,10 +1737,14 @@ export const expenseClaimApprove = defineCommand({
       );
     }
 
+    const regime = await resolveRegimeOn(ctx, legalEntityId, lockedClaim.claim_date);
+    const accounts = advanceAccountsFor(regime);
+    const intl = isInternationalRegime(regime);
     const accountsToCheck = collectClaimAccounts(
       lockedClaim.kind as ExpenseClaimKindContract,
       evaluated.lines,
       lockedClaim.payout_account,
+      regime,
     );
 
     await refuseChangedBooks(ctx, payload, legalEntityId, accountsToCheck);
@@ -1496,7 +1766,7 @@ export const expenseClaimApprove = defineCommand({
       ctx,
       legalEntityId,
       evaluated.lines.flatMap((l) => (l.purchaseDocumentId ? [l.purchaseDocumentId] : [])),
-      { excludeClaimId: lockedClaim.id, lock: true, claimDate: payload.date },
+      { excludeClaimId: lockedClaim.id, lock: true, claimDate: payload.date, regime },
     );
     assertPurchaseDocLineBounds(evaluated.lines, docMap);
 
@@ -1507,6 +1777,7 @@ export const expenseClaimApprove = defineCommand({
     if (lockedClaim.kind === 'advance_settlement') {
       const settlementLines = buildSettlementJournalLines({
         employeePartyId: party.id,
+        regime,
         lines: evaluated.lines.map((l) => ({
           ...l,
           supplierPartyId: l.purchaseDocumentId ? (docMap.get(l.purchaseDocumentId)?.supplierPartyId ?? null) : null,
@@ -1518,7 +1789,7 @@ export const expenseClaimApprove = defineCommand({
 
       settlementJournalEntryId = await postNewEntry(ctx, {
         entryDate: lockedClaim.claim_date,
-        description: `Quyết toán tạm ứng: ${lockedClaim.title}`.slice(0, 300),
+        description: `${intl ? 'Advance settlement' : 'Quyết toán tạm ứng'}: ${lockedClaim.title}`.slice(0, 300),
         sourceType: EXPENSE_CLAIM_SOURCE,
         sourceId: lockedClaim.id,
         legalEntityId,
@@ -1529,17 +1800,17 @@ export const expenseClaimApprove = defineCommand({
       if (deltaRes.value.deltaMode === 'refund_now' && deltaVal.lessThan(0)) {
         const refundAmount = canonical(deltaVal.negated());
         const payoutAccount = lockedClaim.payout_account;
-        if (!payoutAccount || !isCashOrBankAccount(payoutAccount)) {
-          throw new DomainError('EXPENSE_CLAIM_INVALID', 422, 'Thiếu tài khoản tiền 111*/112* để thu hoàn ứng');
+        if (!payoutAccount || !isCashOrBankAccount(payoutAccount, regime)) {
+          throw new DomainError('EXPENSE_CLAIM_INVALID', 422, cashBankAccountErrorMessage(regime, 'refund'));
         }
         const refundVoucher = zCashVoucherProposal.parse({
-          type: voucherTypeForPayout(payoutAccount, 'in'),
+          type: voucherTypeForPayout(payoutAccount, 'in', regime),
           date: lockedClaim.claim_date,
           cashAccount: payoutAccount,
           party: { id: party.id, name: party.name, taxCode: party.tax_code },
           personName: party.name.slice(0, 120),
-          description: `Thu hoàn ứng thừa: ${lockedClaim.title}`.slice(0, 300),
-          lines: [{ account: ADVANCE_ACCOUNT_CODE, amount: refundAmount, memo: 'Hoàn ứng tạm ứng (TK 141)' }],
+          description: `${intl ? 'Advance surplus refund' : 'Thu hoàn ứng thừa'}: ${lockedClaim.title}`.slice(0, 300),
+          lines: [{ account: accounts.advance, amount: refundAmount, memo: intl ? 'Employee advance refund' : 'Hoàn ứng tạm ứng (TK 141)' }],
           total: refundAmount,
           legalEntityId,
           ...(payload.regime ? { regime: payload.regime } : {}),
@@ -1551,17 +1822,17 @@ export const expenseClaimApprove = defineCommand({
       } else if (deltaRes.value.deltaMode === 'payout_now' && deltaVal.greaterThan(0)) {
         const extraAmount = canonical(deltaVal);
         const payoutAccount = lockedClaim.payout_account;
-        if (!payoutAccount || !isCashOrBankAccount(payoutAccount)) {
-          throw new DomainError('EXPENSE_CLAIM_INVALID', 422, 'Thiếu tài khoản tiền 111*/112* để chi bổ sung quyết toán');
+        if (!payoutAccount || !isCashOrBankAccount(payoutAccount, regime)) {
+          throw new DomainError('EXPENSE_CLAIM_INVALID', 422, cashBankAccountErrorMessage(regime, 'claim'));
         }
         const extraVoucher = zCashVoucherProposal.parse({
-          type: voucherTypeForPayout(payoutAccount, 'out'),
+          type: voucherTypeForPayout(payoutAccount, 'out', regime),
           date: lockedClaim.claim_date,
           cashAccount: payoutAccount,
           party: { id: party.id, name: party.name, taxCode: party.tax_code },
           personName: party.name.slice(0, 120),
-          description: `Chi bổ sung quyết toán tạm ứng: ${lockedClaim.title}`.slice(0, 300),
-          lines: [{ account: ADVANCE_ACCOUNT_CODE, amount: extraAmount, memo: 'Chi bổ sung quyết toán tạm ứng (TK 141)' }],
+          description: `${intl ? 'Additional settlement payout' : 'Chi bổ sung quyết toán tạm ứng'}: ${lockedClaim.title}`.slice(0, 300),
+          lines: [{ account: accounts.advance, amount: extraAmount, memo: intl ? 'Additional settlement payout' : 'Chi bổ sung quyết toán tạm ứng (TK 141)' }],
           total: extraAmount,
           legalEntityId,
           ...(payload.regime ? { regime: payload.regime } : {}),
@@ -1588,8 +1859,8 @@ export const expenseClaimApprove = defineCommand({
     } else {
       // direct_reimbursement (advance_id IS NULL)
       const payoutAccount = lockedClaim.payout_account;
-      if (!payoutAccount || !isCashOrBankAccount(payoutAccount)) {
-        throw new DomainError('EXPENSE_CLAIM_INVALID', 422, 'Thiếu tài khoản tiền 111*/112* để chi hoàn tiền nhân viên');
+      if (!payoutAccount || !isCashOrBankAccount(payoutAccount, regime)) {
+        throw new DomainError('EXPENSE_CLAIM_INVALID', 422, cashBankAccountErrorMessage(regime, 'claim'));
       }
       const hasPrebookedDocs = evaluated.lines.some((l) => l.purchaseDocumentId !== null);
       const voucherLines: Array<{ account: string; amount: string; memo?: string }> = [];
@@ -1602,9 +1873,9 @@ export const expenseClaimApprove = defineCommand({
               voucherLines.push({ account: l.expenseAccount, amount: canonical(net), memo: l.description.slice(0, 200) });
             }
             voucherLines.push({
-              account: INPUT_VAT_ACCOUNT_CODE,
+              account: accounts.inputVat,
               amount: canonical(vat),
-              memo: `Thuế GTGT đầu vào - ${l.description}`.slice(0, 200),
+              memo: (intl ? `Input tax - ${l.description}` : `Thuế GTGT đầu vào - ${l.description}`).slice(0, 200),
             });
           } else {
             voucherLines.push({ account: l.expenseAccount, amount: l.total, memo: l.description.slice(0, 200) });
@@ -1614,7 +1885,8 @@ export const expenseClaimApprove = defineCommand({
       if (hasPrebookedDocs || voucherLines.length > VOUCHER_MAX_LINES) {
         const settlementLines = buildSettlementJournalLines({
           employeePartyId: party.id,
-          clearingAccount: OTHER_PAYABLE_ACCOUNT_CODE,
+          clearingAccount: accounts.otherPayable,
+          regime,
           lines: evaluated.lines.map((l) => ({
             ...l,
             supplierPartyId: l.purchaseDocumentId ? (docMap.get(l.purchaseDocumentId)?.supplierPartyId ?? null) : null,
@@ -1625,20 +1897,20 @@ export const expenseClaimApprove = defineCommand({
         }
         settlementJournalEntryId = await postNewEntry(ctx, {
           entryDate: lockedClaim.claim_date,
-          description: `Ghi nhận chi phí hoàn ứng trực tiếp: ${lockedClaim.title}`.slice(0, 300),
+          description: `${intl ? 'Direct reimbursement expense' : 'Ghi nhận chi phí hoàn ứng trực tiếp'}: ${lockedClaim.title}`.slice(0, 300),
           sourceType: EXPENSE_CLAIM_SOURCE,
           sourceId: lockedClaim.id,
           legalEntityId,
           lines: settlementLines,
         });
         const reimburseVoucher = zCashVoucherProposal.parse({
-          type: voucherTypeForPayout(payoutAccount, 'out'),
+          type: voucherTypeForPayout(payoutAccount, 'out', regime),
           date: lockedClaim.claim_date,
           cashAccount: payoutAccount,
           party: { id: party.id, name: party.name, taxCode: party.tax_code },
           personName: party.name.slice(0, 120),
-          description: `Chi hoàn tiền nhân viên: ${lockedClaim.title}`.slice(0, 300),
-          lines: [{ account: OTHER_PAYABLE_ACCOUNT_CODE, amount: evaluated.totalAmount, memo: 'Hoàn chi trực tiếp nhân viên (TK 3388)' }],
+          description: `${intl ? 'Employee reimbursement' : 'Chi hoàn tiền nhân viên'}: ${lockedClaim.title}`.slice(0, 300),
+          lines: [{ account: accounts.otherPayable, amount: evaluated.totalAmount, memo: intl ? 'Employee direct reimbursement' : 'Hoàn chi trực tiếp nhân viên (TK 3388)' }],
           total: evaluated.totalAmount,
           legalEntityId,
           ...(payload.regime ? { regime: payload.regime } : {}),
@@ -1649,12 +1921,12 @@ export const expenseClaimApprove = defineCommand({
         deltaJournalEntryId = posted.journalEntryId;
       } else {
         const reimburseVoucher = zCashVoucherProposal.parse({
-          type: voucherTypeForPayout(payoutAccount, 'out'),
+          type: voucherTypeForPayout(payoutAccount, 'out', regime),
           date: lockedClaim.claim_date,
           cashAccount: payoutAccount,
           party: { id: party.id, name: party.name, taxCode: party.tax_code },
           personName: party.name.slice(0, 120),
-          description: `Chi hoàn tiền nhân viên: ${lockedClaim.title}`.slice(0, 300),
+          description: `${intl ? 'Employee reimbursement' : 'Chi hoàn tiền nhân viên'}: ${lockedClaim.title}`.slice(0, 300),
           lines: voucherLines,
           total: evaluated.totalAmount,
           legalEntityId,
@@ -1828,6 +2100,8 @@ export const employeeAdvanceCommands = [
   advanceRequestCreate,
   advanceRequestPrepare,
   advanceRequestApprove,
+  advanceRequestRefundPrepare,
+  advanceRequestRefundApprove,
   advanceRequestCancel,
   expenseClaimCreate,
   expenseClaimPrepare,

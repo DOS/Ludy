@@ -76,7 +76,7 @@ interface RawSuppressedPartyRow {
   party_version: number;
   email: string;
   suppression_id: string;
-  scope: 'all' | 'marketing';
+  scope: 'all' | 'marketing' | 'followup';
   reason: HygieneEmailSuppressionReason;
   suppressed_at: Date | string;
   has_open_deal: boolean;
@@ -245,7 +245,7 @@ export async function loadEmailSuppressionHits(
 export async function checkEmailSuppressionDirect(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   rawEmail: string,
-): Promise<{ id: string; scope: 'all' | 'marketing'; reason: HygieneEmailSuppressionReason; suppressedAt: string } | null> {
+): Promise<{ id: string; scope: 'all' | 'marketing' | 'followup'; reason: HygieneEmailSuppressionReason; suppressedAt: string } | null> {
   const normalized = rawEmail.trim().toLowerCase();
   if (!normalized) return null;
   const { rows } = await sql<{
@@ -262,6 +262,8 @@ export async function checkEmailSuppressionDirect(
     FROM ludy_kernel.mail_suppression ms
     WHERE ms.org_id = ${ctx.orgId}::uuid
       AND ms.lifted_at IS NULL
+      -- A follow-up email stop (scope followup, #12178) is no bar to a quote.
+      AND ms.scope <> 'followup'
       AND ms.to_hash = ludy_kernel.mail_address_hash(${normalized})
     ORDER BY CASE WHEN ms.scope = 'all' THEN 0 ELSE 1 END ASC,
              coalesce(ms.last_blocked_at, ms.last_unsubscribed_at, ms.created_at) DESC,

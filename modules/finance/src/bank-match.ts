@@ -49,7 +49,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
+import { Decimal, evaluateBankMatchConfidence, money, type DecimalValue } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
 import { booksOn, regimeOf } from './books.ts';
 import { accountFor, isInternationalRegime } from './domain/account-map.ts';
@@ -59,21 +59,29 @@ import { learnedParties, learnedPartiesBatch } from './bank-rules.ts';
 import { remindedParties, remindedPartiesBatch } from './reminder-memo.ts';
 import {
   INTERNAL_TRANSFER_MAX_DAYS,
+  MAX_CANDIDATES,
   daysBetweenIsoDates,
   detectCashBankTransfer,
   detectInternalTransferPairs,
   matchLine,
   numbersIn,
   prepareMatchParties,
+  type LineMatch,
   type MatchCandidate,
   type OpenInvoices,
 } from './domain/bank-match.ts';
+import {
+  matchOpenBankingLine,
+  toOpenBankingMatchHint,
+  type OpenBankingIntentCandidate,
+  type OpenBankingMatchResult,
+} from './domain/open-banking-match.ts';
 import { hasLdyInvoiceTag, matchesInvoiceTransferTag } from './domain/vietqr-collection.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { loadOpenForeignInvoices } from './fx-settlement.ts';
 import { payoutVouchersOfLines } from './marketplace-payout-line.ts';
-import { openBankLine } from './bank-open-line.ts';
+import { notFeedRemovedBankLine, openBankLine } from './bank-open-line.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { payrollPaymentMention } from './domain/bank-payroll.ts';
 import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
@@ -127,10 +135,11 @@ export interface StoredBankLine {
 export async function findBankLines(ctx: QueryContext, ids: readonly string[]): Promise<StoredBankLine[]> {
   if (ids.length === 0) return [];
   const rows = await ctx.trx
-    .selectFrom('ludy_finance.bank_line')
-    .select(['id', 'bank_account', 'value_date', 'description', 'amount', 'running_balance', 'bank_ref', 'counterparty_account', 'ambiguous', 'import_id', 'legal_entity_id'])
-    .where('org_id', '=', ctx.orgId)
-    .where('id', 'in', ids)
+    .selectFrom('ludy_finance.bank_line as l')
+    .select(['l.id', 'l.bank_account', 'l.value_date', 'l.description', 'l.amount', 'l.running_balance', 'l.bank_ref', 'l.counterparty_account', 'l.ambiguous', 'l.import_id', 'l.legal_entity_id'])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.id', 'in', ids)
+    .where(notFeedRemovedBankLine('l'))
     .execute();
   return rows.map((row) => ({
     id: row.id,
@@ -423,6 +432,65 @@ async function openInvoicesOf(ctx: QueryContext, line: StoredBankLine, inflow: b
   return { invoices: rows.slice(0, OPEN_INVOICE_ROWS).map((r) => ({ partyId: r.party_id, series: r.invoice_series, number: r.invoice_number, total: r.total })), complete };
 }
 
+function mapOpenBankingRuleToReason(rule: NonNullable<OpenBankingMatchResult['suggested']>['rule']): BankMatchReason {
+  if (rule === 'tingee_va_intent') return 'reminder';
+  if (rule === 'invoice_ref_exact') return 'invoice';
+  return 'name';
+}
+
+function mergeOpenBankingMatch(
+  baseMatch: LineMatch,
+  openBanking: OpenBankingMatchResult,
+  amountStr: string,
+  bookCurrency: string,
+  ambiguous: boolean,
+): LineMatch & { openBankingHint?: ReturnType<typeof toOpenBankingMatchHint> | undefined } {
+  const ob = openBanking.suggested;
+  if (!ob) return baseMatch;
+  const openBankingHint = toOpenBankingMatchHint(ob);
+  const mappedReason = mapOpenBankingRuleToReason(ob.rule);
+  const baseIsStrong = baseMatch.suggested !== null && STRONG_REASONS.includes(baseMatch.suggested.reason);
+  const hasCompetingStrong = baseMatch.candidates.some(
+    (c) => c.partyId !== ob.partyId && STRONG_REASONS.includes(c.reason),
+  );
+  const hasCompetingReminder = baseMatch.candidates.some(
+    (c) => c.partyId !== ob.partyId && c.reason === 'reminder',
+  );
+  const shouldUpgrade =
+    (baseMatch.suggested === null && !hasCompetingStrong) ||
+    (ob.rule === 'tingee_va_intent' && baseMatch.suggested?.reason !== 'reminder' && !hasCompetingReminder) ||
+    (ob.rule === 'invoice_ref_exact' && !baseIsStrong && !hasCompetingStrong);
+
+  if (!shouldUpgrade) {
+    return baseMatch.suggested?.partyId === ob.partyId ? { ...baseMatch, openBankingHint } : baseMatch;
+  }
+
+  const obCandidate: MatchCandidate = {
+    partyId: ob.partyId,
+    reason: mappedReason,
+    ...(ob.invoice ? { invoice: { series: ob.invoice.series, number: ob.invoice.number } } : {}),
+  };
+  const candidates: MatchCandidate[] = [
+    obCandidate,
+    ...baseMatch.candidates.filter((c) => c.partyId !== obCandidate.partyId),
+  ].slice(0, MAX_CANDIDATES);
+  const confidence = evaluateBankMatchConfidence({
+    reason: obCandidate.reason,
+    candidateCount: candidates.length,
+    amount: amountStr,
+    bookCurrency,
+    isAmbiguous: ambiguous || hasCompetingStrong,
+  });
+  return {
+    suggested: obCandidate,
+    candidates,
+    confidenceTier: confidence.tier,
+    confidenceScore: confidence.score,
+    confidenceReasons: confidence.reasons,
+    openBankingHint,
+  };
+}
+
 // The same, with the invoices of the line's exact amount the matcher read (party, series, number), for the grouping of
 // open lines (finance.bank.match_groups): a clean line needs one of them for its party.
 export async function lineMatchFor(
@@ -431,8 +499,9 @@ export async function lineMatchFor(
   state: BankLineState,
   parties: readonly PartyRow[],
   withBalances = true,
+  bookCurrency?: string,
 ): Promise<{ made: BankLineVoucher; invoices: Array<{ partyId: string; series: string; number: string; currency: string }>; truncated: boolean }> {
-  const bookCurrency = await orgBookCurrency(ctx);
+  const resolvedBookCurrency = bookCurrency ?? (await orgBookCurrency(ctx));
   const amount = new Decimal(line.amount).abs();
   const type = bankVoucherType(line.amount);
   const inflow = type === 'bank_credit';
@@ -442,7 +511,7 @@ export async function lineMatchFor(
   const invoices = await ctx.trx
     .selectFrom('ludy_finance.purchase_document as d')
     .leftJoin('ludy_finance.purchase_document_void as x', (join) => join.onRef('x.org_id', '=', 'd.org_id').onRef('x.document_id', '=', 'd.id'))
-    .select(['d.party_id', 'd.invoice_series', 'd.invoice_number', 'd.currency', 'd.total'])
+    .select(['d.party_id', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date', 'd.currency', 'd.total'])
     .where('d.org_id', '=', ctx.orgId)
     .where('d.legal_entity_id', '=', line.legalEntityId)
     .where('d.direction', '=', inflow ? 'sale' : 'purchase')
@@ -459,7 +528,7 @@ export async function lineMatchFor(
     const ldyCandidates = await ctx.trx
       .selectFrom('ludy_finance.purchase_document as d')
       .leftJoin('ludy_finance.purchase_document_void as x', (join) => join.onRef('x.org_id', '=', 'd.org_id').onRef('x.document_id', '=', 'd.id'))
-      .select(['d.party_id', 'd.invoice_series', 'd.invoice_number', 'd.currency', 'd.total'])
+      .select(['d.party_id', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date', 'd.currency', 'd.total'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.legal_entity_id', '=', line.legalEntityId)
       .where('d.direction', '=', 'sale')
@@ -478,6 +547,20 @@ export async function lineMatchFor(
       matchedInvoices.push(candidate);
     }
   }
+  const intentRows = inflow
+    ? await ctx.trx
+        .selectFrom('ludy_finance.payment_collection_intent')
+        .select(['id', 'party_id', 'provider', 'amount', 'currency', 'virtual_account_number', 'provider_intent_id', 'description', 'reference_kind', 'reference_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', line.legalEntityId)
+        .where('party_id', 'is not', null)
+        .where('status', 'in', ['pending', 'paid'])
+        .where(sql<boolean>`pg_catalog.upper(currency) = ${resolvedBookCurrency}`)
+        .where('amount', '=', amount.toFixed())
+        .orderBy('created_at', 'desc')
+        .limit(CANDIDATE_ROWS)
+        .execute()
+    : [];
   const books = await booksOn(ctx, line.legalEntityId, line.date);
   const regime = regimeOf(books);
   const controlPrefix = isInternationalRegime(regime)
@@ -508,16 +591,50 @@ export async function lineMatchFor(
   const learnedHits = await learnedParties(ctx, line);
   // The payment reminders whose transfer note the line writes (#6709): a customer pays, so only money in, and read only when the text holds a code of that shape.
   const remindedHits = inflow ? await remindedParties(ctx, line) : [];
-  const match = matchLine(
+  const partyList = parties.map((p) => ({ id: p.id, name: p.name, taxCode: p.tax_code }));
+  const baseMatch = matchLine(
     { description: line.description, amount: line.amount, ambiguous: line.ambiguous },
-    parties.map((p) => ({ id: p.id, name: p.name, taxCode: p.tax_code })),
+    partyList,
     matchedInvoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, total: i.total })),
     balances.flatMap((b) => (b.party_id ? [{ partyId: b.party_id, balance: b.balance }] : [])),
     learnedHits.text,
     learnedHits.account,
     open,
     remindedHits,
+    resolvedBookCurrency,
   );
+  const openBanking = matchOpenBankingLine({
+    line: {
+      date: line.date,
+      description: line.description,
+      amount: line.amount,
+      currency: resolvedBookCurrency,
+      reference: line.reference,
+      counterpartyAccount: line.counterpartyAccount,
+    },
+    parties: partyList,
+    invoices: matchedInvoices.map((i) => ({
+      partyId: i.party_id,
+      series: i.invoice_series,
+      number: i.invoice_number,
+      date: i.invoice_date,
+      total: i.total,
+      currency: i.currency,
+    })),
+    intents: intentRows.map((r): OpenBankingIntentCandidate => ({
+      id: r.id,
+      partyId: r.party_id,
+      provider: r.provider,
+      amount: r.amount,
+      currency: r.currency,
+      virtualAccountNumber: r.virtual_account_number,
+      providerIntentId: r.provider_intent_id,
+      description: r.description,
+      referenceKind: r.reference_kind,
+      referenceId: r.reference_id,
+    })),
+  });
+  const match = mergeOpenBankingMatch(baseMatch, openBanking, amount.toFixed(), resolvedBookCurrency, line.ambiguous);
   const byId = new Map(parties.map((p) => [p.id, p]));
   const view = (c: MatchCandidate): BankLineCandidate[] => {
     const party = byId.get(c.partyId);
@@ -525,7 +642,7 @@ export async function lineMatchFor(
     return [{ party: { id: party.id, name: party.name, taxCode: party.tax_code }, reason: c.reason, ...(c.invoice ? { invoice: c.invoice } : {}) }];
   };
   const description = line.description.replace(/\s+/g, ' ').trim().slice(0, DESCRIPTION_MAX).trim();
-  const formattedVoucherAmount = bookVoucherAmount(amount, bookCurrency);
+  const formattedVoucherAmount = bookVoucherAmount(amount, resolvedBookCurrency);
   const made: BankLineVoucher = {
     bankAccount: line.bankAccount,
     line: bankLineView(line, state),
@@ -546,6 +663,7 @@ export async function lineMatchFor(
     confidenceTier: match.confidenceTier,
     confidenceScore: match.confidenceScore,
     confidenceReasons: match.confidenceReasons,
+    ...(match.openBankingHint ? { openBankingHint: match.openBankingHint } : {}),
   };
   // The invoice read stops at CANDIDATE_ROWS: at that size a party's second invoice of the amount may lie past the cut, so a caller that
   // counts a party's invoices must not trust the count.
@@ -569,10 +687,11 @@ export async function lineMatchesFor(
   ctx: QueryContext,
   lines: readonly StoredBankLine[],
   parties: readonly PartyRow[],
+  bookCurrency?: string,
 ): Promise<Map<string, LineMatchResult>> {
   const results = new Map<string, LineMatchResult>();
   if (lines.length === 0) return results;
-  const bookCurrency = await orgBookCurrency(ctx);
+  const resolvedBookCurrency = bookCurrency ?? (await orgBookCurrency(ctx));
 
   const preparedParties = prepareMatchParties(parties.map((p) => ({ id: p.id, name: p.name, taxCode: p.tax_code })));
   const partyById = new Map(parties.map((p) => [p.id, p]));
@@ -677,10 +796,46 @@ export async function lineMatchesFor(
             .execute()
         : [];
 
+    const intentsByAmount = new Map<string, OpenBankingIntentCandidate[]>();
+    if (saleAmounts.size > 0) {
+      const saleAmountList = [...saleAmounts];
+      const intentRows = await ctx.trx
+        .selectFrom('ludy_finance.payment_collection_intent')
+        .select(['id', 'party_id', 'provider', 'amount', 'currency', 'virtual_account_number', 'provider_intent_id', 'description', 'reference_kind', 'reference_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('party_id', 'is not', null)
+        .where('status', 'in', ['pending', 'paid'])
+        .where(sql<boolean>`pg_catalog.upper(currency) = ${resolvedBookCurrency}`)
+        .where(sql<boolean>`amount = ANY(${saleAmountList}::numeric[])`)
+        .orderBy('created_at', 'desc')
+        .limit(BANK_BATCH_INVOICE_ROWS)
+        .execute();
+      for (const r of intentRows) {
+        const key = new Decimal(r.amount).toFixed();
+        const item: OpenBankingIntentCandidate = {
+          id: r.id,
+          partyId: r.party_id,
+          provider: r.provider,
+          amount: r.amount,
+          currency: r.currency,
+          virtualAccountNumber: r.virtual_account_number,
+          providerIntentId: r.provider_intent_id,
+          description: r.description,
+          referenceKind: r.reference_kind,
+          referenceId: r.reference_id,
+        };
+        const list = intentsByAmount.get(key);
+        if (list) list.push(item);
+        else intentsByAmount.set(key, [item]);
+      }
+    }
+
     const learnedByLine = await learnedPartiesBatch(ctx, legalEntityId, entityLines);
     const remindedByLine = await remindedPartiesBatch(ctx, legalEntityId, inflowLines);
     const maxLineDate = entityLines.reduce((max, l) => (l.date > max ? l.date : max), entityLines[0]!.date);
     const entityRegime = regimeOf(await booksOn(ctx, legalEntityId, maxLineDate));
+    const partyList = parties.map((p) => ({ id: p.id, name: p.name, taxCode: p.tax_code }));
 
     for (const line of entityLines) {
       const amount = new Decimal(line.amount).abs();
@@ -707,7 +862,7 @@ export async function lineMatchesFor(
 
       const learnedHits = learnedByLine.get(line.id) ?? { text: [], account: [] };
       const remindedHits = inflow ? (remindedByLine.get(line.id) ?? []) : [];
-      const match = matchLine(
+      const baseMatch = matchLine(
         { description: line.description, amount: line.amount, ambiguous: line.ambiguous },
         preparedParties,
         matchedInvoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, total: i.total })),
@@ -716,9 +871,31 @@ export async function lineMatchesFor(
         learnedHits.account,
         undefined,
         remindedHits,
+        resolvedBookCurrency,
       );
+      const openBanking = matchOpenBankingLine({
+        line: {
+          date: line.date,
+          description: line.description,
+          amount: line.amount,
+          currency: resolvedBookCurrency,
+          reference: line.reference,
+          counterpartyAccount: line.counterpartyAccount,
+        },
+        parties: partyList,
+        invoices: matchedInvoices.map((i) => ({
+          partyId: i.party_id,
+          series: i.invoice_series,
+          number: i.invoice_number,
+          date: i.invoice_date,
+          total: i.total,
+          currency: i.currency,
+        })),
+        intents: inflow ? (intentsByAmount.get(amountStr) ?? []) : [],
+      });
+      const match = mergeOpenBankingMatch(baseMatch, openBanking, amountStr, resolvedBookCurrency, line.ambiguous);
       const description = line.description.replace(/\s+/g, ' ').trim().slice(0, DESCRIPTION_MAX).trim();
-      const formattedVoucherAmount = bookVoucherAmount(amount, bookCurrency);
+      const formattedVoucherAmount = bookVoucherAmount(amount, resolvedBookCurrency);
       const made: BankLineVoucher = {
         bankAccount: line.bankAccount,
         line: bankLineView(line, { status: 'open' }),
@@ -737,6 +914,7 @@ export async function lineMatchesFor(
         confidenceTier: match.confidenceTier,
         confidenceScore: match.confidenceScore,
         confidenceReasons: match.confidenceReasons,
+        ...(match.openBankingHint ? { openBankingHint: match.openBankingHint } : {}),
       };
       results.set(line.id, {
         made,
@@ -1242,15 +1420,16 @@ export async function internalTransferMatchesForLines(
     const amountList = [...counterAmounts];
 
     const rawCandidates = await ctx.trx
-      .selectFrom('ludy_finance.bank_line')
-      .select(['id', 'bank_account', 'value_date', 'description', 'amount', 'running_balance', 'bank_ref', 'counterparty_account', 'ambiguous', 'import_id', 'legal_entity_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('value_date', '>=', windowFrom)
-      .where('value_date', '<=', windowTo)
-      .where(sql<boolean>`amount = ANY(${amountList}::numeric[])`)
-      .orderBy('value_date')
-      .orderBy('id')
+      .selectFrom('ludy_finance.bank_line as l')
+      .select(['l.id', 'l.bank_account', 'l.value_date', 'l.description', 'l.amount', 'l.running_balance', 'l.bank_ref', 'l.counterparty_account', 'l.ambiguous', 'l.import_id', 'l.legal_entity_id'])
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.legal_entity_id', '=', legalEntityId)
+      .where('l.value_date', '>=', windowFrom)
+      .where('l.value_date', '<=', windowTo)
+      .where(notFeedRemovedBankLine('l'))
+      .where(sql<boolean>`l.amount = ANY(${amountList}::numeric[])`)
+      .orderBy('l.value_date')
+      .orderBy('l.id')
       .limit(INTERNAL_TRANSFER_CANDIDATE_ROWS)
       .execute();
 
@@ -1271,10 +1450,20 @@ export async function internalTransferMatchesForLines(
         legalEntityId: row.legal_entity_id,
       }));
 
-    const neededCodes = new Set<string>(['1111', '111']);
+    const entityRegime = regimeOf(await booksOn(ctx, legalEntityId, maxDate));
+    const intlCashCode = isInternationalRegime(entityRegime) ? accountFor(entityRegime, 'cash_on_hand') : null;
+    const neededCodes = new Set<string>(intlCashCode ? [intlCashCode] : ['1111', '111']);
     for (const c of openCandidates) neededCodes.add(c.bankAccount);
     const chart = await chartAccounts(ctx, [...neededCodes], { legalEntityId, date: maxDate });
-    const cashAcc = chart.get('1111')?.active ? chart.get('1111') : chart.get('111')?.active ? chart.get('111') : undefined;
+    const cashAcc = intlCashCode
+      ? chart.get(intlCashCode)?.active
+        ? chart.get(intlCashCode)
+        : undefined
+      : chart.get('1111')?.active
+        ? chart.get('1111')
+        : chart.get('111')?.active
+          ? chart.get('111')
+          : undefined;
 
     for (const line of wholeLines) {
       const pairs: BankInternalTransferCandidate[] = detectInternalTransferPairs(line, openCandidates).map((p) => ({

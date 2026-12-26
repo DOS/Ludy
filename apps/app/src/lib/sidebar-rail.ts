@@ -11,6 +11,14 @@ export { isVyWorkspacePath };
 
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'ludy-sidebar-collapsed';
 
+/**
+ * Unified desktop sub-sidebar width (224px / Tailwind `w-56`) shared by the shell secondary
+ * sidebar (Teamwork, Settings, Finance, CRM, Marketing, HR, eSign) and Messenger's channel
+ * sidebar so switching apps produces zero horizontal layout jump (#11740, #12674).
+ */
+export const DESKTOP_SUB_SIDEBAR_WIDTH_CLASS = 'w-56';
+export const DESKTOP_SUB_SIDEBAR_LG_WIDTH_CLASS = 'lg:w-56';
+
 const listeners = new Set<() => void>();
 let memoryCollapsed = false;
 let storageWriteFailed = false;
@@ -64,6 +72,21 @@ export function setSidebarCollapsed(next: boolean | ((prev: boolean) => boolean)
   notify();
 }
 
+export function resetSidebarCollapsed(): void {
+  const prev = memoryCollapsed;
+  memoryCollapsed = false;
+  storageWriteFailed = false;
+  const store = localStorageOrNull();
+  if (store) {
+    try {
+      store.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY);
+    } catch {
+      // Ignore blocked storage during logout/user-switch cleanup.
+    }
+  }
+  if (prev !== false) notify();
+}
+
 function attachStorageSync(): void {
   if (stopStorageListener || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
   memoryCollapsed = readSidebarCollapsed();
@@ -101,9 +124,17 @@ export function useSidebarCollapsed(): readonly [boolean, (next: boolean | ((pre
 
 const RAIL_ONLY_SCREENS = new Set(['messenger', 'vy']);
 
+/** Whether the current route is the Customer Inbox (`/$slug/social/inbox`), which renders its own Col 1 facet rail. */
+export function isSocialInboxPath(pathname: string): boolean {
+  const parsed = parseOrgPathname(pathname);
+  if (!parsed) return false;
+  return parsed.screen === 'social/inbox' || parsed.screen.startsWith('social/inbox/');
+}
+
 /** Whether the current route owns a secondary sidebar menu (an installed App with sub-navigation, or Settings). */
-export function hasSecondaryNav(app: AppId | null, apps: readonly InstalledApp[], pathname: string): boolean {
+export function hasSecondaryNav(app: AppId | null, apps: readonly InstalledApp[], pathname: string, inboxSplitUp = true): boolean {
   if (app === 'messenger' || isVyWorkspacePath(pathname)) return false;
+  if (inboxSplitUp && isSocialInboxPath(pathname)) return false;
   const firstSegment = parseOrgPathname(pathname)?.segments[0]?.toLowerCase();
   if (firstSegment && RAIL_ONLY_SCREENS.has(firstSegment)) return false;
   return (app !== null && apps.some((a) => a.id === app)) || isSettingsPath(pathname);

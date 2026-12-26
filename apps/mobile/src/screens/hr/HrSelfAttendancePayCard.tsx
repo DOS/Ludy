@@ -10,8 +10,16 @@ import { Text, View } from 'react-native';
 import { clientFor, session, t } from '../../runtime.ts';
 import { Badge, Banner, Body, SecondaryButton } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
-import { formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
+import { formatDateShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import {
+  DEFAULT_HR_CURRENCY,
+  DEFAULT_HR_LOCALIZATION_PACK,
+  formatHrMoney,
+  isGlobalHrPack,
+  resolveHrCurrency,
+  type HrLocalizationPack,
+} from './currency.ts';
 import { canAccessHrSelfService, formatDecimalString } from './model.ts';
 import {
   loadHrSelfAttendancePay,
@@ -33,6 +41,8 @@ export interface HrSelfAttendancePayCardProps {
   role: OrgRole;
   employeeLinked: boolean;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   month: string;
   isActive: boolean;
   isReadOnly: boolean;
@@ -50,12 +60,16 @@ export function HrSelfAttendancePayCard(props: HrSelfAttendancePayCardProps) {
     role,
     employeeLinked,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     month,
     isActive,
     isReadOnly,
     refreshSignal = 0,
     onScopeRevoked,
   } = props;
+  const currency = resolveHrCurrency(baseCurrency);
+  const isGlobalMode = isGlobalHrPack(localizationPack);
   const palette = usePalette();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
   const [showAllAllowances, setShowAllAllowances] = useState(false);
@@ -170,8 +184,9 @@ export function HrSelfAttendancePayCard(props: HrSelfAttendancePayCardProps) {
     : allowances.slice(0, DEFAULT_VISIBLE_ALLOWANCES);
   const hasMoreAllowances = allowances.length > DEFAULT_VISIBLE_ALLOWANCES;
   const showMealCap =
-    isPositiveDecimalString(data.perWorkedDayTotals.mealAccruedAmount) ||
-    data.perWorkedDayTotals.mealCapExceeded;
+    !isGlobalMode &&
+    (isPositiveDecimalString(data.perWorkedDayTotals.mealAccruedAmount) ||
+      data.perWorkedDayTotals.mealCapExceeded);
 
   const bonusTone = bonus ? resolveSelfAttendanceBonusTone(bonus) : 'info';
   const unpaidExceeded = bonus
@@ -227,7 +242,7 @@ export function HrSelfAttendancePayCard(props: HrSelfAttendancePayCardProps) {
           <View style={styles.row}>
             <Text style={[styles.meta, { color: palette.muted }]}>
               {t('hr.selfAttendancePay.bonus.amountLabel', {
-                amount: formatMoney(bonus.bonusAmount, 'VND', locale),
+                amount: formatHrMoney(bonus.bonusAmount, currency, locale),
               })}
             </Text>
             <Text
@@ -241,10 +256,10 @@ export function HrSelfAttendancePayCard(props: HrSelfAttendancePayCardProps) {
             >
               {bonus.qualified
                 ? t('hr.selfAttendancePay.bonus.awardedLabel', {
-                    amount: formatMoney(bonus.awardedAmount, 'VND', locale),
+                    amount: formatHrMoney(bonus.awardedAmount, currency, locale),
                   })
                 : t('hr.selfAttendancePay.bonus.forfeitedLabel', {
-                    amount: formatMoney(bonus.forfeitedAmount, 'VND', locale),
+                    amount: formatHrMoney(bonus.forfeitedAmount, currency, locale),
                   })}
             </Text>
           </View>
@@ -371,16 +386,18 @@ export function HrSelfAttendancePayCard(props: HrSelfAttendancePayCardProps) {
               {t('hr.selfAttendancePay.perDay.heading')}
             </Text>
             <Text style={[styles.amount, { color: palette.text }]}>
-              {formatMoney(data.perWorkedDayTotals.accruedTotal, 'VND', locale)}
+              {formatHrMoney(data.perWorkedDayTotals.accruedTotal, currency, locale)}
             </Text>
           </View>
 
-          <Text style={[styles.meta, { color: palette.muted }]}>
-            {t('hr.selfAttendancePay.perDay.taxSplit', {
-              exempt: formatMoney(data.perWorkedDayTotals.taxExemptTotal, 'VND', locale),
-              taxable: formatMoney(data.perWorkedDayTotals.taxableTotal, 'VND', locale),
-            })}
-          </Text>
+          {!isGlobalMode ? (
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('hr.selfAttendancePay.perDay.taxSplit', {
+                exempt: formatHrMoney(data.perWorkedDayTotals.taxExemptTotal, currency, locale),
+                taxable: formatHrMoney(data.perWorkedDayTotals.taxableTotal, currency, locale),
+              })}
+            </Text>
+          ) : null}
 
           {showMealCap ? (
             <View
@@ -405,15 +422,19 @@ export function HrSelfAttendancePayCard(props: HrSelfAttendancePayCardProps) {
               </View>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.selfAttendancePay.perDay.mealCapProgress', {
-                  used: formatMoney(data.perWorkedDayTotals.mealTaxExemptUsed, 'VND', locale),
-                  limit: formatMoney(data.perWorkedDayTotals.mealCapMonthlyLimit, 'VND', locale),
-                  remaining: formatMoney(data.perWorkedDayTotals.mealCapRemaining, 'VND', locale),
+                  used: formatHrMoney(data.perWorkedDayTotals.mealTaxExemptUsed, currency, locale),
+                  limit: formatHrMoney(data.perWorkedDayTotals.mealCapMonthlyLimit, currency, locale),
+                  remaining: formatHrMoney(data.perWorkedDayTotals.mealCapRemaining, currency, locale),
                 })}
               </Text>
               {data.perWorkedDayTotals.mealCapExceeded ? (
                 <Text style={[styles.meta, { color: palette.warning }]}>
                   {t('hr.selfAttendancePay.perDay.mealCapExceeded', {
-                    limit: formatMoney(data.perWorkedDayTotals.mealCapMonthlyLimit, 'VND', locale),
+                    limit: formatHrMoney(
+                      data.perWorkedDayTotals.mealCapMonthlyLimit,
+                      currency,
+                      locale,
+                    ),
                   })}
                 </Text>
               ) : null}
@@ -434,19 +455,19 @@ export function HrSelfAttendancePayCard(props: HrSelfAttendancePayCardProps) {
                     {item.label}
                   </Text>
                   <Text style={[styles.meta, { color: palette.text, fontWeight: '700' }]}>
-                    {formatMoney(item.accruedAmount, 'VND', locale)}
+                    {formatHrMoney(item.accruedAmount, currency, locale)}
                   </Text>
                 </View>
 
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {item.capped && item.prorateCapDays
                     ? t('hr.selfAttendancePay.perDay.itemMetaCapped', {
-                        rate: formatMoney(item.dailyRate, 'VND', locale),
+                        rate: formatHrMoney(item.dailyRate, currency, locale),
                         days: formatDecimalString(item.effectiveDays, locale) || '0',
                         cap: formatDecimalString(item.prorateCapDays, locale) || '0',
                       })
                     : t('hr.selfAttendancePay.perDay.itemMeta', {
-                        rate: formatMoney(item.dailyRate, 'VND', locale),
+                        rate: formatHrMoney(item.dailyRate, currency, locale),
                         days: formatDecimalString(item.effectiveDays, locale) || '0',
                       })}
                 </Text>
@@ -465,11 +486,11 @@ export function HrSelfAttendancePayCard(props: HrSelfAttendancePayCardProps) {
                   </View>
                 ) : null}
 
-                {isPositiveDecimalString(item.taxableAmount) ? (
+                {!isGlobalMode && isPositiveDecimalString(item.taxableAmount) ? (
                   <Text style={[styles.meta, { color: palette.muted }]}>
                     {t('hr.selfAttendancePay.perDay.itemTaxSplit', {
-                      exempt: formatMoney(item.taxExemptAmount, 'VND', locale),
-                      taxable: formatMoney(item.taxableAmount, 'VND', locale),
+                      exempt: formatHrMoney(item.taxExemptAmount, currency, locale),
+                      taxable: formatHrMoney(item.taxableAmount, currency, locale),
                     })}
                   </Text>
                 ) : null}

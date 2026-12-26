@@ -20,6 +20,8 @@ import {
   zRecurringSalesInvoiceCreateInput,
   zRecurringSalesInvoiceDeleteInput,
   zRecurringSalesInvoiceDetail,
+  zRecurringSalesInvoiceGenerateForMonthInput,
+  zRecurringSalesInvoiceGenerateForMonthResult,
   zRecurringSalesInvoiceGetInput,
   zRecurringSalesInvoiceList,
   zRecurringSalesInvoiceListInput,
@@ -35,6 +37,11 @@ import {
   type RecurringSalesInvoiceCreateInput,
   type RecurringSalesInvoiceDeleteInput,
   type RecurringSalesInvoiceDetail,
+  type RecurringSalesInvoiceGenerateForMonthCreatedItem,
+  type RecurringSalesInvoiceGenerateForMonthFailedItem,
+  type RecurringSalesInvoiceGenerateForMonthInput,
+  type RecurringSalesInvoiceGenerateForMonthResult,
+  type RecurringSalesInvoiceGenerateForMonthSkippedItem,
   type RecurringSalesInvoiceGetInput,
   type RecurringSalesInvoiceList,
   type RecurringSalesInvoiceListInput,
@@ -52,12 +59,17 @@ import { orgBookCurrency } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
 import {
   addCalendarDays,
+  addMonthsClamped,
   advanceRunDate,
   billingPeriodForDate,
   billingPeriodMatchesCadence,
+  cadenceMonths,
+  clampDate,
   computeRecurringSalesLines,
-  firstRunDate,
+  nextRunOnOrAfter,
+  parseLocalDate,
   parseStoredRecurringSalesLines,
+  runWindowsOverlap,
 } from './domain/recurring-sales.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
@@ -130,6 +142,7 @@ interface ScheduleRow {
   buyer_email: string | null;
   lines: unknown;
   note: string | null;
+  attach_payment_link: boolean;
   created_by: string | null;
   created_at: Date;
   updated_at: Date;
@@ -145,6 +158,7 @@ interface RunRow {
   status: RecurringSalesInvoiceRunStatus;
   einvoice_draft_id: string | null;
   einvoice_draft_state?: string | null;
+  payment_collection_intent_id?: string | null;
   error_code: string | null;
   created_at: Date;
 }
@@ -195,6 +209,7 @@ function toScheduleDto(row: ScheduleRow): RecurringSalesInvoice {
     vatAmount: plain(computed.vatAmount),
     total: plain(computed.total),
     note: row.note,
+    attachPaymentLink: Boolean(row.attach_payment_link),
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
   });
@@ -211,6 +226,7 @@ function toRunDto(row: RunRow): RecurringSalesInvoiceRun {
     status: row.status,
     einvoiceDraftId: row.einvoice_draft_id,
     einvoiceDraftState: row.einvoice_draft_state ?? null,
+    paymentCollectionIntentId: row.payment_collection_intent_id ?? null,
     errorCode: row.error_code,
     createdAt: new Date(row.created_at).toISOString(),
   };
@@ -324,6 +340,7 @@ export const financeRecurringSalesInvoiceGetQuery = defineQuery({
         r.status,
         r.einvoice_draft_id,
         d.state AS einvoice_draft_state,
+        r.payment_collection_intent_id,
         r.error_code,
         r.created_at
       FROM ludy_finance.recurring_sales_invoice_run r
@@ -463,8 +480,7 @@ export const financeRecurringSalesInvoiceCreateCommand = defineCommand({
     }
 
     const today = await databaseToday(ctx.trx);
-    const effectiveStart = input.startDate >= today ? input.startDate : today;
-    const nextRunOn = firstRunDate(effectiveStart, input.dayOfMonth, input.cadence, endDate);
+    const nextRunOn = nextRunOnOrAfter(input.startDate, input.dayOfMonth, input.cadence, today, endDate);
     const status: RecurringSalesInvoiceStatus = nextRunOn === null ? 'ended' : 'active';
 
     const inserted = (await ctx.trx
@@ -485,6 +501,7 @@ export const financeRecurringSalesInvoiceCreateCommand = defineCommand({
         ...buyer,
         lines: JSON.stringify(normalized),
         note: blank(input.note),
+        attach_payment_link: input.attachPaymentLink ?? false,
         created_by: ctx.actor.userId,
       })
       .returningAll()
@@ -503,6 +520,7 @@ export const financeRecurringSalesInvoiceCreateCommand = defineCommand({
       seriesId: inserted.series_id,
       buyerKind: inserted.buyer_kind,
       buyerPartyId: inserted.buyer_party_id,
+      attachPaymentLink: inserted.attach_payment_link,
       lineCount: normalized.length,
       total: plain(computed.total),
     });
@@ -557,13 +575,36 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
     if (scheduleChanged && before.status !== 'ended') {
       const today = await databaseToday(ctx.trx);
       const floor = input.startDate >= today ? input.startDate : today;
-      if (before.next_run_on !== null && before.next_run_on >= floor) {
-        // Re-anchor inside the same billing month as before.next_run_on without skipping or rewinding before floor.
-        const monthStart = `${before.next_run_on.slice(0, 7)}-01`;
-        const anchorStart = monthStart >= floor ? monthStart : floor;
-        nextRunOn = firstRunDate(anchorStart, input.dayOfMonth, input.cadence, endDate);
-      } else {
-        nextRunOn = firstRunDate(floor, input.dayOfMonth, input.cadence, endDate);
+      const cadenceOrStartChanged = before.cadence !== input.cadence || before.start_date !== input.startDate;
+      let anchorFloor = floor;
+      if (!cadenceOrStartChanged && before.next_run_on !== null && before.next_run_on >= floor) {
+        const nextMonthStart = `${before.next_run_on.slice(0, 7)}-01`;
+        anchorFloor = nextMonthStart >= input.startDate ? nextMonthStart : input.startDate;
+      } else if (
+        cadenceOrStartChanged &&
+        before.last_run_on !== null &&
+        (before.next_run_on === null || before.last_run_on < before.next_run_on)
+      ) {
+        const last = parseLocalDate(before.last_run_on);
+        const afterLastPeriod = addMonthsClamped(last.year, last.month, cadenceMonths(before.cadence), 1);
+        if (afterLastPeriod > anchorFloor) anchorFloor = afterLastPeriod;
+      }
+      nextRunOn = nextRunOnOrAfter(input.startDate, input.dayOfMonth, input.cadence, anchorFloor, endDate);
+      if (cadenceOrStartChanged && nextRunOn !== null) {
+        const generatedRuns = await ctx.trx
+          .selectFrom('ludy_finance.recurring_sales_invoice_run')
+          .select(['billing_period', 'run_date'])
+          .where('org_id', '=', ctx.orgId)
+          .where('schedule_id', '=', before.id)
+          .where('status', '=', 'generated')
+          .where('einvoice_draft_id', 'is not', null)
+          .execute();
+        while (
+          nextRunOn !== null &&
+          generatedRuns.some((r) => runWindowsOverlap(r.run_date, r.billing_period, nextRunOn as string, input.cadence))
+        ) {
+          nextRunOn = advanceRunDate(nextRunOn, input.dayOfMonth, input.cadence, endDate);
+        }
       }
       if (nextRunOn === null && before.status === 'active') {
         nextStatus = 'ended';
@@ -585,6 +626,7 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
         ...buyer,
         lines: JSON.stringify(normalized),
         note: blank(input.note),
+        attach_payment_link: input.attachPaymentLink ?? before.attach_payment_link,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -603,6 +645,7 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
       seriesId: updated.series_id,
       buyerKind: updated.buyer_kind,
       buyerPartyId: updated.buyer_party_id,
+      attachPaymentLink: updated.attach_payment_link,
       lineCount: normalized.length,
       total: plain(computed.total),
     });
@@ -635,8 +678,7 @@ export const financeRecurringSalesInvoiceSetStatusCommand = defineCommand({
     if (input.status === 'active') {
       const today = await databaseToday(ctx.trx);
       if (nextRunOn === null || nextRunOn < today) {
-        const effectiveStart = before.start_date >= today ? before.start_date : today;
-        const candidate = firstRunDate(effectiveStart, before.day_of_month, before.cadence, before.end_date);
+        const candidate = nextRunOnOrAfter(before.start_date, before.day_of_month, before.cadence, today, before.end_date);
         if (candidate === null) {
           throw new DomainError(
             'RECURRING_SALES_NO_FUTURE_RUN',
@@ -858,7 +900,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
 
     await lockSchedulePeriod(ctx, schedule.id, billingPeriod);
 
-    const existing = (await ctx.trx
+    const exactRun = (await ctx.trx
       .selectFrom('ludy_finance.recurring_sales_invoice_run')
       .selectAll()
       .where('org_id', '=', ctx.orgId)
@@ -866,7 +908,35 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       .where('billing_period', '=', billingPeriod)
       .executeTakeFirst()) as unknown as RunRow | undefined;
 
-    if (existing && existing.status === 'generated' && existing.einvoice_draft_id !== null) {
+    // Collect exact run plus all cross-cadence overlapping runs (unless exactRun already holds a live draft),
+    // then evaluate in strict precedence: (1) any live draft -> already_generated, (2) any paid/partial intent ->
+    // PERIOD_ALREADY_COLLECTED, (3) cancel all pending orphan intents and clean up dead runs before generating.
+    let overlappingRuns: RunRow[] = [];
+    if (!(exactRun && exactRun.status === 'generated' && exactRun.einvoice_draft_id !== null)) {
+      const priorRuns = (await ctx.trx
+        .selectFrom('ludy_finance.recurring_sales_invoice_run')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('schedule_id', '=', schedule.id)
+        .where('status', '=', 'generated')
+        .where((eb) =>
+          eb.or([eb('einvoice_draft_id', 'is not', null), eb('payment_collection_intent_id', 'is not', null)]),
+        )
+        .orderBy('run_date', 'desc')
+        .orderBy('id', 'desc')
+        .execute()) as unknown as RunRow[];
+      overlappingRuns = priorRuns.filter(
+        (r) =>
+          r.id !== exactRun?.id &&
+          !billingPeriodMatchesCadence(r.billing_period, schedule.cadence) &&
+          runWindowsOverlap(r.run_date, r.billing_period, runDate, schedule.cadence),
+      );
+    }
+
+    const candidateRuns: RunRow[] = [...(exactRun ? [exactRun] : []), ...overlappingRuns];
+    const liveRun = candidateRuns.find((r) => r.status === 'generated' && r.einvoice_draft_id !== null);
+
+    if (liveRun && liveRun.einvoice_draft_id !== null) {
       const { nextRunOn, nextStatus, advanced } = computeNextScheduleState(schedule, billingPeriod);
       if (advanced) {
         await ctx.trx
@@ -880,22 +950,92 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
         .selectFrom('ludy_finance.einvoice_draft')
         .select(['state'])
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.einvoice_draft_id)
+        .where('id', '=', liveRun.einvoice_draft_id)
         .executeTakeFirst();
       return zRecurringSalesInvoiceRunResult.parse({
-        run: toRunDto({ ...existing, einvoice_draft_state: draftRow?.state ?? null }),
+        run: toRunDto({ ...liveRun, einvoice_draft_state: draftRow?.state ?? null }),
         created: false,
-        einvoiceDraftId: existing.einvoice_draft_id,
+        einvoiceDraftId: liveRun.einvoice_draft_id,
+        paymentCollectionIntentId: liveRun.payment_collection_intent_id ?? null,
         nextRunOn,
         scheduleStatus: nextStatus,
       });
     }
 
-    if (existing && (existing.status === 'failed' || existing.einvoice_draft_id === null)) {
+    const deadOrOrphanRuns = candidateRuns.filter((r) => r.status === 'failed' || r.einvoice_draft_id === null);
+    if (deadOrOrphanRuns.length > 0) {
+      const intentIds = [
+        ...new Set(
+          deadOrOrphanRuns
+            .map((r) => r.payment_collection_intent_id)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0),
+        ),
+      ];
+      if (intentIds.length > 0) {
+        const orphanIntents = await ctx.trx
+          .selectFrom('ludy_finance.payment_collection_intent')
+          .select(['id', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', intentIds)
+          .execute();
+        const collectedIntent = orphanIntents.find((pi) => pi.status === 'partial' || pi.status === 'paid');
+        if (collectedIntent) {
+          const collectedRun =
+            deadOrOrphanRuns.find((r) => r.payment_collection_intent_id === collectedIntent.id) ?? deadOrOrphanRuns[0]!;
+          if (triggerKind === 'scheduled') {
+            // Keep the existing run + paid/partial intent link and advance next_run_on so the 07:00 sweep never stalls.
+            const { nextRunOn, nextStatus, advanced } = computeNextScheduleState(schedule, billingPeriod);
+            if (advanced) {
+              await ctx.trx
+                .updateTable('ludy_finance.recurring_sales_invoice')
+                .set({ next_run_on: nextRunOn, status: nextStatus, updated_at: ctx.now })
+                .where('org_id', '=', ctx.orgId)
+                .where('id', '=', schedule.id)
+                .execute();
+            }
+            ctx.audit({
+              scheduleId: schedule.id,
+              runId: collectedRun.id,
+              legalEntityId: schedule.legal_entity_id,
+              billingPeriod,
+              triggerKind,
+              skippedReason: 'PERIOD_ALREADY_COLLECTED',
+              paymentCollectionIntentId: collectedIntent.id,
+              nextRunOn,
+              scheduleStatus: nextStatus,
+            });
+            return zRecurringSalesInvoiceRunResult.parse({
+              run: toRunDto({ ...collectedRun, einvoice_draft_state: null }),
+              created: false,
+              einvoiceDraftId: null,
+              paymentCollectionIntentId: collectedIntent.id,
+              nextRunOn,
+              scheduleStatus: nextStatus,
+            });
+          }
+          throw new DomainError(
+            'PERIOD_ALREADY_COLLECTED',
+            409,
+            'Kỳ hóa đơn này đã ghi nhận thanh toán từ nháp trước đó, không thể tạo lại yêu cầu thu tiền mới',
+          );
+        }
+        for (const pendingIntent of orphanIntents) {
+          if (pendingIntent.status === 'pending') {
+            await ctx.run('finance.payment_collection.cancel_intent', {
+              intentId: pendingIntent.id,
+              legalEntityId: schedule.legal_entity_id,
+            });
+          }
+        }
+      }
       await ctx.trx
         .deleteFrom('ludy_finance.recurring_sales_invoice_run')
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.id)
+        .where(
+          'id',
+          'in',
+          deadOrOrphanRuns.map((r) => r.id),
+        )
         .execute();
     }
 
@@ -993,10 +1133,28 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       }
     };
 
+    let paymentCollectionIntentId: string | null = null;
+    const createPaymentIntentIfNeeded = async () => {
+      if (schedule.attach_payment_link && schedule.currency === 'VND' && money(computed.total).gt(0)) {
+        const intent = await ctx.run<{ id: string }>('finance.payment_collection.create_intent', {
+          legalEntityId: schedule.legal_entity_id,
+          provider: 'sandbox',
+          referenceKind: 'invoice',
+          referenceId: draftId,
+          ...(resolvedPartyId ? { partyId: resolvedPartyId } : {}),
+          amount: computed.total,
+          currency: 'VND',
+          description: `Recurring invoice draft ${billingPeriod}`,
+        });
+        paymentCollectionIntentId = intent.id;
+      }
+    };
+
     if (triggerKind === 'scheduled') {
       await sql`SAVEPOINT sp_recurring_sales_draft`.execute(ctx.trx);
       try {
         await insertDraft();
+        await createPaymentIntentIfNeeded();
         await sql`RELEASE SAVEPOINT sp_recurring_sales_draft`.execute(ctx.trx);
       } catch (error) {
         const code = (error as { code?: string } | null)?.code;
@@ -1009,6 +1167,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       }
     } else {
       await insertDraft();
+      await createPaymentIntentIfNeeded();
     }
 
     const insertedRun = (await ctx.trx
@@ -1022,6 +1181,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
         trigger_kind: triggerKind,
         status: 'generated',
         einvoice_draft_id: draftId,
+        payment_collection_intent_id: paymentCollectionIntentId,
         error_code: null,
         created_by: userId,
       })
@@ -1074,6 +1234,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       scheduleId: schedule.id,
       runId: insertedRun.id,
       einvoiceDraftId: draftId,
+      paymentCollectionIntentId,
       legalEntityId: schedule.legal_entity_id,
       billingPeriod,
       runDate,
@@ -1089,8 +1250,155 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       run: toRunDto({ ...insertedRun, einvoice_draft_state: 'draft' }),
       created: true,
       einvoiceDraftId: draftId,
+      paymentCollectionIntentId,
       nextRunOn,
       scheduleStatus: nextStatus,
+    });
+  },
+});
+
+function scheduleDueInMonth(schedule: Pick<ScheduleRow, 'cadence' | 'start_date'>, monthNum: number): boolean {
+  if (schedule.cadence === 'monthly') return true;
+  const startMonth = Number(schedule.start_date.slice(5, 7));
+  if (schedule.cadence === 'quarterly') return ((monthNum - startMonth) % 3 + 3) % 3 === 0;
+  return monthNum === startMonth;
+}
+
+export const financeRecurringSalesInvoiceGenerateForMonthCommand = defineCommand({
+  name: 'finance.recurring_sales_invoice.generate_for_month',
+  input: zRecurringSalesInvoiceGenerateForMonthInput,
+  // Generates UNISSUED sales e-invoice drafts (and optional pending payment-collection intent drafts)
+  // for a chosen YYYY-MM month by delegating each due schedule to finance.recurring_sales_invoice.run_period,
+  // strictly preserving the one-draft-per-schedule-per-period invariant across automatic & manual runs.
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  handler: async (
+    ctx,
+    input: RecurringSalesInvoiceGenerateForMonthInput,
+  ): Promise<RecurringSalesInvoiceGenerateForMonthResult> => {
+    if (ctx.actor.type !== 'user') throw usersOnly();
+    const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const year = Number(input.month.slice(0, 4));
+    const monthNum = Number(input.month.slice(5, 7));
+
+    let query = ctx.trx
+      .selectFrom('ludy_finance.recurring_sales_invoice')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entity);
+
+    const requestedIds = input.scheduleIds ? [...new Set(input.scheduleIds)] : null;
+    if (requestedIds) {
+      query = query.where('id', 'in', requestedIds);
+    } else {
+      query = query.where('status', '=', 'active');
+    }
+
+    const schedules = (await query
+      .orderBy('day_of_month', 'asc')
+      .orderBy('id', 'asc')
+      .limit(RECURRING_SALES_INVOICES_MAX)
+      .execute()) as unknown as ScheduleRow[];
+
+    const created: RecurringSalesInvoiceGenerateForMonthCreatedItem[] = [];
+    const skipped: RecurringSalesInvoiceGenerateForMonthSkippedItem[] = [];
+    const failed: RecurringSalesInvoiceGenerateForMonthFailedItem[] = [];
+
+    if (requestedIds) {
+      const foundIds = new Set(schedules.map((s) => s.id));
+      for (const reqId of requestedIds) {
+        if (!foundIds.has(reqId)) {
+          failed.push({
+            scheduleId: reqId,
+            code: 'RECURRING_SALES_NOT_FOUND',
+            message: 'Không tìm thấy lịch hóa đơn bán ra định kỳ',
+          });
+        }
+      }
+    }
+
+    for (const schedule of schedules) {
+      if (schedule.status !== 'active') {
+        skipped.push({ scheduleId: schedule.id, billingPeriod: null, reason: 'inactive', einvoiceDraftId: null });
+        continue;
+      }
+      if (!scheduleDueInMonth(schedule, monthNum)) {
+        skipped.push({ scheduleId: schedule.id, billingPeriod: null, reason: 'not_due_in_period', einvoiceDraftId: null });
+        continue;
+      }
+      const runDate = clampDate(year, monthNum, Number(schedule.day_of_month));
+      const billingPeriod = billingPeriodForDate(runDate, schedule.cadence);
+      if (runDate < schedule.start_date || (schedule.end_date !== null && runDate > schedule.end_date)) {
+        skipped.push({ scheduleId: schedule.id, billingPeriod, reason: 'out_of_range', einvoiceDraftId: null });
+        continue;
+      }
+
+      await sql`SAVEPOINT sp_recurring_sales_month`.execute(ctx.trx);
+      try {
+        const res = await ctx.run<RecurringSalesInvoiceRunResult>('finance.recurring_sales_invoice.run_period', {
+          id: schedule.id,
+          legalEntityId: entity,
+          billingPeriod,
+          runDate,
+        });
+        await sql`RELEASE SAVEPOINT sp_recurring_sales_month`.execute(ctx.trx);
+
+        if (!res.created || !res.einvoiceDraftId) {
+          skipped.push({
+            scheduleId: schedule.id,
+            billingPeriod,
+            reason: 'already_generated',
+            einvoiceDraftId: res.einvoiceDraftId ?? null,
+          });
+        } else {
+          const { computed } = computeRecurringSalesLines(parseStoredRecurringSalesLines(schedule.lines), schedule.currency);
+          created.push({
+            scheduleId: schedule.id,
+            billingPeriod,
+            einvoiceDraftId: res.einvoiceDraftId,
+            paymentCollectionIntentId: res.paymentCollectionIntentId ?? null,
+            runDate,
+            total: plain(computed.total),
+            currency: schedule.currency,
+          });
+        }
+      } catch (error: unknown) {
+        await sql`ROLLBACK TO SAVEPOINT sp_recurring_sales_month`.execute(ctx.trx);
+        await sql`RELEASE SAVEPOINT sp_recurring_sales_month`.execute(ctx.trx);
+        if (error instanceof DomainError) {
+          failed.push({ scheduleId: schedule.id, code: error.code, message: error.message });
+        } else {
+          const pgCode = (error as { code?: string } | null)?.code;
+          if (pgCode === '23514' || pgCode === '23503' || pgCode === '23502' || pgCode === '22P02' || pgCode === '22003') {
+            failed.push({
+              scheduleId: schedule.id,
+              code: `DRAFT_PG_${pgCode}`,
+              message: 'Không thể tạo hóa đơn nháp do dữ liệu lịch định kỳ không hợp lệ',
+            });
+          } else {
+            throw error;
+          }
+        }
+      }
+    }
+
+    ctx.audit({
+      legalEntityId: entity,
+      month: input.month,
+      createdCount: created.length,
+      skippedCount: skipped.length,
+      failedCount: failed.length,
+      draftIds: created.map((c) => c.einvoiceDraftId),
+      intentIds: created.map((c) => c.paymentCollectionIntentId).filter((id): id is string => id !== null),
+    });
+
+    return zRecurringSalesInvoiceGenerateForMonthResult.parse({
+      legalEntityId: entity,
+      month: input.month,
+      created,
+      skipped,
+      failed,
     });
   },
 });
@@ -1101,6 +1409,7 @@ export const recurringSalesInvoiceCommands = [
   financeRecurringSalesInvoiceSetStatusCommand,
   financeRecurringSalesInvoiceDeleteCommand,
   financeRecurringSalesInvoiceRunPeriodCommand,
+  financeRecurringSalesInvoiceGenerateForMonthCommand,
 ];
 
 export const recurringSalesInvoiceQueries = [

@@ -47,6 +47,7 @@ import {
   type EmailAbWinner,
   type EmailAbWinnerMetric,
   type EmailBlock,
+  type EmailByoProvider,
   type EmailCampaign,
   type EmailCampaignAbAnalytics,
   type EmailCampaignAbVariantStats,
@@ -56,6 +57,7 @@ import {
   type EmailCampaignCounts,
   type EmailCampaignDetail,
   type EmailCampaignLinkAnalytics,
+  type EmailCampaignLinkBreakdown,
   type EmailCampaignList,
   type EmailCampaignPauseReason,
   type EmailCampaignRecipientStatus,
@@ -73,9 +75,11 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadAudienceRow, resolveSubscribedAudienceCandidates } from './audiences.ts';
-import { resolveFrom, type SenderDomainState } from './domain.ts';
+import { effectiveSpfInclude, effectiveSpfOk, hasPendingSpfRecheck, resolveFrom, type SenderDomainState } from './domain.ts';
 import {
+  buildRankedCampaignLinkBreakdown,
   campaignContentHash,
+  computeLinkClickShare,
   evaluateAbTestWinner,
   evaluateMarketingGuardRates,
   evaluateWarmupScale,
@@ -515,34 +519,67 @@ export async function resolveOrgMarketingFrom(
       senderDomainId: string | null;
       dkimSelector: string | null;
     }
-  | { ok: false; orgName: string }
+  | { ok: false; orgName: string; spfRecheckPending: boolean }
 > {
   const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['name']).where('org_id', '=', ctx.orgId).executeTakeFirst();
   const orgName = tenant?.name ?? '';
   const rows = await ctx.trx
     .selectFrom('ludy_email.sender_domain')
-    .select(['id', 'domain', 'status', 'is_default', 'spf_ok', 'dkim_ok', 'dkim_selector', 'dmarc_present'])
+    .select(['id', 'domain', 'status', 'is_default', 'checked_at', 'spf_ok', 'spf_checked_include', 'dkim_ok', 'dkim_selector', 'dmarc_present'])
     .where('org_id', '=', ctx.orgId)
     .orderBy('domain', 'asc')
     .execute();
+  const settingRow = await ctx.trx
+    .selectFrom('ludy_email.marketing_setting')
+    .select(['byo_provider'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const byoProvider = (settingRow?.byo_provider as EmailByoProvider | null | undefined) ?? null;
+  const spfInclude = effectiveSpfInclude(byoProvider);
   const domains: SenderDomainState[] = rows.map((r) => ({
     domain: r.domain,
     status: r.status,
     isDefault: r.is_default,
-    spfOk: r.spf_ok,
+    spfOk: effectiveSpfOk({
+      checkedAt: r.checked_at,
+      spfOk: r.spf_ok,
+      spfCheckedInclude: r.spf_checked_include,
+      effectiveInclude: spfInclude,
+      hasByoProvider: byoProvider !== null,
+    }),
     dkimOk: r.dkim_ok,
     dmarcPresent: r.dmarc_present,
   }));
   const fallback = deploymentSender();
-  const decision = resolveFrom({
-    stream: 'marketing',
-    orgName,
-    orgReplyTo: replyTo,
-    localPart,
-    deploymentFrom: fallback ? addressOf(fallback) : '',
-    domains,
-  });
-  if (!decision.ok || !decision.domain) return { ok: false, orgName };
+  const decision = resolveFrom(
+    {
+      stream: 'marketing',
+      orgName,
+      orgReplyTo: replyTo,
+      localPart,
+      deploymentFrom: fallback ? addressOf(fallback) : '',
+      domains,
+    },
+    spfInclude,
+  );
+  if (!decision.ok || !decision.domain) {
+    return {
+      ok: false,
+      orgName,
+      spfRecheckPending: hasPendingSpfRecheck(
+        rows.map((r) => ({
+          status: r.status,
+          checkedAt: r.checked_at,
+          spfOk: r.spf_ok,
+          spfCheckedInclude: r.spf_checked_include,
+          dkimOk: r.dkim_ok,
+          dmarcPresent: r.dmarc_present,
+        })),
+        spfInclude,
+        byoProvider !== null,
+      ),
+    };
+  }
   const matched = rows.find((r) => r.domain === decision.domain);
   return {
     ok: true,
@@ -597,6 +634,8 @@ async function computeEstimatedEligibleCount(
       .select('to_hash')
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', 'in', uniqueHashes)
+      // A follow-up email stop (scope `followup`, #12178) is no bar to a campaign (#12195): only `all`, `marketing` and a scope not known here block.
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .execute();
     for (const s of sups) suppressed.add(s.to_hash);
@@ -625,7 +664,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome')
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
        AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
        AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}`.execute(ctx.trx);
 
@@ -637,7 +676,7 @@ async function computeGuardMetrics(
       JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
      WHERE e.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome')
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
        AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}
        AND e.occurred_at >= ${windowStart}
        AND e.kind IN ('complaint', 'bounce_hard')`.execute(ctx.trx);
@@ -648,7 +687,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome')
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
        AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
        AND (m.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = ${todayStr}::date`.execute(ctx.trx);
 
@@ -659,7 +698,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence')
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
        AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
        AND m.created_at >= ${monthStart}
        AND m.created_at < ${nextMonthStart}`.execute(ctx.trx);
@@ -674,6 +713,12 @@ async function computeGuardMetrics(
   `.execute(ctx.trx);
   const apiDailySentToday = Number(apiTodayRows[0]?.cnt ?? 0);
   const evalResult = evaluateMarketingGuardRates({ sentCount, complaintCount, hardBounceCount });
+  const byoSettingRow = await ctx.trx
+    .selectFrom('ludy_email.marketing_setting')
+    .select(['byo_complaints_supported'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const byoComplaints = byoSettingRow?.byo_complaints_supported ?? null;
 
   return {
     metrics: {
@@ -688,7 +733,7 @@ async function computeGuardMetrics(
       sentThisMonth,
       effectiveMonthlyCap: setting.monthlySendCap ?? defaultMonthlySendCap(),
       apiDailySentToday,
-      complaintsSupported: complaintsSupported(),
+      complaintsSupported: byoComplaints !== null ? byoComplaints : complaintsSupported(),
     },
     breached: evalResult.breached,
     pauseReason: evalResult.reason,
@@ -947,13 +992,18 @@ async function computeCampaignAnalytics(
      LIMIT 200`.execute(ctx.trx);
 
   const agg = mailAggRows[0];
-  const links: EmailCampaignLinkAnalytics[] = linkRows.map((l) => ({
-    id: l.id,
-    revision: Number(l.revision),
-    targetUrl: l.target_url,
-    clickCount: Number(l.click_count ?? '0'),
-    lastClickedAt: l.last_clicked_at ? new Date(l.last_clicked_at).toISOString() : null,
-  }));
+  const totalClicks = Number(clickTotalRows[0]?.total_clicks ?? '0');
+  const links: EmailCampaignLinkAnalytics[] = linkRows.map((l) => {
+    const clickCount = Number(l.click_count ?? '0');
+    return {
+      id: l.id,
+      revision: Number(l.revision),
+      targetUrl: l.target_url,
+      clickCount,
+      clickShare: computeLinkClickShare(clickCount, totalClicks),
+      lastClickedAt: l.last_clicked_at ? new Date(l.last_clicked_at).toISOString() : null,
+    };
+  });
 
   const { rows: replyCountRows } = await sql<{ reply_cnt: string }>`
     SELECT pg_catalog.count(*)::text AS reply_cnt
@@ -1041,7 +1091,7 @@ async function computeCampaignAnalytics(
     replyCount: Number(replyCountRows[0]?.reply_cnt ?? '0'),
     replies,
     clickTrackingEnabled: opts.clickTrackingEnabled,
-    totalClicks: Number(clickTotalRows[0]?.total_clicks ?? '0'),
+    totalClicks,
     openTrackingEnabled: opts.openTrackingEnabled,
     openCount: Math.max(0, Number(opts.openCount ?? 0)),
     links,
@@ -1249,6 +1299,71 @@ export const emailCampaignAnalytics = defineQuery({
       openCount: Number(row.open_count ?? 0),
       abEnabled: row.ab_enabled,
     });
+  },
+});
+
+export const emailCampaignLinkAnalytics = defineQuery({
+  name: 'email.campaign.link_analytics',
+  input: zEmailCampaignGetInput,
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<EmailCampaignLinkBreakdown> => {
+    const campaign = await ctx.trx
+      .selectFrom('ludy_email.campaign')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .executeTakeFirst();
+    if (!campaign) throw new DomainError('CAMPAIGN_NOT_FOUND', 404, 'Không tìm thấy chiến dịch email này');
+    const setting = await readMarketingSetting(ctx);
+
+    // Compute campaign-wide totalClicks and per-URL aggregates in a single SQL snapshot
+    // so totalClicks and per-link clickShare can never drift under concurrent clicks.
+    const { rows: linkRows } = await sql<{
+      target_url: string;
+      click_count: string;
+      last_clicked_at: Date | null;
+      campaign_total_clicks: string;
+    }>`
+      WITH grouped AS (
+        SELECT
+          target_url,
+          COALESCE(pg_catalog.sum(click_count), 0)::bigint AS clicks,
+          pg_catalog.max(last_clicked_at) AS last_clicked_at
+          FROM ludy_email.campaign_link
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND campaign_id = ${campaign.id}::uuid
+         GROUP BY target_url
+      ),
+      totals AS (
+        SELECT COALESCE(pg_catalog.sum(clicks), 0)::bigint AS total_clicks
+          FROM grouped
+      )
+      SELECT
+        g.target_url,
+        g.clicks::text AS click_count,
+        g.last_clicked_at,
+        t.total_clicks::text AS campaign_total_clicks
+        FROM grouped g
+        CROSS JOIN totals t
+       ORDER BY g.clicks DESC, g.target_url ASC
+       LIMIT 200`.execute(ctx.trx);
+
+    const totalClicks = Number(linkRows[0]?.campaign_total_clicks ?? '0');
+    const links = buildRankedCampaignLinkBreakdown(
+      linkRows.map((row) => ({
+        targetUrl: row.target_url,
+        clickCount: Number(row.click_count ?? '0'),
+        lastClickedAt: row.last_clicked_at ? new Date(row.last_clicked_at).toISOString() : null,
+      })),
+      totalClicks,
+    );
+
+    return {
+      campaignId: campaign.id,
+      clickTrackingEnabled: setting.clickTrackingEnabled,
+      totalClicks,
+      links,
+    };
   },
 });
 
@@ -2875,6 +2990,9 @@ export const emailCampaignDispatch = defineCommand({
 
     const from = await resolveOrgMarketingFrom(ctx, campaign.from_local_part, campaign.reply_to);
     if (!from.ok) {
+      if (from.spfRecheckPending) {
+        return { action: 'deferred_spf_recheck', queued: 0, skipped: 0 };
+      }
       await ctx.trx
         .updateTable('ludy_email.campaign')
         .set({
@@ -2962,6 +3080,7 @@ export const emailCampaignDispatch = defineCommand({
               FROM ludy_kernel.mail_suppression
              WHERE org_id = ${ctx.orgId}::uuid
                AND to_hash = ANY(${uniqueCandidateHashes}::text[])
+               AND scope <> 'followup'
                AND lifted_at IS NULL`.execute(ctx.trx);
           for (const s of sups) activeSuppressed.add(s.to_hash);
         }
@@ -3264,6 +3383,7 @@ export const emailCampaignDispatch = defineCommand({
         .select('to_hash')
         .where('org_id', '=', ctx.orgId)
         .where('to_hash', 'in', uniqueHashes)
+        .where('scope', '<>', 'followup')
         .where('lifted_at', 'is', null)
         .execute();
       for (const sr of supRows) {
@@ -4197,6 +4317,7 @@ export const emailWelcomeEnqueue = defineCommand({
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', '=', hash)
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .limit(1)
       .executeTakeFirst();
@@ -4205,8 +4326,12 @@ export const emailWelcomeEnqueue = defineCommand({
       return { queued: false, skipReason: 'suppressed' };
     }
 
-    const from = await resolveOrgMarketingFrom(ctx, 'no-reply', null);
-    if (!from.ok) {
+    // Pre-enqueue gate only: welcome mail rows store template/contact IDs (never a From address).
+    // If SPF recheck is pending after a BYO provider switch, enqueue normally; mail_queued_due and runMailJob
+    // hold the queued email.welcome row until DNS re-verification finishes, and email.welcome.render_context
+    // resolves the verified From address at delivery render time.
+    const fromEligibility = await resolveOrgMarketingFrom(ctx, 'no-reply', null);
+    if (!fromEligibility.ok && !fromEligibility.spfRecheckPending) {
       ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'domain_unverified' });
       return { queued: false, skipReason: 'domain_unverified' };
     }
@@ -4515,12 +4640,242 @@ export const campaignCommands = [
   emailWelcomeEnqueue,
 ];
 
+export interface EmailCampaignWorkspaceItem {
+  id: string;
+  name: string;
+  status: string;
+  scheduledAt: string | null;
+  sentAt: string | null;
+  utmEnabled: boolean;
+  utmCampaign: string | null;
+  totalRecipients: number;
+  queuedCount: number;
+  openCount: number;
+}
+
+export interface EmailCampaignWorkspaceSummaryResult {
+  campaigns: EmailCampaignWorkspaceItem[];
+  pickerCampaigns: EmailCampaignWorkspaceItem[];
+  topics: Array<{ id: string; name: string }>;
+  audiences: Array<{ id: string; name: string }>;
+  totals: {
+    recipients: number;
+    opens: number;
+  };
+}
+
+const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+
+export const emailCampaignWorkspaceSummary = defineQuery({
+  name: 'email.campaign.workspace_summary',
+  input: z.strictObject({
+    ids: z.array(zId).max(100).default([]),
+    utmCampaign: z.string().trim().max(80).optional(),
+    fromDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    toDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    includePicker: z.boolean().optional(),
+  }),
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<EmailCampaignWorkspaceSummaryResult> => {
+    const isViewer = ctx.actor.type === 'user' && ctx.role === 'viewer';
+    const uniqueIds = [...new Set(input.ids)];
+    const utm = input.utmCampaign ? input.utmCampaign.trim().toLowerCase() : null;
+
+    const toItem = (row: {
+      id: string;
+      name: string;
+      status: string;
+      scheduled_at: Date | null;
+      sent_at: Date | null;
+      utm_enabled: boolean;
+      utm_campaign: string | null;
+      total_recipients: number;
+      queued_count: number;
+      open_count: number;
+    }): EmailCampaignWorkspaceItem => ({
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      scheduledAt: row.scheduled_at ? row.scheduled_at.toISOString() : null,
+      sentAt: row.sent_at ? row.sent_at.toISOString() : null,
+      utmEnabled: row.utm_enabled,
+      utmCampaign: row.utm_campaign,
+      totalRecipients: row.total_recipients,
+      queuedCount: row.queued_count,
+      openCount: row.open_count,
+    });
+
+    const linkedIdSet = new Set(uniqueIds);
+    const campaignsPromise =
+      uniqueIds.length === 0 && !utm
+        ? Promise.resolve([])
+        : ctx.trx
+            .selectFrom('ludy_email.campaign as c')
+            .select([
+              'c.id',
+              'c.name',
+              'c.status',
+              'c.scheduled_at',
+              'c.started_at',
+              'c.sent_at',
+              'c.utm_enabled',
+              'c.utm_campaign',
+              'c.total_recipients',
+              'c.queued_count',
+              'c.open_count',
+            ])
+            .where('c.org_id', '=', ctx.orgId)
+            .where((eb) => {
+              const clauses = [];
+              if (uniqueIds.length > 0) clauses.push(eb('c.id', 'in', uniqueIds));
+              if (utm) {
+                clauses.push(sql<boolean>`pg_catalog.lower(c.utm_campaign) = ${utm}`);
+                clauses.push(
+                  eb.and([
+                    eb('c.utm_enabled', '=', true),
+                    eb('c.utm_campaign', 'is', null),
+                  ]),
+                );
+              }
+              return eb.or(clauses);
+            })
+            .orderBy('c.updated_at', 'desc')
+            .execute()
+            .then((rawRows) =>
+              rawRows.filter((row) => {
+                if (linkedIdSet.has(row.id)) return true;
+                if (!utm) return false;
+                const resolved = resolveCampaignUtmParams({
+                  name: row.name,
+                  utmEnabled: row.utm_enabled,
+                  utmCampaign: row.utm_campaign,
+                });
+                return resolved !== null && resolved.utm_campaign.trim().toLowerCase() === utm;
+              }),
+            );
+
+    const windowStartMs = input.fromDay ? Date.parse(`${input.fromDay}T00:00:00+07:00`) : null;
+    const windowEndMs = input.toDay ? Date.parse(`${input.toDay}T23:59:59.999+07:00`) : null;
+
+    const computeTotals = (
+      rows: ReadonlyArray<{
+        id: string;
+        status: string;
+        started_at: Date | null;
+        sent_at: Date | null;
+        total_recipients: number;
+        queued_count: number;
+        open_count: number;
+      }>,
+    ): { recipients: number; opens: number } => {
+      const seen = new Set<string>();
+      let recipients = 0;
+      let opens = 0;
+      for (const r of rows) {
+        if (seen.has(r.id)) continue;
+        seen.add(r.id);
+        // Include completed sends, in-flight sends, and sends paused or cancelled partway through
+        // (daily/monthly cap, guard, domain failure, or manual stop after dispatch started).
+        // Exclude unsent drafts, scheduled, or campaigns paused/cancelled before sending started.
+        const isSent = r.status === 'sent';
+        const isPartiallyDispatched =
+          r.status === 'sending' ||
+          ((r.status === 'paused' || r.status === 'cancelled') && r.started_at !== null);
+        if (!isSent && !isPartiallyDispatched) continue;
+        if (windowStartMs !== null && windowEndMs !== null) {
+          const effectiveDate = r.sent_at ?? r.started_at;
+          if (!effectiveDate) continue;
+          const ts = effectiveDate.getTime();
+          if (ts < windowStartMs || ts > windowEndMs) continue;
+        }
+        // Always count queued_count (actually dispatched recipients, excluding skipped/unsubscribed/suppressed
+        // rows) so completed and mid-send campaigns report consistent delivered counts.
+        recipients += r.queued_count;
+        opens += r.open_count;
+      }
+      return { recipients, opens };
+    };
+
+    if (isViewer) {
+      const rows = await campaignsPromise;
+      return {
+        campaigns: [],
+        pickerCampaigns: [],
+        topics: [],
+        audiences: [],
+        totals: computeTotals(rows),
+      };
+    }
+
+    if (!input.includePicker) {
+      const rows = await campaignsPromise;
+      return {
+        campaigns: rows.map(toItem),
+        pickerCampaigns: [],
+        topics: [],
+        audiences: [],
+        totals: computeTotals(rows),
+      };
+    }
+
+    const [rows, pickerRows, topics, audiences] = await Promise.all([
+      campaignsPromise,
+      ctx.trx
+        .selectFrom('ludy_email.campaign as c')
+        .select([
+          'c.id',
+          'c.name',
+          'c.status',
+          'c.scheduled_at',
+          'c.sent_at',
+          'c.utm_enabled',
+          'c.utm_campaign',
+          'c.total_recipients',
+          'c.queued_count',
+          'c.open_count',
+        ])
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.status', '<>', 'cancelled')
+        .orderBy('c.updated_at', 'desc')
+        .limit(100)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_email.topic')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('archived_at', 'is', null)
+        .orderBy('is_default', 'desc')
+        .orderBy('name', 'asc')
+        .limit(50)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_email.audience')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('archived_at', 'is', null)
+        .orderBy('updated_at', 'desc')
+        .limit(50)
+        .execute(),
+    ]);
+
+    return {
+      campaigns: rows.map(toItem),
+      pickerCampaigns: pickerRows.map(toItem),
+      topics: topics.map((t) => ({ id: t.id, name: t.name })),
+      audiences: audiences.map((a) => ({ id: a.id, name: a.name })),
+      totals: computeTotals(rows),
+    };
+  },
+});
+
 export const campaignQueries = [
   emailCampaignList,
   emailCampaignGet,
   emailCampaignAnalytics,
+  emailCampaignLinkAnalytics,
   emailMarketingStatus,
   emailCampaignRenderContext,
   emailWelcomeRenderContext,
   emailLintQuery,
+  emailCampaignWorkspaceSummary,
 ];

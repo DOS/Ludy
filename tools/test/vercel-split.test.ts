@@ -40,7 +40,45 @@ describe('apps/app/vercel.json', () => {
     expect(rule?.destination).toBe('/index.html');
     const re = new RegExp(`^${rule?.source}$`);
     for (const path of ['/', '/o/acme/inbox', '/-/review', '/login', '/channels/oauth/meta/callback']) expect(re.test(path), path).toBe(true);
-    for (const path of ['/assets/index-abc.js', '/assets/sw.js', '/favicon.svg']) expect(re.test(path), path).toBe(false);
+    for (const path of ['/assets/h/index-abc.js', '/assets/index-abc.js', '/assets/sw.js', '/favicon.svg']) expect(re.test(path), path).toBe(false);
+  });
+
+  it('sets immutable one-year Cache-Control only on hashed /assets/h/* build outputs (#12173)', () => {
+    const immutableRules = vercel.headers.filter((rule) =>
+      rule.headers.some((h) => h.key.toLowerCase() === 'cache-control' && h.value.includes('immutable')),
+    );
+    expect(immutableRules).toHaveLength(1);
+    const rule = immutableRules[0]!;
+    expect(rule.source).toBe('/assets/h/(.*)');
+    expect(rule.headers.find((h) => h.key.toLowerCase() === 'cache-control')?.value).toBe('public, max-age=31536000, immutable');
+
+    const match = new RegExp(`^${rule.source}$`);
+    for (const hashed of ['/assets/h/index-DpyCznnu.js', '/assets/h/vendor-react-Cusp8cfq.js', '/assets/h/index-abc123.css', '/assets/h/inter-abc123.woff2']) {
+      expect(match.test(hashed), hashed).toBe(true);
+    }
+    for (const unhashed of [
+      '/',
+      '/index.html',
+      '/assets/sw.js',
+      '/assets/theme-boot.js',
+      '/assets/manifest.webmanifest',
+      '/assets/connect-meta.json',
+      '/assets/icon-192.png',
+      '/assets/icon-512.png',
+      '/assets/icon-maskable-512.png',
+      '/favicon.svg',
+    ]) {
+      expect(match.test(unhashed), unhashed).toBe(false);
+    }
+
+    const connectMetaRule = vercel.headers.find((r) => r.source === '/assets/connect-meta.json');
+    expect(connectMetaRule?.headers.find((h) => h.key.toLowerCase() === 'cache-control')?.value).toBe('public, max-age=300');
+
+    const viteConfig = readFileSync(root('apps/app/vite.config.ts'), 'utf8');
+    expect(viteConfig).toContain("assetsDir: 'assets/h'");
+    expect(viteConfig).toContain("entryFileNames: 'assets/h/[name]-[hash].js'");
+    expect(viteConfig).toContain("chunkFileNames: 'assets/h/[name]-[hash].js'");
+    expect(viteConfig).toContain("assetFileNames: 'assets/h/[name]-[hash][extname]'");
   });
 
   it('runs the ignore step that keeps Production off plain merges', () => {
@@ -217,6 +255,7 @@ describe('.github/workflows/release-branch.yml', () => {
   it('gets write access for the one job that needs it, keeps checkout credential-free, and pins all actions by commit SHA', () => {
     expect(workflow).toMatch(/\npermissions:\n {2}contents: read\n/);
     expect(workflow.match(/^ +contents: write$/gm)).toHaveLength(1);
+    expect(workflow.match(/^ +actions: write$/gm)).toHaveLength(1);
     expect(workflow).toMatch(/^ +checks: read$/m);
     expect(workflow).not.toMatch(/^ +workflows: write$/m);
 
@@ -293,9 +332,31 @@ describe('.github/workflows/release-branch.yml', () => {
     }
   });
 
+  it('dispatches and awaits deploy-vercel-prebuilt.yml on release only when prebuilt Prod is enabled and GITHUB_TOKEN pushed (#11931)', () => {
+    const pushIdx = workflow.indexOf('push --force origin "$SHA:refs/heads/release"');
+    const dispatchIdx = workflow.indexOf('Dispatch prebuilt web app deploy');
+    expect(pushIdx).toBeGreaterThan(0);
+    expect(dispatchIdx).toBeGreaterThan(pushIdx);
+
+    const dispatchStep = stepBlock('Dispatch prebuilt web app deploy');
+    expect(dispatchStep).toContain("if: vars.VERCEL_PREBUILT_PROD_ENABLED == 'true' && steps.push-auth.outputs.use_app != 'true'");
+    expect(dispatchStep).toContain('GH_TOKEN: ${{ github.token }}');
+    expect(dispatchStep).toContain('actions/workflows/deploy-vercel-prebuilt.yml/dispatches');
+    expect(dispatchStep).toContain('X-GitHub-Api-Version: 2026-03-10');
+    expect(dispatchStep).toContain('{ref: "release", inputs: {apps: "app", build_only: "false", force: "true"}}');
+    expect(dispatchStep).not.toContain('return_run_details');
+  });
+
   describe.skipIf(!hasBash)('embedded workflow bash steps', () => {
     it('passes bash syntax check for all run blocks', () => {
-      for (const step of ['The tag is a release on main', 'CI is green on the release commit', 'Check release push credentials', 'Point release at the tagged commit']) {
+      for (const step of [
+        'Validate VERCEL_TOKEN against Vercel API',
+        'The tag is a release on main',
+        'CI is green on the release commit',
+        'Check release push credentials',
+        'Point release at the tagged commit',
+        'Dispatch prebuilt web app deploy',
+      ]) {
         const res = spawnSync('bash', ['-n', '-c', extractStepRun(step)], { encoding: 'utf8' });
         expect(res.status, `${step}: ${res.stderr}`).toBe(0);
       }
@@ -568,6 +629,139 @@ describe('.github/workflows/release-branch.yml', () => {
       expect(invocations[0]).toContain('ARGS:ls-remote origin refs/heads/release');
       expect(invocations[1]).toContain('ARGS:push --force origin 2222222222222222222222222222222222222222:refs/heads/release');
     });
+
+    it('dispatches deploy-vercel-prebuilt.yml on release, awaits completion, links run URL, and fails closed on failure, skipped deploy, or SHA mismatch (#11931)', () => {
+      const script = extractStepRun('Dispatch prebuilt web app deploy');
+      const targetSha = '2222222222222222222222222222222222222222';
+      type DispatchMode = 'direct-ok' | 'lookup-ok' | 'run-failed' | 'deploy-skipped' | 'sha-mismatch';
+
+      const runDispatch = (
+        mode: DispatchMode,
+        overrides: Partial<Record<'GH_TOKEN' | 'REPO' | 'TAG' | 'SHA', string>> = {},
+      ) => {
+        const dir = mkdtempSync(join(tmpdir(), 'ludy-release-prebuilt-'));
+        tempDirs.push(dir);
+        const binDir = join(dir, 'bin');
+        const summary = join(dir, 'summary.md');
+        const ghLog = join(dir, 'gh.log');
+        const pollCountFile = join(dir, 'polls');
+        mkdirSync(binDir, { recursive: true });
+        writeFileSync(summary, '');
+        writeFileSync(ghLog, '');
+        writeFileSync(pollCountFile, '0');
+
+        const sleepStub = join(binDir, 'sleep');
+        writeFileSync(sleepStub, '#!/usr/bin/env bash\nexit 0\n');
+        chmodSync(sleepStub, 0o755);
+
+        const ghStub = join(binDir, 'gh');
+        const dispatchResponse =
+          mode === 'lookup-ok'
+            ? ''
+            : '{"workflow_run_id":5002,"html_url":"https://github.com/DOS/Ludy/actions/runs/5002"}';
+        const finalConclusion = mode === 'run-failed' ? 'failure' : 'success';
+        const reportedSha = mode === 'sha-mismatch' ? '3333333333333333333333333333333333333333' : targetSha;
+        const deployJobsCount = mode === 'deploy-skipped' ? '0' : '1';
+
+        writeFileSync(
+          ghStub,
+          [
+            '#!/usr/bin/env bash',
+            'set -euo pipefail',
+            `echo "ARGS:$*" >> "${ghLog}"`,
+            'if [[ "$*" == *"/actions/runs/5002/jobs"* ]]; then',
+            `  echo "${deployJobsCount}"`,
+            '  exit 0',
+            'fi',
+            'if [[ "$*" == *"/actions/runs/5002"* ]]; then',
+            `  count="$(cat "${pollCountFile}")"`,
+            '  count=$((count + 1))',
+            `  echo "$count" > "${pollCountFile}"`,
+            '  if [ "$count" -eq 1 ]; then',
+            `    printf 'in_progress\\n\\n${reportedSha}\\nhttps://github.com/DOS/Ludy/actions/runs/5002\\n'`,
+            '  else',
+            `    printf 'completed\\n${finalConclusion}\\n${reportedSha}\\nhttps://github.com/DOS/Ludy/actions/runs/5002\\n'`,
+            '  fi',
+            '  exit 0',
+            'fi',
+            'if [[ "$*" == *"/dispatches"* ]]; then',
+            '  body="$(cat)"',
+            `  echo "BODY:$body" >> "${ghLog}"`,
+            `  printf '%s' '${dispatchResponse}'`,
+            '  exit 0',
+            'fi',
+            'if [[ "$*" == *"head_sha="* ]]; then',
+            `  printf '{"workflow_runs":[{"id":5002,"head_sha":"${targetSha}","html_url":"https://github.com/DOS/Ludy/actions/runs/5002"}]}'`,
+            '  exit 0',
+            'fi',
+            'if [[ "$*" == *"/runs?event=workflow_dispatch"* ]]; then',
+            '  echo "5001"',
+            '  exit 0',
+            'fi',
+            'exit 1',
+            '',
+          ].join('\n'),
+        );
+        chmodSync(ghStub, 0o755);
+
+        const res = spawnSync('bash', ['-c', script], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
+            GITHUB_STEP_SUMMARY: summary,
+            GH_TOKEN: overrides.GH_TOKEN ?? 'ghs_test_token',
+            REPO: overrides.REPO ?? 'DOS/Ludy',
+            TAG: overrides.TAG ?? 'v0.3.92',
+            SHA: overrides.SHA ?? targetSha,
+          },
+        });
+        return {
+          ...res,
+          summary: readFileSync(summary, 'utf8'),
+          ghLog: readFileSync(ghLog, 'utf8'),
+        };
+      };
+
+      const missingToken = runDispatch('direct-ok', { GH_TOKEN: '' });
+      expect(missingToken.status).toBe(1);
+      expect(missingToken.stdout).toContain('missing GH_TOKEN');
+      expect(missingToken.ghLog).toBe('');
+
+      const badSha = runDispatch('direct-ok', { SHA: 'not-a-sha' });
+      expect(badSha.status).toBe(1);
+      expect(badSha.stdout).toContain('unexpected release commit SHA');
+      expect(badSha.ghLog).toBe('');
+
+      const directOk = runDispatch('direct-ok');
+      expect(directOk.status).toBe(0);
+      expect(directOk.ghLog).toContain('BODY:{"ref":"release","inputs":{"apps":"app","build_only":"false","force":"true"}}');
+      expect(directOk.summary.trim()).toBe(
+        `prebuilt web deploy (app): \`${targetSha}\` (v0.3.92) ([run](https://github.com/DOS/Ludy/actions/runs/5002))`,
+      );
+
+      const lookupOk = runDispatch('lookup-ok');
+      expect(lookupOk.status).toBe(0);
+      expect(lookupOk.summary.trim()).toBe(
+        `prebuilt web deploy (app): \`${targetSha}\` (v0.3.92) ([run](https://github.com/DOS/Ludy/actions/runs/5002))`,
+      );
+
+      const runFailed = runDispatch('run-failed');
+      expect(runFailed.status).toBe(1);
+      expect(runFailed.stdout).toContain("ended with conclusion 'failure'");
+      expect(runFailed.summary.trim()).toContain('FAILED (failure)');
+      expect(runFailed.summary.trim()).toContain('https://github.com/DOS/Ludy/actions/runs/5002');
+
+      const deploySkipped = runDispatch('deploy-skipped');
+      expect(deploySkipped.status).toBe(1);
+      expect(deploySkipped.stdout).toContain('completed without a successful deploy job');
+      expect(deploySkipped.summary.trim()).toContain('FAILED (deploy job did not run)');
+
+      const shaMismatch = runDispatch('sha-mismatch');
+      expect(shaMismatch.status).toBe(1);
+      expect(shaMismatch.stdout).toContain('ran for 3333333333333333333333333333333333333333, expected');
+      expect(shaMismatch.summary.trim()).toContain('head_sha mismatch');
+    });
   });
 });
 
@@ -589,6 +783,38 @@ describe('.github/workflows/deploy.yml release sync (#3580)', () => {
     expect(block).toContain('ref: "main"');
     expect(block).toContain('repos/$REPO/git/ref/heads/release');
     expect(block).toContain('bash tools/deploy/deploy.sh check-app-build "$APP_URL" "$SHA" "$PUBLIC_URL"');
+  });
+
+  it('gates pilot v* tag builds and backend deploys behind a Vercel token pre-flight (#12650)', () => {
+    const preflightIdx = workflow.indexOf('\n  vercel-preflight:\n');
+    const buildIdx = workflow.indexOf('\n  build:\n');
+    const deployIdx = workflow.indexOf('\n  deploy:\n');
+    expect(preflightIdx).toBeGreaterThan(0);
+    expect(buildIdx).toBeGreaterThan(preflightIdx);
+    expect(deployIdx).toBeGreaterThan(buildIdx);
+
+    const preflightBlock = workflow.slice(preflightIdx, buildIdx);
+    expect(preflightBlock).toContain('needs: target');
+    expect(preflightBlock).toContain("needs.target.outputs.action == 'deploy'");
+    expect(preflightBlock).toContain("needs.target.outputs.environment == 'pilot'");
+    expect(preflightBlock).toContain("github.ref_type == 'tag'");
+    expect(preflightBlock).toContain("vars.VERCEL_PREBUILT_PROD_ENABLED == 'true'");
+    expect(preflightBlock).toContain('actions/workflows/release-branch.yml/dispatches');
+    expect(preflightBlock).toContain('preflight_only: "true"');
+    expect(preflightBlock).toContain('Pre-flight Vercel token check');
+    expect(preflightBlock).toContain('actions: write');
+    expect(preflightBlock).toContain('contents: read');
+    expect(preflightBlock).not.toContain('contents: write');
+    expect(preflightBlock).not.toContain('packages: write');
+    expect(preflightBlock).toContain('/cancel');
+
+    const buildBlock = workflow.slice(buildIdx, deployIdx);
+    expect(buildBlock).toContain('needs: [target, vercel-preflight]');
+    expect(buildBlock).toContain("needs.vercel-preflight.result == 'success' || needs.vercel-preflight.result == 'skipped'");
+
+    const deployBlock = workflow.slice(deployIdx, workflow.indexOf('\n  release-notes:\n'));
+    expect(deployBlock).toContain('needs: [target, vercel-preflight, build]');
+    expect(deployBlock).toContain("needs.vercel-preflight.result == 'success' || needs.vercel-preflight.result == 'skipped'");
   });
 
   it('keeps minimal permissions and pinned action SHAs across deploy.yml', () => {

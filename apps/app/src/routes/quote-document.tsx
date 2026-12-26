@@ -5,8 +5,21 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { isSafeHttpsUrl, QUOTE_ACCEPTED_BY_NAME_MAX, QUOTE_ACCEPTED_NOTE_MAX, vietnamToday, type QuoteDocument, type QuotePublicAcceptResult } from '@ludy/kernel-contract';
-import { money as decMoney, sumLineTotals } from '@ludy/l10n-vn';
+import {
+  CURRENCY_MINOR_UNITS,
+  isSafeHttpsUrl,
+  QUOTE_ACCEPTED_BY_NAME_MAX,
+  QUOTE_ACCEPTED_NOTE_MAX,
+  QUOTE_CUSTOMER_RESPONSE_NOTE_MAX,
+  QUOTE_DECLINE_REASON_CODES,
+  vietnamToday,
+  type QuoteCustomerResponseAction,
+  type QuoteDeclineReasonCode,
+  type QuoteDocument,
+  type QuotePublicAcceptResult,
+  type QuotePublicDeclineResult,
+} from '@ludy/kernel-contract';
+import { Decimal, money as decMoney, sumLineTotals } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -42,6 +55,21 @@ async function submitSelfAccept(
   });
   if (!res.ok) throw await apiErrorFromResponse(res);
   return (await res.json()) as QuotePublicAcceptResult;
+}
+
+async function submitPublicDecline(
+  input: { token: string; action: QuoteCustomerResponseAction; reasonCode: QuoteDeclineReasonCode; note: string | null },
+  idempotencyKey: string,
+): Promise<QuotePublicDeclineResult> {
+  const res = await fetch(apiUrl('/api/quote/decline'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey },
+    body: JSON.stringify(input),
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  return (await res.json()) as QuotePublicDeclineResult;
 }
 
 function defaultSelectedLines(lines: QuoteDocument['lines']): number[] {
@@ -113,28 +141,55 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   const doc = page.data;
   const logoUrl = useLogoUrl(token, doc?.hasLogo === true);
   const loading = token !== null && page.isLoading;
-  const [vaCopyStatus, setVaCopyStatus] = useState('');
+  const [copyStatus, setCopyStatus] = useState('');
   const [selectedOverride, setSelectedOverride] = useState<{ key: string; lineNos: number[] } | null>(null);
   const [acceptedByName, setAcceptedByName] = useState('');
   const [acceptedNote, setAcceptedNote] = useState('');
   const [nameMissing, setNameMissing] = useState(false);
   const [confirmed, setConfirmed] = useState<QuotePublicAcceptResult | null>(null);
   const [submitKey] = useState(() => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `qa_${Date.now()}`));
+  const [responseOpen, setResponseOpen] = useState(false);
+  const [responseAction, setResponseAction] = useState<QuoteCustomerResponseAction>('request_revision');
+  const [responseReason, setResponseReason] = useState<QuoteDeclineReasonCode>('price');
+  const [responseNote, setResponseNote] = useState('');
+  const [responded, setResponded] = useState<QuotePublicDeclineResult | null>(null);
+  const [responseKey] = useState(() => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `qd_${Date.now()}`));
   const quoteCurrency = doc?.currency ?? 'VND';
   const isGlobalPack = doc?.localizationPack === 'global';
   const money = (value: string) => f.money(value, quoteCurrency);
   const pc = doc?.paymentCollection ?? null;
   const pcQrSvg = pc && pc.status === 'pending' && pc.qrData ? safeQrSvgPath(pc.qrData, 2) : null;
   const pcPayUrl = pc && pc.status === 'pending' && isSafeHttpsUrl(pc.paymentUrl) ? pc.paymentUrl : null;
+  const vietQr = doc?.vietQr ?? null;
+  const vietQrSvg = vietQr && vietQr.status === 'pending' && vietQr.qrData ? safeQrSvgPath(vietQr.qrData, 2) : null;
   const handleCopyVa = async (va: string) => {
     const ok = await copyTextToClipboard(va);
-    setVaCopyStatus(ok ? t('paymentCollection.copiedVaStatus') : t('paymentCollection.copyFailedStatus'));
+    setCopyStatus(ok ? t('paymentCollection.copiedVaStatus') : t('paymentCollection.copyFailedStatus'));
+  };
+  const handleCopyVietQrField = async (value: string, field: 'account' | 'code') => {
+    const ok = await copyTextToClipboard(value);
+    setCopyStatus(
+      ok
+        ? t(field === 'account' ? 'vietQr.copiedAccountStatus' : 'vietQr.copiedCodeStatus')
+        : t('vietQr.copyFailedStatus'),
+    );
   };
   // Discount and tax columns only when some line has one (#3644); the text lines span what is left.
   const items = (doc?.lines ?? []).filter((l) => l.kind === 'item');
   const hasDiscount = items.some((l) => hasPercent(l.discountPercent));
   const hasOptional = items.some((l) => l.optional === true);
-  const canSelfAccept = Boolean(doc && doc.status === 'sent' && !doc.expired && doc.canSelfAccept !== false && !confirmed);
+  const activeResponseAction = responded?.action ?? doc?.customerResponseAction ?? null;
+  const activeResponseReason = responded?.reasonCode ?? doc?.customerResponseReasonCode ?? null;
+  const activeResponseNote = responded ? responded.note : (doc?.customerResponseNote ?? null);
+  const activeResponseAt = responded?.respondedAt ?? doc?.customerResponseAt ?? null;
+  const hasCustomerResponse = activeResponseAction !== null && doc?.status !== 'accepted';
+  const canSelfAccept = Boolean(doc && doc.status === 'sent' && !doc.expired && doc.canSelfAccept !== false && !confirmed && !hasCustomerResponse);
+  const canRespond = Boolean(
+    canSelfAccept &&
+      doc?.canRespond !== false &&
+      doc?.paymentStatus !== 'paid' &&
+      doc?.paymentStatus !== 'proposed',
+  );
   const docKey = doc ? `${token ?? ''}:${doc.number}:${doc.revision}:${doc.status}` : '';
   const selectedLineNos =
     canSelfAccept && selectedOverride && selectedOverride.key === docKey
@@ -150,24 +205,105 @@ function QuoteDocumentView({ token }: { token: string | null }) {
     else next.add(lineNo);
     setSelectedOverride({ key: docKey, lineNos: [...next].sort((a, b) => a - b) });
   };
-  // Live totals recalculated strictly via decimal.js (@ludy/l10n-vn) over selected item lines only (zero JS float math).
-  const displayTotals =
-    doc && canSelfAccept && hasOptional
-      ? sumLineTotals(items.filter((l) => selectedSet.has(l.lineNo)).map((l) => ({ amount: l.amount, vatAmount: l.vatAmount })))
-      : doc
-        ? { subtotal: doc.subtotal, vatAmount: doc.vatAmount, total: doc.total }
-        : { subtotal: '0', vatAmount: '0', total: '0' };
+  // Live totals recalculated strictly via decimal.js (@ludy/l10n-vn) over selected item lines only (zero JS float math),
+  // mirroring ludy_crm.quote_link_accept for optional-line promo recalculation and minOrderAmount checks.
+  const displayTotals = (() => {
+    if (!doc) {
+      return { subtotal: '0', vatAmount: '0', promoDiscountAmount: '0', total: '0', promoMinOrderNotMet: false };
+    }
+    const basePromoDiscount = doc.promoDiscountAmount ?? '0';
+    if (!canSelfAccept || !hasOptional) {
+      return {
+        subtotal: doc.subtotal,
+        vatAmount: doc.vatAmount,
+        promoDiscountAmount: basePromoDiscount,
+        total: doc.total,
+        promoMinOrderNotMet: false,
+      };
+    }
+    const raw = sumLineTotals(items.filter((l) => selectedSet.has(l.lineNo)).map((l) => ({ amount: l.amount, vatAmount: l.vatAmount })));
+    const subDec = decMoney(raw.subtotal);
+    const vatDec = decMoney(raw.vatAmount);
+    if (!doc.promoCode) {
+      return { subtotal: raw.subtotal, vatAmount: raw.vatAmount, promoDiscountAmount: '0', total: raw.total, promoMinOrderNotMet: false };
+    }
+    if (subDec.equals(decMoney(doc.subtotal))) {
+      const discDec = Decimal.min(decMoney(basePromoDiscount), subDec);
+      const netDec = subDec.plus(vatDec).minus(discDec);
+      return {
+        subtotal: raw.subtotal,
+        vatAmount: raw.vatAmount,
+        promoDiscountAmount: discDec.toFixed(),
+        total: netDec.greaterThan(0) ? netDec.toFixed() : '0',
+        promoMinOrderNotMet: false,
+      };
+    }
+    const terms = doc.promoTerms ?? null;
+    if (terms?.minOrderAmount && subDec.lessThan(decMoney(terms.minOrderAmount))) {
+      return {
+        subtotal: raw.subtotal,
+        vatAmount: raw.vatAmount,
+        promoDiscountAmount: '0',
+        total: raw.total,
+        promoMinOrderNotMet: true,
+      };
+    }
+    const minorUnits = CURRENCY_MINOR_UNITS[quoteCurrency as keyof typeof CURRENCY_MINOR_UNITS] ?? (quoteCurrency === 'VND' ? 0 : 2);
+    let discDec = decMoney(basePromoDiscount);
+    if (terms) {
+      discDec =
+        terms.discountKind === 'percent'
+          ? subDec.times(decMoney(terms.discountValue)).div(100).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP)
+          : decMoney(terms.discountValue).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP);
+      if (terms.maxDiscountAmount) {
+        discDec = Decimal.min(discDec, decMoney(terms.maxDiscountAmount).toDecimalPlaces(minorUnits, Decimal.ROUND_HALF_UP));
+      }
+    }
+    discDec = Decimal.min(discDec, subDec);
+    if (discDec.lessThan(0)) discDec = new Decimal(0);
+    const netDec = subDec.plus(vatDec).minus(discDec);
+    return {
+      subtotal: raw.subtotal,
+      vatAmount: raw.vatAmount,
+      promoDiscountAmount: discDec.toFixed(),
+      total: netDec.greaterThan(0) ? netDec.toFixed() : '0',
+      promoMinOrderNotMet: false,
+    };
+  })();
+  const hasPromoDiscount = decMoney(displayTotals.promoDiscountAmount).greaterThan(0);
   const hasPositiveVatAmount = !decMoney(displayTotals.vatAmount).isZero();
   const hasVat = isGlobalPack
     ? hasPositiveVatAmount || items.some((l) => l.vatRate !== null && l.vatRate !== '0%' && l.vatRate !== 'KCT' && l.vatRate !== 'KKKNT')
     : items.some((l) => l.vatRate !== null);
   const showVatTotalRow = !isGlobalPack || hasVat || hasPositiveVatAmount;
   const hasPositiveSelection = decMoney(displayTotals.total).greaterThan(0);
+  const rawGiftCardApplied = decMoney(doc?.giftCardAppliedAmount ?? '0');
+  const displayTotalDec = decMoney(displayTotals.total);
+  const appliedGiftCardDec = rawGiftCardApplied.greaterThan(0)
+    ? Decimal.min(rawGiftCardApplied, displayTotalDec)
+    : new Decimal(0);
+  const hasGiftCardCredit = appliedGiftCardDec.greaterThan(0);
+  const amountDueDec = Decimal.max(displayTotalDec.minus(appliedGiftCardDec), new Decimal(0));
   const pendingPcMatchesTotal =
     pc?.status !== 'pending' ||
-    (decMoney(displayTotals.total).equals(decMoney(pc.amount)) &&
+    (amountDueDec.greaterThan(0) &&
+      amountDueDec.equals(decMoney(pc.amount)) &&
       (pc.currency ?? 'VND').trim().toUpperCase() === quoteCurrency.trim().toUpperCase());
-  const showPaymentCollection = Boolean(pc && (doc?.status !== 'declined' || pc.status === 'paid') && pendingPcMatchesTotal);
+  const showPaymentCollection = Boolean(
+    pc && (pc.status === 'paid' || (doc?.status !== 'declined' && !hasCustomerResponse)) && pendingPcMatchesTotal,
+  );
+  const isVndQuote = quoteCurrency.trim().toUpperCase() === 'VND';
+  const pendingVietQrMatchesTotal =
+    vietQr?.status !== 'pending' ||
+    (isVndQuote && vietQr.currency === 'VND' && amountDueDec.greaterThan(0) && amountDueDec.equals(decMoney(vietQr.amount)));
+  const showVietQr = Boolean(
+    !showPaymentCollection &&
+      isVndQuote &&
+      vietQr &&
+      (vietQr.status === 'paid' || (doc?.status !== 'declined' && !hasCustomerResponse)) &&
+      pendingVietQrMatchesTotal &&
+      (vietQr.status === 'paid' || (vietQrSvg && vietQrSvg.ok)),
+  );
 
   const acceptMutation = useMutation({
     mutationFn: (payload: { token: string; selectedLineNos: number[]; acceptedByName: string; acceptedNote: string | null }) =>
@@ -188,6 +324,9 @@ function QuoteDocumentView({ token }: { token: string | null }) {
           acceptedAt: result.acceptedAt,
           lines: doc.lines.map((l) => ({ ...l, selected: l.kind === 'text' || locked.has(l.lineNo) })),
         });
+        if (!decMoney(result.total).equals(decMoney(doc.total))) {
+          void queryClient.invalidateQueries({ queryKey: ['quote-document', token] });
+        }
       }
     },
   });
@@ -207,6 +346,44 @@ function QuoteDocumentView({ token }: { token: string | null }) {
       selectedLineNos,
       acceptedByName: trimmedName,
       acceptedNote: acceptedNote.trim() || null,
+    });
+  };
+
+  const declineMutation = useMutation({
+    mutationFn: (payload: {
+      token: string;
+      action: QuoteCustomerResponseAction;
+      reasonCode: QuoteDeclineReasonCode;
+      note: string | null;
+    }) => submitPublicDecline(payload, responseKey),
+    onSuccess: (result) => {
+      setResponded(result);
+      setResponseOpen(false);
+      if (token && doc) {
+        queryClient.setQueryData<QuoteDocument>(['quote-document', token], {
+          ...doc,
+          status: result.status,
+          canSelfAccept: false,
+          canRespond: false,
+          customerResponseAction: result.action,
+          customerResponseReasonCode: result.reasonCode,
+          customerResponseNote: result.note,
+          customerResponseAt: result.respondedAt,
+          paymentCollection: doc.paymentCollection?.status === 'paid' ? doc.paymentCollection : undefined,
+          vietQr: doc.vietQr?.status === 'paid' ? doc.vietQr : undefined,
+        });
+      }
+    },
+  });
+
+  const handleResponseSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!token || !canRespond) return;
+    declineMutation.mutate({
+      token,
+      action: responseAction,
+      reasonCode: responseReason,
+      note: responseNote.trim() || null,
     });
   };
   // "2 gói × 1.500.000": the quantity with its unit, times the full-precision unit price (up to 8 decimals), whichever of them the line has.
@@ -275,6 +452,18 @@ function QuoteDocumentView({ token }: { token: string | null }) {
               </p>
               {doc.status === 'accepted' && <p className="font-medium text-foreground">{t('accepted')}</p>}
               {doc.status === 'declined' && <p className="font-medium text-foreground">{t('declined')}</p>}
+              {doc.status === 'sent' && activeResponseAction === 'request_revision' && (
+                <p className="font-medium text-foreground" data-testid="quote-revision-requested-header">
+                  {t('revisionRequested')}
+                </p>
+              )}
+              {doc.paymentStatus === 'paid' && !showPaymentCollection && !showVietQr && (
+                <p className="font-medium text-foreground" data-testid="quote-paid-header">
+                  {doc.paymentPaidAt
+                    ? t('vietQr.paidOn', { date: f.date(vietnamToday(new Date(doc.paymentPaidAt))) })
+                    : t('vietQr.paidBadge')}
+                </p>
+              )}
             </div>
           </header>
 
@@ -425,8 +614,33 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                 <dd className="text-right">{money(displayTotals.vatAmount)}</dd>
               </>
             )}
+            {hasPromoDiscount && (
+              <>
+                <dt className="text-muted-foreground">
+                  {t('promoDiscount', { code: doc.promoCode ?? '' })}
+                </dt>
+                <dd className="text-right" data-testid="quote-document-promo-discount">
+                  -{money(displayTotals.promoDiscountAmount)}
+                </dd>
+              </>
+            )}
             <dt className="font-semibold text-foreground">{t('total')}</dt>
             <dd className="text-right font-semibold text-foreground" data-testid="quote-document-grand-total">{money(displayTotals.total)}</dd>
+            {hasGiftCardCredit && (
+              <>
+                <dt className="text-muted-foreground">
+                  {t('giftCardCredit')}
+                  {doc.giftCardCode ? ` (${doc.giftCardCode})` : ''}
+                </dt>
+                <dd className="text-right text-success" data-testid="quote-document-gift-card-credit">
+                  -{money(appliedGiftCardDec.toFixed())}
+                </dd>
+                <dt className="border-t border-border pt-1 font-semibold text-foreground">{t('amountDue')}</dt>
+                <dd className="border-t border-border pt-1 text-right font-semibold text-foreground" data-testid="quote-document-amount-due">
+                  {money(amountDueDec.toFixed())}
+                </dd>
+              </>
+            )}
           </dl>
 
           {doc.status === 'accepted' && (confirmed || doc.acceptedByName) && (
@@ -452,6 +666,36 @@ function QuoteDocumentView({ token }: { token: string | null }) {
               {(confirmed?.acceptedNote ?? doc.acceptedNote) && (
                 <p className="break-words whitespace-pre-line text-sm text-muted-foreground">
                   {t('selfAccept.confirmedNote', { note: (confirmed?.acceptedNote ?? doc.acceptedNote) as string })}
+                </p>
+              )}
+            </section>
+          )}
+
+          {hasCustomerResponse && (
+            <section
+              className="space-y-1 rounded-md border border-border bg-muted/40 p-4 print:break-inside-avoid"
+              role="status"
+              aria-label={
+                activeResponseAction === 'decline' ? t('response.confirmedDeclineTitle') : t('response.confirmedRevisionTitle')
+              }
+              data-testid="quote-customer-response-banner"
+            >
+              <h3 className="text-sm font-semibold text-foreground">
+                {activeResponseAction === 'decline' ? t('response.confirmedDeclineTitle') : t('response.confirmedRevisionTitle')}
+              </h3>
+              {activeResponseReason && (
+                <p className="text-sm text-muted-foreground">
+                  {t('response.confirmedReason', { reason: t(`response.reasons.${activeResponseReason}`) })}
+                </p>
+              )}
+              {activeResponseAt && (
+                <p className="text-sm text-muted-foreground">
+                  {t('response.confirmedAt', { date: f.date(vietnamToday(new Date(activeResponseAt))) })}
+                </p>
+              )}
+              {activeResponseNote && (
+                <p className="break-words whitespace-pre-line text-sm text-muted-foreground">
+                  {t('response.confirmedNote', { note: activeResponseNote })}
                 </p>
               )}
             </section>
@@ -498,8 +742,16 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                   )}
                 </Field>
                 <p className="text-sm font-medium tabular-nums text-foreground" data-testid="quote-self-accept-total">
-                  {t('selfAccept.summaryTotal', { total: money(displayTotals.total) })}
+                  {t('selfAccept.summaryTotal', { total: money(amountDueDec.toFixed()) })}
                 </p>
+                {displayTotals.promoMinOrderNotMet && doc.promoTerms?.minOrderAmount && (
+                  <ErrorText>
+                    {t('promoMinOrderWarning', {
+                      amount: money(doc.promoTerms.minOrderAmount),
+                      code: doc.promoCode ?? '',
+                    })}
+                  </ErrorText>
+                )}
                 {!hasPositiveSelection && <ErrorText>{t('selfAccept.emptySelection')}</ErrorText>}
                 {nameMissing && <ErrorText>{t('selfAccept.nameRequired')}</ErrorText>}
                 {acceptMutation.error && <ErrorText>{errorMessage(acceptMutation.error)}</ErrorText>}
@@ -507,12 +759,108 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                   type="submit"
                   className="max-md:min-h-11"
                   loading={acceptMutation.isPending}
-                  disabled={acceptMutation.isPending || !hasPositiveSelection}
+                  disabled={acceptMutation.isPending || !hasPositiveSelection || displayTotals.promoMinOrderNotMet}
                   data-testid="quote-self-accept-submit"
                 >
                   {acceptMutation.isPending ? t('selfAccept.submitting') : t('selfAccept.submit')}
                 </Button>
               </form>
+            </section>
+          )}
+
+          {canRespond && (
+            <section
+              className="space-y-3 rounded-md border border-border p-4 print:hidden"
+              aria-labelledby="quote-customer-response-title"
+              data-testid="quote-customer-response"
+            >
+              <div className="space-y-1">
+                <h3 id="quote-customer-response-title" className="text-sm font-semibold text-foreground">
+                  {t('response.title')}
+                </h3>
+                <p className="text-sm text-muted-foreground">{t('response.hint')}</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant={responseOpen && responseAction === 'request_revision' ? 'secondary' : 'outline'}
+                  className="min-h-11 sm:min-h-9"
+                  aria-expanded={responseOpen && responseAction === 'request_revision'}
+                  onClick={() => {
+                    setResponseAction('request_revision');
+                    setResponseOpen(true);
+                  }}
+                  data-testid="quote-response-open-revision"
+                >
+                  {t('response.actionRequestRevision')}
+                </Button>
+                <Button
+                  type="button"
+                  variant={responseOpen && responseAction === 'decline' ? 'destructive' : 'outline'}
+                  className="min-h-11 sm:min-h-9"
+                  aria-expanded={responseOpen && responseAction === 'decline'}
+                  onClick={() => {
+                    setResponseAction('decline');
+                    setResponseOpen(true);
+                  }}
+                  data-testid="quote-response-open-decline"
+                >
+                  {t('response.actionDecline')}
+                </Button>
+              </div>
+              {responseOpen && (
+                <form onSubmit={handleResponseSubmit} noValidate className="space-y-3 border-t border-border pt-3" data-testid="quote-response-form">
+                  <fieldset className="space-y-2">
+                    <legend className="text-xs font-medium text-foreground">{t('response.reasonLegend')}</legend>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {QUOTE_DECLINE_REASON_CODES.map((code) => (
+                        <label
+                          key={code}
+                          className="flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-sm text-foreground hover:bg-muted/40"
+                        >
+                          <input
+                            type="radio"
+                            name="quote-response-reason"
+                            value={code}
+                            checked={responseReason === code}
+                            onChange={() => setResponseReason(code)}
+                            data-testid={`quote-response-reason-${code}`}
+                          />
+                          <span>{t(`response.reasons.${code}`)}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                  <Field label={t('response.noteLabel')}>
+                    {(c) => (
+                      <Textarea
+                        {...c}
+                        rows={2}
+                        maxLength={QUOTE_CUSTOMER_RESPONSE_NOTE_MAX}
+                        placeholder={t('response.notePlaceholder')}
+                        value={responseNote}
+                        onChange={(e) => setResponseNote(e.target.value)}
+                        data-testid="quote-response-note"
+                      />
+                    )}
+                  </Field>
+                  {declineMutation.error && <ErrorText>{errorMessage(declineMutation.error)}</ErrorText>}
+                  <Button
+                    type="submit"
+                    variant={responseAction === 'decline' ? 'destructive' : 'default'}
+                    className="min-h-11 sm:min-h-9"
+                    loading={declineMutation.isPending}
+                    disabled={declineMutation.isPending}
+                    data-testid="quote-response-submit"
+                  >
+                    {declineMutation.isPending
+                      ? t('response.submitting')
+                      : responseAction === 'decline'
+                        ? t('response.submitDecline')
+                        : t('response.submitRevision')}
+                  </Button>
+                </form>
+              )}
             </section>
           )}
 
@@ -628,6 +976,26 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                     </dd>
                   </div>
                 )}
+                {vietQr?.transferCode && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('vietQr.transferCodeLabel')}</dt>
+                    <dd className="flex items-center gap-2">
+                      <span className="font-mono font-semibold text-foreground" data-testid="quote-payment-collection-transfer-code">
+                        {vietQr.transferCode}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 sm:min-h-8 text-xs motion-reduce:transition-none print:hidden"
+                        aria-label={t('vietQr.copyCodeAria')}
+                        onClick={() => void handleCopyVietQrField(vietQr.transferCode, 'code')}
+                      >
+                        {t('vietQr.copyCodeButton')}
+                      </Button>
+                    </dd>
+                  </div>
+                )}
               </dl>
               {pcPayUrl && (
                 <div className="print:hidden">
@@ -643,7 +1011,239 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                 </div>
               )}
               <div role="status" aria-live="polite" className="sr-only" data-testid="quote-payment-collection-copy-status">
-                {vaCopyStatus}
+                {copyStatus}
+              </div>
+            </section>
+          )}
+          {showVietQr && vietQr && (
+            <section
+              className="space-y-3 rounded-md border border-border p-4 print:break-inside-avoid"
+              aria-labelledby="quote-vietqr-title"
+              data-testid="quote-vietqr"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 id="quote-vietqr-title" className="text-sm font-medium text-foreground">
+                  {t('vietQr.title')}
+                </h3>
+                <Badge variant={vietQr.status === 'paid' ? 'default' : 'secondary'} data-testid="quote-vietqr-status">
+                  {vietQr.status === 'paid' ? t('vietQr.paidBadge') : t('vietQr.pendingBadge')}
+                </Badge>
+              </div>
+              {vietQr.status === 'paid' && vietQr.paidAt && (
+                <p className="text-xs text-muted-foreground" data-testid="quote-vietqr-paid-at">
+                  {t('vietQr.paidOn', { date: f.date(vietnamToday(new Date(vietQr.paidAt))) })}
+                </p>
+              )}
+              {vietQr.status === 'pending' && vietQrSvg && vietQrSvg.ok && (
+                <div className="flex flex-col items-center gap-1.5 pt-1">
+                  <div className="w-fit rounded-xl border border-border bg-image-surface p-3 text-foreground dark:text-background">
+                    <svg
+                      viewBox={vietQrSvg.viewBox}
+                      className="h-48 w-48"
+                      role="img"
+                      aria-label={t('vietQr.qrAlt', { number: doc.number })}
+                      shapeRendering="crispEdges"
+                      data-testid="quote-vietqr-svg"
+                    >
+                      <path d={vietQrSvg.d} fill="currentColor" />
+                    </svg>
+                  </div>
+                  <p className="text-center text-xs text-muted-foreground">{t('vietQr.scanHint')}</p>
+                </div>
+              )}
+              <dl className="space-y-1.5 rounded-md bg-muted/30 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-muted-foreground">{t('vietQr.amountLabel')}</dt>
+                  <dd className="font-semibold tabular-nums text-foreground" data-testid="quote-vietqr-amount">
+                    {f.money(vietQr.amount, 'VND')}
+                  </dd>
+                </div>
+                {vietQr.bankCode && (
+                  <div className="flex items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('vietQr.bankCodeLabel')}</dt>
+                    <dd className="font-medium text-foreground" data-testid="quote-vietqr-bank">
+                      {vietQr.bankCode}
+                    </dd>
+                  </div>
+                )}
+                {vietQr.accountNumber && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <dt className="text-muted-foreground">{t('vietQr.accountLabel')}</dt>
+                    <dd className="flex items-center gap-2">
+                      <span className="font-mono font-semibold text-foreground" data-testid="quote-vietqr-account">
+                        {vietQr.accountNumber}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 sm:min-h-8 text-xs motion-reduce:transition-none print:hidden"
+                        aria-label={t('vietQr.copyAccountAria')}
+                        onClick={() => void handleCopyVietQrField(vietQr.accountNumber as string, 'account')}
+                      >
+                        {t('vietQr.copyAccountButton')}
+                      </Button>
+                    </dd>
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <dt className="text-muted-foreground">{t('vietQr.transferCodeLabel')}</dt>
+                  <dd className="flex items-center gap-2">
+                    <span className="font-mono font-semibold text-foreground" data-testid="quote-vietqr-code">
+                      {vietQr.transferCode}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 sm:min-h-8 text-xs motion-reduce:transition-none print:hidden"
+                      aria-label={t('vietQr.copyCodeAria')}
+                      onClick={() => void handleCopyVietQrField(vietQr.transferCode, 'code')}
+                    >
+                      {t('vietQr.copyCodeButton')}
+                    </Button>
+                  </dd>
+                </div>
+              </dl>
+              <div role="status" aria-live="polite" className="sr-only" data-testid="quote-vietqr-copy-status">
+                {copyStatus}
+              </div>
+            </section>
+          )}
+          {doc.milestones && doc.milestones.length > 0 && (
+            <section
+              className="space-y-3 rounded-md border border-border p-4 print:break-inside-avoid"
+              aria-labelledby="quote-milestones-title"
+              data-testid="quote-milestones"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 id="quote-milestones-title" className="text-sm font-medium text-foreground">
+                  {t('milestones.title')}
+                </h3>
+                {doc.milestoneSummary && (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {t('milestones.progress', {
+                      paid: f.money(doc.milestoneSummary.paidAmount, quoteCurrency),
+                      total: f.money(doc.total, quoteCurrency),
+                      paidCount: String(doc.milestoneSummary.paidCount),
+                      count: String(doc.milestoneSummary.count),
+                    })}
+                  </span>
+                )}
+              </div>
+              <ol className="space-y-2">
+                {doc.milestones.map((m) => {
+                  const mQrSvg =
+                    m.vietQr && m.vietQr.status === 'pending' && m.vietQr.qrData ? safeQrSvgPath(m.vietQr.qrData, 2) : null;
+                  const showMilestoneQr = Boolean(
+                    m.vietQr &&
+                      m.vietQr.status === 'pending' &&
+                      mQrSvg &&
+                      mQrSvg.ok &&
+                      doc.status !== 'declined' &&
+                      !hasCustomerResponse &&
+                      decMoney(displayTotals.total).equals(decMoney(doc.total)),
+                  );
+                  return (
+                    <li
+                      key={m.position}
+                      className="space-y-2 rounded-md border border-border/80 bg-muted/20 p-3 text-xs"
+                      data-testid={`quote-milestone-item-${m.position}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-foreground">
+                              #{m.position} · {m.label}
+                            </span>
+                            {m.percent && <span className="text-muted-foreground">({m.percent}%)</span>}
+                            <Badge variant={m.status === 'paid' ? 'default' : 'secondary'}>
+                              {t(`milestones.status.${m.status}`)}
+                            </Badge>
+                          </div>
+                          <p className="text-muted-foreground">
+                            {m.dueDate
+                              ? t('milestones.dueFixedDate', { date: f.date(m.dueDate) })
+                              : m.dueKind === 'days_after_order' && m.dueDays !== null
+                                ? t('milestones.dueDaysAfterOrder', { days: String(m.dueDays) })
+                                : t('milestones.dueOnAcceptance')}
+                          </p>
+                        </div>
+                        <span className="font-semibold tabular-nums text-foreground">
+                          {f.money(m.amount, quoteCurrency)}
+                        </span>
+                      </div>
+                      {showMilestoneQr && m.vietQr && mQrSvg && mQrSvg.ok && (
+                        <div className="space-y-2 border-t border-border/70 pt-2.5" data-testid={`quote-milestone-vietqr-${m.position}`}>
+                          <p className="font-medium text-foreground">
+                            {t('milestones.nextQrTitle', { n: String(m.position), label: m.label })}
+                          </p>
+                          <div className="flex flex-col items-center gap-1.5">
+                            <div className="w-fit rounded-xl border border-border bg-image-surface p-2.5 text-foreground dark:text-background">
+                              <svg
+                                viewBox={mQrSvg.viewBox}
+                                className="h-44 w-44"
+                                role="img"
+                                aria-label={t('vietQr.qrAlt', { number: doc.number })}
+                                shapeRendering="crispEdges"
+                              >
+                                <path d={mQrSvg.d} fill="currentColor" />
+                              </svg>
+                            </div>
+                            <p className="text-center text-xs text-muted-foreground">{t('vietQr.scanHint')}</p>
+                          </div>
+                          <dl className="space-y-1.5 rounded-md bg-background p-2.5">
+                            {m.vietQr.bankCode && (
+                              <div className="flex items-center justify-between gap-2">
+                                <dt className="text-muted-foreground">{t('vietQr.bankCodeLabel')}</dt>
+                                <dd className="font-medium text-foreground">{m.vietQr.bankCode}</dd>
+                              </div>
+                            )}
+                            {m.vietQr.accountNumber && (
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <dt className="text-muted-foreground">{t('vietQr.accountLabel')}</dt>
+                                <dd className="flex items-center gap-2">
+                                  <span className="font-mono font-semibold text-foreground">{m.vietQr.accountNumber}</span>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="min-h-11 sm:min-h-8 text-xs print:hidden"
+                                    aria-label={t('vietQr.copyAccountAria')}
+                                    onClick={() => void handleCopyVietQrField(m.vietQr!.accountNumber as string, 'account')}
+                                  >
+                                    {t('vietQr.copyAccountButton')}
+                                  </Button>
+                                </dd>
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <dt className="text-muted-foreground">{t('vietQr.transferCodeLabel')}</dt>
+                              <dd className="flex items-center gap-2">
+                                <span className="font-mono font-semibold text-foreground" data-testid={`quote-milestone-code-${m.position}`}>
+                                  {m.vietQr.transferCode}
+                                </span>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="min-h-11 sm:min-h-8 text-xs print:hidden"
+                                  aria-label={t('vietQr.copyCodeAria')}
+                                  onClick={() => void handleCopyVietQrField(m.vietQr!.transferCode, 'code')}
+                                >
+                                  {t('vietQr.copyCodeButton')}
+                                </Button>
+                              </dd>
+                            </div>
+                          </dl>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+              <div role="status" aria-live="polite" className="sr-only">
+                {copyStatus}
               </div>
             </section>
           )}

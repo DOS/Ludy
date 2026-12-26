@@ -185,7 +185,7 @@ describe('draftFollowupPersonalNote', () => {
   it('fences all untrusted fields with the run nonce and meters under meetings.followup_note', async () => {
     const fake = fakeModel(
       JSON.stringify({
-        body: 'Chào Lan,\n\nCảm ơn bạn đã trao đổi về vị trí Frontend và kế hoạch 1 và 2 tháng.\n- Thử việc 2 tháng\n\nHẹn phản hồi trước 28/11/2026.',
+        body: 'Chào Lan,\n\nCảm ơn bạn đã trao đổi về vị trí Frontend và kế hoạch 1 và 2 tháng.\n- Chốt đề xuất vị trí Frontend.\n- Thử việc 2 tháng.\n- Minh gửi đề xuất chính thức trước 28/11/2026.\n\nHẹn phản hồi trước 28/11/2026.',
       }),
     );
     const result = await draftFollowupPersonalNote(
@@ -211,7 +211,7 @@ describe('draftFollowupPersonalNote', () => {
     // Spoofed closing tags in untrusted data were neutralized.
     expect(user.split(`</subject-${nonce}>`)).toHaveLength(2);
     expect(result.answer.paragraphs).toBe(3);
-    expect(result.answer.bullets).toBe(1);
+    expect(result.answer.bullets).toBe(3);
     expect(result.usage).toEqual({ inputTokens: 120, outputTokens: 80 });
   });
 

@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { PgBoss } from 'pg-boss';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { dropTestDatabase } from './fixtures/test-db.ts';
 import { jobKey } from '../src/job-keys.ts';
 import { JOB_SCHEMA, MAIL_QUEUES, QUEUES, socialPublishQueue } from '../src/jobs-schema.ts';
 
@@ -34,7 +36,7 @@ suite('job keys across orgs (#1694)', () => {
     // As the worker sends them.
     url.username = 'ludy_worker';
     url.password = 'test-worker-pw';
-    pool = new pg.Pool({ connectionString: url.toString(), max: 2 });
+    pool = createPool({ connectionString: url.toString(), max: 2 });
     boss = new PgBoss({ connectionString: url.toString(), schema: JOB_SCHEMA, migrate: false, createSchema: false, supervise: false, schedule: false });
     boss.on('error', () => {});
     await boss.start();
@@ -43,10 +45,8 @@ suite('job keys across orgs (#1694)', () => {
   afterAll(async () => {
     await boss?.stop({ graceful: false }).catch(() => {});
     await pool?.end().catch(() => {});
-    const root = new pg.Client({ connectionString: ADMIN });
-    await root.connect();
-    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await root.end();
+    if (!ADMIN) return;
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   const policyOf = async (queue: string) =>

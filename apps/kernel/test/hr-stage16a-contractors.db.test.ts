@@ -31,6 +31,7 @@ import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { enterUser } from './context-token.ts';
+import { createTestDatabase, dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -123,9 +124,7 @@ suite('HR Stage 16A contractor directory, SubjectVault PII, 08/CK-TNCN & PDPL er
   }
 
   beforeAll(async () => {
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`CREATE DATABASE ${dbName}`);
-    await rootPool.end();
+    await createTestDatabase(ADMIN as string, dbName);
 
     const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
@@ -166,9 +165,7 @@ suite('HR Stage 16A contractor directory, SubjectVault PII, 08/CK-TNCN & PDPL er
   afterAll(async () => {
     await Promise.all([adminPool?.end(), appPool?.end(), workerPool?.end()]);
     if (!ADMIN) return;
-    const rootPool = new pg.Pool({ connectionString: ADMIN });
-    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await rootPool.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   it('creates SubjectVault-sealed contractors, enforces MFA detail reveal, validates 08/CK-TNCN, enforces retention & PDPL erase, isolates le_scope, and purges cleanly', async () => {

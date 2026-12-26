@@ -26,6 +26,7 @@ import { numbersIn } from './meeting-summary.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const ASK_LIMITS = {
   // The most of one line the model is given (a line is a sentence or two; a longer one is cut in the prompt only, the checks read the whole line).
@@ -139,7 +140,7 @@ function trimToWord(token: string): string {
   return chars.slice(from, to).join('');
 }
 export function hasBareLink(text: string): boolean {
-  for (const raw of text.normalize('NFKC').split(/\s+/u)) {
+  for (const raw of safeNormalize(text, 'NFKC').split(/\s+/u)) {
     const token = trimToWord(raw).toLowerCase();
     if (token === '') continue;
     const host = token.split('/')[0] as string;
@@ -170,7 +171,7 @@ export const sameFigure = (a: Figure, b: Figure): boolean => a.digits === b.digi
  */
 export function checkSentenceBase(entry: unknown, lines: readonly AskLine[], context: readonly string[] = []): CheckedSentence | null {
   if (!isRecord(entry) || typeof entry.text !== 'string' || !Array.isArray(entry.cites)) return null;
-  const text = entry.text.normalize('NFC').split(/\s+/u).filter((w) => w !== '').join(' ');
+  const text = safeNormalize(entry.text, 'NFC').split(/\s+/u).filter((w) => w !== '').join(' ');
   if (text === '' || text.length > ASK_LIMITS.sentenceChars) return null;
   if (hasStealthControls(entry.text) || hasPromptMarkupLeak(text) || hasAutonomousActionDirective(text)) return null;
   const cites: number[] = [];

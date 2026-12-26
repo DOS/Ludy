@@ -15,29 +15,72 @@ import {
   ExternalAgentNotConfiguredError,
   ExternalAgentStreamError,
   ExternalAgentValidationError,
+  gatewayRoleForCoworkerKey,
+  NOOP_AGENT_PROVISIONING_PORT,
   NOOP_EXTERNAL_AGENT_CHAT_PORT,
+  type AgentProvisioningPort,
   type AiMeter,
   type ExternalAgentChatPort,
+  type ExternalAgentScope,
   type ExternalAgentStreamEvent,
   withAiScope,
 } from '@ludy/agent';
-import { plainLine, zId } from '@ludy/kernel-contract';
+import { ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
 import {
+  COWORKER_ATTACHMENT_MAX_PER_TURN,
   COWORKER_EXTERNAL_ID_MAX_LEN,
+  PAID_COWORKER_KEYS,
+  assertPaidCoworkerBillingEntitled,
+  resolveCoworkerBillingSnapshot,
   sanitizeCoworkerThreadTitle,
   zBoundedExternalId,
+  zCoworkerAttachmentWorkflowTarget,
   zCoworkerEntitlementStatus,
+  zCoworkerExternalGrantMode,
   zCoworkerKey,
+  type CoworkerAttachmentForDispatch,
+  type CoworkerAttachmentForTurn,
+  type CoworkerAttachmentView,
+  type CoworkerBillingSnapshotPort,
   type CoworkerChatPreflightResult,
   type CoworkerEntitlementView,
   type CoworkerThreadView,
 } from '@ludy/kernel';
-import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { COWORKER_ROSTER, HR_CV_MAX_BYTES, plainLine, zId, type UploadPurpose } from '@ludy/kernel-contract';
+import {
+  DomainError,
+  coworkerAttachmentKey,
+  putFile,
+  readVerified,
+  sha256Hex,
+  type BlobStore,
+  type Runtime,
+  type UserActor,
+} from '@ludy/kernel-runtime';
+import { hrCvBlobKey } from '@ludy/mod-hr';
+import { signDocxBlobKey } from '@ludy/mod-sign';
 import { z } from 'zod';
 import { guardAiMeter } from './ai-meter.ts';
 import { actorOf, type AuthUser } from './auth.ts';
 import { ConcurrencyLimiter } from './concurrency.ts';
 import { isAllowedAppOrigin, type Config } from './config.ts';
+import {
+  ATTACHMENT_TURN_USER_TEXT_MAX_BYTES,
+  ATTACHMENT_UPLOAD_MAX_BODY_BYTES,
+  assertWorkflowMimeAllowed,
+  buildFramedTurnMessage,
+  extractCoworkerAttachment,
+  moduleForWorkflowTarget,
+  validateCoworkerAttachmentUpload,
+} from './coworker-chat-attachments.ts';
+import {
+  analyzeCompanyDossier,
+  getSharedTaxLookupLimiter,
+  getSharedWebsiteProbe,
+} from './crm-company-dossier.ts';
+import { RateLimiter } from './rate-limit.ts';
+import { getRuntimeExtractClient } from './hr-id-ocr.ts';
+import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 
 const SUBJECT_MAX_LEN = 256;
 const STEALTH_AND_CF_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
@@ -52,6 +95,16 @@ function hasAsciiControlChars(value: string): boolean {
 const DEFAULT_CONCURRENT_TURNS_TOTAL = 64;
 const DEFAULT_CONCURRENT_TURNS_PER_MEMBER = 2;
 const TURN_BUSY_RETRY_SECONDS = 2;
+const DEFINITIVE_PROVISION_REFUSAL_CODES = new Set(['provision_limit_reached', 'app_not_provisionable']);
+// Interactive provisioning rate limits (#7289): reserve headroom inside the gateway's 30 calls/min app budget
+// while preventing a single org from starving other tenants or the background sweep.
+// Enable costs 1 token (POST); disable costs 2 tokens (GET + DELETE). With the sweep capped at 20 calls/min,
+// 5 weighted tokens/min (burst + refill <= 10 calls/min) keeps total app traffic within 30 calls/min.
+const DEFAULT_PROVISION_PER_ORG_PER_MINUTE = 4;
+const DEFAULT_PROVISION_APP_PER_MINUTE = 5;
+const DEFAULT_ATTACHMENT_UPLOADS_PER_MEMBER_PER_MINUTE = 15;
+const DEFAULT_CONCURRENT_ATTACHMENT_EXTRACTIONS_TOTAL = 16;
+const DEFAULT_CONCURRENT_ATTACHMENT_EXTRACTIONS_PER_MEMBER = 2;
 
 const SSE_HEADERS = {
   'content-type': 'text/event-stream; charset=utf-8',
@@ -64,22 +117,53 @@ const zPutEntitlementBody = z.object({
   status: zCoworkerEntitlementStatus,
   externalAgentId: zBoundedExternalId.nullable().optional(),
   externalGrantId: zBoundedExternalId.nullable().optional(),
+  externalGrantMode: zCoworkerExternalGrantMode.optional(),
 });
 
 const zCreateThreadBody = z.object({
   title: z.string().max(1000).nullable().optional(),
 });
 
-const zSendMessageBody = z.object({
-  text: z
-    .string()
-    .refine((value) => {
-      const bytes = Buffer.byteLength(value, 'utf8');
-      return bytes >= 1 && bytes <= EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES;
-    }, `Message text must be between 1 and ${EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES} UTF-8 bytes`),
-  idempotencyKey: z
-    .string()
-    .regex(EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE, 'invalid idempotencyKey')
+const zSendMessageBody = z
+  .object({
+    text: z
+      .string()
+      .refine((value) => Buffer.byteLength(value, 'utf8') <= EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES, `Message text must be at most ${EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES} UTF-8 bytes`)
+      .optional(),
+    attachmentIds: z.array(zId).max(COWORKER_ATTACHMENT_MAX_PER_TURN).optional(),
+    idempotencyKey: z
+      .string()
+      .regex(EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE, 'invalid idempotencyKey')
+      .optional(),
+  })
+  .superRefine((val, issueCtx) => {
+    const hasAttachments = (val.attachmentIds?.length ?? 0) > 0;
+    const textBytes = Buffer.byteLength(val.text ?? '', 'utf8');
+    if (!hasAttachments && textBytes < 1) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['text'],
+        message: 'Message text is required when no attachments are provided',
+      });
+    }
+    if (hasAttachments && textBytes > ATTACHMENT_TURN_USER_TEXT_MAX_BYTES) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['text'],
+        message: `Message text must be at most ${ATTACHMENT_TURN_USER_TEXT_MAX_BYTES} UTF-8 bytes when attachments are included`,
+      });
+    }
+  });
+
+const zDispatchAttachmentBody = z.strictObject({
+  target: zCoworkerAttachmentWorkflowTarget,
+  targetParams: z
+    .strictObject({
+      partyId: zId.optional(),
+      dealId: zId.optional(),
+      legalEntityId: zId.optional(),
+      openingId: zId.optional(),
+    })
     .optional(),
 });
 
@@ -91,14 +175,45 @@ export interface CoworkerChatRouteDeps {
   config: Config;
   runtime: Runtime;
   externalAgentChat: ExternalAgentChatPort;
+  agentProvisioning?: AgentProvisioningPort | undefined;
+  billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
   aiMeter?: ((actor: UserActor) => AiMeter) | undefined;
   turnSlots?: ConcurrencyLimiter | undefined;
+  provisionOrgLimiter?: RateLimiter | undefined;
+  provisionAppLimiter?: RateLimiter | undefined;
+  store?: BlobStore | undefined;
+  extract?: ExtractClient | undefined;
+  requireAppOn?: ((orgId: string, module: string) => Promise<boolean>) | undefined;
+  ingestFile?: (
+    user: AuthUser,
+    orgId: string,
+    name: string,
+    bytes: Uint8Array,
+    sha256?: string,
+    purpose?: UploadPurpose,
+    legalEntityId?: string,
+  ) => Promise<{ fileId: string; duplicate: boolean }>;
+  attachmentUploadLimiter?: RateLimiter | undefined;
+  attachmentExtractSlots?: ConcurrencyLimiter | undefined;
   problem: (c: Context, error: unknown) => Response;
 }
 
 export interface VerifiedMemberOauthSubject {
   issuer: string;
   subject: string;
+}
+
+function buildExternalAgentScope(
+  entitlement: Pick<CoworkerEntitlementView, 'externalGrantMode'> & { externalGrantId: string },
+  verified: VerifiedMemberOauthSubject,
+): ExternalAgentScope {
+  if (entitlement.externalGrantMode === 'company') {
+    return { grantId: entitlement.externalGrantId };
+  }
+  return {
+    grantId: entitlement.externalGrantId,
+    memberId: verified.subject,
+  };
 }
 
 function stripSseStealthControls(text: string): string {
@@ -173,6 +288,22 @@ function requireParamThreadId(c: Context): string {
     throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
   }
   return parsed.data;
+}
+
+function requireParamAttachmentId(c: Context): string {
+  const parsed = zId.safeParse(c.req.param('attachmentId'));
+  if (!parsed.success) {
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+  }
+  return parsed.data;
+}
+
+function requireVyAttachmentCoworkerKey(c: Context): 'gm' {
+  const key = requireParamCoworkerKey(c);
+  if (key !== 'gm') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ trợ lý Vy mới hỗ trợ đính kèm tệp trong cuộc trò chuyện');
+  }
+  return key;
 }
 
 async function readOptionalJsonBody(c: Context): Promise<unknown> {
@@ -325,13 +456,59 @@ export function mountCoworkerChatRoutes(
   deps: CoworkerChatRouteDeps,
 ): void {
   const { config, runtime, externalAgentChat, aiMeter, problem } = deps;
+  const agentProvisioning = deps.agentProvisioning ?? NOOP_AGENT_PROVISIONING_PORT;
   const externalAgentEnabled = externalAgentChat !== NOOP_EXTERNAL_AGENT_CHAT_PORT;
+  const agentProvisioningEnabled = agentProvisioning !== NOOP_AGENT_PROVISIONING_PORT;
   const turnSlots =
     deps.turnSlots ??
     new ConcurrencyLimiter({
       total: DEFAULT_CONCURRENT_TURNS_TOTAL,
       perKey: DEFAULT_CONCURRENT_TURNS_PER_MEMBER,
     });
+  const provisionOrgLimiter =
+    deps.provisionOrgLimiter ?? new RateLimiter({ perMinute: DEFAULT_PROVISION_PER_ORG_PER_MINUTE, maxKeys: 10_000 });
+  const provisionAppLimiter =
+    deps.provisionAppLimiter ?? new RateLimiter({ perMinute: DEFAULT_PROVISION_APP_PER_MINUTE, maxKeys: 1 });
+  const attachmentUploadLimiter =
+    deps.attachmentUploadLimiter ??
+    new RateLimiter({ perMinute: DEFAULT_ATTACHMENT_UPLOADS_PER_MEMBER_PER_MINUTE, maxKeys: 10_000 });
+  const attachmentExtractSlots =
+    deps.attachmentExtractSlots ??
+    new ConcurrencyLimiter({
+      total: DEFAULT_CONCURRENT_ATTACHMENT_EXTRACTIONS_TOTAL,
+      perKey: DEFAULT_CONCURRENT_ATTACHMENT_EXTRACTIONS_PER_MEMBER,
+    });
+  const tryProvisionRateLimit = (
+    orgId: string,
+    weight: 1 | 2,
+  ): { allowed: true } | { allowed: false; retryAfterSeconds: number; message: string } => {
+    for (let i = 0; i < weight; i += 1) {
+      const orgDecision = provisionOrgLimiter.take(orgId);
+      if (!orgDecision.allowed) {
+        return {
+          allowed: false,
+          retryAfterSeconds: orgDecision.retryAfterSeconds,
+          message: 'Quá nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau',
+        };
+      }
+      const appDecision = provisionAppLimiter.take('app');
+      if (!appDecision.allowed) {
+        return {
+          allowed: false,
+          retryAfterSeconds: appDecision.retryAfterSeconds,
+          message: 'Hệ thống đang xử lý nhiều yêu cầu bật/tắt đồng nghiệp AI, hãy thử lại sau',
+        };
+      }
+    }
+    return { allowed: true };
+  };
+  const enforceProvisionRateLimit = (c: Context, orgId: string, weight: 1 | 2): void => {
+    const decision = tryProvisionRateLimit(orgId, weight);
+    if (!decision.allowed) {
+      c.header('retry-after', String(decision.retryAfterSeconds));
+      throw new DomainError('RATE_LIMITED', 429, decision.message);
+    }
+  };
   const encoder = new TextEncoder();
 
   app.get('/api/orgs/:orgId/coworkers', async (c) => {
@@ -347,7 +524,7 @@ export function mountCoworkerChatRoutes(
         {},
         { actor: actorOf(user), orgId },
       );
-      return c.json({ enabled: externalAgentEnabled, coworkers: entitlements });
+      return c.json({ enabled: externalAgentEnabled, provisioningEnabled: agentProvisioningEnabled, coworkers: entitlements });
     } catch (error) {
       return respondError(c, problem, error);
     }
@@ -368,6 +545,207 @@ export function mountCoworkerChatRoutes(
       if (!parsed.success) {
         throw new DomainError('INVALID', 422, 'Thông tin quyền đồng nghiệp AI không hợp lệ');
       }
+      const actor = actorOf(user);
+      const canAutoProvision =
+        agentProvisioningEnabled && gatewayRoleForCoworkerKey(coworkerKey) !== null;
+      const hasManualIds =
+        parsed.data.externalAgentId !== undefined ||
+        parsed.data.externalGrantId !== undefined;
+
+      // Cloud manual-enable gate (#12738 Slice 1D, Section 4.5): verify ADMIN_ROLES via manage_check FIRST so
+      // non-admin members never observe org billing state, then resolve billing snapshot BEFORE DB write locks,
+      // rate limits, or gateway calls for paid coworkers (finance, sales, marketing).
+      let precheckedExisting: { entitlement: CoworkerEntitlementView | null; removalPending: boolean; billingDisabled: boolean } | null = null;
+      if (parsed.data.status === 'active' && PAID_COWORKER_KEYS.has(coworkerKey) && deps.billingSnapshot) {
+        precheckedExisting = await runtime.query<{
+          entitlement: CoworkerEntitlementView | null;
+          removalPending: boolean;
+          billingDisabled: boolean;
+        }>(
+          'kernel.coworker.entitlement.manage_check',
+          { coworkerKey },
+          { actor, orgId },
+        );
+        const snap = await resolveCoworkerBillingSnapshot(deps.billingSnapshot, orgId);
+        assertPaidCoworkerBillingEntitled(snap, coworkerKey, {
+          alreadyActiveAndEntitled:
+            precheckedExisting.entitlement?.status === 'active' &&
+            precheckedExisting.entitlement?.billingEntitled === true,
+        });
+      }
+
+      // Self-serve 1-click enable via the configured provisioning gateway (#7289).
+      if (canAutoProvision && parsed.data.status === 'active' && !hasManualIds) {
+        const {
+          entitlement: existing,
+          removalPending: existingRemovalPending,
+          billingDisabled: existingBillingDisabled,
+        } =
+          precheckedExisting ??
+          (await runtime.query<{
+            entitlement: CoworkerEntitlementView | null;
+            removalPending: boolean;
+            billingDisabled: boolean;
+          }>(
+            'kernel.coworker.entitlement.manage_check',
+            { coworkerKey },
+            { actor, orgId },
+          ));
+        enforceProvisionRateLimit(c, orgId, 1);
+        // Commit intent first so an interrupted/timed-out/pending POST never orphans an add-on agent:
+        // when re-enabling a non-active row, clear old/possibly dead ids so a transient failure shows "preparing" (never "active" on a dead agent).
+        const keepExistingIds = existing?.status === 'active';
+        const pendingRow = await runtime.execute<CoworkerEntitlementView>(
+          'kernel.coworker.entitlement.set',
+          {
+            coworkerKey,
+            status: 'active',
+            externalAgentId: keepExistingIds ? (existing.externalAgentId ?? null) : null,
+            externalGrantId: keepExistingIds ? (existing.externalGrantId ?? null) : null,
+            allowPendingProvision: true,
+            removalPending: false,
+          },
+          { actor, orgId },
+        );
+        let provisioned: Awaited<ReturnType<AgentProvisioningPort['setEntitlement']>>;
+        try {
+          // Do not pass the client abort signal: once provisioning starts, we must record the created agent id even if the browser closes.
+          provisioned = await agentProvisioning.setEntitlement({
+            orgId,
+            coworkerKey,
+            status: 'active',
+            displayName: COWORKER_ROSTER[coworkerKey],
+          });
+        } catch (error) {
+          // Compensate ONLY on an explicit allowlist of definitive 4xx refusals where the gateway did not create an agent.
+          // Everything else (2xx parse/missing-id errors, 502, 409 agent_pending, 5xx, network/timeout) is ambiguous: keep pendingRow so the sweep reconciles it.
+          const isDefinitiveRefusal =
+            error instanceof ExternalAgentHttpError &&
+            (error.status === 400 ||
+              error.status === 401 ||
+              error.status === 402 ||
+              error.status === 403 ||
+              (error.status === 409 && DEFINITIVE_PROVISION_REFUSAL_CODES.has(error.errorCode ?? '')));
+          if (!isDefinitiveRefusal) {
+            // Re-read under lock: if a concurrent disable already turned this row disabled while our POST was in flight, mark removal_pending = true so any created agent is cleaned up by the sweep.
+            const reconciled = await runtime
+              .execute<CoworkerEntitlementView>(
+                'kernel.coworker.entitlement.set',
+                { coworkerKey, status: 'active', allowPendingProvision: true, markRemovalIfDisabled: true },
+                { actor, orgId },
+              )
+              .catch(() => pendingRow);
+            return c.json({ entitlement: reconciled });
+          }
+          await runtime
+            .execute(
+              'kernel.coworker.entitlement.set',
+              {
+                coworkerKey,
+                status: existing?.status ?? 'disabled',
+                externalAgentId: existing?.externalAgentId ?? null,
+                externalGrantId: existing?.externalGrantId ?? null,
+                ...(existing?.status === 'active' ? { allowPendingProvision: true } : {}),
+                removalPending: existingRemovalPending,
+                billingDisabled:
+                  existing !== null
+                    ? existingBillingDisabled
+                    : Boolean(deps.billingSnapshot && PAID_COWORKER_KEYS.has(coworkerKey)),
+                onlyIfStatus: 'active',
+                expectedAgentId: pendingRow.externalAgentId,
+                expectedUpdatedAt: pendingRow.updatedAt,
+              },
+              { actor, orgId },
+            )
+            .catch(() => {});
+          throw error;
+        }
+        if (!provisioned.externalAgentId) {
+          return c.json({ entitlement: pendingRow });
+        }
+        // Only preserve an existing grant_id when the gateway returned the exact same agent_id;
+        // a newly provisioned agent_id without a grant_id must start with null so the sweep reconciles its real grant_id.
+        const nextGrantId =
+          provisioned.externalGrantId ??
+          (existing?.externalAgentId === provisioned.externalAgentId ? existing.externalGrantId : null);
+        try {
+          const entitlement = await runtime.execute<CoworkerEntitlementView>(
+            'kernel.coworker.entitlement.set',
+            {
+              coworkerKey,
+              status: 'active',
+              externalAgentId: provisioned.externalAgentId,
+              externalGrantId: nextGrantId,
+              externalGrantMode: 'company',
+              allowPendingGrant: nextGrantId === null,
+              removalPending: false,
+              onlyIfStatus: 'active',
+              expectedAgentId: pendingRow.externalAgentId,
+              expectedUpdatedAt: pendingRow.updatedAt,
+            },
+            { actor, orgId },
+          );
+          return c.json({ entitlement });
+        } catch {
+          // Gateway already created the agent; keep pendingRow active so the background sweep reconciles it cleanly.
+          return c.json({ entitlement: pendingRow });
+        }
+      }
+
+      // Self-serve 1-click disable via the configured provisioning gateway (#7289).
+      if (canAutoProvision && parsed.data.status === 'disabled' && !hasManualIds) {
+        const { entitlement: existing } = await runtime.query<{ entitlement: CoworkerEntitlementView | null }>(
+          'kernel.coworker.entitlement.manage_check',
+          { coworkerKey },
+          { actor, orgId },
+        );
+        // Commit disabled + removalPending first so chat ALWAYS stops immediately, even under rate limiting or gateway failure.
+        const disabledRow = await runtime.execute<CoworkerEntitlementView>(
+          'kernel.coworker.entitlement.set',
+          {
+            coworkerKey,
+            status: 'disabled',
+            externalAgentId: existing?.externalAgentId ?? null,
+            externalGrantId: existing?.externalGrantId ?? null,
+            removalPending: true,
+          },
+          { actor, orgId },
+        );
+        // If interactive rate limit is exhausted (disable costs 2 gateway calls: GET + DELETE), skip the gateway call now and let the background sweep complete removal.
+        if (!tryProvisionRateLimit(orgId, 2).allowed) {
+          return c.json({ entitlement: disabledRow });
+        }
+        let removedAgentId: string | null = existing?.externalAgentId ?? null;
+        try {
+          // Do not pass the client abort signal: complete the gateway DELETE and clear ids cleanly.
+          const removed = await agentProvisioning.setEntitlement({
+            orgId,
+            coworkerKey,
+            status: 'disabled',
+            ...(existing?.externalAgentId ? { externalAgentId: existing.externalAgentId } : {}),
+          });
+          removedAgentId = removed.removedAgentId ?? existing?.externalAgentId ?? null;
+        } catch {
+          // Leave every gateway failure to the background sweep; chat is already stopped and removalPending=true guarantees retry.
+          return c.json({ entitlement: disabledRow });
+        }
+        const entitlement = await runtime.execute<CoworkerEntitlementView>(
+          'kernel.coworker.entitlement.set',
+          {
+            coworkerKey,
+            status: 'disabled',
+            externalAgentId: null,
+            externalGrantId: null,
+            removalPending: false,
+            onlyIfStatus: 'disabled',
+            expectedAgentId: existing?.externalAgentId ?? null,
+            deletedAgentId: removedAgentId,
+          },
+          { actor, orgId },
+        );
+        return c.json({ entitlement });
+      }
+
       const entitlement = await runtime.execute<CoworkerEntitlementView>(
         'kernel.coworker.entitlement.set',
         {
@@ -375,8 +753,9 @@ export function mountCoworkerChatRoutes(
           status: parsed.data.status,
           ...(parsed.data.externalAgentId !== undefined ? { externalAgentId: parsed.data.externalAgentId } : {}),
           ...(parsed.data.externalGrantId !== undefined ? { externalGrantId: parsed.data.externalGrantId } : {}),
+          ...(parsed.data.externalGrantMode !== undefined ? { externalGrantMode: parsed.data.externalGrantMode } : {}),
         },
-        { actor: actorOf(user), orgId },
+        { actor, orgId },
       );
       return c.json({ entitlement });
     } catch (error) {
@@ -460,10 +839,10 @@ export function mountCoworkerChatRoutes(
       }
       const session = await externalAgentChat.createSession({
         agentId: entitlement.externalAgentId,
-        scope: {
-          grantId: entitlement.externalGrantId,
-          memberId: verified.subject,
-        },
+        scope: buildExternalAgentScope(
+          { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+          verified,
+        ),
         ...(title !== null ? { title } : {}),
         ...(localeMetadata ? { metadata: localeMetadata } : {}),
         signal: c.req.raw.signal,
@@ -525,6 +904,23 @@ export function mountCoworkerChatRoutes(
           throw new AiMeterMissingError('kernel.coworker_chat');
         }
 
+        const uniqueAttachmentIds =
+          parsed.data.attachmentIds && parsed.data.attachmentIds.length > 0
+            ? [...new Set(parsed.data.attachmentIds)]
+            : [];
+        if (uniqueAttachmentIds.length > 0 && coworkerKey !== 'gm') {
+          throw new DomainError('FORBIDDEN', 403, 'Chỉ trợ lý Vy mới hỗ trợ đính kèm tệp trong cuộc trò chuyện');
+        }
+        let messageText = parsed.data.text ?? '';
+        if (uniqueAttachmentIds.length > 0) {
+          const resolved = await runtime.query<{ attachments: CoworkerAttachmentForTurn[] }>(
+            'kernel.coworker.attachment.resolve_for_turn',
+            { threadId, attachmentIds: uniqueAttachmentIds },
+            { actor, orgId },
+          );
+          messageText = buildFramedTurnMessage(parsed.data.text, resolved.attachments);
+        }
+
         const slotKey = `${orgId}:${user.userId}`;
         const releaseSlot = turnSlots.tryAcquire(slotKey);
         if (!releaseSlot) {
@@ -583,18 +979,22 @@ export function mountCoworkerChatRoutes(
             .sendMessage({
               agentId: thread.externalAgentId,
               sessionId: thread.externalSessionId,
-              scope: {
-                grantId: entitlement.externalGrantId,
-                memberId: verified.subject,
-              },
-              text: parsed.data.text,
+              scope: buildExternalAgentScope(
+                { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+                verified,
+              ),
+              text: messageText,
               idempotencyKey,
               signal: turnAbort.signal,
             })[Symbol.asyncIterator]();
 
           const first = await withAiScope({ orgId, meter: trackedMeter }, () => iterator.next());
           let observedUsage: { inputTokens: number; outputTokens: number } | null = null;
+          let observedMessageId: string | null = null;
           const trackUsage = (event: ExternalAgentStreamEvent) => {
+            if (event.type === 'agent.message' && event.messageId) {
+              observedMessageId = event.messageId;
+            }
             if ((event.type === 'agent.message' || event.type === 'session.status_idle') && event.usage) {
               observedUsage = {
                 inputTokens: event.usage.inputTokens ?? 0,
@@ -603,6 +1003,22 @@ export function mountCoworkerChatRoutes(
             }
           };
           if (!first.done) trackUsage(first.value);
+
+          // Link attachments as soon as the gateway accepts the turn (first event received), so interrupted
+          // or aborted streams do not leave already-sent files stuck in the 10-pending thread cap.
+          if (uniqueAttachmentIds.length > 0) {
+            await runtime
+              .execute(
+                'kernel.coworker.attachment.link',
+                {
+                  threadId: thread.id,
+                  attachmentIds: uniqueAttachmentIds,
+                  messageId: observedMessageId ?? idempotencyKey,
+                },
+                { actor, orgId },
+              )
+              .catch(() => {});
+          }
 
           let firstPending = first.done ? null : first.value;
           let streamFinished = first.done;
@@ -728,10 +1144,10 @@ export function mountCoworkerChatRoutes(
       const page = await externalAgentChat.listEvents({
         agentId: thread.externalAgentId,
         sessionId: thread.externalSessionId,
-        scope: {
-          grantId: entitlement.externalGrantId,
-          memberId: verified.subject,
-        },
+        scope: buildExternalAgentScope(
+          { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+          verified,
+        ),
         ...(cursor !== undefined ? { cursor } : {}),
         ...(limit !== undefined ? { limit } : {}),
         signal: c.req.raw.signal,
@@ -784,14 +1200,427 @@ export function mountCoworkerChatRoutes(
         const result = await externalAgentChat.interruptRun({
           agentId: thread.externalAgentId,
           sessionId: thread.externalSessionId,
-          scope: {
-            grantId: entitlement.externalGrantId,
-            memberId: verified.subject,
-          },
+          scope: buildExternalAgentScope(
+            { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+            verified,
+          ),
           ...(parsed.data.runId !== undefined ? { runId: parsed.data.runId } : {}),
           signal: c.req.raw.signal,
         });
         return c.json(result);
+      } catch (error) {
+        return respondError(c, problem, error);
+      }
+    },
+  );
+
+  // Vy chat attachment routes (#13114, docs/plan/vy-chat-attachments.md):
+  // Mounted after global /api/* bearer authentication middleware; restricted to coworkerKey === 'gm' (Vy).
+  app.post(
+    '/api/orgs/:orgId/coworkers/:key/threads/:threadId/attachments',
+    bodyLimit({ maxSize: ATTACHMENT_UPLOAD_MAX_BODY_BYTES }),
+    async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('x-content-type-options', 'nosniff');
+      try {
+        const user = c.get('user');
+        assertAllowedBrowserOrigin(c, config);
+        resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
+        const orgId = requireParamOrgId(c);
+        const coworkerKey = requireVyAttachmentCoworkerKey(c);
+        const threadId = requireParamThreadId(c);
+        const actor = actorOf(user);
+
+        await runtime.query<CoworkerChatPreflightResult>(
+          'kernel.coworker.chat.preflight',
+          {
+            coworkerKey,
+            threadId,
+            mode: 'send_message',
+            requireConfigured: externalAgentEnabled,
+          },
+          { actor, orgId },
+        );
+
+        const rateKey = `${orgId}:${user.userId}`;
+        const rateDecision = attachmentUploadLimiter.take(rateKey);
+        if (!rateDecision.allowed) {
+          c.header('retry-after', String(rateDecision.retryAfterSeconds));
+          throw new DomainError('RATE_LIMITED', 429, 'Bạn tải lên tệp đính kèm quá nhanh, hãy thử lại sau');
+        }
+
+        const releaseExtractSlot = attachmentExtractSlots.tryAcquire(rateKey);
+        if (!releaseExtractSlot) {
+          c.header('retry-after', String(TURN_BUSY_RETRY_SECONDS));
+          throw new DomainError('RATE_LIMITED', 429, 'Đang xử lý tệp đính kèm khác của bạn, hãy chờ trong giây lát');
+        }
+
+        let bytes: Uint8Array | null = null;
+        try {
+          if (!deps.store) {
+            throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+          }
+          let form: FormData;
+          try {
+            form = await c.req.raw.formData();
+          } catch {
+            throw new DomainError('INVALID', 400, 'Yêu cầu tải lên phải là multipart/form-data hợp lệ');
+          }
+          const entry = form.get('file');
+          if (!(entry instanceof File)) {
+            throw new DomainError('ATTACHMENT_FILE_MISSING', 400, 'Chưa chọn tệp đính kèm');
+          }
+          if (entry.size === 0) {
+            throw new DomainError('ATTACHMENT_INVALID', 422, 'Tệp đính kèm rỗng');
+          }
+          if (entry.size > ATTACHMENT_UPLOAD_MAX_BODY_BYTES) {
+            throw new DomainError('ATTACHMENT_TOO_LARGE', 413, 'Tệp vượt quá giới hạn kích thước cho phép');
+          }
+
+          bytes = new Uint8Array(await entry.arrayBuffer());
+          const validated = validateCoworkerAttachmentUpload({
+            filename: entry.name || '',
+            declaredMime: entry.type || '',
+            bytes,
+          });
+          const sha256 = sha256Hex(bytes);
+          const extractClient = deps.extract ?? getRuntimeExtractClient(runtime);
+          const storageKey = coworkerAttachmentKey(orgId, sha256);
+
+          if (extractClient) {
+            // Single-process / direct-extract path: extract in sandbox BEFORE admitting quota or writing to
+            // BlobStore so corrupt/encrypted files or extractor outages never leave orphaned blobs behind.
+            const extracted = await extractCoworkerAttachment(extractClient, validated, bytes);
+            await runtime.execute<{ counted: boolean }>(
+              'kernel.file.upload.admit',
+              { sizeBytes: bytes.byteLength },
+              { actor, orgId },
+            );
+            const generation = await putFile(deps.store, storageKey, bytes, validated.contentType, sha256);
+            const attachment = await runtime.execute<CoworkerAttachmentView>(
+              'kernel.coworker.attachment.create',
+              {
+                threadId,
+                storageKey,
+                generation,
+                sha256,
+                filename: validated.filename,
+                contentType: validated.contentType,
+                sizeBytes: bytes.byteLength,
+                extractionKind: extracted.extractionKind,
+                extractionStatus: extracted.extractionStatus,
+                extractedText: extracted.extractedText,
+                extractedMeta: extracted.extractedMeta,
+              },
+              { actor, orgId },
+            );
+            return c.json({ attachment }, 201);
+          }
+
+          // Split API/worker topology (EXTRACT_URL is null on the API container, set only on the worker):
+          // store verified bytes, create a pending row (emitting kernel.coworker.attachment.extract_queued),
+          // and poll briefly for fast completion before returning 202 Accepted if still extracting.
+          await runtime.execute<{ counted: boolean }>(
+            'kernel.file.upload.admit',
+            { sizeBytes: bytes.byteLength },
+            { actor, orgId },
+          );
+          const generation = await putFile(deps.store, storageKey, bytes, validated.contentType, sha256);
+          let attachment = await runtime.execute<CoworkerAttachmentView>(
+            'kernel.coworker.attachment.create',
+            {
+              threadId,
+              storageKey,
+              generation,
+              sha256,
+              filename: validated.filename,
+              contentType: validated.contentType,
+              sizeBytes: bytes.byteLength,
+              extractionKind: validated.extractKind,
+              extractionStatus: 'pending',
+              extractedText: null,
+              extractedMeta: {},
+            },
+            { actor, orgId },
+          );
+          const pollDeadline = Date.now() + 1_500;
+          while (attachment.extractionStatus === 'pending' && Date.now() < pollDeadline) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            attachment = await runtime.query<CoworkerAttachmentView>(
+              'kernel.coworker.attachment.get',
+              { threadId, attachmentId: attachment.id },
+              { actor, orgId },
+            );
+          }
+          if (attachment.extractionStatus === 'failed') {
+            await runtime
+              .execute(
+                'kernel.coworker.attachment.delete',
+                { threadId, attachmentId: attachment.id },
+                { actor, orgId },
+              )
+              .catch(() => {});
+            throw new DomainError(
+              'ATTACHMENT_INVALID',
+              422,
+              'Tệp đính kèm bị hỏng, có mật khẩu bảo vệ hoặc vượt giới hạn xử lý',
+            );
+          }
+          return c.json({ attachment }, attachment.extractionStatus === 'pending' ? 202 : 201);
+        } finally {
+          bytes?.fill(0);
+          releaseExtractSlot();
+        }
+      } catch (error) {
+        return respondError(c, problem, error);
+      }
+    },
+  );
+
+  app.get('/api/orgs/:orgId/coworkers/:key/threads/:threadId/attachments', async (c) => {
+    c.header('cache-control', 'no-store');
+    c.header('x-content-type-options', 'nosniff');
+    try {
+      const user = c.get('user');
+      resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
+      const orgId = requireParamOrgId(c);
+      requireVyAttachmentCoworkerKey(c);
+      const threadId = requireParamThreadId(c);
+      const actor = actorOf(user);
+      const { attachments } = await runtime.query<{ attachments: CoworkerAttachmentView[] }>(
+        'kernel.coworker.attachment.list',
+        { threadId },
+        { actor, orgId },
+      );
+      return c.json({ attachments });
+    } catch (error) {
+      return respondError(c, problem, error);
+    }
+  });
+
+  app.delete('/api/orgs/:orgId/coworkers/:key/threads/:threadId/attachments/:attachmentId', async (c) => {
+    c.header('cache-control', 'no-store');
+    c.header('x-content-type-options', 'nosniff');
+    try {
+      const user = c.get('user');
+      assertAllowedBrowserOrigin(c, config);
+      resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
+      const orgId = requireParamOrgId(c);
+      requireVyAttachmentCoworkerKey(c);
+      const threadId = requireParamThreadId(c);
+      const attachmentId = requireParamAttachmentId(c);
+      const actor = actorOf(user);
+      await runtime.execute(
+        'kernel.coworker.attachment.delete',
+        { threadId, attachmentId },
+        { actor, orgId },
+      );
+      return c.body(null, 204);
+    } catch (error) {
+      return respondError(c, problem, error);
+    }
+  });
+
+  app.post(
+    '/api/orgs/:orgId/coworkers/:key/threads/:threadId/attachments/:attachmentId/dispatch',
+    bodyLimit({ maxSize: 16 * 1024 }),
+    async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('x-content-type-options', 'nosniff');
+      try {
+        const user = c.get('user');
+        assertAllowedBrowserOrigin(c, config);
+        resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
+        const orgId = requireParamOrgId(c);
+        requireVyAttachmentCoworkerKey(c);
+        const threadId = requireParamThreadId(c);
+        const attachmentId = requireParamAttachmentId(c);
+        const rawBody: unknown = await c.req.json().catch(() => null);
+        const parsed = zDispatchAttachmentBody.safeParse(rawBody);
+        if (!parsed.success) {
+          throw new DomainError('INVALID', 422, 'Thông tin chuyển tệp sang quy trình không hợp lệ');
+        }
+        const actor = actorOf(user);
+        const attachment = await runtime.query<CoworkerAttachmentForDispatch>(
+          'kernel.coworker.attachment.get_for_dispatch',
+          { threadId, attachmentId },
+          { actor, orgId },
+        );
+        const target = parsed.data.target;
+        const targetParams = parsed.data.targetParams ?? {};
+        assertWorkflowMimeAllowed(target, attachment.contentType);
+
+        const targetModule = moduleForWorkflowTarget(target);
+        if (deps.requireAppOn) {
+          const enabled = await deps.requireAppOn(orgId, targetModule);
+          if (!enabled) {
+            throw new DomainError('NOT_FOUND', 404, 'Ứng dụng đích chưa được bật cho tổ chức này');
+          }
+        }
+        if (!deps.store) {
+          throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+        }
+
+        const rateKey = `${orgId}:${user.userId}`;
+        const rateDecision = attachmentUploadLimiter.take(rateKey);
+        if (!rateDecision.allowed) {
+          c.header('retry-after', String(rateDecision.retryAfterSeconds));
+          throw new DomainError('RATE_LIMITED', 429, 'Bạn thực hiện quá nhiều thao tác tệp đính kèm, hãy thử lại sau');
+        }
+        const releaseDispatchSlot = attachmentExtractSlots.tryAcquire(rateKey);
+        if (!releaseDispatchSlot) {
+          c.header('retry-after', String(TURN_BUSY_RETRY_SECONDS));
+          throw new DomainError('RATE_LIMITED', 429, 'Đang xử lý tệp đính kèm khác của bạn, hãy chờ trong giây lát');
+        }
+
+        let bytes: Uint8Array | null = null;
+        try {
+          bytes = await readVerified(
+            deps.store,
+            {
+              key: attachment.storageKey,
+              generation: attachment.generation,
+              sha256: attachment.sha256,
+            },
+            attachment.sizeBytes,
+          );
+          if (target === 'finance_inbox') {
+            if (!deps.ingestFile) {
+              throw new DomainError('SERVICE_UNAVAILABLE', 503, 'Chức năng nạp tệp vào Tài chính chưa sẵn sàng');
+            }
+            const ingested = await deps.ingestFile(
+              user,
+              orgId,
+              attachment.filename,
+              bytes,
+              attachment.sha256,
+              'document',
+              targetParams.legalEntityId,
+            );
+            return c.json({ target, result: ingested }, 201);
+          }
+
+          if (target === 'esign_draft') {
+            if (!deps.ingestFile) {
+              throw new DomainError('SERVICE_UNAVAILABLE', 503, 'Chức năng nạp tệp vào Ký điện tử chưa sẵn sàng');
+            }
+            if (attachment.contentType === 'application/pdf') {
+              const ingested = await deps.ingestFile(
+                user,
+                orgId,
+                attachment.filename,
+                bytes,
+                attachment.sha256,
+                'sign_document',
+              );
+              return c.json({ target, result: ingested }, 201);
+            }
+            await runtime.query('sign.docx_convert.authorize', {}, { actor, orgId });
+            const extractClient = deps.extract ?? getRuntimeExtractClient(runtime);
+            if (!extractClient) {
+              // Split API/worker topology (EXTRACT_URL is null on api): relay through worker sign.docx_convert job.
+              const jobId = randomUUID();
+              const inputStorageKey = signDocxBlobKey(orgId, attachment.sha256);
+              await runtime.execute(
+                'kernel.file.upload.admit',
+                { sizeBytes: bytes.byteLength },
+                { actor, orgId },
+              );
+              await deps.store.put(inputStorageKey, bytes, attachment.contentType);
+              await runtime.execute(
+                'sign.docx_convert.request',
+                { jobId, sha256: attachment.sha256, sizeBytes: bytes.byteLength },
+                { actor, orgId },
+              );
+              return c.json({ target, result: { status: 'pending', jobId } }, 202);
+            }
+            let converted: Awaited<ReturnType<ExtractClient['extract']>>;
+            try {
+              converted = await extractClient.extract('docx_to_pdf', bytes);
+            } catch (error) {
+              if (error instanceof ExtractServiceError) {
+                throw new DomainError('EXTRACT_UNAVAILABLE', 503, 'Dịch vụ chuyển đổi Word sang PDF tạm thời không phản hồi');
+              }
+              throw error;
+            }
+            if (!converted.ok || converted.kind !== 'docx_to_pdf') {
+              throw new DomainError('ATTACHMENT_INVALID', 422, 'Không chuyển được tệp Word sang PDF để tạo bản nháp ký');
+            }
+            const pdfBytes = Buffer.from(converted.pdfBase64, 'base64');
+            try {
+              const pdfSha = sha256Hex(pdfBytes);
+              const pdfName = attachment.filename.replace(/\.docx$/i, '.pdf');
+              const ingested = await deps.ingestFile(user, orgId, pdfName, pdfBytes, pdfSha, 'sign_document');
+              return c.json({ target, result: ingested }, 201);
+            } finally {
+              pdfBytes.fill(0);
+            }
+          }
+
+          if (target === 'crm_dossier') {
+            if (!targetParams.partyId && !targetParams.dealId) {
+              throw new DomainError('INVALID', 422, 'Cần chọn công ty (partyId) hoặc cơ hội (dealId) cho hồ sơ CRM');
+            }
+            const dossier = await analyzeCompanyDossier({
+              runtime,
+              orgId,
+              actor,
+              partyId: targetParams.partyId,
+              dealId: targetParams.dealId,
+              filename: attachment.filename,
+              mimeType: attachment.contentType as
+                | 'application/pdf'
+                | 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+              bytes,
+              locale: 'vi',
+              requestExternalResearch: false,
+              extract: deps.extract,
+              taxLookupAdapter: getPartyTaxLookupAdapter(runtime),
+              defaultTaxLookupLimiter: getSharedTaxLookupLimiter(runtime),
+              websiteProbe: getSharedWebsiteProbe(runtime),
+            });
+            return c.json({ target, result: { dossier } }, 201);
+          }
+
+          // target === 'hr_cv'
+          if (bytes.byteLength > HR_CV_MAX_BYTES) {
+            throw new DomainError('ATTACHMENT_TOO_LARGE', 413, 'Tệp CV vượt quá giới hạn 10 MB của phân hệ Tuyển dụng');
+          }
+          await runtime.query(
+            'hr.recruiting.cv_extract.authorize',
+            {
+              ...(targetParams.legalEntityId ? { legalEntityId: targetParams.legalEntityId } : {}),
+              ...(targetParams.openingId ? { openingId: targetParams.openingId } : {}),
+            },
+            { actor, orgId },
+          );
+          const jobId = randomUUID();
+          const kind = attachment.contentType === 'application/pdf' ? 'pdf_text' : 'docx_text';
+          const stagingKey = hrCvBlobKey(orgId, attachment.sha256);
+          await runtime.execute(
+            'kernel.file.upload.admit',
+            { sizeBytes: bytes.byteLength },
+            { actor, orgId },
+          );
+          await deps.store.put(stagingKey, bytes, attachment.contentType);
+          await runtime.execute(
+            'hr.recruiting.cv_extract.request',
+            {
+              jobId,
+              kind,
+              ...(targetParams.legalEntityId ? { legalEntityId: targetParams.legalEntityId } : {}),
+              ...(targetParams.openingId ? { openingId: targetParams.openingId } : {}),
+              sizeBytes: bytes.byteLength,
+              sha256: attachment.sha256,
+              useAi: false,
+            },
+            { actor, orgId },
+          );
+          return c.json({ target, result: { status: 'pending', jobId } }, 202);
+        } finally {
+          bytes?.fill(0);
+          releaseDispatchSlot();
+        }
       } catch (error) {
         return respondError(c, problem, error);
       }

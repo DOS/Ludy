@@ -9,6 +9,7 @@ import { INVISIBLE_FILLER_RE, hasObfuscatedContactOrLink, numberWordsIn, readsLi
 import { quotesGrounded, withoutQuotedPhrases } from './quoted-phrases.ts';
 import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
+import { isFloodSentence, safeNormalize, withoutFloodLines } from '../mark-run-cap.ts';
 
 // Unambiguous grouped currency numbers (e.g., 15.000.000 đ, 15.000.000.000 đ, 150.000.000 ₫) are excluded from phone checks,
 // while dot-grouped phone numbers (090.123.456.789, 84.901.234.567) and spaced phone-prefixed numbers (+84 901.234.567 đ, 090 123.456.789 đ, (84) 901.234.567 đ) remain flagged.
@@ -28,7 +29,10 @@ function maskGroupedAmounts(text: string): string {
  * Whether a sentence carries a link, an address or a phone number (a grouped amount written with its currency is a figure, not a phone number). A bare-domain link ("goo.gl/abc", "abc.app"), a word with a slash
  * and a markdown link are a link too (#8910), unless the cited text, when one is given, holds the very same word.
  */
-export function hasShownContact(text: string, citedText = ''): boolean {
+export function hasShownContact(text: string, rawCitedText = ''): boolean {
+  // A sentence with a flood of marks (#11717) is refused (read as showing a contact); a cited line with one holds nothing.
+  if (isFloodSentence(text)) return true;
+  const citedText = withoutFloodLines(rawCitedText);
   const lower = text.toLowerCase();
   if (lower.includes('http://') || lower.includes('https://') || lower.includes('www.')) return true;
   const masked = maskGroupedAmounts(text);
@@ -42,7 +46,7 @@ const EXTENDED_ARABIC_DIGIT_OFFSET = 0x06f0 - 0x0030;
 
 /** A text in NFKC with the Arabic-Indic and the Persian digits written as ASCII digits and the dashes and the minus sign as a hyphen (NFKC already turns the full-width ones into ASCII). */
 export function asciiDigitsAndMinus(text: string): string {
-  const nfkc = text.normalize('NFKC').replace(/[\u2212\u2010-\u2015]/g, '-');
+  const nfkc = safeNormalize(text, 'NFKC').replace(/[\u2212\u2010-\u2015]/g, '-');
   let out = '';
   for (const ch of nfkc) {
     const cp = ch.codePointAt(0) ?? 0;
@@ -100,7 +104,7 @@ function isServiceNumber(match: string, text: string, flatServices: readonly Fla
   const rest = match.replace(/[^0-9]/g, '').slice(4);
   if (!/^0+$/.test(rest) && !rest.endsWith('000')) return { service: true, next };
   if (currency) return { service: false, next };
-  return { service: SERVICE_CONTEXT_RE.test(text.normalize('NFKC')), next };
+  return { service: SERVICE_CONTEXT_RE.test(safeNormalize(text, 'NFKC')), next };
 }
 
 // What the answer checks read before #9155, kept as readings of their own: a text in ASCII digits with a grouped amount and its currency left out (and, for a source, a date). The new reading below is added to these,
@@ -347,7 +351,7 @@ function joinedHeld(texts: readonly string[], holds: (text: string) => boolean, 
       if (members.some((index) => alone[index] === true)) return false;
       const parts = members.map((index) => forms[index] as string);
       // Read with a space; read with nothing only where every junction can cut a contact detail (a line that ends in a digit or an at sign): a sentence that ends in a full stop, glued to the next, reads as a domain.
-      const glued = parts.slice(0, -1).every((part) => /[\d@]$/u.test(part.normalize('NFKC').trimEnd()));
+      const glued = parts.slice(0, -1).every((part) => /[\d@]$/u.test(safeNormalize(part, 'NFKC').trimEnd()));
       return holds(parts.join(' ')) || (glued && holds(parts.join('')));
     };
     const found = new Set<number>();
@@ -396,9 +400,9 @@ const KG_CONTEXT_NARROW =
 // A line break after the weight word, when the next line goes on in lower case, is no end of the phrase on the cited side ("hai kí" + line break + "hiệu" must not ground "hai kg"): the lines are read each on its own, so a mark is put in front of
 // the break. A line that ends with the weight and is followed by a line that starts with a capital, a digit or a bullet is an independent line (the facts a sentence cites are joined by a line break): its weight stands (the Codex review of #11528). Declared
 // residual: "kí" + line break + a capitalised "Hiệu" reads as a weight.
-const KG_BEFORE_BREAK_RE = /(?<![\p{L}\p{N}])(kí[ \t]*lô|kílô|kilôgam|kilogam|kilô|kí|ký)([\s\p{Cf}\u3164]*[\r\n\u2028\u2029])/giu;
+const KG_BEFORE_BREAK_RE = /(?<![\p{L}\p{N}])(kí[ \t]*lô|kílô|kilôgam|kilogam|kilô|kí|ký)([\s\p{Cf}\u115f\u1160\u3164\uffa0]*[\r\n\u2028\u2029])/giu;
 // (an `i` flag makes \p{Ll} match capitals too, so the case of the next line is looked at on its own)
-const LOWER_CASE_NEXT_RE = /^[\s\p{Cf}\u3164]*\p{Ll}/u;
+const LOWER_CASE_NEXT_RE = /^[\s\p{Cf}\u115f\u1160\u3164\uffa0]*\p{Ll}/u;
 const markWeightBeforeBreak = (text: string): string =>
   text.replace(KG_BEFORE_BREAK_RE, (whole: string, word: string, brk: string, at: number) => (LOWER_CASE_NEXT_RE.test(text.slice(at + whole.length)) ? `${word} \u00b7${brk}` : whole));
 // (#11537, #11531) On the CITED side (each line on its own) a weight word ("kí", "kilô", ... and "ký") is read as a weight only in the narrow context ("hai ký tự" and "hai kí hiệu" ground no "hai kg"). A word out of that context is masked ("kíx"); see citedLineNumbers.
@@ -431,36 +435,70 @@ const NUMBER_WORD_BEFORE = `(?:${NUMBER_RUN_STRONG}|${NUMBER_RUN_DIGITS}|\\d+)`;
 // same word starts other words ("tỉ lệ", "tỉ giá", "tỉ trọng", "tỉ suất", "tỉ số", "thứ năm tỉ giá", "hai mươi tư vấn viên", "ba mươi tư nhân", "năm mươi tư liệu"), and any other word after it says no number. A whitelist of what
 // follows, never a list of the words that must not.
 const NUMBER_END = `(?:${COUNT_UNIT}|vnd|vnđ|usd|eur|${NUMBER_RUN_WORD})(?![\\p{L}\\p{N}])`;
+// (#11517) A MARK that ends a number is a plain mark: no letter, no digit, no blank, and no combining mark or format character (a variation selector or a combining accent after "tỉ" is part of the word that goes on, not a mark); at the very end of the text such characters are skipped ("tỉ" + a stray invisible character is still the end).
+const END_MARK = '[^\\p{L}\\p{N}\\p{M}\\p{Cf}\\s]';
 // A mark ends a number only when it is followed by a blank or the end of the text, so a joining mark ("tỉ-lệ", "tỉ/giá", "tỉ…lệ", "tư-vấn") or an opening bracket in front of a letter ("tỉ (lệ)") does not: the word goes on. Sticky: read
 // from `lastIndex` in the text itself, never in a cut of it (a run of marks longer than a window must not look like the end).
+// The first word after a number, past blanks and marks left in between (a variation selector, a combining mark: they are no part of a word here).
+const FOLLOWING_WORD_RE = /^[\s\p{M}\p{Cf}]*(\p{L}+)/u;
 const NUMBER_ENDS_RE = new RegExp(`\\s*(?:$|[^\\p{L}\\p{N}\\s]+(?=\\s|$)|\\p{N}|${NUMBER_END})`, 'iuy');
+// The CITED text's reading of the end of a number (#11517), read by a scan and no backtracking regex (blanks and hidden characters before a mark made one quadratic, and U+FEFF is both a blank and a format character): blanks, then a run of
+// variation selectors, combining marks and format characters, then blanks, then what ends a number. Such a run counts only in front of a blank, the end of the text or a plain mark: glued to the word that goes on ("tỉ" + a selector + "hai trăm")
+// it is part of that word, and no number ends there. The sentence's side keeps the reading above, so that a sentence that says "năm tỉ" + a stray selector + a blank is still checked as the number it says.
+const CITED_END_TAIL_RE = new RegExp(`(?:$|${END_MARK}+(?=\\s|$)|\\p{N}|${NUMBER_END})`, 'iuy');
+const CITED_BLANKS_RE = /\s*/uy;
+const CITED_HIDDEN_RUN_RE = /[\p{M}\p{Cf}]+/uy;
+const CITED_GLUE_OK_RE = new RegExp(`(?:\\s|$|${END_MARK})`, 'uy');
+const citedNumberEnds = (text: string, from: number): boolean => {
+  CITED_BLANKS_RE.lastIndex = from;
+  CITED_BLANKS_RE.test(text);
+  let at = CITED_BLANKS_RE.lastIndex;
+  CITED_HIDDEN_RUN_RE.lastIndex = at;
+  if (CITED_HIDDEN_RUN_RE.test(text)) {
+    at = CITED_HIDDEN_RUN_RE.lastIndex;
+    CITED_GLUE_OK_RE.lastIndex = at;
+    if (!CITED_GLUE_OK_RE.test(text)) return false;
+    CITED_BLANKS_RE.lastIndex = at;
+    CITED_BLANKS_RE.test(text);
+    at = CITED_BLANKS_RE.lastIndex;
+  }
+  CITED_END_TAIL_RE.lastIndex = at;
+  return CITED_END_TAIL_RE.test(text);
+};
 // Scanned forward from the number word (a lookbehind over a long row of blanks would be quadratic). "tỉ mỉ" (also "tỉ, mỉ") is meticulous, no number.
 const TI_AFTER_NUMBER_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?![\\s,]+mỉ)(?=\\s*(?:$|[^\\p{L}\\p{N}\\s]+(?=\\s|$)|\\p{N}|${NUMBER_END}))`, 'giu');
+const CITED_TI_CANDIDATE_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?![\\s,]+mỉ)`, 'giu');
 // (#11396) The CITED text's "tỉ" before a function word (a preposition, a conjunction, a particle: "Chi hai tỉ cho thiết bị") is "tỷ" too, so an honest sentence "hai tỷ" for it is kept. A whitelist of function words that start no ratio compound ("tỉ lệ", "tỉ giá",
 // "tỉ trọng", "tỉ suất", "tỉ số", "tỉ khối", "tỉ mỉ"): any other word after "tỉ" stays "tỉ", so a cited "thứ năm tỉ giá" does not ground "năm tỷ". Applied to the cited side only (the sentence's side reads a leftover "tỉ" as "tỷ" already).
 const TI_FUNCTION_WORDS = 'cho|để|vào|từ|của|trên|dưới|với|và|hoặc|nữa|thôi|rồi|nhé|ạ';
 const TI_BEFORE_FUNCTION_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD_BEFORE}\\s+)tỉ(?![\\p{L}\\p{N}])(?=\\s+(?:${TI_FUNCTION_WORDS})(?![\\p{L}\\p{N}]))`, 'giu');
 const TI_MI_RE = /(?<![\p{L}\p{N}])tỉ[\s,]+mỉ(?![\p{L}\p{N}])/giu;
 // The scan of `numberWordsIn` reads "tỷ" and "ngàn" but not "tỉ", so the text is given one spelling of those two before it is scanned ("tỉ" only right after a number and where it ends the number).
-const oneSpellingText = (text: string): string => text.replace(TI_AFTER_NUMBER_RE, '$1tỷ').replace(/(?<![\p{L}])ngàn(?![\p{L}])/giu, 'nghìn');
+const citedTiToTyText = (text: string): string => text.replace(CITED_TI_CANDIDATE_RE, (whole: string, before: string, at: number) => (citedNumberEnds(text, at + whole.length) ? `${before}tỷ` : whole));
+const oneSpellingText = (text: string, cited = false): string => (cited ? citedTiToTyText(text) : text.replace(TI_AFTER_NUMBER_RE, '$1tỷ')).replace(/(?<![\p{L}])ngàn(?![\p{L}])/giu, 'nghìn');
 // The cited text's spelling: the same, and a "tỉ" before a function word is "tỷ" (#11396). The lines read by `spokenNumbersIn` get ONLY the function-word rewrite, never `oneSpellingText` (that one works on the raw text, where a hidden
 // character before a blank would look like the end of a number: a cited "năm tỉ\u200b giá" must not become "năm tỷ").
-const citedSpellingText = (text: string): string => oneSpellingText(text).replace(TI_BEFORE_FUNCTION_RE, '$1tỷ');
+const citedSpellingText = (text: string): string => oneSpellingText(text, true).replace(TI_BEFORE_FUNCTION_RE, '$1tỷ');
 // What a unit may be followed by is looked at in a window, never in the rest of the text (a long text with many numbers would be quadratic).
 const UNIT_WINDOW = 40;
 const HIDDEN_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
 // U+2800 (a braille blank) draws nothing either.
 const BLANK_RE = /\u2800/gu;
 
+// (#11903) The text after a run of number words, for the test of the time word of the year rule: in the mark-aware reading the combining marks and variation selectors left in front of a blank (with or without a blank before them) are skipped, as the text without them reads ("năm\ufe0f nay" is "năm nay").
+// A mark glued to the time word ("năm \ufe0fnay") is not skipped: the word is not "nay" there, as in the text itself.
+const afterRun = (rest: string, marksAware: boolean): string => (marksAware ? rest.replace(/^(?:\s*\p{M}+)+(?=\s)/u, '') : rest);
+
 /** The numbers a text writes in Vietnamese words, one string each: a run of number words ("ba mươi triệu"), and a lone digit word with the count unit that follows it ("sáu phần trăm"). Lower case, single spaces, one spelling per word. */
 export function spokenNumbersIn(text: string): string[] {
+  return readSpokenNumbers(text, false);
+}
+
+// `cited` is the reading of a CITED line (an internal flag: the sentence's side and the other callers read as before).
+function readSpokenNumbers(text: string, cited: boolean, tagFollow = false, marksAware = false): string[] {
   // An invisible filler or a zero-width or format character between two words ("hai mươi" + U+3164 or U+200B + "triệu") is a blank, so that it cannot hide a number from the comparison; blanks are then one space, so that a
   // long row of them cannot push a unit out of its window. "tỉ mỉ" (meticulous) is one word, no number.
-  const read = text
-    .replace(HIDDEN_RE, ' ')
-    .replace(INVISIBLE_FILLER_RE, ' ')
-    .replace(BLANK_RE, ' ')
-    .normalize('NFKC')
+  const read = safeNormalize(text.replace(HIDDEN_RE, ' ').replace(INVISIBLE_FILLER_RE, ' ').replace(BLANK_RE, ' '), 'NFKC')
     .toLowerCase()
     .replace(/\s+/gu, ' ')
     .replace(TI_MI_RE, 'tỉmỉ')
@@ -475,11 +513,13 @@ export function spokenNumbersIn(text: string): string[] {
     while (to > from && (raw[to - 1] === 'linh' || raw[to - 1] === 'lẻ')) to -= 1;
     if (to <= from) continue;
     // "năm" after a scale word and in front of a time word is the year, not the digit five ("ba tỷ năm nay" is three billion, this year): the number ends before it. Only these words: "ba tỷ năm trăm" is 3,500,000,000.
-    if (to === raw.length && to - from > 1 && raw[to - 1] === 'năm' && YEAR_AFTER_SCALE.has(raw[to - 2] as string) && TIME_WORD_AFTER_RE.test(read.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + UNIT_WINDOW))) to -= 1;
+    if (to === raw.length && to - from > 1 && raw[to - 1] === 'năm' && YEAR_AFTER_SCALE.has(raw[to - 2] as string) && TIME_WORD_AFTER_RE.test(afterRun(read.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + UNIT_WINDOW), marksAware))) to -= 1;
     const end = (m.index ?? 0) + m[0].length;
     // The last word of the number is followed by the text after the run (a trailing "linh" or "lẻ" that was cut off is a number word too): it is spelled as a number only where the number ends there.
     NUMBER_ENDS_RE.lastIndex = end;
-    const endsHere = to < raw.length || NUMBER_ENDS_RE.test(read);
+    // (#11517) Only a run that ends in "tỉ" or "tư" (the two words that are a number only where it ends: "hai mươi tư vấn viên", "thứ năm tỉ giá") gets the cited reading of the end; the rest read as on dev, where the end decides nothing ("mốt" after "mươi" is "một" whatever follows, and any other word after it ends no number).
+    const lastWord = raw[raw.length - 1];
+    const endsHere = to < raw.length || ((cited || marksAware) && (lastWord === 'tỉ' || lastWord === 'tư') ? citedNumberEnds(read, end) : NUMBER_ENDS_RE.test(read));
     const words = raw.slice(from, to).map((word, i, all) => {
       const last = i === all.length - 1;
       // "mốt" right after "mươi" is "một" whatever follows ("hai mươi mốt khách" is 21); "tỉ" and "tư" are a number only where it ends ("hai mươi tư vấn viên").
@@ -489,6 +529,14 @@ export function spokenNumbersIn(text: string): string[] {
       return afterTen ?? ALWAYS_SPELLED[word] ?? word;
     });
     const unit = to < raw.length ? null : UNIT_AFTER_RE.exec(read.slice(end, end + UNIT_WINDOW));
+    // (#11517) A run whose last word is "tư" left as it is, because no number ends there ("hai mươi tư vấn viên", "hai mươi tư khách"), is held with the word that follows it when the comparison asks for it (`tagFollow`): the compound is told from another, so
+    // "Có hai mươi tư khách." is not grounded by a cited "hai mươi tư vấn viên" (marked or not), while the sentence that repeats the same words still is. The keys `spokenNumbersIn` returns are the same as before.
+    // Only "tư" is ambiguous after a tens or scale word; "mốt" there is always a number ("một trăm mốt" is 110), so it is never tagged.
+    const leftAfterTen = to === raw.length && !endsHere && raw[raw.length - 1] === 'tư';
+    if (tagFollow && leftAfterTen && words.length > 1) {
+      out.push(`${words.join(' ')}\u0000${FOLLOWING_WORD_RE.exec(read.slice(end, end + UNIT_WINDOW))?.[1] ?? ''}`);
+      continue;
+    }
     if (words.length > 1 || STRONG_RE.test(words[0] as string)) {
       out.push(words.join(' '));
     } else if (unit !== null && !LONE_NOT_COUNTED.has(words[0] as string)) {
@@ -502,39 +550,87 @@ export function spokenNumbersIn(text: string): string[] {
 // that reading are kept (the masked reading would read "tư" before "ký" as "tư" again). The line is composed first (NFKC), so a decomposed or full-width "ký" is masked too. Both readings also get the "tỉ" before a function word read as "tỷ" (#11396).
 const withoutWeights = (keys: string[]): string[] => keys.filter((key) => !key.endsWith(' kg'));
 const onlyWeights = (keys: string[]): string[] => keys.filter((key) => key.endsWith(' kg'));
-const citedLineNumbers = (raw: string): string[] => {
-  const line = raw.normalize('NFKC').replace(KI_LO_RE, 'kilô');
+const citedLineNumbers = (raw: string, marksAware = false): string[] => {
+  const line = safeNormalize(raw, 'NFKC').replace(KI_LO_RE, 'kilô');
   const out: string[] = [];
   for (const variant of [line, line.replace(TI_BEFORE_FUNCTION_RE, '$1tỷ')]) {
-    out.push(...withoutWeights(spokenNumbersIn(variant)), ...onlyWeights(spokenNumbersIn(variant.replace(KG_UNGUARDED_RE, '$1x'))));
+    out.push(...withoutWeights(readSpokenNumbers(variant, true, true, marksAware)), ...onlyWeights(readSpokenNumbers(variant.replace(INVISIBLE_FILLER_RE, ' ').replace(KG_UNGUARDED_RE, '$1x'), true, true, marksAware)));
   }
   return out;
 };
 
+// (#11907, #11903) A stray combining mark or variation selector left in a text after composition (NFKC): only then does the mark-aware reading differ from the plain one, so a text without one is read once.
+const STRAY_MARK_RE = /\p{M}/u;
+const hasStrayMark = (text: string): boolean => STRAY_MARK_RE.test(safeNormalize(text, 'NFKC'));
+// The text composed (NFKC) with every mark left in it taken out: the text as a person who typed no stray mark wrote it (#11899, #11922).
+const STRAY_MARKS_RE = /\p{M}+/gu;
+const withoutStrayMarks = (text: string): string => safeNormalize(text, 'NFKC').replace(STRAY_MARKS_RE, '');
+// (#11961) A Latin letter that is composed from a base and a mark and is no Vietnamese letter ("ẗ" of "mốẗ", "ḥ" of "ḥai", "ṉ" of "nghìṉ"): after NFKC it is one character, so it is no stray mark, and a number word that carries one reads as another word.
+// The Vietnamese letters are the vowels with their marks and tones (and "đ", which has no decomposition); a letter of another script (a Hangul syllable, a Greek or Cyrillic letter) is no Latin letter and is left as it is.
+const VIETNAMESE_BASES = ['a', '\u0103', '\u00e2', 'e', '\u00ea', 'i', 'o', '\u00f4', '\u01a1', 'u', '\u01b0', 'y'];
+const VIETNAMESE_TONES = ['', '\u0300', '\u0301', '\u0309', '\u0303', '\u0323'];
+const VIETNAMESE_COMPOSED: ReadonlySet<string> = new Set(
+  VIETNAMESE_BASES.flatMap((base) => VIETNAMESE_TONES.flatMap((tone) => [safeNormalize(base + tone, 'NFC'), safeNormalize(base.toUpperCase() + tone, 'NFC')])),
+);
+const NON_ASCII_RE = /\P{ASCII}/gu;
+const LATIN_LETTER_RE = /^\p{Script=Latin}$/u;
+const isForeignComposed = (char: string): boolean => LATIN_LETTER_RE.test(char) && safeNormalize(char, 'NFD').length > 1 && !VIETNAMESE_COMPOSED.has(char);
+const hasForeignComposed = (text: string): boolean => {
+  for (const found of safeNormalize(text, 'NFKC').matchAll(NON_ASCII_RE)) if (isForeignComposed(found[0])) return true;
+  return false;
+};
+// The text composed (NFKC) with the marks of its foreign composed Latin letters taken off ("mốẗ" is "mốt"): the text as a person who typed no such mark wrote it. A Vietnamese letter and a letter of another script are left as they are.
+const withoutForeignComposedMarks = (text: string): string => safeNormalize(text, 'NFKC').replace(NON_ASCII_RE, (char) => (isForeignComposed(char) ? safeNormalize(char, 'NFD')[0]! : char));
+
 const LINE_BREAK_RE = /[\r\n\u2028\u2029]+/u;
 
 /** Whether every number a sentence says in words ("hai ngày", "ba mươi triệu", "sáu phần trăm", "twenty") is written the same way in the cited text. Digits are compared elsewhere. */
-export function numberWordsGrounded(text: string, citedText: string): boolean {
+export function numberWordsGrounded(text: string, rawCitedText: string): boolean {
+  // A sentence with a flood of marks (#11717) is not grounded; a cited line with one holds nothing (capping it could bring a number and its unit closer than the text as written).
+  if (isFloodSentence(text)) return false;
+  const citedText = withoutFloodLines(rawCitedText);
   // What a sentence puts in quotation marks is checked to be, word for word, in the cited text (`quotesGrounded`), a cut of a number included ("Một trăm chín" out of "một trăm chín mươi"): it is not read again here.
-  const said = [...numberWordsIn(oneSpellingText(text)), ...spokenNumbersIn(withoutQuotedPhrases(text))];
-  if (said.length === 0) return true;
   // The cited text is a list of lines (the facts a sentence cites are joined by a line break): a number never runs from one line into the next ("Ngân sách ba triệu" and "Hai người phụ trách" are not "ba triệu hai"). The
   // sentence side is read as one text, so that a line break written into a sentence cannot split a number it says.
-  const held = new Set([...numberWordsIn(citedSpellingText(citedText)), ...markWeightBeforeBreak(citedText).split(LINE_BREAK_RE).flatMap(citedLineNumbers)]);
-  // A number of the sentence that ends in "tỉ" left as it is (the word after it is not one that ends a number: "Chi hai tỉ cho thiết bị") is the number the cited text writes with "tỷ" as well as the one it writes with "tỉ". Only
-  // the sentence's side reads it so: a cited "thứ năm tỉ giá" is no "năm tỷ", and a sentence that says "năm tỷ" is not grounded by it.
-  return said.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));
+  const groundedOn = (said: string, cited: string, marksAware: boolean): boolean => {
+    const sentence = withoutQuotedPhrases(said);
+    const citedLines = markWeightBeforeBreak(safeNormalize(cited, 'NFKC')).split(LINE_BREAK_RE);
+    const spoken = [...numberWordsIn(oneSpellingText(said)), ...readSpokenNumbers(sentence, false, true, marksAware)];
+    if (spoken.length === 0) return true;
+    const held = new Set([...numberWordsIn(citedSpellingText(cited)), ...citedLines.flatMap((line) => citedLineNumbers(line, marksAware))]);
+    // A number of the sentence that ends in "tỉ" left as it is (the word after it is not one that ends a number: "Chi hai tỉ cho thiết bị") is the number the cited text writes with "tỷ" as well as the one it writes with "tỉ". Only
+    // the sentence's side reads it so: a cited "thứ năm tỉ giá" is no "năm tỷ", and a sentence that says "năm tỷ" is not grounded by it.
+    return spoken.every((w) => held.has(w) || (w.endsWith(' tỉ') && held.has(`${w.slice(0, -2)}tỷ`)));
+  };
+  if (!groundedOn(text, citedText, false)) return false;
+  // (#11907, #11903) A stray mark in either text (a variation selector or a combining mark that composes with nothing) must not change what a number says: glued to a "tư" or "tỉ" of the SENTENCE it does not end the number ("Có hai mươi tư\ufe0f vấn
+  // viên." says twenty consultants, not twenty-four), and between "năm" and "nay" of the CITED text it does not hide the year rule ("ba tỷ năm\ufe0f nay" is three billion, this year). So when a mark is left after composition the texts are read once more
+  // with the ends of numbers read as the cited side reads them and the marks skipped before a time word, and BOTH readings must ground the sentence: the second one can only drop a sentence, never keep one.
+  if (hasStrayMark(withoutQuotedPhrases(text)) || hasStrayMark(citedText)) {
+    if (!groundedOn(text, citedText, true)) return false;
+    // (#11899, #11922) And once more on the two texts with the stray marks taken out, the verdict of the text with no mark: a mark between two number words of the cited text splits the run ("hai mươi tư\ufe0f triệu" is no "hai mươi bốn" and "người"), and
+    // a mark in front of the unit of a number of the sentence hides the unit from the comparison ("hai mươi tư\ufe0f ngày"). The sentence must be grounded as the text without the marks is, so this too can only drop.
+    if (!groundedOn(withoutStrayMarks(text), withoutStrayMarks(citedText), false)) return false;
+  }
+  // (#11961) A mark that composes into a Latin letter of no Vietnamese word is no stray mark after NFKC, so the readings above do not see it ("mốẗ" for "mốt"). Only a text that holds such a letter pays for one more reading, of the two texts with the marks of those letters
+  // taken off: the sentence must be grounded as the text without them is. A Vietnamese letter and the letters of other scripts are left as they are, so a text that holds none of them is read as before.
+  if (hasForeignComposed(withoutQuotedPhrases(text)) || hasForeignComposed(citedText)) return groundedOn(withoutForeignComposedMarks(text), withoutForeignComposedMarks(citedText), false);
+  return true;
 }
 
 export { dayWordsGrounded, dayWordsIn } from '../day-words.ts';
 
 /** The three claims a digit comparison misses, against the one text a sentence cites: a quotation, a number in words and a weekday or relative date. */
-export function claimsGrounded(text: string, citedText: string): boolean {
+export function claimsGrounded(text: string, rawCitedText: string): boolean {
+  if (isFloodSentence(text)) return false;
+  const citedText = withoutFloodLines(rawCitedText);
   return quotesGrounded(text, [citedText]) && numberWordsGrounded(text, citedText) && dayWordsGrounded(text, citedText);
 }
 
 /**
- * The lines a model sentence cites, when EVERY one of them reads like an instruction to the model (`readsLikeInstruction`, #9283): such a sentence repeats an injected line and cites it, so it is dropped. A sentence
- * that also cites an ordinary line is kept (a known gap, #9323). No cited line at all is not an echo (the citation checks drop it for their own reason).
+ * The lines a model item cites, when ANY one of them reads like an instruction to the model (`readsLikeInstruction`, #9323 slice 1): an item that rests on a second where an injected line stands next to an ordinary line (of the
+ * same speaker, for commitments; of any speaker, for open points and the template suggestion) repeats the injected line even though it also cites an ordinary one, so it is dropped. The all-lines rule of #9324 kept such an item,
+ * which made one ordinary line at the same second a free bypass.
+ * No cited line at all is not an echo (the citation checks drop it for their own reason).
  */
-export const everyLineReadsLikeInstruction = (lines: readonly string[]): boolean => lines.length > 0 && lines.every((line) => readsLikeInstruction(line));
+export const anyLineReadsLikeInstruction = (lines: readonly string[]): boolean => lines.some((line) => readsLikeInstruction(line));

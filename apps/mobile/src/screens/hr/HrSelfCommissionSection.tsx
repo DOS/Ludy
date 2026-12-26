@@ -3,20 +3,22 @@
 // monthly statement switcher, active plan/tiers, Art. 102 0-VND floor/carryover breakdown,
 // payroll sync status, strict salary isolation, auto-hide for non-sales staff, and 5-trigger cache purge (issue #10858).
 
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, ScrollView, Text, View } from 'react-native';
 import { clientFor, session, t } from '../../runtime.ts';
 import {
   Badge,
   Banner,
   Body,
+  ChoiceChip,
   PrimaryButton,
   SecondaryButton,
   SectionHeading,
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, type Locale } from '../approvals/format.ts';
+import { DEFAULT_HR_CURRENCY, resolveHrCurrency } from './currency.ts';
 import { loadHrSelfCommissionStatement } from './commission-actions.ts';
 import {
   commissionFailureMessageKey,
@@ -30,16 +32,23 @@ import {
   commissionSourceKindMessageKey,
   commissionStatusBadgeTone,
   commissionStatusMessageKey,
+  countSelfCommissionTotalLines,
+  flattenSelfCommissionPages,
   formatCommissionMoney,
   formatCommissionPercent,
+  HR_SELF_COMMISSION_PAGE_SIZE,
   hrSelfCommissionQueryKey,
   hrSelfCommissionScopeKey,
   isNegativeMoney,
   isNonZeroMoney,
   isProgressiveCommissionTier,
+  nextSelfCommissionPageCursor,
   purgeSelfCommissionQueries,
+  shouldShowSelfCommissionListErrorBanner,
   shouldShowSelfCommissionSection,
   type CommissionFailureReason,
+  type HrCommissionLineStatus,
+  type HrCommissionStatementSummary,
   type HrSelfCommissionStatementListResult,
 } from './commission-model.ts';
 import { stepYearMonth, vietnamCurrentMonth } from './model.ts';
@@ -49,6 +58,7 @@ export interface HrSelfCommissionSectionProps {
   orgSlug: string;
   userId: string | null;
   locale: Locale;
+  baseCurrency?: string;
   employeeLinked: boolean;
   isActive: boolean;
   isReadOnly: boolean;
@@ -57,6 +67,15 @@ export interface HrSelfCommissionSectionProps {
 }
 
 type QueryError = Error & { reason?: CommissionFailureReason };
+type SelfStatusFilter = 'all' | HrCommissionLineStatus;
+
+const SELF_STATUS_FILTERS: readonly SelfStatusFilter[] = [
+  'all',
+  'draft',
+  'approved',
+  'rejected',
+  'cancelled',
+];
 
 export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
   const {
@@ -64,29 +83,43 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
     orgSlug,
     userId,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
     employeeLinked,
     isActive,
     isReadOnly,
     refreshSignal = 0,
     onScopeRevoked,
   } = props;
+  const currency = resolveHrCurrency(baseCurrency);
 
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() => vietnamCurrentMonth());
+  const [statusFilter, setStatusFilter] = useState<SelfStatusFilter>('all');
+  const [unfilteredPeriodSummary, setUnfilteredPeriodSummary] = useState<{
+    key: string;
+    summary: HrCommissionStatementSummary;
+  } | null>(null);
   const [hasCommissionAccess, setHasCommissionAccess] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState(false);
   const [needsMfaStepUp, setNeedsMfaStepUp] = useState(false);
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const loadMoreInFlightRef = useRef(false);
+  const lastErrorWasPaginationRef = useRef(false);
   const isReadOnlyRef = useRef(isReadOnly);
   isReadOnlyRef.current = isReadOnly;
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+  const periodScopeKey = `${currentScope}:${selectedMonth}`;
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
+  const filterScope = `${currentScope}:${selectedMonth}:${statusFilter}`;
+  const filterScopeRef = useRef(filterScope);
+  filterScopeRef.current = filterScope;
   const prevScopeRef = useRef(currentScope);
   const prevActiveRef = useRef(isActive);
   const lastRefreshSignalRef = useRef(refreshSignal);
@@ -117,6 +150,10 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
   useEffect(() => {
     if (prevActiveRef.current && !isActive) {
       purgeSelfCommissionQueries(qc);
+      loadMoreInFlightRef.current = false;
+      lastErrorWasPaginationRef.current = false;
+      setUnfilteredPeriodSummary(null);
+      setLoadMoreError(false);
       setNeedsMfaStepUp(false);
       setMfaFeedback(null);
     }
@@ -128,7 +165,11 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'background' || nextState === 'inactive') {
         purgeSelfCommissionQueries(qc);
+        loadMoreInFlightRef.current = false;
+        lastErrorWasPaginationRef.current = false;
         if (mountedRef.current) {
+          setUnfilteredPeriodSummary(null);
+          setLoadMoreError(false);
           setNeedsMfaStepUp(false);
           setMfaFeedback(null);
         }
@@ -142,8 +183,13 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
     if (prevScopeRef.current !== currentScope) {
       prevScopeRef.current = currentScope;
       purgeSelfCommissionQueries(qc);
+      loadMoreInFlightRef.current = false;
+      lastErrorWasPaginationRef.current = false;
       setSelectedMonth(vietnamCurrentMonth());
+      setStatusFilter('all');
+      setUnfilteredPeriodSummary(null);
       setHasCommissionAccess(false);
+      setLoadMoreError(false);
       setNeedsMfaStepUp(false);
       setVerifyingMfa(false);
       setMfaFeedback(null);
@@ -155,8 +201,13 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
     return session.subscribe(() => {
       if (!isTenantScopeCurrent()) {
         purgeSelfCommissionQueries(qc);
+        loadMoreInFlightRef.current = false;
+        lastErrorWasPaginationRef.current = false;
         if (mountedRef.current) {
+          setStatusFilter('all');
+          setUnfilteredPeriodSummary(null);
           setHasCommissionAccess(false);
+          setLoadMoreError(false);
           setNeedsMfaStepUp(false);
           setVerifyingMfa(false);
           setMfaFeedback(null);
@@ -169,7 +220,12 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
   useEffect(() => {
     if (!employeeLinked) {
       purgeSelfCommissionQueries(qc);
+      loadMoreInFlightRef.current = false;
+      lastErrorWasPaginationRef.current = false;
+      setStatusFilter('all');
+      setUnfilteredPeriodSummary(null);
       setHasCommissionAccess(false);
+      setLoadMoreError(false);
       setNeedsMfaStepUp(false);
       setMfaFeedback(null);
     }
@@ -186,12 +242,33 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
 
   const queryEnabled = employeeLinked && !isReadOnly && isActive;
 
-  const statementQuery = useQuery<HrSelfCommissionStatementListResult, QueryError>({
-    queryKey: hrSelfCommissionQueryKey(serverUrl, orgSlug, userId, selectedMonth),
-    queryFn: async ({ signal }) => {
+  const statementQueryKey = useMemo(
+    () =>
+      hrSelfCommissionQueryKey(
+        serverUrl,
+        orgSlug,
+        userId,
+        selectedMonth,
+        statusFilter === 'all' ? '' : statusFilter,
+      ),
+    [serverUrl, orgSlug, userId, selectedMonth, statusFilter],
+  );
+
+  const statementQuery = useInfiniteQuery<
+    HrSelfCommissionStatementListResult,
+    QueryError,
+    InfiniteData<HrSelfCommissionStatementListResult, string | undefined>,
+    ReturnType<typeof hrSelfCommissionQueryKey>,
+    string | undefined
+  >({
+    queryKey: statementQueryKey,
+    initialPageParam: undefined,
+    queryFn: async ({ pageParam, signal }) => {
       const outcome = await loadHrSelfCommissionStatement(actionDeps, {
         periodMonth: selectedMonth,
-        limit: 100,
+        status: statusFilter === 'all' ? undefined : statusFilter,
+        cursor: pageParam,
+        limit: HR_SELF_COMMISSION_PAGE_SIZE,
       });
       if (signal.aborted || !isTenantScopeCurrent()) {
         throw new Error('stale-session');
@@ -218,19 +295,81 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
       }
       return outcome.value;
     },
+    getNextPageParam: (lastPage) => nextSelfCommissionPageCursor(lastPage),
     enabled: queryEnabled,
     retry: false,
     staleTime: 15_000,
     gcTime: 0,
   });
 
-  const data = statementQuery.data ?? null;
+  // When a status filter chip is active, keep the top period KPI summary accurate for the
+  // entire month by querying a single-row unfiltered snapshot (limit: 1) for summary totals.
+  const periodSummaryQuery = useQuery<HrSelfCommissionStatementListResult, QueryError>({
+    queryKey: hrSelfCommissionQueryKey(serverUrl, orgSlug, userId, selectedMonth, '__summary__'),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrSelfCommissionStatement(actionDeps, {
+        periodMonth: selectedMonth,
+        limit: 1,
+      });
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'kernel-step-up' && mountedRef.current) {
+          setNeedsMfaStepUp(true);
+        }
+        if (
+          outcome.reason === 'module-disabled' ||
+          outcome.reason === 'auth' ||
+          outcome.reason === 'not-linked' ||
+          outcome.reason === 'forbidden'
+        ) {
+          purgeSelfCommissionQueries(qc);
+          onScopeRevoked?.(outcome.reason);
+        }
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: queryEnabled && statusFilter !== 'all',
+    retry: false,
+    staleTime: 15_000,
+    gcTime: 0,
+  });
+
+  if (statementQuery.isFetchNextPageError) {
+    lastErrorWasPaginationRef.current = true;
+  } else if (!statementQuery.isError) {
+    lastErrorWasPaginationRef.current = false;
+  }
+
+  const pages = statementQuery.data?.pages;
+  const isPaginationOnlyError =
+    statementQuery.isFetchNextPageError ||
+    (statementQuery.isRefetching && lastErrorWasPaginationRef.current && Boolean(pages?.length));
+  const isNonPaginationError = statementQuery.isError && !isPaginationOnlyError;
+  const firstPage = isNonPaginationError ? null : (pages?.[0] ?? null);
+  const latestPage = useMemo(() => {
+    if (isNonPaginationError || !pages || pages.length === 0) return null;
+    for (let i = pages.length - 1; i >= 0; i -= 1) {
+      const page = pages[i];
+      if (page) return page;
+    }
+    return null;
+  }, [isNonPaginationError, pages]);
+  const data = latestPage ?? firstPage;
 
   // Probe 1 historical line across all months only when current month has no plan and no lines,
   // so reps whose plan expired/archived can still use the month switcher to view past statements
   // while non-sales staff stay cleanly hidden.
   const shouldProbeHistory =
-    queryEnabled && !hasCommissionAccess && data !== null && !shouldShowSelfCommissionSection(data);
+    queryEnabled &&
+    statusFilter === 'all' &&
+    !hasCommissionAccess &&
+    firstPage !== null &&
+    !shouldShowSelfCommissionSection(firstPage);
 
   const historyProbeQuery = useQuery<HrSelfCommissionStatementListResult | null, QueryError>({
     queryKey: hrSelfCommissionQueryKey(serverUrl, orgSlug, userId, '__history_probe__'),
@@ -250,7 +389,13 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
     gcTime: 0,
   });
 
-  const { refetch: refetchStatement } = statementQuery;
+  const {
+    refetch: refetchStatement,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = statementQuery;
+  const { refetch: refetchPeriodSummary } = periodSummaryQuery;
   const { refetch: refetchHistoryProbe } = historyProbeQuery;
 
   useEffect(() => {
@@ -258,22 +403,75 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
       lastRefreshSignalRef.current = refreshSignal;
       if (queryEnabled) {
         setMfaFeedback(null);
+        setLoadMoreError(false);
         void refetchStatement();
+        if (statusFilter !== 'all') {
+          void refetchPeriodSummary();
+        }
         if (shouldProbeHistory) {
           void refetchHistoryProbe();
         }
       }
     }
-  }, [refreshSignal, queryEnabled, shouldProbeHistory, refetchStatement, refetchHistoryProbe]);
+  }, [
+    refreshSignal,
+    queryEnabled,
+    statusFilter,
+    shouldProbeHistory,
+    refetchStatement,
+    refetchPeriodSummary,
+    refetchHistoryProbe,
+  ]);
 
   useEffect(() => {
     if (
-      shouldShowSelfCommissionSection(data) ||
+      shouldShowSelfCommissionSection(firstPage) ||
       shouldShowSelfCommissionSection(historyProbeQuery.data ?? null)
     ) {
       setHasCommissionAccess(true);
     }
-  }, [data, historyProbeQuery.data]);
+  }, [firstPage, historyProbeQuery.data]);
+
+  const handleLoadMore = useCallback(async () => {
+    if (isReadOnly || loadMoreInFlightRef.current || isFetchingNextPage || !hasNextPage) return;
+    const callFilterScope = filterScopeRef.current;
+    loadMoreInFlightRef.current = true;
+    setLoadMoreError(false);
+    try {
+      const res = await fetchNextPage();
+      if (!mountedRef.current || filterScopeRef.current !== callFilterScope || !isTenantScopeCurrent()) {
+        return;
+      }
+      if (res.isError) {
+        const err = res.error;
+        if (err.message === 'stale-session') return;
+        if (err.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+          return;
+        }
+        setLoadMoreError(true);
+      }
+    } finally {
+      if (filterScopeRef.current === callFilterScope) {
+        loadMoreInFlightRef.current = false;
+      }
+    }
+  }, [isReadOnly, isFetchingNextPage, hasNextPage, fetchNextPage, isTenantScopeCurrent]);
+
+  const items = useMemo(
+    () => (isNonPaginationError ? [] : flattenSelfCommissionPages(pages)),
+    [isNonPaginationError, pages],
+  );
+
+  useEffect(() => {
+    const freshUnfiltered =
+      statusFilter === 'all'
+        ? (latestPage?.summary ?? null)
+        : (periodSummaryQuery.data?.summary ?? null);
+    if (freshUnfiltered) {
+      setUnfilteredPeriodSummary({ key: periodScopeKey, summary: freshUnfiltered });
+    }
+  }, [statusFilter, latestPage, periodSummaryQuery.data, periodScopeKey]);
 
   async function handleVerifyMfa() {
     if (isReadOnly || verifyingMfa) return;
@@ -335,11 +533,45 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
 
   const currentMonth = vietnamCurrentMonth();
   const activePlan = data?.activePlan ?? null;
-  const summary = data?.summary ?? null;
-  const items = data?.items ?? [];
+  const cachedPeriodSummary =
+    unfilteredPeriodSummary?.key === periodScopeKey ? unfilteredPeriodSummary.summary : null;
+  const summary =
+    statusFilter === 'all'
+      ? (data?.summary ?? null)
+      : (periodSummaryQuery.data?.summary ?? cachedPeriodSummary);
+  const filteredTotalLines = Math.max(
+    items.length,
+    countSelfCommissionTotalLines(latestPage?.summary),
+  );
+  const showPaginationFooter =
+    Boolean(hasNextPage) ||
+    loadMoreError ||
+    (pages !== undefined && pages.length > 1) ||
+    filteredTotalLines > items.length;
+  const showListErrorBanner = shouldShowSelfCommissionListErrorBanner({
+    queryErrorReason,
+    isFetchNextPageError: isPaginationOnlyError,
+  });
   const showArt102Banner = Boolean(
     summary && (summary.art102FloorApplied || isNonZeroMoney(summary.carryoverClawbackVnd)),
   );
+
+  function selectMonth(nextMonth: string | ((cur: string) => string)) {
+    loadMoreInFlightRef.current = false;
+    lastErrorWasPaginationRef.current = false;
+    setLoadMoreError(false);
+    setUnfilteredPeriodSummary(null);
+    setStatusFilter('all');
+    setSelectedMonth(nextMonth);
+  }
+
+  function selectStatusFilter(nextFilter: SelfStatusFilter) {
+    if (nextFilter === statusFilter) return;
+    loadMoreInFlightRef.current = false;
+    lastErrorWasPaginationRef.current = false;
+    setLoadMoreError(false);
+    setStatusFilter(nextFilter);
+  }
 
   return (
     <View
@@ -364,7 +596,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
               label={t('hr.commission.self.prevMonth')}
               accessibilityLabel={t('hr.commission.self.prevMonthA11y')}
               disabled={isReadOnly}
-              onPress={() => setSelectedMonth((cur) => stepYearMonth(cur, -1))}
+              onPress={() => selectMonth((cur) => stepYearMonth(cur, -1))}
             />
           </View>
           {selectedMonth !== currentMonth ? (
@@ -372,7 +604,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
               <SecondaryButton
                 label={t('hr.commission.self.currentMonth')}
                 disabled={isReadOnly}
-                onPress={() => setSelectedMonth(currentMonth)}
+                onPress={() => selectMonth(currentMonth)}
               />
             </View>
           ) : null}
@@ -381,11 +613,35 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
               label={t('hr.commission.self.nextMonth')}
               accessibilityLabel={t('hr.commission.self.nextMonthA11y')}
               disabled={isReadOnly}
-              onPress={() => setSelectedMonth((cur) => stepYearMonth(cur, 1))}
+              onPress={() => selectMonth((cur) => stepYearMonth(cur, 1))}
             />
           </View>
         </View>
       </View>
+
+      {/* Status Filter Chips (ChoiceChip enforces minHeight: 48) */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        accessibilityRole="tablist"
+        accessibilityLabel={t('hr.commission.self.statusFilterA11y')}
+        contentContainerStyle={styles.actionsRow}
+      >
+        {SELF_STATUS_FILTERS.map((filter) => (
+          <ChoiceChip
+            key={filter}
+            accessibilityRole="tab"
+            label={
+              filter === 'all'
+                ? t('hr.commission.status.all')
+                : t(commissionStatusMessageKey(filter))
+            }
+            selected={statusFilter === filter}
+            disabled={isReadOnly}
+            onPress={() => selectStatusFilter(filter)}
+          />
+        ))}
+      </ScrollView>
 
       {isReadOnly ? (
         <Banner tone="warn">
@@ -410,13 +666,19 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
           <ActivityIndicator accessibilityLabel={t('hr.commission.self.loading')} />
           <Body tone="muted">{t('hr.commission.self.loading')}</Body>
         </View>
-      ) : queryErrorReason !== null && queryErrorReason !== 'kernel-step-up' ? (
+      ) : showListErrorBanner && queryErrorReason !== null ? (
         <Banner tone="danger">
           <Body tone="danger">{t(commissionFailureMessageKey(queryErrorReason))}</Body>
           <SecondaryButton
             label={t('home.retry')}
             disabled={isReadOnly}
-            onPress={() => void statementQuery.refetch()}
+            onPress={() => {
+              setLoadMoreError(false);
+              void statementQuery.refetch();
+              if (statusFilter !== 'all') {
+                void periodSummaryQuery.refetch();
+              }
+            }}
           />
         </Banner>
       ) : data ? (
@@ -478,12 +740,12 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                       const label = isProgressiveCommissionTier(tier)
                         ? tier.maxVnd
                           ? t('hr.commission.self.planTierRange', {
-                              min: formatCommissionMoney(tier.minVnd, locale),
-                              max: formatCommissionMoney(tier.maxVnd, locale),
+                              min: formatCommissionMoney(tier.minVnd, locale, currency),
+                              max: formatCommissionMoney(tier.maxVnd, locale, currency),
                               rate: rateText,
                             })
                           : t('hr.commission.self.planTierOpen', {
-                              min: formatCommissionMoney(tier.minVnd, locale),
+                              min: formatCommissionMoney(tier.minVnd, locale, currency),
                               rate: rateText,
                             })
                         : tier.maxAttainmentPct
@@ -533,7 +795,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                     {t('hr.commission.self.summaryPayable')}
                   </Text>
                   <Text style={[styles.amount, { color: palette.success }]}>
-                    {formatCommissionMoney(summary.payableCommissionVnd, locale)}
+                    {formatCommissionMoney(summary.payableCommissionVnd, locale, currency)}
                   </Text>
                 </View>
 
@@ -553,7 +815,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                     {t('hr.commission.self.summaryGross')}
                   </Text>
                   <Text style={[styles.amount, { color: palette.text }]}>
-                    {formatCommissionMoney(summary.grossCommissionVnd, locale)}
+                    {formatCommissionMoney(summary.grossCommissionVnd, locale, currency)}
                   </Text>
                 </View>
               </View>
@@ -584,7 +846,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                       },
                     ]}
                   >
-                    {formatCommissionMoney(summary.totalClawbackVnd, locale)}
+                    {formatCommissionMoney(summary.totalClawbackVnd, locale, currency)}
                   </Text>
                 </View>
 
@@ -605,7 +867,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                       {t('hr.commission.self.summaryCarryover')}
                     </Text>
                     <Text style={[styles.amount, { color: palette.warning }]}>
-                      {formatCommissionMoney(summary.carryoverClawbackVnd, locale)}
+                      {formatCommissionMoney(summary.carryoverClawbackVnd, locale, currency)}
                     </Text>
                   </View>
                 ) : null}
@@ -625,7 +887,8 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
             <Banner tone="warn">
               <Body tone="warning">
                 {t('hr.commission.self.art102Banner', {
-                  carryover: formatCommissionMoney(summary.carryoverClawbackVnd, locale),
+                  zero: formatCommissionMoney('0', locale, currency),
+                  carryover: formatCommissionMoney(summary.carryoverClawbackVnd, locale, currency),
                 })}
               </Body>
             </Banner>
@@ -635,7 +898,9 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
           {items.length === 0 ? (
             <Banner tone="info">
               <Body tone="muted">
-                {t('hr.commission.self.empty', { month: selectedMonth })}
+                {statusFilter === 'all'
+                  ? t('hr.commission.self.empty', { month: selectedMonth })
+                  : t('hr.commission.self.emptyFiltered', { month: selectedMonth })}
               </Body>
             </Banner>
           ) : (
@@ -662,7 +927,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                           { color: isClawback || isNegAmount ? palette.danger : palette.text, flex: 1 },
                         ]}
                       >
-                        {formatCommissionMoney(item.commissionAmountVnd, locale)}
+                        {formatCommissionMoney(item.commissionAmountVnd, locale, currency)}
                       </Text>
                       <Badge
                         tone={commissionStatusBadgeTone(item.status)}
@@ -713,7 +978,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                     <Text style={[styles.meta, { color: palette.muted }]}>
                       {[
                         t('hr.commission.line.eligibleRevenue', {
-                          amount: formatCommissionMoney(item.eligibleRevenueVnd, locale),
+                          amount: formatCommissionMoney(item.eligibleRevenueVnd, locale, currency),
                         }),
                         t('hr.commission.line.splitPct', {
                           pct: formatCommissionPercent(item.splitPct, locale),
@@ -728,7 +993,7 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                       <Text style={[styles.meta, { color: palette.muted }]}>
                         {item.quotaTargetVnd
                           ? t('hr.commission.line.quotaMeta', {
-                              target: formatCommissionMoney(item.quotaTargetVnd, locale),
+                              target: formatCommissionMoney(item.quotaTargetVnd, locale, currency),
                               pct: formatCommissionPercent(item.quotaAttainmentPct, locale),
                             })
                           : t('hr.commission.line.quotaAttainmentOnly', {
@@ -757,6 +1022,34 @@ export function HrSelfCommissionSection(props: HrSelfCommissionSectionProps) {
                   </View>
                 );
               })}
+
+              {showPaginationFooter ? (
+                <View style={{ gap: 8, paddingTop: 4 }}>
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.commission.self.showingCount', {
+                      loaded: String(items.length),
+                      total: String(filteredTotalLines),
+                    })}
+                  </Text>
+                  {loadMoreError ? (
+                    <Banner tone="danger">
+                      <Body tone="danger">{t('hr.commission.self.loadMoreError')}</Body>
+                    </Banner>
+                  ) : null}
+                  {hasNextPage ? (
+                    <SecondaryButton
+                      label={
+                        isFetchingNextPage
+                          ? t('hr.commission.self.loadingMore')
+                          : t('hr.commission.self.loadMoreBtn')
+                      }
+                      busy={isFetchingNextPage}
+                      disabled={isReadOnly || isFetchingNextPage}
+                      onPress={() => void handleLoadMore()}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
             </View>
           )}
 

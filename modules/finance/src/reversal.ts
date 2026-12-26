@@ -242,6 +242,25 @@ async function refuseEmployeeAdvanceOrClaimReversal(
       { claimId: claimRows[0].claim_id },
     );
   }
+
+  if (isCashVoucher) {
+    const { rows: refundRows } = await sql<{ proposal_id: string }>`
+      SELECT p.id AS proposal_id
+        FROM ludy_finance.cash_voucher v
+        JOIN ludy_kernel.proposal p ON p.org_id = v.org_id AND p.id = v.proposal_id
+       WHERE v.org_id = ${ctx.orgId}::uuid
+         AND v.id = ${entry.source_id}::uuid
+         AND p.command = 'finance.advance_request.refund_approve'
+       LIMIT 1`.execute(ctx.trx);
+    if (refundRows[0]) {
+      throw new DomainError(
+        'EMPLOYEE_ADVANCE_REFUNDED',
+        409,
+        'Bút toán này là phiếu thu hoàn ứng tạm ứng nhân viên đã duyệt nên không đảo được',
+        { proposalId: refundRows[0].proposal_id },
+      );
+    }
+  }
 }
 
 // The direction and party group of the document an entry records (a purchase or a sale, #313), or null for an entry with no document.

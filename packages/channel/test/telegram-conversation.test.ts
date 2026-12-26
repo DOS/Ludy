@@ -845,3 +845,92 @@ describe('reading a business connection back', () => {
     }
   });
 });
+
+describe('TelegramConversations.profile (#11991)', () => {
+  const photosAnswer = (sizes: Array<Record<string, unknown>>) => ({
+    body: { ok: true, result: { total_count: sizes.length > 0 ? 1 : 0, photos: sizes.length > 0 ? [sizes] : [] } },
+  });
+
+  it('picks the smallest suitable profile photo (>=64px within byte cap) and downloads bounded bytes via getFile without leaking the token', async () => {
+    const { hits, fetchImpl } = fileServer([
+      photosAnswer([
+        { file_id: 'tiny_32', width: 32, height: 32, file_size: 800 },
+        { file_id: 'large_640', width: 640, height: 640, file_size: 40_000 },
+        { file_id: 'med_160', width: 160, height: 160, file_size: 6_500 },
+        { file_id: 'huge_1280', width: 1280, height: 1280, file_size: 200_000 },
+      ]),
+      located('photos/profile_160.jpg', { file_size: 6_500 }),
+      { bytes: PNG },
+    ]);
+    const result = await new TelegramConversations({ fetch: fetchImpl }).profile({
+      externalAccountId: '-1001234567890',
+      secret: SECRET,
+      contactId: '555666777',
+      avatarMaxBytes: 98_304,
+    });
+    expect(result).toEqual({ kind: 'ok', displayName: null, avatarBytes: PNG });
+    expect(hits).toHaveLength(3);
+    expect(hits[0]?.url).toBe(`https://api.telegram.org/bot${TOKEN}/getUserProfilePhotos`);
+    expect(JSON.parse(hits[0]?.body ?? '{}')).toEqual({ user_id: 555666777, limit: 1 });
+    expect(hits[1]?.url).toBe(`https://api.telegram.org/bot${TOKEN}/getFile`);
+    expect(JSON.parse(hits[1]?.body ?? '{}')).toEqual({ file_id: 'med_160' });
+    expect(hits[2]?.url).toBe(`https://api.telegram.org/file/bot${TOKEN}/photos/profile_160.jpg`);
+  });
+
+  it('degrades silently when user has no photos, privacy blocks 400/403, path is invalid, or body exceeds cap; maps token and transient failures', async () => {
+    const run = (answers: Parameters<typeof fileServer>[0], contactId = '555666777', avatarMaxBytes = 98_304) => {
+      const server = fileServer(answers);
+      return new TelegramConversations({ fetch: server.fetchImpl }).profile({
+        externalAccountId: '-1001234567890',
+        secret: SECRET,
+        contactId,
+        avatarMaxBytes,
+      });
+    };
+
+    expect(await run([], 'commenter:bad')).toEqual({ kind: 'ok', displayName: null });
+    expect(await run([photosAnswer([])])).toEqual({ kind: 'ok', displayName: null });
+    expect(await run([fail(400, 'Bad Request: user not found')])).toEqual({ kind: 'ok', displayName: null });
+    expect(await run([fail(403, 'Forbidden: bot was blocked by the user')])).toEqual({ kind: 'ok', displayName: null });
+    expect(await run([photosAnswer([{ file_id: 'med_160', width: 160, height: 160, file_size: 100 }]), located('../etc/passwd')])).toEqual({
+      kind: 'ok',
+      displayName: null,
+    });
+    expect(
+      await run(
+        [photosAnswer([{ file_id: 'med_160', width: 160, height: 160, file_size: 10 }]), located('photos/p.jpg'), { bytes: new Uint8Array(64) }],
+        '555666777',
+        32,
+      ),
+    ).toEqual({ kind: 'ok', displayName: null });
+
+    const refused = await run([fail(401, `Unauthorized ${TOKEN}`)]);
+    expect(refused).toEqual({ kind: 'failed', retry: false, code: 'TELEGRAM_TOKEN_REFUSED' });
+    expect(JSON.stringify(refused)).not.toContain(TOKEN);
+
+    // Revoked token on the /file download step also maps to TELEGRAM_TOKEN_REFUSED (never silently stamped).
+    expect(
+      await run([photosAnswer([{ file_id: 'med_160', width: 160, height: 160, file_size: 100 }]), located('photos/p.jpg'), { status: 401, body: {} }]),
+    ).toEqual({ kind: 'failed', retry: false, code: 'TELEGRAM_TOKEN_REFUSED' });
+
+    // Custom fileFetch is used for the file download and EgressError too_large degrades silently.
+    const apiServer = fileServer([photosAnswer([{ file_id: 'med_160', width: 160, height: 160, file_size: 100 }]), located('photos/p.jpg')]);
+    let fileFetchCalled = 0;
+    const tooLargeRes = await new TelegramConversations({ fetch: apiServer.fetchImpl }).profile({
+      externalAccountId: '-1001234567890',
+      secret: SECRET,
+      contactId: '555666777',
+      avatarMaxBytes: 98_286,
+      fileFetch: async () => {
+        fileFetchCalled += 1;
+        throw Object.assign(new Error('too large'), { code: 'too_large' });
+      },
+    });
+    expect(fileFetchCalled).toBe(1);
+    expect(tooLargeRes).toEqual({ kind: 'ok', displayName: null });
+
+    expect(await run([fail(429, 'Too Many Requests')])).toEqual({ kind: 'failed', retry: true, code: 'TELEGRAM_429' });
+    expect(await run([fail(502, 'Bad Gateway')])).toEqual({ kind: 'failed', retry: true, code: 'TELEGRAM_502' });
+    expect(await run([new Error(`network ${TOKEN}`)])).toEqual({ kind: 'failed', retry: true, code: 'NETWORK' });
+  });
+});

@@ -593,7 +593,7 @@ export const projectByParty = defineQuery({
 async function lookupLiveSuppressionByEmail(
   ctx: QueryContext,
   emailNorm: string,
-): Promise<{ scope: 'all' | 'marketing'; reason: string } | null> {
+): Promise<{ scope: 'all' | 'marketing' | 'followup'; reason: string } | null> {
   const hash = await mailAddressHash(ctx, emailNorm);
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.mail_suppression')
@@ -603,7 +603,7 @@ async function lookupLiveSuppressionByEmail(
     .where('lifted_at', 'is', null)
     .execute();
 
-  let picked: { scope: 'all' | 'marketing'; reason: string } | null = null;
+  let picked: { scope: 'all' | 'marketing' | 'followup'; reason: string } | null = null;
   for (const row of rows) {
     if (row.scope !== 'all' && row.scope !== 'marketing') continue;
     if (!picked) {
@@ -638,7 +638,7 @@ export const projectHandoverEmailEnrollOptions = defineQuery({
     }
 
     const [seqLookup, topicLookup] = await Promise.all([
-      ctx.query<EmailSequenceList>('email.sequence.list', { status: 'active' }),
+      ctx.query<EmailSequenceList>('email.sequence.list', { status: 'active', triggerKind: 'topic_subscribed' }),
       ctx.query<EmailTopicList>('email.topic.list', {}),
     ]);
     if (seqLookup.status !== 'ok' || topicLookup.status !== 'ok') {
@@ -650,13 +650,14 @@ export const projectHandoverEmailEnrollOptions = defineQuery({
       };
     }
 
-    // Only R2-approved active sequences on non-archived topics whose approved content matches current content are enrollable.
+    // Only R2-approved active topic_subscribed sequences on non-archived topics whose approved content matches current content are enrollable via topic opt-in.
     const liveTopicIds = new Set(
       topicLookup.value.topics.filter((t) => t.archivedAt === null).map((t) => t.id),
     );
     const approvedSequences = seqLookup.value.sequences.filter(
       (s) =>
         s.status === 'active' &&
+        s.triggerKind === 'topic_subscribed' &&
         s.approvedContentHash !== null &&
         s.approvedContentHash === s.currentContentHash &&
         liveTopicIds.has(s.topicId),
@@ -700,7 +701,7 @@ export const projectHandoverEmailEnrollOptions = defineQuery({
           const resolvedEmail = normalizePartyEmail(cp?.value_norm ?? canonicalParty.email);
 
           let suppressed = false;
-          let suppressionScope: 'all' | 'marketing' | null = null;
+          let suppressionScope: 'all' | 'marketing' | 'followup' | null = null;
           let suppressionReason: string | null = null;
 
           if (resolvedEmail !== null) {

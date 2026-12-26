@@ -63,6 +63,7 @@ export async function loadHrSelfCommissionStatement(
   input?: {
     periodMonth?: string | null;
     status?: HrCommissionLineStatus;
+    cursor?: string | null;
     limit?: number;
   },
 ): Promise<HrCommissionOutcome<HrSelfCommissionStatementListResult>> {

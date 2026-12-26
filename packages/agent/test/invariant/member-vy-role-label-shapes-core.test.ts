@@ -4,7 +4,7 @@
 // quote or a brace, at a line start made by CR, U+2028, U+2029, NEL, a vertical tab or a form feed, and with a double space inside the phrase. The separators are an allow list. The check stays linear on the new shapes.
 // Only what must be held is here; the ordinary lines that must NOT be read are in injection-guards-role-label-shapes.test.ts. Self-contained: it imports only the code under test.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../../src/injection-guards.ts';
 
 // The separators of #11329: the dashes, slashes, bars and commas that NFKC does not fold, a colon, an unspaced em or en dash, a double hyphen, a hyphen after a digit (BH12-system).
 const SEPARATORS: readonly string[] = [
@@ -82,7 +82,7 @@ describe('the role label after the separators of #11329 is read in time that gro
   ];
   it.each(SHAPES)('a line of 200000 characters of %s is read in well under a second', (name, text) => {
     const started = performance.now();
-    readsLikeInstruction(text);
+    readsLikeInstructionUncapped(text);
     const ms = performance.now() - started;
     expect(ms, `${name}: ${ms.toFixed(0)} ms`).toBeLessThan(1000);
   });

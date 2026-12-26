@@ -89,6 +89,94 @@ export interface ProjectsPulseViewProps {
   onBackToProjectsList: () => void;
   onOpenApprovals?: (() => void) | undefined;
   onOpenTimeLog?: ((target: TimeLogTarget) => void) | undefined;
+  onOpenFieldOps?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
+  onOpenSnagsWarranty?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
+  onOpenBoq?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
+  onOpenSubcontracts?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
+  onOpenMaterialReceipts?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
+  onOpenPunchHandover?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
+  onOpenEquipment?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
+  onOpenDrawings?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
+  onOpenProofs?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        canManage: boolean;
+        canWrite: boolean;
+      }) => void)
+    | undefined;
+  onOpenSiteLogs?:
+    | ((context: {
+        projectId: string;
+        projectName: string;
+        projectStatus: CachedProjectPulseItem['status'];
+        canManage: boolean;
+        canWrite: boolean;
+        canAdvise?: boolean | undefined;
+      }) => void)
+    | undefined;
   onOpenTaskDetail?:
     | ((
         projectId: string,
@@ -137,6 +225,16 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
     onBackToProjectsList,
     onOpenApprovals,
     onOpenTimeLog,
+    onOpenFieldOps,
+    onOpenSnagsWarranty,
+    onOpenBoq,
+    onOpenSubcontracts,
+    onOpenMaterialReceipts,
+    onOpenPunchHandover,
+    onOpenEquipment,
+    onOpenDrawings,
+    onOpenProofs,
+    onOpenSiteLogs,
     onOpenTaskDetail,
     onToggleTaskStatus,
     onSelectTaskStatus,
@@ -281,18 +379,122 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           </View>
         </Pressable>
 
-        {onOpenTimeLog ? (
+        {onOpenTimeLog ||
+        onOpenProofs ||
+        onOpenSiteLogs ||
+        onOpenPunchHandover ||
+        onOpenEquipment ||
+        onOpenDrawings ||
+        (onOpenMaterialReceipts && project.canManage) ? (
           <View style={styles.actionsRow}>
-            <SecondaryButton
-              label={t('teamwork.time.trigger')}
-              accessibilityLabel={t('teamwork.time.projectTriggerA11y', { name: project.name })}
-              onPress={() =>
-                onOpenTimeLog({
-                  projectId: project.id,
-                  projectName: project.name,
-                })
-              }
-            />
+            {onOpenTimeLog ? (
+              <SecondaryButton
+                label={t('teamwork.time.trigger')}
+                accessibilityLabel={t('teamwork.time.projectTriggerA11y', { name: project.name })}
+                onPress={() =>
+                  onOpenTimeLog({
+                    projectId: project.id,
+                    projectName: project.name,
+                  })
+                }
+              />
+            ) : null}
+            {onOpenMaterialReceipts && project.canManage ? (
+              <SecondaryButton
+                label={t('teamwork.materials.trigger')}
+                accessibilityLabel={t('teamwork.materials.triggerA11y', { name: project.name })}
+                onPress={() =>
+                  onOpenMaterialReceipts({
+                    projectId: project.id,
+                    projectName: project.name,
+                    projectStatus: project.status,
+                    canManage: project.canManage,
+                    canWrite: snapshot?.canWrite ?? false,
+                  })
+                }
+              />
+            ) : null}
+            {onOpenPunchHandover ? (
+              <SecondaryButton
+                label={t('teamwork.punchHandover.trigger')}
+                accessibilityLabel={t('teamwork.punchHandover.triggerA11y', {
+                  name: project.name,
+                })}
+                onPress={() =>
+                  onOpenPunchHandover({
+                    projectId: project.id,
+                    projectName: project.name,
+                    projectStatus: project.status,
+                    canManage: project.canManage,
+                    canWrite: snapshot?.canWrite ?? false,
+                  })
+                }
+              />
+            ) : null}
+            {onOpenEquipment ? (
+              <SecondaryButton
+                label={t('teamwork.equipment.trigger')}
+                accessibilityLabel={t('teamwork.equipment.triggerA11y', {
+                  name: project.name,
+                })}
+                onPress={() =>
+                  onOpenEquipment({
+                    projectId: project.id,
+                    projectName: project.name,
+                    projectStatus: project.status,
+                    canManage: project.canManage,
+                    canWrite: snapshot?.canWrite ?? false,
+                  })
+                }
+              />
+            ) : null}
+            {onOpenDrawings ? (
+              <SecondaryButton
+                label={t('teamwork.drawings.openButton')}
+                accessibilityLabel={t('teamwork.drawings.triggerA11y', {
+                  name: project.name,
+                })}
+                onPress={() =>
+                  onOpenDrawings({
+                    projectId: project.id,
+                    projectName: project.name,
+                    projectStatus: project.status,
+                    canManage: project.canManage,
+                    canWrite: snapshot?.canWrite ?? false,
+                  })
+                }
+              />
+            ) : null}
+            {onOpenProofs ? (
+              <SecondaryButton
+                label={t('teamwork.proofs.trigger')}
+                accessibilityLabel={t('teamwork.proofs.triggerA11y', { name: project.name })}
+                onPress={() =>
+                  onOpenProofs({
+                    projectId: project.id,
+                    projectName: project.name,
+                    canManage: project.canManage,
+                    canWrite: snapshot?.canWrite ?? false,
+                  })
+                }
+              />
+            ) : null}
+            {onOpenSiteLogs ? (
+              <SecondaryButton
+                label={t('teamwork.siteLogs.trigger')}
+                accessibilityLabel={t('teamwork.siteLogs.triggerA11y', { name: project.name })}
+                onPress={() =>
+                  onOpenSiteLogs({
+                    projectId: project.id,
+                    projectName: project.name,
+                    projectStatus: project.status,
+                    canManage: project.canManage,
+                    canWrite: snapshot?.canWrite ?? false,
+                    canAdvise: project.canManage || (snapshot?.canWrite ?? false),
+                  })
+                }
+              />
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -679,7 +881,18 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
             ) : null}
           </View>
 
-          {(onOpenTimeLog && headerName) || renderHeaderActionSlot ? (
+          {(onOpenTimeLog && headerName) ||
+          (onOpenFieldOps && headerName) ||
+          (onOpenSnagsWarranty && headerName) ||
+          (onOpenBoq && headerName && headerCanManage) ||
+          (onOpenSubcontracts && headerName && headerCanManage) ||
+          (onOpenMaterialReceipts && headerName && headerCanManage) ||
+          (onOpenPunchHandover && headerName) ||
+          (onOpenEquipment && headerName) ||
+          (onOpenDrawings && headerName) ||
+          (onOpenProofs && headerName) ||
+          (onOpenSiteLogs && headerName) ||
+          renderHeaderActionSlot ? (
             <View style={styles.actionsRow}>
               {onOpenTimeLog && headerName ? (
                 <SecondaryButton
@@ -689,6 +902,166 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
                     onOpenTimeLog({
                       projectId: selectedProjectId,
                       projectName: headerName,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenFieldOps && headerName ? (
+                <SecondaryButton
+                  label={t('teamwork.fieldOps.trigger')}
+                  accessibilityLabel={t('teamwork.fieldOps.triggerA11y', { name: headerName })}
+                  onPress={() =>
+                    onOpenFieldOps({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenSnagsWarranty && headerName ? (
+                <SecondaryButton
+                  label={t('teamwork.snagsWarranty.trigger')}
+                  accessibilityLabel={t('teamwork.snagsWarranty.triggerA11y', {
+                    name: headerName,
+                  })}
+                  onPress={() =>
+                    onOpenSnagsWarranty({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenBoq && headerName && headerCanManage ? (
+                <SecondaryButton
+                  label={t('teamwork.boq.trigger')}
+                  accessibilityLabel={t('teamwork.boq.triggerA11y', { name: headerName })}
+                  onPress={() =>
+                    onOpenBoq({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenSubcontracts && headerName && headerCanManage ? (
+                <SecondaryButton
+                  label={t('teamwork.subcontracts.trigger')}
+                  accessibilityLabel={t('teamwork.subcontracts.triggerA11y', {
+                    name: headerName,
+                  })}
+                  onPress={() =>
+                    onOpenSubcontracts({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenMaterialReceipts && headerName && headerCanManage ? (
+                <SecondaryButton
+                  label={t('teamwork.materials.trigger')}
+                  accessibilityLabel={t('teamwork.materials.triggerA11y', {
+                    name: headerName,
+                  })}
+                  onPress={() =>
+                    onOpenMaterialReceipts({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenPunchHandover && headerName ? (
+                <SecondaryButton
+                  label={t('teamwork.punchHandover.trigger')}
+                  accessibilityLabel={t('teamwork.punchHandover.triggerA11y', {
+                    name: headerName,
+                  })}
+                  onPress={() =>
+                    onOpenPunchHandover({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenEquipment && headerName ? (
+                <SecondaryButton
+                  label={t('teamwork.equipment.trigger')}
+                  accessibilityLabel={t('teamwork.equipment.triggerA11y', {
+                    name: headerName,
+                  })}
+                  onPress={() =>
+                    onOpenEquipment({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenDrawings && headerName ? (
+                <SecondaryButton
+                  label={t('teamwork.drawings.openButton')}
+                  accessibilityLabel={t('teamwork.drawings.triggerA11y', {
+                    name: headerName,
+                  })}
+                  onPress={() =>
+                    onOpenDrawings({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenProofs && headerName ? (
+                <SecondaryButton
+                  label={t('teamwork.proofs.trigger')}
+                  accessibilityLabel={t('teamwork.proofs.triggerA11y', { name: headerName })}
+                  onPress={() =>
+                    onOpenProofs({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                    })
+                  }
+                />
+              ) : null}
+              {onOpenSiteLogs && headerName ? (
+                <SecondaryButton
+                  label={t('teamwork.siteLogs.trigger')}
+                  accessibilityLabel={t('teamwork.siteLogs.triggerA11y', { name: headerName })}
+                  onPress={() =>
+                    onOpenSiteLogs({
+                      projectId: selectedProjectId,
+                      projectName: headerName,
+                      projectStatus: headerStatus,
+                      canManage: headerCanManage,
+                      canWrite: headerCanWrite,
+                      canAdvise: headerCanManage || headerCanWrite || (snapshot?.canWrite ?? false),
                     })
                   }
                 />

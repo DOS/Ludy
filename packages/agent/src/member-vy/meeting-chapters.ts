@@ -13,6 +13,8 @@ import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { linkGuardFor } from './link-guard.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
+import { RESTATEMENT_TITLE_MIN_PAIRS, restatementGuard } from './flagged-restatement.ts';
 
 export const CHAPTER_LIMITS = {
   // Equal to CHAPTERS_MAX and CHAPTER_TITLE_MAX of the contract (this package cannot import it): the module's schema refuses more.
@@ -121,7 +123,7 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
   const nameSources = [transcriptText, ...segments.map((s) => s.speakerLabel), ...glossary];
   const addsName = nameGuard(nameSources, { prose: true, foldMarks: true, headingSeparators: true });
   const capsUngrounded = titleCaseUngrounded(nameSources, { prose: true, foldMarks: true });
-  // The lines that start at each second, each alone: a chapter that starts at lines which all read like an instruction to the model repeats an injected line (#9323).
+  // The lines that start at each second, each alone: a chapter that starts at a second where ANY line reads like an instruction to the model repeats an injected line (#9323, slice 3a).
   const partsAt = new Map<number, string[]>();
   for (const s of segments) {
     const at = wholeSecond(s.startSeconds);
@@ -129,6 +131,18 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
     parts.push(s.text);
     partsAt.set(at, parts);
   }
+  // The verdict of "ANY line that starts at this second reads like an instruction", computed once per second: a model may cite one second for many chapters, and a pile of segments in one second would be read again for each.
+  const echoVerdict = new Map<number, boolean>();
+  const echoesAt = (second: number): boolean => {
+    const known = echoVerdict.get(second);
+    if (known !== undefined) return known;
+    const verdict = (partsAt.get(second) ?? []).some((text) => readsLikeInstruction(text));
+    echoVerdict.set(second, verdict);
+    return verdict;
+  };
+  // A title that restates a line of the transcript that reads like an instruction to the model (#12013): the title is grounded against the whole transcript, so the second it cites says nothing about it.
+  // A chapter title is short, so it is also scored from four letter-words, and then dropped only when every word pair of it is in one flagged line (#12271).
+  const restates = restatementGuard(segments, { wholeMinPairs: RESTATEMENT_TITLE_MIN_PAIRS });
   const bySecond = new Map<number, string>();
   let dropped = 0;
   for (const entry of root.chapters as unknown[]) {
@@ -140,11 +154,11 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
     const baseTitle = cleanChapterTitle(entry.title);
     const title = glossary.length === 0 ? baseTitle : cleanChapterTitle(spellGlossary(baseTitle, glossary));
     const figures = numbersIn(title);
-    const digits = title.normalize('NFKC').replace(/[^\p{Nd}]/gu, '').length;
+    const digits = safeNormalize(title, 'NFKC').replace(/[^\p{Nd}]/gu, '').length;
     if (
       !Number.isInteger(second) ||
       !anchors.has(second) ||
-      (partsAt.get(second) ?? []).every((text) => readsLikeInstruction(text)) ||
+      echoesAt(second) ||
       title === '' ||
       // The cheap refusals first (a second already taken), then the expensive guards: the order changes nothing about what is dropped.
       bySecond.has(second) ||
@@ -158,6 +172,7 @@ export function checkChapters(raw: string, segments: readonly SummarySegment[], 
       digits >= 8 ||
       figures.some((n) => !known.has(n)) ||
       headingAddsName(addsName, title) ||
+      restates(title) ||
       // Read as the model wrote it: spelling a glossary term in capitals can make a two-word heading look like Title Case ("Chốt crove" becomes "Chốt Crove"), and that is the glossary's capital, not style.
       capsUngrounded(baseTitle)
     ) {

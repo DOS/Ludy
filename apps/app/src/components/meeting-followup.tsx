@@ -14,6 +14,7 @@ import {
   FOLLOWUP_RECIPIENTS_MAX,
   FOLLOWUP_SUBJECT_MAX,
   followupAddress,
+  followupIsExternalAddress,
   type FollowupDraft,
   type FollowupNoteAnswer,
   type FollowupNoteStatus,
@@ -251,6 +252,10 @@ export function FollowupForm({
   const [extraError, setExtraError] = useState(false);
   const [confirmed, setConfirmed] = useState<Set<string>>(() => new Set());
   const [confirmRepeat, setConfirmRepeat] = useState(false);
+  // A suggested reader on a domain outside the org (or on free mail) needs the same tick as a typed outsider (#12169): the server flags it, and the send refuses it without the tick. A contact linked to the meeting is labelled the same
+  // way and needs none.
+  const external = new Set(draft.recipients.filter((r) => r.external === true).map((r) => r.email));
+  const flagged = new Set(draft.recipients.filter((r) => r.external === true && r.kind === 'attendee').map((r) => r.email));
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   // One key per version of the form: a double click or a retry of the same send is the same request, and any edit is a new one.
   const key = useRef<string>(crypto.randomUUID());
@@ -409,7 +414,7 @@ export function FollowupForm({
             }),
         confirmUnpublished: effectiveStage === 'draft' ? confirmUnpublished : false,
         recipients: [...chosen],
-        confirmedOutsiders: extra.filter((a) => confirmed.has(a)),
+        confirmedOutsiders: [...new Set([...extra, ...flagged])].filter((a) => chosen.has(a) && confirmed.has(a)),
         confirmRepeat,
         idempotencyKey: key.current,
       }),
@@ -507,7 +512,7 @@ export function FollowupForm({
   };
 
   const picked = [...chosen];
-  const outsiders = picked.filter((a) => !suggested.has(a));
+  const outsiders = picked.filter((a) => !suggested.has(a) || flagged.has(a));
   const repeats = draft.recipients.filter((r) => r.alreadySent && chosen.has(r.email));
   const sendCode = (send.error as { code?: string } | null)?.code;
   // The tick also shows when the server says an address (one the recorder added) already got the mail.
@@ -1136,13 +1141,20 @@ export function FollowupForm({
             const safeName = sanitizeFollowupDisplayInline(r.name);
             const safeEmail = sanitizeFollowupDisplayInline(r.email);
             return (
-              <li key={r.email}>
+              <li key={r.email} className="space-y-1">
                 <label className="flex cursor-pointer items-center gap-2 max-md:min-h-11">
                   <Checkbox checked={chosen.has(r.email)} disabled={locked} onCheckedChange={(on) => toggle(r.email, on === true)} />
                   <span>{safeName}</span>
                   <span className="text-xs text-muted-foreground">{safeEmail}</span>
                   {r.alreadySent && <Badge variant="outline">{t('alreadySent')}</Badge>}
+                  {external.has(r.email) && <Badge variant="outline">{t('externalDomain')}</Badge>}
                 </label>
+                {flagged.has(r.email) && chosen.has(r.email) && (
+                  <label className="flex cursor-pointer items-center gap-2 pl-6 text-xs max-md:min-h-11" data-testid="followup-external-confirm">
+                    <Checkbox checked={confirmed.has(r.email)} disabled={locked} onCheckedChange={(on) => tick(r.email, on === true)} />
+                    <span>{t('confirmExternal')}</span>
+                  </label>
+                )}
               </li>
             );
           })}
@@ -1152,6 +1164,7 @@ export function FollowupForm({
                 <Checkbox checked={chosen.has(address)} disabled={locked} onCheckedChange={(on) => toggle(address, on === true)} />
                 <span className="text-xs">{address}</span>
                 <Badge variant="outline">{t('outsider')}</Badge>
+                {draft.internalDomains !== undefined && followupIsExternalAddress(address, draft.internalDomains) && <Badge variant="outline">{t('externalDomain')}</Badge>}
               </label>
               {chosen.has(address) && (
                 <label className="flex cursor-pointer items-center gap-2 pl-6 text-xs max-md:min-h-11">

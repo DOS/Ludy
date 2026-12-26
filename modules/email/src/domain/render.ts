@@ -32,12 +32,21 @@ export function escapeHtml(value: string): string {
 }
 
 // One-line header text with control, line-separator, and bidi override characters stripped.
+// Truncates on UTF-16 surrogate boundaries so astral characters (for example, emoji) never split into lone surrogates.
 export function cleanHeaderText(value: string, max = 240): string {
   const flat = value
     .replace(/\p{Cf}+/gu, '')
     .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
     .trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+  if (flat.length <= max) return flat.toWellFormed();
+  let cut = Math.max(0, max - 1);
+  if (cut > 0) {
+    const lastCode = flat.charCodeAt(cut - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      cut -= 1;
+    }
+  }
+  return `${flat.slice(0, cut).toWellFormed()}…`;
 }
 
 // Strip bidi overrides and control chars (except newlines/tabs inside body copy) before interpolation.

@@ -18,6 +18,7 @@ import { CoworkerAttribution } from '../components/proposal-surface.tsx';
 import { SignBrandedHeader } from '../components/sign/sign-public-branding.tsx';
 import { SignVerifyProofCard, SignVerifyStepsStrip } from '../components/sign/sign-verify-proof-card.tsx';
 import { ErrorText, PageCanvas, PageHeader, ScreenTitle } from '../components/ui.tsx';
+import { formatShortSha256, parseVerifySha256Fragment } from '../features/sign/verify-fragment.ts';
 import { LocaleSwitcher, useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage } from '../lib/api.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
@@ -102,6 +103,8 @@ interface SignVerifyWorkspaceBodyProps {
   onCertificateCodeChange: (code: string) => void;
   onVerdictChange?: (verdict: VerifyVerdict | null) => void;
   prefilledFromHash?: boolean;
+  expectedQrSha256?: string | null | undefined;
+  onClearQrSha256?: (() => void) | undefined;
 }
 
 function SignVerifyWorkspaceBody({
@@ -110,6 +113,8 @@ function SignVerifyWorkspaceBody({
   onCertificateCodeChange,
   onVerdictChange,
   prefilledFromHash = false,
+  expectedQrSha256 = null,
+  onClearQrSha256,
 }: SignVerifyWorkspaceBodyProps) {
   const t = useTranslations('sign.verify');
   const tEvidence = useTranslations('sign.evidence');
@@ -153,6 +158,10 @@ function SignVerifyWorkspaceBody({
     }
   }, [scopeKey]);
 
+  const handleClearQrSha256 = () => {
+    onClearQrSha256?.();
+  };
+
   const handleReset = () => {
     pickGenerationRef.current += 1;
     setFileName(null);
@@ -164,6 +173,7 @@ function SignVerifyWorkspaceBody({
     setError(null);
     updateVerdict(null);
     onCertificateCodeChange('');
+    onClearQrSha256?.();
     if (pdfInputRef.current) pdfInputRef.current.value = '';
     if (certJsonInputRef.current) certJsonInputRef.current.value = '';
     pdfInputRef.current?.focus();
@@ -298,6 +308,9 @@ function SignVerifyWorkspaceBody({
     }
   };
 
+  const qrMatched =
+    expectedQrSha256 && computedSha256 ? computedSha256.toLowerCase() === expectedQrSha256 : null;
+
   const steps = resolveVerifyStepStatus({
     hasFile: Boolean(fileName),
     computing,
@@ -312,6 +325,56 @@ function SignVerifyWorkspaceBody({
   return (
     <div className="space-y-6">
       <SignVerifyStepsStrip steps={steps} />
+
+      {expectedQrSha256 ? (
+        <Alert
+          className="flex flex-col gap-3 border-primary/40 bg-primary/5 sm:flex-row sm:items-start sm:justify-between print:hidden"
+          data-testid="verify-qr-sha256-banner"
+        >
+          <div className="min-w-0 flex-1 space-y-1">
+            <AlertTitle>{t('qrSha256Banner', { short: formatShortSha256(expectedQrSha256) })}</AlertTitle>
+            <AlertDescription className="space-y-1 text-xs">
+              <p className="break-all font-mono text-foreground" data-testid="verify-qr-expected-sha256">
+                {expectedQrSha256}
+              </p>
+              <p className="text-muted-foreground">{t('qrSha256Hint')}</p>
+            </AlertDescription>
+          </div>
+          {onClearQrSha256 ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 shrink-0"
+              onClick={handleClearQrSha256}
+              data-testid="verify-clear-qr-sha256-btn"
+            >
+              {t('qrSha256Clear')}
+            </Button>
+          ) : null}
+        </Alert>
+      ) : null}
+
+      {qrMatched !== null ? (
+        <Alert
+          variant={qrMatched ? 'default' : 'destructive'}
+          className={cn(
+            'flex items-start gap-3 print:hidden',
+            qrMatched
+              ? 'border-success/40 bg-success/10 text-success'
+              : 'border-destructive/40 bg-destructive/10',
+          )}
+          data-testid="verify-qr-comparison-banner"
+          data-qr-matched={qrMatched ? 'true' : 'false'}
+        >
+          <div className="min-w-0 flex-1 space-y-1">
+            <AlertTitle>{qrMatched ? t('qrMatchExact') : t('qrMatchMismatch')}</AlertTitle>
+            <AlertDescription className="text-xs">
+              {qrMatched ? t('qrMatchExactDetail') : t('qrMatchMismatchDetail')}
+            </AlertDescription>
+          </div>
+        </Alert>
+      ) : null}
 
       <div className="grid gap-6 lg:grid-cols-2 print:hidden">
         <Card>
@@ -693,16 +756,43 @@ function WorkspaceVerifyNoteCard({
   );
 }
 
+function readWindowHash(): string {
+  return typeof window !== 'undefined' ? (window.location?.hash ?? '') : '';
+}
+
 function SignVerifyPageInner({ orgSlug }: { orgSlug: string }) {
   const t = useTranslations('sign.verify');
   const [certificateCode, setCertificateCode] = useState('');
+  const [expectedQrSha256, setExpectedQrSha256] = useState<string | null>(() =>
+    parseVerifySha256Fragment(readWindowHash()),
+  );
   const [verdict, setVerdict] = useState<VerifyVerdict | null>(null);
   const prevOrgSlugRef = useRef(orgSlug);
+
+  useEffect(() => {
+    const syncFromHash = (clearOnEmpty: boolean) => {
+      const hash = readWindowHash();
+      if (!hash) {
+        if (clearOnEmpty) {
+          setExpectedQrSha256(null);
+        }
+        return;
+      }
+      const qrSha256 = parseVerifySha256Fragment(hash);
+      setExpectedQrSha256(qrSha256);
+      if (qrSha256) {
+        scrubVerifyCodeHash();
+      }
+    };
+    syncFromHash(false);
+    return subscribeToHash(() => syncFromHash(true));
+  }, []);
 
   useEffect(() => {
     if (prevOrgSlugRef.current !== orgSlug) {
       prevOrgSlugRef.current = orgSlug;
       setCertificateCode('');
+      setExpectedQrSha256(null);
       setVerdict(null);
     }
   }, [orgSlug]);
@@ -717,6 +807,8 @@ function SignVerifyPageInner({ orgSlug }: { orgSlug: string }) {
         certificateCode={certificateCode}
         onCertificateCodeChange={setCertificateCode}
         onVerdictChange={setVerdict}
+        expectedQrSha256={expectedQrSha256}
+        onClearQrSha256={() => setExpectedQrSha256(null)}
       />
       <WorkspaceVerifyNoteCard scopeKey={orgSlug} certificateCode={certificateCode} verdict={verdict} />
     </PageCanvas>
@@ -737,26 +829,36 @@ export function SignVerifyPage({ orgSlug }: { orgSlug?: string | undefined } = {
   return <SignVerifyPageInner orgSlug={orgSlug ?? ''} />;
 }
 
-// Public zero-login verifier (/-/sign/verify#code=<certificateCode>): standalone Ludy chrome, VI/EN toggle,
-// zero workspace sidebar, zero auth redirect, zero AI calls.
+// Public zero-login verifier (/-/sign/verify#code=<certificateCode> or #sha256=<64-hex>): standalone Ludy chrome,
+// VI/EN toggle, zero workspace sidebar, zero auth redirect, zero AI calls.
 export function SignPublicVerifyPage() {
   const t = useTranslations('sign.verify');
   const [certificateCode, setCertificateCode] = useState<string>(() => readVerifyCodeFromHash() ?? '');
   const [prefilledFromHash, setPrefilledFromHash] = useState<boolean>(() => readVerifyCodeFromHash() !== null);
+  const [expectedQrSha256, setExpectedQrSha256] = useState<string | null>(() =>
+    parseVerifySha256Fragment(readWindowHash()),
+  );
 
   useEffect(() => {
-    const syncFromHash = () => {
-      const code = readVerifyCodeFromHash();
+    const syncFromHash = (clearOnEmpty: boolean) => {
+      const hash = readWindowHash();
+      if (!hash) {
+        if (clearOnEmpty) {
+          setExpectedQrSha256(null);
+        }
+        return;
+      }
+      const code = readVerifyCodeFromHash(hash);
+      const qrSha256 = parseVerifySha256Fragment(hash);
       if (code) {
         setCertificateCode(code);
         setPrefilledFromHash(true);
       }
-      if (typeof window !== 'undefined' && window.location.hash) {
-        scrubVerifyCodeHash();
-      }
+      setExpectedQrSha256(qrSha256);
+      scrubVerifyCodeHash();
     };
-    syncFromHash();
-    return subscribeToHash(syncFromHash);
+    syncFromHash(false);
+    return subscribeToHash(() => syncFromHash(true));
   }, []);
 
   return (
@@ -781,6 +883,8 @@ export function SignPublicVerifyPage() {
             setPrefilledFromHash(false);
           }}
           prefilledFromHash={prefilledFromHash}
+          expectedQrSha256={expectedQrSha256}
+          onClearQrSha256={() => setExpectedQrSha256(null)}
         />
       </main>
       <footer className="border-t bg-card/60 px-4 py-4 print:hidden">

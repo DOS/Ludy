@@ -176,3 +176,23 @@ Point 2 above says the webhook is verified "with the deployment's secret". That 
 - **Ledger safety is unchanged, hook availability is not.** A notice is still only a hint: no transaction is ever stored from a webhook, lines come only from Ludy's own signed pull, and a forged or replayed notice cannot write a bank line or trigger more than a pull of a connection that already exists. But ten refused notices in an hour stop the hook until its address is rotated, so a leaked address must be rotated.
 
 A provider with one partner secret keeps the single address of point 2.
+
+## Addendum (2026-12-25, #12902, owner decision in #1210): isolated optional disbursement package
+
+On 2026-12-25 in [#1210](https://github.com/DOS/Ludy/issues/1210), the owner approved adding optional Tingee Supplier Batch Payout / Disbursement ("Chi ho") under a 3-layer security architecture (tracked in [#12902](https://github.com/DOS/Ludy/issues/12902)). This addendum narrowly amends the blanket no-disbursement restriction in this ADR ("Context and problem statement", "Decision drivers", "Decision (proposed)" points 2 and 4, and "Alternatives considered") **only** for a new, strictly isolated package: `packages/payment-disbursement` (`@ludy/payment-disbursement`).
+
+### Preserved boundaries (zero weakening)
+
+1. **`packages/bank-feed` stays strictly read-only.** `packages/bank-feed` (`@ludy/bank-feed`, including `packages/bank-feed/src/tingee.ts`) implements zero payment initiation, payout, or transfer endpoints. Its sealed connection credentials (`provider = 'bank_tingee'`) must never be opened by or reused for any disbursement job.
+2. **`packages/payment-collection` stays strictly collection-only.** `packages/payment-collection` (`@ludy/payment-collection`, [tingee-payment-collection.md](../plan/tingee-payment-collection.md)) remains inbound-only. Its CI source-guard invariant `packages/payment-collection/test/invariant/collection-only.test.ts` remains 100% untouched and unweakened.
+3. **Ledger posting stays human-approved.** Neither bank feeds, payment collection, nor disbursement status webhooks/polls may auto-post `ludy_finance.journal_entry` or `ludy_finance.journal_line` rows.
+
+### Mandatory 3-layer security contract for `packages/payment-disbursement`
+
+All outbound disbursement work must live exclusively behind `packages/payment-disbursement` and enforce all three layers specified in [docs/plan/tingee-disbursement.md](../plan/tingee-disbursement.md):
+
+1. **Layer 1 (Hard Off + Credential Isolation):** Disabled by default (`TINGEE_DISBURSEMENT_ENABLED=false`); separate sealed credential `provider = 'disbursement_tingee'` in `ludy_kernel.credential` (never reusing `bank_tingee` or collection credentials); worker-only `broker.open` (ADR-0025); strict `allowlistedFetch` bound exclusively to `open-api.tingee.vn` and `uat-open-api.tingee.vn`.
+2. **Layer 2 (Human Gate + Financial Controls):** Reuses `modules/finance/src/supplier-payment.ts` and `modules/finance/src/supplier-bank-account.ts` (R3 fresh `aal2` MFA, four-eyes approval, mandatory 24-hour new-bank-account hold `payable_after` / `hold_until`, `stale` invalidation on bank account change, SubjectVault-sealed bank account numbers) plus owner-only R3 per-batch and daily VND caps (`NUMERIC(19, 4)`, `decimal.js`, hard default ceiling) and per-item idempotency key `(org_id, batch_id, supplier_payment_id)`.
+3. **Layer 3 (Reconciliation + CI Source Guards):** Dedicated worker queue `finance-disbursement-dispatch` (`['provider:payment_disbursement']`), webhook/poll status reconciliation queueing only pending `finance.voucher.record` proposals (never auto-posting the ledger), and a CI source-guard invariant suite `packages/payment-disbursement/test/invariant/disbursement-guards.test.ts`.
+
+Full engineering contract, Wave 26-0 invariant pre-registration plan, and Wave 26-1 implementation slices: [docs/plan/tingee-disbursement.md](../plan/tingee-disbursement.md).

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { BLOCKING_CHECK_IDS, UNCLASSIFIED_ACCOUNT_CODE, isEngageCardKind, isInflow, vietnamToday, type CashVoucherProposal, type InboxJournalVoucherProposal } from '@ludy/kernel-contract';
+import { Decimal, highValueThresholdForCurrency } from '@ludy/l10n-vn';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -16,9 +17,9 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AdsProposalCard } from './ads-proposal-card.tsx';
-import { AdvanceRequestProposalCard, ExpenseClaimProposalCard } from './employee-advance-proposal-cards.tsx';
+import { AdvanceRefundProposalCard, AdvanceRequestProposalCard, ExpenseClaimProposalCard } from './employee-advance-proposal-cards.tsx';
 import { MarketplaceProposalNote } from './marketplace-proposal-note.tsx';
-import { ENGAGE_MOVED_NOTE_ID, EngageProposalCard, EngageProposalHiddenCard, engageApproveKey } from './engage-proposal-card.tsx';
+import { ENGAGE_ITEM_FLAG_NOTE_ID, ENGAGE_MOVED_NOTE_ID, EngageProposalCard, EngageProposalHiddenCard, engageApproveKey, isEngageItemFlagged } from './engage-proposal-card.tsx';
 import { LiveShipmentFeeQuote } from './order-shipping-card.tsx';
 import { EInvoiceIssueCard } from './einvoice-issue-card.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -35,7 +36,8 @@ import { OriginalRemedy } from './original-remedy.tsx';
 import { PROPOSAL_STATUS_VARIANT } from '../lib/status.ts';
 import { isZeroAmount, linesBalance, previewPurchaseJournal, previewSalesJournal } from '../lib/decimal.ts';
 import { monthLabel, nextDay, postingDateAllowed } from '../lib/period-lock.ts';
-import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
+import { formatMoney } from '../lib/format.ts';
 import { isAdsManageChange, visibleBidi } from '../lib/ads-change.ts';
 import { invoiceCheckMessage } from '../lib/invoice-checks.ts';
 import { parseExchangeRate } from '../lib/exchange-rate.ts';
@@ -54,7 +56,7 @@ import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { bankMatchTag } from '../lib/proposal-source.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { CoworkerAttribution, ProposalSurface, type ProposalCoworkerKey } from './proposal-surface.tsx';
-import { ConfidenceTierBadge } from './proposal-badges.tsx';
+import { ConfidenceReasonChips, ConfidenceTierBadge } from './proposal-badges.tsx';
 
 const CHECK_TONE = { pass: 'success', warn: 'warning', fail: 'destructive' } as const;
 const CHECK_ICON = { pass: '✓', warn: '!', fail: '✕' } as const;
@@ -670,7 +672,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const ti = useTranslations('inbox');
   const coworkerNames = useCoworkerNames();
   const f = useFormat();
-  const bookCurrency = useOrgCurrency();
+  const orgCurrency = useOrgCurrency();
   // While the file is being read again, poll until the new reading (or its failure) arrives; with the invalidation
   // stream up, its extraction hint refreshes the page instead.
   const live = useStreamLive();
@@ -684,7 +686,17 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const accounts = useQuery({ ...orpc.accounts.list.queryOptions(), enabled: finance });
   // The audit log is for owners and admins (kernel.audit.list), so only they get the link to a decision's rows (#1445).
   const org = useQuery(orpc.org.get.queryOptions());
-  const canReadAudit = org.data?.role === 'owner' || org.data?.role === 'admin';
+  const orgSlug = org.data?.slug;
+  const orgMatchesSlug = orgSlug === undefined || orgSlug === slug;
+  const bookCurrency = normalizeOrgCurrency(
+    orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency,
+  );
+  const canReadAudit = orgMatchesSlug && (org.data?.role === 'owner' || org.data?.role === 'admin');
+  const [whyExpanded, setWhyExpanded] = useState(true);
+  const whyPanelId = useId();
+  useEffect(() => {
+    setWhyExpanded(true);
+  }, [slug, id]);
   const [lineAccounts, setLineAccounts] = useState<Record<number, string>>({});
   const [dueDateDraft, setDueDateDraft] = useState<string | null>(null);
   const dueDateInputId = useId();
@@ -808,23 +820,24 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   }, [id]);
 
   // Saving an edit creates a new revision authored by this user; the page then reloads the server's decision.
+  // Clear local drafts only after refetching so the save button stays visible and busy until the new revision commits (#12119).
   const edit = useMutation(
     orpc.inbox.edit.mutationOptions({
       onSuccess: async (_data, variables) => {
+        await queryClient.invalidateQueries();
         if (variables.lineAccounts || variables.exchangeRate) setLineAccounts({});
         if (variables.dueDate !== undefined) setDueDateDraft(null);
-        await queryClient.invalidateQueries();
       },
     }),
   );
   // Reading the file again replaces the content with a new reading (a new revision), or makes a new proposal
-  // after a rejected one. Unsaved account changes are dropped.
+  // after a rejected one. Unsaved account changes are dropped once the refetched revision has committed (#12119).
   const reextract = useMutation(
     orpc.files.reextract.mutationOptions({
       onSuccess: async () => {
+        await queryClient.invalidateQueries();
         setLineAccounts({});
         setDueDateDraft(null);
-        await queryClient.invalidateQueries();
       },
     }),
   );
@@ -864,14 +877,17 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   // A general journal voucher (NVK, #888) is approved as shown too.
   const journalVoucher = item?.journalVoucher ?? null;
   const journalVoucherCode = (journalVoucher && item?.status === 'executed' && item.result?.voucherCode) || null;
-  // Standalone TK 141 employee advance request & expense claim (#10103, Wave 5C-B2): approved as shown on their own R3 cards.
+  // Standalone TK 141 employee advance request, cash refund (#11438), & expense claim (#10103, Wave 5C-B2): approved as shown on their own R3 cards.
   const advanceRequest = item?.advanceRequest ?? null;
+  const advanceRefund = item?.advanceRefund ?? null;
   const expenseClaim = item?.expenseClaim ?? null;
   // What an AI coworker asks to do in an Engage line (E4 #3863): approved as shown, on its own card, like an ads change.
   const engage = item?.engage ?? null;
   // A member or a viewer who opens one gets no `engage` view from the kernel (only owners and admins read the proposed text); they see a plain card, not the invoice layout.
   const engageHidden = item !== undefined && engage === null && isEngageCardKind(item.kind);
-  const plain = reversal !== null || voucher !== null || journalVoucher !== null || advanceRequest !== null || expenseClaim !== null || ads || issue || engage !== null || engageHidden;
+  // A partner-originated bank reconciliation proposal (#11953, ADR-0070): approved as shown on its plain card.
+  const partnerReconciliation = item?.kind === 'finance.partner_reconciliation';
+  const plain = reversal !== null || voucher !== null || journalVoucher !== null || advanceRequest !== null || advanceRefund !== null || expenseClaim !== null || ads || issue || engage !== null || engageHidden || partnerReconciliation;
   const failed = payload?.checks.filter((c) => c.status === 'fail').length ?? 0;
   const blocked = payload?.checks.some((c) => c.status === 'fail' && BLOCKING_CHECK_IDS.includes(c.id)) ?? false;
   // As the kernel decides (kernel.proposal.approve): an XML invoice whose signature is not verified, including one read
@@ -880,15 +896,18 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const acceptUnverified = item !== undefined && acceptUnverifiedRevision === item.revision;
   const signatureCheck = payload?.checks.find((c) => c.id === 'signature');
   // The approve buttons are enabled exactly when this holds, and the A shortcut uses the same value.
-  // A reply on a thread that has moved on: the card says so, and the approve button and the A key are off.
+  // A reply on a thread that has moved on, or with an ungrounded item figure / stock-availability promise (#6821): the card says so, and the approve button and the A key are off.
   const engageMoved = pending && !!engage?.about.some((a) => a.label === 'conversationMoved');
+  const engageItemFlagged = pending && !!engage && isEngageItemFlagged(engage.about);
+  const engageApproveDescribedBy = [engageMoved ? ENGAGE_MOVED_NOTE_ID : null, engageItemFlagged ? ENGAGE_ITEM_FLAG_NOTE_ID : null].filter(Boolean).join(' ') || undefined;
   const approveReady =
     item !== undefined &&
     pending &&
     item.canApprove &&
     !busy &&
-    // A reply on a thread that has moved on is refused by the approval: not offered (the AI writes a new one).
+    // A reply on a thread that has moved on or flagged by deterministic item figure/promise check is refused: not offered for one-click approval.
     !engageMoved &&
+    !engageItemFlagged &&
     (plain ? (!issue || !!issueView.data) && (!ads || !adsView.isPending) : !dirty && !!payload && !blocked && unclassified === 0 && (failed === 0 || acceptFailed) && (!unverified || acceptUnverified) && latePostingValid);
   const submitApproval = () => {
     if (!item) return;
@@ -924,9 +943,27 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   };
   useReviewShortcuts(handlers);
 
-  if (detail.isLoading) return <ProposalSkeleton />;
-  if (detail.error) return <ErrorText>{errorMessage(detail.error)}</ErrorText>;
-  if (!item) return null;
+  // (#12077) The page is never without its one h1: while the proposal loads, when it fails and when it is not there, the screen is named for assistive technology (and the 360px axe walk, page-has-heading-one); the
+  // proposal's own header below is the h1 once it is loaded. Embedded in the Inbox it is an h2 under that page's own h1, so only the page mode names itself here.
+  // The placeholder has NO size, not the 1px of `sr-only`: a browser test that waits for the first visible `main h1` (screen-titles.spec.ts) treats a box with no area as not there yet, so it reads the real title and not this placeholder.
+  const screenName = mode === 'page' ? <h1 className="absolute size-0 overflow-hidden">{ti('title')}</h1> : null;
+  if (detail.isLoading) {
+    return (
+      <>
+        {screenName}
+        <ProposalSkeleton />
+      </>
+    );
+  }
+  if (detail.error) {
+    return (
+      <>
+        {screenName}
+        <ErrorText>{errorMessage(detail.error)}</ErrorText>
+      </>
+    );
+  }
+  if (!item) return screenName;
   // A foreign-currency invoice converted at a rate is shown in the org book currency, its amounts as booked (#918, #11184).
   const foreign = payload?.invoice.foreign ?? null;
   const currency = foreign ? bookCurrency : (payload?.invoice.currency ?? bookCurrency);
@@ -1103,9 +1140,19 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             {t('approveAdvanceRequest')}
           </Button>
         )}
+        {item.canApprove && advanceRefund && (
+          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
+            {t('approveAdvanceRefund')}
+          </Button>
+        )}
         {item.canApprove && expenseClaim && (
           <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
             {t('approveExpenseClaim')}
+          </Button>
+        )}
+        {item.canApprove && partnerReconciliation && (
+          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
+            {t('approvePartnerReconciliation')}
           </Button>
         )}
         {item.canApprove && ads && (
@@ -1114,7 +1161,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           </Button>
         )}
         {item.canApprove && engage && (
-          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval} {...(engageMoved ? { 'aria-describedby': ENGAGE_MOVED_NOTE_ID } : {})}>
+          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval} {...(engageApproveDescribedBy ? { 'aria-describedby': engageApproveDescribedBy } : {})}>
             {t(engageApproveKey(item.kind))}
           </Button>
         )}
@@ -1202,6 +1249,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             : t('journalVoucherSubtitle', { date: f.date(journalVoucher.date) })
           : advanceRequest
             ? t('advanceRequestSubtitle', { name: advanceRequest.partyName, date: f.date(advanceRequest.date) })
+          : advanceRefund
+            ? t('advanceRefundSubtitle', { name: advanceRefund.partyName, date: f.date(advanceRefund.date) })
             : expenseClaim
               ? t('expenseClaimSubtitle', { name: expenseClaim.partyName, date: f.date(expenseClaim.date) })
               : ads
@@ -1269,7 +1318,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       )}
       <StepUpDialog
         open={stepUp}
-        action={reversal ? t('stepUpApproveReversal') : voucher ? t('stepUpApproveVoucher') : journalVoucher ? t('stepUpApproveJournalVoucher') : advanceRequest ? t('stepUpApproveAdvanceRequest') : expenseClaim ? t('stepUpApproveExpenseClaim') : ads ? t('stepUpApproveAds') : issue ? t('stepUpApproveIssue') : engage ? t('stepUpApproveEngage') : t('stepUpApprove')}
+        action={reversal ? t('stepUpApproveReversal') : voucher ? t('stepUpApproveVoucher') : journalVoucher ? t('stepUpApproveJournalVoucher') : advanceRequest ? t('stepUpApproveAdvanceRequest') : advanceRefund ? t('stepUpApproveAdvanceRefund') : expenseClaim ? t('stepUpApproveExpenseClaim') : ads ? t('stepUpApproveAds') : issue ? t('stepUpApproveIssue') : engage ? t('stepUpApproveEngage') : t('stepUpApprove')}
         onVerified={retryApproval}
         onCancel={() => approve.reset()}
         returnFocus={() => approveRef.current}
@@ -1391,6 +1440,15 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           <AdvanceRequestProposalCard advance={advanceRequest} slug={slug} accountName={accountName} pending={pending} />
         </div>
       )}
+      {advanceRefund && (
+        <div className="mb-6">
+          {pending && !item.canApprove && item.approveReason === 'four_eyes' && <p className="mb-4 text-sm text-muted-foreground">{t('voucherFourEyes')}</p>}
+          {pending && !item.canApprove && item.approveReason === 'not_eligible' && (
+            <p className="mb-4 text-sm text-subtle-foreground">{t('voucherNotEligible')}</p>
+          )}
+          <AdvanceRefundProposalCard refund={advanceRefund} slug={slug} accountName={accountName} pending={pending} />
+        </div>
+      )}
       {expenseClaim && (
         <div className="mb-6">
           {pending && !item.canApprove && item.approveReason === 'four_eyes' && <p className="mb-4 text-sm text-muted-foreground">{t('voucherFourEyes')}</p>}
@@ -1486,7 +1544,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           <p className="text-sm text-muted-foreground">{t('signatureUnverifiedHint')}</p>
           {pending && item.canApprove && (
             <Label className="font-normal text-muted-foreground">
-              <Checkbox checked={acceptUnverified} onCheckedChange={(checked) => setAcceptUnverifiedRevision(checked ? item.revision : null)} />
+              <Checkbox checked={acceptUnverified} disabled={busy} onCheckedChange={(checked) => setAcceptUnverifiedRevision(checked ? item.revision : null)} />
               {t('acceptUnverified')}
             </Label>
           )}
@@ -1496,7 +1554,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
         <div className="mb-4 space-y-2">
           <ErrorText>{t('failedChecks', { count: failed })}</ErrorText>
           <Label className="font-normal text-muted-foreground">
-            <Checkbox checked={acceptFailed} onCheckedChange={(checked) => setAcceptFailed(checked)} />
+            <Checkbox checked={acceptFailed} disabled={busy} onCheckedChange={(checked) => setAcceptFailed(checked)} />
             {t('acceptFailed')}
           </Label>
         </div>
@@ -1685,28 +1743,175 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             </Card>
           )}
 
-          {item && !item.voided && item.confidenceTier && (item.confidenceReasons?.length ?? 0) > 0 && (
-            <Card padding="md" className="block" data-testid="confidence-reasons">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-medium text-muted-foreground">{t('confidenceTitle')}</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <ConfidenceTierBadge tier={item.confidenceTier} score={item.confidenceScore} />
-                  {item.confidenceScore && (
-                    <span className="text-xs text-subtle-foreground tabular-nums">
-                      {t('confidenceScoreLabel', { score: item.confidenceScore })}
-                    </span>
-                  )}
+          {orgMatchesSlug && item && !item.voided && item.confidenceTier && (item.confidenceReasons?.length ?? 0) > 0 && (() => {
+            const reasons = item.confidenceReasons ?? [];
+            const isFinanceProposal = item.kind.startsWith('finance.') && !ads && !issue && engage === null && !engageHidden;
+            const rawScore = item.confidenceScore?.trim();
+            const scorePercent =
+              rawScore && /^\d+(\.\d+)?$/.test(rawScore)
+                ? new Decimal(rawScore).times(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0)
+                : null;
+            // When an unconverted foreign invoice awaits its exchange rate (needsRate), label the server-flagged high_value_amount
+            // cap in the invoice's own currency rather than the org book currency so we neither drop the server reason nor misstate the currency.
+            const confidenceCurrency = needsRate ? normalizeOrgCurrency(currency) : bookCurrency;
+            const rawThreshold = highValueThresholdForCurrency(confidenceCurrency);
+            const thresholdFormatted = formatMoney(
+              rawThreshold,
+              locale === 'en' ? 'en' : 'vi',
+              confidenceCurrency,
+            );
+            const hasHighValueCap = reasons.includes('high_value_amount');
+            const hasDuplicateCheckFlag = (payload?.checks ?? []).some(
+              (c) => c.id === 'duplicate' && c.status !== 'pass',
+            );
+            const hasDuplicate =
+              Boolean(item.duplicateOf) || reasons.includes('possible_duplicate') || hasDuplicateCheckFlag;
+            const hasOverrideHistory = reasons.includes('rule_history_overridden');
+            const showDuplicateCheck = (payload !== null && item.extracted) || hasDuplicate;
+            const showOverrideCheck = (payload !== null && item.extracted) || hasOverrideHistory;
+            const proposedByLy =
+              !item.requestedByAgent &&
+              !item.requestedByMcp &&
+              ((payload !== null && item.extracted) || voucher?.matchedBy?.kind === 'suggested');
+            const baseBasis = payload
+              ? payload.extractionMethod === 'einvoice_xml'
+                ? item.signatureStatus === 'verified'
+                  ? t('whyProposed.basis.xmlVerified')
+                  : t('whyProposed.basis.xmlUnverified')
+                : payload.extractionMethod === 'pdf_text_ai'
+                  ? t('whyProposed.basis.pdfAi')
+                  : payload.extractionMethod === 'image_ai'
+                    ? t('whyProposed.basis.imageAi')
+                    : t('whyProposed.basis.invoiceOther')
+              : voucher
+                ? voucher.matchedBy?.kind === 'suggested'
+                  ? voucher.matchedBy.reason
+                    ? t('whyProposed.basis.voucherSuggested', {
+                        reason: root(`proposalSurface.bankMatchReasons.${voucher.matchedBy.reason}`),
+                      })
+                    : t('whyProposed.basis.voucherSuggestedGeneric')
+                  : voucher.matchedBy?.kind === 'manual'
+                    ? t('whyProposed.basis.voucherManual')
+                    : t('whyProposed.basis.voucherGeneral')
+                : t('whyProposed.basis.nonInvoice');
+            const basisText =
+              payload && unclassified > 0
+                ? t('whyProposed.basisWithUnclassified', { basis: baseBasis, count: unclassified })
+                : payload && source
+                  ? t('whyProposed.basisWithRule', { basis: baseBasis, rule: t(`proposedBySource.${source}`) })
+                  : baseBasis;
+            const activeChecks = [...(payload?.checks ?? []), ...(voucher?.checks ?? [])];
+            const passCount = activeChecks.filter((c) => c.status === 'pass').length;
+            const warnCount = activeChecks.length > 0 ? activeChecks.filter((c) => c.status === 'warn').length : item.warnChecks;
+            const failCount = activeChecks.length > 0 ? activeChecks.filter((c) => c.status === 'fail').length : item.failedChecks;
+            const anomalyCount = item.anomalyChecks ?? 0;
+            const hasCheckSummary = activeChecks.length > 0 || warnCount > 0 || failCount > 0 || anomalyCount > 0;
+            const checksSummary = !hasCheckSummary
+              ? t('whyProposed.checksNone')
+              : anomalyCount > 0
+                ? t('whyProposed.checksTallyAnomaly', {
+                    pass: passCount,
+                    warn: warnCount,
+                    fail: failCount,
+                    anomaly: anomalyCount,
+                  })
+                : t('whyProposed.checksTally', { pass: passCount, warn: warnCount, fail: failCount });
+            const whyToggleLabel = proposedByLy
+              ? t('whyProposed.title', { name: coworkerNames.finance })
+              : t('whyProposed.neutralTitle');
+            return (
+              <Card padding="md" className="block space-y-3" data-testid="confidence-reasons">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-medium text-muted-foreground">{t('confidenceTitle')}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ConfidenceTierBadge tier={item.confidenceTier} score={item.confidenceScore} />
+                    {item.confidenceScore && (
+                      <span className="text-xs text-subtle-foreground tabular-nums">
+                        {t('confidenceScoreLabel', { score: item.confidenceScore })}
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
-                {(item.confidenceReasons ?? []).map((reason) => (
-                  <Badge key={reason} variant="secondary" data-testid={`confidence-reason-${reason}`}>
-                    {root(`inbox.confidence.reasons.${reason}`)}
-                  </Badge>
-                ))}
-              </div>
-            </Card>
-          )}
+                <div className="flex flex-wrap gap-1.5">
+                  <ConfidenceReasonChips reasons={reasons} bookCurrency={confidenceCurrency} />
+                </div>
+                {isFinanceProposal && (
+                  <div className="border-t border-border pt-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-auto min-h-11 px-2 text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-expanded={whyExpanded}
+                      aria-controls={whyExpanded ? whyPanelId : undefined}
+                      aria-label={t('whyProposed.toggleAria', { label: whyToggleLabel, title: titleText })}
+                      data-testid="why-proposed-toggle"
+                      onClick={() => setWhyExpanded((prev) => !prev)}
+                    >
+                      {whyToggleLabel}
+                    </Button>
+                    {whyExpanded && (
+                      <div
+                        id={whyPanelId}
+                        className="mt-2 rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground"
+                        data-testid="why-proposed-panel"
+                      >
+                        <dl className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
+                          <div className="sm:col-span-2">
+                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.basisLabel')}</dt>
+                            <dd className="text-foreground" data-testid="why-proposed-basis">{basisText}</dd>
+                          </div>
+                          {scorePercent && item.confidenceScore && (
+                            <div>
+                              <dt className="font-medium text-subtle-foreground">{t('whyProposed.scoreLabel')}</dt>
+                              <dd className="tabular-nums text-foreground" data-testid="why-proposed-score">
+                                {t('whyProposed.scoreValue', {
+                                  tier: root(`inbox.confidence.tiers.${item.confidenceTier}`),
+                                  percent: scorePercent,
+                                  score: item.confidenceScore,
+                                })}
+                              </dd>
+                            </div>
+                          )}
+                          <div>
+                            <dt className="font-medium text-subtle-foreground">{t('whyProposed.checksLabel')}</dt>
+                            <dd className="tabular-nums text-foreground" data-testid="why-proposed-checks">{checksSummary}</dd>
+                          </div>
+                          {hasHighValueCap && (
+                            <div className="sm:col-span-2">
+                              <dt className="font-medium text-subtle-foreground">{t('whyProposed.highValueLabel')}</dt>
+                              <dd className="font-medium text-warning" data-testid="why-proposed-high-value">
+                                {t('whyProposed.highValueCapped', { threshold: thresholdFormatted })}
+                              </dd>
+                            </div>
+                          )}
+                          {showDuplicateCheck && (
+                            <div>
+                              <dt className="font-medium text-subtle-foreground">{t('whyProposed.duplicateLabel')}</dt>
+                              <dd className={hasDuplicate ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-duplicate">
+                                {hasDuplicate ? t('whyProposed.duplicateFlagged') : t('whyProposed.duplicateClear')}
+                              </dd>
+                            </div>
+                          )}
+                          {showOverrideCheck && (
+                            <div>
+                              <dt className="font-medium text-subtle-foreground">{t('whyProposed.overrideLabel')}</dt>
+                              <dd className={hasOverrideHistory ? 'font-medium text-warning' : 'text-foreground'} data-testid="why-proposed-override">
+                                {hasOverrideHistory ? t('whyProposed.overrideFlagged') : t('whyProposed.overrideClear')}
+                              </dd>
+                            </div>
+                          )}
+                        </dl>
+                        <p className="mt-2.5 text-subtle-foreground" data-testid="why-proposed-deterministic-note">
+                          {t('whyProposed.deterministicNote')}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </Card>
+            );
+          })()}
 
           {payload && (
             <Card padding="md" className="block">

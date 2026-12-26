@@ -16,7 +16,8 @@ import { PAYROLL_PAYMENT_COMMAND, PAYROLL_PAYMENT_KINDS, PAYROLL_REGIMES, VOUCHE
 import { money, payrollPaymentReason } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
-import { orgLocale } from './book-currency.ts';
+import { assertBookAmount, orgLocale } from './book-currency.ts';
+import { isInternationalRegime } from './domain/account-map.ts';
 import { buildVoucherProposal, recordVoucherPayload } from './cash-voucher.ts';
 import { payrollCashCheck } from './domain/anomaly.ts';
 import { VOUCHER_SOURCE, voucherTitle } from './domain/cash-voucher.ts';
@@ -57,6 +58,7 @@ export const preparePayrollPayment = defineCommand({
     paymentKind: z.enum(PAYROLL_PAYMENT_KINDS),
     month: z.string().regex(/^[0-9]{4}-(0[1-9]|1[0-2])$/),
     regime: z.enum(PAYROLL_REGIMES),
+    localizationPack: z.enum(['vn', 'global']).optional(),
     // How many people's net pay is at the cash limit or above (a number from the HR module, no name or figure): a cash payment of the net pay is flagged when there is one.
     cashLarge: z.number().int().min(0).max(100000),
     request: zCashVoucherRequest.extend({ type: z.enum(PAYMENT_TYPES) }),
@@ -67,9 +69,21 @@ export const preparePayrollPayment = defineCommand({
   writes: [],
   handler: async (ctx, input) => {
     await checkPayable(ctx, input.runId, input.paymentKind);
-    const { baseCurrency: bookCurrency, localizationPack } = await orgLocale(ctx);
+    const { baseCurrency: bookCurrency } = await orgLocale(ctx);
+    if (!isInternationalRegime(input.regime) && bookCurrency !== 'VND') {
+      throw new DomainError(
+        'HR_POSTING_REQUIRES_VND',
+        422,
+        'Chứng từ chi lương chế độ kế toán Việt Nam (TT133/TT99) yêu cầu đồng tiền cơ sở VND',
+      );
+    }
+    for (let i = 0; i < input.request.lines.length; i += 1) {
+      const line = input.request.lines[i]!;
+      assertBookAmount(line.amount, bookCurrency, { lineNo: i + 1, account: line.account });
+    }
     // A payment of the net pay in cash while some net pay is 5 million or more: an anomaly flag (id `anomaly...`), so the proposal is approved one by one, never in bulk.
-    const flag = input.request.type === 'cash_payment' ? payrollCashCheck(input.cashLarge, localizationPack) : null;
+    const runPack: 'vn' | 'global' = input.localizationPack ?? (isInternationalRegime(input.regime) ? 'global' : 'vn');
+    const flag = input.request.type === 'cash_payment' ? payrollCashCheck(input.cashLarge, runPack) : null;
     const draft = await buildVoucherProposal(ctx, input.request, flag ? [flag] : []);
     const payload = zPayrollPaymentProposal.parse({ ...draft.payload, payroll: { runId: input.runId, kind: input.paymentKind, month: input.month, regime: input.regime } });
     return { kind: VOUCHER_KIND, command: PAYROLL_PAYMENT_COMMAND, title: voucherTitle(payload, bookCurrency), payload };
@@ -103,7 +117,10 @@ export const recordPayrollPayment = defineCommand({
       throw new DomainError('HR_POSTING_MISMATCH', 422, 'Chứng từ chi lương không khớp tháng hoặc chế độ kế toán của bảng lương; hãy lập lại đề xuất', { what: 'month' });
     }
     // The voucher's description is the fixed reason the HR preparer builds for this kind and month (never free text or a person's name, which would enter Kế toán's books on a tampered proposal row, #2853).
-    if (payload.description !== payrollPaymentReason(kind, expected.month)) {
+    const { baseCurrency: bookCurrency } = await orgLocale(ctx);
+    const runPack: 'vn' | 'global' = isInternationalRegime(expected.regime) ? 'global' : 'vn';
+    const expectedReason = payrollPaymentReason(kind, expected.month, runPack);
+    if (payload.description !== expectedReason) {
       throw new DomainError('HR_POSTING_MISMATCH', 422, 'Diễn giải của chứng từ chi không khớp bảng lương; hãy lập lại đề xuất', { what: 'description' });
     }
     // The lines are the run's, account by account and amount by amount (money-equal), whatever their order; so is the total.
@@ -115,8 +132,18 @@ export const recordPayrollPayment = defineCommand({
     }
     // The cash flag, rebuilt: a cash payment of the net pay while a net pay is 5 million or more carries exactly the flag the preparer raises, and no payment carries any other of its kind. A proposal row
     // written some other way without the flag, or with a changed one, is refused, so it cannot slip into a bulk approval (the flag keeps a proposal out of it).
-    const { localizationPack } = await orgLocale(ctx);
-    const wantFlag = payload.type === 'cash_payment' ? payrollCashCheck(expected.cashLarge, localizationPack) : null;
+    if (!isInternationalRegime(payload.payroll.regime) && bookCurrency !== 'VND') {
+      throw new DomainError(
+        'HR_POSTING_REQUIRES_VND',
+        422,
+        'Chứng từ chi lương chế độ kế toán Việt Nam (TT133/TT99) yêu cầu đồng tiền cơ sở VND',
+      );
+    }
+    for (let i = 0; i < payload.lines.length; i += 1) {
+      const line = payload.lines[i]!;
+      assertBookAmount(line.amount, bookCurrency, { lineNo: i + 1, account: line.account });
+    }
+    const wantFlag = payload.type === 'cash_payment' ? payrollCashCheck(expected.cashLarge, runPack) : null;
     const haveFlags = (payload.checks ?? []).filter((c) => c.id === 'anomaly_cash' || c.code?.startsWith('anomaly_cash.'));
     const sameFlag = wantFlag
       ? haveFlags.length === 1 && haveFlags[0]?.id === wantFlag.id && haveFlags[0].status === wantFlag.status && haveFlags[0].code === wantFlag.code && haveFlags[0].params?.count === wantFlag.params?.count

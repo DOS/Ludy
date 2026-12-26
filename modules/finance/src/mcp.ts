@@ -15,6 +15,7 @@ import type { MemberRole } from '@ludy/db';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { mcpCashForecast } from './mcp-cash-forecast.ts';
 import { mcpMarketplaceOrder } from './mcp-marketplace-order.ts';
+import { mcpFinanceStockItems } from './mcp-stock-items.ts';
 import { mcpMonthClose } from './mcp-month-close.ts';
 import { mcpOpenBalances } from './mcp-open-balances.ts';
 import { mcpPaymentReminder } from './mcp-payment-reminder.ts';
@@ -143,4 +144,4 @@ export const mcpInvoices = defineQuery({
   },
 });
 
-export const mcpFinanceQueries = [mcpInvoices, mcpOverview, mcpOpenBalances, mcpPaymentReminder, mcpCashForecast, mcpMonthClose, mcpMarketplaceOrder];
+export const mcpFinanceQueries = [mcpInvoices, mcpOverview, mcpOpenBalances, mcpPaymentReminder, mcpCashForecast, mcpMonthClose, mcpMarketplaceOrder, mcpFinanceStockItems];

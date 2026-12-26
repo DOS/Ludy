@@ -94,10 +94,11 @@ export async function draftSelfHrRequest(
   const resolvedRefDate = resolveSelfHrReferenceDate(input.referenceDate);
   const context = await ports.readDraftContext();
   const language = input.lang ?? 'vi';
+  const includeVietnamDefaults = context.includeVietnamHolidays ?? true;
   const baseInput = {
     text: input.text,
     language,
-    isHoliday: (d: string) => isEffectiveHoliday(d, context.holidayOverrides),
+    isHoliday: (d: string) => isEffectiveHoliday(d, context.holidayOverrides, includeVietnamDefaults),
     isCompensatoryWorkday: (d: string) => isCompensatoryWorkday(d, context.holidayOverrides),
     ...(context.ytdOvertimeHours !== undefined ? { ytdOvertimeHours: context.ytdOvertimeHours } : {}),
     ...(context.annualCapHours !== undefined ? { annualCapHours: context.annualCapHours } : {}),

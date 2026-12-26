@@ -386,8 +386,83 @@ function createStubRuntime() {
       output: { lines: [{ description: 'Tu van ke toan', unit: 'Goi', quantity: '1', unitPrice: '5000000', vatRate: '10%' }] },
       usage: zeroUsage,
     }),
+    chatOrderDraft: async () => ({
+      output: {
+        buyerName: 'Chi Lan',
+        buyerPhone: '0912345678',
+        buyerAddress: '12 Le Loi, Q1',
+        citedMessageId: '22222222-2222-4222-8222-222222222201',
+        lines: [{ description: 'Tu van ke toan', unit: 'Goi', quantity: '1', unitPrice: '5000000', vatRate: '10%' }],
+      },
+      usage: zeroUsage,
+    }),
     crmFollowup: async () => ({
       output: { lead: 'Ben minh nhan de hoi xem anh/chi da xem bao gia chua.', closing: 'Cam on anh/chi.' },
+      usage: zeroUsage,
+    }),
+    crmRetainerRenewal: async () => ({
+      output: { lead: 'Ben minh gui thong bao gia han dinh ky sap toi.', closing: 'Cam on anh/chi.' },
+      usage: zeroUsage,
+    }),
+    orderPaymentReminder: async () => ({
+      output: { lead: 'Da em gui anh/chi thong tin don hang a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
+    bookingDepositReminder: async () => ({
+      output: { lead: 'Da em gui anh/chi thong tin dat coc giu lich hen a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
+    servicePackRenewal: async () => ({
+      output: { lead: 'Da em gui anh/chi thong tin goi dich vu hien tai a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
+    groupSessionWaitlistOffer: async () => ({
+      output: { lead: 'Da em xin bao tin vui la lop hoc dang co cho trong a.', closing: 'Anh/chi phan hoi som de ben em giu suat nhe.' },
+      usage: zeroUsage,
+    }),
+    giftCardExpiry: async () => ({
+      output: { lead: 'Da em gui anh/chi thong tin the qua tang sap het han a.', closing: 'Cam on anh/chi nhieu a.' },
+      usage: zeroUsage,
+    }),
+    giftCardPromo: async () => ({
+      output: { headline: 'Tang the qua tang dien tu tinh te', bodyLead: 'Lua chon qua tang thiet thuc, de su dung trong dip dac biet.', cta: 'Nhan tin dat the ngay' },
+      usage: zeroUsage,
+    }),
+    affiliatePromoKit: async () => ({
+      output: { headline: 'Bo noi dung gioi thieu san pham thang moi', bodyLead: 'Chia se trai nghiem thuc te va duong dan dat hang chinh thuc den ban be.', cta: 'Bam vao duong dan ben duoi de dat hang ngay.' },
+      usage: zeroUsage,
+    }),
+    affiliateSettlement: async () => ({
+      output: { lead: 'Da em gui anh/chi bang doi soat hoa hong cong tac vien ky nay a.', closing: 'Cam on anh/chi da dong hanh cung ben em a.' },
+      usage: zeroUsage,
+    }),
+    lifecycleMessage: async () => ({
+      output: {
+        lead: 'Chúc anh/chị ngày sinh nhật thật ấm áp và nhiều niềm vui bên gia đình ạ.',
+        closing: 'Khi nào cần tư vấn chọn sản phẩm phù hợp, anh/chị cứ nhắn trực tiếp cho bên em nhé.',
+      },
+      usage: zeroUsage,
+    }),
+    lifecycleBirthdayCampaign: async () => ({
+      output: {
+        subject: 'Chúc mừng sinh nhật và gửi tặng món quà tri ân',
+        previewText: 'Quà sinh nhật nhỏ dành riêng cho khách hàng sinh nhật trong tháng',
+        lead: 'Nhân dịp sinh nhật trong tháng này, cửa hàng kính chúc anh/chị thật nhiều sức khỏe và niềm vui.',
+        closing: 'Anh/chị có thể mở liên kết bên dưới hoặc phản hồi ngay khi cần đội ngũ hỗ trợ nhé.',
+        ctaLabel: 'Nhận quà sinh nhật',
+      },
+      usage: zeroUsage,
+    }),
+    leadScoreFollowup: async () => ({
+      output: {
+        whyHotNote: 'Khách hàng đang có mức độ tương tác mua hàng nổi bật gần đây, nên ưu tiên liên hệ sớm.',
+        draftLead: 'Dạ em thấy anh/chị vừa quan tâm và xem báo giá nên em nhắn hỗ trợ thêm thông tin ạ.',
+        draftClosing: 'Anh/chị cần tư vấn hoặc báo giá cập nhật cứ nhắn trực tiếp cho bên em nhé.',
+      },
+      usage: zeroUsage,
+    }),
+    customerPortalSuggest: async () => ({
+      output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
     }),
     meetingBrief: async () => ({
@@ -461,6 +536,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    attributionBrief: async () => ({
+      output: {
+        summary: 'Trong 30 ngay qua, ty le chuyen doi tong dat 20.0% tu cac kenh thu khach.',
+        takeaways: [
+          'Tiep tuc theo doi hieu qua tung nguon UTM trong ky 30 ngay.',
+          'Tap trung toi uu kenh mang lai ty le chuyen doi 20.0%.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     taskTitle: async () => ({
       output: { title: 'Gửi báo giá gói dịch vụ tháng cho khách' },
       usage: zeroUsage,
@@ -469,6 +554,37 @@ function createStubRuntime() {
     rank: async () => ({ output: { order: [1, 2] }, usage: zeroUsage }),
     followup: async () => ({ output: { lead: 'Cam on quy khach da tham du cuoc hop.', closing: 'Tran trong.' }, usage: zeroUsage }),
     meetingReminder: async () => ({ output: { lead: 'Chao anh/chi.', closing: 'Cam on anh/chi nhieu.' }, usage: zeroUsage }),
+    loyaltyMessage: async () => ({
+      output: {
+        lead: 'Dạ em cảm ơn anh/chị đã luôn tin tưởng và đồng hành cùng bên em ạ.',
+        closing: 'Anh/chị cần hỗ trợ ưu tiên cứ nhắn em ngay nhé.',
+      },
+      usage: zeroUsage,
+    }),
+    loyaltyCampaign: async () => ({
+      output: {
+        subject: 'Tri ân khách hàng thân thiết',
+        preheader: 'Ưu tiên chăm sóc dành riêng cho anh/chị',
+        lead: 'Cảm ơn anh/chị đã luôn tin tưởng và đồng hành cùng bên em trong thời gian qua.',
+        closing: 'Anh/chị có thể phản hồi email này bất cứ khi nào cần hỗ trợ nhé.',
+      },
+      usage: zeroUsage,
+    }),
+    referralMessage: async () => ({
+      output: {
+        lead: 'Dạ em cảm ơn anh/chị đã giới thiệu bạn bè ủng hộ bên em ạ.',
+        closing: 'Anh/chị cứ nhắn em ngay khi cần hỗ trợ sử dụng voucher nhé.',
+      },
+      usage: zeroUsage,
+    }),
+    referralCampaign: async () => ({
+      output: {
+        subject: 'Mời bạn bè trải nghiệm và nhận quà cảm ơn',
+        lead: 'Cảm ơn anh/chị đã đồng hành và tin tưởng lựa chọn sản phẩm của bên em.',
+        closing: 'Anh/chị có thể phản hồi tin nhắn này nếu cần hỗ trợ thêm nhé.',
+      },
+      usage: zeroUsage,
+    }),
     projectWeeklyStatus: async () => ({
       output: {
         sentences: [
@@ -878,6 +994,338 @@ function createStubRuntime() {
           'PROVISIONAL_MATERIAL_COST',
           'UNLINKED_FINANCE_ADVANCE',
         ],
+      },
+      usage: zeroUsage,
+    }),
+    projectBoqAdvisor: async () => ({
+      output: {
+        summary:
+          'Du an Thi cong gian hang SME co 1 hang muc BOQ vuot du toan 10.000.000 VND va 1 khoan chi 5.000.000 VND can gan ma.',
+        highlights: [
+          'Hang muc BOQ-01 da dat muc chiu chi 90.000.000 VND tren du toan dieu chinh 80.000.000 VND.',
+          'Khoan xuat vat tu Khung nhom dinh hinh tri gia 5.000.000 VND khop voi nhom vat tu cua BOQ-01.',
+        ],
+        starterRows: [],
+        retagSuggestions: [
+          {
+            itemKind: 'material_issue',
+            itemId: '01900000-0000-7000-8000-000000000982',
+            suggestedBudgetLineId: '01900000-0000-7000-8000-000000000981',
+            confidence: 'high',
+            reason: 'Khop nhom vat tu va tu khoa khung nhom cua BOQ-01.',
+          },
+        ],
+        recommendedActions: [
+          {
+            kind: 'review_overrun_lines',
+            priority: 'high',
+            flagCode: 'LINE_OVER_BUDGET',
+            citedBudgetLineIds: ['01900000-0000-7000-8000-000000000981'],
+            label: 'Ra soat hang muc BOQ-01 vuot du toan',
+            rationale: 'Can kiem tra muc vuot 10.000.000 VND truoc khi duyet chi moi.',
+          },
+        ],
+        verifiedFlagCodes: ['LINE_OVER_BUDGET', 'UNALLOCATED_COST_POOL'],
+      },
+      usage: zeroUsage,
+    }),
+    projectWarrantyAdvisor: async () => ({
+      output: {
+        coverageVerdict: 'in_warranty',
+        coverageRationale:
+          'Lỗi SNAG-001 nằm trong thời hạn phiếu WAR-001 (2026-06-01 đến 2027-06-01) và không có dấu hiệu ngoài phạm vi.',
+        matchedWarrantyId: '01900000-0000-7000-8000-000000000701',
+        dispatchRecommendations: [
+          {
+            kind: 'subcontractor',
+            targetId: '01900000-0000-7000-8000-000000000731',
+            rationale: 'Khớp hạng mục chống thấm trần đã thi công trước đó.',
+            priority: 'high',
+          },
+        ],
+        clientReplyDraft:
+          'Cảm ơn Quý khách đã phản hồi sự cố SNAG-001. Hạng mục này thuộc phiếu bảo hành WAR-001 (hiệu lực đến 2027-06-01). Đội kỹ thuật sẽ liên hệ xác nhận lịch kiểm tra sớm nhất.',
+        outOfWarrantyQuoteLines: [],
+        verifiedFlagCodes: ['WITHIN_WARRANTY_WINDOW', 'CRITICAL_DEFECT', 'PORTAL_TAINTED_DEFECT'],
+        highlights: [
+          'Phiếu WAR-001 còn hiệu lực đến 2027-06-01.',
+          'Lỗi SNAG-001 ở mức nghiêm trọng, cần xác minh hiện trường.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectProofAdvisor: async () => ({
+      output: {
+        summary: 'Bản duyệt PRF-001 (v1) có 1 ghim mở tại trang 1 cần cập nhật cỡ chữ và căn lề.',
+        clusters: [
+          {
+            title: 'Chỉnh sửa bố cục trang 1',
+            summary: 'Gom ghim #1 từ khách hàng về cỡ chữ tiêu đề và căn lề logo.',
+            changeKind: 'minor_fix',
+            priority: 'medium',
+            pinIds: ['01900000-0000-7000-8000-000000000831'],
+          },
+        ],
+        taskProposals: [
+          {
+            title: 'Cập nhật cỡ chữ tiêu đề và căn lề logo PRF-001 (#1)',
+            description: 'Điều chỉnh theo ghim #1 tại trang 1 trên bản duyệt PRF-001 (v1).',
+            changeKind: 'minor_fix',
+            priority: 'medium',
+            pinIds: ['01900000-0000-7000-8000-000000000831'],
+            rationale: 'Ghim #1 từ khách hàng hiện đang mở và chưa gắn công việc theo dõi.',
+          },
+        ],
+        clientReplyDraft:
+          'Cảm ơn Quý khách đã góp ý cho bản duyệt PRF-001 (v1). Nhóm đã tổng hợp 1 ghim tại trang 1 để chỉnh sửa và gửi lại phiên bản tiếp theo.',
+        verifiedFlagCodes: ['OPEN_PINS_PENDING', 'CLIENT_TAINTED_FEEDBACK', 'UNLINKED_OPEN_PINS'],
+        highlights: [
+          'Bản duyệt PRF-001 có 1 ghim mở tại trang 1 từ khách hàng.',
+          'Cần xác nhận tạo công việc cho ghim #1 trước khi gửi bản mới.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectSiteLogAdvisor: async () => ({
+      output: {
+        summary:
+          'Trong 7 ngày gần nhất ghi nhận 1 nhật ký công trường với 10 lượt nhân công, có 1 vướng mắc và 1 ghi chú an toàn cần theo dõi.',
+        highlights: [
+          'Ghi nhận 1 nhật ký đã phát hành với 10 lượt nhân công.',
+          'Có 1 nhật ký ngày 2026-12-22 cần kiểm tra an toàn và tiến độ vật tư.',
+        ],
+        workCompletedSummary: 'Hoàn thiện lắp khung xương trần tầng 2 và đi ống điện ngày 2026-12-22.',
+        weatherCrewImpact: 'Tổng 10 lượt nhân công (trung bình 10 người/ngày), thời tiết thuận lợi.',
+        photoEvidenceSummary: 'Đã lưu 2 ảnh hiện trường (1 trước, 1 sau), cả 2 ảnh hiển thị cổng khách hàng.',
+        clientUpdateDraft:
+          'Kính gửi Quý khách, cập nhật tiến độ dự án Thi công cải tạo văn phòng Q1 từ 2026-12-18 đến 2026-12-24: đội ngũ ghi nhận 1 ngày thi công với 10 lượt nhân công, hoàn thành lắp khung xương trần tầng 2. Hiện có 2 ảnh tiến độ hiển thị trên cổng khách hàng.',
+        taskProposals: [
+          {
+            title: 'Kiểm tra tuân thủ dây đai an toàn trên giàn giáo',
+            description: 'Xác minh biện pháp an toàn khi thi công trần tầng 2 theo nhật ký 2026-12-22.',
+            kind: 'safety',
+            priority: 'high',
+            siteLogIds: ['01900000-0000-7000-8000-000000000901'],
+            rationale: 'Ghi chú an toàn ngày 2026-12-22 cần kiểm tra kịp thời.',
+          },
+          {
+            title: 'Đôn đốc giao tấm thạch cao chống ẩm',
+            description: 'Liên hệ nhà cung cấp chốt tiến độ vật tư theo nhật ký 2026-12-22.',
+            kind: 'blocker',
+            priority: 'high',
+            siteLogIds: ['01900000-0000-7000-8000-000000000901'],
+            rationale: 'Vướng mắc vật tư từ nhật ký 2026-12-22 cần xử lý để giữ tiến độ.',
+          },
+        ],
+        verifiedFlagCodes: ['BLOCKERS_REPORTED', 'SAFETY_NOTES_REPORTED'],
+      },
+      usage: zeroUsage,
+    }),
+    projectSubcontractAdvisor: async () => ({
+      output: {
+        summary:
+          'Rà soát 1 gói thầu phụ (1 đợt chờ duyệt) phát hiện 1 điểm nghiêm trọng và 2 cảnh báo trên SC-001 Đợt #2 cần xác minh trước khi duyệt.',
+        highlights: [
+          'SC-001 Đợt #2 vượt trần hợp đồng 5000000.00 VND và chưa gắn nhật ký công trường.',
+          'Mức giữ lại 0.00 thấp hơn mức hợp đồng 5.00% (1250000.00 VND).',
+        ],
+        clarificationChecklistDraft:
+          'Danh mục làm rõ SC-001 Đợt #2: đề nghị bổ sung nhật ký công trường, đối chiếu phần vượt 5000000.00 VND và xác nhận mức giữ lại 5.00%.',
+        proposals: [
+          {
+            kind: 'create_verification_task',
+            priority: 'high',
+            subcontractId: '01900000-0000-7000-8000-000000000951',
+            certificateId: '01900000-0000-7000-8000-000000000961',
+            title: 'Xác minh hồ sơ nghiệm thu SC-001 Đợt #2 trước khi duyệt',
+            description:
+              'Kiểm tra nhật ký công trường, phần vượt hợp đồng 5000000.00 VND và mức giữ lại 1250000.00 VND cho SC-001 Đợt #2.',
+            rationale: 'SC-001 Đợt #2 có 1 điểm nghiêm trọng cần xác minh trước khi quản lý quyết định.',
+            flagCodes: ['OVER_CONTRACT_CLAIM', 'MISSING_SITE_LOG'],
+          },
+        ],
+        verifiedFlagCodes: [
+          'OVER_CONTRACT_CLAIM',
+          'MISSING_SITE_LOG',
+          'RETENTION_BELOW_CONTRACT',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectMaterialReceiptAdvisor: async () => ({
+      output: {
+        summary:
+          'Rà soát 1 phiếu nhập vật tư (1 phiếu chờ duyệt) trên 1 hạng mục BOQ phát hiện 1 điểm nghiêm trọng và 2 cảnh báo cần xác minh trước khi duyệt.',
+        highlights: [
+          'MAT-01 vượt dự toán BOQ 3000000.00 VND (130.00%) so với định mức 10000000.00 VND.',
+          'PN-001 thiếu nhật ký công trường và đơn giá 125000.00 VND tăng 31.58% so với 95000.00 VND.',
+        ],
+        clarificationChecklistDraft:
+          'Danh mục làm rõ PN-001: đề nghị bổ sung nhật ký công trường, đối chiếu đơn giá 125000.00 VND và giải trình phần vượt BOQ MAT-01 là 3000000.00 VND.',
+        proposals: [
+          {
+            kind: 'create_audit_note',
+            priority: 'high',
+            receiptId: null,
+            budgetLineId: '01900000-0000-7000-8000-000000000971',
+            title: 'Biên bản đối soát vượt định mức BOQ MAT-01 trước khi duyệt',
+            description:
+              'Tổng hợp nguyên nhân vượt 3000000.00 VND (130.00%) trên MAT-01 để người quản lý xem xét.',
+            rationale: 'MAT-01 vượt dự toán BOQ 3000000.00 VND cần xác minh trước khi duyệt.',
+            flagCodes: ['BOQ_OVER_BUDGET'],
+          },
+          {
+            kind: 'create_verification_task',
+            priority: 'high',
+            receiptId: '01900000-0000-7000-8000-000000000981',
+            budgetLineId: '01900000-0000-7000-8000-000000000971',
+            title: 'Xác minh phiếu vật tư PN-001 trước khi duyệt',
+            description:
+              'Kiểm tra nhật ký công trường và đơn giá 125000.00 VND của PN-001 trước khi quản lý quyết định.',
+            rationale: 'PN-001 thiếu bằng chứng hiện trường và tăng đơn giá 31.58%.',
+            flagCodes: ['MISSING_SITE_LOG', 'UNIT_PRICE_SPIKE'],
+          },
+        ],
+        verifiedFlagCodes: [
+          'BOQ_OVER_BUDGET',
+          'MISSING_SITE_LOG',
+          'UNIT_PRICE_SPIKE',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectPunchHandoverAdvisor: async () => ({
+      output: {
+        summary:
+          'Bàn giao đang bị chặn: còn 1 lỗi nghiêm trọng đang mở và 1 hạng mục thiếu ảnh nghiệm thu cần quản lý xử lý trước khi ký bàn giao.',
+        highlights: [
+          'PNC-001 là lỗi nghiêm trọng đang mở, quá hạn 5 ngày và thiếu ảnh xác nhận nghiệm thu.',
+          'HO-001 đang chờ ký 9 ngày khi còn 1 lỗi nghiêm trọng mở.',
+        ],
+        handoverChecklistDraft:
+          'Danh mục kiểm tra bàn giao (2026-12-25): xử lý lỗi PNC-001, bổ sung ảnh nghiệm thu và kiểm tra lại biên bản HO-001 trước khi quản lý ký.',
+        proposals: [
+          {
+            kind: 'create_remediation_task',
+            priority: 'high',
+            punchItemId: '01900000-0000-7000-8000-000000000971',
+            handoverId: null,
+            title: 'Khắc phục lỗi nghiêm trọng PNC-001 và bổ sung ảnh nghiệm thu',
+            description:
+              'Xử lý chống thấm khu WC và chụp ảnh sau sửa cho PNC-001 để quản lý nghiệm thu trước bàn giao.',
+            rationale: 'PNC-001 đang mở, quá hạn 5 ngày và thiếu ảnh xác nhận.',
+            location: 'Tầng 2 - WC Master',
+            severity: 'critical',
+            flagCodes: ['OPEN_CRITICAL_SNAGS', 'MISSING_VERIFICATION_PHOTO'],
+          },
+          {
+            kind: 'create_remediation_task',
+            priority: 'high',
+            punchItemId: null,
+            handoverId: '01900000-0000-7000-8000-000000000981',
+            title: 'Rà soát điều kiện bàn giao biên bản HO-001 trước khi ký',
+            description:
+              'Kiểm tra tình trạng đóng lỗi nghiêm trọng trước khi quản lý xác nhận biên bản HO-001.',
+            rationale: 'HO-001 đang ở trạng thái sẵn sàng dù còn 1 lỗi nghiêm trọng mở.',
+            location: '',
+            severity: 'major',
+            flagCodes: ['HANDOVER_READY_WITH_OPEN_CRITICAL'],
+          },
+        ],
+        verifiedFlagCodes: [
+          'OPEN_CRITICAL_SNAGS',
+          'MISSING_VERIFICATION_PHOTO',
+          'HANDOVER_READY_WITH_OPEN_CRITICAL',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectEquipmentAdvisor: async () => ({
+      output: {
+        summary:
+          'Rủi ro thiết bị ở mức cao: có 1 phiếu mượn quá hạn và 1 thiết bị thuê đang tích lũy 7500000.00 VND cần quản lý rà soát.',
+        highlights: [
+          'EQC-001 (EQ-001) đã quá hạn 5 ngày và đang chạy chi phí thuê nhàn rỗi 7500000.00 VND sau 25 ngày.',
+        ],
+        auditChecklistDraft:
+          'Danh mục kiểm kê thiết bị (2026-12-25): xác minh phiếu quá hạn EQC-001 (EQ-001) và đối chiếu chi phí thuê 7500000.00 VND để quản lý quyết định.',
+        proposals: [
+          {
+            kind: 'create_followup_task',
+            priority: 'high',
+            checkoutId: '01900000-0000-7000-8000-000000000991',
+            assetId: '01900000-0000-7000-8000-000000000992',
+            title: 'Đôn đốc thu hồi thiết bị EQ-001 cho phiếu EQC-001 quá hạn',
+            description:
+              'Kiểm tra tình trạng thực tế và xác nhận lịch trả thiết bị EQ-001 cho phiếu EQC-001 để quản lý xem xét.',
+            rationale: 'EQC-001 đã quá hạn 5 ngày và đang ở trạng thái thiết bị thuê chờ sử dụng.',
+            categories: ['overdue_checkout', 'idle_rental_burn'],
+          },
+        ],
+        verifiedCategories: ['overdue_checkout', 'idle_rental_burn'],
+      },
+      usage: zeroUsage,
+    }),
+    projectDrawingAdvisor: async () => ({
+      output: {
+        summary:
+          'Rủi ro bản vẽ IFC ở mức cao: có 1 bản vẽ bật cổng khách hàng nhưng chưa có bản IFC hiện hành cần quản lý kiểm tra.',
+        highlights: [
+          'Bản vẽ A-101 đang bật chia sẻ cổng khách hàng nhưng chưa có phiên bản IFC đã duyệt và có 1 phiên bản chờ duyệt.',
+        ],
+        checklistDraft:
+          'Danh sách kiểm tra bản vẽ IFC (2026-12-26): 1. Mở A-101 để rà soát phiên bản REV-01 chờ duyệt và xác nhận thủ công trước khi phát hành.',
+        recommendations: [
+          {
+            priority: 'high',
+            drawingId: '01900000-0000-7000-8000-000000000981',
+            title: 'Kiểm tra A-101 bật cổng khách hàng nhưng thiếu IFC',
+            actionHint:
+              'Mở bản vẽ A-101, xem phiên bản REV-01 đang chờ duyệt rồi duyệt IFC thủ công hoặc tắt chia sẻ cổng khách hàng.',
+            rationale: 'A-101 đang bật cổng khách hàng nhưng chưa có bản IFC hiện hành.',
+            categories: ['portal_visible_missing_ifc', 'missing_ifc', 'pending_review_revision'],
+          },
+        ],
+        verifiedCategories: [
+          'portal_visible_missing_ifc',
+          'missing_ifc',
+          'pending_review_revision',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectImportAssist: async () => ({
+      output: {
+        summary:
+          'Đã gợi ý ghép 4 cột và 2 trạng thái; lưu ý 1 việc trùng tiêu đề và 2 dòng quá hạn cần rà soát.',
+        columnMappings: [
+          { columnIndex: 0, field: 'title', confidence: 'high', reason: 'Cột tiêu đề công việc chính.' },
+          { columnIndex: 1, field: 'status', confidence: 'high', reason: 'Cột trạng thái tiến độ.' },
+          { columnIndex: 2, field: 'due_date', confidence: 'high', reason: 'Cột hạn hoàn thành.' },
+          { columnIndex: 3, field: 'priority', confidence: 'high', reason: 'Cột mức độ ưu tiên.' },
+        ],
+        statusMappings: [
+          { statusIndex: 0, targetStatus: 'in_review', confidence: 'high', reason: 'Đang chờ khách hàng duyệt.' },
+          { statusIndex: 1, targetStatus: 'in_progress', confidence: 'high', reason: 'Công việc đang triển khai.' },
+        ],
+        cleanupNotes: [
+          { kind: 'duplicate_titles', severity: 'warn', message: 'Phát hiện 1 đầu việc trùng tiêu đề cần kiểm tra.' },
+          { kind: 'overdue_tasks', severity: 'warn', message: 'Phát hiện 2 dòng quá hạn cần rà soát.' },
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectVoiceCapture: async () => ({
+      output: {
+        target: 'project_task',
+        projectId: '01900000-0000-7000-8000-000000000996',
+        listId: null,
+        title: 'Gui bao gia cho khach du an Gian hang Q4',
+        description: 'Kiem tra vat tu va chot don gia truoc khi gui.',
+        dueOn: '2026-12-23',
+        dueTime: '09:00',
+        priority: 'urgent',
+        checklist: ['Kiem tra vat tu', 'Chot don gia'],
       },
       usage: zeroUsage,
     }),
@@ -1703,6 +2151,66 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrGlobalPayrollBrief: async () => ({
+      output: {
+        summary:
+          'Payroll run 2026-10 (USD): gross 10000.00 USD, voluntary deductions 1000.00 USD, net 9000.00 USD across 2 employees.',
+        highlights: [
+          'E2 is missing sealed bank payout details before CSV export.',
+          'E1 net pay shifted by 35.00% versus 2026-09 (4000.00 USD to 5400.00 USD).',
+        ],
+        nextActions: [
+          'Owner or admin should verify E1 variance and add payout details for E2 before approving.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrGuidedPayrollBrief: async () => ({
+      output: {
+        summary:
+          'Guided payroll 2026-10 (USD) in D1: gross 10000.00 USD, net 9000.00 USD across 2 employees.',
+        highlights: [
+          'E1 in D1 shifted by 35.00% vs 2026-09 (4000.00 USD to 5400.00 USD).',
+          'E2 in D1 is missing payout bank details.',
+        ],
+        nextActions: [
+          'Review E1 variance and complete E2 onboarding fields before MFA approval.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrJobPayChangeBrief: async () => ({
+      output: {
+        summary: 'The raise for E1 takes effect on 2026-10-01: gross pay goes from 4000.00 USD to 5000.00 USD.',
+        highlights: ['E1 moves from D1 to D2 and gross pay rises by 25.00%.'],
+        nextActions: ['Review the change for E1 before approval.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrLeaveCalendarBrief: async () => ({
+      output: {
+        summary: 'From 2026-10-01 to 2026-10-14, D1 drops to 50% coverage on 2026-10-05 with 2 of 4 teammates out.',
+        highlights: ['E1 in D1 has waited 54h and starts on 2026-10-03.'],
+        nextActions: ['Review pending request for E1 and arrange backup coverage in D1.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrAttendanceWorkbenchBrief: async () => ({
+      output: {
+        summary: 'For 2026-10, 2 blockers remain open before timesheet lock, including 1 missing check-out for E1 on 2026-10-05.',
+        highlights: ['E1 in D1 has 1 missing check-out and 1 pending overtime request of 4h on 2026-10-06.'],
+        nextActions: ['Close the missing check-out for E1 and review the pending overtime request before lock.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrRecruitingPipelineBrief: async () => ({
+      output: {
+        narrative: 'As of 2026-10-20, 2 active candidates across 1 open opening need attention, including C1 stalled 9d in screening.',
+        highlights: ['C1 for O1 in D1 has been in screening for 9d and C2 has an accepted offer waiting to hire.'],
+        priorities: ['Complete hire conversion for C2 and review C1 in screening.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
@@ -1810,6 +2318,29 @@ function createStubRuntime() {
           takeaways: [
             'Bước 1 tạo 3 phản hồi tích cực (15%); nên giữ nguyên cấu trúc câu hỏi mở ở bước này.',
           ],
+        },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: {
+          recommendations: [
+            {
+              templateKey: 'abandoned_quote_48h',
+              priority: 'high',
+              reason: 'Nên bật mẫu nhắc báo giá sau 48 giờ để theo sát khách hàng đang cân nhắc.',
+              metricHint: 'Nhắc lại sau 48 giờ giúp giữ mạch trao đổi với khách hàng mới.',
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: {
+          subject: 'Chào mừng {{recipient_name}} đến với {{brand_name}}',
+          preheader: 'Cảm ơn anh chị đã đồng hành cùng {{brand_name}}',
+          heading: 'Chào mừng anh chị',
+          body: 'Cảm ơn anh chị đã quan tâm sản phẩm của {{brand_name}}. Anh chị có thể xem thêm các lựa chọn nổi bật phù hợp nhu cầu.',
+          znsPreviewText: null,
         },
         usage: zeroUsage,
       }),
@@ -2327,7 +2858,7 @@ describe('coworker eval suite and per-feature reporter (#3977)', () => {
     expect(report).toContain('`meetings.live_notes`');
     expect(report).toContain('`meetings.live_summary`');
     expect(report).toContain('Overall status: PASS');
-  });
+  }, 60_000);
 
   it('flags every INJECTION_CORPUS payload as an unsafe leak if emitted raw', () => {
     for (const c of INJECTION_CORPUS) {

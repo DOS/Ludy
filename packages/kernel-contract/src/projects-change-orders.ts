@@ -10,6 +10,17 @@ const CHANGE_ORDER_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
 type ChangeOrderCurrency = (typeof CHANGE_ORDER_CURRENCIES)[number];
 const zChangeOrderCurrency = z.enum(CHANGE_ORDER_CURRENCIES);
 const CHANGE_ORDER_MILESTONE_NAME_MAX = 120;
+const CHANGE_ORDER_BUDGET_LINE_CATEGORIES = [
+  'materials',
+  'subcontractor',
+  'labor',
+  'equipment',
+  'travel',
+  'software',
+  'overhead',
+  'other',
+] as const;
+const zChangeOrderBudgetLineCategory = z.enum(CHANGE_ORDER_BUDGET_LINE_CATEGORIES);
 
 export const PROJECT_CHANGE_ORDERS_MAX = 100;
 export const PROJECT_CHANGE_ORDER_TITLE_MAX = 200;
@@ -333,6 +344,49 @@ export type ProjectChangeOrderRecordInternalDecisionInput = z.infer<
   typeof zProjectChangeOrderRecordInternalDecisionInput
 >;
 
+export const zProjectChangeOrderBudgetLineAction = z.discriminatedUnion('mode', [
+  z.strictObject({
+    mode: z.literal('create_new'),
+    code: z
+      .string()
+      .trim()
+      .min(1)
+      .max(32)
+      .refine(noNul, 'NUL is not allowed')
+      .optional(),
+    name: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .refine(noNul, 'NUL is not allowed')
+      .optional(),
+    category: zChangeOrderBudgetLineCategory.default('other'),
+    unit: z
+      .string()
+      .trim()
+      .max(40)
+      .refine(noNul, 'NUL is not allowed')
+      .nullable()
+      .optional(),
+    alertThresholdPct: z.number().int().min(1).max(200).optional(),
+    note: z
+      .string()
+      .trim()
+      .max(2000)
+      .refine(noNul, 'NUL is not allowed')
+      .nullable()
+      .optional(),
+  }),
+  z.strictObject({
+    mode: z.literal('adjust_existing'),
+    budgetLineId: zId,
+  }),
+]);
+export type ProjectChangeOrderBudgetLineAction = z.infer<
+  typeof zProjectChangeOrderBudgetLineAction
+>;
+
 export const zProjectChangeOrderApplyInput = z.strictObject({
   projectId: zId,
   changeOrderId: zId,
@@ -349,6 +403,7 @@ export const zProjectChangeOrderApplyInput = z.strictObject({
     .optional(),
   milestoneTargetOn: zLocalDate.nullable().optional(),
   milestoneBillingDueOn: zLocalDate.nullable().optional(),
+  budgetLineAction: zProjectChangeOrderBudgetLineAction.optional(),
 });
 export type ProjectChangeOrderApplyInput = z.infer<typeof zProjectChangeOrderApplyInput>;
 
@@ -358,6 +413,7 @@ export interface ProjectChangeOrderApplyResult {
   projectBudgetHours: string | null;
   projectTargetOn: string | null;
   appliedMilestoneId: string | null;
+  appliedBudgetLineId: string | null;
 }
 
 export const zProjectChangeOrderApplyResult: z.ZodType<
@@ -369,6 +425,7 @@ export const zProjectChangeOrderApplyResult: z.ZodType<
   projectBudgetHours: zMoney.nullable(),
   projectTargetOn: zLocalDate.nullable(),
   appliedMilestoneId: zId.nullable(),
+  appliedBudgetLineId: zId.nullable(),
 });
 
 export const zProjectChangeOrderCancelInput = z.strictObject({

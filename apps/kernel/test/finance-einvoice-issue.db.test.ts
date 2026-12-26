@@ -414,4 +414,29 @@ suite('issuing a sales e-invoice (#2502)', () => {
     expect(await draftRow(o, draft.id)).toMatchObject({ state: 'submitting', pinned_seller_name: renamed });
     expect(await view(fresh.proposalId)).toMatchObject({ sellerName: renamed });
   });
+
+  it('refuses Vietnam e-invoice issuance for Global-pack organizations even with a VND draft, series, and active connection', async () => {
+    const owner = await identity('intl-issue-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `Global Co ${randomUUID().slice(0, 6)}`, randomUUID(), 'team', {
+      countryCode: 'US',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    });
+    const g: Org = { orgId, owner, admin: null, member: owner, viewer: owner };
+    await execute(g, 'kernel.org.set_tax_code', { taxCode: SELLER_TAX_CODE });
+    const channel = randomUUID();
+    await admin(async (c) => {
+      await c.query('INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, $3, $4, $5, $6)', [orgId, channel, 'einvoice_sandbox', `acct-${channel.slice(0, 8)}`, 'Sandbox', owner]);
+      await c.query(`INSERT INTO ludy_finance.einvoice_connection (org_id, channel_connection_id, provider, seller_tax_code) VALUES ($1, $2, 'einvoice_sandbox', $3)`, [orgId, channel, SELLER_TAX_CODE]);
+    });
+    const series = await sync(g);
+    // Save a draft with missing buyer tax code and force its stored currency to VND (simulating an imported/handoff VND draft).
+    const draft = await save(g, series, {
+      buyer: { kind: 'business', partyId: null, taxCode: null, name: 'Acme Buyer', address: '1 Main St', email: null },
+    });
+    await admin((c) => c.query(`UPDATE ludy_finance.einvoice_draft SET currency = 'VND' WHERE org_id = $1 AND id = $2`, [orgId, draft.id]));
+
+    await expect(request(g, draft.id)).rejects.toMatchObject({ code: 'EINVOICE_VN_ONLY', status: 422 });
+    expect((await draftRow(g, draft.id))?.state).toBe('draft');
+  });
 });

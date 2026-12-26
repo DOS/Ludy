@@ -558,7 +558,11 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     expect(selfIn.workLocationId).toBe(locQ1.id);
     await expect(
       o.exec(o.staffB, 'hr.self.attendance.check_out', { qrToken: qrQ7.token }),
-    ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_QR_INVALID', status: 400 });
+    ).rejects.toMatchObject({
+      code: 'HR_ATTENDANCE_QR_INVALID',
+      status: 400,
+      details: { subcode: 'HR_ATTENDANCE_QR_WRONG_BRANCH' },
+    });
     const selfOut = await o.exec<HrAttendanceLogView>(o.staffB, 'hr.self.attendance.check_out', {
       qrToken: qrBody.token,
     });
@@ -887,17 +891,80 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     const revokedRes = await kioskPost(http, '/api/hr/kiosk/status', { token: pairedPinOnly.token });
     expect(revokedRes.status).toBe(404);
 
-    // 8. Offline Batch Approval oRPC (list + decide, branch RBAC, idempotency, freeze/payroll lock refusal)
+    // 8. Offline Batch Approval oRPC (list + decide, server branch filter & pagination, branch RBAC, idempotency, freeze/payroll lock refusal)
     const ownerList = await o.query<HrKioskOfflinePunchListResult>(o.owner, 'hr.kiosk.offlinePunch.list', {
       reviewStatus: 'pending',
     });
     expect(ownerList.pendingCount).toBe(9);
+    expect(ownerList.totalPendingCount).toBe(9);
+    expect(ownerList.pendingBranches).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ workLocationId: locQ1.id, pendingCount: 8 }),
+        expect.objectContaining({ workLocationId: locQ7.id, pendingCount: 1 }),
+      ]),
+    );
+
+    // Server-side branch filtering applies BEFORE limit/offset pagination, and pendingBranches preserves all authorized branches
+    const ownerQ1Page1 = await o.query<HrKioskOfflinePunchListResult>(o.owner, 'hr.kiosk.offlinePunch.list', {
+      reviewStatus: 'pending',
+      workLocationId: locQ1.id,
+      limit: 3,
+      offset: 0,
+    });
+    expect(ownerQ1Page1.items).toHaveLength(3);
+    expect(ownerQ1Page1.items.every((item) => item.workLocationId === locQ1.id)).toBe(true);
+    expect(ownerQ1Page1.hasMore).toBe(true);
+    expect(ownerQ1Page1.pendingCount).toBe(8);
+    expect(ownerQ1Page1.totalPendingCount).toBe(9);
+    expect(ownerQ1Page1.pendingBranches?.map((b) => b.workLocationId).sort()).toEqual(
+      [locQ1.id, locQ7.id].sort(),
+    );
+
+    const ownerQ1Page2 = await o.query<HrKioskOfflinePunchListResult>(o.owner, 'hr.kiosk.offlinePunch.list', {
+      reviewStatus: 'pending',
+      workLocationId: locQ1.id,
+      limit: 3,
+      offset: 3,
+    });
+    expect(ownerQ1Page2.items).toHaveLength(3);
+    expect(ownerQ1Page2.hasMore).toBe(true);
+
+    const ownerQ1Page3 = await o.query<HrKioskOfflinePunchListResult>(o.owner, 'hr.kiosk.offlinePunch.list', {
+      reviewStatus: 'pending',
+      workLocationId: locQ1.id,
+      limit: 3,
+      offset: 6,
+    });
+    expect(ownerQ1Page3.items).toHaveLength(2);
+    expect(ownerQ1Page3.hasMore).toBe(false);
+    const paginatedQ1Ids = new Set([
+      ...ownerQ1Page1.items.map((i) => i.id),
+      ...ownerQ1Page2.items.map((i) => i.id),
+      ...ownerQ1Page3.items.map((i) => i.id),
+    ]);
+    expect(paginatedQ1Ids.size).toBe(8);
+
+    const ownerQ7Filtered = await o.query<HrKioskOfflinePunchListResult>(o.owner, 'hr.kiosk.offlinePunch.list', {
+      reviewStatus: 'pending',
+      workLocationId: locQ7.id,
+      limit: 2,
+      offset: 0,
+    });
+    expect(ownerQ7Filtered.items).toHaveLength(1);
+    expect(ownerQ7Filtered.items[0]!.workLocationId).toBe(locQ7.id);
+    expect(ownerQ7Filtered.hasMore).toBe(false);
+    expect(ownerQ7Filtered.pendingCount).toBe(1);
+    expect(ownerQ7Filtered.totalPendingCount).toBe(9);
 
     const mgrQ1List = await o.query<HrKioskOfflinePunchListResult>(o.mgrQ1, 'hr.kiosk.offlinePunch.list', {
       reviewStatus: 'pending',
     });
     expect(mgrQ1List.items.every((item) => item.workLocationId === locQ1.id)).toBe(true);
     expect(mgrQ1List.pendingCount).toBe(8);
+    expect(mgrQ1List.totalPendingCount).toBe(8);
+    expect(mgrQ1List.pendingBranches).toEqual([
+      expect.objectContaining({ workLocationId: locQ1.id, pendingCount: 8 }),
+    ]);
 
     const mgrQ7List = await o.query<HrKioskOfflinePunchListResult>(o.mgrQ7, 'hr.kiosk.offlinePunch.list', {
       reviewStatus: 'pending',
@@ -905,9 +972,12 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     expect(mgrQ7List.pendingCount).toBe(1);
     const q7PunchId = mgrQ7List.items[0]!.id;
 
-    // Staff/viewer forbidden; cross-org sees 0; mgrQ1 cannot decide Q7 punch
+    // Staff/viewer forbidden; cross-branch filter forbidden for mgrQ1; cross-org sees 0; mgrQ1 cannot decide Q7 punch
     await expect(o.query(o.staffA, 'hr.kiosk.offlinePunch.list', {})).rejects.toMatchObject({ status: 403 });
     await expect(o.query(o.viewer, 'hr.kiosk.offlinePunch.list', {})).rejects.toMatchObject({ status: 403 });
+    await expect(
+      o.query(o.mgrQ1, 'hr.kiosk.offlinePunch.list', { workLocationId: locQ7.id }),
+    ).rejects.toMatchObject({ status: 403 });
     const o2List = await o2.query<HrKioskOfflinePunchListResult>(o2.owner, 'hr.kiosk.offlinePunch.list', {});
     expect(o2List.items).toHaveLength(0);
     await expect(

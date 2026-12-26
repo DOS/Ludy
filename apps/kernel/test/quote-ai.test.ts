@@ -57,6 +57,50 @@ describe('suggestQuoteLines', () => {
     expect(asked[0]?.presets).toEqual(presets);
   });
 
+  it('forwards active Finance stock items only when present and returns deterministic stock linkage (#11934)', async () => {
+    const stockItems = [{ id: '0192c6a0-7b3e-7c1d-8a4f-2b9d3c5e6f11', sku: 'SKU-A1', name: 'Bánh A', unit: 'hộp', onHand: '4' }];
+    const { ai, asked } = setup({
+      ask: async () => ({
+        kind: 'proposal',
+        lines: [
+          {
+            description: 'Bánh A',
+            unit: 'hộp',
+            quantity: '10',
+            unitPrice: '120000',
+            priceFrom: 'message',
+            vatRate: null,
+            stockItemId: stockItems[0]!.id,
+            stockSku: 'SKU-A1',
+            stockOnHand: '4',
+            stockWarning: 'low_stock',
+            stockProvisional: true,
+          },
+        ],
+      }),
+    });
+    const answer = await suggestQuoteLines(ai, ORG, USER, { ...SOURCE, stockItems });
+    expect(asked[0]?.stockItems).toEqual(stockItems);
+    expect(answer).toEqual({
+      ai: 'used',
+      lines: [
+        {
+          description: 'Bánh A',
+          unit: 'hộp',
+          quantity: '10',
+          unitPrice: '120000',
+          priceFrom: 'message',
+          vatRate: null,
+          stockItemId: stockItems[0]!.id,
+          stockSku: 'SKU-A1',
+          stockOnHand: '4',
+          stockWarning: 'low_stock',
+          stockProvisional: true,
+        },
+      ],
+    });
+  });
+
   it('sends nothing to the model while the org\'s switch for AI on customers\' words is off', async () => {
     const { ai, asked } = setup();
     expect(await suggestQuoteLines(ai, ORG, USER, { ...SOURCE, wordsAllowed: false, messages: [] })).toEqual({ ai: 'words_off', lines: [] });

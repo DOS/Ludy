@@ -18,6 +18,7 @@ import { DESKTOP_FEED_KINDS, FINANCE_ACCOUNTANT_ROLE_KEYS, isAdProviderId, zId, 
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { decideApproval, eligibleApprovers } from './approval.ts';
+import { filterReadableMentionUserIds } from './conversations.ts';
 import { uploaderEntity } from './extraction.ts';
 import { offAppsOf } from './org-apps.ts';
 import { PERSONAL_DATA_NOTICE_ITEMS } from './personal-data.ts';
@@ -38,6 +39,7 @@ export const APPROVAL_WAITING = 'kernel.approval_waiting';
 export const FILE_UNREADABLE = 'kernel.file_unreadable';
 export const TASK_ASSIGNED = 'kernel.task_assigned';
 export const TASK_REROUTED = 'kernel.task_rerouted';
+export const CONVERSATION_NOTE_MENTION = 'kernel.conversation_note_mention';
 // An owner's notice before a personal-data erasure (#1678, ADR-0037 section 5): how many of my private notes and
 // to-dos mention a person who asked to be erased. Not one a member can turn off: the erasure waits on it.
 export const PERSONAL_DATA_NOTICE = 'kernel.personal_data_notice';
@@ -187,6 +189,7 @@ export const KERNEL_NOTIFYING_EVENTS = [
   'kernel.personal_data.notified',
   'kernel.channel.expired',
   'kernel.proposal.original_flagged',
+  'kernel.conversation.note_mentioned',
   'projects.weekly_status.sent',
   'projects.recurring.advanced',
   'projects.comms.message.posted',
@@ -429,6 +432,46 @@ export const notificationDispatch = defineCommand({
             actor: event.actor,
             required: true,
             databaseClock: true,
+          });
+        }
+        return { sent };
+      }
+      case 'kernel.conversation.note_mentioned': {
+        const e = z
+          .object({
+            conversationId: zId,
+            noteId: zId,
+            mentionedUserIds: z.array(zId).min(1).max(20),
+          })
+          .safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+        const note = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_note')
+          .select('conversation_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.noteId)
+          .executeTakeFirst();
+        if (!note) return { sent: 0 };
+        const conv = await ctx.trx
+          .selectFrom('ludy_kernel.conversation')
+          .select(['id', 'kind', 'channel_connection_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', note.conversation_id)
+          .executeTakeFirst();
+        if (!conv) return { sent: 0 };
+        const recipients = await filterReadableMentionUserIds(ctx, conv, e.data.mentionedUserIds);
+        if (recipients.length === 0) return { sent: 0 };
+        let sent = 0;
+        for (const userId of recipients) {
+          sent += await notifyMembers(ctx, {
+            kind: CONVERSATION_NOTE_MENTION,
+            users: [userId],
+            key: `conversation_note_mention:${e.data.noteId}`,
+            subject: { type: 'kernel.conversation', id: conv.id },
+            legalEntityId: await uploaderEntity(ctx, userId),
+            detail: { noteId: e.data.noteId },
+            eventId: event.id,
+            actor: event.actor,
           });
         }
         return { sent };

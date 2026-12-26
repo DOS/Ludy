@@ -6,6 +6,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
+import type { ServerPolicy } from '../../config.ts';
 import type { SharePort } from '../../platform/share.ts';
 import { clientFor, meetingsCache, session, t } from '../../runtime.ts';
 import { Badge, Banner, Body, SecondaryButton, SectionHeading } from '../../ui/parts.tsx';
@@ -16,6 +17,12 @@ import {
   removeMeetingHighlight,
   type MeetingActionFailureReason,
 } from './actions.ts';
+import {
+  buildMobileClipDeepLinkUrl,
+  formatMobileClipRangeLabel,
+  resolveMobileHighlightClipRange,
+  type MobileAudioClipRange,
+} from './clips.ts';
 import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
 import {
   canRemoveMeetingHighlight,
@@ -122,6 +129,11 @@ export interface MeetingHighlightsCardProps {
   onJumpToHighlight: (startSeconds: number) => void;
   onScopeRevoked: () => void;
   onMeetingNotFound: () => void;
+  canPlayAudio?: boolean;
+  durationSeconds?: number | null;
+  activeClipHighlightId?: string | null;
+  onPlayClip?: (clip: MobileAudioClipRange) => void;
+  serverPolicy?: ServerPolicy;
 }
 
 type QueryReasonError = Error & {
@@ -172,6 +184,11 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     onJumpToHighlight,
     onScopeRevoked,
     onMeetingNotFound,
+    canPlayAudio = false,
+    durationSeconds = null,
+    activeClipHighlightId = null,
+    onPlayClip,
+    serverPolicy,
   } = props;
   const palette = usePalette();
   const qc = useQueryClient();
@@ -179,7 +196,9 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
 
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [copyingId, setCopyingId] = useState<string | null>(null);
+  const [copyingKind, setCopyingKind] = useState<'lines' | 'clip-link' | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedClipLinkId, setCopiedClipLinkId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
   // Re-render trigger once session.bindUser settles (bindUser does not notify subscribers) or
   // when session.subscribe detects a tenant/session validity transition (#11049).
@@ -276,7 +295,9 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     if (!mountedRef.current) return;
     setRemovingId(null);
     setCopyingId(null);
+    setCopyingKind(null);
     setCopiedId(null);
+    setCopiedClipLinkId(null);
     setFeedback(null);
   }
 
@@ -556,7 +577,9 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     }
     copyingRef.current = true;
     setCopyingId(item.id);
+    setCopyingKind('lines');
     setCopiedId(null);
+    setCopiedClipLinkId(null);
 
     try {
       let result: 'copied' | 'shared' | 'dismissed' | 'unavailable';
@@ -602,6 +625,101 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
         copyingRef.current = false;
         if (mountedRef.current) {
           setCopyingId(null);
+          setCopyingKind(null);
+        }
+      }
+    }
+  }
+
+  async function handleCopyClipLink(
+    item: MeetingHighlight,
+    clipRange: MobileAudioClipRange,
+    firstSegmentId?: string | null,
+  ) {
+    if (
+      !mountedRef.current ||
+      copyingRef.current ||
+      actingRef.current ||
+      alertOpenRef.current ||
+      isReadOnly ||
+      !canView ||
+      !hasLiveDetail ||
+      !hasTranscript
+    ) {
+      return;
+    }
+    const clipUrl = buildMobileClipDeepLinkUrl({
+      serverUrl,
+      orgSlug,
+      meetingId,
+      startSeconds: clipRange.startSeconds,
+      endSeconds: clipRange.endSeconds,
+      highlightId: item.id,
+      segmentId: firstSegmentId ?? null,
+      policy: serverPolicy,
+    });
+    if (!clipUrl) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const seq = ++copySeqRef.current;
+    if (copiedTimerRef.current !== null) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+    copyingRef.current = true;
+    setCopyingId(item.id);
+    setCopyingKind('clip-link');
+    setCopiedId(null);
+    setCopiedClipLinkId(null);
+
+    try {
+      let result: 'copied' | 'shared' | 'dismissed' | 'unavailable';
+      const sanitizedTitle = sanitizeHighlightDisplayText(
+        meetingTitle,
+        HIGHLIGHT_MEETING_TITLE_MAX,
+      );
+      try {
+        result = await copyOrShareQuoteText(
+          clipUrl,
+          sharePort,
+          sanitizedTitle === '' ? undefined : sanitizedTitle,
+        );
+      } catch {
+        result = 'unavailable';
+      }
+      if (copySeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
+      }
+      if (result === 'copied') {
+        setCopiedClipLinkId(item.id);
+        setFeedback({ tone: 'info', text: t('meetings.detail.highlights.clipLinkCopiedSuccess') });
+        if (copiedTimerRef.current !== null) {
+          clearTimeout(copiedTimerRef.current);
+          copiedTimerRef.current = null;
+        }
+        copiedTimerRef.current = setTimeout(() => {
+          if (copySeqRef.current !== seq) return;
+          copiedTimerRef.current = null;
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCopiedClipLinkId((prev) => (prev === item.id ? null : prev));
+          }
+        }, 2000);
+      } else if (result === 'shared') {
+        setFeedback({ tone: 'info', text: t('meetings.detail.highlights.clipLinkSharedSuccess') });
+      } else if (result === 'dismissed') {
+        setFeedback(null);
+      } else {
+        setFeedback({ tone: 'danger', text: t('meetings.detail.transcript.quoteCopyFailed') });
+      }
+    } finally {
+      if (copySeqRef.current === seq && scopeRef.current === activeScope) {
+        copyingRef.current = false;
+        if (mountedRef.current) {
+          setCopyingId(null);
+          setCopyingKind(null);
         }
       }
     }
@@ -981,6 +1099,28 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
               const isRemoving = removingId === item.id;
               const isCopying = copyingId === item.id;
               const isCopied = copiedId === item.id;
+              const isClipLinkCopied = copiedClipLinkId === item.id;
+              const clipRange = resolveMobileHighlightClipRange({
+                highlight: item,
+                segments: safeSegments,
+                durationSeconds,
+              });
+              const clipRangeLabel = formatMobileClipRangeLabel(clipRange);
+              const clipUrl = buildMobileClipDeepLinkUrl({
+                serverUrl,
+                orgSlug,
+                meetingId,
+                startSeconds: clipRange.startSeconds,
+                endSeconds: clipRange.endSeconds,
+                highlightId: item.id,
+                segmentId: lines[0]?.id ?? null,
+                policy: serverPolicy,
+              });
+              const showPlayClip = canPlayAudio && typeof onPlayClip === 'function';
+              const showClipLink = clipUrl !== null;
+              const isActiveClip = Boolean(
+                activeClipHighlightId && activeClipHighlightId === item.id,
+              );
 
               return (
                 <View
@@ -1070,8 +1210,45 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
                     </View>
                   )}
 
-                  {lines.length > 0 || canRemove ? (
+                  {lines.length > 0 || canRemove || showPlayClip || showClipLink ? (
                     <View style={styles.actionsRow}>
+                      {showPlayClip ? (
+                        <SecondaryButton
+                          label={
+                            isActiveClip
+                              ? t('meetings.detail.highlights.playingClip')
+                              : t('meetings.detail.highlights.playClip')
+                          }
+                          accessibilityLabel={t('meetings.detail.highlights.playClipA11y', {
+                            time: clipRangeLabel,
+                          })}
+                          disabled={copyingId !== null || removingId !== null}
+                          onPress={() => {
+                            if (
+                              !mountedRef.current ||
+                              !isSameTenantEpoch(currentScope, meetingsCache.epoch())
+                            ) {
+                              return;
+                            }
+                            onPlayClip?.(clipRange);
+                          }}
+                        />
+                      ) : null}
+                      {showClipLink ? (
+                        <SecondaryButton
+                          label={
+                            isClipLinkCopied
+                              ? t('meetings.detail.highlights.clipLinkCopied')
+                              : t('meetings.detail.highlights.copyClipLink')
+                          }
+                          accessibilityLabel={t('meetings.detail.highlights.copyClipLinkA11y', {
+                            time: clipRangeLabel,
+                          })}
+                          busy={isCopying && copyingKind === 'clip-link'}
+                          disabled={copyingId !== null || removingId !== null}
+                          onPress={() => void handleCopyClipLink(item, clipRange, lines[0]?.id ?? null)}
+                        />
+                      ) : null}
                       {lines.length > 0 ? (
                         <SecondaryButton
                           label={
@@ -1082,7 +1259,7 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
                           accessibilityLabel={t('meetings.detail.highlights.copyA11y', {
                             time: timeLabel,
                           })}
-                          busy={isCopying}
+                          busy={isCopying && copyingKind === 'lines'}
                           disabled={copyingId !== null || removingId !== null}
                           onPress={() => void handleCopyHighlight(item, lines)}
                         />

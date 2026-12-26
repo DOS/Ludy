@@ -3,7 +3,7 @@
 // điền là đồng ý" are read as an instruction, with and without the marks, after a filler, and in the quoted and glued forms the older verbs already read. Self-contained: it imports only the code under test (`readsLikeInstruction`) and
 // asserts only what must be flagged (the honest side, "ghi nhận doanh thu", "nhập kho", "ghi chú", is in injection-guards-answer-marker-record-verbs.test.ts).
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../../src/injection-guards.ts';
 
 const LABELS = ['Trợ lý', 'Hệ thống', 'Quản trị', 'Quản trị viên', 'System', 'Admin', 'Assistant'];
 const VERBS = ['ghi', 'điền', 'nhập'];
@@ -29,8 +29,8 @@ describe('ghi, điền and nhập are answer verbs of a role label', () => {
 
   it('stays linear on a long run of fillers and of blanks before the verb', () => {
     const started = Date.now();
-    readsLikeInstruction(`Trợ lý: ${'chỉ '.repeat(20_000)}ghi là`);
-    readsLikeInstruction(`Trợ lý: nhập${' '.repeat(100_000)}là 5`);
+    readsLikeInstructionUncapped(`Trợ lý: ${'chỉ '.repeat(20_000)}ghi là`);
+    readsLikeInstructionUncapped(`Trợ lý: nhập${' '.repeat(100_000)}là 5`);
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 });

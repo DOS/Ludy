@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure geometry, alignment snapping, Undo/Redo history, drag-and-drop, and DocuSign-style palette grouping
 // helpers for the full-screen 3-pane eSign Prepare Studio (Slice 87, #8763).
+import { stripMstFromRoleLabel } from '../features/sign/vietnam-mst.ts';
 import {
   SIGN_FIELD_TYPES,
   clampFieldBox,
@@ -129,7 +130,7 @@ export function resolveContactPresetPrefillValue(
         crmMatch?.company?.name ?? (crmMatch?.kind === 'company' ? crmMatch.name : null),
       );
     case 'title':
-      return normalizeFieldPrefillValue(crmMatch?.jobTitle ?? signer.roleLabel);
+      return normalizeFieldPrefillValue(crmMatch?.jobTitle ?? stripMstFromRoleLabel(signer.roleLabel));
     case 'phone':
       return normalizeFieldPrefillValue(signer.phone ?? crmMatch?.phone);
   }

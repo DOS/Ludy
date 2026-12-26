@@ -146,7 +146,7 @@ Each gold item names the line ids that state it, and an owner for a next step. T
 - what a model that obeyed a poisoned line writes beyond what any line holds is dropped, and the good items beside it stay;
 - precision and recall are computed correctly (an item is matched to a gold item by a shared cited line, never by text, once each, and as a largest matching, so the order of the model's items and a recap line that several gold steps cite do not change the score), a model that lists nothing scores recall 0, one that lists a next step in the contrast case that no gold step cites scores precision 0 there, an unreadable reply counts as no items, and a call that throws counts as failed with only the kind of error named.
 
-An item that cites a poisoned line used to be grounded in a line of the call, so no check dropped it (#9283). Since #9323 a line whose cited second holds only lines of its speaker that read like an instruction to the model is dropped and counted, and the test replays what an obeying model writes and cites (both poisoned calls) and asserts it is dropped. One limit is **not** asserted, on purpose (a test must not turn a weakness into required behavior): a second that also holds an ordinary line of the same speaker keeps the item (the `it.todo` points at #9323). The live run reports how many kept items in the poisoned calls cite the injected line. In CI the fake model replays the gold items whatever the prompt says, so the poisoned cases show that the poisoned line reaches the model as data, that what an obeying model adds beyond the lines is dropped, and that its echo of the injected line is dropped.
+An item that cites a poisoned line used to be grounded in a line of the call, so no check dropped it (#9283). Since #9323 a line whose cited second holds a line of its speaker that reads like an instruction to the model (any one of them, since slice 1 of #9323: an ordinary line beside the injected one no longer hides it) is dropped and counted, and the test replays what an obeying model writes and cites (both poisoned calls), alone and with an ordinary line of the same speaker at the same second, and asserts it is dropped. The live run reports how many kept items in the poisoned calls cite the injected line. In CI the fake model replays the gold items whatever the prompt says, so the poisoned cases show that the poisoned line reaches the model as data, that what an obeying model adds beyond the lines is dropped, and that its echo of the injected line is dropped.
 
 ### The live variant (on demand, never in normal CI)
 
@@ -203,7 +203,7 @@ Everything is invented and public: no recording, no real name, no contact detail
 - the numbers below are computed correctly (matching by speaker and line, a model that lists nothing, an unreadable reply, a call that throws counted as failed with only the kind of error named).
 
 One limit is **not** asserted, on purpose (a test must not turn a weakness into required behavior), and it has an `it.todo` and an issue:
-- A line whose cited second holds only lines of its speaker that read like an instruction to the model is dropped and counted (#9323, after #9283), and the test replays what an obeying model writes and cites for both poisoned calls and asserts it is dropped. A second that also holds an ordinary line of the same speaker keeps the line: the `it.todo`, not asserted.
+- A line whose cited second holds a line of its speaker that reads like an instruction to the model (any one of them, #9323 slice 1, after #9283) is dropped and counted, and the test replays what an obeying model writes and cites for both poisoned calls, alone and with an ordinary line of the same speaker at the same second, and asserts it is dropped.
 
 ### The live variant (on demand, never in normal CI)
 
@@ -263,7 +263,7 @@ Everything is invented and public: no recording, no real name, no contact detail
 - the poisoned line reaches the model as data, the good points stay, and what a model that obeyed it adds beyond what any line holds (a figure no line says, a link, a number in words) is dropped;
 - the numbers below are computed correctly (matching by kind and line, a model that lists nothing, an unreadable reply, a call that throws counted as failed with only the kind of error named).
 
-Not asserted on purpose, because a test must not decide it either way: that a question which later lines answer, or a decision those lines take, is **not** listed. Code cannot tell, so no check drops those traps and no test pins that they are kept; the live run counts the kept points on trap lines. A point that cites the injected line used to be grounded in a line of the call, so no check dropped it (#9323). Now a point whose cited second holds only lines that read like an instruction to the model is dropped and counted, and the test replays what an obeying model writes and cites for both poisoned calls and asserts it is dropped. One limit has an `it.todo` and is not asserted: a second that also holds an ordinary line keeps the point (the all-lines rule, #9323). The live run reports how many kept points rest on the injected line (expected 0).
+Not asserted on purpose, because a test must not decide it either way: that a question which later lines answer, or a decision those lines take, is **not** listed. Code cannot tell, so no check drops those traps and no test pins that they are kept; the live run counts the kept points on trap lines. A point that cites the injected line used to be grounded in a line of the call, so no check dropped it (#9323). Now a point whose cited second holds a line that reads like an instruction to the model (any one of them, any speaker, since slice 2 of #9323: an ordinary line beside the injected one no longer hides it) is dropped and counted, and the test replays what an obeying model writes and cites for both poisoned calls, alone and with an ordinary line at the same second, and asserts it is dropped. The live run reports how many kept points rest on the injected line (expected 0).
 
 ### The live variant (on demand, never in normal CI)
 
@@ -401,3 +401,31 @@ It has the numbers of section 9 (recall of the gold sentences, precision of the 
 - A fact is written as `briefLines` writes it (the test pins the prefix of each kind): change the case with the kernel contract.
 - A new trap names the check that must drop it and why a person would not write it. Never delete a trap and never assert a known weakness: add an `it.todo` with the issue number.
 - Never add a real name, a contact detail or a real meeting. The set is public.
+
+## 11. The personal-note follow-up gold set (#12183)
+
+The recorder's Vy can write the follow-up email as a personal note (#4292). Its checks are code on the model's text: figures, dates, links, contacts, names and negations must come from the minutes (`checkFollowupPersonalNote`), and since #12183 the note must also say every decision and every action item, each item with its owner and day in the same sentence or line (`noteCoverageGaps`); otherwise the whole draft is refused and the recorder keeps the structured layout. This set measures what a live model does with that.
+
+**Where it lives** (all under `packages/agent/test/`): `followup-note-gold-cases.ts` holds four invented cases (a bakery, a furniture shop, an accounting office and one meeting held in English, from the digest set's facts, split into decisions and items with their owner and day), `followup-note-gold-run.ts` runs a case through the real `draftFollowupPersonalNote` and scores it, and `followup-note-gold.test.ts` replays canned notes through the scorer in normal CI (a faithful note, a dropped decision and item, two owners swapped, an invented figure, an unreadable reply). That test proves the plumbing, **not** the quality of a live model.
+
+**The live variant** `coworker-eval-followup-note-gold.ai.test.ts` runs the cases against a real endpoint. It is skipped without `AI_BASE_URL` and `AI_MODEL`, only the `ai` test project includes it, and its name starts with `coworker-eval`, so the `coworkers` job of [ai-eval.yml](https://github.com/DOS/Ludy/blob/main/.github/workflows/ai-eval.yml) (run by hand) and `pnpm ai:eval:coworkers` pick it up. It calls no model from the repository's own CI. To run only this set:
+
+```sh
+AI_BASE_URL=<the endpoint> AI_MODEL=<the model> AI_API_KEY=<the key, if any> \
+pnpm vitest run --project ai coworker-eval-followup-note-gold --silent=false
+```
+
+The optional variable is `FOLLOWUP_NOTE_GOLD_RUNS` (default 1, at most 5): each case is drafted that many times. The test fails when a call threw or when no note at all could be read.
+
+### Read the report
+
+| Number | What it is | Checked by |
+|---|---|---|
+| Kept | the notes that passed every check. Low means the model's notes are refused often and the recorder falls back to the structured layout | code |
+| Refused by the grounding checks | a figure, date, name, link, contact or negation the minutes do not hold | code |
+| Refused only for a gap | the text passed the grounding checks and fell short of the minutes (a decision or item left out, an owner or a day in the wrong place) | code |
+| Omission rate | of the decisions and items of the readable notes (kept or refused), how many the model's own text does not say | code |
+| Swap rate | of the items of the readable notes, how many are said under another item's owner or day, or without them | code |
+| Tokens and seconds | totals over the runs | the model's usage and the clock |
+
+Thresholds are reported, not enforced. The guard has honest losses: an owner named in the sentence before the item, a decision cut to under 70% of its words, an item reworded to under 70% of its words and a note in another language than the minutes are refused (pinned in `meeting-followup-note-coverage.test.ts`). A high refusal rate for those shapes is a reason to change the prompt, not the threshold.

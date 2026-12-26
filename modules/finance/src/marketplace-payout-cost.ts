@@ -7,7 +7,8 @@ import { sql } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { suggestOrderLostCost } from './domain/marketplace-payout-cost.ts';
 import { nextMonth } from './domain/stock-cost.ts';
-import { closedMonths, figuresOf, movesUpTo, type StockCostMoveRow } from './stock-report.ts';
+import { readStockCostingMethod } from './stock-costing.ts';
+import { closedMonths, figuresOf, movesUpTo, resolvePriorMoveContext, type PriorMoveContext, type StockCostMoveRow } from './stock-report.ts';
 
 interface ShipMoveRow {
   settlement_line_id: string;
@@ -71,9 +72,13 @@ export async function suggestCompensationCosts(
   const unitCostByItemMonth = new Map<string, string | null>();
   for (const bucket of buckets.values()) {
     const itemIds = [...bucket.itemIds];
-    const closed = await closedMonths(ctx, bucket.month, bucket.legalEntityId, itemIds);
+    const [closed, policyMethod] = await Promise.all([
+      closedMonths(ctx, bucket.month, bucket.legalEntityId, itemIds),
+      readStockCostingMethod(ctx, bucket.legalEntityId, Number(bucket.month.slice(0, 4))),
+    ]);
     const last = closed.lastByEntity.get(bucket.legalEntityId);
     const byItem = new Map<string, StockCostMoveRow[]>();
+    let priorCtx: PriorMoveContext = { unitCostsByItem: new Map(), returnsByItem: new Map() };
     if (last !== bucket.month) {
       const from = last === undefined ? undefined : `${nextMonth(last)}-01`;
       const moves = await movesUpTo(ctx, bucket.month, { legalEntityId: bucket.legalEntityId, itemIds, ...(from ? { from } : {}) });
@@ -82,9 +87,21 @@ export async function suggestCompensationCosts(
         if (list) list.push(move);
         else byItem.set(move.item_id, [move]);
       }
+      if (last !== undefined) {
+        priorCtx = await resolvePriorMoveContext(ctx, moves);
+      }
     }
     for (const itemId of itemIds) {
-      const { figures } = figuresOf(byItem.get(itemId) ?? [], bucket.month, itemId, bucket.legalEntityId, closed);
+      const { figures } = figuresOf(
+        byItem.get(itemId) ?? [],
+        bucket.month,
+        itemId,
+        bucket.legalEntityId,
+        closed,
+        policyMethod,
+        priorCtx.unitCostsByItem.get(itemId),
+        priorCtx.returnsByItem.get(itemId),
+      );
       unitCostByItemMonth.set(`${itemId}:${bucket.month}`, figures?.unitCost ?? null);
     }
   }

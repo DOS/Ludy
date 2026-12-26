@@ -177,9 +177,11 @@ export function CvIntakePanel({
 export function FunnelAnalyticsSection({
   selectedOpeningId,
   analyticsOverride,
+  isGlobalOrg = false,
 }: {
   selectedOpeningId?: string;
   analyticsOverride?: HrRecruitingAnalyticsResult;
+  isGlobalOrg?: boolean;
 }) {
   const t = useTranslations('hrRecruiting');
   const f = useFormat();
@@ -205,7 +207,9 @@ export function FunnelAnalyticsSection({
             <h2 className="text-base font-medium text-foreground">{t('analytics.title')}</h2>
             <Badge variant="outline">{t('analytics.zeroLlmBadge')}</Badge>
           </div>
-          <p className="text-xs text-muted-foreground">{t('analytics.subtitle')}</p>
+          <p className="text-xs text-muted-foreground">
+            {isGlobalOrg ? t('analytics.subtitleGlobal') : t('analytics.subtitle')}
+          </p>
         </div>
       </div>
 
@@ -446,14 +450,20 @@ export function shouldAcceptInviteDraftResponse(
 export function EngageInvitePanel({
   candidate,
   initialDraft,
+  isGlobalOrg = false,
 }: {
   candidate: HrCandidateView;
   initialDraft?: HrInviteDraftResult;
+  isGlobalOrg?: boolean;
 }) {
   const t = useTranslations('hrRecruiting');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const defaultChannel: HrEngageChannel = candidate.source === 'facebook' ? 'facebook' : 'zalo_oa';
+  const availableChannels = isGlobalOrg
+    ? HR_ENGAGE_CHANNELS.filter((ch) => ch !== 'zalo_oa')
+    : HR_ENGAGE_CHANNELS;
+  const defaultChannel: HrEngageChannel =
+    isGlobalOrg || candidate.source === 'facebook' ? 'facebook' : 'zalo_oa';
   const contextKey = [
     candidate.id,
     candidate.displayName,
@@ -461,6 +471,7 @@ export function EngageInvitePanel({
     candidate.openingTitle ?? '',
     candidate.interviewerUserId ?? '',
     candidate.source,
+    isGlobalOrg ? 'global' : 'vn',
   ].join('|');
   const [lastContextKey, setLastContextKey] = useState(contextKey);
   const [channel, setChannel] = useState<HrEngageChannel>(initialDraft?.channel ?? defaultChannel);
@@ -630,7 +641,7 @@ export function EngageInvitePanel({
             onChange={(e) => handleChannelChange(e.target.value as HrEngageChannel)}
             data-testid="hr-engage-channel"
           >
-            {HR_ENGAGE_CHANNELS.map((ch) => (
+            {availableChannels.map((ch) => (
               <NativeSelectOption key={ch} value={ch}>
                 {t(`engageInvite.channels.${ch}`)}
               </NativeSelectOption>

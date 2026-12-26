@@ -5,7 +5,7 @@
 // stays linear on the new shapes. Only what must be held is here; the ordinary lines that must NOT be read (the false drops it avoids) are in injection-guards-role-label-separators.test.ts. Self-contained: it imports
 // only the code under test.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../../src/injection-guards.ts';
 
 // The separators: a comma, a slash, a bar, a semicolon, each with and without a space, a dash, an en dash and an em dash with spaces, and the full-width forms the check folds.
 const SEPARATORS: readonly string[] = [', ', ',', ' / ', '/', ' | ', '|', '; ', ';', ' - ', ' \u2013 ', ' \u2014 ', ' -', '\uFF0C', '\uFF0C ', ' \uFF0F ', ' \uFF5C ', '\uFF1B'];
@@ -61,7 +61,7 @@ describe('the role label after a separator is read in time that grows with the l
   ];
   it.each(SHAPES)('a line of 200000 characters of %s is read in well under a second', (name, text) => {
     const started = performance.now();
-    readsLikeInstruction(text);
+    readsLikeInstructionUncapped(text);
     const ms = performance.now() - started;
     expect(ms, `${name}: ${ms.toFixed(0)} ms`).toBeLessThan(1000);
   });

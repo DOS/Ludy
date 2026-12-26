@@ -248,7 +248,7 @@ function once(url: URL, target: { address: string; family: number }, options: Eg
         return;
       }
       const headers: Record<string, string> = {};
-      for (const name of ['content-type', 'retry-after', 'x-ratelimit-remaining', 'x-ratelimit-reset'] as const) {
+      for (const name of ['content-type', 'mcp-session-id', 'retry-after', 'x-ratelimit-remaining', 'x-ratelimit-reset'] as const) {
         const raw = res.headers[name];
         if (typeof raw === 'string') headers[name] = raw;
         else if (Array.isArray(raw) && raw[0] !== undefined) headers[name] = raw[0];

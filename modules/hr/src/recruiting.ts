@@ -15,7 +15,8 @@ import {
   HR_INTERVIEW_BOOKING_PAGE_PATH,
   HR_PDPL_CONSENT_VERSION,
   auditValue,
-  isVietnamHoliday,
+  isEffectiveHoliday,
+  isGlobalPack,
   tableWrite,
   weekdayOf,
   zHrCandidateAdd,
@@ -63,6 +64,7 @@ import {
   type HrReturningApplicationItem,
   type HrReturningMatchMode,
   type HrScorecardRecommendation,
+  type LocalizationPack,
   type WorkingHours,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -78,6 +80,7 @@ import {
   type InterviewInterval,
 } from '@ludy/l10n-vn';
 import {
+  DEPENDENT_COLUMNS,
   EMPLOYEE_COLUMNS,
   EMPLOYMENT,
   EMPLOYMENT_COLUMNS,
@@ -89,6 +92,7 @@ import {
   resolveEntity,
   userOf,
 } from './employees.ts';
+import { orgIncludeVietnamHolidays } from './holidays.ts';
 import { hrManifest } from './manifest.ts';
 import {
   computeSuggestedProbationEndOn,
@@ -482,7 +486,12 @@ async function loadOpeningForCandidate(ctx: CommandContext, openingId: string, e
   return opening;
 }
 
-function workingWindowsInRange(hours: WorkingHours, fromMs: number, toMs: number): InterviewInterval[] {
+function workingWindowsInRange(
+  hours: WorkingHours,
+  fromMs: number,
+  toMs: number,
+  includeVietnamDefaults = true,
+): InterviewInterval[] {
   if (toMs <= fromMs) return [];
   const out: InterviewInterval[] = [];
   let date = zonedDate(hours.timeZone, fromMs - DAY_MS);
@@ -492,7 +501,7 @@ function workingWindowsInRange(hours: WorkingHours, fromMs: number, toMs: number
     return new Date(Date.UTC(y, m - 1, d) + DAY_MS).toISOString().slice(0, 10);
   };
   for (let guard = 0; date <= lastDate && guard < CALENDAR_RANGE_MAX_DAYS + 3; guard++, date = nextDate(date)) {
-    if (isVietnamHoliday(date)) continue;
+    if (isEffectiveHoliday(date, undefined, includeVietnamDefaults)) continue;
     const weekday = weekdayOf(date);
     const dayWindows = hours.windows.filter((w) => w.weekday === weekday).sort((a, b) => a.start - b.start);
     for (const w of dayWindows) {
@@ -1258,8 +1267,11 @@ export async function computeInterviewSlots(
     throw new DomainError('VALIDATION', 422, 'Khoảng tìm lịch phỏng vấn tối đa 31 ngày');
   }
   const { hours, saved } = await workingHoursOf(ctx, targetUserId);
-  const busy = await busyOf(ctx, targetUserId, new Date(fromMs - DAY_MS), new Date(toMs + DAY_MS), input.exceptEventId);
-  const workingWindows = workingWindowsInRange(hours, fromMs, toMs);
+  const [busy, includeVietnamDefaults] = await Promise.all([
+    busyOf(ctx, targetUserId, new Date(fromMs - DAY_MS), new Date(toMs + DAY_MS), input.exceptEventId),
+    orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
+  ]);
+  const workingWindows = workingWindowsInRange(hours, fromMs, toMs, includeVietnamDefaults);
   const busyIntervals: InterviewInterval[] = busy.map((b) => ({
     startIso: new Date(b.start).toISOString(),
     endIso: new Date(b.end).toISOString(),
@@ -2150,10 +2162,23 @@ export const candidateHire = defineCommand({
   target: (input) => ({ type: 'hr.candidate', id: input.candidateId }),
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', EMPLOYEE_COLUMNS),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_dependent', DEPENDENT_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', ['stage', 'agreed_wage', 'planned_start_on', 'hired_employee_id', 'hired_at', 'updated_at']),
     CANDIDATE_STAGE_TRANSITION_WRITE,
-    tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', ['status', 'employee_id', 'reviewed_at', 'reviewed_by', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', [
+      'status',
+      'employee_id',
+      'reviewed_at',
+      'reviewed_by',
+      'national_id_sealed',
+      'tax_code_sealed',
+      'insurance_number_sealed',
+      'bank_account_sealed',
+      'staging_subject_ref',
+      'updated_at',
+    ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
   ],
   handler: async (ctx, input): Promise<HrCandidateHireResult> => {
     const userId = userOf(ctx.actor);
@@ -2164,15 +2189,25 @@ export const candidateHire = defineCommand({
       throw new DomainError('HR_CANDIDATE_ALREADY_HIRED', 409, 'Ứng viên này đã được nhận việc rồi');
     }
 
-    const opening = existing.opening_id
-      ? await ctx.trx
-          .selectFrom('ludy_hr.job_opening')
-          .select(['id', 'department_id', 'title', 'contract_type', 'region', 'pay_function'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', existing.opening_id)
-          .forShare()
-          .executeTakeFirst()
-      : undefined;
+    const [tenantLocale, opening] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      existing.opening_id
+        ? ctx.trx
+            .selectFrom('ludy_hr.job_opening')
+            .select(['id', 'department_id', 'title', 'contract_type', 'region', 'pay_function'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', existing.opening_id)
+            .forShare()
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
+    ]);
+    const localizationPack: LocalizationPack =
+      tenantLocale?.localization_pack === 'global' ? 'global' : 'vn';
+    const globalPack = isGlobalPack(localizationPack);
 
     const syncOfferTerms = input.syncOfferTerms !== false;
     const syncPreboarding = input.syncPreboarding !== false;
@@ -2245,6 +2280,7 @@ export const candidateHire = defineCommand({
               effectiveFrom,
               offer.probation_months,
               input.probationRoleTier ?? 'college_or_above',
+              { isGlobalPack: globalPack },
             )
           : undefined;
     const offerProvidedProbation =
@@ -2254,7 +2290,7 @@ export const candidateHire = defineCommand({
     const probationRoleTier =
       input.probationRoleTier !== undefined
         ? input.probationRoleTier
-        : offerProvidedProbation
+        : offerProvidedProbation && !globalPack
           ? 'college_or_above'
           : undefined;
 
@@ -2274,12 +2310,14 @@ export const candidateHire = defineCommand({
         probationWage,
       },
       payFunction,
+      { isGlobalPack: globalPack },
     );
 
     let employeeId: string;
     let reusedExistingEmployee = false;
     let syncedPreboardingInviteId: string | null = null;
     let hasSyncedSealedPii = false;
+    let dependentsCreated = 0;
 
     if (preboardingInvite !== null) {
       const synced = await syncPreboardingEmployeeForHire(ctx, {
@@ -2291,10 +2329,12 @@ export const candidateHire = defineCommand({
         hasExplicitJobTitle: input.jobTitle !== undefined,
         candidateDisplayName: existing.display_name,
         candidatePhone: existing.phone,
+        effectiveFrom,
         userId,
       });
       employeeId = synced.employeeId;
       reusedExistingEmployee = synced.reusedExistingEmployee;
+      dependentsCreated = synced.dependentsCreated;
       syncedPreboardingInviteId = preboardingInvite.id;
       hasSyncedSealedPii = preboardingInvite.hasSealedPii;
     } else {
@@ -2369,6 +2409,7 @@ export const candidateHire = defineCommand({
       syncedPreboardingInviteId,
       hasSyncedSealedPii,
       reusedExistingEmployee,
+      ...(dependentsCreated > 0 ? { dependentsCreated } : {}),
     });
 
     return {
@@ -2435,13 +2476,17 @@ export const candidateErase = defineCommand({
       'email',
       'phone',
       'address',
+      'emergency_contact',
       'birth_date',
       'bank_code',
+      'bank_name',
+      'bank_routing_code',
       'national_id_sealed',
       'tax_code_sealed',
       'insurance_number_sealed',
       'bank_account_sealed',
       'dependents_json',
+      'staging_subject_ref',
       'updated_at',
     ]),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'subject_key', ['ref']),
@@ -2523,6 +2568,14 @@ export const candidateErase = defineCommand({
       .where('candidate_id', '=', existing.id)
       .where('status', '=', 'active')
       .execute();
+    const candidateStagingRefs = await ctx.trx
+      .selectFrom('ludy_hr.preboarding_invite')
+      .select('staging_subject_ref')
+      .where('org_id', '=', ctx.orgId)
+      .where('candidate_id', '=', existing.id)
+      .where('employee_id', 'is', null)
+      .where('staging_subject_ref', 'is not', null)
+      .execute();
     const erasedPreboards = await ctx.trx
       .updateTable('ludy_hr.preboarding_invite')
       .set({
@@ -2531,13 +2584,17 @@ export const candidateErase = defineCommand({
         email: null,
         phone: null,
         address: null,
+        emergency_contact: null,
         birth_date: null,
         bank_code: null,
+        bank_name: null,
+        bank_routing_code: null,
         national_id_sealed: null,
         tax_code_sealed: null,
         insurance_number_sealed: null,
         bank_account_sealed: null,
         dependents_json: null,
+        staging_subject_ref: null,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -2545,8 +2602,15 @@ export const candidateErase = defineCommand({
       .where('employee_id', 'is', null)
       .returning('id')
       .execute();
-    if (erasedPreboards.length > 0) {
-      const preboardRefs = erasedPreboards.map((r) => `employee:${r.id}`);
+    if (erasedPreboards.length > 0 || candidateStagingRefs.length > 0) {
+      const preboardRefs = [
+        ...new Set([
+          ...erasedPreboards.map((r) => `employee:${r.id}`),
+          ...candidateStagingRefs
+            .map((r) => r.staging_subject_ref)
+            .filter((ref): ref is string => ref !== null),
+        ]),
+      ];
       await sql`SELECT ludy_kernel.subject_key_shred(${preboardRefs}::text[]) AS n`.execute(ctx.trx);
     }
     await ctx.trx

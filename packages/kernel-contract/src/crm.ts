@@ -2,7 +2,15 @@
 // books with a member on a public page (C3, #1318). The slot rules they carry feed freeSlots() in calendar.ts.
 import { z } from 'zod';
 import { isTimeZone } from './calendar.ts';
+import { zPublicUtmInputShape } from './crm-attribution.ts';
+import { zPublicVerifiedTestimonial } from './crm-feedback.ts';
+import {
+  GROUP_SESSION_MAX_ATTENDEES_MAX,
+  GROUP_SESSION_MAX_ATTENDEES_MIN,
+  zPublicGroupSession,
+} from './crm-group-sessions.ts';
 import { DEAL_STAGE_KINDS } from './crm-deals.ts';
+import { zPublicPaymentCollectionView } from './payment-collection.ts';
 import { zId } from './schemas.ts';
 
 const noNul = (value: string): boolean => !value.includes('\u0000');
@@ -18,6 +26,25 @@ export const EVENT_TYPE_ASSIGNMENTS = ['single', 'round_robin', 'collective'] as
 export type EventTypeAssignment = (typeof EVENT_TYPE_ASSIGNMENTS)[number];
 export const EVENT_TYPE_CO_HOSTS_MAX = 9;
 export const EVENT_TYPE_DUE_BACK_DAYS_MAX = 365;
+
+// Opt-in VND booking deposit constants (#12388, Wave F2).
+export const BOOKING_DEPOSIT_PAYMENT_CODE_PREFIX = 'LDYDL' as const;
+export const BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN = /^LDYDL[A-Z0-9]{8}$/;
+export const BOOKING_DEPOSIT_STATUSES = ['none', 'pending', 'proposed', 'paid', 'expired', 'late_received', 'refund_marked'] as const;
+export type BookingDepositStatus = (typeof BOOKING_DEPOSIT_STATUSES)[number];
+export const BOOKING_DEPOSIT_MATCH_SOURCES = ['bank_feed', 'payment_collection'] as const;
+export type BookingDepositMatchSource = (typeof BOOKING_DEPOSIT_MATCH_SOURCES)[number];
+export const BOOKING_DEPOSIT_PAID_SOURCES = ['bank_feed', 'payment_collection', 'manual'] as const;
+export type BookingDepositPaidSource = (typeof BOOKING_DEPOSIT_PAID_SOURCES)[number];
+export const BOOKING_DEPOSIT_HOLD_MIN = 10;
+export const BOOKING_DEPOSIT_HOLD_MAX = 1440;
+export const BOOKING_DEPOSIT_HOLD_DEFAULT = 30;
+export const BOOKING_DEPOSIT_REMINDER_AI_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'refused'] as const;
+export type BookingDepositReminderAiState = (typeof BOOKING_DEPOSIT_REMINDER_AI_STATES)[number];
+const zBookingDepositVndInt = z
+  .string()
+  .trim()
+  .regex(/^[1-9]\d{0,15}$/, 'positive integer VND amount');
 
 export const EVENT_TYPE_SLUG_MAX = 60;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -36,7 +63,7 @@ export function slugOf(title: string): string {
     .replace(/-+$/g, '');
 }
 
-export const zEventTypeInput = z.strictObject({
+const zEventTypeBase = z.strictObject({
   slug: z.string().trim().max(EVENT_TYPE_SLUG_MAX).regex(SLUG, 'lower-case letters, digits and single hyphens'),
   title: z.string().trim().min(1).max(120),
   description: z.string().trim().max(1000).nullable(),
@@ -53,10 +80,45 @@ export const zEventTypeInput = z.strictObject({
   coHostUserIds: z.array(zId).max(EVENT_TYPE_CO_HOSTS_MAX).default([]),
   // Optional positive return cadence in days (#8179): overrides the customer's personal previous gap (and works after a single attended booking).
   dueBackDays: z.number().int().min(1).max(EVENT_TYPE_DUE_BACK_DAYS_MAX).nullable().default(null),
+  // Opt-in VND deposit hold settings (#12388, Wave F2): defaults off so one-click zero-setup event types stay unchanged.
+  depositRequired: z.boolean().optional(),
+  depositAmount: zBookingDepositVndInt.nullable().optional(),
+  depositCurrency: z.literal('VND').optional(),
+  depositHoldMinutes: z.number().int().min(BOOKING_DEPOSIT_HOLD_MIN).max(BOOKING_DEPOSIT_HOLD_MAX).optional(),
+  // Opt-in group class / workshop capacity & waitlist settings (#12628, Wave H2): defaults to 1-on-1 (maxAttendees = 1, waitlistEnabled = false).
+  maxAttendees: z.number().int().min(GROUP_SESSION_MAX_ATTENDEES_MIN).max(GROUP_SESSION_MAX_ATTENDEES_MAX).optional(),
+  waitlistEnabled: z.boolean().optional(),
 });
+
+function validateEventTypeDeposit(
+  val: z.infer<typeof zEventTypeBase>,
+  ctx: z.RefinementCtx,
+): void {
+  const required = val.depositRequired === true;
+  if (required) {
+    if (!val.depositAmount) {
+      ctx.addIssue({ code: 'custom', path: ['depositAmount'], message: 'depositAmount is required when depositRequired is true' });
+    }
+    if (val.depositCurrency !== undefined && val.depositCurrency !== 'VND') {
+      ctx.addIssue({ code: 'custom', path: ['depositCurrency'], message: 'depositCurrency must be VND' });
+    }
+  } else if (val.depositAmount !== undefined && val.depositAmount !== null) {
+    ctx.addIssue({ code: 'custom', path: ['depositAmount'], message: 'depositAmount must be omitted when depositRequired is false' });
+  }
+  const maxAttendees = val.maxAttendees ?? 1;
+  if (val.waitlistEnabled === true && maxAttendees <= 1) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['waitlistEnabled'],
+      message: 'waitlistEnabled requires maxAttendees > 1',
+    });
+  }
+}
+
+export const zEventTypeInput = zEventTypeBase.superRefine(validateEventTypeDeposit);
 export type EventTypeInput = z.infer<typeof zEventTypeInput>;
 
-export const zEventType = zEventTypeInput.extend({
+export const zEventType = zEventTypeBase.extend({
   id: zId,
   active: z.boolean(),
   createdAt: z.string(),
@@ -64,7 +126,7 @@ export const zEventType = zEventTypeInput.extend({
 });
 export type EventType = z.infer<typeof zEventType>;
 
-export const zEventTypeUpdate = zEventTypeInput.extend({ eventTypeId: zId });
+export const zEventTypeUpdate = zEventTypeBase.extend({ eventTypeId: zId }).superRefine(validateEventTypeDeposit);
 export const zEventTypeSetActive = z.strictObject({ eventTypeId: zId, active: z.boolean() });
 
 // One-click booking defaults for a one-person shop (#8207): 30 minutes, 2 hours notice, 30-day horizon,
@@ -190,8 +252,18 @@ export const zBookingPage = z.strictObject({
     description: z.string().nullable(),
     durationMin: z.number().int(),
     locationKind: z.enum(EVENT_TYPE_LOCATION_KINDS),
+    depositRequired: z.boolean().optional(),
+    depositAmount: z.string().nullable().optional(),
+    depositCurrency: z.string().nullable().optional(),
+    depositHoldMinutes: z.number().int().optional(),
+    maxAttendees: z.number().int().min(GROUP_SESSION_MAX_ATTENDEES_MIN).max(GROUP_SESSION_MAX_ATTENDEES_MAX).optional(),
+    waitlistEnabled: z.boolean().optional(),
   }),
   slots: z.array(z.strictObject({ start: z.string(), end: z.string() })),
+  // Upcoming scheduled group sessions with remaining seat counts only (zero attendee PII, #12628, Wave H2).
+  sessions: z.array(zPublicGroupSession).optional(),
+  // Verified owner-approved 4-5 star testimonials with explicit public consent (#12508, Wave G4).
+  testimonials: z.array(zPublicVerifiedTestimonial).optional(),
 });
 export type BookingPage = z.infer<typeof zBookingPage>;
 
@@ -214,6 +286,8 @@ export const zBookingRequest = z
     // Explicit PDPL consent for Zalo ZNS booking reminders (#6829): only recorded when both are set and phone is provided.
     znsConsent: z.boolean().optional(),
     znsConsentVersion: z.string().trim().min(1).max(64).optional(),
+    // Optional UTM & referrer attribution captured automatically on public booking links (#12390).
+    ...zPublicUtmInputShape,
   })
   .refine((r) => !(r.dealId !== undefined && r.dealToken !== undefined), 'dealId and dealToken are mutually exclusive');
 export type BookingRequest = z.infer<typeof zBookingRequest>;
@@ -296,19 +370,47 @@ export const zBookingZnsConfigView = z.strictObject({
 });
 export type BookingZnsConfigView = z.infer<typeof zBookingZnsConfigView>;
 
-export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled', 'no_show'] as const;
+export const BOOKING_STATUSES = ['pending', 'awaiting_deposit', 'confirmed', 'refused', 'cancelled', 'no_show', 'deposit_expired'] as const;
 // The Google Meet of a booking (C7, #1375): none (the type makes none, or the host cannot), pending (being made: the booking's mails wait for it), ready (the
 // join link is known) or failed (Google gave none: the booking stands and the type's fixed link, if any, is used).
 export const BOOKING_MEETING_STATES = ['none', 'pending', 'ready', 'failed'] as const;
 export type BookingMeetingState = (typeof BOOKING_MEETING_STATES)[number];
 // The only kind of address a Meet link is (the database checks the same).
 export const MEET_URL = /^https:\/\/meet\.google\.com\/(lookup\/)?[a-z0-9-]{3,64}$/;
+
+export const zPublicBookingDepositVietQr = z.strictObject({
+  status: z.enum(['pending', 'paid']),
+  transferCode: z.string().regex(BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN),
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  currency: z.literal('VND'),
+  bankCode: z.string().min(1).max(32).nullable(),
+  accountNumber: z.string().min(1).max(40).nullable(),
+  qrData: z.string().min(1).max(1024).nullable(),
+  paidAt: z.string().nullable(),
+});
+export type PublicBookingDepositVietQr = z.infer<typeof zPublicBookingDepositVietQr>;
+
+export const zPublicBookingDeposit = z.strictObject({
+  status: z.enum(BOOKING_DEPOSIT_STATUSES),
+  amount: z.string().nullable(),
+  currency: z.string().nullable(),
+  paymentCode: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  paidAt: z.string().nullable(),
+  hasPartialCollection: z.boolean().optional(),
+  bankNote: z.string().nullable(),
+  paymentCollection: zPublicPaymentCollectionView.nullable(),
+  vietQr: zPublicBookingDepositVietQr.nullable(),
+});
+export type PublicBookingDeposit = z.infer<typeof zPublicBookingDeposit>;
+
 export const zBookingStatus = z.strictObject({
   status: z.enum(BOOKING_STATUSES),
   refusal: z.enum(['taken', 'unavailable']).nullable(),
   startsAt: z.string(),
   endsAt: z.string(),
   timeZone: z.string(),
+  deposit: zPublicBookingDeposit.nullable().optional(),
 });
 export type BookingStatus = z.infer<typeof zBookingStatus>;
 
@@ -331,6 +433,7 @@ export const zBookingManage = z.strictObject({
   usable: z.boolean(),
   requestId: z.string().nullable(),
   outcome: z.enum(BOOKING_MANAGE_OUTCOMES).nullable(),
+  deposit: zPublicBookingDeposit.nullable().optional(),
 });
 export type BookingManage = z.infer<typeof zBookingManage>;
 
@@ -392,8 +495,32 @@ export const zBookingItem = z.strictObject({
   dealSuggestions: z.array(zBookingDealSuggestion),
   // No-show timestamp (nullable, set when status is 'no_show'; undoable within 24 hours; #8185).
   noShowAt: z.string().nullable(),
+  // Attended check-in timestamp and linked redeemed service pack (#12506, Wave G2).
+  attendedAt: z.string().nullable().optional(),
+  redeemedPackId: z.string().nullable().optional(),
+  redeemedLedgerEntryId: z.string().nullable().optional(),
   // Timestamp of the single rebook invite email queued for a no-show or cancelled booking (#8185), or null.
   rebookInvitedAt: z.string().nullable(),
+  // Booking deposit hold summary (#12388, Wave F2): null/omitted for bookings without a deposit.
+  deposit: z
+    .strictObject({
+      status: z.enum(BOOKING_DEPOSIT_STATUSES),
+      amount: z.string().nullable(),
+      currency: z.string().nullable(),
+      paymentCode: z.string().nullable(),
+      expiresAt: z.string().nullable(),
+      expiredAt: z.string().nullable(),
+      proposedAt: z.string().nullable(),
+      proposedSource: z.enum(BOOKING_DEPOSIT_PAID_SOURCES).nullable(),
+      proposedAmount: z.string().nullable(),
+      paidAt: z.string().nullable(),
+      paidSource: z.enum(BOOKING_DEPOSIT_PAID_SOURCES).nullable(),
+      paidAmount: z.string().nullable(),
+      refundMarkedAt: z.string().nullable().optional(),
+      remindedAt: z.string().nullable(),
+    })
+    .nullable()
+    .optional(),
 });
 export type BookingItem = z.infer<typeof zBookingItem>;
 export const zBookingCreate = z.strictObject({
@@ -412,12 +539,216 @@ export const zBookingMarkNoShow = z.strictObject({
   noShow: z.boolean().default(true),
 });
 export type BookingMarkNoShowInput = z.infer<typeof zBookingMarkNoShow>;
+// Mark a confirmed booking attended (atomically redeeming 1 credit from an eligible active service pack if available or specified), or undo (#12506, Wave G2).
+export const zBookingMarkAttended = z.strictObject({
+  bookingId: zId,
+  attended: z.boolean().default(true),
+  packId: zId.optional(),
+});
+export type BookingMarkAttendedInput = z.infer<typeof zBookingMarkAttended>;
+export const zBookingMarkAttendedResult = z.strictObject({
+  bookingId: z.string(),
+  attended: z.boolean(),
+  attendedAt: z.string().nullable(),
+  redeemedPackId: z.string().nullable(),
+  redeemedLedgerEntryId: z.string().nullable(),
+  undoneLedgerEntryId: z.string().nullable(),
+  remainingSessions: z.number().int().min(0).nullable(),
+  creditRestoreSkipped: z.boolean().optional(),
+});
+export type BookingMarkAttendedResult = z.infer<typeof zBookingMarkAttendedResult>;
 // Queue ONE rebook invite email for a no-show or cancelled booking (#8185).
 export const zBookingRebookInvite = z.strictObject({
   bookingId: zId,
   note: z.string().trim().max(500).refine(noNul, 'no NUL character').nullable().optional(),
 });
 export type BookingRebookInviteInput = z.infer<typeof zBookingRebookInvite>;
+
+export const BOOKING_DEPOSIT_REVIEW_REASONS = [
+  'partial_collection',
+  'paid_collection',
+  'wrong_amount',
+  'duplicate_transfer',
+  'ambiguous_transfer',
+  'manual_settlement_candidate',
+] as const;
+export type BookingDepositReviewReason = (typeof BOOKING_DEPOSIT_REVIEW_REASONS)[number];
+
+export const zBookingDepositReviewCredit = z.strictObject({
+  source: z.enum(BOOKING_DEPOSIT_MATCH_SOURCES),
+  refId: zId,
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  reason: z.enum(BOOKING_DEPOSIT_REVIEW_REASONS),
+});
+export type BookingDepositReviewCredit = z.infer<typeof zBookingDepositReviewCredit>;
+
+// Booking deposit management, VietQR info, deterministic match sync, and Dy reminder schemas (#12388, Wave F2).
+export const zBookingDepositInfoQuery = z.strictObject({
+  bookingId: zId,
+});
+export const zBookingDepositInfo = z.strictObject({
+  bookingId: z.string(),
+  bookingStatus: z.enum(BOOKING_STATUSES),
+  depositStatus: z.enum(BOOKING_DEPOSIT_STATUSES),
+  amount: z.string().nullable(),
+  currency: z.string().nullable(),
+  paymentCode: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  expiredAt: z.string().nullable(),
+  proposedAt: z.string().nullable(),
+  proposedSource: z.enum(BOOKING_DEPOSIT_PAID_SOURCES).nullable(),
+  proposedRefId: z.string().nullable(),
+  proposedAmount: z.string().nullable(),
+  paidAt: z.string().nullable(),
+  paidSource: z.enum(BOOKING_DEPOSIT_PAID_SOURCES).nullable(),
+  paidAmount: z.string().nullable(),
+  refundMarkedAt: z.string().nullable().optional(),
+  remindedAt: z.string().nullable(),
+  bankNote: z.string().nullable(),
+  vietQr: zPublicBookingDepositVietQr.nullable(),
+  paymentCollection: zPublicPaymentCollectionView.nullable(),
+  hasPartialCollection: z.boolean().optional(),
+  reviewCredit: zBookingDepositReviewCredit.nullable().optional(),
+  reviewCredits: z.array(zBookingDepositReviewCredit).optional(),
+  refundCredits: z.array(zBookingDepositReviewCredit).nullable().optional(),
+});
+export type BookingDepositInfo = z.infer<typeof zBookingDepositInfo>;
+
+export const zBookingDepositConfirm = z.strictObject({
+  bookingId: zId,
+  mode: z.enum(['confirm_proposal', 'manual']).default('confirm_proposal'),
+});
+export type BookingDepositConfirmInput = z.infer<typeof zBookingDepositConfirm>;
+
+export const zBookingDepositDismiss = z.strictObject({
+  bookingId: zId,
+});
+export type BookingDepositDismissInput = z.infer<typeof zBookingDepositDismiss>;
+
+export const zBookingDepositResolveLate = z.strictObject({
+  bookingId: zId,
+  action: z.enum(['rebook', 'mark_refund']),
+  mode: z.enum(['matched', 'manual']).default('matched'),
+});
+export type BookingDepositResolveLateInput = z.infer<typeof zBookingDepositResolveLate>;
+
+export const zBookingDepositCancelForRefund = z.strictObject({
+  bookingId: zId,
+});
+export type BookingDepositCancelForRefundInput = z.infer<typeof zBookingDepositCancelForRefund>;
+
+export const zBookingDepositSyncMatches = z.strictObject({
+  bookingId: zId.optional(),
+  referenceId: z.string().trim().min(1).max(128).optional(),
+});
+export type BookingDepositSyncMatchesInput = z.infer<typeof zBookingDepositSyncMatches>;
+
+export const zBookingDepositSyncMatchesResult = z.strictObject({
+  checked: z.number().int().min(0),
+  proposed: z.number().int().min(0),
+  proposedBookingIds: z.array(zId),
+  lateReceived: z.number().int().min(0).optional(),
+  lateReceivedBookingIds: z.array(zId).optional(),
+  needsReviewBookingIds: z.array(zId).optional(),
+  truncated: z.boolean().optional(),
+});
+export type BookingDepositSyncMatchesResult = z.infer<typeof zBookingDepositSyncMatchesResult>;
+
+export const zBookingDepositRemind = z.strictObject({
+  bookingId: zId,
+  note: z.string().trim().max(500).refine(noNul, 'no NUL character').nullable().optional(),
+});
+export type BookingDepositRemindInput = z.infer<typeof zBookingDepositRemind>;
+
+export const zBookingDepositRemindResult = z.strictObject({
+  bookingId: z.string(),
+  mailId: z.string(),
+  remindedAt: z.string(),
+});
+export type BookingDepositRemindResult = z.infer<typeof zBookingDepositRemindResult>;
+
+export const zBookingDepositReminderDraftInput = z.strictObject({
+  bookingId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type BookingDepositReminderDraftInput = z.infer<typeof zBookingDepositReminderDraftInput>;
+
+export const zBookingDepositReminderDraft = z.strictObject({
+  ai: z.enum(BOOKING_DEPOSIT_REMINDER_AI_STATES),
+  tainted: z.boolean(),
+  message: z.string(),
+  bookingTitle: z.string(),
+  depositAmount: z.string(),
+  depositCurrency: z.literal('VND'),
+  paymentCode: z.string(),
+  expiresAt: z.string(),
+});
+export type BookingDepositReminderDraft = z.infer<typeof zBookingDepositReminderDraft>;
+
+// Cross-module deterministic Finance query contracts for Booking Deposit VietQR & bank-feed matching (#12388).
+export const zFinanceBookingDepositMatchCandidate = z.strictObject({
+  bookingId: zId,
+  legalEntityId: zId,
+  paymentCode: z.string().regex(BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN),
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  currency: z.literal('VND'),
+  createdOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD'),
+});
+export type FinanceBookingDepositMatchCandidate = z.infer<typeof zFinanceBookingDepositMatchCandidate>;
+
+export const zFinanceBookingDepositMatchQuery = z.strictObject({
+  bookings: z.array(zFinanceBookingDepositMatchCandidate).max(200),
+});
+export type FinanceBookingDepositMatchQuery = z.infer<typeof zFinanceBookingDepositMatchQuery>;
+
+export const zFinanceBookingDepositMatchItem = z.strictObject({
+  bookingId: zId,
+  source: z.enum(BOOKING_DEPOSIT_MATCH_SOURCES),
+  refId: zId,
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  matchedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD'),
+  pairedBankLineId: zId.optional(),
+});
+export type FinanceBookingDepositMatchItem = z.infer<typeof zFinanceBookingDepositMatchItem>;
+
+export const zFinanceBookingDepositReviewEntry = z.strictObject({
+  bookingId: zId,
+  source: z.enum(BOOKING_DEPOSIT_MATCH_SOURCES),
+  refId: zId,
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  reason: z.enum(BOOKING_DEPOSIT_REVIEW_REASONS),
+  pairedBankLineId: zId.optional(),
+  pairedBankLineIds: z.array(zId).optional(),
+});
+export type FinanceBookingDepositReviewEntry = z.infer<typeof zFinanceBookingDepositReviewEntry>;
+
+export const zFinanceBookingDepositMatchResult = z.strictObject({
+  matches: z.array(zFinanceBookingDepositMatchItem),
+  collectedBookingIds: z.array(zId).optional(),
+  needsReviewBookingIds: z.array(zId).optional(),
+  reviewEntries: z.array(zFinanceBookingDepositReviewEntry).optional(),
+  truncated: z.boolean().optional(),
+});
+export type FinanceBookingDepositMatchResult = z.infer<typeof zFinanceBookingDepositMatchResult>;
+
+export const zFinanceBookingDepositVietQrInfoQuery = z.strictObject({
+  bookingId: zId,
+  legalEntityId: zId,
+  paymentCode: z.string().regex(BOOKING_DEPOSIT_PAYMENT_CODE_PATTERN).nullable(),
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,4})?$/),
+  currency: z.literal('VND'),
+  depositStatus: z.enum(BOOKING_DEPOSIT_STATUSES),
+  canShowPay: z.boolean(),
+  dismissedCollectionRefId: zId.nullable().optional(),
+});
+export type FinanceBookingDepositVietQrInfoQuery = z.infer<typeof zFinanceBookingDepositVietQrInfoQuery>;
+
+export const zFinanceBookingDepositVietQrInfoResult = z.strictObject({
+  bankCandidates: z.array(z.strictObject({ bankCode: z.string(), accountNumber: z.string() })).max(10),
+  paymentCollection: zPublicPaymentCollectionView.nullable(),
+  hasPartialCollection: z.boolean(),
+});
+export type FinanceBookingDepositVietQrInfoResult = z.infer<typeof zFinanceBookingDepositVietQrInfoResult>;
 // Link a booking to a deal, or take the link off (#3103). A booking has at most one deal; linking it to another deal moves the link. Both answer the booking and its deal now.
 export const zBookingDealLink = z.strictObject({ bookingId: zId, dealId: zId });
 export const zBookingDealUnlink = z.strictObject({ bookingId: zId });
@@ -455,10 +786,34 @@ export const zBookingSuggestion = z.object({
 });
 export type BookingSuggestion = z.infer<typeof zBookingSuggestion>;
 
-// GHN shipping and shipment tracking from a sales order (#6823, #8176, owner decisions 2026-12-06 and 2026-12-12):
-// - Shop's own GHN API token is sealed in ludy_kernel.credential via kernel.channel.connect (provider = 'shipping_ghn').
+// Multi-carrier shipping and shipment tracking from a sales order (#6823, #8176, #12305, Wave E3):
+// - Shop's own carrier API tokens are sealed in ludy_kernel.credential via kernel.channel.connect
+//   (providers: 'shipping_ghn', 'shipping_ghtk', 'shipping_viettel_post').
 // - Money amounts (quoted/actual fee, COD amount/collected) are decimal strings (VND). COD accounting posting stays out of scope (accountant #61).
-export const zShippingCarrier = z.enum(['ghn']);
+export const SHIPPING_CARRIER_IDS = ['ghn', 'ghtk', 'viettel_post'] as const;
+export const zShippingCarrier = z.enum(SHIPPING_CARRIER_IDS);
+export type ShippingCarrierId = z.infer<typeof zShippingCarrier>;
+export const SHIPPING_CARRIER_TEST_STATUSES = ['ok', 'auth_error', 'rate_limited', 'unreachable', 'failed'] as const;
+export const zShippingCarrierTestStatus = z.enum(SHIPPING_CARRIER_TEST_STATUSES);
+export type ShippingCarrierTestStatus = z.infer<typeof zShippingCarrierTestStatus>;
+
+export function shippingCarrierLabel(carrier: string): string {
+  switch (carrier) {
+    case 'ghn':
+      return 'GHN';
+    case 'ghtk':
+      return 'GHTK';
+    case 'viettel_post':
+      return 'Viettel Post';
+    default:
+      return carrier.toUpperCase();
+  }
+}
+
+export function shippingCarrierProvider(carrier: ShippingCarrierId): string {
+  return `shipping_${carrier}`;
+}
+
 export const SHIPMENT_TRACKING_STATUSES = [
   'picking',
   'in_transit',
@@ -504,6 +859,7 @@ export const zGhnConfigSet = z.strictObject({
   fromDistrictId: z.number().int().positive().nullable().optional(),
   fromWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').nullable().optional(),
   defaultServiceTypeId: z.number().int().positive().optional(),
+  credentialRotated: z.boolean().optional(),
 });
 export type GhnConfigSetInput = z.infer<typeof zGhnConfigSet>;
 
@@ -536,18 +892,168 @@ export const zGhnConfigView = z.strictObject({
 });
 export type GhnConfigView = z.infer<typeof zGhnConfigView>;
 
-export const zOrderShipmentQuoteRequest = z.strictObject({
+export const zShippingCarrierConfigSet = z
+  .strictObject({
+    carrier: zShippingCarrier,
+    channelConnectionId: zId,
+    shopId: z.string().trim().min(1).max(64).refine(noNul, 'no NUL character'),
+    enabled: z.boolean(),
+    fromName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    fromPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+    fromAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character').nullable().optional(),
+    fromProvince: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    fromDistrict: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    fromProvinceId: z.number().int().positive().nullable().optional(),
+    fromDistrictId: z.number().int().positive().nullable().optional(),
+    fromWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+    defaultServiceTypeId: z.number().int().positive().optional(),
+    credentialRotated: z.boolean().optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.carrier === 'ghn' && !/^[0-9]{1,32}$/.test(val.shopId)) {
+      ctx.addIssue({ code: 'custom', path: ['shopId'], message: 'ShopId GHN phải là chữ số' });
+    }
+  });
+export type ShippingCarrierConfigSetInput = z.infer<typeof zShippingCarrierConfigSet>;
+
+export const zShippingCarrierConfigConnect = z
+  .strictObject({
+    carrier: zShippingCarrier,
+    apiToken: z.string().trim().min(8).max(1024).refine(noNul, 'no NUL character').optional(),
+    shopId: z.string().trim().min(1).max(64).refine(noNul, 'no NUL character'),
+    enabled: z.boolean(),
+    fromName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    fromPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+    fromAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character').nullable().optional(),
+    fromProvince: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    fromDistrict: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    fromProvinceId: z.number().int().positive().nullable().optional(),
+    fromDistrictId: z.number().int().positive().nullable().optional(),
+    fromWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').nullable().optional(),
+    defaultServiceTypeId: z.number().int().positive().optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.carrier === 'ghn' && !/^[0-9]{1,32}$/.test(val.shopId)) {
+      ctx.addIssue({ code: 'custom', path: ['shopId'], message: 'ShopId GHN phải là chữ số' });
+    }
+  });
+export type ShippingCarrierConfigConnectInput = z.infer<typeof zShippingCarrierConfigConnect>;
+
+export const zShippingCarrierConfigView = z.strictObject({
+  configured: z.boolean(),
+  enabled: z.boolean(),
+  carrier: zShippingCarrier,
+  channelConnectionId: z.string().nullable(),
+  shopId: z.string().nullable(),
+  fromName: z.string().nullable(),
+  fromPhone: z.string().nullable(),
+  fromAddress: z.string().nullable(),
+  fromProvince: z.string().nullable(),
+  fromDistrict: z.string().nullable(),
+  fromProvinceId: z.number().int().nullable(),
+  fromDistrictId: z.number().int().nullable(),
+  fromWardCode: z.string().nullable(),
+  defaultServiceTypeId: z.number().int(),
+  lastTestStatus: zShippingCarrierTestStatus.nullable(),
+  lastTestedAt: z.string().nullable(),
+  lastErrorCode: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+});
+export type ShippingCarrierConfigView = z.infer<typeof zShippingCarrierConfigView>;
+
+export const zShippingCarrierDisable = z.strictObject({
+  carrier: zShippingCarrier,
+});
+export type ShippingCarrierDisableInput = z.infer<typeof zShippingCarrierDisable>;
+
+export const zShippingCarrierTestRequest = z.strictObject({
+  carrier: zShippingCarrier,
+});
+export type ShippingCarrierTestRequestInput = z.infer<typeof zShippingCarrierTestRequest>;
+
+export const zOrderShipmentQuoteRequest = z
+  .strictObject({
+    orderId: zId,
+    carrier: zShippingCarrier.optional(),
+    weightGrams: z.number().int().min(1).max(50_000),
+    serviceTypeId: z.number().int().positive().optional(),
+    codAmountVnd: zNonNegativeMoneyText.optional(),
+    recipientName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
+    recipientPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character'),
+    recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character'),
+    toDistrictId: z.number().int().positive().optional(),
+    toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').optional(),
+    toProvince: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    toDistrict: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+    toProvinceId: z.number().int().positive().nullable().optional(),
+  })
+  .superRefine((val, ctx) => {
+    const carrier = val.carrier ?? 'ghn';
+    if (carrier === 'ghn') {
+      if (val.toDistrictId === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['toDistrictId'], message: 'Cần mã quận/huyện nhận hàng cho GHN' });
+      }
+      if (!val.toWardCode) {
+        ctx.addIssue({ code: 'custom', path: ['toWardCode'], message: 'Cần mã phường/xã nhận hàng cho GHN' });
+      }
+    } else if (carrier === 'ghtk') {
+      if (!val.toProvince) {
+        ctx.addIssue({ code: 'custom', path: ['toProvince'], message: 'Cần tỉnh/thành nhận hàng cho GHTK' });
+      }
+      if (!val.toDistrict) {
+        ctx.addIssue({ code: 'custom', path: ['toDistrict'], message: 'Cần quận/huyện nhận hàng cho GHTK' });
+      }
+    } else if (carrier === 'viettel_post') {
+      if (!val.toProvinceId && !val.toProvince) {
+        ctx.addIssue({ code: 'custom', path: ['toProvince'], message: 'Cần tỉnh/thành hoặc mã tỉnh nhận hàng cho Viettel Post' });
+      }
+      if (!val.toDistrict) {
+        ctx.addIssue({ code: 'custom', path: ['toDistrict'], message: 'Cần quận/huyện nhận hàng cho Viettel Post' });
+      }
+      if (val.toDistrictId !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['toDistrictId'],
+          message: 'toDistrictId chỉ áp dụng cho GHN; Viettel Post báo phí theo tỉnh/thành và dùng tên quận/huyện trong địa chỉ giao',
+        });
+      }
+    }
+  });
+export type OrderShipmentQuoteRequestInput = z.infer<typeof zOrderShipmentQuoteRequest>;
+
+export const zOrderShipmentCompareRequest = z.strictObject({
   orderId: zId,
+  carriers: z.array(zShippingCarrier).min(1).max(3).optional(),
   weightGrams: z.number().int().min(1).max(50_000),
   serviceTypeId: z.number().int().positive().optional(),
   codAmountVnd: zNonNegativeMoneyText.optional(),
   recipientName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
   recipientPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character'),
   recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character'),
-  toDistrictId: z.number().int().positive(),
-  toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character'),
+  toDistrictId: z.number().int().positive().optional(),
+  toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').optional(),
+  toProvince: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+  toDistrict: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+  toProvinceId: z.number().int().positive().nullable().optional(),
 });
-export type OrderShipmentQuoteRequestInput = z.infer<typeof zOrderShipmentQuoteRequest>;
+export type OrderShipmentCompareRequestInput = z.infer<typeof zOrderShipmentCompareRequest>;
+
+export const zOrderShipmentCompareResult = z.strictObject({
+  quotes: z.array(
+    z.strictObject({
+      carrier: zShippingCarrier,
+      shipmentId: z.string(),
+      status: z.literal('quoting'),
+    }),
+  ),
+  skipped: z.array(
+    z.strictObject({
+      carrier: zShippingCarrier,
+      reason: z.string(),
+    }),
+  ),
+});
+export type OrderShipmentCompareResult = z.infer<typeof zOrderShipmentCompareResult>;
 
 export const zOrderShipmentCreate = z.strictObject({
   orderId: zId,
@@ -560,8 +1066,44 @@ export const zOrderShipmentCreate = z.strictObject({
   recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character').optional(),
   toDistrictId: z.number().int().positive().optional(),
   toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').optional(),
+  toProvince: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+  toDistrict: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').nullable().optional(),
+  toProvinceId: z.number().int().positive().nullable().optional(),
 });
 export type OrderShipmentCreateInput = z.infer<typeof zOrderShipmentCreate>;
+
+export const zOrderShipmentCancel = z.strictObject({
+  orderId: zId,
+  shipmentId: zId,
+});
+export type OrderShipmentCancelInput = z.infer<typeof zOrderShipmentCancel>;
+
+export const zOrderShipmentCancelResult = z.strictObject({
+  shipmentId: z.string(),
+  status: z.enum(['cancelled', 'cancel_requested']),
+});
+export type OrderShipmentCancelResult = z.infer<typeof zOrderShipmentCancelResult>;
+
+export const zOrderShipmentRecommendation = z.strictObject({
+  recommendedCarrier: zShippingCarrier.nullable(),
+  recommendedShipmentId: z.string().nullable(),
+  recommendedFeeVnd: z.string().nullable(),
+  recommendedEta: z.string().nullable(),
+  cheapestCarrier: zShippingCarrier.nullable(),
+  cheapestFeeVnd: z.string().nullable(),
+  fastestCarrier: zShippingCarrier.nullable(),
+  fastestEta: z.string().nullable(),
+  savingsVnd: z.string(),
+  comparedCount: z.number().int().min(0),
+  failedCarriers: z.array(zShippingCarrier),
+  pendingCarriers: z.array(zShippingCarrier),
+  summaryVi: z.string(),
+  summaryEn: z.string(),
+  rationale: z.string().optional(),
+  aiUsed: z.boolean().optional(),
+  tainted: z.boolean().optional(),
+});
+export type OrderShipmentRecommendationView = z.infer<typeof zOrderShipmentRecommendation>;
 
 export const zOrderShipmentView = z.strictObject({
   id: z.string(),
@@ -581,6 +1123,9 @@ export const zOrderShipmentView = z.strictObject({
   recipientAddress: z.string().nullable(),
   toDistrictId: z.number().int(),
   toWardCode: z.string(),
+  toProvince: z.string().nullable(),
+  toDistrict: z.string().nullable(),
+  toProvinceId: z.number().int().nullable(),
   trackingCode: z.string().nullable(),
   carrierOrderId: z.string().nullable(),
   expectedDeliveryAt: z.string().nullable(),
@@ -590,6 +1135,7 @@ export const zOrderShipmentView = z.strictObject({
   settledAt: z.string().nullable(),
   piiRedactedAt: z.string().nullable(),
   lastPolledAt: z.string().nullable(),
+  cancelRequestedAt: z.string().nullable(),
 });
 export type OrderShipmentView = z.infer<typeof zOrderShipmentView>;
 

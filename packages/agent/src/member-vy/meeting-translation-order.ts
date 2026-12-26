@@ -10,6 +10,7 @@
 // What it cannot see: two short lines with no name, no question mark and a similar length that trade places. Nothing deterministic tells them apart; the answer to that is Plan B of #7155 (the
 // model echoes the start of each source line). Linear scans over the segments and their words; the text is a model's, so no pattern here runs more than linearly on it.
 import { KNOWN_WORDS, midSentenceCapitals, norm, wordsOf } from '../added-names.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 /** What the check reads of a checked segment. */
 export interface OrderAnswer {
@@ -27,7 +28,7 @@ const MERGED_MIN_LENGTH = 80;
 const MERGED_RATIO = 2.2;
 
 // A word with its case and marks folded (Hùng and HUNG are one name), so a translation that writes a name without its diacritics does not look like another name.
-const fold = (word: string): string => norm(word).normalize('NFD').replace(/\p{M}+/gu, '').replace(/đ/g, 'd');
+const fold = (word: string): string => safeNormalize(norm(word), 'NFD').replace(/\p{M}+/gu, '').replace(/đ/g, 'd');
 const nameSet = (text: string): Set<string> => {
   const out = new Set<string>();
   for (const word of midSentenceCapitals(text)) if (!KNOWN_WORDS.has(norm(word))) out.add(fold(word));
@@ -38,7 +39,7 @@ const wordSet = (text: string): Set<string> => new Set(wordsOf(text).map(fold));
 // How a text ends: a question, an exclamation or anything else, read past closing quotes and brackets (NFKC, so a full-width question mark counts).
 const CLOSER = /^[\p{Pe}\p{Pf}"'*_\s]$/u;
 function ending(text: string): '?' | '!' | '.' {
-  const plain = text.normalize('NFKC');
+  const plain = safeNormalize(text, 'NFKC');
   let at = plain.length - 1;
   while (at >= 0 && CLOSER.test(plain.charAt(at))) at -= 1;
   const last = plain.charAt(at);

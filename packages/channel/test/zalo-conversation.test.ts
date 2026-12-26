@@ -248,11 +248,14 @@ describe('ZaloConversations.reply', () => {
 describe('ZaloConversations.profile and history (CV5b, #2329; the answers shapes are [U] until the live check)', () => {
   const profile = (adapter: ZaloConversations) => adapter.profile({ externalAccountId: 'oa-1', secret: SECRET, contactId: 'u-100' });
 
-  it("reads a customer's display name with the user id in `data`, and takes no other field", async () => {
-    const { calls, fetchImpl } = zalo([{ body: { error: 0, message: 'Success', data: { display_name: '  Trần Thị Khách  ', user_id: 'u-100', phone: '0912345678', avatar: 'https://x/y.png' } } }]);
-    expect(await profile(new ZaloConversations(APP, fetchImpl))).toEqual({ kind: 'ok', displayName: 'Trần Thị Khách' });
+  it("reads a customer's display name and validated HTTPS avatar URL with the user id in `data`, ignoring phone and non-HTTPS URLs (#2329, #11991)", async () => {
+    const { calls, fetchImpl } = zalo([{ body: { error: 0, message: 'Success', data: { display_name: '  Trần Thị Khách  ', user_id: 'u-100', phone: '0912345678', avatar: 'https://s120-ava-talk.zadn.vn/y.png' } } }]);
+    expect(await profile(new ZaloConversations(APP, fetchImpl))).toEqual({ kind: 'ok', displayName: 'Trần Thị Khách', avatarUrl: 'https://s120-ava-talk.zadn.vn/y.png' });
     expect(calls[0]?.url).toBe(`https://openapi.zalo.me/v3.0/oa/user/detail?data=${encodeURIComponent('{"user_id":"u-100"}')}`);
     expect(calls[0]?.headers.get('access_token')).toBe('zalo-access-1');
+    // Falls back to avatars["120"] / avatars["240"] when top-level avatar is absent, and ignores non-HTTPS or credentialed URLs.
+    expect(await profile(new ZaloConversations(APP, zalo([{ body: { error: 0, data: { display_name: 'An', avatars: { 120: 'https://s120-ava-talk.zdn.vn/120.jpg', 240: 'https://s240-ava-talk.zdn.vn/240.jpg' } } } }]).fetchImpl))).toEqual({ kind: 'ok', displayName: 'An', avatarUrl: 'https://s120-ava-talk.zdn.vn/120.jpg' });
+    expect(await profile(new ZaloConversations(APP, zalo([{ body: { error: 0, data: { display_name: 'An', avatar: 'http://s120-ava-talk.zadn.vn/insecure.png' } } }]).fetchImpl))).toEqual({ kind: 'ok', displayName: 'An' });
     // No name is a definitive answer, not a failure.
     expect(await profile(new ZaloConversations(APP, zalo([{ body: { error: 0, data: { display_name: '' } } }]).fetchImpl))).toEqual({ kind: 'ok', displayName: null });
     expect(await profile(new ZaloConversations(APP, zalo([{ body: { error: 0, data: {} } }]).fetchImpl))).toEqual({ kind: 'ok', displayName: null });

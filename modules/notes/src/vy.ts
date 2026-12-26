@@ -52,6 +52,8 @@ import { lockNote, lockNotesEraseShared } from './locks.ts';
 import {
   assertAuthor,
   assertNotInTrash,
+  CLEAR_SOP_VERIFICATION,
+  CLEAR_SOP_VERIFICATION_CHANGED,
   clearsSopVerification,
   hasWholeOrgScope,
   loadForChange,
@@ -301,7 +303,7 @@ export const noteAcceptSummary = defineCommand({
       .set({
         body: nextBody,
         tainted: true,
-        ...(clearsVerification ? { verified_by: null, verified_at: null } : {}),
+        ...(clearsVerification ? CLEAR_SOP_VERIFICATION : {}),
         last_edited_by: userId,
         ...(input.runId !== undefined
           ? {
@@ -324,7 +326,7 @@ export const noteAcceptSummary = defineCommand({
       noteId: row.id,
       revision: row.revision,
       mode: input.mode,
-      changed: clearsVerification ? ['body', 'tainted', 'verifiedBy', 'verifiedAt'] : ['body', 'tainted'],
+      changed: clearsVerification ? ['body', 'tainted', ...CLEAR_SOP_VERIFICATION_CHANGED] : ['body', 'tainted'],
       ...(clearsVerification ? { needsReview: true } : {}),
       ...(input.runId !== undefined ? { vyRunId: input.runId } : {}),
     });

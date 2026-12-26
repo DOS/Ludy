@@ -23,6 +23,30 @@ export interface SignPdfInfo {
   subject?: string;
 }
 
+export type SignPdfImageInput =
+  | {
+      readonly kind: 'jpeg';
+      readonly width: number;
+      readonly height: number;
+      readonly colorSpace: 'DeviceGray' | 'DeviceRGB' | 'DeviceCMYK';
+      readonly data: Uint8Array;
+    }
+  | {
+      readonly kind: 'rgb';
+      readonly width: number;
+      readonly height: number;
+      readonly data: Uint8Array;
+    };
+
+export interface SignPdfWatermarkOptions {
+  readonly weight?: SignPdfFontWeight;
+  readonly size?: number;
+  readonly color?: SignPdfRgb;
+  readonly opacity?: number;
+  readonly angleDeg?: number;
+  readonly rows?: number;
+}
+
 function num(value: number): string {
   if (!Number.isFinite(value)) throw new Error('not a finite number');
   const text = value.toFixed(2);
@@ -44,10 +68,19 @@ export class SignPdfPage {
   readonly ops: string[] = [];
   private readonly fonts: SignPdfFontSet;
   private readonly use: (face: SignPdfFontFace, glyph: number, codePoint: number) => number;
+  private readonly useImage: (img: SignPdfImageInput) => number;
+  private readonly useAlpha: (opacity: number) => number;
 
-  constructor(fonts: SignPdfFontSet, use: (face: SignPdfFontFace, glyph: number, codePoint: number) => number) {
+  constructor(
+    fonts: SignPdfFontSet,
+    use: (face: SignPdfFontFace, glyph: number, codePoint: number) => number,
+    useImage: (img: SignPdfImageInput) => number,
+    useAlpha: (opacity: number) => number,
+  ) {
     this.fonts = fonts;
     this.use = use;
+    this.useImage = useImage;
+    this.useAlpha = useAlpha;
   }
 
   text(x: number, y: number, text: string, style: SignPdfTextStyle): void {
@@ -64,6 +97,62 @@ export class SignPdfPage {
       this.ops.push(`q ${at} rg BT /F${index} ${num(style.size)} Tf ${num(cursor)} ${num(y)} Td <${codes.join('')}> Tj ET Q`);
       cursor += (run.width * style.size) / 1000;
     }
+  }
+
+  image(x: number, y: number, width: number, height: number, image: SignPdfImageInput): void {
+    const index = this.useImage(image);
+    this.ops.push(`q ${num(width)} 0 0 ${num(height)} ${num(x)} ${num(y)} cm /Im${index} Do Q`);
+  }
+
+  watermarkedTextGrid(
+    box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+    text: string,
+    options: SignPdfWatermarkOptions = {},
+  ): void {
+    const weight = options.weight ?? 'bold';
+    const size = options.size ?? 11;
+    const color: SignPdfRgb = options.color ?? [0.72, 0.08, 0.12];
+    const opacity = Math.min(1, Math.max(0.08, options.opacity ?? 0.34));
+    const angleRad = ((options.angleDeg ?? 28) * Math.PI) / 180;
+    const rows = Math.max(1, Math.min(8, Math.round(options.rows ?? 4)));
+    const runs = this.fonts.shape(text, weight);
+    if (runs.length === 0) return;
+
+    const totalWidth = (runs.reduce((sum, run) => sum + run.width, 0) * size) / 1000;
+    const cos = Math.cos(angleRad);
+    const sin = Math.sin(angleRad);
+    const gsIndex = opacity < 1 ? this.useAlpha(opacity) : null;
+    const at = colour(color);
+
+    const drawRotatedAt = (cx: number, cy: number): void => {
+      let cursor = -totalWidth / 2;
+      for (const run of runs) {
+        const index = this.use(run.face, 0, 0);
+        const codes = run.glyphs.map((glyph, i) => {
+          this.use(run.face, glyph, run.codePoints[i] as number);
+          return hex4(glyph);
+        });
+        const tx = cx + cursor * cos;
+        const ty = cy + cursor * sin;
+        this.ops.push(
+          `q ${gsIndex ? `/GS${gsIndex} gs ` : ''}${at} rg BT /F${index} ${num(size)} Tf ${num(cos)} ${num(sin)} ${num(-sin)} ${num(cos)} ${num(tx)} ${num(ty)} Tm <${codes.join('')}> Tj ET Q`,
+        );
+        cursor += (run.width * size) / 1000;
+      }
+    };
+
+    // Clip diagonal watermark grid cleanly inside the target box.
+    this.ops.push(`q ${num(box.x)} ${num(box.y)} ${num(box.width)} ${num(box.height)} re W n`);
+    const stepY = box.height / (rows + 1);
+    const stepX = Math.max(totalWidth + 36, box.width * 0.72);
+    for (let r = 1; r <= rows; r += 1) {
+      const cy = box.y + stepY * r;
+      const offsetX = r % 2 === 0 ? stepX * 0.28 : 0;
+      for (let cx = box.x - stepX * 0.5 + offsetX; cx <= box.x + box.width + stepX * 0.5; cx += stepX) {
+        drawRotatedAt(cx, cy);
+      }
+    }
+    this.ops.push('Q');
   }
 
   line(x1: number, y1: number, x2: number, y2: number, options: { width?: number; color?: SignPdfRgb; dash?: readonly [number, number] } = {}): void {
@@ -94,6 +183,22 @@ export class SignPdfDocument {
   private readonly fonts: SignPdfFontSet;
   private readonly info: SignPdfInfo;
   private readonly used = new Map<SignPdfFontFace, UsedFont>();
+  private readonly images: Array<
+    | {
+        readonly kind: 'jpeg';
+        readonly width: number;
+        readonly height: number;
+        readonly colorSpace: 'DeviceGray' | 'DeviceRGB' | 'DeviceCMYK';
+        readonly data: Uint8Array;
+      }
+    | {
+        readonly kind: 'rgb_flate';
+        readonly width: number;
+        readonly height: number;
+        readonly compressed: Buffer;
+      }
+  > = [];
+  private readonly alphas = new Map<string, { readonly index: number; readonly opacity: number }>();
 
   constructor(fonts: SignPdfFontSet, info: SignPdfInfo = {}) {
     this.fonts = fonts;
@@ -101,15 +206,42 @@ export class SignPdfDocument {
   }
 
   addPage(): SignPdfPage {
-    const page = new SignPdfPage(this.fonts, (face, glyph, codePoint) => {
-      let entry = this.used.get(face);
-      if (!entry) {
-        entry = { face, index: this.used.size + 1, glyphs: new Map() };
-        this.used.set(face, entry);
-      }
-      if (glyph !== 0 && !entry.glyphs.has(glyph)) entry.glyphs.set(glyph, codePoint);
-      return entry.index;
-    });
+    const page = new SignPdfPage(
+      this.fonts,
+      (face, glyph, codePoint) => {
+        let entry = this.used.get(face);
+        if (!entry) {
+          entry = { face, index: this.used.size + 1, glyphs: new Map() };
+          this.used.set(face, entry);
+        }
+        if (glyph !== 0 && !entry.glyphs.has(glyph)) entry.glyphs.set(glyph, codePoint);
+        return entry.index;
+      },
+      (img) => {
+        if (img.kind === 'rgb') {
+          // Compress decoded RGB buffers immediately at fast level 1 so raw buffers are released right away.
+          const rawBuf = Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+          this.images.push({
+            kind: 'rgb_flate',
+            width: img.width,
+            height: img.height,
+            compressed: deflateSync(rawBuf, { level: 1 }),
+          });
+        } else {
+          this.images.push(img);
+        }
+        return this.images.length;
+      },
+      (opacity) => {
+        const key = num(opacity);
+        let entry = this.alphas.get(key);
+        if (!entry) {
+          entry = { index: this.alphas.size + 1, opacity };
+          this.alphas.set(key, entry);
+        }
+        return entry.index;
+      },
+    );
     this.pages.push(page);
     return page;
   }
@@ -123,15 +255,30 @@ export class SignPdfDocument {
       const prefix = dictionary ? `${dictionary} ` : '';
       return Buffer.concat([Buffer.from(`<< ${prefix}/Filter /FlateDecode /Length ${packed.length} >>\nstream\n`, 'latin1'), packed, Buffer.from('\nendstream', 'latin1')]);
     };
+    const rawStream = (dictionary: string, data: Buffer): Buffer =>
+      Buffer.concat([Buffer.from(`<< ${dictionary} /Length ${data.length} >>\nstream\n`, 'latin1'), data, Buffer.from('\nendstream', 'latin1')]);
 
     const fonts = [...this.used.values()].sort((a, b) => a.index - b.index);
+    const alphas = [...this.alphas.values()].sort((a, b) => a.index - b.index);
     const fontBase = 4;
-    const pageBase = fontBase + fonts.length * 5;
-    const resources = fonts.map((f, i) => `/F${f.index} ${fontBase + i * 5} 0 R`).join(' ');
+    const imageBase = fontBase + fonts.length * 5;
+    const gsBase = imageBase + this.images.length;
+    const pageBase = gsBase + alphas.length;
+
+    const fontResources = fonts.map((f, i) => `/F${f.index} ${fontBase + i * 5} 0 R`).join(' ');
+    const xObjectResources =
+      this.images.length > 0
+        ? ` /XObject << ${this.images.map((_, i) => `/Im${i + 1} ${imageBase + i} 0 R`).join(' ')} >>`
+        : '';
+    const extGStateResources =
+      alphas.length > 0
+        ? ` /ExtGState << ${alphas.map((a, i) => `/GS${a.index} ${gsBase + i} 0 R`).join(' ')} >>`
+        : '';
+    const resourcesDict = `<< /Font << ${fontResources} >>${xObjectResources}${extGStateResources} >>`;
 
     add(`<< /Type /Catalog /Pages 2 0 R /Lang (vi-VN) >>`);
     add(
-      `<< /Type /Pages /Count ${this.pages.length} /Kids [${this.pages.map((_, i) => `${pageBase + i * 2} 0 R`).join(' ')}] /Resources << /Font << ${resources} >> >> /MediaBox [0 0 ${SIGN_PDF_A4_WIDTH} ${SIGN_PDF_A4_HEIGHT}] >>`,
+      `<< /Type /Pages /Count ${this.pages.length} /Kids [${this.pages.map((_, i) => `${pageBase + i * 2} 0 R`).join(' ')}] /Resources ${resourcesDict} /MediaBox [0 0 ${SIGN_PDF_A4_WIDTH} ${SIGN_PDF_A4_HEIGHT}] >>`,
     );
     const info = [`/Producer ${textString('Ludy')}`];
     if (this.info.title) info.push(`/Title ${textString(cleanPdfText(this.info.title))}`);
@@ -154,10 +301,33 @@ export class SignPdfDocument {
       add(stream('', Buffer.from(toUnicode(glyphs), 'latin1')));
     }
 
+    for (const img of this.images) {
+      if (img.kind === 'jpeg') {
+        const rawBuf = Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+        add(
+          rawStream(
+            `/Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /${img.colorSpace} /BitsPerComponent 8 /Filter /DCTDecode`,
+            rawBuf,
+          ),
+        );
+      } else {
+        add(
+          rawStream(
+            `/Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode`,
+            img.compressed,
+          ),
+        );
+      }
+    }
+
+    for (const a of alphas) {
+      add(`<< /Type /ExtGState /ca ${num(a.opacity)} /CA ${num(a.opacity)} >>`);
+    }
+
     for (const [i, page] of this.pages.entries()) {
       const contents = pageBase + i * 2 + 1;
       add(
-        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${SIGN_PDF_A4_WIDTH} ${SIGN_PDF_A4_HEIGHT}] /Resources << /Font << ${resources} >> >> /Contents ${contents} 0 R >>`,
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${SIGN_PDF_A4_WIDTH} ${SIGN_PDF_A4_HEIGHT}] /Resources ${resourcesDict} /Contents ${contents} 0 R >>`,
       );
       add(stream('', Buffer.from(page.ops.join('\n'), 'latin1')));
     }

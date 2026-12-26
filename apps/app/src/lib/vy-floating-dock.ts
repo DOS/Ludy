@@ -198,6 +198,15 @@ export function writeVyDockMinimized(minimized: boolean): void {
   }
 }
 
+export function resetVyDockMinimized(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(VY_DOCK_MINIMIZED_STORAGE_KEY);
+  } catch {
+    // Ignore storage quota or private browsing errors.
+  }
+}
+
 let suppressionCount = 0;
 const suppressionListeners = new Set<() => void>();
 

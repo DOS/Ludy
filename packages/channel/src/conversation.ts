@@ -43,6 +43,9 @@ export interface InboundConversationEvent {
   hidden?: boolean | undefined;
   // A hide or unhide notice that carried no comment text: updates an existing comment when found, and never creates a blank one when not.
   hiddenOnly?: boolean | undefined;
+  // Explicit comment moderation verb (`hide` or `unhide`) from the platform, even when the webhook echoes the comment text:
+  // never re-triggers inbound comment automation (anti-sniping auto-hide or keyword comment-to-DM).
+  moderation?: boolean | undefined;
   // A reply fetched from a deferred thread outside the main poll pages: attaches only when the thread still exists in storage,
   // so a thread erased since the poll deferred it is never recreated by a co-commenter's reply.
   existingOnly?: boolean | undefined;
@@ -147,15 +150,20 @@ export type ConversationHideResult =
   | { kind: 'rejected'; error: ConversationErrorKind; code?: string; retryAt?: Date }
   | { kind: 'unknown'; code?: string };
 
-// The name a platform gives a customer (CV5b, #2329). Read once per customer, never again once it is known or the platform has none.
+// The name and optional avatar a platform gives a customer (CV5b #2329, #11991). Read once per customer, never again once known or definitively absent.
 export interface ConversationProfileInput {
   externalAccountId: string;
   secret: string;
   contactId: string;
+  // Maximum raw avatar bytes accepted when an adapter downloads the image directly with its connection credential (Telegram, #11991).
+  avatarMaxBytes?: number | undefined;
+  // Optional egress-guarded fetch (DNS-pinned public IP, no redirects, byte cap) used for credentialed avatar file downloads (Telegram, #11991).
+  fileFetch?: ((input: string, init?: RequestInit) => Promise<Response>) | undefined;
 }
 export type ConversationProfileResult =
   // `displayName` is null when the platform has no name for the person (a definitive answer: it is not asked again).
-  | { kind: 'ok'; displayName: string | null }
+  // `avatarUrl` is a public CDN HTTPS URL for the worker's SSRF-guarded downloader; `avatarBytes` carries raw image bytes when the download URL contains a credential (Telegram).
+  | { kind: 'ok'; displayName: string | null; avatarUrl?: string | null | undefined; avatarBytes?: Uint8Array | null | undefined }
   // `retry`: worth asking again later (a network failure, a rate limit); else a refusal that asking again will not change.
   | { kind: 'failed'; retry: boolean; code?: string };
 

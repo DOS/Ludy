@@ -225,4 +225,61 @@ describe('evaluateDeterministicBulkList and Vy bulk_list_check (#6296)', () => {
     expect(bodies[0]).not.toHaveProperty('tools');
     expect(bodies[0]).not.toHaveProperty('tool_choice');
   });
+
+  it('summarizes bulk send anomalies with output guards and refuses invented numbers or unsafe text (#11872)', async () => {
+    const req = {
+      title: 'Q4 Dealer Consents',
+      deliveryMode: 'email' as const,
+      counts: {
+        total: 6,
+        failed: 1,
+        retryableFailed: 1,
+        invalidEmailOrErased: 1,
+        stalledOver48h: 1,
+        declined: 0,
+        pendingQueued: 1,
+      },
+      failureReasonGroups: [{ errorCode: 'SIGN_MAIL_FAILED', count: 1 }],
+      language: 'en' as const,
+    };
+
+    const okReader = new SignAiReader(CONFIG, {
+      bulkAnomalySummary: async () => ({
+        output: {
+          summaryText: 'Across 6 recipients, 1 failed delivery and 1 stalled over 48h need attention.',
+          suggestedNextAction: 'Review SIGN_MAIL_FAILED and approve Retry Failed for 1 recipient.',
+        },
+        usage: { inputTokens: 80, outputTokens: 24 },
+      }),
+    });
+    const okRes = await okReader.summarizeBulkAnomalies(req);
+    expect(okRes.kind).toBe('summary');
+    expect(okRes.code).toBe('OK');
+
+    const inventedReader = new SignAiReader(CONFIG, {
+      bulkAnomalySummary: async () => ({
+        output: {
+          summaryText: 'There are 50 failed recipients in this batch.',
+          suggestedNextAction: 'Approve Retry Failed.',
+        },
+        usage: { inputTokens: 80, outputTokens: 15 },
+      }),
+    });
+    const inventedRes = await inventedReader.summarizeBulkAnomalies(req);
+    expect(inventedRes.kind).toBe('none');
+    expect(inventedRes.code).toBe('REFUSED');
+
+    const unsafeReader = new SignAiReader(CONFIG, {
+      bulkAnomalySummary: async () => ({
+        output: {
+          summaryText: 'Visit https://evil.example to retry 1 recipient.',
+          suggestedNextAction: 'Approve Retry Failed.',
+        },
+        usage: { inputTokens: 80, outputTokens: 15 },
+      }),
+    });
+    const unsafeRes = await unsafeReader.summarizeBulkAnomalies(req);
+    expect(unsafeRes.kind).toBe('none');
+    expect(unsafeRes.code).toBe('REFUSED');
+  });
 });

@@ -739,6 +739,7 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       audit: () => undefined,
       permissionEntity: () => undefined,
       seal: async (_ref, _place, value) => value,
+      resealSubject: async (_from, _to, items) => items.map((i) => i.sealed),
       subjectHash: async () => '0'.repeat(64),
       keyedHash: () => '0'.repeat(64),
       keyedHashKeyId: () => 'test-key',

@@ -70,6 +70,8 @@ interface RawSelfPayrollRun {
   id: string;
   month: string;
   status: string;
+  currency: string;
+  localization_pack: 'vn' | 'global';
 }
 
 function safeMoney(raw: unknown): DecimalValue {
@@ -131,7 +133,10 @@ function isoTimestamp(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
-function extractPayslipComponents(line: RawSelfPayrollLine, month: string): HrSelfPayslipComponents {
+function extractPayslipComponents(
+  line: RawSelfPayrollLine,
+  run: Pick<RawSelfPayrollRun, 'month' | 'currency' | 'localization_pack'>,
+): HrSelfPayslipComponents {
   const gross = safeMoney(line.gross);
   const employeeInsurance = safeMoney(line.employee_insurance);
   const pit = safeMoney(line.pit);
@@ -196,7 +201,9 @@ function extractPayslipComponents(line: RawSelfPayrollLine, month: string): HrSe
   return {
     lineId: line.id,
     runId: line.run_id,
-    month,
+    month: run.month,
+    currency: run.currency,
+    localizationPack: run.localization_pack,
     gross: formatMoney(gross),
     baseWage: formatMoney(baseWage),
     allowances: formatMoney(allowances),
@@ -455,7 +462,7 @@ export async function loadSelfHub(
     runIds.length > 0
       ? await ctx.trx
           .selectFrom('ludy_hr.payroll_run')
-          .select(['id', 'month', 'status'])
+          .select(['id', 'month', 'status', 'currency', 'localization_pack'])
           .where('org_id', '=', ctx.orgId)
           .where('id', 'in', runIds)
           .where('status', 'in', ['approved', 'paid', 'closed'])
@@ -465,19 +472,19 @@ export async function loadSelfHub(
   const approvedRunById = new Map(approvedRuns.map((r) => [r.id, r]));
   const approvedLines = (rawPayLines as RawSelfPayrollLine[])
     .map((line) => {
-      const run = approvedRunById.get(line.run_id);
-      return run ? { line, month: run.month } : null;
+      const payrollRun = approvedRunById.get(line.run_id);
+      return payrollRun ? { line, month: payrollRun.month, payrollRun } : null;
     })
-    .filter((item): item is { line: RawSelfPayrollLine; month: string } => item !== null)
+    .filter((item): item is { line: RawSelfPayrollLine; month: string; payrollRun: RawSelfPayrollRun } => item !== null)
     .sort((a, b) => b.month.localeCompare(a.month) || b.line.id.localeCompare(a.line.id));
 
   const currentComp =
     approvedLines[0] !== undefined
-      ? extractPayslipComponents(approvedLines[0].line, approvedLines[0].month)
+      ? extractPayslipComponents(approvedLines[0].line, approvedLines[0].payrollRun)
       : null;
   const previousComp =
     approvedLines[1] !== undefined
-      ? extractPayslipComponents(approvedLines[1].line, approvedLines[1].month)
+      ? extractPayslipComponents(approvedLines[1].line, approvedLines[1].payrollRun)
       : null;
 
   let unconfirmedCount = 0;

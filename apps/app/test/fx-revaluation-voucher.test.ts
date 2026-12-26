@@ -2,7 +2,10 @@
 // The entry the year-end revaluation worksheet turns into (#6934): the lines per regime, the grouping, the refusals and the double-post guard.
 import { describe, expect, it } from 'vitest';
 import { JOURNAL_VOUCHER_MAX_LINES, fxRevalKey, parseFxRevalKey, type FxRevaluation, type FxRevaluationRow } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import { FX_DESCRIPTION_MAX, fxRevaluationVoucher, fxVoucherToJournalCopy, postedFxRevaluation } from '../src/lib/fx-revaluation-voucher.ts';
+import { fxBook, fxMinorUnits } from '../src/lib/fx-revaluation.ts';
+import { journalFormProblem } from '../src/lib/journal-voucher.ts';
 
 const P1 = '0190a000-0000-7000-8000-0000000000b1';
 const P2 = '0190a000-0000-7000-8000-0000000000b2';
@@ -41,17 +44,19 @@ const view = (rows: FxRevaluationRow[], over: Partial<FxRevaluation> = {}): FxRe
   ...over,
 });
 
-const build = (v: FxRevaluation) => fxRevaluationVoucher(v, { body: 'Đánh giá lại số dư ngoại tệ cuối năm' });
-const lines = (v: FxRevaluation) => {
-  const r = build(v);
+const build = (v: FxRevaluation, bookCurrency?: string) =>
+  fxRevaluationVoucher(v, { body: 'Đánh giá lại số dư ngoại tệ cuối năm', ...(bookCurrency !== undefined ? { bookCurrency } : {}) });
+const lines = (v: FxRevaluation, bookCurrency?: string) => {
+  const r = build(v, bookCurrency);
   if (!r.ok) throw new Error(`blocked: ${r.block}`);
   return r.voucher.lines.map((l) => [l.account, l.partyId, l.debit, l.credit]);
 };
-const balanced = (v: FxRevaluation) => {
-  const r = build(v);
+const balanced = (v: FxRevaluation, bookCurrency?: string) => {
+  const r = build(v, bookCurrency);
   if (!r.ok) throw new Error(`blocked: ${r.block}`);
-  const total = (side: 'debit' | 'credit') => r.voucher.lines.reduce((t, l) => t + BigInt(l[side] || '0'), 0n);
-  return total('debit') === total('credit');
+  const total = (side: 'debit' | 'credit') =>
+    r.voucher.lines.reduce((t, l) => t.plus(l[side] || '0'), new Decimal(0));
+  return total('debit').equals(total('credit'));
 };
 
 describe('the entry under TT133 (through 413, netted, then closed)', () => {
@@ -335,5 +340,204 @@ describe('fxVoucherToJournalCopy', () => {
     // Counter lines carry neither partyId nor memo.
     expect('memo' in (copy.lines[2] ?? {})).toBe(false);
     expect('partyId' in (copy.lines[2] ?? {})).toBe(false);
+  });
+});
+
+describe('international regimes and decimal-currency vouchers (us_gaap / uk_gaap / ifrs_sme, #11800, #12514)', () => {
+  it('resolves ISO 4217 minor units safely via Object.hasOwn with fallback 2 and preserves VND default', () => {
+    expect(fxMinorUnits()).toBe(0);
+    expect(fxMinorUnits(null)).toBe(0);
+    expect(fxMinorUnits('VND')).toBe(0);
+    expect(fxMinorUnits('JPY')).toBe(0);
+    expect(fxMinorUnits('KRW')).toBe(0);
+    expect(fxMinorUnits('USD')).toBe(2);
+    expect(fxMinorUnits('EUR')).toBe(2);
+    expect(fxMinorUnits('GBP')).toBe(2);
+    expect(fxMinorUnits('SGD')).toBe(2);
+    expect(fxMinorUnits('KWD')).toBe(3);
+    expect(fxMinorUnits('BHD')).toBe(3);
+    expect(fxMinorUnits('CHF')).toBe(2);
+    expect(fxMinorUnits('constructor')).toBe(2);
+    expect(fxMinorUnits('__proto__')).toBe(2);
+  });
+
+  it('posts 1100/2000 directly to 7050 (FX Gain) and 7150 (FX Loss) with decimal USD/EUR/GBP/SGD differences and enforces party on 1100/2000', () => {
+    const v = view(
+      [
+        row({ account: '1100', side: 'asset', partyId: P1, difference: '50' }),
+        row({ account: '2000', side: 'liability', partyId: P2, difference: '-30' }),
+      ],
+      { regime: 'us_gaap', destination: 'intl_direct', currencies: [{ currency: 'EUR', rate: '1.1' }] },
+    );
+    expect(lines(v, 'USD')).toEqual([
+      ['1100', P1, '50', ''],
+      ['2000', P2, '', '30'],
+      ['7050', '', '', '50'],
+      ['7150', '', '30', ''],
+    ]);
+    expect(balanced(v, 'USD')).toBe(true);
+    const built = build(v, 'USD');
+    expect(built.ok && built.voucher.description).toContain('US GAAP');
+
+    // Decimal USD/EUR/GBP differences (e.g. $14.37 gain, $5.12 loss) draft balanced canonical voucher lines compatible with JournalVoucherFormPanel.
+    const decimalUsd = view(
+      [
+        row({ account: '1100', side: 'asset', partyId: P1, difference: '14.37', currency: 'EUR', rate: '1.0842' }),
+        row({ account: '2000', side: 'liability', partyId: P2, difference: '-5.12', currency: 'GBP', rate: '1.265' }),
+      ],
+      { regime: 'us_gaap', destination: 'intl_direct', currencies: [{ currency: 'EUR', rate: '1.0842' }, { currency: 'GBP', rate: '1.265' }] },
+    );
+    expect(lines(decimalUsd, 'USD')).toEqual([
+      ['1100', P1, '14.37', ''],
+      ['2000', P2, '', '5.12'],
+      ['7050', '', '', '14.37'],
+      ['7150', '', '5.12', ''],
+    ]);
+    expect(balanced(decimalUsd, 'USD')).toBe(true);
+    const usdBuilt = build(decimalUsd, 'USD');
+    expect(usdBuilt.ok).toBe(true);
+    if (usdBuilt.ok) {
+      expect(
+        journalFormProblem(
+          {
+            date: usdBuilt.voucher.date,
+            description: usdBuilt.voucher.description,
+            lines: usdBuilt.voucher.lines.map((l) => ({ account: l.account, partyId: l.partyId, debit: l.debit, credit: l.credit })),
+          },
+          'USD',
+          'en',
+          'us_gaap',
+        ),
+      ).toBeNull();
+    }
+
+    // EUR and GBP also accept 2-decimal differences and group exact decimal sums without JS float drift.
+    const groupedEur = view(
+      [
+        row({ account: '1100', side: 'asset', partyId: P1, difference: '0.1', currency: 'USD', rate: '0.92' }),
+        row({ account: '1100', side: 'asset', partyId: P1, difference: '0.2', currency: 'GBP', rate: '1.17' }),
+      ],
+      { regime: 'ifrs_sme', destination: 'intl_direct', currencies: [{ currency: 'USD', rate: '0.92' }, { currency: 'GBP', rate: '1.17' }] },
+    );
+    expect(lines(groupedEur, 'EUR')).toEqual([
+      ['1100', P1, '0.3', ''],
+      ['7050', '', '', '0.3'],
+    ]);
+    expect(balanced(groupedEur, 'EUR')).toBe(true);
+
+    const gbpView = view(
+      [row({ account: '1100', side: 'asset', partyId: P1, difference: '14.37', currency: 'EUR', rate: '0.85' })],
+      { regime: 'uk_gaap', destination: 'intl_direct', currencies: [{ currency: 'EUR', rate: '0.85' }] },
+    );
+    expect(lines(gbpView, 'GBP')).toEqual([
+      ['1100', P1, '14.37', ''],
+      ['7050', '', '', '14.37'],
+    ]);
+    expect(balanced(gbpView, 'GBP')).toBe(true);
+
+    // 3-decimal KWD/BHD differences succeed; 4-decimal KWD is refused.
+    const kwdView = view(
+      [
+        row({ account: '1100', side: 'asset', partyId: P1, difference: '1.235', currency: 'USD', rate: '0.307' }),
+        row({ account: '2000', side: 'liability', partyId: P2, difference: '-0.235', currency: 'USD', rate: '0.307' }),
+      ],
+      { regime: 'ifrs_sme', destination: 'intl_direct', currencies: [{ currency: 'USD', rate: '0.307' }] },
+    );
+    expect(lines(kwdView, 'KWD')).toEqual([
+      ['1100', P1, '1.235', ''],
+      ['2000', P2, '', '0.235'],
+      ['7050', '', '', '1.235'],
+      ['7150', '', '0.235', ''],
+    ]);
+    expect(balanced(kwdView, 'KWD')).toBe(true);
+    const kwdBuilt = build(kwdView, 'KWD');
+    expect(kwdBuilt.ok).toBe(true);
+    if (kwdBuilt.ok) {
+      expect(
+        journalFormProblem(
+          {
+            date: kwdBuilt.voucher.date,
+            description: kwdBuilt.voucher.description,
+            lines: kwdBuilt.voucher.lines.map((l) => ({ account: l.account, partyId: l.partyId, debit: l.debit, credit: l.credit })),
+          },
+          'KWD',
+          'en',
+          'ifrs_sme',
+        ),
+      ).toBeNull();
+    }
+    expect(
+      build(
+        view([row({ account: '1100', side: 'asset', partyId: P1, difference: '1.2355' })], {
+          regime: 'ifrs_sme',
+          destination: 'intl_direct',
+        }),
+        'KWD',
+      ),
+    ).toEqual({ ok: false, block: 'not_whole' });
+
+    // >2-decimal USD (14.375) and fractional VND/JPY (100.5) are refused without silent rounding.
+    expect(
+      build(
+        view([row({ account: '1100', side: 'asset', partyId: P1, difference: '14.375' })], {
+          regime: 'us_gaap',
+          destination: 'intl_direct',
+        }),
+        'USD',
+      ),
+    ).toEqual({ ok: false, block: 'not_whole' });
+    expect(
+      build(
+        view([row({ account: '1122', difference: '100.5' })], {
+          regime: 'tt133',
+          destination: 'tt133_413_net',
+        }),
+        'VND',
+      ),
+    ).toEqual({ ok: false, block: 'not_whole' });
+    expect(
+      build(
+        view([row({ account: '1100', side: 'asset', partyId: P1, difference: '100.5' })], {
+          regime: 'ifrs_sme',
+          destination: 'intl_direct',
+        }),
+        'JPY',
+      ),
+    ).toEqual({ ok: false, block: 'not_whole' });
+
+    // fxBook preserves dot decimals for USD/EUR/GBP/KWD, rejects decimal commas and out-of-scale decimals, and strips grouping dots for zero-decimal VND.
+    expect(fxBook('115.50', 'USD')).toBe('115.50');
+    expect(fxBook('115.505', 'USD')).toBeNull();
+    expect(fxBook('115,50', 'USD')).toBeNull();
+    expect(fxBook('1.235', 'KWD')).toBe('1.235');
+    expect(fxBook('1.2355', 'KWD')).toBeNull();
+    expect(fxBook('1.500.000', 'VND')).toBe('1500000');
+
+    // Missing party on international AR (1100) is blocked.
+    const missingParty = build(
+      view([row({ account: '1100', side: 'asset', partyId: null, difference: '50' })], {
+        regime: 'us_gaap',
+        destination: 'intl_direct',
+      }),
+      'USD',
+    );
+    expect(missingParty).toEqual({ ok: false, block: 'party_missing' });
+
+    // postedFxRevaluation recognizes international FX gain/loss lines (7050/7150).
+    expect(
+      postedFxRevaluation(
+        [
+          {
+            id: 'intl-1',
+            description: `${fxRevalKey('2026-12-31')} Year-end FX revaluation (US GAAP)`,
+            sourceType: 'finance.journal_voucher',
+            lines: [{ accountCode: '1100' }, { accountCode: '7050' }],
+            reverses: null,
+            reversedBy: null,
+          },
+        ],
+        '2026-12-31',
+      )?.id,
+    ).toBe('intl-1');
   });
 });

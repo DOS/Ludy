@@ -291,18 +291,22 @@ export function SignTemplateCatalogSettingsCard({ slug, role }: SignTemplateCata
             </div>
 
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-6">
-              <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+              <div className="flex min-h-11 items-center gap-2">
                 <Checkbox
+                  id={`${idPrefix}-enabled`}
                   checked={enabled}
                   onCheckedChange={(checked) => setEnabled(Boolean(checked))}
                   data-testid="sign-catalog-enabled-checkbox"
                 />
-                <span>{t('enabledLabel')}</span>
-              </label>
+                <Label htmlFor={`${idPrefix}-enabled`} className="cursor-pointer text-sm font-normal text-foreground">
+                  {t('enabledLabel')}
+                </Label>
+              </div>
 
               {editingId ? (
-                <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground">
+                <div className="flex min-h-11 items-center gap-2">
                   <Checkbox
+                    id={`${idPrefix}-clear-apikey`}
                     checked={clearApiKey}
                     onCheckedChange={(checked) => {
                       const next = Boolean(checked);
@@ -311,8 +315,13 @@ export function SignTemplateCatalogSettingsCard({ slug, role }: SignTemplateCata
                     }}
                     data-testid="sign-catalog-clear-apikey-checkbox"
                   />
-                  <span>{t('clearApiKeyLabel')}</span>
-                </label>
+                  <Label
+                    htmlFor={`${idPrefix}-clear-apikey`}
+                    className="cursor-pointer text-sm font-normal text-foreground"
+                  >
+                    {t('clearApiKeyLabel')}
+                  </Label>
+                </div>
               ) : null}
             </div>
 

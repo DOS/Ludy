@@ -108,6 +108,7 @@ import { ENVELOPE_VERSION_WRITE,
   resolvePrimaryEnvelopeDocMeta,
   rethrowSignInvalidSigner,
   sanitizeSharedSummaryForWrite,
+  assertQuoteDiscountApproved,
   sendDraftEnvelope,
   serializeFieldCondition,
   serializeFieldFormula,
@@ -119,6 +120,8 @@ import { signDepositCommands } from './deposit.ts';
 import { signInstallmentCommands } from './installments.ts';
 import { signBulkCommands } from './bulk-send.ts';
 import { signCaCommands } from './ca.ts';
+import { signChangeRequestCommands } from './change-requests.ts';
+import { signPostSealCommands } from './post-seal.ts';
 import { signCommentCommands } from './comments.ts';
 import { signKycCommands } from './kyc.ts';
 import { resolveSealedContractValueFromFields, signObligationCommands } from './obligations.ts';
@@ -328,6 +331,7 @@ export const envelopeCreate = defineCommand({
         );
       }
     }
+    if (input.sourceKind === 'crm_quote') await assertQuoteDiscountApproved(ctx, sourceId as string, userId);
     assertCanCreateEnvelopeForSource(ctx, input.sourceKind);
     const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
     const expiresAt = resolveDefaultEnvelopeExpiry(input.expiresAt, reminderDefaults.default_expiry_days, ctx.now);
@@ -2345,11 +2349,19 @@ const signerCorrectRecipient = defineCommand({
 
     if (res.signerRole !== 'cc' && res.signerStatus === 'pending') {
       if (res.deliveryMode === 'email' && res.email) {
-        const tenant = await ctx.trx
-          .selectFrom('ludy_kernel.tenant')
-          .select('name')
-          .where('org_id', '=', ctx.orgId)
-          .executeTakeFirstOrThrow();
+        const [tenant, envSubjectRow] = await Promise.all([
+          ctx.trx
+            .selectFrom('ludy_kernel.tenant')
+            .select('name')
+            .where('org_id', '=', ctx.orgId)
+            .executeTakeFirstOrThrow(),
+          ctx.trx
+            .selectFrom('ludy_sign.envelope')
+            .select('subject')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', res.envelopeId)
+            .executeTakeFirst(),
+        ]);
         const mail = await queueSignInviteEmail(ctx, {
           source: SIGN_CORRECT_INVITE_MAIL_SOURCE,
           templateKey: SIGN_INVITE_MAIL_TEMPLATE,
@@ -2358,6 +2370,7 @@ const signerCorrectRecipient = defineCommand({
           signerId: res.signerId,
           signerRole: res.signerRole === 'approver' ? 'approver' : 'signer',
           to: res.email,
+          ...(envSubjectRow?.subject ? { subject: envSubjectRow.subject } : {}),
           docTitle: res.envelopeTitle,
           roleLabel: res.roleLabel,
           expiresAt: res.envelopeExpiresAt,
@@ -3338,6 +3351,8 @@ const envelopeDuplicate = defineCommand({
         'HR contract and meeting minutes envelopes cannot be duplicated',
       );
     }
+    // The copy is standalone: it no longer names the quote, so its discount is checked here (#11936).
+    if (source.source_kind === 'crm_quote' && source.source_id) await assertQuoteDiscountApproved(ctx, source.source_id, userId);
 
     const sourceDocs = await ctx.trx
       .selectFrom('ludy_sign.envelope_document')
@@ -4243,6 +4258,8 @@ export const signCommands: SignCommandList = [
   ...signInstallmentCommands,
   ...signDossierCommands,
   ...signPageTextCommands,
+  ...signChangeRequestCommands,
+  ...signPostSealCommands,
   ...signCommentCommands,
   ...signBulkCommands,
   ...signApprovalCommands,

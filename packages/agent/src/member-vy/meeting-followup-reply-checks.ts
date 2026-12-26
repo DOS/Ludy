@@ -16,6 +16,7 @@ import { squashSpaces } from './meeting-ask.ts';
 import { numbersIn } from './meeting-summary.ts';
 import { decimalMoved } from './translation-decimals.ts';
 import { amountsDisagree } from './translation-amounts.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 // The words of an action item the check reads: its title and due day, and its owner for the own-words check (#7534).
 interface ReplyItemText {
@@ -49,11 +50,11 @@ function startsAfterNegation(replyText: string, quote: string): boolean {
 const THANKS = /(?<![\p{L}\p{N}_])(?:xin\s+)?(?:cảm\s+ơn|cám\s+ơn|thanks?(?:\s+you)?|thank\s+you|many\s+thanks)(?![\p{L}\p{N}_])/giu;
 const POLITE = new Set(['anh', 'chị', 'em', 'bạn', 'ông', 'bà', 'cô', 'chú', 'ạ', 'nhé', 'nha', 'nhiều', 'rất', 'vâng', 'dạ', 'xin', 'trước', 'you', 'so', 'much', 'very', 'a', 'lot', 'all', 'again']);
 
-const wordsOf = (text: string): string[] => text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const wordsOf = (text: string): string[] => safeNormalize(text, 'NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
 // A thanks that holds nothing of the item: after the thanks and the polite words are removed at most two words are left, no digit among them and none of the item's title.
 function isBareThanks(quote: string, title: string): boolean {
-  const folded = quote.normalize('NFC').toLowerCase();
+  const folded = safeNormalize(quote, 'NFC').toLowerCase();
   if (!THANKS.test(folded)) return false;
   THANKS.lastIndex = 0;
   const rest = wordsOf(folded.replace(THANKS, ' ')).filter((word) => !POLITE.has(word));
@@ -71,13 +72,13 @@ const ADDRESS = new Set(['anh', 'chị', 'em', 'bạn', 'ông', 'bà', 'cô', 'c
 export const MAIL_LABEL_WORDS: ReadonlySet<string> = new Set(['việc', 'cần', 'làm', 'người', 'phụ', 'trách', 'hạn', 'action', 'items', 'owner', 'due']);
 
 // Words compared in their compatibility form (NFKC), so a full-width letter or a ligature cannot make our own word look like another one.
-const ownWordsOf = (text: string): string[] => wordsOf(text.normalize('NFKC'));
+const ownWordsOf = (text: string): string[] => wordsOf(safeNormalize(text, 'NFKC'));
 
 // A quote made only of the item's own words (#7534): what is left after a thanks, the forms of address and the mail's owner and due labels are removed is a non-empty run of words that all appear in the item's
 // title, owner or due day. It may be our own follow-up mail quoted back (an attribution in another locale, a client that quotes with `|`), so it grounds no "confirmed". A word the item does not hold ("ok",
 // "được", "nhé") frees it.
 function isOwnItemWords(item: ReplyItemText, quote: string): boolean {
-  const rest = ownWordsOf(quote.normalize('NFKC').replace(THANKS, ' ')).filter((word) => !ADDRESS.has(word) && !MAIL_LABEL_WORDS.has(word));
+  const rest = ownWordsOf(safeNormalize(quote, 'NFKC').replace(THANKS, ' ')).filter((word) => !ADDRESS.has(word) && !MAIL_LABEL_WORDS.has(word));
   if (rest.length === 0) return false;
   const own = new Set(ownWordsOf(`${item.title} ${item.who ?? ''} ${item.when}`));
   return rest.every((word) => own.has(word));

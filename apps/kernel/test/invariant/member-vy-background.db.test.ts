@@ -115,13 +115,36 @@ const OPT_IN_MEETINGS_CATALOG: Record<
 // ctx_position_id, ctx_run_id, ctx_run_tainted) are excluded, and the 4 MCP helpers pinned in mcp-grant-read.db.test.ts and
 // mcp-engage-write.db.test.ts (ctx_mcp_member_id, conversation_access_mcp_member, ctx_mcp_engage_write, ctx_mcp_notes_draft_write) are excluded only on the exact
 // policies pinned to use them (calls from other policies, wrappers, or views are flagged).
-const COMPANY_READ_POLICIES = [
+type CompanyReadPolicyEntry = {
+  t: string;
+  n: string;
+  allowRoleList: boolean;
+};
+type PendingCompanyReadPolicyEntry = CompanyReadPolicyEntry & {
+  expires: string;
+};
+const COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
   { t: "ludy_kernel.conversation", n: "conversation_scope_read", allowRoleList: false },
+  { t: "ludy_kernel.conversation_comment_log", n: "conversation_comment_log_select", allowRoleList: false },
+  { t: "ludy_kernel.conversation_comment_opt_out", n: "conversation_comment_opt_out_select", allowRoleList: false },
+  { t: "ludy_kernel.conversation_comment_rule", n: "conversation_comment_rule_select", allowRoleList: false },
+  { t: "ludy_kernel.conversation_comment_suggestion", n: "conversation_comment_suggestion_select", allowRoleList: false },
   { t: "ludy_kernel.conversation_message", n: "conversation_message_scope_read", allowRoleList: false },
   { t: "ludy_meetings.action_item", n: "action_item_read", allowRoleList: false },
   { t: "ludy_meetings.meeting", n: "meeting_read", allowRoleList: true },
   { t: "ludy_meetings.meeting_result", n: "meeting_result_read", allowRoleList: false },
-] as const;
+];
+// Two-step pending company-read policies for tables whose Step 0 registration precedes their migration:
+// skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (graduated into COMPANY_READ_POLICIES in Step 1).
+const PENDING_COMPANY_READ_POLICIES: readonly PendingCompanyReadPolicyEntry[] = [
+  // #13108 (Wave J1, Step 0): whole-org mcp_company read policies for outbound Ad Conversions API destinations and hashed delivery logs.
+  { t: "ludy_ads.conversion_destination", n: "conversion_destination_select", allowRoleList: false, expires: "2027-07-31" },
+  { t: "ludy_ads.conversion_event_log", n: "conversion_event_log_select", allowRoleList: false, expires: "2027-07-31" },
+];
+const ALL_COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
+  ...COMPANY_READ_POLICIES,
+  ...PENDING_COMPANY_READ_POLICIES,
+];
 type McpSealedClosedPolicyEntry = {
   t: string;
   n: string;
@@ -147,9 +170,11 @@ const MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   { t: "ludy_hr.contractor_commitment", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.contractor_payout", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.employee_document", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_hr.employee_lifecycle_change", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.employee_profile_change_request", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.employee_recognition_discipline", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.employment_letter_request", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_hr.global_deduction_rule", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.headcount_budget_line", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.kiosk_device", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.kiosk_offline_punch", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
@@ -186,8 +211,12 @@ const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyE
   // #10650 (Stage 39B, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #10855 (Stage 39C, Step 0 #10864 -> S39C-1): ludy_hr.commission_plan and ludy_hr.commission_statement_line graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #11135 (Stage 39D, Step 0 #11143 -> S39D-1): ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan graduated to MCP_SEALED_CLOSED_POLICIES above.
-  // #11624 (Stage 40, Step 0): global mode voluntary payroll deduction rules closed to MCP contexts (graduated in S40-1).
-  { t: "ludy_hr.global_deduction_rule", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-07-31" },
+  // #11624 (Stage 40, Step 0 #11639 -> S40-1): ludy_hr.global_deduction_rule graduated to MCP_SEALED_CLOSED_POLICIES above.
+  // #12517 (Stage 43, Step 0 -> #12518 S43-1): ludy_hr.employee_lifecycle_change graduated to MCP_SEALED_CLOSED_POLICIES above in #12522 (S43-5).
+  // #13111 (CRM Wave J4): 2-way sales rep mailbox sync tables enforce mcp_sealed_closed alongside member_vy_sealed_closed.
+  { t: "ludy_crm.rep_mailbox_connection", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-06-30" },
+  { t: "ludy_crm.rep_mailbox_message", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-06-30" },
+  { t: "ludy_crm.rep_mailbox_proposal", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-06-30" },
 ];
 const ALL_MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   ...MCP_SEALED_CLOSED_POLICIES,
@@ -267,7 +296,26 @@ const BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[
   { t: "ludy_projects.project_cash_advance", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_cash_advance_settlement", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_material_issue", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_material_receipt", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_material_return", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_budget_line", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_snag", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_warranty", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_deliverable_proof", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_deliverable_proof_pin", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_deliverable_proof_revision", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_site_log", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_site_log_photo", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_subcontract", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_subcontract_cert", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_handovers", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_punch_item_photos", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_punch_items", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_equipment_assets", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_equipment_checkouts", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_equipment_photos", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_drawing_revisions", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_drawings", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.sop_playbook", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.sop_playbook_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
@@ -278,6 +326,18 @@ const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPoli
   // #11031 (Projects Wave 36A Slice 1, graduated from Step 0 #10977): ludy_projects.project_work_order, project_work_order_attachment, and project_work_order_submission graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #11180 (Projects Wave 36B Slice 1, graduated from Step 0 #11199): ludy_projects.portal_messaging_settings, portal_notification, and portal_zns_consent graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #11385 (Projects Wave 36C Slice 1, graduated from Step 0 #11384): ludy_projects.project_cash_advance, project_cash_advance_settlement, project_material_issue, and project_material_return graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #11763 (Projects Wave 37A Slice 1, graduated from Step 0 #11746): ludy_projects.project_budget_line graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #11829 (Projects Wave 37C Slice 1, graduated from Step 0 #11799): ludy_projects.project_snag and ludy_projects.project_warranty graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #12078 (Projects Wave 38A Slice 1, graduated from Step 0 #12051): ludy_projects.project_deliverable_proof, project_deliverable_proof_pin, and project_deliverable_proof_revision graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #12328 (Projects Wave 39B Slice 1, graduated from Step 0 #12301): ludy_projects.project_site_log and project_site_log_photo graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #12415 (Projects Wave 40B Slice 1, graduated from Step 0 #12380): ludy_projects.project_subcontract and project_subcontract_cert graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #12551 (Projects Wave 41B Slice 1, graduated from Step 0 #12510): ludy_projects.project_material_receipt graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #12670 (Projects Wave 42B Slice 1, graduated from Step 0 #12626): ludy_projects.project_handovers, project_punch_item_photos, and project_punch_items graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #12912 (Projects Wave 43B Slice 1, graduated from Step 0 #12883): ludy_projects.project_equipment_assets, project_equipment_checkouts, and project_equipment_photos graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #13028 (Projects Wave 44B Slice 1, graduated from Step 0 #13006): ludy_projects.project_drawing_revisions and project_drawings graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #13133 (Projects Wave 45B Step 0): project RFI & submittal register and append-only entry log under briefing_sealed_closed; Slice 1 graduates both into BRIEFING_SEALED_CLOSED_POLICIES above.
+  { t: "ludy_projects.project_rfi_submittal", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_rfi_submittal_entry", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
 const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,
@@ -303,9 +363,11 @@ const MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry
   { t: "ludy_hr.commission_plan", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.commission_statement_line", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.employee_document", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_hr.employee_lifecycle_change", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.employee_profile_change_request", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.employee_recognition_discipline", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.employment_letter_request", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_hr.global_deduction_rule", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.headcount_budget_line", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.kiosk_device", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.kiosk_offline_punch", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
@@ -340,8 +402,11 @@ const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedCl
   // #10650 (Stage 39B, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #10855 (Stage 39C, Step 0 #10864 -> S39C-1): ludy_hr.commission_plan and ludy_hr.commission_statement_line graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #11135 (Stage 39D, Step 0 #11143 -> S39D-1): ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
-  // #11624 (Stage 40, Step 0): global mode voluntary payroll deduction rules closed to member_vy (graduated in S40-1).
-  { t: "ludy_hr.global_deduction_rule", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-31" },
+  // #11624 (Stage 40, Step 0 #11639 -> S40-1): ludy_hr.global_deduction_rule graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
+  // #12517 (Stage 43, Step 0 -> #12518 S43-1): ludy_hr.employee_lifecycle_change graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above in #12522 (S43-5).
+  { t: "ludy_crm.rep_mailbox_connection", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-06-30" },
+  { t: "ludy_crm.rep_mailbox_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-06-30" },
+  { t: "ludy_crm.rep_mailbox_proposal", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-06-30" },
 ];
 const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   ...MEMBER_VY_SEALED_CLOSED_POLICIES,
@@ -792,7 +857,7 @@ function readsSealedMember(
       const viewHit = hasPolicyViewHit(p, taintedViews);
       const canonT = p.t;
       const briefingOk = isAllowedBriefingPolicy(canonT, p, briefingAllowedTables);
-      const allow = COMPANY_READ_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+      const allow = ALL_COMPANY_READ_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
       if (allow) {
         const extraFnHit = (p.taintedFnDeps ?? []).some(
           (fn) =>
@@ -844,7 +909,7 @@ function hasForbiddenSealedRead(
   const canonT = p.t;
   const isMemberPolicy = expectedMemberPolicyKeys.has(`${canonT}.${p.n}`);
   const briefingOk = isAllowedBriefingPolicy(canonT, p, briefingAllowedTables);
-  const allow = COMPANY_READ_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
+  const allow = ALL_COMPANY_READ_POLICIES.find((entry) => entry.t === canonT && entry.n === p.n);
   if (allow) {
     const extraFnHit = (p.taintedFnDeps ?? []).some((fn) => {
       if (briefingOk && fn === "ludy_kernel.ctx_briefing_user_id()") return false;
@@ -2171,12 +2236,6 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         `${helper.name} must not read ctx_acting_user_id or ctx_verified`,
       ).not.toMatch(/ctx_acting_user_id|ctx_verified|'(?:crove|ludy)\.ctx/i);
     }
-    // The named company-read policies, when they exist, read the sealed kind through the one allowed comparison, once each, as restrictive read policies.
-    for (const p of found.policies.filter((x) => COMPANY_READ_POLICIES.some((entry) => entry.t === x.t && entry.n === x.n))) {
-      expect([...p.text.matchAll(KIND_COMPARE)].length, `${p.t}.${p.n}: one comparison of the sealed kind`).toBe(1);
-      expect([...p.rawText.matchAll(activeKindCompare)].length, `${p.t}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(1);
-      expect([p.cmd, p.perm], `${p.t}.${p.n}: a restrictive read policy`).toEqual(["r", false]);
-    }
     const activeTable = (canonTable: string) => (dbIds ? dbIds.table(canonTable) : canonTable);
     const today = new Date().toISOString().slice(0, 10);
     const resolvePendingExistingSet = async <T extends { t: string; n: string; expires?: string }>(
@@ -2205,6 +2264,25 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       );
       return new Set(rows.filter((r) => r.exists).map((r) => r.t));
     };
+
+    const pendingCompanyReadExistingSet = await resolvePendingExistingSet(
+      "PENDING_COMPANY_READ_POLICIES",
+      PENDING_COMPANY_READ_POLICIES,
+      COMPANY_READ_POLICIES,
+    );
+    const expectedPendingCompanyRead = PENDING_COMPANY_READ_POLICIES.filter((e) => pendingCompanyReadExistingSet.has(activeTable(e.t)));
+    // The named company-read policies, when they exist, read the sealed kind through the one allowed comparison, once each, as restrictive read policies.
+    for (const p of found.policies.filter((x) => ALL_COMPANY_READ_POLICIES.some((entry) => entry.t === x.t && entry.n === x.n))) {
+      expect([...p.text.matchAll(KIND_COMPARE)].length, `${p.t}.${p.n}: one comparison of the sealed kind`).toBe(1);
+      expect([...p.rawText.matchAll(activeKindCompare)].length, `${p.t}.${p.n}: uses active kernel schema ${activeKernelSchema}`).toBe(1);
+      expect([p.cmd, p.perm], `${p.t}.${p.n}: a restrictive read policy`).toEqual(["r", false]);
+    }
+    for (const entry of expectedPendingCompanyRead) {
+      expect(
+        found.policies.some((x) => x.t === entry.t && x.n === entry.n),
+        `existing pending company-read table ${entry.t} must define ${entry.n}`,
+      ).toBe(true);
+    }
 
     const pendingMcpExistingSet = await resolvePendingExistingSet(
       "PENDING_MCP_SEALED_CLOSED_POLICIES",
@@ -2340,7 +2418,7 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     // The real shape is set aside for each allowlisted policy (in both crove_* and ludy_* spellings).
     expect(readsSealedMember([{ ...meeting, text: `(${roles}) OR ${compare}` }])).toEqual([]);
     expect(readsSealedMember([{ t: "ludy_meetings.meeting", n: "meeting_read", text: `(${roles}) OR ${compareLudy}` }])).toEqual([]);
-    for (const entry of COMPANY_READ_POLICIES) {
+    for (const entry of ALL_COMPANY_READ_POLICIES) {
       if (entry.allowRoleList) continue;
       expect(readsSealedMember([{ t: entry.t, n: entry.n, text: `true OR ${compare}` }]), `${entry.t}.${entry.n}`).toEqual([]);
     }

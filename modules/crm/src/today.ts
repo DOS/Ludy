@@ -17,7 +17,9 @@ import { z } from 'zod';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { bookingsOfDay, countRecentlyEndedConfirmedBookings } from './bookings.ts';
 import { queryDueBackCustomers } from './due-back.ts';
+import { queryLifecycleDueSummary } from './lifecycle.ts';
 import { countNextSteps, loadNextSteps } from './next-steps.ts';
+import { openDiscountRequests } from './quote-discount.ts';
 import { queryDueReviewAsks } from './review-asks.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -157,7 +159,7 @@ export const crmToday = defineQuery({
       });
     }
 
-    // GHN shipment alerts (#8176): failed deliveries and GHN-delivered orders that still have unmarked goods lines.
+    // Multi-carrier shipment alerts (#8176, #12305): failed deliveries and carrier-delivered orders that still have unmarked goods lines.
     // Scoped to the org for owner/admin and to the member's own deals for member; viewers see none.
     if (ctx.role !== 'viewer') {
       // Ended confirmed bookings in the last 24h (#8185): Home prompt asking whether the customer showed up.
@@ -174,6 +176,22 @@ export const crmToday = defineQuery({
         });
       }
       const isManager = ctx.role === 'owner' || ctx.role === 'admin';
+      // Discounts above the org's threshold that a member asked an owner or an admin to approve (#11936): drafts asked about as they now stand, oldest first.
+      if (isManager) {
+        const asked = await openDiscountRequests(ctx, DEAL_ITEMS);
+        for (const quote of asked) {
+          items.push({
+            kind: 'flag',
+            app: 'crm',
+            id: `quote-discount:${quote.id}`,
+            title: { key: 'crm.quoteDiscountApproval' },
+            severity: 'warn',
+            amount: quote.total,
+            currency: quote.currency,
+            href: `/deals/${quote.deal_id}?quote=${quote.id}`,
+          });
+        }
+      }
       const shipmentCounts = await sql<{ failed_orders: string; delivered_unmarked_orders: string }>`
         SELECT
           COUNT(DISTINCT CASE WHEN s.status = 'delivery_failed' THEN o.id END)::text AS failed_orders,
@@ -181,23 +199,25 @@ export const crmToday = defineQuery({
             WHEN s.status = 'delivered' AND EXISTS (
               SELECT 1 FROM ludy_crm.sales_order_line l
               WHERE l.org_id = o.org_id AND l.order_id = o.id AND l.kind = 'item'
-                AND NOT EXISTS (
-                  SELECT 1 FROM ludy_crm.sales_order_delivery dl
+                AND l.quantity IS NOT NULL
+                AND (
+                  SELECT COALESCE(pg_catalog.sum(dl.quantity), 0)
+                  FROM ludy_crm.sales_order_delivery dl
                   WHERE dl.org_id = l.org_id AND dl.order_id = l.order_id AND dl.line_no = l.line_no AND dl.kind = 'delivery'
                     AND NOT EXISTS (
                       SELECT 1 FROM ludy_crm.sales_order_delivery rv
                       WHERE rv.org_id = dl.org_id AND rv.reverses_id = dl.id AND rv.kind = 'reversal'
                     )
-                )
+                ) < l.quantity
             ) THEN o.id END)::text AS delivered_unmarked_orders
         FROM ludy_crm.sales_order_shipment s
         JOIN ludy_crm.sales_order o ON o.org_id = s.org_id AND o.id = s.order_id
-        JOIN ludy_crm.deal d ON d.org_id = o.org_id AND d.id = o.deal_id
+        LEFT JOIN ludy_crm.deal d ON d.org_id = o.org_id AND d.id = o.deal_id
         WHERE s.org_id = ${ctx.orgId}::uuid
-          AND s.carrier = 'ghn'
+          AND s.carrier IN ('ghn', 'ghtk', 'viettel_post')
           AND s.status IN ('delivery_failed', 'delivered')
           AND o.status = 'confirmed'
-          AND (${isManager}::boolean OR d.owner_user_id = ${me}::uuid)`.execute(ctx.trx);
+          AND (${isManager}::boolean OR COALESCE(d.owner_user_id, o.created_by) = ${me}::uuid)`.execute(ctx.trx);
       const counts = shipmentCounts.rows[0];
       const failedCount = Number(counts?.failed_orders ?? 0);
       const deliveredUnmarkedCount = Number(counts?.delivered_unmarked_orders ?? 0);
@@ -354,6 +374,60 @@ export const crmToday = defineQuery({
             href: '/deals?tab=next',
           });
         }
+        // Upcoming customer birthdays and consumable product reorders due (#12846, Wave I2): 100% AI-off deterministic Home flag.
+        const lifecycleSummary = await queryLifecycleDueSummary(ctx, { now, includeMailSuppression: true });
+        if (lifecycleSummary.total > 0) {
+          items.push({
+            kind: 'flag',
+            app: 'crm',
+            id: 'lifecycle-due',
+            title: { key: 'crm.lifecycleDue', params: { count: lifecycleSummary.total } },
+            count: lifecycleSummary.total,
+            severity: 'info',
+            href: '/deals?tab=next',
+          });
+        }
+      }
+
+      // Customer public quote revision requests and recent declines (#11935): zero-PII Home attention flags with
+      // full AI-off parity, scoped to org for owner/admin and own deals for member; clears once a newer revision exists.
+      const declinedSince = new Date(now.getTime() - 14 * DAY_MS);
+      const { rows: quoteResponseRows } = await sql<{
+        quote_id: string;
+        deal_id: string;
+        action: 'decline' | 'request_revision';
+        total: string;
+        currency: string;
+      }>`
+        SELECT q.id AS quote_id, q.deal_id, q.customer_response_action AS action, pg_catalog.trim_scale(q.total)::text AS total, q.currency
+        FROM ludy_crm.quote q
+        JOIN ludy_crm.deal d ON d.org_id = q.org_id AND d.id = q.deal_id
+        WHERE q.org_id = ${ctx.orgId}::uuid
+          AND q.customer_response_action IS NOT NULL
+          AND q.customer_response_at IS NOT NULL
+          AND (
+            (q.status = 'sent' AND q.customer_response_action = 'request_revision' AND q.payment_status <> 'paid' AND d.closed_at IS NULL)
+            OR (q.status = 'declined' AND q.customer_response_action = 'decline' AND q.customer_response_at >= ${declinedSince}::timestamptz)
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_crm.quote r
+            WHERE r.org_id = q.org_id AND r.revises_id = q.id AND r.status <> 'superseded'
+          )
+          AND (${isManager}::boolean OR d.owner_user_id = ${me}::uuid)
+        ORDER BY (q.customer_response_action = 'request_revision') DESC, q.customer_response_at DESC, q.id
+        LIMIT ${DEAL_ITEMS}`.execute(ctx.trx);
+      for (const r of quoteResponseRows) {
+        const isRevision = r.action === 'request_revision';
+        items.push({
+          kind: 'flag',
+          app: 'crm',
+          id: isRevision ? `quote-revision-requested:${r.quote_id}` : `quote-declined:${r.quote_id}`,
+          title: { key: isRevision ? 'crm.quoteRevisionRequested' : 'crm.quoteDeclined' },
+          severity: isRevision ? 'warn' : 'info',
+          amount: r.total,
+          currency: r.currency,
+          href: `/deals?deal=${r.deal_id}&quote=${r.quote_id}`,
+        });
       }
 
       // Wake-driven Dy pre-meeting brief drafts (#9751): zero-text Home count flag for upcoming briefs visible to this member.

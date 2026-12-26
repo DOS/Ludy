@@ -54,10 +54,12 @@ export const PROPOSAL_PREPARERS = {
   'finance.einvoice.issue': 'finance.einvoice.prepare_issue',
   // A payment to a supplier approved in Ludy (#3113 S2), built from the invoice and the supplier's active account by finance's own command: an owner or an admin asks, an owner or an admin approves.
   'finance.supplier_payment.record': 'finance.supplier_payment.prepare',
+  'finance.disbursement_batch.approve_dispatch': 'finance.disbursement_batch.prepare',
   // The settlement of an approved supplier payment by its bank line (#3700 S3c), built from the payment and the line by finance's own command: an owner or an admin asks, an approver of postings approves.
   'finance.supplier_payment.settle.record': 'finance.supplier_payment.settle.prepare',
-  // Standalone TK 141 employee advances and expense claims (#10102, Wave 5C-B1): built from the stored draft/claim by finance's own preparer; an owner, admin, or chief accountant approves.
+  // Standalone TK 141 employee advances, cash refunds (#11438), and expense claims (#10102, Wave 5C-B1): built from the stored draft/claim by finance's own preparer; an owner, admin, or chief accountant approves.
   'finance.advance_request.approve': 'finance.advance_request.prepare',
+  'finance.advance_request.refund_approve': 'finance.advance_request.refund_prepare',
   'finance.expense_claim.approve': 'finance.expense_claim.prepare',
 } as const;
 export type RequestableCommand = keyof typeof PROPOSAL_PREPARERS;

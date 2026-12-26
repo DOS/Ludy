@@ -4,6 +4,7 @@
 import type { Translate } from '../../i18n.ts';
 import type { HrDecisionStage } from './actions.ts';
 import type { CachedApprovalSummary, CachedTodayNotice } from './cache.ts';
+import { isEngageBlockingWarning } from './engage-format.ts';
 import { formatMoney, type Locale } from './format.ts';
 import {
   isAdsProposalKind,
@@ -261,6 +262,18 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} đánh giá hài lòng trên cổng khách hàng dưới 4 sao cần xử lý khắc phục',
     en: '{count} client portal CSAT rating(s) at 3 stars or below need recovery follow-up',
   },
+  'projects.retentionReleaseDueSoon': {
+    vi: '{count} khoản tiền giữ lại bảo hành dự án sắp đến hạn giải tỏa trong 14 ngày',
+    en: '{count} project retention holdback(s) due for release within 14 days',
+  },
+  'projects.warrantyExpiringSoon': {
+    vi: '{count} thẻ bảo hành dự án sắp hết hạn trong 30 ngày',
+    en: '{count} project warranty(s) expiring within 30 days',
+  },
+  'projects.warrantyDefectSlaBreach': {
+    vi: '{count} phiếu báo lỗi bảo hành đã quá hạn SLA xử lý',
+    en: '{count} warranty defect ticket(s) breached SLA response deadline',
+  },
   'projects.triageReadyToNotify': {
     vi: '{count} yêu cầu từ hội thoại khách hàng đã hoàn thành công việc, sẵn sàng báo khách',
     en: '{count} client conversation request(s) finished work and are ready to report back to the client',
@@ -328,6 +341,10 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
   'sign.obligationMore': {
     vi: '{count} hợp đồng gia hạn hoặc nghĩa vụ khác cần bạn xem',
     en: '{count} more contract renewal(s) or obligation(s) need your review',
+  },
+  'sign.postSealPendingCount': {
+    vi: '{count} hợp đồng đã ký chờ bàn giao sau ký',
+    en: '{count} signed contract(s) pending post-seal handoff',
   },
   'hr.probationEnding': {
     vi: '{count} nhân sự sắp hết thử việc trong 7 ngày tới',
@@ -485,6 +502,10 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Báo giá sắp hết hiệu lực',
     en: 'Quote is about to expire',
   },
+  'crm.quoteDiscountApproval': {
+    vi: 'Một báo giá giảm giá vượt ngưỡng đang chờ bạn duyệt',
+    en: 'A quote discount above your threshold is waiting for your approval',
+  },
   'crm.nextStepsMore': {
     vi: '{count} deal khác cần được theo dõi',
     en: '{count} more deal(s) need follow-up',
@@ -640,6 +661,7 @@ export function pickableAccountsForMobile(
 interface InboxActionGuards {
   inFlightExtraction: boolean;
   hasBlockingChecks: boolean;
+  hasEngageBlockingFlag: boolean;
   hasUnclassifiedLines: boolean;
   missingForeignRate: boolean;
   unsupportedOnMobile: boolean;
@@ -670,6 +692,7 @@ export function resolveInboxActionGuards(
     return {
       inFlightExtraction: false,
       hasBlockingChecks: false,
+      hasEngageBlockingFlag: false,
       hasUnclassifiedLines: false,
       missingForeignRate: false,
       unsupportedOnMobile: false,
@@ -690,6 +713,7 @@ export function resolveInboxActionGuards(
 
   const hasBlockingChecks =
     purchase?.checks.some((c) => c.status === 'fail' && BLOCKING_CHECK_ID_SET.has(c.id)) ?? false;
+  const hasEngageBlockingFlag = isEngageBlockingWarning(detail);
   const hasUnclassifiedLines = detail.unclassifiedLines > 0;
   const missingForeignRate = Boolean(
     (detail.kind === 'finance.purchase' || detail.kind === 'finance.sale') &&
@@ -727,6 +751,7 @@ export function resolveInboxActionGuards(
   const canWrite = !options.isOffline && !options.editingAccounts && !inFlightExtraction;
   const checksSatisfied =
     !hasBlockingChecks &&
+    !hasEngageBlockingFlag &&
     !hasUnclassifiedLines &&
     !missingForeignRate &&
     (!needsFailedAck || options.acceptFailedChecks) &&
@@ -735,6 +760,7 @@ export function resolveInboxActionGuards(
   return {
     inFlightExtraction,
     hasBlockingChecks,
+    hasEngageBlockingFlag,
     hasUnclassifiedLines,
     missingForeignRate,
     unsupportedOnMobile,
@@ -750,6 +776,7 @@ export function resolveInboxActionGuards(
       unsupportedOnMobile ||
       needsFourEyes ||
       hasBlockingChecks ||
+      hasEngageBlockingFlag ||
       missingForeignRate ||
       cannotActOnMobile,
   };

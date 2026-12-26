@@ -23,6 +23,34 @@ const NOT_SHOWN: Record<string, string> = {
   CONVERSATION_MERGE_INVALID: 'conversation merge',
   // Projects automation recursion depth guard (#6621) runs inside background system dispatch, never called by SPA screens.
   PROJECT_AUTOMATION_DEPTH_EXCEEDED: 'projects automation',
+  // Accounting Partner Connect Slice 1 (#11699, ADR-0070): backend-only slice; Settings -> Accounting Partner UI (Slice 3) will word this code.
+  PARTNER_GRANT_NOT_FOUND: 'accounting partner connect slice 1',
+  // Vy chat attachments Slice 1b (#13114): backend-only slice; Slice 2 (Web UI composer) will word these codes in the SPA.
+  ATTACHMENT_EXTRACTING: 'vy chat attachments slice 1b',
+  ATTACHMENT_FILE_MISSING: 'vy chat attachments slice 1b',
+  ATTACHMENT_INVALID: 'vy chat attachments slice 1b',
+  ATTACHMENT_LIMIT_EXCEEDED: 'vy chat attachments slice 1b',
+  ATTACHMENT_TOO_LARGE: 'vy chat attachments slice 1b',
+  ATTACHMENT_UNSUPPORTED_TYPE: 'vy chat attachments slice 1b',
+  EXTRACT_UNAVAILABLE: 'vy chat attachments slice 1b',
+  // Messenger Incoming Webhook public HTTP ingress (#11757): external callers only, never returned to SPA screens.
+  INVALID_PAYLOAD: 'messenger incoming webhook http ingress',
+  UNAUTHORIZED: 'messenger incoming webhook http ingress',
+  // Public website live chat widget HTTP edge (#12307): external widget callers only, never returned to SPA screens.
+  ORIGIN_NOT_ALLOWED: 'public web chat widget CORS gate',
+  WEB_CHAT_SESSION_FULL: 'public web chat widget session message cap',
+  // Public gift card balance viewer HTTP edge (#12629): /api/gift-card/view answers public viewers; SPA renders its own invalid-link state.
+  GIFT_CARD_LINK_INVALID: 'public gift card balance viewer',
+  // Accounting Partner Connect Slice 2 (#11760, ADR-0070): /partner/v1/* answers external accounting partner software, never the SPA.
+  AMOUNT_MISMATCH: 'accounting partner api v1',
+  BANK_ACCOUNT_MISMATCH: 'accounting partner api v1',
+  CURRENCY_MISMATCH: 'accounting partner api v1',
+  DOCUMENT_REQUEST_CONFLICT: 'accounting partner api v1',
+  INVALID_AMOUNT: 'accounting partner api v1',
+  ORG_NOT_FOUND: 'accounting partner api v1',
+  PARTNER_GRANT_INVALID: 'accounting partner api v1',
+  VOUCHER_DATE_OUT_OF_WINDOW: 'accounting partner api v1',
+  VOUCHER_TYPE_MISMATCH: 'accounting partner api v1',
   // External OIDC org sync (#8036, ADR-0068): internal sync/webhook guard, never called directly by SPA screens.
   EXTERNAL_LINK_NOT_FOUND: 'external org sync',
   // User-actor guard on finance intake commands (#7989): SPA callers always authenticate as user actors; only system/agent actors hit this guard.
@@ -219,13 +247,16 @@ const NOT_SHOWN: Record<string, string> = {
   HR_KIOSK_PIN_LOCKED: 'paired hr kiosk http edge',
   HR_KIOSK_QR_DISABLED: 'paired hr kiosk http edge',
   HR_KIOSK_QUERY_TOKEN_FORBIDDEN: 'paired hr kiosk http edge',
-  // External Email API v1 edge refusals (#10368, #10369): answered on /api/v1/email/* to API key callers, never shown in the authenticated SPA.
+  // External Email API v1 edge refusals (#10368, #10369, #11819): answered on /api/v1/email/* to API key callers, never shown in the authenticated SPA.
+  BATCH_SIZE_INVALID: 'external email api v1',
   CONSENT_ATTESTATION_REQUIRED: 'external email api v1',
   EMAIL_QUERY_TOKEN_FORBIDDEN: 'external email api v1',
   EMAIL_TEMPLATE_INVALID: 'external email api v1',
   EMAIL_TEMPLATE_NOT_PUBLISHED: 'external email api v1',
   IDEMPOTENCY_KEY_INVALID: 'external email api v1',
   IDEMPOTENCY_KEY_REQUIRED: 'external email api v1',
+  INVALID_SEND_AT: 'external email api v1',
+  MESSAGE_NOT_CANCELLABLE: 'external email api v1',
   RAW_HTML_FORBIDDEN: 'external email api v1',
   SENDER_DOMAIN_REQUIRED: 'external email api v1',
   UNSAFE_URL: 'external email api v1',

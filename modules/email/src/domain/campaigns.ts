@@ -455,3 +455,70 @@ const IMAGE_NOT_SHOWN: Record<string, string> = { vi: '(hình không hiển th�
 export function withoutRemoteImages(blocks: readonly EmailBlock[], locale: string): EmailBlock[] {
   return blocks.map((block): EmailBlock => (block.type === 'image' ? { type: 'text', text: block.alt.trim() || (IMAGE_NOT_SHOWN[locale] ?? IMAGE_NOT_SHOWN.en!) } : block));
 }
+
+export function computeLinkClickShare(clickCount: number, totalClicks: number): number {
+  if (!Number.isFinite(clickCount) || !Number.isFinite(totalClicks) || clickCount <= 0 || totalClicks <= 0) {
+    return 0;
+  }
+  const raw = Math.min(1, Math.max(0, clickCount / totalClicks));
+  return Math.round(raw * 10_000) / 10_000;
+}
+
+export interface CampaignLinkClickInputRow {
+  readonly targetUrl: string;
+  readonly clickCount: number;
+  readonly lastClickedAt: string | null;
+}
+
+export interface RankedCampaignLinkMetric {
+  readonly rank: number;
+  readonly url: string;
+  readonly totalClicks: number;
+  readonly uniqueClicks: null;
+  readonly clickShare: number;
+  readonly lastClickedAt: string | null;
+}
+
+/**
+ * Aggregates campaign link rows strictly by destination URL (zero recipient PII),
+ * ranks descending by totalClicks (tie-break lexicographically by URL), and computes
+ * clickShare against the campaign's total clicks.
+ */
+export function buildRankedCampaignLinkBreakdown(
+  rows: readonly CampaignLinkClickInputRow[],
+  campaignTotalClicks?: number,
+): RankedCampaignLinkMetric[] {
+  const byUrl = new Map<string, { totalClicks: number; lastClickedAt: string | null }>();
+  let summedClicks = 0;
+  for (const row of rows) {
+    const url = row.targetUrl.trim();
+    if (!url) continue;
+    const clicks = Number.isFinite(row.clickCount) && row.clickCount > 0 ? Math.trunc(row.clickCount) : 0;
+    summedClicks += clicks;
+    const prev = byUrl.get(url);
+    if (!prev) {
+      byUrl.set(url, { totalClicks: clicks, lastClickedAt: row.lastClickedAt });
+      continue;
+    }
+    prev.totalClicks += clicks;
+    if (row.lastClickedAt && (!prev.lastClickedAt || row.lastClickedAt > prev.lastClickedAt)) {
+      prev.lastClickedAt = row.lastClickedAt;
+    }
+  }
+  const denominator =
+    campaignTotalClicks !== undefined && Number.isFinite(campaignTotalClicks) && campaignTotalClicks > 0
+      ? Math.max(campaignTotalClicks, summedClicks)
+      : summedClicks;
+  const sorted = [...byUrl.entries()].sort((a, b) => {
+    if (b[1].totalClicks !== a[1].totalClicks) return b[1].totalClicks - a[1].totalClicks;
+    return a[0].localeCompare(b[0]);
+  });
+  return sorted.map(([url, entry], index) => ({
+    rank: index + 1,
+    url,
+    totalClicks: entry.totalClicks,
+    uniqueClicks: null,
+    clickShare: computeLinkClickShare(entry.totalClicks, denominator),
+    lastClickedAt: entry.lastClickedAt,
+  }));
+}

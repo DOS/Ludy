@@ -140,6 +140,7 @@ function sampleAdvance(overrides: Partial<ProjectCashAdvance> = {}): ProjectCash
     projectId: PROJECT_ID,
     taskId: null,
     milestoneId: null,
+    budgetLineId: null,
     recipientUserId: null,
     recipientPartyId: null,
     recipientName: 'Nguyen Van Hung',
@@ -556,6 +557,7 @@ describe('Wave 36C Slice 1 UI: ProjectCashAdvancesCard, Budget pill, Expense loc
     const expense: ProjectExpense = {
       id: EXPENSE_ID,
       projectId: PROJECT_ID,
+      budgetLineId: null,
       category: 'equipment',
       title: 'Hoa don thiet bi tu tam ung',
       vendorName: 'Cua hang Son Minh',

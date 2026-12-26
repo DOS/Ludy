@@ -1,19 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Optional pre-tagging context pickers (Project, Customer, Deal) for /meetings/record and the upload panel (#8913).
-// Loads readable options under caller RLS, hides disabled modules cleanly via installedModules() and isModuleOff(),
-// preserves URL-prefilled UUIDs even before lists resolve, and works 100% with AI off.
-import { useQuery } from '@tanstack/react-query';
-import { useMemo, type Dispatch, type SetStateAction } from 'react';
+// Optional pre-tagging context pickers (Project, Customer, Deal) for /meetings/record and the upload panel (#8913, #11691).
+// Loads readable options under caller RLS with org+epoch query fencing, hides disabled modules cleanly via installedModules()
+// and nested isModuleOffError(), normalizes UUIDs across payloads/queries/selects, sanitizes display labels, surfaces
+// non-MODULE_OFF failures with ref-locked retry recovery, and works 100% with AI off.
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslations } from 'use-intl';
+import { Button } from '@ludy/ui/components/button';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { orpc } from '../lib/api.ts';
+import { errorMessage, orpc } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { isModuleOff } from '../lib/errors.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_ERROR_DEPTH = 6;
+const MAX_ERROR_NODES = 32;
+const ERROR_WRAPPER_KEYS = ['cause', 'data', 'error', 'response'] as const;
+const UNSAFE_ID_PREFIX_RE = /[^A-Za-z0-9_-]+/g;
+
+// Strips C0/C1 controls, BiDi overrides/isolates, zero-width/invisible format marks, Hangul/Braille fillers,
+// and lone surrogates while preserving valid emoji ZWJ and subdivision flag sequences.
+const DISPLAY_LINE_BREAKS_RE = /(?:\r\n|[\t\n\r\v\f\u0085\u2028\u2029])+/gu;
+const DISPLAY_UNSAFE_RE =
+  /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,6}\u{E007F})|((?!\u200D)\p{Cf}|(?<!\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)\u200D|\u200D(?!\p{Extended_Pictographic})|\p{Cc}|\p{Cs}|\u034F|[\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFFA0\u{E0000}-\u{E007F}])/gu;
+const DISPLAY_VARIATION_SELECTORS_RE = /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+const DISPLAY_WHITESPACE_RUN_RE = /\s+/gu;
 
 export interface MeetingContextValue {
   projectId: string;
@@ -21,25 +37,97 @@ export interface MeetingContextValue {
   dealId: string;
 }
 
-interface MeetingContextAvailability {
+export interface MeetingContextAvailability {
   projectsVisible: boolean;
   partiesVisible: boolean;
   dealsVisible: boolean;
 }
 
-interface MeetingContextOption {
+export interface MeetingContextOption {
   id: string;
   label: string;
 }
 
-interface MeetingContextData extends MeetingContextAvailability {
+export interface MeetingContextData extends MeetingContextAvailability {
   projects: readonly MeetingContextOption[];
   parties: readonly MeetingContextOption[];
   deals: readonly MeetingContextOption[];
+  loadError?: unknown;
+  projectsError?: unknown;
+  partiesError?: unknown;
+  dealsError?: unknown;
+  isRetrying?: boolean;
+  scopeKey?: string;
+  retry?: () => Promise<void>;
 }
 
-export function normalizePrefillId(raw: string | undefined): string {
-  const trimmed = raw?.trim() ?? '';
+function readActiveOrgSlug(): string {
+  try {
+    const slug = getCurrentOrg();
+    return typeof slug === 'string' ? slug.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function readFieldSafely(value: object, key: string): unknown {
+  try {
+    return (value as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+/** Detects direct or wrapped MODULE_OFF refusals across error, cause, and data chains with cycle and getter safety. */
+export function isModuleOffError(error: unknown): boolean {
+  if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return false;
+  const seen = new Set<object>();
+  const queue: Array<{ node: object; depth: number }> = [{ node: error, depth: 0 }];
+  for (let head = 0; head < queue.length && seen.size < MAX_ERROR_NODES; head += 1) {
+    const current = queue[head]!;
+    if (seen.has(current.node)) continue;
+    seen.add(current.node);
+    try {
+      if (isModuleOff(current.node)) return true;
+    } catch {
+      // Fall through to getter-safe field checks below.
+    }
+    const code = readFieldSafely(current.node, 'code');
+    if (typeof code === 'string' && code.trim() === 'MODULE_OFF') return true;
+    if (current.depth >= MAX_ERROR_DEPTH) continue;
+    for (const key of ERROR_WRAPPER_KEYS) {
+      const child = readFieldSafely(current.node, key);
+      if (child !== null && (typeof child === 'object' || typeof child === 'function') && !seen.has(child)) {
+        queue.push({ node: child, depth: current.depth + 1 });
+      }
+    }
+  }
+  return false;
+}
+
+/** Sanitizes single-line picker text against controls, BiDi overrides, invisible fillers, lone surrogates, and selector-only strings. */
+export function sanitizeContextText(raw: unknown): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  const cleaned = raw
+    .replace(DISPLAY_LINE_BREAKS_RE, ' ')
+    .replace(DISPLAY_UNSAFE_RE, (_match, emojiTagSeq: string | undefined) => emojiTagSeq ?? '')
+    .normalize('NFC')
+    .replace(DISPLAY_WHITESPACE_RUN_RE, ' ')
+    .trim();
+  if (cleaned === '') return '';
+  return cleaned.replace(DISPLAY_VARIATION_SELECTORS_RE, '').trim() === '' ? '' : cleaned;
+}
+
+/** Sanitizes an HTML idPrefix to safe identifier characters while preserving standard prefixes verbatim. */
+export function sanitizeIdPrefix(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().replace(UNSAFE_ID_PREFIX_RE, '-').replace(/^-+|-+$/g, '');
+  return cleaned !== '' ? cleaned : fallback;
+}
+
+export function normalizePrefillId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
   if (trimmed === '' || !UUID_RE.test(trimmed)) return '';
   return trimmed.toLowerCase();
 }
@@ -48,9 +136,9 @@ export function meetingContextPayload(
   value: MeetingContextValue,
   availability: MeetingContextAvailability,
 ): { projectId?: string; partyId?: string; dealId?: string } {
-  const projectId = availability.projectsVisible ? value.projectId.trim() : '';
-  const partyId = availability.partiesVisible ? value.partyId.trim() : '';
-  const dealId = availability.dealsVisible ? value.dealId.trim() : '';
+  const projectId = availability.projectsVisible ? normalizePrefillId(value?.projectId) : '';
+  const partyId = availability.partiesVisible ? normalizePrefillId(value?.partyId) : '';
+  const dealId = availability.dealsVisible ? normalizePrefillId(value?.dealId) : '';
   return {
     ...(projectId !== '' ? { projectId } : {}),
     ...(partyId !== '' ? { partyId } : {}),
@@ -58,8 +146,50 @@ export function meetingContextPayload(
   };
 }
 
+function formatDealLabel(rawTitle: unknown, rawPartyName: unknown, fallbackLabel: string): string {
+  const title = sanitizeContextText(rawTitle);
+  if (title === '') return fallbackLabel;
+  const partyName = sanitizeContextText(rawPartyName);
+  return partyName !== '' ? `${title} (${partyName})` : title;
+}
+
+function normalizeOptions(
+  rawOptions: readonly MeetingContextOption[] | undefined,
+  fallbackLabel: string,
+): MeetingContextOption[] {
+  if (!Array.isArray(rawOptions)) return [];
+  const out: MeetingContextOption[] = [];
+  const seen = new Set<string>();
+  for (const entry of rawOptions) {
+    if (!entry || typeof entry !== 'object') continue;
+    const id = normalizePrefillId((entry as { id?: unknown }).id);
+    if (id === '' || seen.has(id)) continue;
+    seen.add(id);
+    const label = sanitizeContextText((entry as { label?: unknown }).label) || fallbackLabel;
+    out.push({ id, label });
+  }
+  return out;
+}
+
+function safeErrorText(err: unknown): string {
+  try {
+    const formatted = sanitizeContextText(errorMessage(err));
+    return formatted !== '' ? formatted : sanitizeContextText(errorMessage(null));
+  } catch {
+    try {
+      return sanitizeContextText(errorMessage(null));
+    } catch {
+      return '';
+    }
+  }
+}
+
 export function useMeetingContextData(value: MeetingContextValue, enabled = true): MeetingContextData {
   const t = useTranslations('meetings');
+  const qc = useQueryClient();
+  const activeOrg = readActiveOrgSlug();
+  const cacheEpoch = getCacheEpoch(qc);
+  const scopeKey = JSON.stringify([activeOrg, cacheEpoch]);
   const modulesVersion = useModulesVersion();
   const modules = useMemo(() => {
     void modulesVersion;
@@ -72,113 +202,271 @@ export function useMeetingContextData(value: MeetingContextValue, enabled = true
 
   const hasProjects = enabled && modules.includes('projects');
   const hasCrm = enabled && modules.includes('crm');
-  const validPartyFilter = UUID_RE.test(value.partyId) ? value.partyId : undefined;
+  const normalizedProjectId = normalizePrefillId(value?.projectId);
+  const normalizedPartyId = normalizePrefillId(value?.partyId);
+  const normalizedDealId = normalizePrefillId(value?.dealId);
+  const validPartyFilter = normalizedPartyId !== '' ? normalizedPartyId : undefined;
 
+  const projectsListBase = orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'], limit: 100 } });
   const projectsQuery = useQuery({
-    ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'], limit: 100 } }),
+    ...projectsListBase,
+    queryKey: [...projectsListBase.queryKey, activeOrg, cacheEpoch],
     ...READ_ONCE,
     enabled: hasProjects,
-    retry: (count, error) => !isModuleOff(error) && count < 1,
+    retry: (count, error) => !isModuleOffError(error) && count < 1,
   });
 
+  const contactsListBase = orpc.crm.contacts.list.queryOptions({ input: { limit: 100 } });
   const contactsQuery = useQuery({
-    ...orpc.crm.contacts.list.queryOptions({ input: { limit: 100 } }),
+    ...contactsListBase,
+    queryKey: [...contactsListBase.queryKey, activeOrg, cacheEpoch],
     ...READ_ONCE,
     enabled: hasCrm,
-    retry: (count, error) => !isModuleOff(error) && count < 1,
+    retry: (count, error) => !isModuleOffError(error) && count < 1,
   });
 
+  const dealsListBase = orpc.crm.deals.list.queryOptions({
+    input: { status: 'open', limit: 50, ...(validPartyFilter !== undefined ? { partyId: validPartyFilter } : {}) },
+  });
   const dealsQuery = useQuery({
-    ...orpc.crm.deals.list.queryOptions({
-      input: { status: 'open', limit: 50, ...(validPartyFilter !== undefined ? { partyId: validPartyFilter } : {}) },
-    }),
+    ...dealsListBase,
+    queryKey: [...dealsListBase.queryKey, activeOrg, cacheEpoch],
     ...READ_ONCE,
     enabled: hasCrm,
-    retry: (count, error) => !isModuleOff(error) && count < 1,
+    retry: (count, error) => !isModuleOffError(error) && count < 1,
   });
 
-  const projectsVisible = hasProjects && !isModuleOff(projectsQuery.error);
-  const partiesVisible = hasCrm && !isModuleOff(contactsQuery.error);
-  const dealsVisible = hasCrm && !isModuleOff(dealsQuery.error);
+  const projectsVisible = hasProjects && !isModuleOffError(projectsQuery.error);
+  const partiesVisible = hasCrm && !isModuleOffError(contactsQuery.error);
+  const dealsVisible = hasCrm && !isModuleOffError(dealsQuery.error);
 
-  const rawProjects = Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : [];
-  const rawContacts = Array.isArray(contactsQuery.data?.items) ? contactsQuery.data.items : [];
-  const rawDeals = Array.isArray(dealsQuery.data?.items) ? dealsQuery.data.items : [];
+  const rawFallback = sanitizeContextText(t('record.context.selectedFallback'));
+  const fallbackLabel = rawFallback !== '' ? rawFallback : '...';
+
+  const baseProjects = useMemo<MeetingContextOption[]>(() => {
+    const rawProjects = Array.isArray(projectsQuery.data?.projects) ? projectsQuery.data.projects : [];
+    const out: MeetingContextOption[] = [];
+    const seen = new Set<string>();
+    for (const entry of rawProjects) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as { id?: unknown; name?: unknown };
+      const id = normalizePrefillId(rec.id);
+      if (id === '' || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, label: sanitizeContextText(rec.name) || fallbackLabel });
+    }
+    return out;
+  }, [projectsQuery.data?.projects, fallbackLabel]);
+
+  const baseParties = useMemo<MeetingContextOption[]>(() => {
+    const rawContacts = Array.isArray(contactsQuery.data?.items) ? contactsQuery.data.items : [];
+    const out: MeetingContextOption[] = [];
+    const seen = new Set<string>();
+    for (const entry of rawContacts) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as { id?: unknown; name?: unknown };
+      const id = normalizePrefillId(rec.id);
+      if (id === '' || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, label: sanitizeContextText(rec.name) || fallbackLabel });
+    }
+    return out;
+  }, [contactsQuery.data?.items, fallbackLabel]);
+
+  const baseDeals = useMemo<MeetingContextOption[]>(() => {
+    const rawDeals = Array.isArray(dealsQuery.data?.items) ? dealsQuery.data.items : [];
+    const out: MeetingContextOption[] = [];
+    const seen = new Set<string>();
+    for (const entry of rawDeals) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as { id?: unknown; title?: unknown; partyName?: unknown };
+      const id = normalizePrefillId(rec.id);
+      if (id === '' || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, label: formatDealLabel(rec.title, rec.partyName, fallbackLabel) });
+    }
+    return out;
+  }, [dealsQuery.data?.items, fallbackLabel]);
 
   const missingProject =
     projectsVisible &&
-    UUID_RE.test(value.projectId) &&
+    normalizedProjectId !== '' &&
     projectsQuery.isSuccess &&
-    !rawProjects.some((p) => p.id.toLowerCase() === value.projectId.toLowerCase());
+    !baseProjects.some((p) => p.id === normalizedProjectId);
 
   const missingParty =
     partiesVisible &&
-    UUID_RE.test(value.partyId) &&
+    normalizedPartyId !== '' &&
     contactsQuery.isSuccess &&
-    !rawContacts.some((p) => p.id.toLowerCase() === value.partyId.toLowerCase());
+    !baseParties.some((p) => p.id === normalizedPartyId);
 
   const missingDeal =
     dealsVisible &&
-    UUID_RE.test(value.dealId) &&
+    normalizedDealId !== '' &&
     dealsQuery.isSuccess &&
-    !rawDeals.some((d) => d.id.toLowerCase() === value.dealId.toLowerCase());
+    !baseDeals.some((d) => d.id === normalizedDealId);
 
+  const prefilledProjectBase = orpc.projects.get.queryOptions({ input: { id: normalizedProjectId } });
   const prefilledProject = useQuery({
-    ...orpc.projects.get.queryOptions({ input: { id: value.projectId } }),
+    ...prefilledProjectBase,
+    queryKey: [...prefilledProjectBase.queryKey, activeOrg, cacheEpoch],
     ...READ_ONCE,
     enabled: missingProject,
     retry: false,
   });
 
+  const prefilledPartyBase = orpc.crm.contacts.get.queryOptions({ input: { partyId: normalizedPartyId } });
   const prefilledParty = useQuery({
-    ...orpc.crm.contacts.get.queryOptions({ input: { partyId: value.partyId } }),
+    ...prefilledPartyBase,
+    queryKey: [...prefilledPartyBase.queryKey, activeOrg, cacheEpoch],
     ...READ_ONCE,
     enabled: missingParty,
     retry: false,
   });
 
+  const prefilledDealBase = orpc.crm.deals.get.queryOptions({ input: { dealId: normalizedDealId } });
   const prefilledDeal = useQuery({
-    ...orpc.crm.deals.get.queryOptions({ input: { dealId: value.dealId } }),
+    ...prefilledDealBase,
+    queryKey: [...prefilledDealBase.queryKey, activeOrg, cacheEpoch],
     ...READ_ONCE,
     enabled: missingDeal,
     retry: false,
   });
 
-  const fallbackLabel = t('record.context.selectedFallback');
-
   const projects = useMemo<MeetingContextOption[]>(() => {
-    const out = rawProjects.map((p) => ({ id: p.id, label: p.name }));
-    if (value.projectId !== '' && !out.some((p) => p.id.toLowerCase() === value.projectId.toLowerCase())) {
-      const resolvedName = typeof prefilledProject.data?.name === 'string' && prefilledProject.data.name.trim() !== '' ? prefilledProject.data.name : fallbackLabel;
-      out.unshift({ id: value.projectId, label: resolvedName });
+    if (normalizedProjectId === '' || baseProjects.some((p) => p.id === normalizedProjectId)) {
+      return baseProjects;
     }
-    return out;
-  }, [rawProjects, value.projectId, prefilledProject.data?.name, fallbackLabel]);
+    const resolvedName = sanitizeContextText(prefilledProject.data?.name);
+    return [{ id: normalizedProjectId, label: resolvedName !== '' ? resolvedName : fallbackLabel }, ...baseProjects];
+  }, [baseProjects, normalizedProjectId, prefilledProject.data?.name, fallbackLabel]);
 
   const parties = useMemo<MeetingContextOption[]>(() => {
-    const out = rawContacts.map((c) => ({ id: c.id, label: c.name }));
-    if (value.partyId !== '' && !out.some((p) => p.id.toLowerCase() === value.partyId.toLowerCase())) {
-      const resolvedName = typeof prefilledParty.data?.name === 'string' && prefilledParty.data.name.trim() !== '' ? prefilledParty.data.name : fallbackLabel;
-      out.unshift({ id: value.partyId, label: resolvedName });
+    if (normalizedPartyId === '' || baseParties.some((p) => p.id === normalizedPartyId)) {
+      return baseParties;
     }
-    return out;
-  }, [rawContacts, value.partyId, prefilledParty.data?.name, fallbackLabel]);
+    const resolvedName = sanitizeContextText(prefilledParty.data?.name);
+    return [{ id: normalizedPartyId, label: resolvedName !== '' ? resolvedName : fallbackLabel }, ...baseParties];
+  }, [baseParties, normalizedPartyId, prefilledParty.data?.name, fallbackLabel]);
 
   const deals = useMemo<MeetingContextOption[]>(() => {
-    const out = rawDeals.map((d) => ({
-      id: d.id,
-      label: d.partyName ? `${d.title} (${d.partyName})` : d.title,
-    }));
-    if (value.dealId !== '' && !out.some((d) => d.id.toLowerCase() === value.dealId.toLowerCase())) {
-      const resolvedTitle = typeof prefilledDeal.data?.title === 'string' && prefilledDeal.data.title.trim() !== '' ? prefilledDeal.data.title : null;
-      const resolvedParty = typeof prefilledDeal.data?.partyName === 'string' && prefilledDeal.data.partyName.trim() !== '' ? prefilledDeal.data.partyName : null;
-      const resolvedLabel = resolvedTitle ? (resolvedParty ? `${resolvedTitle} (${resolvedParty})` : resolvedTitle) : fallbackLabel;
-      out.unshift({ id: value.dealId, label: resolvedLabel });
+    if (normalizedDealId === '' || baseDeals.some((d) => d.id === normalizedDealId)) {
+      return baseDeals;
     }
-    return out;
-  }, [rawDeals, value.dealId, prefilledDeal.data?.title, prefilledDeal.data?.partyName, fallbackLabel]);
+    const resolvedLabel = formatDealLabel(prefilledDeal.data?.title, prefilledDeal.data?.partyName, fallbackLabel);
+    return [{ id: normalizedDealId, label: resolvedLabel }, ...baseDeals];
+  }, [baseDeals, normalizedDealId, prefilledDeal.data?.title, prefilledDeal.data?.partyName, fallbackLabel]);
 
-  return { projectsVisible, partiesVisible, dealsVisible, projects, parties, deals };
+  const projectsError =
+    projectsVisible && projectsQuery.isError && !isModuleOffError(projectsQuery.error) ? projectsQuery.error : null;
+  const partiesError =
+    partiesVisible && contactsQuery.isError && !isModuleOffError(contactsQuery.error) ? contactsQuery.error : null;
+  const dealsError =
+    dealsVisible && dealsQuery.isError && !isModuleOffError(dealsQuery.error) ? dealsQuery.error : null;
+
+  const mountedRef = useRef(true);
+  const retryingRef = useRef(false);
+  const retryTokenRef = useRef(0);
+  const retryScopeRef = useRef(scopeKey);
+  const [retrySnapshot, setRetrySnapshot] = useState<{
+    scopeKey: string;
+    projectsError: unknown;
+    partiesError: unknown;
+    dealsError: unknown;
+  } | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      retryTokenRef.current += 1;
+      retryingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (retryScopeRef.current !== scopeKey) {
+      retryScopeRef.current = scopeKey;
+      retryTokenRef.current += 1;
+      retryingRef.current = false;
+      setRetrySnapshot(null);
+    }
+  }, [scopeKey]);
+
+  const activeRetrySnapshot = retrySnapshot !== null && retrySnapshot.scopeKey === scopeKey ? retrySnapshot : null;
+  const effectiveProjectsError = projectsVisible ? (projectsError ?? activeRetrySnapshot?.projectsError ?? null) : null;
+  const effectivePartiesError = partiesVisible ? (partiesError ?? activeRetrySnapshot?.partiesError ?? null) : null;
+  const effectiveDealsError = dealsVisible ? (dealsError ?? activeRetrySnapshot?.dealsError ?? null) : null;
+  const loadError = effectiveProjectsError ?? effectivePartiesError ?? effectiveDealsError;
+
+  const retryStateRef = useRef({
+    projectsError: effectiveProjectsError,
+    partiesError: effectivePartiesError,
+    dealsError: effectiveDealsError,
+    refetchProjects: projectsQuery.refetch,
+    refetchContacts: contactsQuery.refetch,
+    refetchDeals: dealsQuery.refetch,
+  });
+  retryStateRef.current = {
+    projectsError: effectiveProjectsError,
+    partiesError: effectivePartiesError,
+    dealsError: effectiveDealsError,
+    refetchProjects: projectsQuery.refetch,
+    refetchContacts: contactsQuery.refetch,
+    refetchDeals: dealsQuery.refetch,
+  };
+
+  const retry = useCallback(async () => {
+    if (readActiveOrgSlug() !== activeOrg || getCacheEpoch(qc) !== cacheEpoch) return;
+    if (retryingRef.current && retryScopeRef.current === scopeKey) return;
+    const latest = retryStateRef.current;
+    const hasProjectsErr = latest.projectsError !== null;
+    const hasPartiesErr = latest.partiesError !== null;
+    const hasDealsErr = latest.dealsError !== null;
+    if (!hasProjectsErr && !hasPartiesErr && !hasDealsErr) return;
+
+    const token = (retryTokenRef.current += 1);
+    retryScopeRef.current = scopeKey;
+    retryingRef.current = true;
+    if (mountedRef.current) {
+      setRetrySnapshot({
+        scopeKey,
+        projectsError: latest.projectsError,
+        partiesError: latest.partiesError,
+        dealsError: latest.dealsError,
+      });
+    }
+    try {
+      const tasks: Array<Promise<unknown>> = [];
+      if (hasProjectsErr) tasks.push(Promise.resolve().then(() => latest.refetchProjects()));
+      if (hasPartiesErr) tasks.push(Promise.resolve().then(() => latest.refetchContacts()));
+      if (hasDealsErr) tasks.push(Promise.resolve().then(() => latest.refetchDeals()));
+      await Promise.allSettled(tasks);
+    } finally {
+      if (retryTokenRef.current === token) {
+        retryingRef.current = false;
+        if (mountedRef.current) {
+          setRetrySnapshot((prev) => (prev !== null && prev.scopeKey === scopeKey ? null : prev));
+        }
+      }
+    }
+  }, [activeOrg, cacheEpoch, qc, scopeKey]);
+
+  return {
+    projectsVisible,
+    partiesVisible,
+    dealsVisible,
+    projects,
+    parties,
+    deals,
+    loadError,
+    projectsError: effectiveProjectsError,
+    partiesError: effectivePartiesError,
+    dealsError: effectiveDealsError,
+    isRetrying: activeRetrySnapshot !== null,
+    scopeKey,
+    retry,
+  };
 }
 
 export function MeetingContextPickers({
@@ -199,39 +487,152 @@ export function MeetingContextPickers({
   columns?: 2 | 3;
 }) {
   const t = useTranslations('meetings');
-  const { projectsVisible, partiesVisible, dealsVisible, projects, parties, deals } = data;
+  const tCommon = useTranslations('common');
+  const reactId = useId();
+  const safeReactId = reactId.replace(UNSAFE_ID_PREFIX_RE, '_') || 'ctx';
+  const safePrefix = sanitizeIdPrefix(idPrefix, `meeting-context-${safeReactId}`);
+  const errorAlertId = `${safePrefix}-error-${safeReactId}`;
+
+  const [localRetrying, setLocalRetrying] = useState(false);
+  const retryingRef = useRef(false);
+  const retryTokenRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      retryTokenRef.current += 1;
+      retryingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    retryTokenRef.current += 1;
+    retryingRef.current = false;
+    setLocalRetrying(false);
+  }, [data.scopeKey]);
+
+  const rawFallback = sanitizeContextText(t('record.context.selectedFallback'));
+  const fallbackLabel = rawFallback !== '' ? rawFallback : '...';
+
+  const projects = useMemo(() => normalizeOptions(data.projects, fallbackLabel), [data.projects, fallbackLabel]);
+  const parties = useMemo(() => normalizeOptions(data.parties, fallbackLabel), [data.parties, fallbackLabel]);
+  const deals = useMemo(() => normalizeOptions(data.deals, fallbackLabel), [data.deals, fallbackLabel]);
+
+  const { projectsVisible, partiesVisible, dealsVisible } = data;
   if (!projectsVisible && !partiesVisible && !dealsVisible) return null;
+
+  const selectedProjectId = normalizePrefillId(value?.projectId);
+  const selectedPartyId = normalizePrefillId(value?.partyId);
+  const selectedDealId = normalizePrefillId(value?.dealId);
+
+  const visibleProjectsError =
+    projectsVisible && data.projectsError !== undefined && data.projectsError !== null && !isModuleOffError(data.projectsError)
+      ? data.projectsError
+      : null;
+  const visiblePartiesError =
+    partiesVisible && data.partiesError !== undefined && data.partiesError !== null && !isModuleOffError(data.partiesError)
+      ? data.partiesError
+      : null;
+  const visibleDealsError =
+    dealsVisible && data.dealsError !== undefined && data.dealsError !== null && !isModuleOffError(data.dealsError)
+      ? data.dealsError
+      : null;
+  const rawLoadError =
+    data.loadError !== undefined && data.loadError !== null && !isModuleOffError(data.loadError) ? data.loadError : null;
+  const visibleLoadError = rawLoadError ?? visibleProjectsError ?? visiblePartiesError ?? visibleDealsError;
+  const errorText = visibleLoadError !== null ? safeErrorText(visibleLoadError) : '';
+  const hasLoadError = visibleLoadError !== null && errorText !== '';
+  const projectsHasError = hasLoadError && visibleProjectsError !== null;
+  const partiesHasError = hasLoadError && visiblePartiesError !== null;
+  const dealsHasError = hasLoadError && visibleDealsError !== null;
+  const isRetrying = Boolean(data.isRetrying) || localRetrying;
+
+  const safeLockedHint = sanitizeContextText(lockedHint);
+  const hintText = safeLockedHint !== '' ? safeLockedHint : t('record.context.hint');
+
+  const handleRetry = () => {
+    if (disabled || retryingRef.current || !data.retry) return;
+    const token = (retryTokenRef.current += 1);
+    retryingRef.current = true;
+    setLocalRetrying(true);
+    let pending: Promise<void>;
+    try {
+      pending = Promise.resolve(data.retry());
+    } catch {
+      if (retryTokenRef.current === token) {
+        retryingRef.current = false;
+        if (mountedRef.current) setLocalRetrying(false);
+      }
+      return;
+    }
+    void pending
+      .catch(() => undefined)
+      .finally(() => {
+        if (retryTokenRef.current === token) {
+          retryingRef.current = false;
+          if (mountedRef.current) setLocalRetrying(false);
+        }
+      });
+  };
 
   const gridClass = columns === 2 ? 'grid min-w-0 gap-3 sm:grid-cols-2' : 'grid min-w-0 gap-3 sm:grid-cols-3';
 
   return (
     <section
-      aria-labelledby={`${idPrefix}-heading`}
+      aria-labelledby={`${safePrefix}-heading`}
+      aria-describedby={hasLoadError ? errorAlertId : undefined}
       className="min-w-0 space-y-3 rounded-lg border border-border bg-muted/20 p-4"
-      data-testid={`${idPrefix}-section`}
+      data-testid={`${safePrefix}-section`}
     >
       <div className="space-y-0.5">
-        <h2 id={`${idPrefix}-heading`} className="text-sm font-medium text-foreground">
+        <h2 id={`${safePrefix}-heading`} className="text-sm font-medium text-foreground">
           {t('record.context.title')}
         </h2>
-        <p className="text-xs text-muted-foreground">{lockedHint ?? t('record.context.hint')}</p>
+        <p className="text-xs text-muted-foreground">{hintText}</p>
       </div>
+      {hasLoadError && (
+        <div
+          id={errorAlertId}
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          data-testid={`${safePrefix}-error`}
+        >
+          <p className="min-w-0 flex-1">{errorText}</p>
+          {data.retry && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={isRetrying}
+              disabled={disabled || isRetrying}
+              className={`min-h-11 shrink-0 ${PHONE_TARGET}`}
+              onClick={handleRetry}
+              data-testid={`${safePrefix}-retry`}
+            >
+              {tCommon('retry')}
+            </Button>
+          )}
+        </div>
+      )}
       <div className={gridClass}>
         {projectsVisible && (
           <div className="min-w-0 space-y-1">
-            <Label htmlFor={`${idPrefix}-project`} className={PHONE_TARGET}>
+            <Label htmlFor={`${safePrefix}-project`} className={PHONE_TARGET}>
               {t('record.context.project')}
             </Label>
             <NativeSelect
-              id={`${idPrefix}-project`}
+              id={`${safePrefix}-project`}
               className="w-full min-w-0 max-md:min-h-11"
-              value={value.projectId}
+              value={selectedProjectId}
               disabled={disabled}
+              aria-describedby={projectsHasError ? errorAlertId : undefined}
               onChange={(e) => {
-                const next = e.target.value;
+                const next = normalizePrefillId(e.target.value);
                 onChange((prev) => ({ ...prev, projectId: next }));
               }}
-              data-testid={`${idPrefix}-project`}
+              data-testid={`${safePrefix}-project`}
             >
               <NativeSelectOption value="">{t('record.context.projectNone')}</NativeSelectOption>
               {projects.map((p) => (
@@ -244,19 +645,20 @@ export function MeetingContextPickers({
         )}
         {partiesVisible && (
           <div className="min-w-0 space-y-1">
-            <Label htmlFor={`${idPrefix}-party`} className={PHONE_TARGET}>
+            <Label htmlFor={`${safePrefix}-party`} className={PHONE_TARGET}>
               {t('record.context.party')}
             </Label>
             <NativeSelect
-              id={`${idPrefix}-party`}
+              id={`${safePrefix}-party`}
               className="w-full min-w-0 max-md:min-h-11"
-              value={value.partyId}
+              value={selectedPartyId}
               disabled={disabled}
+              aria-describedby={partiesHasError ? errorAlertId : undefined}
               onChange={(e) => {
-                const next = e.target.value;
+                const next = normalizePrefillId(e.target.value);
                 onChange((prev) => ({ ...prev, partyId: next }));
               }}
-              data-testid={`${idPrefix}-party`}
+              data-testid={`${safePrefix}-party`}
             >
               <NativeSelectOption value="">{t('record.context.partyNone')}</NativeSelectOption>
               {parties.map((p) => (
@@ -269,19 +671,20 @@ export function MeetingContextPickers({
         )}
         {dealsVisible && (
           <div className="min-w-0 space-y-1">
-            <Label htmlFor={`${idPrefix}-deal`} className={PHONE_TARGET}>
+            <Label htmlFor={`${safePrefix}-deal`} className={PHONE_TARGET}>
               {t('record.context.deal')}
             </Label>
             <NativeSelect
-              id={`${idPrefix}-deal`}
+              id={`${safePrefix}-deal`}
               className="w-full min-w-0 max-md:min-h-11"
-              value={value.dealId}
+              value={selectedDealId}
               disabled={disabled}
+              aria-describedby={dealsHasError ? errorAlertId : undefined}
               onChange={(e) => {
-                const next = e.target.value;
+                const next = normalizePrefillId(e.target.value);
                 onChange((prev) => ({ ...prev, dealId: next }));
               }}
-              data-testid={`${idPrefix}-deal`}
+              data-testid={`${safePrefix}-deal`}
             >
               <NativeSelectOption value="">{t('record.context.dealNone')}</NativeSelectOption>
               {deals.map((d) => (

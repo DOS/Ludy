@@ -303,6 +303,7 @@ describe('Wave 25 Slice 1 helpers, validation, and SSR UI (#9539, Refs #9538)', 
         {
           id: '01900000-0000-7000-8000-000000000901',
           projectId: PROJECT_ID,
+          budgetLineId: null,
           category: 'contractor',
           title: 'Thuê quay dựng video',
           vendorName: 'Studio Minh Anh',

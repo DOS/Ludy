@@ -1502,7 +1502,8 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
     expect(afterStaleReview.months[0]!.activeGrossVnd).toBe('50720000');
     expect(afterStaleReview.months[1]!.activeGrossVnd).toBe('60280000');
 
-    // 8. Branch-scoped advisory check counts live branch opening slots and does NOT drop proposed offer cost under branch cap.
+    // 8. Branch-scoped advisory check counts live branch opening slots and includes matched branch offers
+    //    in the branch baseline without double-counting them in proposedIncrementalCost (#11499).
     await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       legalEntityId: o.legalEntityId,
       displayName: 'Nhan Su Chi Nhanh Q1',
@@ -1561,13 +1562,32 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
         proposedHeadcount: 1,
       },
     );
-    // Branch split omits committedOffers, so proposedIncrementalCost MUST NOT be zeroed out,
-    // and open branch opening matched by work_location code 'CN-Q1' MUST count toward headcount slots!
-    expect(money(branchAdv.proposedIncrementalCostVnd).gt(0)).toBe(true);
+    // Branch split includes committed offers matched via work_location code 'CN-Q1' (18,525,000 active + 18,525,000 offer = 37,050,000),
+    // so 1 proposed hire is already covered by the committed offer (no double-count), and open branch opening counts toward headcount slots.
+    expect(branchAdv.currentCommittedPayrollVnd).toBe('37050000');
+    expect(branchAdv.proposedIncrementalCostVnd).toBe('0');
+    expect(branchAdv.projectedTotalPayrollVnd).toBe('37050000');
     expect(branchAdv.openJobOpeningCount).toBe(1);
     expect(branchAdv.exceedsPayrollCap).toBe(true);
     expect(branchAdv.exceedsHeadcountPlan).toBe(true);
     expect(branchAdv.advisoryStatus).toBe('over_budget');
+
+    // Requesting 2 headcount on the same branch opening adds only the 1 uncommitted slot (18,525,000).
+    const branchAdvTwo = await o.query<HrBudgetAdvisoryCheckResult>(
+      o.owner,
+      'hr.budget.advisory_check',
+      {
+        legalEntityId: o.legalEntityId,
+        targetKind: 'job_opening',
+        month: '2026-12',
+        jobOpeningId: branchOpenId,
+        workLocationId: o.locAId!,
+        proposedHeadcount: 2,
+      },
+    );
+    expect(branchAdvTwo.currentCommittedPayrollVnd).toBe('37050000');
+    expect(branchAdvTwo.proposedIncrementalCostVnd).toBe('18525000');
+    expect(branchAdvTwo.projectedTotalPayrollVnd).toBe('55575000');
 
     // 9. Prior 3-month Payroll % of Revenue baseline uses startMonth's employerBurdenIncluded basis (no false spike across mixed plans).
     const flatOrg = await setupOrg('flat-basis', { withDeptsAndBranches: false });
@@ -1989,5 +2009,219 @@ suite('HR Stage 39D S39D-2 3/6/12M forecast, Finance bridge, advisory, XLSX, Ly 
       .map((m) => m.month);
     expect(tetPayoutMonthsHit).toEqual(['2026-02', '2027-01']);
     expect(dualTetForecast.totals.totalTetPayoutCliffVnd).toBe('40000000');
+
+    // 16. Non-positive cumulative YTD ledger revenue (negative or zero) with positive current-month revenue
+    //     must preserve the exact YTD sum instead of falling back to current-month ledger revenue (#11499).
+    const postSalesReturnVoucher = async (
+      org: Awaited<ReturnType<typeof setupOrg>>,
+      date: string,
+      amount: string,
+    ) => {
+      const voucher: JournalVoucherRequest = {
+        date,
+        description: `Hang ban tra lai ${date}`,
+        lines: [
+          { account: '511', debit: amount, credit: '0' },
+          { account: '112', debit: '0', credit: amount },
+        ],
+      };
+      const { proposalId } = await org.exec<{ proposalId: string }>(
+        org.admin,
+        'kernel.proposal.request',
+        { command: 'finance.journal_voucher.record', input: voucher },
+      );
+      const detail = await org.query<{ revision: number }>(org.owner, 'kernel.inbox.get', {
+        id: proposalId,
+      });
+      await org.exec(org.owner, 'kernel.proposal.approve', {
+        id: proposalId,
+        revision: detail.revision,
+      });
+    };
+
+    // Case 16a: Jan -200M return + Feb +100M sales -> Feb YTD is -100M (not +100M).
+    const negYtdOrg = await setupOrg('neg-ytd-sum', { withDeptsAndBranches: false });
+    await negYtdOrg.exec<HrWritten>(negYtdOrg.owner, 'hr.payroll.employee.add', {
+      legalEntityId: negYtdOrg.legalEntityId,
+      displayName: 'Nhan Su YTD Am',
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'fixed_term',
+        region: 'I',
+        baseWage: '20000000',
+      },
+    });
+    await postSalesReturnVoucher(negYtdOrg, '2026-01-15', '200000000');
+    await negYtdOrg.postRevenueVoucher('2026-02-15', '100000000');
+    const negYtdForecast = await negYtdOrg.query<HrBudgetForecastResult>(
+      negYtdOrg.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: negYtdOrg.legalEntityId,
+        startMonth: '2026-02',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePlannedHeadcount: false,
+      },
+    );
+    expect(negYtdForecast.revenueBridge.revenueSource).toBe('finance_ledger');
+    expect(negYtdForecast.revenueBridge.monthlyRevenueVnd).toBe('100000000');
+    expect(negYtdForecast.revenueBridge.ytdRevenueVnd).toBe('-100000000');
+    expect(negYtdForecast.revenueBridge.payrollPctOfRevenue).toBe('24.70');
+
+    // Case 16b: Jan -100M return + Feb +100M sales -> Feb YTD is 0 (not +100M).
+    const zeroYtdOrg = await setupOrg('zero-ytd-sum', { withDeptsAndBranches: false });
+    await postSalesReturnVoucher(zeroYtdOrg, '2026-01-15', '100000000');
+    await zeroYtdOrg.postRevenueVoucher('2026-02-15', '100000000');
+    const zeroYtdForecast = await zeroYtdOrg.query<HrBudgetForecastResult>(
+      zeroYtdOrg.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: zeroYtdOrg.legalEntityId,
+        startMonth: '2026-02',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePlannedHeadcount: false,
+      },
+    );
+    expect(zeroYtdForecast.revenueBridge.revenueSource).toBe('finance_ledger');
+    expect(zeroYtdForecast.revenueBridge.monthlyRevenueVnd).toBe('100000000');
+    expect(zeroYtdForecast.revenueBridge.ytdRevenueVnd).toBe('0');
+
+    // 17. Work-location-only priced headcount lines deduct started branch offers matched by
+    //     job_opening.work_location against branch code or name (trimmed, case-insensitive) (#11499).
+    const branchHcOrg = await setupOrg('branch-hc-offers');
+    const locB = await branchHcOrg.exec<HrWorkLocationView>(
+      branchHcOrg.owner,
+      'hr.workLocation.create',
+      {
+        name: 'Chi Nhanh Quan 7',
+        code: 'CN-Q7',
+        address: '200 Nguyen Van Linh',
+      },
+    );
+    // Configure priced headcount lines ONLY at work_location scope (no org/department lines).
+    await branchHcOrg.exec<HrHeadcountLineActionResult>(
+      branchHcOrg.owner,
+      'hr.budget.headcount.upsert',
+      {
+        legalEntityId: branchHcOrg.legalEntityId,
+        fiscalYear: 2026,
+        scopeType: 'work_location',
+        workLocationId: branchHcOrg.locAId!,
+        roleTitle: 'Branch Cashier',
+        approvedHeadcount: 3,
+        plannedStartMonth: '2026-12',
+        plannedMonthlyGrossVnd: '10000000',
+      },
+    );
+    await branchHcOrg.exec<HrHeadcountLineActionResult>(
+      branchHcOrg.owner,
+      'hr.budget.headcount.upsert',
+      {
+        legalEntityId: branchHcOrg.legalEntityId,
+        fiscalYear: 2026,
+        scopeType: 'work_location',
+        workLocationId: locB.id,
+        roleTitle: 'Branch Cashier',
+        approvedHeadcount: 1,
+        plannedStartMonth: '2026-12',
+        plannedMonthlyGrossVnd: '10000000',
+      },
+    );
+
+    // Offer 1 starts 2026-12-01, matched to locA via case-insensitive trimmed code ('  cn-q1 ').
+    const locCodeOpenId = randomUUID();
+    const locCodeCandId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_opening (org_id, id, legal_entity_id, title, work_location, region, budget_min_wage, budget_max_wage, status)
+       VALUES ($1, $2, $3, 'Branch Cashier', '  cn-q1 ', 'I', 10000000, 10000000, 'open')`,
+      [branchHcOrg.orgId, locCodeOpenId, branchHcOrg.legalEntityId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, opening_id, display_name, stage)
+       VALUES ($1, $2, $3, $4, 'Ung Vien Q1 Code', 'offer')`,
+      [branchHcOrg.orgId, locCodeCandId, branchHcOrg.legalEntityId, locCodeOpenId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer
+         (org_id, legal_entity_id, candidate_id, opening_id, offer_number, job_title, offered_base_wage, allowances_wage, probation_months, start_on, status)
+       VALUES ($1, $2, $3, $4, 'OFF-Q1-CODE', 'Branch Cashier', 10000000, 0, 0, '2026-12-01', 'accepted')`,
+      [branchHcOrg.orgId, branchHcOrg.legalEntityId, locCodeCandId, locCodeOpenId],
+    );
+
+    // Offer 2 starts 2027-01-01, matched to locA via case-insensitive name ('chi nhanh quan 1').
+    const locNameOpenId = randomUUID();
+    const locNameCandId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_opening (org_id, id, legal_entity_id, title, work_location, region, budget_min_wage, budget_max_wage, status)
+       VALUES ($1, $2, $3, 'Store Clerk', 'chi nhanh quan 1', 'I', 10000000, 10000000, 'open')`,
+      [branchHcOrg.orgId, locNameOpenId, branchHcOrg.legalEntityId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, opening_id, display_name, stage)
+       VALUES ($1, $2, $3, $4, 'Ung Vien Q1 Name', 'offer')`,
+      [branchHcOrg.orgId, locNameCandId, branchHcOrg.legalEntityId, locNameOpenId],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer
+         (org_id, legal_entity_id, candidate_id, opening_id, offer_number, job_title, offered_base_wage, allowances_wage, probation_months, start_on, status)
+       VALUES ($1, $2, $3, $4, 'OFF-Q1-NAME', 'Store Clerk', 10000000, 0, 0, '2027-01-01', 'accepted')`,
+      [branchHcOrg.orgId, branchHcOrg.legalEntityId, locNameCandId, locNameOpenId],
+    );
+
+    const branchHcForecast = await branchHcOrg.query<HrBudgetForecastResult>(
+      branchHcOrg.owner,
+      'hr.budget.forecast.get',
+      {
+        legalEntityId: branchHcOrg.legalEntityId,
+        startMonth: '2026-12',
+        horizonMonths: 3,
+        includeTetAccrual: false,
+        includePendingOffers: true,
+        includePlannedHeadcount: true,
+      },
+    );
+    // 2026-12: Offer 1 started at CN-Q1 -> CN-Q1 unfilled = 3 - 1 = 2, CN-Q7 unfilled = 1 -> 3 planned hires + 1 offer = 4 total (40M gross, no double-count).
+    expect(branchHcForecast.months[0]!.committedOfferHeadcount).toBe(1);
+    expect(branchHcForecast.months[0]!.committedOfferGrossVnd).toBe('10000000');
+    expect(branchHcForecast.months[0]!.plannedHireHeadcount).toBe(3);
+    expect(branchHcForecast.months[0]!.plannedHireGrossVnd).toBe('30000000');
+    expect(branchHcForecast.months[0]!.totalHeadcount).toBe(4);
+    expect(branchHcForecast.months[0]!.totalGrossVnd).toBe('40000000');
+
+    // 2027-01: Offer 2 also started at CN-Q1 -> CN-Q1 unfilled = 3 - 2 = 1, CN-Q7 unfilled = 1 -> 2 planned hires + 2 offers = 4 total (40M gross).
+    expect(branchHcForecast.months[1]!.committedOfferHeadcount).toBe(2);
+    expect(branchHcForecast.months[1]!.committedOfferGrossVnd).toBe('20000000');
+    expect(branchHcForecast.months[1]!.plannedHireHeadcount).toBe(2);
+    expect(branchHcForecast.months[1]!.plannedHireGrossVnd).toBe('20000000');
+    expect(branchHcForecast.months[1]!.totalHeadcount).toBe(4);
+    expect(branchHcForecast.months[1]!.totalGrossVnd).toBe('40000000');
+
+    // Both branch-matched offers resolve work_location scope in committedPipeline.
+    const offerPipelineItems = branchHcForecast.committedPipeline.filter(
+      (i) => i.itemKind === 'committed_offer',
+    );
+    expect(offerPipelineItems).toHaveLength(2);
+    for (const item of offerPipelineItems) {
+      expect(item.scopeType).toBe('work_location');
+      expect(item.workLocationId).toBe(branchHcOrg.locAId);
+    }
+
+    // Branch splits reconcile committedOffersVnd with deducted plannedHiresVnd so totalForecastVnd is exact.
+    const locASplit = branchHcForecast.branchSplits.find((b) => b.scopeId === branchHcOrg.locAId);
+    const locBSplit = branchHcForecast.branchSplits.find((b) => b.scopeId === locB.id);
+    expect(locASplit).toBeDefined();
+    expect(locASplit!.committedOfferHeadcount).toBe(1);
+    expect(locASplit!.committedOffersVnd).toBe('12350000');
+    expect(locASplit!.plannedHiresVnd).toBe('24700000');
+    expect(locASplit!.actualPlusCommittedVnd).toBe('12350000');
+    expect(locASplit!.totalForecastVnd).toBe('37050000');
+    expect(locBSplit).toBeDefined();
+    expect(locBSplit!.committedOfferHeadcount).toBe(0);
+    expect(locBSplit!.committedOffersVnd).toBe('0');
+    expect(locBSplit!.plannedHiresVnd).toBe('12350000');
+    expect(locBSplit!.actualPlusCommittedVnd).toBe('0');
+    expect(locBSplit!.totalForecastVnd).toBe('12350000');
   });
 });

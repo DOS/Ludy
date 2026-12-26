@@ -11,15 +11,18 @@ import { useFormat } from '../i18n/provider.tsx';
 export function BankInternalTransferLine({
   line,
   match,
+  isInternational = false,
   onPreparePair,
   onPrepareCash,
 }: {
   line: BankLine;
   match: BankInternalTransferMatch | undefined;
+  isInternational?: boolean | undefined;
   onPreparePair: (line: BankLine, candidate: BankInternalTransferCandidate) => void;
   onPrepareCash: (line: BankLine, candidate: BankCashTransferCandidate) => void;
 }) {
   const t = useTranslations('bank.internalTransfer');
+  const tIntl = useTranslations('bank.intl');
   const f = useFormat();
 
   if (!match || (match.pairs.length === 0 && match.cashTransfer === null)) return null;
@@ -62,7 +65,13 @@ export function BankInternalTransferLine({
         <li className="rounded-md border border-border p-2 text-xs" data-testid="bank-cash-transfer-hint">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="secondary">
-              {match.cashTransfer.kind === 'cash_deposit' ? t('cashDepositBadge') : t('cashWithdrawalBadge')}
+              {match.cashTransfer.kind === 'cash_deposit'
+                ? isInternational
+                  ? tIntl('cashDepositBadge')
+                  : t('cashDepositBadge')
+                : isInternational
+                  ? tIntl('cashWithdrawalBadge')
+                  : t('cashWithdrawalBadge')}
             </Badge>
             <span className="font-medium text-foreground">
               {t('cashSummary', {

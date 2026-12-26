@@ -68,6 +68,7 @@ import {
   calculateNetPayrollCommission,
   calculateSalesCommission,
   money,
+  toMoney,
   validateCommissionPlanRule,
   type CommissionTier,
 } from '@ludy/l10n-vn';
@@ -234,6 +235,7 @@ interface RawCommissionLineRow {
   decision_note: string | null;
   reviewed_by: string | null;
   reviewed_at: Date | string | null;
+  cancelled_by: string | null;
   payroll_run_id: string | null;
   synced_at: Date | string | null;
   created_by: string | null;
@@ -369,6 +371,7 @@ type StatementSummaryBucketRow = {
   cancelled_count: number;
   synced_count: number;
   unsynced_approved_count: number;
+  eligible_revenue_vnd: string;
   approved_pos_vnd: string;
   approved_neg_vnd: string;
 };
@@ -382,6 +385,7 @@ function computeStatementSummaryFromBuckets(
   let cancelledCount = 0;
   let syncedCount = 0;
   let unsyncedApprovedCount = 0;
+  let eligibleRevenue = ZERO;
   let grossCommission = ZERO;
   let totalClawback = ZERO;
   let rawNet = ZERO;
@@ -399,6 +403,7 @@ function computeStatementSummaryFromBuckets(
     cancelledCount += b.cancelled_count;
     syncedCount += b.synced_count;
     unsyncedApprovedCount += b.unsynced_approved_count;
+    eligibleRevenue = eligibleRevenue.plus(money(b.eligible_revenue_vnd));
 
     if (b.approved_count > 0) {
       const bucketLines: Array<{ commissionAmountVnd: string }> = [];
@@ -427,6 +432,7 @@ function computeStatementSummaryFromBuckets(
     cancelledCount,
     syncedCount,
     unsyncedApprovedCount,
+    eligibleRevenueVnd: eligibleRevenue.isZero() ? '0' : toMoney(eligibleRevenue),
     grossCommissionVnd: fmtInt(grossCommission),
     totalClawbackVnd: fmtInt(totalClawback),
     rawNetVnd: fmtInt(rawNet),
@@ -877,26 +883,27 @@ export const commissionPlanUpsert = defineCommand({
       throw planInvalidRule(err instanceof Error ? err.message : 'invalid rule');
     }
 
-    let existingById: RawCommissionPlanRow | undefined;
+    let peekPlan: { id: string; legal_entity_id: string; employee_id: string | null } | undefined;
     if (input.planId) {
-      existingById = await ctx.trx
+      // Peek without locking first so employee lock(s) are always acquired BEFORE locking
+      // commission_plan FOR UPDATE (same lock order as employeeErase and statement commands).
+      peekPlan = await ctx.trx
         .selectFrom('ludy_hr.commission_plan')
-        .selectAll()
+        .select(['id', 'legal_entity_id', 'employee_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.planId)
-        .forUpdate()
         .executeTakeFirst();
-      if (!existingById) throw planNotFound();
-      if (input.legalEntityId && input.legalEntityId !== existingById.legal_entity_id) {
+      if (!peekPlan) throw planNotFound();
+      if (input.legalEntityId && input.legalEntityId !== peekPlan.legal_entity_id) {
         throw planNotFound();
       }
-      await assertLegalEntityAllowed(ctx, existingById.legal_entity_id);
+      await assertLegalEntityAllowed(ctx, peekPlan.legal_entity_id);
     }
 
-    const legalEntityId = existingById
-      ? existingById.legal_entity_id
+    const legalEntityId = peekPlan
+      ? peekPlan.legal_entity_id
       : await resolveEntity(ctx, input.legalEntityId);
-    if (!existingById) {
+    if (!peekPlan) {
       await assertLegalEntityAllowed(ctx, legalEntityId);
     }
     const departmentId = input.departmentId ?? null;
@@ -921,8 +928,20 @@ export const commissionPlanUpsert = defineCommand({
       }
     }
 
+    // Lock involved employee(s) in deterministic sorted order BEFORE acquiring FOR UPDATE on
+    // commission_plan so concurrent employeeErase / commissionStatementCreateManual never deadlock.
+    const lockEmployeeIds = [
+      ...new Set(
+        [peekPlan?.employee_id ?? null, employeeId]
+          .filter((id): id is string => id !== null)
+          .map((id) => id.toLowerCase()),
+      ),
+    ].sort();
+    for (const targetEmployeeId of lockEmployeeIds) {
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, targetEmployeeId);
+    }
+
     if (employeeId !== null) {
-      await lockEmployeeErasure(ctx.trx, ctx.orgId, employeeId);
       const emp = await loadActiveEmployeeStatus(ctx.trx, ctx.orgId, employeeId);
       if (
         !emp ||
@@ -931,6 +950,24 @@ export const commissionPlanUpsert = defineCommand({
         emp.status !== 'active'
       ) {
         throw employeeInactive();
+      }
+    }
+
+    let existingById: { id: string; legal_entity_id: string } | undefined;
+    if (input.planId) {
+      existingById = await ctx.trx
+        .selectFrom('ludy_hr.commission_plan')
+        .select(['id', 'legal_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.planId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!existingById) throw planNotFound();
+      if (
+        existingById.legal_entity_id !== legalEntityId ||
+        (input.legalEntityId && input.legalEntityId !== existingById.legal_entity_id)
+      ) {
+        throw planNotFound();
       }
     }
 
@@ -1217,6 +1254,9 @@ export const commissionStatementList = defineQuery({
           ),
           sql<number>`COUNT(*) FILTER (WHERE status = 'approved' AND payroll_run_id IS NULL)::int`.as(
             'unsynced_approved_count',
+          ),
+          sql<string>`COALESCE(SUM(CASE WHEN line_kind = 'commission' AND status IN ('draft', 'approved') THEN eligible_revenue_vnd ELSE 0 END), 0)::text`.as(
+            'eligible_revenue_vnd',
           ),
           sql<string>`COALESCE(SUM(CASE WHEN status = 'approved' AND commission_amount_vnd > 0 THEN commission_amount_vnd ELSE 0 END), 0)::text`.as(
             'approved_pos_vnd',
@@ -1764,6 +1804,9 @@ export const commissionStatementReject = defineCommand({
       if (!peek.department_id || !managedSet.has(peek.department_id)) {
         throw departmentForbidden();
       }
+      // Acquire employee advisory lock BEFORE verifyL1CurrentDepartmentForReject
+      // (matching owner/admin branch and commissionStatementApprove / commissionStatementCreateManual).
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, peek.employee_id);
       await verifyL1CurrentDepartmentForReject(
         ctx.trx,
         ctx.orgId,
@@ -1891,10 +1934,22 @@ export const commissionStatementCancel = defineCommand({
     type: 'hr.commission_statement_line',
     id: input.lineId,
   }),
-  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', ['status', 'updated_at'])],
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', ['status', 'cancelled_by', 'updated_at'])],
   handler: async (ctx, input): Promise<HrCommissionStatementActionResult> => {
     const callerUserId = userOf(ctx.actor);
     const role = requireStage6bRole(ctx.role);
+    // Peek without locking first so employee advisory lock is always acquired BEFORE locking the
+    // statement line (matching employeeErase, employeeLinkMember, approve, and reject).
+    const peek = await ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select(['id', 'legal_entity_id', 'employee_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.lineId)
+      .executeTakeFirst();
+    if (!peek) throw lineNotFound();
+    await assertLegalEntityAllowed(ctx, peek.legal_entity_id);
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, peek.employee_id);
+
     const existing = await ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
       .select([
@@ -1911,7 +1966,6 @@ export const commissionStatementCancel = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw lineNotFound();
-    await assertLegalEntityAllowed(ctx, existing.legal_entity_id);
 
     if (existing.status !== 'draft') {
       throw invalidLineState('Chỉ hủy được dòng sao kê hoa hồng đang ở trạng thái nháp');
@@ -1954,7 +2008,7 @@ export const commissionStatementCancel = defineCommand({
     try {
       updated = await ctx.trx
         .updateTable('ludy_hr.commission_statement_line')
-        .set({ status: 'cancelled', updated_at: ctx.now })
+        .set({ status: 'cancelled', cancelled_by: callerUserId, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .returning([
@@ -2020,13 +2074,41 @@ export const selfCommissionStatementList = defineQuery({
       baseQuery = baseQuery.where('status', '=', input.status);
     }
 
-    const [rows, summaryBuckets] = await Promise.all([
-      baseQuery
+    let pageQuery = baseQuery;
+    if (input.cursor !== undefined) {
+      // Keyset cursor comparison in PostgreSQL using the stored microsecond timestamptz so lines
+      // created within the same millisecond paginate deterministically without gaps or duplicates.
+      // Scoped to the caller's own (org_id, employee_id, optional period_month) so foreign or
+      // cross-period cursor UUIDs fail closed to an empty page without leaking existence.
+      pageQuery = pageQuery.where(
+        input.periodMonth
+          ? sql<boolean>`EXISTS (
+              SELECT 1
+                FROM ludy_hr.commission_statement_line cur
+               WHERE cur.org_id = ${ctx.orgId}::uuid
+                 AND cur.employee_id = ${emp.id}::uuid
+                 AND cur.period_month = ${input.periodMonth}
+                 AND cur.id = ${input.cursor}::uuid
+                 AND (ludy_hr.commission_statement_line.period_month, ludy_hr.commission_statement_line.created_at, ludy_hr.commission_statement_line.id) < (cur.period_month, cur.created_at, cur.id)
+            )`
+          : sql<boolean>`EXISTS (
+              SELECT 1
+                FROM ludy_hr.commission_statement_line cur
+               WHERE cur.org_id = ${ctx.orgId}::uuid
+                 AND cur.employee_id = ${emp.id}::uuid
+                 AND cur.id = ${input.cursor}::uuid
+                 AND (ludy_hr.commission_statement_line.period_month, ludy_hr.commission_statement_line.created_at, ludy_hr.commission_statement_line.id) < (cur.period_month, cur.created_at, cur.id)
+            )`,
+      );
+    }
+
+    const [fetchedRows, summaryBuckets] = await Promise.all([
+      pageQuery
         .selectAll()
         .orderBy('period_month', 'desc')
         .orderBy('created_at', 'desc')
         .orderBy('id', 'desc')
-        .limit(input.limit)
+        .limit(input.limit + 1)
         .execute(),
       baseQuery
         .select([
@@ -2042,6 +2124,9 @@ export const selfCommissionStatementList = defineQuery({
           sql<number>`COUNT(*) FILTER (WHERE status = 'approved' AND payroll_run_id IS NULL)::int`.as(
             'unsynced_approved_count',
           ),
+          sql<string>`COALESCE(SUM(CASE WHEN line_kind = 'commission' AND status IN ('draft', 'approved') THEN eligible_revenue_vnd ELSE 0 END), 0)::text`.as(
+            'eligible_revenue_vnd',
+          ),
           sql<string>`COALESCE(SUM(CASE WHEN status = 'approved' AND commission_amount_vnd > 0 THEN commission_amount_vnd ELSE 0 END), 0)::text`.as(
             'approved_pos_vnd',
           ),
@@ -2052,6 +2137,10 @@ export const selfCommissionStatementList = defineQuery({
         .groupBy(['employee_id', 'period_month'])
         .execute(),
     ]);
+
+    const hasMore = fetchedRows.length > input.limit;
+    const rows = hasMore ? fetchedRows.slice(0, input.limit) : fetchedRows;
+    const nextCursor = hasMore && rows.length > 0 ? rows[rows.length - 1]!.id : null;
 
     const refDate = input.periodMonth ? `${input.periodMonth}-01` : iso(new Date());
     const activePlanRow = await resolveApplicableActivePlan(
@@ -2092,6 +2181,8 @@ export const selfCommissionStatementList = defineQuery({
       activePlan: activePlanRow ? toPlanView(activePlanRow, deptNames, selfNameMap) : null,
       summary: computeStatementSummaryFromBuckets(summaryBuckets),
       items: rows.map((r) => toLineView(r, selfNameMap, deptNames, planNames)),
+      hasMore,
+      nextCursor,
     };
   },
 });
@@ -2836,9 +2927,9 @@ async function buildCommissionAttributionPlan(
           reason: periodActivityFailureReason,
           byOrderId: new Map<string, SalesOrderSettlementItem>(),
         };
-  const financeUnavailable = !financeLookup.available;
-  const financeOff = financeUnavailable && financeLookup.reason === 'off';
-  const financeDenied = financeUnavailable && financeLookup.reason === 'denied';
+  const periodEndFinanceUnavailable = !financeLookup.available;
+  const periodEndFinanceOff = periodEndFinanceUnavailable && financeLookup.reason === 'off';
+  const periodEndFinanceDenied = periodEndFinanceUnavailable && financeLookup.reason === 'denied';
 
   // Allow bypassing a collected_131 plan via recognitionBasisOverride='confirmed_order' ONLY
   // when the Finance app is actually off (MODULE_OFF), never when Finance is live or when the
@@ -2846,9 +2937,9 @@ async function buildCommissionAttributionPlan(
   if (
     recognitionBasisOverride === 'confirmed_order' &&
     planRequiresCollected131 &&
-    !financeOff
+    !periodEndFinanceOff
   ) {
-    if (financeDenied) {
+    if (periodEndFinanceDenied) {
       throw new DomainError(
         SIGNAL_PARTIAL_VIEW_CODE,
         403,
@@ -2865,7 +2956,7 @@ async function buildCommissionAttributionPlan(
   // For prior-month orders paid by periodEnd, verify they were NOT already paid as of
   // previousMonthEndDate(periodMonth) so an ungenerated/skipped earlier month's already-paid
   // order never shifts into a later PIT period.
-  const paidPriorMonthOrderIds = !financeUnavailable
+  const paidPriorMonthOrderIds = !periodEndFinanceUnavailable
     ? orders
         .filter(
           (o) =>
@@ -2880,6 +2971,24 @@ async function buildCommissionAttributionPlan(
     paidPriorMonthOrderIds.length > 0
       ? await loadFinanceSettlementsForOrders(ctx, paidPriorMonthOrderIds, lookbackEnd)
       : { available: true, reason: null, byOrderId: new Map<string, SalesOrderSettlementItem>() };
+  // If Finance becomes unavailable mid-transaction (e.g., tenant.apps_off toggled or partial
+  // view denied across period_activity, periodEnd, and lookbackEnd queries), keep prior-month
+  // attribution fail-closed while surfacing financeUnavailable and matching fallback metadata so
+  // operators know prior-month late-collected orders were skipped (#11068).
+  const priorEndFinanceUnavailable = !priorEndFinanceLookup.available;
+  const financeUnavailable =
+    periodEndFinanceUnavailable ||
+    priorEndFinanceUnavailable ||
+    periodActivityFailureReason !== null;
+  const financeDenied =
+    periodEndFinanceDenied ||
+    (priorEndFinanceUnavailable && priorEndFinanceLookup.reason === 'denied') ||
+    periodActivityFailureReason === 'denied';
+  const financeOff =
+    !financeDenied &&
+    (periodEndFinanceOff ||
+      (priorEndFinanceUnavailable && priorEndFinanceLookup.reason === 'off') ||
+      periodActivityFailureReason === 'off');
 
   const needsQuota =
     (explicitPlan !== null && explicitPlan.preset_kind === 'quota_attainment') ||
@@ -2910,13 +3019,18 @@ async function buildCommissionAttributionPlan(
   let totalProjected = ZERO;
 
   for (const order of orders) {
+    // Self-service landing-page orders awaiting confirmation are never commissionable (#12504).
+    if (order.status !== 'confirmed' && order.status !== 'cancelled') {
+      continue;
+    }
     // Stage 39C commission calculation is VND-only; skip non-VND orders rather than summing foreign amounts as VND.
     if ((order.currency ?? 'VND').trim().toUpperCase() !== 'VND') {
       continue;
     }
     const orderIdLower = order.orderId.toLowerCase();
     const isPriorMonthOrder = order.orderDate < periodStart;
-    const repUserId = order.ownerUserId ?? order.createdBy;
+    // Self-service landing-page orders have no deal owner by default; never credit the landing-page builder via createdBy (#12504).
+    const repUserId = order.ownerUserId ?? (order.sourceChannel === 'landing_page' ? null : order.createdBy);
     const emp = repUserId ? activeEmployeeByUserId.get(repUserId) : undefined;
     const planRow =
       explicitPlan ??
@@ -2936,7 +3050,7 @@ async function buildCommissionAttributionPlan(
     // late-collected AR 131 orders that became paid DURING periodMonth (not already paid by
     // previousMonthEndDate(periodMonth)) and have never been attributed yet.
     if (isPriorMonthOrder) {
-      const priorSettlement = !financeUnavailable
+      const priorSettlement = !periodEndFinanceUnavailable
         ? financeLookup.byOrderId.get(orderIdLower)
         : undefined;
       const alreadyPaidBeforePeriod =
@@ -2979,7 +3093,7 @@ async function buildCommissionAttributionPlan(
       settlementState = 'cancelled';
       skipReason = 'cancelled';
     } else if (!emp) {
-      settlementState = !financeUnavailable
+      settlementState = !periodEndFinanceUnavailable
         ? (financeLookup.byOrderId.get(orderIdLower)?.state ?? 'not_invoiced')
         : 'confirmed_order';
       skipReason =
@@ -2990,7 +3104,7 @@ async function buildCommissionAttributionPlan(
       explicitPlan !== null &&
       (!isPlanEffectiveOn(explicitPlan, order.orderDate) ||
         !planAppliesToEmployee(explicitPlan, emp.id, emp.departmentId) ||
-        (!financeOff &&
+        (!periodEndFinanceOff &&
           explicitPlan.recognition_basis !== 'collected_131' &&
           (() => {
             const bestPlan = resolveBestPlanFromRows(
@@ -3006,13 +3120,13 @@ async function buildCommissionAttributionPlan(
             );
           })()))
     ) {
-      settlementState = !financeUnavailable
+      settlementState = !periodEndFinanceUnavailable
         ? (financeLookup.byOrderId.get(orderIdLower)?.state ?? 'not_invoiced')
         : 'confirmed_order';
       skipReason = 'plan_not_applicable';
     } else if (alreadyAttributedOrderIds.has(orderIdLower)) {
       alreadyAttributed = true;
-      settlementState = !financeUnavailable
+      settlementState = !periodEndFinanceUnavailable
         ? (financeLookup.byOrderId.get(orderIdLower)?.state ?? 'not_invoiced')
         : 'confirmed_order';
       skipReason = 'already_attributed';
@@ -3020,7 +3134,7 @@ async function buildCommissionAttributionPlan(
       settlementState = 'manual';
       skipReason = 'manual_only_plan';
     } else if (recognitionBasis === 'collected_131') {
-      if (financeUnavailable) {
+      if (periodEndFinanceUnavailable) {
         settlementState = 'not_invoiced';
         skipReason = 'finance_unavailable';
       } else {
@@ -3038,7 +3152,7 @@ async function buildCommissionAttributionPlan(
     } else {
       // confirmed_order: record real Finance 131 state when Finance is available,
       // falling back to 'confirmed_order' only when Finance is unavailable.
-      if (financeUnavailable) {
+      if (periodEndFinanceUnavailable) {
         settlementState = 'confirmed_order';
       } else {
         const settlement = financeLookup.byOrderId.get(orderIdLower);
@@ -3623,7 +3737,8 @@ export const commissionClawbackScan = defineQuery({
         sourceOrderNumber: line.source_order_number,
         originalCommissionAmountVnd: line.commission_amount_vnd,
         reason,
-        currentOrderStatus: crmFact?.status ?? null,
+        currentOrderStatus:
+          crmFact?.status === 'confirmed' || crmFact?.status === 'cancelled' ? crmFact.status : null,
         currentSettlementState,
         suggestedRefundRatioPct: cb.refundRatioPct,
         suggestedClawbackAmountVnd: cb.clawbackAmountVnd,
@@ -3911,6 +4026,306 @@ export const commissionClawbackCreate = defineCommand({
   },
 });
 
+export async function acquireCommissionSyncLocksCore(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  periodMonth: string,
+): Promise<{ carryoverMonth: string; preLockedEmployeeIds: Set<string> }> {
+  // Caller has already acquired lockOvertimeRun(ctx.trx, ctx.orgId, legalEntityId, periodMonth).
+  // Find and lock the first open future carryover month in strictly ascending month order
+  // (periodMonth < carryoverMonth) BEFORE acquiring lockEmployeeErasure or row locks,
+  // serializing cleanly against concurrent hr.payroll.run.approve on carryoverMonth.
+  let carryoverMonth = await findFirstOpenCommissionMonth(
+    ctx.trx,
+    ctx.orgId,
+    legalEntityId,
+    nextMonth(periodMonth),
+  );
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    await lockOvertimeRun(ctx.trx, ctx.orgId, legalEntityId, carryoverMonth);
+    const verifiedMonth = await findFirstOpenCommissionMonth(
+      ctx.trx,
+      ctx.orgId,
+      legalEntityId,
+      carryoverMonth,
+    );
+    if (verifiedMonth === carryoverMonth) break;
+    carryoverMonth = verifiedMonth;
+  }
+
+  const carryoverMarker = `CARRYOVER-${periodMonth}`;
+  const offsetMarker = `CARRYOVER-OFFSET-${periodMonth}`;
+
+  // Acquire lockEmployeeErasure BEFORE locking commission_statement_line rows FOR UPDATE
+  // inside syncDraftPayrollCommissionsForRun so global lock ordering matches employeeErase,
+  // commissionClawbackCreate, and commissionStatementApprove (prevents AB-BA deadlocks).
+  const [periodEmpRows, carryoverEmpRows] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select(['employee_id'])
+      .distinct()
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('period_month', '=', periodMonth)
+      .where('status', 'in', ['draft', 'approved'])
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select(['employee_id'])
+      .distinct()
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('period_month', '>', periodMonth)
+      .where('source_kind', '=', 'manual_batch')
+      .where('source_order_number', 'in', [carryoverMarker, offsetMarker])
+      .where('status', 'in', ['draft', 'approved'])
+      .execute(),
+  ]);
+  const preLockedEmployeeIds = new Set<string>(
+    [...periodEmpRows, ...carryoverEmpRows].map((r) => r.employee_id).sort(),
+  );
+  for (const empId of preLockedEmployeeIds) {
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, empId);
+  }
+  return { carryoverMonth, preLockedEmployeeIds };
+}
+
+export async function reconcileCommissionCarryoversCore(
+  ctx: CommandContext,
+  params: {
+    callerUserId: string;
+    legalEntityId: string;
+    periodMonth: string;
+    carryoverMonth: string;
+    preLockedEmployeeIds: ReadonlySet<string>;
+    art102FlooredEmployees: HrCommissionSyncPayrollResult['art102FlooredEmployees'];
+  },
+): Promise<void> {
+  const { callerUserId, legalEntityId, periodMonth, carryoverMonth, preLockedEmployeeIds } = params;
+  const carryoverMarker = `CARRYOVER-${periodMonth}`;
+  const offsetMarker = `CARRYOVER-OFFSET-${periodMonth}`;
+
+  const targetCarryoverByEmployee = new Map<string, ReturnType<typeof money>>();
+  for (const floored of params.art102FlooredEmployees) {
+    const amt = money(floored.carryoverClawbackVnd);
+    if (amt.greaterThan(ZERO)) {
+      targetCarryoverByEmployee.set(floored.employeeId, amt);
+    }
+  }
+
+  const existingEntityCarryovers = await ctx.trx
+    .selectFrom('ludy_hr.commission_statement_line')
+    .select(['employee_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('period_month', '>', periodMonth)
+    .where('source_kind', '=', 'manual_batch')
+    .where('source_order_number', 'in', [carryoverMarker, offsetMarker])
+    .where('status', 'in', ['draft', 'approved'])
+    .execute();
+
+  const carryoverEmployeeIds = [
+    ...new Set([
+      ...targetCarryoverByEmployee.keys(),
+      ...existingEntityCarryovers.map((r) => r.employee_id),
+    ]),
+  ].sort();
+
+  for (const employeeId of carryoverEmployeeIds) {
+    const targetCarryover = targetCarryoverByEmployee.get(employeeId) ?? ZERO;
+    if (!preLockedEmployeeIds.has(employeeId)) {
+      await lockEmployeeErasure(ctx.trx, ctx.orgId, employeeId);
+    }
+    const emp = await loadActiveEmployeeStatus(ctx.trx, ctx.orgId, employeeId);
+    if (!emp || emp.erased_at !== null || emp.legal_entity_id !== legalEntityId) {
+      continue;
+    }
+
+    await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, emp.id, carryoverMonth);
+
+    const existingRows = await ctx.trx
+      .selectFrom('ludy_hr.commission_statement_line')
+      .select(['id', 'period_month', 'line_kind', 'source_order_number', 'status', 'commission_amount_vnd'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('employee_id', '=', emp.id)
+      .where('period_month', '>', periodMonth)
+      .where('source_kind', '=', 'manual_batch')
+      .where('source_order_number', 'in', [carryoverMarker, offsetMarker])
+      .where('status', 'in', ['draft', 'approved'])
+      .orderBy('created_at', 'asc')
+      .execute();
+
+    let approvedCarried = ZERO;
+    let approvedOffset = ZERO;
+    const draftClawbacks: Array<(typeof existingRows)[number]> = [];
+    const draftOffsets: Array<(typeof existingRows)[number]> = [];
+    for (const row of existingRows) {
+      if (row.source_order_number === carryoverMarker && row.line_kind === 'clawback') {
+        if (row.status === 'approved') {
+          approvedCarried = approvedCarried.plus(money(row.commission_amount_vnd).abs());
+        } else {
+          draftClawbacks.push(row);
+        }
+      } else if (row.source_order_number === offsetMarker && row.line_kind === 'adjustment') {
+        if (row.status === 'approved') {
+          approvedOffset = approvedOffset.plus(money(row.commission_amount_vnd));
+        } else {
+          draftOffsets.push(row);
+        }
+      }
+    }
+
+    const cancelDrafts = async (rowsToCancel: readonly (typeof existingRows)[number][]) => {
+      for (const staleDraft of rowsToCancel) {
+        await ctx.trx
+          .updateTable('ludy_hr.commission_statement_line')
+          .set({ status: 'cancelled', cancelled_by: callerUserId, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', staleDraft.id)
+          .execute();
+      }
+    };
+
+    const netApprovedCarried = approvedCarried.minus(approvedOffset);
+    const delta = targetCarryover.minus(netApprovedCarried);
+
+    if (delta.isZero()) {
+      await cancelDrafts(draftClawbacks);
+      await cancelDrafts(draftOffsets);
+      continue;
+    }
+
+    if (delta.lessThan(ZERO)) {
+      await cancelDrafts(draftClawbacks);
+      if (emp.status !== 'active') continue;
+      const offsetVnd = delta.abs().toFixed(0);
+      const matchingDraft = draftOffsets.find((r) => r.period_month === carryoverMonth);
+      if (matchingDraft) {
+        if (!money(matchingDraft.commission_amount_vnd).equals(money(offsetVnd))) {
+          await ctx.trx
+            .updateTable('ludy_hr.commission_statement_line')
+            .set({ commission_amount_vnd: offsetVnd, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', matchingDraft.id)
+            .execute();
+        }
+        await cancelDrafts(draftOffsets.filter((r) => r.id !== matchingDraft.id));
+        continue;
+      }
+      await cancelDrafts(draftOffsets);
+      const orderedCreatedAt = await loadOrderedCommissionCreatedAt(
+        ctx.trx,
+        ctx.orgId,
+        legalEntityId,
+        emp.id,
+        carryoverMonth,
+      );
+      const insertedOffset = await ctx.trx
+        .insertInto('ludy_hr.commission_statement_line')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: legalEntityId,
+          period_month: carryoverMonth,
+          employee_id: emp.id,
+          plan_id: null,
+          department_id: emp.department_id,
+          line_kind: 'adjustment',
+          source_kind: 'manual_batch',
+          source_order_id: null,
+          source_order_number: offsetMarker,
+          source_deal_id: null,
+          order_date: null,
+          settlement_state: 'manual',
+          split_pct: '100.000',
+          eligible_revenue_vnd: '0',
+          quota_target_vnd: null,
+          quota_attainment_pct: null,
+          effective_rate_pct: '0.000',
+          commission_amount_vnd: offsetVnd,
+          clawback_of_line_id: null,
+          status: 'draft',
+          note: `Art. 102 carryover offset adjustment for ${periodMonth}`,
+          created_by: callerUserId,
+          created_at: orderedCreatedAt,
+          updated_at: ctx.now,
+        })
+        .returning(['id'])
+        .executeTakeFirstOrThrow();
+      await emitCommissionApprovalWaiting(ctx, {
+        lineId: insertedOffset.id,
+        legalEntityId,
+        departmentId: emp.department_id,
+      });
+      continue;
+    }
+
+    await cancelDrafts(draftOffsets);
+    if (emp.status !== 'active') continue;
+
+    const signedCarryoverVnd = delta.negated().toFixed(0);
+    const primaryDraft = draftClawbacks.find((r) => r.period_month === carryoverMonth);
+    if (primaryDraft) {
+      if (!money(primaryDraft.commission_amount_vnd).equals(money(signedCarryoverVnd))) {
+        await ctx.trx
+          .updateTable('ludy_hr.commission_statement_line')
+          .set({ commission_amount_vnd: signedCarryoverVnd, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', primaryDraft.id)
+          .execute();
+      }
+      await cancelDrafts(draftClawbacks.filter((r) => r.id !== primaryDraft.id));
+      continue;
+    }
+    await cancelDrafts(draftClawbacks);
+
+    const orderedCreatedAt = await loadOrderedCommissionCreatedAt(
+      ctx.trx,
+      ctx.orgId,
+      legalEntityId,
+      emp.id,
+      carryoverMonth,
+    );
+    const insertedCarryover = await ctx.trx
+      .insertInto('ludy_hr.commission_statement_line')
+      .values({
+        org_id: ctx.orgId,
+        legal_entity_id: legalEntityId,
+        period_month: carryoverMonth,
+        employee_id: emp.id,
+        plan_id: null,
+        department_id: emp.department_id,
+        line_kind: 'clawback',
+        source_kind: 'manual_batch',
+        source_order_id: null,
+        source_order_number: carryoverMarker,
+        source_deal_id: null,
+        order_date: null,
+        settlement_state: 'manual',
+        split_pct: '100.000',
+        eligible_revenue_vnd: '0',
+        quota_target_vnd: null,
+        quota_attainment_pct: null,
+        effective_rate_pct: '0.000',
+        commission_amount_vnd: signedCarryoverVnd,
+        clawback_of_line_id: null,
+        status: 'draft',
+        note: `Art. 102 carryover clawback from ${periodMonth}`,
+        created_by: callerUserId,
+        created_at: orderedCreatedAt,
+        updated_at: ctx.now,
+      })
+      .returning(['id'])
+      .executeTakeFirstOrThrow();
+
+    await emitCommissionApprovalWaiting(ctx, {
+      lineId: insertedCarryover.id,
+      legalEntityId,
+      departmentId: emp.department_id,
+    });
+  }
+}
+
 export const commissionSyncPayroll = defineCommand({
   name: 'hr.commission.sync_payroll',
   input: zHrCommissionSyncPayroll,
@@ -3941,6 +4356,7 @@ export const commissionSyncPayroll = defineCommand({
       'commission_amount_vnd',
       'clawback_of_line_id',
       'status',
+      'cancelled_by',
       'note',
       'created_by',
       'created_at',
@@ -3961,61 +4377,11 @@ export const commissionSyncPayroll = defineCommand({
     await assertLegalEntityAllowed(ctx, legalEntityId);
     await lockOvertimeRun(ctx.trx, ctx.orgId, legalEntityId, input.periodMonth);
 
-    // Find and lock the first open future carryover month in strictly ascending month order
-    // (input.periodMonth < carryoverMonth) BEFORE acquiring lockEmployeeErasure or row locks,
-    // serializing cleanly against concurrent hr.payroll.run.approve on carryoverMonth.
-    let carryoverMonth = await findFirstOpenCommissionMonth(
-      ctx.trx,
-      ctx.orgId,
+    const { carryoverMonth, preLockedEmployeeIds } = await acquireCommissionSyncLocksCore(
+      ctx,
       legalEntityId,
-      nextMonth(input.periodMonth),
+      input.periodMonth,
     );
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      await lockOvertimeRun(ctx.trx, ctx.orgId, legalEntityId, carryoverMonth);
-      const verifiedMonth = await findFirstOpenCommissionMonth(
-        ctx.trx,
-        ctx.orgId,
-        legalEntityId,
-        carryoverMonth,
-      );
-      if (verifiedMonth === carryoverMonth) break;
-      carryoverMonth = verifiedMonth;
-    }
-
-    const carryoverMarker = `CARRYOVER-${input.periodMonth}`;
-    const offsetMarker = `CARRYOVER-OFFSET-${input.periodMonth}`;
-
-    // Acquire lockEmployeeErasure BEFORE locking commission_statement_line rows FOR UPDATE
-    // inside syncDraftPayrollCommissionsForRun so global lock ordering matches employeeErase,
-    // commissionClawbackCreate, and commissionStatementApprove (prevents AB-BA deadlocks).
-    const [periodEmpRows, carryoverEmpRows] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_hr.commission_statement_line')
-        .select(['employee_id'])
-        .distinct()
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', '=', legalEntityId)
-        .where('period_month', '=', input.periodMonth)
-        .where('status', 'in', ['draft', 'approved'])
-        .execute(),
-      ctx.trx
-        .selectFrom('ludy_hr.commission_statement_line')
-        .select(['employee_id'])
-        .distinct()
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', '=', legalEntityId)
-        .where('period_month', '>', input.periodMonth)
-        .where('source_kind', '=', 'manual_batch')
-        .where('source_order_number', 'in', [carryoverMarker, offsetMarker])
-        .where('status', 'in', ['draft', 'approved'])
-        .execute(),
-    ]);
-    const preLockedEmployeeIds = new Set<string>(
-      [...periodEmpRows, ...carryoverEmpRows].map((r) => r.employee_id).sort(),
-    );
-    for (const empId of preLockedEmployeeIds) {
-      await lockEmployeeErasure(ctx.trx, ctx.orgId, empId);
-    }
 
     const result = await syncDraftPayrollCommissionsForRun(ctx, {
       legalEntityId,
@@ -4023,234 +4389,14 @@ export const commissionSyncPayroll = defineCommand({
       runId: input.runId,
     });
 
-    // Reconcile VN Labor Code Art. 102 unrecovered clawback carryovers into the locked open
-    // future payroll month as human-approved draft lines (zero schema change, idempotent on re-sync):
-    // - cancel stale draft carryovers when an employee is no longer floored or carryover shrinks;
-    // - if already-approved carryovers exceed the new target (e.g. extra commission approved in M),
-    //   reconcile an idempotent compensating positive draft adjustment (`CARRYOVER-OFFSET-<M>`)
-    //   instead of deadlocking future syncs of month M.
-    const targetCarryoverByEmployee = new Map<string, ReturnType<typeof money>>();
-    for (const floored of result.art102FlooredEmployees) {
-      const amt = money(floored.carryoverClawbackVnd);
-      if (amt.greaterThan(ZERO)) {
-        targetCarryoverByEmployee.set(floored.employeeId, amt);
-      }
-    }
-
-    const existingEntityCarryovers = await ctx.trx
-      .selectFrom('ludy_hr.commission_statement_line')
-      .select(['employee_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('period_month', '>', input.periodMonth)
-      .where('source_kind', '=', 'manual_batch')
-      .where('source_order_number', 'in', [carryoverMarker, offsetMarker])
-      .where('status', 'in', ['draft', 'approved'])
-      .execute();
-
-    const carryoverEmployeeIds = [
-      ...new Set([
-        ...targetCarryoverByEmployee.keys(),
-        ...existingEntityCarryovers.map((r) => r.employee_id),
-      ]),
-    ].sort();
-
-    for (const employeeId of carryoverEmployeeIds) {
-      const targetCarryover = targetCarryoverByEmployee.get(employeeId) ?? ZERO;
-      if (!preLockedEmployeeIds.has(employeeId)) {
-        await lockEmployeeErasure(ctx.trx, ctx.orgId, employeeId);
-      }
-      const emp = await loadActiveEmployeeStatus(ctx.trx, ctx.orgId, employeeId);
-      if (!emp || emp.erased_at !== null || emp.legal_entity_id !== legalEntityId) {
-        continue;
-      }
-
-      await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, emp.id, carryoverMonth);
-
-      const existingRows = await ctx.trx
-        .selectFrom('ludy_hr.commission_statement_line')
-        .select(['id', 'period_month', 'line_kind', 'source_order_number', 'status', 'commission_amount_vnd'])
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', '=', legalEntityId)
-        .where('employee_id', '=', emp.id)
-        .where('period_month', '>', input.periodMonth)
-        .where('source_kind', '=', 'manual_batch')
-        .where('source_order_number', 'in', [carryoverMarker, offsetMarker])
-        .where('status', 'in', ['draft', 'approved'])
-        .orderBy('created_at', 'asc')
-        .execute();
-
-      let approvedCarried = ZERO;
-      let approvedOffset = ZERO;
-      const draftClawbacks: Array<(typeof existingRows)[number]> = [];
-      const draftOffsets: Array<(typeof existingRows)[number]> = [];
-      for (const row of existingRows) {
-        if (row.source_order_number === carryoverMarker && row.line_kind === 'clawback') {
-          if (row.status === 'approved') {
-            approvedCarried = approvedCarried.plus(money(row.commission_amount_vnd).abs());
-          } else {
-            draftClawbacks.push(row);
-          }
-        } else if (row.source_order_number === offsetMarker && row.line_kind === 'adjustment') {
-          if (row.status === 'approved') {
-            approvedOffset = approvedOffset.plus(money(row.commission_amount_vnd));
-          } else {
-            draftOffsets.push(row);
-          }
-        }
-      }
-
-      const cancelDrafts = async (rowsToCancel: readonly (typeof existingRows)[number][]) => {
-        for (const staleDraft of rowsToCancel) {
-          await ctx.trx
-            .updateTable('ludy_hr.commission_statement_line')
-            .set({ status: 'cancelled', updated_at: ctx.now })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', staleDraft.id)
-            .execute();
-        }
-      };
-
-      const netApprovedCarried = approvedCarried.minus(approvedOffset);
-      const delta = targetCarryover.minus(netApprovedCarried);
-
-      if (delta.isZero()) {
-        await cancelDrafts(draftClawbacks);
-        await cancelDrafts(draftOffsets);
-        continue;
-      }
-
-      if (delta.lessThan(ZERO)) {
-        // Already-approved carryovers exceed the new target: cancel any draft clawbacks and
-        // maintain one compensating positive draft adjustment in carryoverMonth for human approval.
-        await cancelDrafts(draftClawbacks);
-        if (emp.status !== 'active') continue;
-        const offsetVnd = delta.abs().toFixed(0);
-        const matchingDraft = draftOffsets.find((r) => r.period_month === carryoverMonth);
-        if (matchingDraft) {
-          if (!money(matchingDraft.commission_amount_vnd).equals(money(offsetVnd))) {
-            await ctx.trx
-              .updateTable('ludy_hr.commission_statement_line')
-              .set({ commission_amount_vnd: offsetVnd, updated_at: ctx.now })
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', matchingDraft.id)
-              .execute();
-          }
-          await cancelDrafts(draftOffsets.filter((r) => r.id !== matchingDraft.id));
-          continue;
-        }
-        await cancelDrafts(draftOffsets);
-        const orderedCreatedAt = await loadOrderedCommissionCreatedAt(
-          ctx.trx,
-          ctx.orgId,
-          legalEntityId,
-          emp.id,
-          carryoverMonth,
-        );
-        const insertedOffset = await ctx.trx
-          .insertInto('ludy_hr.commission_statement_line')
-          .values({
-            org_id: ctx.orgId,
-            legal_entity_id: legalEntityId,
-            period_month: carryoverMonth,
-            employee_id: emp.id,
-            plan_id: null,
-            department_id: emp.department_id,
-            line_kind: 'adjustment',
-            source_kind: 'manual_batch',
-            source_order_id: null,
-            source_order_number: offsetMarker,
-            source_deal_id: null,
-            order_date: null,
-            settlement_state: 'manual',
-            split_pct: '100.000',
-            eligible_revenue_vnd: '0',
-            quota_target_vnd: null,
-            quota_attainment_pct: null,
-            effective_rate_pct: '0.000',
-            commission_amount_vnd: offsetVnd,
-            clawback_of_line_id: null,
-            status: 'draft',
-            note: `Art. 102 carryover offset adjustment for ${input.periodMonth}`,
-            created_by: callerUserId,
-            created_at: orderedCreatedAt,
-            updated_at: ctx.now,
-          })
-          .returning(['id'])
-          .executeTakeFirstOrThrow();
-        await emitCommissionApprovalWaiting(ctx, {
-          lineId: insertedOffset.id,
-          legalEntityId,
-          departmentId: emp.department_id,
-        });
-        continue;
-      }
-
-      // delta > 0: cancel any stale draft offsets and maintain one draft carryover clawback.
-      await cancelDrafts(draftOffsets);
-      if (emp.status !== 'active') continue;
-
-      const signedCarryoverVnd = delta.negated().toFixed(0);
-      const primaryDraft = draftClawbacks.find((r) => r.period_month === carryoverMonth);
-      if (primaryDraft) {
-        if (!money(primaryDraft.commission_amount_vnd).equals(money(signedCarryoverVnd))) {
-          await ctx.trx
-            .updateTable('ludy_hr.commission_statement_line')
-            .set({ commission_amount_vnd: signedCarryoverVnd, updated_at: ctx.now })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', primaryDraft.id)
-            .execute();
-        }
-        await cancelDrafts(draftClawbacks.filter((r) => r.id !== primaryDraft.id));
-        continue;
-      }
-      await cancelDrafts(draftClawbacks);
-
-      const orderedCreatedAt = await loadOrderedCommissionCreatedAt(
-        ctx.trx,
-        ctx.orgId,
-        legalEntityId,
-        emp.id,
-        carryoverMonth,
-      );
-      const insertedCarryover = await ctx.trx
-        .insertInto('ludy_hr.commission_statement_line')
-        .values({
-          org_id: ctx.orgId,
-          legal_entity_id: legalEntityId,
-          period_month: carryoverMonth,
-          employee_id: emp.id,
-          plan_id: null,
-          department_id: emp.department_id,
-          line_kind: 'clawback',
-          source_kind: 'manual_batch',
-          source_order_id: null,
-          source_order_number: carryoverMarker,
-          source_deal_id: null,
-          order_date: null,
-          settlement_state: 'manual',
-          split_pct: '100.000',
-          eligible_revenue_vnd: '0',
-          quota_target_vnd: null,
-          quota_attainment_pct: null,
-          effective_rate_pct: '0.000',
-          commission_amount_vnd: signedCarryoverVnd,
-          clawback_of_line_id: null,
-          status: 'draft',
-          note: `Art. 102 carryover clawback from ${input.periodMonth}`,
-          created_by: callerUserId,
-          created_at: orderedCreatedAt,
-          updated_at: ctx.now,
-        })
-        .returning(['id'])
-        .executeTakeFirstOrThrow();
-
-      await emitCommissionApprovalWaiting(ctx, {
-        lineId: insertedCarryover.id,
-        legalEntityId,
-        departmentId: emp.department_id,
-      });
-    }
+    await reconcileCommissionCarryoversCore(ctx, {
+      callerUserId,
+      legalEntityId,
+      periodMonth: input.periodMonth,
+      carryoverMonth,
+      preLockedEmployeeIds,
+      art102FlooredEmployees: result.art102FlooredEmployees,
+    });
 
     ctx.audit({
       runId: result.runId,

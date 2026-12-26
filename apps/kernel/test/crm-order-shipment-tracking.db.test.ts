@@ -227,6 +227,8 @@ suite('GHN shipment tracking and Dy notice (#8176)', () => {
       carrier: 'ghn',
       quoteFee: async () => ({ kind: 'quoted', quotedFeeVnd: '30000.00', expectedDeliveryAt: null }),
       createShipment: async () => ({ kind: 'created', trackingCode: 'X', carrierOrderId: 'X', actualFeeVnd: '30000.00', expectedDeliveryAt: null }),
+      cancelShipment: async () => ({ kind: 'cancelled' }),
+      testConnection: async () => ({ status: 'ok' }),
       getOrderDetail: async ({ orderCode }) => {
         calls.push(orderCode);
         const queue = responses.get(orderCode);

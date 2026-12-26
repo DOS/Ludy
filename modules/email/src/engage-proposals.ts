@@ -3,7 +3,16 @@
 // sending an approved campaign, inviting a chat contact to double opt-in, proposing a new draft drip sequence, pausing an active sequence, and pausing a scheduled/sending campaign.
 // A grant that holds `ludy.engage.write` calls `<command>_approved`; the call never runs, it leaves a pending proposal (tainted) that an owner or an admin approves in Ludy, and the approval runs the
 // wrapped original command as that person. Every check of the original therefore runs at approval on live state.
-import { lintEmailCampaignContent, markHiddenText, zApprovedCall, zEmailSequenceCreateCall, type EmailSequenceStepInput } from '@ludy/kernel-contract';
+import {
+  lintEmailCampaignContent,
+  markHiddenText,
+  normalizeEmailSequenceTriggerConfig,
+  zApprovedCall,
+  zEmailSequenceCreateCall,
+  type EmailSequenceStepInput,
+  type EmailSequenceTriggerConfig,
+  type EmailSequenceTriggerKind,
+} from '@ludy/kernel-contract';
 import { requireApprover } from '@ludy/kernel';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { emailCampaignPause, emailCampaignSchedule } from './campaigns.ts';
@@ -66,18 +75,36 @@ export function assertEmailSequenceProposalStepsValid(steps: readonly EmailSeque
   }
 }
 
+export function assertEmailSequenceProposalTriggerValid(
+  triggerKind: EmailSequenceTriggerKind = 'topic_subscribed',
+  triggerConfig?: EmailSequenceTriggerConfig | null,
+): void {
+  const res = normalizeEmailSequenceTriggerConfig(triggerKind, triggerConfig);
+  if (!res.ok) {
+    throw new DomainError('SEQUENCE_TRIGGER_CONFIG_INVALID', 422, res.message);
+  }
+}
+
 export const zEmailSequenceCreateProposalPayload = zEmailSequenceCreateCall
   .omit({ idempotencyKey: true, aiDrafted: true })
   .superRefine((val, ctx) => {
-  const issue = findEmailSequenceProposalStepIssue(val.steps);
-  if (issue) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['steps'],
-      message: issue.message,
-    });
-  }
-});
+    const triggerCheck = normalizeEmailSequenceTriggerConfig(val.triggerKind, val.triggerConfig);
+    if (!triggerCheck.ok) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['triggerConfig'],
+        message: triggerCheck.message,
+      });
+    }
+    const issue = findEmailSequenceProposalStepIssue(val.steps);
+    if (issue) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['steps'],
+        message: issue.message,
+      });
+    }
+  });
 
 export const emailCampaignScheduleApproved = defineCommand({
   name: 'email.campaign.schedule_approved',
@@ -130,6 +157,7 @@ export const emailSequenceCreateApproved = defineCommand({
   target: (input) => ({ type: 'email.topic', id: input.payload.topicId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
+    assertEmailSequenceProposalTriggerValid(input.payload.triggerKind, input.payload.triggerConfig);
     assertEmailSequenceProposalStepsValid(input.payload.steps);
     const created = await ctx.run<Record<string, unknown>>('email.sequence.create', {
       ...input.payload,

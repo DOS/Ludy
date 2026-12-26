@@ -40,6 +40,9 @@ export const SERIAL_PATTERNS = Object.freeze([
   ['fixed port', /\.listen\(\s*\d{2,5}\b/],
   // A time limit on a query or a scan would fail at random beside another file's load on the same CPU and server.
   ['wall-clock limit', /performance\.now\(\)|expect\(\s*(?:elapsed|duration|took)\w*\b|Date\.now\(\)\s*-\s*\w+\s*\)\s*\.toBeLessThan/i],
+  // pg_snapshot_xmin(pg_current_snapshot()) is cluster-wide: an open transaction in another parallel test database pins
+  // xmin and hides recently committed rows from /partner/v1/sync/delta (#11760).
+  ['cluster snapshot xmin', /\bpg_snapshot_xmin\b|\/partner\/v1\/sync\/delta/],
 ]);
 
 // Test helpers whose only cluster-wide write is the role password their callers pass: setup.ts runs that write under the

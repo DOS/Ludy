@@ -154,7 +154,7 @@ async function raiseQuoteSteps(ctx: CommandContext, today: string): Promise<{ ra
     .where('org_id', '=', ctx.orgId)
     .where('status', '=', 'open')
     .where('reason', 'in', ['quote_unanswered', 'quote_expiring'])
-    .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_crm.quote q WHERE q.org_id = deal_next_step.org_id AND q.deal_id = deal_next_step.deal_id AND q.status = 'sent')`)
+    .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_crm.quote q WHERE q.org_id = deal_next_step.org_id AND q.deal_id = deal_next_step.deal_id AND q.status = 'sent' AND q.customer_response_at IS NULL)`)
     .returning('id')
     .execute();
   const resolvedSince = new Date(ctx.now.getTime() - 7 * DAY_MS);
@@ -169,7 +169,7 @@ async function raiseQuoteSteps(ctx: CommandContext, today: string): Promise<{ ra
            CASE WHEN ${soon} THEN q.valid_until ELSE (coalesce(q.sent_at, q.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date END AS since_on
     FROM ludy_crm.quote q
     JOIN ludy_crm.deal d ON d.org_id = q.org_id AND d.id = q.deal_id
-    WHERE q.org_id = ${ctx.orgId}::uuid AND q.status = 'sent' AND d.closed_at IS NULL
+    WHERE q.org_id = ${ctx.orgId}::uuid AND q.status = 'sent' AND q.customer_response_at IS NULL AND d.closed_at IS NULL
       AND q.valid_until >= ${today}::date
       AND (${soon} OR coalesce(q.sent_at, q.created_at) <= ${new Date(ctx.now.getTime() - quoteDays * DAY_MS)})
       AND NOT EXISTS (SELECT 1 FROM ludy_crm.deal_next_step n WHERE n.org_id = d.org_id AND n.deal_id = d.id AND (n.status = 'open' OR n.resolved_at > ${resolvedSince}))

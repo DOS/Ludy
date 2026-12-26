@@ -247,6 +247,7 @@ const stubComponents = vi.hoisted(() => {
     MeetingBriefCard: mk(),
     MeetingChaptersCard: mk(),
     MeetingContextHistoryCard: mk(),
+    MeetingEcosystemSyncCard: mk(),
     MeetingHighlightsCard: mk(),
     MeetingLabelsCard: mk(),
     MeetingLinksCard: mk(),
@@ -543,6 +544,9 @@ vi.mock('../src/screens/meetings/MeetingChaptersCard.tsx', () => ({
 }));
 vi.mock('../src/screens/meetings/MeetingContextHistoryCard.tsx', () => ({
   MeetingContextHistoryCard: stubComponents.MeetingContextHistoryCard,
+}));
+vi.mock('../src/screens/meetings/MeetingEcosystemSyncCard.tsx', () => ({
+  MeetingEcosystemSyncCard: stubComponents.MeetingEcosystemSyncCard,
 }));
 vi.mock('../src/screens/meetings/MeetingHighlightsCard.tsx', () => ({
   MeetingHighlightsCard: stubComponents.MeetingHighlightsCard,

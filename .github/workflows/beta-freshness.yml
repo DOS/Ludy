@@ -1,17 +1,15 @@
 name: beta-freshness
 
 # Hourly monitor that checks whether the live beta API (`https://beta-api.ludy.vn/version`) stays fresh
-# relative to `dev` (issue #10153). Read-only, zero secrets. Fails red when beta lags more than 2 hours
-# behind a green `dev` commit, or when `dev` is more than 4 hours ahead of beta with zero green commits.
+# relative to `dev` (issue #10153) and whether the prebuilt Vercel web deploys (`beta-app.ludy.vn` on `dev`
+# and `ludy.vn` on `main`) stay healthy and fresh within 2 hours (issue #11932). Read-only, zero secrets.
 
 on:
   schedule:
     - cron: '15 * * * *'
   workflow_dispatch:
 
-permissions:
-  contents: read
-  checks: read
+permissions: {}
 
 concurrency:
   group: beta-freshness
@@ -22,6 +20,9 @@ jobs:
     name: Beta freshness
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
     steps:
       - name: Compare deployed beta build against recent dev commits
         env:
@@ -236,3 +237,44 @@ jobs:
             echo "- \`dev\` HEAD: \`$dev_head_sha\` ($dev_head_date)"
             echo "- Oldest undeployed \`dev\`: \`$oldest_unbuilt_sha\` (age ${oldest_unbuilt_age}s <= ${MAX_NO_GREEN_LAG_SECONDS}s)"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  web-freshness:
+    name: Web deploy freshness
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: |
+            tools/deploy
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+
+      - name: Check beta-app.ludy.vn freshness (dev)
+        if: vars.VERCEL_PREBUILT_BETA_ENABLED == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERCEL_PREBUILT_PROJECTS_JSON: ${{ vars.VERCEL_PREBUILT_PROJECTS_JSON }}
+        run: |
+          host="$(node -e 'try { const p = JSON.parse(process.env.VERCEL_PREBUILT_PROJECTS_JSON || "{}"); console.log(p.app?.previewAlias || "beta-app.ludy.vn"); } catch { console.log("beta-app.ludy.vn"); }')"
+          node tools/deploy/vercel-prebuilt.mjs check-freshness --app app --branch dev --host "$host" \
+            --max-lag-seconds 7200 --step-summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Check ludy.vn freshness (main)
+        if: always() && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERCEL_PREBUILT_PROJECTS_JSON: ${{ vars.VERCEL_PREBUILT_PROJECTS_JSON }}
+        run: |
+          host="$(node -e 'try { const p = JSON.parse(process.env.VERCEL_PREBUILT_PROJECTS_JSON || "{}"); console.log(p.web?.productionDomain || "ludy.vn"); } catch { console.log("ludy.vn"); }')"
+          node tools/deploy/vercel-prebuilt.mjs check-freshness --app web --branch main --host "$host" \
+            --max-lag-seconds 7200 --step-summary "$GITHUB_STEP_SUMMARY"

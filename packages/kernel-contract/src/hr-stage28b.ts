@@ -13,7 +13,7 @@ import {
   HR_EMPLOYMENT_LETTER_STATUSES,
   HR_PROFILE_CHANGE_STATUSES,
 } from './hr-stage11c.ts';
-import { zId, zLocalDate } from './schemas.ts';
+import { zId, zLocalDate, zLocalizationPack } from './schemas.ts';
 
 export const HR_SELF_VARIANCE_DIRECTIONS = ['up', 'down', 'flat'] as const;
 export type HrSelfVarianceDirection = (typeof HR_SELF_VARIANCE_DIRECTIONS)[number];
@@ -73,6 +73,8 @@ export const zHrSelfPayslipComponents = z.object({
   lineId: zId,
   runId: zId,
   month: zYearMonth,
+  currency: z.string().optional(),
+  localizationPack: zLocalizationPack.optional(),
   gross: z.string(),
   baseWage: z.string(),
   allowances: z.string(),

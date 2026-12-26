@@ -169,6 +169,14 @@ export type ProjectViewMode =
   | 'triage'
   | 'analytics'
   | 'portal'
+  | 'proofs'
+  | 'site_logs'
+  | 'snags_warranty'
+  | 'punch_handover'
+  | 'equipment'
+  | 'drawings'
+  | 'subcontracts'
+  | 'material-receipts'
   | 'notes'
   | 'automations';
 export type ProjectStatusFilter = 'open' | ProjectStatus | 'all';
@@ -184,6 +192,14 @@ const PROJECT_VIEW_MODES = new Set<ProjectViewMode>([
   'triage',
   'analytics',
   'portal',
+  'proofs',
+  'site_logs',
+  'snags_warranty',
+  'punch_handover',
+  'equipment',
+  'drawings',
+  'subcontracts',
+  'material-receipts',
   'notes',
   'automations',
 ]);

@@ -3,7 +3,8 @@
 // A contact is found by a search and linked with a click; a deal is chosen among the deals of the linked contacts and a meeting has at most one. Nothing here
 // is set by the AI: Vy's suggestion (suggested-links.tsx) only proposes, and the recorder's click links.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Link, useParams, useRouter } from '@tanstack/react-router';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MeetingLink } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -24,6 +25,9 @@ import {
   markLinkedParties,
 } from '../lib/meeting-organization-workbench.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import { resolveLinkedMeetingsSlug } from '../lib/linked-meetings-utils.ts';
+import { resolveMeetingLinkTarget } from '../lib/project-meetings-workbench.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { ErrorText } from './ui.tsx';
@@ -164,6 +168,63 @@ function ProjectName({ projectId, fallback }: { projectId: string; fallback: str
   const { projectsOn } = useModuleFlags();
   const project = useQuery({ ...orpc.projects.get.queryOptions({ input: { id: projectId } }), enabled: projectsOn, retry: false });
   return <>{projectsOn && project.data ? displayOrFallback(project.data.name, fallback) : fallback}</>;
+}
+
+const LINK_TARGET_CLASS = `font-medium text-link underline-offset-4 hover:underline focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${PHONE_TARGET}`;
+
+function RouterMeetingLinkTarget({
+  link,
+  fallbackSlug,
+  crmOn,
+  projectsOn,
+  children,
+}: {
+  link: MeetingLink;
+  fallbackSlug: string;
+  crmOn: boolean;
+  projectsOn: boolean;
+  children: ReactNode;
+}) {
+  const params = useParams({ strict: false }) as { slug?: unknown } | undefined;
+  const slug = resolveLinkedMeetingsSlug(params?.slug) ?? resolveLinkedMeetingsSlug(fallbackSlug);
+  const target = resolveMeetingLinkTarget(link, slug, { crmOn, projectsOn });
+  if (target === null) return <>{children}</>;
+  if (target.kind === 'party') {
+    return (
+      <Link
+        to="/$slug/contacts"
+        params={target.params}
+        search={target.search}
+        className={LINK_TARGET_CLASS}
+        data-testid="meeting-link-target"
+      >
+        {children}
+      </Link>
+    );
+  }
+  if (target.kind === 'deal') {
+    return (
+      <Link
+        to="/$slug/deals"
+        params={target.params}
+        search={target.search}
+        className={LINK_TARGET_CLASS}
+        data-testid="meeting-link-target"
+      >
+        {children}
+      </Link>
+    );
+  }
+  return (
+    <Link
+      to="/$slug/projects/$id"
+      params={target.params}
+      className={LINK_TARGET_CLASS}
+      data-testid="meeting-link-target"
+    >
+      {children}
+    </Link>
+  );
 }
 
 // A meeting belongs to at most one project (#5887): the recorder picks one of the projects they can open; the server checks it again through the Projects module.
@@ -843,6 +904,8 @@ function MeetingLinksInner({
   const t = useTranslations('meetings');
   const tw = useTranslations('meetings.links.workbench');
   const tc = useTranslations('common');
+  const router = useRouter({ warn: false }) as unknown;
+  const hasRouter = router !== null && router !== undefined;
   const partySearchId = useId();
   const { crmOn, projectsOn } = useModuleFlags();
   const [error, setError] = useState<string | null>(null);
@@ -1104,28 +1167,49 @@ function MeetingLinksInner({
           <p className="text-xs text-muted-foreground">{t('links.none')}</p>
         )}
         <ul className="divide-y text-xs">
-          {data.map((l) => (
-            <li key={l.id} className="flex items-center justify-between gap-2 py-2" data-testid="meeting-link">
-              <span>
-                <span className="text-muted-foreground">{kindLabelOf(l.kind)}: </span>
-                {l.kind === 'deal' ? <DealName dealId={l.targetId} fallback={t('links.unnamed')} /> : l.kind === 'project' ? <ProjectName projectId={l.targetId} fallback={t('links.unnamed')} /> : label(l)}
-              </span>
-              {isRecorder && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="max-md:min-h-11 text-destructive hover:bg-destructive/10"
-                  aria-label={t('links.removeOf', { name: l.kind === 'deal' ? t('links.kindDeal') : l.kind === 'project' ? t('links.kindProject') : label(l) })}
-                  loading={remove.isPending && remove.variables?.linkId === l.id}
-                  disabled={removeLocked}
-                  onClick={() => handleRemove(l)}
-                >
-                  {t('links.remove')}
-                </Button>
-              )}
-            </li>
-          ))}
+          {data.map((l) => {
+            const targetContent =
+              l.kind === 'deal' ? (
+                <DealName dealId={l.targetId} fallback={t('links.unnamed')} />
+              ) : l.kind === 'project' ? (
+                <ProjectName projectId={l.targetId} fallback={t('links.unnamed')} />
+              ) : (
+                label(l)
+              );
+            return (
+              <li key={l.id} className="flex items-center justify-between gap-2 py-2" data-testid="meeting-link">
+                <span className="flex min-w-0 flex-wrap items-center gap-x-1">
+                  <span className="text-muted-foreground">{kindLabelOf(l.kind)}: </span>
+                  {hasRouter ? (
+                    <RouterMeetingLinkTarget
+                      link={l}
+                      fallbackSlug={readActiveOrgSlug()}
+                      crmOn={crmOn}
+                      projectsOn={projectsOn}
+                    >
+                      {targetContent}
+                    </RouterMeetingLinkTarget>
+                  ) : (
+                    targetContent
+                  )}
+                </span>
+                {isRecorder && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="max-md:min-h-11 text-destructive hover:bg-destructive/10"
+                    aria-label={t('links.removeOf', { name: l.kind === 'deal' ? t('links.kindDeal') : l.kind === 'project' ? t('links.kindProject') : label(l) })}
+                    loading={remove.isPending && remove.variables?.linkId === l.id}
+                    disabled={removeLocked}
+                    onClick={() => handleRemove(l)}
+                  >
+                    {t('links.remove')}
+                  </Button>
+                )}
+              </li>
+            );
+          })}
         </ul>
         <div role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="meeting-links-status">
           {liveStatus}

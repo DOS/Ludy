@@ -7,7 +7,7 @@
 // stage of their own meeting, the working draft while a draft line exists in it and the published lines otherwise (#4940), any other reader the published lines of a meeting they read, an owner or admin who is no reader nothing, a meeting past its text date none) and the rows are read
 // under row security, which decides again for each. No new door to a meeting's text exists. The search wants every word, so the question is cut to its significant words in code and asked in a few
 // passes (all the words, then the strongest ones alone); the lines are ranked by how many words they hold and cut to at most 40 lines from at most 8 meetings.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   ASK_LINES_MAX,
@@ -16,6 +16,7 @@ import {
   askQueries,
   askRank,
   askWindowStartDay,
+  briefLines,
   zAskEmpty,
   zAskInput,
   zAskLines,
@@ -29,6 +30,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { pageWithinWindow, WINDOW_PAGE } from './ask-window.ts';
+import { briefFactsOf } from './brief.ts';
 import { findSearchHits } from './search.ts';
 import { vnDay, vnDayStart } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
@@ -37,7 +39,20 @@ import { ROLES } from './transcript.ts';
 
 export const ASK_FEATURE = 'meetings.ask';
 export const ASK_START_LOCK_PREFIX = 'meetings.ask.start';
+export const LIVE_ASK_SPEAKER_LIVE = 'Bản nháp trực tiếp';
+export const LIVE_ASK_SPEAKER_NOTE = 'Ghi chú của tôi';
+export const LIVE_ASK_SPEAKER_BRIEF = 'Tóm tắt trước họp';
 const MODULE = 'meetings';
+const LIVE_NOTE_LINES_MAX = 500;
+const LIVE_NOTE_CHUNK_CHARS = 500;
+const LIVE_BRIEF_DRAFTS_MAX = 20;
+const LIVE_BRIEF_LINES_MAX = 200;
+const LIVE_FALLBACK_NOTES_QUOTA = 16;
+const LIVE_FALLBACK_BRIEF_QUOTA = 8;
+const LIVE_BROAD_MATCH_CAP = 16;
+const LEADING_CLOCK_RE = /^\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\](?:\s|$)/;
+const BROAD_LIVE_QUESTION_RE =
+  /\b(?:tom tat|tong hop|recap|summar\w*|nhac viec|viec can lam|action items?|cam ket|commitments?|phan hoi|lam ro|tiep theo|clarify|respond|so far|den luc nay|den gio|nay gio|tu dau)\b/;
 // The lines one single-word pass may add: a common word matches a lot, so its pass is short.
 const SINGLE_PASS_LINES = 15;
 const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00.000Z');
@@ -390,6 +405,369 @@ export async function linesOfTarget(
   return { lines: picked.sort((a, b) => (order.get(a.meetingId) ?? 0) - (order.get(b.meetingId) ?? 0) || compareSegmentPosition(a, b)), cut };
 }
 
+/** Generates a deterministic valid RFC 4122 UUIDv5-shaped identifier from a seed string. */
+export function deterministicLiveUuid(seed: string): string {
+  const hash = createHash('sha256').update(seed, 'utf8').digest();
+  hash[6] = ((hash[6] ?? 0) & 0x0f) | 0x50;
+  hash[8] = ((hash[8] ?? 0) & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/** Parses a leading `[mm:ss]` or `[h:mm:ss]` timestamp on a note line into seconds, returning 0 when absent or invalid. */
+export function parseLeadingTimestampSeconds(line: string): number {
+  const match = LEADING_CLOCK_RE.exec(line.trim());
+  if (!match) return 0;
+  const hours = match[1] === undefined ? 0 : Number(match[1]);
+  const minutes = Number(match[2]);
+  const seconds = Number(match[3]);
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes) || !Number.isInteger(seconds)) return 0;
+  if (seconds >= 60 || (match[1] !== undefined && minutes >= 60)) return 0;
+  return hours * 3600 + minutes * 60 + seconds;
+}
+
+function splitNoteLineChunks(text: string, maxChars: number): string[] {
+  if (text.length <= maxChars) return [text];
+  const chunks: string[] = [];
+  let rest = text;
+  const minWordSplit = Math.floor(maxChars * 0.4);
+  while (rest.length > maxChars) {
+    let splitAt = -1;
+    for (let idx = maxChars; idx >= minWordSplit; idx -= 1) {
+      if (/\s/.test(rest[idx] ?? '')) {
+        splitAt = idx;
+        break;
+      }
+    }
+    const cut = splitAt >= minWordSplit ? splitAt : maxChars;
+    const head = rest.slice(0, cut).trim();
+    if (head !== '') chunks.push(head);
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest !== '') chunks.push(rest);
+  return chunks;
+}
+
+/** Splits a meeting scratchpad body into timestamped `MeetingSearchHit` lines for live mid-call grounding. */
+export function parseLiveNoteLines(
+  body: string,
+  meta: { meetingId: string; meetingTitle: string; heldAt: string },
+): MeetingSearchHit[] {
+  if (typeof body !== 'string' || body.trim() === '') return [];
+  const hits: MeetingSearchHit[] = [];
+  const rawLines = body.split(/\r?\n/);
+  for (let i = 0; i < rawLines.length && hits.length < LIVE_NOTE_LINES_MAX; i += 1) {
+    const text = (rawLines[i] ?? '').trim();
+    if (text === '') continue;
+    const startSeconds = parseLeadingTimestampSeconds(text);
+    const chunks = splitNoteLineChunks(text, LIVE_NOTE_CHUNK_CHARS);
+    for (let c = 0; c < chunks.length && hits.length < LIVE_NOTE_LINES_MAX; c += 1) {
+      const chunk = chunks[c]!;
+      const seed =
+        chunks.length === 1
+          ? `ludy:live-ask:note:${meta.meetingId}:${i}:${chunk}`
+          : `ludy:live-ask:note:${meta.meetingId}:${i}:${c}:${chunk}`;
+      hits.push({
+        meetingId: meta.meetingId,
+        meetingTitle: meta.meetingTitle,
+        heldAt: meta.heldAt,
+        segmentId: deterministicLiveUuid(seed),
+        startSeconds,
+        speakerLabel: LIVE_ASK_SPEAKER_NOTE,
+        text: chunk,
+        stage: 'draft',
+      });
+    }
+  }
+  return hits;
+}
+
+/** True when a mid-call question asks for a broad recap, action list, commitments, or reply guidance that needs full live context. */
+export function isBroadLiveQuestion(question: string): boolean {
+  if (typeof question !== 'string' || question.trim() === '') return true;
+  const folded = question
+    .normalize('NFD')
+    .replace(/\p{Diacritic}+/gu, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  return folded === '' || BROAD_LIVE_QUESTION_RE.test(folded);
+}
+
+function pickBalancedLiveFallback(
+  sources: {
+    notes: readonly MeetingSearchHit[];
+    live: readonly MeetingSearchHit[];
+    brief: readonly MeetingSearchHit[];
+  },
+  limit: number,
+  exclude: ReadonlySet<string>,
+  existingCounts: { notes?: number; brief?: number } = {},
+): MeetingSearchHit[] {
+  if (limit <= 0) return [];
+  const notes = sources.notes.filter((h) => !exclude.has(h.segmentId));
+  const live = sources.live.filter((h) => !exclude.has(h.segmentId));
+  const brief = sources.brief.filter((h) => !exclude.has(h.segmentId));
+  if (notes.length === 0 && live.length === 0 && brief.length === 0) return [];
+
+  const remainingNotesQuota = Math.max(0, LIVE_FALLBACK_NOTES_QUOTA - (existingCounts.notes ?? 0));
+  const remainingBriefQuota = Math.max(0, LIVE_FALLBACK_BRIEF_QUOTA - (existingCounts.brief ?? 0));
+  let noteCap = Math.min(notes.length, Math.min(remainingNotesQuota, limit));
+  let briefCap = Math.min(brief.length, Math.min(remainingBriefQuota, Math.max(0, limit - noteCap)));
+  let liveCap = Math.min(live.length, Math.max(0, limit - noteCap - briefCap));
+  let remaining = limit - noteCap - briefCap - liveCap;
+  if (remaining > 0 && noteCap < notes.length) {
+    const add = Math.min(remaining, notes.length - noteCap);
+    noteCap += add;
+    remaining -= add;
+  }
+  if (remaining > 0 && liveCap < live.length) {
+    const add = Math.min(remaining, live.length - liveCap);
+    liveCap += add;
+    remaining -= add;
+  }
+  if (remaining > 0 && briefCap < brief.length) {
+    const add = Math.min(remaining, brief.length - briefCap);
+    briefCap += add;
+  }
+
+  const pickedBrief = briefCap > 0 ? brief.slice(0, briefCap) : [];
+  const pickedNotes = noteCap > 0 ? notes.slice(-noteCap) : [];
+  const pickedLive = liveCap > 0 ? live.slice(-liveCap) : [];
+  const timeline = [...pickedNotes, ...pickedLive].sort(compareSegmentPosition);
+  const seen = new Set(exclude);
+  const out: MeetingSearchHit[] = [];
+  for (const hit of [...pickedBrief, ...timeline]) {
+    if (out.length >= limit) break;
+    if (seen.has(hit.segmentId)) continue;
+    seen.add(hit.segmentId);
+    out.push(hit);
+  }
+  return out;
+}
+
+/**
+ * Selects up to `ASK_LINES_MAX` lines for a live in-meeting question:
+ * - Keyword-ranks matches via `pickLines` when words match at least one line (bookmarks/notes first on ties).
+ * - On broad mid-call prompts (`options.broad === true`, such as `/tomtat`, `/nhacviec`, `/camket`, `/phanhoi`),
+ *   keeps keyword matches first and backfills remaining capacity up to `ASK_LINES_MAX` with balanced notes,
+ *   pre-meeting brief, and latest live lines so a single keyword collision never drops essential call context.
+ * - Falls back to balanced notes + brief + latest live lines when `words.length === 0` or keyword matching yields 0 hits.
+ */
+export function selectLiveAskLines(
+  sources: {
+    notes: readonly MeetingSearchHit[];
+    live: readonly MeetingSearchHit[];
+    brief: readonly MeetingSearchHit[];
+  },
+  words: readonly string[],
+  options: { broad?: boolean | undefined } = {},
+): MeetingSearchHit[] {
+  const notes = sources.notes;
+  const live = sources.live;
+  const brief = sources.brief;
+  if (notes.length === 0 && live.length === 0 && brief.length === 0) return [];
+
+  if (words.length > 0) {
+    // Break equal keyword-rank ties in favor of the newest notes and live lines (recency bias), then pre-meeting brief.
+    const candidates = [...[...notes].reverse(), ...[...live].reverse(), ...brief];
+    const matched = candidates.filter((h) => askRank(h.text, words) > 0);
+    if (matched.length > 0) {
+      const picked = pickLines(matched, words);
+      if (!options.broad) {
+        return picked.sort(compareSegmentPosition);
+      }
+      // On broad mid-call prompts, cap keyword picks and count already-selected notes/brief against their quotas
+      // so recent live transcript lines always keep capacity when present.
+      const cappedPicked = picked.slice(0, LIVE_BROAD_MATCH_CAP);
+      const seen = new Set(cappedPicked.map((h) => h.segmentId));
+      const pickedNotesCount = cappedPicked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_NOTE).length;
+      const pickedBriefCount = cappedPicked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF).length;
+      const backfill = pickBalancedLiveFallback(sources, ASK_LINES_MAX - cappedPicked.length, seen, {
+        notes: pickedNotesCount,
+        brief: pickedBriefCount,
+      });
+      const briefBackfill = backfill.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF);
+      const timelineBackfill = backfill.filter((h) => h.speakerLabel !== LIVE_ASK_SPEAKER_BRIEF);
+      const briefPicked = cappedPicked.filter((h) => h.speakerLabel === LIVE_ASK_SPEAKER_BRIEF);
+      const timelinePicked = cappedPicked.filter((h) => h.speakerLabel !== LIVE_ASK_SPEAKER_BRIEF);
+      return [
+        ...briefPicked,
+        ...briefBackfill,
+        ...[...timelinePicked, ...timelineBackfill].sort(compareSegmentPosition),
+      ].slice(0, ASK_LINES_MAX);
+    }
+    // Specific non-broad question with 0 keyword hits returns empty so AI-off local search never displays unrelated lines as matches.
+    if (!options.broad) return [];
+  }
+
+  return pickBalancedLiveFallback(sources, ASK_LINES_MAX, new Set());
+}
+
+/**
+ * Recorder-only lines for Live Ask Vy during an active recording (#12364, ADR-0047):
+ * verifies `meeting.recorder_user_id === userId` and text retention under tenant RLS (non-recorder or missing/expired
+ * meeting returns `[]`, fail-closed). Combines `live_line`, `meeting_note`, and best-effort pre-meeting context
+ * (`meeting_brief_draft` + `briefFactsOf`).
+ */
+export async function linesOfLiveMeeting(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'query'> & { now?: Date | undefined },
+  orgId: string,
+  meetingId: string,
+  userId: string,
+  words: readonly string[],
+  now: Date = clockNow(ctx),
+  question = '',
+): Promise<MeetingSearchHit[]> {
+  const today = vnDay(resolveNow(now));
+  const meeting = await ctx.trx
+    .selectFrom('ludy_meetings.meeting')
+    .select([
+      'id',
+      'title',
+      'recorder_user_id',
+      sql<string | Date>`COALESCE(started_at, created_at)`.as('held_at'),
+    ])
+    .where('org_id', '=', orgId)
+    .where('id', '=', meetingId)
+    .where((eb) => eb.or([eb('text_retention_date', 'is', null), eb('text_retention_date', '>', today)]))
+    .executeTakeFirst();
+  if (!meeting || meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) {
+    return [];
+  }
+
+  const meta = {
+    meetingId: meeting.id,
+    meetingTitle: meeting.title,
+    heldAt: safeIsoTimestamp(meeting.held_at),
+  };
+
+  // 1. Live transcript preview lines (recorder's own draft rows under RLS; newest MEETING_LINES_READ_MAX kept in chronological order).
+  const liveRows = (
+    await ctx.trx
+      .selectFrom('ludy_meetings.live_line')
+      .select(['id', 'seq', 'start_seconds', 'text'])
+      .where('org_id', '=', orgId)
+      .where('meeting_id', '=', meetingId)
+      .orderBy('seq', 'desc')
+      .limit(MEETING_LINES_READ_MAX)
+      .execute()
+  ).reverse();
+  const liveHits: MeetingSearchHit[] = [];
+  for (const row of liveRows) {
+    const text = row.text.trim();
+    if (text === '') continue;
+    liveHits.push({
+      meetingId: meta.meetingId,
+      meetingTitle: meta.meetingTitle,
+      heldAt: meta.heldAt,
+      segmentId: row.id,
+      startSeconds: safeStartSeconds(row.start_seconds),
+      speakerLabel: LIVE_ASK_SPEAKER_LIVE,
+      text,
+      stage: 'draft',
+    });
+  }
+
+  // 2. Recorder's private scratchpad / 1-tap moment bookmarks.
+  const noteRow = await ctx.trx
+    .selectFrom('ludy_meetings.meeting_note')
+    .select('body')
+    .where('org_id', '=', orgId)
+    .where('meeting_id', '=', meetingId)
+    .executeTakeFirst();
+  const noteHits = parseLiveNoteLines(noteRow?.body ?? '', meta);
+
+  // 3. Best-effort pre-meeting context: private brief drafts + structured pre-meeting facts.
+  const briefHits: MeetingSearchHit[] = [];
+  const linkedAgendas = await ctx.trx
+    .selectFrom('ludy_meetings.calendar_agenda as a')
+    .innerJoin('ludy_kernel.calendar_connection as c', (join) => join.onRef('c.org_id', '=', 'a.org_id').onRef('c.id', '=', 'a.connection_id'))
+    .select('a.id')
+    .where('a.org_id', '=', orgId)
+    .where('a.user_id', '=', userId)
+    .where('a.meeting_id', '=', meetingId)
+    .where('c.status', '=', 'active')
+    .where('c.read_events', '=', true)
+    .orderBy('a.updated_at', 'desc')
+    .orderBy('a.id', 'desc')
+    .limit(LIVE_BRIEF_DRAFTS_MAX)
+    .execute();
+  const linkedAgendaIds = linkedAgendas.map((r) => r.id);
+
+  const draftRows = await ctx.trx
+    .selectFrom('ludy_meetings.meeting_brief_draft as d')
+    .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
+    .select(['d.id', 'd.party_id', 'd.target_kind', 'd.body'])
+    .where('d.org_id', '=', orgId)
+    .where('d.user_id', '=', userId)
+    .where('p.erased_at', 'is', null)
+    .where((eb) => {
+      const direct = eb.and([eb('d.target_kind', '=', 'meeting'), eb('d.target_id', '=', meetingId)]);
+      if (linkedAgendaIds.length === 0) return direct;
+      return eb.or([direct, eb.and([eb('d.target_kind', '=', 'agenda'), eb('d.target_id', 'in', linkedAgendaIds)])]);
+    })
+    .orderBy(sql`CASE WHEN d.target_kind = 'meeting' THEN 0 ELSE 1 END`, 'asc')
+    .orderBy('d.updated_at', 'desc')
+    .orderBy('d.id', 'desc')
+    .limit(LIVE_BRIEF_DRAFTS_MAX)
+    .execute();
+
+  const seenParties = new Set<string>();
+  for (const draft of draftRows) {
+    if (seenParties.has(draft.party_id)) continue;
+    seenParties.add(draft.party_id);
+    const lines = draft.body.split(/\r?\n/);
+    for (let i = 0; i < lines.length && briefHits.length < LIVE_BRIEF_LINES_MAX; i += 1) {
+      const text = (lines[i] ?? '').trim();
+      if (text === '') continue;
+      briefHits.push({
+        meetingId: meta.meetingId,
+        meetingTitle: meta.meetingTitle,
+        heldAt: meta.heldAt,
+        segmentId: deterministicLiveUuid(`ludy:live-ask:brief-draft:${meetingId}:${draft.id}:${i}:${text}`),
+        startSeconds: 0,
+        speakerLabel: LIVE_ASK_SPEAKER_BRIEF,
+        text,
+        stage: 'draft',
+      });
+    }
+  }
+
+  try {
+    const facts = await briefFactsOf({ trx: ctx.trx, orgId, query: ctx.query, now }, { meetingId, agendaId: null });
+    if (!facts.empty) {
+      const factLines = briefLines(facts);
+      for (let i = 0; i < factLines.length && briefHits.length < LIVE_BRIEF_LINES_MAX; i += 1) {
+        const text = (factLines[i]?.text ?? '').trim();
+        if (text === '') continue;
+        briefHits.push({
+          meetingId: meta.meetingId,
+          meetingTitle: meta.meetingTitle,
+          heldAt: meta.heldAt,
+          segmentId: deterministicLiveUuid(`ludy:live-ask:brief-fact:${meetingId}:${i}:${text}`),
+          startSeconds: 0,
+          speakerLabel: LIVE_ASK_SPEAKER_BRIEF,
+          text,
+          stage: 'draft',
+        });
+      }
+    }
+  } catch (error: unknown) {
+    // Pre-meeting brief facts are best-effort; DomainError (such as missing optional modules or permissions) never blocks live grounding.
+    if (!(error instanceof DomainError)) {
+      console.error('[meetings-ask-live] brief facts skipped', error instanceof Error ? error.name : typeof error);
+    }
+  }
+
+  return selectLiveAskLines(
+    { notes: noteHits, live: liveHits, brief: briefHits },
+    words,
+    { broad: question !== '' && isBroadLiveQuestion(question) },
+  );
+}
+
 // The lines a question's search finds, as the member reads them: a sensitive read (the question is hashed into its audit row, never kept), run when the member asks.
 export const askLines = defineQuery({
   name: 'meetings.ask.lines',
@@ -400,9 +778,14 @@ export const askLines = defineQuery({
   // later, on the server, and is not an input). The types are the entities their own modules declare.
   target: (input) => (input.meetingId ? { type: 'meetings.meeting', id: input.meetingId } : input.target ? { type: ASK_TARGET_ENTITY[input.target.kind], id: input.target.targetId } : null),
   handler: async (ctx, input): Promise<AskLines> => {
-    directUserOf(ctx.actor);
+    const userId = directUserOf(ctx.actor);
     const now = clockNow(ctx);
     const words = askKeywords(input.question);
+    // In-meeting live copilot (#12364): recorder-only live transcript, personal scratchpad/bookmarks, and pre-meeting context.
+    if (input.live === true) {
+      if (!input.meetingId) return zAskLines.parse({ lines: [] });
+      return zAskLines.parse({ lines: await linesOfLiveMeeting(ctx, ctx.orgId, input.meetingId, userId, words, now, input.question) });
+    }
     // One meeting asked about (#4815): the same lines rules, limited to that meeting.
     if (input.meetingId) return zAskLines.parse({ lines: await linesOfMeeting(ctx.trx, ctx.orgId, input.meetingId, words, now) });
     // One customer asked about (#5980): the meetings linked to that party or deal that the caller reads, under the same reader rule.

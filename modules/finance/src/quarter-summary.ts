@@ -17,35 +17,49 @@ import {
   QUARTER_SUMMARY_DOCUMENTS_MAX,
   QUARTER_SUMMARY_PARTIES_MAX,
   QUARTER_SUMMARY_STEADY_PERCENT,
+  isInternationalRegime,
   zFinanceQuarterSummary,
   zFinanceQuarterSummaryInput,
+  type AccountingRegime,
   type FinanceQuarterSummary,
   type QuarterSummaryHouseholdTax,
   type QuarterSummaryVat,
 } from '@ludy/kernel-contract';
 import { money, sum } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { booksOnDate } from './domain/expense-variance.ts';
+import { accountFor } from './domain/account-map.ts';
+import { buildInternationalBalanceSheet, buildInternationalIncomeStatement, trialBalanceFromEntries } from './domain/intl-reports.ts';
 import { ledgerPeriod, type LedgerPeriod } from './domain/ledger-reports.ts';
 import { canonical } from './domain/money.ts';
-import { balanceColumn, basisThere, buildFigures, lockStateOf, overdueSummary, quarterEnded, resultColumn, type BalanceColumn, type ResultColumn } from './domain/quarter-summary.ts';
+import {
+  balanceColumn,
+  basisThere,
+  buildFigures,
+  intlBalanceColumn,
+  intlResultColumn,
+  lockStateOf,
+  overdueSummary,
+  quarterEnded,
+  quarterSummaryBalancePrefixesFor,
+  quarterSummaryResultsPatternFor,
+  resultColumn,
+  type BalanceColumn,
+  type ResultColumn,
+} from './domain/quarter-summary.ts';
 import { comparisonPlan } from './domain/statement-comparison.ts';
-import { buildB01, buildB02, type B01Setup } from './domain/tt133-reports.ts';
+import { buildB01, buildB02 } from './domain/tt133-reports.ts';
 import { b01For } from './domain/tt99-reports.ts';
-import { booksRows } from './expense-variance.ts';
 import { householdCnkd } from './household-return.ts';
-import { orgBookCurrency } from './book-currency.ts';
+import { orgLocale } from './book-currency.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { loadCustomers } from './payment-reminders.ts';
 import { databaseToday, periodLockState } from './period-lock.ts';
 import { asEntries, balances, type BalanceRow } from './statements.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 import { stockReportRows } from './stock-report.ts';
 import { loadVatReport } from './vat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-
-// The accounts B01's cash (110), receivables (131) and payables (311) lines read; the balances query needs nothing else.
-const BALANCE_PREFIXES = ['111', '112', '113', '131', '331'];
 
 export const quarterNotEnded = () => new DomainError('QUARTER_NOT_ENDED', 422, 'Quý này chưa kết thúc; hãy chọn một quý đã qua để xem tóm tắt');
 
@@ -56,14 +70,23 @@ interface Basis {
 }
 
 // The summed balances of every part in ONE statement: the quarter's results and balances, and those of the bases that are there (a basis that ends before the books begin is not read).
-async function summaryRows(ctx: QueryContext, entity: string, period: LedgerPeriod, previous: Basis | null, lastYear: Basis | null): Promise<Rows> {
+async function summaryRows(
+  ctx: QueryContext,
+  entity: string,
+  period: LedgerPeriod,
+  previous: Basis | null,
+  lastYear: Basis | null,
+  regime: AccountingRegime,
+): Promise<Rows> {
+  const balancePrefixes = quarterSummaryBalancePrefixesFor(regime);
+  const resultsPattern = quarterSummaryResultsPatternFor(regime);
   const balancesTo = (to: string, part: string) =>
-    balances(ctx, entity, null, to, false, BALANCE_PREFIXES)
+    balances(ctx, entity, null, to, false, balancePrefixes, undefined, regime)
       .select(sql.lit(part).as('part'));
-  // Revenue, income and expense accounts (classes 5 to 8) are all B02 reads; the year-end closing entries are left out.
+  // Revenue, income and expense accounts (classes 5 to 8 for VN, classes 4 to 8 for Global); the year-end closing entries are left out.
   const resultsIn = (from: string, to: string, part: string) =>
-    balances(ctx, entity, from, to, true)
-      .where(sql<boolean>`l.account_code ~ '^[5-8]'`)
+    balances(ctx, entity, from, to, true, undefined, undefined, regime)
+      .where(sql<boolean>`l.account_code ~ ${resultsPattern}`)
       .select(sql.lit(part).as('part'));
   const parts = [balancesTo(period.to, 'bal_now'), resultsIn(period.from, period.to, 'res_now')];
   if (previous) parts.push(balancesTo(previous.period.to, 'bal_previous'), resultsIn(previous.period.from, previous.period.to, 'res_previous'));
@@ -78,14 +101,34 @@ async function summaryRows(ctx: QueryContext, entity: string, period: LedgerPeri
   return split;
 }
 
-function results(rows: Rows, name: string, period: LedgerPeriod, entity: string, bookCurrency = 'VND'): ResultColumn {
-  const report = buildB02(asEntries(rows[name] ?? [], period.from, entity, bookCurrency), entity, period.from, period.to, bookCurrency);
+function results(rows: Rows, name: string, period: LedgerPeriod, entity: string, regime: AccountingRegime, bookCurrency = 'VND'): ResultColumn {
+  const entries = asEntries(rows[name] ?? [], period.from, entity, bookCurrency);
+  if (isInternationalRegime(regime)) {
+    const tb = trialBalanceFromEntries(entries, {
+      legalEntityId: entity,
+      from: period.from,
+      to: period.to,
+      bookCurrency,
+      excludeAccountPrefixes: [accountFor(regime, 'pnl_summary')],
+    });
+    return intlResultColumn(buildInternationalIncomeStatement(regime, tb, { currency: bookCurrency }));
+  }
+  const report = buildB02(entries, entity, period.from, period.to, bookCurrency);
   return resultColumn(report.lines, report.unmapped);
 }
 
-// The balance sheet lines are read under the regime of the quarter's last day (#5204), so a TT99 entity's cash counts 113, money in transit.
-function balancesAt(rows: Rows, name: string, period: LedgerPeriod, entity: string, setup: B01Setup, bookCurrency = 'VND'): BalanceColumn {
-  return balanceColumn(buildB01(asEntries(rows[name] ?? [], period.to, entity, bookCurrency), entity, period.to, bookCurrency, setup).lines);
+// The balance sheet lines are read under the regime of the quarter's last day (#5204), so a TT99 entity's cash counts 113 (money in transit) and Global entities read 1000/1010/1020/1100/2000.
+function balancesAt(rows: Rows, name: string, period: LedgerPeriod, entity: string, regime: AccountingRegime, bookCurrency = 'VND'): BalanceColumn {
+  const entries = asEntries(rows[name] ?? [], period.to, entity, bookCurrency);
+  if (isInternationalRegime(regime)) {
+    const tb = trialBalanceFromEntries(entries, {
+      legalEntityId: entity,
+      asOf: period.to,
+      bookCurrency,
+    });
+    return intlBalanceColumn(buildInternationalBalanceSheet(regime, tb, { currency: bookCurrency }));
+  }
+  return balanceColumn(buildB01(entries, entity, period.to, bookCurrency, b01For(regime)).lines);
 }
 
 // The VAT working of the quarter, from the VAT screen's own read: the indicators [35] (VAT on sales) and [24] (VAT on purchases), their difference before any carry-forward, and whether the return is marked filed.
@@ -122,34 +165,43 @@ async function stockValueAt(ctx: QueryContext, entity: string, quarter: LedgerPe
 }
 
 export async function financeQuarterSummary(ctx: QueryContext, input: { quarter: string; legalEntityId?: string | undefined }): Promise<FinanceQuarterSummary> {
-  const [entity, bookCurrency] = await Promise.all([
+  const [entity, locale, today] = await Promise.all([
     resolveLegalEntity(ctx, input.legalEntityId),
-    orgBookCurrency(ctx),
+    orgLocale(ctx),
+    databaseToday(ctx.trx),
   ]);
-  const today = await databaseToday(ctx.trx);
+  const bookCurrency = locale.baseCurrency;
+  const isGlobal = locale.localizationPack === 'global';
   const period = ledgerPeriod(input.quarter);
   // Only a quarter that has ended is summed: a quarter in progress against whole quarters would read as a drop.
   if (!quarterEnded(period.to, today)) throw quarterNotEnded();
   const plan = comparisonPlan(period);
 
-  const first = await ctx.trx
-    .selectFrom('ludy_finance.journal_entry')
-    .select((eb) => eb.fn.min<string | null>('entry_date').as('first'))
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', entity)
-    .executeTakeFirst();
+  const [first, entityRow, eff] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_finance.journal_entry')
+      .select((eb) => eb.fn.min<string | null>('entry_date').as('first'))
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entity)
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select('kind')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', entity)
+      .executeTakeFirstOrThrow(),
+    effectiveBooksRegime(ctx, entity, period.to),
+  ]);
   const booksStart = first?.first ? String(first.first).slice(0, 10) : null;
   const previousPeriod = plan.previous && basisThere(booksStart, plan.previous.to) ? plan.previous : null;
   const lastYearPeriod = plan.lastYear && basisThere(booksStart, plan.lastYear.to) ? plan.lastYear : null;
-  const rows = await summaryRows(ctx, entity, period, previousPeriod && { period: previousPeriod }, lastYearPeriod && { period: lastYearPeriod });
+  const rows = await summaryRows(ctx, entity, period, previousPeriod && { period: previousPeriod }, lastYearPeriod && { period: lastYearPeriod }, eff.regime);
 
-  const entityRow = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('kind').where('org_id', '=', ctx.orgId).where('id', '=', entity).executeTakeFirstOrThrow();
   const household = entityRow.kind === 'household';
-  const books = booksOnDate(await booksRows(ctx, entity), period.to);
 
-  const now = results(rows, 'res_now', period, entity, bookCurrency);
-  const previous = previousPeriod ? results(rows, 'res_previous', previousPeriod, entity, bookCurrency) : null;
-  const lastYear = lastYearPeriod ? results(rows, 'res_last_year', lastYearPeriod, entity, bookCurrency) : null;
+  const now = results(rows, 'res_now', period, entity, eff.regime, bookCurrency);
+  const previous = previousPeriod ? results(rows, 'res_previous', previousPeriod, entity, eff.regime, bookCurrency) : null;
+  const lastYear = lastYearPeriod ? results(rows, 'res_last_year', lastYearPeriod, entity, eff.regime, bookCurrency) : null;
 
   // Stock only where it is kept: an entity with no item has no row, and its two reads of the moves are not made.
   const keepsStock = (await ctx.trx.selectFrom('ludy_finance.stock_item').select('id').where('org_id', '=', ctx.orgId).where('legal_entity_id', '=', entity).limit(1).executeTakeFirst()) !== undefined;
@@ -160,16 +212,22 @@ export async function financeQuarterSummary(ctx: QueryContext, input: { quarter:
     household,
     results: { now, previous, lastYear },
     balances: {
-      now: balancesAt(rows, 'bal_now', period, entity, b01For(books.regime), bookCurrency),
-      previous: previousPeriod ? balancesAt(rows, 'bal_previous', previousPeriod, entity, b01For(books.regime), bookCurrency) : null,
-      lastYear: lastYearPeriod ? balancesAt(rows, 'bal_last_year', lastYearPeriod, entity, b01For(books.regime), bookCurrency) : null,
+      now: balancesAt(rows, 'bal_now', period, entity, eff.regime, bookCurrency),
+      previous: previousPeriod ? balancesAt(rows, 'bal_previous', previousPeriod, entity, eff.regime, bookCurrency) : null,
+      lastYear: lastYearPeriod ? balancesAt(rows, 'bal_last_year', lastYearPeriod, entity, eff.regime, bookCurrency) : null,
     },
     stock: stockNow ? { now: stockNow.value, previous: stockBefore ? stockBefore.value : null } : null,
   });
 
   // The overdue read as at the quarter's last day: the reminders' loader with its overdue invoices, bounded like the cash forecast's read (one customer more than the bound tells whether it was hit).
   const seen = { documents: 0 };
-  const customers = await loadCustomers(ctx, entity, period.to, undefined, { customers: QUARTER_SUMMARY_PARTIES_MAX + 1, documents: QUARTER_SUMMARY_DOCUMENTS_MAX, entriesTo: period.to, seen });
+  const customers = await loadCustomers(ctx, entity, period.to, undefined, {
+    customers: QUARTER_SUMMARY_PARTIES_MAX + 1,
+    documents: QUARTER_SUMMARY_DOCUMENTS_MAX,
+    entriesTo: period.to,
+    seen,
+    accountPrefix: accountFor(eff.regime, 'accounts_receivable'),
+  });
   const truncated = customers.length > QUARTER_SUMMARY_PARTIES_MAX || seen.documents > QUARTER_SUMMARY_DOCUMENTS_MAX;
   const overdue = overdueSummary(customers.slice(0, QUARTER_SUMMARY_PARTIES_MAX).flatMap((c) => c.overdue));
 
@@ -180,7 +238,7 @@ export async function financeQuarterSummary(ctx: QueryContext, input: { quarter:
     to: period.to,
     legalEntityId: entity,
     kind: household ? 'household' : 'company',
-    regime: books.regime,
+    regime: eff.regime,
     booksStart,
     partialBasis: (previousPeriod !== null && booksStart !== null && booksStart > previousPeriod.from) || (lastYearPeriod !== null && booksStart !== null && booksStart > lastYearPeriod.from),
     previousQuarter: plan.previous?.period ?? null,
@@ -190,8 +248,9 @@ export async function financeQuarterSummary(ctx: QueryContext, input: { quarter:
     includesUnmapped: now.includesUnmapped || (previous?.includesUnmapped ?? false) || (lastYear?.includesUnmapped ?? false),
     figures,
     overdue: { ...overdue, truncated },
-    vat: household ? null : await vatOf(ctx, entity, period.period),
-    householdTax: household ? await householdTaxOf(ctx, entity, period) : null,
+    // Gate Vietnam Circular 80 VAT and Vietnam 01/CNKD household tax off on Global pack orgs.
+    vat: household || isGlobal ? null : await vatOf(ctx, entity, period.period),
+    householdTax: household && !isGlobal ? await householdTaxOf(ctx, entity, period) : null,
     // Provisional when either value is: the quarter's own or the previous quarter's one it is compared with.
     stockProvisional: stockNow ? stockNow.provisional || (stockBefore?.provisional ?? false) : null,
     lock: { state: lockStateOf(lock.lockedThrough, period.from, period.to), lockedThrough: lock.lockedThrough },

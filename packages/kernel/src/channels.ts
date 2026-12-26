@@ -425,6 +425,27 @@ export const channelDisconnect = defineCommand({
       const erased = await eraseConnectionConversations(ctx, input.connectionId);
       ctx.audit({ connection_id: input.connectionId, provider: row.provider, erased_threads: erased.threads, erased_messages: erased.messages, erased_identities: erased.identities });
     }
+    // Website live chat widget (#12307): disconnecting an active/non-revoked web_chat channel disables the public widget immediately
+    // and invalidates visitor sessions attached to this connection so a later reconnect never desyncs client seq cursors across a new conversation,
+    // while repeated disconnect of an already-revoked row stays idempotent.
+    if (row.provider === 'web_chat' && row.status !== 'revoked') {
+      await ctx.trx
+        .updateTable('ludy_kernel.web_chat_widget')
+        .set({ enabled: false, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('enabled', '=', true)
+        .execute();
+      const convRows = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_connection_id', '=', input.connectionId)
+        .execute();
+      if (convRows.length > 0) {
+        const ids = convRows.map((r) => r.id);
+        await sql`SELECT ludy_kernel.web_chat_sessions_erase_for_conversations(${ids}::uuid[])`.execute(ctx.trx);
+      }
+    }
     return { connectionId: input.connectionId, status: 'revoked' as const };
   },
 });
@@ -515,6 +536,27 @@ export const channelRevokeByPlatform = defineCommand({
     if (row.provider === 'tiktok_shop') {
       const erased = await eraseConnectionConversations(ctx, input.connectionId);
       ctx.audit({ connection_id: input.connectionId, provider: row.provider, erased_threads: erased.threads, erased_messages: erased.messages, erased_identities: erased.identities });
+    }
+    // Website live chat widget (#12307): disconnecting an active/non-revoked web_chat channel disables the public widget immediately
+    // and invalidates visitor sessions attached to this connection so a later reconnect never desyncs client seq cursors across a new conversation,
+    // while repeated disconnect of an already-revoked row stays idempotent.
+    if (row.provider === 'web_chat' && row.status !== 'revoked') {
+      await ctx.trx
+        .updateTable('ludy_kernel.web_chat_widget')
+        .set({ enabled: false, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('enabled', '=', true)
+        .execute();
+      const convRows = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_connection_id', '=', input.connectionId)
+        .execute();
+      if (convRows.length > 0) {
+        const ids = convRows.map((r) => r.id);
+        await sql`SELECT ludy_kernel.web_chat_sessions_erase_for_conversations(${ids}::uuid[])`.execute(ctx.trx);
+      }
     }
     return { connectionId: input.connectionId, status: 'revoked' as const };
   },
@@ -909,7 +951,13 @@ const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOS
 // The org's connections, live ones first. Never a credential: the columns are listed, not selected with *.
 export const channelsList = defineQuery({
   name: 'kernel.channel.list',
-  input: z.object({ includeRevoked: z.boolean().optional(), includeEmail: z.boolean().optional(), includeMessaging: z.boolean().optional(), provider: zProvider.optional() }),
+  input: z.object({
+    includeRevoked: z.boolean().optional(),
+    includeEmail: z.boolean().optional(),
+    includeMessaging: z.boolean().optional(),
+    provider: zProvider.optional(),
+    connectionId: zId.optional(),
+  }),
   access: ALL,
   handler: async (ctx: QueryContext, input): Promise<ChannelConnectionView[]> => {
     let q = ctx.trx
@@ -917,6 +965,7 @@ export const channelsList = defineQuery({
       .select(['id', 'provider', 'external_account_id', 'display_name', 'scopes', 'status', 'status_reason', 'connected_by', 'expires_at', 'connected_at', 'chat_state', 'chat_error', 'chat_changed_at', 'chat_business', 'refresh_last_error', 'refresh_failures', 'refresh_next_at'])
       .where('org_id', '=', ctx.orgId);
     if (input.provider) q = q.where('provider', '=', input.provider);
+    if (input.connectionId) q = q.where('id', '=', input.connectionId);
     // Social and messaging channels only: the connections of other modules are left out before the limit, so they never crowd a channel out (the one list of their provider prefixes, with the reason for each, is
     // OTHER_MODULE_PROVIDER_PREFIXES in @ludy/kernel-contract, shared with Social's own channel lists).
     for (const prefix of OTHER_MODULE_PROVIDER_PREFIXES) q = q.where('provider', 'not like', likePattern(prefix));
@@ -931,6 +980,8 @@ export const channelsList = defineQuery({
       // The Channels screen and the Inbox ask for it (includeMessaging), and a member's channel access list (includeEmail) has it with the rest.
       .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'whatsapp')
       .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'bio_inquiry')
+      .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'landing_page')
+      .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'web_chat')
       .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'tiktok_shop');
     if (!input.includeRevoked) q = q.where('status', '<>', 'revoked');
     const rows = await q.orderBy(sql`status = 'revoked'`).orderBy('connected_at', 'desc').limit(500).execute();

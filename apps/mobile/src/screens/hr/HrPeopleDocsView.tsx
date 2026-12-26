@@ -28,6 +28,9 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { DEFAULT_HR_LOCALIZATION_PACK, type HrLocalizationPack } from './currency.ts';
+import { HrTeamLeaveCalendarCard } from './HrTeamLeaveCalendarCard.tsx';
+import { projectSalaryFreeStaffMilestones } from './job-pay-change-model.ts';
 import {
   canAccessHrSelfService,
   formatDecimalString,
@@ -90,9 +93,16 @@ export interface HrPeopleDocsViewProps {
   userId: string | null;
   role: OrgRole;
   locale: Locale;
+  localizationPack?: HrLocalizationPack;
   employeeLinked: boolean;
   employeeStatus: HrSelfProfile['status'] | null;
   managesDepartmentCount: number;
+  selfHireDate?: string | null;
+  selfEndedOn?: string | null;
+  selfJobTitle?: string | null;
+  selfDepartmentName?: string | null;
+  selfDepartmentManagerName?: string | null;
+  selfLegalEntityName?: string | null;
   initialEmployeeId?: string | null;
   onInitialEmployeeConsumed?: () => void;
   isActiveTab: boolean;
@@ -495,9 +505,16 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
     userId,
     role,
     locale,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     employeeLinked,
     employeeStatus,
     managesDepartmentCount,
+    selfHireDate = null,
+    selfEndedOn = null,
+    selfJobTitle = null,
+    selfDepartmentName = null,
+    selfDepartmentManagerName = null,
+    selfLegalEntityName = null,
     initialEmployeeId = null,
     onInitialEmployeeConsumed,
     isActiveTab,
@@ -520,6 +537,31 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
   );
   const canViewTeam = canAccessTeamPeopleData({ role, profile: profileSummary });
   const canViewSelfDocs = canAccessSelfDocsData({ role, profile: profileSummary });
+
+  // Strictly salary-free job & org milestones derived solely from HrSelfProfile (zero pay figures).
+  const staffMilestones = useMemo(
+    () =>
+      projectSalaryFreeStaffMilestones({
+        linked: employeeLinked,
+        status: employeeStatus,
+        hireDate: selfHireDate,
+        endedOn: selfEndedOn,
+        jobTitle: selfJobTitle,
+        departmentName: selfDepartmentName,
+        departmentManagerName: selfDepartmentManagerName,
+        legalEntityName: selfLegalEntityName,
+      }),
+    [
+      employeeLinked,
+      employeeStatus,
+      selfHireDate,
+      selfEndedOn,
+      selfJobTitle,
+      selfDepartmentName,
+      selfDepartmentManagerName,
+      selfLegalEntityName,
+    ],
+  );
 
   const defaultSection = resolveDefaultPeopleDocsSection({
     initialEmployeeId,
@@ -1150,6 +1192,51 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
         />
       </View>
 
+      {employeeLinked && staffMilestones.length > 0 ? (
+        <View
+          style={[
+            styles.card,
+            { borderColor: palette.border, backgroundColor: palette.surface, gap: 8 },
+          ]}
+        >
+          <View style={styles.row}>
+            <SectionHeading>{t('hr.jobPay.staffMilestones.title')}</SectionHeading>
+            <Badge tone="info" label={t('hr.jobPay.staffMilestones.salaryFreeBadge')} />
+          </View>
+          <Body tone="muted">{t('hr.jobPay.staffMilestones.subtitle')}</Body>
+          {staffMilestones.map((milestone) => (
+            <View
+              key={milestone.id}
+              style={{
+                borderTopWidth: 1,
+                borderTopColor: palette.border,
+                paddingTop: 8,
+                gap: 2,
+              }}
+            >
+              <View style={styles.row}>
+                <Text style={[styles.body, { color: palette.text, fontWeight: '600', flex: 1 }]}>
+                  {t(milestone.labelKey)}
+                </Text>
+                {milestone.date ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {formatDateShort(milestone.date, locale)}
+                  </Text>
+                ) : null}
+              </View>
+              {milestone.detail ? (
+                <Text style={[styles.meta, { color: palette.text }]}>{milestone.detail}</Text>
+              ) : null}
+              {milestone.secondaryDetail ? (
+                <Text style={[styles.meta, { color: palette.muted }]}>
+                  {t('hr.jobPay.staffMilestones.manager', { name: milestone.secondaryDetail })}
+                </Text>
+              ) : null}
+            </View>
+          ))}
+        </View>
+      ) : null}
+
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -1269,6 +1356,21 @@ export function HrPeopleDocsView(props: HrPeopleDocsViewProps) {
 
       {section === 'absences' && canViewTeam ? (
         <View style={{ gap: 10 }}>
+          <HrTeamLeaveCalendarCard
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            locale={locale}
+            localizationPack={localizationPack}
+            defaultDepartmentId={absenceDepartmentId}
+            isActive={isActiveTab && section === 'absences'}
+            isReadOnly={isReadOnly}
+            onDecided={() => {
+              void absencesQuery.refetch();
+            }}
+            onScopeRevoked={onScopeRevoked}
+          />
+
           <View style={styles.actionsRow}>
             {HR_ABSENCE_WINDOW_PRESETS.map((days) => (
               <ChoiceChip

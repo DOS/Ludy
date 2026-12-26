@@ -8,6 +8,7 @@ import { chartAccounts, type OrgChartAccount } from './accounts.ts';
 import { OPEN_REVERSAL_STATUSES, REVERSAL_KIND } from './reversal.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { databaseToday } from './period-lock.ts';
 import { latestRevision } from './source-entry.ts';
 import type { PurchaseVoucher, SalesVoucher } from './misa.ts';
 
@@ -693,9 +694,9 @@ export const journalGet = defineQuery({
   },
 });
 
-// Of the given proposals, those whose recorded purchase document was voided by reversing its journal entry (#165).
-// The kernel asks this through ctx.query (#204), so it does not read the finance schema itself: such a proposal's file
-// may be read again into a new proposal.
+// Of the given proposals, those whose recorded purchase document or journal voucher was voided/reversed
+// by reversing its journal entry (#165, #11829). The kernel and other modules ask this through ctx.query
+// (#204), so they do not read the finance schema directly.
 export const VOIDED_PROPOSALS_QUERY = 'finance.documents.voided_proposals';
 export const voidedProposals = defineQuery({
   name: VOIDED_PROPOSALS_QUERY,
@@ -703,23 +704,60 @@ export const voidedProposals = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<string[]> => {
     if (input.proposalIds.length === 0) return [];
-    const rows = await ctx.trx
-      .selectFrom('ludy_finance.purchase_document as d')
-      .innerJoin('ludy_finance.purchase_document_void as v', (join) => join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'))
-      .select('d.proposal_id')
-      .distinct()
-      .where('d.org_id', '=', ctx.orgId)
-      .where('d.proposal_id', 'in', input.proposalIds)
-      .execute();
-    return rows.flatMap((r) => (r.proposal_id ? [r.proposal_id] : []));
+    const [docRows, jvRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_finance.purchase_document as d')
+        .innerJoin('ludy_finance.purchase_document_void as v', (join) =>
+          join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'),
+        )
+        .select('d.proposal_id')
+        .distinct()
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.proposal_id', 'in', input.proposalIds)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_finance.journal_voucher as jv')
+        .innerJoin('ludy_finance.journal_entry as je', (join) =>
+          join
+            .onRef('je.org_id', '=', 'jv.org_id')
+            .on('je.source_type', '=', 'finance.journal_voucher')
+            .onRef('je.source_id', '=', 'jv.id'),
+        )
+        .innerJoin('ludy_finance.journal_entry as rev', (join) =>
+          join.onRef('rev.org_id', '=', 'je.org_id').onRef('rev.reverses_entry_id', '=', 'je.id'),
+        )
+        .select('jv.proposal_id')
+        .distinct()
+        .where('jv.org_id', '=', ctx.orgId)
+        .where('jv.proposal_id', 'in', input.proposalIds)
+        .execute(),
+    ]);
+    const ids = new Set<string>();
+    for (const r of docRows) {
+      if (r.proposal_id) ids.add(r.proposal_id);
+    }
+    for (const r of jvRows) {
+      if (r.proposal_id) ids.add(r.proposal_id);
+    }
+    return [...ids];
   },
 });
 
 // The org's chart (#319): the TT133 accounts and the org's sub-accounts, inactive ones included (pickers hide them,
-// and the journal still shows them), ordered by code so each sub-account follows its parent.
+// and the journal still shows them), ordered by code so each sub-account follows its parent. When legalEntityId or
+// date is given, loads the chart in force for that entity on that date (TT133, TT99, US GAAP, UK GAAP, or IFRS for SMEs).
 export const accountsList = defineQuery({
   name: 'finance.accounts.list',
-  input: z.object({}),
+  input: z.object({ legalEntityId: zId.optional(), date: zLocalDate.optional() }).optional(),
   access: ALL,
-  handler: async (ctx): Promise<OrgChartAccount[]> => [...(await chartAccounts(ctx)).values()].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0)),
+  handler: async (ctx, input = {}): Promise<OrgChartAccount[]> => {
+    const books =
+      input.legalEntityId !== undefined || input.date !== undefined
+        ? {
+            legalEntityId: await resolveLegalEntity(ctx, input.legalEntityId),
+            date: input.date ?? (await databaseToday(ctx.trx)),
+          }
+        : undefined;
+    return [...(await chartAccounts(ctx, undefined, books)).values()].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
+  },
 });

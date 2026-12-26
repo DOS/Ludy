@@ -26,6 +26,13 @@ import {
   type HighlightScope,
 } from '../lib/highlights.ts';
 import { copyTranscriptQuote } from '../lib/transcript-search.ts';
+import {
+  buildInternalClipUrl,
+  formatClipTimestamp,
+  resolveHighlightClipRange,
+  type ActiveMeetingClip,
+} from '../lib/meeting-clips.ts';
+import { PlayIcon } from './meeting-ux-icons.tsx';
 import { MarkError, useHighlights } from './meeting-line-marks.tsx';
 
 // The same query, with the same cache entry, as the transcript panel: a sensitive read that leaves one audit row, so no refetch on focus or remount.
@@ -280,6 +287,10 @@ type MeetingHighlightsProps = {
   isRecorder: boolean;
   onJump: (seconds: number) => void;
   onNotesSaved?: (saved: { body: string; updatedAt: string | null }) => void;
+  onPlayClip?: (clip: ActiveMeetingClip) => void;
+  mediaDurationSeconds?: number | null | undefined;
+  baseUrl?: string | undefined;
+  activeHighlightId?: string | null | undefined;
 };
 
 // Keyed by org and cache epoch so scope, errors, save feedback, and CopyButton state reset cleanly on org switch.
@@ -301,6 +312,10 @@ function MeetingHighlightsInner({
   isRecorder,
   onJump,
   onNotesSaved,
+  onPlayClip,
+  mediaDurationSeconds,
+  baseUrl,
+  activeHighlightId,
   originOrg,
   originCacheEpoch,
 }: MeetingHighlightsProps & {
@@ -611,8 +626,34 @@ function MeetingHighlightsInner({
                     : itemFeedback?.kind === 'error'
                       ? itemFeedback.message
                       : null;
+              const transcriptReady = !transcript.isPending && !transcript.isError;
+              const clipRange = transcriptReady ? resolveHighlightClipRange(h, segments, mediaDurationSeconds) : null;
+              const clipRangeLabel = clipRange
+                ? `${formatClipTimestamp(clipRange.startSeconds)} - ${formatClipTimestamp(clipRange.endSeconds)}`
+                : '';
+              const clipLabel = shown[0] ? cleanSingleLineText(shown[0].text) : '';
+              const clipUrl = clipRange
+                ? buildInternalClipUrl({
+                    ...(baseUrl !== undefined ? { baseUrl } : {}),
+                    startSeconds: clipRange.startSeconds,
+                    endSeconds: clipRange.endSeconds,
+                    highlightId: h.id,
+                  })
+                : '';
+              const isActiveHighlight = Boolean(
+                activeHighlightId && h.id.toLowerCase() === activeHighlightId.toLowerCase(),
+              );
               return (
-                <li key={h.id} className="space-y-1 py-2 text-sm" data-testid="highlight">
+                <li
+                  key={h.id}
+                  className={
+                    isActiveHighlight
+                      ? 'space-y-1 rounded-md bg-primary/5 px-2 py-2 text-sm ring-1 ring-primary/30'
+                      : 'space-y-1 py-2 text-sm'
+                  }
+                  data-active-highlight={isActiveHighlight ? 'true' : undefined}
+                  data-testid="highlight"
+                >
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <button
                       type="button"
@@ -647,6 +688,36 @@ function MeetingHighlightsInner({
                     </div>
                   )}
                   <div className="flex flex-wrap items-center gap-2">
+                    {onPlayClip && clipRange && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="max-md:min-h-11"
+                        aria-label={t('playClipAria', { range: clipRangeLabel })}
+                        data-testid="highlight-play-clip"
+                        onClick={() => {
+                          onPlayClip({
+                            startSeconds: clipRange.startSeconds,
+                            endSeconds: clipRange.endSeconds,
+                            highlightId: h.id,
+                            ...(clipLabel !== '' ? { label: clipLabel } : {}),
+                          });
+                        }}
+                      >
+                        <PlayIcon className="size-3.5" />
+                        <span>{t('playClip')}</span>
+                      </Button>
+                    )}
+                    {clipUrl !== '' && (
+                      <CopyButton
+                        text={clipUrl}
+                        label={t('copyClipLink')}
+                        copiedLabel={t('copiedClipLink')}
+                        copiedAnnouncement={t('copiedClipLinkStatus')}
+                        testId="highlight-copy-clip-link"
+                      />
+                    )}
                     {lines.length > 0 && <CopyButton text={copyText(lines, clock)} testId="highlight-copy" />}
                     {isRecorder && formattedNoteLines.length > 0 && (
                       <Button

@@ -3,17 +3,20 @@
 // deterministic anomalies + Ly narration, manual adjustment, and 1-click rollup into draft payroll.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { startTransition, useDeferredValue, useEffect, useRef, useState, type ComponentProps } from 'react';
+import { startTransition, useCallback, useDeferredValue, useEffect, useRef, useState, type ComponentProps } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_ATTENDANCE_METHODS,
-  vietnamMonth,
-  vietnamToday,
+  isGlobalPack,
+  localDateInTimeZone,
+  localMonthInTimeZone,
+  resolveOrgTimezone,
   type HrAdminAttendanceRow,
   type HrAttendanceAdjust,
   type HrAttendanceAnomaliesBrief,
   type HrAttendanceCorrectionView,
   type HrAttendanceExceptionDecide,
+  type HrAttendanceExceptionWorkbenchReadResult,
   type HrAttendanceListResult,
   type HrAttendanceMethod,
   type HrAttendanceQrRotateResult,
@@ -24,6 +27,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -33,16 +37,29 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
-import { formatMinutesLabel, formatVietnamTime } from '../components/hr-attendance-checkin-card.tsx';
+import { formatMinutesLabel } from '../components/hr-attendance-checkin-card.tsx';
 import { HrAttendanceImportPanel } from '../components/hr-attendance-import-panel.tsx';
 import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
 import { HrKioskOfflineQueue } from '../components/hr-kiosk-offline-queue.tsx';
 import { HrKioskPanel, filterManagedWorkLocations } from '../components/hr-kiosk-panel.tsx';
 import { HrApprovalHubPanel } from '../components/hr-approval-hub-panel.tsx';
+import {
+  HrTeamLeaveCalendarPanel,
+  resolveLeaveCalendarDeepLink,
+} from '../components/hr/HrTeamLeaveCalendarPanel.tsx';
+import {
+  HrAttendanceExceptionWorkbenchPanel,
+  formatTimeInTimeZone,
+  resolveAttendanceWorkbenchDeepLink,
+} from '../components/hr/hr-attendance-exception-workbench.tsx';
 import { HrChatSettingsPanel } from '../components/hr-chat-settings-panel.tsx';
 import { HrLeaveCarryoverPanel } from '../components/hr-leave-carryover-panel.tsx';
 import { HrShiftsPanel } from '../components/hr-shifts-panel.tsx';
-import { HrTimesheetFreezePanel } from '../components/hr-timesheet-freeze-panel.tsx';
+import {
+  HrTimesheetFreezePanel,
+  isoToLocalDateTimeInTimeZone,
+  localDateTimeInTimeZoneToIso,
+} from '../components/hr-timesheet-freeze-panel.tsx';
 import {
   HrAttendanceCorrectionsQueuePanel,
   HrCompOffLedgerPanel,
@@ -59,21 +76,29 @@ import { encodeQrMatrix, qrSvgPath } from '../lib/qr-svg.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
-const VN_OFFSET_MS = 7 * 3_600_000;
+const DEFAULT_HR_TIMEZONE = 'Asia/Ho_Chi_Minh';
+const VALID_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const DAY_MS = 86_400_000;
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
 
-function toVnIsoTimestamp(workDate: string, hhmm: string): string | null {
+function toLocalIsoTimestamp(
+  workDate: string,
+  hhmm: string,
+  timeZone = DEFAULT_HR_TIMEZONE,
+): string | null {
   const clean = hhmm.trim();
   if (!clean) return null;
   if (!/^\d{2}:\d{2}$/.test(clean)) return null;
-  const parsed = Date.parse(`${workDate}T${clean}:00+07:00`);
-  if (!Number.isFinite(parsed)) return null;
-  return new Date(parsed).toISOString();
+  return localDateTimeInTimeZoneToIso(`${workDate}T${clean}`, timeZone);
 }
 
-function toVnOutTimestamp(workDate: string, inHhmm: string, outHhmm: string): string | null {
+function toLocalOutTimestamp(
+  workDate: string,
+  inHhmm: string,
+  outHhmm: string,
+  timeZone = DEFAULT_HR_TIMEZONE,
+): string | null {
   const outClean = outHhmm.trim();
   if (!outClean) return null;
   const inClean = inHhmm.trim();
@@ -81,7 +106,7 @@ function toVnOutTimestamp(workDate: string, inHhmm: string, outHhmm: string): st
   const targetDate = isOvernight
     ? new Date(Date.parse(`${workDate}T12:00:00Z`) + DAY_MS).toISOString().slice(0, 10)
     : workDate;
-  return toVnIsoTimestamp(targetDate, outClean);
+  return toLocalIsoTimestamp(targetDate, outClean, timeZone);
 }
 
 function buildSafeQrSvg(primaryText: string, fallbackText: string): ReturnType<typeof qrSvgPath> | null {
@@ -100,11 +125,12 @@ function buildSafeQrSvg(primaryText: string, fallbackText: string): ReturnType<t
   }
 }
 
-function toVnTimeInput(iso: string | null | undefined): string {
-  if (!iso) return '';
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return '';
-  return new Date(ms + VN_OFFSET_MS).toISOString().slice(11, 16);
+function toLocalTimeInput(
+  iso: string | null | undefined,
+  timeZone = DEFAULT_HR_TIMEZONE,
+): string {
+  const local = isoToLocalDateTimeInTimeZone(iso, timeZone);
+  return local.length >= 16 ? local.slice(11, 16) : '';
 }
 
 type RotatedQrBanner = HrAttendanceQrRotateResult & {
@@ -166,19 +192,30 @@ export function resolveAdjustmentTimestamps(args: {
   workDate: string;
   checkedInTime: string;
   checkedOutTime: string;
+  timeZone?: string | undefined;
 }): { checkedInAt: string | null; checkedOutAt: string | null } {
+  const tz = args.timeZone ?? DEFAULT_HR_TIMEZONE;
   const sameTarget =
     args.editingRow !== null &&
     args.editingRow.employeeId === args.employeeId &&
     args.editingRow.workDate === args.workDate
       ? args.editingRow
       : null;
-  const isInUnchanged = sameTarget !== null && args.checkedInTime.trim() === toVnTimeInput(sameTarget.checkedInAt);
-  const checkedInAt = isInUnchanged ? sameTarget.checkedInAt : toVnIsoTimestamp(args.workDate, args.checkedInTime);
+  const checkInLocal = sameTarget?.checkedInAt
+    ? isoToLocalDateTimeInTimeZone(sameTarget.checkedInAt, tz)
+    : '';
+  // Server derives work_date in Vietnam time (Asia/Ho_Chi_Minh), which can be 1 day ahead for Global orgs west of VN.
+  // Anchor edits of an existing row to the org-local date of its original check-in timestamp.
+  const baseDate = checkInLocal.length >= 10 ? checkInLocal.slice(0, 10) : args.workDate;
+  const isInUnchanged =
+    sameTarget !== null && args.checkedInTime.trim() === toLocalTimeInput(sameTarget.checkedInAt, tz);
+  const checkedInAt = isInUnchanged
+    ? sameTarget.checkedInAt
+    : toLocalIsoTimestamp(baseDate, args.checkedInTime, tz);
   const checkedOutAt =
-    isInUnchanged && args.checkedOutTime.trim() === toVnTimeInput(sameTarget.checkedOutAt)
+    isInUnchanged && args.checkedOutTime.trim() === toLocalTimeInput(sameTarget.checkedOutAt, tz)
       ? sameTarget.checkedOutAt
-      : toVnOutTimestamp(args.workDate, args.checkedInTime, args.checkedOutTime);
+      : toLocalOutTimestamp(baseDate, args.checkedInTime, args.checkedOutTime, tz);
   return { checkedInAt, checkedOutAt };
 }
 
@@ -192,6 +229,7 @@ export function buildAttendanceAdjustInput(args: {
   checkInMethod: HrAttendanceMethod;
   status: 'present' | 'half_day' | 'adjusted';
   note: string;
+  timeZone?: string | undefined;
 }): HrAttendanceAdjust {
   const { checkedInAt, checkedOutAt } = resolveAdjustmentTimestamps(args);
   const sameTarget =
@@ -211,6 +249,19 @@ export function buildAttendanceAdjustInput(args: {
     note: trimmedNote ? trimmedNote : null,
     ...(sameTarget ? { expectedUpdatedAt: sameTarget.updatedAt } : {}),
   };
+}
+
+/** True when a non-empty check-in or check-out input could not convert to a valid instant (for example, a DST spring-forward gap). */
+export function hasInvalidAdjustmentTime(args: {
+  checkedInTime: string;
+  checkedOutTime: string;
+  checkedInAt: string | null | undefined;
+  checkedOutAt: string | null | undefined;
+}): boolean {
+  return (
+    (args.checkedInTime.trim() !== '' && args.checkedInAt == null) ||
+    (args.checkedOutTime.trim() !== '' && args.checkedOutAt == null)
+  );
 }
 
 /** Optimistically applies an out-of-zone exception decision to a cached monthly attendance result. */
@@ -329,18 +380,76 @@ export function HrAttendancePage() {
   const f = useFormat();
   const { locale } = useLocaleSetting();
 
-  const [month, setMonth] = useState(() => vietnamMonth(new Date()));
-  const [activeTab, setActiveTab] = useState<'attendance' | 'shifts' | 'approvals' | 'timesheet' | 'kiosk'>(() => {
+  const leaveCalendarDeepLink =
+    typeof window !== 'undefined'
+      ? resolveLeaveCalendarDeepLink(window.location?.search ?? '')
+      : { viewLeaveCalendar: false, filterOverdue: false };
+
+  const workbenchDeepLink =
+    typeof window !== 'undefined'
+      ? resolveAttendanceWorkbenchDeepLink(window.location?.search ?? '')
+      : { viewExceptions: false, focusFreeze: false, month: null };
+
+  const orgDetailQ = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: Boolean(slug),
+    retry: false,
+    staleTime: Infinity,
+  });
+
+  const [workbenchMeta, setWorkbenchMeta] = useState<{
+    slug: string | undefined;
+    isGlobalPack: boolean;
+    orgTimezone: string;
+  } | null>(null);
+
+  const scopedWorkbenchMeta =
+    workbenchMeta && workbenchMeta.slug === slug ? workbenchMeta : null;
+  const orgMatchesSlug =
+    orgDetailQ.data !== undefined && (!slug || orgDetailQ.data.slug === slug);
+  const orgPackResolved = Boolean(
+    (orgMatchesSlug && orgDetailQ.data?.localizationPack) || scopedWorkbenchMeta,
+  );
+  const isGlobalOrg = scopedWorkbenchMeta
+    ? scopedWorkbenchMeta.isGlobalPack
+    : orgMatchesSlug && orgDetailQ.data?.localizationPack
+      ? isGlobalPack(orgDetailQ.data.localizationPack)
+      : false;
+  const resolvedOrgTimezone =
+    scopedWorkbenchMeta?.orgTimezone ??
+    (orgMatchesSlug && orgDetailQ.data
+      ? resolveOrgTimezone(orgDetailQ.data)
+      : DEFAULT_HR_TIMEZONE);
+
+  const monthTouchedRef = useRef(Boolean(workbenchDeepLink.month));
+  const adjDateTouchedRef = useRef(false);
+  const workbenchArrivalHandledRef = useRef(false);
+  const [l1ExceptionsAccessSlug, setL1ExceptionsAccessSlug] = useState<string | null>(null);
+
+  const [month, setMonth] = useState(
+    () => workbenchDeepLink.month ?? localMonthInTimeZone(new Date(), resolvedOrgTimezone),
+  );
+  const [activeTab, setActiveTab] = useState<
+    'attendance' | 'exceptions' | 'shifts' | 'approvals' | 'timesheet' | 'kiosk'
+  >(() => {
     if (typeof window !== 'undefined') {
-      const tabParam = new URLSearchParams(window.location?.search ?? '').get('tab');
+      const qs = new URLSearchParams(window.location?.search ?? '');
+      const tabParam = qs.get('tab');
       if (
         tabParam === 'attendance' ||
+        tabParam === 'exceptions' ||
         tabParam === 'shifts' ||
         tabParam === 'approvals' ||
         tabParam === 'timesheet' ||
         tabParam === 'kiosk'
       ) {
         return tabParam;
+      }
+      if (qs.get('view') === 'leave-calendar') {
+        return 'approvals';
+      }
+      if (qs.get('view') === 'exceptions') {
+        return 'exceptions';
       }
       const hash = window.location?.hash ?? '';
       if (hash === '#hr-attendance-tabpanel-approvals') return 'approvals';
@@ -363,7 +472,7 @@ export function HrAttendancePage() {
   const [importOpen, setImportOpen] = useState(false);
   const [editingRow, setEditingRow] = useState<HrAdminAttendanceRow | null>(null);
   const [adjEmpId, setAdjEmpId] = useState('');
-  const [adjDate, setAdjDate] = useState(() => vietnamToday(new Date()));
+  const [adjDate, setAdjDate] = useState(() => localDateInTimeZone(new Date(), resolvedOrgTimezone));
   const [adjIn, setAdjIn] = useState('08:30');
   const [adjOut, setAdjOut] = useState('17:30');
   const [adjMethod, setAdjMethod] = useState<HrAttendanceMethod>('manual');
@@ -373,8 +482,70 @@ export function HrAttendancePage() {
   const deferredLogSearch = useDeferredValue(logSearch);
   const [logStatusFilter, setLogStatusFilter] = useState('');
   const mountedRef = useRef(true);
+  const prevSlugRef = useRef(slug);
 
-  const handleTabChange = (next: 'attendance' | 'shifts' | 'approvals' | 'timesheet' | 'kiosk') => {
+  const handleWorkbenchData = useCallback(
+    (wbData: HrAttendanceExceptionWorkbenchReadResult) => {
+      setWorkbenchMeta((prev) => {
+        if (
+          prev &&
+          prev.slug === slug &&
+          prev.isGlobalPack === wbData.isGlobalPack &&
+          prev.orgTimezone === wbData.orgTimezone
+        ) {
+          return prev;
+        }
+        return {
+          slug,
+          isGlobalPack: wbData.isGlobalPack,
+          orgTimezone: wbData.orgTimezone,
+        };
+      });
+    },
+    [slug],
+  );
+
+  // Sync default month and adjust date once org timezone resolves, unless user or deep-link chose one.
+  useEffect(() => {
+    if (!orgPackResolved) return;
+    if (!monthTouchedRef.current) {
+      const tzMonth = localMonthInTimeZone(new Date(), resolvedOrgTimezone);
+      setMonth((prev) => (prev === tzMonth ? prev : tzMonth));
+    }
+    if (!adjDateTouchedRef.current && !adjustOpen) {
+      const tzToday = localDateInTimeZone(new Date(), resolvedOrgTimezone);
+      setAdjDate((prev) => (prev === tzToday ? prev : tzToday));
+    }
+  }, [orgPackResolved, resolvedOrgTimezone, adjustOpen]);
+
+  // Reset org-scoped transient state cleanly across organization switches.
+  useEffect(() => {
+    if (prevSlugRef.current === slug) return;
+    prevSlugRef.current = slug;
+    const reset = entitySwitchResetState('');
+    setSelectedEntityId(reset.selectedEntityId);
+    setRotatedQr(reset.rotatedQr);
+    setCopiedUrl(reset.copiedUrl);
+    setLyBrief(reset.lyBrief);
+    setRollupResult(reset.rollupResult);
+    setAdjustOpen(reset.adjustOpen);
+    setEditingRow(reset.editingRow);
+    setAdjNote(reset.adjNote);
+    setAdjEmpId(reset.adjEmpId);
+    setSelectedRunId('');
+    setImportOpen(false);
+    setLogSearch('');
+    setLogStatusFilter('');
+    setWorkbenchMeta(null);
+    setL1ExceptionsAccessSlug(null);
+    monthTouchedRef.current = false;
+    adjDateTouchedRef.current = false;
+    workbenchArrivalHandledRef.current = false;
+  }, [slug]);
+
+  const handleTabChange = (
+    next: 'attendance' | 'exceptions' | 'shifts' | 'approvals' | 'timesheet' | 'kiosk',
+  ) => {
     setActiveTab(next);
     if (typeof window !== 'undefined' && window.location?.hash?.startsWith('#hr-attendance-tabpanel-')) {
       window.history?.replaceState?.(
@@ -438,6 +609,21 @@ export function HrAttendancePage() {
     staleTime: 15_000,
   });
 
+  const l1WorkbenchQ = useQuery({
+    ...orpc.hr.attendance.exceptionWorkbench.read.queryOptions({ input: { month } }),
+    enabled: !canManage && roleHere === 'member',
+    retry: false,
+    staleTime: 15_000,
+  });
+
+  // Latch L1 workbench access per org slug so switching to an uncached month never unmounts the tab or month picker.
+  const memberAccessKey = slug ?? '__default__';
+  useEffect(() => {
+    if (!canManage && roleHere === 'member' && l1WorkbenchQ.data) {
+      setL1ExceptionsAccessSlug(memberAccessKey);
+    }
+  }, [canManage, roleHere, l1WorkbenchQ.data, memberAccessKey]);
+
   const entitiesQ = useQuery({
     ...orpc.legalEntities.list.queryOptions(),
     enabled: canManage,
@@ -463,8 +649,13 @@ export function HrAttendancePage() {
   });
 
   const refreshAttendance = async () => {
-    await queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.key() });
-    await queryClient.invalidateQueries({ queryKey: orpc.hr.self.attendance.key() });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: orpc.hr.attendance.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.self.attendance.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.timesheetPeriod.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.team.leaveCalendar.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.hr.team.absences.key() }),
+    ]);
   };
 
   const activeEntityIdRef = useRef('');
@@ -671,32 +862,71 @@ export function HrAttendancePage() {
   if (!canManage) {
     const hasL1Approvals = Boolean(
       l1ApprovalsQ.data &&
-        (l1ApprovalsQ.data.counts.total > 0 || l1ApprovalsQ.data.activeDelegationsAsDelegate.length > 0),
+        (l1ApprovalsQ.data.counts.total > 0 ||
+          l1ApprovalsQ.data.activeDelegationsAsDelegate.length > 0 ||
+          leaveCalendarDeepLink.viewLeaveCalendar),
     );
     const showShifts = Boolean(l1RosterQ.data);
     const showTimesheet = Boolean(l1TimesheetQ.data || l1RosterQ.data);
     const showKiosk = Boolean(l1KioskOfflineQ.data);
+    const showExceptions = Boolean(l1WorkbenchQ.data || l1ExceptionsAccessSlug === memberAccessKey);
     const memberManagedLocations = filterManagedWorkLocations(
       workLocationsQ.data?.locations ?? [],
       meQ.data?.userId,
     );
-    if (l1RosterQ.data || hasL1Approvals || l1TimesheetQ.data || showKiosk) {
+    if (l1RosterQ.data || hasL1Approvals || l1TimesheetQ.data || showKiosk || showExceptions) {
+      const hasMemberApprovalsTab = Boolean(hasL1Approvals || l1RosterQ.data || l1TimesheetQ.data);
       const effectiveMemberTab =
-        activeTab === 'shifts' && showShifts
-          ? 'shifts'
-          : activeTab === 'timesheet' && showTimesheet
-            ? 'timesheet'
-            : activeTab === 'kiosk' && showKiosk
-              ? 'kiosk'
-              : hasL1Approvals || l1RosterQ.data || l1TimesheetQ.data
-                ? 'approvals'
-                : 'kiosk';
+        activeTab === 'exceptions' && showExceptions
+          ? 'exceptions'
+          : activeTab === 'approvals' && hasMemberApprovalsTab
+            ? 'approvals'
+            : activeTab === 'shifts' && showShifts
+              ? 'shifts'
+              : activeTab === 'timesheet' && showTimesheet
+                ? 'timesheet'
+                : activeTab === 'kiosk' && showKiosk
+                  ? 'kiosk'
+                  : workbenchDeepLink.viewExceptions && showExceptions
+                    ? 'exceptions'
+                    : hasMemberApprovalsTab
+                      ? 'approvals'
+                      : showExceptions
+                        ? 'exceptions'
+                        : 'kiosk';
       return (
         <PageCanvas>
-          <PageHeader title={t('title')} subtitle={t('subtitle')} />
+          <PageHeader
+            title={t('title')}
+            subtitle={t('subtitle')}
+            actions={
+              showExceptions || showTimesheet ? (
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="hr-attendance-member-month" className="text-xs text-muted-foreground">
+                    {t('monthLabel')}
+                  </Label>
+                  <Input
+                    id="hr-attendance-member-month"
+                    type="month"
+                    value={month}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (!VALID_MONTH_RE.test(next)) return;
+                      monthTouchedRef.current = true;
+                      setMonth(next);
+                    }}
+                    className={`w-40 ${PHONE_INPUT_TARGET}`}
+                    data-testid="hr-attendance-member-month"
+                  />
+                </div>
+              ) : undefined
+            }
+          />
           <Tabs
             value={effectiveMemberTab}
-            onValueChange={(next) => handleTabChange(next as 'approvals' | 'shifts' | 'timesheet' | 'kiosk')}
+            onValueChange={(next) =>
+              handleTabChange(next as 'exceptions' | 'approvals' | 'shifts' | 'timesheet' | 'kiosk')
+            }
             className="space-y-6"
             data-testid="hr-attendance-member-tabs"
           >
@@ -706,6 +936,21 @@ export function HrAttendancePage() {
                 aria-label={t('title')}
                 className="w-max min-w-full justify-start border-b border-border"
               >
+                {showExceptions && (
+                  <TabsTrigger
+                    id="hr-attendance-member-tab-exceptions"
+                    value="exceptions"
+                    className={`flex-none px-3 ${PHONE_TARGET}`}
+                    render={renderTabTriggerButton(
+                      'hr-attendance-member-tab-exceptions',
+                      'hr-attendance-member-tabpanel-exceptions',
+                      effectiveMemberTab === 'exceptions',
+                      'hr-attendance-tab-exceptions',
+                    )}
+                  >
+                    {t('exceptionsTab')}
+                  </TabsTrigger>
+                )}
                 <TabsTrigger
                   id="hr-attendance-member-tab-approvals"
                   value="approvals"
@@ -766,8 +1011,35 @@ export function HrAttendancePage() {
                 )}
               </TabsList>
             </div>
-            <TabsContent id="hr-attendance-member-tabpanel-approvals" value="approvals">
-              <HrApprovalHubPanel canManage={false} />
+            {showExceptions && (
+              <TabsContent
+                id="hr-attendance-member-tabpanel-exceptions"
+                value="exceptions"
+                className="space-y-6"
+              >
+                <HrAttendanceExceptionWorkbenchPanel
+                  key={`member:${slug ?? 'org'}`}
+                  id="hr-attendance-member-exception-workbench"
+                  slug={slug}
+                  month={month}
+                  focusFreeze={workbenchDeepLink.focusFreeze}
+                  highlightArrival={workbenchDeepLink.viewExceptions}
+                  arrivalHandledRef={workbenchArrivalHandledRef}
+                  onOpenTimesheetTab={showTimesheet ? () => handleTabChange('timesheet') : undefined}
+                  onWorkbenchData={handleWorkbenchData}
+                  onChanged={refreshAttendance}
+                />
+              </TabsContent>
+            )}
+            <TabsContent id="hr-attendance-member-tabpanel-approvals" value="approvals" className="space-y-6">
+              <HrTeamLeaveCalendarPanel
+                id="hr-attendance-leave-calendar"
+                canRequestLeave={true}
+                initialFilter={leaveCalendarDeepLink.filterOverdue ? 'overdue' : 'all'}
+                highlightArrival={leaveCalendarDeepLink.viewLeaveCalendar}
+                onChanged={refreshAttendance}
+              />
+              <HrApprovalHubPanel canManage={false} onChanged={refreshAttendance} />
             </TabsContent>
             {showShifts && l1RosterQ.data && (
               <TabsContent id="hr-attendance-member-tabpanel-shifts" value="shifts">
@@ -780,7 +1052,11 @@ export function HrAttendancePage() {
                   legalEntityId={l1TimesheetQ.data?.legalEntityId ?? l1RosterQ.data?.legalEntityId}
                   month={month}
                   isAdmin={false}
-                  onMonthChange={setMonth}
+                  orgTimezone={orgPackResolved ? resolvedOrgTimezone : undefined}
+                  onMonthChange={(nextMonth) => {
+                    monthTouchedRef.current = true;
+                    setMonth(nextMonth);
+                  }}
                 />
               </TabsContent>
             )}
@@ -845,7 +1121,7 @@ export function HrAttendancePage() {
     }
     setEditingRow(null);
     setAdjEmpId(scopedEmployees[0]?.id ?? '');
-    setAdjDate(data?.today ?? vietnamToday(new Date()));
+    setAdjDate(localDateInTimeZone(new Date(), resolvedOrgTimezone));
     setAdjIn('08:30');
     setAdjOut('17:30');
     setAdjMethod('manual');
@@ -858,13 +1134,15 @@ export function HrAttendancePage() {
     setEditingRow(row);
     setAdjEmpId(row.employeeId);
     setAdjDate(row.workDate);
-    setAdjIn(toVnTimeInput(row.checkedInAt));
-    setAdjOut(toVnTimeInput(row.checkedOutAt));
+    setAdjIn(toLocalTimeInput(row.checkedInAt, resolvedOrgTimezone));
+    setAdjOut(toLocalTimeInput(row.checkedOutAt, resolvedOrgTimezone));
     setAdjMethod(row.checkInMethod);
     setAdjStatus(row.status === 'missing_checkout' ? 'adjusted' : row.status);
     setAdjNote(row.note ?? '');
     setAdjustOpen(true);
   };
+
+  const adminActiveTab = activeTab === 'exceptions' ? 'attendance' : activeTab;
 
   const logs = data?.logs ?? [];
   const anomalies = data?.anomalies ?? [];
@@ -924,7 +1202,10 @@ export function HrAttendancePage() {
                   type="month"
                   value={month}
                   onChange={(e) => {
-                    setMonth(e.target.value);
+                    const next = e.target.value;
+                    if (!VALID_MONTH_RE.test(next)) return;
+                    monthTouchedRef.current = true;
+                    setMonth(next);
                     setLyBrief(null);
                     setRollupResult(null);
                   }}
@@ -948,7 +1229,7 @@ export function HrAttendancePage() {
       {entitiesQ.isError && <LoadError error={entitiesQ.error} refetch={entitiesQ.refetch} isFetching={entitiesQ.isFetching} />}
 
       <Tabs
-        value={activeTab}
+        value={adminActiveTab}
         onValueChange={(next) => handleTabChange(next as 'attendance' | 'shifts' | 'approvals' | 'timesheet' | 'kiosk')}
         className="space-y-6"
         data-testid="hr-attendance-tabs"
@@ -966,7 +1247,7 @@ export function HrAttendancePage() {
               render={renderTabTriggerButton(
                 'hr-attendance-tab-attendance',
                 'hr-attendance-tabpanel-attendance',
-                activeTab === 'attendance',
+                adminActiveTab === 'attendance',
                 'hr-attendance-tab-attendance',
               )}
             >
@@ -979,7 +1260,7 @@ export function HrAttendancePage() {
               render={renderTabTriggerButton(
                 'hr-attendance-tab-shifts',
                 'hr-attendance-tabpanel-shifts',
-                activeTab === 'shifts',
+                adminActiveTab === 'shifts',
                 'hr-attendance-tab-shifts',
               )}
             >
@@ -992,7 +1273,7 @@ export function HrAttendancePage() {
               render={renderTabTriggerButton(
                 'hr-attendance-tab-approvals',
                 'hr-attendance-tabpanel-approvals',
-                activeTab === 'approvals',
+                adminActiveTab === 'approvals',
                 'hr-attendance-tab-approvals',
               )}
             >
@@ -1005,7 +1286,7 @@ export function HrAttendancePage() {
               render={renderTabTriggerButton(
                 'hr-attendance-tab-timesheet',
                 'hr-attendance-tabpanel-timesheet',
-                activeTab === 'timesheet',
+                adminActiveTab === 'timesheet',
                 'hr-attendance-tab-timesheet',
               )}
             >
@@ -1018,7 +1299,7 @@ export function HrAttendancePage() {
               render={renderTabTriggerButton(
                 'hr-attendance-tab-kiosk',
                 'hr-attendance-tabpanel-kiosk',
-                activeTab === 'kiosk',
+                adminActiveTab === 'kiosk',
                 'hr-attendance-tab-kiosk',
               )}
             >
@@ -1045,6 +1326,14 @@ export function HrAttendancePage() {
         </TabsContent>
 
         <TabsContent id="hr-attendance-tabpanel-approvals" value="approvals" className="space-y-6">
+          <HrTeamLeaveCalendarPanel
+            id="hr-attendance-leave-calendar"
+            legalEntityId={activeEntityId || undefined}
+            canRequestLeave={false}
+            initialFilter={leaveCalendarDeepLink.filterOverdue ? 'overdue' : 'all'}
+            highlightArrival={leaveCalendarDeepLink.viewLeaveCalendar}
+            onChanged={refreshAttendance}
+          />
           <HrApprovalHubPanel
             legalEntityId={activeEntityId}
             canManage={true}
@@ -1066,11 +1355,31 @@ export function HrAttendancePage() {
             legalEntityId={activeEntityId}
             month={month}
             isAdmin={true}
-            onMonthChange={setMonth}
+            orgTimezone={orgPackResolved ? resolvedOrgTimezone : undefined}
+            onMonthChange={(nextMonth) => {
+              monthTouchedRef.current = true;
+              setMonth(nextMonth);
+            }}
           />
         </TabsContent>
 
         <TabsContent id="hr-attendance-tabpanel-attendance" value="attendance" className="space-y-6">
+          {/* Stage 45: Unified Exception-First Time/OT Workbench & Pre-Payroll Handoff Strip */}
+          <HrAttendanceExceptionWorkbenchPanel
+            key={`admin:${slug ?? 'org'}`}
+            id="hr-attendance-exception-workbench"
+            slug={slug}
+            legalEntityId={selectedEntityId || undefined}
+            month={month}
+            focusFreeze={workbenchDeepLink.focusFreeze}
+            highlightArrival={workbenchDeepLink.viewExceptions}
+            arrivalHandledRef={workbenchArrivalHandledRef}
+            attendanceLogs={data ? logs : undefined}
+            onOpenTimesheetTab={() => handleTabChange('timesheet')}
+            onWorkbenchData={handleWorkbenchData}
+            onChanged={refreshAttendance}
+          />
+
           {listQ.isLoading && !data ? (
             <HrAttendanceBodySkeleton />
           ) : (
@@ -1113,8 +1422,19 @@ export function HrAttendancePage() {
           )}
           {listQ.isError && <LoadError error={listQ.error} refetch={listQ.refetch} isFetching={listQ.isFetching} />}
 
-          {/* Office QR Management */}
-      <Card className="block space-y-4 p-4 print:border-0 print:p-0" data-testid="hr-attendance-qr-card">
+          {/* Secondary Section 1: Office QR, Geofence, Comp-Off, Legacy Brief & Rollup */}
+          <DisclosureCard
+            key={`setup:${workbenchDeepLink.viewExceptions ? 'exc' : 'def'}`}
+            title={t('sections.setupTitle')}
+            summary={t('sections.setupSummary')}
+            defaultOpen={false}
+            keepMounted={true}
+            className="print:border-0"
+            data-testid="hr-attendance-section-setup"
+          >
+            <div className="space-y-6">
+              {/* Office QR Management */}
+              <Card className="block space-y-4 p-4 print:border-0 print:p-0" data-testid="hr-attendance-qr-card">
         <div className="flex flex-wrap items-start justify-between gap-3 print:hidden">
           <div>
             <h2 className="text-base font-semibold">{t('qrTitle')}</h2>
@@ -1272,7 +1592,7 @@ export function HrAttendancePage() {
                 ))}
               </ul>
             )}
-            {(lyBrief.ytdOvertimeAlerts?.length ?? 0) > 0 && (
+            {orgPackResolved && !isGlobalOrg && (lyBrief.ytdOvertimeAlerts?.length ?? 0) > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-1" data-testid="hr-attendance-ly-ytd-ot-alerts">
                 {lyBrief.ytdOvertimeAlerts?.map((alert) => (
                   <Badge
@@ -1332,41 +1652,12 @@ export function HrAttendancePage() {
         )}
       </Card>
 
-      {/* Self-service Attendance Corrections Queue & Comp-Off Ledger */}
-      <HrAttendanceCorrectionsQueuePanel
-        month={month}
-        legalEntityId={activeEntityId}
-        onChanged={refreshAttendance}
-      />
       {/* Keep layout/paint containment without content-visibility size locking so expanded forms/tables never overflow siblings at 360px (#9372). */}
       <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
         <HrCompOffLedgerPanel
           legalEntityId={activeEntityId}
           employees={scopedEmployees}
         />
-      </div>
-
-      {/* Stage 11A: Org Holiday & Compensatory Calendar + Annual 200h/300h Overtime Cap Tracker */}
-      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
-        <HrHolidayCalendarPanel
-          key={`holiday:${activeEntityId || 'default'}`}
-          legalEntityId={activeEntityId}
-          year={Number(month.slice(0, 4))}
-          onChanged={refreshAttendance}
-        />
-      </div>
-      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
-        <HrAnnualOvertimeCapPanel
-          key={`otcap:${activeEntityId || 'default'}`}
-          legalEntityId={activeEntityId}
-          year={Number(month.slice(0, 4))}
-          onChanged={refreshAttendance}
-        />
-      </div>
-
-      {/* Year-End Leave Carry-Over, Q1 Expiry & Payout Settlement (Stage 11B) */}
-      <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
-        <HrLeaveCarryoverPanel legalEntityId={activeEntityId || undefined} />
       </div>
 
       {/* Monthly Rollup to Draft Payroll */}
@@ -1476,22 +1767,100 @@ export function HrAttendancePage() {
         )}
       </Card>
       </div>
-
-      {/* Attendance Logs & Manual Adjustment */}
-      {importOpen && (
-        <HrAttendanceImportPanel
-          legalEntityId={activeEntityId}
-          onCommitted={refreshAttendance}
-          onClose={() => setImportOpen(false)}
-        />
-      )}
-
-      <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-logs-card">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold">{t('logsTitle', { count: String(logs.length) })}</h2>
-              <p className="text-xs text-muted-foreground">{t('noLateFineNote')}</p>
             </div>
+          </DisclosureCard>
+
+          {/* Secondary Section 2: Holiday Calendar, VN OT Cap (VN-only) & Leave Carryover */}
+          <DisclosureCard
+            key={`cal:${workbenchDeepLink.viewExceptions ? 'exc' : 'def'}`}
+            title={
+              orgPackResolved && !isGlobalOrg
+                ? t('sections.calendarsTitle')
+                : t('sections.calendarsTitleGlobal')
+            }
+            summary={
+              orgPackResolved && !isGlobalOrg
+                ? t('sections.calendarsSummary')
+                : t('sections.calendarsSummaryGlobal')
+            }
+            defaultOpen={!workbenchDeepLink.viewExceptions}
+            keepMounted={true}
+            className="print:hidden"
+            data-testid="hr-attendance-section-calendars"
+          >
+            <div className="space-y-6">
+              {/* Stage 11A: Org Holiday & Compensatory Calendar + VN-only Annual 200h/300h Overtime Cap Tracker */}
+              <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+                <HrHolidayCalendarPanel
+                  key={`holiday:${activeEntityId || 'default'}`}
+                  legalEntityId={activeEntityId}
+                  year={Number(month.slice(0, 4))}
+                  isGlobalPack={orgPackResolved ? isGlobalOrg : undefined}
+                  orgTimezone={orgPackResolved ? resolvedOrgTimezone : undefined}
+                  onChanged={refreshAttendance}
+                />
+              </div>
+              {orgPackResolved && !isGlobalOrg && (
+                <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+                  <HrAnnualOvertimeCapPanel
+                    key={`otcap:${activeEntityId || 'default'}`}
+                    legalEntityId={activeEntityId}
+                    year={Number(month.slice(0, 4))}
+                    isGlobalPack={false}
+                    onChanged={refreshAttendance}
+                  />
+                </div>
+              )}
+
+              {/* Year-End Leave Carry-Over, Q1 Expiry & Payout Settlement (Stage 11B) */}
+              <div className="min-w-0 [contain:layout_style_paint] print:[contain:none]">
+                <HrLeaveCarryoverPanel legalEntityId={activeEntityId || undefined} />
+              </div>
+            </div>
+          </DisclosureCard>
+
+          {/* Secondary Section 3: Corrections Queue, Import & Raw Attendance Logs */}
+          <DisclosureCard
+            key={`logs:${workbenchDeepLink.viewExceptions ? 'exc' : 'def'}`}
+            title={t('sections.logsTitle')}
+            summary={t('sections.logsSummary')}
+            badge={
+              <Badge variant="outline" className="tabular-nums">
+                {f.number(logs.length)}
+              </Badge>
+            }
+            defaultOpen={!workbenchDeepLink.viewExceptions}
+            keepMounted={true}
+            className="print:hidden"
+            data-testid="hr-attendance-section-logs"
+          >
+            <div className="space-y-6">
+              {/* Self-service Attendance Corrections Queue */}
+              <HrAttendanceCorrectionsQueuePanel
+                month={month}
+                legalEntityId={activeEntityId}
+                onChanged={refreshAttendance}
+              />
+
+              {/* Attendance Logs & Manual Adjustment */}
+              {importOpen && (
+                <HrAttendanceImportPanel
+                  legalEntityId={activeEntityId}
+                  onCommitted={refreshAttendance}
+                  onClose={() => setImportOpen(false)}
+                />
+              )}
+
+              <Card className="block space-y-4 p-4 print:hidden" data-testid="hr-attendance-logs-card">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-base font-semibold">{t('logsTitle', { count: String(logs.length) })}</h2>
+                      <p className="text-xs text-muted-foreground">
+                        {orgPackResolved && !isGlobalOrg
+                          ? t('noLateFineNote')
+                          : t('noLateFineNoteGlobal')}
+                      </p>
+                    </div>
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
@@ -1524,18 +1893,29 @@ export function HrAttendancePage() {
             onSubmit={(e) => {
               e.preventDefault();
               if (!adjEmpId || !adjDate) return;
-              saveAdjust.mutate(
-                buildAttendanceAdjustInput({
-                  editingRow,
-                  employeeId: adjEmpId,
-                  workDate: adjDate,
+              const payload = buildAttendanceAdjustInput({
+                editingRow,
+                employeeId: adjEmpId,
+                workDate: adjDate,
+                checkedInTime: adjIn,
+                checkedOutTime: adjOut,
+                checkInMethod: adjMethod,
+                status: adjStatus,
+                note: adjNote,
+                timeZone: resolvedOrgTimezone,
+              });
+              if (
+                hasInvalidAdjustmentTime({
                   checkedInTime: adjIn,
                   checkedOutTime: adjOut,
-                  checkInMethod: adjMethod,
-                  status: adjStatus,
-                  note: adjNote,
-                }),
-              );
+                  checkedInAt: payload.checkedInAt,
+                  checkedOutAt: payload.checkedOutAt,
+                })
+              ) {
+                toast(t('toastInvalidTime'), 'error');
+                return;
+              }
+              saveAdjust.mutate(payload);
             }}
             data-testid="hr-attendance-adjust-form"
           >
@@ -1567,7 +1947,10 @@ export function HrAttendancePage() {
                   id="adj-date"
                   type="date"
                   value={adjDate}
-                  onChange={(e) => setAdjDate(e.target.value)}
+                  onChange={(e) => {
+                    adjDateTouchedRef.current = true;
+                    setAdjDate(e.target.value);
+                  }}
                   className={`mt-1 ${PHONE_INPUT_TARGET}`}
                   required
                   data-testid="hr-attendance-adj-date"
@@ -1753,8 +2136,8 @@ export function HrAttendancePage() {
               <TableRow key={row.id} data-testid={`hr-attendance-row-${row.id}`}>
                 <TableCell data-label={t('colEmployee')} className="font-medium">{row.employeeName}</TableCell>
                 <TableCell data-label={t('colDate')} className="tabular-nums">{row.workDate}</TableCell>
-                <TableCell data-label={t('colIn')} className="tabular-nums">{formatVietnamTime(row.checkedInAt)}</TableCell>
-                <TableCell data-label={t('colOut')} className="tabular-nums">{formatVietnamTime(row.checkedOutAt)}</TableCell>
+                <TableCell data-label={t('colIn')} className="tabular-nums">{formatTimeInTimeZone(row.checkedInAt, resolvedOrgTimezone) || '-'}</TableCell>
+                <TableCell data-label={t('colOut')} className="tabular-nums">{formatTimeInTimeZone(row.checkedOutAt, resolvedOrgTimezone) || '-'}</TableCell>
                 <TableCell data-label={t('colDuration')} className="tabular-nums">{formatMinutesLabel(row.workedMinutes)}</TableCell>
                 <TableCell data-label={t('colMethod')}>{ta(`methods.${row.checkInMethod}`)}</TableCell>
                 <TableCell data-label={t('colStatus')}>
@@ -1906,6 +2289,8 @@ export function HrAttendancePage() {
           );
         })()}
       </Card>
+            </div>
+          </DisclosureCard>
         </TabsContent>
       </Tabs>
     </PageCanvas>

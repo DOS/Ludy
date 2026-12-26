@@ -33,6 +33,9 @@ import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { ContactDeals } from './contact-deals.tsx';
 import { ContactProjectsStrip } from './projects/contact-projects-strip.tsx';
 import { ContactProfileSuggestions } from './contact-profile-suggestions.tsx';
+import { InboxDirectOrderSection } from './inbox-direct-order.tsx';
+import { PartyLoyaltyCard } from './loyalty-badge.tsx';
+import { PartyReferralCard } from './party-referral-card.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { MeetingAskThread } from './meeting-ask-customer.tsx';
 import { ConversationTasks } from './conversation-tasks.tsx';
@@ -690,7 +693,7 @@ export function ContactPanel({
       <aside ref={panelRef} aria-label={t('title')} className={hidePanelContent ? 'hidden' : 'ludy-pane flex flex-col text-sm'} data-testid="contact-panel">
         {showPrivatePanel && (
           <div className="flex items-start gap-2.5 border-b border-border/60 p-4 pb-3">
-            <ConversationAvatar name={name} provider={c.channel.provider} size="lg" />
+            <ConversationAvatar name={name} avatarUrl={c.contact.avatarDataUrl} provider={c.channel.provider} size="lg" />
             <div className="min-w-0 flex-1 space-y-0.5">
               <p className="truncate text-sm font-semibold text-foreground" data-testid="contact-name">
                 {name}
@@ -768,6 +771,39 @@ export function ContactPanel({
                   <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />
                 </div>
               </DisclosureCard>
+            )}
+            {/* Customer Loyalty Tier & Repeat-Buyer LTV recognition (#12391, Wave F5): zero N+1, AI-off parity. */}
+            {showPrivatePanel && !hidePanelContent && crmInstalled && c.contact.partyId !== null && (
+              <PartyLoyaltyCard
+                key={`loyalty:${c.contact.partyId}`}
+                partyId={c.contact.partyId}
+                conversationId={conversationId}
+                canEdit={canWrite}
+                canManage={isAdmin}
+                compact
+              />
+            )}
+            {/* Customer Referral code, advocate status & Dy thank-you/voucher draft (#12507, Wave G3): AI-off parity. */}
+            {showPrivatePanel && !hidePanelContent && crmInstalled && c.contact.partyId !== null && (
+              <PartyReferralCard
+                key={`referral:${c.contact.partyId}`}
+                partyId={c.contact.partyId}
+                conversationId={conversationId}
+                canEdit={canWrite}
+                canManage={isAdmin}
+                compact
+              />
+            )}
+            {/* Direct Sales Orders from Inbox (Chat Commerce, #12121): works with or without a linked contact and with AI off. */}
+            {showPrivatePanel && !hidePanelContent && crmInstalled && (
+              <InboxDirectOrderSection
+                key={`direct-orders:${conversationId}`}
+                conversationId={conversationId}
+                partyId={c.contact.partyId}
+                defaultBuyerName={c.contact.partyName ?? c.contact.displayName ?? ''}
+                canWrite={canWrite}
+                paused={paused || hidePanelContent}
+              />
             )}
             {/* The customer's open deals and "Thêm cơ hội" (#3648): where the chat turns into a sale. Everyone who can read the thread reads the deals; only those who may write add one. */}
             {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && crmInstalled && (

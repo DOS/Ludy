@@ -6,12 +6,14 @@ import {
   AiBudgetExhaustedError,
   PayrollPromptLeakError,
   buildDeterministicPreboardingReadiness,
+  evaluateOnboardingLyChecks,
   findForbiddenLeaks,
   metered,
   runPreboardingReadiness,
   withAiScope,
   type AiCall,
   type AiMeter,
+  type HrOnboardingEmployeeReadinessFact,
   type HrPreboardingReadinessInput,
 } from '../src/index.ts';
 
@@ -350,5 +352,174 @@ describe('HR Stage 17C Ly pre-boarding readiness (hr.preboarding_readiness, #779
     });
     expect(hallucinatedAlias.ai).toEqual({ ok: false, reason: 'refused' });
     expect(hallucinatedAlias.usedAi).toBe(false);
+  });
+
+  it('computes 3 Global-aware deterministic Ly checks (llmCost: 0) with zero VN BHXH/Mau 08 leakage on Global orgs', async () => {
+    const globalEmployees: HrOnboardingEmployeeReadinessFact[] = [
+      {
+        alias: 'E1',
+        completenessDone: 5,
+        completenessTotal: 8,
+        payrollBlockingMissing: ['bankPayout', 'taxCode', 'nationalId'],
+        hasPendingInvite: false,
+        hasSubmittedInvite: true,
+      },
+    ];
+    const globalInput: HrPreboardingReadinessInput = {
+      language: 'en',
+      todayVn: '2026-12-09',
+      localizationPack: 'global',
+      counts: {
+        ...SAMPLE_INPUT.counts,
+        totalInvites: 2,
+        totalMatchingInvites: 2,
+        pendingCount: 1,
+        readyToApproveCount: 1,
+        submittedIncompleteCount: 0,
+        missingCccdCount: 1,
+        missingTaxIdCount: 1,
+        missingBankCount: 1,
+        missingInsuranceCount: 0,
+        missingConsentCount: 0,
+        expiresSoonCount: 0,
+        activeEmployeesEvaluated: 1,
+        activeEmployeesTotal: 1,
+        onboardingPayrollBlockersCount: 1,
+        selfOnboardingReadyForApprovalCount: 1,
+        selfOnboardingLinkExpiringCount: 1,
+      },
+      invites: [
+        {
+          alias: 'C1',
+          inviteKind: 'employee_self_onboarding',
+          status: 'submitted',
+          expectedStartDate: null,
+          daysUntilStart: null,
+          missingCccd: false,
+          missingTaxId: false,
+          missingBank: false,
+          missingInsurance: false,
+          missingConsent: false,
+          ocrPending: false,
+          expiresSoon: false,
+          readyToApprove: true,
+          dependentsCount: 0,
+          unsubmittedOver3Days: false,
+        },
+        {
+          alias: 'C2',
+          inviteKind: 'employee_self_onboarding',
+          status: 'pending',
+          expectedStartDate: null,
+          daysUntilStart: null,
+          missingCccd: true,
+          missingTaxId: true,
+          missingBank: true,
+          missingInsurance: false,
+          missingConsent: false,
+          ocrPending: true,
+          expiresSoon: false,
+          readyToApprove: false,
+          dependentsCount: 0,
+          unsubmittedOver3Days: true,
+        },
+      ],
+      employees: globalEmployees,
+    };
+
+    const checks = evaluateOnboardingLyChecks(globalInput);
+    expect(checks.map((c) => c.code)).toEqual([
+      'onboarding_payroll_blockers',
+      'self_onboarding_ready_for_approval',
+      'self_onboarding_link_expiring',
+    ]);
+    for (const check of checks) {
+      expect(check.llmCost).toBe(0);
+      expect(check.severity).toBe('warn');
+      expect(check.count).toBe(1);
+      expect(check.summaryEn).not.toMatch(/BHXH|CCCD|MST|PDPL|Mẫu 08|Mau 08/i);
+      expect(check.summaryVi).not.toMatch(/BHXH|CCCD|MST|PDPL|Mẫu 08|Mau 08/i);
+    }
+    expect(checks[0]!.aliases).toEqual(['E1']);
+    expect(checks[1]!.aliases).toEqual(['C1']);
+    expect(checks[2]!.aliases).toEqual(['C2']);
+
+    const detGlobal = buildDeterministicPreboardingReadiness(globalInput);
+    expect(detGlobal.humanApprovalRequired).toBe(true);
+    expect(detGlobal.checks).toEqual(checks);
+    expect(detGlobal.summary).not.toMatch(/BHXH|CCCD|MST|PDPL|Mẫu 08|Mau 08/i);
+    expect(detGlobal.highlights.join(' ')).toContain('E1');
+    expect(detGlobal.highlights.join(' ')).not.toMatch(/BHXH|CCCD|MST|PDPL|Mẫu 08|Mau 08/i);
+
+    // AI-off parity: checks match identically without calling the model
+    const aiOffGlobal = await runPreboardingReadiness(globalInput, { aiEnabled: false });
+    expect(aiOffGlobal.usedAi).toBe(false);
+    expect(aiOffGlobal.humanApprovalRequired).toBe(true);
+    expect(aiOffGlobal.checks).toEqual(checks);
+
+    // AI-on accepts E1 and C1/C2 in Global Mode while keeping zero VN terms in prompt
+    const okGlobal = await runPreboardingReadiness(globalInput, {
+      forbidden: ['Alice Global', 'alice@global.test'],
+      generate: async ({ system, prompt }) => {
+        expect(system).not.toContain('Vietnam');
+        expect(prompt).not.toMatch(/missingCccd|missingInsurance|BHXH|CCCD|MST|PDPL/i);
+        expect(prompt).toContain('E1 | completeness=5/8');
+        return {
+          output: {
+            summary: 'As of 2026-12-09: 1 active employee (E1) needs payout details, 1 self-onboarding submission (C1) awaits HR approval, and 1 link (C2) is unsubmitted over 3 days.',
+            highlights: ['E1 is missing government ID, tax ID, and payout details.', 'C1 is ready for HR review.'],
+            nextActions: ['HR reviews C1 and nudges C2.'],
+          },
+        };
+      },
+    });
+    expect(okGlobal.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(okGlobal.usedAi).toBe(true);
+    expect(okGlobal.checks).toEqual(checks);
+
+    // Refuses VN regulatory leakage (BHXH / Mau 08) in LLM output for a Global org
+    const vnLeakOnGlobal = await runPreboardingReadiness(globalInput, {
+      generate: async () => ({
+        output: {
+          summary: 'E1 is missing BHXH and Mau 08 before payroll.',
+          highlights: [],
+          nextActions: [],
+        },
+      }),
+    });
+    expect(vnLeakOnGlobal.ai).toEqual({ ok: false, reason: 'refused' });
+    expect(vnLeakOnGlobal.usedAi).toBe(false);
+
+    // Refuses hallucinated E2 when only E1 is in prompt
+    const hallucinatedEmp = await runPreboardingReadiness(globalInput, {
+      generate: async () => ({
+        output: {
+          summary: 'E2 needs government ID before payroll.',
+          highlights: [],
+          nextActions: [],
+        },
+      }),
+    });
+    expect(hallucinatedEmp.ai).toEqual({ ok: false, reason: 'refused' });
+
+    // Throws PayrollPromptLeakError if raw PII is spread onto an employee item
+    await expect(
+      runPreboardingReadiness(
+        {
+          ...globalInput,
+          employees: [
+            {
+              ...globalEmployees[0]!,
+              displayName: 'Alice Global',
+            } as unknown as HrOnboardingEmployeeReadinessFact,
+          ],
+        },
+        {
+          generate: async () => {
+            throw new Error('must not call model on PII leak');
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(PayrollPromptLeakError);
   });
 });

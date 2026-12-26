@@ -5,6 +5,7 @@
 // of digits and dots that no scale word follows is read once and never again from each of its words.
 // One amount is a figure (digits, or a run of Vietnamese number words) and the scale word right after it; "một triệu hai trăm nghìn" is two amounts, "một triệu" and "hai trăm nghìn". Case, width, spacing, invisible characters and marks never decide, and a hyphen that touches both the figure and the scale word may stand between them ("12triệu", "12-triệu", full-width digits, decomposed letters, "triệu" with a combining mark or a variation selector after it);
 // "ngàn" is "nghìn", "tỉ" is "tỷ", and a decimal comma is a decimal point ("1,5 tỷ" is "1.5 tỷ"). Two figures that are written differently ("20" and "hai mươi") are two amounts here: the figure checks of the caller read them.
+import { safeNormalize } from '../mark-run-cap.ts';
 const FIGURE_WORDS: ReadonlySet<string> = new Set(['không', 'một', 'mốt', 'hai', 'ba', 'bốn', 'tư', 'năm', 'lăm', 'sáu', 'bảy', 'tám', 'chín', 'mười', 'mươi', 'trăm', 'rưỡi']);
 // "năm" is the year and the digit five. After a word that says "every" or "in" ("mỗi năm hai triệu", "hằng năm ba trăm triệu", "cả năm hai triệu", "trong năm mười triệu") and after "một" ("một năm hai triệu") it is the year, and the figure
 // of the amount starts after it. Only that: a range ("ba bốn triệu", "năm sáu triệu") and a colloquial number ("hai mốt triệu", "ba lăm triệu") stay one figure, read the same on both sides, so the upper part of one is no amount of its own.
@@ -16,7 +17,7 @@ const SCALE_WORDS: ReadonlyMap<string, string> = new Map([['nghìn', 'nghìn'], 
 // (U+0300, U+0301, U+0302, U+0303, U+0306, U+0309, U+031B, U+0323). Another word that merely shares the letters is none: "tỉnh", "tí", and "ngần" ("ngàn" is in it, in order, with the circumflex of the vowel beside).
 const MARKS = /\p{M}/gu;
 const VIETNAMESE_MARKS: ReadonlySet<string> = new Set(['\u0300', '\u0301', '\u0302', '\u0303', '\u0306', '\u0309', '\u031B', '\u0323']);
-const SCALE_FORMS: ReadonlyArray<readonly [string, string, string]> = [...SCALE_WORDS].map(([word, scale]) => [word.normalize('NFD'), word.normalize('NFD').replace(MARKS, ''), scale] as const);
+const SCALE_FORMS: ReadonlyArray<readonly [string, string, string]> = [...SCALE_WORDS].map(([word, scale]) => [safeNormalize(word, 'NFD'), safeNormalize(word, 'NFD').replace(MARKS, ''), scale] as const);
 // Whether `form` is in `hay` in order and every other character of `hay` is a mark that is no Vietnamese vowel or tone mark.
 const onlyHarmlessMarksAdded = (form: string, hay: string): boolean => {
   let at = 0;
@@ -30,7 +31,7 @@ function scaleOf(token: string): string | undefined {
   const exact = SCALE_WORDS.get(token);
   if (exact !== undefined) return exact;
   if (token.length > 12) return undefined;
-  const decomposed = token.normalize('NFD');
+  const decomposed = safeNormalize(token, 'NFD');
   const bases = decomposed.replace(MARKS, '');
   for (const [form, base, scale] of SCALE_FORMS) if (base === bases && onlyHarmlessMarksAdded(form, decomposed)) return scale;
   return undefined;
@@ -57,7 +58,7 @@ export function amountsIn(text: string): string[] {
   // The word before the run, and the one before the token in hand: a year word is told by what stands in front of it.
   let runPrev = '';
   let previous = '';
-  for (const m of text.normalize('NFKC').replace(BLANK_FILLERS, ' ').replace(IGNORABLE, '').toLowerCase().matchAll(TOKEN_RE)) {
+  for (const m of safeNormalize(text, 'NFKC').replace(BLANK_FILLERS, ' ').replace(IGNORABLE, '').toLowerCase().matchAll(TOKEN_RE)) {
     const token = m[0];
     const at = m.index as number;
     if (/^\p{M}/u.test(token)) continue;

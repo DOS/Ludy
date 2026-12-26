@@ -29,11 +29,12 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { DomainError, unwrapMediaKeyWithSubkey, wrapMediaKeyWithSubkey, type CredentialBroker, type MediaKind, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
-import { SUBJECT_KEY_RESEAL_BATCH, type SealedCalendarCredential, type SealedChannelCredential } from '@ludy/kernel';
-import { ENRICHMENT_CONNECTOR_BINDING_PROVIDER, HR_CHAT_PROVIDER, MEETING_CHAT_PROVIDER, SOCIAL_LISTENING_BINDING_PROVIDER, calendarBinding, type CalendarProvider, type ChatTarget } from '@ludy/kernel-contract';
+import { EXTERNAL_MCP_CREDENTIAL_PROVIDER, SUBJECT_KEY_RESEAL_BATCH, type SealedCalendarCredential, type SealedChannelCredential } from '@ludy/kernel';
+import { ENRICHMENT_CONNECTOR_BINDING_PROVIDER, HR_CHAT_PROVIDER, MEETING_CHAT_PROVIDER, SOCIAL_LISTENING_BINDING_PROVIDER, calendarBinding, emailProviderSecretBinding, type CalendarProvider, type ChatTarget, type EmailByoProvider, type EmailProviderSecretPurpose } from '@ludy/kernel-contract';
 import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
 import { CHAT_ALERT_PROVIDER, type SealedChatAlert } from '@ludy/mod-social';
 import { caldavUrlHashFromSecret } from './caldav-url-hash.ts';
+import { externalMcpCredentialAccountId } from './external-mcp.ts';
 import type { SubjectKeyResealDeps, SubjectKeyResealOutcome } from './subject-key-reseal.ts';
 
 const ACTOR: SystemActor = { type: 'system', component: 'kernel.channel.reseal' };
@@ -135,6 +136,9 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
         await resealDkimKeys(deps, db, current, outcome).catch((error: unknown) => {
           console.error('[credential-reseal] dkim key pass', error instanceof Error ? error.name : typeof error);
         });
+        await resealEmailProviderSecrets(deps, db, current, outcome).catch((error: unknown) => {
+          console.error('[credential-reseal] email provider pass', error instanceof Error ? error.name : typeof error);
+        });
       }
       const meetings = deps.runtime.installed('meetings');
       if (meetings) {
@@ -158,6 +162,9 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
           console.error('[credential-reseal] crm connector pass', error instanceof Error ? error.name : typeof error);
         });
       }
+      await resealExternalMcpSecrets(deps, db, current, outcome).catch((error: unknown) => {
+        console.error('[credential-reseal] external mcp pass', error instanceof Error ? error.name : typeof error);
+      });
       const { rows: counts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_kernel.credential_key_counts()`.execute(db);
       const { rows: calendarCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_kernel.calendar_credential_key_counts()`.execute(db);
       // Counted whatever is installed: the tables exist with Social left out too (ADR-0031), and a target left under the
@@ -168,7 +175,9 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
       const { rows: minutesCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_meetings.chat_target_key_counts()`.execute(db);
       const { rows: hrChatCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_hr.chat_target_key_counts()`.execute(db);
       const { rows: dkimCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_email.dkim_key_key_counts()`.execute(db);
+      const { rows: emailProviderCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_email.provider_account_secret_key_counts()`.execute(db);
       const { rows: crmConnectorCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_crm.enrichment_connector_secret_key_counts()`.execute(db);
+      const { rows: externalMcpCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_kernel.external_mcp_secret_key_counts()`.execute(db);
       const openable = openableKeysOf(deps.broker);
       const unopenable = new Map<string, UnopenableKey>();
       const lost = (keyId: string, active: number, waiting: number) => {
@@ -225,6 +234,13 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
         outcome.leftInactive += Number(c.inactive);
         lost(c.key_id, email ? Number(c.active) : 0, email ? 0 : Number(c.active));
       }
+      for (const c of emailProviderCounts) {
+        if (c.key_id === current) continue;
+        if (email) outcome.leftActive += Number(c.active);
+        else outcome.leftWaiting += Number(c.active);
+        outcome.leftInactive += Number(c.inactive);
+        lost(c.key_id, email ? Number(c.active) : 0, email ? 0 : Number(c.active));
+      }
       for (const c of hrChatCounts) {
         if (c.key_id === current) continue;
         if (hr) outcome.leftActive += Number(c.active);
@@ -238,6 +254,12 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
         else outcome.leftWaiting += Number(c.active);
         outcome.leftInactive += Number(c.inactive);
         lost(c.key_id, crm ? Number(c.active) : 0, crm ? 0 : Number(c.active));
+      }
+      for (const c of externalMcpCounts) {
+        if (c.key_id === current) continue;
+        outcome.leftActive += Number(c.active);
+        outcome.leftInactive += Number(c.inactive);
+        lost(c.key_id, Number(c.active), 0);
       }
       outcome.unopenable = [...unopenable.values()].sort((a, b) => a.keyId.localeCompare(b.keyId));
       return outcome;
@@ -555,6 +577,125 @@ async function resealCrmConnectorSecret(deps: ResealDeps, row: { org_id: string;
     SELECT ludy_crm.enrichment_connector_secret_reseal(
       ${row.org_id}::uuid,
       ${row.connector_id}::uuid,
+      ${sealed.key_id},
+      ${createHash('sha256').update(envelope).digest('hex')},
+      ${next.keyId},
+      decode(${next.envelope.toString('base64')}, 'base64')
+    ) AS resealed
+  `.execute(deps.workerDb);
+  return stored[0]?.resealed === true;
+}
+
+// Per-org BYO email provider credentials (#11940) still under an older key, via worker-only definers
+// so rotation reaches orgs regardless of apps_off without needing a user actor (covers both outbound and webhook envelopes).
+async function resealEmailProviderSecrets(deps: ResealDeps, db: Db, current: string, outcome: ResealOutcome): Promise<void> {
+  let after = null as { sealed: Date; id: string } | null;
+  for (let page = 0; page < RESEAL_PAGES; page += 1) {
+    const { rows } = await sql<{
+      org_id: string;
+      secret_id: string;
+      provider_account_id: string;
+      provider: EmailByoProvider;
+      purpose: EmailProviderSecretPurpose;
+      key_id: string;
+      sealed_at: Date;
+    }>`
+      SELECT org_id, secret_id, provider_account_id, provider, purpose, key_id, sealed_at
+      FROM ludy_email.provider_account_secret_reseal_due(${current}, ${RESEAL_LIMIT}::int, ${after?.sealed ?? null}::timestamptz, ${after?.id ?? null}::uuid)
+    `.execute(db);
+    for (const row of rows) {
+      const done = await resealEmailProviderSecret(deps, row).catch((error: unknown) => {
+        console.error(`[credential-reseal] email provider ${row.secret_id.slice(0, 8)}`, error instanceof Error ? error.name : typeof error);
+        return false;
+      });
+      if (done) outcome.resealed += 1;
+      else outcome.failed += 1;
+    }
+    const last = rows.at(-1);
+    if (!last || rows.length < RESEAL_LIMIT) break;
+    after = { sealed: last.sealed_at, id: last.secret_id };
+  }
+}
+
+async function resealEmailProviderSecret(deps: ResealDeps, row: { org_id: string; secret_id: string }): Promise<boolean> {
+  const { rows } = await sql<{
+    secret_id: string;
+    provider_account_id: string;
+    provider: EmailByoProvider;
+    purpose: EmailProviderSecretPurpose;
+    key_id: string;
+    envelope: Buffer;
+  }>`
+    SELECT secret_id, provider_account_id, provider, purpose, key_id, envelope
+    FROM ludy_email.provider_account_secret_reseal_get(${row.org_id}::uuid, ${row.secret_id}::uuid)
+  `.execute(deps.workerDb);
+  const sealed = rows[0];
+  if (!sealed) return false;
+  const binding = emailProviderSecretBinding(row.org_id, sealed.provider, sealed.provider_account_id, sealed.purpose);
+  const envelope = Buffer.from(sealed.envelope);
+  let secret: string | null = null;
+  try {
+    secret = deps.broker.open({ keyId: sealed.key_id, envelope }, binding);
+    const next = deps.broker.seal(secret, binding);
+    const { rows: stored } = await sql<{ resealed: boolean }>`
+      SELECT ludy_email.provider_account_secret_reseal(
+        ${row.org_id}::uuid,
+        ${row.secret_id}::uuid,
+        ${sealed.key_id},
+        ${createHash('sha256').update(envelope).digest('hex')},
+        ${next.keyId},
+        decode(${next.envelope.toString('base64')}, 'base64')
+      ) AS resealed
+    `.execute(deps.workerDb);
+    return stored[0]?.resealed === true;
+  } finally {
+    secret = null;
+    envelope.fill(0);
+  }
+}
+
+// Pillar 3 External Remote MCP server credentials (#11758) still under an older key, via worker-only definers.
+async function resealExternalMcpSecrets(deps: ResealDeps, db: Db, current: string, outcome: ResealOutcome): Promise<void> {
+  let after = null as { sealed: Date; id: string } | null;
+  for (let page = 0; page < RESEAL_PAGES; page += 1) {
+    const { rows } = await sql<{ org_id: string; server_id: string; key_id: string; sealed_at: Date }>`
+      SELECT org_id, server_id, key_id, sealed_at
+      FROM ludy_kernel.external_mcp_secret_reseal_due(${current}, ${RESEAL_LIMIT}::int, ${after?.sealed ?? null}::timestamptz, ${after?.id ?? null}::uuid)
+    `.execute(db);
+    for (const row of rows) {
+      const done = await resealExternalMcpSecret(deps, row).catch((error: unknown) => {
+        console.error(`[credential-reseal] external mcp ${row.server_id.slice(0, 8)}`, error instanceof Error ? error.name : typeof error);
+        return false;
+      });
+      if (done) outcome.resealed += 1;
+      else outcome.failed += 1;
+    }
+    const last = rows.at(-1);
+    if (!last || rows.length < RESEAL_LIMIT) break;
+    after = { sealed: last.sealed_at, id: last.server_id };
+  }
+}
+
+async function resealExternalMcpSecret(deps: ResealDeps, row: { org_id: string; server_id: string }): Promise<boolean> {
+  const { rows } = await sql<{ server_id: string; server_url: string; key_id: string; envelope: Buffer }>`
+    SELECT server_id, server_url, key_id, envelope
+    FROM ludy_kernel.external_mcp_secret_reseal_get(${row.org_id}::uuid, ${row.server_id}::uuid)
+  `.execute(deps.workerDb);
+  const sealed = rows[0];
+  if (!sealed) return false;
+  const binding = {
+    orgId: row.org_id,
+    provider: EXTERNAL_MCP_CREDENTIAL_PROVIDER,
+    externalAccountId: externalMcpCredentialAccountId(sealed.server_id, sealed.server_url),
+  };
+  const envelope = Buffer.from(sealed.envelope);
+  let secret: string | null = deps.broker.open({ keyId: sealed.key_id, envelope }, binding);
+  const next = deps.broker.seal(secret, binding);
+  secret = null;
+  const { rows: stored } = await sql<{ resealed: boolean }>`
+    SELECT ludy_kernel.external_mcp_secret_reseal(
+      ${row.org_id}::uuid,
+      ${row.server_id}::uuid,
       ${sealed.key_id},
       ${createHash('sha256').update(envelope).digest('hex')},
       ${next.keyId},

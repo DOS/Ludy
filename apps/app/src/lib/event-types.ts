@@ -1,6 +1,19 @@
 // Helpers for the event types card in Settings (issue #1314). The server enforces every rule; these only turn the form
 // into the saved shape and keep it from offering what cannot succeed.
-import { EVENT_TYPE_CO_HOSTS_MAX, EVENT_TYPE_DUE_BACK_DAYS_MAX, slugOf, type EventType, type EventTypeAssignment, type EventTypeInput, type EventTypeLocationKind } from '@ludy/kernel-contract';
+import {
+  BOOKING_DEPOSIT_HOLD_DEFAULT,
+  BOOKING_DEPOSIT_HOLD_MAX,
+  BOOKING_DEPOSIT_HOLD_MIN,
+  EVENT_TYPE_CO_HOSTS_MAX,
+  EVENT_TYPE_DUE_BACK_DAYS_MAX,
+  GROUP_SESSION_MAX_ATTENDEES_MAX,
+  GROUP_SESSION_MAX_ATTENDEES_MIN,
+  slugOf,
+  type EventType,
+  type EventTypeAssignment,
+  type EventTypeInput,
+  type EventTypeLocationKind,
+} from '@ludy/kernel-contract';
 
 export interface EventTypeMember {
   userId: string;
@@ -29,7 +42,17 @@ export interface EventTypeDraft {
   // Team types (#1373): who books it, and the hosts beside the lead (kept while the user switches back and forth).
   assignment: EventTypeAssignment;
   coHostUserIds: string[];
+  // Opt-in VND deposit hold settings (#12388, Wave F2).
+  depositRequired: boolean;
+  depositAmount: string;
+  depositHoldMinutes: string;
+  // Opt-in group class / workshop capacity & waitlist settings (#12628, Wave H2).
+  maxAttendees: string;
+  waitlistEnabled: boolean;
 }
+
+const stripZeroDecimals = (value: string | null | undefined): string =>
+  value ? value.replace(/\.0+$/, '') : '';
 
 export function draftOf(type: EventType | null, hostUserId: string): EventTypeDraft {
   if (!type) {
@@ -50,6 +73,11 @@ export function draftOf(type: EventType | null, hostUserId: string): EventTypeDr
       hostUserId,
       assignment: 'single',
       coHostUserIds: [],
+      depositRequired: false,
+      depositAmount: '',
+      depositHoldMinutes: String(BOOKING_DEPOSIT_HOLD_DEFAULT),
+      maxAttendees: '1',
+      waitlistEnabled: false,
     };
   }
   return {
@@ -69,6 +97,11 @@ export function draftOf(type: EventType | null, hostUserId: string): EventTypeDr
     hostUserId: type.hostUserId,
     assignment: type.assignment,
     coHostUserIds: type.coHostUserIds,
+    depositRequired: type.depositRequired === true,
+    depositAmount: stripZeroDecimals(type.depositAmount),
+    depositHoldMinutes: String(type.depositHoldMinutes ?? BOOKING_DEPOSIT_HOLD_DEFAULT),
+    maxAttendees: String(type.maxAttendees ?? 1),
+    waitlistEnabled: (type.maxAttendees ?? 1) > 1 && type.waitlistEnabled === true,
   };
 }
 
@@ -90,6 +123,14 @@ export function withTitle(draft: EventTypeDraft, title: string): EventTypeDraft 
 }
 
 const whole = (text: string): number | null => (/^\d+$/.test(text.trim()) ? Number(text.trim()) : null);
+const vndDigits = (text: string): string | null => {
+  const trimmed = text.trim();
+  // Accept plain integer digits or valid thousands-grouped integers (e.g. 200000, 200.000, 200,000, 200 000).
+  // Reject decimals or ambiguous separators (e.g. 200000.00) instead of silently multiplying by 100 (#12388).
+  if (!/^(?:\d+|\d{1,3}(?:[.,\s]\d{3})+)$/.test(trimmed)) return null;
+  const cleaned = trimmed.replace(/[.,\s]/g, '');
+  return /^[1-9]\d{0,15}$/.test(cleaned) ? cleaned : null;
+};
 
 const noticeHoursOf = (text: string): number | null => {
   const hours = Number(text.trim().replace(',', '.'));
@@ -97,7 +138,19 @@ const noticeHoursOf = (text: string): number | null => {
 };
 
 /** The fields the form checks, in the order inputOf reports them. */
-export const EVENT_TYPE_CHECKED_FIELDS = ['durationMin', 'bufferBeforeMin', 'bufferAfterMin', 'horizonDays', 'minNoticeHours', 'dailyLimit', 'dueBackDays', 'coHostUserIds'] as const;
+export const EVENT_TYPE_CHECKED_FIELDS = [
+  'durationMin',
+  'bufferBeforeMin',
+  'bufferAfterMin',
+  'horizonDays',
+  'minNoticeHours',
+  'dailyLimit',
+  'dueBackDays',
+  'depositAmount',
+  'depositHoldMinutes',
+  'maxAttendees',
+  'coHostUserIds',
+] as const;
 export type EventTypeCheckedField = (typeof EVENT_TYPE_CHECKED_FIELDS)[number];
 
 /** Whether this field of the draft stops the save: a number that is not one, or a team without co-hosts. */
@@ -111,6 +164,18 @@ export function eventTypeFieldInvalid(draft: EventTypeDraft, field: EventTypeChe
       if (draft.dueBackDays.trim() === '') return false;
       const n = whole(draft.dueBackDays);
       return n === null || n < 1 || n > EVENT_TYPE_DUE_BACK_DAYS_MAX;
+    }
+    case 'depositAmount':
+      return draft.depositRequired && vndDigits(draft.depositAmount) === null;
+    case 'depositHoldMinutes': {
+      if (!draft.depositRequired) return false;
+      const n = whole(draft.depositHoldMinutes);
+      return n === null || n < BOOKING_DEPOSIT_HOLD_MIN || n > BOOKING_DEPOSIT_HOLD_MAX;
+    }
+    case 'maxAttendees': {
+      if (draft.maxAttendees.trim() === '') return false;
+      const n = whole(draft.maxAttendees);
+      return n === null || n < GROUP_SESSION_MAX_ATTENDEES_MIN || n > GROUP_SESSION_MAX_ATTENDEES_MAX;
     }
     case 'coHostUserIds':
       return draft.assignment !== 'single' && draft.coHostUserIds.length === 0;
@@ -133,6 +198,12 @@ export function inputOf(draft: EventTypeDraft): { input: EventTypeInput } | { in
   const dailyLimit = draft.dailyLimit.trim() === '' ? null : whole(draft.dailyLimit);
   const dueBackDays = draft.dueBackDays.trim() === '' ? null : whole(draft.dueBackDays);
   const team = draft.assignment !== 'single';
+  const depositAmount = draft.depositRequired ? vndDigits(draft.depositAmount) : null;
+  const depositHoldMinutes = draft.depositRequired
+    ? (whole(draft.depositHoldMinutes) ?? BOOKING_DEPOSIT_HOLD_DEFAULT)
+    : BOOKING_DEPOSIT_HOLD_DEFAULT;
+  const maxAttendees = draft.maxAttendees.trim() === '' ? 1 : (whole(draft.maxAttendees) ?? 1);
+  const waitlistEnabled = maxAttendees > 1 ? draft.waitlistEnabled : false;
   return {
     input: {
       slug: draft.slug.trim(),
@@ -151,6 +222,12 @@ export function inputOf(draft: EventTypeDraft): { input: EventTypeInput } | { in
       assignment: draft.assignment,
       // A single type has none; switching back from a team drops them.
       coHostUserIds: team ? draft.coHostUserIds : [],
+      depositRequired: draft.depositRequired,
+      depositAmount,
+      depositCurrency: 'VND',
+      depositHoldMinutes,
+      maxAttendees,
+      waitlistEnabled,
     },
   };
 }

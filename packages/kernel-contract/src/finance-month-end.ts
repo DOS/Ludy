@@ -360,6 +360,52 @@ export const zTaxRiskAuditAsk = z.object({
 });
 export type TaxRiskAuditAsk = z.infer<typeof zTaxRiskAuditAsk>;
 
+export const DECREE_441_FINDING_CODE_VALUES = [
+  'cit_decree441_cash_purchase_review',
+  'cit_decree441_cash_payroll_review',
+] as const;
+export const zDecree441FindingCode = z.enum(DECREE_441_FINDING_CODE_VALUES);
+export type Decree441FindingCodeContract = z.infer<typeof zDecree441FindingCode>;
+
+export const DECREE_441_CATEGORY_VALUES = [
+  'agricultural_or_01_tndn_cash_purchase',
+  'difficult_area_cash_payroll_bonus',
+] as const;
+export const zDecree441Category = z.enum(DECREE_441_CATEGORY_VALUES);
+export type Decree441CategoryContract = z.infer<typeof zDecree441Category>;
+
+export const DECREE_441_TRIGGER_REASON_VALUES = [
+  'single',
+  'same_day_total',
+  'cash_payroll_bonus',
+] as const;
+export const zDecree441TriggerReason = z.enum(DECREE_441_TRIGGER_REASON_VALUES);
+export type Decree441TriggerReasonContract = z.infer<typeof zDecree441TriggerReason>;
+
+export const zTaxRiskDecree441Candidate = z.object({
+  id: z.string().min(1),
+  findingCode: zDecree441FindingCode,
+  sourceKind: z.enum(['cash_voucher', 'purchase_document']),
+  reference: z.string(),
+  transactionDate: zIsoDateContract,
+  counterparty: z.string().nullable(),
+  amount: z.string(),
+  groupDayTotal: z.string(),
+  category: zDecree441Category,
+  triggerReason: zDecree441TriggerReason,
+  legalRefId: z.string().min(1),
+});
+export type TaxRiskDecree441CandidateContract = z.infer<typeof zTaxRiskDecree441Candidate>;
+
+export const zTaxRiskDecree441ScanStatus = z.object({
+  vouchersScanned: z.number().int().nonnegative(),
+  purchaseDocumentsScanned: z.number().int().nonnegative(),
+  vouchersTruncated: z.boolean(),
+  purchaseDocumentsTruncated: z.boolean(),
+  truncated: z.boolean(),
+});
+export type TaxRiskDecree441ScanStatusContract = z.infer<typeof zTaxRiskDecree441ScanStatus>;
+
 export const zTaxRiskAuditOut = z.object({
   month: zMonth,
   legalEntityId: zId,
@@ -375,6 +421,9 @@ export const zTaxRiskAuditOut = z.object({
   pairs: z.array(zTaxRiskPairSummary),
   findings: z.array(zTaxRiskFinding),
   supplierRisk: zSupplierRiskScanOut.optional(),
+  decree441Candidates: z.array(zTaxRiskDecree441Candidate).optional(),
+  decree441Truncated: z.boolean().optional(),
+  decree441Scan: zTaxRiskDecree441ScanStatus.optional(),
   explainedCount: z.number().int().nonnegative().optional(),
   reopenedCount: z.number().int().nonnegative().optional(),
 });
@@ -554,6 +603,7 @@ export const zOwnerTaxBriefOut = z.object({
   entityKind: z.enum(['company', 'household']),
   regime: z.enum(['tt133', 'tt99']),
   vat: z.object({
+    taxableBase: z.string().nullable().optional(),
     outputVat: z.string(),
     inputVat: z.string(),
     carriedIn: z.string(),
@@ -567,6 +617,7 @@ export const zOwnerTaxBriefOut = z.object({
     tt58PercentageMethod: z.literal(true).optional(),
     quarter: z.string().nullable(),
     ratePercent: z.string().nullable(),
+    taxableBase: z.string().nullable().optional(),
     estimatedQuarter: z.string(),
     ledger3334Balance: z.string(),
     payable: z.string(),

@@ -10,6 +10,7 @@ import type { Locale } from '../approvals/format.ts';
 import { isPositiveMoney } from '../approvals/format.ts';
 import { readErrorCodeAndStatus } from '../approvals/model.ts';
 import { sanitizeReceiptFilename, sniffReceiptBytes } from '../capture/validation.ts';
+import { formatHrMoney } from './currency.ts';
 import {
   classifyHrActionError,
   hrFailureMessageKey,
@@ -437,6 +438,14 @@ export function normalizePositiveMoneyInput(
   if (!parsed.ok) return parsed;
   if (!isPositiveMoney(parsed.value)) return { ok: false };
   return parsed;
+}
+
+export function formatTripsAdvanceMoney(
+  raw: string | null | undefined,
+  locale: Locale = 'vi',
+  currency = 'VND',
+): string {
+  return formatHrMoney(raw, currency, locale);
 }
 
 export function formatCanonicalAmountForInput(raw: string, locale: Locale): string {

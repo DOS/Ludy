@@ -12,7 +12,7 @@ const calls: Array<[string, unknown]> = [];
 const runtime = {
   execute: async (name: string, input: unknown) => {
     calls.push([name, input]);
-    return { conversationId: 'c1', extra: 'never leaves', id: 'd1', partyId: 'p1', referredByPartyId: null, referredByOrigin: 'ui', stageId: 's1', stageKind: 'open', amount: '1', currency: 'VND', version: 2, title: 'a stored text' };
+    return { conversationId: 'c1', extra: 'never leaves', id: 'd1', partyId: 'p1', pipelineId: 'pl1', referredByPartyId: null, referredByOrigin: 'ui', stageId: 's1', stageKind: 'open', amount: '1', currency: 'VND', version: 2, title: 'a stored text' };
   },
 } as unknown as Runtime;
 const listed = (actor: UserActor, budget = new McpWriteBudget()) => toolsFor(runtime, actor, 'org', new DraftBudget(), budget);
@@ -85,7 +85,7 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     const resolve = tools.find((t) => t.name === 'ludy_conversation_resolve');
     expect(await resolve?.read({ conversationId: 'c1' })).toEqual({ conversationId: 'c1' });
     const deal = tools.find((t) => t.name === 'ludy_deal_move');
-    expect(Object.keys((await deal?.read({})) ?? {}).sort()).toEqual(['amount', 'currency', 'id', 'partyId', 'referredByOrigin', 'referredByPartyId', 'stageId', 'stageKind', 'version']);
+    expect(Object.keys((await deal?.read({})) ?? {}).sort()).toEqual(['amount', 'currency', 'id', 'partyId', 'pipelineId', 'referredByOrigin', 'referredByPartyId', 'stageId', 'stageKind', 'version']);
     expect(calls.map((c) => c[0])).toEqual(['kernel.mcp.conversation_resolve', 'crm.mcp.deal_move']);
   });
 
@@ -437,15 +437,26 @@ describe('Dy action bundle write & composite context reads (#9313)', () => {
     expect(stageCalls[0]?.[0]).toBe('crm.mcp.dy_bundle_stage');
   });
 
-  it('offers ludy_deal_context, ludy_conversation_context, and ludy_rep_style_get only to company grants holding ludy.engage.write', () => {
+  it('offers ludy_deal_context, ludy_conversation_context, ludy_rep_style_get, and ludy_items_list only to company grants holding ludy.engage.write', () => {
     const names = (actor: UserActor) => listed(actor).map((t) => t.name);
-    for (const toolName of ['ludy_deal_context', 'ludy_conversation_context', 'ludy_rep_style_get']) {
+    for (const toolName of ['ludy_deal_context', 'ludy_conversation_context', 'ludy_rep_style_get', 'ludy_items_list']) {
       expect(names(grant(['ludy.read'])), toolName).not.toContain(toolName);
       expect(names(grant(['ludy.read', 'ludy.ads.draft'])), toolName).not.toContain(toolName);
       expect(names(grant(['ludy.read', 'ludy.engage.write'])), toolName).toContain(toolName);
       expect(names(grant(['ludy.member.read', 'ludy.engage.write'], 'member')), toolName).not.toContain(toolName);
       expect(names({ type: 'user', userId: 'u', aal: 'aal1' }), toolName).not.toContain(toolName);
     }
+    const itemsTool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_items_list');
+    // The internal Finance read port (`finance.mcp.stock_items`) is never exposed as a standalone MCP tool.
+    expect(listed(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).some((t) => /stock_items/i.test(t.name))).toBe(false);
+    expect(itemsTool?.module).toBe('crm');
+    expect(itemsTool?.writeScope).toBe('ludy.engage.write');
+    expect(itemsTool?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(itemsTool?.argsSchema.safeParse({}).success).toBe(true);
+    expect(itemsTool?.argsSchema.safeParse({ q: 'cafe', limit: 10 }).success).toBe(true);
+    expect(itemsTool?.argsSchema.safeParse({ limit: 51 }).success).toBe(false);
+    expect(itemsTool?.argsSchema.safeParse({ smuggled: 1 }).success).toBe(false);
+    expect(itemsTool?.rows({ items: [{ id: '1' }, { id: '2' }] })).toBe(2);
     const dealTool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_deal_context');
     expect(dealTool?.module).toBe('crm');
     expect(dealTool?.writeScope).toBe('ludy.engage.write');

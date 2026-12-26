@@ -312,6 +312,10 @@ async function computeLeadTime(trx: Trx, orgId: string, projectId: string): Prom
     .where('pt.org_id', '=', orgId)
     .where('pt.project_id', '=', projectId)
     .where('t.status', '=', 'done')
+    // Exclude historical tasks imported already-done (whose done_at === created_at) so 0h import timestamps do not skew lead time.
+    .where(
+      sql<boolean>`NOT (COALESCE(t.source_ref ->> 'type', '') = 'projects.import' AND COALESCE(t.source_ref ->> 'importedDone', '') = 'true' AND t.done_at = t.created_at)`,
+    )
     .execute();
 
   const durationsHours: number[] = [];

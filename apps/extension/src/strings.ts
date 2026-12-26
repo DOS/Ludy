@@ -163,6 +163,7 @@ const VI = {
   linkParty: 'Khách hàng (tùy chọn)',
   linkNone: 'Không chọn',
   consentMethod: 'Đã báo cho người tham gia bằng cách nào',
+  consentRemembered: 'Đã nhớ từ lần trước',
   consentMethods: { told_at_start: 'Nói ở đầu cuộc họp', in_invite: 'Ghi trong lời mời', in_writing: 'Bằng văn bản', in_call_chat: 'Đã dán thông báo vào khung chat cuộc họp' },
   consentChoose: 'Chọn...',
   consentConfirm: 'Tôi xác nhận đã thông báo và nhận được sự đồng thuận của tất cả người tham dự theo đúng quy định.',
@@ -183,7 +184,17 @@ const VI = {
   recording: 'Đang ghi',
   recBookmark: 'Đánh dấu {time}',
   recBookmarkLabel: 'Đánh dấu',
-  recQuickTagGroupLabel: 'Gắn nhãn nhanh cho ghi chú',
+  recQuickTagGroupLabel: 'Đánh dấu nhanh khoảnh khắc',
+  recMomentTags: {
+    important: 'Quan trọng',
+    action: 'Việc cần làm',
+    decision: 'Quyết định',
+    pricing: 'Giá/Chốt',
+  },
+  recMomentRisk: 'Rủi ro',
+  recMomentQuestion: 'Câu hỏi',
+  recMomentSaved: 'Đã đánh dấu {time} · {tag}',
+  recMomentQueued: 'Đã xếp hàng {time} · {tag} ({count})',
   recNoteTimestampTitle: 'Mốc thời gian ghi chú: {time}',
   recNoteTimestampFrozenTitle: 'Đã giữ mốc thời gian ghi chú: {time}',
   recQuickNoteLabel: 'Ghi chú nhanh theo mốc thời gian',
@@ -191,6 +202,23 @@ const VI = {
   recQuickNoteSave: 'Lưu',
   recBookmarkSaved: 'Đã đánh dấu {time}.',
   recNoteSaved: 'Đã lưu ghi chú {time}.',
+  recNoteQueued: 'Đã xếp hàng chờ gửi {time} ({count}).',
+  recSyncSaved: 'Đã đồng bộ',
+  recSyncQueued: 'Đang chờ gửi ({count})',
+  recSyncFailed: 'Lỗi gửi ghi chú',
+  recQueueFull: 'Hàng đợi ghi chú tạm đầy (tối đa 50 mục).',
+  floatingBarLabel: 'Thanh ghi âm Ludy',
+  floatingBarDragLabel: 'Kéo để di chuyển thanh ghi âm',
+  floatingBarCollapse: 'Thu gọn thanh ghi âm',
+  floatingBarExpand: 'Mở rộng thanh ghi âm',
+  floatingBarNotePlaceholder: 'Ghi chú nhanh...',
+  floatingBarNoteSave: 'Lưu ghi chú',
+  floatingBarPause: 'Tạm dừng ghi âm',
+  floatingBarResume: 'Tiếp tục ghi âm',
+  floatingBarStop: 'Dừng ghi âm',
+  floatingBarStatusSaved: 'Đã lưu',
+  floatingBarStatusQueued: 'Chờ gửi ({count})',
+  floatingBarStatusError: 'Chưa lưu được',
   recNoteTooLong: 'Ghi chú cuộc họp đã đạt giới hạn độ dài.',
   recNoteEnded: 'Bản ghi đã kết thúc, không thể thêm ghi chú.',
   recNoteFailed: 'Chưa lưu được ghi chú. Hãy thử lại.',
@@ -471,6 +499,7 @@ const EN: Strings = {
   linkParty: 'Customer (optional)',
   linkNone: 'None',
   consentMethod: 'How the participants were told',
+  consentRemembered: 'Remembered from last time',
   consentMethods: { told_at_start: 'Announced verbally at the start of the meeting', in_invite: 'Stated in the meeting invitation', in_writing: 'Notified in writing prior to the meeting', in_call_chat: 'Pasted the notice in the meeting chat' },
   consentChoose: 'Choose...',
   consentConfirm: 'I confirm that all participants have been notified and gave consent according to regulations.',
@@ -491,7 +520,17 @@ const EN: Strings = {
   recording: 'Recording',
   recBookmark: 'Bookmark {time}',
   recBookmarkLabel: 'Bookmark',
-  recQuickTagGroupLabel: 'Quick note tags',
+  recQuickTagGroupLabel: 'One-tap moment bookmarks',
+  recMomentTags: {
+    important: 'Important',
+    action: 'Action',
+    decision: 'Decision',
+    pricing: 'Pricing/Deal',
+  },
+  recMomentRisk: 'Risk',
+  recMomentQuestion: 'Question',
+  recMomentSaved: 'Bookmarked {time} · {tag}',
+  recMomentQueued: 'Queued {time} · {tag} ({count})',
   recNoteTimestampTitle: 'Note timestamp: {time}',
   recNoteTimestampFrozenTitle: 'Frozen note timestamp: {time}',
   recQuickNoteLabel: 'Timestamped quick note',
@@ -499,6 +538,23 @@ const EN: Strings = {
   recQuickNoteSave: 'Save',
   recBookmarkSaved: 'Bookmarked {time}.',
   recNoteSaved: 'Saved note {time}.',
+  recNoteQueued: 'Queued {time} for retry ({count}).',
+  recSyncSaved: 'Synced',
+  recSyncQueued: 'Queued ({count})',
+  recSyncFailed: 'Sync error',
+  recQueueFull: 'Note retry queue is full (max 50 items).',
+  floatingBarLabel: 'Ludy capture bar',
+  floatingBarDragLabel: 'Drag to move capture bar',
+  floatingBarCollapse: 'Collapse capture bar',
+  floatingBarExpand: 'Expand capture bar',
+  floatingBarNotePlaceholder: 'Quick note...',
+  floatingBarNoteSave: 'Save note',
+  floatingBarPause: 'Pause recording',
+  floatingBarResume: 'Resume recording',
+  floatingBarStop: 'Stop recording',
+  floatingBarStatusSaved: 'Saved',
+  floatingBarStatusQueued: 'Queued ({count})',
+  floatingBarStatusError: 'Save failed',
   recNoteTooLong: 'Meeting notes have reached the maximum length.',
   recNoteEnded: 'Recording has ended; notes can no longer be added.',
   recNoteFailed: 'Could not save note. Please try again.',
@@ -607,14 +663,40 @@ const MAX_NAVIGATOR_LANGUAGES = 64;
 function hasControlOrBidi(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      const codePoint = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+      if (
+        (codePoint >= 0xe0000 && codePoint <= 0xe007f) ||
+        (codePoint >= 0xe0100 && codePoint <= 0xe01ef)
+      ) {
+        return true;
+      }
+      i += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
     if (
       code <= 0x1f ||
       (code >= 0x7f && code <= 0x9f) ||
+      code === 0x00ad ||
+      code === 0x034f ||
       code === 0x061c ||
-      code === 0x200e ||
-      code === 0x200f ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069)
+      code === 0x115f ||
+      code === 0x1160 ||
+      code === 0x180e ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x2028 && code <= 0x202e) ||
+      (code >= 0x2060 && code <= 0x206f) ||
+      code === 0x2800 ||
+      code === 0x3164 ||
+      (code >= 0xfe00 && code <= 0xfe0f) ||
+      code === 0xfeff ||
+      code === 0xffa0
     ) {
       return true;
     }
@@ -638,8 +720,14 @@ export interface BrowserLanguageEnv {
   readonly navigator?: unknown;
 }
 
-function nonEmptyString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+function validLanguageCandidate(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_LANGUAGE_TAG_LENGTH) {
+    return undefined;
+  }
+  if (value.trim() === '' || hasControlOrBidi(value)) {
+    return undefined;
+  }
+  return value;
 }
 
 function readChromeGlobal(): unknown {
@@ -662,7 +750,7 @@ export function browserLanguage(env?: BrowserLanguageEnv): string | undefined {
       if (typeof i18n === 'object' && i18n !== null) {
         const getUILanguage: unknown = (i18n as { getUILanguage?: unknown }).getUILanguage;
         if (typeof getUILanguage === 'function') {
-          const candidate = nonEmptyString((getUILanguage as () => unknown).call(i18n));
+          const candidate = validLanguageCandidate((getUILanguage as () => unknown).call(i18n));
           if (candidate !== undefined) return candidate;
         }
       }
@@ -680,7 +768,7 @@ export function browserLanguage(env?: BrowserLanguageEnv): string | undefined {
 
   if (typeof navObj === 'object' && navObj !== null) {
     try {
-      const candidate = nonEmptyString((navObj as { language?: unknown }).language);
+      const candidate = validLanguageCandidate((navObj as { language?: unknown }).language);
       if (candidate !== undefined) return candidate;
     } catch {
       // Fall through to navigator.languages when navigator.language is restricted or throws.
@@ -693,7 +781,7 @@ export function browserLanguage(env?: BrowserLanguageEnv): string | undefined {
         for (let i = 0; i < limit; i += 1) {
           try {
             if (!Object.hasOwn(langs, i)) continue;
-            const candidate = nonEmptyString(langs[i]);
+            const candidate = validLanguageCandidate(langs[i]);
             if (candidate !== undefined) return candidate;
           } catch {
             // Skip throwing element getters and continue scanning remaining preferences.

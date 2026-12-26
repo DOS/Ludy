@@ -122,6 +122,7 @@ vitest.mock('../src/lib/api.ts', async () => {
           id: '01900000-0000-7000-8000-000000000944',
           partyId: '01900000-0000-7000-8000-000000000945',
           partyName: 'Cong ty TNHH Minh Anh',
+          currency: 'VND',
           total: '25000000',
           buyer: {
             name: 'Cong ty TNHH Minh Anh',
@@ -371,11 +372,12 @@ describe('Slice 41 quote-to-installments handoff & 1-click draft invoice (#7964)
     expect(htmlFromProps).toContain('data-selected="true"');
     expect(htmlFromProps).toContain('aria-pressed="true"');
 
-    // Also auto-prefills from cached linked CRM quote when initialTotalAmount is omitted.
+    // Also auto-prefills from cached linked VND CRM quote when initialTotalAmount is omitted.
     testState.qc.setQueryData(['crm', 'quotes', 'get', { quoteId: QUOTE_ID }], {
       id: QUOTE_ID,
       partyId: PARTY_ID,
       partyName: 'Cong ty TNHH Minh Anh',
+      currency: 'VND',
       total: '18500000',
       buyer: { name: 'Cong ty TNHH Minh Anh', taxCode: '0312345678', address: null, email: null },
     });
@@ -392,6 +394,127 @@ describe('Slice 41 quote-to-installments handoff & 1-click draft invoice (#7964)
       'vi',
     );
     expect(htmlFromQuoteCache).toContain('value="18500000"');
+  });
+
+  it('never auto-fills VND InstallmentScheduleCard total from non-VND CRM quotes while keeping VND quotes and handoff parity (#11656)', async () => {
+    testState.qc.setQueryData(installmentsQueryKey(ENVELOPE_ID), {
+      envelopeId: ENVELOPE_ID,
+      items: [],
+      totalAmount: '0',
+      paidAmount: '0',
+      pendingAmount: '0',
+      bank: null,
+    });
+
+    // 1. 1,000 USD CRM quote must NOT auto-fill "1000" into the VND installment total input.
+    testState.qc.setQueryData(['crm', 'quotes', 'get', { quoteId: QUOTE_ID }], {
+      id: QUOTE_ID,
+      partyId: PARTY_ID,
+      partyName: 'Acme Global LLC',
+      currency: 'USD',
+      total: '1000.00',
+      buyer: { name: 'Acme Global LLC', taxCode: null, address: null, email: null },
+    });
+    const htmlUsdQuote = renderWithIntl(
+      <InstallmentScheduleCard
+        slug="acme"
+        envelopeId={ENVELOPE_ID}
+        envelopeTitle="Quote BG-2026-USD1"
+        envelopeStatus="draft"
+        sourceKind="crm_quote"
+        sourceId={QUOTE_ID}
+        canEdit={true}
+      />,
+      'vi',
+    );
+    expect(htmlUsdQuote).toContain('data-testid="sign-installments-total-input"');
+    expect(htmlUsdQuote).not.toContain('value="1000"');
+    expect(htmlUsdQuote).toContain('value=""');
+
+    // 2. EUR and missing-currency quotes also fail closed (no VND prefill).
+    for (const currency of ['EUR', '', undefined] as const) {
+      testState.qc.setQueryData(['crm', 'quotes', 'get', { quoteId: QUOTE_ID }], {
+        id: QUOTE_ID,
+        partyId: PARTY_ID,
+        partyName: 'Euro Partner GmbH',
+        ...(currency !== undefined ? { currency } : {}),
+        total: '2500',
+        buyer: { name: 'Euro Partner GmbH', taxCode: null, address: null, email: null },
+      });
+      const htmlNonVnd = renderWithIntl(
+        <InstallmentScheduleCard
+          slug="acme"
+          envelopeId={ENVELOPE_ID}
+          envelopeTitle="Quote BG-2026-EUR1"
+          envelopeStatus="draft"
+          sourceKind="crm_quote"
+          sourceId={QUOTE_ID}
+          canEdit={true}
+        />,
+        'vi',
+      );
+      expect(htmlNonVnd).not.toContain('value="2500"');
+      expect(htmlNonVnd).toContain('value=""');
+    }
+
+    // 3. 1,000,000 VND CRM quote still auto-fills normally.
+    testState.qc.setQueryData(['crm', 'quotes', 'get', { quoteId: QUOTE_ID }], {
+      id: QUOTE_ID,
+      partyId: PARTY_ID,
+      partyName: 'Cong ty TNHH Minh Anh',
+      currency: 'VND',
+      total: '1000000',
+      buyer: { name: 'Cong ty TNHH Minh Anh', taxCode: '0312345678', address: null, email: null },
+    });
+    const htmlVndQuote = renderWithIntl(
+      <InstallmentScheduleCard
+        slug="acme"
+        envelopeId={ENVELOPE_ID}
+        envelopeTitle="Bao gia BG-2026-VND1"
+        envelopeStatus="draft"
+        sourceKind="crm_quote"
+        sourceId={QUOTE_ID}
+        canEdit={true}
+      />,
+      'vi',
+    );
+    expect(htmlVndQuote).toContain('value="1000000"');
+
+    // 4. QuoteSignHandoff parity: non-VND quote hides preset selector and omits installment search params.
+    const usdQuote = {
+      id: QUOTE_ID,
+      number: 'BG-2026-USD1',
+      revision: 1,
+      status: 'sent' as const,
+      expired: false,
+      dealTitle: 'US Retainer',
+      partyName: 'Acme Global LLC',
+      currency: 'USD',
+      total: '1000.00',
+      buyerName: 'Acme Global LLC',
+      buyerEmail: 'ap@acme.example',
+    };
+    const usdHandoffHtml = renderWithIntl(
+      <QuoteSignHandoff quote={usdQuote} canEdit={true} envelope={null} signEnabled={true} />,
+      'vi',
+    );
+    expect(usdHandoffHtml).not.toContain('quote-sign-installment-preset');
+
+    const navigatedUsd: unknown[] = [];
+    await performQuoteSignHandoff({
+      quote: usdQuote,
+      slug: 'acme',
+      envelopeTitle: 'Quote BG-2026-USD1 - Acme Global LLC',
+      signerRoleLabel: 'Customer',
+      installmentPreset: '50_50',
+      navigate: (opts) => navigatedUsd.push(opts),
+    });
+    expect(navigatedUsd).toEqual([
+      {
+        to: '/$slug/sign/envelopes/$id',
+        params: { slug: 'acme', id: ENVELOPE_ID },
+      },
+    ]);
   });
 
   it('shows 1-click draft invoice button when Finance is installed and hides it when Finance is off', () => {

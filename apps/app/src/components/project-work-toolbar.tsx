@@ -73,6 +73,7 @@ export interface ProjectWorkToolbarProps {
   showExportCsv: boolean;
   exportCsvDisabled: boolean;
   onExportCsv: () => void;
+  onOpenImport?: (() => void) | undefined;
   searchInputRef?: RefObject<HTMLInputElement | null> | undefined;
   disableBuiltInSearchShortcut?: boolean | undefined;
   onOpenShortcuts?: (() => void) | undefined;
@@ -96,6 +97,7 @@ export function ProjectWorkToolbar({
   showExportCsv,
   exportCsvDisabled,
   onExportCsv,
+  onOpenImport,
   searchInputRef: externalSearchInputRef,
   disableBuiltInSearchShortcut = false,
   onOpenShortcuts,
@@ -385,6 +387,28 @@ export function ProjectWorkToolbar({
               ?
             </TooltipTrigger>
             <TooltipContent>{t('workToolbar.shortcutsAria')}</TooltipContent>
+          </Tooltip>
+        )}
+
+        {canEdit && onOpenImport && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onOpenImport}
+                  aria-label={t('import.toolbarButton')}
+                  data-testid="project-import-tasks-button"
+                  className="min-h-11 gap-1.5 px-2.5 text-xs md:min-h-7"
+                />
+              }
+            >
+              <ProjectIcon name="upload" className="size-3.5" aria-hidden="true" />
+              <span className="hidden xl:inline">{t('import.toolbarButton')}</span>
+            </TooltipTrigger>
+            <TooltipContent>{t('import.toolbarButton')}</TooltipContent>
           </Tooltip>
         )}
 

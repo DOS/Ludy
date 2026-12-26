@@ -20,9 +20,11 @@ export { AI_DRAFT_IMAGES_MAX, AI_IMAGE_MAX_BYTES } from './contract-social.ts';
 export type ContractRouter = {
   financeDocumentRequests: typeof financeContractParts.documentRequests;
   financeBalanceConfirmations: typeof financeContractParts.balanceConfirmations;
+  financePeriodReview: typeof financeContractParts.periodReview;
   me: typeof coreContractParts.me;
   today: typeof coreContractParts.today;
   overview: typeof coreContractParts.overview;
+  navPrefs: typeof coreContractParts.navPrefs;
   org: typeof coreContractParts.org;
   legalEntities: typeof coreContractParts.legalEntities;
   calendar: typeof coreContractParts.calendar;
@@ -33,6 +35,7 @@ export type ContractRouter = {
   mcp: typeof coreContractParts.mcp;
   extension: typeof coreContractParts.extension;
   channels: typeof coreContractParts.channels;
+  externalMcp: typeof coreContractParts.externalMcp;
   crm: typeof crmContract;
   hr: typeof hrContract;
   notes: typeof notesContract;
@@ -60,6 +63,7 @@ export type ContractRouter = {
   household: typeof financeContractParts.household;
   supplierBank: typeof financeContractParts.supplierBank;
   supplierPayment: typeof financeContractParts.supplierPayment;
+  disbursement: typeof financeContractParts.disbursement;
   paymentCollection: typeof financeContractParts.paymentCollection;
   paymentReminders: typeof financeContractParts.paymentReminders;
   einvoice: typeof financeContractParts.einvoice;
@@ -118,6 +122,7 @@ export type ContractRouter = {
   bankAccountNumbers: typeof financeContractParts.bankAccountNumbers;
   exportTemplates: typeof financeContractParts.exportTemplates;
   integrationProbes: typeof financeContractParts.integrationProbes;
+  financePartnerConnect: typeof financeContractParts.financePartnerConnect;
   ads: typeof adsContract;
   email: typeof emailContract;
   chart: typeof inboxContractParts.chart;
@@ -134,6 +139,7 @@ export const contract: ContractRouter = {
   me: coreContractParts.me,
   today: coreContractParts.today,
   overview: coreContractParts.overview,
+  navPrefs: coreContractParts.navPrefs,
   org: coreContractParts.org,
   legalEntities: coreContractParts.legalEntities,
   calendar: coreContractParts.calendar,
@@ -144,6 +150,7 @@ export const contract: ContractRouter = {
   mcp: coreContractParts.mcp,
   extension: coreContractParts.extension,
   channels: coreContractParts.channels,
+  externalMcp: coreContractParts.externalMcp,
   crm: crmContract,
   hr: hrContract,
   notes: notesContract,
@@ -160,6 +167,7 @@ export const contract: ContractRouter = {
   search: inboxContractParts.search,
   financeDocumentRequests: financeContractParts.documentRequests,
   financeBalanceConfirmations: financeContractParts.balanceConfirmations,
+  financePeriodReview: financeContractParts.periodReview,
   adInvoicePosting: financeContractParts.adInvoicePosting,
   journalVoucher: financeContractParts.journalVoucher,
   journal: financeContractParts.journal,
@@ -173,6 +181,7 @@ export const contract: ContractRouter = {
   household: financeContractParts.household,
   supplierBank: financeContractParts.supplierBank,
   supplierPayment: financeContractParts.supplierPayment,
+  disbursement: financeContractParts.disbursement,
   paymentCollection: financeContractParts.paymentCollection,
   paymentReminders: financeContractParts.paymentReminders,
   einvoice: financeContractParts.einvoice,
@@ -231,6 +240,7 @@ export const contract: ContractRouter = {
   bankAccountNumbers: financeContractParts.bankAccountNumbers,
   exportTemplates: financeContractParts.exportTemplates,
   integrationProbes: financeContractParts.integrationProbes,
+  financePartnerConnect: financeContractParts.financePartnerConnect,
   ads: adsContract,
   email: emailContract,
   chart: inboxContractParts.chart,

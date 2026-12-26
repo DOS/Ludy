@@ -424,6 +424,9 @@ export async function loadRetainerMonthEndConsole(
     const ownerIds = Array.from(
       new Set(projects.map((p) => p.owner_user_id).filter((id): id is string => id !== null)),
     );
+    const projectEndDates = projects.map((p) =>
+      p.retainer_cadence === 'quarterly' ? quarterlyWindow.endOn : monthlyWindow.endOn,
+    );
 
     // Queries 3, 4, 5, 6 in parallel (total <= 6 SQL queries across the entire handler).
     const [{ rows: timeRows }, { rows: costRows }, { rows: sopReadinessRows }, ownerProfiles] =
@@ -490,18 +493,41 @@ export async function loadRetainerMonthEndConsole(
             COALESCE(
               pg_catalog.sum(
                 pg_catalog.round(
-                  GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost,
+                  GREATEST(0::numeric, pmi.quantity - COALESCE(ret.returned_qty, 0::numeric)) * pmi.unit_cost,
                   4
                 )
               ),
               0
             )::text AS amount
-          FROM ludy_projects.project_material_issue pmi
-          WHERE pmi.org_id = ${ctx.orgId}::uuid
-            AND pmi.project_id = ANY(${projectIds}::uuid[])
-            AND pmi.status <> 'voided'
-            AND pmi.issued_on >= ${minCurrentStartOn}::date
-            AND pmi.issued_on <= ${maxCurrentEndOn}::date
+          FROM ROWS FROM (
+            pg_catalog.unnest(${projectIds}::uuid[]),
+            pg_catalog.unnest(${projectEndDates}::date[])
+          ) AS pc(project_id, current_end_on)
+          JOIN ludy_projects.project_material_issue pmi
+            ON pmi.org_id = ${ctx.orgId}::uuid
+           AND pmi.project_id = pc.project_id
+          LEFT JOIN LATERAL (
+            SELECT COALESCE(pg_catalog.sum(pmr.quantity), 0)::numeric AS returned_qty
+            FROM ludy_projects.project_material_return pmr
+            WHERE pmr.org_id = pmi.org_id
+              AND pmr.project_id = pmi.project_id
+              AND pmr.issue_id = pmi.id
+              AND pmr.returned_on <= pc.current_end_on
+          ) ret ON true
+          WHERE pmi.issued_on >= ${minCurrentStartOn}::date
+            AND pmi.issued_on <= pc.current_end_on
+            AND (
+              pmi.status <> 'voided'
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_projects.project_material_return pmr_v
+                WHERE pmr_v.org_id = pmi.org_id
+                  AND pmr_v.project_id = pmi.project_id
+                  AND pmr_v.issue_id = pmi.id
+                  AND pmr_v.return_kind = 'void'
+                  AND pmr_v.returned_on > pc.current_end_on
+              )
+            )
           GROUP BY pmi.project_id, 3, pmi.currency`.execute(ctx.trx),
 
         // Query 5: Combined next-month SOP playbook & retainer template readiness (single UNION ALL).

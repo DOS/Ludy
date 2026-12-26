@@ -37,13 +37,16 @@ import { DealPropertyRail, safeMailtoHref } from '../components/deal-property-ra
 import { DealQuotes } from '../components/deal-quotes.tsx';
 import { DyActionBundleSection } from '../components/dy-action-bundle-card.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
+import { MeetingMemoryTimelineCard } from '../components/meeting-memory-timeline-card.tsx';
 import { PreMeetingBriefSection } from '../components/pre-meeting-brief-card.tsx';
+import { RetainerCard } from '../components/retainer-drawer.tsx';
 import { Empty, ErrorText, LoadError, MoneyText, ScreenTitle } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { isDealOverdue } from '../lib/deal-board.ts';
 import { stageVisualStyleById } from '../lib/deal-stage-style.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
+import { normalizePipelines, stagesForPipeline } from '../lib/pipelines.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 export type DealDetailTab = 'overview' | 'activity' | 'quotes' | 'meetings';
@@ -153,10 +156,13 @@ export function DealDetailPage() {
     enabled: validDealId,
   });
   const stagesQuery = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: {} }));
+  const pipelinesQuery = useQuery(orpc.crm.pipeline.list.queryOptions({ input: { includeArchived: true } }));
 
   const deal = dealQuery.data ?? null;
-  const stages: readonly PipelineStage[] = stagesQuery.data ?? [];
-  const currentStage = deal ? stages.find((s) => s.id === deal.stageId) : undefined;
+  const allStages: readonly PipelineStage[] = stagesQuery.data ?? [];
+  const pipelines = normalizePipelines(pipelinesQuery.data);
+  const stages: readonly PipelineStage[] = deal ? stagesForPipeline(allStages, deal.pipelineId) : allStages;
+  const currentStage = deal ? (allStages.find((s) => s.id === deal.stageId) ?? stages.find((s) => s.id === deal.stageId)) : undefined;
   const stageStyle = deal ? stageVisualStyleById(stages, deal.stageId) : null;
   const hasMeetings = meetingsInstalled();
 
@@ -536,6 +542,8 @@ export function DealDetailPage() {
           slug={slug ?? ''}
           deal={deal}
           stages={stages}
+          allStages={allStages}
+          pipelines={pipelines}
           members={members}
           canEdit={canEdit}
           partyContact={partyContact}
@@ -544,6 +552,17 @@ export function DealDetailPage() {
 
         <div className="min-w-0 flex-1 space-y-4" data-testid="deal-detail-main">
           <div className="space-y-3 empty:hidden" data-testid="deal-detail-ai-summary">
+            <RetainerCard
+              slug={slug ?? ''}
+              dealId={deal.id}
+              dealTitle={deal.title}
+              dealAmount={deal.amount}
+              dealCurrency={deal.currency}
+              stageKind={deal.stageKind}
+              canEdit={canEdit}
+              pipelines={pipelines}
+              allStages={allStages}
+            />
             <PreMeetingBriefSection slug={slug} dealId={deal.id} canEdit={canEdit} />
             <DyActionBundleSection dealId={deal.id} canEdit={canEdit} />
           </div>
@@ -565,6 +584,16 @@ export function DealDetailPage() {
             </TabsList>
 
             <TabsContent value="overview" className="space-y-4 pt-4">
+              <MeetingMemoryTimelineCard
+                key={`deal-memory-${deal.id}`}
+                slug={slug ?? ''}
+                orgId={org.data?.orgId}
+                orgRole={org.data?.role}
+                orgMembers={org.data?.members}
+                kind="deal"
+                targetId={deal.id}
+              />
+
               <Card className="p-4">
                 <h2 className="mb-3 text-sm font-semibold text-foreground">{t('detail.recentActivityTitle')}</h2>
                 <DealActivityTimeline

@@ -32,6 +32,8 @@ describe('serial database test files', () => {
     expect(serialReasons('server.listen(8787)')).toContain('fixed port');
     expect(serialReasons('const t = performance.now();')).toContain('wall-clock limit');
     expect(serialReasons('expect(elapsed).toBeLessThan(5000);')).toContain('wall-clock limit');
+    expect(serialReasons('SELECT pg_snapshot_xmin(pg_current_snapshot())')).toContain('cluster snapshot xmin');
+    expect(serialReasons("await fetch(`${base}/partner/v1/sync/delta?limit=50`)")).toContain('cluster snapshot xmin');
     expect(serialReasons('await applyRolePasswords(client, [[\'ludy_app\', \'test-app-pw\']]);')).toContain('role password without the cluster lock');
   });
 
@@ -71,6 +73,8 @@ describe('serial database test files', () => {
     expect(serialReasonsOf('apps/kernel/test/load-test.db.test.ts').some((r) => r.includes('apps/kernel/load/load-test.ts'))).toBe(true);
     // Time limits (security review): the p95 search check and the scan limits.
     for (const f of ['apps/kernel/test/finance-search.db.test.ts', 'apps/kernel/test/text-detect.db.test.ts', 'apps/kernel/test/finance-today.db.test.ts']) expect(serial).toContain(f);
+    // Cluster-wide pg_snapshot_xmin visibility (/partner/v1/sync/delta, #11760).
+    expect(serial).toContain('apps/kernel/test/partner-api-v1.db.test.ts');
     expect(serial.length).toBeLessThan(all.length / 2);
   });
 

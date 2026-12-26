@@ -101,7 +101,9 @@ test('solo owner creates a project, adds 5 tasks, drags one to Done, works keybo
     const doneCol = page.locator('[data-testid="project-column"][data-status="done"]');
     const card1 = todoCol.locator('[data-testid="project-task-card"]', { hasText: 'Việc dự án 1' });
 
-    await card1.dragTo(doneCol);
+    // Drop near the top of the column, which is in view: a column taller than the window would be scrolled to its middle
+    // after the press, and Chromium then drags the card that slid under the pointer (#11989).
+    await card1.dragTo(doneCol, { targetPosition: { x: 120, y: 60 } });
     await expect(doneCol.locator('[data-testid="project-task-card"]', { hasText: 'Việc dự án 1' })).toBeVisible();
     await expect(todoCol.locator('[data-testid="project-task-card"]')).toHaveCount(4);
 

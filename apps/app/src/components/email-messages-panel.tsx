@@ -15,6 +15,7 @@ import { useDebounced } from '../lib/use-debounced.ts';
 
 const STATUS_BADGE_VARIANT: Record<EmailMessageStatus, 'outline' | 'secondary' | 'destructive'> = {
   queued: 'outline',
+  scheduled: 'outline',
   sending: 'outline',
   sent: 'secondary',
   delivered: 'secondary',
@@ -23,6 +24,7 @@ const STATUS_BADGE_VARIANT: Record<EmailMessageStatus, 'outline' | 'secondary' |
   suppressed: 'outline',
   failed: 'destructive',
   ambiguous: 'outline',
+  cancelled: 'outline',
 };
 
 export function EmailMessagesPanel() {
@@ -128,7 +130,20 @@ export function EmailMessagesPanel() {
               {messages.data.messages.map((msg) => (
                 <TableRow key={msg.id} data-testid="email-message-row">
                   <TableCell className="text-foreground">{msg.toAddress ?? t('purgedRecipient')}</TableCell>
-                  <TableCell className="text-muted-foreground">{msg.templateKey}</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    <div className="space-y-1">
+                      <span>{msg.templateKey}</span>
+                      {msg.tags.length > 0 && (
+                        <div className="flex flex-wrap gap-1" data-testid="email-message-tags">
+                          {msg.tags.map((tag) => (
+                            <Badge key={tag.name} variant="outline" className="font-mono text-xs">
+                              {`${tag.name}:${tag.value}`}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </TableCell>
                   <TableCell className="text-muted-foreground">{t(`streams.${msg.stream}`)}</TableCell>
                   <TableCell>
                     <Badge variant={STATUS_BADGE_VARIANT[msg.status]}>{t(`statuses.${msg.status}`)}</Badge>
@@ -136,7 +151,9 @@ export function EmailMessagesPanel() {
                   <TableCell className="text-muted-foreground">
                     {msg.lastEvent ? t(`events.${msg.lastEvent.kind}`) : '-'}
                   </TableCell>
-                  <TableCell className="text-muted-foreground">{dateTime(msg.sentAt ?? msg.createdAt)}</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {dateTime(msg.sentAt ?? msg.scheduledAt ?? msg.createdAt)}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>

@@ -183,6 +183,9 @@ const PROJECT_TODAY_ALERT_KEY_MAP: Record<string, MessageKey> = {
   'projects.changeOrdersPendingClient': 'teamwork.alerts.today.changeOrdersPendingClient',
   'projects.esignUnsignedOverdue': 'teamwork.alerts.today.esignUnsignedOverdue',
   'projects.portalCsatRecoveryNeeded': 'teamwork.alerts.today.portalCsatRecoveryNeeded',
+  'projects.retentionReleaseDueSoon': 'teamwork.alerts.today.retentionReleaseDueSoon',
+  'projects.warrantyExpiringSoon': 'teamwork.alerts.today.warrantyExpiringSoon',
+  'projects.warrantyDefectSlaBreach': 'teamwork.alerts.today.warrantyDefectSlaBreach',
   'projects.triageReadyToNotify': 'teamwork.alerts.today.triageReadyToNotify',
   'projects.more': 'teamwork.alerts.today.more',
 };

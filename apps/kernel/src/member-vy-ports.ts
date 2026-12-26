@@ -59,7 +59,7 @@ import {
   KICKOFF_FROM_NOTE_LIMITS, parseNoteToProjectKickoffDeterministic, proposeKickoffFromNote, sanitizeKickoffDraftForFallback,
   TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, buildDeterministicDailyReview, buildDeterministicWeeklyFocusPlan, deterministicKnowledgeQaAnswer, deterministicNoteSelectionTransform, noKnowledge,
   organizeUnfiledNotes, planTodosForToday, planWeeklyFocusWithVy, privateText, proposeTasksFromNote, proposeTasksFromSource,
-  revealPrivateText, reviewDayWithVy, runNoteKnowledgeQa, runNoteSelectionTransform, runNoteSopStandardize, standardizeNoteToSopDeterministic, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
+  revealPrivateText, reviewDayWithVy, runNoteKnowledgeQa, runNoteSelectionTransform, runNoteSopStandardize, standardizeNoteToSopDeterministic, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote, markPreviousNotes,
   translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash,
   type BoundPorts, type CheckedAnswer, type CheckedWeeklyFocusPlan, type DailyReviewAiInput, type DailyReviewCompletedInput, type DailyReviewUnfinishedInput,
   type DailyReviewUpcomingInput, type MemberRef, type MemoryEntry, type MemoryPort,
@@ -2431,9 +2431,9 @@ export async function runLiveNotes(deps: MeetingSummaryDeps, orgId: string, acto
       const previous = input.previous;
       const earlier = previous ? [previous.summary, ...previous.decisions, ...previous.items].filter((t) => t.trim() !== '').join(' ') : '';
       const reach = input.lines.reduce((n, l) => Math.max(n, l.endSeconds), 0);
-      // The previous notes are the first "line" the model may quote and the checks may match a figure against; the new lines follow.
+      // The previous notes are the first "line" the model may quote and the checks may match a figure against; the new lines follow. They are our own earlier output: marked, so the restatement check (#12013) never reads them as a transcript line (by the mark, not the label).
       const segments = [
-        ...(earlier === '' ? [] : [{ startSeconds: 0, endSeconds: reach, speakerLabel: 'Ghi chú trước', text: earlier }]),
+        ...(earlier === '' ? [] : [markPreviousNotes({ startSeconds: 0, endSeconds: reach, speakerLabel: 'Ghi chú trước', text: earlier })]),
         ...input.lines.map((l) => ({ startSeconds: l.startSeconds, endSeconds: l.endSeconds, speakerLabel: 'Người nói', text: l.text })),
       ];
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
@@ -2730,7 +2730,7 @@ async function runGroundedAsk<TLine>(
   }
 }
 
-export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string, target?: AskTarget, window?: AskWindow): Promise<AskAnswer> {
+export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: UserActor, question: string, meetingId?: string, target?: AskTarget, window?: AskWindow, live?: true): Promise<AskAnswer> {
   // Whether older meetings may have been left out of the window (#9189 a customer's meetings over the cap, #9236 the search's reach used up): the lines read says so, and the answer carries it as a note for the member, whatever the state.
   const note = { meetingsCut: false };
   const answer = await runGroundedAsk(
@@ -2739,7 +2739,11 @@ export async function runMeetingAsk(deps: MeetingAskDeps, orgId: string, actor: 
     actor,
     'meetings-ask',
     async () => {
-      const read = await deps.runtime.query<AskLines>('meetings.ask.lines', { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}), ...(window && !meetingId ? { window } : {}) }, { actor, orgId });
+      const read = await deps.runtime.query<AskLines>(
+        'meetings.ask.lines',
+        { question, ...(meetingId ? { meetingId } : {}), ...(target ? { target } : {}), ...(window && !meetingId ? { window } : {}), ...(live ? { live } : {}) },
+        { actor, orgId },
+      );
       note.meetingsCut = read.cut === true;
       return read.lines;
     },

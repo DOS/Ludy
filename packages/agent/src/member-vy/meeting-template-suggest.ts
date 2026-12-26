@@ -9,11 +9,12 @@ import { nameGuard } from '../added-names.ts';
 import { hasAutonomousActionDirective, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasUngroundedMoneyOrScaleWords } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
 import { foldTitleText } from './meeting-chapters.ts';
-import { dayWordsGrounded, everyLineReadsLikeInstruction, numberWordsGrounded } from './meeting-grounding.ts';
+import { anyLineReadsLikeInstruction, dayWordsGrounded, numberWordsGrounded } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 // Equal to SUGGESTABLE_TEMPLATES of the contract (this package cannot import it).
 export const TEMPLATE_SUGGEST_TEMPLATES = ['briefing', 'customer', 'supplier', 'one_on_one'] as const;
@@ -106,11 +107,11 @@ export function checkTemplateSuggestion(raw: string, segments: readonly SummaryS
     hasPromptMarkupLeak(String(root.reason)) ||
     hasPromptMarkupLeak(text) ||
     hasAutonomousActionDirective(text) ||
-    // The cited lines all read like an instruction to the model (#9323): the reason would repeat an injected line.
-    everyLineReadsLikeInstruction(citedLines) ||
+    // A cited line reads like an instruction to the model (#9323): the reason would repeat an injected line, whatever ordinary line stands beside it at the same second. One reason, one pass.
+    anyLineReadsLikeInstruction(citedLines) ||
     (!citedHasScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
     text.includes('@') ||
-    /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
+    /\p{Nd}{8}/u.test(safeNormalize(text, 'NFKC')) ||
     numbersIn(text).some((n) => !figures.has(n)) ||
     // A person nobody named in the cited line, a number in words it writes another way, a weekday or relative day it does not say (the same checks as the other Vy cards, #7377, #7378).
     nameGuard([citedText], { prose: true, foldMarks: true })(text) ||

@@ -5,6 +5,7 @@ import { sql } from 'kysely';
 import type { MemberRole, ProposalStatus } from '@ludy/db';
 import {
   tableWrite,
+  zMessengerAppCard,
   zMessengerMessageDeleteInput,
   zMessengerMessageEditInput,
   zMessengerMessageGetInput,
@@ -15,6 +16,7 @@ import {
   zMessengerReadMarkInput,
   zMessengerVyReplyRecordInput,
   zMessengerVyReplyStatusInput,
+  type MessengerAppCard,
   type MessengerApprovalCardView,
   type MessengerMessageListResult,
   type MessengerMessageSenderKind,
@@ -29,6 +31,7 @@ import {
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { messengerManifest } from './manifest.ts';
 import { detectVyMention } from './vy-mention.ts';
+import { enqueueMessengerOutgoingWebhookEvent } from './webhooks.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const PARTICIPANTS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -40,6 +43,8 @@ interface MessageRow {
   parent_message_id: string | null;
   sender_kind: MessengerMessageSenderKind;
   author_user_id: string | null;
+  app_name: string | null;
+  app_card: unknown;
   body: string;
   mentions: unknown;
   mentions_vy: boolean;
@@ -59,6 +64,8 @@ const MESSAGE_COLUMNS = [
   'parent_message_id',
   'sender_kind',
   'author_user_id',
+  'app_name',
+  'app_card',
   'body',
   'mentions',
   'mentions_vy',
@@ -77,6 +84,12 @@ function parseMentions(raw: unknown): string[] {
   return raw.filter((v): v is string => typeof v === 'string');
 }
 
+function parseAppCard(raw: unknown): MessengerAppCard | null {
+  if (raw === null || raw === undefined) return null;
+  const parsed = zMessengerAppCard.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
 function toMessageView(
   row: MessageRow,
   reactions: MessengerReactionSummary[],
@@ -88,6 +101,8 @@ function toMessageView(
     parentMessageId: row.parent_message_id,
     senderKind: row.sender_kind,
     authorUserId: row.author_user_id,
+    appName: row.app_name ?? null,
+    appCard: row.deleted_at ? null : parseAppCard(row.app_card),
     body: row.body,
     mentions: parseMentions(row.mentions),
     mentionsVy: row.mentions_vy,
@@ -360,6 +375,16 @@ export const messengerMessageSend = defineCommand({
       'role',
       'added_by',
     ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'outgoing_webhook_delivery', [
+      'org_id',
+      'id',
+      'webhook_id',
+      'channel_id',
+      'message_id',
+      'event_type',
+      'status',
+      'payload_json',
+    ]),
     tableWrite(messengerManifest.tables, 'ludy_messenger', 'message', [
       'channel_id',
       'parent_message_id',
@@ -509,6 +534,17 @@ export const messengerMessageSend = defineCommand({
         vyStatus = 'not_allowed';
         vyNote = 'Vy access is not enabled for this member';
       }
+    }
+
+    if (channel.kind !== 'dm') {
+      await enqueueMessengerOutgoingWebhookEvent(ctx, {
+        eventType: 'message.created',
+        channelId: channel.id,
+        messageId: row.id,
+        senderKind: 'user',
+        hasCard: false,
+        occurredAt: row.created_at,
+      });
     }
 
     ctx.audit({
@@ -706,6 +742,7 @@ export const messengerMessageDelete = defineCommand({
   writes: [
     tableWrite(messengerManifest.tables, 'ludy_messenger', 'message', [
       'body',
+      'app_card',
       'deleted_at',
       'updated_at',
     ]),
@@ -748,6 +785,7 @@ export const messengerMessageDelete = defineCommand({
       .updateTable('ludy_messenger.message')
       .set({
         body: '',
+        app_card: null,
         deleted_at: now,
         updated_at: now,
       })

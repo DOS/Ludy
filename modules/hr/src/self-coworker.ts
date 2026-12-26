@@ -18,7 +18,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { userOf } from './employees.ts';
-import { loadHolidayOverrides } from './holidays.ts';
+import { loadHolidayOverrides, orgIncludeVietnamHolidays } from './holidays.ts';
 import { STAFF_ROLES, resolveSelfEmployee, selfNotLinked } from './leave-requests.ts';
 import { loadEmployeeYtdOvertimeTotals, readOvertimeSettings } from './overtime.ts';
 
@@ -28,6 +28,7 @@ export interface HrSelfAiStatusContext {
   annualCapHours?: HrOvertimeAnnualCapHours;
   ytdOvertimeHours?: string;
   holidayOverrides?: OrgHolidayOverrideEntry[];
+  includeVietnamHolidays?: boolean;
 }
 
 export interface HrSelfPolicyNoteCandidate {
@@ -101,10 +102,11 @@ export const selfRequestDraftContext = defineQuery({
   access: STAFF_ROLES,
   handler: async (ctx): Promise<HrSelfAiStatusContext> => {
     await assertSelfPortalCallerAccess(ctx);
-    const [meta, settings, callerEmp] = await Promise.all([
+    const [meta, settings, callerEmp, includeVietnamHolidays] = await Promise.all([
       readHrSelfAiMeta(ctx, false),
       readOvertimeSettings(ctx.trx, ctx.orgId),
       resolveSelfEmployee(ctx.trx, ctx.orgId, userOf(ctx.actor)),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
     if (!callerEmp) {
       return {
@@ -112,6 +114,7 @@ export const selfRequestDraftContext = defineQuery({
         annualCapHours: settings.annualCapHours,
         ytdOvertimeHours: '0',
         holidayOverrides: [],
+        includeVietnamHolidays,
       };
     }
     const yearNum = Number(vietnamToday(new Date()).slice(0, 4));
@@ -124,6 +127,7 @@ export const selfRequestDraftContext = defineQuery({
       annualCapHours: settings.annualCapHours,
       ytdOvertimeHours: ytdTotals.activeHours.toDecimalPlaces(2).toString(),
       holidayOverrides,
+      includeVietnamHolidays,
     };
   },
 });

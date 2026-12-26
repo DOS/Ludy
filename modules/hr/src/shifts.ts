@@ -59,7 +59,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import type { OrgHolidayOverrideEntry } from '@ludy/kernel-contract';
 import { MANAGERS, resolveEntity, resolveWorkLocation, userOf } from './employees.ts';
-import { loadHolidayOverrides } from './holidays.ts';
+import { loadHolidayOverrides, orgIncludeVietnamHolidays } from './holidays.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import {
@@ -757,12 +757,14 @@ export function analyzeWeeklyShiftCoverage(args: {
   assignmentsInExtendedWindow: readonly CoverageAnalysisAssignment[];
   unavailabilities: readonly CoverageAnalysisUnavailability[];
   holidayOverrides?: readonly OrgHolidayOverrideEntry[];
+  includeVietnamDefaults?: boolean;
 }): {
   conflicts: HrShiftCoverageConflict[];
   gaps: HrShiftCoverageGap[];
   eligibleCandidates: HrShiftCoverageCandidate[];
 } {
   const { weekStart, weekEnd, employees, assignmentsInExtendedWindow, unavailabilities, holidayOverrides } = args;
+  const includeVietnamDefaults = args.includeVietnamDefaults ?? true;
   const byEmpExtended = new Map<string, CoverageAnalysisAssignment[]>();
   const weeklyCountByEmp = new Map<string, number>();
 
@@ -827,7 +829,7 @@ export function analyzeWeeklyShiftCoverage(args: {
       });
     }
 
-    if (isEffectiveHoliday(a.workDate, holidayOverrides)) {
+    if (isEffectiveHoliday(a.workDate, holidayOverrides, includeVietnamDefaults)) {
       const ov = holidayOverrides?.find((o) => o.overrideDate === a.workDate && o.kind === 'holiday');
       conflicts.push({
         assignmentId: a.id,
@@ -2204,7 +2206,7 @@ export const shiftCoverageRead = defineQuery({
     const extStart = addDaysLocalDate(weekStart, -1);
     const extEnd = addDaysLocalDate(weekEnd, 1);
 
-    const [visibleEmps, assignRows, unavailRows, holidayOverrides] = await Promise.all([
+    const [visibleEmps, assignRows, unavailRows, holidayOverrides, includeVietnamDefaults] = await Promise.all([
       loadVisibleEmployees(ctx.trx, ctx.orgId, legalEntityId),
       (() => {
         let q = ctx.trx
@@ -2223,6 +2225,7 @@ export const shiftCoverageRead = defineQuery({
       })(),
       loadUnavailableSpans(ctx.trx, ctx.orgId, legalEntityId, weekStart, weekEnd),
       loadHolidayOverrides(ctx.trx, ctx.orgId, legalEntityId, weekStart, weekEnd),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
 
     const deptNames = await loadShiftDeptNames(ctx.trx, ctx.orgId, [
@@ -2274,6 +2277,7 @@ export const shiftCoverageRead = defineQuery({
           endOn: isoDateOnly(u.end_on),
         })),
       holidayOverrides,
+      includeVietnamDefaults,
     });
 
     return {

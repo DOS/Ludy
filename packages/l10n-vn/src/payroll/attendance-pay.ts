@@ -23,6 +23,7 @@ export interface AttendanceBonusPolicyRule {
   maxUnpaidLeaveDays: Money | number;
   minWorkedDays: Money | number | null;
   allowMissingCheckout: boolean;
+  minorUnits?: number;
 }
 
 export interface AttendanceBonusMetrics {
@@ -63,6 +64,7 @@ export interface PerWorkedDayAllowanceInput {
   /** Payroll month (`YYYY-MM`) used to resolve the statutory monthly PIT-exempt cap. */
   month: string;
   rules?: readonly PayrollRule[];
+  minorUnits?: number;
 }
 
 export interface PerWorkedDayAllowanceResult {
@@ -119,10 +121,13 @@ export function evaluateAttendanceBonusPolicy(
   policy: AttendanceBonusPolicyRule,
   metrics: AttendanceBonusMetrics,
 ): AttendanceBonusEvaluation {
-  const bonus = positiveDecimal('bonusAmount', policy.bonusAmount).toDecimalPlaces(0);
+  const minorUnits = policy.minorUnits ?? 0;
+  const bonus = positiveDecimal('bonusAmount', policy.bonusAmount).toDecimalPlaces(minorUnits);
   if (!bonus.greaterThan(0)) {
-    throw new PayrollRefusedError('invalid_input', 'invalid payroll input: bonusAmount must round to at least 1 VND');
+    throw new PayrollRefusedError('invalid_input', 'invalid payroll input: bonusAmount must round to a positive amount');
   }
+  const fmtBonus = (v: Decimal): Money =>
+    minorUnits > 0 ? (v.isZero() ? '0' : v.toFixed(minorUnits)) : toMoney(v);
   const maxLate = nonNegInt('maxLateCount', policy.maxLateCount);
   const maxEarly = nonNegInt('maxEarlyLeaveCount', policy.maxEarlyLeaveCount);
   const maxUnpaid = nonNegDecimal('maxUnpaidLeaveDays', policy.maxUnpaidLeaveDays);
@@ -168,8 +173,8 @@ export function evaluateAttendanceBonusPolicy(
 
   return {
     qualified,
-    awardedAmount: qualified ? toMoney(bonus) : '0',
-    forfeitedAmount: qualified ? '0' : toMoney(bonus),
+    awardedAmount: qualified ? fmtBonus(bonus) : '0',
+    forfeitedAmount: qualified ? '0' : fmtBonus(bonus),
     failedReasons,
     nearMiss,
     nearMissReason,
@@ -216,8 +221,11 @@ export function calculatePerWorkedDayAllowance(input: PerWorkedDayAllowanceInput
   const capped = capDays !== null && workedDays.greaterThan(capDays);
   const effectiveDays = capped && capDays !== null ? capDays : workedDays;
 
-  const amount = dailyRate.times(effectiveDays).toDecimalPlaces(0);
-  const rawExempt = dailyExempt.times(effectiveDays).toDecimalPlaces(0);
+  const minorUnits = input.minorUnits ?? 0;
+  const fmtAmt = (v: Decimal): Money =>
+    minorUnits > 0 ? (v.isZero() ? '0' : v.toFixed(minorUnits)) : toMoney(v);
+  const amount = dailyRate.times(effectiveDays).toDecimalPlaces(minorUnits);
+  const rawExempt = dailyExempt.times(effectiveDays).toDecimalPlaces(minorUnits);
   const requestedExempt = rawExempt.greaterThan(amount) ? amount : rawExempt;
 
   const { cap, ruleId } = resolveRecurringAllowanceCap(input.code, input.month, input.rules ?? PAYROLL_RULES);
@@ -233,10 +241,10 @@ export function calculatePerWorkedDayAllowance(input: PerWorkedDayAllowanceInput
     prorateCapDays: capDays === null ? null : toDayString(capDays),
     effectiveDays: toDayString(effectiveDays),
     capped,
-    dailyRate: toMoney(dailyRate),
-    amount: toMoney(amount),
-    taxExemptAmount: toMoney(taxExemptAmount),
-    taxableAmount: toMoney(taxableAmount),
+    dailyRate: fmtAmt(dailyRate),
+    amount: fmtAmt(amount),
+    taxExemptAmount: fmtAmt(taxExemptAmount),
+    taxableAmount: fmtAmt(taxableAmount),
     capLimit: toMoney(capLimit),
     capExceeded,
     capRuleId: ruleId,

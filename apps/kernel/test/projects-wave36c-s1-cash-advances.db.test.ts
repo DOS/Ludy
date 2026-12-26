@@ -1234,6 +1234,387 @@ suite('Wave 36C Slice 1: Project Cash Advance (TK 141) Engine & Finance Bridge (
     );
     expect(linkedUsd.advance.financeAdvanceId).toBe(vndFinForUsd.id);
 
+    // 5b. Regression (#11659): multi-batch FX settlement cumulative rounding dust closes cleanly to 0,
+    //     while a real Finance remaining mismatch exceeding cumulative rounding dust is still rejected.
+    //     Scenario: 10 USD @ 25,450 VND (254,500 VND).
+    //     Batch 1 settles four 1.01 USD claims (25,704.5 -> 25,705 VND each = 102,820 VND; remaining 151,680 VND).
+    //     Final Batch 2 settles one 5.96 USD claim (151,682 VND; |diff| = 2 VND <= cumulative floor(5/2) = 2 VND).
+    const fxMultiAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId: usdProjectId,
+        purpose: 'Multi-batch FX rounding dust regression (#11659)',
+        recipientPartyId: env.staffPartyId,
+        recipientName: 'Nguyen Van Hung',
+        amount: '10.00',
+        advanceDate: today,
+      },
+    );
+    const fxMultiAdvProp = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_advance',
+      {
+        projectId: usdProjectId,
+        advanceId: fxMultiAdv.advance.id,
+        partyId: env.staffPartyId,
+        payoutAccount: '1121',
+        exchangeRate: '25450',
+      },
+    );
+    expect(fxMultiAdvProp.bookAmount).toBe('254500');
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: fxMultiAdvProp.proposalId,
+      revision: 1,
+    });
+    for (let i = 1; i <= 4; i += 1) {
+      await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+        projectId: usdProjectId,
+        advanceId: fxMultiAdv.advance.id,
+        title: `FX Batch 1 receipt #${i}`,
+        category: 'travel',
+        amount: '1.01',
+        incurredOn: today,
+      });
+    }
+    const fxBatch1 = zProjectCashAdvanceProposeFinanceSettlementResult.parse(
+      await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.propose_finance_settlement',
+        { projectId: usdProjectId, advanceId: fxMultiAdv.advance.id },
+      ),
+    );
+    expect(fxBatch1.bookAmount).toBe('102820');
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: fxBatch1.proposalId,
+      revision: 1,
+    });
+
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+      projectId: usdProjectId,
+      advanceId: fxMultiAdv.advance.id,
+      title: 'FX Batch 2 final receipt (5.96 USD)',
+      category: 'travel',
+      amount: '5.96',
+      incurredOn: today,
+    });
+    const fxBatch2 = zProjectCashAdvanceProposeFinanceSettlementResult.parse(
+      await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.propose_finance_settlement',
+        { projectId: usdProjectId, advanceId: fxMultiAdv.advance.id },
+      ),
+    );
+    expect(fxBatch2.bookAmount).toBe('151680');
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: fxBatch2.proposalId,
+      revision: 1,
+    });
+    const liveFxMulti = await queryFull<ProjectCashAdvanceLiveFinanceStatusResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.live_finance_status',
+      { projectId: usdProjectId, advanceIds: [fxMultiAdv.advance.id] },
+    );
+    expect(liveFxMulti.items[0]?.financeAdvanceStatus).toBe('settled');
+    expect(liveFxMulti.items[0]?.financeAdvanceRemainingAmount).toBe('0');
+
+    // Negative check 1: same 10 USD @ 25,450 VND advance with an extra 5 VND direct Finance settlement
+    // (finRemaining = 151,675 VND; external mismatch != expected rounding dust) MUST reject!
+    const fxMismatchAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId: usdProjectId,
+        purpose: 'Multi-batch FX real mismatch guard (#11659)',
+        recipientPartyId: env.staffPartyId,
+        recipientName: 'Nguyen Van Hung',
+        amount: '10.00',
+        advanceDate: today,
+      },
+    );
+    const fxMismatchProp = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_advance',
+      {
+        projectId: usdProjectId,
+        advanceId: fxMismatchAdv.advance.id,
+        partyId: env.staffPartyId,
+        payoutAccount: '1121',
+        exchangeRate: '25450',
+      },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: fxMismatchProp.proposalId,
+      revision: 1,
+    });
+    for (let i = 1; i <= 4; i += 1) {
+      await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+        projectId: usdProjectId,
+        advanceId: fxMismatchAdv.advance.id,
+        title: `FX Mismatch Batch 1 receipt #${i}`,
+        category: 'travel',
+        amount: '1.01',
+        incurredOn: today,
+      });
+    }
+    const fxMismatchB1 = await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_settlement',
+      { projectId: usdProjectId, advanceId: fxMismatchAdv.advance.id },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: fxMismatchB1.proposalId,
+      revision: 1,
+    });
+    // Record a direct 5 VND Finance claim outside Projects so remaining drops 151,680 -> 151,675 VND.
+    const directFinClaim = await execFull<{ id: string }>(
+      env.orgId,
+      env.owner.userId,
+      'finance.expense_claim.create',
+      {
+        partyId: env.staffPartyId,
+        kind: 'advance_settlement',
+        advanceId: fxMismatchProp.financeAdvanceId,
+        claimDate: today,
+        title: 'Direct Finance 5 VND settlement outside Projects',
+        deltaMode: 'keep_open',
+        payoutAccount: null,
+        lines: [
+          {
+            expenseDate: today,
+            description: 'External 5 VND expense',
+            expenseAccount: '6422',
+            amountNet: '5',
+            vatAmount: '0',
+            vatDeductible: false,
+            paymentMethod: 'cash',
+          },
+        ],
+      },
+    );
+    const directFinProp = await execFull<{ proposalId: string }>(
+      env.orgId,
+      env.projLead.userId,
+      'kernel.proposal.request',
+      {
+        command: 'finance.expense_claim.approve',
+        input: { claimId: directFinClaim.id, acknowledgeNonCashVatRisk: false },
+      },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: directFinProp.proposalId,
+      revision: 1,
+    });
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+      projectId: usdProjectId,
+      advanceId: fxMismatchAdv.advance.id,
+      title: 'FX Mismatch Batch 2 receipt (5.96 USD)',
+      category: 'travel',
+      amount: '5.96',
+      incurredOn: today,
+    });
+    await expectErrorCode(
+      execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.propose_finance_settlement', {
+        projectId: usdProjectId,
+        advanceId: fxMismatchAdv.advance.id,
+      }),
+      'PROJECT_CASH_ADVANCE_EXCEEDS_FINANCE_REMAINING',
+    );
+
+    // Negative check 2: exact-converting 10 USD @ 25,000 VND (four 1.00 USD + one 6.00 USD; 0 rounding error)
+    // MUST reject even a 2 VND external Finance settlement (never masking a real mismatch as rounding dust).
+    const fxExactAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId: usdProjectId,
+        purpose: 'Exact-converting FX 2 VND mismatch guard (#11659)',
+        recipientPartyId: env.staffPartyId,
+        recipientName: 'Nguyen Van Hung',
+        amount: '10.00',
+        advanceDate: today,
+      },
+    );
+    const fxExactProp = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_advance',
+      {
+        projectId: usdProjectId,
+        advanceId: fxExactAdv.advance.id,
+        partyId: env.staffPartyId,
+        payoutAccount: '1121',
+        exchangeRate: '25000',
+      },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: fxExactProp.proposalId,
+      revision: 1,
+    });
+    for (let i = 1; i <= 4; i += 1) {
+      await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+        projectId: usdProjectId,
+        advanceId: fxExactAdv.advance.id,
+        title: `Exact FX Batch 1 receipt #${i}`,
+        category: 'travel',
+        amount: '1.00',
+        incurredOn: today,
+      });
+    }
+    const fxExactB1 = await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_settlement',
+      { projectId: usdProjectId, advanceId: fxExactAdv.advance.id },
+    );
+    expect(fxExactB1.bookAmount).toBe('100000');
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: fxExactB1.proposalId,
+      revision: 1,
+    });
+    const exactExtClaim = await execFull<{ id: string }>(
+      env.orgId,
+      env.owner.userId,
+      'finance.expense_claim.create',
+      {
+        partyId: env.staffPartyId,
+        kind: 'advance_settlement',
+        advanceId: fxExactProp.financeAdvanceId,
+        claimDate: today,
+        title: 'External 2 VND Finance settlement on exact-converting advance',
+        deltaMode: 'keep_open',
+        payoutAccount: null,
+        lines: [
+          {
+            expenseDate: today,
+            description: 'External 2 VND expense',
+            expenseAccount: '6422',
+            amountNet: '2',
+            vatAmount: '0',
+            vatDeductible: false,
+            paymentMethod: 'cash',
+          },
+        ],
+      },
+    );
+    const exactExtProp = await execFull<{ proposalId: string }>(
+      env.orgId,
+      env.projLead.userId,
+      'kernel.proposal.request',
+      {
+        command: 'finance.expense_claim.approve',
+        input: { claimId: exactExtClaim.id, acknowledgeNonCashVatRisk: false },
+      },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: exactExtProp.proposalId,
+      revision: 1,
+    });
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+      projectId: usdProjectId,
+      advanceId: fxExactAdv.advance.id,
+      title: 'Exact FX Batch 2 receipt (6.00 USD)',
+      category: 'travel',
+      amount: '6.00',
+      incurredOn: today,
+    });
+    await expectErrorCode(
+      execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.propose_finance_settlement', {
+        projectId: usdProjectId,
+        advanceId: fxExactAdv.advance.id,
+      }),
+      'PROJECT_CASH_ADVANCE_EXCEEDS_FINANCE_REMAINING',
+    );
+
+    // Negative check 3: an un-unlinked rejected 1 VND prior receipt MUST NOT be silently swallowed as
+    // rounding dust by a later receipt (999,999 VND stays 999,999 VND with keep_open, leaving 1 VND open).
+    const rejDustAdv = await execFull<ProjectCashAdvanceMutateResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.create',
+      {
+        projectId,
+        purpose: 'Rejected 1 VND receipt must not be absorbed as dust (#11659)',
+        recipientPartyId: env.staffPartyId,
+        recipientName: 'Nguyen Van Hung',
+        amount: '1000000',
+        advanceDate: today,
+      },
+    );
+    const rejDustProp = await execFull<ProjectCashAdvanceProposeFinanceAdvanceResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_advance',
+      {
+        projectId,
+        advanceId: rejDustAdv.advance.id,
+        partyId: env.staffPartyId,
+        payoutAccount: '1111',
+      },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: rejDustProp.proposalId,
+      revision: 1,
+    });
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+      projectId,
+      advanceId: rejDustAdv.advance.id,
+      title: 'Rejected 1 VND receipt',
+      category: 'other',
+      amount: '1',
+      incurredOn: today,
+    });
+    const rejDustB1 = await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.propose_finance_settlement',
+      { projectId, advanceId: rejDustAdv.advance.id },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.reject', {
+      id: rejDustB1.proposalId,
+      revision: 1,
+      note: 'Reject 1 VND receipt',
+    });
+    await execFull(env.orgId, env.projLead.userId, 'projects.cash_advance.settle_expense', {
+      projectId,
+      advanceId: rejDustAdv.advance.id,
+      title: 'Second receipt 999,999 VND',
+      category: 'other',
+      amount: '999999',
+      incurredOn: today,
+    });
+    const rejDustB2 = zProjectCashAdvanceProposeFinanceSettlementResult.parse(
+      await execFull<ProjectCashAdvanceProposeFinanceSettlementResult>(
+        env.orgId,
+        env.projLead.userId,
+        'projects.cash_advance.propose_finance_settlement',
+        { projectId, advanceId: rejDustAdv.advance.id },
+      ),
+    );
+    // Must post exact 999,999 VND (NOT 1,000,000 VND) and keep Finance advance partially_settled with 1 VND open!
+    expect(rejDustB2.bookAmount).toBe('999999');
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: rejDustB2.proposalId,
+      revision: 1,
+    });
+    const liveRejDust = await queryFull<ProjectCashAdvanceLiveFinanceStatusResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.cash_advance.live_finance_status',
+      { projectId, advanceIds: [rejDustAdv.advance.id] },
+    );
+    expect(liveRejDust.items[0]?.financeAdvanceStatus).toBe('partially_settled');
+    expect(liveRejDust.items[0]?.financeAdvanceRemainingAmount).toBe('1');
+
     // 6. Netted cash return + overspend across all 3 regimes (return > overspend, return == overspend, return < overspend):
     const runNettedCase = async (label: string, retAmt: string, receiptAmt: string, expectDeltaVoucher: boolean) => {
       const a = await execFull<ProjectCashAdvanceMutateResult>(

@@ -17,7 +17,8 @@
     },
     "apps/app": {
       // apps/app/vite.config.ts swaps catalog-source.ts for catalog-source.browser.ts via a resolveId plugin (#8173).
-      "entry": ["src/i18n/catalog-source.browser.ts"]
+      // apps/app/tsconfig.json maps `use-intl` to src/i18n/use-intl-types.d.ts for typechecking (#11923).
+      "entry": ["src/i18n/catalog-source.browser.ts", "src/i18n/use-intl-types.d.ts"]
     },
     "apps/desktop": {
       // Electron runs src/main.ts and src/capture/preload.cjs (the build script prepares the app folder); the scripts run from package.json and CI.

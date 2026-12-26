@@ -52,6 +52,11 @@ export function ReviewChecklistCard({ channels, canEdit }: { channels: readonly 
   });
   const names = new Map(channels.map((c) => [c.id, `${providerName(c.provider)} · ${c.displayName}`]));
   const editing = draft ?? draftOf(saved);
+  // Wait for the initial checklist query to resolve with data before enabling edits or saves so an
+  // admin on a slow or failed initial load cannot start a draft from [] and overwrite existing saved
+  // items (#12433). Checking `list.data !== undefined` keeps editing and saving available if a later
+  // background refetch fails while the loaded list is already present.
+  const ready = list.data !== undefined;
   const problem = draftProblem(editing);
   const changed = draft !== null && !sameAsSaved(draft, saved);
   const change = (next: DraftItem[]) => {
@@ -87,7 +92,7 @@ export function ReviewChecklistCard({ channels, canEdit }: { channels: readonly 
           className="space-y-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (changed && problem === null && !save.isPending) save.mutate(editing);
+            if (ready && changed && problem === null && !save.isPending) save.mutate(editing);
           }}
         >
           {!list.isLoading && editing.length === 0 && <p className="text-xs text-subtle-foreground">{t('empty')}</p>}
@@ -135,10 +140,10 @@ export function ReviewChecklistCard({ channels, canEdit }: { channels: readonly 
           <p className="text-xs text-subtle-foreground tabular-nums">{t('count', { count: editing.length, max: SOCIAL_REVIEW_CHECKS_MAX })}</p>
           {problem !== null && problem !== 'empty' && <p className="text-xs text-warning">{t(`problem.${problem}`, { max: SOCIAL_REVIEW_CHECK_LABEL_MAX, items: SOCIAL_REVIEW_CHECKS_MAX })}</p>}
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" disabled={editing.length >= SOCIAL_REVIEW_CHECKS_MAX} onClick={() => change([...editing, { key: newKey(), connectionId: null, label: '' }])}>
+            <Button type="button" variant="outline" size="sm" disabled={!ready || editing.length >= SOCIAL_REVIEW_CHECKS_MAX} onClick={() => change([...editing, { key: newKey(), connectionId: null, label: '' }])}>
               {t('add')}
             </Button>
-            <Button type="submit" size="sm" disabled={!changed || problem !== null || save.isPending}>
+            <Button type="submit" size="sm" disabled={!ready || !changed || problem !== null || save.isPending}>
               {t('save')}
             </Button>
             {changed && (

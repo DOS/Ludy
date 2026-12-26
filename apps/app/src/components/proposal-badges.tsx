@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The badges on a proposal's row in the Inbox lists (DESIGN.md §4.4): its kind, what its checks found, who asked for it,
 // and, once a reversal voided its posting, that it is no longer in the books (#2054).
-import { useTranslations } from 'use-intl';
-import { ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND, JOURNAL_VOUCHER_KIND, type ConfidenceReasonCode, type ConfidenceTier } from '@ludy/kernel-contract';
+import { useLocale, useTranslations } from 'use-intl';
+import { ADVANCE_REFUND_KIND, ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND, JOURNAL_VOUCHER_KIND, type ConfidenceReasonCode, type ConfidenceTier } from '@ludy/kernel-contract';
+import { highValueThresholdForCurrency } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
+import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
+import { formatMoney } from '../lib/format.ts';
 import { REVERSAL_KIND } from '../lib/reversal.ts';
 import { isAdsProposalKind, isEngageKind, showMatched } from '../lib/review.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
@@ -45,20 +48,37 @@ export function ConfidenceTierBadge({
   );
 }
 
-export function ConfidenceReasonChips({ reasons }: { reasons?: readonly ConfidenceReasonCode[] | undefined }) {
+export function ConfidenceReasonChips({
+  reasons,
+  bookCurrency,
+}: {
+  reasons?: readonly ConfidenceReasonCode[] | undefined;
+  bookCurrency?: string | undefined;
+}) {
   const t = useTranslations('inbox');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const orgCurrency = useOrgCurrency();
   if (!reasons || reasons.length === 0) return null;
+  const resolvedCurrency = normalizeOrgCurrency(bookCurrency ?? orgCurrency);
   return (
     <>
-      {reasons.map((reason) => (
-        <Badge
-          key={reason}
-          variant="secondary"
-          data-testid={`confidence-reason-${reason}`}
-        >
-          {t(`confidence.reasons.${reason}`)}
-        </Badge>
-      ))}
+      {reasons.map((reason) => {
+        const label =
+          reason === 'high_value_amount' && resolvedCurrency !== 'VND'
+            ? t('confidence.highValueForCurrency', {
+                threshold: formatMoney(highValueThresholdForCurrency(resolvedCurrency), locale, resolvedCurrency),
+              })
+            : t(`confidence.reasons.${reason}`);
+        return (
+          <Badge
+            key={reason}
+            variant="secondary"
+            data-testid={`confidence-reason-${reason}`}
+          >
+            {label}
+          </Badge>
+        );
+      })}
     </>
   );
 }
@@ -98,6 +118,7 @@ export function ProposalBadges({ item, hideSignature = false }: { item: Proposal
       {item.kind === VOUCHER_KIND && <Badge variant="secondary">{t('voucherKind')}</Badge>}
       {item.kind === JOURNAL_VOUCHER_KIND && <Badge variant="secondary">{t('journalVoucherKind')}</Badge>}
       {item.kind === ADVANCE_REQUEST_KIND && <Badge variant="secondary">{t('advanceRequestKind')}</Badge>}
+      {item.kind === ADVANCE_REFUND_KIND && <Badge variant="secondary">{t('advanceRefundKind')}</Badge>}
       {item.kind === EXPENSE_CLAIM_KIND && <Badge variant="secondary">{t('expenseClaimKind')}</Badge>}
       {/* A request to open the way to spend on an ad platform (#2294) posts nothing and ran no check: its kind, no "matched". */}
       {isAdsProposalKind(item.kind) && <Badge variant="secondary">{t('adsKind')}</Badge>}
@@ -114,7 +135,7 @@ export function ProposalBadges({ item, hideSignature = false }: { item: Proposal
           ? <McpCoworkerProposedBadge coworker={item.requestedByMcp.coworker} />
           : <Badge variant="proposal">{t('mcpProposed', { client: item.requestedByMcp.client, host: item.requestedByMcp.host })}</Badge>
       )}
-      {showMatched(item, REVERSAL_KIND, VOUCHER_KIND, JOURNAL_VOUCHER_KIND, ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND) && <Badge variant="success">{t('matched')}</Badge>}
+      {showMatched(item, REVERSAL_KIND, VOUCHER_KIND, JOURNAL_VOUCHER_KIND, ADVANCE_REQUEST_KIND, ADVANCE_REFUND_KIND, EXPENSE_CLAIM_KIND) && <Badge variant="success">{t('matched')}</Badge>}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Public entrypoint of @ludy/mod-sign (#3323).
 import { signCounterpartyLineageQueries } from './counterparty-lineage.ts';
+import { signCounterpartyMstLookupQueries } from './counterparty-mst-lookup.ts';
 import { signQueries as baseSignQueries } from './queries.ts';
 import type { SignQueryList } from './shared.ts';
 import { signSignerProgressQueries } from './signer-progress.ts';
@@ -8,6 +9,7 @@ import { signSignerProgressQueries } from './signer-progress.ts';
 export const signQueries: SignQueryList = [
   ...baseSignQueries,
   ...signCounterpartyLineageQueries,
+  ...signCounterpartyMstLookupQueries,
   ...signSignerProgressQueries,
 ];
 
@@ -124,6 +126,12 @@ export {
   type CounterpartyLineageObligationInput,
   type CounterpartyLineageSignerInput,
 } from './counterparty-lineage.ts';
+export {
+  classifyVietnamTaxStatus,
+  normalizeSignCounterpartyMst,
+  signCounterpartyMstLookup,
+  signCounterpartyMstLookupQueries,
+} from './counterparty-mst-lookup.ts';
 export { signSignalQueries } from './signals.ts';
 export { signPartyBriefQueries } from './party-brief-summary.ts';
 export {
@@ -139,15 +147,21 @@ export {
   STARTER_CONTRACT_TEMPLATES,
   STARTER_TEMPLATE_CATALOG,
   addMonthsToIsoDate,
+  buildA4PageDimensions,
   buildDefaultFollowupClauses,
+  buildDefaultStarterIntakeSchema,
   buildDeterministicStarterVariables,
   buildFollowupContractFilename,
   buildFollowupContractTitle,
   buildStarterContractClauses,
   buildStarterContractFilename,
   buildStarterContractTitle,
+  buildStarterDraftVariablesFromConfig,
+  filterVisibleStarterIntakeValues,
   formatContractDecimalAmount,
+  isDynamicReflowStarterKind,
   neutralizeContractInputText,
+  parseStrictStarterDecimal,
   relationshipToFollowupTemplateKind,
   renderFollowupContractPdf,
   renderStarterContractPdf,
@@ -209,6 +223,7 @@ export {
   type VnSmeStarterRole,
 } from './starter-templates.ts';
 export {
+  buildGenericReusableRoleLabel,
   signTemplateCommands,
   signTemplateQueries,
   type SignTemplateInspectJobData,
@@ -349,17 +364,33 @@ export {
 export {
   detectKycDocumentKind,
   evaluateDeterministicKycAttachment,
+  extractContractKycExpectations,
   extractVietnamNationalIds,
   extractVietnamTaxCodes,
+  isConfidentialAiExcludedSourceKind,
   maskIdNumberLast4,
   normalizeFoldedVi,
   signKycCommands,
+  signKycProposeAi,
   signKycQueries,
+  signKycSource,
+  type ContractKycExpectations,
   type DeterministicKycEvalInput,
   type DeterministicKycEvalResult,
   type SignKycInspectJobData,
   type SignKycSource,
 } from './kyc.ts';
+export {
+  SIGN_KYC_PDF_MAX_PNG_PIXELS,
+  buildWatermarkedKycAuditPdf,
+  decodePngToRgb,
+  formatKycWatermarkText,
+  formatWatermarkDate,
+  normalizeKycContractRef,
+  parseJpegHeader,
+  type WatermarkedKycAttachmentInput,
+  type WatermarkedKycAuditPdfInput,
+} from './audit-watermark.ts';
 export {
   SIGN_DOCX_MAX_BYTES,
   pdfFilenameFromDocx,
@@ -433,6 +464,16 @@ export {
   type SignDossierDataResult,
 } from './dossier.ts';
 export type { SignCommentDraftSource } from './comments.ts';
+export {
+  signChangeRequestCommands,
+  signChangeRequestQueries,
+  type SignChangeRequestSummarySource,
+} from './change-requests.ts';
+export {
+  inferDeterministicContractDirection,
+  signPostSealCommands,
+  signPostSealQueries,
+} from './post-seal.ts';
 export {
   mapClosedBulkErrorCode,
   signBulkCommands,

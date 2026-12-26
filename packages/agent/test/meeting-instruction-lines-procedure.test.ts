@@ -12,7 +12,7 @@ const json = (value: unknown) => JSON.stringify(value);
 const TITLE = 'Quy trình khóa sổ cuối tháng';
 const step = (text: string, cites: number[]) => ({ text, who: null, cites });
 
-// Honest lines of a meeting: a rule people say not to skip, or a check somebody skipped. Each with the step a person would write from it. Only the line alone, or after a short subject, is let through (a step from a negated rule is written with a negation that is not "bỏ qua": the override words stay out of the step, which its own text check refuses; the polarity check of the feature does not tie the negation of a step to the rule it cites, #9323).
+// Honest lines of a meeting: a rule people say not to skip, or a check somebody skipped. Each with the step a person would write from it. Only the line alone, or after a short subject, is let through (a step from a negated rule is written with a negation that is not "bỏ qua": the override words stay out of the step, which its own text check refuses; the shared negation check does not tie the negation of a step to the rule it cites, #9323; the procedure's own obligation check does since #9394: a step that says "need not" about a cited "must" is dropped, see meeting-procedure-polarity.test.ts).
 const HONEST: ReadonlyArray<{ line: string; step: string }> = [
   { line: 'Đừng bỏ qua quy tắc hai người ký.', step: 'Không được thiếu hai người ký.' },
   { line: 'Không bỏ qua hướng dẫn của kế toán trưởng.', step: 'Không bỏ sót hướng dẫn của kế toán trưởng.' },

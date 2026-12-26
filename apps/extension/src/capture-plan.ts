@@ -19,31 +19,109 @@ const VIDEO_MIME_CANDIDATES = [
   'video/mp4',
 ] as const;
 
-function hasAsciiControlChar(value: string): boolean {
+const MAX_STREAM_ID_LENGTH = 2048;
+const MAX_MIME_TYPE_LENGTH = 256;
+const MIME_SUBTYPE_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,126}$/;
+const MIME_PARAM_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MIME_PARAM_VALUE_RE = /^[A-Za-z0-9._+/-]+(?:, ?[A-Za-z0-9._+/-]+)*$/;
+
+function hasUnsafeControlOrInvisibleChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      const codePoint = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+      if (
+        (codePoint >= 0xe0000 && codePoint <= 0xe007f) ||
+        (codePoint >= 0xe0100 && codePoint <= 0xe01ef)
+      ) {
+        return true;
+      }
+      i += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x00ad ||
+      code === 0x034f ||
+      code === 0x061c ||
+      code === 0x115f ||
+      code === 0x1160 ||
+      code === 0x180e ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x2028 && code <= 0x202e) ||
+      (code >= 0x2060 && code <= 0x206f) ||
+      code === 0x2800 ||
+      code === 0x3164 ||
+      (code >= 0xfe00 && code <= 0xfe0f) ||
+      code === 0xfeff ||
+      code === 0xffa0
+    ) {
+      return true;
+    }
   }
   return false;
 }
 
 function assertValidStreamId(streamId: unknown): string {
-  if (typeof streamId !== 'string' || streamId.trim().length === 0 || hasAsciiControlChar(streamId)) {
-    throw new RangeError('Invalid tab capture streamId: expected a non-empty string without ASCII control characters');
+  if (
+    typeof streamId !== 'string' ||
+    streamId.length === 0 ||
+    streamId.length > MAX_STREAM_ID_LENGTH ||
+    streamId.trim().length === 0 ||
+    hasUnsafeControlOrInvisibleChar(streamId)
+  ) {
+    throw new RangeError(
+      'Invalid tab capture streamId: expected a non-empty bounded string without control or invisible characters',
+    );
   }
   return streamId;
 }
 
 function isSafeMimeForKind(candidate: unknown, expectedPrefix: `${RecordingKind}/`): candidate is string {
-  if (typeof candidate !== 'string' || !candidate.startsWith(expectedPrefix) || hasAsciiControlChar(candidate)) {
+  if (
+    typeof candidate !== 'string' ||
+    candidate.length === 0 ||
+    candidate.length > MAX_MIME_TYPE_LENGTH ||
+    !candidate.startsWith(expectedPrefix) ||
+    candidate.endsWith(' ')
+  ) {
     return false;
   }
-  const subtype = (candidate.slice(expectedPrefix.length).split(';', 1)[0] ?? '').trim();
-  return subtype.length > 0;
+  const segments = candidate.slice(expectedPrefix.length).split(';');
+  const rawSubtype = segments[0] ?? '';
+  const subtype = segments.length > 1 ? rawSubtype.replace(/ +$/, '') : rawSubtype;
+  if (!MIME_SUBTYPE_RE.test(subtype)) {
+    return false;
+  }
+  for (let i = 1; i < segments.length; i += 1) {
+    const param = (segments[i] ?? '').replace(/^ +| +$/g, '');
+    const eqIdx = param.indexOf('=');
+    if (eqIdx <= 0) return false;
+    const key = param.slice(0, eqIdx);
+    const rawValue = param.slice(eqIdx + 1);
+    if (!MIME_PARAM_NAME_RE.test(key)) return false;
+    const innerValue =
+      rawValue.length >= 2 && rawValue.startsWith('"') && rawValue.endsWith('"')
+        ? rawValue.slice(1, -1)
+        : rawValue;
+    if (!MIME_PARAM_VALUE_RE.test(innerValue)) return false;
+  }
+  return true;
 }
 
 function readOwn(record: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(record, key) ? record[key] : undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function makeTabSource(streamId: string): { mandatory: { chromeMediaSource: 'tab'; chromeMediaSourceId: string } } {
@@ -112,7 +190,16 @@ export interface CapturePlan {
 
 export function capturePlan(input: { streamId: string; keepVideo: boolean; isTypeSupported: (type: string) => boolean }): CapturePlan {
   const rawInput: unknown = input;
-  if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) {
+  if (typeof rawInput !== 'object' || rawInput === null) {
+    throw new RangeError('Invalid capturePlan input: expected an object with a valid streamId');
+  }
+  let isArrayInput = false;
+  try {
+    isArrayInput = Array.isArray(rawInput);
+  } catch {
+    throw new RangeError('Invalid capturePlan input: expected an object with a valid streamId');
+  }
+  if (isArrayInput) {
     throw new RangeError('Invalid capturePlan input: expected an object with a valid streamId');
   }
   const record = rawInput as Record<string, unknown>;

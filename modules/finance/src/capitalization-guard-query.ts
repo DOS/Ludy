@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Read-only query handler for finance.fixed_asset.capitalization_guard (issue #10815).
+// Read-only query handler for finance.fixed_asset.capitalization_guard (issues #10815, #12440).
 // Tenant-scoped (org_id + ctx_le_scope() via resolveLegalEntity and RLS policies),
+// regime-aware (Vietnam TT133/TT99 + Global US GAAP / UK GAAP / IFRS for SMEs via effectiveBooksRegime),
+// currency-aware thresholds via capitalizationGuardThresholds(bookCurrency),
 // sargable date/account prefix predicates using leakproof COLLATE pg_catalog.ucs_basic helpers,
 // bounded row scan (limit <= 200), zero N+1 queries, zero ledger writes.
 import { sql } from 'kysely';
@@ -10,26 +12,36 @@ import {
   CAPITALIZATION_GUARD_LIMIT_DEFAULT,
   CAPITALIZATION_GUARD_LIMIT_MAX,
   JOURNAL_VOUCHER_COMMAND,
+  capitalizationGuardThresholds,
+  isAccountingRegime,
+  isInternationalRegime,
   zCapitalizationGuardInput,
+  type AccountingRegime,
   type CapitalizationGuardInput,
   type CapitalizationGuardReport,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
-import { booksFromRows, dayAfter, entityBooksRows } from './books.ts';
+import { orgLocale } from './book-currency.ts';
+import { dayAfter, entityBooksRows } from './books.ts';
 import {
-  CAPITALIZATION_PREPAID_MIN_VND,
   CAPITALIZATION_RECLASS_TAG_PREFIX,
-  CAPITALIZATION_TSCD_THRESHOLD_VND,
+  capitalizationAssetPrefixes,
+  capitalizationClosingAccount,
+  capitalizationCurrencyMinorUnits,
+  capitalizationDepreciationCreditPrefixes,
+  capitalizationExpensePrefixes,
   detectCapitalizationCandidates,
   resolveCrossRegimeCreditAccount,
   type PendingReclassificationProposal,
   type PriorReclassificationCredit,
   type RawExpenseDebitLine,
 } from './domain/capitalization-guard.ts';
+import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MAX_SCAN_SPAN_DAYS = 366;
@@ -128,21 +140,33 @@ export function resolveCapitalizationDateSpan(
   return { fromDate, toDate };
 }
 
-function expensePrefixPredicate(col: ReturnType<typeof sql.ref>) {
-  return sql<boolean>`(
-    ${prefixConditionSql(col, '641')}
-    OR ${prefixConditionSql(col, '642')}
-    OR ${prefixConditionSql(col, '627')}
-    OR ${prefixConditionSql(col, '154')}
-  )`;
+function prefixesPredicate(col: ReturnType<typeof sql.ref>, prefixes: readonly string[]) {
+  return sql<boolean>`(${sql.join(
+    prefixes.map((p) => prefixConditionSql(col, p)),
+    sql` OR `,
+  )})`;
 }
 
-function assetPrefixPredicate(col: ReturnType<typeof sql.ref>) {
-  return sql<boolean>`(
-    ${prefixConditionSql(col, '211')}
-    OR ${prefixConditionSql(col, '213')}
-    OR ${prefixConditionSql(col, '242')}
-  )`;
+function activeRegimesInSpan(
+  booksRows: readonly { regime: string; effectiveFrom: string }[],
+  fromDate: string,
+  toDate: string,
+  fallbackRegime: AccountingRegime,
+): AccountingRegime[] {
+  const regimes = new Set<AccountingRegime>([fallbackRegime]);
+  let onFrom: { regime: string; effectiveFrom: string } | null = null;
+  for (const row of booksRows) {
+    if (row.effectiveFrom <= fromDate && (onFrom === null || row.effectiveFrom > onFrom.effectiveFrom)) {
+      onFrom = row;
+    }
+    if (row.effectiveFrom > fromDate && row.effectiveFrom <= toDate && isAccountingRegime(row.regime)) {
+      regimes.add(row.regime);
+    }
+  }
+  if (onFrom && isAccountingRegime(onFrom.regime)) {
+    regimes.add(onFrom.regime);
+  }
+  return [...regimes];
 }
 
 function chooseDisplayDescription(row: ExpenseLineRow): string {
@@ -178,16 +202,31 @@ export async function financeCapitalizationGuard(
   input: CapitalizationGuardInput = {},
 ): Promise<CapitalizationGuardReport> {
   // resolveLegalEntity enforces both org_id and ctx_le_scope() via ludy_kernel.legal_entity RLS.
-  const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-  const today = await databaseToday(ctx.trx);
+  const [legalEntityId, localeInfo, today] = await Promise.all([
+    resolveLegalEntity(ctx, input.legalEntityId),
+    orgLocale(ctx),
+    databaseToday(ctx.trx),
+  ]);
+  const bookCurrency = localeInfo.baseCurrency;
+  const localizationPack = localeInfo.localizationPack;
   const { fromDate, toDate } = resolveCapitalizationDateSpan(input, today);
 
   const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
   const openFallbackDate = lockedThrough && today <= lockedThrough ? dayAfter(lockedThrough) : today;
-  // Read the entity's books history once so each reclassification proposal resolves the chart in force on its actual date.
-  const booksRows = await entityBooksRows(ctx, legalEntityId);
-  const defaultBooks = booksFromRows(booksRows, openFallbackDate);
-  const regime: 'tt133' | 'tt99' = defaultBooks.regime === 'tt99' ? 'tt99' : 'tt133';
+  // Read active effective books via effectiveBooksRegime (never coercing international regimes to tt133)
+  // and entity books history once so each reclassification proposal resolves the chart in force on its date.
+  const [effectiveBooks, booksRows] = await Promise.all([
+    effectiveBooksRegime(ctx, legalEntityId, openFallbackDate),
+    entityBooksRows(ctx, legalEntityId),
+  ]);
+  const regime: AccountingRegime = effectiveBooks.regime;
+  const chartVersion = effectiveBooks.chartVersion;
+  const thresholds = capitalizationGuardThresholds(bookCurrency);
+  const spanRegimes = activeRegimesInSpan(booksRows, fromDate, toDate, regime);
+  const expensePrefixes = [...new Set(spanRegimes.flatMap((r) => capitalizationExpensePrefixes(r)))];
+  const assetPrefixes = [...new Set(spanRegimes.flatMap((r) => capitalizationAssetPrefixes(r)))];
+  const closingAccounts = [...new Set(spanRegimes.map((r) => capitalizationClosingAccount(r)))];
+  const deprCreditPrefixes = [...new Set(spanRegimes.flatMap((r) => capitalizationDepreciationCreditPrefixes(r)))];
   const limit = Math.min(
     Math.max(1, Math.trunc(input.limit ?? CAPITALIZATION_GUARD_LIMIT_DEFAULT)),
     CAPITALIZATION_GUARD_LIMIT_MAX,
@@ -218,8 +257,8 @@ export async function financeCapitalizationGuard(
         WHERE l.org_id = e.org_id
           AND l.legal_entity_id = ${legalEntityId}::uuid
           AND l.entry_id = e.id
-          AND l.debit >= ${CAPITALIZATION_PREPAID_MIN_VND}::numeric
-          AND ${expensePrefixPredicate(sql.ref('l.account_code'))}
+          AND l.debit >= ${thresholds.prepaidMin}::numeric
+          AND ${prefixesPredicate(sql.ref('l.account_code'), expensePrefixes)}
       ) jl
       WHERE e.org_id = ${ctx.orgId}::uuid
         AND e.legal_entity_id = ${legalEntityId}::uuid
@@ -257,12 +296,12 @@ export async function financeCapitalizationGuard(
           )
         )
         AND (
-          -- Exclude year-end 911 closing entries and pure depreciation/prepaid allocation entries
-          -- (entries where EVERY credit line is on 214% or 242%); mixed manual vouchers with Cr 331/112 stay visible.
+          -- Exclude year-end closing entries (911 VN / 8900 Global) and pure depreciation/prepaid allocation entries
+          -- (entries where EVERY credit line is on 214/242 VN or 1510/1610/1300 Global); mixed vouchers stay visible.
           SELECT (
-            COALESCE(pg_catalog.bool_or(c.account_code LIKE '911%'), false)
+            COALESCE(pg_catalog.bool_or(${prefixesPredicate(sql.ref('c.account_code'), closingAccounts)}), false)
             OR COALESCE(
-              pg_catalog.bool_and(c.account_code LIKE '214%' OR c.account_code LIKE '242%')
+              pg_catalog.bool_and(${prefixesPredicate(sql.ref('c.account_code'), deprCreditPrefixes)})
               FILTER (WHERE c.credit > 0),
               false
             )
@@ -296,14 +335,14 @@ export async function financeCapitalizationGuard(
     tscd_bounded AS (
       SELECT 'tscd'::text AS bucket, r.*
       FROM raw_expense_lines r
-      WHERE r.debit >= ${CAPITALIZATION_TSCD_THRESHOLD_VND}::numeric
+      WHERE r.debit >= ${thresholds.tscdMin}::numeric
       ORDER BY r.debit DESC, r.entry_date DESC, r.entry_id, r.line_no
       LIMIT ${TSCD_SCAN_CAP}
     ),
     prepaid_bounded AS (
       SELECT 'prepaid'::text AS bucket, r.*
       FROM raw_expense_lines r
-      WHERE r.debit < ${CAPITALIZATION_TSCD_THRESHOLD_VND}::numeric
+      WHERE r.debit < ${thresholds.tscdMin}::numeric
       ORDER BY r.debit DESC, r.entry_date DESC, r.entry_id, r.line_no
       LIMIT ${PREPAID_SCAN_CAP}
     ),
@@ -372,7 +411,9 @@ export async function financeCapitalizationGuard(
     return detectCapitalizationCandidates({
       legalEntityId,
       regime,
-      chartVersion: defaultBooks.version,
+      chartVersion,
+      bookCurrency,
+      localizationPack,
       fromDate,
       toDate,
       lockedThrough,
@@ -393,8 +434,8 @@ export async function financeCapitalizationGuard(
     else prepaidScanned += 1;
   }
 
-  // Query 2: bounded read of non-reversed asset-debit entries (211/213/242) dated >= fromDate that credit
-  // one of the candidate (or cross-regime mapped prefix) accounts with an exact or whole-VND-rounded amount,
+  // Query 2: bounded read of non-reversed asset-debit entries (211/213/242 VN or 1500/1600/1300 Global) dated >= fromDate
+  // that credit one of the candidate (or cross-regime mapped prefix) accounts with an exact or currency-scale-rounded amount,
   // driven by journal_entry_entity_date_idx + journal_line_entity_acct_pat_idx.
   const matchedAccounts = [...new Set(expenseRows.map((r) => r.account_code))];
   const mappedPrefixSet = new Set<string>();
@@ -403,6 +444,12 @@ export async function financeCapitalizationGuard(
     const tt133Mapped = resolveCrossRegimeCreditAccount(r.account_code, 'tt99', 'tt133');
     if (tt99Mapped !== r.account_code) mappedPrefixSet.add(tt99Mapped);
     if (tt133Mapped !== r.account_code) mappedPrefixSet.add(tt133Mapped);
+    if (isInternationalRegime(regime)) {
+      const intlFromTt133 = resolveCrossRegimeCreditAccount(r.account_code, 'tt133', regime);
+      const intlFromTt99 = resolveCrossRegimeCreditAccount(r.account_code, 'tt99', regime);
+      if (intlFromTt133 !== r.account_code) mappedPrefixSet.add(intlFromTt133);
+      if (intlFromTt99 !== r.account_code) mappedPrefixSet.add(intlFromTt99);
+    }
   }
   const mappedPrefixes = [...mappedPrefixSet];
   const creditAccountPredicate =
@@ -412,14 +459,15 @@ export async function financeCapitalizationGuard(
           sql` OR `,
         )})`
       : sql<boolean>`rc.account_code = ANY(${matchedAccounts}::text[])`;
+  const currencyScale = capitalizationCurrencyMinorUnits(bookCurrency);
   const matchedAmounts = [
     ...new Set(
       expenseRows.flatMap((r) => {
         const net = money(r.debit).minus(money(r.credit));
         if (!net.greaterThan(0)) return [];
-        const exactText = net.toFixed();
-        const whole = net.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
-        return whole === exactText ? [exactText] : [exactText, whole];
+        const exactText = canonical(net);
+        const roundedText = canonical(net.toDecimalPlaces(currencyScale, Decimal.ROUND_HALF_UP));
+        return roundedText === exactText ? [exactText] : [exactText, roundedText];
       }),
     ),
   ];
@@ -446,8 +494,8 @@ export async function financeCapitalizationGuard(
               ON al.org_id = re.org_id
               AND al.legal_entity_id = ${legalEntityId}::uuid
               AND al.entry_id = re.id
-              AND al.debit >= ${CAPITALIZATION_PREPAID_MIN_VND}::numeric
-              AND ${assetPrefixPredicate(sql.ref('al.account_code'))}
+              AND al.debit >= ${thresholds.prepaidMin}::numeric
+              AND ${prefixesPredicate(sql.ref('al.account_code'), assetPrefixes)}
             WHERE re.org_id = ${ctx.orgId}::uuid
               AND re.legal_entity_id = ${legalEntityId}::uuid
               AND re.entry_date >= ${fromDate}::date
@@ -571,7 +619,9 @@ export async function financeCapitalizationGuard(
   return detectCapitalizationCandidates({
     legalEntityId,
     regime,
-    chartVersion: defaultBooks.version,
+    chartVersion,
+    bookCurrency,
+    localizationPack,
     fromDate,
     toDate,
     lockedThrough,

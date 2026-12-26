@@ -90,6 +90,47 @@ Read this before pushing or merging a `dev -> main` promotion PR (AGENTS.md, "Th
 - **Invariant parity after Step 0:** whenever a Step 0 PR added temporary `PENDING` entries on `main`, take `origin/dev`'s clean copy for those Step 0-touched invariant files during conflict resolution rather than keeping both sides. Before pushing, verify zero overlap between `PENDING` and graduated `PUBLIC`/`PINNED` lists, run `git diff origin/dev -- '**/test/invariant/**' 'supabase/tests/database/_*.test.sql'`, and explain any remaining diff in the PR body (for example an intentional `main`-only CI fix).
 - **Never bypass branch protection (`--admin`):** never run `gh pr merge --admin` or merge a PR while any required check is failing. If a base branch is structurally deadlocked (for example a Catch-22 in `Invariant suite (from base)`), stop and escalate to the line PO or coordinator, who asks the owner via the `AskUserQuestion` popup (`ask_question` on Antigravity).
 
+## Real-world QA gates
+
+Practical checklists for the four real-world QA gates in [AGENTS.md](../AGENTS.md) ("The owner, merging and reporting", owner decision 2026-12-25). These gates shift effort from redundant static diff passes to live verification without weakening any protected-path, invariant, or security review rule.
+
+### Gate 1: Real-Browser Dogfooding (post-deploy `beta` / `Production`)
+
+Run by the Platform PO in a real browser after a `beta` deploy (on the configured `beta` URL) and before reporting any Production release green to the owner (on `app.ludy.vn` and `ludy.vn`), using a dedicated test account (credentials stored outside this public repository):
+
+1. **Auth round-trip:** sign in and sign out cleanly on the target host (`beta` URL, or `app.ludy.vn` and `ludy.vn` for Production) with no redirect loop or stale session state.
+2. **Live Vy chat:** send a real message to Vy in the app and confirm a real streamed reply arrives from the live AI gateway (`api.dos.ai`), not a fallback error or timeout.
+3. **OAuth connect buttons:** click the OAuth connect actions for Zalo OA, Facebook, Google, and TikTok and verify each reaches a valid provider consent screen with no `redirect_uri` mismatch or `App ID` error.
+4. **Core layout and navigation sanity:** switch across the primary apps/routes and confirm navigation, typography, and core screens render without broken layouts or console/runtime crashes.
+5. **Screenshot evidence:** capture and attach/link screenshots of the verified journeys in the release check-in or deployment report before declaring Production green.
+
+### Gate 2: Live Preflight Healthcheck
+
+Run `tools/deploy/live-preflight.mjs` (once landed; until then, run the equivalent live checks directly against the target `.env` and live endpoints, such as the live `VERCEL_TOKEN` validation in `release-branch.yml`) before and after deploy against the target environment's real `.env` and live external integrations (never mocks or stubbed endpoints):
+
+- **`VERCEL_TOKEN`:** valid against the live Vercel API for the configured team/project.
+- **`AGENT_GATEWAY_URL`:** company-mode token exchange succeeds end to end against the live gateway.
+- **`CHANNEL_OAUTH_HUB_PROVIDERS`:** matches every enabled channel ID with no missing or stale provider entries.
+- **`AUTH_POST_LOGOUT_URL`:** points to a valid live post-logout landing URL that does not loop back into sign-in.
+
+Treat any failed live check as a deploy blocker until fixed and re-verified.
+
+### Gate 3: Visual UX Gate for UI PRs (`apps/app`, `apps/web`)
+
+Required on every customer-facing UI PR touching `apps/app` or `apps/web` before the PO posts `PO acceptance`:
+
+- Inspect rendered real-browser screenshots at both **Desktop (`1440px`)** and **Mobile (`375px`)** viewports (captured in a real browser against a running stack/preview, or pulled from CI Playwright artifacts once passing UI runs upload them; remember the local resource rule forbids running Playwright locally on the shared machine).
+- Check four criteria explicitly: **spacing and alignment**, **visual hierarchy**, **text truncation / overflow** (especially on `375px` mobile), and **natural Vietnamese copy** (full diacritics, idiomatic phrasing, no leaked keys or awkward literals).
+- Do not grant blind CSS-diff-only or JSX-diff-only acceptance on customer-facing UI changes; note the inspected `1440px` and `375px` screenshot evidence in the PR acceptance record.
+
+### Gate 4: De-duplicated Static Diff Reviews
+
+Keep review depth proportional to risk so time goes into real-world testing and visual QA:
+
+- **High-risk and protected-path PRs** (anything under `tools/ci/protected-paths.mjs`, money/ledger/authorization changes, `dev -> main` promotions, and production/security/billing/release specs, plans, ADRs, or runbooks): keep full dual review (one pre-PR `codex review -c model_reasoning_effort=xhigh` in parallel with a fresh-context reviewer, plus the line PO's independent flagship security review and Platform PO shared-core review where applicable).
+- **Normal non-protected PRs:** run **one** focused fresh-context review on the diff and issue, plus Gate 3 Visual UX screenshot inspection (when touching customer-facing UI), plus CI and GitHub PR bots. Skip local `codex review` and avoid extra redundant static diff passes.
+- **Docs-only PRs** (outside protected paths and production/security/billing/release design docs): `pnpm docs:check` and CI remain the gate.
+
 ## Production, secret and credential steps
 
 Read this when a task needs a step on production, a secret or a credential. No team lead or worker runs one; the coordinator's side is section 2b of [the coordinator skill](../.claude/skills/project-coordinator-cycle/SKILL.md).

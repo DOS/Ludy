@@ -25,6 +25,7 @@ import {
   hasStealthControls,
 } from './injection-guards.ts';
 import { hasAddress, hasNumberWords } from './reminder.ts';
+import { safeNormalize } from './mark-run-cap.ts';
 
 export type MeetingBriefStepReason = 'no_activity' | 'past_close' | 'quote_unanswered' | 'quote_expiring';
 export type MeetingBriefDealStatus = 'open' | 'won' | 'lost';
@@ -130,7 +131,7 @@ export function meetingBriefPrompt(facts: MeetingBriefFacts): string {
   return parts.join('\n\n');
 }
 
-const plain = (value: string): string => value.normalize('NFD').replace(/\p{M}+/gu, '').replace(/đ/gi, 'd').toLowerCase();
+const plain = (value: string): string => safeNormalize(value, 'NFD').replace(/\p{M}+/gu, '').replace(/đ/gi, 'd').toLowerCase();
 const wordsOf = (value: string): string[] => plain(value).split(/[^\p{L}\p{N}]+/u).filter((t) => t !== '');
 
 const viDate = (day: string): string => {

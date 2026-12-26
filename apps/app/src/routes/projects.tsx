@@ -99,8 +99,10 @@ import {
   ProjectsGoalsToggleControl,
 } from '../components/project-goals-panel.tsx';
 import { ProjectMeetingsCard } from '../components/project-meetings-card.tsx';
+import type { SourceTabKind } from '../components/project-tasks-from-source-dialog.tsx';
 import { ProjectMilestonesDialog, ProjectMilestonesStrip } from '../components/project-milestones-panel.tsx';
 import { ProjectBudgetPill } from '../components/projects/project-budget-card.tsx';
+import { VoiceMicIcon } from '../components/projects/voice-mic-icon.tsx';
 import {
   ProjectHrOkrBadge,
   useHrOkrAlignmentOptions,
@@ -208,6 +210,81 @@ const LazyProjectPortalPanel = lazy(() =>
     default: m.ProjectPortalPanel,
   })),
 );
+const LazyProjectProofsPanel = lazy(() =>
+  import('../components/projects/project-proofs-panel.tsx').then((m) => ({
+    default: m.ProjectProofsPanel,
+  })),
+);
+const LazyProjectProofVyCard = lazy(() =>
+  import('../components/projects/project-proof-vy-card.tsx').then((m) => ({
+    default: m.ProjectProofVyCard,
+  })),
+);
+const LazyProjectSiteLogsPanel = lazy(() =>
+  import('../components/projects/project-site-logs-panel.tsx').then((m) => ({
+    default: m.ProjectSiteLogsPanel,
+  })),
+);
+const LazyProjectSiteLogVyCard = lazy(() =>
+  import('../components/projects/project-site-log-vy-card.tsx').then((m) => ({
+    default: m.ProjectSiteLogVyCard,
+  })),
+);
+const LazyProjectSnagsWarrantyPanel = lazy(() =>
+  import('../components/projects/project-snags-warranty-panel.tsx').then((m) => ({
+    default: m.ProjectSnagsWarrantyPanel,
+  })),
+);
+const LazyProjectPunchHandoverPanel = lazy(() =>
+  import('../components/projects/project-punch-handover-panel.tsx').then((m) => ({
+    default: m.ProjectPunchHandoverPanel,
+  })),
+);
+const LazyProjectPunchHandoverAdvisor = lazy(() =>
+  import('../components/projects/project-punch-handover-advisor.tsx').then((m) => ({
+    default: m.ProjectPunchHandoverAdvisor,
+  })),
+);
+const LazyProjectEquipmentPanel = lazy(() =>
+  import('../components/projects/project-equipment-panel.tsx').then((m) => ({
+    default: m.ProjectEquipmentPanel,
+  })),
+);
+const LazyProjectEquipmentAdvisorCard = lazy(() =>
+  import('../components/projects/project-equipment-advisor.tsx').then((m) => ({
+    default: m.ProjectEquipmentAdvisorCard,
+  })),
+);
+const LazyProjectDrawingsPanel = lazy(() =>
+  import('../components/projects/project-drawings-panel.tsx').then((m) => ({
+    default: m.ProjectDrawingsPanel,
+  })),
+);
+const LazyProjectDrawingsVyAdvisor = lazy(() =>
+  import('../components/projects/project-drawings-vy-advisor.tsx').then((m) => ({
+    default: m.ProjectDrawingsVyAdvisor,
+  })),
+);
+const LazyProjectSubcontractsPanel = lazy(() =>
+  import('../components/projects/project-subcontracts-panel.tsx').then((m) => ({
+    default: m.ProjectSubcontractsPanel,
+  })),
+);
+const LazyProjectSubcontractsAdvisor = lazy(() =>
+  import('../components/projects/project-subcontracts-advisor.tsx').then((m) => ({
+    default: m.ProjectSubcontractsAdvisor,
+  })),
+);
+const LazyProjectMaterialReceiptsPanel = lazy(() =>
+  import('../components/projects/project-material-receipts-panel.tsx').then((m) => ({
+    default: m.ProjectMaterialReceiptsPanel,
+  })),
+);
+const LazyProjectMaterialReceiptsAdvisor = lazy(() =>
+  import('../components/projects/project-material-receipts-advisor.tsx').then((m) => ({
+    default: m.ProjectMaterialReceiptsAdvisor,
+  })),
+);
 const LazyProjectPortalDocReminderVyCard = lazy(() =>
   import('../components/projects/project-portal-doc-reminder-vy-card.tsx').then((m) => ({
     default: m.ProjectPortalDocReminderVyCard,
@@ -233,9 +310,19 @@ const LazyProjectTemplateDialog = lazy(() =>
     default: m.ProjectTemplateDialog,
   })),
 );
+const LazyProjectImportDialog = lazy(() =>
+  import('../components/projects/project-import-dialog.tsx').then((m) => ({
+    default: m.ProjectImportDialog,
+  })),
+);
 const LazyProjectCrmKickoffPickerDialog = lazy(() =>
   import('../components/projects/project-crm-kickoff-picker-dialog.tsx').then((m) => ({
     default: m.ProjectCrmKickoffPickerDialog,
+  })),
+);
+const LazyVoiceTaskCaptureSheet = lazy(() =>
+  import('../components/projects/voice-task-capture-sheet.tsx').then((m) => ({
+    default: m.VoiceTaskCaptureSheet,
   })),
 );
 const LazyProjectTimeTab = lazy(() =>
@@ -641,7 +728,9 @@ export function ProjectsPage() {
   const [portfolioIncludeArchived, setPortfolioIncludeArchived] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [crmKickoffOpen, setCrmKickoffOpen] = useState(false);
+  const [voiceCaptureOpen, setVoiceCaptureOpen] = useState(false);
   const [metaFieldsOpen, setMetaFieldsOpen] = useState(false);
   const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false);
   const debouncedPortfolioSearch = useDebounced(search.trim(), 200);
@@ -803,6 +892,16 @@ export function ProjectsPage() {
               )}
               {canWrite && workspaceTab === 'projects' && (
                 <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 gap-1.5 md:min-h-9"
+                    onClick={() => setVoiceCaptureOpen(true)}
+                    data-testid="projects-voice-capture-button"
+                  >
+                    <VoiceMicIcon />
+                    <span>{t('voiceCapture.openBtn')}</span>
+                  </Button>
                   {crmEnabled && (
                     <Button
                       variant="outline"
@@ -814,6 +913,15 @@ export function ProjectsPage() {
                       {t('crmKickoff.openPickerBtn')}
                     </Button>
                   )}
+                  <Button
+                    variant="outline"
+                    className="min-h-11 md:min-h-9"
+                    onClick={() => setImportOpen(true)}
+                    data-testid="projects-import-button"
+                  >
+                    <ProjectIcon name="upload" />
+                    {t('import.openButton')}
+                  </Button>
                   <Button variant="outline" onClick={() => setTemplateOpen(true)} data-testid="create-from-template-button">
                     <ProjectIcon name="template" />
                     {t('createFromTemplate')}
@@ -979,6 +1087,37 @@ export function ProjectsPage() {
                 open={crmKickoffOpen}
                 onOpenChange={setCrmKickoffOpen}
                 slug={slug}
+              />
+            </Suspense>
+          )}
+
+          {importOpen && (
+            <Suspense fallback={null}>
+              <LazyProjectImportDialog
+                open={importOpen}
+                onOpenChange={setImportOpen}
+                mode="new"
+                onImported={(result) => {
+                  void navigate({ to: '/$slug/projects/$id', params: { slug, id: result.projectId } });
+                }}
+              />
+            </Suspense>
+          )}
+
+          {canWrite && voiceCaptureOpen && (
+            <Suspense fallback={null}>
+              <LazyVoiceTaskCaptureSheet
+                key={slug}
+                open={voiceCaptureOpen}
+                onOpenChange={setVoiceCaptureOpen}
+                orgSlug={slug}
+                defaultTarget="project_task"
+                initialProjects={(query.data?.projects ?? [])
+                  .filter((p) => p.status !== 'archived')
+                  .map((p) => ({ id: p.id, name: p.name }))}
+                onCreated={() => {
+                  refreshProjectQueries();
+                }}
               />
             </Suspense>
           )}
@@ -1668,7 +1807,17 @@ export function ProjectDetailView({
   const [timeFilters, setTimeFilters] = useState<ProjectTimeFilterState>(EMPTY_PROJECT_TIME_FILTER);
   const [attachOpen, setAttachOpen] = useState(false);
   const [proposeSourceOpen, setProposeSourceOpen] = useState(false);
+  const [proposeSourceTarget, setProposeSourceTarget] = useState<{
+    tab: SourceTabKind;
+    sourceId?: string;
+    sourceTitle?: string;
+  } | null>(null);
+  const openProposeSource = (target: { tab: SourceTabKind; sourceId?: string; sourceTitle?: string } | null = null) => {
+    setProposeSourceTarget(target);
+    setProposeSourceOpen(true);
+  };
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [milestonesOpen, setMilestonesOpen] = useState(false);
@@ -1869,6 +2018,8 @@ export function ProjectDetailView({
     setSavedViewClearKey((n) => n + 1);
     setKernelViewClearKey((n) => n + 1);
     lastSelectedTaskIdRef.current = null;
+    setProposeSourceOpen(false);
+    setProposeSourceTarget(null);
   }, [slug, id]);
 
   useEffect(() => {
@@ -1877,6 +2028,7 @@ export function ProjectDetailView({
       attachOpen ||
       proposeSourceOpen ||
       saveTemplateOpen ||
+      importOpen ||
       columnsOpen ||
       labelsOpen ||
       milestonesOpen ||
@@ -1903,6 +2055,7 @@ export function ProjectDetailView({
     attachOpen,
     proposeSourceOpen,
     saveTemplateOpen,
+    importOpen,
     columnsOpen,
     labelsOpen,
     milestonesOpen,
@@ -1963,7 +2116,12 @@ export function ProjectDetailView({
   });
   const timeTasksQuery = useQuery({
     ...orpc.projects.board.queryOptions({ input: { projectId: id } }),
-    enabled: view === 'time' || view === 'portal',
+    enabled:
+      view === 'time' ||
+      view === 'portal' ||
+      view === 'proofs' ||
+      view === 'snags_warranty' ||
+      view === 'punch_handover',
     retry: false,
   });
   const projectTriageBadgeQuery = useQuery(
@@ -2707,6 +2865,13 @@ export function ProjectDetailView({
   });
 
   const handleViewChange = (next: ProjectViewMode, opts?: { animate?: boolean | undefined }) => {
+    if (
+      (next === 'subcontracts' || next === 'material-receipts') &&
+      boardQuery.data &&
+      !boardQuery.data.project.canManage
+    ) {
+      return;
+    }
     const commitViewState = () => {
       userPickedView.current = true;
       setView(next);
@@ -2924,6 +3089,38 @@ export function ProjectDetailView({
 
   useEffect(() => {
     if (!boardQuery.data || boardQuery.isPlaceholderData) return;
+    if (
+      (view === 'subcontracts' || view === 'material-receipts') &&
+      !boardQuery.data.project.canManage
+    ) {
+      const fallback = lastWorkViewRef.current || 'board';
+      setView(fallback);
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.history?.replaceState === 'function' &&
+        window.location?.href
+      ) {
+        try {
+          const url = new URL(window.location.href);
+          if (fallback === 'board') {
+            url.searchParams.delete('view');
+          } else {
+            url.searchParams.set('view', fallback);
+          }
+          window.history.replaceState(
+            window.history.state,
+            '',
+            `${url.pathname}${url.search}${url.hash}`,
+          );
+        } catch {
+          // Ignore invalid synthetic test URLs.
+        }
+      }
+    }
+  }, [boardQuery.data, boardQuery.isPlaceholderData, view]);
+
+  useEffect(() => {
+    if (!boardQuery.data || boardQuery.isPlaceholderData) return;
     const urlTaskId = initialUrlTaskIdRef.current;
     if (!urlTaskId || initialUrlTaskHandledRef.current === urlTaskId) return;
     initialUrlTaskHandledRef.current = urlTaskId;
@@ -3076,6 +3273,12 @@ export function ProjectDetailView({
   const { project, seats, members, tasks, hiddenByEntityCount } = board;
   const currentUserId = me.data?.userId ?? null;
   const currentOrgRole = members.find((m) => m.userId === currentUserId)?.role;
+  const canUseSiteLogAdvisor =
+    project.canManage ||
+    project.canWrite ||
+    currentOrgRole === 'owner' ||
+    currentOrgRole === 'admin' ||
+    currentOrgRole === 'member';
   const canConfigureGithub = (currentOrgRole === 'owner' || currentOrgRole === 'admin') && project.status !== 'archived';
   const githubEnabled = project.githubEnabled === true;
   const otherMemberCount = countOtherProjectMembers(members, currentUserId);
@@ -3166,12 +3369,17 @@ export function ProjectDetailView({
     );
   };
 
+  const effectiveView: ProjectViewMode =
+    (view === 'subcontracts' || view === 'material-receipts') && !project.canManage
+      ? lastWorkView
+      : view;
+
   const isWorkItemsView =
-    view === 'board' ||
-    view === 'list' ||
-    view === 'table' ||
-    view === 'calendar' ||
-    view === 'timeline';
+    effectiveView === 'board' ||
+    effectiveView === 'list' ||
+    effectiveView === 'table' ||
+    effectiveView === 'calendar' ||
+    effectiveView === 'timeline';
   const totalTaskCount = openCount + doneCount;
   const showNotesTab = notesInstalled();
   const canOpenAcceptance =
@@ -3181,21 +3389,37 @@ export function ProjectDetailView({
     signAppEnabled;
 
   const activeSectionLabel =
-    view === 'comms'
+    effectiveView === 'comms'
       ? t('detail.viewComms')
-      : view === 'triage'
+      : effectiveView === 'triage'
         ? t('detail.viewTriage')
-        : view === 'time'
+        : effectiveView === 'time'
           ? t('detail.viewTime')
-          : view === 'analytics'
+          : effectiveView === 'analytics'
             ? t('detail.viewAnalytics')
-            : view === 'portal'
+            : effectiveView === 'portal'
               ? t('detail.viewPortal')
-              : view === 'notes'
-                ? t('detail.viewNotes')
-                : view === 'automations'
-                  ? t('detail.viewAutomations')
-                  : t('detail.workItemsTab');
+              : effectiveView === 'proofs'
+                ? t('detail.viewProofs')
+                : effectiveView === 'site_logs'
+                  ? t('detail.viewSiteLogs')
+                  : effectiveView === 'snags_warranty'
+                    ? t('detail.viewSnagsWarranty')
+                    : effectiveView === 'punch_handover'
+                      ? t('detail.viewPunchHandover')
+                      : effectiveView === 'equipment'
+                        ? t('detail.viewEquipment')
+                        : effectiveView === 'drawings'
+                          ? t('detail.viewDrawings')
+                          : effectiveView === 'subcontracts'
+                      ? t('detail.viewSubcontracts')
+                      : effectiveView === 'material-receipts'
+                        ? t('detail.viewMaterialReceipts')
+                        : effectiveView === 'notes'
+                        ? t('detail.viewNotes')
+                        : effectiveView === 'automations'
+                          ? t('detail.viewAutomations')
+                          : t('detail.workItemsTab');
 
   const filterPositions = seats.map((seat) => ({
     id: seat.id,
@@ -3451,7 +3675,18 @@ export function ProjectDetailView({
   const activeCustomFields = (board.customFields ?? []).filter((f) => f.archivedAt === null);
   const activeRollups = (board.customFieldRollups ?? []).filter((r) => r.count > 0);
   const isMoreTabActive =
-    view === 'triage' || view === 'analytics' || view === 'portal' || view === 'automations';
+    effectiveView === 'triage' ||
+    effectiveView === 'analytics' ||
+    effectiveView === 'portal' ||
+    effectiveView === 'proofs' ||
+    effectiveView === 'site_logs' ||
+    effectiveView === 'snags_warranty' ||
+    effectiveView === 'punch_handover' ||
+    effectiveView === 'equipment' ||
+    effectiveView === 'drawings' ||
+    (effectiveView === 'subcontracts' && project.canManage) ||
+    (effectiveView === 'material-receipts' && project.canManage) ||
+    effectiveView === 'automations';
   const moreTabBadgeCount =
     projectTriagePendingCount + (automationsTabEnabled ? pendingAutomationProposalsCount : 0);
   const handleExportCsv = () => {
@@ -3683,7 +3918,7 @@ export function ProjectDetailView({
                         : t('detail.moreTabsAria')
                   }
                   data-testid="project-tabs-more-trigger"
-                  data-active-tab={isMoreTabActive ? view : undefined}
+                  data-active-tab={isMoreTabActive ? effectiveView : undefined}
                   className={cn(
                     'relative inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
                     isMoreTabActive
@@ -3751,6 +3986,108 @@ export function ProjectDetailView({
                     <span>{t('detail.viewPortal')}</span>
                     {view === 'portal' && <ProjectIcon name="check" className="size-3.5" />}
                   </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('proofs')}
+                    data-testid="view-toggle-proofs"
+                    aria-current={view === 'proofs' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'proofs' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewProofs')}</span>
+                    {view === 'proofs' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('site_logs')}
+                    data-testid="view-toggle-site-logs"
+                    aria-current={view === 'site_logs' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'site_logs' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewSiteLogs')}</span>
+                    {view === 'site_logs' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('snags_warranty')}
+                    data-testid="view-toggle-snags-warranty"
+                    aria-current={view === 'snags_warranty' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'snags_warranty' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewSnagsWarranty')}</span>
+                    {view === 'snags_warranty' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('punch_handover')}
+                    data-testid="view-toggle-punch-handover"
+                    aria-current={view === 'punch_handover' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'punch_handover' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewPunchHandover')}</span>
+                    {view === 'punch_handover' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('equipment')}
+                    data-testid="view-toggle-equipment"
+                    aria-current={view === 'equipment' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'equipment' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewEquipment')}</span>
+                    {view === 'equipment' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('drawings')}
+                    data-testid="view-toggle-drawings"
+                    aria-current={view === 'drawings' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'drawings' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewDrawings')}</span>
+                    {view === 'drawings' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  {project.canManage && (
+                    <DropdownMenuItem
+                      onClick={() => handleViewChange('subcontracts')}
+                      data-testid="view-toggle-subcontracts"
+                      aria-current={effectiveView === 'subcontracts' ? 'page' : undefined}
+                      className={cn(
+                        'justify-between max-md:min-h-11',
+                        effectiveView === 'subcontracts' && 'bg-primary/10 font-medium text-primary',
+                      )}
+                    >
+                      <span>{t('detail.viewSubcontracts')}</span>
+                      {effectiveView === 'subcontracts' && <ProjectIcon name="check" className="size-3.5" />}
+                    </DropdownMenuItem>
+                  )}
+                  {project.canManage && (
+                    <DropdownMenuItem
+                      onClick={() => handleViewChange('material-receipts')}
+                      data-testid="view-toggle-material-receipts"
+                      aria-current={effectiveView === 'material-receipts' ? 'page' : undefined}
+                      className={cn(
+                        'justify-between max-md:min-h-11',
+                        effectiveView === 'material-receipts' && 'bg-primary/10 font-medium text-primary',
+                      )}
+                    >
+                      <span>{t('detail.viewMaterialReceipts')}</span>
+                      {effectiveView === 'material-receipts' && (
+                        <ProjectIcon name="check" className="size-3.5" />
+                      )}
+                    </DropdownMenuItem>
+                  )}
                   {automationsTabEnabled && (
                     <DropdownMenuItem
                       onClick={() => handleViewChange('automations')}
@@ -3943,7 +4280,7 @@ export function ProjectDetailView({
                 )}
                 {project.canWrite && project.status !== 'archived' && (
                   <DropdownMenuItem
-                    onClick={() => setProposeSourceOpen(true)}
+                    onClick={() => openProposeSource(null)}
                     data-testid="propose-tasks-from-source-button"
                     className="max-md:min-h-11"
                   >
@@ -4188,7 +4525,7 @@ export function ProjectDetailView({
             canEdit={project.canWrite && project.status !== 'archived'}
             onOpenWeeklyStatus={() => setWeeklyStatusOpen((prev) => !prev)}
             onOpenProposeFromSource={
-              project.canWrite && project.status !== 'archived' ? () => setProposeSourceOpen(true) : undefined
+              project.canWrite && project.status !== 'archived' ? () => openProposeSource(null) : undefined
             }
             onToggleCalendarSchedule={
               view === 'calendar' ? () => setCalendarVyPanelOpen((prev) => !prev) : undefined
@@ -4252,6 +4589,9 @@ export function ProjectDetailView({
             showExportCsv={true}
             exportCsvDisabled={tasks.length === 0}
             onExportCsv={handleExportCsv}
+            onOpenImport={
+              project.canWrite && project.status !== 'archived' ? () => setImportOpen(true) : undefined
+            }
             searchInputRef={inlineSearchRef}
             disableBuiltInSearchShortcut
             onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -4828,6 +5168,7 @@ export function ProjectDetailView({
               slug={slug}
               isOrgAdmin={currentOrgRole === 'owner' || currentOrgRole === 'admin'}
               projectBillingMode={project.billingMode ?? null}
+              projectVisibility={project.visibility}
               tasks={resolveTimeTabTasks({
                 boardFiltered,
                 boardTasks: board.tasks,
@@ -4839,6 +5180,269 @@ export function ProjectDetailView({
             />
           </Suspense>
         </div>
+      ) : view === 'proofs' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectProofsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            canWrite={project.canWrite}
+            canManage={project.canManage}
+            tasks={resolveTimeTabTasks({
+              boardFiltered,
+              boardTasks: board.tasks,
+              unfilteredTasks: timeTasksQuery.data?.tasks,
+            })}
+            onOpenTask={(taskId) => {
+              handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+            }}
+            onOpenPortalTab={() => handleViewChange('portal')}
+            advisorSlot={({ projectId: activeProjectId, proof: activeProof, onReload }) =>
+              project.canManage && activeProof ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectProofVyCard
+                    projectId={activeProjectId}
+                    proof={activeProof}
+                    canManage={project.canManage}
+                    disabled={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
+          />
+        </Suspense>
+      ) : view === 'site_logs' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectSiteLogsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            canWrite={project.canWrite}
+            canManage={project.canManage}
+            currentUserId={currentUserId}
+            onOpenPortalTab={() => handleViewChange('portal')}
+            advisorSlot={({ projectId: activeProjectId, onReload }) =>
+              canUseSiteLogAdvisor ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectSiteLogVyCard
+                    projectId={activeProjectId}
+                    canUse={canUseSiteLogAdvisor}
+                    canApply={
+                      (project.canManage || project.canWrite) && project.status !== 'archived'
+                    }
+                    isArchived={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
+          />
+        </Suspense>
+      ) : view === 'snags_warranty' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectSnagsWarrantyPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectCurrency={
+              project.budgetCurrency === 'USD' || project.budgetCurrency === 'EUR'
+                ? project.budgetCurrency
+                : 'VND'
+            }
+            canWrite={project.canWrite}
+            canManage={project.canManage}
+            currentUserId={currentUserId}
+            tasks={resolveTimeTabTasks({
+              boardFiltered,
+              boardTasks: board.tasks,
+              unfilteredTasks: timeTasksQuery.data?.tasks,
+            })}
+            members={members}
+            onOpenTask={(taskId) => {
+              handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+            }}
+            onOpenPortalTab={() => handleViewChange('portal')}
+          />
+        </Suspense>
+      ) : view === 'punch_handover' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectPunchHandoverPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectVisibility={project.visibility}
+            canWrite={project.canWrite}
+            canManage={project.canManage}
+            currentUserId={currentUserId}
+            tasks={resolveTimeTabTasks({
+              boardFiltered,
+              boardTasks: board.tasks,
+              unfilteredTasks: timeTasksQuery.data?.tasks,
+            })}
+            members={members}
+            signAppEnabled={signAppEnabled}
+            onOpenTask={(taskId) => {
+              handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+            }}
+            onOpenPortalTab={() => handleViewChange('portal')}
+            advisorSlot={({
+              projectId: activeProjectId,
+              selectedPunchItemId,
+              selectedHandoverId,
+              onReload,
+            }) =>
+              project.canWrite || project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectPunchHandoverAdvisor
+                    projectId={activeProjectId}
+                    selectedPunchItemId={selectedPunchItemId}
+                    selectedHandoverId={selectedHandoverId}
+                    canUse={project.canWrite || project.canManage}
+                    canManage={project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
+          />
+        </Suspense>
+      ) : view === 'equipment' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectEquipmentPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectCurrency={project.budgetCurrency ?? 'VND'}
+            canManage={project.canManage}
+            members={members}
+            onOpenExpensesTab={() => handleViewChange('time')}
+            advisorSlot={({
+              projectId: activeProjectId,
+              selectedCheckoutId,
+              selectedAssetId,
+              onReload,
+            }) =>
+              project.canWrite || project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectEquipmentAdvisorCard
+                    slug={slug}
+                    projectId={activeProjectId}
+                    selectedCheckoutId={selectedCheckoutId}
+                    selectedAssetId={selectedAssetId}
+                    canUse={project.canWrite || project.canManage}
+                    canManage={project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onOpenTask={(taskId) => {
+                      handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+                    }}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
+          />
+        </Suspense>
+      ) : view === 'drawings' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectDrawingsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            canManage={project.canManage}
+            onOpenPortalTab={() => handleViewChange('portal')}
+            advisorSlot={({ projectId: activeProjectId, selectedDrawingId, onSelectDrawing }) =>
+              project.canWrite || project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectDrawingsVyAdvisor
+                    projectId={activeProjectId}
+                    selectedDrawingId={selectedDrawingId}
+                    canUse={project.canWrite || project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onSelectDrawing={onSelectDrawing}
+                  />
+                </Suspense>
+              ) : null
+            }
+          />
+        </Suspense>
+      ) : effectiveView === 'subcontracts' && project.canManage ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectSubcontractsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectCurrency={project.budgetCurrency}
+            canManage={project.canManage}
+            onOpenTimeTab={() => handleViewChange('time')}
+            onOpenSiteLogsTab={() => handleViewChange('site_logs')}
+            advisorSlot={({ projectId: activeProjectId, selectedSubcontract, onReload }) =>
+              project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectSubcontractsAdvisor
+                    projectId={activeProjectId}
+                    selectedSubcontract={selectedSubcontract}
+                    canManage={project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
+          />
+        </Suspense>
+      ) : effectiveView === 'material-receipts' && project.canManage ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectMaterialReceiptsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            projectCurrency={project.budgetCurrency}
+            canManage={project.canManage}
+            onOpenTimeTab={() => handleViewChange('time')}
+            onOpenSiteLogsTab={() => handleViewChange('site_logs')}
+            advisorSlot={({
+              projectId: activeProjectId,
+              selectedReceiptId,
+              selectedReceiptLabel,
+              selectedReceiptLoading,
+              selectedReceipt,
+              onReload,
+            }) =>
+              project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectMaterialReceiptsAdvisor
+                    projectId={activeProjectId}
+                    selectedReceiptId={selectedReceiptId}
+                    selectedReceiptLabel={selectedReceiptLabel}
+                    selectedReceiptLoading={selectedReceiptLoading}
+                    selectedReceipt={selectedReceipt}
+                    canManage={project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
+          />
+        </Suspense>
       ) : view === 'automations' ? (
         <div className="mx-auto w-full max-w-5xl py-1" data-testid="project-automations-tab-panel">
           <Suspense fallback={<ListSkeleton rows={4} />}>
@@ -5185,7 +5789,7 @@ export function ProjectDetailView({
               project.canWrite && project.status !== 'archived' ? () => setQuickAddOpen(true) : undefined
             }
             onOpenVyPropose={
-              project.canWrite && project.status !== 'archived' ? () => setProposeSourceOpen(true) : undefined
+              project.canWrite && project.status !== 'archived' ? () => openProposeSource(null) : undefined
             }
             onOpenFromTemplate={
               project.canWrite && project.status !== 'archived'
@@ -5494,7 +6098,23 @@ export function ProjectDetailView({
               </section>
             )}
 
-            <ProjectMeetingsCard projectId={project.id} />
+            <ProjectMeetingsCard
+              projectId={project.id}
+              projectName={project.name}
+              showEmptyActions={project.status !== 'archived'}
+              onExtractTasksFromMeeting={
+                project.canWrite && project.status !== 'archived'
+                  ? (meetingId, meetingTitle) => {
+                      setInfoDrawerOpen(false);
+                      openProposeSource({
+                        tab: 'meeting',
+                        sourceId: meetingId,
+                        ...(meetingTitle ? { sourceTitle: meetingTitle } : {}),
+                      });
+                    }
+                  : undefined
+              }
+            />
 
             {Boolean(project.crmQuoteId) && (
               <Suspense fallback={null}>
@@ -5709,11 +6329,17 @@ export function ProjectDetailView({
         <Suspense fallback={null}>
           <LazyProjectTasksFromSourceDialog
             open={proposeSourceOpen}
-            onOpenChange={setProposeSourceOpen}
+            onOpenChange={(next) => {
+              setProposeSourceOpen(next);
+              if (!next) setProposeSourceTarget(null);
+            }}
             slug={slug}
             projectId={project.id}
             projectName={project.name}
             disabled={!project.canWrite}
+            initialTab={proposeSourceTarget?.tab}
+            initialSourceId={proposeSourceTarget?.sourceId}
+            initialSourceTitle={proposeSourceTarget?.sourceTitle}
           />
         </Suspense>
       )}
@@ -5762,6 +6388,17 @@ export function ProjectDetailView({
             projectId={project.id}
             initialName={project.name}
             initialDescription={project.description}
+          />
+        </Suspense>
+      )}
+      {importOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectImportDialog
+            open={importOpen}
+            onOpenChange={setImportOpen}
+            mode="existing"
+            targetProjectId={project.id}
+            targetProjectName={project.name}
           />
         </Suspense>
       )}

@@ -26,13 +26,24 @@ export const ENGAGE_WAKE_READ_NAMES = [
   'kernel.wake.channels',
   'kernel.wake.leads',
   'kernel.wake.contact_shares',
+  'kernel.wake.comment_leads',
   'crm.wake.facts',
   'crm.wake.signals',
   'crm.wake.shipments',
   'crm.wake.review_asks',
   'crm.wake.due_back',
   'crm.wake.referrals',
+  'crm.wake.referral_rewards',
   'crm.wake.zns_unknown',
+  'crm.wake.loyalty',
+  'crm.wake.service_packs',
+  'crm.wake.group_sessions',
+  'crm.wake.gift_cards',
+  'crm.wake.affiliates',
+  'crm.wake.lifecycle_due',
+  'crm.wake.csat_low',
+  'crm.wake.order_milestones',
+  'crm.wake.order_return_claims',
   'email.mcp.campaigns',
   'email.wake.facts',
   'social.wake.facts',
@@ -191,6 +202,70 @@ export const zEngageWakeCrm = z.strictObject({
       }),
     )
     .max(ENGAGE_WAKE_ROWS_MAX * ENGAGE_WAKE_PAGES_MAX),
+  // Sent/accepted quotes confirmed paid by a person in the last 7 days (#6822): ids, Vietnam day, decimal amount, currency.
+  quotesPaid: z
+    .array(
+      z.strictObject({
+        quoteId: zId,
+        dealId: zId,
+        paidOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX)
+    .optional(),
+  // Sent/accepted unpaid quotes whose validity date passed in the last 7 days (#6822): ids, validity date, decimal amount, currency.
+  quotesOverdue: z
+    .array(
+      z.strictObject({
+        quoteId: zId,
+        dealId: zId,
+        validUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX)
+    .optional(),
+  // Confirmed unpaid sales orders confirmed > 24h ago within the 7-day lookback (#12303): ids, Vietnam day, decimal amount, currency (zero PII).
+  ordersUnpaid: z
+    .array(
+      z.strictObject({
+        orderId: zId,
+        confirmedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX)
+    .optional(),
+  // Active awaiting_deposit bookings with pending deposit approaching expiry or waiting > 15m (#12388): ids, Vietnam day, decimal amount, currency (zero PII).
+  bookingsDepositPending: z
+    .array(
+      z.strictObject({
+        bookingId: zId,
+        eventTypeId: zId,
+        expiresOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX)
+    .optional(),
+  // Bookings whose deposit was confirmed paid by a person in the last 7 days (#12388): ids, Vietnam day, decimal amount, currency (zero PII).
+  bookingsDepositConfirmed: z
+    .array(
+      z.strictObject({
+        bookingId: zId,
+        eventTypeId: zId,
+        paidOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX)
+    .optional(),
 });
 export type EngageWakeCrm = z.infer<typeof zEngageWakeCrm>;
 export const zEngageWakeCrmInput = z.strictObject({
@@ -333,6 +408,84 @@ export const zEngageWakeCrmZnsUnknown = z.strictObject({
 });
 export type EngageWakeCrmZnsUnknown = z.infer<typeof zEngageWakeCrmZnsUnknown>;
 
+// crm.wake.loyalty (#12391): ids, decimal amounts, currency, and Vietnam calendar day only for
+// `engage.customer_tier_upgraded` and `engage.customer_near_tier`. Never returns customer names, tier names,
+// override reasons, emails, or phones. Company grants alone.
+const zEngageWakeCrmLoyaltyUpgradedItem = z.strictObject({
+  partyId: zId,
+  tierId: zId,
+  ltv: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  upgradedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+const zEngageWakeCrmLoyaltyNearTierItem = z.strictObject({
+  partyId: zId,
+  nextTierId: zId,
+  remaining: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmLoyalty = z.strictObject({
+  upgraded: z.array(zEngageWakeCrmLoyaltyUpgradedItem).max(ENGAGE_WAKE_ROWS_MAX),
+  nearTier: z.array(zEngageWakeCrmLoyaltyNearTierItem).max(ENGAGE_WAKE_ROWS_MAX),
+  hasMore: z.boolean().optional(),
+});
+export type EngageWakeCrmLoyalty = z.infer<typeof zEngageWakeCrmLoyalty>;
+
+// crm.wake.referral_rewards (#12507, Wave G3): ids, decimal reward value, currency, and Vietnam calendar day only for
+// `engage.referral_reward_earned`. Never returns customer names, emails, phones, or free-text notes. Company grants alone.
+const zEngageWakeCrmReferralRewardItem = z.strictObject({
+  conversionId: zId,
+  referrerPartyId: zId,
+  promoCodeId: zId,
+  rewardValue: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  rewardedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmReferralRewards = z.strictObject({
+  items: z.array(zEngageWakeCrmReferralRewardItem).max(ENGAGE_WAKE_ROWS_MAX),
+  hasMore: z.boolean().optional(),
+});
+export type EngageWakeCrmReferralRewards = z.infer<typeof zEngageWakeCrmReferralRewards>;
+
+// crm.wake.csat_low (#12508, Wave G4): ids, source enum, closed rating word ('one'|'two'|'three'), and Vietnam
+// submittedOn calendar day only for `engage.csat_low_received`. Never returns comments, customer names, phones,
+// emails, or recovery notes. Company grants alone.
+export const ENGAGE_WAKE_CSAT_LOW_RATINGS = ['one', 'two', 'three'] as const;
+export type EngageWakeCsatLowRating = (typeof ENGAGE_WAKE_CSAT_LOW_RATINGS)[number];
+const zEngageWakeCrmCsatLowItem = z.strictObject({
+  feedbackId: zId,
+  partyId: zId,
+  source: z.enum(['order', 'booking']),
+  sourceId: zId,
+  rating: z.enum(ENGAGE_WAKE_CSAT_LOW_RATINGS),
+  submittedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmCsatLow = z.strictObject({
+  items: z.array(zEngageWakeCrmCsatLowItem).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmCsatLow = z.infer<typeof zEngageWakeCrmCsatLow>;
+
+// crm.wake.order_return_claims (#12631, Wave H5): ids, closed claimType/warrantyState enums, and Vietnam
+// submittedOn calendar day only for `engage.order_return_claim_received`. Never returns reason, evidence_note,
+// resolution_note, customer names, phones, or emails. Company grants alone.
+export const ENGAGE_WAKE_RETURN_CLAIM_TYPES = ['return', 'exchange', 'warranty'] as const;
+export type EngageWakeReturnClaimType = (typeof ENGAGE_WAKE_RETURN_CLAIM_TYPES)[number];
+export const ENGAGE_WAKE_RETURN_WARRANTY_STATES = ['valid', 'expired', 'none'] as const;
+export type EngageWakeReturnWarrantyState = (typeof ENGAGE_WAKE_RETURN_WARRANTY_STATES)[number];
+const zEngageWakeCrmOrderReturnClaimItem = z.strictObject({
+  claimId: zId,
+  orderId: zId,
+  partyId: zId,
+  claimType: z.enum(ENGAGE_WAKE_RETURN_CLAIM_TYPES),
+  warrantyState: z.enum(ENGAGE_WAKE_RETURN_WARRANTY_STATES),
+  submittedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmOrderReturnClaims = z.strictObject({
+  items: z.array(zEngageWakeCrmOrderReturnClaimItem).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmOrderReturnClaims = z.infer<typeof zEngageWakeCrmOrderReturnClaims>;
+
 // Org's active Google Business Profile location review links (#8180): connectionId, plainLine displayName, and verified reviewUrl only.
 // plainLine caps at 120 Unicode code points (up to 240 UTF-16 code units with astral emoji), so Zod allows 240 UTF-16 units.
 const zReviewLinkItem = z.strictObject({
@@ -401,6 +554,13 @@ export const zEngageWakeContactShares = z.strictObject({
 });
 export type EngageWakeContactShares = z.infer<typeof zEngageWakeContactShares>;
 
+// kernel.wake.comment_leads (#12845, Wave I1): zero-PII company-grant wake read for FB/IG comments auto-hidden
+// because they contained a Vietnamese phone number and still await human follow-up (ids and timestamp only).
+export const zEngageWakeCommentLeads = z.strictObject({
+  leads: z.array(z.strictObject({ logId: zId, conversationId: zId, detectedAt: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCommentLeads = z.infer<typeof zEngageWakeCommentLeads>;
+
 // ads.wake.autoboost_refusals (#8427): ids-only company-grant wake read for posts refused by an active automated Boost rule
 // for an actionable reason (`link_needed` or `missing_field`) in the last 7 days. Never returns post text, headlines, links, or account names.
 export const ADS_AUTOBOOST_ACTIONABLE_REFUSALS = ['link_needed', 'missing_field'] as const;
@@ -420,6 +580,72 @@ export const zEngageWakeAdsAutoboostRefusals = z.strictObject({
 });
 export type EngageWakeAdsAutoboostRefusals = z.infer<typeof zEngageWakeAdsAutoboostRefusals>;
 
+// crm.wake.self_service_orders (#12504, Wave G1): ids-and-amount-only company-grant wake read for
+// pending/unpaid self-service landing-page orders in the last 7 days (zero customer PII).
+export const SELF_SERVICE_ORDER_WAKE_TYPE = 'engage.self_service_order_placed';
+export const SELF_SERVICE_ORDER_VIP_TIERS = ['none', 'member', 'silver', 'gold', 'platinum', 'vip', 'custom'] as const;
+export type SelfServiceOrderVipTier = (typeof SELF_SERVICE_ORDER_VIP_TIERS)[number];
+const SELF_SERVICE_ORDER_VIP_SET = new Set<string>(SELF_SERVICE_ORDER_VIP_TIERS);
+export function normalizeSelfServiceOrderVipTier(tierCode: string | null | undefined): SelfServiceOrderVipTier {
+  if (!tierCode) return 'none';
+  const normalized = tierCode.trim().toLowerCase();
+  if (SELF_SERVICE_ORDER_VIP_SET.has(normalized)) return normalized as SelfServiceOrderVipTier;
+  return 'custom';
+}
+export const zEngageWakeSelfServiceOrders = z.strictObject({
+  orders: z
+    .array(
+      z.strictObject({
+        orderId: zId,
+        pageId: zId,
+        status: z.enum(['pending_confirmation', 'confirmed']),
+        paymentStatus: z.enum(['unpaid', 'proposed', 'paid']),
+        placedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+        vipTier: z.enum(SELF_SERVICE_ORDER_VIP_TIERS),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeSelfServiceOrders = z.infer<typeof zEngageWakeSelfServiceOrders>;
+
+export const ORDER_MILESTONE_WAKE_URGENCIES = ['due_soon', 'overdue'] as const;
+export type OrderMilestoneWakeUrgency = (typeof ORDER_MILESTONE_WAKE_URGENCIES)[number];
+// crm.wake.order_milestones (#12627, Wave H1): ids, due day, amount, currency, and urgency enum only (zero PII).
+export const zEngageWakeOrderMilestones = z.strictObject({
+  milestones: z
+    .array(
+      z.strictObject({
+        orderId: zId,
+        milestoneId: zId,
+        partyId: zId,
+        dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+        urgency: z.enum(ORDER_MILESTONE_WAKE_URGENCIES),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeOrderMilestones = z.infer<typeof zEngageWakeOrderMilestones>;
+
+export const zEngageWakeAffiliateSettlements = z.strictObject({
+  due: z
+    .array(
+      z.strictObject({
+        affiliatePartnerId: zId,
+        partyId: zId,
+        periodStart: z.string().regex(/^\d{4}-\d{2}-01$/),
+        netPayable: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/),
+        currency: z.string().regex(/^[A-Z]{3}$/),
+        clawbackFlag: z.enum(['none', 'present']),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeAffiliateSettlements = z.infer<typeof zEngageWakeAffiliateSettlements>;
+
 // The day in Vietnam's calendar (UTC+7, no daylight saving) an instant falls on.
 export const vietnamDayOf = (instant: string | Date): string => new Date((typeof instant === 'string' ? Date.parse(instant) : instant.getTime()) + 7 * 3_600_000).toISOString().slice(0, 10);
 
@@ -430,8 +656,12 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.conversation_unanswered', scope: 'ludy.engage.write' },
   { type: 'engage.reply_window_closing', scope: 'ludy.engage.write' },
   { type: 'engage.quote_unanswered', scope: 'ludy.engage.write' },
+  { type: 'engage.quote_paid', scope: 'ludy.engage.write' },
+  { type: 'engage.quote_overdue', scope: 'ludy.engage.write' },
   { type: 'engage.booking_tomorrow', scope: 'ludy.engage.write' },
   { type: 'engage.booking_no_show', scope: 'ludy.engage.write' },
+  { type: 'engage.booking_deposit_pending', scope: 'ludy.engage.write' },
+  { type: 'engage.booking_deposit_confirmed', scope: 'ludy.engage.write' },
   { type: 'engage.email_campaign_sent', scope: 'ludy.engage.write' },
   { type: 'engage.email_marketing_paused', scope: 'ludy.engage.write' },
   { type: 'engage.email_welcome_missing', scope: 'ludy.engage.write' },
@@ -442,12 +672,25 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.channel_broken', scope: 'ludy.engage.write' },
   { type: 'engage.shipment_update', scope: 'ludy.engage.write' },
   { type: 'engage.order_unshipped', scope: 'ludy.engage.write' },
+  { type: 'engage.order_unpaid', scope: 'ludy.engage.write' },
+  { type: 'engage.order_milestone_due', scope: 'ludy.engage.write' },
   { type: 'engage.lead_new', scope: 'ludy.engage.write' },
   { type: 'engage.review_ask_due', scope: 'ludy.engage.write' },
   { type: 'engage.contact_shared', scope: 'ludy.engage.write' },
+  { type: 'engage.comment_phone_lead', scope: 'ludy.engage.write' },
   { type: 'engage.customer_due_back', scope: 'ludy.engage.write' },
   { type: 'engage.referral_won', scope: 'ludy.engage.write' },
+  { type: 'engage.referral_reward_earned', scope: 'ludy.engage.write' },
   { type: 'engage.zns_send_unknown', scope: 'ludy.engage.write' },
+  { type: 'engage.customer_tier_upgraded', scope: 'ludy.engage.write' },
+  { type: 'engage.customer_near_tier', scope: 'ludy.engage.write' },
+  { type: 'engage.pack_low_or_expiring', scope: 'ludy.engage.write' },
+  { type: 'engage.session_waitlist_opening', scope: 'ludy.engage.write' },
+  { type: 'engage.gift_card_expiring', scope: 'ludy.engage.write' },
+  { type: 'engage.affiliate_settlement_due', scope: 'ludy.engage.write' },
+  { type: 'engage.customer_lifecycle_due', scope: 'ludy.engage.write' },
+  { type: 'engage.csat_low_received', scope: 'ludy.engage.write' },
+  { type: 'engage.order_return_claim_received', scope: 'ludy.engage.write' },
   { type: 'engage.sales_week_ready', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },

@@ -170,6 +170,7 @@ function makeExpense(overrides: Partial<ProjectExpense> = {}): ProjectExpense {
   return {
     id: '01900000-0000-7000-8000-000000000901',
     projectId: PROJECT_ID,
+    budgetLineId: null,
     category: 'contractor',
     title: 'Thuê thiết kế landing page',
     vendorName: 'Studio An Bình',

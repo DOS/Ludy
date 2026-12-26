@@ -3,6 +3,7 @@
 // words that say why a line matched or why it needs a look, and how a batch's results read. No React imports, so it is
 // unit tested. The grouping itself is the server's (finance.bank.match_groups); nothing here decides a match.
 import type { BankMatchLine, BankMatchedBy, BankMatchReason, CashVoucherRequest } from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
 import type { BulkResult } from './review.ts';
 
 // What kernel.proposal.request takes for a clean line: the voucher the line makes with the party and invoice the matcher
@@ -88,3 +89,136 @@ export function summarizeApproval(results: readonly BulkResult[]): ApprovalSumma
 // needed), so the screen says why nothing was posted instead of a bare refusal.
 export const SECOND_APPROVER_CODES: readonly string[] = ['FOUR_EYES_REQUIRED', 'NOT_ELIGIBLE'];
 export const needsSecondApprover = (summary: ApprovalSummary): boolean => summary.refused.some((r) => SECOND_APPROVER_CODES.includes(r.code));
+
+const DECIMAL_RE = /^-?\d+(\.\d+)?$/;
+
+// Exact decimal.js sum of absolute bank-line amounts for selective Clean-batch previews (#12641).
+export function sumBankMatchAmounts(items: ReadonlyArray<Pick<BankMatchLine, 'line'>>): string {
+  let total = new Decimal(0);
+  for (const item of items) {
+    const cleaned = item.line.amount.trim();
+    if (!DECIMAL_RE.test(cleaned)) continue;
+    total = total.plus(new Decimal(cleaned).abs());
+  }
+  return total.isZero() ? '0' : total.toFixed();
+}
+
+// Resolves which Clean lines are currently checked; null means all currently loaded Clean lines are selected by default.
+export function resolveSelectedCleanLines(
+  clean: readonly BankMatchLine[],
+  selectedIds: ReadonlySet<string> | null,
+): BankMatchLine[] {
+  if (selectedIds === null) return [...clean];
+  return clean.filter((item) => selectedIds.has(item.line.id));
+}
+
+// Pure checkbox toggle for selective Clean-batch approval, pruning any stale IDs no longer in the current Clean list.
+export function toggleCleanLineSelection(
+  clean: readonly BankMatchLine[],
+  selectedIds: ReadonlySet<string> | null,
+  lineId: string,
+  checked: boolean,
+): Set<string> {
+  const validIds = new Set(clean.map((item) => item.line.id));
+  const next = selectedIds === null ? new Set(validIds) : new Set<string>();
+  if (selectedIds !== null) {
+    for (const id of selectedIds) {
+      if (validIds.has(id)) next.add(id);
+    }
+  }
+  if (checked && validIds.has(lineId)) next.add(lineId);
+  else next.delete(lineId);
+  return next;
+}
+
+export interface CleanSelectionSummary {
+  selected: BankMatchLine[];
+  selectedCount: number;
+  totalCount: number;
+  selectedTotal: string;
+  allSelected: boolean;
+  noneSelected: boolean;
+}
+
+export function summarizeCleanSelection(
+  clean: readonly BankMatchLine[],
+  selectedIds: ReadonlySet<string> | null,
+): CleanSelectionSummary {
+  const selected = resolveSelectedCleanLines(clean, selectedIds);
+  return {
+    selected,
+    selectedCount: selected.length,
+    totalCount: clean.length,
+    selectedTotal: sumBankMatchAmounts(selected),
+    allSelected: clean.length > 0 && selected.length === clean.length,
+    noneSelected: selected.length === 0,
+  };
+}
+
+export const LOOK_CONFIDENCE_FILTERS = ['all', 'medium', 'low'] as const;
+export type LookConfidenceFilter = (typeof LOOK_CONFIDENCE_FILTERS)[number];
+
+export function countLookByConfidence(
+  look: readonly BankMatchLine[],
+): Record<LookConfidenceFilter, number> {
+  let medium = 0;
+  let low = 0;
+  for (const item of look) {
+    if (item.confidenceTier === 'medium') medium += 1;
+    else if (item.confidenceTier === 'low') low += 1;
+  }
+  return { all: look.length, medium, low };
+}
+
+export function filterLookByConfidence(
+  look: readonly BankMatchLine[],
+  filter: LookConfidenceFilter,
+): BankMatchLine[] {
+  if (filter === 'all') return [...look];
+  return look.filter((item) => item.confidenceTier === filter);
+}
+
+export interface BankMatchEvidenceSummary {
+  reason: ReasonTag;
+  invoiceRef: string | null;
+  voucherRef: string | null;
+  bankRef: string | null;
+  counterAccount: string | null;
+  partyName: string | null;
+  candidateCount: number;
+  confidenceScorePercent: string | null;
+  hasOverrideHistory: boolean;
+  hasHighValueCap: boolean;
+}
+
+// Deterministic evidence summary for expandable "Why Ly proposed this" panels on Clean and Look rows (#12641).
+export function bankMatchEvidenceOf(item: BankMatchLine): BankMatchEvidenceSummary {
+  const matched = reasonTag({ reason: item.suggested?.reason, invoice: item.suggested?.invoice });
+  const invoice = item.suggested?.invoice;
+  const invoiceRef = invoice
+    ? invoice.series
+      ? `${invoice.series}-${invoice.number}`
+      : invoice.number
+    : null;
+  const existingCodes = (item.existingVouchers ?? []).map((v) => v.code).filter(Boolean);
+  const voucherRef = existingCodes.length > 0 ? existingCodes.join(', ') : null;
+  const bankRef = item.line.reference?.trim() || null;
+  const rawScore = item.confidenceScore?.trim();
+  const confidenceScorePercent =
+    rawScore && DECIMAL_RE.test(rawScore)
+      ? new Decimal(rawScore).times(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0)
+      : null;
+  const reasons = item.confidenceReasons ?? [];
+  return {
+    reason: matched.tag,
+    invoiceRef,
+    voucherRef,
+    bankRef,
+    counterAccount: item.voucher?.counterAccount ?? null,
+    partyName: item.suggested?.party.name ?? null,
+    candidateCount: (item.candidates ?? []).length,
+    confidenceScorePercent,
+    hasOverrideHistory: reasons.includes('rule_history_overridden'),
+    hasHighValueCap: reasons.includes('high_value_amount'),
+  };
+}

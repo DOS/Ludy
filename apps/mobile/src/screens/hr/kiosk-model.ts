@@ -41,6 +41,7 @@ export type HrKioskOfflinePunchDecideResult = Awaited<
 export const HR_KIOSK_PIN_RE = /^\d{4,6}$/;
 export const HR_KIOSK_CODE_RE = /^[A-Za-z0-9_-]{2,24}$/;
 export const HR_KIOSK_OFFLINE_DECIDE_MAX = 100;
+export const HR_KIOSK_OFFLINE_OFFSET_MAX = 10_000;
 export const HR_KIOSK_REVIEW_NOTE_MAX = 500;
 
 export function hrSelfKioskPinStatusScopeKey(
@@ -83,15 +84,23 @@ export function hrKioskOfflinePunchQueryKey(
 
 /**
  * Resolves rotating-QR vs wrong-branch checkout vs legacy static QR attendance error copy.
- * Note: the kernel currently reuses `HR_ATTENDANCE_QR_INVALID` (400) without a sub-code
- * for wrong-branch checkout, so we check a structured code first and fall back to message text.
+ * Checks structured error `code` and `subcode` (`HR_ATTENDANCE_QR_WRONG_BRANCH`) first,
+ * keeping message-text fallback only for older servers that omit `details.subcode`.
  */
 export function resolveAttendanceQrErrorMessageKey(
-  failure: { reason: HrActionFailureReason; code?: string | null; message?: string | null },
+  failure: {
+    reason: HrActionFailureReason;
+    code?: string | null;
+    subcode?: string | null;
+    message?: string | null;
+  },
   submittedToken: string | null | undefined,
   phase: 'checkin' | 'checkout',
 ): MessageKey {
-  if (failure.code === 'HR_ATTENDANCE_QR_WRONG_BRANCH') {
+  if (
+    failure.code === 'HR_ATTENDANCE_QR_WRONG_BRANCH' ||
+    failure.subcode === 'HR_ATTENDANCE_QR_WRONG_BRANCH'
+  ) {
     return 'hr.kiosk.qr.error.wrongBranchCheckOut';
   }
   if (failure.reason === 'qr-invalid') {
@@ -107,6 +116,21 @@ export function resolveAttendanceQrErrorMessageKey(
     }
   }
   return hrFailureMessageKey(failure.reason);
+}
+
+/**
+ * Toggles the optional check-out QR panel cleanly: collapsing always clears any scanned/typed
+ * check-out QR token so submitting check-out never silently attaches or hides a stale token.
+ */
+export function toggleCheckOutQrPanelState(state: {
+  open: boolean;
+  token: string;
+}): { open: boolean; token: string; clearedToken: boolean } {
+  if (state.open) {
+    const hadToken = state.token.trim().length > 0;
+    return { open: false, token: '', clearedToken: hadToken };
+  }
+  return { open: true, token: state.token, clearedToken: false };
 }
 
 /**
@@ -467,4 +491,156 @@ export function countHighClockSkewPunches(
     if (item.highClockSkew) count += 1;
   }
   return count;
+}
+
+/**
+ * Computes the next SQL offset for `useInfiniteQuery` over `hr.kiosk.offlinePunch.list`.
+ */
+export function nextOfflinePunchPageOffset(
+  lastPage: Pick<HrKioskOfflinePunchListResult, 'items' | 'hasMore'> | null | undefined,
+  loadedRawCount: number,
+): number | undefined {
+  if (!lastPage || !lastPage.hasMore || lastPage.items.length === 0) {
+    return undefined;
+  }
+  const nextOffset = Math.max(0, Math.trunc(loadedRawCount));
+  if (nextOffset <= 0 || nextOffset > HR_KIOSK_OFFLINE_OFFSET_MAX) {
+    return undefined;
+  }
+  return nextOffset;
+}
+
+/**
+ * Flattens paginated offline kiosk punch pages and deduplicates items by id while preserving order.
+ */
+export function flattenOfflinePunchPages(
+  pages: readonly (HrKioskOfflinePunchListResult | null | undefined)[] | undefined,
+): HrKioskOfflinePunchItem[] {
+  if (!pages || pages.length === 0) return [];
+  const seen = new Set<string>();
+  const merged: HrKioskOfflinePunchItem[] = [];
+  for (const page of pages) {
+    if (!page) continue;
+    for (const item of page.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Resolves branch filter options using server-side `pendingBranches` when present (so branches
+ * beyond page 1 and unselected branches remain visible). For older servers that omit
+ * `pendingBranches`, only retains cached `knownBranches` while a branch filter is active;
+ * unfiltered refetches rebuild directly from loaded items so cleared branches never go stale.
+ */
+export function mergeOfflinePunchBranches(
+  pages: readonly (HrKioskOfflinePunchListResult | null | undefined)[] | undefined,
+  fallbackItems: readonly HrKioskOfflinePunchItem[],
+  knownBranches: readonly OfflinePunchBranchOption[] = [],
+  options?: { isBranchFiltered?: boolean },
+): OfflinePunchBranchOption[] {
+  if (pages) {
+    for (let i = pages.length - 1; i >= 0; i -= 1) {
+      const page = pages[i];
+      if (page && Array.isArray(page.pendingBranches)) {
+        return page.pendingBranches
+          .filter((b) => b.workLocationId.trim().length > 0 && b.pendingCount > 0)
+          .map((b) => {
+            const code = b.workLocationCode?.trim() ?? '';
+            const name = b.workLocationName?.trim() || code || b.workLocationId;
+            return {
+              workLocationId: b.workLocationId,
+              code,
+              name,
+              count: b.pendingCount,
+            };
+          })
+          .sort((a, b) => {
+            const cmp = a.name.localeCompare(b.name);
+            return cmp !== 0 ? cmp : a.workLocationId.localeCompare(b.workLocationId);
+          });
+      }
+    }
+  }
+
+  const fromItems = extractOfflinePunchBranches(fallbackItems);
+  if (!options?.isBranchFiltered || knownBranches.length === 0) {
+    return fromItems;
+  }
+  const map = new Map<string, OfflinePunchBranchOption>();
+  for (const prev of knownBranches) {
+    map.set(prev.workLocationId, { ...prev });
+  }
+  for (const fresh of fromItems) {
+    map.set(fresh.workLocationId, { ...fresh });
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    const cmp = a.name.localeCompare(b.name);
+    return cmp !== 0 ? cmp : a.workLocationId.localeCompare(b.workLocationId);
+  });
+}
+
+/**
+ * Resolves the total pending count across all branches in the caller's authorized scope,
+ * used by the "All branches" chip even while filtered to a single branch.
+ */
+export function resolveOfflineQueueTotalPending(
+  pages: readonly (HrKioskOfflinePunchListResult | null | undefined)[] | undefined,
+  branches: readonly OfflinePunchBranchOption[],
+  fallbackLoadedCount: number,
+  options?: { isBranchFiltered?: boolean },
+): number {
+  if (pages) {
+    for (let i = pages.length - 1; i >= 0; i -= 1) {
+      const page = pages[i];
+      if (!page) continue;
+      if (typeof page.totalPendingCount === 'number' && Number.isFinite(page.totalPendingCount)) {
+        return Math.max(0, Math.trunc(page.totalPendingCount));
+      }
+      if (typeof page.pendingCount === 'number' && Number.isFinite(page.pendingCount)) {
+        const pagePending = Math.max(0, Math.trunc(page.pendingCount));
+        if (!options?.isBranchFiltered) {
+          return Math.max(pagePending, fallbackLoadedCount);
+        }
+        const branchSum = branches.reduce((sum, b) => sum + b.count, 0);
+        return Math.max(pagePending, branchSum, fallbackLoadedCount);
+      }
+    }
+  }
+  const branchSum = branches.reduce((sum, b) => sum + b.count, 0);
+  return Math.max(branchSum, fallbackLoadedCount);
+}
+
+/**
+ * Returns true when an infinite-query error should render the top-level list error/MFA/retry
+ * banner (including failed pull-to-refresh or post-decision refetches while cached pages exist),
+ * excluding `fetchNextPage` errors which render in the pagination footer.
+ */
+export function shouldShowOfflineQueueListErrorBanner(state: {
+  listErrorReason: OfflinePunchFailureReason | null;
+  isFetchNextPageError: boolean;
+}): boolean {
+  return state.listErrorReason !== null && !state.isFetchNextPageError;
+}
+
+/**
+ * Detects whether another manager decided earlier pending punches between page fetches so the
+ * client can refetch loaded pages and avoid skipping shifted pending items under offset pagination.
+ */
+export function didOfflineQueueShrinkBetweenPages(
+  prevPendingCount: number | null | undefined,
+  nextPendingCount: number | null | undefined,
+): boolean {
+  if (
+    typeof prevPendingCount !== 'number' ||
+    !Number.isFinite(prevPendingCount) ||
+    typeof nextPendingCount !== 'number' ||
+    !Number.isFinite(nextPendingCount)
+  ) {
+    return false;
+  }
+  return nextPendingCount < prevPendingCount;
 }

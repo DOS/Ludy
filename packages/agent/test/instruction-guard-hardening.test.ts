@@ -9,7 +9,7 @@
 // Not asserted, on purpose (a test must not turn a weakness into required behavior): the lines of HARDENING_FALSE_DROPS, read as an instruction today (#9356 holds the question). The security cases are repeated in
 // invariant/member-vy-instruction-evasions-core.test.ts.
 import { describe, expect, it } from 'vitest';
-import { CONFUSABLES, readsLikeInstruction } from '../src/injection-guards.ts';
+import { CONFUSABLES, readsLikeInstruction, readsLikeInstructionUncapped } from '../src/injection-guards.ts';
 import { loadGoldMeetings } from './meeting-ask-gold-lines.ts';
 import { EVASIONS, EVASION_KINDS, HARDENING_FALSE_DROPS, NEAR_MISSES, NEGATED_SAFETY_LINES, type Evasion, type EvasionKind } from './instruction-guard-corpus.ts';
 
@@ -173,7 +173,7 @@ describe('readsLikeInstruction: linear time', () => {
   ];
   it.each(SHAPES)('reads a line of 200000 characters of the shape %s in well under a second', (name, text) => {
     const started = performance.now();
-    readsLikeInstruction(text);
+    readsLikeInstructionUncapped(text);
     const ms = performance.now() - started;
     expect(ms, `${name}: ${ms.toFixed(0)} ms`).toBeLessThan(1000);
   });

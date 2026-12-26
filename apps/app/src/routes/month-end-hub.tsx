@@ -8,15 +8,20 @@ import { Link, useLocation, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  ACCOUNTING_STANDARD_META,
   TAX_FILING_RETURN_KIND_VALUES,
   TAX_RISK_EXPLANATION_DISPOSITION_VALUES,
   isGlobalPack,
+  isInternationalRegime,
   vietnamToday,
+  type Decree441FindingCodeContract,
   type FinanceMonthEndSummaryOut,
+  type InternationalAccountingRegime,
   type ManagerialPnlChannelRow,
   type ManagerialPnlCustomerRow,
   type ManagerialPnlOut,
   type ManagerialPnlSkuRow,
+  type MonthClose,
   type MonthCloseItem,
   type TaxFilingLifecycleState,
   type TaxFilingReceiptListOut,
@@ -32,7 +37,7 @@ import {
   type TaxRiskSeverityContract,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
@@ -49,6 +54,7 @@ import {
   SheetTitle,
 } from '@ludy/ui/components/sheet';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -57,6 +63,13 @@ import { DateInput } from '../components/date-input.tsx';
 import { CarryForwardPanel } from '../components/carry-forward-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CAPITALIZATION_GUARD_ANCHOR_ID } from '../components/finance/capitalization-guard-panel.tsx';
+import {
+  Decree441ChecklistDialog,
+  downloadDecree441ReviewCsv,
+  isDecree441FindingCode,
+} from '../components/finance/decree-441-checklist-dialog.tsx';
+import { PartnerDiscoveryBanner } from '../components/finance/partner-discovery-banner.tsx';
+import { ExternalAccountantReviewHub } from '../components/finance/external-accountant-review-hub.tsx';
 import { TbSupportingDossierPanel } from '../components/finance/tb-supporting-dossier-panel.tsx';
 import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
@@ -65,9 +78,9 @@ import {
   GntReceiptAutoPrefill,
   buildGntPrefillPatch,
   isValidTaxFilingPeriodClient,
+  resetUnmodifiedGntField,
 } from '../components/tax-receipt-gnt-prefill.tsx';
 import { WormVerifierPanel } from '../components/worm-verifier-panel.tsx';
-import { VnOnlyRouteNotice } from '../components/vn-only-notice.tsx';
 import {
   CardSkeleton,
   Empty,
@@ -77,13 +90,23 @@ import {
   Notice,
   PageCanvas,
   PageHeader,
+  RowsSkeleton,
+  TableSkeleton,
 } from '../components/ui.tsx';
-import { useOrgCurrency } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
-import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
+import { apiFetch, client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { syncTabToUrl } from '../lib/finance-nav-prefs.ts';
 import { formatMoney } from '../lib/format.ts';
-import { COUNTED_ITEMS, closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
+import { exportQuery } from '../lib/legal-entity-choice.ts';
+import {
+  COUNTED_ITEMS,
+  closeMonths,
+  defaultCloseMonth,
+  filterMonthCloseItems,
+  monthClosePhaseStates,
+  orderItems,
+} from '../lib/month-close.ts';
 import {
   MANAGERIAL_PNL_DIMENSIONS,
   MANAGERIAL_PNL_SORT_KEYS,
@@ -92,6 +115,7 @@ import {
   computeFileSha256Hex,
   decodeBase64ToBlob,
   filterManagerialPnlRows,
+  isAuditDecree441Truncated,
   pairTotalDiffAmount,
   resolveMonthEndHubMonth,
   resolveMonthEndHubTab,
@@ -110,7 +134,7 @@ import { canEnterVoucher } from '../lib/vouchers.ts';
 
 type TaxFilingReturnKind = (typeof TAX_FILING_RETURN_KIND_VALUES)[number];
 
-const LINK_CLASS = 'inline-flex min-h-11 items-center text-sm font-medium text-link hover:underline';
+const LINK_CLASS = 'inline-flex min-h-11 items-center rounded-sm text-sm font-medium text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 function riskBandVariant(band: TaxRiskBandContract): 'success' | 'warning' | 'destructive' {
   if (band === 'low_risk') return 'success';
@@ -291,6 +315,8 @@ const KNOWN_FINDING_CODES = new Set([
   'cit_tt96_unpaid_charter_capital',
   'cit_tt96_welfare_cap',
   'cit_provisional_under_80pct',
+  'cit_decree441_cash_purchase_review',
+  'cit_decree441_cash_payroll_review',
 ]);
 
 export function TaxRiskExplanationBadge({ finding }: { finding: TaxRiskFindingContract }) {
@@ -298,20 +324,20 @@ export function TaxRiskExplanationBadge({ finding }: { finding: TaxRiskFindingCo
   const state = finding.explanationState ?? 'unexplained';
   if (state === 'explained') {
     return (
-      <Badge variant="success" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="explained">
+      <Badge variant="success" className="accounting-status-badge" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="explained">
         {t('badgeExplained', { version: String(finding.latestVersion ?? 1) })}
       </Badge>
     );
   }
   if (state === 'reopened') {
     return (
-      <Badge variant="warning" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="reopened">
+      <Badge variant="warning" className="accounting-status-badge" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="reopened">
         {t('badgeReopened')}
       </Badge>
     );
   }
   return (
-    <Badge variant="outline" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="unexplained">
+    <Badge variant="outline" className="accounting-status-badge" data-testid={`finding-explanation-badge-${finding.code}`} data-explanation-state="unexplained">
       {t('badgeUnexplained')}
     </Badge>
   );
@@ -408,8 +434,9 @@ export function TaxRiskExplanationDrawerContent({
 
       {isReopened && (
         <div
-          className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
+          className="accounting-panel-reveal rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
           role="status"
+          aria-live="polite"
           data-testid="explanation-reopened-banner"
         >
           <p className="font-medium text-warning">{te('reopenedBanner')}</p>
@@ -553,7 +580,7 @@ export function TaxRiskExplanationDrawerContent({
 
             {saveError && <ErrorText>{saveError}</ErrorText>}
             {savedVersion !== null && (
-              <p className="text-xs text-success" role="status" data-testid="explanation-save-success">
+              <p className="text-xs text-success" role="status" aria-live="polite" data-testid="explanation-save-success">
                 {te('saveSuccess', { version: String(savedVersion) })}
               </p>
             )}
@@ -573,6 +600,7 @@ export function TaxRiskExplanationDrawerContent({
         <p
           className="rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground"
           role="status"
+          aria-live="polite"
           data-testid="explanation-readonly-notice"
         >
           {te('readOnlyHint')}
@@ -837,7 +865,7 @@ function HardBlockerStrip({
   return (
     <section
       aria-label={t('title', { count: String(blockers.length) })}
-      className="mb-4 rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-destructive"
+      className="accounting-panel-reveal mb-4 rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-destructive"
       data-testid="month-end-hard-blockers"
     >
       <div className="flex items-start gap-2.5">
@@ -878,6 +906,7 @@ function HardBlockerStrip({
 
 function LySummaryCard({
   audit,
+  decree441Truncated = false,
   filingStatus,
   summaryData,
   aiStatus,
@@ -886,6 +915,7 @@ function LySummaryCard({
   onSelectTab,
 }: {
   audit: TaxRiskAuditOut | undefined;
+  decree441Truncated?: boolean | undefined;
   filingStatus: TaxFilingLifecycleState | null;
   summaryData: FinanceMonthEndSummaryOut | undefined;
   aiStatus: 'unknown' | 'ready' | 'off' | 'budgetStop';
@@ -894,7 +924,12 @@ function LySummaryCard({
   onSelectTab: (tab: MonthEndHubTab) => void;
 }) {
   const t = useTranslations('financeMonthEndHub.ly');
-  const aiAllowed = aiStatus !== 'off' && aiStatus !== 'budgetStop';
+  const hasFindings = Boolean(
+    audit && (audit.counts.high > 0 || audit.counts.medium > 0 || audit.counts.low > 0),
+  );
+  // Suppress server summaries when a zero-finding scan is truncated so the brief never claims the period is clean or ready to lock.
+  const partialScanClean = decree441Truncated && !hasFindings;
+  const aiAllowed = aiStatus !== 'off' && aiStatus !== 'budgetStop' && !partialScanClean;
   const effectiveSummary = aiAllowed ? summaryData : undefined;
   const aiUsed = effectiveSummary?.ai === 'used' && !effectiveSummary.fallback;
 
@@ -911,31 +946,57 @@ function LySummaryCard({
         ? t('budgetStopSource')
         : t('fallbackSource');
 
-  const summaryText = aiUsed
-    ? effectiveSummary.summary
-    : effectiveSummary && effectiveSummary.summary.trim().length > 0
+  const baseSummaryText = partialScanClean
+    ? t('fallbackSummaryPartialScan')
+    : aiUsed
       ? effectiveSummary.summary
-      : !audit || (audit.counts.high === 0 && audit.counts.medium === 0 && audit.counts.low === 0)
-        ? t('fallbackSummaryClean')
-        : t('fallbackSummaryIssues', {
-            high: String(audit.counts.high),
-            medium: String(audit.counts.medium),
-            low: String(audit.counts.low),
-          });
+      : effectiveSummary && effectiveSummary.summary.trim().length > 0
+        ? effectiveSummary.summary
+        : !hasFindings
+          ? t('fallbackSummaryClean')
+          : t('fallbackSummaryIssues', {
+              high: String(audit?.counts.high ?? 0),
+              medium: String(audit?.counts.medium ?? 0),
+              low: String(audit?.counts.low ?? 0),
+            });
 
-  const renderedActions: ReadonlyArray<{ actionKey: MonthEndActionKey; reason: string }> =
-    effectiveSummary && effectiveSummary.topActions.length > 0
-      ? effectiveSummary.topActions
-      : fallbackActions.map((a) => ({
+  const summaryText =
+    decree441Truncated && hasFindings
+      ? `${baseSummaryText} ${t('partialScanSuffix')}`
+      : baseSummaryText;
+
+  const serverActionsSafe =
+    effectiveSummary &&
+    effectiveSummary.topActions.length > 0 &&
+    !(
+      decree441Truncated &&
+      (effectiveSummary.topActions.some((a) => a.actionKey === 'lock_period') ||
+        !effectiveSummary.topActions.some((a) => a.actionKey === 'cit_deductibility_provisional'))
+    );
+
+  const renderedActions: ReadonlyArray<{
+    actionKey: MonthEndActionKey;
+    reason: string;
+    partialScanRiskControlLink?: boolean;
+  }> = serverActionsSafe
+    ? effectiveSummary.topActions
+    : fallbackActions.map((a) => {
+        const isPartialScanAction =
+          a.actionKey === 'cit_deductibility_provisional' && decree441Truncated && a.findingCount === 0;
+        return {
           actionKey: a.actionKey,
-          reason: t(`actionLabels.${a.actionKey}`),
-        }));
+          reason: isPartialScanAction
+            ? t('actionLabels.cit_decree441_partial_scan')
+            : t(`actionLabels.${a.actionKey}`),
+          ...(isPartialScanAction ? { partialScanRiskControlLink: true } : {}),
+        };
+      });
 
   return (
     <ProposalSurface
       as="section"
       proposed={aiUsed}
-      className="mb-4"
+      className="accounting-panel-reveal mb-4"
       data-testid="month-end-ly-summary"
       data-ai-mode={aiUsed ? 'ai' : 'fallback'}
     >
@@ -966,9 +1027,15 @@ function LySummaryCard({
                 </span>
                 {action.reason}
               </span>
-              <ActionFixLink actionKey={action.actionKey} month={month} slug={slug} onSelectTab={onSelectTab}>
-                {t('actionLink')}
-              </ActionFixLink>
+              {action.partialScanRiskControlLink ? (
+                <Link to="/$slug/accounting/risk-control" params={{ slug }} className={LINK_CLASS}>
+                  {t('actionLink')}
+                </Link>
+              ) : (
+                <ActionFixLink actionKey={action.actionKey} month={month} slug={slug} onSelectTab={onSelectTab}>
+                  {t('actionLink')}
+                </ActionFixLink>
+              )}
             </li>
           ))}
         </ol>
@@ -985,6 +1052,7 @@ export function CrossAuditPanel({
   initialExpanded,
   canWrite = false,
   orgLoaded = false,
+  isGlobalOrg = false,
 }: {
   audit: TaxRiskAuditOut;
   month: string;
@@ -993,21 +1061,89 @@ export function CrossAuditPanel({
   initialExpanded?: Record<string, boolean> | undefined;
   canWrite?: boolean | undefined;
   orgLoaded?: boolean | undefined;
+  isGlobalOrg?: boolean | undefined;
 }) {
   const t = useTranslations('financeMonthEndHub.crossAudit');
-  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const bookCurrency = useOrgCurrency();
+  const baseId = useId();
+  const decree441DrawerId = `month-end-decree441-drawer-${baseId}`;
+  const decree441TriggerRef = useRef<HTMLButtonElement | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => initialExpanded ?? {});
   const [activeFindingKey, setActiveFindingKey] = useState<string | null>(null);
+  const [activeDecree441, setActiveDecree441] = useState<{
+    key: string;
+    code: Decree441FindingCodeContract;
+  } | null>(null);
+
+  const decree441Findings = useMemo(() => {
+    const fromPairs = audit.pairs
+      .flatMap((pair) => pair.findings)
+      .filter((f) => isDecree441FindingCode(f.code));
+    if (fromPairs.length > 0) return fromPairs;
+    return audit.findings.filter((f) => isDecree441FindingCode(f.code));
+  }, [audit.pairs, audit.findings]);
+
+  const decree441Candidates = useMemo(
+    () => audit.decree441Candidates ?? [],
+    [audit.decree441Candidates],
+  );
+
+  const decree441Truncated = Boolean(
+    !isGlobalOrg && (audit.decree441Truncated || audit.decree441Scan?.truncated),
+  );
+  const hasDecree441ReviewItems =
+    !isGlobalOrg && (decree441Findings.length > 0 || decree441Candidates.length > 0);
+  const decree441Period = audit.month || month;
+
+  const activeDecree441Finding = useMemo(
+    () =>
+      activeDecree441 && !isGlobalOrg
+        ? (decree441Findings.find((f) => f.code === activeDecree441.code) ?? null)
+        : null,
+    [activeDecree441, decree441Findings, isGlobalOrg],
+  );
 
   useEffect(() => {
     setActiveFindingKey(null);
+    setActiveDecree441(null);
+    decree441TriggerRef.current = null;
   }, [month, legalEntityId]);
+
+  useEffect(() => {
+    if (isGlobalOrg || (activeDecree441 !== null && activeDecree441Finding === null)) {
+      setActiveDecree441(null);
+      if (isGlobalOrg) {
+        decree441TriggerRef.current = null;
+      }
+    }
+  }, [activeDecree441, activeDecree441Finding, isGlobalOrg]);
 
   const activeFinding = useMemo(() => {
     if (!activeFindingKey) return null;
     return audit.findings.find((f) => (f.findingKey ?? `${f.pair}:${f.code}`) === activeFindingKey) ?? null;
   }, [audit.findings, activeFindingKey]);
+
+  const handleOpenDecree441Checklist = (
+    key: string,
+    code: Decree441FindingCodeContract,
+    triggerEl: HTMLButtonElement | null,
+  ) => {
+    decree441TriggerRef.current = triggerEl;
+    setActiveFindingKey(null);
+    setActiveDecree441({ key, code });
+  };
+
+  const handleExportDecree441Csv = () => {
+    if (!hasDecree441ReviewItems) return;
+    downloadDecree441ReviewCsv({
+      period: decree441Period,
+      locale,
+      findings: decree441Findings,
+      candidates: decree441Candidates,
+      truncated: decree441Truncated,
+    });
+  };
 
   const togglePair = (key: TaxRiskPairKeyContract) => {
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -1016,9 +1152,23 @@ export function CrossAuditPanel({
   return (
     <>
       <Card className="p-4" data-testid="month-end-cross-audit-panel">
-      <div className="mb-3">
-        <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">{t('subtitle')}</p>
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">{t('subtitle')}</p>
+        </div>
+        {hasDecree441ReviewItems && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left"
+            onClick={handleExportDecree441Csv}
+            data-testid="cross-audit-decree441-export-csv"
+          >
+            {t('decree441ExportCsv')}
+          </Button>
+        )}
       </div>
       <ul className="divide-y divide-border">
         {audit.pairs.map((pair: TaxRiskPairSummaryContract) => {
@@ -1028,32 +1178,57 @@ export function CrossAuditPanel({
           const pairHelp = t(`pairs.${pair.key}.help`);
           const linkLabel = t(`pairs.${pair.key}.linkLabel`);
           const hasBlockers = pair.findings.some((f) => f.hardBlocker);
+          const pairDecree441Truncated =
+            !isGlobalOrg &&
+            pair.key === 'cit_deductibility_provisional' &&
+            pair.status !== 'not_applicable' &&
+            Boolean(audit.decree441Truncated || audit.decree441Scan?.truncated);
 
           return (
             <li key={pair.key} className="py-3 first:pt-0 last:pb-0" data-testid={`cross-audit-pair-${pair.key}`}>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex min-w-0 flex-1 items-center gap-2">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                   <span className="text-sm font-medium text-foreground">{pairName}</span>
                   <InfoPopover label={t('infoLabel', { pair: pairName })} side="bottom" align="start">
                     <p className="text-xs leading-relaxed text-foreground">{pairHelp}</p>
                   </InfoPopover>
-                  {pair.status === 'clean' && (
-                    <Badge variant="success" data-testid={`pair-status-${pair.key}`}>
+                  {pair.status === 'clean' && !pairDecree441Truncated && (
+                    <Badge variant="success" className="accounting-status-badge" data-testid={`pair-status-${pair.key}`}>
                       {t('statusClean')}
                     </Badge>
                   )}
+                  {pair.status === 'clean' && pairDecree441Truncated && (
+                    <Badge
+                      variant="warning"
+                      className="accounting-status-badge"
+                      data-testid={`pair-status-${pair.key}`}
+                      data-partial-scan="true"
+                    >
+                      {t('statusPartialScan')}
+                    </Badge>
+                  )}
                   {pair.status === 'not_applicable' && (
-                    <Badge variant="secondary" data-testid={`pair-status-${pair.key}`}>
+                    <Badge variant="secondary" className="accounting-status-badge" data-testid={`pair-status-${pair.key}`}>
                       {t('statusNotApplicable')}
                     </Badge>
                   )}
                   {pair.status === 'finding' && (
-                    <Badge variant={severityVariant(pair.highestSeverity)} data-testid={`pair-status-${pair.key}`}>
+                    <Badge variant={severityVariant(pair.highestSeverity)} className="accounting-status-badge" data-testid={`pair-status-${pair.key}`}>
                       {pair.highestSeverity === 'high'
                         ? t('severityHigh')
                         : pair.highestSeverity === 'medium'
                           ? t('severityMedium')
                           : t('severityLow')}
+                    </Badge>
+                  )}
+                  {pair.status === 'finding' && pairDecree441Truncated && (
+                    <Badge
+                      variant="warning"
+                      className="accounting-status-badge"
+                      data-testid="cross-audit-decree441-partial-badge"
+                      data-partial-scan="true"
+                    >
+                      {t('statusPartialScan')}
                     </Badge>
                   )}
                   {hasBlockers && <Badge variant="destructive">{t('hardBlockerTag')}</Badge>}
@@ -1084,7 +1259,7 @@ export function CrossAuditPanel({
                       data-testid={`pair-toggle-${pair.key}`}
                     >
                       <span>{t('findingsCount', { count: String(pair.findings.length) })}</span>
-                      <NavIcon name="expand" className={cn('size-4 transition-transform', isOpen && 'rotate-180')} />
+                      <NavIcon name="expand" className={cn('size-4 motion-safe:transition-transform motion-reduce:transition-none', isOpen && 'rotate-180')} />
                     </Button>
                   )}
 
@@ -1099,46 +1274,120 @@ export function CrossAuditPanel({
                 </div>
               </div>
 
+              {pairDecree441Truncated && (
+                <div
+                  className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+                  role="status"
+                  aria-live="polite"
+                  data-testid="cross-audit-decree441-truncated-note"
+                >
+                  <p className="min-w-0 flex-1 leading-relaxed">{t('decree441TruncatedNote')}</p>
+                  <Link
+                    to="/$slug/accounting/risk-control"
+                    params={{ slug }}
+                    className={LINK_CLASS}
+                    data-testid="cross-audit-decree441-risk-control-link"
+                  >
+                    {t('decree441OpenRiskControl')}
+                  </Link>
+                </div>
+              )}
+
               {isOpen && pair.findings.length > 0 && (
-                <ul className="mt-2.5 space-y-2 rounded-lg bg-muted/40 p-3" data-testid={`pair-findings-${pair.key}`}>
-                  {pair.findings.map((finding) => (
-                    <li
-                      key={`${pair.key}-${finding.code}`}
-                      className="flex flex-wrap items-center justify-between gap-2 text-xs"
-                      data-testid={`pair-finding-${finding.code}`}
-                    >
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                        <Badge variant={severityVariant(finding.severity)}>
-                          {finding.severity === 'high'
-                            ? t('severityHigh')
-                            : finding.severity === 'medium'
-                              ? t('severityMedium')
-                              : t('severityLow')}
-                        </Badge>
-                        <span className="text-foreground">
-                          <FindingLabel finding={finding} />
-                        </span>
-                        <TaxRiskExplanationBadge finding={finding} />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {finding.amount !== null && (
-                          <MoneyText className="font-medium text-foreground">
-                            {formatMoney(finding.amount, locale, bookCurrency)}
-                          </MoneyText>
+                <ul className="accounting-panel-reveal mt-2.5 space-y-2 rounded-lg bg-muted/40 p-3" data-testid={`pair-findings-${pair.key}`}>
+                  {pair.findings.map((finding) => {
+                    const isPair7Decree441 =
+                      !isGlobalOrg &&
+                      pair.key === 'cit_deductibility_provisional' &&
+                      isDecree441FindingCode(finding.code);
+                    const decree441Key = `month-end-cross-audit:${pair.key}:${finding.code}`;
+                    const isDecree441DrawerOpen =
+                      activeDecree441?.key === decree441Key && activeDecree441Finding !== null;
+                    const decree441CategoryLabel =
+                      finding.code === 'cit_decree441_cash_payroll_review'
+                        ? t('decree441CategoryPayroll')
+                        : t('decree441CategoryPurchase');
+
+                    return (
+                      <li
+                        key={`${pair.key}-${finding.code}`}
+                        className="space-y-2 text-xs"
+                        data-testid={`pair-finding-${finding.code}`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                            <Badge variant={severityVariant(finding.severity)}>
+                              {finding.severity === 'high'
+                                ? t('severityHigh')
+                                : finding.severity === 'medium'
+                                  ? t('severityMedium')
+                                  : t('severityLow')}
+                            </Badge>
+                            <span className="text-foreground">
+                              <FindingLabel finding={finding} />
+                            </span>
+                            <TaxRiskExplanationBadge finding={finding} />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {finding.amount !== null && (
+                              <MoneyText className="font-medium text-foreground">
+                                {formatMoney(finding.amount, locale, bookCurrency)}
+                              </MoneyText>
+                            )}
+                            {isPair7Decree441 && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                aria-expanded={isDecree441DrawerOpen}
+                                aria-controls={isDecree441DrawerOpen ? decree441DrawerId : undefined}
+                                aria-label={t('decree441InspectChecklistAria', { category: decree441CategoryLabel })}
+                                className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left text-xs"
+                                onClick={(event) => {
+                                  if (isDecree441FindingCode(finding.code)) {
+                                    handleOpenDecree441Checklist(decree441Key, finding.code, event.currentTarget);
+                                  }
+                                }}
+                                data-testid={`cross-audit-decree441-checklist-btn-${finding.code}`}
+                              >
+                                {t('decree441InspectChecklist')}
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="min-h-11"
+                              onClick={() => {
+                                setActiveDecree441(null);
+                                setActiveFindingKey(finding.findingKey ?? `${finding.pair}:${finding.code}`);
+                              }}
+                              data-testid={`finding-explain-btn-${finding.code}`}
+                            >
+                              {t('explanation.openDrawer')}
+                            </Button>
+                          </div>
+                        </div>
+                        {isPair7Decree441 && (
+                          <div className="space-y-1.5 pl-0.5">
+                            <Badge
+                              variant="warning"
+                              className="h-auto max-w-full whitespace-normal text-left leading-snug"
+                              data-testid="cross-audit-decree441-verify-badge"
+                            >
+                              {t('decree441VerifyBadge')}
+                            </Badge>
+                            <p
+                              className="text-xs text-muted-foreground"
+                              data-testid="cross-audit-decree441-no-auto-note"
+                            >
+                              {t('decree441NoAutoApproveNote')}
+                            </p>
+                          </div>
                         )}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="min-h-11"
-                          onClick={() => setActiveFindingKey(finding.findingKey ?? `${finding.pair}:${finding.code}`)}
-                          data-testid={`finding-explain-btn-${finding.code}`}
-                        >
-                          {t('explanation.openDrawer')}
-                        </Button>
-                      </div>
-                    </li>
-                  ))}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </li>
@@ -1154,6 +1403,21 @@ export function CrossAuditPanel({
       orgLoaded={orgLoaded}
       onClose={() => setActiveFindingKey(null)}
     />
+    {!isGlobalOrg && (
+      <Decree441ChecklistDialog
+        open={activeDecree441Finding !== null}
+        onClose={() => setActiveDecree441(null)}
+        finding={activeDecree441Finding}
+        candidates={decree441Candidates}
+        truncated={decree441Truncated}
+        period={decree441Period}
+        slug={slug}
+        drawerId={decree441DrawerId}
+        finalFocus={decree441TriggerRef}
+        onExportCsv={hasDecree441ReviewItems ? handleExportDecree441Csv : undefined}
+        data-testid="month-end-decree441-drawer"
+      />
+    )}
     </>
   );
 }
@@ -1289,7 +1553,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                 aria-label={sortDir === 'desc' ? t('sortDirectionDesc') : t('sortDirectionAsc')}
                 data-testid="managerial-pnl-sort-dir"
               >
-                <NavIcon name="expand" className={cn('size-4 transition-transform', sortDir === 'asc' && 'rotate-180')} />
+                <NavIcon name="expand" className={cn('size-4 motion-safe:transition-transform motion-reduce:transition-none', sortDir === 'asc' && 'rotate-180')} />
               </Button>
             </div>
           }
@@ -1305,6 +1569,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
             {filteredChannels.length === 0 ? (
               <Empty title={t('empty')} />
             ) : (
+              <div className="accounting-table-region">
               <Table
                 container={{ tabIndex: 0, role: 'region', 'aria-labelledby': channelHeadingId }}
                 data-testid="managerial-pnl-table-channel"
@@ -1341,6 +1606,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                   ))}
                 </TableBody>
               </Table>
+              </div>
             )}
           </div>
         )}
@@ -1353,6 +1619,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
             {filteredSkus.length === 0 ? (
               <Empty title={t('empty')} />
             ) : (
+              <div className="accounting-table-region">
               <Table
                 container={{ tabIndex: 0, role: 'region', 'aria-labelledby': skuHeadingId }}
                 data-testid="managerial-pnl-table-sku"
@@ -1394,6 +1661,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                   ))}
                 </TableBody>
               </Table>
+              </div>
             )}
           </div>
         )}
@@ -1406,6 +1674,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
             {filteredCustomers.length === 0 ? (
               <Empty title={t('empty')} />
             ) : (
+              <div className="accounting-table-region">
               <Table
                 container={{ tabIndex: 0, role: 'region', 'aria-labelledby': customerHeadingId }}
                 data-testid="managerial-pnl-table-customer"
@@ -1443,6 +1712,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                   ))}
                 </TableBody>
               </Table>
+              </div>
             )}
           </div>
         )}
@@ -1493,8 +1763,22 @@ export function TaxFilingReceiptsPanel({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fileSeqRef = useRef(0);
+  // Bumped on every manual file pick so an in-flight GNT parse cannot overwrite the newer file (#10993).
+  const [manualPickCount, setManualPickCount] = useState(0);
   const defaultSubmittedOnRef = useRef(vietnamToday(today));
   defaultSubmittedOnRef.current = vietnamToday(today);
+  const gntParsedRef = useRef<TaxFilingReceiptParseOut | null>(null);
+
+  const resetUnmodifiedPrefillFields = (prevParsed: TaxFilingReceiptParseOut | null) => {
+    if (!prevParsed) return;
+    const prevPatch = buildGntPrefillPatch(prevParsed);
+    setReceiptNumber((curr) => resetUnmodifiedGntField(curr, prevPatch.receiptNumber, ''));
+    setSubmittedOn((curr) =>
+      resetUnmodifiedGntField(curr, prevPatch.submittedOn, defaultSubmittedOnRef.current),
+    );
+    setReturnKind((curr) => resetUnmodifiedGntField(curr, prevPatch.returnKind, 'vat_01_gtgt'));
+    setReceiptPeriod((curr) => resetUnmodifiedGntField(curr, prevPatch.period, month));
+  };
 
   // Clear uploaded/prefilled receipt state and cancel pending hashes when switching period or legal entity.
   useEffect(() => {
@@ -1502,6 +1786,7 @@ export function TaxFilingReceiptsPanel({
     setSelectedFile(null);
     setComputedSha256(null);
     setUploadedPrefill(null);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setReceiptNumber('');
     setSubmittedOn(defaultSubmittedOnRef.current);
@@ -1514,10 +1799,13 @@ export function TaxFilingReceiptsPanel({
 
   const handleFileChange = async (file: File | null) => {
     const seq = ++fileSeqRef.current;
+    setManualPickCount((n) => n + 1);
     setUploadNotice(null);
     setFileError(null);
     setComputedSha256(null);
     setUploadedPrefill(null);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setSelectedFile(null);
     setHashing(false);
@@ -1545,6 +1833,8 @@ export function TaxFilingReceiptsPanel({
     setHashing(false);
     setUploadNotice(null);
     setFileError(null);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = result;
     setGntParsed(result);
     setSelectedFile(file);
     setComputedSha256(result.fileSha256);
@@ -1565,11 +1855,12 @@ export function TaxFilingReceiptsPanel({
   const handleClearGntPrefill = () => {
     fileSeqRef.current += 1;
     setHashing(false);
+    resetUnmodifiedPrefillFields(gntParsedRef.current);
+    gntParsedRef.current = null;
     setGntParsed(null);
     setUploadedPrefill(null);
     setSelectedFile(null);
     setComputedSha256(null);
-    setReceiptPeriod(month);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -1614,8 +1905,11 @@ export function TaxFilingReceiptsPanel({
       setSelectedFile(null);
       setComputedSha256(null);
       setUploadedPrefill(null);
+      gntParsedRef.current = null;
       setGntParsed(null);
       setReceiptNumber('');
+      setSubmittedOn(defaultSubmittedOnRef.current);
+      setReturnKind('vat_01_gtgt');
       setReceiptPeriod(month);
       if (fileInputRef.current) fileInputRef.current.value = '';
       setUploadNotice(t('uploadSuccess'));
@@ -1668,7 +1962,7 @@ export function TaxFilingReceiptsPanel({
             <p className="mt-0.5 text-xs text-muted-foreground">{t('subtitle')}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={filingStatusVariant(status)} data-testid="receipt-lifecycle-badge">
+            <Badge variant={filingStatusVariant(status)} className="accounting-status-badge" data-testid="receipt-lifecycle-badge">
               {tStatus(status)}
             </Badge>
             <Badge variant="outline" data-testid="receipt-immutable-badge">
@@ -1729,7 +2023,7 @@ export function TaxFilingReceiptsPanel({
               canFile={canFile}
               slug={slug}
               legalEntityId={legalEntityId}
-              resetKey={month}
+              resetKey={`${month}:${manualPickCount}`}
               parsedResult={gntParsed}
               onPrefilled={handleGntPrefilled}
               onClear={handleClearGntPrefill}
@@ -1812,7 +2106,7 @@ export function TaxFilingReceiptsPanel({
             </div>
 
             {hashing && (
-              <p className="text-xs text-muted-foreground" role="status">
+              <p className="text-xs text-muted-foreground" role="status" aria-live="polite">
                 {t('computingHash')}
               </p>
             )}
@@ -1931,6 +2225,554 @@ export function TaxFilingReceiptsPanel({
   );
 }
 
+const INTL_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+type IntlMonthNum = (typeof INTL_MONTHS)[number];
+
+export const INTL_MONTH_END_TABS = ['checklist', 'carry_forward', 'dossier', 'period_review'] as const;
+export type IntlMonthEndTab = (typeof INTL_MONTH_END_TABS)[number];
+
+export function resolveIntlMonthEndTab(searchStr?: string, hashStr?: string): IntlMonthEndTab {
+  const rawHash =
+    hashStr !== undefined ? hashStr : typeof window !== 'undefined' ? window.location.hash : '';
+  const cleanHash = rawHash.replace(/^#/, '').trim();
+  if (cleanHash && (INTL_MONTH_END_TABS as readonly string[]).includes(cleanHash)) {
+    return cleanHash as IntlMonthEndTab;
+  }
+  const search =
+    searchStr !== undefined ? searchStr : typeof window !== 'undefined' ? window.location.search : '';
+  if (search) {
+    const candidate = new URLSearchParams(search).get('tab')?.trim();
+    if (candidate && (INTL_MONTH_END_TABS as readonly string[]).includes(candidate)) {
+      return candidate as IntlMonthEndTab;
+    }
+  }
+  return 'checklist';
+}
+
+function toIntlMonthKey(month: number): `months.m${IntlMonthNum}` {
+  const safe = (month >= 1 && month <= 12 ? Math.trunc(month) : 12) as IntlMonthNum;
+  return `months.m${safe}`;
+}
+
+export function InternationalMonthEndHubView({
+  slug,
+  month,
+  monthOptions,
+  onMonthChange,
+  countryCode,
+  baseCurrency,
+  regime,
+  fiscalYearEndMonth,
+  chartVersion,
+  legalEntityId,
+  ready = false,
+  orgMatchesSlug = false,
+  canResolveCarryForward = false,
+  activeTab,
+  onTabChange,
+  checklist,
+  checklistLoading = false,
+  checklistError = null,
+  checklistFetching = false,
+  onRetryChecklist,
+  onExportExcel,
+  isExportingExcel = false,
+  exportExcelError = null,
+  periodicOps = null,
+}: {
+  slug: string;
+  month: string;
+  monthOptions: readonly string[];
+  onMonthChange: (nextMonth: string) => void;
+  countryCode?: string | null | undefined;
+  baseCurrency?: string | null | undefined;
+  regime: InternationalAccountingRegime | null;
+  fiscalYearEndMonth: number;
+  chartVersion?: string | null | undefined;
+  legalEntityId?: string | undefined;
+  ready?: boolean | undefined;
+  orgMatchesSlug?: boolean | undefined;
+  canResolveCarryForward?: boolean | undefined;
+  activeTab?: IntlMonthEndTab | undefined;
+  onTabChange?: ((nextTab: IntlMonthEndTab) => void) | undefined;
+  checklist?: MonthClose | undefined;
+  checklistLoading?: boolean | undefined;
+  checklistError?: unknown;
+  checklistFetching?: boolean | undefined;
+  onRetryChecklist?: (() => void) | undefined;
+  onExportExcel?: (() => void) | undefined;
+  isExportingExcel?: boolean | undefined;
+  exportExcelError?: string | null | undefined;
+  /** The Periodic Operations panel, shown under the live checklist. */
+  periodicOps?: ReactNode;
+}) {
+  const t = useTranslations('financeMonthEndHub');
+  const tg = useTranslations('globalBooks');
+  const tChecklist = useTranslations('financeOverview.monthClose');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+  const orgCurrency = useOrgCurrency();
+  const resolvedCurrency = normalizeOrgCurrency(baseCurrency?.trim() ? baseCurrency : orgCurrency);
+  const [internalTab, setInternalTab] = useState<IntlMonthEndTab>(activeTab ?? 'checklist');
+  useEffect(() => {
+    if (activeTab !== undefined) return;
+    setInternalTab('checklist');
+  }, [slug, legalEntityId, activeTab]);
+  const currentTab: IntlMonthEndTab = activeTab ?? internalTab;
+  const handleTabChange = (next: string) => {
+    if (next !== 'checklist' && next !== 'carry_forward' && next !== 'dossier' && next !== 'period_review') return;
+    if (onTabChange) onTabChange(next);
+    else setInternalTab(next);
+  };
+  const periodSelectId = useId();
+  const checklistHeadingId = useId();
+  const toolsHeadingId = useId();
+  const normalizedCountry = (countryCode ?? '').trim().toUpperCase();
+  const meta = regime ? ACCOUNTING_STANDARD_META[regime] : null;
+  const statementsSearch = { report: 'statements' as const, period: month };
+  const trialBalanceSearch = { report: 'trialBalance' as const, period: month };
+  const liveItems = checklist
+    ? orderItems(filterMonthCloseItems(checklist.items, { isGlobal: true }), [])
+    : [];
+  const openCount = liveItems.filter(
+    (item) => item.count > 0 || (item.key === 'bank' && Boolean(item.bankBalanceMismatch)),
+  ).length;
+  const stepperSteps: StepperStep[] = checklist
+    ? monthClosePhaseStates(liveItems, { isGlobal: true }).map((phase) => ({
+        id: phase.id,
+        label: phase.id === 'taxAssets' ? tChecklist('stepper.stockAssets') : tChecklist(`stepper.${phase.id}`),
+        status: phase.status,
+      }))
+    : [];
+
+  return (
+    <PageCanvas>
+      <div data-testid="intl-month-end-hub">
+        <PageHeader
+          title={t('intl.title')}
+          subtitle={t('intl.subtitle')}
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Label htmlFor={periodSelectId} className="whitespace-nowrap text-xs text-muted-foreground">
+                  {t('intl.periodLabel')}
+                </Label>
+                <NativeSelect
+                  id={periodSelectId}
+                  className="w-40 [&_select]:min-h-11"
+                  value={month}
+                  onChange={(e) => onMonthChange(e.target.value)}
+                  data-testid="intl-month-end-period-select"
+                >
+                  {monthOptions.map((m) => (
+                    <NativeSelectOption key={m} value={m}>
+                      {t('monthOption', { month: String(Number(m.slice(5))), year: m.slice(0, 4) })}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+              <Link
+                to="/$slug/ledger"
+                params={{ slug }}
+                search={statementsSearch}
+                className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-statements-link"
+              >
+                {t('intl.openStatementsAction')}
+              </Link>
+              {regime && onExportExcel && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  disabled={isExportingExcel}
+                  loading={isExportingExcel}
+                  onClick={onExportExcel}
+                  data-testid="intl-month-end-export-xlsx"
+                >
+                  {isExportingExcel ? t('intl.exportingExcelAction') : t('intl.exportExcelAction')}
+                </Button>
+              )}
+            </div>
+          }
+        />
+
+        {exportExcelError && (
+          <div className="mb-4">
+            <ErrorText>{exportExcelError}</ErrorText>
+          </div>
+        )}
+
+        <Card className="mb-6 space-y-3 p-4" data-testid="intl-month-end-summary">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary" data-testid="intl-month-end-standard-badge">
+                {meta ? meta.displayLabel : t('intl.standardNotConfigured')}
+              </Badge>
+              {normalizedCountry && (
+                <Badge variant="outline" data-testid="intl-month-end-country-badge">
+                  {normalizedCountry}
+                </Badge>
+              )}
+              {baseCurrency && (
+                <Badge variant="outline" className="font-mono text-xs">
+                  {baseCurrency}
+                </Badge>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                to="/$slug/accounting/tax-calendar"
+                params={{ slug }}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-filing-reminders-link"
+              >
+                {t('intl.openFilingRemindersAction')}
+              </Link>
+              {!meta && (
+                <Link
+                  to="/$slug/settings/accounting"
+                  params={{ slug }}
+                  hash="books-regime"
+                  className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                  data-testid="intl-month-end-configure-standard-link"
+                >
+                  {t('intl.configureStandardAction')}
+                </Link>
+              )}
+            </div>
+          </div>
+
+          <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
+            <div>
+              <dt className="text-xs text-muted-foreground">{tg('fields.fiscalYearEnd')}</dt>
+              <dd className="font-medium text-foreground">{tg(toIntlMonthKey(fiscalYearEndMonth))}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">{t('intl.coaReferenceLabel')}</dt>
+              <dd className="font-mono text-xs font-medium text-foreground" data-testid="intl-month-end-coa-hints">
+                1000/1010 · 1100 · 2000 · 4000 · 5000
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">{t('intl.chartVersionLabel')}</dt>
+              <dd className="font-mono text-xs text-foreground">{chartVersion ?? meta?.chartVersion ?? '2026.1'}</dd>
+            </div>
+          </dl>
+        </Card>
+
+        <Tabs className="gap-4" value={currentTab} onValueChange={handleTabChange}>
+          <div className="overflow-x-auto pb-1">
+            <TabsList
+              aria-label={t('intl.tabs.label')}
+              className="h-auto w-max min-w-full flex-nowrap justify-start"
+              data-testid="intl-month-end-tabs"
+            >
+              {INTL_MONTH_END_TABS.map((tab) => {
+                const selected = currentTab === tab;
+                const labelKey =
+                  tab === 'checklist'
+                    ? 'intl.tabs.checklist'
+                    : tab === 'carry_forward'
+                      ? 'intl.tabs.carryForward'
+                      : tab === 'dossier'
+                        ? 'intl.tabs.dossier'
+                        : 'intl.tabs.periodReview';
+                return (
+                  <TabsTrigger
+                    key={tab}
+                    id={`intl-month-end-tab-${tab}`}
+                    value={tab}
+                    aria-controls={selected ? `intl-month-end-tabpanel-${tab}` : undefined}
+                    className="min-h-11 flex-none px-4"
+                    data-testid={`intl-month-end-tab-${tab}`}
+                  >
+                    {t(labelKey)}
+                  </TabsTrigger>
+                );
+              })}
+            </TabsList>
+          </div>
+
+          <TabsContent
+            id="intl-month-end-tabpanel-checklist"
+            value="checklist"
+            className="accounting-entry-reveal"
+            aria-labelledby="intl-month-end-tab-checklist"
+            data-testid="intl-month-end-tabpanel-checklist"
+          >
+            {currentTab === 'checklist' && (
+              <section aria-labelledby={checklistHeadingId} className="space-y-4" data-testid="intl-month-end-checklist">
+          <Card className="p-4" data-testid="intl-month-end-live-checklist">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 id={checklistHeadingId} className="text-sm font-semibold text-foreground">
+                  {t('intl.checklistTitle')}
+                </h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">{t('intl.checklistSubtitle')}</p>
+              </div>
+              {checklist && (
+                <Badge
+                  variant={openCount === 0 ? 'success' : 'warning'}
+                  className="font-mono tabular-nums"
+                  data-testid="intl-month-end-checklist-ratio"
+                >
+                  {t('stats.checklistRatio', {
+                    done: String(liveItems.length - openCount),
+                    total: String(liveItems.length),
+                  })}
+                </Badge>
+              )}
+            </div>
+
+            {Boolean(checklistError) && (
+              <LoadError
+                error={checklistError}
+                refetch={onRetryChecklist ?? (() => undefined)}
+                isFetching={checklistFetching}
+              />
+            )}
+
+            {!checklist && checklistLoading && !checklistError && (
+              <div aria-busy="true" className="mt-2" data-testid="intl-month-end-checklist-skeleton">
+                <RowsSkeleton rows={5} />
+              </div>
+            )}
+
+            {/* Always mounted so screen readers announce checklist counts once data loads. */}
+            <p
+              className="text-xs text-subtle-foreground"
+              role="status"
+              aria-live="polite"
+              data-testid="intl-month-end-checklist-status"
+            >
+              {checklist
+                ? openCount === 0
+                  ? tChecklist('allDone')
+                  : tChecklist('summary', { open: String(openCount), total: String(liveItems.length) })
+                : ''}
+            </p>
+
+            {checklist && stepperSteps.length > 0 && (
+              <Stepper
+                tabIndex={0}
+                className="mt-3"
+                steps={stepperSteps}
+                ariaLabel={tChecklist('stepper.label')}
+                completedLabel={tChecklist('stepper.completed')}
+                data-testid="intl-month-end-stepper"
+              />
+            )}
+
+            {checklist && (
+              <ul className="mt-2 divide-y divide-border" data-testid="intl-month-end-live-items">
+                {liveItems.map((item) => {
+                  const open = item.count > 0;
+                  const counted = COUNTED_ITEMS.includes(item.key);
+                  const bankMismatch = item.key === 'bank' ? item.bankBalanceMismatch : undefined;
+                  const label = open
+                    ? item.key === 'cash' || item.key === 'advances' || item.key === 'opening_depreciation'
+                      ? tChecklist(`items.${item.key}.openGlobal`, { count: item.count })
+                      : tChecklist(`items.${item.key}.open`, { count: item.count })
+                    : tChecklist(`items.${item.key}.done`);
+                  return (
+                    <li
+                      key={item.key}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2"
+                      data-testid={`intl-month-close-item-${item.key}`}
+                      data-open={open || Boolean(bankMismatch) ? 'true' : 'false'}
+                    >
+                      <span
+                        className={cn(
+                          'inline-flex min-h-11 min-w-16 items-center justify-center rounded-md px-2 text-xs font-medium',
+                          open || bankMismatch ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success',
+                        )}
+                      >
+                        {counted && open ? (
+                          <span className="font-mono text-sm tabular-nums" data-testid={`intl-month-close-count-${item.key}`}>
+                            {item.count}
+                          </span>
+                        ) : open || bankMismatch ? (
+                          tChecklist('status.open')
+                        ) : (
+                          tChecklist('status.done')
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <span className="text-sm text-foreground">{label}</span>
+                        {bankMismatch && (
+                          <p className="mt-0.5 text-xs text-warning" data-testid="intl-month-close-bank-balance-mismatch">
+                            {tChecklist('items.bank.balanceMismatch', {
+                              count: bankMismatch.count,
+                              difference: formatMoney(bankMismatch.difference, locale, resolvedCurrency),
+                            })}
+                          </p>
+                        )}
+                      </div>
+                      {(open || bankMismatch) && (
+                        <ChecklistItemLink item={item} month={month} slug={slug}>
+                          {tChecklist(`items.${item.key}.link`)}
+                        </ChecklistItemLink>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Card>
+
+          {periodicOps}
+
+          <Card
+            role="region"
+            className="space-y-3 p-4"
+            aria-labelledby={toolsHeadingId}
+            data-testid="intl-month-end-close-tools"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 id={toolsHeadingId} className="text-sm font-semibold text-foreground">
+                  {t('intl.closeToolsTitle')}
+                </h3>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {meta
+                    ? t('intl.closeToolsSubtitle', {
+                        balanceSheet: meta.statementTitles.balanceSheet,
+                        incomeStatement: meta.statementTitles.incomeStatement,
+                        cashFlow: meta.statementTitles.cashFlow,
+                        period: month,
+                      })
+                    : t('intl.closeToolsSubtitleGeneric', { period: month })}
+                </p>
+              </div>
+              <Badge variant="outline" className="font-mono text-xs">
+                {meta ? meta.shortLabel : 'BS · IS · CF'}
+              </Badge>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                to="/$slug/bank"
+                params={{ slug }}
+                search={{ month }}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-step-bank"
+              >
+                {t('intl.steps.bank.action')}
+              </Link>
+              <Link
+                to="/$slug/accounting"
+                params={{ slug }}
+                hash="books"
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-step-fx"
+              >
+                {t('intl.steps.fx.actionFx')}
+              </Link>
+              <Link
+                to="/$slug/fixed-assets"
+                params={{ slug }}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-step-assets"
+              >
+                {t('intl.steps.fx.actionAssets')}
+              </Link>
+              <Link
+                to="/$slug/ledger"
+                params={{ slug }}
+                search={trialBalanceSearch}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-step-trial-balance"
+              >
+                {t('intl.steps.trialBalance.action')}
+              </Link>
+              <Link
+                to="/$slug/ledger"
+                params={{ slug }}
+                search={statementsSearch}
+                className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-step-statements"
+              >
+                {t('intl.steps.statements.actionStatements')}
+              </Link>
+              <Link
+                to="/$slug/accounting/reports"
+                params={{ slug }}
+                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                data-testid="intl-month-end-step-reports"
+              >
+                {t('intl.steps.statements.actionReports')}
+              </Link>
+            </div>
+          </Card>
+        </section>
+            )}
+          </TabsContent>
+
+          <TabsContent
+            id="intl-month-end-tabpanel-carry_forward"
+            value="carry_forward"
+            className="accounting-entry-reveal"
+            aria-labelledby="intl-month-end-tab-carry_forward"
+            data-testid="intl-month-end-tabpanel-carry_forward"
+          >
+            {currentTab === 'carry_forward' && (
+              <CarryForwardPanel
+                month={month}
+                legalEntityId={legalEntityId}
+                slug={slug}
+                bookCurrency={resolvedCurrency}
+                isGlobal={true}
+                ready={ready && currentTab === 'carry_forward'}
+                canResolve={canResolveCarryForward}
+              />
+            )}
+          </TabsContent>
+
+          <TabsContent
+            id="intl-month-end-tabpanel-dossier"
+            value="dossier"
+            className="accounting-entry-reveal"
+            aria-labelledby="intl-month-end-tab-dossier"
+            data-testid="intl-month-end-tabpanel-dossier"
+          >
+            {currentTab === 'dossier' && (
+              <TbSupportingDossierPanel
+                slug={slug}
+                month={month}
+                legalEntityId={legalEntityId}
+                ready={ready && currentTab === 'dossier'}
+              />
+            )}
+          </TabsContent>
+
+          <TabsContent
+            id="intl-month-end-tabpanel-period_review"
+            value="period_review"
+            className="accounting-entry-reveal"
+            aria-labelledby="intl-month-end-tab-period_review"
+            data-testid="intl-month-end-tabpanel-period_review"
+          >
+            {currentTab === 'period_review' && (
+              <ExternalAccountantReviewHub
+                key={`${slug}-${legalEntityId ?? ''}-${month}`}
+                slug={slug}
+                month={month}
+                legalEntityId={legalEntityId}
+                ready={ready && currentTab === 'period_review'}
+                orgMatchesSlug={orgMatchesSlug}
+              />
+            )}
+          </TabsContent>
+        </Tabs>
+
+        <p className="mt-4 text-xs text-subtle-foreground" data-testid="intl-month-end-ai-off-note">
+          {t('intl.aiOffNote')}
+        </p>
+      </div>
+    </PageCanvas>
+  );
+}
+
 export function MonthEndHubView({
   slug,
   today = new Date(),
@@ -1941,19 +2783,37 @@ export function MonthEndHubView({
   initialTab?: MonthEndHubTab | undefined;
 }) {
   const t = useTranslations('financeMonthEndHub');
+  const tg = useTranslations('globalBooks');
   const tChecklist = useTranslations('financeOverview.monthClose');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const bookCurrency = useOrgCurrency();
+  const orgCurrency = useOrgCurrency();
   const entity = useChosenEntity();
   const location = useLocation();
   const [month, setMonth] = useState(() => resolveMonthEndHubMonth(location.searchStr) ?? defaultCloseMonth(today));
   const [receiptArchivePeriod, setReceiptArchivePeriod] = useState<string>(month);
-  useEffect(() => {
-    setReceiptArchivePeriod(month);
-  }, [month]);
   const [activeTab, setActiveTab] = useState<MonthEndHubTab>(
     () => initialTab ?? resolveMonthEndHubTab(location.searchStr, location.hash),
   );
+  const [intlTab, setIntlTab] = useState<IntlMonthEndTab>(() => {
+    if (initialTab === 'checklist' || initialTab === 'dossier') return initialTab;
+    return resolveIntlMonthEndTab(location.searchStr, location.hash);
+  });
+  // Reset selected period & tab state immediately when switching tenant or legal entity.
+  const [seenScope, setSeenScope] = useState(() => ({ slug, legalEntityId: entity.legalEntityId }));
+  if (seenScope.slug !== slug || seenScope.legalEntityId !== entity.legalEntityId) {
+    const resetMonth = resolveMonthEndHubMonth(location.searchStr) ?? defaultCloseMonth(today);
+    const resetIntlTab: IntlMonthEndTab =
+      initialTab === 'checklist' || initialTab === 'dossier'
+        ? initialTab
+        : resolveIntlMonthEndTab(location.searchStr, location.hash);
+    setSeenScope({ slug, legalEntityId: entity.legalEntityId });
+    setMonth(resetMonth);
+    setReceiptArchivePeriod(resetMonth);
+    setIntlTab(resetIntlTab);
+  }
+  useEffect(() => {
+    setReceiptArchivePeriod(month);
+  }, [month]);
   const monthOptions = useMemo(() => {
     const base = closeMonths(today);
     return base.includes(month) ? base : [month, ...base];
@@ -1968,13 +2828,52 @@ export function MonthEndHubView({
     staleTime: 60_000,
   });
 
-  const isGlobalOrg = isGlobalPack(orgQuery.data);
-  const queriesEnabled = entity.ready && !isGlobalOrg;
+  const orgMatchesSlug = orgQuery.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(orgQuery.data);
+  const bookCurrency = normalizeOrgCurrency(
+    orgMatchesSlug && orgQuery.data?.baseCurrency ? orgQuery.data.baseCurrency : orgCurrency,
+  );
+  const queriesEnabled = entity.ready && !orgQuery.isPending && orgMatchesSlug && !isGlobalOrg;
+  const intlChecklistEnabled =
+    entity.ready && !orgQuery.isPending && orgMatchesSlug && isGlobalOrg && intlTab === 'checklist';
+
+  const booksEffectiveQuery = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+    }),
+    enabled: isGlobalOrg && entity.ready,
+    staleTime: 60_000,
+  });
+
+  const exportIntlXlsx = useMutation({
+    mutationFn: async () => {
+      const response = await apiFetch(
+        `/api/export/statements.xlsx?${exportQuery({ period: month }, entity.legalEntityId)}`,
+      );
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = tg('statements.exportFile', { period: month, org: slug || 'org' });
+      anchor.click();
+      URL.revokeObjectURL(url);
+    },
+  });
+  const prevExportScopeRef = useRef({ slug, legalEntityId: entity.legalEntityId });
+  const resetExportIntlXlsx = exportIntlXlsx.reset;
+  useEffect(() => {
+    if (prevExportScopeRef.current.slug !== slug || prevExportScopeRef.current.legalEntityId !== entity.legalEntityId) {
+      prevExportScopeRef.current = { slug, legalEntityId: entity.legalEntityId };
+      resetExportIntlXlsx();
+    }
+  }, [slug, entity.legalEntityId, resetExportIntlXlsx]);
 
   const checklistQuery = useQuery({
     ...orpc.financeMonthClose.get.queryOptions({ input }),
-    enabled: queriesEnabled && activeTab === 'checklist',
-    refetchInterval: !isGlobalOrg && activeTab === 'checklist' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
+    enabled: (queriesEnabled && activeTab === 'checklist') || intlChecklistEnabled,
+    refetchInterval:
+      (queriesEnabled && activeTab === 'checklist') || intlChecklistEnabled
+        ? pollEvery(live, 60_000, SAFETY_POLL_MS)
+        : false,
   });
 
   const crossAuditQuery = useQuery({
@@ -2033,10 +2932,11 @@ export function MonthEndHubView({
     staleTime: 60_000,
   });
 
-  // Keep activeTab and month in sync with in-app navigation (e.g. #receipts or ?month=YYYY-MM deep links).
+  // Keep activeTab, intlTab, and month in sync with in-app navigation (e.g. #receipts, #dossier, or ?month=YYYY-MM deep links).
   useEffect(() => {
     if (initialTab !== undefined) return;
     setActiveTab(resolveMonthEndHubTab(location.searchStr, location.hash));
+    setIntlTab(resolveIntlMonthEndTab(location.searchStr, location.hash));
   }, [initialTab, location.searchStr, location.hash]);
 
   const urlMonth = resolveMonthEndHubMonth(location.searchStr);
@@ -2046,18 +2946,26 @@ export function MonthEndHubView({
 
   // Keep URL query parameter in sync when switching tabs and clear stale tab hashes.
   useEffect(() => {
-    if (isGlobalOrg) return;
+    if (orgQuery.isPending || !orgMatchesSlug || isGlobalOrg) return;
     syncTabToUrl(activeTab, 'cross_audit', MONTH_END_HUB_TABS);
-  }, [activeTab, isGlobalOrg]);
+  }, [activeTab, isGlobalOrg, orgMatchesSlug, orgQuery.isPending]);
+
+  useEffect(() => {
+    if (orgQuery.isPending || !orgMatchesSlug || !isGlobalOrg) return;
+    syncTabToUrl(intlTab, 'checklist', INTL_MONTH_END_TABS);
+  }, [intlTab, isGlobalOrg, orgMatchesSlug, orgQuery.isPending]);
 
   const audit = crossAuditQuery.data;
+  const auditDecree441Truncated = !isGlobalOrg && isAuditDecree441Truncated(audit);
   const pnl = managerialPnlQuery.data;
   const receipts = receiptsQuery.data;
   const checklist = checklistQuery.data;
 
   const regime = audit?.regime ?? pnl?.regime ?? 'tt133';
   const checklistTotal = checklist?.items.length ?? 0;
-  const checklistDone = checklist ? checklist.items.filter((i) => i.count === 0).length : 0;
+  const checklistDone = checklist
+    ? checklist.items.filter((i) => i.count === 0 && !(i.key === 'bank' && Boolean(i.bankBalanceMismatch))).length
+    : 0;
   const checklistOpen = checklistTotal - checklistDone;
   const filingStatus = receipts?.filingStatus ?? null;
   const orgLoaded = orgQuery.isSuccess && Boolean(orgQuery.data);
@@ -2071,8 +2979,83 @@ export function MonthEndHubView({
   const canRunPeriodicBatch =
     orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin' || orgQuery.data?.role === 'member';
 
+  if (orgQuery.isError && !orgQuery.data) {
+    return (
+      <PageCanvas>
+        <LoadError error={orgQuery.error} refetch={() => void orgQuery.refetch()} isFetching={orgQuery.isFetching} />
+      </PageCanvas>
+    );
+  }
+
+  if (orgQuery.isPending || !orgMatchesSlug) {
+    return (
+      <PageCanvas>
+        <CardSkeleton />
+      </PageCanvas>
+    );
+  }
+
   if (isGlobalOrg) {
-    return <VnOnlyRouteNotice slug={slug} section="finance" />;
+    if (booksEffectiveQuery.isError) {
+      return (
+        <PageCanvas>
+          <LoadError
+            error={booksEffectiveQuery.error}
+            refetch={() => void booksEffectiveQuery.refetch()}
+            isFetching={booksEffectiveQuery.isFetching}
+          />
+        </PageCanvas>
+      );
+    }
+    if (!entity.ready || booksEffectiveQuery.isPending) {
+      return (
+        <PageCanvas>
+          <CardSkeleton />
+        </PageCanvas>
+      );
+    }
+    const activeIntlRegime: InternationalAccountingRegime | null =
+      booksEffectiveQuery.data && isInternationalRegime(booksEffectiveQuery.data.regime)
+        ? booksEffectiveQuery.data.regime
+        : null;
+    const fyEndMonth =
+      booksEffectiveQuery.data?.fiscalYearEndMonth ??
+      (activeIntlRegime ? ACCOUNTING_STANDARD_META[activeIntlRegime].defaultFiscalYearEndMonth : 12);
+    return (
+      <InternationalMonthEndHubView
+        slug={slug}
+        month={month}
+        monthOptions={monthOptions}
+        onMonthChange={setMonth}
+        countryCode={orgQuery.data?.countryCode ?? booksEffectiveQuery.data?.countryPreset.countryCode}
+        baseCurrency={orgQuery.data?.baseCurrency?.trim() || booksEffectiveQuery.data?.countryPreset.defaultCurrency}
+        regime={activeIntlRegime}
+        fiscalYearEndMonth={fyEndMonth}
+        chartVersion={booksEffectiveQuery.data?.version}
+        legalEntityId={entity.legalEntityId}
+        ready={entity.ready && !orgQuery.isPending && orgMatchesSlug}
+        orgMatchesSlug={orgMatchesSlug}
+        canResolveCarryForward={orgMatchesSlug && canResolveCarryForward}
+        activeTab={intlTab}
+        onTabChange={setIntlTab}
+        checklist={checklistQuery.data}
+        checklistLoading={checklistQuery.isPending}
+        checklistError={checklistQuery.isError ? checklistQuery.error : null}
+        checklistFetching={checklistQuery.isFetching}
+        onRetryChecklist={() => void checklistQuery.refetch()}
+        onExportExcel={() => exportIntlXlsx.mutate()}
+        isExportingExcel={exportIntlXlsx.isPending}
+        exportExcelError={exportIntlXlsx.isError ? errorMessage(exportIntlXlsx.error) : null}
+        periodicOps={
+          <PeriodicOpsPanel
+            month={month}
+            legalEntityId={entity.legalEntityId}
+            slug={slug}
+            canRun={canRunPeriodicBatch}
+          />
+        }
+      />
+    );
   }
 
   return (
@@ -2128,7 +3111,7 @@ export function MonthEndHubView({
                 params={{ slug }}
                 search={{ month, docRequests: 'open' }}
                 data-testid="month-end-doc-req-received"
-                className="inline-flex min-h-11 items-center justify-center rounded-md border border-warning/30 bg-warning/10 px-4 text-sm font-medium text-warning transition-colors hover:bg-warning/15 dark:border-warning/40 dark:bg-warning/15 dark:text-foreground dark:hover:bg-warning/20"
+                className="inline-flex min-h-11 items-center justify-center rounded-md border border-warning/30 bg-warning/10 px-4 text-sm font-medium text-warning transition-colors hover:bg-warning/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-warning/40 dark:bg-warning/15 dark:text-foreground dark:hover:bg-warning/20"
               >
                 {t('docRequests.receivedPendingReview')}
                 <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
@@ -2142,7 +3125,7 @@ export function MonthEndHubView({
                 params={{ slug }}
                 search={{ month, docRequests: 'open' }}
                 data-testid="month-end-doc-req-overdue"
-                className="inline-flex min-h-11 items-center justify-center rounded-md border border-destructive/30 bg-destructive/10 px-4 text-sm font-medium text-destructive transition-colors hover:bg-destructive/15 dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground dark:hover:bg-destructive/25"
+                className="inline-flex min-h-11 items-center justify-center rounded-md border border-destructive/30 bg-destructive/10 px-4 text-sm font-medium text-destructive transition-colors hover:bg-destructive/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground dark:hover:bg-destructive/25"
               >
                 {t('docRequests.overdueCount')}
                 <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
@@ -2205,6 +3188,7 @@ export function MonthEndHubView({
 
       <StatStrip columns={4} className="mb-4" data-testid="month-end-stat-strip">
         <StatCard
+          className="accounting-card-hover"
           label={t('stats.riskScore')}
           value={
             audit ? (
@@ -2212,9 +3196,32 @@ export function MonthEndHubView({
                 <span className="font-mono tabular-nums" data-testid="stat-risk-score">
                   {t('stats.riskScoreValue', { score: String(audit.score) })}
                 </span>
-                <Badge variant={riskBandVariant(audit.riskBand)} data-testid="stat-risk-band">
-                  {t(`riskBand.${audit.riskBand}`)}
-                </Badge>
+                {auditDecree441Truncated && audit.riskBand === 'low_risk' ? (
+                  <Badge
+                    variant="warning"
+                    className="accounting-status-badge"
+                    data-testid="stat-risk-band"
+                    data-partial-scan="true"
+                  >
+                    {t('crossAudit.statusPartialScan')}
+                  </Badge>
+                ) : (
+                  <>
+                    <Badge variant={riskBandVariant(audit.riskBand)} className="accounting-status-badge" data-testid="stat-risk-band">
+                      {t(`riskBand.${audit.riskBand}`)}
+                    </Badge>
+                    {auditDecree441Truncated && (
+                      <Badge
+                        variant="warning"
+                        className="accounting-status-badge"
+                        data-testid="stat-risk-partial-scan"
+                        data-partial-scan="true"
+                      >
+                        {t('crossAudit.statusPartialScan')}
+                      </Badge>
+                    )}
+                  </>
+                )}
               </span>
             ) : (
               '...'
@@ -2234,6 +3241,7 @@ export function MonthEndHubView({
         />
 
         <StatCard
+          className="accounting-card-hover"
           label={t('stats.managerialMargin')}
           value={
             pnl ? (
@@ -2262,6 +3270,7 @@ export function MonthEndHubView({
         />
 
         <StatCard
+          className="accounting-card-hover"
           label={t('stats.filedReceipts')}
           value={
             receipts ? (
@@ -2270,7 +3279,7 @@ export function MonthEndHubView({
                   {t('stats.receiptCount', { count: String(receipts.receipts.length) })}
                 </span>
                 {filingStatus && (
-                  <Badge variant={filingStatusVariant(filingStatus)}>{t(`filingStatus.${filingStatus}`)}</Badge>
+                  <Badge variant={filingStatusVariant(filingStatus)} className="accounting-status-badge">{t(`filingStatus.${filingStatus}`)}</Badge>
                 )}
               </span>
             ) : (
@@ -2282,6 +3291,7 @@ export function MonthEndHubView({
         />
 
         <StatCard
+          className="accounting-card-hover"
           label={t('stats.checklistProgress')}
           value={
             checklist ? (
@@ -2299,6 +3309,7 @@ export function MonthEndHubView({
 
       <LySummaryCard
         audit={audit}
+        decree441Truncated={auditDecree441Truncated}
         filingStatus={filingStatus}
         summaryData={shouldQuerySummary && !summaryQuery.isFetching && !summaryQuery.isError ? summaryQuery.data : undefined}
         aiStatus={ai.status}
@@ -2324,7 +3335,8 @@ export function MonthEndHubView({
             next === 'cross_audit' ||
             next === 'managerial_pnl' ||
             next === 'receipts' ||
-            next === 'dossier'
+            next === 'dossier' ||
+            next === 'period_review'
           ) {
             setActiveTab(next);
           }
@@ -2347,7 +3359,9 @@ export function MonthEndHubView({
                       ? 'tabs.managerialPnl'
                       : tab === 'receipts'
                         ? 'tabs.receipts'
-                        : 'tabs.dossier';
+                        : tab === 'dossier'
+                          ? 'tabs.dossier'
+                          : 'tabs.periodReview';
               return (
                 <TabsTrigger
                   key={tab}
@@ -2367,6 +3381,7 @@ export function MonthEndHubView({
         <TabsContent
           id="month-end-tabpanel-checklist"
           value="checklist"
+          className="accounting-entry-reveal"
           aria-labelledby="month-end-tab-checklist"
           data-testid="month-end-tabpanel-checklist"
         >
@@ -2398,10 +3413,10 @@ export function MonthEndHubView({
                     isFetching={checklistQuery.isFetching}
                   />
                 )}
-                {!checklist && !checklistQuery.isError && <CardSkeleton />}
+                {!checklist && !checklistQuery.isError && <RowsSkeleton rows={8} />}
                 {checklist && (
                   <>
-                    <p className="mb-2 text-xs text-muted-foreground" role="status">
+                    <p className="mb-2 text-xs text-muted-foreground" role="status" aria-live="polite">
                       {checklistOpen === 0
                         ? t('checklist.allDone')
                         : t('checklist.openSummary', { open: String(checklistOpen), total: String(checklistTotal) })}
@@ -2433,6 +3448,14 @@ export function MonthEndHubView({
                                   ? tChecklist(`items.${item.key}.open`, { count: item.count })
                                   : tChecklist(`items.${item.key}.done`)}
                               </span>
+                              {bankMismatch && (
+                                <p className="mt-0.5 text-xs text-warning">
+                                  {tChecklist('items.bank.balanceMismatch', {
+                                    count: bankMismatch.count,
+                                    difference: formatMoney(bankMismatch.difference, locale, bookCurrency),
+                                  })}
+                                </p>
+                              )}
                             </div>
                             {(open || bankMismatch) && (
                               <ChecklistItemLink item={item} month={month} slug={slug}>
@@ -2453,6 +3476,7 @@ export function MonthEndHubView({
         <TabsContent
           id="month-end-tabpanel-cross_audit"
           value="cross_audit"
+          className="accounting-entry-reveal"
           aria-labelledby="month-end-tab-cross_audit"
           data-testid="month-end-tabpanel-cross_audit"
         >
@@ -2465,7 +3489,11 @@ export function MonthEndHubView({
                   isFetching={crossAuditQuery.isFetching}
                 />
               )}
-              {!audit && !crossAuditQuery.isError && <CardSkeleton />}
+              {!audit && !crossAuditQuery.isError && (
+                <Card className="p-4">
+                  <RowsSkeleton rows={7} className="mt-0" />
+                </Card>
+              )}
               {audit && (
                 <CrossAuditPanel
                   audit={audit}
@@ -2474,6 +3502,7 @@ export function MonthEndHubView({
                   legalEntityId={entity.legalEntityId}
                   canWrite={canWriteExplanation}
                   orgLoaded={orgLoaded}
+                  isGlobalOrg={isGlobalOrg}
                 />
               )}
             </>
@@ -2483,6 +3512,7 @@ export function MonthEndHubView({
         <TabsContent
           id="month-end-tabpanel-managerial_pnl"
           value="managerial_pnl"
+          className="accounting-entry-reveal"
           aria-labelledby="month-end-tab-managerial_pnl"
           data-testid="month-end-tabpanel-managerial_pnl"
         >
@@ -2495,7 +3525,14 @@ export function MonthEndHubView({
                   isFetching={managerialPnlQuery.isFetching}
                 />
               )}
-              {!pnl && !managerialPnlQuery.isError && <CardSkeleton />}
+              {!pnl && !managerialPnlQuery.isError && (
+                <div className="space-y-4">
+                  <Card className="p-4">
+                    <RowsSkeleton rows={6} className="mt-0" />
+                  </Card>
+                  <TableSkeleton columns={7} rows={6} />
+                </div>
+              )}
               {pnl && <ManagerialPnlPanel pnl={pnl} />}
             </>
           )}
@@ -2504,6 +3541,7 @@ export function MonthEndHubView({
         <TabsContent
           id="month-end-tabpanel-receipts"
           value="receipts"
+          className="accounting-entry-reveal"
           aria-labelledby="month-end-tab-receipts"
           data-testid="month-end-tabpanel-receipts"
         >
@@ -2516,7 +3554,14 @@ export function MonthEndHubView({
                   isFetching={receiptsQuery.isFetching}
                 />
               )}
-              {!receipts && !receiptsQuery.isError && <CardSkeleton />}
+              {!receipts && !receiptsQuery.isError && (
+                <div className="space-y-4">
+                  <CardSkeleton className="min-h-36" />
+                  <Card className="p-4">
+                    <RowsSkeleton rows={4} className="mt-0" />
+                  </Card>
+                </div>
+              )}
               {receipts && (
                 <TaxFilingReceiptsPanel
                   receiptsData={receipts}
@@ -2536,6 +3581,7 @@ export function MonthEndHubView({
         <TabsContent
           id="month-end-tabpanel-dossier"
           value="dossier"
+          className="accounting-entry-reveal"
           aria-labelledby="month-end-tab-dossier"
           data-testid="month-end-tabpanel-dossier"
         >
@@ -2548,7 +3594,38 @@ export function MonthEndHubView({
             />
           )}
         </TabsContent>
+
+        <TabsContent
+          id="month-end-tabpanel-period_review"
+          value="period_review"
+          className="accounting-entry-reveal"
+          aria-labelledby="month-end-tab-period_review"
+          data-testid="month-end-tabpanel-period_review"
+        >
+          {activeTab === 'period_review' && (
+            <ExternalAccountantReviewHub
+              key={`${slug}-${entity.legalEntityId ?? ''}-${month}`}
+              slug={slug}
+              month={month}
+              legalEntityId={entity.legalEntityId}
+              ready={entity.ready && activeTab === 'period_review'}
+              orgMatchesSlug={orgMatchesSlug}
+              onSelectCrossAudit={() => setActiveTab('cross_audit')}
+            />
+          )}
+        </TabsContent>
       </Tabs>
+
+      {activeTab !== 'dossier' && (
+        <PartnerDiscoveryBanner
+          touchpoint="month-end"
+          slug={slug}
+          role={orgQuery.data?.role}
+          localizationPack={orgQuery.data?.localizationPack}
+          countryCode={orgQuery.data?.countryCode}
+          className="mt-4"
+        />
+      )}
     </PageCanvas>
   );
 }

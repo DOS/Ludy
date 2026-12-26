@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 36 S36-3 Mobile Recruiting Pipeline, Post-Interview Scorecards, and Ly Brief/Summary view
-// inside 'hr-ops' -> 'recruiting' (issue #9665). Strictly gated to owner/admin; keeps hire, erase,
-// offer letters, and CV downloads on Ludy Web.
+// inside 'hr-ops' -> 'recruiting' (issue #9665), driven since Stage 46 S46-4 (issue #13066) by the
+// pipeline board and the unified candidate detail reads. Strictly gated to owner/admin; keeps hire,
+// erase, offer letters, and CV downloads on Ludy Web.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   Pressable,
   RefreshControl,
@@ -32,12 +34,29 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import {
-  loadCandidateScorecards,
-  loadRecruitingCandidateDetail,
-  loadRecruitingCandidates,
+  DEFAULT_HR_CURRENCY,
+  DEFAULT_HR_LOCALIZATION_PACK,
+  resolveHrCurrency,
+  type HrLocalizationPack,
+} from './currency.ts';
+import {
+  HR_RECRUITING_PIPELINE_GC_TIME_MS,
+  hrRecruitingCandidate360QueryKey,
+  hrRecruitingPipelineAiStatusQueryKey,
+  hrRecruitingPipelineBoardQueryKey,
+  hrRecruitingPipelineScopeKey,
+  purgeRecruitingPipelineQueriesForTrigger,
+  type RecruitingPipelineCachePurgeTrigger,
+} from './hr-query-cache.ts';
+import { hrOpsTodayRecruitingWatchesScopeKey } from './ops-pulse-model.ts';
+import {
+  loadRecruitingCandidate360,
   loadRecruitingFollowUpQueue,
   loadRecruitingOpenings,
+  loadRecruitingPipelineAiStatus,
+  loadRecruitingPipelineBoard,
   requestRecruitingBrief,
+  requestRecruitingPipelineBrief,
   requestScorecardSummary,
   submitCandidateMoveStage,
   submitScorecardCreate,
@@ -45,6 +64,8 @@ import {
 } from './recruiting-actions.ts';
 import {
   buildBriefDisplayModel,
+  buildPipelineBriefDisplayModel,
+  buildPreboardingReadiness,
   buildScorecardSummaryDisplayModel,
   canAccessHrRecruiting,
   candidateSourceMessageKey,
@@ -53,12 +74,14 @@ import {
   canMoveCandidateStage,
   canWriteCandidateScorecard,
   computeScorecardAverageDecimal,
+  countPipelineCards,
   evaluateMobileStageTransition,
   followUpMilestoneBadgeTone,
   followUpMilestoneMessageKey,
   formatOpeningBudgetRange,
   formatRecruitingWage,
   getAllowedMobileStageTargets,
+  getOneTapNextStage,
   HR_CANDIDATE_STAGES,
   HR_DEFAULT_SCORECARD_CRITERIA,
   HR_EXTRA_SCORECARD_CRITERION,
@@ -70,23 +93,36 @@ import {
   HR_SCORECARD_NOTES_MAX,
   HR_SCORECARD_RECOMMENDATIONS,
   HR_SCORECARD_SCORE_OPTIONS,
-  hrRecruitingCandidateDetailKey,
-  hrRecruitingCandidatesKey,
   hrRecruitingFollowUpKey,
   hrRecruitingOpeningsKey,
   hrRecruitingScopeKey,
-  hrRecruitingScorecardsKey,
+  humanDecisionBannerMessageKey,
   isCandidateErased,
   isCandidateHired,
   lyAiReasonMessageKey,
+  offerStatusMessageKey,
+  offerStatusTone,
+  pipelineAiModeMessageKey,
+  pipelineCheckMessageKey,
+  pipelineCheckSeverityMessageKey,
+  pipelineCheckSeverityTone,
+  pipelineFocusCount,
+  pipelineFocusMessageKey,
+  preboardingStatusMessageKey,
   readinessFlagMessageKey,
   recruitingFailureMessageKey,
   resolveFollowUpHoursDisplay,
+  resolveDisplayOffer,
+  resolveOnboardingRecord,
+  resolveWatchFocus,
   scorecardConsensusBadgeTone,
   scorecardConsensusMessageKey,
   scorecardRecommendationBadgeTone,
   scorecardRecommendationMessageKey,
   scorecardValidationMessageKey,
+  selectPipelineCards,
+  showsStageDwell,
+  visiblePipelineFocusFilters,
   wageComparisonMessageKey,
   type HrCandidateStage,
   type HrCandidateTransitionStage,
@@ -94,9 +130,15 @@ import {
   type HrOpeningStatusFilter,
   type HrOpeningView,
   type HrRecruitingBriefResult,
+  type HrRecruitingCandidate360,
   type HrRecruitingFollowUpMilestone,
   type HrRecruitingFollowUpQueueItem,
   type HrRecruitingFollowUpQueueView,
+  type HrRecruitingPipelineAiStatus,
+  type HrRecruitingPipelineBoard,
+  type HrRecruitingPipelineBriefResult,
+  type HrRecruitingPipelineCard,
+  type HrRecruitingPipelineFocus,
   type HrScorecardRecommendation,
   type HrScorecardSummaryResult,
   type HrScorecardView,
@@ -110,9 +152,13 @@ export interface HrRecruitingSectionProps {
   userId: string | null;
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   isActive: boolean;
   isReadOnly: boolean;
   headerContent?: ReactNode;
+  recruitingFocus?: HrRecruitingPipelineFocus | null;
+  recruitingFocusSignal?: number;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
 }
 
@@ -151,71 +197,104 @@ function formatFollowUpHoursLabel(
 }
 
 interface CandidateListRowProps {
-  candidate: HrCandidateView;
+  card: HrRecruitingPipelineCard;
   locale: Locale;
+  currency: string;
   onSelect: (candidateId: string) => void;
 }
 
 // Privacy/clarity rule: never render candidate phone or email in list rows (detail card only).
 const CandidateListRow = memo(function CandidateListRow(props: CandidateListRowProps) {
-  const { candidate, locale, onSelect } = props;
+  const { card, locale, currency, onSelect } = props;
   const palette = usePalette();
-  const erased = isCandidateErased(candidate);
-  const wageText = formatRecruitingWage(candidate.expectedWage, locale);
-  const openingLabel = candidate.openingTitle?.trim() || t('hr.recruiting.candidates.noOpening');
+  const wageText = formatRecruitingWage(card.expectedWage, locale, currency);
+  const openingLabel = card.openingTitle?.trim() || t('hr.recruiting.candidates.noOpening');
   const metaParts = [
     openingLabel,
-    candidate.departmentName?.trim() || null,
-    t(candidateSourceMessageKey(candidate.source)),
+    card.departmentName?.trim() || null,
+    t(candidateSourceMessageKey(card.source)),
   ].filter((part): part is string => Boolean(part));
+
+  const statusBadges: { tone: 'info' | 'warn' | 'danger' | 'success'; label: string }[] = [];
+  if (showsStageDwell(card.stage)) {
+    statusBadges.push({
+      tone: card.slaBreached ? 'warn' : 'info',
+      label: t(
+        card.slaBreached ? 'hr.recruiting.card.slaBreached' : 'hr.recruiting.card.dwellDays',
+        { days: String(card.dwellDays) },
+      ),
+    });
+  }
+  if (card.scorecardOverdue) {
+    statusBadges.push({ tone: 'warn', label: t('hr.recruiting.card.scorecardOverdue') });
+  }
+  if (card.latestOffer) {
+    statusBadges.push({
+      tone: offerStatusTone(card.latestOffer.status),
+      label: `${t('hr.recruiting.offer.title')}: ${t(offerStatusMessageKey(card.latestOffer.status))}`,
+    });
+    if (card.latestOffer.isExpiringSoon) {
+      statusBadges.push({ tone: 'warn', label: t('hr.recruiting.card.offerExpiring') });
+    }
+  }
+  if (card.missingOnboarding) {
+    statusBadges.push({ tone: 'warn', label: t('hr.recruiting.card.missingOnboarding') });
+  }
+  if (card.avgScore) {
+    statusBadges.push({
+      tone: 'info',
+      label: t('hr.recruiting.card.avgScore', { avg: card.avgScore }),
+    });
+  }
+  if (wageText) {
+    statusBadges.push({
+      tone: 'info',
+      label: t('hr.recruiting.candidates.expectedWage', { wage: wageText }),
+    });
+  }
+  if (card.upcomingInterviewAt) {
+    statusBadges.push({
+      tone: 'info',
+      label: t('hr.recruiting.candidates.interviewAt', {
+        time: formatDateTimeShort(card.upcomingInterviewAt, locale),
+      }),
+    });
+  }
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={t('hr.recruiting.candidates.openDetailA11y', {
-        name: candidate.displayName,
-      })}
-      onPress={() => onSelect(candidate.id)}
+      // The label replaces the row's text for screen readers, so it carries the statuses too.
+      accessibilityLabel={[
+        t('hr.recruiting.candidates.openDetailA11y', { name: card.displayName }),
+        t(candidateStageMessageKey(card.stage)),
+        ...statusBadges.map((badge) => badge.label),
+      ].join(', ')}
+      onPress={() => onSelect(card.candidateId)}
       style={[
         styles.card,
         {
           minHeight: 48,
-          borderColor: palette.border,
+          borderColor: card.slaBreached ? palette.warning : palette.border,
           backgroundColor: palette.surface,
           gap: 6,
         },
       ]}
     >
       <View style={styles.row}>
-        <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
-          {candidate.displayName}
-        </Text>
+        <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>{card.displayName}</Text>
         <Badge
-          tone={candidateStageBadgeTone(candidate.stage)}
-          label={t(candidateStageMessageKey(candidate.stage))}
+          tone={candidateStageBadgeTone(card.stage)}
+          label={t(candidateStageMessageKey(card.stage))}
         />
       </View>
 
       <Text style={[styles.meta, { color: palette.muted }]}>{metaParts.join(' · ')}</Text>
 
       <View style={styles.actionsRow}>
-        {erased ? (
-          <Badge tone="warn" label={t('hr.recruiting.candidates.erasedBadge')} />
-        ) : null}
-        {wageText ? (
-          <Badge
-            tone="info"
-            label={t('hr.recruiting.candidates.expectedWage', { wage: wageText })}
-          />
-        ) : null}
-        {candidate.interviewStartsAt ? (
-          <Badge
-            tone="info"
-            label={t('hr.recruiting.candidates.interviewAt', {
-              time: formatDateTimeShort(candidate.interviewStartsAt, locale),
-            })}
-          />
-        ) : null}
+        {statusBadges.map((badge) => (
+          <Badge key={badge.label} tone={badge.tone} label={badge.label} />
+        ))}
       </View>
     </Pressable>
   );
@@ -228,11 +307,16 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     userId,
     role,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     isActive,
     isReadOnly,
     headerContent,
+    recruitingFocus = null,
+    recruitingFocusSignal = 0,
     onScopeRevoked,
   } = props;
+  const currency = resolveHrCurrency(baseCurrency);
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
@@ -242,6 +326,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
   const mountedRef = useRef(true);
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
+  const purgedScopeRef = useRef(currentScope);
 
   // Monotonic per-operation request tokens + active in-flight token locks (prevents double-submit
   // AND guarantees stale responses from a previous candidate or tenant scope never overwrite state).
@@ -253,6 +338,8 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
   const briefActiveReqRef = useRef<number | null>(null);
   const summaryReqSeqRef = useRef(0);
   const summaryActiveReqRef = useRef<number | null>(null);
+  const pipelineBriefReqSeqRef = useRef(0);
+  const pipelineBriefActiveReqRef = useRef<number | null>(null);
 
   // List filters
   const [horizonDays, setHorizonDays] = useState<number>(HR_RECRUITING_HORIZON_DEFAULT);
@@ -262,6 +349,12 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
   const [openingStatus, setOpeningStatus] = useState<HrOpeningStatusFilter>('open');
   const [selectedOpeningId, setSelectedOpeningId] = useState<string | null>(null);
   const [stageFilter, setStageFilter] = useState<HrCandidateStage | 'all'>('all');
+  const [pipelineFocus, setPipelineFocus] = useState<HrRecruitingPipelineFocus>(
+    () => (recruitingFocusSignal > 0 ? recruitingFocus : null) ?? 'all',
+  );
+  const watchFocusPendingRef = useRef(false);
+  const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
+  const [accessRevoked, setAccessRevoked] = useState(false);
 
   // Detail state
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
@@ -305,17 +398,63 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
   const [briefError, setBriefError] = useState<string | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
 
+  // Ly pipeline brief state (click-only, never requested on load)
+  const [runningPipelineBrief, setRunningPipelineBrief] = useState(false);
+  const [pipelineBriefResult, setPipelineBriefResult] =
+    useState<HrRecruitingPipelineBriefResult | null>(null);
+  const [pipelineBriefError, setPipelineBriefError] = useState<string | null>(null);
+
   // Step-up MFA state
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaRequiredError, setMfaRequiredError] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
 
+  const resetPipelineBrief = useCallback(() => {
+    pipelineBriefReqSeqRef.current += 1;
+    pipelineBriefActiveReqRef.current = null;
+    setRunningPipelineBrief(false);
+    setPipelineBriefResult(null);
+    setPipelineBriefError(null);
+  }, []);
+
+  const purgePipelineForTrigger = useCallback(
+    (trigger: RecruitingPipelineCachePurgeTrigger) => {
+      purgeRecruitingPipelineQueriesForTrigger(qc, trigger);
+      resetPipelineBrief();
+    },
+    [qc, resetPipelineBrief],
+  );
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      purgeRecruitingPipelineQueriesForTrigger(qc, 'tab-leave');
     };
-  }, []);
+  }, [qc]);
+
+  useEffect(() => {
+    if (!isActive) purgePipelineForTrigger('tab-leave');
+  }, [isActive, purgePipelineForTrigger]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      const active = nextState === 'active';
+      setIsAppActive(active);
+      if (!active) purgePipelineForTrigger('app-background');
+    });
+    return () => subscription.remove();
+  }, [purgePipelineForTrigger]);
+
+  useEffect(() => {
+    return session.subscribe(() => {
+      if (session.state().status === 'locked') {
+        purgePipelineForTrigger('lock');
+      } else if (!isActiveTenantSession(serverUrl, orgSlug, userId)) {
+        purgePipelineForTrigger('session-inactive');
+      }
+    });
+  }, [serverUrl, orgSlug, userId, purgePipelineForTrigger]);
 
   // Reset all state on tenant/user scope switch and invalidate any in-flight request tokens.
   useEffect(() => {
@@ -332,6 +471,12 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     setOpeningStatus('open');
     setSelectedOpeningId(null);
     setStageFilter('all');
+    setPipelineFocus('all');
+    setAccessRevoked(false);
+    if (purgedScopeRef.current !== currentScope) {
+      purgedScopeRef.current = currentScope;
+      purgePipelineForTrigger('org-switch');
+    }
     setSelectedCandidateId(null);
     setTargetStage(null);
     setOfferAgreedWage('');
@@ -357,7 +502,23 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     setVerifyingMfa(false);
     setMfaRequiredError(false);
     setMfaFeedback(null);
-  }, [serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgSlug, userId, currentScope, purgePipelineForTrigger]);
+
+  // An Ops Pulse watch opens the list on its own filter. Declared after the scope reset above, which
+  // also runs on mount, so that the requested filter is the one that stays.
+  useEffect(() => {
+    if (recruitingFocusSignal <= 0 || !recruitingFocus) return;
+    setSelectedCandidateId(null);
+    setSelectedOpeningId(null);
+    setStageFilter('all');
+    setPipelineFocus(recruitingFocus);
+    watchFocusPendingRef.current = true;
+  }, [recruitingFocusSignal, recruitingFocus]);
+
+  // A brief describes one opening scope in one language.
+  useEffect(() => {
+    resetPipelineBrief();
+  }, [selectedOpeningId, locale, resetPipelineBrief]);
 
   // Reset candidate-scoped form, Ly state, and invalidate in-flight candidate request tokens.
   useEffect(() => {
@@ -398,6 +559,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
         onScopeRevoked?.(reason);
       } else if (reason === 'forbidden') {
         qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
+        purgeRecruitingPipelineQueriesForTrigger(qc, 'session-inactive');
       } else if (reason === 'kernel-step-up') {
         setMfaRequiredError(true);
       }
@@ -405,7 +567,36 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     [onScopeRevoked, qc, serverUrl, orgSlug],
   );
 
-  const queryEnabled = canAccess && !isReadOnly && isActive;
+  // A refused read means the role was taken away: stop every query first, then drop the data.
+  // Removing a mounted query while it stays enabled would only make it fetch again.
+  const handleQueryFailureReason = useCallback(
+    (reason: RecruitingActionFailureReason) => {
+      if (reason === 'forbidden') {
+        setAccessRevoked(true);
+      } else {
+        handleActionFailureReason(reason);
+      }
+    },
+    [handleActionFailureReason],
+  );
+
+  useEffect(() => {
+    if (!accessRevoked) return;
+    setSelectedCandidateId(null);
+    void qc.cancelQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
+    purgePipelineForTrigger('session-inactive');
+  }, [accessRevoked, qc, serverUrl, orgSlug, purgePipelineForTrigger]);
+
+  const invalidateRecruiting = useCallback(async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) }),
+      qc.invalidateQueries({ queryKey: hrRecruitingPipelineScopeKey(serverUrl, orgSlug) }),
+      qc.invalidateQueries({ queryKey: hrOpsTodayRecruitingWatchesScopeKey(serverUrl, orgSlug) }),
+    ]);
+  }, [qc, serverUrl, orgSlug]);
+
+  const queryEnabled = canAccess && !accessRevoked && !isReadOnly && isActive && isAppActive;
 
   const followUpQuery = useQuery<
     HrRecruitingFollowUpQueueView,
@@ -425,7 +616,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
-        handleActionFailureReason(outcome.reason);
+        handleQueryFailureReason(outcome.reason);
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
           reason: outcome.reason,
         });
@@ -455,7 +646,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
-        handleActionFailureReason(outcome.reason);
+        handleQueryFailureReason(outcome.reason);
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
           reason: outcome.reason,
         });
@@ -467,31 +658,31 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     staleTime: 30_000,
   });
 
-  const candidatesQuery = useQuery<
-    HrCandidateView[],
+  const boardQuery = useQuery<
+    HrRecruitingPipelineBoard,
     Error & { reason?: RecruitingActionFailureReason }
   >({
-    queryKey: hrRecruitingCandidatesKey(
+    queryKey: hrRecruitingPipelineBoardQueryKey(
       serverUrl,
       orgSlug,
       userId,
-      selectedOpeningId,
-      stageFilter,
+      pipelineFocus,
+      selectedOpeningId ?? '',
     ),
     queryFn: async ({ signal }) => {
-      const outcome = await loadRecruitingCandidates(
+      const outcome = await loadRecruitingPipelineBoard(
         {
           client,
           isOffline: isReadOnly,
           onKernelError: (err) => void session.reportKernelError(err),
         },
-        { openingId: selectedOpeningId, stage: stageFilter },
+        { focus: pipelineFocus, openingId: selectedOpeningId },
       );
       if (signal.aborted || !isActiveTenantSession(serverUrl, orgSlug, userId)) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
-        handleActionFailureReason(outcome.reason);
+        handleQueryFailureReason(outcome.reason);
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
           reason: outcome.reason,
         });
@@ -501,13 +692,57 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     enabled: queryEnabled && selectedCandidateId === null,
     retry: false,
     staleTime: 20_000,
+    gcTime: HR_RECRUITING_PIPELINE_GC_TIME_MS,
   });
 
-  const candidateDetailQuery = useQuery<
-    HrCandidateView,
+  const loadedBoard = boardQuery.data;
+  useEffect(() => {
+    if (!watchFocusPendingRef.current || !loadedBoard || loadedBoard.focus !== pipelineFocus) return;
+    watchFocusPendingRef.current = false;
+    setPipelineFocus(resolveWatchFocus(pipelineFocus, loadedBoard.summary));
+  }, [loadedBoard, pipelineFocus]);
+
+  const pipelineAiStatusQuery = useQuery<
+    HrRecruitingPipelineAiStatus,
     Error & { reason?: RecruitingActionFailureReason }
   >({
-    queryKey: hrRecruitingCandidateDetailKey(
+    queryKey: hrRecruitingPipelineAiStatusQueryKey(
+      serverUrl,
+      orgSlug,
+      userId,
+      selectedOpeningId ?? '',
+    ),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadRecruitingPipelineAiStatus(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { openingId: selectedOpeningId },
+      );
+      if (signal.aborted || !isActiveTenantSession(serverUrl, orgSlug, userId)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        handleQueryFailureReason(outcome.reason);
+        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
+          reason: outcome.reason,
+        });
+      }
+      return outcome.value;
+    },
+    enabled: queryEnabled && selectedCandidateId === null,
+    retry: false,
+    staleTime: 20_000,
+    gcTime: HR_RECRUITING_PIPELINE_GC_TIME_MS,
+  });
+
+  const detailQuery = useQuery<
+    HrRecruitingCandidate360,
+    Error & { reason?: RecruitingActionFailureReason }
+  >({
+    queryKey: hrRecruitingCandidate360QueryKey(
       serverUrl,
       orgSlug,
       userId,
@@ -515,7 +750,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     ),
     queryFn: async ({ signal }) => {
       if (!selectedCandidateId) throw new Error('missing-candidate');
-      const outcome = await loadRecruitingCandidateDetail(
+      const outcome = await loadRecruitingCandidate360(
         {
           client,
           isOffline: isReadOnly,
@@ -527,7 +762,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
-        handleActionFailureReason(outcome.reason);
+        handleQueryFailureReason(outcome.reason);
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
           reason: outcome.reason,
         });
@@ -537,54 +772,25 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     enabled: queryEnabled && selectedCandidateId !== null,
     retry: false,
     staleTime: 15_000,
-  });
-
-  const scorecardsQuery = useQuery<
-    HrScorecardView[],
-    Error & { reason?: RecruitingActionFailureReason }
-  >({
-    queryKey: hrRecruitingScorecardsKey(serverUrl, orgSlug, userId, selectedCandidateId ?? ''),
-    queryFn: async ({ signal }) => {
-      if (!selectedCandidateId) throw new Error('missing-candidate');
-      const outcome = await loadCandidateScorecards(
-        {
-          client,
-          isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
-        },
-        selectedCandidateId,
-      );
-      if (signal.aborted || !isActiveTenantSession(serverUrl, orgSlug, userId)) {
-        throw new Error('stale-session');
-      }
-      if (!outcome.ok) {
-        handleActionFailureReason(outcome.reason);
-        throw Object.assign(new Error(outcome.message ?? outcome.reason), {
-          reason: outcome.reason,
-        });
-      }
-      return outcome.value;
-    },
-    enabled: queryEnabled && selectedCandidateId !== null,
-    retry: false,
-    staleTime: 15_000,
+    gcTime: HR_RECRUITING_PIPELINE_GC_TIME_MS,
   });
 
   const handleSelectCandidate = useCallback((candidateId: string) => {
     setSelectedCandidateId(candidateId);
   }, []);
 
-  const candidateKeyExtractor = useCallback((item: HrCandidateView) => item.id, []);
+  const candidateKeyExtractor = useCallback((item: HrRecruitingPipelineCard) => item.candidateId, []);
 
   const renderCandidateRow = useCallback(
-    ({ item }: { item: HrCandidateView }) => (
+    ({ item }: { item: HrRecruitingPipelineCard }) => (
       <CandidateListRow
-        candidate={item}
+        card={item}
         locale={locale}
+        currency={currency}
         onSelect={handleSelectCandidate}
       />
     ),
-    [locale, handleSelectCandidate],
+    [locale, currency, handleSelectCandidate],
   );
 
   const handleRefreshList = useCallback(() => {
@@ -592,15 +798,15 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     setMfaRequiredError(false);
     void followUpQuery.refetch();
     void openingsQuery.refetch();
-    void candidatesQuery.refetch();
-  }, [queryEnabled, followUpQuery, openingsQuery, candidatesQuery]);
+    void boardQuery.refetch();
+    void pipelineAiStatusQuery.refetch();
+  }, [queryEnabled, followUpQuery, openingsQuery, boardQuery, pipelineAiStatusQuery]);
 
   const handleRefreshDetail = useCallback(() => {
     if (!queryEnabled || !selectedCandidateId) return;
     setMfaRequiredError(false);
-    void candidateDetailQuery.refetch();
-    void scorecardsQuery.refetch();
-  }, [queryEnabled, selectedCandidateId, candidateDetailQuery, scorecardsQuery]);
+    void detailQuery.refetch();
+  }, [queryEnabled, selectedCandidateId, detailQuery]);
 
   async function handleVerifyMfa() {
     if (isReadOnly || verifyingMfa) return;
@@ -621,7 +827,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
         return;
       }
       setMfaRequiredError(false);
-      await qc.invalidateQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
+      await invalidateRecruiting();
     } finally {
       if (mountedRef.current) setVerifyingMfa(false);
     }
@@ -660,9 +866,9 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
         },
       );
       if (!mountedRef.current || scopeRef.current !== callScope) return;
-      if (outcome.ok) {
-        void qc.invalidateQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
-      }
+      // The pipeline brief described the state before this write.
+      if (outcome.ok) resetPipelineBrief();
+      const refreshed = outcome.ok ? invalidateRecruiting() : null;
       if (
         selectedCandidateIdRef.current !== targetCandidateId ||
         stageReqSeqRef.current !== reqId
@@ -687,6 +893,8 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
       setBriefResult(null);
       setBriefError(null);
       setStageFeedback({ tone: 'info', text: t('hr.recruiting.moveStage.success') });
+      // Keep the panel busy until the new stage is on screen, so a second tap cannot act on the old one.
+      await refreshed;
     } finally {
       if (stageActiveReqRef.current === reqId) {
         stageActiveReqRef.current = null;
@@ -788,7 +996,8 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
           );
       if (!mountedRef.current || scopeRef.current !== callScope) return;
       if (outcome.ok) {
-        void qc.invalidateQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
+        resetPipelineBrief();
+        void invalidateRecruiting();
       }
       if (
         selectedCandidateIdRef.current !== targetCandidateId ||
@@ -912,8 +1121,46 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     }
   }
 
+  async function handleRunPipelineBrief() {
+    if (isReadOnly || pipelineBriefActiveReqRef.current !== null) return;
+    const callScope = scopeRef.current;
+    const reqId = pipelineBriefReqSeqRef.current + 1;
+    pipelineBriefReqSeqRef.current = reqId;
+    pipelineBriefActiveReqRef.current = reqId;
+    setRunningPipelineBrief(true);
+    setPipelineBriefError(null);
+    try {
+      const outcome = await requestRecruitingPipelineBrief(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        { openingId: selectedOpeningId, lang: locale },
+      );
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== callScope ||
+        pipelineBriefReqSeqRef.current !== reqId
+      ) {
+        return;
+      }
+      if (!outcome.ok) {
+        handleActionFailureReason(outcome.reason);
+        setPipelineBriefError(t(recruitingFailureMessageKey(outcome.reason)));
+        return;
+      }
+      setPipelineBriefResult(outcome.value);
+    } finally {
+      if (pipelineBriefActiveReqRef.current === reqId) {
+        pipelineBriefActiveReqRef.current = null;
+        if (mountedRef.current) setRunningPipelineBrief(false);
+      }
+    }
+  }
+
   // Strictly block non-owner/admin callers.
-  if (!canAccess) {
+  if (!canAccess || accessRevoked) {
     return (
       <ScrollView
         style={[styles.scrollContainer, { backgroundColor: palette.background }]}
@@ -941,11 +1188,16 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
 
   // Candidate detail view
   if (selectedCandidateId !== null) {
-    const candidate = candidateDetailQuery.data ?? null;
-    const scorecards = scorecardsQuery.data ?? [];
+    const detail = detailQuery.data ?? null;
+    const candidate = detail?.candidate ?? null;
+    const scorecards = detail?.scorecards ?? [];
+    const isGlobalPack = detail?.orgContext.isGlobalPack ?? localizationPack === 'global';
+    const displayOffer = detail ? resolveDisplayOffer(detail) : null;
+    const onboardingRecord = detail ? resolveOnboardingRecord(detail, Date.now()) : null;
+    const oneTapStage = candidate ? getOneTapNextStage(candidate) : null;
     const detailErrorReason =
-      candidateDetailQuery.isError && candidateDetailQuery.error.message !== 'stale-session'
-        ? (candidateDetailQuery.error.reason ?? 'refused')
+      detailQuery.isError && detailQuery.error.message !== 'stale-session'
+        ? (detailQuery.error.reason ?? 'refused')
         : null;
     const erased = candidate ? isCandidateErased(candidate) : false;
     const hired = candidate ? isCandidateHired(candidate) : false;
@@ -976,10 +1228,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
         refreshControl={
           !isReadOnly ? (
             <RefreshControl
-              refreshing={
-                (candidateDetailQuery.isFetching && !candidateDetailQuery.isPending) ||
-                (scorecardsQuery.isFetching && !scorecardsQuery.isPending)
-              }
+              refreshing={detailQuery.isFetching && !detailQuery.isPending}
               onRefresh={handleRefreshDetail}
             />
           ) : undefined
@@ -1005,7 +1254,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
 
         {mfaBanner}
 
-        {!isReadOnly && candidateDetailQuery.isPending ? (
+        {!isReadOnly && detailQuery.isPending ? (
           <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
             <ActivityIndicator accessibilityLabel={t('hr.recruiting.detail.loading')} />
             <Body tone="muted">{t('hr.recruiting.detail.loading')}</Body>
@@ -1017,7 +1266,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
             </Body>
             <SecondaryButton label={t('home.retry')} onPress={handleRefreshDetail} />
           </Banner>
-        ) : candidate ? (
+        ) : detail && candidate ? (
           <View style={{ gap: 12 }}>
             {/* Candidate Profile & Contact Card (phone & email shown ONLY here) */}
             <View
@@ -1047,6 +1296,20 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                 <Banner tone="info">
                   <Body tone="muted">{t('hr.recruiting.detail.hiredBanner')}</Body>
                 </Banner>
+              ) : null}
+
+              {showsStageDwell(candidate.stage) && !erased ? (
+                <View style={styles.actionsRow}>
+                  <Badge
+                    tone={detail.slaBreached ? 'warn' : 'info'}
+                    label={t(
+                      detail.slaBreached
+                        ? 'hr.recruiting.card.slaBreached'
+                        : 'hr.recruiting.card.dwellDays',
+                      { days: String(detail.dwellDays) },
+                    )}
+                  />
+                </View>
               ) : null}
 
               <Text style={[styles.meta, { color: palette.muted }]}>
@@ -1081,7 +1344,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
               {candidate.expectedWage ? (
                 <Text style={[styles.meta, { color: palette.text }]}>
                   {t('hr.recruiting.detail.expectedWage', {
-                    wage: formatRecruitingWage(candidate.expectedWage, locale),
+                    wage: formatRecruitingWage(candidate.expectedWage, locale, currency),
                   })}
                 </Text>
               ) : null}
@@ -1089,7 +1352,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
               {candidate.agreedWage ? (
                 <Text style={[styles.meta, { color: palette.text }]}>
                   {t('hr.recruiting.detail.agreedWage', {
-                    wage: formatRecruitingWage(candidate.agreedWage, locale),
+                    wage: formatRecruitingWage(candidate.agreedWage, locale, currency),
                   })}
                 </Text>
               ) : null}
@@ -1141,6 +1404,100 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
               </Text>
             </View>
 
+            {/* Offer status and onboarding readiness (read-only: hiring stays on Ludy Web) */}
+            {!erased ? (
+              <View
+                style={[
+                  styles.card,
+                  { borderColor: palette.border, backgroundColor: palette.surface, gap: 8 },
+                ]}
+              >
+                <View style={styles.row}>
+                  <View style={{ flex: 1 }}>
+                    <SectionHeading>{t('hr.recruiting.offer.title')}</SectionHeading>
+                  </View>
+                  {displayOffer ? (
+                    <Badge
+                      tone={offerStatusTone(displayOffer.status)}
+                      label={t(offerStatusMessageKey(displayOffer.status))}
+                    />
+                  ) : null}
+                </View>
+                {displayOffer ? (
+                  <View style={{ gap: 4 }}>
+                    <Body>
+                      {t('hr.recruiting.offer.number', {
+                        number: displayOffer.offerNumber,
+                        jobTitle: displayOffer.jobTitle,
+                      })}
+                    </Body>
+                    <Body>
+                      {t('hr.recruiting.offer.total', {
+                        wage: formatRecruitingWage(
+                          displayOffer.totalMonthlyCompensation,
+                          locale,
+                          currency,
+                        ),
+                      })}
+                    </Body>
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {[
+                        t('hr.recruiting.offer.startOn', {
+                          date: formatDateShort(displayOffer.startOn, locale),
+                        }),
+                        displayOffer.expiresOn
+                          ? t('hr.recruiting.offer.expiresOn', {
+                              date: formatDateShort(displayOffer.expiresOn, locale),
+                            })
+                          : null,
+                      ]
+                        .filter((part): part is string => Boolean(part))
+                        .join(' · ')}
+                    </Text>
+                  </View>
+                ) : (
+                  <Body tone="muted">{t('hr.recruiting.offer.empty')}</Body>
+                )}
+
+                <View style={[styles.divider, { backgroundColor: palette.border }]} />
+
+                <View style={styles.row}>
+                  <View style={{ flex: 1 }}>
+                    <SectionHeading>{t('hr.recruiting.preboarding.title')}</SectionHeading>
+                  </View>
+                  {onboardingRecord ? (
+                    <Badge
+                      tone={onboardingRecord.status === 'approved' ? 'success' : 'info'}
+                      label={t(preboardingStatusMessageKey(onboardingRecord, Date.now()))}
+                    />
+                  ) : null}
+                </View>
+                {onboardingRecord ? (
+                  <View style={styles.actionsRow}>
+                    {buildPreboardingReadiness(onboardingRecord, isGlobalPack).map((item) => (
+                      <Badge
+                        key={item.labelKey}
+                        tone={item.ready ? 'success' : 'warn'}
+                        label={t(
+                          item.ready
+                            ? 'hr.recruiting.preboarding.fieldReady'
+                            : 'hr.recruiting.preboarding.fieldMissing',
+                          { field: t(item.labelKey) },
+                        )}
+                      />
+                    ))}
+                  </View>
+                ) : null}
+                {detail.missingOnboarding ? (
+                  <Banner tone="warn">
+                    <Body tone="warning">{t('hr.recruiting.preboarding.missing')}</Body>
+                  </Banner>
+                ) : onboardingRecord === null ? (
+                  <Body tone="muted">{t('hr.recruiting.preboarding.none')}</Body>
+                ) : null}
+              </View>
+            ) : null}
+
             {/* Stage Transition Panel */}
             <View
               style={[
@@ -1165,6 +1522,20 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
 
               {canMoveCandidateStage(candidate) ? (
                 <View style={{ gap: 10 }}>
+                  {oneTapStage && targetStage === null ? (
+                    <PrimaryButton
+                      label={
+                        submittingStage
+                          ? t('hr.recruiting.moveStage.submitting')
+                          : t('hr.recruiting.moveStage.oneTap', {
+                              stage: t(candidateStageMessageKey(oneTapStage)),
+                            })
+                      }
+                      busy={submittingStage}
+                      disabled={isReadOnly}
+                      onPress={() => void executeMoveStage(candidate, oneTapStage, false)}
+                    />
+                  ) : null}
                   <View style={styles.actionsRow}>
                     {allowedTargets.map((nextStage) => (
                       <ChoiceChip
@@ -1196,7 +1567,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                         </Banner>
                       ) : null}
                       <Text style={[styles.meta, { color: palette.text }]}>
-                        {t('hr.recruiting.moveStage.agreedWageLabel')}
+                        {t('hr.recruiting.moveStage.agreedWageLabel', { currency })}
                       </Text>
                       <TextInput
                         value={offerAgreedWage}
@@ -1205,7 +1576,9 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                         placeholderTextColor={palette.muted}
                         keyboardType="decimal-pad"
                         editable={!submittingStage && !isReadOnly}
-                        accessibilityLabel={t('hr.recruiting.moveStage.agreedWageLabel')}
+                        accessibilityLabel={t('hr.recruiting.moveStage.agreedWageLabel', {
+                          currency,
+                        })}
                         style={[
                           styles.input,
                           {
@@ -1465,18 +1838,23 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                 </View>
               ) : null}
 
-              {!isReadOnly && scorecardsQuery.isPending ? (
-                <ActivityIndicator accessibilityLabel={t('hr.recruiting.loading')} />
-              ) : scorecardsQuery.isError &&
-                scorecardsQuery.error.message !== 'stale-session' &&
-                scorecardsQuery.error.reason !== 'kernel-step-up' ? (
-                <Banner tone="danger">
-                  <Body tone="danger">
-                    {t(recruitingFailureMessageKey(scorecardsQuery.error.reason ?? 'refused'))}
-                  </Body>
-                  <SecondaryButton label={t('home.retry')} onPress={handleRefreshDetail} />
-                </Banner>
-              ) : scorecards.length === 0 ? (
+              {detail.scorecardSummary.scorecardCount > 0 ? (
+                <View style={styles.actionsRow}>
+                  <Badge
+                    tone="info"
+                    label={t('hr.recruiting.scorecard.rollup', {
+                      count: String(detail.scorecardSummary.scorecardCount),
+                      avg: detail.scorecardSummary.overallAverageScore ?? '-',
+                    })}
+                  />
+                  <Badge
+                    tone={scorecardConsensusBadgeTone(detail.scorecardSummary.consensusSignal)}
+                    label={t(scorecardConsensusMessageKey(detail.scorecardSummary.consensusSignal))}
+                  />
+                </View>
+              ) : null}
+
+              {scorecards.length === 0 ? (
                 <Body tone="muted">{t('hr.recruiting.scorecard.empty')}</Body>
               ) : (
                 scorecards.map((sc) => (
@@ -1540,7 +1918,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
               <SectionHeading>{t('hr.recruiting.ly.heading')}</SectionHeading>
 
               <Banner tone="info">
-                <Body>{t('hr.recruiting.ly.humanDecisionBanner')}</Body>
+                <Body>{t(humanDecisionBannerMessageKey(isGlobalPack))}</Body>
               </Banner>
 
               {/* Ly Candidate Brief */}
@@ -1605,7 +1983,11 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                     {briefResult.readiness.wageVariance ? (
                       <Text style={[styles.meta, { color: palette.text }]}>
                         {t('hr.recruiting.ly.wageVariance', {
-                          variance: formatRecruitingWage(briefResult.readiness.wageVariance, locale),
+                          variance: formatRecruitingWage(
+                            briefResult.readiness.wageVariance,
+                            locale,
+                            currency,
+                          ),
                         })}
                       </Text>
                     ) : null}
@@ -1803,46 +2185,119 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
   // Pipeline List Mode
   const followUp = followUpQuery.data ?? null;
   const openings = openingsQuery.data ?? [];
-  const candidates = candidatesQuery.data ?? [];
+  const board = boardQuery.data ?? null;
+  const cards = selectPipelineCards(board, stageFilter);
+  const checks = pipelineAiStatusQuery.data?.checks ?? [];
+  const pipelineBrief = pipelineBriefResult
+    ? buildPipelineBriefDisplayModel(pipelineBriefResult)
+    : null;
   const selectedOpening = openings.find((op) => op.id === selectedOpeningId) ?? null;
   const selectedOpeningBudget = selectedOpening
-    ? formatOpeningBudgetRange(selectedOpening.budgetMinWage, selectedOpening.budgetMaxWage, locale)
+    ? formatOpeningBudgetRange(
+        selectedOpening.budgetMinWage,
+        selectedOpening.budgetMaxWage,
+        locale,
+        currency,
+      )
     : '';
   const listErrorReason =
-    candidatesQuery.isError && candidatesQuery.error.message !== 'stale-session'
-      ? (candidatesQuery.error.reason ?? 'refused')
+    boardQuery.isError && boardQuery.error.message !== 'stale-session'
+      ? (boardQuery.error.reason ?? 'refused')
       : followUpQuery.isError && followUpQuery.error.message !== 'stale-session'
         ? (followUpQuery.error.reason ?? 'refused')
         : null;
 
-  const listHeader = (
-    <View style={{ gap: 12, marginBottom: 10 }}>
-      {headerContent}
-
-      <View style={styles.row}>
-        <View style={{ flex: 1, gap: 2 }}>
-          <SectionHeading>{t('hr.recruiting.title')}</SectionHeading>
-          <Body tone="muted">{t('hr.recruiting.subtitle')}</Body>
+  const overviewCards = (
+    <>
+      {/* Ly pipeline checks (no model call) and click-only metered brief */}
+      <View
+        style={[
+          styles.card,
+          { borderColor: palette.border, backgroundColor: palette.surface, gap: 8 },
+        ]}
+      >
+        <SectionHeading>{t('hr.recruiting.ly.pipeline.heading')}</SectionHeading>
+        <View style={styles.actionsRow}>
+          <Badge tone="info" label={t('hr.recruiting.ly.pipeline.zeroCostBadge')} />
+          {pipelineAiStatusQuery.data?.aiStopped ? (
+            <Badge tone="info" label={t('hr.recruiting.ly.pipeline.aiOffBadge')} />
+          ) : pipelineAiStatusQuery.data?.aiBudgetSpent ? (
+            <Badge tone="warn" label={t('hr.recruiting.ly.pipeline.aiBudgetBadge')} />
+          ) : null}
         </View>
-        {!isReadOnly ? (
-          <LinkButton label={t('hr.recruiting.refresh')} onPress={handleRefreshList} />
+        <Body tone="muted">{t('hr.recruiting.ly.pipeline.humanNote')}</Body>
+
+        {!isReadOnly && pipelineAiStatusQuery.isPending ? (
+          <ActivityIndicator accessibilityLabel={t('hr.recruiting.loading')} />
+        ) : pipelineAiStatusQuery.isError &&
+          pipelineAiStatusQuery.error.message !== 'stale-session' &&
+          pipelineAiStatusQuery.error.reason !== 'kernel-step-up' ? (
+          <Body tone="warning">{t('hr.recruiting.ly.pipeline.unavailable')}</Body>
+        ) : (
+          checks.map((check) => (
+            <View key={check.code} style={{ gap: 2 }}>
+              <View style={styles.row}>
+                <Text style={[styles.body, { color: palette.text, fontWeight: '600', flex: 1 }]}>
+                  {t(pipelineCheckMessageKey(check.code))}
+                </Text>
+                <Badge
+                  tone={pipelineCheckSeverityTone(check.severity)}
+                  label={`${t(pipelineCheckSeverityMessageKey(check.severity))} (${check.count})`}
+                />
+              </View>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {locale === 'en' ? check.summaryEn : check.summaryVi}
+              </Text>
+            </View>
+          ))
+        )}
+
+        <SecondaryButton
+          label={
+            runningPipelineBrief
+              ? t('hr.recruiting.ly.pipeline.briefRunning')
+              : t('hr.recruiting.ly.pipeline.briefButton')
+          }
+          busy={runningPipelineBrief}
+          disabled={isReadOnly || runningPipelineBrief}
+          onPress={() => void handleRunPipelineBrief()}
+        />
+
+        {pipelineBriefError ? (
+          <Banner tone="danger">
+            <Body tone="danger">{pipelineBriefError}</Body>
+          </Banner>
+        ) : null}
+
+        {pipelineBriefResult && pipelineBrief ? (
+          <View style={{ gap: 6 }}>
+            <View style={styles.actionsRow}>
+              <Badge
+                tone={pipelineBrief.aiUsed ? 'success' : 'info'}
+                label={t(pipelineAiModeMessageKey(pipelineBriefResult.aiMode))}
+              />
+              <Badge tone="warn" label={t('hr.recruiting.ly.pipeline.taintedBadge')} />
+            </View>
+            <Body>{pipelineBrief.summary}</Body>
+            {(
+              [
+                ['hr.recruiting.ly.pipeline.prioritiesHeading', pipelineBrief.priorities],
+                ['hr.recruiting.ly.pipeline.highlightsHeading', pipelineBrief.highlights],
+                ['hr.recruiting.ly.pipeline.nextActionsHeading', pipelineBrief.nextActions],
+              ] as const
+            ).map(([headingKey, lines]) =>
+              lines.length > 0 ? (
+                <View key={headingKey} style={{ gap: 4 }}>
+                  <Text style={[styles.cardTitle, { color: palette.text }]}>{t(headingKey)}</Text>
+                  {lines.map((line, idx) => (
+                    <Body key={`${headingKey}-${idx}`}>{`- ${line}`}</Body>
+                  ))}
+                </View>
+              ) : null,
+            )}
+          </View>
         ) : null}
       </View>
-
-      {isReadOnly ? (
-        <Banner tone="warn">
-          <Body tone="warning">{t('hr.error.offline')}</Body>
-        </Banner>
-      ) : null}
-
-      {mfaBanner}
-
-      {listErrorReason && listErrorReason !== 'kernel-step-up' ? (
-        <Banner tone="danger">
-          <Body tone="danger">{t(recruitingFailureMessageKey(listErrorReason))}</Body>
-          <SecondaryButton label={t('home.retry')} onPress={handleRefreshList} />
-        </Banner>
-      ) : null}
 
       {/* Follow-up Queue Card */}
       <View
@@ -1963,6 +2418,141 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
           </Body>
         )}
       </View>
+    </>
+  );
+
+  const listHeader = (
+    <View style={{ gap: 12, marginBottom: 10 }}>
+      {headerContent}
+
+      <View style={styles.row}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <SectionHeading>{t('hr.recruiting.title')}</SectionHeading>
+          <Body tone="muted">{t('hr.recruiting.subtitle')}</Body>
+        </View>
+        {!isReadOnly ? (
+          <LinkButton label={t('hr.recruiting.refresh')} onPress={handleRefreshList} />
+        ) : null}
+      </View>
+
+      {isReadOnly ? (
+        <Banner tone="warn">
+          <Body tone="warning">{t('hr.error.offline')}</Body>
+        </Banner>
+      ) : null}
+
+      {mfaBanner}
+
+      {listErrorReason && listErrorReason !== 'kernel-step-up' ? (
+        <Banner tone="danger">
+          <Body tone="danger">{t(recruitingFailureMessageKey(listErrorReason))}</Body>
+          <SecondaryButton label={t('home.retry')} onPress={handleRefreshList} />
+        </Banner>
+      ) : null}
+
+      {/* Pipeline Summary Strip */}
+      <View
+        style={[
+          styles.card,
+          { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+        ]}
+      >
+        <View style={styles.row}>
+          <View style={{ flex: 1 }}>
+            <SectionHeading>{t('hr.recruiting.pipeline.title')}</SectionHeading>
+          </View>
+          {board ? (
+            <Badge
+              tone="info"
+              label={t('hr.recruiting.pipeline.activeBadge', {
+                count: String(board.summary.activeCandidates),
+              })}
+            />
+          ) : null}
+        </View>
+        <Body tone="muted">{t('hr.recruiting.pipeline.subtitle')}</Body>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={{ flexGrow: 0 }}
+          contentContainerStyle={styles.actionsRow}
+        >
+          <ChoiceChip
+            label={t('hr.recruiting.pipeline.stageAll', {
+              count: board ? String(countPipelineCards(board)) : '-',
+            })}
+            selected={stageFilter === 'all'}
+            onPress={() => setStageFilter('all')}
+          />
+          {HR_CANDIDATE_STAGES.map((stage) => {
+            const column = board?.columns.find((col) => col.stage === stage);
+            const stageLabel = t(candidateStageMessageKey(stage));
+            const count = column ? String(column.count) : '-';
+            return (
+              <ChoiceChip
+                key={stage}
+                label={t('hr.recruiting.pipeline.stageCount', { stage: stageLabel, count })}
+                accessibilityLabel={t('hr.recruiting.pipeline.stageCountA11y', {
+                  stage: stageLabel,
+                  count,
+                  stalled: column ? String(column.slaBreachedCount) : '-',
+                })}
+                selected={stageFilter === stage}
+                onPress={() => setStageFilter(stage)}
+              />
+            );
+          })}
+        </ScrollView>
+
+        {board && board.columns.some((column) => column.slaBreachedCount > 0) ? (
+          <View style={styles.actionsRow}>
+            {board.columns
+              .filter((column) => column.slaBreachedCount > 0)
+              .map((column) => (
+                <Badge
+                  key={column.stage}
+                  tone="warn"
+                  label={t('hr.recruiting.pipeline.stalledBadge', {
+                    stage: t(candidateStageMessageKey(column.stage)),
+                    count: String(column.slaBreachedCount),
+                  })}
+                />
+              ))}
+          </View>
+        ) : null}
+
+        <Text style={[styles.meta, { color: palette.muted }]}>
+          {t('hr.recruiting.pipeline.focusHeading')}
+        </Text>
+        <View style={styles.actionsRow}>
+          {visiblePipelineFocusFilters(board?.summary, pipelineFocus).map((focus) => (
+            <ChoiceChip
+              key={focus}
+              label={
+                focus === 'all'
+                  ? t(pipelineFocusMessageKey(focus))
+                  : t(pipelineFocusMessageKey(focus), {
+                      count: board ? String(pipelineFocusCount(board.summary, focus)) : '-',
+                    })
+              }
+              selected={pipelineFocus === focus}
+              onPress={() => {
+                watchFocusPendingRef.current = false;
+                setPipelineFocus(focus);
+                setStageFilter('all');
+              }}
+            />
+          ))}
+        </View>
+
+        {board?.summary.truncated ? (
+          <Body tone="muted">{t('hr.recruiting.pipeline.truncated')}</Body>
+        ) : null}
+      </View>
+
+      {/* A quick filter is a request to see those candidates, so the overview cards step aside. */}
+      {pipelineFocus === 'all' ? overviewCards : null}
 
       {/* Openings Strip */}
       <View
@@ -2039,46 +2629,30 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
         ) : null}
       </View>
 
-      {/* Candidate Stage Filter */}
-      <View style={{ gap: 8 }}>
-        <SectionHeading>
-          {t('hr.recruiting.candidates.title', { count: String(candidates.length) })}
-        </SectionHeading>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={{ flexGrow: 0 }}
-          contentContainerStyle={styles.actionsRow}
-        >
-          <ChoiceChip
-            label={t('hr.recruiting.candidates.stageAll')}
-            selected={stageFilter === 'all'}
-            onPress={() => setStageFilter('all')}
-          />
-          {HR_CANDIDATE_STAGES.map((stage) => (
-            <ChoiceChip
-              key={stage}
-              label={t(candidateStageMessageKey(stage))}
-              selected={stageFilter === stage}
-              onPress={() => setStageFilter(stage)}
-            />
-          ))}
-        </ScrollView>
-      </View>
+      <SectionHeading>
+        {t('hr.recruiting.candidates.title', { count: board ? String(cards.length) : '-' })}
+      </SectionHeading>
     </View>
   );
 
+  // With no board loaded (offline or failed) the banner above already says why the list is empty.
   const listEmpty =
-    !isReadOnly && candidatesQuery.isPending ? (
+    !isReadOnly && boardQuery.isPending ? (
       <View style={{ paddingVertical: 20, alignItems: 'center', gap: 8 }}>
         <ActivityIndicator accessibilityLabel={t('hr.recruiting.loading')} />
         <Body tone="muted">{t('hr.recruiting.loading')}</Body>
       </View>
-    ) : (
+    ) : board ? (
       <Banner tone="info">
-        <Body tone="muted">{t('hr.recruiting.candidates.empty')}</Body>
+        <Body tone="muted">
+          {t(
+            pipelineFocus === 'all'
+              ? 'hr.recruiting.candidates.empty'
+              : 'hr.recruiting.pipeline.emptyFocus',
+          )}
+        </Body>
       </Banner>
-    );
+    ) : undefined;
 
   const listFooter = (
     <View style={{ marginTop: 12 }}>
@@ -2088,7 +2662,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
 
   return (
     <FlatList
-      data={candidates}
+      data={cards}
       keyExtractor={candidateKeyExtractor}
       renderItem={renderCandidateRow}
       ItemSeparatorComponent={RowSeparator}
@@ -2101,7 +2675,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
         !isReadOnly ? (
           <RefreshControl
             refreshing={
-              (candidatesQuery.isFetching && !candidatesQuery.isPending) ||
+              (boardQuery.isFetching && !boardQuery.isPending) ||
               (followUpQuery.isFetching && !followUpQuery.isPending)
             }
             onRefresh={handleRefreshList}

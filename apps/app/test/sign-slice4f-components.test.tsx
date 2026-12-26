@@ -441,8 +441,10 @@ describe('Offline starter contract PDF fallback helper (#3822)', () => {
     expect(pdfText.startsWith('%PDF-1.4')).toBe(true);
     expect(pdfText).toContain('{{signature, r1}}');
     expect(pdfText).toContain('{{date, r1}}');
+    expect(pdfText).toContain('{{text, r1}}');
     expect(pdfText).toContain('{{signature, r2}}');
     expect(pdfText).toContain('{{date, r2}}');
+    expect(pdfText).toContain('{{text, r2}}');
     expect(pdfText).not.toContain('{{signature, r9}}');
     expect(pdfText).not.toContain('{{date, r5}}');
   });

@@ -46,6 +46,7 @@ import {
   buildDeterministicBudgetBrief,
   canViewBudgetForecast,
   createBudgetForecastGate,
+  filterBudgetCliffReasonsForPack,
   formatBudgetDecimal,
   formatBudgetVnd,
   formatSignedBudgetDecimal,
@@ -56,15 +57,23 @@ import {
   HR_BUDGET_HORIZON_OPTIONS,
   hrBudgetForecastQueryKey,
   isNegativeDecimal,
-  isNonZeroDecimal,
   purgeBudgetForecastQueries,
   resolveDeterministicBudgetChecks,
+  shouldShowTetCliffCallout,
   type BudgetForecastFailureReason,
   type HrBudgetBriefResult,
   type HrBudgetForecastResult,
   type HrBudgetHorizonMonths,
   type HrBudgetScopeVariance,
 } from './budget-forecast-model.ts';
+import {
+  DEFAULT_HR_CURRENCY,
+  DEFAULT_HR_LOCALIZATION_PACK,
+  isGlobalHrPack,
+  resolveHrCurrency,
+  resolveHrLocalizationPack,
+  type HrLocalizationPack,
+} from './currency.ts';
 
 export interface HrBudgetForecastCardProps {
   serverUrl: string;
@@ -72,6 +81,8 @@ export interface HrBudgetForecastCardProps {
   userId: string | null;
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   isActive: boolean;
   isReadOnly: boolean;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
@@ -83,8 +94,9 @@ type QueryError = Error & { reason?: BudgetForecastFailureReason };
 function ScopeSplitRow(props: {
   row: HrBudgetScopeVariance;
   locale: Locale;
+  currency: string;
 }) {
-  const { row, locale } = props;
+  const { row, locale, currency } = props;
   const palette = usePalette();
   return (
     <View
@@ -105,11 +117,11 @@ function ScopeSplitRow(props: {
       <Text style={[styles.meta, { color: palette.text }]}>
         {row.budgetCapVnd !== null
           ? t('hr.ops.budget.splits.rowAmounts', {
-              committed: formatBudgetVnd(row.actualPlusCommittedVnd, locale),
-              cap: formatBudgetVnd(row.budgetCapVnd, locale),
+              committed: formatBudgetVnd(row.actualPlusCommittedVnd, locale, currency),
+              cap: formatBudgetVnd(row.budgetCapVnd, locale, currency),
             })
           : t('hr.ops.budget.splits.rowNoCap', {
-              committed: formatBudgetVnd(row.actualPlusCommittedVnd, locale),
+              committed: formatBudgetVnd(row.actualPlusCommittedVnd, locale, currency),
             })}
       </Text>
       <Text style={[styles.meta, { color: palette.muted }]}>
@@ -130,6 +142,8 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
     userId,
     role,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     isActive,
     isReadOnly,
     onScopeRevoked,
@@ -378,8 +392,12 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
   const handleUnlock = useCallback(() => {
     if (!canAccess || isReadOnly) return;
     clearBriefMemory();
-    void budgetGate.unlock(gateScopeKey, t('hr.ops.budget.unlockPrompt'));
-  }, [canAccess, isReadOnly, clearBriefMemory, budgetGate, gateScopeKey]);
+    const promptCurrency = resolveHrCurrency(baseCurrency);
+    const unlockPrompt = isGlobalHrPack(localizationPack)
+      ? t('hr.ops.budget.global.unlockPrompt', { currency: promptCurrency })
+      : t('hr.ops.budget.unlockPrompt');
+    void budgetGate.unlock(gateScopeKey, unlockPrompt);
+  }, [canAccess, isReadOnly, clearBriefMemory, budgetGate, gateScopeKey, baseCurrency, localizationPack]);
 
   const handleHide = useCallback(() => {
     budgetGate.lock('user-hide');
@@ -510,7 +528,7 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
       setBriefState({
         scopeKey: callBriefScope,
         dataUpdatedAt: callUpdatedAt,
-        data: buildDeterministicBudgetBrief(forecastData, locale, fallbackReason),
+        data: buildDeterministicBudgetBrief(forecastData, locale, fallbackReason, baseCurrency),
       });
     } finally {
       if (
@@ -530,6 +548,7 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
     isReadOnly,
     role,
     locale,
+    baseCurrency,
     budgetGate,
     onScopeRevoked,
     clearBriefMemory,
@@ -548,6 +567,10 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
         : gateState.lastError === 'biometric-error'
           ? t('hr.ops.budget.gateError.failed')
           : null;
+
+  const effectiveCurrency = resolveHrCurrency(forecastData?.currency, baseCurrency);
+  const effectivePack = resolveHrLocalizationPack(forecastData?.localizationPack, localizationPack);
+  const isGlobalMode = isGlobalHrPack(effectivePack);
 
   const deterministicChecks = forecastData ? resolveDeterministicBudgetChecks(forecastData) : [];
   const departmentSplits = forecastData ? getVisibleDepartmentSplits(forecastData) : [];
@@ -569,12 +592,32 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
 
       <View style={styles.actionsRow}>
         <Badge tone="info" label={t('hr.ops.budget.ownerOnlyBadge')} />
-        <Badge tone="info" label={t('hr.ops.budget.zeroCostBadge')} />
+        <Badge
+          tone="info"
+          label={
+            isGlobalMode
+              ? t('hr.ops.budget.global.zeroCostBadge')
+              : t('hr.ops.budget.zeroCostBadge')
+          }
+        />
+        {isGlobalMode ? (
+          <>
+            <Badge tone="info" label={t('hr.ops.budget.global.modeBadge')} />
+            <Badge
+              tone="info"
+              label={t('hr.ops.budget.global.currencyBadge', { currency: effectiveCurrency })}
+            />
+          </>
+        ) : null}
       </View>
 
       {!isUnlocked ? (
         <View style={{ gap: 8 }}>
-          <Body tone="muted">{t('hr.ops.budget.lockedNotice')}</Body>
+          <Body tone="muted">
+            {isGlobalMode
+              ? t('hr.ops.budget.global.lockedNotice', { currency: effectiveCurrency })
+              : t('hr.ops.budget.lockedNotice')}
+          </Body>
           {gateErrorText ? (
             <Banner tone="warn">
               <Body tone="warning">{gateErrorText}</Body>
@@ -584,7 +627,9 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
             label={
               gateState.status === 'unlocking'
                 ? t('hr.ops.budget.unlocking')
-                : t('hr.ops.budget.unlockButton')
+                : isGlobalMode
+                  ? t('hr.ops.budget.global.unlockButton', { currency: effectiveCurrency })
+                  : t('hr.ops.budget.unlockButton')
             }
             busy={gateState.status === 'unlocking'}
             disabled={isReadOnly || gateState.status === 'unlocking'}
@@ -695,6 +740,7 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                   {formatBudgetVnd(
                     forecastData.currentMonthVariance.actualPlusCommittedVnd,
                     locale,
+                    effectiveCurrency,
                   )}
                 </Text>
 
@@ -704,6 +750,7 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                         cap: formatBudgetVnd(
                           forecastData.currentMonthVariance.budgetCapVnd,
                           locale,
+                          effectiveCurrency,
                         ),
                       })
                     : t('hr.ops.budget.variance.noCapLabel')}
@@ -731,12 +778,14 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                           amount: formatUnsignedBudgetVnd(
                             forecastData.currentMonthVariance.varianceVsCommittedVnd,
                             locale,
+                            effectiveCurrency,
                           ),
                         })
                       : t('hr.ops.budget.variance.deltaRemaining', {
                           amount: formatUnsignedBudgetVnd(
                             forecastData.currentMonthVariance.varianceVsCommittedVnd,
                             locale,
+                            effectiveCurrency,
                           ),
                         })}
                   </Text>
@@ -758,14 +807,17 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                     actual: formatBudgetVnd(
                       forecastData.currentMonthVariance.actualPayrollVnd,
                       locale,
+                      effectiveCurrency,
                     ),
                     committed: formatBudgetVnd(
                       forecastData.currentMonthVariance.committedOffersVnd,
                       locale,
+                      effectiveCurrency,
                     ),
                     planned: formatBudgetVnd(
                       forecastData.currentMonthVariance.plannedHiresVnd,
                       locale,
+                      effectiveCurrency,
                     ),
                   })}
                 </Text>
@@ -837,12 +889,14 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                               revenue: formatBudgetVnd(
                                 forecastData.revenueBridge.monthlyRevenueVnd,
                                 locale,
+                                effectiveCurrency,
                               ),
                             })
                           : t('hr.ops.budget.revenue.revenueOnlyMeta', {
                               revenue: formatBudgetVnd(
                                 forecastData.revenueBridge.monthlyRevenueVnd,
                                 locale,
+                                effectiveCurrency,
                               ),
                             })}
                       </Text>
@@ -891,35 +945,59 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                   <Text style={[styles.cardTitle, { color: palette.warning }]}>
                     {t('hr.ops.budget.cliff.title')}
                   </Text>
-                  {forecastData.cashCliffs60d.map((cliff) => (
-                    <View key={cliff.month} style={{ gap: 4 }}>
-                      <Body tone="warning">
-                        {cliff.spikePct !== null
-                          ? t('hr.ops.budget.cliff.monthLinePct', {
-                              month: cliff.month,
-                              projected: formatBudgetVnd(cliff.projectedOutflowVnd, locale),
-                              spike: formatBudgetVnd(cliff.spikeVnd, locale),
-                              pct: formatBudgetDecimal(cliff.spikePct, locale),
-                              baseline: formatBudgetVnd(cliff.baselineMonthlyOutflowVnd, locale),
-                            })
-                          : t('hr.ops.budget.cliff.monthLine', {
-                              month: cliff.month,
-                              projected: formatBudgetVnd(cliff.projectedOutflowVnd, locale),
-                              spike: formatBudgetVnd(cliff.spikeVnd, locale),
-                              baseline: formatBudgetVnd(cliff.baselineMonthlyOutflowVnd, locale),
-                            })}
-                      </Body>
-                      <View style={styles.actionsRow}>
-                        {cliff.reasons.map((reason) => (
-                          <Badge
-                            key={`${cliff.month}:${reason}`}
-                            tone="warn"
-                            label={t(budgetCliffReasonMessageKey(reason))}
-                          />
-                        ))}
+                  {forecastData.cashCliffs60d.map((cliff) => {
+                    const visibleReasons = filterBudgetCliffReasonsForPack(
+                      cliff.reasons,
+                      effectivePack,
+                    );
+                    return (
+                      <View key={cliff.month} style={{ gap: 4 }}>
+                        <Body tone="warning">
+                          {cliff.spikePct !== null
+                            ? t('hr.ops.budget.cliff.monthLinePct', {
+                                month: cliff.month,
+                                projected: formatBudgetVnd(
+                                  cliff.projectedOutflowVnd,
+                                  locale,
+                                  effectiveCurrency,
+                                ),
+                                spike: formatBudgetVnd(cliff.spikeVnd, locale, effectiveCurrency),
+                                pct: formatBudgetDecimal(cliff.spikePct, locale),
+                                baseline: formatBudgetVnd(
+                                  cliff.baselineMonthlyOutflowVnd,
+                                  locale,
+                                  effectiveCurrency,
+                                ),
+                              })
+                            : t('hr.ops.budget.cliff.monthLine', {
+                                month: cliff.month,
+                                projected: formatBudgetVnd(
+                                  cliff.projectedOutflowVnd,
+                                  locale,
+                                  effectiveCurrency,
+                                ),
+                                spike: formatBudgetVnd(cliff.spikeVnd, locale, effectiveCurrency),
+                                baseline: formatBudgetVnd(
+                                  cliff.baselineMonthlyOutflowVnd,
+                                  locale,
+                                  effectiveCurrency,
+                                ),
+                              })}
+                        </Body>
+                        {visibleReasons.length > 0 ? (
+                          <View style={styles.actionsRow}>
+                            {visibleReasons.map((reason) => (
+                              <Badge
+                                key={`${cliff.month}:${reason}`}
+                                tone="warn"
+                                label={t(budgetCliffReasonMessageKey(reason))}
+                              />
+                            ))}
+                          </View>
+                        ) : null}
                       </View>
-                    </View>
-                  ))}
+                    );
+                  })}
                 </Banner>
               ) : (
                 <Banner tone="info">
@@ -940,19 +1018,34 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                 </Text>
                 <Text style={[styles.meta, { color: palette.text }]}>
                   {t('hr.ops.budget.totals.cashOutflow', {
-                    amount: formatBudgetVnd(forecastData.totals.totalCashOutflowVnd, locale),
+                    amount: formatBudgetVnd(
+                      forecastData.totals.totalCashOutflowVnd,
+                      locale,
+                      effectiveCurrency,
+                    ),
                   })}
                 </Text>
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {t('hr.ops.budget.totals.peakMonth', {
                     month: forecastData.totals.peakMonth,
-                    amount: formatBudgetVnd(forecastData.totals.peakCashOutflowVnd, locale),
+                    amount: formatBudgetVnd(
+                      forecastData.totals.peakCashOutflowVnd,
+                      locale,
+                      effectiveCurrency,
+                    ),
                   })}
                 </Text>
-                {isNonZeroDecimal(forecastData.totals.totalTetPayoutCliffVnd) ? (
+                {shouldShowTetCliffCallout(
+                  forecastData.totals.totalTetPayoutCliffVnd,
+                  effectivePack,
+                ) ? (
                   <Text style={[styles.meta, { color: palette.warning }]}>
                     {t('hr.ops.budget.totals.tetCliff', {
-                      amount: formatBudgetVnd(forecastData.totals.totalTetPayoutCliffVnd, locale),
+                      amount: formatBudgetVnd(
+                        forecastData.totals.totalTetPayoutCliffVnd,
+                        locale,
+                        effectiveCurrency,
+                      ),
                     })}
                   </Text>
                 ) : null}
@@ -969,6 +1062,7 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                       key={`dept:${row.scopeId ?? row.scopeName}`}
                       row={row}
                       locale={locale}
+                      currency={effectiveCurrency}
                     />
                   ))}
                 </View>
@@ -985,6 +1079,7 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                       key={`branch:${row.scopeId ?? row.scopeName}`}
                       row={row}
                       locale={locale}
+                      currency={effectiveCurrency}
                     />
                   ))}
                 </View>
@@ -1001,10 +1096,21 @@ export function HrBudgetForecastCard(props: HrBudgetForecastCardProps) {
                   <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
                     {t('hr.ops.budget.ly.title')}
                   </Text>
-                  <Badge tone="info" label={t('hr.ops.budget.zeroCostBadge')} />
+                  <Badge
+                    tone="info"
+                    label={
+                      isGlobalMode
+                        ? t('hr.ops.budget.global.zeroCostBadge')
+                        : t('hr.ops.budget.zeroCostBadge')
+                    }
+                  />
                 </View>
 
-                <Body tone="muted">{t('hr.ops.budget.ly.parityNote')}</Body>
+                <Body tone="muted">
+                  {isGlobalMode
+                    ? t('hr.ops.budget.global.ly.parityNote')
+                    : t('hr.ops.budget.ly.parityNote')}
+                </Body>
 
                 <View style={styles.actionsRow}>
                   {deterministicChecks.map((check) => (

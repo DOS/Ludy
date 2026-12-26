@@ -32,8 +32,122 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import type { MemberRole } from '@ludy/db';
+import { lockMeetingMedia } from './media-record.ts';
+import { dayText, vnDay } from './retention.ts';
+import { clockNow, stripUnsafeUnicode } from './transcript.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00.000Z');
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T23:59:59.999Z');
+const EVENT_TITLE_MAX = 200;
+
+interface CaptureMeetingRow {
+  recorder_user_id: string;
+  extension_token_id: string | null;
+  text_day: string | null;
+}
+
+function canonicalUuid(raw: string | null | undefined): string {
+  return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+}
+
+function isTextRetentionExpired(textDay: string | null, now: Date): boolean {
+  return textDay !== null && dayText(textDay) <= vnDay(now);
+}
+
+/** Parses a Date or ISO timestamp string within 4-digit ISO years (0001..9999), returning null for invalid or out-of-range values. */
+export function parseValidTimestamp(value: unknown): Date | null {
+  if (value instanceof Date) {
+    try {
+      const ms = value.getTime();
+      return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS ? value : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed === '') return null;
+  const parsed = new Date(trimmed);
+  const ms = parsed.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS ? parsed : null;
+}
+
+function sanitizeEventTitle(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = stripUnsafeUnicode(raw);
+  const codePoints = Array.from(cleaned);
+  return codePoints.length > EVENT_TITLE_MAX ? codePoints.slice(0, EVENT_TITLE_MAX).join('') : cleaned;
+}
+
+function assertCaptureMeetingAccess(
+  row: CaptureMeetingRow | undefined,
+  actor: Extract<CommandContext['actor'], { type: 'user' }>,
+  now: Date,
+  forbiddenMessage: string,
+): void {
+  if (!row || isTextRetentionExpired(row.text_day, now)) {
+    throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  }
+  // An extension token reaches only the meetings it created: any other is answered as one that does not exist.
+  if (actor.extension) {
+    const meetingTokenId = canonicalUuid(row.extension_token_id);
+    const actorTokenId = canonicalUuid(actor.extension.tokenId);
+    if (meetingTokenId === '' || meetingTokenId !== actorTokenId) {
+      throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    }
+  }
+  if (canonicalUuid(row.recorder_user_id) !== canonicalUuid(actor.userId)) {
+    throw new DomainError('FORBIDDEN', 403, forbiddenMessage);
+  }
+}
+
+// Authorizes the recorder unlocked first (so non-readers, non-recorders, expired meetings, and wrong extension tokens
+// never take advisory or row locks), then acquires lockMeetingMedia followed by FOR NO KEY UPDATE on the meeting row.
+// This preserves the global meetings lock order (media advisory lock -> meeting row -> capture_session, matching
+// meetings.bot.stop, meetings.media.record, and meetings.meeting.recording_stopped) so concurrent heartbeat/detach_event
+// and recording_stopped calls cannot AB-BA deadlock, while re-verifying retention and ownership under the row lock.
+async function lockCaptureMeeting(
+  trx: CommandContext['trx'],
+  orgId: string,
+  meetingId: string,
+  actor: Extract<CommandContext['actor'], { type: 'user' }>,
+  now: Date,
+  forbiddenMessage: string,
+): Promise<void> {
+  const precheck = await trx
+    .selectFrom('ludy_meetings.meeting')
+    .select(['recorder_user_id', 'extension_token_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+    .where('org_id', '=', orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+  assertCaptureMeetingAccess(precheck, actor, now, forbiddenMessage);
+
+  await lockMeetingMedia({ trx, orgId }, meetingId);
+
+  const held = await trx
+    .selectFrom('ludy_meetings.meeting')
+    .select(['recorder_user_id', 'extension_token_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+    .where('org_id', '=', orgId)
+    .where('id', '=', meetingId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+
+  if (!held) {
+    // When meeting_update RLS returns 0 rows after waiting on lockMeetingMedia (for example a concurrent recorder
+    // transfer or delete), re-read unlocked to distinguish a live non-recorder reader (403) from deletion/expiry (404).
+    const readable = await trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['recorder_user_id', 'extension_token_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+      .where('org_id', '=', orgId)
+      .where('id', '=', meetingId)
+      .executeTakeFirst();
+    assertCaptureMeetingAccess(readable, actor, now, forbiddenMessage);
+    throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+  }
+
+  assertCaptureMeetingAccess(held, actor, now, forbiddenMessage);
+}
 
 // The kind of client that is calling, from who is calling: an extension token carries client 'extension' or 'desktop', everything else is the app. A client never says it.
 export function captureKindOf(ctx: CommandContext): CaptureKind {
@@ -56,6 +170,7 @@ export function captureKeyOf(orgId: string, joinUrl: string): string | null {
 export async function openCapture(ctx: CommandContext, meetingId: string, start: CaptureStart | undefined, as?: CaptureKind): Promise<CaptureKind> {
   // `as` is the meeting bot's start (meetings.bot.start, #6080): the kind is then the bot's, never the caller's own, and nothing a client says can ask for it.
   const kind = as ?? captureKindOf(ctx);
+  const now = clockNow(ctx);
   let joinUrl = start?.joinUrl ?? null;
   let agendaId: string | null = null;
   // The caller's own calendar event for this call, if they named one: the proof that they are an attendee (#4538).
@@ -63,9 +178,10 @@ export async function openCapture(ctx: CommandContext, meetingId: string, start:
   if (kind === 'desktop' && start?.agendaId !== undefined && ctx.actor.type === 'user') {
     // Ludy Desktop names an event only after the person confirmed it (ADR-0055 3.1 item 3, #5830): it must be one of the recorder's own that may be the call now. Anything else (another member's, gone, far,
     // already recorded, a whole-day block) is refused alike, so the answer tells nothing about events that are not theirs, and no meeting is left.
-    // The same cap as the list the window was shown (meetings.capture.suggest): an event that was not offered is not accepted either. (A query has no ctx.now, so suggest reads the clock itself.)
-    const near = await eventsNear(ctx, ctx.actor.userId, ctx.now, new Date(ctx.now.getTime() + CAPTURE_EVENT_AHEAD_MINUTES * 60_000), AGENDA_NEXT_MAX);
-    const event = near.find((e) => e.id === start.agendaId);
+    // The same cap as the list the window was shown (meetings.capture.suggest): an event that was not offered is not accepted either.
+    const near = await eventsNear(ctx, ctx.actor.userId, now, new Date(now.getTime() + CAPTURE_EVENT_AHEAD_MINUTES * 60_000), AGENDA_NEXT_MAX);
+    const targetAgendaId = canonicalUuid(start.agendaId);
+    const event = near.find((e) => canonicalUuid(e.id) === targetAgendaId);
     if (!event) throw new DomainError('CAPTURE_EVENT_NOT_NEAR', 422, 'This calendar event is not about to start');
     agendaId = event.id;
     eventKey = event.join_url === null ? null : captureKeyOf(ctx.orgId, event.join_url);
@@ -101,7 +217,8 @@ export async function openCapture(ctx: CommandContext, meetingId: string, start:
            LIMIT 1`.execute(ctx.trx)
       ).rows.length > 0;
     const attendee = ownLive || (agendaId !== null && (key === null || eventKey === key));
-    const details: CaptureRunning | undefined = attendee ? { kind: holder.kind, since: new Date(holder.since).toISOString(), ...(ownLive ? { own: true as const } : {}) } : undefined;
+    const sinceDate = parseValidTimestamp(holder.since) ?? now;
+    const details: CaptureRunning | undefined = attendee ? { kind: holder.kind, since: sinceDate.toISOString(), ...(ownLive ? { own: true as const } : {}) } : undefined;
     throw new DomainError('CAPTURE_ALREADY_RUNNING', 409, 'This meeting is already being recorded', details);
   }
   return kind;
@@ -112,9 +229,10 @@ export async function openCapture(ctx: CommandContext, meetingId: string, start:
  * a late heartbeat cannot take the call back for a recording that is over. A no-op for a meeting with no capture, or one that already ended for a real reason.
  */
 export async function endCapture(ctx: CommandContext, meetingId: string, reason: CaptureEndedReason): Promise<void> {
+  const now = clockNow(ctx);
   await sql`
     UPDATE ludy_meetings.capture_session
-       SET ended_at = COALESCE(ended_at, ${ctx.now}::timestamptz), ended_reason = ${reason}::text
+       SET ended_at = COALESCE(ended_at, ${now}::timestamptz), ended_reason = ${reason}::text
      WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${meetingId}::uuid AND (ended_at IS NULL OR ended_reason = 'lost')`.execute(ctx.trx);
 }
 
@@ -129,16 +247,8 @@ export const meetingCaptureHeartbeat = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx: CommandContext, input): Promise<CaptureHeartbeatDone> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
-    const meeting = await ctx.trx
-      .selectFrom('ludy_meetings.meeting')
-      .select(['recorder_user_id', 'extension_token_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
-      .executeTakeFirst();
-    if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-    if (meeting.recorder_user_id !== ctx.actor.userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send its heartbeat');
-    // An extension token reaches only the meetings it created: any other is answered as one that does not exist.
-    if (ctx.actor.extension && meeting.extension_token_id !== ctx.actor.extension.tokenId) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    const now = clockNow(ctx);
+    await lockCaptureMeeting(ctx.trx, ctx.orgId, input.meetingId, ctx.actor, now, 'Only the meeting recorder may send its heartbeat');
     if (input.end === true) {
       await endCapture(ctx, input.meetingId, 'stopped');
       ctx.audit({ meetingId: input.meetingId, ended: true });
@@ -154,8 +264,8 @@ export const meetingCaptureHeartbeat = defineCommand({
 interface NearEvent {
   id: string;
   title: string;
-  starts_at: Date;
-  ends_at: Date;
+  starts_at: Date | string;
+  ends_at: Date | string;
   join_url: string | null;
 }
 
@@ -172,13 +282,21 @@ async function eventsNear(ctx: Pick<CommandContext, 'trx' | 'orgId'>, userId: st
   return rows;
 }
 
-function hostOf(url: string | null): string | null {
-  if (!url) return null;
+/** Extracts a lowercased, sanitized http(s) hostname (no embedded credentials, no trailing dots, max 100 chars), or null for any other URL. */
+export function hostOf(url: string | null): string | null {
+  if (typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (trimmed === '' || /[\p{Cc}]/u.test(trimmed)) return null;
+  let parsed: URL;
   try {
-    return new URL(url).hostname.toLowerCase().slice(0, 100);
+    parsed = new URL(trimmed);
   } catch {
     return null;
   }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  const host = stripUnsafeUnicode(parsed.hostname).toLowerCase().replace(/\.+$/, '').slice(0, 100).replace(/\.+$/, '');
+  return host === '' ? null : host;
 }
 
 /**
@@ -198,12 +316,32 @@ export const meetingCaptureSuggest = defineQuery({
     const { rows: connected } = await sql<{ connected: boolean }>`
       SELECT EXISTS (SELECT 1 FROM ludy_kernel.calendar_connection c WHERE c.org_id = ${ctx.orgId}::uuid AND c.user_id = ${ctx.actor.userId}::uuid AND c.status = 'active' AND c.read_events) AS connected`.execute(ctx.trx);
     if (connected[0]?.connected !== true) return zCaptureSuggest.parse({ enabled: false, events: [], suggestedId: null });
-    const now = new Date();
-    const events = await eventsNear(ctx, ctx.actor.userId, now, new Date(now.getTime() + CAPTURE_EVENT_AHEAD_MINUTES * 60_000), AGENDA_NEXT_MAX);
-    const soon = events.filter((e) => e.starts_at.getTime() < now.getTime() + CAPTURE_SUGGEST_MINUTES * 60_000);
+    const now = clockNow(ctx);
+    const rawEvents = await eventsNear(ctx, ctx.actor.userId, now, new Date(now.getTime() + CAPTURE_EVENT_AHEAD_MINUTES * 60_000), AGENDA_NEXT_MAX);
+    const validEvents: Array<{ id: string; title: string; startsAtDate: Date; endsAtDate: Date; joinUrl: string | null }> = [];
+    for (const e of rawEvents) {
+      const startsAtDate = parseValidTimestamp(e.starts_at);
+      const endsAtDate = parseValidTimestamp(e.ends_at);
+      if (!startsAtDate || !endsAtDate) continue;
+      validEvents.push({
+        id: e.id,
+        title: sanitizeEventTitle(e.title),
+        startsAtDate,
+        endsAtDate,
+        joinUrl: e.join_url,
+      });
+    }
+    const suggestCutoff = now.getTime() + CAPTURE_SUGGEST_MINUTES * 60_000;
+    const soon = validEvents.filter((e) => e.startsAtDate.getTime() < suggestCutoff);
     return zCaptureSuggest.parse({
       enabled: true,
-      events: events.map((e) => ({ id: e.id, title: e.title, startsAt: e.starts_at.toISOString(), endsAt: e.ends_at.toISOString(), joinHost: hostOf(e.join_url) })),
+      events: validEvents.map((e) => ({
+        id: e.id,
+        title: e.title,
+        startsAt: e.startsAtDate.toISOString(),
+        endsAt: e.endsAtDate.toISOString(),
+        joinHost: hostOf(e.joinUrl),
+      })),
       suggestedId: soon.length === 1 && soon[0] ? soon[0].id : null,
     });
   },
@@ -223,15 +361,8 @@ export const meetingCaptureDetachEvent = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx: CommandContext, input): Promise<CaptureDetached> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Only authenticated members can perform this action');
-    const meeting = await ctx.trx
-      .selectFrom('ludy_meetings.meeting')
-      .select(['recorder_user_id', 'extension_token_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.meetingId)
-      .executeTakeFirst();
-    if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-    if (meeting.recorder_user_id !== ctx.actor.userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may do this');
-    if (ctx.actor.extension && meeting.extension_token_id !== ctx.actor.extension.tokenId) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    const now = clockNow(ctx);
+    await lockCaptureMeeting(ctx.trx, ctx.orgId, input.meetingId, ctx.actor, now, 'Only the meeting recorder may do this');
     const { rows } = await sql<{ done: boolean }>`SELECT ludy_meetings.capture_detach(${input.meetingId}::uuid) AS done`.execute(ctx.trx);
     const detached = rows[0]?.done === true;
     ctx.audit({ meetingId: input.meetingId, detached });

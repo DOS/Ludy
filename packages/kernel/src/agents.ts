@@ -49,7 +49,14 @@ import { refuseWhileReextracting } from './extraction.ts';
 import { kernelManifest } from './manifest.ts';
 import { emitProposalDecided } from './proposal-decided.ts';
 import { preparedEntity } from './proposal-resubmit.ts';
-import { releaseWaitingFiles } from './ai-budget.ts';
+import {
+  DEPLOYMENT_DEFAULT_SETTER,
+  commercialCeilingSql,
+  extractCommercialAiBudget,
+  releaseWaitingFiles,
+  resolveBillingSnapshotSafe,
+  type BillingSnapshotPort,
+} from './ai-budget.ts';
 import { cancelMemberVyRuns } from './member-vy.ts';
 import { offAppsOf } from './org-apps.ts';
 import { memberProfiles } from './profiles.ts';
@@ -712,8 +719,10 @@ async function insertHumanTask(
     assigneePositionId: string | null;
     due: string | null;
     checklist?: readonly TaskChecklistStep[];
+    status?: 'todo' | 'in_progress' | 'waiting' | 'in_review' | 'done';
     sourceRef: Record<string, unknown> | null;
     tainted: boolean;
+    suppressCreatedEvent?: boolean;
   },
 ): Promise<{ taskId: string }> {
   if (input.assigneePositionId) {
@@ -727,6 +736,7 @@ async function insertHumanTask(
       title: input.title,
       description: input.description,
       assignee_position_id: input.assigneePositionId,
+      ...(input.status !== undefined ? { status: input.status } : {}),
       source: 'human',
       source_ref: input.sourceRef === null ? null : JSON.stringify(input.sourceRef),
       created_by_type: 'user',
@@ -736,8 +746,12 @@ async function insertHumanTask(
     })
     .returning(['id', 'tainted', 'request_depth'])
     .executeTakeFirstOrThrow();
-  await requestWakeup(ctx, input.assigneePositionId, { taskId: task.id, why: 'assigned' }, task.tainted, task.request_depth);
-  await ctx.emit('kernel.task.created', { taskId: task.id, positionId: input.assigneePositionId });
+  if (input.status !== 'done') {
+    await requestWakeup(ctx, input.assigneePositionId, { taskId: task.id, why: 'assigned' }, task.tainted, task.request_depth);
+  }
+  if (!input.suppressCreatedEvent) {
+    await ctx.emit('kernel.task.created', { taskId: task.id, positionId: input.assigneePositionId });
+  }
   return { taskId: task.id };
 }
 
@@ -964,6 +978,62 @@ export const createTaskFromTemplate = defineCommand({
       tainted: input.tainted,
     });
     ctx.audit({ taskId: created.taskId, templateId: input.templateId, tainted: input.tainted });
+    return created;
+  },
+});
+
+// Tasks imported from an external tool or file (#11625): projects.project.import invokes this via ctx.run inside
+// its atomic transaction. Every imported task is unconditionally marked `tainted: true` because its text originated
+// outside Ludy, and audit records IDs/status only (zero PII). Human browser sessions only; zero RPC route exposes this.
+export const createTaskFromImport = defineCommand({
+  name: 'kernel.task.create_from_import',
+  input: z.strictObject({
+    title: zTaskTitle,
+    description: z.string().max(10000).nullable(),
+    assigneePositionId: zId.nullable(),
+    due: z.iso.datetime({ offset: true }).nullable(),
+    checklist: zTaskChecklist.default([]),
+    status: z.enum(['todo', 'in_progress', 'waiting', 'in_review', 'done']).default('todo'),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  handler: async (ctx, input) => {
+    if (
+      ctx.actor.type !== 'user' ||
+      ctx.actor.mcp !== undefined ||
+      ctx.actor.extension !== undefined ||
+      ctx.actor.bot !== undefined ||
+      ctx.agent !== null ||
+      ctx.memberVy !== null ||
+      Boolean(ctx.memberBriefing)
+    ) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng trên trình duyệt mới nhập công việc được');
+    }
+    const created = await insertHumanTask(ctx, {
+      title: input.title,
+      description: input.description,
+      assigneePositionId: input.assigneePositionId,
+      due: input.due,
+      checklist: input.checklist,
+      status: input.status,
+      // Kernel-owned provenance marker: importedDone marks historically completed tasks so HR
+      // completion reports and delivery lead-time analytics never credit import-time timestamps.
+      sourceRef:
+        input.status === 'done'
+          ? { type: 'projects.import', importedDone: true }
+          : { type: 'projects.import' },
+      tainted: true,
+      // Suppress per-task kernel.task.created notifications during bulk migration import so importing
+      // up to 200 tasks does not flood assignees or org owners; projects.project.imported summarizes the batch.
+      suppressCreatedEvent: true,
+    });
+    ctx.audit({
+      taskId: created.taskId,
+      positionId: input.assigneePositionId,
+      status: input.status,
+      tainted: true,
+    });
     return created;
   },
 });
@@ -1760,15 +1830,19 @@ export type RunStartResult =
 // Starts a run for an agent with pending wake-ups: one running run per agent (the agent row lock here, a unique index
 // in the database), within its daily run cap, budgets and kill switches. Runs past their expiry are closed first and
 // their leases released. The run is tainted when any wake-up it claims is.
-export const startAgentRun = defineCommand({
-  name: 'kernel.agent.run.start',
-  input: z.object({ agentId: zId }),
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: 'system',
-  target: (input) => ({ type: 'kernel.agent', id: input.agentId }),
-  handler: async (ctx, input): Promise<RunStartResult> => {
-    const agent = await lockAgent(ctx.trx, ctx.orgId, input.agentId);
+const buildStartAgentRun = (billingSnapshot?: BillingSnapshotPort) =>
+  defineCommand({
+    name: 'kernel.agent.run.start',
+    input: z.object({ agentId: zId }),
+    risk: 'R1',
+    sideEffect: 'internal',
+    access: 'system',
+    target: (input) => ({ type: 'kernel.agent', id: input.agentId }),
+    handler: async (ctx, input): Promise<RunStartResult> => {
+      // Resolve commercial billing snapshot strictly server-side BEFORE acquiring the agent row lock.
+      const snapshot = await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId);
+      const commercial = extractCommercialAiBudget(snapshot);
+      const agent = await lockAgent(ctx.trx, ctx.orgId, input.agentId);
     const position = await ctx.trx
       .selectFrom('ludy_kernel.position')
       .select(['id', 'module', 'role_key'])
@@ -1782,12 +1856,51 @@ export const startAgentRun = defineCommand({
     };
     if (agent.status !== 'active' || !position || position.role_key !== agent.template_role_key) return done('not_runnable');
     if (!ctx.installed(agent.template_module) || (await offAppsOf(ctx.trx, ctx.orgId)).includes(agent.template_module)) return done('module_disabled');
+    if (snapshot.kind === 'fresh' && commercial !== null) {
+      await ctx.trx
+        .updateTable('ludy_kernel.budget_policy')
+        .set({ hard_stop: false, updated_at: sql<Date>`pg_catalog.now()` })
+        .where('org_id', '=', ctx.orgId)
+        .where('scope', '=', 'org')
+        .where('target', '=', '*')
+        .where('updated_by', '=', DEPLOYMENT_DEFAULT_SETTER)
+        .where('hard_stop', '=', true)
+        .execute();
+    }
     const { rows: gates } = await sql<{ killed: boolean; spent: boolean; today: number }>`
       SELECT
         EXISTS (SELECT 1 FROM ludy_kernel.kill_switch k WHERE k.org_id = ${ctx.orgId}::uuid AND k.released_at IS NULL
                 AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = ${position.module}) OR (k.scope = 'agent' AND k.target = ${agent.id})))
           OR ludy_kernel.global_kill_switch_on('ai') AS killed,
-        ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, ${position.module}, ${agent.id}::uuid) AS spent,
+        ${
+          commercial !== null
+            ? sql`(
+                EXISTS (
+                  SELECT 1 FROM ludy_kernel.budget_policy b
+                  WHERE b.org_id = ${ctx.orgId}::uuid AND b.hard_stop
+                    AND NOT (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid)
+                    AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${position.module}) OR (b.scope = 'agent' AND b.target = ${agent.id}::text))
+                    AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
+                      + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target) >= b.monthly_limit
+                )
+                OR (
+                  ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*')
+                  + ludy_kernel.ai_budget_reserved(${ctx.orgId}::uuid, 'org', '*')
+                  >= ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercial)}
+                )
+              )`
+            : sql`(
+                ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, ${position.module}, ${agent.id}::uuid)
+                OR EXISTS (
+                  SELECT 1 FROM ludy_kernel.budget_policy b
+                  WHERE b.org_id = ${ctx.orgId}::uuid
+                    AND b.scope = 'org'
+                    AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid
+                    AND ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)
+                      + ludy_kernel.ai_budget_reserved(b.org_id, b.scope, b.target) >= b.monthly_limit
+                )
+              )`
+        } AS spent,
         (SELECT count(*)::int FROM ludy_kernel.ai_run r WHERE r.org_id = ${ctx.orgId}::uuid AND r.agent_id = ${agent.id}::uuid
            AND r.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh') AS today`.execute(ctx.trx);
     const gate = gates[0];
@@ -1850,7 +1963,8 @@ export const startAgentRun = defineCommand({
     ctx.audit({ agent: agent.id, started: true, run: run.id, tainted, wakeups: pending.length });
     return { runId: run.id, templateKey: agent.template_key, tainted };
   },
-});
+  });
+export const startAgentRun = buildStartAgentRun();
 
 // Ends a run: its leases are released and its wake-ups done; a wake-up that arrived meanwhile wakes the agent again.
 export const finishAgentRun = defineCommand({
@@ -2655,41 +2769,46 @@ export const executeAgentApproval = defineCommand({
   },
 });
 
-export const agentCommands = [
-  createPosition,
-  updatePosition,
-  assignPosition,
-  installAgentTemplate,
-  updateAgent,
-  setAgentBudget,
-  engageKillSwitch,
-  releaseKillSwitch,
-  createTask,
-  createTaskFromTodo,
-  createTaskFromMeeting,
-  createTaskFromConversation,
-  createTaskFromNote,
-  createTaskFromSource,
-  createTaskFromTemplate,
-  createTaskFromRoadmap,
-  createTaskFromTriage,
-  roadmapOtpCleanup,
-  portalOtpCleanup,
-  noteShareOtpCleanup,
-  updateTask,
-  checkoutTask,
-  commentTask,
-  setTaskStatus,
-  syncTaskExternalStatus,
-  escalateTask,
-  delegateTask,
-  dispatchAgentEvent,
-  startAgentRun,
-  finishAgentRun,
-  proposeFromTask,
-  approveFromTask,
-  createAgentProposal,
-  executeAgentApproval,
-];
+export function buildAgentCommands(options?: { billingSnapshot?: BillingSnapshotPort | undefined }) {
+  return [
+    createPosition,
+    updatePosition,
+    assignPosition,
+    installAgentTemplate,
+    updateAgent,
+    setAgentBudget,
+    engageKillSwitch,
+    releaseKillSwitch,
+    createTask,
+    createTaskFromTodo,
+    createTaskFromMeeting,
+    createTaskFromConversation,
+    createTaskFromNote,
+    createTaskFromSource,
+    createTaskFromTemplate,
+    createTaskFromImport,
+    createTaskFromRoadmap,
+    createTaskFromTriage,
+    roadmapOtpCleanup,
+    portalOtpCleanup,
+    noteShareOtpCleanup,
+    updateTask,
+    checkoutTask,
+    commentTask,
+    setTaskStatus,
+    syncTaskExternalStatus,
+    escalateTask,
+    delegateTask,
+    dispatchAgentEvent,
+    buildStartAgentRun(options?.billingSnapshot),
+    finishAgentRun,
+    proposeFromTask,
+    approveFromTask,
+    createAgentProposal,
+    executeAgentApproval,
+  ];
+}
+
+export const agentCommands = buildAgentCommands();
 
 export const agentQueries = [chartGet, taskList, taskDoneCount, taskGet, templateList, budgetList];

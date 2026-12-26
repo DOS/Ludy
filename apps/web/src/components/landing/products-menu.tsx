@@ -13,12 +13,14 @@ export function ProductsMenu({
   apps,
   signUpHref,
   allHref,
+  homeBase = '',
 }: {
   label: string;
   mega: Dictionary['nav']['mega'];
   apps: Dictionary['appCards']['apps'];
   signUpHref: string;
   allHref: string;
+  homeBase?: string;
 }) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -181,22 +183,25 @@ export function ProductsMenu({
 
           {/* Bottom Strip */}
           <div className="grid grid-cols-1 gap-4 border-t border-line bg-surface-2 px-7 py-5 sm:grid-cols-3">
-            {mega.footer.map((item) => (
-              <a
-                key={item.title}
-                href={item.target}
-                onClick={() => setOpen(false)}
-                className="group flex items-start gap-3 rounded-lg p-1.5 transition-colors"
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-fg group-hover:text-accent transition-colors">{item.title}</div>
-                  <p className="mt-1 text-xs leading-relaxed text-muted">{item.desc}</p>
-                  <span className="mt-1.5 inline-block text-xs font-semibold text-fg underline decoration-1 underline-offset-4 group-hover:text-accent group-hover:decoration-accent transition-colors">
-                    {item.link}
-                  </span>
-                </div>
-              </a>
-            ))}
+            {mega.footer.map((item) => {
+              const href = item.target.startsWith('#') ? `${homeBase}${item.target}` : item.target;
+              return (
+                <a
+                  key={item.title}
+                  href={href}
+                  onClick={() => setOpen(false)}
+                  className="group flex items-start gap-3 rounded-lg p-1.5 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-fg group-hover:text-accent transition-colors">{item.title}</div>
+                    <p className="mt-1 text-xs leading-relaxed text-muted">{item.desc}</p>
+                    <span className="mt-1.5 inline-block text-xs font-semibold text-fg underline decoration-1 underline-offset-4 group-hover:text-accent group-hover:decoration-accent transition-colors">
+                      {item.link}
+                    </span>
+                  </div>
+                </a>
+              );
+            })}
           </div>
         </div>
       </div>

@@ -296,11 +296,11 @@ suite('eSign Slice 12a SME starter templates and Vy brief prefill (#6667)', () =
     }
   });
 
-  it('returns the 9 SME starter presets in featured order via sign.template.starterCatalog', async () => {
+  it('returns the 14 SME starter presets in featured order via sign.template.starterCatalog', async () => {
     const res = await rpcOn(appAiOff, 'sign/template/starterCatalog', memberA, undefined);
     expect(res.status).toBe(200);
     const catalog = res.body as unknown as Array<{ kind: string; featuredOrder: number; defaultRolesCount: number; defaultFieldsCount: number }>;
-    expect(catalog).toHaveLength(9);
+    expect(catalog).toHaveLength(14);
     expect(catalog.map((c) => c.kind)).toEqual([
       'service_agreement',
       'office_house_lease',
@@ -311,6 +311,11 @@ suite('eSign Slice 12a SME starter templates and Vy brief prefill (#6667)', () =
       'goods_purchase',
       'business_cooperation',
       'combined_acceptance_liquidation',
+      'internal_advance_request',
+      'employee_asset_handover',
+      'internal_employee_nda',
+      'company_handbook_ack',
+      'internal_signing_auth',
     ]);
     expect(catalog[1]!.defaultRolesCount).toBe(2);
     expect(catalog[1]!.defaultFieldsCount).toBe(6);

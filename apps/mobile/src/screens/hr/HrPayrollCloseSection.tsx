@@ -43,49 +43,100 @@ import {
   SectionHeading,
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
-import { formatMoney, type Locale } from '../approvals/format.ts';
+import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import {
+  DEFAULT_HR_CURRENCY,
+  DEFAULT_HR_LOCALIZATION_PACK,
+  formatHrMoney,
+  isGlobalHrPack,
+  resolveHrCurrency,
+  resolveHrLocalizationPack,
+  type HrLocalizationPack,
+} from './currency.ts';
 import { HrBranchPayrollCostCard } from './HrBranchPayrollCostCard.tsx';
+import { HrGuidedPayrollWizardCard } from './HrGuidedPayrollWizardCard.tsx';
 import { vietnamCurrentMonth } from './model.ts';
 import {
+  approveHrPayrollRun,
   loadHrAttendancePayPreview,
   loadHrBranchPayrollCost,
+  loadHrGlobalPayrollAiStatus,
+  loadHrGuidedPayrollAiStatus,
+  loadHrGuidedPayrollState,
   loadHrPayrollBankFileSummary,
   loadHrPayrollCloseHub,
   loadHrPayrollCloseHubAiStatus,
   loadHrPayrollRunsList,
   loadHrPayrollVietQrList,
+  publishHrGuidedPayslips,
+  retryFailedHrPayslipEmails,
+  runHrGlobalPayrollBrief,
+  runHrGuidedPayrollBrief,
+  runHrGuidedPayrollSyncAll,
   runHrPayrollCloseHubAudit,
+  type PayrollCloseActionOutcome,
 } from './payroll-close-actions.ts';
 import {
+  buildDeterministicGlobalPayrollBrief,
+  buildDeterministicGuidedPayrollBrief,
   buildVietQrShareText,
   canAccessPayrollClose,
+  canRefreshPayrollClose,
   createPayrollCloseGate,
   deterministicCheckTone,
   evictStaleRunAttendancePayQueries,
+  evictStaleRunGuidedPayrollQueries,
+  filterCloseHubStepsForPack,
   filterVietQrItems,
   formatDeterministicCheckSummary,
   formatSignedVndDelta,
+  globalPayrollBriefAiReasonMessageKey,
+  globalPayrollBriefAiReasonTone,
+  globalPayrollCheckCodeMessageKey,
+  globalPayrollCheckTone,
+  globalPayrollCheckUnavailableMessageKey,
   HR_PAYROLL_VIETQR_QUERY_PREFIX,
   hrAttendancePayPreviewQueryKey,
   hrBranchPayrollCostQueryKey,
+  hrGlobalPayrollAiStatusQueryKey,
+  hrGuidedPayrollAiStatusQueryKey,
+  hrGuidedPayrollStateQueryKey,
   hrPayrollBankSummaryQueryKey,
   hrPayrollCloseAiStatusQueryKey,
   hrPayrollCloseHubQueryKey,
   hrPayrollRunsQueryKey,
   hrPayrollVietQrQueryKey,
+  isGuidedFlagAckValid,
   isPositiveDecimalString,
+  isTenantCurrent,
+  mapRetryFailedEmailResultToPublishSummary,
+  NEW_CURRENT_MONTH_RUN_SENTINEL,
   overallStatusBadgeTone,
   payrollCloseFailureMessageKey,
+  purgeGlobalPayrollQueries,
+  purgeGuidedPayrollQueries,
   purgePayrollCloseQueries,
+  resetPayrollCloseRunScopedState,
   resolveAttendancePayReadiness,
+  resolveGlobalPayrollCheckDisplayItems,
   resolvePayrollCloseAuditDisplay,
-  resolveSelectedPayrollRun,
+  resolvePayrollCloseSelection,
+  resolveVisibleCloseHubOverallStatus,
+  resolveVisibleCloseHubReadiness,
+  selectCurrentGuidedPayrollBrief,
+  selectServerGlobalPayrollBrief,
+  shouldShowVietQrSection,
   stepStatusBadgeTone,
   vietqrStatusBadgeTone,
+  type GlobalPayrollBriefState,
+  type GuidedFlagAckTarget,
+  type GuidedPayrollBriefState,
   type HrAttendancePayPreviewResult,
   type HrBankFileSummary,
   type HrBranchPayrollCostResult,
+  type HrGlobalPayrollAiStatusResult,
+  type HrGuidedPayrollStep,
   type HrPayrollCloseAiMode,
   type HrPayrollCloseBhxhStatus,
   type HrPayrollCloseGlStatus,
@@ -98,6 +149,10 @@ import {
   type HrPayrollCloseStep,
   type HrPayrollCloseStepStatus,
   type HrPayrollCloseTimesheetStatus,
+  type HrPayrollGuidedAiStatusResult,
+  type HrPayrollGuidedPublishPayslipsResult,
+  type HrPayrollGuidedStateResult,
+  type HrPayrollGuidedSyncAllResult,
   type HrPayrollRunListResult,
   type HrPayrollVietQrItem,
   type HrPayrollVietQrList,
@@ -113,9 +168,16 @@ export interface HrPayrollCloseSectionProps {
   userId: string | null;
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   isActiveTab: boolean;
   isReadOnly: boolean;
   headerContent?: ReactNode;
+  initialGuidedStep?: HrGuidedPayrollStep | null;
+  initialGuidedRunId?: string | null;
+  guidedFocusSignal?: number;
+  onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
+  onFocusJobPayChange?: (options: { filter: 'pending_approval' | 'scheduled' }) => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
   localAuth?: LocalAuthPort;
   sharePort?: SharePort;
@@ -264,6 +326,7 @@ function formatStepDetails(
   step: HrPayrollCloseStep,
   hub: HrPayrollCloseHubResult,
   locale: Locale,
+  currency: string,
 ): { title: string; detail: string } {
   const boolText = (flag: boolean) =>
     t(flag ? 'hr.payrollClose.bool.yes' : 'hr.payrollClose.bool.no');
@@ -296,7 +359,7 @@ function formatStepDetails(
         detail: t('hr.payrollClose.steps.gl_reconcile.detail', {
           status: t(glStatusKey(gates.glReconcile.status)),
           posted: boolText(gates.glReconcile.voucherPosted),
-          delta: formatSignedVndDelta(gates.glReconcile.glTotalDelta, locale),
+          delta: formatSignedVndDelta(gates.glReconcile.glTotalDelta, locale, currency),
         }),
       };
     case 'bhxh_c12':
@@ -305,7 +368,7 @@ function formatStepDetails(
         detail: t('hr.payrollClose.steps.bhxh_c12.detail', {
           status: t(bhxhStatusKey(gates.bhxhC12.status)),
           imported: boolText(gates.bhxhC12.c12Imported),
-          delta: formatSignedVndDelta(gates.bhxhC12.c12TotalDelta, locale),
+          delta: formatSignedVndDelta(gates.bhxhC12.c12TotalDelta, locale, currency),
           d02: String(gates.bhxhC12.d02MovementCount),
           missingSsn: String(gates.bhxhC12.missingInsuranceNumberCount),
         }),
@@ -341,9 +404,16 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     userId,
     role,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     isActiveTab,
     isReadOnly,
     headerContent,
+    initialGuidedStep = null,
+    initialGuidedRunId = null,
+    guidedFocusSignal = 0,
+    onFocusSelfOnboarding,
+    onFocusJobPayChange,
     onScopeRevoked,
     localAuth = deviceLocalAuth,
     sharePort,
@@ -375,9 +445,14 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const isBackgrounded = appPhase === 'background';
 
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [newMonthLegalEntityId, setNewMonthLegalEntityId] = useState<string | null>(null);
+  const [pendingOpenedRunId, setPendingOpenedRunId] = useState<string | null>(null);
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditResult, setAuditResult] = useState<HrPayrollCloseHubAuditResult | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
+  const [globalBriefBusy, setGlobalBriefBusy] = useState(false);
+  const [globalBriefState, setGlobalBriefState] = useState<GlobalPayrollBriefState | null>(null);
+  const [globalBriefError, setGlobalBriefError] = useState<string | null>(null);
   const [vietqrRequested, setVietqrRequested] = useState(false);
   const [vietqrFilter, setVietqrFilter] = useState<VietQrFilter>('all');
   const [expandedEmployeeId, setExpandedEmployeeId] = useState<string | null>(null);
@@ -393,6 +468,28 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const [needsMfaStepUp, setNeedsMfaStepUp] = useState(false);
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
+  const [guidedStep, setGuidedStep] = useState<HrGuidedPayrollStep>(initialGuidedStep ?? 1);
+  const [guidedSyncBusy, setGuidedSyncBusy] = useState(false);
+  const [guidedSyncResult, setGuidedSyncResult] = useState<HrPayrollGuidedSyncAllResult | null>(
+    null,
+  );
+  const [guidedSyncError, setGuidedSyncError] = useState<string | null>(null);
+  const [guidedBriefBusy, setGuidedBriefBusy] = useState(false);
+  const [guidedBriefState, setGuidedBriefState] = useState<GuidedPayrollBriefState | null>(null);
+  const [guidedBriefError, setGuidedBriefError] = useState<string | null>(null);
+  const [guidedFlagAckTarget, setGuidedFlagAckTarget] = useState<GuidedFlagAckTarget | null>(null);
+  const [guidedApproveBusy, setGuidedApproveBusy] = useState(false);
+  const [guidedApproveError, setGuidedApproveError] = useState<string | null>(null);
+  const [guidedApproveErrorReason, setGuidedApproveErrorReason] =
+    useState<PayrollCloseFailureReason | null>(null);
+  const [guidedApproveSuccessMonth, setGuidedApproveSuccessMonth] = useState<string | null>(null);
+  const [guidedSendEmails, setGuidedSendEmails] = useState(false);
+  const [guidedNotifyChat, setGuidedNotifyChat] = useState(false);
+  const [guidedPublishBusy, setGuidedPublishBusy] = useState(false);
+  const [guidedPublishResult, setGuidedPublishResult] =
+    useState<HrPayrollGuidedPublishPayslipsResult | null>(null);
+  const [guidedPublishError, setGuidedPublishError] = useState<string | null>(null);
+  const [deepLinkMissingRun, setDeepLinkMissingRun] = useState(false);
 
   const mountedRef = useRef(true);
   const isActiveRef = useRef(isActiveTab);
@@ -409,6 +506,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   localAuthRef.current = localAuth;
   const requestEpochRef = useRef(0);
   const mfaInFlightRef = useRef(false);
+  const guidedStepManualRef = useRef(initialGuidedStep !== null);
+  const pendingDeepLinkStepRef = useRef<HrGuidedPayrollStep | null>(null);
+  const lastConsumedFocusSignalRef = useRef(0);
 
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${role}`;
   const scopeRef = useRef(currentScope);
@@ -440,21 +540,61 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     setMfaFeedback(null);
   }, []);
 
+  const clearGuidedPayrollUiState = useCallback(() => {
+    if (pendingDeepLinkStepRef.current !== null) {
+      const preservedStep = pendingDeepLinkStepRef.current;
+      pendingDeepLinkStepRef.current = null;
+      guidedStepManualRef.current = true;
+      setGuidedStep(preservedStep);
+    } else {
+      guidedStepManualRef.current = false;
+      setGuidedStep(1);
+    }
+    setGuidedSyncBusy(false);
+    setGuidedSyncResult(null);
+    setGuidedSyncError(null);
+    setGuidedBriefBusy(false);
+    setGuidedBriefState(null);
+    setGuidedBriefError(null);
+    setGuidedFlagAckTarget(null);
+    setGuidedApproveBusy(false);
+    setGuidedApproveError(null);
+    setGuidedApproveErrorReason(null);
+    setGuidedApproveSuccessMonth(null);
+    setGuidedSendEmails(false);
+    setGuidedNotifyChat(false);
+    setGuidedPublishBusy(false);
+    setGuidedPublishResult(null);
+    setGuidedPublishError(null);
+    setDeepLinkMissingRun(false);
+  }, []);
+
   const clearSensitiveUiState = useCallback(() => {
     requestEpochRef.current += 1;
+    pendingDeepLinkStepRef.current = null;
     setSelectedRunId(null);
+    setNewMonthLegalEntityId(null);
+    setPendingOpenedRunId(null);
     setAuditBusy(false);
     setAuditResult(null);
     setAuditError(null);
+    setGlobalBriefBusy(false);
+    setGlobalBriefState(null);
+    setGlobalBriefError(null);
     clearVietQrUiState();
-  }, [clearVietQrUiState]);
+    clearGuidedPayrollUiState();
+  }, [clearVietQrUiState, clearGuidedPayrollUiState]);
 
   const gate = useMemo(
     () =>
       createPayrollCloseGate({
         authenticate: (prompt) => localAuthRef.current.authenticate(prompt),
         level: () => localAuthRef.current.level(),
-        purgeQueries: () => purgePayrollCloseQueries(qc),
+        purgeQueries: () => {
+          purgePayrollCloseQueries(qc);
+          purgeGlobalPayrollQueries(qc);
+          purgeGuidedPayrollQueries(qc);
+        },
         isScopeActive: () =>
           mountedRef.current &&
           canAccessRef.current &&
@@ -617,15 +757,41 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   });
 
   const runs = runsQuery.data ?? [];
-  const selectedRun = useMemo(
-    () => resolveSelectedPayrollRun(runs, selectedRunId),
-    [runs, selectedRunId],
-  );
   const fallbackMonth = useMemo(() => vietnamCurrentMonth(), []);
-  const effectiveMonth = selectedRun?.month ?? fallbackMonth;
-  const effectiveLegalEntityId = selectedRun?.legalEntityId;
-  const effectiveRunId = selectedRun?.id ?? '';
+  const selection = useMemo(
+    () =>
+      resolvePayrollCloseSelection({
+        runs,
+        selectedRunId,
+        fallbackMonth,
+        newMonthLegalEntityId,
+        pendingOpenedRunId,
+      }),
+    [runs, selectedRunId, fallbackMonth, newMonthLegalEntityId, pendingOpenedRunId],
+  );
+  const {
+    selectedRun,
+    effectiveRunId,
+    effectiveMonth,
+    effectiveLegalEntityId,
+    isNewCurrentMonth,
+    showNewCurrentMonthChip,
+  } = selection;
   const isSelectedRunApproved = selectedRun?.status === 'approved';
+  const fallbackEntityRun =
+    (effectiveLegalEntityId
+      ? runs.find((r) => r.legalEntityId === effectiveLegalEntityId)
+      : undefined) ?? runs[0];
+  const effectiveCurrency = resolveHrCurrency(
+    selectedRun?.currency ?? fallbackEntityRun?.currency,
+    baseCurrency,
+  );
+  const effectivePack = resolveHrLocalizationPack(
+    selectedRun?.localizationPack ?? fallbackEntityRun?.localizationPack,
+    localizationPack,
+  );
+  const isGlobalMode = isGlobalHrPack(effectivePack);
+  const showVietQr = shouldShowVietQrSection(effectivePack, effectiveCurrency);
 
   // Reset per-run sensitive UI and previous-run caches whenever the active run changes (manual pick or refetch).
   useEffect(() => {
@@ -633,19 +799,128 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
       const hadPrev = prevEffectiveRunIdRef.current.length > 0;
       prevEffectiveRunIdRef.current = effectiveRunId;
       if (hadPrev) {
-        requestEpochRef.current += 1;
-        setAuditBusy(false);
-        setAuditResult(null);
-        setAuditError(null);
-        clearVietQrUiState();
-        void Promise.resolve(qc.cancelQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX })).catch(
-          () => undefined,
-        );
-        qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
-        evictStaleRunAttendancePayQueries(qc, effectiveRunId);
+        resetPayrollCloseRunScopedState({
+          qc,
+          nextRunId: effectiveRunId,
+          bumpRequestEpoch: () => {
+            requestEpochRef.current += 1;
+          },
+          clearAuditState: () => {
+            setAuditBusy(false);
+            setAuditResult(null);
+            setAuditError(null);
+          },
+          clearGlobalBriefState: () => {
+            setGlobalBriefBusy(false);
+            setGlobalBriefState(null);
+            setGlobalBriefError(null);
+          },
+          clearVietQrState: clearVietQrUiState,
+          clearGuidedPayrollState: clearGuidedPayrollUiState,
+          evictStaleAttendancePay: evictStaleRunAttendancePayQueries,
+          evictStaleGuidedPayroll: evictStaleRunGuidedPayrollQueries,
+        });
       }
     }
-  }, [effectiveRunId, clearVietQrUiState, qc]);
+  }, [effectiveRunId, clearVietQrUiState, clearGuidedPayrollUiState, qc]);
+
+  useEffect(() => {
+    if (!gateUnlocked || guidedFocusSignal <= 0) return;
+    if (initialGuidedRunId && !runsQuery.isSuccess) return;
+    if (lastConsumedFocusSignalRef.current === guidedFocusSignal) return;
+    lastConsumedFocusSignalRef.current = guidedFocusSignal;
+    if (initialGuidedRunId) {
+      const matched = runs.some((r) => r.id === initialGuidedRunId);
+      if (!matched) {
+        setDeepLinkMissingRun(true);
+        return;
+      }
+      setDeepLinkMissingRun(false);
+      if (
+        initialGuidedStep &&
+        prevEffectiveRunIdRef.current.length > 0 &&
+        initialGuidedRunId !== prevEffectiveRunIdRef.current
+      ) {
+        pendingDeepLinkStepRef.current = initialGuidedStep;
+      }
+      setSelectedRunId(initialGuidedRunId);
+    } else {
+      setDeepLinkMissingRun(false);
+    }
+    if (initialGuidedStep) {
+      guidedStepManualRef.current = true;
+      setGuidedStep(initialGuidedStep);
+    }
+  }, [gateUnlocked, guidedFocusSignal, initialGuidedRunId, initialGuidedStep, runsQuery.isSuccess, runs]);
+
+  const guidedStateQueryKey = useMemo(
+    () =>
+      hrGuidedPayrollStateQueryKey(
+        serverUrl,
+        orgSlug,
+        userId,
+        effectiveRunId,
+        effectiveMonth,
+        effectiveLegalEntityId,
+      ),
+    [serverUrl, orgSlug, userId, effectiveRunId, effectiveMonth, effectiveLegalEntityId],
+  );
+
+  const guidedStateQuery = useQuery<HrPayrollGuidedStateResult, QueryError>({
+    queryKey: guidedStateQueryKey,
+    queryFn: async ({ signal }) => {
+      const expectedScope = currentScope;
+      if (!isGateUnlockedForScope(expectedScope)) throw new Error('stale-session');
+      const outcome = await loadHrGuidedPayrollState(
+        buildDeps(expectedScope),
+        {
+          ...(effectiveRunId ? { runId: effectiveRunId } : {}),
+          month: effectiveMonth,
+          legalEntityId: effectiveLegalEntityId,
+        },
+        role,
+      );
+      if (signal.aborted || !isGateUnlockedForScope(expectedScope)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) return handleQueryErrorOutcome(outcome);
+      return outcome.value;
+    },
+    enabled: gateUnlocked && runsQuery.isSuccess,
+    retry: false,
+    staleTime: 15_000,
+    gcTime: 0,
+  });
+
+  const guidedAiStatusQueryKey = useMemo(
+    () => hrGuidedPayrollAiStatusQueryKey(serverUrl, orgSlug, userId),
+    [serverUrl, orgSlug, userId],
+  );
+
+  const guidedAiStatusQuery = useQuery<HrPayrollGuidedAiStatusResult, QueryError>({
+    queryKey: guidedAiStatusQueryKey,
+    queryFn: async ({ signal }) => {
+      const expectedScope = currentScope;
+      if (!isGateUnlockedForScope(expectedScope)) throw new Error('stale-session');
+      const outcome = await loadHrGuidedPayrollAiStatus(buildDeps(expectedScope), role);
+      if (signal.aborted || !isGateUnlockedForScope(expectedScope)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) return handleQueryErrorOutcome(outcome);
+      return outcome.value;
+    },
+    enabled: gateUnlocked && runsQuery.isSuccess,
+    retry: false,
+    staleTime: 30_000,
+    gcTime: 0,
+  });
+
+  useEffect(() => {
+    const recommended = guidedStateQuery.data?.recommendedStep;
+    if (recommended && !guidedStepManualRef.current) {
+      setGuidedStep(recommended);
+    }
+  }, [guidedStateQuery.data?.recommendedStep]);
 
   const closeHubQueryKey = useMemo(
     () =>
@@ -699,7 +974,30 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
       if (!outcome.ok) return handleQueryErrorOutcome(outcome);
       return outcome.value;
     },
-    enabled: gateUnlocked && runsQuery.isSuccess,
+    enabled: gateUnlocked && runsQuery.isSuccess && !isGlobalMode,
+    retry: false,
+    staleTime: 30_000,
+    gcTime: 0,
+  });
+
+  const globalAiStatusQueryKey = useMemo(
+    () => hrGlobalPayrollAiStatusQueryKey(serverUrl, orgSlug, userId),
+    [serverUrl, orgSlug, userId],
+  );
+
+  const globalAiStatusQuery = useQuery<HrGlobalPayrollAiStatusResult, QueryError>({
+    queryKey: globalAiStatusQueryKey,
+    queryFn: async ({ signal }) => {
+      const expectedScope = currentScope;
+      if (!isGateUnlockedForScope(expectedScope)) throw new Error('stale-session');
+      const outcome = await loadHrGlobalPayrollAiStatus(buildDeps(expectedScope), role);
+      if (signal.aborted || !isGateUnlockedForScope(expectedScope)) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) return handleQueryErrorOutcome(outcome);
+      return outcome.value;
+    },
+    enabled: gateUnlocked && runsQuery.isSuccess && isGlobalMode,
     retry: false,
     staleTime: 30_000,
     gcTime: 0,
@@ -817,6 +1115,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     },
     enabled:
       gateUnlocked &&
+      showVietQr &&
       vietqrRequested &&
       isSelectedRunApproved &&
       effectiveRunId.length > 0,
@@ -857,7 +1156,10 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
       return;
     }
     setMfaFeedback(null);
-    await gate.unlock(currentScope, t('hr.payrollClose.gate.prompt'));
+    await gate.unlock(
+      currentScope,
+      isGlobalMode ? t('hr.payrollClose.global.gate.prompt') : t('hr.payrollClose.gate.prompt'),
+    );
   }
 
   function handleHidePayroll() {
@@ -866,37 +1168,509 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   }
 
   function handleRefresh() {
-    if (!gateUnlocked || isReadOnly) return;
+    if (
+      !canRefreshPayrollClose({
+        gateUnlocked,
+        isReadOnly,
+        syncBusy: guidedSyncBusy,
+        publishBusy: guidedPublishBusy,
+        approveBusy: guidedApproveBusy,
+      })
+    ) {
+      return;
+    }
+    requestEpochRef.current += 1;
+    setAuditBusy(false);
+    setAuditResult(null);
     setAuditError(null);
+    setGlobalBriefBusy(false);
+    setGlobalBriefState(null);
+    setGlobalBriefError(null);
+    setGuidedSyncResult(null);
+    setGuidedSyncError(null);
+    setGuidedBriefBusy(false);
+    setGuidedBriefState(null);
+    setGuidedBriefError(null);
+    setGuidedFlagAckTarget(null);
+    setGuidedApproveError(null);
+    setGuidedApproveErrorReason(null);
+    setGuidedPublishResult(null);
+    setGuidedPublishError(null);
+    setDeepLinkMissingRun(false);
     setMfaFeedback(null);
     void runsQuery.refetch();
     void closeHubQuery.refetch();
-    void aiStatusQuery.refetch();
+    void guidedStateQuery.refetch();
+    void guidedAiStatusQuery.refetch();
+    if (isGlobalMode) {
+      void globalAiStatusQuery.refetch();
+    } else {
+      void aiStatusQuery.refetch();
+    }
     void branchCostQuery.refetch();
     if (effectiveRunId) {
       void attendancePayPreviewQuery.refetch();
     }
     if (isSelectedRunApproved && effectiveRunId) {
       void bankSummaryQuery.refetch();
-      if (vietqrRequested) {
+      if (showVietQr && vietqrRequested) {
         void vietqrQuery.refetch();
       }
     }
   }
 
   function handleSelectRun(runId: string) {
-    if (runId === effectiveRunId) return;
-    requestEpochRef.current += 1;
+    if (runId === NEW_CURRENT_MONTH_RUN_SENTINEL) {
+      if (isNewCurrentMonth) return;
+      setNewMonthLegalEntityId(selectedRun?.legalEntityId ?? runs[0]?.legalEntityId ?? null);
+    } else if (runId === effectiveRunId) {
+      return;
+    } else {
+      setNewMonthLegalEntityId(null);
+    }
+    pendingDeepLinkStepRef.current = null;
+    setPendingOpenedRunId(null);
+    setDeepLinkMissingRun(false);
     setSelectedRunId(runId);
-    setAuditBusy(false);
-    setAuditResult(null);
-    setAuditError(null);
-    clearVietQrUiState();
-    void Promise.resolve(qc.cancelQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX })).catch(
-      () => undefined,
+    resetPayrollCloseRunScopedState({
+      qc,
+      nextRunId: runId === NEW_CURRENT_MONTH_RUN_SENTINEL ? '' : runId,
+      bumpRequestEpoch: () => {
+        requestEpochRef.current += 1;
+      },
+      clearAuditState: () => {
+        setAuditBusy(false);
+        setAuditResult(null);
+        setAuditError(null);
+      },
+      clearGlobalBriefState: () => {
+        setGlobalBriefBusy(false);
+        setGlobalBriefState(null);
+        setGlobalBriefError(null);
+      },
+      clearVietQrState: clearVietQrUiState,
+      clearGuidedPayrollState: clearGuidedPayrollUiState,
+      evictStaleAttendancePay: evictStaleRunAttendancePayQueries,
+      evictStaleGuidedPayroll: evictStaleRunGuidedPayrollQueries,
+    });
+  }
+
+  function handleSelectGuidedStep(step: HrGuidedPayrollStep) {
+    guidedStepManualRef.current = true;
+    setGuidedStep(step);
+  }
+
+  async function handleGuidedSyncAll() {
+    if (!gateUnlocked || isReadOnly || guidedSyncBusy) return;
+    const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
+    const targetRunId = guidedStateQuery.data?.inputs.run.runId ?? (effectiveRunId || null);
+    setGuidedSyncBusy(true);
+    setGuidedSyncError(null);
+    setGuidedSyncResult(null);
+    try {
+      const outcome = await runHrGuidedPayrollSyncAll(
+        buildDeps(callScope),
+        {
+          ...(targetRunId ? { runId: targetRunId } : {}),
+          month: guidedStateQuery.data?.month ?? effectiveMonth,
+          legalEntityId: guidedStateQuery.data?.legalEntityId ?? effectiveLegalEntityId,
+          openIfMissing: !targetRunId,
+        },
+        role,
+      );
+      if (
+        !isTenantCurrent({
+          capturedScope: callScope,
+          currentScope: scopeRef.current,
+          capturedEpoch: callEpoch,
+          currentEpoch: requestEpochRef.current,
+          isMounted: mountedRef.current,
+          isGateUnlocked: isGateUnlockedForScope(callScope),
+        })
+      ) {
+        return;
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          gate.lock('session-inactive');
+          clearSensitiveUiState();
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+        }
+        setGuidedSyncError(t(payrollCloseFailureMessageKey(outcome.reason)));
+        return;
+      }
+      setGuidedSyncResult(outcome.value);
+      setGuidedBriefState(null);
+      setGuidedBriefError(null);
+      setGuidedFlagAckTarget(null);
+      if (outcome.value.openedRun && outcome.value.runId) {
+        setPendingOpenedRunId(outcome.value.runId);
+        await runsQuery.refetch();
+        if (
+          !isTenantCurrent({
+            capturedScope: callScope,
+            currentScope: scopeRef.current,
+            capturedEpoch: callEpoch,
+            currentEpoch: requestEpochRef.current,
+            isMounted: mountedRef.current,
+            isGateUnlocked: isGateUnlockedForScope(callScope),
+          })
+        ) {
+          return;
+        }
+        if (selectedRunId !== NEW_CURRENT_MONTH_RUN_SENTINEL) {
+          setSelectedRunId(outcome.value.runId);
+        }
+        setPendingOpenedRunId(null);
+      } else {
+        void runsQuery.refetch();
+      }
+      void guidedStateQuery.refetch();
+      void closeHubQuery.refetch();
+      void branchCostQuery.refetch();
+      if (effectiveRunId) {
+        void attendancePayPreviewQuery.refetch();
+      }
+    } finally {
+      if (mountedRef.current && requestEpochRef.current === callEpoch) {
+        setGuidedSyncBusy(false);
+      }
+    }
+  }
+
+  async function handleGuidedGenerateBrief() {
+    const stateSnapshot = guidedStateQuery.data;
+    if (!gateUnlocked || isReadOnly || guidedBriefBusy || !stateSnapshot) return;
+    const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
+    setGuidedBriefBusy(true);
+    setGuidedBriefError(null);
+    try {
+      const outcome = await runHrGuidedPayrollBrief(
+        buildDeps(callScope),
+        {
+          ...(stateSnapshot.inputs.run.runId ? { runId: stateSnapshot.inputs.run.runId } : {}),
+          month: stateSnapshot.month,
+          legalEntityId: stateSnapshot.legalEntityId,
+          lang: locale,
+        },
+        role,
+      );
+      if (
+        !isTenantCurrent({
+          capturedScope: callScope,
+          currentScope: scopeRef.current,
+          capturedEpoch: callEpoch,
+          currentEpoch: requestEpochRef.current,
+          isMounted: mountedRef.current,
+          isGateUnlocked: isGateUnlockedForScope(callScope),
+        })
+      ) {
+        return;
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          gate.lock('session-inactive');
+          clearSensitiveUiState();
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+          setGuidedBriefError(t(payrollCloseFailureMessageKey(outcome.reason)));
+          return;
+        }
+        const fallbackReason = outcome.reason === 'rate-limited' ? 'rate_limited' : 'unavailable';
+        setGuidedBriefError(t(payrollCloseFailureMessageKey(outcome.reason)));
+        setGuidedBriefState({
+          source: 'local',
+          runId: stateSnapshot.inputs.run.runId ?? null,
+          fingerprint: stateSnapshot.inputs.run.fingerprint ?? null,
+          data: buildDeterministicGuidedPayrollBrief({
+            state: stateSnapshot,
+            locale,
+            orgBaseCurrency: baseCurrency,
+            reason: fallbackReason,
+          }),
+        });
+        return;
+      }
+      setGuidedBriefState({
+        source: 'server',
+        runId: stateSnapshot.inputs.run.runId ?? null,
+        fingerprint: stateSnapshot.inputs.run.fingerprint ?? null,
+        data: outcome.value,
+      });
+    } finally {
+      if (mountedRef.current && requestEpochRef.current === callEpoch) {
+        setGuidedBriefBusy(false);
+      }
+    }
+  }
+
+  async function handleGuidedApproveRun() {
+    const stateSnapshot = guidedStateQuery.data;
+    const targetRunId = stateSnapshot?.inputs.run.runId ?? '';
+    const targetFingerprint = stateSnapshot?.inputs.run.fingerprint ?? '';
+    const targetMonth = stateSnapshot?.month ?? effectiveMonth;
+    if (effectiveRunId && targetRunId && targetRunId !== effectiveRunId) {
+      return;
+    }
+    const targetAcceptFlags = isGuidedFlagAckValid(
+      guidedFlagAckTarget,
+      targetRunId,
+      targetFingerprint,
     );
-    qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
-    evictStaleRunAttendancePayQueries(qc, runId);
+    if (
+      !gateUnlocked ||
+      isReadOnly ||
+      guidedApproveBusy ||
+      mfaInFlightRef.current ||
+      !targetRunId ||
+      !targetFingerprint
+    ) {
+      return;
+    }
+    const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
+    mfaInFlightRef.current = true;
+    setGuidedApproveBusy(true);
+    setGuidedApproveError(null);
+    setGuidedApproveErrorReason(null);
+    setGuidedApproveSuccessMonth(null);
+    try {
+      let outcome = await approveHrPayrollRun(
+        buildDeps(callScope),
+        { runId: targetRunId, fingerprint: targetFingerprint, acceptFlags: targetAcceptFlags },
+        role,
+      );
+      if (
+        !isTenantCurrent({
+          capturedScope: callScope,
+          currentScope: scopeRef.current,
+          capturedEpoch: callEpoch,
+          currentEpoch: requestEpochRef.current,
+          isMounted: mountedRef.current,
+          isGateUnlocked: isGateUnlockedForScope(callScope),
+        })
+      ) {
+        return;
+      }
+      if (!outcome.ok && outcome.reason === 'kernel-step-up') {
+        const mfa = await session.stepUpMfa();
+        if (!mountedRef.current || scopeRef.current !== callScope) return;
+        if (!mfa.ok) {
+          const msg =
+            mfa.reason === 'cancelled'
+              ? t('stepUp.mfaCancelled')
+              : mfa.reason === 'account-mismatch'
+                ? t('stepUp.accountMismatch')
+                : t('stepUp.mfaFailed');
+          setMfaFeedback(msg);
+          setGuidedApproveError(msg);
+          return;
+        }
+        setNeedsMfaStepUp(false);
+        setMfaFeedback(null);
+        if (!isActiveRef.current || !isTenantScopeCurrent()) return;
+        if (gate.snapshot().status !== 'unlocked' || gate.snapshot().scopeKey !== callScope) {
+          const unlocked = await gate.unlock(
+            callScope,
+            isGlobalMode
+              ? t('hr.payrollClose.global.gate.prompt')
+              : t('hr.payrollClose.gate.prompt'),
+          );
+          if (!unlocked.ok) return;
+        }
+        if (!isGateUnlockedForScope(callScope)) return;
+        setGuidedApproveBusy(true);
+        setSelectedRunId(targetRunId);
+        guidedStepManualRef.current = true;
+        setGuidedStep(3);
+        const postUnlockEpoch = requestEpochRef.current;
+        outcome = await approveHrPayrollRun(
+          buildDeps(callScope),
+          { runId: targetRunId, fingerprint: targetFingerprint, acceptFlags: targetAcceptFlags },
+          role,
+        );
+        if (
+          !isTenantCurrent({
+            capturedScope: callScope,
+            currentScope: scopeRef.current,
+            capturedEpoch: postUnlockEpoch,
+            currentEpoch: requestEpochRef.current,
+            isMounted: mountedRef.current,
+            isGateUnlocked: isGateUnlockedForScope(callScope),
+          })
+        ) {
+          return;
+        }
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          gate.lock('session-inactive');
+          clearSensitiveUiState();
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+        }
+        if (outcome.reason === 'scheduled-pay-changes-due') {
+          void guidedStateQuery.refetch();
+        }
+        setGuidedApproveErrorReason(outcome.reason);
+        setGuidedApproveError(t(payrollCloseFailureMessageKey(outcome.reason)));
+        return;
+      }
+      setGuidedBriefState(null);
+      setGuidedBriefError(null);
+      setGuidedFlagAckTarget(null);
+      setGuidedApproveSuccessMonth(targetMonth);
+      void runsQuery.refetch();
+      void guidedStateQuery.refetch();
+      void closeHubQuery.refetch();
+      void bankSummaryQuery.refetch();
+    } finally {
+      mfaInFlightRef.current = false;
+      if (mountedRef.current && scopeRef.current === callScope) {
+        setGuidedApproveBusy(false);
+      }
+    }
+  }
+
+  async function handleGuidedPublishPayslips(retryEmailsOnly: boolean) {
+    const stateRunId = guidedStateQuery.data?.inputs.run.runId ?? '';
+    if (effectiveRunId && stateRunId && stateRunId !== effectiveRunId) {
+      return;
+    }
+    const targetRunId = effectiveRunId || stateRunId;
+    const targetMonth = effectiveRunId
+      ? (selectedRun?.month ?? effectiveMonth)
+      : (guidedStateQuery.data?.month ?? effectiveMonth);
+    if (!gateUnlocked || isReadOnly || guidedPublishBusy || !targetRunId) return;
+    const callScope = scopeRef.current;
+    const callEpoch = requestEpochRef.current;
+    setGuidedPublishBusy(true);
+    setGuidedPublishError(null);
+    try {
+      let outcome: PayrollCloseActionOutcome<HrPayrollGuidedPublishPayslipsResult>;
+      if (retryEmailsOnly) {
+        const retryOutcome = await retryFailedHrPayslipEmails(
+          buildDeps(callScope),
+          targetRunId,
+          role,
+        );
+        outcome = retryOutcome.ok
+          ? {
+              ok: true,
+              value: mapRetryFailedEmailResultToPublishSummary(retryOutcome.value, targetMonth),
+            }
+          : retryOutcome;
+      } else {
+        outcome = await publishHrGuidedPayslips(
+          buildDeps(callScope),
+          {
+            runId: targetRunId,
+            publishReceipts: true,
+            sendEmails: guidedSendEmails,
+            notifyChat: guidedNotifyChat,
+          },
+          role,
+        );
+      }
+      if (
+        !isTenantCurrent({
+          capturedScope: callScope,
+          currentScope: scopeRef.current,
+          capturedEpoch: callEpoch,
+          currentEpoch: requestEpochRef.current,
+          isMounted: mountedRef.current,
+          isGateUnlocked: isGateUnlockedForScope(callScope),
+        })
+      ) {
+        return;
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          gate.lock('session-inactive');
+          clearSensitiveUiState();
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+        }
+        setGuidedPublishError(t(payrollCloseFailureMessageKey(outcome.reason)));
+        return;
+      }
+      setGuidedPublishResult(outcome.value);
+      void guidedStateQuery.refetch();
+      void closeHubQuery.refetch();
+    } finally {
+      if (mountedRef.current && requestEpochRef.current === callEpoch) {
+        setGuidedPublishBusy(false);
+      }
+    }
+  }
+
+  async function handleRunGlobalLyBrief() {
+    if (!gateUnlocked || isReadOnly || globalBriefBusy || !selectedRun) return;
+    const callScope = currentScope;
+    const callEpoch = requestEpochRef.current;
+    setGlobalBriefBusy(true);
+    setGlobalBriefError(null);
+    try {
+      const outcome = await runHrGlobalPayrollBrief(
+        buildDeps(callScope),
+        { runId: selectedRun.id, lang: locale },
+        role,
+      );
+      if (requestEpochRef.current !== callEpoch || !isGateUnlockedForScope(callScope)) {
+        return;
+      }
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          gate.lock('session-inactive');
+          clearSensitiveUiState();
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
+        if (outcome.reason === 'kernel-step-up') {
+          setNeedsMfaStepUp(true);
+          setGlobalBriefError(t(payrollCloseFailureMessageKey(outcome.reason)));
+          return;
+        }
+        const fallbackReason = outcome.reason === 'rate-limited' ? 'rate_limited' : 'unavailable';
+        setGlobalBriefError(t(payrollCloseFailureMessageKey(outcome.reason)));
+        setGlobalBriefState({
+          source: 'local',
+          data: buildDeterministicGlobalPayrollBrief({
+            run: selectedRun,
+            locale,
+            orgBaseCurrency: baseCurrency,
+            missingPayoutCount:
+              bankSummaryQuery.data?.missingAccountCount ??
+              closeHubQuery.data?.gates.disbursementBank.missingBankCount ??
+              null,
+            // Do not pass Close Hub's >20% / refused-lines anomaly count into the >=25% Global check.
+            varianceAnomalyCount: null,
+            reason: fallbackReason,
+          }),
+        });
+        return;
+      }
+      setGlobalBriefState({ source: 'server', data: outcome.value });
+    } finally {
+      if (mountedRef.current && requestEpochRef.current === callEpoch) {
+        setGlobalBriefBusy(false);
+      }
+    }
   }
 
   async function handleRunLyAudit() {
@@ -978,20 +1752,28 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
       }
       setNeedsMfaStepUp(false);
       if (gate.snapshot().status !== 'unlocked' || gate.snapshot().scopeKey !== callScope) {
-        const unlocked = await gate.unlock(callScope, t('hr.payrollClose.gate.prompt'));
+        const unlocked = await gate.unlock(
+          callScope,
+          isGlobalMode ? t('hr.payrollClose.global.gate.prompt') : t('hr.payrollClose.gate.prompt'),
+        );
         if (!unlocked.ok) return;
       }
       if (!isGateUnlockedForScope(callScope)) return;
       if (targetRunId) {
         setSelectedRunId(targetRunId);
       }
-      if (wasVietQrRequested && targetRunId) {
+      if (wasVietQrRequested && targetRunId && showVietQr) {
         // Re-enable vietqrQuery cleanly via state (browser backgrounding may have cleared vietqrRequested).
         setVietqrRequested(true);
         void qc.invalidateQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
       } else {
         void closeHubQuery.refetch();
+        void guidedStateQuery.refetch();
+        void guidedAiStatusQuery.refetch();
         void branchCostQuery.refetch();
+        if (isGlobalMode) {
+          void globalAiStatusQuery.refetch();
+        }
         if (targetRunId) {
           void attendancePayPreviewQuery.refetch();
         }
@@ -1059,6 +1841,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
       item,
       month: vietqrData?.month ?? effectiveMonth,
       locale,
+      currency: effectiveCurrency,
       labels: {
         heading: t('hr.payrollClose.vietqr.shareHeading'),
         recipient: t('hr.payrollClose.vietqr.shareRecipient'),
@@ -1120,6 +1903,10 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     attendancePayPreviewQuery.isError && attendancePayPreviewQuery.error.message !== 'stale-session'
       ? (attendancePayPreviewQuery.error.reason ?? 'refused')
       : null;
+  const guidedErrorReason =
+    guidedStateQuery.isError && guidedStateQuery.error.message !== 'stale-session'
+      ? (guidedStateQuery.error.reason ?? 'refused')
+      : null;
   const vietqrErrorReason =
     vietqrQuery.isError && vietqrQuery.error.message !== 'stale-session'
       ? (vietqrQuery.error.reason ?? 'refused')
@@ -1128,18 +1915,72 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const showMfaBanner = needsMfaStepUp || vietqrErrorReason === 'kernel-step-up';
   const auditDisplay = auditResult ? resolvePayrollCloseAuditDisplay(auditResult) : null;
   const closeHub = closeHubQuery.data ?? null;
+  const visibleCloseSteps = closeHub
+    ? filterCloseHubStepsForPack(closeHub.steps, effectivePack)
+    : [];
+  const visibleCloseReadiness = resolveVisibleCloseHubReadiness(visibleCloseSteps);
+  const visibleOverallStatus = closeHub
+    ? resolveVisibleCloseHubOverallStatus({
+        steps: visibleCloseSteps,
+        runState: closeHub.gates.runApproval.runState,
+        fallbackOverallStatus: closeHub.overallStatus,
+        pack: effectivePack,
+      })
+    : null;
+  const visibleBlockingCount = isGlobalMode
+    ? visibleCloseSteps.reduce((sum, step) => sum + step.blockingCount, 0)
+    : (closeHub?.blockingCount ?? 0);
+  const visibleWarningCount = isGlobalMode
+    ? visibleCloseSteps.reduce((sum, step) => sum + step.warningCount, 0)
+    : (closeHub?.warningCount ?? 0);
+  const globalBriefResult = globalBriefState?.data ?? null;
+  const globalCheckItems = isGlobalMode
+    ? resolveGlobalPayrollCheckDisplayItems({
+        brief: selectServerGlobalPayrollBrief(globalBriefState),
+        missingPayoutCount:
+          bankSummaryQuery.data?.missingAccountCount ??
+          closeHub?.gates.disbursementBank.missingBankCount ??
+          null,
+        // Keep global_net_variance_outlier unavailable until hr.payroll.globalBrief evaluates >=25%
+        // same-currency calculated lines (Close Hub uses >20% and includes refused lines).
+        varianceAnomalyCount: null,
+        run: selectedRun,
+      })
+    : [];
   const attendancePayPreview = attendancePayPreviewQuery.data ?? null;
   const attendancePayReadiness = attendancePayPreview
-    ? resolveAttendancePayReadiness(attendancePayPreview)
+    ? resolveAttendancePayReadiness(attendancePayPreview, effectivePack)
     : null;
+  const guidedMutationBusy = guidedSyncBusy || guidedApproveBusy || guidedPublishBusy;
+  const handleGuidedOpenVietQr = showVietQr ? handleLoadVietQr : undefined;
+  const currentGuidedRunId = guidedStateQuery.data?.inputs.run.runId ?? null;
+  const currentGuidedFingerprint = guidedStateQuery.data?.inputs.run.fingerprint ?? null;
+  const guidedAcceptFlagsValid = isGuidedFlagAckValid(
+    guidedFlagAckTarget,
+    currentGuidedRunId,
+    currentGuidedFingerprint,
+  );
 
   const listHeader = (
     <View style={{ gap: 12 }}>
       {headerContent}
 
-      <View style={{ gap: 4 }}>
-        <SectionHeading>{t('hr.payrollClose.title')}</SectionHeading>
-        <Body tone="muted">{t('hr.payrollClose.subtitle')}</Body>
+      <View style={{ gap: 6 }}>
+        <SectionHeading>
+          {isGlobalMode ? t('hr.payrollClose.global.title') : t('hr.payrollClose.title')}
+        </SectionHeading>
+        <Body tone="muted">
+          {isGlobalMode ? t('hr.payrollClose.global.subtitle') : t('hr.payrollClose.subtitle')}
+        </Body>
+        {isGlobalMode ? (
+          <View style={styles.actionsRow}>
+            <Badge tone="info" label={t('hr.payrollClose.global.modeBadge')} />
+            <Badge
+              tone="info"
+              label={t('hr.payrollClose.global.currencyBadge', { currency: effectiveCurrency })}
+            />
+          </View>
+        ) : null}
       </View>
 
       {!gateUnlocked ? (
@@ -1152,7 +1993,11 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
           <Text style={[styles.cardTitle, { color: palette.text }]}>
             {t('hr.payrollClose.gate.title')}
           </Text>
-          <Body>{t('hr.payrollClose.gate.lockedPlaceholder')}</Body>
+          <Body>
+            {isGlobalMode
+              ? t('hr.payrollClose.global.gate.lockedPlaceholder', { currency: effectiveCurrency })
+              : t('hr.payrollClose.gate.lockedPlaceholder')}
+          </Body>
           <Body tone="muted">{t('hr.payrollClose.gate.privacyHint')}</Body>
           {isReadOnly ? (
             <Banner tone="warn">
@@ -1197,7 +2042,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
             />
             <SecondaryButton
               label={t('hr.payrollClose.action.refresh')}
-              disabled={isReadOnly}
+              disabled={isReadOnly || guidedMutationBusy}
               onPress={handleRefresh}
             />
           </View>
@@ -1231,11 +2076,23 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               ) : (
                 <>
                   <View style={styles.actionsRow}>
+                    {showNewCurrentMonthChip ? (
+                      <ChoiceChip
+                        key={NEW_CURRENT_MONTH_RUN_SENTINEL}
+                        label={t('hr.payrollClose.runs.newCurrentMonthChip', {
+                          month: fallbackMonth,
+                        })}
+                        selected={isNewCurrentMonth}
+                        disabled={guidedMutationBusy}
+                        onPress={() => handleSelectRun(NEW_CURRENT_MONTH_RUN_SENTINEL)}
+                      />
+                    ) : null}
                     {runs.slice(0, 8).map((run) => (
                       <ChoiceChip
                         key={run.id}
                         label={`${run.month} (${t(runStateKey(run.status))})`}
-                        selected={selectedRun?.id === run.id}
+                        selected={!isNewCurrentMonth && selectedRun?.id === run.id}
+                        disabled={guidedMutationBusy}
                         onPress={() => handleSelectRun(run.id)}
                       />
                     ))}
@@ -1254,7 +2111,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                       <Text style={[styles.meta, { color: palette.muted }]}>
                         {t('hr.payrollClose.runs.summaryMeta', {
                           lines: String(selectedRun.lines),
-                          net: formatMoney(selectedRun.totals.net, 'VND', locale),
+                          net: formatHrMoney(selectedRun.totals.net, effectiveCurrency, locale),
                         })}
                       </Text>
                       {selectedRun.refused > 0 ? (
@@ -1271,6 +2128,85 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               )}
             </View>
           )}
+
+          {deepLinkMissingRun ? (
+            <Banner tone="warn">
+              <Body tone="warning">{t('hr.payrollClose.error.runNotFound')}</Body>
+            </Banner>
+          ) : null}
+
+          {runsQuery.isSuccess ? (
+            <HrGuidedPayrollWizardCard
+              state={guidedStateQuery.data ?? null}
+              aiStatus={guidedAiStatusQuery.data ?? null}
+              loading={guidedStateQuery.isPending}
+              errorReason={guidedErrorReason}
+              locale={locale}
+              currency={effectiveCurrency}
+              localizationPack={effectivePack}
+              isReadOnly={isReadOnly}
+              activeStep={guidedStep}
+              onSelectStep={handleSelectGuidedStep}
+              onReloadState={() => {
+                setGuidedSyncResult(null);
+                setGuidedBriefState(null);
+                setGuidedBriefError(null);
+                setGuidedApproveError(null);
+                setGuidedApproveErrorReason(null);
+                setGuidedPublishResult(null);
+                setGuidedPublishError(null);
+                void runsQuery.refetch();
+                void guidedStateQuery.refetch();
+              }}
+              onFocusOnboardingBlockers={
+                onFocusSelfOnboarding
+                  ? () => onFocusSelfOnboarding({ filter: 'payroll_blocking' })
+                  : undefined
+              }
+              onFocusScheduledPayChanges={
+                onFocusJobPayChange ? () => onFocusJobPayChange({ filter: 'scheduled' }) : undefined
+              }
+              syncBusy={guidedSyncBusy}
+              syncResult={guidedSyncResult}
+              syncError={guidedSyncError}
+              onSyncAll={() => void handleGuidedSyncAll()}
+              briefBusy={guidedBriefBusy}
+              briefResult={selectCurrentGuidedPayrollBrief(
+                guidedBriefState,
+                currentGuidedRunId,
+                currentGuidedFingerprint,
+              )}
+              briefError={guidedBriefError}
+              onGenerateBrief={() => void handleGuidedGenerateBrief()}
+              acceptFlags={guidedAcceptFlagsValid}
+              onToggleAcceptFlags={() => {
+                if (!currentGuidedRunId || !currentGuidedFingerprint) {
+                  setGuidedFlagAckTarget(null);
+                  return;
+                }
+                setGuidedFlagAckTarget((prev) =>
+                  isGuidedFlagAckValid(prev, currentGuidedRunId, currentGuidedFingerprint)
+                    ? null
+                    : { runId: currentGuidedRunId, fingerprint: currentGuidedFingerprint },
+                );
+              }}
+              approveBusy={guidedApproveBusy}
+              approveError={guidedApproveError}
+              approveErrorReason={guidedApproveErrorReason}
+              approveSuccessMonth={guidedApproveSuccessMonth}
+              onApproveRun={() => void handleGuidedApproveRun()}
+              sendEmails={guidedSendEmails}
+              onToggleSendEmails={() => setGuidedSendEmails((prev) => !prev)}
+              notifyChat={guidedNotifyChat}
+              onToggleNotifyChat={() => setGuidedNotifyChat((prev) => !prev)}
+              publishBusy={guidedPublishBusy}
+              publishResult={guidedPublishResult}
+              publishError={guidedPublishError}
+              onPublishPayslips={() => void handleGuidedPublishPayslips(false)}
+              onRetryFailedEmails={() => void handleGuidedPublishPayslips(true)}
+              onOpenVietQr={handleGuidedOpenVietQr}
+            />
+          ) : null}
 
           {closeHubQuery.isPending && runsQuery.isSuccess ? (
             <View style={{ paddingVertical: 16, alignItems: 'center', gap: 8 }}>
@@ -1293,23 +2229,29 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                   {t('hr.payrollClose.hub.heading', { month: closeHub.month })}
                 </Text>
                 <Badge
-                  tone={overallStatusBadgeTone(closeHub.overallStatus)}
-                  label={t(overallStatusKey(closeHub.overallStatus))}
+                  tone={overallStatusBadgeTone(visibleOverallStatus ?? closeHub.overallStatus)}
+                  label={t(overallStatusKey(visibleOverallStatus ?? closeHub.overallStatus))}
                 />
               </View>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.payrollClose.hub.entityLabel', { name: closeHub.legalEntityName })}
               </Text>
               <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
-                {t('hr.payrollClose.hub.readinessSummary', {
-                  completed: String(closeHub.completedStagesCount),
-                  pct: String(closeHub.readinessPct),
-                })}
+                {isGlobalMode
+                  ? t('hr.payrollClose.global.hub.readinessSummary', {
+                      completed: String(visibleCloseReadiness.completed),
+                      total: String(visibleCloseReadiness.total),
+                      pct: String(visibleCloseReadiness.pct),
+                    })
+                  : t('hr.payrollClose.hub.readinessSummary', {
+                      completed: String(closeHub.completedStagesCount),
+                      pct: String(closeHub.readinessPct),
+                    })}
               </Text>
               <Text style={[styles.meta, { color: palette.muted }]}>
                 {t('hr.payrollClose.hub.countsSummary', {
-                  blocking: String(closeHub.blockingCount),
-                  warning: String(closeHub.warningCount),
+                  blocking: String(visibleBlockingCount),
+                  warning: String(visibleWarningCount),
                 })}
               </Text>
 
@@ -1323,27 +2265,31 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                     {t('hr.payrollClose.hub.totals.gross')}
                   </Text>
                   <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                    {formatMoney(closeHub.gates.runApproval.totals.gross, 'VND', locale)}
+                    {formatHrMoney(closeHub.gates.runApproval.totals.gross, effectiveCurrency, locale)}
                   </Text>
                 </View>
+                {!isGlobalMode ? (
+                  <View style={styles.row}>
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {t('hr.payrollClose.hub.totals.employeeInsurance')}
+                    </Text>
+                    <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                      {formatHrMoney(
+                        closeHub.gates.runApproval.totals.employeeInsurance,
+                        effectiveCurrency,
+                        locale,
+                      )}
+                    </Text>
+                  </View>
+                ) : null}
                 <View style={styles.row}>
                   <Text style={[styles.meta, { color: palette.muted }]}>
-                    {t('hr.payrollClose.hub.totals.employeeInsurance')}
+                    {isGlobalMode
+                      ? t('hr.payrollClose.global.totals.withholding')
+                      : t('hr.payrollClose.hub.totals.pit')}
                   </Text>
                   <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                    {formatMoney(
-                      closeHub.gates.runApproval.totals.employeeInsurance,
-                      'VND',
-                      locale,
-                    )}
-                  </Text>
-                </View>
-                <View style={styles.row}>
-                  <Text style={[styles.meta, { color: palette.muted }]}>
-                    {t('hr.payrollClose.hub.totals.pit')}
-                  </Text>
-                  <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                    {formatMoney(closeHub.gates.runApproval.totals.pit, 'VND', locale)}
+                    {formatHrMoney(closeHub.gates.runApproval.totals.pit, effectiveCurrency, locale)}
                   </Text>
                 </View>
                 <View style={styles.row}>
@@ -1351,7 +2297,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                     {t('hr.payrollClose.hub.totals.net')}
                   </Text>
                   <Text style={[styles.amount, { color: palette.text }]}>
-                    {formatMoney(closeHub.gates.runApproval.totals.net, 'VND', locale)}
+                    {formatHrMoney(closeHub.gates.runApproval.totals.net, effectiveCurrency, locale)}
                   </Text>
                 </View>
                 <View style={styles.row}>
@@ -1359,9 +2305,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                     {t('hr.payrollClose.hub.totals.employerCost')}
                   </Text>
                   <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                    {formatMoney(
+                    {formatHrMoney(
                       closeHub.gates.runApproval.totals.employerCost,
-                      'VND',
+                      effectiveCurrency,
                       locale,
                     )}
                   </Text>
@@ -1370,11 +2316,13 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
 
               <View style={[styles.divider, { backgroundColor: palette.border }]} />
               <Text style={[styles.cardTitle, { color: palette.text }]}>
-                {t('hr.payrollClose.steps.heading')}
+                {isGlobalMode
+                  ? t('hr.payrollClose.global.steps.heading')
+                  : t('hr.payrollClose.steps.heading')}
               </Text>
               <View style={{ gap: 8 }}>
-                {closeHub.steps.map((step) => {
-                  const formatted = formatStepDetails(step, closeHub, locale);
+                {visibleCloseSteps.map((step) => {
+                  const formatted = formatStepDetails(step, closeHub, locale, effectiveCurrency);
                   return (
                     <View
                       key={step.id}
@@ -1470,7 +2418,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                       })}
                     />
                   ) : null}
-                  {attendancePayReadiness.mealPitCapExceededCount > 0 ? (
+                  {!isGlobalMode && attendancePayReadiness.mealPitCapExceededCount > 0 ? (
                     <Badge
                       tone="warn"
                       label={t('hr.attendancePay.sync.mealCapExceededBadge', {
@@ -1518,9 +2466,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                           {t('hr.attendancePay.sync.bonusTotalLabel')}
                         </Text>
                         <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                          {formatMoney(
+                          {formatHrMoney(
                             attendancePayPreview.totals.computedAttendanceBonusTotal,
-                            'VND',
+                            effectiveCurrency,
                             locale,
                           )}
                         </Text>
@@ -1535,27 +2483,29 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                             {t('hr.attendancePay.sync.perDayTotalLabel')}
                           </Text>
                           <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                            {formatMoney(
+                            {formatHrMoney(
                               attendancePayPreview.totals.computedPerDayAllowanceTotal,
-                              'VND',
+                              effectiveCurrency,
                               locale,
                             )}
                           </Text>
                         </View>
-                        <Text style={[styles.meta, { color: palette.muted }]}>
-                          {t('hr.attendancePay.sync.perDayTaxSplit', {
-                            exempt: formatMoney(
-                              attendancePayPreview.totals.computedPerDayTaxExemptTotal,
-                              'VND',
-                              locale,
-                            ),
-                            taxable: formatMoney(
-                              attendancePayPreview.totals.computedPerDayTaxableTotal,
-                              'VND',
-                              locale,
-                            ),
-                          })}
-                        </Text>
+                        {!isGlobalMode ? (
+                          <Text style={[styles.meta, { color: palette.muted }]}>
+                            {t('hr.attendancePay.sync.perDayTaxSplit', {
+                              exempt: formatHrMoney(
+                                attendancePayPreview.totals.computedPerDayTaxExemptTotal,
+                                effectiveCurrency,
+                                locale,
+                              ),
+                              taxable: formatHrMoney(
+                                attendancePayPreview.totals.computedPerDayTaxableTotal,
+                                effectiveCurrency,
+                                locale,
+                              ),
+                            })}
+                          </Text>
+                        ) : null}
                       </>
                     ) : null}
                   </View>
@@ -1612,6 +2562,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
             <HrBranchPayrollCostCard
               role={role}
               locale={locale}
+              baseCurrency={effectiveCurrency}
               branchCost={branchCostQuery.data ?? null}
               errorReason={branchCostErrorReason}
               isReadOnly={isReadOnly}
@@ -1619,81 +2570,203 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
             />
           ) : null}
 
-          <View
-            style={[
-              styles.card,
-              { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
-            ]}
-          >
-            <Text style={[styles.cardTitle, { color: palette.text }]}>
-              {t('hr.payrollClose.ly.heading')}
-            </Text>
-            <Badge tone="info" label={t('hr.payrollClose.ly.privacyBadge')} />
-            {aiStatusQuery.data?.aiStopped ? (
-              <Body tone="muted">{t('hr.payrollClose.ly.aiStoppedHint')}</Body>
-            ) : aiStatusQuery.data?.aiBudgetSpent ? (
-              <Body tone="muted">{t('hr.payrollClose.ly.aiBudgetHint')}</Body>
-            ) : null}
-            <PrimaryButton
-              label={auditBusy ? t('hr.payrollClose.ly.busyBtn') : t('hr.payrollClose.ly.btn')}
-              busy={auditBusy}
-              disabled={isReadOnly || closeHubQuery.isPending}
-              onPress={() => void handleRunLyAudit()}
-            />
-            {auditError ? (
-              <Banner tone="danger">
-                <Body tone="danger">{auditError}</Body>
-              </Banner>
-            ) : null}
-            {auditDisplay ? (
-              <View
-                style={[
-                  styles.banner,
-                  { borderColor: palette.border, backgroundColor: palette.background, gap: 8 },
-                ]}
-              >
-                <View style={styles.actionsRow}>
+          {isGlobalMode ? (
+            <View
+              style={[
+                styles.card,
+                { borderColor: palette.primary, backgroundColor: palette.surface, gap: 10 },
+              ]}
+            >
+              <View style={styles.row}>
+                <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                  {t('hr.payrollClose.global.ly.heading')}
+                </Text>
+                <Badge tone="info" label={t('hr.payrollClose.global.ly.zeroCostBadge')} />
+              </View>
+              <Body tone="muted">{t('hr.payrollClose.global.ly.parityNote')}</Body>
+              <View style={styles.actionsRow}>
+                {globalCheckItems.map(({ check, unavailable }) => (
                   <Badge
-                    tone={auditDisplay.isAi ? 'warn' : 'info'}
+                    key={check.code}
+                    tone={unavailable ? 'info' : globalPayrollCheckTone(check)}
                     label={
-                      auditDisplay.isAi
-                        ? t('hr.payrollClose.ly.draftBadge')
-                        : t('hr.payrollClose.ly.fallbackBadge')
+                      unavailable
+                        ? t(globalPayrollCheckUnavailableMessageKey(check.code))
+                        : t(globalPayrollCheckCodeMessageKey(check.code), {
+                            count: String(check.count),
+                          })
                     }
                   />
-                  <Badge tone="info" label={t(aiModeKey(auditDisplay.aiMode))} />
-                </View>
-                <Body>{auditDisplay.text}</Body>
-                {auditDisplay.highlights.length > 0 ? (
-                  <View style={{ gap: 4 }}>
-                    <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                      {t('hr.payrollClose.ly.highlightsTitle')}
-                    </Text>
-                    {auditDisplay.highlights.map((line, idx) => (
-                      <Text key={`hl-${idx}`} style={[styles.meta, { color: palette.text }]}>
-                        {`- ${line}`}
-                      </Text>
-                    ))}
-                  </View>
-                ) : null}
-                {auditDisplay.nextActions.length > 0 ? (
-                  <View style={{ gap: 4 }}>
-                    <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                      {t('hr.payrollClose.ly.nextActionsTitle')}
-                    </Text>
-                    {auditDisplay.nextActions.map((line, idx) => (
-                      <Text key={`act-${idx}`} style={[styles.meta, { color: palette.text }]}>
-                        {`- ${line}`}
-                      </Text>
-                    ))}
-                  </View>
-                ) : null}
-                <Text style={[styles.meta, { color: palette.muted }]}>
-                  {t('hr.payrollClose.ly.disclaimer')}
-                </Text>
+                ))}
               </View>
-            ) : null}
-          </View>
+              <View style={{ gap: 4 }}>
+                {globalCheckItems.map(({ check, unavailable }) => (
+                  <Text
+                    key={`global-check:${check.code}`}
+                    style={[
+                      styles.meta,
+                      {
+                        color:
+                          !unavailable && check.severity === 'warn'
+                            ? palette.warning
+                            : palette.muted,
+                      },
+                    ]}
+                  >
+                    {`- ${locale === 'en' ? check.summaryEn : check.summaryVi}`}
+                  </Text>
+                ))}
+              </View>
+              <Badge tone="info" label={t('hr.payrollClose.global.ly.privacyBadge')} />
+              {globalAiStatusQuery.data?.aiStopped ? (
+                <Body tone="muted">{t('hr.payrollClose.ly.aiStoppedHint')}</Body>
+              ) : globalAiStatusQuery.data?.aiBudgetSpent ? (
+                <Body tone="muted">{t('hr.payrollClose.ly.aiBudgetHint')}</Body>
+              ) : null}
+              <PrimaryButton
+                label={
+                  globalBriefBusy
+                    ? t('hr.payrollClose.global.ly.busyBtn')
+                    : t('hr.payrollClose.global.ly.btn')
+                }
+                busy={globalBriefBusy}
+                disabled={isReadOnly || !selectedRun || globalBriefBusy}
+                onPress={() => void handleRunGlobalLyBrief()}
+              />
+              {globalBriefError ? (
+                <Banner tone="warn">
+                  <Body tone="warning">{globalBriefError}</Body>
+                </Banner>
+              ) : null}
+              {globalBriefResult ? (
+                <View
+                  style={[
+                    styles.banner,
+                    { borderColor: palette.border, backgroundColor: palette.background, gap: 8 },
+                  ]}
+                >
+                  <View style={styles.actionsRow}>
+                    <Badge
+                      tone={globalBriefResult.ai.ok ? 'warn' : 'info'}
+                      label={
+                        globalBriefResult.ai.ok
+                          ? t('hr.payrollClose.ly.draftBadge')
+                          : t('hr.payrollClose.ly.fallbackBadge')
+                      }
+                    />
+                    <Badge
+                      tone={globalPayrollBriefAiReasonTone(globalBriefResult.ai.reason)}
+                      label={t(globalPayrollBriefAiReasonMessageKey(globalBriefResult.ai.reason))}
+                    />
+                  </View>
+                  <Body>{globalBriefResult.summary}</Body>
+                  {globalBriefResult.highlights.length > 0 ? (
+                    <View style={{ gap: 4 }}>
+                      <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                        {t('hr.payrollClose.ly.highlightsTitle')}
+                      </Text>
+                      {globalBriefResult.highlights.map((line, idx) => (
+                        <Text key={`ghl-${idx}`} style={[styles.meta, { color: palette.text }]}>
+                          {`- ${line}`}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+                  {globalBriefResult.nextActions.length > 0 ? (
+                    <View style={{ gap: 4 }}>
+                      <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                        {t('hr.payrollClose.ly.nextActionsTitle')}
+                      </Text>
+                      {globalBriefResult.nextActions.map((line, idx) => (
+                        <Text key={`gact-${idx}`} style={[styles.meta, { color: palette.text }]}>
+                          {`- ${line}`}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.payrollClose.ly.disclaimer')}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          ) : (
+            <View
+              style={[
+                styles.card,
+                { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+              ]}
+            >
+              <Text style={[styles.cardTitle, { color: palette.text }]}>
+                {t('hr.payrollClose.ly.heading')}
+              </Text>
+              <Badge tone="info" label={t('hr.payrollClose.ly.privacyBadge')} />
+              {aiStatusQuery.data?.aiStopped ? (
+                <Body tone="muted">{t('hr.payrollClose.ly.aiStoppedHint')}</Body>
+              ) : aiStatusQuery.data?.aiBudgetSpent ? (
+                <Body tone="muted">{t('hr.payrollClose.ly.aiBudgetHint')}</Body>
+              ) : null}
+              <PrimaryButton
+                label={auditBusy ? t('hr.payrollClose.ly.busyBtn') : t('hr.payrollClose.ly.btn')}
+                busy={auditBusy}
+                disabled={isReadOnly || closeHubQuery.isPending}
+                onPress={() => void handleRunLyAudit()}
+              />
+              {auditError ? (
+                <Banner tone="danger">
+                  <Body tone="danger">{auditError}</Body>
+                </Banner>
+              ) : null}
+              {auditDisplay ? (
+                <View
+                  style={[
+                    styles.banner,
+                    { borderColor: palette.border, backgroundColor: palette.background, gap: 8 },
+                  ]}
+                >
+                  <View style={styles.actionsRow}>
+                    <Badge
+                      tone={auditDisplay.isAi ? 'warn' : 'info'}
+                      label={
+                        auditDisplay.isAi
+                          ? t('hr.payrollClose.ly.draftBadge')
+                          : t('hr.payrollClose.ly.fallbackBadge')
+                      }
+                    />
+                    <Badge tone="info" label={t(aiModeKey(auditDisplay.aiMode))} />
+                  </View>
+                  <Body>{auditDisplay.text}</Body>
+                  {auditDisplay.highlights.length > 0 ? (
+                    <View style={{ gap: 4 }}>
+                      <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                        {t('hr.payrollClose.ly.highlightsTitle')}
+                      </Text>
+                      {auditDisplay.highlights.map((line, idx) => (
+                        <Text key={`hl-${idx}`} style={[styles.meta, { color: palette.text }]}>
+                          {`- ${line}`}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+                  {auditDisplay.nextActions.length > 0 ? (
+                    <View style={{ gap: 4 }}>
+                      <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
+                        {t('hr.payrollClose.ly.nextActionsTitle')}
+                      </Text>
+                      {auditDisplay.nextActions.map((line, idx) => (
+                        <Text key={`act-${idx}`} style={[styles.meta, { color: palette.text }]}>
+                          {`- ${line}`}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.payrollClose.ly.disclaimer')}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          )}
 
           <View
             style={[
@@ -1705,7 +2778,11 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
               {t('hr.payrollClose.bank.heading')}
             </Text>
             {!isSelectedRunApproved ? (
-              <Body tone="muted">{t('hr.payrollClose.bank.approvedOnlyHint')}</Body>
+              <Body tone="muted">
+                {isGlobalMode
+                  ? t('hr.payrollClose.global.bank.approvedOnlyHint')
+                  : t('hr.payrollClose.bank.approvedOnlyHint')}
+              </Body>
             ) : bankSummaryQuery.isPending ? (
               <ActivityIndicator accessibilityLabel={t('hr.payrollClose.loading')} />
             ) : bankErrorReason ? (
@@ -1753,122 +2830,146 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
             ) : null}
           </View>
 
-          <View
-            style={[
-              styles.card,
-              { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
-            ]}
-          >
-            <Text style={[styles.cardTitle, { color: palette.text }]}>
-              {t('hr.payrollClose.vietqr.heading')}
-            </Text>
-            <Banner tone="info">
-              <Body tone="muted">{t('hr.payrollClose.vietqr.disclaimer')}</Body>
-            </Banner>
-
-            {showMfaBanner ? (
-              <Banner tone="warn">
-                <Body tone="warning">{t('hr.payrollClose.vietqr.mfaPrompt')}</Body>
-                {mfaFeedback ? <Body tone="danger">{mfaFeedback}</Body> : null}
-                <PrimaryButton
-                  label={
-                    verifyingMfa
+          {showMfaBanner ? (
+            <Banner tone="warn">
+              <Body tone="warning">
+                {showVietQr ? t('hr.payrollClose.vietqr.mfaPrompt') : t('stepUp.kernelMfaPrompt')}
+              </Body>
+              {mfaFeedback ? <Body tone="danger">{mfaFeedback}</Body> : null}
+              <PrimaryButton
+                label={
+                  showVietQr
+                    ? verifyingMfa
                       ? t('hr.payrollClose.vietqr.mfaVerifyingBtn')
                       : t('hr.payrollClose.vietqr.mfaBtn')
-                  }
-                  busy={verifyingMfa}
-                  disabled={isReadOnly}
-                  onPress={() => void handleVerifyMfa()}
-                />
+                    : verifyingMfa
+                      ? t('stepUp.verifying')
+                      : t('stepUp.verifyButton')
+                }
+                busy={verifyingMfa}
+                disabled={isReadOnly}
+                onPress={() => void handleVerifyMfa()}
+              />
+            </Banner>
+          ) : null}
+
+          {showVietQr ? (
+            <View
+              style={[
+                styles.card,
+                { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+              ]}
+            >
+              <Text style={[styles.cardTitle, { color: palette.text }]}>
+                {t('hr.payrollClose.vietqr.heading')}
+              </Text>
+              <Banner tone="info">
+                <Body tone="muted">{t('hr.payrollClose.vietqr.disclaimer')}</Body>
               </Banner>
-            ) : null}
 
-            {!isSelectedRunApproved ? (
-              <Body tone="muted">{t('hr.payrollClose.error.runNotApproved')}</Body>
-            ) : (
-              <>
-                <View style={styles.actionsRow}>
-                  <PrimaryButton
-                    label={
-                      vietqrQuery.isFetching
-                        ? t('hr.payrollClose.vietqr.loadingBtn')
-                        : t('hr.payrollClose.vietqr.loadBtn')
-                    }
-                    busy={vietqrQuery.isFetching}
-                    disabled={isReadOnly}
-                    onPress={handleLoadVietQr}
-                  />
-                  {vietqrData ? (
-                    <SecondaryButton
-                      label={t('hr.payrollClose.vietqr.hideListBtn')}
-                      onPress={handleHideVietQr}
+              {!isSelectedRunApproved ? (
+                <Body tone="muted">{t('hr.payrollClose.error.runNotApproved')}</Body>
+              ) : (
+                <>
+                  <View style={styles.actionsRow}>
+                    <PrimaryButton
+                      label={
+                        vietqrQuery.isFetching
+                          ? t('hr.payrollClose.vietqr.loadingBtn')
+                          : t('hr.payrollClose.vietqr.loadBtn')
+                      }
+                      busy={vietqrQuery.isFetching}
+                      disabled={isReadOnly}
+                      onPress={handleLoadVietQr}
                     />
-                  ) : null}
-                </View>
+                    {vietqrData ? (
+                      <SecondaryButton
+                        label={t('hr.payrollClose.vietqr.hideListBtn')}
+                        onPress={handleHideVietQr}
+                      />
+                    ) : null}
+                  </View>
 
-                {vietqrErrorReason && vietqrErrorReason !== 'kernel-step-up' ? (
-                  <Banner
-                    tone={
-                      vietqrErrorReason === 'vietqr-too-many-people' ||
-                      vietqrErrorReason === 'run-not-approved'
-                        ? 'warn'
-                        : 'danger'
-                    }
-                  >
-                    <Body
+                  {vietqrErrorReason && vietqrErrorReason !== 'kernel-step-up' ? (
+                    <Banner
                       tone={
                         vietqrErrorReason === 'vietqr-too-many-people' ||
                         vietqrErrorReason === 'run-not-approved'
-                          ? 'warning'
+                          ? 'warn'
                           : 'danger'
                       }
                     >
-                      {t(payrollCloseFailureMessageKey(vietqrErrorReason))}
-                    </Body>
-                  </Banner>
-                ) : null}
+                      <Body
+                        tone={
+                          vietqrErrorReason === 'vietqr-too-many-people' ||
+                          vietqrErrorReason === 'run-not-approved'
+                            ? 'warning'
+                            : 'danger'
+                        }
+                      >
+                        {t(payrollCloseFailureMessageKey(vietqrErrorReason))}
+                      </Body>
+                    </Banner>
+                  ) : null}
 
-                {vietqrData ? (
-                  <View style={{ gap: 8 }}>
-                    <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
-                      {t('hr.payrollClose.vietqr.summaryTotals', {
-                        ready: String(vietqrData.readyCount),
-                        readyTotal: formatMoney(vietqrData.readyTotal, 'VND', locale),
-                        skipped: String(vietqrData.skippedCount),
-                        total: formatMoney(vietqrData.total, 'VND', locale),
-                      })}
-                    </Text>
-                    <Text style={[styles.meta, { color: palette.muted }]}>
-                      {t('hr.payrollClose.vietqr.memoLabel', { memo: vietqrData.memo })}
-                    </Text>
-                    <View style={styles.actionsRow}>
-                      <ChoiceChip
-                        label={t('hr.payrollClose.vietqr.filterAll', {
-                          count: String(vietqrData.items.length),
+                  {vietqrData ? (
+                    <View style={{ gap: 8 }}>
+                      <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
+                        {t('hr.payrollClose.vietqr.summaryTotals', {
+                          ready: String(vietqrData.readyCount),
+                          readyTotal: formatHrMoney(vietqrData.readyTotal, effectiveCurrency, locale),
+                          skipped: String(vietqrData.skippedCount),
+                          total: formatHrMoney(vietqrData.total, effectiveCurrency, locale),
                         })}
-                        selected={vietqrFilter === 'all'}
-                        onPress={() => handleSelectVietQrFilter('all')}
-                      />
-                      <ChoiceChip
-                        label={t('hr.payrollClose.vietqr.filterReady', {
-                          count: String(vietqrData.readyCount),
-                        })}
-                        selected={vietqrFilter === 'ready'}
-                        onPress={() => handleSelectVietQrFilter('ready')}
-                      />
-                      <ChoiceChip
-                        label={t('hr.payrollClose.vietqr.filterAttention', {
-                          count: String(vietqrData.skippedCount),
-                        })}
-                        selected={vietqrFilter === 'attention'}
-                        onPress={() => handleSelectVietQrFilter('attention')}
-                      />
+                      </Text>
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {t('hr.payrollClose.vietqr.memoLabel', { memo: vietqrData.memo })}
+                      </Text>
+                      <View style={styles.actionsRow}>
+                        <ChoiceChip
+                          label={t('hr.payrollClose.vietqr.filterAll', {
+                            count: String(vietqrData.items.length),
+                          })}
+                          selected={vietqrFilter === 'all'}
+                          onPress={() => handleSelectVietQrFilter('all')}
+                        />
+                        <ChoiceChip
+                          label={t('hr.payrollClose.vietqr.filterReady', {
+                            count: String(vietqrData.readyCount),
+                          })}
+                          selected={vietqrFilter === 'ready'}
+                          onPress={() => handleSelectVietQrFilter('ready')}
+                        />
+                        <ChoiceChip
+                          label={t('hr.payrollClose.vietqr.filterAttention', {
+                            count: String(vietqrData.skippedCount),
+                          })}
+                          selected={vietqrFilter === 'attention'}
+                          onPress={() => handleSelectVietQrFilter('attention')}
+                        />
+                      </View>
                     </View>
-                  </View>
-                ) : null}
-              </>
-            )}
-          </View>
+                  ) : null}
+                </>
+              )}
+            </View>
+          ) : (
+            <View
+              style={[
+                styles.card,
+                { borderColor: palette.border, backgroundColor: palette.surface, gap: 8 },
+              ]}
+            >
+              <Text style={[styles.cardTitle, { color: palette.text }]}>
+                {t('hr.payrollClose.global.payout.heading')}
+              </Text>
+              <Banner tone="info">
+                <Body tone="muted">
+                  {t('hr.payrollClose.global.payout.hint', { currency: effectiveCurrency })}
+                </Body>
+              </Banner>
+            </View>
+          )}
         </>
       )}
     </View>
@@ -1879,7 +2980,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     const isRevealed = isExpanded && revealedAccountIds.has(item.employeeId);
     const activeRunKey = vietqrData?.runId ?? effectiveRunId;
     const isPaid = paidEmployeeIds.has(`${activeRunKey}:${item.employeeId}`);
-    const formattedAmount = formatMoney(item.amount, 'VND', locale);
+    const formattedAmount = formatHrMoney(item.amount, effectiveCurrency, locale);
     const bankLabel =
       item.bankShortName && item.bankCode
         ? `${item.bankShortName} (${item.bankCode})`
@@ -2048,12 +3149,12 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     <FlatList
       style={[styles.scrollContainer, { backgroundColor: palette.background }]}
       contentContainerStyle={styles.scrollContent}
-      data={gateUnlocked && vietqrData ? visibleVietQrItems : []}
+      data={gateUnlocked && showVietQr && vietqrData ? visibleVietQrItems : []}
       keyExtractor={(item) => item.employeeId}
       ItemSeparatorComponent={RowSeparator}
       ListHeaderComponent={listHeader}
       ListEmptyComponent={
-        gateUnlocked && vietqrData ? (
+        gateUnlocked && showVietQr && vietqrData ? (
           <Banner tone="info">
             <Body tone="muted">{t('hr.payrollClose.vietqr.emptyFiltered')}</Body>
           </Banner>
@@ -2065,6 +3166,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
           <RefreshControl
             refreshing={
               (runsQuery.isFetching && !runsQuery.isPending) ||
+              (guidedStateQuery.isFetching && !guidedStateQuery.isPending) ||
               (closeHubQuery.isFetching && !closeHubQuery.isPending) ||
               (branchCostQuery.isFetching && !branchCostQuery.isPending) ||
               (attendancePayPreviewQuery.isFetching && !attendancePayPreviewQuery.isPending)

@@ -9,12 +9,13 @@ import { useTranslations } from 'use-intl';
 import { BootFailed } from './components/boot-failed.tsx';
 import { brandName, setBrandName } from './i18n/brand.ts';
 import { I18nProvider } from './i18n/provider.tsx';
-import { ensureLocaleLoaded, isLocaleLoaded, startLocaleSync } from './i18n/runtime.ts';
+import { ensureLocaleChunksLoaded, ensureLocaleLoaded, isLocaleLoaded, startLocaleSync } from './i18n/runtime.ts';
 import { startThemeSync } from './lib/theme-runtime.ts';
 import { queryClient } from './lib/api.ts';
 import { bootApp } from './lib/app-boot.ts';
 import { captureHostedCallback, discardHostedLogin, loadConfig } from './lib/auth.ts';
 import { bootWorkspaceAuthSession } from './lib/ceremony-boot.ts';
+import { handlePostLogoutPageShow, isPostLogoutRedirectPending } from './lib/oauth-login.ts';
 import './styles.css';
 
 // The hosted login's one-time code leaves the address bar before anything can fail or read it (lib/auth.ts).
@@ -22,6 +23,10 @@ captureHostedCallback();
 const root = createRoot(document.getElementById('root') as HTMLElement);
 startLocaleSync();
 startThemeSync();
+// Prevent bfcache restore after a post-logout redirect from showing the previous signed-out view (#12672).
+window.addEventListener('pageshow', (event) => {
+  handlePostLogoutPageShow(event);
+});
 
 function ServerUnreachable() {
   const t = useTranslations('common');
@@ -50,6 +55,7 @@ async function start() {
     bootWorkspaceAuthSession,
     importRouter: () => import('./router.tsx'),
     navigateToLogin: (router) => {
+      if (isPostLogoutRedirectPending()) return;
       void router.navigate({ to: '/login' });
     },
     renderRouter: (router) => {
@@ -64,6 +70,16 @@ async function start() {
           </IconDefaults>
         </StrictMode>,
       );
+      // Warm the heavy kernelErrors catalog on idle after first render (outside initial boot budget) so coded API
+      // errors in toasts and form state have localized messages immediately (#12172).
+      const warmKernelErrors = () => {
+        void ensureLocaleChunksLoaded(['kernel-errors']).catch(() => {});
+      };
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(warmKernelErrors, { timeout: 2_000 });
+      } else {
+        setTimeout(warmKernelErrors, 150);
+      }
     },
     renderBootFailed: () => {
       if (!isLocaleLoaded()) {

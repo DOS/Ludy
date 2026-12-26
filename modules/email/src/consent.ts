@@ -8,6 +8,7 @@ import type { MemberRole } from '@ludy/db';
 import { ERASED_PARTY_NAME, batchCreateMailMessages, kernelManifest, mailAddressHash, mailAddressHashes } from '@ludy/kernel';
 import {
   EMAIL_OPT_IN_TOKEN_TTL_DAYS,
+  canLiftEmailSuppressionReason,
   isMailAddress,
   normalizeEmailEmbedOrigin,
   normalizeEmailSignupRedirectUrl,
@@ -23,6 +24,9 @@ import {
   zEmailSignupFormCreateCall,
   zEmailSignupFormUpdateCall,
   zEmailSubscriptionChangeCall,
+  zEmailSuppressionAddCall,
+  zEmailSuppressionListInput,
+  zEmailSuppressionRemoveCall,
   zEmailTopicCreateCall,
   zEmailTopicUpdateCall,
   zId,
@@ -39,10 +43,17 @@ import {
   type EmailSignupForm,
   type EmailSubscriptionStatus,
   type EmailSubscriptionSummary,
+  type EmailSuppressionAddResult,
+  type EmailSuppressionItem,
+  type EmailSuppressionListResult,
+  type EmailSuppressionReason,
+  type EmailSuppressionRemoveResult,
+  type EmailSuppressionScope,
   type EmailTopic,
   type EmailTopicList,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { maskApiRecipientEmail } from './api-usage.ts';
 import { emailManifest } from './manifest.ts';
 import { EMAIL_WEBHOOK_DELIVERY_ENQUEUE_WRITE, enqueueEmailWebhookEvent } from './webhooks.ts';
 
@@ -303,12 +314,14 @@ export async function appendConsentAndSyncSubscription(
 async function liveSuppressionForHash(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   hash: string,
-): Promise<{ scope: 'all' | 'marketing'; reason: string } | null> {
+): Promise<{ scope: 'all' | 'marketing' | 'followup'; reason: string } | null> {
   const rows = await ctx.trx
     .selectFrom('ludy_kernel.mail_suppression')
     .select(['scope', 'reason'])
     .where('org_id', '=', ctx.orgId)
     .where('to_hash', '=', hash)
+    // A follow-up email stop (scope `followup`, #12178) is no bar to opting in to marketing.
+    .where('scope', '<>', 'followup')
     .where('lifted_at', 'is', null)
     .execute();
   if (rows.length === 0) return null;
@@ -319,7 +332,7 @@ async function liveSuppressionForHash(
   return rows[0] ?? null;
 }
 
-function assertNotSuppressedForOptIn(sup: { scope: 'all' | 'marketing'; reason: string } | null): void {
+function assertNotSuppressedForOptIn(sup: { scope: 'all' | 'marketing' | 'followup'; reason: string } | null): void {
   if (!sup) return;
   if (sup.reason === 'erasure') {
     throw new DomainError(
@@ -586,13 +599,15 @@ async function hydrateContacts(
   const uniqueEmails = [...new Set(rows.filter((r) => r.kind === 'email' && r.value_norm).map((r) => r.value_norm!))];
   const hashByEmail = await mailAddressHashes(ctx, uniqueEmails);
   const hashes = [...new Set(hashByEmail.values())];
-  const supMap = new Map<string, { scope: 'all' | 'marketing'; reason: string }>();
+  const supMap = new Map<string, { scope: 'all' | 'marketing' | 'followup'; reason: string }>();
   if (hashes.length > 0) {
     const sups = await ctx.trx
       .selectFrom('ludy_kernel.mail_suppression')
       .select(['to_hash', 'scope', 'reason'])
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', 'in', hashes)
+      // A follow-up email stop (scope `followup`, #12178) does not mark a contact as suppressed for marketing (#12195).
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .execute();
     for (const s of sups) {
@@ -1279,6 +1294,7 @@ async function classifyImportRows(
       .select(['to_hash', 'scope', 'reason'])
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', 'in', uniqueHashes)
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .execute();
     for (const s of sups) suppressedHashes.add(s.to_hash);
@@ -1689,6 +1705,8 @@ export const emailImportCommit = defineCommand({
           .select(['to_hash'])
           .where('org_id', '=', ctx.orgId)
           .where('to_hash', 'in', chunkUniqueHashes)
+          // A follow-up email stop (scope `followup`, #12178) is no bar to a marketing import (#12195).
+          .where('scope', '<>', 'followup')
           .where('lifted_at', 'is', null)
           .execute();
         for (const s of liveSups) liveSuppressedHashes.add(s.to_hash);
@@ -1706,6 +1724,8 @@ export const emailImportCommit = defineCommand({
             ])
             .where('org_id', '=', ctx.orgId)
             .where('to_hash', 'in', chunkUniqueHashes)
+            // The blocks a follow-up email stop made (last_blocked_at) are not a global block for the attestation (#12195).
+            .where('scope', '<>', 'followup')
             .where((eb) =>
               eb.or([
                 eb('reason', 'in', ['unsubscribe_all', 'complaint', 'hard_bounce']),
@@ -2065,7 +2085,8 @@ export const emailOptInTokenIssue = defineCommand({
         !mailRow ||
         (mailRow.source !== 'email.import.commit' &&
           mailRow.source !== 'email.contact.invite' &&
-          mailRow.source !== 'email.api_v1.doi') ||
+          mailRow.source !== 'email.api_v1.doi' &&
+          mailRow.source !== 'email.landing_page.doi') ||
         mailRow.template_key !== 'email.signup_confirm' ||
         mailRow.to_hash !== emailHash ||
         normalizedMailTo !== normalizedCpEmail ||
@@ -2698,6 +2719,8 @@ export const emailContactInvite = defineCommand({
       .select(['scope', 'reason'])
       .where('org_id', '=', ctx.orgId)
       .where('to_hash', '=', toHash)
+      // A follow-up email stop (scope `followup`, #12178) is no bar to a marketing invitation (#12195).
+      .where('scope', '<>', 'followup')
       .where('lifted_at', 'is', null)
       .execute();
 
@@ -2794,6 +2817,211 @@ export const emailContactInvite = defineCommand({
   },
 });
 
+function isHumanSuppressionActor<T extends Pick<QueryContext, 'actor' | 'agent' | 'memberVy'>>(
+  ctx: T,
+): ctx is T & { actor: { type: 'user'; userId: string } } {
+  return ctx.actor.type === 'user' && !ctx.actor.mcp && !ctx.actor.extension && !ctx.agent && !ctx.memberVy;
+}
+
+// ---------------------------------------------------------------------------
+// 8. Org Suppression List Manager (#11818): paginated list, manual add, safe R2 removal
+// ---------------------------------------------------------------------------
+export const emailSuppressionList = defineQuery({
+  name: 'email.suppression.list',
+  input: zEmailSuppressionListInput,
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<EmailSuppressionListResult> => {
+    if (!isHumanSuppressionActor(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách chặn email');
+    }
+    const { limit, offset } = input;
+    let emailHashFilter: string | null = null;
+    if (input.email && input.email.trim().length > 0) {
+      const normalized = normalizeContactEmail(input.email);
+      if (!normalized) {
+        return { suppressions: [], total: 0, limit, offset };
+      }
+      emailHashFilter = await mailAddressHash(ctx, normalized);
+    }
+
+    let base = ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression as ms')
+      .where('ms.org_id', '=', ctx.orgId)
+      .where('ms.lifted_at', 'is', null);
+
+    if (input.scope) {
+      base = base.where('ms.scope', '=', input.scope);
+    }
+    if (input.reason) {
+      base = base.where('ms.reason', '=', input.reason);
+    }
+    if (emailHashFilter) {
+      base = base.where('ms.to_hash', '=', emailHashFilter);
+    }
+
+    const totalRow = await base
+      .select(sql<string>`pg_catalog.count(*)::text`.as('total'))
+      .executeTakeFirst();
+    const total = Number(totalRow?.total ?? '0');
+
+    const rows = await base
+      .leftJoin('ludy_kernel.mail_message as m', (j) =>
+        j.onRef('m.org_id', '=', 'ms.org_id').onRef('m.id', '=', 'ms.source_message_id'),
+      )
+      .select([
+        'ms.id',
+        'ms.to_hash',
+        'ms.scope',
+        'ms.reason',
+        'ms.created_at',
+        'ms.last_blocked_at',
+        'ms.last_unsubscribed_at',
+        'm.to_address',
+      ])
+      .orderBy('ms.created_at', 'desc')
+      .orderBy('ms.id', 'desc')
+      .limit(limit)
+      .offset(offset)
+      .execute();
+
+    const suppressions: EmailSuppressionItem[] = rows.map((row) => {
+      const reason = row.reason as EmailSuppressionReason;
+      const scope = row.scope as EmailSuppressionScope;
+      return {
+        id: row.id,
+        toHashPrefix: row.to_hash.slice(0, 12),
+        maskedEmail: reason === 'erasure' ? null : maskApiRecipientEmail(row.to_address ?? null),
+        scope,
+        reason,
+        createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at).toISOString(),
+        canLift:
+          canLiftEmailSuppressionReason(reason) &&
+          row.last_blocked_at === null &&
+          row.last_unsubscribed_at === null,
+      };
+    });
+
+    return { suppressions, total, limit, offset };
+  },
+});
+
+export const emailSuppressionAdd = defineCommand({
+  name: 'email.suppression.add',
+  input: zEmailSuppressionAddCall.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<EmailSuppressionAddResult> => {
+    if (!isHumanSuppressionActor(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới thêm địa chỉ vào danh sách chặn được');
+    }
+    const emailNorm = normalizeContactEmail(input.email);
+    if (!emailNorm || !z.email().max(320).safeParse(emailNorm).success) {
+      throw new DomainError('INVALID_EMAIL', 422, 'Địa chỉ email không hợp lệ');
+    }
+    const res = await ctx.run<{ added: boolean }>('kernel.mail.suppression.add', {
+      email: emailNorm,
+      scope: input.scope,
+    });
+    return { added: res.added, scope: input.scope };
+  },
+});
+
+export const emailSuppressionRemove = defineCommand({
+  name: 'email.suppression.remove',
+  input: zEmailSuppressionRemoveCall.omit({ idempotencyKey: true }),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  writes: [tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_suppression', ['lifted_at', 'lifted_by', 'lift_reason'])],
+  handler: async (ctx, input): Promise<EmailSuppressionRemoveResult> => {
+    if (!isHumanSuppressionActor(ctx)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới bỏ chặn địa chỉ email được');
+    }
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression')
+      .select(['id', 'scope', 'reason', 'lifted_at', 'last_blocked_at', 'last_unsubscribed_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || row.lifted_at !== null) {
+      throw new DomainError('SUPPRESSION_NOT_FOUND', 404, 'Không tìm thấy mục chặn gửi email đang hoạt động');
+    }
+    const reason = row.reason as EmailSuppressionReason;
+    if (reason === 'complaint') {
+      throw new DomainError(
+        'MAIL_COMPLAINT_LIFT',
+        409,
+        'Người nhận đã báo thư là spam; chỉ chính họ xác nhận đăng ký hai bước mới bỏ chặn được',
+      );
+    }
+    if (reason === 'hard_bounce') {
+      throw new DomainError(
+        'MAIL_HARD_BOUNCE_LIFT',
+        409,
+        'Địa chỉ bị trả lại vĩnh viễn (hard bounce) không thể bỏ chặn thủ công để bảo vệ uy tín gửi thư',
+      );
+    }
+    if (reason === 'erasure') {
+      throw new DomainError(
+        'MAIL_ERASURE_LIFT',
+        409,
+        'Địa chỉ này đã bị xóa theo yêu cầu bảo vệ dữ liệu cá nhân (PDPL) và không thể bỏ chặn',
+      );
+    }
+    // A live manual row can later absorb a spam complaint, hard bounce (last_blocked_at),
+    // or unsubscribe_all / chat opt-out (last_unsubscribed_at) via ON CONFLICT DO NOTHING.
+    if (row.last_blocked_at !== null) {
+      if (row.scope === 'marketing') {
+        throw new DomainError(
+          'MAIL_COMPLAINT_LIFT',
+          409,
+          'Người nhận đã báo thư là spam; chỉ chính họ xác nhận đăng ký hai bước mới bỏ chặn được',
+        );
+      }
+      throw new DomainError(
+        'MAIL_HARD_BOUNCE_LIFT',
+        409,
+        'Địa chỉ bị trả lại vĩnh viễn (hard bounce) không thể bỏ chặn thủ công để bảo vệ uy tín gửi thư',
+      );
+    }
+    if (row.last_unsubscribed_at !== null) {
+      throw new DomainError(
+        'SUPPRESSION_LIFT_FORBIDDEN',
+        409,
+        'Người nhận đã hủy đăng ký toàn bộ; không thể bỏ chặn thủ công',
+      );
+    }
+    if (!canLiftEmailSuppressionReason(reason)) {
+      throw new DomainError(
+        'SUPPRESSION_LIFT_FORBIDDEN',
+        409,
+        'Chỉ được bỏ chặn thủ công với địa chỉ do quản trị viên thêm vào danh sách chặn',
+      );
+    }
+    const liftReason = input.reason.trim();
+    await ctx.trx
+      .updateTable('ludy_kernel.mail_suppression')
+      .set({
+        lifted_at: ctx.now,
+        lifted_by: ctx.actor.userId,
+        lift_reason: liftReason,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .where('lifted_at', 'is', null)
+      .execute();
+    // Only pure 'manual' suppressions pass canLiftEmailSuppressionReason above.
+    ctx.audit({ suppressionId: row.id, scope: row.scope, suppressionReason: 'manual' });
+    return {
+      id: row.id,
+      lifted: true,
+      liftedAt: ctx.now.toISOString(),
+    };
+  },
+});
+
 export const consentCommands = [
   emailTopicCreate,
   emailTopicUpdate,
@@ -2808,6 +3036,15 @@ export const consentCommands = [
   emailImportCommit,
   emailOptInTokenIssue,
   emailSignupRecordConfirmMail,
+  emailSuppressionAdd,
+  emailSuppressionRemove,
 ];
 
-export const consentQueries = [emailTopicList, emailContactList, emailConsentHistory, emailSignupFormList, emailImportPreview];
+export const consentQueries = [
+  emailTopicList,
+  emailContactList,
+  emailConsentHistory,
+  emailSignupFormList,
+  emailImportPreview,
+  emailSuppressionList,
+];

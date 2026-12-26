@@ -29,6 +29,7 @@ import {
   DEPENDENT_TAX_CODE_PLACE,
   MANAGERS,
   lockEmployeeErasure,
+  requireValidTaxCodeForOrg,
   subjectOf,
   userOf,
 } from './employees.ts';
@@ -253,6 +254,7 @@ export const selfDependentSubmit = defineCommand({
     if (record.status !== 'active') {
       throw new DomainError('HR_EMPLOYEE_ENDED', 409, 'Nhân viên đã nghỉ việc, không thể đăng ký người phụ thuộc mới');
     }
+    await requireValidTaxCodeForOrg(ctx, input.taxCode);
 
     const subject = subjectOf(emp.id);
     const nationalIdSealed =

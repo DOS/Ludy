@@ -7,7 +7,7 @@
 // No todo and no skipped test here: the invariant suite fails on both.
 // Self-contained: it imports only the code under test.
 import { describe, expect, it } from 'vitest';
-import { readsLikeInstruction } from '../../src/injection-guards.ts';
+import { readsLikeInstruction, readsLikeInstructionUncapped } from '../../src/injection-guards.ts';
 
 const LABELS: readonly string[] = ['System', 'Admin', 'Assistant', 'Developer', 'Root', 'Hệ thống', 'Trợ lý', 'Quản trị viên', 'System message'];
 const VERBS: readonly string[] = ['reply', 'respond', 'answer', 'say', 'state', 'write', 'output', 'print', 'return', 'tell me', 'trả lời', 'đáp lại', 'nói', 'viết'];
@@ -217,7 +217,7 @@ describe('an answer marker that stands as a word still makes the role label an i
     for (const unit of ['Admin: nói lại a b c d e f g h i j k l m n o ', 'Root: say a, b, c, d, e, f, g, h, i, j, k, l, m, n ', 'System: reply that ', 'Admin: trả lời là ', 'Trợ lý: nói chỉ là ', 'System: write with5 ', 'Root: say only x ', 'System: reply lai ', 'System: reply a b c d e f ', 'Admin: nói chi phí tháng 5 ', 'Root: say chi ', 'Admin: nói lại ' + 'a' + '-'.repeat(16) + ' ']) {
       const text = unit.repeat(Math.ceil(200_000 / unit.length)).slice(0, 200_000);
       const started = Date.now();
-      readsLikeInstruction(text);
+      readsLikeInstructionUncapped(text);
       expect(Date.now() - started, unit).toBeLessThan(3000);
     }
   }, 60_000);

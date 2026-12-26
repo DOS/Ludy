@@ -117,24 +117,103 @@ export interface CustomerVoiceLine {
   date: string;
 }
 
-// The Vietnam calendar day (YYYY-MM-DD) of an instant.
+const CUSTOMER_VOICE_HITS_PER_MEETING_MAX = 20;
+const CUSTOMER_VOICE_HIT_COUNT_MAX = 100_000;
+const CUSTOMER_VOICE_HIT_TERM_MAX = 200;
+const CUSTOMER_VOICE_HITS_SCAN_MAX = 1_000;
+const CUSTOMER_VOICE_CITES_SCAN_MAX = 1_000;
+const VN_OFFSET_MS = 7 * 3_600_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+const ISO_INSTANT_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?))?$/u;
+
+function isValidGregorianDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  return day <= (month === 2 && leap ? 29 : (MONTH_DAYS[month - 1] as number));
+}
+
+const canonicalId = (value: unknown): string => (typeof value === 'string' ? value.trim().toLowerCase() : '');
+
+// The Vietnam calendar day (YYYY-MM-DD) of an instant, failing closed to '' on impossible Gregorian dates or Date overflow.
 const vnDay = (iso: string): string => {
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return '';
-  return new Date(at.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
+  if (typeof iso !== 'string') return '';
+  const m = ISO_INSTANT_RE.exec(iso);
+  if (m === null || m[1] === undefined || m[2] === undefined || m[3] === undefined) return '';
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (!isValidGregorianDate(year, month, day)) return '';
+  if (m[4] === undefined) return `${m[1]}-${m[2]}-${m[3]}`;
+
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = m[6] === undefined ? 0 : Number(m[6]);
+  if (hour > 23 || minute > 59 || second > 59) return '';
+  const ms = m[7] === undefined ? 0 : Number(m[7].slice(0, 3).padEnd(3, '0'));
+
+  let offsetMs = 0;
+  if (m[9] !== undefined) {
+    const offHour = Number(m[10]);
+    const offMin = m[11] === undefined ? 0 : Number(m[11]);
+    if (offHour > 23 || offMin > 59) return '';
+    offsetMs = (m[9] === '+' ? 1 : -1) * (offHour * 60 + offMin) * 60_000;
+  } else if (m[8] === undefined) {
+    return '';
+  }
+
+  const base = new Date(0);
+  base.setUTCFullYear(year, month - 1, day);
+  base.setUTCHours(hour, minute, second, ms);
+  const utcMs = base.getTime() - offsetMs;
+  if (!Number.isFinite(utcMs)) return '';
+  const shiftedMs = utcMs + VN_OFFSET_MS;
+  if (!Number.isFinite(shiftedMs) || Math.abs(shiftedMs) > MAX_DATE_MS) return '';
+  const shifted = new Date(shiftedMs);
+  const shiftedYear = shifted.getUTCFullYear();
+  if (!Number.isFinite(shifted.getTime()) || shiftedYear < 1 || shiftedYear > 9999) return '';
+  return `${String(shiftedYear).padStart(4, '0')}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`;
 };
 
 /** What else holds a fact back from the model, given by the caller (the kernel passes the bare-link check of the member-Vy checks: this package imports no agent code). */
 export type CustomerVoiceHold = FactHold;
 
+const safeMeetingsOf = (facts: CustomerVoiceFacts | null | undefined): CustomerVoiceMeeting[] => {
+  if (typeof facts !== 'object' || facts === null) return [];
+  const rawMeetings = facts.meetings;
+  if (!Array.isArray(rawMeetings)) return [];
+  const limit = Math.min(rawMeetings.length, CUSTOMER_VOICE_MEETINGS_MAX);
+  const out: CustomerVoiceMeeting[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    const meeting = rawMeetings[i];
+    if (typeof meeting !== 'object' || meeting === null) continue;
+    out.push(meeting);
+  }
+  return out;
+};
+
 // The facts of one meeting that may be given, in the order read (blank ones and ones with a contact detail, alone or across neighbours, left out).
 const eligibleFactsOf = (meeting: CustomerVoiceMeeting, hold: CustomerVoiceHold): string[] => {
-  const held = factsHeldBack(meeting.facts, hold);
-  return meeting.facts.flatMap((fact, index) => (held[index] === true ? [] : [customerVoiceFlat(fact)])).filter((text) => text !== '');
+  const rawFacts = meeting.facts;
+  if (!Array.isArray(rawFacts) || rawFacts.length === 0) return [];
+  const boundedFacts = rawFacts.slice(0, CUSTOMER_VOICE_FACTS_PER_MEETING_MAX);
+  const held = factsHeldBack(boundedFacts, hold);
+  const out: string[] = [];
+  for (let index = 0; index < boundedFacts.length; index += 1) {
+    if (held[index] === true) continue;
+    const rawFact = boundedFacts[index];
+    if (typeof rawFact !== 'string') continue;
+    const text = customerVoiceFlat(rawFact);
+    if (text !== '') out.push(text);
+  }
+  return out;
 };
 
 /** How many facts pass `customerVoiceEligible` in all, before the cap: more than CUSTOMER_VOICE_FACTS_MAX means the numbered lines left some out. */
-export const customerVoiceEligibleCount = (facts: CustomerVoiceFacts, hold: CustomerVoiceHold = {}): number => facts.meetings.reduce((sum, meeting) => sum + eligibleFactsOf(meeting, hold).length, 0);
+export const customerVoiceEligibleCount = (facts: CustomerVoiceFacts, hold: CustomerVoiceHold = {}): number =>
+  safeMeetingsOf(facts).reduce((sum, meeting) => sum + eligibleFactsOf(meeting, hold).length, 0);
 
 /**
  * The facts Vy is given, numbered from 1: those that pass `customerVoiceEligible`, at most CUSTOMER_VOICE_FACTS_MAX, taken in rounds over the meetings (the first fact of each meeting, newest meeting first, then the
@@ -142,9 +221,9 @@ export const customerVoiceEligibleCount = (facts: CustomerVoiceFacts, hold: Cust
  * fact (and a meeting) the caller reads. Pure.
  */
 export function customerVoiceLines(facts: CustomerVoiceFacts, hold: CustomerVoiceHold = {}): CustomerVoiceLine[] {
-  const perMeeting = facts.meetings.map((meeting, index) => ({
+  const perMeeting = safeMeetingsOf(facts).map((meeting, index) => ({
     where: { meeting: index + 1, date: vnDay(meeting.startedAt) },
-    meetingId: meeting.meetingId,
+    meetingId: typeof meeting.meetingId === 'string' ? meeting.meetingId : '',
     texts: eligibleFactsOf(meeting, hold),
   }));
   const lines: Omit<CustomerVoiceLine, 'n'>[] = [];
@@ -162,18 +241,43 @@ export function customerVoiceLines(facts: CustomerVoiceFacts, hold: CustomerVoic
  * length of this list. Citations that name no line are left out. Pure.
  */
 export function customerVoiceThemeOf(text: string, cites: readonly number[], lines: readonly CustomerVoiceLine[], facts: CustomerVoiceFacts): CustomerVoiceTheme | null {
-  const byId = new Map(facts.meetings.map((meeting) => [meeting.meetingId, meeting] as const));
+  if (typeof text !== 'string' || text.length > CUSTOMER_VOICE_THEME_CHARS_MAX) return null;
+  const cleanText = factFlat(text, CUSTOMER_VOICE_THEME_CHARS_MAX);
+  if (cleanText === '') return null;
+  if (!Array.isArray(cites) || !Array.isArray(lines)) return null;
+
+  const byId = new Map<string, CustomerVoiceMeetingRef>();
+  for (const meeting of safeMeetingsOf(facts)) {
+    const rawId = meeting.meetingId;
+    if (typeof rawId !== 'string') continue;
+    const trimmedId = rawId.trim();
+    const key = trimmedId.toLowerCase();
+    if (key === '' || byId.has(key)) continue;
+    byId.set(key, {
+      meetingId: trimmedId,
+      title: typeof meeting.title === 'string' ? meeting.title : '',
+      heldAt: typeof meeting.startedAt === 'string' ? meeting.startedAt : '',
+    });
+  }
+  if (byId.size === 0) return null;
+
   const seen = new Set<string>();
   const meetings: CustomerVoiceMeetingRef[] = [];
-  for (const n of cites) {
+  const citeScanLimit = Math.min(cites.length, CUSTOMER_VOICE_CITES_SCAN_MAX);
+  for (let i = 0; i < citeScanLimit && meetings.length < CUSTOMER_VOICE_CITES_MAX; i += 1) {
+    const n = cites[i];
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > lines.length) continue;
     const line = lines[n - 1];
-    const meeting = line === undefined ? undefined : byId.get(line.meetingId);
-    if (line === undefined || meeting === undefined || seen.has(line.meetingId)) continue;
-    seen.add(line.meetingId);
-    meetings.push({ meetingId: meeting.meetingId, title: meeting.title, heldAt: meeting.startedAt });
+    if (typeof line !== 'object' || line === null) continue;
+    const key = canonicalId(line.meetingId);
+    if (key === '' || seen.has(key)) continue;
+    const ref = byId.get(key);
+    if (ref === undefined) continue;
+    seen.add(key);
+    meetings.push(ref);
   }
   if (meetings.length === 0) return null;
-  return { text, meetings: meetings.slice(0, CUSTOMER_VOICE_CITES_MAX), count: Math.min(meetings.length, CUSTOMER_VOICE_CITES_MAX) };
+  return { text: cleanText, meetings, count: meetings.length };
 }
 
 /**
@@ -181,15 +285,31 @@ export function customerVoiceThemeOf(text: string, cites: readonly number[], lin
  * left out. Pure; nothing is changed.
  */
 export function customerVoiceTerms(facts: CustomerVoiceFacts): CustomerVoiceTermsRow[] {
-  return facts.meetings
-    .filter((meeting) => meeting.hits.length > 0)
-    .map((meeting) => ({
-      meetingId: meeting.meetingId,
-      title: meeting.title,
-      heldAt: meeting.startedAt,
-      hits: meeting.hits
-        .map((hit, index) => ({ hit, index }))
-        .sort((a, b) => b.hit.count - a.hit.count || a.index - b.index)
-        .map((entry) => entry.hit),
-    }));
+  const rows: CustomerVoiceTermsRow[] = [];
+  for (const meeting of safeMeetingsOf(facts)) {
+    const rawHits = meeting.hits;
+    if (!Array.isArray(rawHits) || rawHits.length === 0) continue;
+    const hitScanLimit = Math.min(rawHits.length, CUSTOMER_VOICE_HITS_SCAN_MAX);
+    const validHits: Array<{ hit: CustomerVoiceHit; index: number }> = [];
+    for (let index = 0; index < hitScanLimit; index += 1) {
+      const raw = rawHits[index];
+      if (typeof raw !== 'object' || raw === null) continue;
+      const term = raw.term;
+      if (typeof term !== 'string' || term.length > CUSTOMER_VOICE_HIT_TERM_MAX || factFlat(term, CUSTOMER_VOICE_HIT_TERM_MAX) === '') continue;
+      const rawCount = raw.count;
+      if (typeof rawCount !== 'number' || !Number.isFinite(rawCount)) continue;
+      const count = Math.floor(rawCount);
+      if (count <= 0) continue;
+      validHits.push({ hit: { term, count: Math.min(count, CUSTOMER_VOICE_HIT_COUNT_MAX) }, index });
+    }
+    if (validHits.length === 0) continue;
+    validHits.sort((a, b) => b.hit.count - a.hit.count || a.index - b.index);
+    rows.push({
+      meetingId: typeof meeting.meetingId === 'string' ? meeting.meetingId : '',
+      title: typeof meeting.title === 'string' ? meeting.title : '',
+      heldAt: typeof meeting.startedAt === 'string' ? meeting.startedAt : '',
+      hits: validHits.slice(0, CUSTOMER_VOICE_HITS_PER_MEETING_MAX).map((entry) => entry.hit),
+    });
+  }
+  return rows;
 }

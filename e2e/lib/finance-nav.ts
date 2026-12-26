@@ -36,20 +36,33 @@ const SIDEBAR_TAB_TESTID: Record<string, string> = {
 
 
 // A menu item of the first group, by the name the menu gives it.
+// On the 3-column Customer Inbox (>= 1280px, #12162), the CRM secondary sidebar is replaced by `inbox-facets`,
+// which holds the compact CRM quick links (Liên hệ, Deals, Lịch hẹn).
 export async function openMenu(page: Page, name: string): Promise<void> {
-  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name, exact: true }).click();
+  const navLink = page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name, exact: true });
+  const facetLink = page.getByTestId('inbox-facets').getByRole('link', { name, exact: true });
+  const target = navLink.or(facetLink).first();
+  await expect(target).toBeVisible();
+  await target.click();
 }
 
 // A menu item of the "Thêm" group: unfolds the group when it is folded (it is open on one of its own screens), then opens the item.
 // If the current app has no "Thêm" fold (e.g. Engage grouped sections), opens the link directly.
 export async function openMoreItem(page: Page, name: string): Promise<void> {
   const nav = page.getByRole('navigation', { name: 'Menu chính' });
+  const navLink = nav.getByRole('link', { name, exact: true });
   const toggle = nav.getByRole('button', { name: 'Thêm', exact: true });
-  if ((await toggle.count()) > 0) {
+  const facetLink = page.getByTestId('inbox-facets').getByRole('link', { name, exact: true });
+  await expect(navLink.or(toggle).or(facetLink).first()).toBeVisible();
+  if ((await facetLink.count()) > 0 && (await facetLink.isVisible())) {
+    await facetLink.click();
+    return;
+  }
+  if ((await toggle.count()) > 0 && (await toggle.isVisible())) {
     if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   }
-  await nav.getByRole('link', { name, exact: true }).click();
+  await navLink.click();
 }
 
 // A 2-level submenu item inside the left sidebar (formerly horizontal <ScreenTabs>, #7972).

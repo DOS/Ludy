@@ -119,12 +119,13 @@ function aiModeBadgeVariant(mode: HrSelfHubAiMode): 'proposal' | 'warning' | 'se
 
 export function formatSignedDelta(
   value: string,
-  formatMoney: (v: string, currency: string) => string,
+  formatMoney: (v: string, currency?: string) => string,
+  currency?: string,
 ): string {
   const d = money(value);
-  if (d.isZero()) return formatMoney('0', 'VND');
+  if (d.isZero()) return formatMoney('0', currency);
   const absStr = toMoney(d.abs());
-  return `${d.greaterThan(0) ? '+' : '-'}${formatMoney(absStr, 'VND')}`;
+  return `${d.greaterThan(0) ? '+' : '-'}${formatMoney(absStr, currency)}`;
 }
 
 const PCT_FORMATS = new Map<Locale, Intl.NumberFormat>();
@@ -617,13 +618,13 @@ export function HrSelfServiceHubPanel({
                   <div className="min-w-0 p-3">
                     <div className="text-xs text-muted-foreground">{t('variance.netLabel')}</div>
                     <div className={`mt-0.5 text-base font-semibold text-foreground ${NUM}`}>
-                      {f.money(pv.current.net, 'VND')}
+                      {f.money(pv.current.net)}
                     </div>
                   </div>
                   <div className="min-w-0 p-3">
                     <div className="text-xs text-muted-foreground">{t('variance.grossLabel')}</div>
                     <div className={`mt-0.5 text-base font-semibold text-foreground ${NUM}`}>
-                      {f.money(pv.current.gross, 'VND')}
+                      {f.money(pv.current.gross)}
                     </div>
                   </div>
                 </div>
@@ -652,7 +653,7 @@ export function HrSelfServiceHubPanel({
                   <div className="min-w-0 p-3">
                     <div className="text-xs text-muted-foreground">{t('variance.netLabel')}</div>
                     <div className={`mt-0.5 text-base font-semibold text-foreground ${NUM}`}>
-                      {f.money(pv.current.net, 'VND')}
+                      {f.money(pv.current.net)}
                     </div>
                     <div
                       className={`mt-1 text-xs font-medium ${NUM} ${deltaToneClass(pv.deltas.net)}`}
@@ -661,14 +662,14 @@ export function HrSelfServiceHubPanel({
                       {formatSignedDelta(pv.deltas.net, f.money)}
                     </div>
                     <div className={`text-xs text-muted-foreground ${NUM}`}>
-                      {t('variance.previousPrefix', { amount: f.money(pv.previous.net, 'VND') })}
+                      {t('variance.previousPrefix', { amount: f.money(pv.previous.net) })}
                     </div>
                   </div>
 
                   <div className="min-w-0 p-3">
                     <div className="text-xs text-muted-foreground">{t('variance.grossLabel')}</div>
                     <div className={`mt-0.5 text-base font-semibold text-foreground ${NUM}`}>
-                      {f.money(pv.current.gross, 'VND')}
+                      {f.money(pv.current.gross)}
                     </div>
                     <div
                       className={`mt-1 text-xs font-medium ${NUM} ${deltaToneClass(pv.deltas.gross)}`}
@@ -677,7 +678,7 @@ export function HrSelfServiceHubPanel({
                       {formatSignedDelta(pv.deltas.gross, f.money)}
                     </div>
                     <div className={`text-xs text-muted-foreground ${NUM}`}>
-                      {t('variance.previousPrefix', { amount: f.money(pv.previous.gross, 'VND') })}
+                      {t('variance.previousPrefix', { amount: f.money(pv.previous.gross) })}
                     </div>
                   </div>
                 </div>
@@ -763,10 +764,10 @@ export function HrSelfServiceHubPanel({
                                 {t(`variance.components.${row.key}`)}
                               </TableCell>
                               <TableCell data-label={pv.previous!.month} className={NUM}>
-                                {f.money(prevAmt, 'VND')}
+                                {f.money(prevAmt)}
                               </TableCell>
                               <TableCell data-label={pv.current!.month} className={NUM}>
-                                {f.money(currAmt, 'VND')}
+                                {f.money(currAmt)}
                               </TableCell>
                               <TableCell
                                 data-label={t('variance.cols.delta')}
@@ -951,31 +952,31 @@ export function HrSelfServiceHubPanel({
                 <div>
                   <dt className="text-xs text-muted-foreground">{t('pit.grossYtd')}</dt>
                   <dd className={`font-medium text-foreground ${NUM}`}>
-                    {f.money(pit.grossYtd, 'VND')}
+                    {f.money(pit.grossYtd)}
                   </dd>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">{t('pit.insuranceYtd')}</dt>
                   <dd className={`font-medium text-foreground ${NUM}`}>
-                    {f.money(pit.employeeInsuranceYtd, 'VND')}
+                    {f.money(pit.employeeInsuranceYtd)}
                   </dd>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">{t('pit.taxableYtd')}</dt>
                   <dd className={`font-medium text-foreground ${NUM}`}>
-                    {f.money(pit.taxableIncomeYtd, 'VND')}
+                    {f.money(pit.taxableIncomeYtd)}
                   </dd>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">{t('pit.pitWithheldYtd')}</dt>
                   <dd className={`font-medium text-foreground ${NUM}`}>
-                    {f.money(pit.pitWithheldYtd, 'VND')}
+                    {f.money(pit.pitWithheldYtd)}
                   </dd>
                 </div>
                 <div className="border-t border-border/60 pt-2 sm:col-span-2">
                   <dt className="text-xs text-muted-foreground">{t('pit.netYtd')}</dt>
                   <dd className={`font-semibold text-foreground ${NUM}`}>
-                    {f.money(pit.netYtd, 'VND')}
+                    {f.money(pit.netYtd)}
                   </dd>
                 </div>
               </dl>

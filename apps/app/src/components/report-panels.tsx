@@ -18,6 +18,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { adsRange, hasFigures } from '../lib/ads.ts';
 import { client, errorMessage, orpc } from '../lib/api.ts';
+import { activePipelinesOf, defaultPipelineOf, normalizePipelines } from '../lib/pipelines.ts';
 import { pipelineTotals } from '../lib/reports.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { CoworkerTelemetrySection } from './coworker-telemetry-section.tsx';
@@ -93,34 +94,38 @@ function SalesAnalyticsSection({
   analytics,
   period,
   onPeriodChange,
+  pipelineId,
 }: {
   analytics: DealAnalytics;
   period: (typeof SALES_PERIODS)[number];
   onPeriodChange: (next: (typeof SALES_PERIODS)[number]) => void;
+  pipelineId?: string | undefined;
 }) {
   const t = useTranslations('reports.sales');
   const f = useFormat();
   const days = Number(period) as 30 | 90 | 365;
-  const [insightsByDays, setInsightsByDays] = useState<Partial<Record<30 | 90 | 365, PipelineInsightsResult>>>({});
-  const [errorByDays, setErrorByDays] = useState<Partial<Record<30 | 90 | 365, unknown>>>({});
+  const insightsKey = `${pipelineId ?? 'default'}:${days}`;
+  const [insightsByKey, setInsightsByKey] = useState<Partial<Record<string, PipelineInsightsResult>>>({});
+  const [errorByKey, setErrorByKey] = useState<Partial<Record<string, unknown>>>({});
   const askInsights = useMutation({
-    mutationFn: (reqDays: 30 | 90 | 365) => client.crm.deals.insights({ days: reqDays }),
-    onMutate: (reqDays) => {
-      setErrorByDays((prev) => {
+    mutationFn: (req: { key: string; days: 30 | 90 | 365; pipelineId?: string | undefined }) =>
+      client.crm.deals.insights({ days: req.days, ...(req.pipelineId ? { pipelineId: req.pipelineId } : {}) }),
+    onMutate: (req) => {
+      setErrorByKey((prev) => {
         const next = { ...prev };
-        delete next[reqDays];
+        delete next[req.key];
         return next;
       });
     },
-    onSuccess: (res, reqDays) => {
-      setInsightsByDays((prev) => ({ ...prev, [reqDays]: res }));
+    onSuccess: (res, req) => {
+      setInsightsByKey((prev) => ({ ...prev, [req.key]: res }));
     },
-    onError: (err, reqDays) => {
-      setErrorByDays((prev) => ({ ...prev, [reqDays]: err }));
+    onError: (err, req) => {
+      setErrorByKey((prev) => ({ ...prev, [req.key]: err }));
     },
   });
-  const insightsResult = insightsByDays[days] ?? null;
-  const insightsError = errorByDays[days];
+  const insightsResult = insightsByKey[insightsKey] ?? null;
+  const insightsError = errorByKey[insightsKey];
   const pct = (value: number | null) => (value === null ? t('dash') : t('pct', { value: f.number(value) }));
   const maxReached = Math.max(1, ...analytics.funnel.map((r) => r.reachedCount));
 
@@ -256,7 +261,7 @@ function SalesAnalyticsSection({
                 className="min-h-11 md:min-h-8"
                 loading={askInsights.isPending}
                 disabled={askInsights.isPending}
-                onClick={() => askInsights.mutate(days)}
+                onClick={() => askInsights.mutate({ key: insightsKey, days, pipelineId })}
                 data-testid="sales-insights-ask"
               >
                 {t('insights.button')}
@@ -292,15 +297,50 @@ function SalesAnalyticsSection({
 // paired with the configurable 30/90/365d conversion funnel & lost-reason breakdown.
 export function SalesPanel({ slug }: { slug: string }) {
   const t = useTranslations('reports.sales');
+  const tDeals = useTranslations('deals');
   const f = useFormat();
   const [period, setPeriod] = useState<(typeof SALES_PERIODS)[number]>('90');
   const days = Number(period) as 30 | 90 | 365;
-  const board = useQuery(orpc.crm.deals.board.queryOptions({ input: {} }));
-  const analytics = useQuery(orpc.crm.deals.analytics.queryOptions({ input: { days } }));
+  const pipelinesQuery = useQuery(orpc.crm.pipeline.list.queryOptions({ input: {} }));
+  const activePipelines = activePipelinesOf(normalizePipelines(pipelinesQuery.data));
+  const hasMultiplePipelines = activePipelines.length >= 2;
+  const defaultPipeline = defaultPipelineOf(activePipelines);
+  const [pickedPipelineId, setPickedPipelineId] = useState<string | null>(null);
+  // Always scope both board and analytics to the selected or sole active (default) pipeline so closed deals
+  // in archived pipelines do not skew analytics against headline board totals (#12026).
+  const scopedPipelineId = hasMultiplePipelines
+    ? (pickedPipelineId && activePipelines.some((p) => p.id === pickedPipelineId) ? pickedPipelineId : (defaultPipeline?.id ?? undefined))
+    : (defaultPipeline?.id ?? undefined);
+  const pipelineScopeReady = !pipelinesQuery.isPending;
+  const board = useQuery({
+    ...orpc.crm.deals.board.queryOptions({ input: scopedPipelineId ? { pipelineId: scopedPipelineId } : {} }),
+    enabled: pipelineScopeReady,
+  });
+  const analytics = useQuery({
+    ...orpc.crm.deals.analytics.queryOptions({ input: scopedPipelineId ? { days, pipelineId: scopedPipelineId } : { days } }),
+    enabled: pipelineScopeReady,
+  });
   const link = (
-    <Link to="/$slug/deals" params={{ slug }} className={linkClass}>
-      {t('open')}
-    </Link>
+    <div className="flex flex-wrap items-center gap-2">
+      {hasMultiplePipelines && (
+        <NativeSelect
+          size="sm"
+          aria-label={tDeals('pipeline.switcherLabel')}
+          data-testid="reports-sales-pipeline-select"
+          value={scopedPipelineId ?? ''}
+          onChange={(e) => setPickedPipelineId(e.target.value || null)}
+        >
+          {activePipelines.map((pl) => (
+            <option key={pl.id} value={pl.id}>
+              {pl.name}
+            </option>
+          ))}
+        </NativeSelect>
+      )}
+      <Link to="/$slug/deals" params={{ slug }} className={linkClass}>
+        {t('open')}
+      </Link>
+    </div>
   );
   const columns = board.data?.columns ?? [];
   const totals = pipelineTotals(columns);
@@ -362,7 +402,7 @@ export function SalesPanel({ slug }: { slug: string }) {
           {analytics.error ? (
             <ErrorText>{errorMessage(analytics.error)}</ErrorText>
           ) : analytics.data ? (
-            <SalesAnalyticsSection analytics={analytics.data} period={period} onPeriodChange={setPeriod} />
+            <SalesAnalyticsSection analytics={analytics.data} period={period} onPeriodChange={setPeriod} pipelineId={scopedPipelineId} />
           ) : null}
         </div>
       )}

@@ -16,6 +16,7 @@ import {
   hasDisallowedCurrency,
   normalizeAgentCurrency,
   normalizeAgentDecimalToken,
+  normalizeCanonicalAgentDecimal,
 } from './currency.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import { metered } from './meter.ts';
@@ -132,12 +133,8 @@ function formatAmountForCurrency(raw: string, currency: string, language: 'vi' |
   return `${formatNonVndAgentAmount(raw, currency, language)} ${currency}`;
 }
 
-function normalizeDecimalToken(raw: string): string {
-  return normalizeAgentDecimalToken(raw);
-}
-
 function isZeroAmount(raw: string): boolean {
-  return normalizeDecimalToken(raw) === '0';
+  return normalizeCanonicalAgentDecimal(raw) === '0';
 }
 
 function joinNatural(items: readonly string[], conjunction: string): string {
@@ -153,7 +150,7 @@ function parseGapDirection(
   const trimmed = gapDays.trim();
   const isNeg = trimmed.startsWith('-');
   const absRaw = trimmed.replace(/^[+-]/, '');
-  const norm = normalizeDecimalToken(absRaw);
+  const norm = normalizeCanonicalAgentDecimal(absRaw);
   if (norm === '0') return { direction: 'balanced', absDays: '0.0' };
   return {
     direction: isNeg ? 'supplier_funded' : 'funding_gap',
@@ -163,7 +160,7 @@ function parseGapDirection(
 
 function collectGroundedVndAmounts(facts: WorkingCapitalCommentaryFacts): Set<string> {
   const currency = normalizeAgentCurrency(facts.currency);
-  const norm = currency === 'VND' ? normalizeWholeDigits : normalizeDecimalToken;
+  const norm = currency === 'VND' ? normalizeWholeDigits : normalizeCanonicalAgentDecimal;
   return new Set<string>([
     norm(facts.arTotalOpenVnd),
     norm(facts.arNotDueVnd),
@@ -185,14 +182,14 @@ function collectGroundedVndAmounts(facts: WorkingCapitalCommentaryFacts): Set<st
 
 function collectGroundedPercentages(facts: WorkingCapitalCommentaryFacts): Set<string> {
   return new Set<string>([
-    normalizeDecimalToken(facts.arOverdueSharePct),
-    normalizeDecimalToken(facts.apOverdueSharePct),
-    normalizeDecimalToken(facts.customerArTop1SharePct),
-    normalizeDecimalToken(facts.customerArTop3SharePct),
-    normalizeDecimalToken(facts.customerRevenueTop1SharePct),
-    normalizeDecimalToken(facts.customerRevenueTop3SharePct),
-    normalizeDecimalToken(facts.supplierApTop1SharePct),
-    normalizeDecimalToken(facts.supplierApTop3SharePct),
+    normalizeCanonicalAgentDecimal(facts.arOverdueSharePct),
+    normalizeCanonicalAgentDecimal(facts.apOverdueSharePct),
+    normalizeCanonicalAgentDecimal(facts.customerArTop1SharePct),
+    normalizeCanonicalAgentDecimal(facts.customerArTop3SharePct),
+    normalizeCanonicalAgentDecimal(facts.customerRevenueTop1SharePct),
+    normalizeCanonicalAgentDecimal(facts.customerRevenueTop3SharePct),
+    normalizeCanonicalAgentDecimal(facts.supplierApTop1SharePct),
+    normalizeCanonicalAgentDecimal(facts.supplierApTop3SharePct),
   ]);
 }
 
@@ -202,7 +199,7 @@ function collectGroundedNumbers(facts: WorkingCapitalCommentaryFacts): Set<strin
     if (value === null || value === undefined) return;
     const str = String(value).trim();
     if (!str) return;
-    grounded.add(normalizeDecimalToken(str));
+    grounded.add(normalizeCanonicalAgentDecimal(str));
   };
 
   for (const vnd of collectGroundedVndAmounts(facts)) grounded.add(vnd);
@@ -223,20 +220,20 @@ function collectGroundedNumbers(facts: WorkingCapitalCommentaryFacts): Set<strin
 }
 
 function collectGroundedDays(facts: WorkingCapitalCommentaryFacts): Set<string> {
-  const days = new Set<string>([normalizeDecimalToken(String(facts.periodDays))]);
-  if (facts.dsoDays !== null) days.add(normalizeDecimalToken(facts.dsoDays));
-  if (facts.dpoDays !== null) days.add(normalizeDecimalToken(facts.dpoDays));
+  const days = new Set<string>([normalizeCanonicalAgentDecimal(String(facts.periodDays))]);
+  if (facts.dsoDays !== null) days.add(normalizeCanonicalAgentDecimal(facts.dsoDays));
+  if (facts.dpoDays !== null) days.add(normalizeCanonicalAgentDecimal(facts.dpoDays));
   if (facts.netWorkingCapitalGapDays !== null) {
-    days.add(normalizeDecimalToken(facts.netWorkingCapitalGapDays));
+    days.add(normalizeCanonicalAgentDecimal(facts.netWorkingCapitalGapDays));
   }
   return days;
 }
 
 function collectGroundedPartyCounts(facts: WorkingCapitalCommentaryFacts): Set<string> {
   return new Set<string>([
-    normalizeDecimalToken(String(facts.watchlistCount)),
-    normalizeDecimalToken(String(facts.watchlistCriticalCount)),
-    normalizeDecimalToken(String(facts.watchlistMarginPressureCount)),
+    normalizeCanonicalAgentDecimal(String(facts.watchlistCount)),
+    normalizeCanonicalAgentDecimal(String(facts.watchlistCriticalCount)),
+    normalizeCanonicalAgentDecimal(String(facts.watchlistMarginPressureCount)),
   ]);
 }
 
@@ -244,10 +241,11 @@ function checkCurrencyAmount(
   text: string,
   groundedAmounts: Set<string>,
   currency: string,
+  language: 'vi' | 'en',
 ): 'NEGATIVE' | 'UNGROUNDED_NUMBER' | null {
   for (const { isNeg, raw } of extractActiveCurrencyAmounts(text, currency)) {
     if (isNeg) return 'NEGATIVE';
-    const normalized = normalizeDecimalToken(raw);
+    const normalized = normalizeAgentDecimalToken(raw, { currency, language });
     if (!groundedAmounts.has(normalized)) return 'UNGROUNDED_NUMBER';
   }
   return null;
@@ -257,17 +255,22 @@ function hasUngroundedUnit(text: string, re: RegExp, allowed: Set<string>): bool
   for (const match of text.matchAll(re)) {
     const raw = match[1];
     if (!raw) continue;
-    const normalized = normalizeDecimalToken(raw);
+    const normalized = normalizeAgentDecimalToken(raw);
     if (!allowed.has(normalized)) return true;
   }
   return false;
 }
 
-function hasUngroundedNumber(text: string, grounded: Set<string>): boolean {
+function hasUngroundedNumber(
+  text: string,
+  grounded: Set<string>,
+  currency: string,
+  language: 'vi' | 'en',
+): boolean {
   const matches = text.match(ALL_NUMBERS_RE);
   if (!matches) return false;
   for (const raw of matches) {
-    const normalized = normalizeDecimalToken(raw);
+    const normalized = normalizeAgentDecimalToken(raw, { currency, language });
     if (grounded.has(normalized)) continue;
     return true;
   }
@@ -505,7 +508,7 @@ export function checkWorkingCapitalCommentaryOutput(
   if (PROMISE_WORDS.some((re) => re.test(normalized))) return { kind: 'none', code: 'PROMISE' };
 
   const groundedVnd = collectGroundedVndAmounts(facts);
-  const currencyIssue = checkCurrencyAmount(normalized, groundedVnd, currency);
+  const currencyIssue = checkCurrencyAmount(normalized, groundedVnd, currency, facts.language);
   if (currencyIssue !== null) {
     return { kind: 'none', code: currencyIssue };
   }
@@ -522,7 +525,7 @@ export function checkWorkingCapitalCommentaryOutput(
     return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
   }
   const grounded = collectGroundedNumbers(facts);
-  if (hasUngroundedNumber(normalized, grounded)) {
+  if (hasUngroundedNumber(normalized, grounded, currency, facts.language)) {
     return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
   }
 

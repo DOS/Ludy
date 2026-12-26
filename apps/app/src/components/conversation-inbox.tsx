@@ -4,16 +4,17 @@
 // hide a comment, note). Social passes the comment kind (the comment inbox, and the threads under one post); Service will
 // pass the direct kind. What a viewer may read is the database's decision, not this screen's: a thread the reader may not
 // read is simply not in the list. A reply carries the last message its sender saw, so a newer one asks them to read it first.
-import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
-import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@ludy/ui/components/dropdown-menu';
 import { NativeSelect } from '@ludy/ui/components/native-select';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -39,10 +40,12 @@ import { ReplyHandlingTimer } from '../lib/reply-timing.ts';
 import { handleInlineEscape, isFocusLost, useInlineDisclosureFocus, usePendingStatusTabFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { toast } from '../lib/toast.ts';
-import { ConversationAvatar } from './conversation-avatar.tsx';
+import { ConversationAvatar, customerInitials } from './conversation-avatar.tsx';
+import { addMentionedUserId, filterMentionMembers, findActiveMentionQuery, insertMentionToken, type MentionRange } from '../lib/conversation-note-mentions.ts';
 import { MessageAttachment } from './conversation-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
 import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
+import { ConversationPortalSuggest } from './conversation-portal-suggest.tsx';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
 import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
@@ -87,7 +90,14 @@ export function isConversationAccessDenied(error: unknown): boolean {
 // The explanation is a visible line (`explain`), not a hover title that touch and keyboard readers never get.
 export function UnverifiedMark({ explain = false, kind = 'email', provider }: { explain?: boolean; kind?: ConversationKind; provider?: string }) {
   const t = useTranslations('conversations');
-  const hintKey = kind === 'email' ? 'unverifiedHint' : provider === 'bio_inquiry' ? 'unverifiedBioHint' : 'unverifiedOtherHint';
+  const hintKey =
+    kind === 'email'
+      ? 'unverifiedHint'
+      : provider === 'bio_inquiry'
+        ? 'unverifiedBioHint'
+        : provider === 'web_chat'
+          ? 'unverifiedWebChatHint'
+          : 'unverifiedOtherHint';
   return (
     <>
       <span className="shrink-0 rounded border border-border px-1 text-xs leading-4 text-muted-foreground" data-testid="unverified-sender">
@@ -1598,6 +1608,117 @@ export function conversationDetailQueryOptions(conversationId: string, streamLiv
   };
 }
 
+const CONVERSATION_AVATAR_CACHE_SOFT_MAX = 500;
+const CONVERSATION_AVATAR_CACHE_HARD_MAX = 2_000;
+const conversationAvatarCache = new Map<string, string>();
+
+function conversationAvatarCacheKey(orgKey: string, c: ConversationSummary): string | null {
+  const id = c.contact.identityId;
+  const ver = c.contact.avatarVersion;
+  if (!id || !ver) return null;
+  // Scope by active org (or connectionId fallback, which is unique per org) + version so org switches and avatar updates never collide.
+  return `${orgKey || c.channel.connectionId}:${id}:${ver}`;
+}
+
+function cacheConversationAvatar(key: string, dataUrl: string, activeKeys: ReadonlySet<string>): void {
+  if (conversationAvatarCache.has(key)) {
+    conversationAvatarCache.delete(key);
+    conversationAvatarCache.set(key, dataUrl);
+    return;
+  }
+  const targetMax = Math.min(CONVERSATION_AVATAR_CACHE_HARD_MAX, Math.max(CONVERSATION_AVATAR_CACHE_SOFT_MAX, activeKeys.size));
+  if (conversationAvatarCache.size >= targetMax) {
+    // Evict only inactive entries first so loaded rows never thrash or flicker back to initials.
+    for (const candidate of conversationAvatarCache.keys()) {
+      if (!activeKeys.has(candidate)) {
+        conversationAvatarCache.delete(candidate);
+        if (conversationAvatarCache.size < targetMax) break;
+      }
+    }
+  }
+  if (conversationAvatarCache.size >= CONVERSATION_AVATAR_CACHE_HARD_MAX) return;
+  conversationAvatarCache.set(key, dataUrl);
+}
+
+// Hydrates Inbox list avatars once per `(org, identityId, avatarVersion)` via `conversations.avatars`,
+// keeping `conversations.list` payloads tiny across 6s polls (#11991).
+function useConversationListAvatars(items: readonly ConversationSummary[], enabled: boolean): ConversationSummary[] {
+  const orgKey = activeOrg() ?? '';
+  const [cacheVersion, setCacheVersion] = useState(0);
+  const { missingIds, missingKeyById, activeKeys, batchKey } = useMemo(() => {
+    void cacheVersion;
+    const active = new Set<string>();
+    const keyById = new Map<string, string>();
+    const ids: string[] = [];
+    for (const c of items) {
+      const cacheKey = conversationAvatarCacheKey(orgKey, c);
+      if (cacheKey) active.add(cacheKey);
+    }
+    let cachedActiveCount = 0;
+    for (const key of active) {
+      if (conversationAvatarCache.has(key)) cachedActiveCount += 1;
+    }
+    const remainingBudget = Math.max(0, CONVERSATION_AVATAR_CACHE_HARD_MAX - cachedActiveCount);
+    const maxFetch = Math.min(CONVERSATION_AVATARS_BATCH_MAX, remainingBudget);
+    for (const c of items) {
+      if (ids.length >= maxFetch) break;
+      if (c.contact.avatarDataUrl) continue;
+      const id = c.contact.identityId;
+      const cacheKey = conversationAvatarCacheKey(orgKey, c);
+      if (!id || !cacheKey || conversationAvatarCache.has(cacheKey) || keyById.has(id)) continue;
+      keyById.set(id, cacheKey);
+      ids.push(id);
+    }
+    ids.sort();
+    return {
+      missingIds: ids,
+      missingKeyById: keyById,
+      activeKeys: active,
+      batchKey: ids.map((id) => keyById.get(id) ?? id).join('|'),
+    };
+  }, [items, orgKey, cacheVersion]);
+
+  const canFetch = enabled && missingIds.length > 0 && typeof client.conversations?.avatars === 'function';
+  const fetched = useQuery({
+    queryKey: ['conversation-list-avatars', orgKey, batchKey],
+    queryFn: () => client.conversations.avatars({ identityIds: missingIds }),
+    enabled: canFetch,
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: 2,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+
+  useEffect(() => {
+    const avatars = fetched.data?.avatars;
+    if (!avatars) return;
+    let added = false;
+    for (const [id, cacheKey] of missingKeyById) {
+      const dataUrl = avatars[id] ?? '';
+      if (!conversationAvatarCache.has(cacheKey)) added = true;
+      cacheConversationAvatar(cacheKey, dataUrl, activeKeys);
+    }
+    if (added) setCacheVersion((v) => v + 1);
+  }, [fetched.data, missingKeyById, activeKeys]);
+
+  return useMemo(() => {
+    void cacheVersion;
+    const fresh = fetched.data?.avatars;
+    let changed = false;
+    const next = items.map((c) => {
+      if (c.contact.avatarDataUrl) return c;
+      const id = c.contact.identityId;
+      const cacheKey = conversationAvatarCacheKey(orgKey, c);
+      if (!id || !cacheKey) return c;
+      const dataUrl = (conversationAvatarCache.get(cacheKey) || fresh?.[id]) ?? null;
+      if (!dataUrl) return c;
+      changed = true;
+      return { ...c, contact: { ...c.contact, avatarDataUrl: dataUrl } };
+    });
+    return changed ? next : (items as ConversationSummary[]);
+  }, [items, orgKey, fetched.data, cacheVersion]);
+}
+
 // The threads of a list as pages (#2339): the first page and every older page asked for with "load older", refreshed on
 // `conversation` stream hints while the SSE stream is live and falling back to POLL_MS only while disconnected and the
 // tab is visible (#8202). A page starts after the last thread of the one before it (last message time and id), so a
@@ -1733,7 +1854,8 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
     pages.data !== undefined,
   );
   const mergedItems = useMemo(() => mergeConversationPages(pages.data?.pages ?? []), [pages.data]);
-  const items = accessDenied ? EMPTY_CONVERSATION_PAGES : mergedItems;
+  const hydratedItems = useConversationListAvatars(mergedItems, active && !accessDenied);
+  const items = accessDenied ? EMPTY_CONVERSATION_PAGES : hydratedItems;
   const pageCount = accessDenied ? 0 : (pages.data?.pages.length ?? 0);
   // A search that read all of its window may have missed an older message (#8202): the first page says so.
   const searchPartial = !accessDenied && pages.data?.pages[0]?.searchPartial === true;
@@ -1778,7 +1900,8 @@ export function useOlderSearch(input: ListInput, enabled: boolean) {
       refetchOnReconnect: false,
     })),
   });
-  const items = reads.flatMap((r) => r.data?.conversations ?? []);
+  const rawItems = useMemo(() => reads.flatMap((r) => r.data?.conversations ?? []), [reads]);
+  const items = useConversationListAvatars(rawItems, enabled);
   const loading = reads.some((r) => r.isPending || r.isFetching);
   return {
     items,
@@ -1971,12 +2094,26 @@ function mergeTimelineItems(messages: readonly ConversationMessage[], notes: Con
   });
 }
 
+/** Deterministic overdue-reply check for Inbox visual highlighting (#12124, Wave D4; works 100% with AI off). */
+export function isConversationOverdue(
+  c: Pick<ConversationSummary, 'status' | 'lastInboundAt'>,
+  overdueReplyMinutes: number | null,
+  nowMs: number = Date.now(),
+): boolean {
+  if (overdueReplyMinutes === null || c.status !== 'new' || !c.lastInboundAt) return false;
+  const inboundMs = Date.parse(c.lastInboundAt);
+  if (!Number.isFinite(inboundMs)) return false;
+  return nowMs - inboundMs >= overdueReplyMinutes * 60_000;
+}
+
 // One row of a list of threads: circular avatar + corner channel badge, bold customer name, compact timestamp, 1-line preview, and active selection highlight (#8796).
 export function ConversationListItem({
   conversation: c,
   open,
   onOpen,
   suggested = null,
+  overdueReplyMinutes = null,
+  nowMs,
   selectable = false,
   selected = false,
   selectionDisabled = false,
@@ -1986,6 +2123,8 @@ export function ConversationListItem({
   open: boolean;
   onOpen: () => void;
   suggested?: ConversationIntent | null;
+  overdueReplyMinutes?: number | null;
+  nowMs?: number;
   selectable?: boolean;
   selected?: boolean;
   selectionDisabled?: boolean;
@@ -1996,6 +2135,7 @@ export function ConversationListItem({
   const contactName = useContactName();
   const { members } = useMe();
   const name = contactName(c.contact);
+  const overdue = isConversationOverdue(c, overdueReplyMinutes, nowMs);
   return (
     <li
       data-conversation-id={c.id}
@@ -2028,7 +2168,7 @@ export function ConversationListItem({
         )}
         onClick={onOpen}
       >
-        <ConversationAvatar name={name} provider={c.channel.provider} size="md" className="mt-0.5" />
+        <ConversationAvatar name={name} avatarUrl={c.contact.avatarDataUrl} provider={c.channel.provider} size="md" className="mt-0.5" />
         <span className="min-w-0 flex-1 space-y-0.5">
           <span className="flex items-center justify-between gap-2">
             <span className={cn('truncate text-sm', c.unread ? 'font-semibold text-foreground' : 'font-medium text-foreground')}>
@@ -2076,6 +2216,11 @@ export function ConversationListItem({
               {c.campaign && (
                 <Badge variant="outline" className="max-w-44 truncate" data-testid="conversation-item-campaign">
                   {c.campaign.name ? t('campaignReplyBadge', { name: c.campaign.name }) : t('campaignReplyBadgeGeneric')}
+                </Badge>
+              )}
+              {overdue && (
+                <Badge variant="destructive" className="shrink-0" data-testid="conversation-overdue-badge">
+                  {t('routing.overdueBadge')}
                 </Badge>
               )}
               {c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
@@ -2200,6 +2345,8 @@ export function ConversationThread({
   onGone,
   onErased,
   onOpenConversation,
+  headerActions,
+  composerSignal,
   showErase = false,
   paused = false,
   verifyOnMount = false,
@@ -2208,6 +2355,8 @@ export function ConversationThread({
   onGone: () => void;
   onErased?: () => void;
   onOpenConversation?: ((id: string) => void) | undefined;
+  headerActions?: ReactNode;
+  composerSignal?: { conversationId?: string | undefined; mode: 'note' | 'reply'; seq: number } | null | undefined;
   showErase?: boolean;
   paused?: boolean;
   verifyOnMount?: boolean;
@@ -2296,11 +2445,13 @@ export function ConversationThread({
   );
   // The last message the sender has seen: where the thread stood when it was opened, and what they have since acknowledged.
   const [seen, setSeen] = useState<number | null>(null);
+  const [timelineFilter, setTimelineFilter] = useState<'all' | 'notes'>('all');
   const [markedConversationId, setMarkedConversationId] = useState(conversationId);
   const lastMarkedReadSeq = useRef<number | null>(null);
   const inFlightReadSeq = useRef<number | null>(null);
   if (markedConversationId !== conversationId) {
     setMarkedConversationId(conversationId);
+    setTimelineFilter('all');
     lastMarkedReadSeq.current = null;
     inFlightReadSeq.current = null;
   }
@@ -2396,6 +2547,8 @@ export function ConversationThread({
   const showPrivateThread = !effectiveError;
   const memberNames = new Map(members.map((m) => [m.userId, m.displayName ?? m.email]));
   const timeline = mergeTimelineItems(data.messages, data.notes);
+  const filteredTimeline = timelineFilter === 'notes' ? timeline.filter((item) => item.kind === 'note') : timeline;
+  const noteCount = data.notes.length;
   const name = contactName(c.contact);
   const copyThreadLink = () => {
     if (typeof window === 'undefined' || !navigator.clipboard?.writeText) return;
@@ -2423,7 +2576,7 @@ export function ConversationThread({
             <header className="shrink-0 space-y-2 border-b border-border/60 bg-card px-4 py-2.5">
               <div className="ludy-thread-header-row flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <ConversationAvatar name={name} provider={c.channel.provider} size="sm" />
+                  <ConversationAvatar name={name} avatarUrl={c.contact.avatarDataUrl} provider={c.channel.provider} size="sm" />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <h2 className="truncate text-sm font-semibold text-foreground">{name}</h2>
@@ -2452,6 +2605,7 @@ export function ConversationThread({
                   {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
                   {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} userId={userId} />}
                   {canWriteThread && <ResolveButton conversation={c} userId={userId} />}
+                  {headerActions}
                   <DropdownMenu>
                     <DropdownMenuTrigger
                       render={
@@ -2480,6 +2634,35 @@ export function ConversationThread({
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <SegmentedControl
+                  size="sm"
+                  value={timelineFilter}
+                  onValueChange={(next) => setTimelineFilter(next === 'notes' ? 'notes' : 'all')}
+                  aria-label={t('timelineFilterLabel')}
+                  data-testid="conversation-timeline-filter"
+                >
+                  <SegmentedControlItem
+                    value="all"
+                    data-testid="conversation-timeline-filter-all"
+                    className={TOUCH_BUTTON}
+                  >
+                    {t('timelineFilterAll')}
+                  </SegmentedControlItem>
+                  <SegmentedControlItem
+                    value="notes"
+                    data-testid="conversation-timeline-filter-notes"
+                    className={cn(TOUCH_BUTTON, timelineFilter === 'notes' && 'text-warning')}
+                  >
+                    <span>{t('timelineFilterNotes')}</span>
+                    {noteCount > 0 && (
+                      <span className="ml-1 rounded-full bg-warning/15 px-1.5 text-xs font-medium text-warning tabular-nums">
+                        {noteCount}
+                      </span>
+                    )}
+                  </SegmentedControlItem>
+                </SegmentedControl>
               </div>
               {((c.kind === 'email' && (c.contact.address || c.subject)) || c.senderUnverified) && (
                 <div className="space-y-0.5 pl-10.5 text-xs text-muted-foreground">
@@ -2555,15 +2738,32 @@ export function ConversationThread({
               {newer && (
                 <div role="status" className="flex items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-foreground" data-testid="conversation-newer">
                   <span>{t('newer')}</span>
-                  <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" onClick={() => setSeen(c.lastSeq)}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className={TOUCH_BUTTON}
+                    variant="outline"
+                    onClick={() => {
+                      if (timelineFilter === 'notes') {
+                        setTimelineFilter('all');
+                        return;
+                      }
+                      setSeen(c.lastSeq);
+                    }}
+                  >
                     {t('seenIt')}
                   </Button>
                 </div>
               )}
-              {c.kind === 'lead' && <LeadCard conversation={c} />}
+              {c.kind === 'lead' && timelineFilter === 'all' && <LeadCard conversation={c} />}
+              {timelineFilter === 'notes' && filteredTimeline.length === 0 ? (
+                <p data-testid="conversation-notes-empty" className="py-8 text-center text-xs text-muted-foreground">
+                  {t('timelineFilterNotesEmpty')}
+                </p>
+              ) : (
               <ol className="space-y-2" aria-label={t('messages')}>
-                {timeline.map((item, idx) => {
-                  const prevDay = idx > 0 ? localDayKey(timeline[idx - 1]!.at) : '';
+                {filteredTimeline.map((item, idx) => {
+                  const prevDay = idx > 0 ? localDayKey(filteredTimeline[idx - 1]!.at) : '';
                   const day = localDayKey(item.at);
                   const showDivider = day !== '' && day !== prevDay;
                   const dividerLabel = showDivider ? formatDayDivider(item.at, f, t('dayToday'), t('dayYesterday')) : '';
@@ -2592,8 +2792,17 @@ export function ConversationThread({
                       ) : (
                         <li className="ludy-cv-row flex justify-center" data-testid="conversation-note">
                           <div className="w-full max-w-xl rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-sm">
-                            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
-                              <span className="font-medium text-warning">{t('noteLabel')}</span>
+                            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
+                              <span className="inline-flex items-center gap-1.5 font-medium text-warning">
+                                <span
+                                  aria-hidden="true"
+                                  className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-warning/20 text-xs font-semibold text-warning"
+                                >
+                                  {customerInitials(memberNames.get(item.note.authorUserId) ?? t('member'))}
+                                </span>
+                                <NavIcon name="settingsSecurity" className="size-3 shrink-0" />
+                                <span>{t('noteLabel')}</span>
+                              </span>
                               <span className="flex flex-wrap items-center gap-x-2 text-muted-foreground tabular-nums">
                                 <span>
                                   {memberNames.get(item.note.authorUserId) ?? t('member')} · {f.time(item.note.createdAt)}
@@ -2601,7 +2810,20 @@ export function ConversationThread({
                                 <AiWrittenBadge actorOrigin={item.note.actorOrigin} tainted={item.note.tainted} />
                               </span>
                             </div>
-                            <p className="mt-1 whitespace-pre-wrap break-words text-foreground">{item.note.body}</p>
+                            <p className="mt-1.5 whitespace-pre-wrap break-words text-foreground">{item.note.body}</p>
+                            {item.note.mentionedUserIds && item.note.mentionedUserIds.length > 0 && (
+                              <div className="mt-2 flex flex-wrap items-center gap-1" data-testid="conversation-note-mentions">
+                                {item.note.mentionedUserIds.map((uid) => (
+                                  <span
+                                    key={uid}
+                                    data-testid="conversation-note-mention-chip"
+                                    className="inline-flex items-center rounded-md border border-warning/40 bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-foreground"
+                                  >
+                                    @{memberNames.get(uid) ?? t('member')}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         </li>
                       )}
@@ -2609,6 +2831,7 @@ export function ConversationThread({
                   );
                 })}
               </ol>
+              )}
               {c.composing.length > 0 && <ComposingNote userIds={c.composing} members={members} />}
               {showErase && isAdmin && !hideThreadContent && <PersonalDataSection detail={data} contactName={name} onErased={onErased ?? onGone} />}
             </div>
@@ -2621,6 +2844,9 @@ export function ConversationThread({
               seen={seen ?? c.lastSeq}
               masked={Boolean(effectiveError)}
               enableNotes
+              members={members}
+              userId={userId}
+              composerSignal={composerSignal}
               onMoved={(seq) => setSeen(seq)}
             />
           </div>
@@ -2785,7 +3011,15 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   const canWriteThread = canWrite && (detail.conversation.kind === 'comment_thread' || canWriteDirect);
   // A customer message names its own author (in a comment thread the replies are other people's), else the thread's contact.
   const customer = m.authorName ?? (m.authorTail ? t('anonymous', { tail: m.authorTail }) : contact);
-  const author = mine ? (m.authorKind === 'member' ? (m.authorUserId === userId ? t('you') : (members.find((x) => x.userId === m.authorUserId)?.displayName ?? t('member'))) : t('platformSide')) : customer;
+  const author = mine
+    ? m.authorKind === 'member'
+      ? m.authorUserId === userId
+        ? t('you')
+        : (members.find((x) => x.userId === m.authorUserId)?.displayName ?? t('member'))
+      : m.isAutoReply
+        ? t('autoReplyAuthor')
+        : t('platformSide')
+    : customer;
   const settle = useMutation({
     mutationFn: (action: 'retry' | 'mark_sent') => client.conversations.settle({ messageId: m.id, action }),
     onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
@@ -2837,6 +3071,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
   const [showQuoted, setShowQuoted] = useState(false);
   const email = detail.conversation.kind === 'email' && !mine && !m.removed ? splitQuoted(m.body) : null;
   const hasMetaOrActions =
+    m.isAutoReply === true ||
     m.templateKind === 'zalo_share_info' ||
     Boolean(m.sendState && m.sendState !== 'sent') ||
     Boolean(m.sendErrorCode && (m.sendState === 'failed' || m.sendState === 'unknown')) ||
@@ -2845,7 +3080,20 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
     Boolean(supportsPrivateReply && (m.privateReplyConversationId || (canWriteDirect && withinPrivateWindow)));
   return (
     <li className={cn('ludy-cv-row group flex items-end gap-2 py-1', mine ? 'justify-end' : 'justify-start')} data-testid="conversation-message" data-direction={m.direction}>
-      {!mine && <ConversationAvatar name={customer} size="xs" showChannelBadge={false} className="mb-1" />}
+      {!mine && (
+        <ConversationAvatar
+          name={customer}
+          avatarUrl={
+            (m.authorIdentityId ? detail.authorAvatars?.[m.authorIdentityId] : null) ??
+            (m.authorIdentityId === detail.conversation.contact.identityId || detail.conversation.kind !== 'comment_thread'
+              ? detail.conversation.contact.avatarDataUrl
+              : null)
+          }
+          size="xs"
+          showChannelBadge={false}
+          className="mb-1"
+        />
+      )}
       <div className={cn('ludy-msg-bubble flex max-w-[82%] flex-col gap-1', mine ? 'items-end' : 'items-start')}>
         <div
           className={cn(
@@ -2899,6 +3147,15 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
           )}
           {hasMetaOrActions && (
             <div className="flex flex-wrap items-center gap-1.5">
+              {m.isAutoReply && (
+                <Badge variant="outline" data-testid="conversation-auto-reply-badge">
+                  {m.autoReplyKind === 'faq'
+                    ? t('autoReplyBadge.faq')
+                    : m.autoReplyKind === 'comment_keyword'
+                      ? t('autoReplyBadge.commentKeyword')
+                      : t('autoReplyBadge.away')}
+                </Badge>
+              )}
               {m.templateKind === 'zalo_share_info' && (
                 <Badge variant="outline" data-testid="conversation-share-info-badge">
                   {t('shareInfo.cardBadge')}
@@ -2929,6 +3186,8 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
               )}
               {m.hideUncertain ? (
                 <Badge variant="outline" data-testid="conversation-hide-uncertain">{t('hideUncertain')}</Badge>
+              ) : m.hidden && m.autoHiddenReason === 'vn_phone' ? (
+                <Badge variant="secondary" data-testid="conversation-auto-hidden-phone">{t('autoHiddenPhoneBadge')}</Badge>
               ) : (
                 m.hidden && <Badge variant="outline">{t('hidden')}</Badge>
               )}
@@ -2950,7 +3209,7 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
                   size="sm"
                   className={cn(
                     'h-6 px-2 text-xs text-muted-foreground hover:text-foreground',
-                    !hide.isPending && !m.hideErrorCode && !m.hideUncertain && !spamSuggested && 'hover-reveal',
+                    !hide.isPending && !m.hideErrorCode && !m.hideUncertain && !spamSuggested && !(m.hidden && m.autoHiddenReason === 'vn_phone') && 'hover-reveal',
                     TOUCH_BUTTON,
                   )}
                   variant="ghost"
@@ -3033,12 +3292,18 @@ export function ReplyBox({
   seen,
   masked = false,
   enableNotes = false,
+  members = [],
+  userId = null,
+  composerSignal = null,
   onMoved,
 }: {
   detail: ConversationDetail;
   seen: number;
   masked?: boolean;
   enableNotes?: boolean;
+  members?: readonly Member[];
+  userId?: string | null;
+  composerSignal?: { conversationId?: string | undefined; mode: 'note' | 'reply'; seq: number } | null | undefined;
   onMoved: (seq: number) => void;
 }) {
   const t = useTranslations('conversations');
@@ -3048,9 +3313,77 @@ export function ReplyBox({
   const [composerMode, setComposerMode] = useState<'reply' | 'note'>(() => (kind === 'lead' ? 'note' : 'reply'));
   const [text, setText] = useState('');
   const [noteText, setNoteText] = useState('');
+  const [mentionedUserIds, setMentionedUserIds] = useState<string[]>([]);
+  const [mentionRange, setMentionRange] = useState<MentionRange | null>(null);
+  const [mentionHighlight, setMentionHighlight] = useState(0);
   const [movedNote, setMovedNote] = useState(false);
+  const noteInputRef = useRef<HTMLTextAreaElement>(null);
+  const replyInputRef = useRef<HTMLTextAreaElement>(null);
+  const mentionListboxId = useId();
+  const lastSignalSeqRef = useRef<number>(0);
   // Keep Reply mode active while masked (transient error) so in-progress reply text stays mounted.
   const activeMode: 'reply' | 'note' = enableNotes && !masked ? (kind === 'lead' ? 'note' : composerMode) : 'reply';
+  const mentionCandidates = useMemo(
+    () => (activeMode === 'note' && mentionRange ? filterMentionMembers(members, mentionRange.query, userId) : []),
+    [activeMode, mentionRange, members, userId],
+  );
+  const memberNames = useMemo(() => new Map(members.map((m) => [m.userId, m.displayName ?? m.email])), [members]);
+  useEffect(() => {
+    setMentionedUserIds([]);
+    setMentionRange(null);
+    setMentionHighlight(0);
+  }, [id]);
+  useEffect(() => {
+    if (!composerSignal || composerSignal.seq === lastSignalSeqRef.current) return;
+    if (composerSignal.conversationId && composerSignal.conversationId !== id) return;
+    lastSignalSeqRef.current = composerSignal.seq;
+    const nextMode = composerSignal.mode === 'reply' && kind === 'lead' ? 'note' : composerSignal.mode;
+    if (enableNotes) setComposerMode(nextMode);
+    requestAnimationFrame(() => {
+      if (nextMode === 'note' && enableNotes) noteInputRef.current?.focus();
+      else replyInputRef.current?.focus();
+    });
+  }, [composerSignal, enableNotes, id, kind]);
+  const syncMentionAtCaret = (value: string, cursor: number | null | undefined) => {
+    const found = findActiveMentionQuery(value, cursor ?? value.length);
+    setMentionRange((prev) =>
+      prev && found && prev.start === found.start && prev.end === found.end && prev.query === found.query ? prev : found,
+    );
+    if (!found || !mentionRange || found.query !== mentionRange.query) {
+      setMentionHighlight(0);
+    }
+  };
+  const pickMention = (member: Member) => {
+    const cursor = noteInputRef.current?.selectionStart;
+    const activeRange =
+      typeof cursor === 'number' ? findActiveMentionQuery(noteText, cursor) : mentionRange;
+    if (!activeRange) {
+      setMentionRange(null);
+      setMentionHighlight(0);
+      return;
+    }
+    if (mentionedUserIds.length >= CONVERSATION_NOTE_MENTIONS_MAX && !mentionedUserIds.includes(member.userId)) {
+      setMentionRange(null);
+      setMentionHighlight(0);
+      return;
+    }
+    const { nextText, nextCursor } = insertMentionToken(noteText, activeRange, member);
+    if (nextText.length > CONVERSATION_NOTE_MAX) {
+      setMentionRange(null);
+      setMentionHighlight(0);
+      return;
+    }
+    setNoteText(nextText);
+    setMentionedUserIds((prev) => addMentionedUserId(prev, member.userId, CONVERSATION_NOTE_MENTIONS_MAX));
+    setMentionRange(null);
+    setMentionHighlight(0);
+    requestAnimationFrame(() => {
+      const el = noteInputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange?.(nextCursor, nextCursor);
+    });
+  };
   // "Linh is replying": typing marks the thread for the others (the server keeps a mark for 60 seconds and takes one in 20; asking every 25 here is
   // enough). A failed mark is not worth a message.
   const lastMarked = useRef(0);
@@ -3176,11 +3509,19 @@ export function ReplyBox({
     },
   });
   const addNote = useMutation({
-    mutationFn: () => client.conversations.note({ conversationId: id, body: noteText.trim() }),
+    mutationFn: () =>
+      client.conversations.note({
+        conversationId: id,
+        body: noteText.trim(),
+        ...(mentionedUserIds.length > 0 ? { mentionedUserIds } : {}),
+      }),
     onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
     onSuccess: (_data, _vars, context) => {
       if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       setNoteText('');
+      setMentionedUserIds([]);
+      setMentionRange(null);
+      setMentionHighlight(0);
       refresh();
     },
   });
@@ -3302,32 +3643,160 @@ export function ReplyBox({
               />
             </div>
           )}
+          {canInsertQuoteLink(kind) && detail.savedReplyContext?.hasActivePortalLink && (
+            <ConversationPortalSuggest
+              detail={detail}
+              onInsert={(suggested) => {
+                const next = appendQuoteMessage(textNow.current, suggested, replyMax);
+                setInsertTooLong(!next.fits);
+                if (!next.fits) return;
+                timerRef.current?.markActivity(Date.now());
+                setText(next.text);
+                setFrom({});
+              }}
+            />
+          )}
         </>
       )}
       {activeMode === 'reply' && !detail.reply.allowed ? (
         <p className="px-3.5 py-3 text-xs text-muted-foreground">{blockedText}</p>
       ) : (
         <>
-          <div className="px-3 pt-2 pb-1">
+          <div className="relative px-3 pt-2 pb-1">
+            {activeMode === 'note' && mentionRange && mentionCandidates.length > 0 && (
+              <div
+                id={mentionListboxId}
+                role="listbox"
+                aria-label={t('noteMentionListLabel')}
+                data-testid="note-mention-popover"
+                className="absolute right-3 bottom-full left-3 z-20 mb-1 max-h-48 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-xs"
+              >
+                {mentionCandidates.map((member, idx) => {
+                  const label = member.displayName ?? member.email;
+                  const active = idx === mentionHighlight;
+                  return (
+                    <button
+                      key={member.userId}
+                      id={`${mentionListboxId}-opt-${member.userId}`}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      data-testid={`note-mention-option-${member.userId}`}
+                      className={cn(
+                        'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors',
+                        TOUCH_BUTTON,
+                        active ? 'bg-primary/10 font-medium text-foreground' : 'text-foreground hover:bg-muted/70',
+                      )}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                      }}
+                      onClick={() => pickMention(member)}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-warning/20 text-xs font-semibold text-warning"
+                      >
+                        {customerInitials(label)}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">{label}</span>
+                      {member.displayName && <span className="truncate text-muted-foreground">{member.email}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {activeMode === 'note' ? (
-              <Textarea
-                aria-label={t('noteLabel')}
-                rows={2}
-                maxLength={CONVERSATION_NOTE_MAX}
-                value={noteText}
-                placeholder={t('notePlaceholder')}
-                className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-0 py-1 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                    e.preventDefault();
-                    if (noteText.trim() && !addNote.isPending) addNote.mutate();
+              <>
+                <Textarea
+                  ref={noteInputRef}
+                  aria-label={t('noteLabel')}
+                  aria-expanded={Boolean(mentionRange && mentionCandidates.length > 0)}
+                  aria-controls={mentionRange && mentionCandidates.length > 0 ? mentionListboxId : undefined}
+                  aria-activedescendant={
+                    mentionRange && mentionCandidates[mentionHighlight]
+                      ? `${mentionListboxId}-opt-${mentionCandidates[mentionHighlight]!.userId}`
+                      : undefined
                   }
-                }}
-                onChange={(e) => setNoteText(e.target.value)}
-                data-testid="conversation-note-text"
-              />
+                  rows={2}
+                  maxLength={CONVERSATION_NOTE_MAX}
+                  value={noteText}
+                  placeholder={t('notePlaceholder')}
+                  className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-0 py-1 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
+                  onKeyDown={(e) => {
+                    if (mentionRange && mentionCandidates.length > 0) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setMentionHighlight((prev) => (prev + 1) % mentionCandidates.length);
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setMentionHighlight((prev) => (prev - 1 + mentionCandidates.length) % mentionCandidates.length);
+                        return;
+                      }
+                      if ((e.key === 'Enter' || e.key === 'Tab') && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                        e.preventDefault();
+                        const chosen = mentionCandidates[mentionHighlight] ?? mentionCandidates[0];
+                        if (chosen) pickMention(chosen);
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setMentionRange(null);
+                        setMentionHighlight(0);
+                        return;
+                      }
+                    }
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                      e.preventDefault();
+                      if (noteText.trim() && !addNote.isPending) addNote.mutate();
+                    }
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setNoteText(nextVal);
+                    syncMentionAtCaret(nextVal, e.target.selectionStart);
+                  }}
+                  onClick={(e) => syncMentionAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
+                  onSelect={(e) => syncMentionAtCaret(e.currentTarget.value, e.currentTarget.selectionStart)}
+                  onKeyUp={(e) => {
+                    if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape') {
+                      return;
+                    }
+                    syncMentionAtCaret(e.currentTarget.value, e.currentTarget.selectionStart);
+                  }}
+                  data-testid="conversation-note-text"
+                />
+                {mentionedUserIds.length > 0 && (
+                  <div className="mt-1 flex flex-wrap items-center gap-1" data-testid="note-mention-selected">
+                    {mentionedUserIds.map((uid) => {
+                      const label = memberNames.get(uid) ?? t('member');
+                      return (
+                        <span
+                          key={uid}
+                          className="inline-flex items-center gap-1 rounded-md border border-warning/40 bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-foreground"
+                        >
+                          <span>@{label}</span>
+                          <button
+                            type="button"
+                            aria-label={t('noteMentionRemove', { name: label })}
+                            className={cn(
+                              'inline-flex size-4 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-sm:min-w-11 pointer-coarse:min-w-11',
+                              TOUCH_BUTTON,
+                            )}
+                            onClick={() => setMentionedUserIds((prev) => prev.filter((idItem) => idItem !== uid))}
+                          >
+                            <NavIcon name="close" className="size-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             ) : (
               <Textarea
+                ref={replyInputRef}
                 aria-label={t('replyLabel')}
                 rows={2}
                 maxLength={replyMax}

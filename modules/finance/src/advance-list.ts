@@ -1,31 +1,44 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// finance.advance.list (#6916, slice 1): the staff advances (tạm ứng, account 141) still open per person for ONE legal entity as of a day, read only. Nothing is posted, settled or stored, no model is called, and no HR table
+// finance.advance.list (#6916, slice 1; #12381 Global parity): the staff advances (tam ung, account 141 under VN TT133/TT99 or 1130 under international regimes) still open per person for ONE legal entity as of a day, read only. Nothing is posted, settled or stored, no model is called, and no HR table
 // (ludy_hr) is read: only the entity's own ledger. Circular 133/2016/TT-BTC Art. 21 keeps the account per person and per advance and sets no day count (domain/advance.ts), so `daysOpen` is a plain number to show.
-// - Balance per person = debit minus credit of the lines on 141 and its sub-accounts through the day, under the person kept when a party is marked as a duplicate (#887, as #6886 reads it). A reversal entry carries mirror
+// - Balance per person = debit minus credit of the lines on the regime's employee_advances account (141 or 1130) and its sub-accounts through the day, under the person kept when a party is marked as a duplicate (#887, as #6886 reads it). A reversal entry carries mirror
 //   lines, so a reversed advance nets out of the balance.
 // - The oldest unsettled advance is found in the database over all of the person's lines in date order (First In, First Out: the first debit whose running total passes the person's credits, window functions, no row limit); an
 //   entry that was reversed (by a reversal dated through the day) and the reversal entries are left out of that stream, so a mistaken advance that was reversed never reads as the settlement of an older one.
 // - Separate figures, never in the list: the balance of lines that name no person, and the persons whose balance is a credit.
 // Cost (performance is on the review checklist): one aggregate over journal_line by (org_id, legal_entity_id, account_code prefix, entry_date <= day) grouped by person, one for the separate figures, and one window pass over the
-// 141 lines of the listed persons only. Bounded: at most STAFF_ADVANCES_PERSONS_MAX persons (the largest balances first); one row more than the bound tells it was hit and the answer is `truncated`.
+// employee advance lines of the listed persons only. Bounded: at most STAFF_ADVANCES_PERSONS_MAX persons (the largest balances first); one row more than the bound tells it was hit and the answer is `truncated`.
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
-import { STAFF_ADVANCES_PERSONS_MAX, zStaffAdvancesInput, type StaffAdvances, type StaffAdvancesInput } from '@ludy/kernel-contract';
+import {
+  STAFF_ADVANCES_PERSONS_MAX,
+  zStaffAdvancesInput,
+  type AccountingRegime,
+  type StaffAdvances,
+  type StaffAdvancesInput,
+} from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { accountFor } from './domain/account-map.ts';
 import { buildStaffAdvances } from './domain/advance.ts';
 import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-const ADVANCE_ACCOUNT = '141';
 
-async function staffAdvances(ctx: QueryContext, input: StaffAdvancesInput): Promise<StaffAdvances> {
+export function staffAdvanceAccountForRegime(regime: AccountingRegime): string {
+  return accountFor(regime, 'employee_advances');
+}
+
+export async function staffAdvances(ctx: QueryContext, input: StaffAdvancesInput): Promise<StaffAdvances> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = await databaseToday(ctx.trx);
   const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;
+  const { regime } = await effectiveBooksRegime(ctx, entity, asOf);
+  const advanceAccount = staffAdvanceAccountForRegime(regime);
 
   // The balance of every person (the kept party of a duplicate) and of the lines that name nobody, in one statement.
   const kept = sql`coalesce(dp.duplicate_of, l.party_id)`;
@@ -42,7 +55,7 @@ async function staffAdvances(ctx: QueryContext, input: StaffAdvancesInput): Prom
       LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND l.legal_entity_id = ${entity}::uuid
-        AND ${prefixConditionSql(sql.ref('l.account_code'), ADVANCE_ACCOUNT)}
+        AND ${prefixConditionSql(sql.ref('l.account_code'), advanceAccount)}
         AND j.entry_date <= ${asOf}::date
       GROUP BY ${kept}
     ),
@@ -88,7 +101,7 @@ async function staffAdvances(ctx: QueryContext, input: StaffAdvancesInput): Prom
         FROM ludy_finance.journal_line l
         JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
         LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
-        WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND ${prefixConditionSql(sql.ref('l.account_code'), ADVANCE_ACCOUNT)} AND j.entry_date <= ${asOf}::date
+        WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND ${prefixConditionSql(sql.ref('l.account_code'), advanceAccount)} AND j.entry_date <= ${asOf}::date
           AND ${kept} = ANY(${sql.val(people.map((p) => p.party_id))}::uuid[])
           AND j.reverses_entry_id IS NULL
           AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = j.org_id AND r.reverses_entry_id = j.id AND r.entry_date <= ${asOf}::date)

@@ -1,5 +1,7 @@
+import { pricingEn } from './pricing';
 import type { Dictionary } from './vi';
 import { N, team } from './roster';
+import { GITHUB_URL } from './site';
 
 // English copy. The example company, its vendors, amounts and document numbers stay Vietnamese: they are the sample
 // documents a Vietnamese business would see.
@@ -34,8 +36,8 @@ export const en: Dictionary = {
       cta: 'Learn more',
       footer: [
         { icon: 'ai' as const, title: 'AI Coworker Team', desc: `${N.gm} coordinates across apps while ${N.finance}, ${N.sales} and ${N.marketing} run domain work.`, link: 'Explore AI team', target: '#agents' },
-        { icon: 'docker' as const, title: 'Self-Hosted Open Source', desc: 'Run on your own server with one docker compose command.', link: 'View on GitHub', target: '#oss' },
-        { icon: 'price' as const, title: 'Simple SME Pricing', desc: 'Start free with sensible defaults, upgrade as you grow.', link: 'View pricing', target: '#pricing' }
+        { icon: 'docker' as const, title: 'Self-Hosted Open Source', desc: 'Run on your own server with one docker compose command.', link: 'View on GitHub', target: GITHUB_URL },
+        { icon: 'price' as const, title: 'Simple SME Pricing', desc: 'Start free with sensible defaults, upgrade as you grow.', link: 'View pricing', target: '#bang-gia' }
       ]
     },
     
@@ -697,41 +699,7 @@ export const en: Dictionary = {
       { key: 'export', title: 'Zero vendor lock-in', body: 'Export clean Excel ledgers, Markdown notes, and sealed PDF files whenever you choose.' },
     ],
   },
-  pricing: {
-    title: 'Choose how to start',
-    lead: 'Start free on Ludy Cloud with zero setup, or self-host forever on your own server.',
-    cloud: {
-      badge: 'Recommended',
-      name: 'Ludy Cloud',
-      price: 'Free trial',
-      body: 'Managed workspace ready in a minute with no servers to configure or maintain.',
-      items: [
-        'All 6 apps sharing one live dataset',
-        'Managed updates and automated backups',
-        'Pre-configured with the AI team',
-        'Full data export whenever you need',
-      ],
-      cta: 'Start free trial',
-    },
-    selfHost: {
-      tag: 'AGPL-3.0',
-      name: 'Self-host',
-      price: 'Free forever',
-      body: 'Full open-source stack running in one command via Docker Compose on your hardware.',
-      items: [
-        'Every module and safety check included',
-        'Single command with Docker Compose',
-        'Connect any cloud or local AI model',
-        'Data stays completely inside your server',
-      ],
-      command: 'git clone https://github.com/DOS/Ludy.git\ncd Ludy\ndocker compose up',
-      copy: 'Copy command',
-      copied: 'Copied',
-      copyFail: 'Could not copy. Select the command and copy it by hand.',
-      openHint: 'Once started, open http://localhost:8080 to create the first account.',
-      cta: 'Self-host guide',
-    },
-  },
+  pricing: pricingEn,
   faq: {
     title: 'Frequently asked questions',
     items: [

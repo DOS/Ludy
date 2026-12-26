@@ -13,6 +13,8 @@ import {
   AiMeterMissingError,
   SIGN_AI_PROMPT_VERSION,
   SIGN_PLAYBOOK_CHECK_PROMPT_VERSION,
+  filterValidObligationVisionImages,
+  isSparseScannedPdfText,
   buildDeterministicPostSealDraft,
   buildDeterministicSignAddendumChangeSummary,
   buildDeterministicSignIntakeCheck,
@@ -31,6 +33,7 @@ import {
   type AiMeter,
   type SignAiPageInput,
   type SignAiReader,
+  type SignObligationVisionImageInput,
   type SignClauseSummaryResult,
   type SignFieldProposeResult,
   type SignPacketConsistencyDocumentInput,
@@ -68,10 +71,17 @@ import {
   type SignInstallmentExtractResult,
   type SignInstallmentReminderDraftInput,
   type SignInstallmentReminderDraftResult,
+  type SignBulkAnomalyCounts,
+  type SignBulkAnomalyReasonGroup,
+  type SignBulkAnomalySummaryInput,
+  type SignBulkAnomalySummaryResult,
   type SignBulkCheckListInput,
   type SignBulkCheckListResult,
+  type SignBulkStatusBreakdown,
   type SignCommentDraftReplyInput,
   type SignCommentDraftReplyResult,
+  type SignEnvelopeChangeRequestsSummarizeInput,
+  type SignEnvelopeChangeRequestsSummarizeResult,
   type SignDiffCompareInput,
   type SignDiffCompareResult,
   type SignDossierReadinessResult,
@@ -102,6 +112,7 @@ import {
   type SignKycCheckRecordContract,
   type SignKycListResultContract,
   type SignObligationAiOutcome,
+  type SignObligationVisionPageInput,
   type SignPacketConsistencyCheckInput,
   type SignPacketConsistencyCheckResult,
   type SignPacketConsistencyFinding,
@@ -146,6 +157,7 @@ import {
   type SignAiSource,
   type SignApprovalBriefSource,
   type SignCommentDraftSource,
+  type SignChangeRequestSummarySource,
   type SignDiffSourceResult,
   type SignFollowupAiSourceResult,
   type SignInviteDraftSource,
@@ -185,7 +197,9 @@ export type SignAiReaderPort = Pick<SignAiReader, 'proposeFields' | 'summarizeRi
       | 'draftPostSealSummary'
       | 'summarizeAuditReadiness'
       | 'draftNegotiationReply'
+      | 'summarizeChangeRequests'
       | 'checkBulkList'
+      | 'summarizeBulkAnomalies'
       | 'checkApprovalBrief'
       | 'draftInvite'
       | 'checkIntake'
@@ -1141,10 +1155,33 @@ export interface ProposeEnvelopeObligationsParams {
   actor: UserActor | SystemActor;
   envelopeId: string;
   pages?: readonly SignAiPageInput[];
+  visionPages?: readonly SignObligationVisionPageInput[];
   inspectPages?: (source: SignObligationSource) => Promise<readonly SignAiPageInput[]>;
   meter: AiMeter | 'runtime';
   meterOptions?: MeterOptions;
   promptVersion?: string;
+}
+
+function decodeObligationVisionPages(
+  visionPages: readonly SignObligationVisionPageInput[] | undefined,
+  pageCount: number,
+): SignObligationVisionImageInput[] {
+  if (!visionPages || visionPages.length === 0) return [];
+  const decoded: SignObligationVisionImageInput[] = [];
+  for (const vp of visionPages) {
+    if (vp.mediaType !== 'image/png' && vp.mediaType !== 'image/jpeg') continue;
+    const raw = vp.dataBase64.trim();
+    if (!raw || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) continue;
+    const bytes = new Uint8Array(Buffer.from(raw, 'base64'));
+    decoded.push({
+      page: vp.page,
+      bytes,
+      mediaType: vp.mediaType,
+      widthPx: vp.widthPx,
+      heightPx: vp.heightPx,
+    });
+  }
+  return filterValidObligationVisionImages(decoded, pageCount);
 }
 
 function obligationOutcome(
@@ -1194,15 +1231,27 @@ export async function proposeEnvelopeObligations(
   if (source.inspectStatus !== 'passed' || !source.pageCount || source.pageCount < 1) {
     return obligationOutcome('not_ready', await safeExisting());
   }
+  const decodedVisionImages = decodeObligationVisionPages(params.visionPages, source.pageCount);
+  const preFilteredPages = params.pages
+    ? params.pages.filter((p) => Number.isInteger(p.page) && p.page >= 1 && p.page <= (source.pageCount ?? 0))
+    : null;
+  const preTextChars = preFilteredPages ? preFilteredPages.reduce((sum, p) => sum + p.text.trim().length, 0) : 0;
+  const preSparseScan = preFilteredPages ? isSparseScannedPdfText(preFilteredPages) : true;
+  const wantsVisionFallback = decodedVisionImages.length > 0 && preSparseScan;
   if (
-    params.pages &&
-    params.pages
-      .filter((p) => Number.isInteger(p.page) && p.page >= 1 && p.page <= (source.pageCount ?? 0))
-      .every((p) => p.text.trim().length === 0)
+    wantsVisionFallback &&
+    (source.sourceKind === 'hr_contract' || source.sourceKind === 'meeting_minutes')
+  ) {
+    return obligationOutcome('off', await safeExisting());
+  }
+  if (
+    preFilteredPages &&
+    preTextChars === 0 &&
+    decodedVisionImages.length === 0
   ) {
     return obligationOutcome('no_text', await safeExisting());
   }
-  if (!params.pages && !params.inspectPages) {
+  if (!params.pages && !params.inspectPages && decodedVisionImages.length === 0) {
     return obligationOutcome('no_text', await safeExisting());
   }
 
@@ -1244,7 +1293,15 @@ export async function proposeEnvelopeObligations(
     const extractedPages: SignAiExtractedPage[] = rawPages
       .filter((p) => Number.isInteger(p.page) && p.page >= 1 && p.page <= pageCount)
       .map((p) => ({ page: p.page, text: p.text }));
-    if (extractedPages.every((p) => p.text.trim().length === 0)) {
+    const totalTextChars = extractedPages.reduce((sum, p) => sum + p.text.trim().length, 0);
+    const useVisionImages =
+      decodedVisionImages.length > 0 && isSparseScannedPdfText(extractedPages)
+        ? decodedVisionImages
+        : undefined;
+    if (useVisionImages && (source.sourceKind === 'hr_contract' || source.sourceKind === 'meeting_minutes')) {
+      return obligationOutcome('off', await safeExisting());
+    }
+    if (totalTextChars === 0 && !useVisionImages) {
       return obligationOutcome('no_text', await safeExisting());
     }
 
@@ -1253,6 +1310,8 @@ export async function proposeEnvelopeObligations(
         envelopeTitle: source.title,
         pageCount,
         pages: extractedPages,
+        ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
+        ...(useVisionImages ? { visionImages: useVisionImages } : {}),
       }),
     );
 
@@ -1273,7 +1332,7 @@ export async function proposeEnvelopeObligations(
         envelopeId,
         promptVersion,
         proposal: extractResult.proposal,
-        extractedPages,
+        ...(useVisionImages ? {} : { extractedPages }),
       },
       { actor, orgId },
     );
@@ -1764,7 +1823,12 @@ export async function proposeEnvelopeKycCheck(
     }
   };
 
-  if (!ai.reader?.checkKycAttachment || source.aiStopped) {
+  if (
+    !ai.reader?.checkKycAttachment ||
+    source.aiStopped ||
+    source.sourceKind === 'hr_contract' ||
+    source.sourceKind === 'meeting_minutes'
+  ) {
     return kycOutcome('off', await safeExisting());
   }
   if (!source.sha256Verified) {
@@ -1872,7 +1936,11 @@ export async function proposeEnvelopeKycCheck(
     const expectedEntityName =
       params.expectedEntityName !== undefined
         ? params.expectedEntityName
-        : source.obligationCounterpartyName;
+        : source.effectiveExpectedEntityName;
+    const expectedTaxCode =
+      params.expectedTaxCode !== undefined
+        ? params.expectedTaxCode
+        : source.effectiveExpectedTaxCode;
     const expectedSignerName = params.expectedSignerName?.trim() ? params.expectedSignerName.trim() : source.signerName;
 
     const kycResult = await runScoped(() =>
@@ -1882,7 +1950,7 @@ export async function proposeEnvelopeKycCheck(
         signerName: expectedSignerName,
         signerRoleLabel: source.signerRoleLabel,
         expectedEntityName: expectedEntityName ?? null,
-        expectedTaxCode: params.expectedTaxCode ?? null,
+        expectedTaxCode: expectedTaxCode ?? null,
         pageCount: maxPage,
         pages: extractedPages,
         ...(visionImage ? { image: visionImage } : {}),
@@ -2196,6 +2264,7 @@ export async function prefillSignTemplateVariables(
   let crmSalesOrder: SignTemplatePrefillSalesOrderContext | null = null;
   let crmSourceLines: readonly QuoteLine[] = [];
   let crmSourceCurrency: string | undefined;
+  let crmSourceHasPromoDiscount = false;
 
   const hasCrmSelection = Boolean(input.crmContactId || input.crmQuoteId || input.crmSalesOrderId);
   const crmAvailable =
@@ -2229,6 +2298,17 @@ export async function prefillSignTemplateVariables(
         { quoteId: input.crmQuoteId },
         { actor, orgId },
       );
+      // The document made from these lines is a standalone envelope, so a draft discounted above the org's threshold is held here (#11936); an owner or an admin sends any discount.
+      if (quote.discountApproval && quote.discountApproval.state !== 'approved') {
+        const { role } = await runtime.query<{ role: string }>('kernel.org.get', {}, { actor, orgId });
+        if (role !== 'owner' && role !== 'admin') {
+          throw new DomainError('QUOTE_DISCOUNT_APPROVAL_REQUIRED', 403, 'Giảm giá của báo giá vượt ngưỡng; cần chủ sở hữu hoặc quản trị viên duyệt trước khi gửi');
+        }
+      }
+      const quotePromo = quote.promoDiscountAmount ? money(quote.promoDiscountAmount) : money('0');
+      const netQuoteSubtotal = quotePromo.gt(0)
+        ? Decimal.max(money('0'), money(quote.subtotal).minus(quotePromo)).toFixed()
+        : quote.subtotal;
       crmQuote = {
         id: quote.id,
         number: quote.number,
@@ -2239,7 +2319,7 @@ export async function prefillSignTemplateVariables(
         buyerAddress: quote.buyer?.address ?? null,
         buyerEmail: quote.buyer?.email ?? null,
         currency: quote.currency,
-        subtotal: quote.subtotal,
+        subtotal: netQuoteSubtotal,
         vatAmount: quote.vatAmount,
         total: quote.total,
         lines: quote.lines.map((l) => ({
@@ -2251,6 +2331,7 @@ export async function prefillSignTemplateVariables(
       };
       crmSourceLines = quote.lines;
       crmSourceCurrency = quote.currency;
+      if (quotePromo.gt(0)) crmSourceHasPromoDiscount = true;
     }
     if (input.crmSalesOrderId) {
       const order = await runtime.query<SalesOrder>(
@@ -2258,17 +2339,21 @@ export async function prefillSignTemplateVariables(
         { orderId: input.crmSalesOrderId },
         { actor, orgId },
       );
+      const orderPromo = order.promoDiscountAmount ? money(order.promoDiscountAmount) : money('0');
+      const netOrderSubtotal = orderPromo.gt(0)
+        ? Decimal.max(money('0'), money(order.subtotal).minus(orderPromo)).toFixed()
+        : order.subtotal;
       crmSalesOrder = {
         id: order.id,
         number: order.number,
         orderDate: order.orderDate,
-        dealTitle: order.dealTitle,
+        dealTitle: order.dealTitle ?? order.buyer.name,
         buyerName: order.buyer.name,
         buyerTaxCode: order.buyer.taxCode,
         buyerAddress: order.buyer.address,
         buyerEmail: order.buyer.email,
         currency: order.currency,
-        subtotal: order.subtotal,
+        subtotal: netOrderSubtotal,
         vatAmount: order.vatAmount,
         total: order.total,
         lines: order.lines.map((l) => ({
@@ -2280,8 +2365,18 @@ export async function prefillSignTemplateVariables(
       };
       crmSourceLines = order.lines;
       crmSourceCurrency = order.currency;
+      if (orderPromo.gt(0)) crmSourceHasPromoDiscount = true;
+    }
+    if (crmSourceHasPromoDiscount) {
+      crmSourceLines = [];
     }
   }
+
+  const promoWarning = crmSourceHasPromoDiscount
+    ? 'Báo giá hoặc đơn hàng có áp dụng mã ưu đãi; hệ thống giữ nguyên tổng tiền sau giảm và không tự chèn bảng hạng mục chưa khấu trừ để bạn đối chiếu trước khi ký.'
+    : null;
+  const mergeWarning = (base: string | null): string | null =>
+    promoWarning && base ? `${promoWarning} ${base}` : (promoWarning ?? base);
 
   const quoteItems = mapCrmLinesToSignQuoteItems(crmSourceLines);
   const computedQuote =
@@ -2312,7 +2407,7 @@ export async function prefillSignTemplateVariables(
       ...quoteExtras,
       proposedByAi: false,
       summary: null,
-      warning: null,
+      warning: mergeWarning(null),
       costDisplay: null,
     };
   }
@@ -2325,7 +2420,7 @@ export async function prefillSignTemplateVariables(
       ...quoteExtras,
       proposedByAi: false,
       summary: null,
-      warning: null,
+      warning: mergeWarning(null),
       costDisplay: null,
     };
   }
@@ -2365,7 +2460,7 @@ export async function prefillSignTemplateVariables(
         ...quoteExtras,
         proposedByAi: false,
         summary: null,
-        warning: null,
+        warning: mergeWarning(null),
         costDisplay: null,
       };
     }
@@ -2377,10 +2472,11 @@ export async function prefillSignTemplateVariables(
         ...quoteExtras,
         proposedByAi: false,
         summary: null,
-        warning:
+        warning: mergeWarning(
           aiRes.code === 'REFUSED'
             ? 'Vy đã bỏ qua đề xuất chưa đủ căn cứ; các trường CRM chuẩn xác vẫn được điền sẵn.'
             : null,
+        ),
         costDisplay: null,
       };
     }
@@ -2397,7 +2493,9 @@ export async function prefillSignTemplateVariables(
       ...quoteExtras,
       proposedByAi: usedAiForAnyKey,
       summary: aiRes.summary,
-      warning: aiRes.droppedCount > 0 ? 'Một số giá trị Vy đề xuất chưa đủ căn cứ đã được lọc bỏ.' : null,
+      warning: mergeWarning(
+        aiRes.droppedCount > 0 ? 'Một số giá trị Vy đề xuất chưa đủ căn cứ đã được lọc bỏ.' : null,
+      ),
       costDisplay: null,
     };
   } catch (error: unknown) {
@@ -2408,7 +2506,7 @@ export async function prefillSignTemplateVariables(
         ...quoteExtras,
         proposedByAi: false,
         summary: null,
-        warning: null,
+        warning: mergeWarning(null),
         costDisplay: null,
       };
     }
@@ -2419,7 +2517,7 @@ export async function prefillSignTemplateVariables(
         ...quoteExtras,
         proposedByAi: false,
         summary: null,
-        warning: null,
+        warning: mergeWarning(null),
         costDisplay: null,
       };
     }
@@ -2436,7 +2534,7 @@ export async function prefillSignTemplateVariables(
       ...quoteExtras,
       proposedByAi: false,
       summary: null,
-      warning: null,
+      warning: mergeWarning(null),
       costDisplay: null,
     };
   } finally {
@@ -2895,6 +2993,7 @@ export async function draftEnvelopePostSealSummary(
     obligations: source.obligations,
     pricingTable: source.pricingTable,
     parties: source.parties,
+    pages: source.pages,
   };
   const fallback = buildDeterministicPostSealDraft(request);
 
@@ -2943,6 +3042,11 @@ export async function draftEnvelopePostSealSummary(
       };
     }
 
+    const resolvedDirection = aiRes.contractDirection ?? fallback.contractDirection;
+    const resolvedRationale =
+      aiRes.directionRationale ??
+      (resolvedDirection === fallback.contractDirection ? fallback.directionRationale : null);
+
     return {
       ai: 'used',
       invoiceDescription: aiRes.invoiceDescription ?? fallback.invoiceDescription,
@@ -2950,6 +3054,10 @@ export async function draftEnvelopePostSealSummary(
       paymentMemo: aiRes.paymentMemo ?? fallback.paymentMemo,
       suggestedDueDate: aiRes.suggestedDueDate ?? fallback.suggestedDueDate,
       projectKickoff: aiRes.projectKickoff ?? fallback.projectKickoff,
+      contractDirection: resolvedDirection,
+      directionRationale: resolvedRationale,
+      directionQuoteExcerpt: aiRes.directionQuoteExcerpt ?? fallback.directionQuoteExcerpt,
+      directionPageNumber: aiRes.directionPageNumber ?? fallback.directionPageNumber,
       proposedByAi: true,
     };
   } catch (error: unknown) {
@@ -3187,6 +3295,97 @@ export async function draftSignCommentReply(
     }
     console.error('[sign-ai] negotiation assist failed', error instanceof Error ? error.name : typeof error);
     return { ai: 'failed', draftText: null, tainted: true };
+  } finally {
+    ticket.release();
+  }
+}
+
+export interface SummarizeSignChangeRequestsParams {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: UserActor;
+  input: SignEnvelopeChangeRequestsSummarizeInput;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions | undefined;
+}
+
+export async function summarizeSignChangeRequests(
+  params: SummarizeSignChangeRequestsParams,
+): Promise<SignEnvelopeChangeRequestsSummarizeResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  const source = await runtime.query<SignChangeRequestSummarySource>(
+    'sign.envelope.change_requests.summary_source',
+    { envelopeId: input.envelopeId },
+    { actor, orgId },
+  );
+
+  if (source.requests.length === 0) {
+    return { ai: 'no_requests', summaryText: null, tainted: true };
+  }
+
+  if (!ai.reader?.summarizeChangeRequests || source.aiStopped) {
+    return { ai: 'off', summaryText: null, tainted: true };
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return { ai: 'busy', summaryText: null, tainted: true };
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<{ aiStopped: boolean }>('sign.drafter.ai_source', {}, { actor, orgId });
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const summarizeFn = ai.reader.summarizeChangeRequests.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
+      summarizeFn({
+        envelopeTitle: source.envelopeTitle,
+        pageCount: source.pageCount,
+        requests: source.requests,
+        pages: source.pages,
+        playbookRules: source.playbookRules,
+        language: input.language ?? 'vi',
+      }),
+    );
+
+    if (await isAiStopped()) {
+      return { ai: 'off', summaryText: null, tainted: true };
+    }
+    if (aiRes.kind === 'none' || !aiRes.summaryText) {
+      return { ai: 'failed', summaryText: null, tainted: true };
+    }
+    return {
+      ai: 'used',
+      summaryText: aiRes.summaryText,
+      tainted: true,
+    };
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return { ai: 'off', summaryText: null, tainted: true };
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return { ai: 'budget', summaryText: null, tainted: true };
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] change-request playbook summary failed', error instanceof Error ? error.name : typeof error);
+    return { ai: 'failed', summaryText: null, tainted: true };
   } finally {
     ticket.release();
   }
@@ -4630,6 +4829,179 @@ export async function draftSignInstallmentReminder(params: {
       return buildResult('budget');
     }
     console.error('[sign-ai] installment reminder draft failed', error instanceof Error ? error.name : typeof error);
+    return buildResult('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+interface SignBulkAnomalySource {
+  bulkSendId: string;
+  title: string;
+  batchStatus: string;
+  deliveryMode: 'email' | 'link';
+  statusBreakdown: SignBulkStatusBreakdown;
+  counts: SignBulkAnomalyCounts;
+  failureReasonGroups: SignBulkAnomalyReasonGroup[];
+  stalledRecipientIds: string[];
+  invalidRecipientIds: string[];
+  aiStopped: boolean;
+}
+
+function buildDeterministicBulkAnomalyCopy(
+  counts: SignBulkAnomalyCounts,
+  language: 'vi' | 'en',
+): { summaryText: string; suggestedNextAction: string } {
+  if (language === 'en') {
+    const parts: string[] = [];
+    if (counts.failed > 0) parts.push(`${counts.failed} failed (${counts.retryableFailed} retryable)`);
+    if (counts.invalidEmailOrErased > 0) parts.push(`${counts.invalidEmailOrErased} invalid/erased contact`);
+    if (counts.stalledOver48h > 0) parts.push(`${counts.stalledOver48h} stalled over 48h`);
+    if (counts.declined > 0) parts.push(`${counts.declined} declined`);
+    const summaryText =
+      parts.length > 0
+        ? `Batch anomalies across ${counts.total} recipients: ${parts.join(', ')}.`
+        : `No delivery or signing anomalies detected across ${counts.total} recipients.`;
+
+    const suggestedNextAction =
+      counts.retryableFailed > 0
+        ? `Review error codes and approve Retry Failed for ${counts.retryableFailed} eligible recipient(s).`
+        : counts.stalledOver48h > 0
+          ? `Follow up with ${counts.stalledOver48h} recipient(s) stalled over 48h or export CSV for team outreach.`
+          : counts.invalidEmailOrErased > 0
+            ? `Export CSV to inspect and correct ${counts.invalidEmailOrErased} invalid or erased recipient contact(s).`
+            : counts.pendingQueued > 0
+              ? `Monitor ${counts.pendingQueued} queued recipient(s) or cancel remaining pending items if needed.`
+              : 'Batch is healthy; export CSV if you need an operations archive.';
+    return { summaryText, suggestedNextAction };
+  }
+
+  const parts: string[] = [];
+  if (counts.failed > 0) parts.push(`${counts.failed} lỗi (${counts.retryableFailed} có thể gửi lại)`);
+  if (counts.invalidEmailOrErased > 0) parts.push(`${counts.invalidEmailOrErased} email lỗi hoặc đã xóa dữ liệu`);
+  if (counts.stalledOver48h > 0) parts.push(`${counts.stalledOver48h} người nhận chậm ký quá 48 giờ`);
+  if (counts.declined > 0) parts.push(`${counts.declined} từ chối ký`);
+  const summaryText =
+    parts.length > 0
+      ? `Phát hiện bất thường trong ${counts.total} người nhận: ${parts.join(', ')}.`
+      : `Không phát hiện bất thường gửi hoặc ký trong ${counts.total} người nhận.`;
+
+  const suggestedNextAction =
+    counts.retryableFailed > 0
+      ? `Kiểm tra mã lỗi và xác nhận bấm Gửi lại các dòng lỗi cho ${counts.retryableFailed} người nhận đủ điều kiện.`
+      : counts.stalledOver48h > 0
+        ? `Nhắc ký ${counts.stalledOver48h} người nhận chậm quá 48 giờ hoặc xuất CSV để đội ngũ liên hệ.`
+        : counts.invalidEmailOrErased > 0
+          ? `Xuất CSV để kiểm tra và cập nhật ${counts.invalidEmailOrErased} dòng sai email hoặc thiếu thông tin.`
+          : counts.pendingQueued > 0
+            ? `Theo dõi ${counts.pendingQueued} dòng đang chờ gửi hoặc hủy phần chưa gửi nếu cần dừng lô.`
+            : 'Lô gửi hoạt động bình thường; bạn có thể xuất CSV để lưu hồ sơ đối soát.';
+  return { summaryText, suggestedNextAction };
+}
+
+export async function summarizeSignBulkAnomalies(params: {
+  ai: SignAi;
+  runtime: Pick<Runtime, 'query'>;
+  orgId: string;
+  actor: Actor;
+  input: SignBulkAnomalySummaryInput;
+  meter: AiMeter | 'runtime';
+  meterOptions?: MeterOptions | undefined;
+}): Promise<SignBulkAnomalySummaryResult> {
+  const { ai, runtime, orgId, actor, input } = params;
+  if (actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
+  }
+  const language = input.language ?? 'vi';
+  const source = await runtime.query<SignBulkAnomalySource>(
+    'sign.bulk.anomaly_source',
+    { bulkSendId: input.bulkSendId },
+    { actor, orgId },
+  );
+
+  const deterministic = buildDeterministicBulkAnomalyCopy(source.counts, language);
+  const buildResult = (
+    aiStatus: SignBulkAnomalySummaryResult['ai'],
+    copy = deterministic,
+    proposedByAi = false,
+  ): SignBulkAnomalySummaryResult => ({
+    ai: aiStatus,
+    source: proposedByAi ? 'ai' : 'deterministic',
+    tainted: true,
+    bulkSendId: source.bulkSendId,
+    counts: source.counts,
+    failureReasonGroups: source.failureReasonGroups,
+    stalledRecipientIds: source.stalledRecipientIds,
+    invalidRecipientIds: source.invalidRecipientIds,
+    summaryText: copy.summaryText,
+    suggestedNextAction: copy.suggestedNextAction,
+    language,
+  });
+
+  if (input.useAi === false || !ai.reader?.summarizeBulkAnomalies || source.aiStopped) {
+    return buildResult('off');
+  }
+
+  const ticket = ai.budget.take(orgId, actorRateKey(actor));
+  if (!ticket.allowed) {
+    return buildResult('busy');
+  }
+
+  const isAiStopped = async (): Promise<boolean> => {
+    const latest = await runtime.query<SignBulkAnomalySource>(
+      'sign.bulk.anomaly_source',
+      { bulkSendId: input.bulkSendId },
+      { actor, orgId },
+    );
+    return latest.aiStopped;
+  };
+
+  const baseMeter =
+    params.meter === 'runtime'
+      ? memberMeter(runtime as Runtime, actor, params.meterOptions ?? {})
+      : params.meter;
+  const guardedMeter = guardAiMeter(baseMeter, {
+    isStopped: isAiStopped,
+    stoppedError: () => new SignAiStoppedError(),
+  });
+
+  try {
+    const runSummary = ai.reader.summarizeBulkAnomalies.bind(ai.reader);
+    const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
+      runSummary({
+        title: source.title,
+        deliveryMode: source.deliveryMode,
+        counts: source.counts,
+        failureReasonGroups: source.failureReasonGroups,
+        language,
+      }),
+    );
+
+    if (await isAiStopped()) {
+      return buildResult('off');
+    }
+    if (aiRes.kind === 'none' || !aiRes.summaryText || !aiRes.suggestedNextAction) {
+      return buildResult('failed');
+    }
+    return buildResult(
+      'used',
+      { summaryText: aiRes.summaryText, suggestedNextAction: aiRes.suggestedNextAction },
+      true,
+    );
+  } catch (error: unknown) {
+    if (error instanceof SignAiStoppedError) {
+      return buildResult('off');
+    }
+    if (error instanceof AiBudgetExhaustedError) {
+      return buildResult('budget');
+    }
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
+    if (error instanceof DomainError && (error.status === 403 || error.status === 404)) {
+      throw error;
+    }
+    console.error('[sign-ai] bulk anomaly summary failed', error instanceof Error ? error.name : typeof error);
     return buildResult('failed');
   } finally {
     ticket.release();

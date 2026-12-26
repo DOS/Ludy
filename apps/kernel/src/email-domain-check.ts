@@ -3,9 +3,10 @@
 // defers off-app/inactive due rows, then claims active due domains in SKIP LOCKED pages (ludy_email.domain_checks_claim)
 // and checks each page with bounded concurrency through the DNS reader (resolver lookups only, no HTTP), recording each
 // result with email.sender_domain.record_check in that org's system context.
-import { readDomain } from '@ludy/mod-email';
+import { effectiveSpfInclude, readDomain, spfCheckedIncludeToken, spfIncludeOf } from '@ludy/mod-email';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
+import type { EmailByoProvider, EmailProviderGetResult } from '@ludy/kernel-contract';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 import type { DnsTxtReader } from '@ludy/mail';
 
@@ -43,15 +44,36 @@ export async function deferOffAppDomains(workerDb: Db, limit: number = EMAIL_DOM
 }
 
 export async function claimDueDomains(workerDb: Db, limit: number = EMAIL_DOMAIN_CHECK_BATCH): Promise<EmailDomainClaim[]> {
+  const globalSpfToken = spfCheckedIncludeToken(spfIncludeOf());
   const { rows } = await sql<{ org_id: string; id: string; domain: string; verify_token: string; dkim_selector: string; dkim_public_key: string }>`
-    SELECT org_id, id, domain, verify_token, dkim_selector, dkim_public_key FROM ludy_email.domain_checks_claim(${limit}::int)`.execute(workerDb);
+    WITH _cfg AS MATERIALIZED (
+      SELECT pg_catalog.set_config('ludy.global_spf_include', ${globalSpfToken}, true) AS spf_include
+    )
+    SELECT c.org_id, c.id, c.domain, c.verify_token, c.dkim_selector, c.dkim_public_key
+    FROM _cfg
+    CROSS JOIN LATERAL ludy_email.domain_checks_claim(
+      CASE WHEN _cfg.spf_include IS NOT NULL THEN ${limit}::int ELSE ${limit}::int END
+    ) AS c`.execute(workerDb);
   return rows.map((r) => ({ orgId: r.org_id, id: r.id, domain: r.domain, verifyToken: r.verify_token, dkimSelector: r.dkim_selector, dkimPublicKey: r.dkim_public_key }));
 }
 
 // Checks and records one claimed domain. Returns the status it recorded, or null when the domain was removed or Email is off/unentitled.
 export async function checkDomain(deps: EmailDomainCheckDeps, claim: EmailDomainClaim): Promise<string | null> {
   if (!(await deps.runtime.appOn(claim.orgId, 'email', { fresh: true }))) return null;
-  const evaluation = await readDomain(deps.dns, { domain: claim.domain, verifyToken: claim.verifyToken, dkimSelector: claim.dkimSelector, dkimPublicKey: claim.dkimPublicKey });
+  let byoProvider: EmailByoProvider | null = null;
+  try {
+    const providerState = await deps.runtime.query<EmailProviderGetResult>('email.provider.get', {}, { actor: SYSTEM, orgId: claim.orgId });
+    byoProvider = providerState.account?.provider ?? null;
+  } catch (error) {
+    if (error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'ENTITLEMENT_REQUIRED')) return null;
+    throw error;
+  }
+  const spfInclude = effectiveSpfInclude(byoProvider);
+  const evaluation = await readDomain(
+    deps.dns,
+    { domain: claim.domain, verifyToken: claim.verifyToken, dkimSelector: claim.dkimSelector, dkimPublicKey: claim.dkimPublicKey },
+    spfInclude,
+  );
   try {
     const done = await deps.runtime.execute<{ status: string }>(
       'email.sender_domain.record_check',
@@ -59,6 +81,7 @@ export async function checkDomain(deps: EmailDomainCheckDeps, claim: EmailDomain
         id: claim.id,
         txtOk: evaluation.txtOk,
         spfOk: evaluation.spfOk,
+        spfCheckedInclude: spfInclude,
         dkimOk: evaluation.dkimOk,
         dmarcPresent: evaluation.dmarcPresent,
         ...(evaluation.dmarcPolicy !== undefined ? { dmarcPolicy: evaluation.dmarcPolicy } : {}),

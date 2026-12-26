@@ -32,9 +32,10 @@ import {
   SecondaryButton,
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
-import { formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
+import { formatDateShort, type Locale } from '../approvals/format.ts';
 import { formatFileSize } from '../capture/validation.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { DEFAULT_HR_CURRENCY, formatHrMoney, resolveHrCurrency } from './currency.ts';
 import { vietnamTodayDate, type HrSelfProfile } from './model.ts';
 import {
   cancelHrSelfStaffExpense,
@@ -86,6 +87,7 @@ export interface HrStaffExpenseSectionProps {
   userId: string | null;
   role?: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
   employeeStatus: HrSelfProfile['status'] | null;
   isActive: boolean;
   isReadOnly: boolean;
@@ -106,6 +108,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
     userId,
     role = 'member',
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
     employeeStatus,
     isActive,
     isReadOnly,
@@ -115,6 +118,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
     mediaPort = deviceReceiptMedia,
     blobPort = deviceReceiptBlobPort,
   } = props;
+  const currency = resolveHrCurrency(baseCurrency);
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
@@ -825,7 +829,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
                 {t('hr.staffExpenses.totals.submitted')}
               </Text>
               <Text style={[styles.cardTitle, { color: palette.warning }]}>
-                {formatMoney(data.totals.submittedTotal, 'VND', locale)}
+                {formatHrMoney(data.totals.submittedTotal, currency, locale)}
               </Text>
             </View>
             <View style={{ flex: 1, minWidth: 130, gap: 2 }}>
@@ -833,7 +837,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
                 {t('hr.staffExpenses.totals.approved')}
               </Text>
               <Text style={[styles.cardTitle, { color: palette.success }]}>
-                {formatMoney(data.totals.approvedTotal, 'VND', locale)}
+                {formatHrMoney(data.totals.approvedTotal, currency, locale)}
               </Text>
             </View>
             <View style={{ flex: 1, minWidth: 130, gap: 2 }}>
@@ -841,7 +845,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
                 {t('hr.staffExpenses.totals.draft')}
               </Text>
               <Text style={[styles.cardTitle, { color: palette.text }]}>
-                {formatMoney(data.totals.draftTotal, 'VND', locale)}
+                {formatHrMoney(data.totals.draftTotal, currency, locale)}
               </Text>
             </View>
             <View style={{ flex: 1, minWidth: 130, gap: 2 }}>
@@ -849,7 +853,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
                 {t('hr.staffExpenses.totals.rejected')}
               </Text>
               <Text style={[styles.cardTitle, { color: palette.danger }]}>
-                {formatMoney(data.totals.rejectedTotal, 'VND', locale)}
+                {formatHrMoney(data.totals.rejectedTotal, currency, locale)}
               </Text>
             </View>
           </View>
@@ -1043,7 +1047,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
 
         <View style={{ gap: 4 }}>
           <Text style={[styles.meta, { color: palette.text }]}>
-            {t('hr.staffExpenses.form.amountLabel')}
+            {t('hr.staffExpenses.form.amountLabel', { currency })}
           </Text>
           <TextInput
             value={amount}
@@ -1052,7 +1056,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
             keyboardType="decimal-pad"
             placeholder={t('hr.staffExpenses.form.amountPlaceholder')}
             placeholderTextColor={palette.muted}
-            accessibilityLabel={t('hr.staffExpenses.form.amountLabel')}
+            accessibilityLabel={t('hr.staffExpenses.form.amountLabel', { currency })}
             style={[
               styles.input,
               { borderColor: palette.border, color: palette.text, backgroundColor: palette.background },
@@ -1109,7 +1113,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
           <Banner tone="warn">
             <Body tone="warning">
               {t('hr.staffExpenses.form.missingVatHint', {
-                threshold: formatMoney(vatThresholdVnd, 'VND', locale),
+                threshold: formatHrMoney(vatThresholdVnd, currency, locale),
               })}
             </Body>
           </Banner>
@@ -1318,7 +1322,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
               >
                 <View style={styles.row}>
                   <Text style={[styles.amount, { color: palette.text }]}>
-                    {formatMoney(item.amount, 'VND', locale)}
+                    {formatHrMoney(item.amount, currency, locale)}
                   </Text>
                   <Badge
                     tone={staffExpenseStatusBadgeTone(item.status)}
@@ -1353,7 +1357,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
                     <Badge
                       tone="warn"
                       label={t('hr.staffExpenses.list.exceedsCapBadge', {
-                        cap: formatMoney(item.branchCapVnd, 'VND', locale),
+                        cap: formatHrMoney(item.branchCapVnd, currency, locale),
                       })}
                     />
                   ) : null}

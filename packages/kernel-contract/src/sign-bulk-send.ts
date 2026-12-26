@@ -44,6 +44,37 @@ export const SIGN_BULK_RECIPIENT_STATUSES = [
 export type SignBulkRecipientStatus = (typeof SIGN_BULK_RECIPIENT_STATUSES)[number];
 export const zSignBulkRecipientStatus = z.enum(SIGN_BULK_RECIPIENT_STATUSES);
 
+export const SIGN_BULK_OPS_STATUSES = [
+  'queued',
+  'sent',
+  'viewed',
+  'signed',
+  'declined',
+  'failed',
+  'cancelled',
+] as const;
+export type SignBulkOpsStatus = (typeof SIGN_BULK_OPS_STATUSES)[number];
+export const zSignBulkOpsStatus = z.enum(SIGN_BULK_OPS_STATUSES);
+
+export type SignBulkStatusBreakdown = {
+    queued: number;
+    sent: number;
+    viewed: number;
+    signed: number;
+    declined: number;
+    failed: number;
+    cancelled: number;
+  };
+export const zSignBulkStatusBreakdown: z.ZodType<SignBulkStatusBreakdown, SignBulkStatusBreakdown> = z.strictObject({
+  queued: z.number().int().min(0),
+  sent: z.number().int().min(0),
+  viewed: z.number().int().min(0),
+  signed: z.number().int().min(0),
+  declined: z.number().int().min(0),
+  failed: z.number().int().min(0),
+  cancelled: z.number().int().min(0),
+});
+
 function stripBulkControlAndBidi(value: string, replaceChar: string, allowNewlines: boolean): string {
   let out = '';
   for (let i = 0; i < value.length; i += 1) {
@@ -148,6 +179,32 @@ export const zSignBulkCancelResult: z.ZodType<SignBulkCancelResult, SignBulkCanc
   bulkSendId: zId,
   status: zSignBulkStatus,
   cancelledCount: z.number().int().min(0),
+  version: z.number().int().min(1),
+});
+
+export type SignBulkCancelPendingInput = {
+    bulkSendId: string;
+    reason?: string | undefined;
+    idempotencyKey?: string | undefined;
+  };
+export const zSignBulkCancelPendingInput: z.ZodType<SignBulkCancelPendingInput, SignBulkCancelPendingInput> = z.strictObject({
+  bulkSendId: zId,
+  reason: z.string().trim().max(300).optional(),
+  idempotencyKey: zId.optional(),
+});
+
+export type SignBulkCancelPendingResult = {
+    bulkSendId: string;
+    status: (typeof SIGN_BULK_STATUSES)[number];
+    cancelledCount: number;
+    remainingMergingCount: number;
+    version: number;
+  };
+export const zSignBulkCancelPendingResult: z.ZodType<SignBulkCancelPendingResult, SignBulkCancelPendingResult> = z.strictObject({
+  bulkSendId: zId,
+  status: zSignBulkStatus,
+  cancelledCount: z.number().int().min(0),
+  remainingMergingCount: z.number().int().min(0),
   version: z.number().int().min(1),
 });
 
@@ -278,9 +335,14 @@ export type SignBulkRecipientSummary = {
     crmPartyId: string | null;
     envelopeId: string | null;
     status: (typeof SIGN_BULK_RECIPIENT_STATUSES)[number];
+    opsStatus?: SignBulkOpsStatus | undefined;
     errorCode: string | null;
     attempts: number;
     processedAt: string | null;
+    sentAt?: string | null | undefined;
+    viewedAt?: string | null | undefined;
+    signedAt?: string | null | undefined;
+    envelopeStatus?: string | null | undefined;
     createdAt: string;
     updatedAt: string;
   };
@@ -293,9 +355,14 @@ export const zSignBulkRecipientSummary: z.ZodType<SignBulkRecipientSummary, Sign
   crmPartyId: zId.nullable(),
   envelopeId: zId.nullable(),
   status: zSignBulkRecipientStatus,
+  opsStatus: zSignBulkOpsStatus.optional(),
   errorCode: z.string().nullable(),
   attempts: z.number().int().min(0),
   processedAt: z.string().nullable(),
+  sentAt: z.string().nullable().optional(),
+  viewedAt: z.string().nullable().optional(),
+  signedAt: z.string().nullable().optional(),
+  envelopeStatus: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -325,13 +392,105 @@ export type SignBulkGetResult = {
     batch: SignBulkSummary;
     templateTitle: string;
     canManage: boolean;
+    statusBreakdown?: SignBulkStatusBreakdown | undefined;
     recipients: SignBulkRecipientSummary[];
   };
 export const zSignBulkGetResult: z.ZodType<SignBulkGetResult, SignBulkGetResult> = z.strictObject({
   batch: zSignBulkSummary,
   templateTitle: z.string(),
   canManage: z.boolean(),
+  statusBreakdown: zSignBulkStatusBreakdown.optional(),
   recipients: z.array(zSignBulkRecipientSummary),
+});
+
+export type SignBulkExportCsvInput = {
+    bulkSendId: string;
+    statusFilter?: SignBulkOpsStatus | 'all' | undefined;
+    locale?: 'vi' | 'en' | undefined;
+  };
+export const zSignBulkExportCsvInput: z.ZodType<SignBulkExportCsvInput, SignBulkExportCsvInput> = z.strictObject({
+  bulkSendId: zId,
+  statusFilter: z.union([z.literal('all'), zSignBulkOpsStatus]).optional(),
+  locale: z.enum(['vi', 'en']).optional(),
+});
+
+export type SignBulkExportCsvResult = {
+    bulkSendId: string;
+    filename: string;
+    csv: string;
+    rowCount: number;
+  };
+export const zSignBulkExportCsvResult: z.ZodType<SignBulkExportCsvResult, SignBulkExportCsvResult> = z.strictObject({
+  bulkSendId: zId,
+  filename: z.string().min(1).max(160),
+  csv: z.string(),
+  rowCount: z.number().int().min(0),
+});
+
+export type SignBulkAnomalyReasonGroup = {
+    errorCode: string;
+    count: number;
+  };
+export const zSignBulkAnomalyReasonGroup: z.ZodType<SignBulkAnomalyReasonGroup, SignBulkAnomalyReasonGroup> = z.strictObject({
+  errorCode: z.string().min(1).max(64),
+  count: z.number().int().min(1),
+});
+
+export type SignBulkAnomalyCounts = {
+    total: number;
+    failed: number;
+    retryableFailed: number;
+    invalidEmailOrErased: number;
+    stalledOver48h: number;
+    declined: number;
+    pendingQueued: number;
+  };
+export const zSignBulkAnomalyCounts: z.ZodType<SignBulkAnomalyCounts, SignBulkAnomalyCounts> = z.strictObject({
+  total: z.number().int().min(0),
+  failed: z.number().int().min(0),
+  retryableFailed: z.number().int().min(0),
+  invalidEmailOrErased: z.number().int().min(0),
+  stalledOver48h: z.number().int().min(0),
+  declined: z.number().int().min(0),
+  pendingQueued: z.number().int().min(0),
+});
+
+export type SignBulkAnomalySummaryInput = {
+    bulkSendId: string;
+    useAi?: boolean | undefined;
+    language?: 'vi' | 'en' | undefined;
+  };
+export const zSignBulkAnomalySummaryInput: z.ZodType<SignBulkAnomalySummaryInput, SignBulkAnomalySummaryInput> = z.strictObject({
+  bulkSendId: zId,
+  useAi: z.boolean().optional(),
+  language: z.enum(['vi', 'en']).optional(),
+});
+
+export type SignBulkAnomalySummaryResult = {
+    ai: 'used' | 'off' | 'budget' | 'busy' | 'failed';
+    source: 'ai' | 'deterministic';
+    tainted: true;
+    bulkSendId: string;
+    counts: SignBulkAnomalyCounts;
+    failureReasonGroups: SignBulkAnomalyReasonGroup[];
+    stalledRecipientIds: string[];
+    invalidRecipientIds: string[];
+    summaryText: string;
+    suggestedNextAction: string;
+    language: 'vi' | 'en';
+  };
+export const zSignBulkAnomalySummaryResult: z.ZodType<SignBulkAnomalySummaryResult, SignBulkAnomalySummaryResult> = z.strictObject({
+  ai: z.enum(['used', 'off', 'budget', 'busy', 'failed']),
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  bulkSendId: zId,
+  counts: zSignBulkAnomalyCounts,
+  failureReasonGroups: z.array(zSignBulkAnomalyReasonGroup),
+  stalledRecipientIds: z.array(zId),
+  invalidRecipientIds: z.array(zId),
+  summaryText: z.string().max(600),
+  suggestedNextAction: z.string().max(400),
+  language: z.enum(['vi', 'en']),
 });
 
 export type SignBulkCheckListRowInput = {

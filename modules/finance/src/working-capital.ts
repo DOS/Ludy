@@ -22,6 +22,7 @@ import { prefixConditionSql } from './account-prefix-sql.ts';
 import { accountFor } from './domain/account-map.ts';
 import type { AgingInvoice } from './domain/aging.ts';
 import { allocatePayable } from './domain/cash-forecast.ts';
+import { inventoryHealthAccountsFor } from './domain/inventory-health.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { canonical } from './domain/money.ts';
 import {
@@ -36,6 +37,7 @@ import {
   isPeriodNotStarted,
   type CustomerCostingOverlayInput,
   type PartyAmountInput,
+  type WorkingCapitalPayableInvoiceInput,
   type WorkingCapitalWorkbench,
 } from './domain/working-capital.ts';
 import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
@@ -368,6 +370,42 @@ async function readPeriodPurchasesTotal(
   return canonical(total.gt(ZERO) ? total : ZERO);
 }
 
+const VN_INVENTORY_ACCOUNT_PREFIXES = ['151', '152', '153', '154', '155', '156', '157'] as const;
+
+/**
+ * Closing GL inventory balance as of `asOf` across regime-aware inventory accounts
+ * (VN B01-DNN TT133/TT99: 151/152/153/154/155/156/157; Global: 1200/1210/1220/1230),
+ * strictly scoped to org_id + legal_entity_id.
+ */
+async function readClosingInventoryBalance(
+  ctx: QueryContext,
+  entity: string,
+  asOf: string,
+  regime: AccountingRegime,
+): Promise<string> {
+  const prefixes: readonly string[] = isInternationalRegime(regime)
+    ? (() => {
+        const accounts = inventoryHealthAccountsFor(regime);
+        return [accounts.rawMaterials, accounts.toolsOrWip, accounts.finishedGoods, accounts.merchandise];
+      })()
+    : VN_INVENTORY_ACCOUNT_PREFIXES;
+  const accountPredicate = sql.join(
+    prefixes.map((prefix) => prefixConditionSql(sql.ref('l.account_code'), prefix)),
+    sql` OR `,
+  );
+  const { rows } = await sql<{ closing_inventory: string }>`
+    SELECT COALESCE(pg_catalog.sum(l.debit - l.credit), 0)::text AS closing_inventory
+    FROM ludy_finance.journal_line l
+    JOIN ludy_finance.journal_entry j
+      ON j.org_id = l.org_id AND j.id = l.entry_id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${entity}::uuid
+      AND j.entry_date <= ${asOf}::date
+      AND (${accountPredicate})`.execute(ctx.trx);
+
+  return canonical(money(rows[0]?.closing_inventory ?? '0'));
+}
+
 /**
  * Pre-filters loaded AR customers to those qualifying for the credit-risk watchlist
  * so the batched customer-costing query only reads relevant overdue parties.
@@ -673,9 +711,9 @@ export async function financeWorkingCapitalWorkbench(
     : PAYABLE_ACCOUNT;
 
   // 1-3. Parallel Stage 1: AR/AP aggregates (AP top parties included, eliminating duplicate AP scan),
-  // AR live aging customers, and period flows (skipped when asOf < from so future revenue is never read).
+  // AR live aging customers, GL closing inventory, and period flows (skipped when asOf < from so future revenue is never read).
   const seenArDocs = { documents: 0 };
-  const [arAgg, loadedCustomers, apAgg, ledgerTotals, customerRevenue, periodPurchases] =
+  const [arAgg, loadedCustomers, apAgg, closingInventory, ledgerTotals, customerRevenue, periodPurchases] =
     await Promise.all([
       readSideAggregates(ctx, entity, 'receivable', asOf, arPrefix),
       loadCustomers(ctx, entity, asOf, undefined, {
@@ -686,6 +724,7 @@ export async function financeWorkingCapitalWorkbench(
         accountPrefix: arPrefix,
       }),
       readSideAggregates(ctx, entity, 'payable', asOf, apPrefix),
+      readClosingInventoryBalance(ctx, entity, asOf, activeRegime),
       notStarted
         ? Promise.resolve({ revenue: '0', cogs: '0' })
         : readPeriodLedgerTotals(ctx, entity, from, flowTo, activeRegime),
@@ -759,7 +798,7 @@ export async function financeWorkingCapitalWorkbench(
     else apDocsByParty.set(doc.partyId, [doc]);
   }
 
-  const apInvoices: AgingInvoice[] = [];
+  const apInvoices: WorkingCapitalPayableInvoiceInput[] = [];
   const apUndatedByParty: PartyAmountInput[] = [];
   let apEstimatedDueDates = false;
   for (const supplier of suppliers) {
@@ -771,6 +810,8 @@ export async function financeWorkingCapitalWorkbench(
         partyName: name,
         amountDue: open.amountDue,
         daysOverdue: open.daysOverdue,
+        dueDate: open.dueDate,
+        dueDateEstimated: open.dueDateEstimated,
       });
       if (open.dueDateEstimated) apEstimatedDueDates = true;
     }
@@ -808,6 +849,7 @@ export async function financeWorkingCapitalWorkbench(
     apExactOpenPartyCount: apTruncated ? apAgg.netOpenPartyCount : undefined,
     apEstimatedDueDates,
     apTruncated,
+    closingInventory,
     periodRevenue: ledgerTotals.revenue,
     periodCogs: ledgerTotals.cogs,
     periodPurchases,

@@ -299,6 +299,8 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   // CRM (#10657): org-wide Quotes and Sales Orders tabs under Deals.
   quotes: 'bao gia quote quotes proposal',
   salesOrders: 'don ban don hang sales order orders',
+  giftCards: 'the qua tang vi tra truoc gift card store credit voucher',
+  affiliates: 'ctv koc cong tac vien tiep thi lien ket hoa hong doi soat affiliate commission statement',
   // Nhân sự (Stage 34 S34-2, #9515): unaccented Vietnamese + English keywords for all 7 HR routes.
   employees: 'nhan vien nhan su ho so hop dong thu viec nghi viec employee staff directory hr',
   hrAttendance: 'cham cong ca lam viec tang ca duyet don bang cong attendance shifts overtime timesheet hr',
@@ -322,13 +324,10 @@ export interface InstalledApp {
 
 export const VN_ONLY_SHELL_ROUTES: ReadonlySet<string> = new Set([
   '/$slug/vat',
-  '/$slug/accounting/tax-calendar',
   '/$slug/accounting/fct',
   '/$slug/accounting/form-01-tndn',
-  '/$slug/accounting/month-end',
   '/$slug/portal-invoices',
   '/$slug/household',
-  '/$slug/accounting/risk-control',
   '/$slug/hr/declarations',
   '/$slug/hr/bank-templates',
 ]);

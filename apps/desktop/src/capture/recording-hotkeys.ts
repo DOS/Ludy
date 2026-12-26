@@ -50,42 +50,95 @@ export interface RecordingHotkeysManager {
   status(): RecordingHotkeysStatus;
 }
 
-const ACTION_LABELS_VI: Readonly<Record<RecordingHotkeyAction, string>> = {
+const ACTION_LABELS_VI: Readonly<Record<RecordingHotkeyAction, string>> = Object.freeze({
   bookmark: 'Đánh dấu',
   note: 'Ghi chú nhanh',
   pause: 'Tạm dừng/Tiếp tục',
-};
+});
+
+const MAX_ACCELERATOR_LABEL_SCAN = 1024;
+const MAX_ACCELERATOR_LABEL_CP = 64;
+const MAX_ERROR_LOG_SCAN = 2048;
+const MAX_ERROR_LOG_CP = 200;
+const MAX_FAILURES_SCAN = 32;
 
 const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
-const CONTROL_AND_BIDI_RE = /[\p{Cc}\p{Cs}\u00AD\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]+/gu;
+// Strip C0/C1 controls, format chars (\p{Cf}: includes U+00AD, U+061C, U+180E, U+200B-U+200F, U+202A-U+202E,
+// U+2060-U+2069, U+FEFF, U+FFF9-U+FFFB, U+E0000-U+E007F), lone surrogates (\p{Cs}), invisible fillers, and variation selectors.
+const CONTROL_AND_BIDI_RE =
+  /(?:[\p{Cc}\p{Cf}\p{Cs}\u115F\u1160\u2800\u3164\uFFA0]|\u034F|[\u180B-\u180D]|[\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}])+/gu;
+
+function clampCodePoints(value: string, maxCodePoints: number): string {
+  if (maxCodePoints <= 0 || value.length === 0) return '';
+  let count = 0;
+  let i = 0;
+  while (i < value.length) {
+    const code = value.charCodeAt(i);
+    const step =
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < value.length &&
+      value.charCodeAt(i + 1) >= 0xdc00 &&
+      value.charCodeAt(i + 1) <= 0xdfff
+        ? 2
+        : 1;
+    if (count + 1 > maxCodePoints) {
+      return value.slice(0, i).trimEnd();
+    }
+    count += 1;
+    i += step;
+  }
+  return value;
+}
+
+function sanitizeSingleLineText(raw: string, maxCodePoints: number, maxScan: number): string {
+  const bounded = raw.length > maxScan ? raw.slice(0, maxScan) : raw;
+  const cleaned = bounded
+    .replace(CONTROL_WHITESPACE_RE, ' ')
+    .replace(CONTROL_AND_BIDI_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  return clampCodePoints(cleaned, maxCodePoints);
+}
 
 function sanitizeAcceleratorLabelInput(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw
-    .replace(CONTROL_WHITESPACE_RE, ' ')
-    .replace(CONTROL_AND_BIDI_RE, '')
-    .replace(/\s+/gu, ' ')
-    .trim();
+  return sanitizeSingleLineText(raw, MAX_ACCELERATOR_LABEL_CP, MAX_ACCELERATOR_LABEL_SCAN);
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
-  return (
-    (typeof value === 'object' || typeof value === 'function') &&
-    value !== null &&
-    typeof (value as { then?: unknown }).then === 'function'
-  );
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return false;
+  }
+  try {
+    return typeof (value as { then?: unknown }).then === 'function';
+  } catch {
+    return false;
+  }
 }
 
 function describeError(error: unknown): string {
-  if (error instanceof Error) {
+  let isErr = false;
+  try {
+    isErr = error instanceof Error;
+  } catch {
+    return 'Unknown error';
+  }
+  if (isErr) {
     try {
-      return typeof error.message === 'string' ? error.message : String(error.message);
+      const msg: unknown = (error as Error).message;
+      const raw = typeof msg === 'string' ? msg : String(msg);
+      const sanitized = sanitizeSingleLineText(raw, MAX_ERROR_LOG_CP, MAX_ERROR_LOG_SCAN);
+      return sanitized.length > 0 ? sanitized : 'Error';
     } catch {
       return 'Error';
     }
   }
   try {
-    return String(error);
+    const raw = String(error);
+    const sanitized = sanitizeSingleLineText(raw, MAX_ERROR_LOG_CP, MAX_ERROR_LOG_SCAN);
+    return sanitized.length > 0 ? sanitized : 'Unknown error';
   } catch {
     return 'Unknown error';
   }
@@ -99,16 +152,57 @@ export function formatRecordingHotkeysError(
   failures: readonly RecordingHotkeyFailure[],
   platform: NodeJS.Platform = process.platform,
 ): string | null {
-  if (failures.length === 0) return null;
-  const details = failures
-    .map((item) => {
-      const actionLabel = ACTION_LABELS_VI[item.action];
-      const cleaned = sanitizeAcceleratorLabelInput(item.accelerator);
-      const formatted = cleaned.length > 0 ? formatAcceleratorLabel(cleaned, platform).trim() : '';
-      return formatted.length > 0 ? `${actionLabel} (${formatted})` : actionLabel;
-    })
-    .join(', ');
-  return `Không đăng ký được phím tắt ghi âm ${details} vì đang bị ứng dụng khác dùng.`;
+  let rawLen: unknown;
+  try {
+    if (!Array.isArray(failures)) return null;
+    rawLen = failures.length;
+  } catch {
+    return null;
+  }
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) return null;
+
+  const safePlatform: NodeJS.Platform = typeof platform === 'string' ? platform : process.platform;
+  const details: string[] = [];
+  const seenActions = new Set<RecordingHotkeyAction>();
+  const scanLimit = Math.min(Math.floor(rawLen), MAX_FAILURES_SCAN);
+
+  for (let i = 0; i < scanLimit && seenActions.size < RECORDING_HOTKEY_ACTIONS.length; i += 1) {
+    let item: unknown;
+    try {
+      item = failures[i];
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+    } catch {
+      continue;
+    }
+
+    let rawAction: unknown;
+    try {
+      rawAction = (item as { action?: unknown }).action;
+    } catch {
+      continue;
+    }
+    if (typeof rawAction !== 'string' || !Object.hasOwn(ACTION_LABELS_VI, rawAction)) {
+      continue;
+    }
+    const action = rawAction as RecordingHotkeyAction;
+    if (seenActions.has(action)) continue;
+    seenActions.add(action);
+
+    let rawAccelerator: unknown = '';
+    try {
+      rawAccelerator = (item as { accelerator?: unknown }).accelerator;
+    } catch {
+      rawAccelerator = '';
+    }
+    const actionLabel = ACTION_LABELS_VI[action];
+    const cleaned = sanitizeAcceleratorLabelInput(rawAccelerator);
+    const formatted =
+      cleaned.length > 0 ? clampCodePoints(formatAcceleratorLabel(cleaned, safePlatform).trim(), MAX_ACCELERATOR_LABEL_CP) : '';
+    details.push(formatted.length > 0 ? `${actionLabel} (${formatted})` : actionLabel);
+  }
+
+  if (details.length === 0) return null;
+  return `Không đăng ký được phím tắt ghi âm ${details.join(', ')} vì đang bị ứng dụng khác dùng.`;
 }
 
 export function createRecordingHotkeysManager(options: {
@@ -117,6 +211,8 @@ export function createRecordingHotkeysManager(options: {
   platform?: NodeJS.Platform;
   log?: (message: string) => void;
 }): RecordingHotkeysManager {
+  const shortcut = options.shortcut;
+  const handlers = options.handlers;
   const platform = options.platform ?? process.platform;
   const rawLog = options.log;
   const entries = new Map<RecordingHotkeyAction, { accelerator: string; registered: boolean; blockedByConflict: boolean }>();
@@ -159,7 +255,7 @@ export function createRecordingHotkeysManager(options: {
 
   const safeUnregister = (accelerator: string): void => {
     try {
-      options.shortcut.unregister(accelerator);
+      shortcut.unregister(accelerator);
     } catch (error: unknown) {
       safeLog(`recording hotkey unregister failed: ${describeError(error)}`);
     }
@@ -167,7 +263,7 @@ export function createRecordingHotkeysManager(options: {
 
   const safeRegister = (accelerator: string, cb: () => void): boolean => {
     try {
-      return Boolean(options.shortcut.register(accelerator, cb));
+      return Boolean(shortcut.register(accelerator, cb));
     } catch (error: unknown) {
       safeLog(`recording hotkey register failed: ${describeError(error)}`);
       return false;
@@ -177,13 +273,24 @@ export function createRecordingHotkeysManager(options: {
   const dispatchAction = (action: RecordingHotkeyAction): void | Promise<unknown> => {
     switch (action) {
       case 'bookmark':
-        return options.handlers.onBookmark();
+        return handlers.onBookmark();
       case 'note':
-        return options.handlers.onQuickNoteFocus();
+        return handlers.onQuickNoteFocus();
       case 'pause':
-        return options.handlers.onTogglePause();
+        return handlers.onTogglePause();
     }
   };
+
+  const isOwnedByCurrentState = (accelerator: string, key: string): boolean =>
+    active &&
+    RECORDING_HOTKEY_ACTIONS.some((otherAction) => {
+      const currentEntry = entries.get(otherAction);
+      return (
+        currentEntry?.registered === true &&
+        (currentEntry.accelerator === accelerator ||
+          acceleratorConflictKey(currentEntry.accelerator, platform) === key)
+      );
+    });
 
   const buildStatus = (): RecordingHotkeysStatus => {
     const registered: Partial<Record<RecordingHotkeyAction, string>> = {};
@@ -201,18 +308,24 @@ export function createRecordingHotkeysManager(options: {
     const myGen = ++syncGeneration;
     active = false;
     resetAllActionLocks();
+    const toUnregister: string[] = [];
     for (const action of RECORDING_HOTKEY_ACTIONS) {
       const entry = entries.get(action);
-      if (!entry) continue;
-      entries.delete(action);
-      if (entry.registered) {
-        safeUnregister(entry.accelerator);
-        if (syncGeneration !== myGen) {
-          return;
-        }
+      if (entry?.registered) {
+        toUnregister.push(entry.accelerator);
       }
     }
     entries.clear();
+    for (const accelerator of toUnregister) {
+      if (syncGeneration !== myGen) {
+        const key = acceleratorConflictKey(accelerator, platform);
+        if (!isOwnedByCurrentState(accelerator, key)) {
+          safeUnregister(accelerator);
+        }
+        continue;
+      }
+      safeUnregister(accelerator);
+    }
   };
 
   const resolveDesired = (raw: unknown): { valid: boolean; accelerator: string } => {
@@ -220,38 +333,69 @@ export function createRecordingHotkeysManager(options: {
       return { valid: false, accelerator: '' };
     }
     const checked = validateAccelerator(raw);
-    return checked.ok ? { valid: true, accelerator: checked.accelerator } : { valid: false, accelerator: raw.trim() };
+    if (checked.ok) {
+      return { valid: true, accelerator: checked.accelerator };
+    }
+    const bounded = raw.length > MAX_ACCELERATOR_LABEL_SCAN ? raw.slice(0, MAX_ACCELERATOR_LABEL_SCAN) : raw;
+    return { valid: false, accelerator: bounded.trim() };
   };
 
   const sync = (input: RecordingHotkeysSyncInput): RecordingHotkeysStatus => {
     const mySyncGen = ++syncGeneration;
-    const rawInput: unknown = input;
-    if (rawInput === null || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    let configBookmark: unknown;
+    let configNote: unknown;
+    let configPause: unknown;
+    let quickAddAccelerator: unknown;
+    let retryFailed: unknown;
+
+    try {
+      const rawInput: unknown = input;
+      if (rawInput === null || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+        unregisterAll();
+        return buildStatus();
+      }
+      const signedIn: unknown = input.signedIn;
+      const phase: unknown = input.phase;
+      const rawConfig: unknown = input.config;
+      if (
+        signedIn !== true ||
+        typeof phase !== 'string' ||
+        !isRecordingHotkeysPhase(phase as CapturePhase) ||
+        rawConfig === null ||
+        typeof rawConfig !== 'object' ||
+        Array.isArray(rawConfig)
+      ) {
+        unregisterAll();
+        return buildStatus();
+      }
+      const configObj = rawConfig as Record<string, unknown>;
+      if (configObj.enabled !== true) {
+        unregisterAll();
+        return buildStatus();
+      }
+      configBookmark = configObj.bookmark;
+      configNote = configObj.note;
+      configPause = configObj.pause;
+      quickAddAccelerator = input.quickAddAccelerator;
+      retryFailed = input.retryFailed;
+    } catch {
       unregisterAll();
       return buildStatus();
     }
-    const rawConfig: unknown = input.config;
-    if (
-      input.signedIn !== true ||
-      !isRecordingHotkeysPhase(input.phase) ||
-      rawConfig === null ||
-      typeof rawConfig !== 'object' ||
-      Array.isArray(rawConfig) ||
-      input.config.enabled !== true
-    ) {
-      unregisterAll();
+
+    if (syncGeneration !== mySyncGen) {
       return buildStatus();
     }
 
     const desiredByAction: Record<RecordingHotkeyAction, { valid: boolean; accelerator: string }> = {
-      bookmark: resolveDesired(input.config.bookmark),
-      note: resolveDesired(input.config.note),
-      pause: resolveDesired(input.config.pause),
+      bookmark: resolveDesired(configBookmark),
+      note: resolveDesired(configNote),
+      pause: resolveDesired(configPause),
     };
 
     const quickAddChecked =
-      typeof input.quickAddAccelerator === 'string' && input.quickAddAccelerator.trim().length > 0
-        ? validateAccelerator(input.quickAddAccelerator)
+      typeof quickAddAccelerator === 'string' && quickAddAccelerator.trim().length > 0
+        ? validateAccelerator(quickAddAccelerator)
         : null;
     const quickAddKey = quickAddChecked?.ok ? acceleratorConflictKey(quickAddChecked.accelerator, platform) : null;
 
@@ -267,7 +411,7 @@ export function createRecordingHotkeysManager(options: {
         conflictWithQuickAdd ||
         existing.accelerator !== target.accelerator ||
         existing.blockedByConflict ||
-        (input.retryFailed === true && !existing.registered);
+        (retryFailed === true && !existing.registered);
       if (shouldDrop) {
         resetActionLock(action);
         entries.delete(action);
@@ -361,17 +505,7 @@ export function createRecordingHotkeysManager(options: {
       });
 
       if (syncGeneration !== mySyncGen || !active) {
-        const ownedByCurrentState =
-          active &&
-          RECORDING_HOTKEY_ACTIONS.some((otherAction) => {
-            const currentEntry = entries.get(otherAction);
-            return (
-              currentEntry?.registered === true &&
-              (currentEntry.accelerator === canonical ||
-                acceleratorConflictKey(currentEntry.accelerator, platform) === key)
-            );
-          });
-        if (ok && !ownedByCurrentState) {
+        if (ok && !isOwnedByCurrentState(canonical, key)) {
           safeUnregister(canonical);
         }
         return buildStatus();

@@ -22,6 +22,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { messengerManifest } from './manifest.ts';
+import { enqueueMessengerOutgoingWebhookEvent } from './webhooks.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const PARTICIPANTS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -295,6 +296,16 @@ export const messengerChannelCreate = defineCommand({
       'role',
       'added_by',
     ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'outgoing_webhook_delivery', [
+      'org_id',
+      'id',
+      'webhook_id',
+      'channel_id',
+      'message_id',
+      'event_type',
+      'status',
+      'payload_json',
+    ]),
   ],
   handler: async (ctx, input): Promise<MessengerChannelView> => {
     if (ctx.actor.type !== 'user') {
@@ -313,6 +324,27 @@ export const messengerChannelCreate = defineCommand({
         .execute();
       if (validMembers.length !== extraMemberIds.length) {
         throw new DomainError('VALIDATION', 422, 'All invited users must be members of this organization');
+      }
+    }
+
+    if (!input.objectType) {
+      const normalizedName = input.name.trim().replace(/\s+/g, ' ').toLowerCase();
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_messenger.channel_name:${ctx.orgId}:${normalizedName}`}, 0))`.execute(
+        ctx.trx,
+      );
+      const duplicate = await ctx.trx
+        .selectFrom('ludy_messenger.channel')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('archived_at', 'is', null)
+        .where('kind', 'in', ['public', 'private'])
+        .where('object_type', 'is', null)
+        .where(
+          sql<boolean>`pg_catalog.lower(pg_catalog.btrim(pg_catalog.regexp_replace(name, '[[:space:]]+', ' ', 'g'))) = ${normalizedName}`,
+        )
+        .executeTakeFirst();
+      if (duplicate) {
+        throw new DomainError('CONFLICT', 409, 'Channel name is already in use');
       }
     }
 
@@ -371,6 +403,14 @@ export const messengerChannelCreate = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', channelId)
       .executeTakeFirstOrThrow()) as ChannelRow;
+
+    if (row.kind === 'public' || row.kind === 'private') {
+      await enqueueMessengerOutgoingWebhookEvent(ctx, {
+        eventType: 'channel.created',
+        channelId: row.id,
+        occurredAt: row.created_at,
+      });
+    }
 
     ctx.audit({
       channelId,
@@ -537,6 +577,16 @@ export const messengerDmOpen = defineCommand({
       'role',
       'added_by',
     ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'outgoing_webhook_delivery', [
+      'org_id',
+      'id',
+      'webhook_id',
+      'channel_id',
+      'message_id',
+      'event_type',
+      'status',
+      'payload_json',
+    ]),
   ],
   handler: async (ctx, input): Promise<MessengerChannelView> => {
     if (ctx.actor.type !== 'user') {
@@ -690,6 +740,16 @@ export const messengerMemberAdd = defineCommand({
       'user_id',
       'role',
       'added_by',
+    ]),
+    tableWrite(messengerManifest.tables, 'ludy_messenger', 'outgoing_webhook_delivery', [
+      'org_id',
+      'id',
+      'webhook_id',
+      'channel_id',
+      'message_id',
+      'event_type',
+      'status',
+      'payload_json',
     ]),
   ],
   handler: async (ctx, input): Promise<MessengerChannelMemberView> => {

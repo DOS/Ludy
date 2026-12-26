@@ -10,21 +10,26 @@ import { Link } from '@tanstack/react-router';
 import { useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
+  ACCOUNTING_STANDARD_META,
   WORKING_CAPITAL_AGING_BUCKET_KEYS,
+  isGlobalPack,
+  isInternationalRegime,
   vietnamToday,
   type CreditRiskWatchlistRowOut,
   type FinanceWorkingCapitalCommentaryOut,
   type FinanceWorkingCapitalOut,
+  type InternationalAccountingRegime,
   type WorkingCapitalAgingSideOut,
   type WorkingCapitalConcentrationMetricOut,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { buttonVariants } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import {
   Table,
@@ -41,6 +46,18 @@ import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { orpc } from '../../lib/api.ts';
 import { formatDate, formatDecimal, formatMoney } from '../../lib/format.ts';
 import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../../lib/stream-hook.ts';
+import {
+  buildCreditWatchlistCsv,
+  buildWorkingCapitalAgingCsv,
+  buildWorkingCapitalExecutiveCsv,
+  creditWatchlistCsvFilename,
+  downloadWorkingCapitalCsv,
+  workingCapitalAgingCsvFilename,
+  workingCapitalExecutiveCsvFilename,
+  type CreditWatchlistCsvLabels,
+  type WorkingCapitalAgingCsvLabels,
+  type WorkingCapitalExecutiveCsvLabels,
+} from '../../lib/working-capital-csv.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, LoadError, MoneyText } from '../ui.tsx';
 
@@ -108,7 +125,9 @@ export function isEmptyWorkingCapital(data: FinanceWorkingCapitalOut): boolean {
     isZeroMoney(data.arAging.totalOpen) &&
     isZeroMoney(data.apAging.totalOpen) &&
     isZeroMoney(data.arAging.advances) &&
-    isZeroMoney(data.apAging.advances)
+    isZeroMoney(data.apAging.advances) &&
+    isZeroMoney(data.ratios.closingInventory) &&
+    data.ratios.cashConversionCycleDays === null
   );
 }
 
@@ -141,7 +160,11 @@ export function workingCapitalFingerprint(data: FinanceWorkingCapitalOut): strin
     data.apAging.overdueSharePct,
     data.ratios.dsoDays ?? 'null',
     data.ratios.dpoDays ?? 'null',
+    data.ratios.dioDays ?? 'null',
     data.ratios.netWorkingCapitalGapDays ?? 'null',
+    data.ratios.cashConversionCycleDays ?? 'null',
+    String(data.topSlowPayingCustomers.length),
+    String(data.topUpcomingSupplierPayables.length),
     data.concentration.customerAr.top1SharePct,
     data.concentration.customerAr.top3SharePct,
     data.concentration.customerAr.highConcentration ? '1' : '0',
@@ -191,9 +214,11 @@ export function buildDeterministicFallbackCommentary(
   locale: Locale,
   t: WorkingCapitalTranslator,
   bookCurrency: string = 'VND',
+  isGlobal: boolean = false,
 ): string {
+  const useGlobalCopy = isGlobal || isInternationalRegime(data.regime);
   const parts: string[] = [
-    t('commentary.fallbackLead', {
+    t(useGlobalCopy ? 'intl.commentary.fallbackLead' : 'commentary.fallbackLead', {
       asOf: formatDate(data.asOf, locale),
       ar: formatMoney(data.ratios.closingAr, locale, bookCurrency),
       ap: formatMoney(data.ratios.closingAp, locale, bookCurrency),
@@ -301,11 +326,13 @@ function AgingBreakdownCard({
   kind,
   locale,
   t,
+  isGlobal = false,
 }: {
   side: WorkingCapitalAgingSideOut;
   kind: 'ar' | 'ap';
   locale: Locale;
   t: WorkingCapitalTranslator;
+  isGlobal?: boolean | undefined;
 }) {
   const headingId = useId();
   const bookCurrency = useOrgCurrency();
@@ -325,7 +352,9 @@ function AgingBreakdownCard({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-0.5">
           <h4 id={headingId} className="text-sm font-semibold text-foreground">
-            {kind === 'ar' ? t('aging.arTitle') : t('aging.apTitle')}
+            {kind === 'ar'
+              ? t(isGlobal ? 'intl.aging.arTitle' : 'aging.arTitle')
+              : t(isGlobal ? 'intl.aging.apTitle' : 'aging.apTitle')}
           </h4>
           <p className="text-xs text-muted-foreground">
             {t('aging.totalOpen')}:{' '}
@@ -380,7 +409,9 @@ function AgingBreakdownCard({
         >
           <Table container={{ className: 'overflow-visible' }}>
             <caption className="sr-only">
-              {kind === 'ar' ? t('aging.captionAr') : t('aging.captionAp')}
+              {kind === 'ar'
+                ? t(isGlobal ? 'intl.aging.captionAr' : 'aging.captionAr')
+                : t(isGlobal ? 'intl.aging.captionAp' : 'aging.captionAp')}
             </caption>
             <TableHeader>
               <TableRow>
@@ -452,7 +483,9 @@ function AgingBreakdownCard({
           {hasAdvances && (
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <dt className="text-muted-foreground">
-                {kind === 'ar' ? t('aging.advancesAr') : t('aging.advancesAp')}
+                {kind === 'ar'
+                  ? t(isGlobal ? 'intl.aging.advancesAr' : 'aging.advancesAr')
+                  : t(isGlobal ? 'intl.aging.advancesAp' : 'aging.advancesAp')}
               </dt>
               <dd className="font-medium text-foreground">
                 <MoneyText>{formatMoney(side.advances, locale, bookCurrency)}</MoneyText>
@@ -579,11 +612,136 @@ function ConcentrationCard({
   );
 }
 
+export function buildWorkingCapitalAgingCsvLabels(
+  t: WorkingCapitalTranslator,
+  isGlobal: boolean = false,
+): WorkingCapitalAgingCsvLabels {
+  return {
+    headers: {
+      period: t('export.agingCsv.colPeriod'),
+      asOf: t('export.agingCsv.colAsOf'),
+      currency: t('export.agingCsv.colCurrency'),
+      lineItem: t('export.agingCsv.colLineItem'),
+      arAmount: t(isGlobal ? 'intl.export.agingCsv.colArAmount' : 'export.agingCsv.colArAmount'),
+      arSharePct: t(isGlobal ? 'intl.export.agingCsv.colArSharePct' : 'export.agingCsv.colArSharePct'),
+      apAmount: t(isGlobal ? 'intl.export.agingCsv.colApAmount' : 'export.agingCsv.colApAmount'),
+      apSharePct: t(isGlobal ? 'intl.export.agingCsv.colApSharePct' : 'export.agingCsv.colApSharePct'),
+      notes: t('export.agingCsv.colNotes'),
+    },
+    buckets: {
+      not_due: t('aging.buckets.not_due'),
+      overdue_1_30: t('aging.buckets.overdue_1_30'),
+      overdue_31_60: t('aging.buckets.overdue_31_60'),
+      overdue_61_90: t('aging.buckets.overdue_61_90'),
+      overdue_over_90: t('aging.buckets.overdue_over_90'),
+    },
+    rows: {
+      datedSubtotal: t('export.agingCsv.rowDatedSubtotal'),
+      overdueTotal: t('export.agingCsv.rowOverdueTotal'),
+      undatedBalance: t('export.agingCsv.rowUndatedBalance'),
+      totalOpenBalance: t('export.agingCsv.rowTotalOpenBalance'),
+      advances: t(isGlobal ? 'intl.export.agingCsv.rowAdvances' : 'export.agingCsv.rowAdvances'),
+      metadataTruncated: t('export.agingCsv.rowMetadataTruncated'),
+      metadataEstimatedDueDates: t('export.agingCsv.rowMetadataEstimatedDueDates'),
+    },
+    notes: {
+      truncatedBody: t('export.agingCsv.truncatedBody'),
+      estimatedDueDatesBody: t('export.agingCsv.estimatedDueDatesBody'),
+      scopeAr: t(isGlobal ? 'intl.export.agingCsv.scopeAr' : 'export.agingCsv.scopeAr'),
+      scopeAp: t(isGlobal ? 'intl.export.agingCsv.scopeAp' : 'export.agingCsv.scopeAp'),
+      scopeBoth: t(isGlobal ? 'intl.export.agingCsv.scopeBoth' : 'export.agingCsv.scopeBoth'),
+    },
+  };
+}
+
+export function buildCreditWatchlistCsvLabels(
+  t: WorkingCapitalTranslator,
+  isGlobal: boolean = false,
+): CreditWatchlistCsvLabels {
+  return {
+    headers: {
+      period: t('export.watchlistCsv.colPeriod'),
+      asOf: t('export.watchlistCsv.colAsOf'),
+      customerName: t('export.watchlistCsv.colCustomer'),
+      riskLevel: t('export.watchlistCsv.colRiskLevel'),
+      overdueAmount: t('export.watchlistCsv.colOverdueAmount'),
+      openBalance: t('export.watchlistCsv.colOpenBalance'),
+      oldestOverdueDays: t('export.watchlistCsv.colOldestOverdueDays'),
+      grossMarginPct: t('export.watchlistCsv.colGrossMarginPct'),
+      riskReasons: t('export.watchlistCsv.colRiskReasons'),
+      currency: t('export.watchlistCsv.colCurrency'),
+    },
+    unnamedCustomer: t('concentration.unnamedCustomer'),
+    riskLevels: {
+      critical: t('watchlist.riskLevel.critical'),
+      high: t('watchlist.riskLevel.high'),
+      elevated: t('watchlist.riskLevel.elevated'),
+    },
+    reasons: {
+      overdue_over_30d: t('watchlist.reasons.overdue_over_30d'),
+      high_overdue_ratio: t('watchlist.reasons.high_overdue_ratio'),
+      negative_margin: t('watchlist.reasons.negative_margin'),
+      thin_margin: t('watchlist.reasons.thin_margin'),
+    },
+    truncatedRowLabel: t('export.watchlistCsv.rowMetadataTruncated'),
+    truncatedNotice: t('export.watchlistCsv.truncatedBody'),
+    arScanTruncatedRowLabel: t('export.watchlistCsv.rowMetadataArScanTruncated'),
+    arScanTruncatedNotice: t(
+      isGlobal ? 'intl.export.watchlistCsv.arScanTruncatedBody' : 'export.watchlistCsv.arScanTruncatedBody',
+    ),
+  };
+}
+
+export function buildWorkingCapitalExecutiveCsvLabels(
+  t: WorkingCapitalTranslator,
+  isGlobal: boolean = false,
+): WorkingCapitalExecutiveCsvLabels {
+  return {
+    headers: {
+      section: t('export.executiveCsv.colSection'),
+      item: t('export.executiveCsv.colItem'),
+      amount: t('export.executiveCsv.colAmount'),
+      daysOrShare: t('export.executiveCsv.colDaysOrShare'),
+      statusOrDue: t('export.executiveCsv.colStatusOrDue'),
+      currency: t('export.executiveCsv.colCurrency'),
+    },
+    sections: {
+      kpi: t('export.executiveCsv.sectionKpi'),
+      slowPayers: t('export.executiveCsv.sectionSlowPayers'),
+      upcomingPayables: t('export.executiveCsv.sectionUpcomingPayables'),
+      metadata: t('export.executiveCsv.sectionMetadata'),
+    },
+    kpis: {
+      period: t('export.executiveCsv.kpiPeriod'),
+      asOf: t('export.executiveCsv.kpiAsOf'),
+      openAr: t(isGlobal ? 'intl.kpi.openAr' : 'kpi.openAr'),
+      openAp: t(isGlobal ? 'intl.kpi.openAp' : 'kpi.openAp'),
+      netArMinusAp: t('export.executiveCsv.kpiNetArMinusAp'),
+      closingInventory: t('export.executiveCsv.kpiClosingInventory'),
+      dsoDays: t('kpi.dso'),
+      dpoDays: t('kpi.dpo'),
+      dioDays: t('export.executiveCsv.kpiDio'),
+      cccDays: t('kpi.ccc'),
+      arOverdue: t('export.executiveCsv.kpiArOverdue'),
+      apOverdue: t('export.executiveCsv.kpiApOverdue'),
+    },
+    unnamedCustomer: t('concentration.unnamedCustomer'),
+    unnamedSupplier: t('concentration.unnamedSupplier'),
+    notAvailable: t('kpi.noData'),
+    cccWithInventoryNote: t('export.executiveCsv.cccWithInventoryNote'),
+    cccServiceNote: t('export.executiveCsv.cccServiceNote'),
+    truncatedNote: t('export.agingCsv.truncatedBody'),
+    estimatedDueDatesNote: t('export.agingCsv.estimatedDueDatesBody'),
+  };
+}
+
 export interface WorkingCapitalWorkbenchProps {
   slug: string;
   legalEntityId?: string | undefined;
   ready: boolean;
   initialPeriod?: string | undefined;
+  isGlobalPack?: boolean | undefined;
+  activeRegime?: InternationalAccountingRegime | null | undefined;
 }
 
 export function WorkingCapitalWorkbench({
@@ -591,6 +749,8 @@ export function WorkingCapitalWorkbench({
   legalEntityId,
   ready,
   initialPeriod = '',
+  isGlobalPack: isGlobalPackProp,
+  activeRegime: activeRegimeProp,
 }: WorkingCapitalWorkbenchProps) {
   const t = useTranslations('financeOverview.workingCapital');
   const locale: Locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -600,6 +760,11 @@ export function WorkingCapitalWorkbench({
 
   const [selectedPeriod, setSelectedPeriod] = useState(initialPeriod);
   const periodOptions = useMemo(() => buildPeriodOptions(), []);
+
+  const org = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: isGlobalPackProp === undefined,
+  });
 
   const queryInput = useMemo(
     () => ({
@@ -617,6 +782,20 @@ export function WorkingCapitalWorkbench({
   });
 
   const data = workbenchQuery.data;
+  // Guard against stale cached org pack during an org switch; honor explicit caller prop when supplied.
+  const orgIsGlobal = isGlobalPackProp ?? (org.data?.slug === slug && isGlobalPack(org.data));
+  const isGlobal = orgIsGlobal || (data !== undefined && isInternationalRegime(data.regime));
+  const activeIntlRegime: InternationalAccountingRegime | null =
+    activeRegimeProp && isInternationalRegime(activeRegimeProp)
+      ? activeRegimeProp
+      : data && isInternationalRegime(data.regime)
+        ? data.regime
+        : null;
+  const regimeBadgeLabel = activeIntlRegime
+    ? ACCOUNTING_STANDARD_META[activeIntlRegime].shortLabel
+    : !isGlobal && data && (data.regime === 'tt133' || data.regime === 'tt99')
+      ? t(`regimeLabel.${data.regime}`)
+      : null;
   const isEmpty = data ? isEmptyWorkingCapital(data) : false;
 
   // Deterministic fingerprint + strict scope guard so switching legalEntityId or period
@@ -659,8 +838,8 @@ export function WorkingCapitalWorkbench({
   const aiUsed = liveCommentary?.ai === 'used' && Boolean(liveCommentary.summary.trim());
 
   const fallbackCommentary = useMemo(
-    () => (data && !isEmpty ? buildDeterministicFallbackCommentary(data, locale, t, bookCurrency) : ''),
-    [data, isEmpty, locale, t, bookCurrency],
+    () => (data && !isEmpty ? buildDeterministicFallbackCommentary(data, locale, t, bookCurrency, isGlobal) : ''),
+    [data, isEmpty, locale, t, bookCurrency, isGlobal],
   );
   const commentaryText = aiUsed ? (liveCommentary?.summary.trim() ?? fallbackCommentary) : fallbackCommentary;
 
@@ -676,6 +855,33 @@ export function WorkingCapitalWorkbench({
   );
 
   const isPending = !workbenchQuery.isError && (!ready || workbenchQuery.isPending);
+  const canExportAging = Boolean(data && !isEmpty);
+  const canExportWatchlist = Boolean(data && !isEmpty && data.watchlist.length > 0);
+
+  const handleExportAgingCsv = () => {
+    if (!data || isEmpty) return;
+    const csv = buildWorkingCapitalAgingCsv(data, bookCurrency, buildWorkingCapitalAgingCsvLabels(t, isGlobal));
+    const filename = workingCapitalAgingCsvFilename(data.period, data.asOf, slug);
+    downloadWorkingCapitalCsv(filename, csv);
+  };
+
+  const handleExportWatchlistCsv = () => {
+    if (!data || isEmpty || data.watchlist.length === 0) return;
+    const csv = buildCreditWatchlistCsv(data, bookCurrency, buildCreditWatchlistCsvLabels(t, isGlobal));
+    const filename = creditWatchlistCsvFilename(data.period, data.asOf, slug);
+    downloadWorkingCapitalCsv(filename, csv);
+  };
+
+  const handleExportExecutiveCsv = () => {
+    if (!data || isEmpty) return;
+    const csv = buildWorkingCapitalExecutiveCsv(
+      data,
+      bookCurrency,
+      buildWorkingCapitalExecutiveCsvLabels(t, isGlobal),
+    );
+    const filename = workingCapitalExecutiveCsvFilename(data.period, data.asOf, slug);
+    downloadWorkingCapitalCsv(filename, csv);
+  };
 
   return (
     <section className="space-y-6" data-testid="working-capital-workbench">
@@ -684,19 +890,13 @@ export function WorkingCapitalWorkbench({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
-            {data ? (
-              <Badge variant="outline" className="font-mono text-xs">
-                {data.regime === 'tt133' || data.regime === 'tt99'
-                  ? t(`regimeLabel.${data.regime}`)
-                  : data.regime === 'us_gaap'
-                    ? 'US GAAP'
-                    : data.regime === 'uk_gaap'
-                      ? 'UK GAAP'
-                      : 'IFRS for SMEs'}
+            {regimeBadgeLabel ? (
+              <Badge variant="outline" className="font-mono text-xs" data-testid="working-capital-regime-badge">
+                {regimeBadgeLabel}
               </Badge>
             ) : null}
           </div>
-          <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
+          <p className="text-sm text-muted-foreground">{t(isGlobal ? 'intl.subtitle' : 'subtitle')}</p>
           {data ? (
             <p className="text-xs text-subtle-foreground" data-testid="working-capital-period-meta">
               {t('asOfMeta', {
@@ -708,6 +908,18 @@ export function WorkingCapitalWorkbench({
           ) : null}
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 gap-1.5 px-3 text-xs"
+            disabled={!canExportAging}
+            onClick={handleExportExecutiveCsv}
+            data-testid="working-capital-export-executive-csv"
+          >
+            <ProjectIcon name="download" className="size-3.5 shrink-0" />
+            <span>{t('export.executiveButton')}</span>
+          </Button>
           <Link
             to="/$slug/stock"
             params={{ slug }}
@@ -763,7 +975,7 @@ export function WorkingCapitalWorkbench({
         <div data-testid="working-capital-empty">
           <Empty
             title={t('emptyTitle')}
-            hint={t('emptyHint')}
+            hint={t(isGlobal ? 'intl.emptyHint' : 'emptyHint')}
             action={
               <div className="flex flex-wrap justify-center gap-2">
                 <Link
@@ -812,12 +1024,17 @@ export function WorkingCapitalWorkbench({
             className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5"
             data-testid="working-capital-kpi-strip"
           >
-            {/* Open AR 131 */}
+            {/* Open AR */}
             <Card className="flex flex-col justify-between gap-2 p-4" data-testid="working-capital-kpi-ar">
               <div className="flex items-start justify-between gap-1">
-                <span className="text-xs font-medium text-muted-foreground">{t('kpi.openAr')}</span>
-                <InfoPopover label={t('kpi.openAr')} title={t('kpi.openAr')}>
-                  <p>{t('kpi.openArInfo')}</p>
+                <span className="text-xs font-medium text-muted-foreground">
+                  {t(isGlobal ? 'intl.kpi.openAr' : 'kpi.openAr')}
+                </span>
+                <InfoPopover
+                  label={t(isGlobal ? 'intl.kpi.openAr' : 'kpi.openAr')}
+                  title={t(isGlobal ? 'intl.kpi.openAr' : 'kpi.openAr')}
+                >
+                  <p>{t(isGlobal ? 'intl.kpi.openArInfo' : 'kpi.openArInfo')}</p>
                 </InfoPopover>
               </div>
               <p className="text-xl font-semibold text-foreground">
@@ -828,12 +1045,17 @@ export function WorkingCapitalWorkbench({
               </p>
             </Card>
 
-            {/* Open AP 331 */}
+            {/* Open AP */}
             <Card className="flex flex-col justify-between gap-2 p-4" data-testid="working-capital-kpi-ap">
               <div className="flex items-start justify-between gap-1">
-                <span className="text-xs font-medium text-muted-foreground">{t('kpi.openAp')}</span>
-                <InfoPopover label={t('kpi.openAp')} title={t('kpi.openAp')}>
-                  <p>{t('kpi.openApInfo')}</p>
+                <span className="text-xs font-medium text-muted-foreground">
+                  {t(isGlobal ? 'intl.kpi.openAp' : 'kpi.openAp')}
+                </span>
+                <InfoPopover
+                  label={t(isGlobal ? 'intl.kpi.openAp' : 'kpi.openAp')}
+                  title={t(isGlobal ? 'intl.kpi.openAp' : 'kpi.openAp')}
+                >
+                  <p>{t(isGlobal ? 'intl.kpi.openApInfo' : 'kpi.openApInfo')}</p>
                 </InfoPopover>
               </div>
               <p className="text-xl font-semibold text-foreground">
@@ -849,7 +1071,7 @@ export function WorkingCapitalWorkbench({
               <div className="flex items-start justify-between gap-1">
                 <span className="text-xs font-medium text-muted-foreground">{t('kpi.dso')}</span>
                 <InfoPopover label={t('kpi.dso')} title={t('kpi.dso')}>
-                  <p>{t('kpi.dsoInfo')}</p>
+                  <p>{t(isGlobal ? 'intl.kpi.dsoInfo' : 'kpi.dsoInfo')}</p>
                 </InfoPopover>
               </div>
               <p className="text-xl font-semibold tabular-nums text-foreground">
@@ -871,7 +1093,7 @@ export function WorkingCapitalWorkbench({
               <div className="flex items-start justify-between gap-1">
                 <span className="text-xs font-medium text-muted-foreground">{t('kpi.dpo')}</span>
                 <InfoPopover label={t('kpi.dpo')} title={t('kpi.dpo')}>
-                  <p>{t('kpi.dpoInfo')}</p>
+                  <p>{t(isGlobal ? 'intl.kpi.dpoInfo' : 'kpi.dpoInfo')}</p>
                 </InfoPopover>
               </div>
               <p className="text-xl font-semibold tabular-nums text-foreground">
@@ -881,7 +1103,7 @@ export function WorkingCapitalWorkbench({
               </p>
               <p className="text-xs text-subtle-foreground">
                 {data.ratios.dpoDenominatorSource === 'cogs'
-                  ? t('kpi.dpoBasisCogs', {
+                  ? t(isGlobal ? 'intl.kpi.dpoBasisCogs' : 'kpi.dpoBasisCogs', {
                       amount: formatMoney(data.ratios.dpoDenominator, locale, bookCurrency),
                     })
                   : data.ratios.dpoDenominatorSource === 'purchases'
@@ -892,52 +1114,57 @@ export function WorkingCapitalWorkbench({
               </p>
             </Card>
 
-            {/* Net Cash-Gap (DSO - DPO) */}
+            {/* Cash Conversion Cycle (CCC = DIO + DSO - DPO, or DSO - DPO for service SMEs) */}
             <Card className="flex flex-col justify-between gap-2 p-4" data-testid="working-capital-kpi-gap">
               <div className="flex items-start justify-between gap-1">
-                <span className="text-xs font-medium text-muted-foreground">{t('kpi.cashGap')}</span>
-                <InfoPopover label={t('kpi.cashGap')} title={t('kpi.cashGap')}>
-                  <p>{t('kpi.cashGapInfo')}</p>
+                <span className="text-xs font-medium text-muted-foreground">{t('kpi.ccc')}</span>
+                <InfoPopover label={t('kpi.ccc')} title={t('kpi.ccc')}>
+                  <p>{t('kpi.cccInfo')}</p>
                 </InfoPopover>
               </div>
               <p
                 className={cn(
                   'text-xl font-semibold tabular-nums',
-                  data.ratios.netWorkingCapitalGapDays === null
+                  data.ratios.cashConversionCycleDays === null
                     ? 'text-muted-foreground'
-                    : isPositiveDecimal(data.ratios.netWorkingCapitalGapDays)
+                    : isPositiveDecimal(data.ratios.cashConversionCycleDays)
                       ? 'text-warning'
-                      : isNegativeDecimal(data.ratios.netWorkingCapitalGapDays)
+                      : isNegativeDecimal(data.ratios.cashConversionCycleDays)
                         ? 'text-success'
                         : 'text-foreground',
                 )}
+                data-testid="working-capital-kpi-ccc"
               >
-                {data.ratios.netWorkingCapitalGapDays === null
+                {data.ratios.cashConversionCycleDays === null
                   ? t('kpi.noData')
-                  : isPositiveDecimal(data.ratios.netWorkingCapitalGapDays)
+                  : isPositiveDecimal(data.ratios.cashConversionCycleDays)
                     ? t('kpi.signedDaysPositive', {
-                        days: formatDecimal(data.ratios.netWorkingCapitalGapDays, locale, 1),
+                        days: formatDecimal(data.ratios.cashConversionCycleDays, locale, 1),
                       })
-                    : isNegativeDecimal(data.ratios.netWorkingCapitalGapDays)
+                    : isNegativeDecimal(data.ratios.cashConversionCycleDays)
                       ? t('kpi.signedDaysNegative', {
                           days: formatDecimal(
-                            data.ratios.netWorkingCapitalGapDays.replace(/^-/, ''),
+                            data.ratios.cashConversionCycleDays.replace(/^-/, ''),
                             locale,
                             1,
                           ),
                         })
                       : t('kpi.daysValue', {
-                          days: formatDecimal(data.ratios.netWorkingCapitalGapDays, locale, 1),
+                          days: formatDecimal(data.ratios.cashConversionCycleDays, locale, 1),
                         })}
               </p>
               <p className="text-xs text-subtle-foreground">
-                {data.ratios.netWorkingCapitalGapDays === null
+                {data.ratios.cashConversionCycleDays === null
                   ? t('kpi.noDataHint')
-                  : isPositiveDecimal(data.ratios.netWorkingCapitalGapDays)
-                    ? t('kpi.cashGapFunding')
-                    : isNegativeDecimal(data.ratios.netWorkingCapitalGapDays)
-                      ? t('kpi.cashGapFloat')
-                      : t('kpi.cashGapBalanced')}
+                  : data.ratios.cccIncludesInventory && data.ratios.dioDays !== null
+                    ? t('kpi.cccBasisWithDio', {
+                        dio: formatDecimal(data.ratios.dioDays, locale, 1),
+                      })
+                    : isPositiveDecimal(data.ratios.cashConversionCycleDays)
+                      ? t('kpi.cashGapFunding')
+                      : isNegativeDecimal(data.ratios.cashConversionCycleDays)
+                        ? t('kpi.cashGapFloat')
+                        : t('kpi.cashGapBalanced')}
               </p>
             </Card>
           </div>
@@ -967,15 +1194,266 @@ export function WorkingCapitalWorkbench({
             </p>
           </ProposalSurface>
 
-          {/* 3. Visual AR (131) vs AP (331) Aging Breakdown */}
-          <section className="space-y-3" data-testid="working-capital-aging-section">
+          {/* 2.5 Prioritized Overdue Cash-Action Hub: Top-5 Slow-Paying Customers & Top-5 Upcoming Supplier Payables */}
+          <section className="space-y-3" data-testid="working-capital-cash-action-hub">
             <div>
-              <h3 className="text-sm font-semibold text-foreground">{t('aging.sectionTitle')}</h3>
-              <p className="mt-0.5 text-xs text-muted-foreground">{t('aging.sectionSubtitle')}</p>
+              <h3 className="text-sm font-semibold text-foreground">{t('actionHub.sectionTitle')}</h3>
+              <p className="mt-0.5 text-xs text-muted-foreground">{t('actionHub.sectionSubtitle')}</p>
             </div>
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-              <AgingBreakdownCard side={data.arAging} kind="ar" locale={locale} t={t} />
-              <AgingBreakdownCard side={data.apAging} kind="ap" locale={locale} t={t} />
+              {/* Top-5 Slow-Paying Customers */}
+              <Card
+                className="flex h-full flex-col justify-between gap-3 p-4"
+                data-testid="working-capital-top-slow-payers"
+              >
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <h4 className="text-sm font-semibold text-foreground">
+                        {t('actionHub.slowPayersTitle')}
+                      </h4>
+                      <p className="text-xs text-muted-foreground">
+                        {t(isGlobal ? 'intl.actionHub.slowPayersSubtitle' : 'actionHub.slowPayersSubtitle')}
+                      </p>
+                    </div>
+                    <Badge
+                      variant={data.topSlowPayingCustomers.length > 0 ? 'warning' : 'success'}
+                      className={WRAP_BADGE_CLASS}
+                    >
+                      {t('actionHub.countBadge', { count: String(data.topSlowPayingCustomers.length) })}
+                    </Badge>
+                  </div>
+
+                  {data.topSlowPayingCustomers.length === 0 ? (
+                    <p className="text-xs text-muted-foreground" data-testid="working-capital-top-slow-payers-empty">
+                      {t('actionHub.slowPayersEmpty')}
+                    </p>
+                  ) : (
+                    <ol className="divide-y divide-border">
+                      {data.topSlowPayingCustomers.map((row, idx) => {
+                        const displayName = resolvePartyDisplayName(
+                          row.partyName,
+                          t('concentration.unnamedCustomer'),
+                        );
+                        return (
+                          <li
+                            key={`${row.partyId}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+                            data-testid={`working-capital-slow-payer-row-${idx}`}
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="shrink-0 font-mono text-xs text-subtle-foreground">
+                                  {idx + 1}.
+                                </span>
+                                <span className="min-w-0 break-words text-sm font-medium text-foreground">
+                                  {displayName}
+                                </span>
+                              </div>
+                              <p className="text-xs tabular-nums text-muted-foreground">
+                                {t('actionHub.slowPayerMeta', {
+                                  days: String(row.maxDaysOverdue),
+                                  count: String(row.overdueInvoiceCount),
+                                  pct: formatDecimal(row.overdueSharePct, locale, 1),
+                                })}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-2">
+                              <div className="text-right">
+                                <div className="text-sm font-semibold tabular-nums text-destructive">
+                                  <MoneyText>{formatMoney(row.overdueTotal, locale, bookCurrency)}</MoneyText>
+                                </div>
+                                <div className="text-xs tabular-nums text-subtle-foreground">
+                                  {t('watchlist.openArSub', {
+                                    amount: formatMoney(row.totalOpenAr, locale, bookCurrency),
+                                  })}
+                                </div>
+                              </div>
+                              <Link
+                                to="/$slug/payment-reminders"
+                                params={{ slug }}
+                                className={ACTION_LINK_CLASS}
+                                data-testid={`working-capital-slow-payer-remind-${idx}`}
+                              >
+                                <NavIcon name="notifications" className="size-3.5 shrink-0" />
+                                <span>{t('actionHub.remindAction')}</span>
+                              </Link>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  )}
+                </div>
+
+                <div className="pt-1">
+                  <Link
+                    to="/$slug/payment-reminders"
+                    params={{ slug }}
+                    className={ACTION_LINK_CLASS}
+                    data-testid="working-capital-slow-payers-reminders-link"
+                  >
+                    <NavIcon name="notifications" className="size-3.5 shrink-0" />
+                    <span>
+                      {t(isGlobal ? 'intl.actionHub.openRemindersAction' : 'actionHub.openRemindersAction')}
+                    </span>
+                  </Link>
+                </div>
+              </Card>
+
+              {/* Top-5 Upcoming Supplier Payables */}
+              <Card
+                className="flex h-full flex-col justify-between gap-3 p-4"
+                data-testid="working-capital-top-upcoming-payables"
+              >
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <h4 className="text-sm font-semibold text-foreground">
+                        {t('actionHub.upcomingPayablesTitle')}
+                      </h4>
+                      <p className="text-xs text-muted-foreground">
+                        {t('actionHub.upcomingPayablesSubtitle')}
+                      </p>
+                    </div>
+                    <Badge variant="secondary" className={WRAP_BADGE_CLASS}>
+                      {t('actionHub.countBadge', { count: String(data.topUpcomingSupplierPayables.length) })}
+                    </Badge>
+                  </div>
+
+                  {data.topUpcomingSupplierPayables.length === 0 ? (
+                    <p
+                      className="text-xs text-muted-foreground"
+                      data-testid="working-capital-top-upcoming-payables-empty"
+                    >
+                      {t('actionHub.upcomingPayablesEmpty')}
+                    </p>
+                  ) : (
+                    <ol className="divide-y divide-border">
+                      {data.topUpcomingSupplierPayables.map((row, idx) => {
+                        const displayName = resolvePartyDisplayName(
+                          row.partyName,
+                          t('concentration.unnamedSupplier'),
+                        );
+                        const hasSearchableName =
+                          Boolean(row.partyName?.trim()) && !UUID_PATTERN.test(row.partyName?.trim() ?? '');
+                        const dueBadgeVariant: 'destructive' | 'warning' | 'secondary' | 'outline' =
+                          row.daysUntilDue === null
+                            ? 'outline'
+                            : row.daysUntilDue < 0
+                              ? 'destructive'
+                              : row.daysUntilDue <= 7
+                                ? 'warning'
+                                : 'secondary';
+                        const dueBadgeLabel =
+                          row.daysUntilDue === null
+                            ? t('actionHub.dueUndated')
+                            : row.daysUntilDue < 0
+                              ? t('actionHub.dueOverdue', { days: String(Math.abs(row.daysUntilDue)) })
+                              : row.daysUntilDue === 0
+                                ? t('actionHub.dueToday')
+                                : t('actionHub.dueInDays', { days: String(row.daysUntilDue) });
+
+                        return (
+                          <li
+                            key={`${row.partyId}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+                            data-testid={`working-capital-upcoming-payable-row-${idx}`}
+                          >
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="shrink-0 font-mono text-xs text-subtle-foreground">
+                                  {idx + 1}.
+                                </span>
+                                <span className="min-w-0 break-words text-sm font-medium text-foreground">
+                                  {displayName}
+                                </span>
+                                <Badge variant={dueBadgeVariant} className={WRAP_BADGE_CLASS}>
+                                  {dueBadgeLabel}
+                                </Badge>
+                              </div>
+                              <p className="text-xs tabular-nums text-muted-foreground">
+                                {row.earliestDueDate !== null
+                                  ? t('actionHub.upcomingPayableMeta', {
+                                      date: formatDate(row.earliestDueDate, locale),
+                                      count: String(row.openInvoiceCount),
+                                    })
+                                  : t('actionHub.upcomingPayableUndatedMeta', {
+                                      count: String(row.openInvoiceCount),
+                                    })}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-2">
+                              <div className="text-right">
+                                <div className="text-sm font-semibold tabular-nums text-foreground">
+                                  <MoneyText>{formatMoney(row.totalOpenAp, locale, bookCurrency)}</MoneyText>
+                                </div>
+                                {!isZeroMoney(row.dueSoonAmount) && (
+                                  <div className="text-xs tabular-nums text-subtle-foreground">
+                                    {t('actionHub.dueSoonSub', {
+                                      amount: formatMoney(row.dueSoonAmount, locale, bookCurrency),
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                              <Link
+                                to="/$slug/vendors"
+                                params={{ slug }}
+                                search={hasSearchableName ? { q: displayName } : {}}
+                                className={ACTION_LINK_CLASS}
+                                data-testid={`working-capital-upcoming-payable-pay-${idx}`}
+                              >
+                                <NavIcon name="vendors" className="size-3.5 shrink-0" />
+                                <span>{t('actionHub.payAction')}</span>
+                              </Link>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  )}
+                </div>
+
+                <div className="pt-1">
+                  <Link
+                    to="/$slug/vendors"
+                    params={{ slug }}
+                    className={ACTION_LINK_CLASS}
+                    data-testid="working-capital-upcoming-payables-advisor-link"
+                  >
+                    <NavIcon name="vendors" className="size-3.5 shrink-0" />
+                    <span>{t('actionHub.openAdvisorAction')}</span>
+                  </Link>
+                </div>
+              </Card>
+            </div>
+          </section>
+
+          {/* 3. Visual AR vs AP Aging Breakdown */}
+          <section className="space-y-3" data-testid="working-capital-aging-section">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-semibold text-foreground">
+                  {t(isGlobal ? 'intl.aging.sectionTitle' : 'aging.sectionTitle')}
+                </h3>
+                <p className="mt-0.5 text-xs text-muted-foreground">{t('aging.sectionSubtitle')}</p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 gap-1.5 px-3 text-xs"
+                disabled={!canExportAging}
+                onClick={handleExportAgingCsv}
+                data-testid="working-capital-export-aging-csv"
+              >
+                <ProjectIcon name="download" className="size-3.5 shrink-0" />
+                <span>{t('export.agingButton')}</span>
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+              <AgingBreakdownCard side={data.arAging} kind="ar" locale={locale} t={t} isGlobal={isGlobal} />
+              <AgingBreakdownCard side={data.apAging} kind="ap" locale={locale} t={t} isGlobal={isGlobal} />
             </div>
           </section>
 
@@ -992,7 +1470,7 @@ export function WorkingCapitalWorkbench({
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <ConcentrationCard
                 testId="working-capital-concentration-customer-ar"
-                title={t('concentration.customerArTitle')}
+                title={t(isGlobal ? 'intl.concentration.customerArTitle' : 'concentration.customerArTitle')}
                 metric={data.concentration.customerAr}
                 role="customer"
                 slug={slug}
@@ -1010,7 +1488,7 @@ export function WorkingCapitalWorkbench({
               />
               <ConcentrationCard
                 testId="working-capital-concentration-supplier-ap"
-                title={t('concentration.supplierApTitle')}
+                title={t(isGlobal ? 'intl.concentration.supplierApTitle' : 'concentration.supplierApTitle')}
                 metric={data.concentration.supplierAp}
                 role="supplier"
                 slug={slug}
@@ -1060,6 +1538,18 @@ export function WorkingCapitalWorkbench({
                 </div>
               </div>
               <div className="flex max-w-full flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 gap-1.5 px-3 text-xs"
+                  disabled={!canExportWatchlist}
+                  onClick={handleExportWatchlistCsv}
+                  data-testid="working-capital-export-watchlist-csv"
+                >
+                  <ProjectIcon name="download" className="size-3.5 shrink-0" />
+                  <span>{t('export.watchlistButton')}</span>
+                </Button>
                 <Link
                   to="/$slug/payment-reminders"
                   params={{ slug }}
@@ -1100,7 +1590,7 @@ export function WorkingCapitalWorkbench({
                       <TableRow>
                         <TableHead scope="col">{t('watchlist.colCustomer')}</TableHead>
                         <TableHead scope="col" className="text-right">
-                          {t('watchlist.colAmounts')}
+                          {t(isGlobal ? 'intl.watchlist.colAmounts' : 'watchlist.colAmounts')}
                         </TableHead>
                         <TableHead scope="col" className="text-right">
                           {t('watchlist.colOverdue')}

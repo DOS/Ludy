@@ -77,6 +77,16 @@ export interface BalanceConfirmFormValues {
 
 export type BalanceConfirmInvalidField = 'responderName' | 'claimedAmount' | 'disputeNote';
 
+// Orgless public view DTO (zBalanceConfirmationPublicView) currently carries currency without localizationPack
+// (zero-migration / zero-protected-path scope for #12343). Because VN pack enforces VND (org-locale.ts),
+// non-VND currency is strictly a Global pack org; Global+VND public links can be driven explicitly once
+// balance_confirmation_public_view exposes localizationPack in a dedicated migration.
+export function isGlobalPublicBalanceConfirmation(
+  view: Pick<BalanceConfirmationPublicView, 'currency'>,
+): boolean {
+  return view.currency.trim().toUpperCase() !== 'VND';
+}
+
 export function BalanceConfirmView({
   state,
   submitting,
@@ -84,6 +94,7 @@ export function BalanceConfirmView({
   submitSuccess,
   invalidField,
   initialDecision = 'confirmed',
+  isGlobalPack,
   onClearInvalidField,
   onRetry,
   onSubmitResponse,
@@ -94,6 +105,7 @@ export function BalanceConfirmView({
   submitSuccess?: string | null | undefined;
   invalidField?: BalanceConfirmInvalidField | null | undefined;
   initialDecision?: 'confirmed' | 'disputed' | undefined;
+  isGlobalPack?: boolean | undefined;
   onClearInvalidField?: (() => void) | undefined;
   onRetry?: (() => void) | undefined;
   onSubmitResponse?: ((values: BalanceConfirmFormValues) => void) | undefined;
@@ -130,6 +142,7 @@ export function BalanceConfirmView({
   }, [submitSuccess]);
 
   const data = state.kind === 'ok' ? state.view : null;
+  const isGlobal = isGlobalPack ?? (data !== null && isGlobalPublicBalanceConfirmation(data));
   const claimedSide: BalanceClaimSide =
     claimedSideOverride ?? (data ? defaultClaimedBalanceSide(data.direction) : 'debit');
   const alreadyResponded = Boolean(
@@ -163,7 +176,7 @@ export function BalanceConfirmView({
 
       {state.kind === 'invalid' && (
         <div
-          className="space-y-1 rounded-md border border-border bg-card p-6 text-sm text-muted-foreground"
+          className="accounting-panel-reveal space-y-1 rounded-md border border-border bg-card p-6 text-sm text-muted-foreground"
           role="alert"
           data-testid="balance-confirm-invalid"
         >
@@ -173,7 +186,7 @@ export function BalanceConfirmView({
       )}
 
       {state.kind === 'rateLimited' && (
-        <div className="space-y-3" data-testid="balance-confirm-rate-limited">
+        <div className="accounting-panel-reveal space-y-3" data-testid="balance-confirm-rate-limited">
           <ErrorText>{t('rateLimited')}</ErrorText>
           {onRetry && (
             <Button variant="outline" className="min-h-11" onClick={onRetry}>
@@ -184,7 +197,7 @@ export function BalanceConfirmView({
       )}
 
       {state.kind === 'error' && (
-        <div className="space-y-3" data-testid="balance-confirm-error">
+        <div className="accounting-panel-reveal space-y-3" data-testid="balance-confirm-error">
           <ErrorText>{t('error')}</ErrorText>
           {onRetry && (
             <Button variant="outline" className="min-h-11" onClick={onRetry}>
@@ -203,7 +216,13 @@ export function BalanceConfirmView({
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant={data.direction === '131' ? 'secondary' : 'outline'}>
-                  {data.direction === '131' ? tBal('account131') : tBal('account331')}
+                  {data.direction === '131'
+                    ? isGlobal
+                      ? tBal('account1100')
+                      : tBal('account131')
+                    : isGlobal
+                      ? tBal('account2000')
+                      : tBal('account331')}
                 </Badge>
                 {alreadyResponded && (
                   <Badge variant={data.status === 'confirmed' ? 'success' : 'destructive'}>
@@ -227,7 +246,7 @@ export function BalanceConfirmView({
             <div
               ref={errorBannerRef}
               tabIndex={-1}
-              className="rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive print:hidden"
+              className="accounting-panel-reveal rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive print:hidden"
               role="alert"
               data-testid="balance-confirm-feedback-error"
             >
@@ -239,8 +258,9 @@ export function BalanceConfirmView({
             <div
               ref={successBannerRef}
               tabIndex={-1}
-              className="rounded-md border border-border bg-muted/50 p-4 text-sm font-medium text-foreground print:hidden"
+              className="accounting-panel-reveal rounded-md border border-border bg-muted/50 p-4 text-sm font-medium text-foreground print:hidden"
               role="status"
+              aria-live="polite"
               data-testid="balance-confirm-feedback-success"
             >
               {submitSuccess}
@@ -249,8 +269,9 @@ export function BalanceConfirmView({
 
           {alreadyResponded && (
             <Card
-              className="space-y-3 border-border bg-muted/30 p-4 sm:p-5 print:break-inside-avoid"
+              className="accounting-panel-reveal space-y-3 border-border bg-muted/30 p-4 sm:p-5 print:break-inside-avoid print:transition-none"
               role="status"
+              aria-live="polite"
               data-testid="balance-confirm-receipt"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -294,15 +315,25 @@ export function BalanceConfirmView({
           )}
 
           <article
-            className="balance-confirmation-sheet space-y-5 rounded-lg border border-border bg-card p-4 text-sm text-foreground sm:p-6 print:rounded-none print:border-0 print:p-0"
+            className="balance-confirmation-sheet accounting-panel-reveal space-y-5 rounded-lg border border-border bg-card p-4 text-sm text-foreground sm:p-6 print:rounded-none print:border-0 print:p-0 print:transition-none"
             aria-labelledby="balance-confirm-title"
             data-testid="balance-confirm-statement"
           >
             <header className="space-y-1 text-center">
-              <p className="text-xs font-semibold">{tBal('nationalMottoTop')}</p>
-              <p className="text-xs font-medium">{tBal('nationalMottoBottom')}</p>
+              {!isGlobal && (
+                <>
+                  <p className="text-xs font-semibold">{tBal('nationalMottoTop')}</p>
+                  <p className="text-xs font-medium">{tBal('nationalMottoBottom')}</p>
+                </>
+              )}
               <h1 id="balance-confirm-title" className="break-words pt-2 text-lg font-bold tracking-tight text-foreground">
-                {data.direction === '131' ? t('statementTitle131') : t('statementTitle331')}
+                {data.direction === '131'
+                  ? isGlobal
+                    ? t('statementTitle1100')
+                    : t('statementTitle131')
+                  : isGlobal
+                    ? t('statementTitle2000')
+                    : t('statementTitle331')}
               </h1>
               <p className="text-xs text-muted-foreground" data-testid="balance-confirm-period">
                 {t('periodRange', { from: f.date(data.fromDate), to: f.date(data.asOfDate) })}
@@ -311,24 +342,30 @@ export function BalanceConfirmView({
 
             <section className="grid gap-4 border-y border-border py-3 sm:grid-cols-2 print:grid-cols-2">
               <div className="min-w-0 space-y-0.5">
-                <p className="text-xs font-semibold text-muted-foreground">{tBal('sideA')}</p>
+                <p className="text-xs font-semibold text-muted-foreground">
+                  {isGlobal ? tBal('sideAGlobal') : tBal('sideA')}
+                </p>
                 <p className="break-words font-semibold text-foreground" data-testid="balance-confirm-entity-name">
                   {data.entityName}
                 </p>
                 {data.entityTaxCode && (
                   <p className="text-xs text-muted-foreground">
-                    {tBal('taxCode')}: <span className="font-mono">{data.entityTaxCode}</span>
+                    {isGlobal ? tBal('taxCodeGlobal') : tBal('taxCode')}:{' '}
+                    <span className="font-mono">{data.entityTaxCode}</span>
                   </p>
                 )}
               </div>
               <div className="min-w-0 space-y-0.5">
-                <p className="text-xs font-semibold text-muted-foreground">{tBal('sideB')}</p>
+                <p className="text-xs font-semibold text-muted-foreground">
+                  {isGlobal ? tBal('sideBGlobal') : tBal('sideB')}
+                </p>
                 <p className="break-words font-semibold text-foreground" data-testid="balance-confirm-party-name">
                   {data.partyName}
                 </p>
                 {data.partyTaxCode && (
                   <p className="text-xs text-muted-foreground">
-                    {tBal('taxCode')}: <span className="font-mono">{data.partyTaxCode}</span>
+                    {isGlobal ? tBal('taxCodeGlobal') : tBal('taxCode')}:{' '}
+                    <span className="font-mono">{data.partyTaxCode}</span>
                   </p>
                 )}
               </div>
@@ -463,7 +500,7 @@ export function BalanceConfirmView({
           </article>
 
           {!alreadyResponded && (
-            <Card className="space-y-4 p-4 sm:p-6 print:hidden" data-testid="balance-confirm-form-card">
+            <Card className="accounting-panel-reveal space-y-4 p-4 sm:p-6 print:hidden" data-testid="balance-confirm-form-card">
               <div className="space-y-1">
                 <h2 className="text-base font-semibold text-foreground">{t('respondHeading')}</h2>
                 <p className="text-xs text-muted-foreground">{t('respondDescription')}</p>
@@ -507,7 +544,7 @@ export function BalanceConfirmView({
                       setResponderName(e.target.value);
                       if (invalidField === 'responderName') onClearInvalidField?.();
                     }}
-                    placeholder={t('responderNamePlaceholder')}
+                    placeholder={isGlobal ? t('responderNamePlaceholderGlobal') : t('responderNamePlaceholder')}
                     maxLength={160}
                     required
                     aria-invalid={invalidField === 'responderName'}
@@ -518,7 +555,7 @@ export function BalanceConfirmView({
                 </div>
 
                 {decision === 'disputed' && (
-                  <div className="space-y-4 rounded-md border border-border bg-muted/20 p-3 sm:p-4">
+                  <div className="accounting-panel-reveal space-y-4 rounded-md border border-border bg-muted/20 p-3 sm:p-4">
                     <fieldset className="space-y-1.5">
                       <legend className="text-xs font-medium text-foreground">{t('claimedSideLabel')}</legend>
                       <div className="grid gap-2 sm:grid-cols-2">
@@ -560,7 +597,7 @@ export function BalanceConfirmView({
                           setClaimedAmountInput(e.target.value);
                           if (invalidField === 'claimedAmount') onClearInvalidField?.();
                         }}
-                        placeholder={t('claimedAmountPlaceholder')}
+                        placeholder={isGlobal ? t('claimedAmountPlaceholderGlobal') : t('claimedAmountPlaceholder')}
                         aria-describedby={claimedAmountHintId}
                         aria-invalid={invalidField === 'claimedAmount'}
                         disabled={submitting}
@@ -581,12 +618,13 @@ export function BalanceConfirmView({
                           setDisputeNote(e.target.value);
                           if (invalidField === 'disputeNote') onClearInvalidField?.();
                         }}
-                        placeholder={t('disputeNotePlaceholder')}
+                        placeholder={isGlobal ? t('disputeNotePlaceholderGlobal') : t('disputeNotePlaceholder')}
                         rows={4}
                         maxLength={2000}
                         required
                         aria-invalid={invalidField === 'disputeNote'}
                         disabled={submitting}
+                        className="min-h-24"
                         data-testid="balance-confirm-dispute-note"
                       />
                     </div>

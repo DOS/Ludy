@@ -13,7 +13,13 @@ import { createHash } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import ExcelJS from 'exceljs';
 import { sql } from 'kysely';
-import { money, toMoney, type DecimalValue } from '@ludy/l10n-vn';
+import {
+  formatPayrollAmount,
+  money,
+  payrollCurrencyMinorUnits,
+  toMoney,
+  type DecimalValue,
+} from '@ludy/l10n-vn';
 import {
   vietnamToday,
   zHrBranchPayrollCostAsk,
@@ -56,26 +62,39 @@ export interface WeightedBucketInput {
   weight: DecimalValue;
 }
 
+// `ludy_hr.payroll_branch_allocation` stores monetary columns as `numeric(16, 2)` (Stage 39A schema);
+// cap branch storage minor units at 2 so 0-dp (VND/JPY) and 2-dp (USD/EUR/GBP) keep exact precision
+// and 3-dp currencies (KWD/BHD) reconcile cleanly against stored scale-2 snapshots without false drift.
+function branchStorageMinorUnits(currency: string): number {
+  return Math.min(2, payrollCurrencyMinorUnits(currency));
+}
+
+function formatBranchMoney(value: DecimalValue, minorUnits: number): string {
+  return minorUnits > 0 ? formatPayrollAmount(value, minorUnits) : toMoney(value);
+}
+
 /**
- * Largest-remainder integer VND allocation using `decimal.js`.
- * Guarantees `SUM(result.values()) === money(totalVnd).toDecimalPlaces(0)` with exact 0 VND drift
+ * Largest-remainder allocation in currency minor units (`10^minorUnits`) using `decimal.js`.
+ * Guarantees `SUM(result.values()) === money(totalVnd).toDecimalPlaces(minorUnits)` with exact 0 drift
  * and deterministic tie-breaking by ascending bucket key.
  */
 export function allocateVndByWeights(
   totalVnd: string,
   weights: readonly WeightedBucketInput[],
+  minorUnits = 0,
 ): Map<string, string> {
   const out = new Map<string, string>();
   const positive = weights.filter((w) => w.weight.gt(0));
   for (const w of weights) {
     out.set(w.key, '0');
   }
-  const total = money(totalVnd || '0').toDecimalPlaces(0);
+  const scale = money('10').pow(minorUnits);
+  const total = money(totalVnd || '0').toDecimalPlaces(minorUnits);
   if (total.isZero() || positive.length === 0) {
     return out;
   }
   if (positive.length === 1) {
-    out.set(positive[0]!.key, toMoney(total));
+    out.set(positive[0]!.key, formatBranchMoney(total, minorUnits));
     return out;
   }
 
@@ -88,10 +107,10 @@ export function allocateVndByWeights(
   }
 
   const negative = total.isNegative();
-  const absTotal = total.abs();
+  const absScaledTotal = total.abs().times(scale).toDecimalPlaces(0);
   let floorSum = money('0');
   const shares = positive.map((w) => {
-    const exact = absTotal.times(w.weight).div(weightSum);
+    const exact = absScaledTotal.times(w.weight).div(weightSum);
     const floored = exact.floor();
     floorSum = floorSum.plus(floored);
     return {
@@ -101,7 +120,7 @@ export function allocateVndByWeights(
     };
   });
 
-  const leftover = absTotal.minus(floorSum).toNumber();
+  const leftover = absScaledTotal.minus(floorSum).toNumber();
   const sorted = [...shares].sort((a, b) => {
     if (!a.remainder.equals(b.remainder)) {
       return b.remainder.comparedTo(a.remainder);
@@ -115,8 +134,9 @@ export function allocateVndByWeights(
   }
 
   for (const share of shares) {
-    const value = bonusKeys.has(share.key) ? share.floored.plus(1) : share.floored;
-    out.set(share.key, toMoney(negative ? value.neg() : value));
+    const scaledVal = bonusKeys.has(share.key) ? share.floored.plus(1) : share.floored;
+    const unscaled = scaledVal.div(scale);
+    out.set(share.key, formatBranchMoney(negative ? unscaled.neg() : unscaled, minorUnits));
   }
   return out;
 }
@@ -157,8 +177,8 @@ function safeMoney(raw: unknown): DecimalValue {
   return money('0');
 }
 
-function nonNegVnd(value: DecimalValue): DecimalValue {
-  const rounded = value.toDecimalPlaces(0);
+function nonNegVnd(value: DecimalValue, minorUnits = 0): DecimalValue {
+  const rounded = value.toDecimalPlaces(minorUnits);
   return rounded.isNegative() ? money('0') : rounded;
 }
 
@@ -282,6 +302,7 @@ function getOrCreateBucket(map: Map<string, BucketAcc>, key: string): BucketAcc 
  */
 export function computeBranchAllocationPure(
   lines: readonly BranchCostLineInput[],
+  minorUnits = 0,
 ): PureBranchAllocationResult {
   const buckets = new Map<string, BucketAcc>();
   const transfers = new Map<
@@ -298,18 +319,23 @@ export function computeBranchAllocationPure(
   let runGross = money('0');
   let runNet = money('0');
   let runEmployerCost = money('0');
+  let rawRunEmployerCost = money('0');
 
   for (const line of lines) {
-    const lineGross = nonNegVnd(money(line.grossVnd));
-    const lineBhxh = nonNegVnd(money(line.employerBhxhVnd));
-    const lineBhyt = nonNegVnd(money(line.employerBhytVnd));
-    const lineBhtn = nonNegVnd(money(line.employerBhtnVnd));
-    const lineUnion = nonNegVnd(money(line.employerUnionVnd));
-    const lineOvertime = nonNegVnd(money(line.overtimeVnd));
-    const lineAttendanceBonus = nonNegVnd(money(line.attendanceBonusVnd));
-    const linePerDayAllowance = nonNegVnd(money(line.perDayAllowanceVnd));
-    const lineNet = nonNegVnd(money(line.netVnd));
-    const lineEmployerCost = nonNegVnd(money(line.employerCostVnd));
+    const rawEmployerCost = money(line.employerCostVnd);
+    if (!rawEmployerCost.isNegative()) {
+      rawRunEmployerCost = rawRunEmployerCost.plus(rawEmployerCost);
+    }
+    const lineGross = nonNegVnd(money(line.grossVnd), minorUnits);
+    const lineBhxh = nonNegVnd(money(line.employerBhxhVnd), minorUnits);
+    const lineBhyt = nonNegVnd(money(line.employerBhytVnd), minorUnits);
+    const lineBhtn = nonNegVnd(money(line.employerBhtnVnd), minorUnits);
+    const lineUnion = nonNegVnd(money(line.employerUnionVnd), minorUnits);
+    const lineOvertime = nonNegVnd(money(line.overtimeVnd), minorUnits);
+    const lineAttendanceBonus = nonNegVnd(money(line.attendanceBonusVnd), minorUnits);
+    const linePerDayAllowance = nonNegVnd(money(line.perDayAllowanceVnd), minorUnits);
+    const lineNet = nonNegVnd(money(line.netVnd), minorUnits);
+    const lineEmployerCost = nonNegVnd(money(line.employerCostVnd), minorUnits);
 
     runGross = runGross.plus(lineGross);
     runNet = runNet.plus(lineNet);
@@ -329,18 +355,18 @@ export function computeBranchAllocationPure(
       ? positiveHours
       : [{ key: homeKey, weight: money('1') }];
 
-    const allocGross = allocateVndByWeights(toMoney(lineGross), weights);
-    const allocBhxh = allocateVndByWeights(toMoney(lineBhxh), weights);
-    const allocBhyt = allocateVndByWeights(toMoney(lineBhyt), weights);
-    const allocBhtn = allocateVndByWeights(toMoney(lineBhtn), weights);
-    const allocUnion = allocateVndByWeights(toMoney(lineUnion), weights);
-    const allocOvertime = allocateVndByWeights(toMoney(lineOvertime), weights);
-    const allocAttendanceBonus = allocateVndByWeights(toMoney(lineAttendanceBonus), weights);
-    const allocPerDayAllowance = allocateVndByWeights(toMoney(linePerDayAllowance), weights);
-    const allocNet = allocateVndByWeights(toMoney(lineNet), weights);
+    const allocGross = allocateVndByWeights(formatBranchMoney(lineGross, minorUnits), weights, minorUnits);
+    const allocBhxh = allocateVndByWeights(formatBranchMoney(lineBhxh, minorUnits), weights, minorUnits);
+    const allocBhyt = allocateVndByWeights(formatBranchMoney(lineBhyt, minorUnits), weights, minorUnits);
+    const allocBhtn = allocateVndByWeights(formatBranchMoney(lineBhtn, minorUnits), weights, minorUnits);
+    const allocUnion = allocateVndByWeights(formatBranchMoney(lineUnion, minorUnits), weights, minorUnits);
+    const allocOvertime = allocateVndByWeights(formatBranchMoney(lineOvertime, minorUnits), weights, minorUnits);
+    const allocAttendanceBonus = allocateVndByWeights(formatBranchMoney(lineAttendanceBonus, minorUnits), weights, minorUnits);
+    const allocPerDayAllowance = allocateVndByWeights(formatBranchMoney(linePerDayAllowance, minorUnits), weights, minorUnits);
+    const allocNet = allocateVndByWeights(formatBranchMoney(lineNet, minorUnits), weights, minorUnits);
     // Allocate employerCost directly via largest-remainder so SUM(bucket.employerCost) === runEmployerCost
-    // unconditionally with exact 0 VND drift (even when employer_cost differs from gross + ins + union).
-    const allocEmployerCost = allocateVndByWeights(toMoney(lineEmployerCost), weights);
+    // unconditionally with exact 0 minor-unit drift (even when employer_cost differs from gross + ins + union).
+    const allocEmployerCost = allocateVndByWeights(formatBranchMoney(lineEmployerCost, minorUnits), weights, minorUnits);
 
     for (const w of weights) {
       const b = getOrCreateBucket(buckets, w.key);
@@ -407,20 +433,20 @@ export function computeBranchAllocationPure(
       return {
         workLocationId: b.workLocationId,
         employeeCount: b.employees.size,
-        grossVnd: toMoney(b.gross),
-        employerBhxhVnd: toMoney(b.bhxh),
-        employerBhytVnd: toMoney(b.bhyt),
-        employerBhtnVnd: toMoney(b.bhtn),
-        employerUnionVnd: toMoney(b.union),
-        overtimeVnd: toMoney(b.overtime),
-        attendanceBonusVnd: toMoney(b.attendanceBonus),
-        perDayAllowanceVnd: toMoney(b.perDayAllowance),
-        netVnd: toMoney(b.net),
-        employerCostVnd: toMoney(b.employerCost),
+        grossVnd: formatBranchMoney(b.gross, minorUnits),
+        employerBhxhVnd: formatBranchMoney(b.bhxh, minorUnits),
+        employerBhytVnd: formatBranchMoney(b.bhyt, minorUnits),
+        employerBhtnVnd: formatBranchMoney(b.bhtn, minorUnits),
+        employerUnionVnd: formatBranchMoney(b.union, minorUnits),
+        overtimeVnd: formatBranchMoney(b.overtime, minorUnits),
+        attendanceBonusVnd: formatBranchMoney(b.attendanceBonus, minorUnits),
+        perDayAllowanceVnd: formatBranchMoney(b.perDayAllowance, minorUnits),
+        netVnd: formatBranchMoney(b.net, minorUnits),
+        employerCostVnd: formatBranchMoney(b.employerCost, minorUnits),
         floaterHoursLent: fixedHours(b.floaterHoursLent),
         floaterHoursBorrowed: fixedHours(b.floaterHoursBorrowed),
-        floaterCostLentVnd: toMoney(b.floaterCostLent),
-        floaterCostBorrowedVnd: toMoney(b.floaterCostBorrowed),
+        floaterCostLentVnd: formatBranchMoney(b.floaterCostLent, minorUnits),
+        floaterCostBorrowedVnd: formatBranchMoney(b.floaterCostBorrowed, minorUnits),
         allocationMethod: b.usedHoursWeighted ? 'hours_weighted' : 'home_location',
       };
     });
@@ -435,37 +461,40 @@ export function computeBranchAllocationPure(
       toWorkLocationId: t.toKey === UNASSIGNED_KEY ? null : t.toKey,
       floaterEmployeeCount: t.employees.size,
       hours: fixedHours(t.hours),
-      costVnd: toMoney(t.cost),
+      costVnd: formatBranchMoney(t.cost, minorUnits),
     }));
 
-  const drift = allocatedEmployerCost.minus(runEmployerCost).toDecimalPlaces(0);
+  const drift = allocatedEmployerCost.minus(rawRunEmployerCost).toDecimalPlaces(minorUnits);
   return {
     buckets: outBuckets,
     floaterTransfers: outTransfers,
-    runGrossVnd: toMoney(runGross),
-    runNetVnd: toMoney(runNet),
-    runEmployerCostVnd: toMoney(runEmployerCost),
-    reconciliationDriftVnd: toMoney(drift),
+    runGrossVnd: formatBranchMoney(runGross, minorUnits),
+    runNetVnd: formatBranchMoney(runNet, minorUnits),
+    runEmployerCostVnd: formatBranchMoney(runEmployerCost, minorUnits),
+    reconciliationDriftVnd: formatBranchMoney(drift, minorUnits),
   };
 }
 
-function extractLineComponents(line: {
-  employee_id: string;
-  gross: string | null;
-  employer_insurance: string | null;
-  union_fee: string | null;
-  net: string | null;
-  employer_cost: string | null;
-  breakdown: unknown;
-  inputs: unknown;
-}): Omit<BranchCostLineInput, 'homeLocationId' | 'hoursByLocation'> {
-  const gross = nonNegVnd(safeMoney(line.gross));
-  const employerInsTotal = nonNegVnd(safeMoney(line.employer_insurance));
-  const unionFee = nonNegVnd(safeMoney(line.union_fee));
-  const net = nonNegVnd(safeMoney(line.net));
+function extractLineComponents(
+  line: {
+    employee_id: string;
+    gross: string | null;
+    employer_insurance: string | null;
+    union_fee: string | null;
+    net: string | null;
+    employer_cost: string | null;
+    breakdown: unknown;
+    inputs: unknown;
+  },
+  minorUnits = 0,
+): Omit<BranchCostLineInput, 'homeLocationId' | 'hoursByLocation'> {
+  const gross = nonNegVnd(safeMoney(line.gross), minorUnits);
+  const employerInsTotal = nonNegVnd(safeMoney(line.employer_insurance), minorUnits);
+  const unionFee = nonNegVnd(safeMoney(line.union_fee), minorUnits);
+  const net = nonNegVnd(safeMoney(line.net), minorUnits);
   const employerCost =
     line.employer_cost !== null
-      ? nonNegVnd(safeMoney(line.employer_cost))
+      ? nonNegVnd(safeMoney(line.employer_cost), minorUnits)
       : gross.plus(employerInsTotal).plus(unionFee);
 
   const breakdown = parseJsonObject(line.breakdown);
@@ -480,7 +509,7 @@ function extractLineComponents(line: {
     for (const rawFund of insurance.funds) {
       const f = parseJsonObject(rawFund);
       const fund = typeof f?.fund === 'string' ? f.fund : '';
-      const employerAmt = nonNegVnd(safeMoney(f?.employer));
+      const employerAmt = nonNegVnd(safeMoney(f?.employer), minorUnits);
       if (fund === 'retirement_death' || fund === 'sickness_maternity' || fund === 'work_accident') {
         bhxh = bhxh.plus(employerAmt);
       } else if (fund === 'health') {
@@ -492,7 +521,7 @@ function extractLineComponents(line: {
     // Reconcile any rounding difference in breakdown funds back to employer_insurance column.
     const fundDiff = employerInsTotal.minus(bhxh).minus(bhyt).minus(bhtn);
     if (!fundDiff.isZero()) {
-      bhxh = nonNegVnd(bhxh.plus(fundDiff));
+      bhxh = nonNegVnd(bhxh.plus(fundDiff), minorUnits);
     }
   } else {
     bhxh = employerInsTotal;
@@ -502,18 +531,18 @@ function extractLineComponents(line: {
   if (Array.isArray(pay?.overtime)) {
     for (const rawOt of pay.overtime) {
       const otObj = parseJsonObject(rawOt);
-      overtime = overtime.plus(nonNegVnd(safeMoney(otObj?.pay)));
+      overtime = overtime.plus(nonNegVnd(safeMoney(otObj?.pay), minorUnits));
     }
   }
   const nightWork = parseJsonObject(pay?.nightWork);
   if (nightWork) {
-    overtime = overtime.plus(nonNegVnd(safeMoney(nightWork.pay)));
+    overtime = overtime.plus(nonNegVnd(safeMoney(nightWork.pay), minorUnits));
   }
 
   const attendanceBonus =
     pay?.attendanceBonus !== undefined && pay?.attendanceBonus !== null
-      ? nonNegVnd(safeMoney(pay.attendanceBonus))
-      : nonNegVnd(safeMoney(inputs?.attendanceBonus));
+      ? nonNegVnd(safeMoney(pay.attendanceBonus), minorUnits)
+      : nonNegVnd(safeMoney(inputs?.attendanceBonus), minorUnits);
 
   let perDayAllowance = money('0');
   if (Array.isArray(inputs?.allowances)) {
@@ -523,7 +552,7 @@ function extractLineComponents(line: {
         const obj = parseJsonObject(rawA);
         const label = typeof obj?.label === 'string' ? obj.label : '';
         const list = paidByLabel.get(label) ?? [];
-        list.push(nonNegVnd(safeMoney(obj?.paid)));
+        list.push(nonNegVnd(safeMoney(obj?.paid), minorUnits));
         paidByLabel.set(label, list);
       }
     }
@@ -532,7 +561,7 @@ function extractLineComponents(line: {
       if (obj?.calcBasis === 'per_worked_day') {
         const label = typeof obj.label === 'string' ? obj.label : '';
         const queue = paidByLabel.get(label);
-        const paid = queue && queue.length > 0 ? queue.shift()! : nonNegVnd(safeMoney(obj.amount));
+        const paid = queue && queue.length > 0 ? queue.shift()! : nonNegVnd(safeMoney(obj.amount), minorUnits);
         perDayAllowance = perDayAllowance.plus(paid);
       }
     }
@@ -540,22 +569,22 @@ function extractLineComponents(line: {
 
   return {
     employeeId: line.employee_id,
-    grossVnd: toMoney(gross),
-    employerBhxhVnd: toMoney(bhxh),
-    employerBhytVnd: toMoney(bhyt),
-    employerBhtnVnd: toMoney(bhtn),
-    employerUnionVnd: toMoney(unionFee),
-    overtimeVnd: toMoney(overtime),
-    attendanceBonusVnd: toMoney(attendanceBonus),
-    perDayAllowanceVnd: toMoney(perDayAllowance),
-    netVnd: toMoney(net),
-    employerCostVnd: toMoney(employerCost),
+    grossVnd: formatBranchMoney(gross, minorUnits),
+    employerBhxhVnd: formatBranchMoney(bhxh, minorUnits),
+    employerBhytVnd: formatBranchMoney(bhyt, minorUnits),
+    employerBhtnVnd: formatBranchMoney(bhtn, minorUnits),
+    employerUnionVnd: formatBranchMoney(unionFee, minorUnits),
+    overtimeVnd: formatBranchMoney(overtime, minorUnits),
+    attendanceBonusVnd: formatBranchMoney(attendanceBonus, minorUnits),
+    perDayAllowanceVnd: formatBranchMoney(perDayAllowance, minorUnits),
+    netVnd: formatBranchMoney(net, minorUnits),
+    employerCostVnd: formatBranchMoney(employerCost, minorUnits),
   };
 }
 
 async function computeLiveRunBranchAllocation(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
-  run: { id: string; legal_entity_id: string; month: string },
+  run: { id: string; legal_entity_id: string; month: string; currency?: string },
 ): Promise<{
   hasBranches: boolean;
   locationsById: Map<string, { id: string; code: string; name: string }>;
@@ -564,7 +593,7 @@ async function computeLiveRunBranchAllocation(
   const start = monthStart(run.month);
   const end = monthEnd(run.month);
 
-  const [locationRows, payLines] = await Promise.all([
+  const [locationRows, payLines, runCurrencyRow] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.work_location')
       .select(['id', 'code', 'name', 'archived_at'])
@@ -592,7 +621,16 @@ async function computeLiveRunBranchAllocation(
       .where('status', '=', 'calculated')
       .orderBy('employee_id', 'asc')
       .execute(),
+    run.currency !== undefined
+      ? Promise.resolve({ currency: run.currency })
+      : ctx.trx
+          .selectFrom('ludy_hr.payroll_run')
+          .select('currency')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', run.id)
+          .executeTakeFirst(),
   ]);
+  const runMinorUnits = branchStorageMinorUnits(runCurrencyRow?.currency ?? 'VND');
 
   const activeLocations = locationRows.filter((l) => l.archived_at === null);
   const locationsById = new Map(
@@ -713,7 +751,7 @@ async function computeLiveRunBranchAllocation(
   }
 
   const lineInputs: BranchCostLineInput[] = payLines.map((line) => {
-    const components = extractLineComponents(line);
+    const components = extractLineComponents(line, runMinorUnits);
     const actual = actualHoursByEmp.get(line.employee_id);
     const scheduled = shiftHoursByEmp.get(line.employee_id);
     const hoursByLocation =
@@ -732,7 +770,7 @@ async function computeLiveRunBranchAllocation(
   return {
     hasBranches: true,
     locationsById,
-    allocation: computeBranchAllocationPure(lineInputs),
+    allocation: computeBranchAllocationPure(lineInputs, runMinorUnits),
   };
 }
 
@@ -880,6 +918,7 @@ async function loadPriorMonthBranchSnapshot(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   legalEntityId: string,
   month: string,
+  currentCurrency: string,
 ): Promise<{
   month: string;
   runId: string;
@@ -889,15 +928,17 @@ async function loadPriorMonthBranchSnapshot(
   const prevMonth = priorMonthOf(month);
   const prevRun = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
-    .select(['id', 'month'])
+    .select(['id', 'month', 'currency'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
     .where('month', '=', prevMonth)
+    .where('currency', '=', currentCurrency)
     .where('status', '<>', 'draft')
     .orderBy('created_at', 'desc')
     .limit(1)
     .executeTakeFirst();
   if (!prevRun) return null;
+  const prevMinorUnits = branchStorageMinorUnits(prevRun.currency);
 
   const stored = await ctx.trx
     .selectFrom('ludy_hr.payroll_branch_allocation')
@@ -914,8 +955,8 @@ async function loadPriorMonthBranchSnapshot(
   const byLocationKey = new Map<string, { employerCost: DecimalValue; floaterBorrowed: DecimalValue }>();
   let totalEmployerCost = money('0');
   for (const row of stored) {
-    const empCost = nonNegVnd(safeMoney(row.employer_cost_vnd));
-    const floaterCost = nonNegVnd(safeMoney(row.floater_cost_borrowed_vnd));
+    const empCost = nonNegVnd(safeMoney(row.employer_cost_vnd), prevMinorUnits);
+    const floaterCost = nonNegVnd(safeMoney(row.floater_cost_borrowed_vnd), prevMinorUnits);
     if (row.employee_count === 0 && empCost.isZero() && floaterCost.isZero()) continue;
     const key = row.work_location_id ?? UNASSIGNED_KEY;
     byLocationKey.set(key, { employerCost: empCost, floaterBorrowed: floaterCost });
@@ -937,7 +978,7 @@ async function computeBranchPayrollCostReport(
     legalEntityId?: string | undefined;
     lang: 'vi' | 'en';
   },
-): Promise<{ report: HrBranchPayrollCostResult; legalEntityName: string }> {
+): Promise<{ report: HrBranchPayrollCostResult; legalEntityName: string; currency: string }> {
   const isVi = input.lang === 'vi';
   let run:
     | {
@@ -945,6 +986,7 @@ async function computeBranchPayrollCostReport(
         legal_entity_id: string;
         month: string;
         status: HrRunStatus;
+        currency: string;
       }
     | undefined;
 
@@ -955,7 +997,7 @@ async function computeBranchPayrollCostReport(
   if (input.runId !== undefined) {
     const found = await ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'legal_entity_id', 'month', 'status'])
+      .select(['id', 'legal_entity_id', 'month', 'status', 'currency'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.runId)
       .executeTakeFirst();
@@ -970,6 +1012,7 @@ async function computeBranchPayrollCostReport(
       legal_entity_id: found.legal_entity_id,
       month: found.month,
       status: found.status as HrRunStatus,
+      currency: found.currency,
     };
     targetMonth = found.month;
   } else {
@@ -978,7 +1021,7 @@ async function computeBranchPayrollCostReport(
     legalEntityName = entity.name;
     let q = ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'legal_entity_id', 'month', 'status'])
+      .select(['id', 'legal_entity_id', 'month', 'status', 'currency'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId);
     if (input.month !== undefined) {
@@ -991,6 +1034,7 @@ async function computeBranchPayrollCostReport(
         legal_entity_id: found.legal_entity_id,
         month: found.month,
         status: found.status as HrRunStatus,
+        currency: found.currency,
       };
       targetMonth = found.month;
     } else {
@@ -1036,6 +1080,7 @@ async function computeBranchPayrollCostReport(
   if (!run) {
     return {
       legalEntityName,
+      currency: 'VND',
       report: zHrBranchPayrollCostResult.parse({
         legalEntityId,
         runId: null,
@@ -1054,6 +1099,8 @@ async function computeBranchPayrollCostReport(
       }),
     };
   }
+  const runCurrency = run.currency;
+  const runMinorUnits = branchStorageMinorUnits(runCurrency);
 
   const storedRows = await ctx.trx
     .selectFrom('ludy_hr.payroll_branch_allocation')
@@ -1069,6 +1116,7 @@ async function computeBranchPayrollCostReport(
   if (!hasBranches) {
     return {
       legalEntityName,
+      currency: runCurrency,
       report: zHrBranchPayrollCostResult.parse({
         legalEntityId,
         runId: run.id,
@@ -1094,6 +1142,7 @@ async function computeBranchPayrollCostReport(
   if (run.status !== 'draft' && !isFrozen) {
     return {
       legalEntityName,
+      currency: runCurrency,
       report: zHrBranchPayrollCostResult.parse({
         legalEntityId,
         runId: run.id,
@@ -1129,7 +1178,7 @@ async function computeBranchPayrollCostReport(
   // Only run full live allocation when draft (not frozen), or when frozen has non-zero floater transfers to detail.
   const frozenHasFloaters =
     isFrozen &&
-    frozenRows.some((r) => nonNegVnd(safeMoney(r.floater_cost_lent_vnd)).gt(0));
+    frozenRows.some((r) => nonNegVnd(safeMoney(r.floater_cost_lent_vnd), runMinorUnits).gt(0));
   const liveCalc =
     !isFrozen || frozenHasFloaters ? await computeLiveRunBranchAllocation(ctx, run) : null;
 
@@ -1138,8 +1187,8 @@ async function computeBranchPayrollCostReport(
   const effectiveBuckets: ComputedBranchBucket[] = isFrozen
     ? frozenRows
         .filter((r) => {
-          const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd));
-          const lentCost = nonNegVnd(safeMoney(r.floater_cost_lent_vnd));
+          const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd), runMinorUnits);
+          const lentCost = nonNegVnd(safeMoney(r.floater_cost_lent_vnd), runMinorUnits);
           return r.employee_count > 0 || empCost.gt(0) || lentCost.gt(0);
         })
         .sort((a, b) => {
@@ -1152,25 +1201,25 @@ async function computeBranchPayrollCostReport(
         .map((r) => ({
           workLocationId: r.work_location_id,
           employeeCount: r.employee_count,
-          grossVnd: toMoney(nonNegVnd(safeMoney(r.gross_vnd))),
-          employerBhxhVnd: toMoney(nonNegVnd(safeMoney(r.employer_bhxh_vnd))),
-          employerBhytVnd: toMoney(nonNegVnd(safeMoney(r.employer_bhyt_vnd))),
-          employerBhtnVnd: toMoney(nonNegVnd(safeMoney(r.employer_bhtn_vnd))),
-          employerUnionVnd: toMoney(nonNegVnd(safeMoney(r.employer_union_vnd))),
-          overtimeVnd: toMoney(nonNegVnd(safeMoney(r.overtime_vnd))),
-          attendanceBonusVnd: toMoney(nonNegVnd(safeMoney(r.attendance_bonus_vnd))),
-          perDayAllowanceVnd: toMoney(nonNegVnd(safeMoney(r.per_day_allowance_vnd))),
-          netVnd: toMoney(nonNegVnd(safeMoney(r.net_vnd))),
-          employerCostVnd: toMoney(nonNegVnd(safeMoney(r.employer_cost_vnd))),
+          grossVnd: formatBranchMoney(nonNegVnd(safeMoney(r.gross_vnd), runMinorUnits), runMinorUnits),
+          employerBhxhVnd: formatBranchMoney(nonNegVnd(safeMoney(r.employer_bhxh_vnd), runMinorUnits), runMinorUnits),
+          employerBhytVnd: formatBranchMoney(nonNegVnd(safeMoney(r.employer_bhyt_vnd), runMinorUnits), runMinorUnits),
+          employerBhtnVnd: formatBranchMoney(nonNegVnd(safeMoney(r.employer_bhtn_vnd), runMinorUnits), runMinorUnits),
+          employerUnionVnd: formatBranchMoney(nonNegVnd(safeMoney(r.employer_union_vnd), runMinorUnits), runMinorUnits),
+          overtimeVnd: formatBranchMoney(nonNegVnd(safeMoney(r.overtime_vnd), runMinorUnits), runMinorUnits),
+          attendanceBonusVnd: formatBranchMoney(nonNegVnd(safeMoney(r.attendance_bonus_vnd), runMinorUnits), runMinorUnits),
+          perDayAllowanceVnd: formatBranchMoney(nonNegVnd(safeMoney(r.per_day_allowance_vnd), runMinorUnits), runMinorUnits),
+          netVnd: formatBranchMoney(nonNegVnd(safeMoney(r.net_vnd), runMinorUnits), runMinorUnits),
+          employerCostVnd: formatBranchMoney(nonNegVnd(safeMoney(r.employer_cost_vnd), runMinorUnits), runMinorUnits),
           floaterHoursLent: fixedHours(safeMoney(r.floater_hours_lent)),
           floaterHoursBorrowed: fixedHours(safeMoney(r.floater_hours_borrowed)),
-          floaterCostLentVnd: toMoney(nonNegVnd(safeMoney(r.floater_cost_lent_vnd))),
-          floaterCostBorrowedVnd: toMoney(nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd))),
+          floaterCostLentVnd: formatBranchMoney(nonNegVnd(safeMoney(r.floater_cost_lent_vnd), runMinorUnits), runMinorUnits),
+          floaterCostBorrowedVnd: formatBranchMoney(nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd), runMinorUnits), runMinorUnits),
           allocationMethod: r.allocation_method as HrBranchAllocationMethod,
         }))
     : liveCalc!.allocation.buckets;
 
-  const priorSnapshot = await loadPriorMonthBranchSnapshot(ctx, legalEntityId, run.month);
+  const priorSnapshot = await loadPriorMonthBranchSnapshot(ctx, legalEntityId, run.month, runCurrency);
 
   const labelFor = (locId: string | null) => {
     if (locId === null) {
@@ -1209,7 +1258,7 @@ async function computeBranchPayrollCostReport(
     const curFloaterBorrowed = money(b.floaterCostBorrowedVnd);
     const priorEntry = priorSnapshot?.byLocationKey.get(key) ?? null;
     const priorCost = priorEntry ? priorEntry.employerCost : null;
-    const deltaVnd = priorCost !== null ? toMoney(curCost.minus(priorCost)) : null;
+    const deltaVnd = priorCost !== null ? formatBranchMoney(curCost.minus(priorCost), runMinorUnits) : null;
     const deltaPct = momDeltaPct(curCost, priorCost);
 
     const empSpike =
@@ -1256,9 +1305,9 @@ async function computeBranchPayrollCostReport(
       floaterHoursBorrowed: b.floaterHoursBorrowed,
       floaterCostLentVnd: b.floaterCostLentVnd,
       floaterCostBorrowedVnd: b.floaterCostBorrowedVnd,
-      netFloaterCostVnd: toMoney(money(b.floaterCostBorrowedVnd).minus(money(b.floaterCostLentVnd))),
+      netFloaterCostVnd: formatBranchMoney(money(b.floaterCostBorrowedVnd).minus(money(b.floaterCostLentVnd)), runMinorUnits),
       allocationMethod: b.allocationMethod,
-      priorMonthEmployerCostVnd: priorCost !== null ? toMoney(priorCost) : null,
+      priorMonthEmployerCostVnd: priorCost !== null ? formatBranchMoney(priorCost, runMinorUnits) : null,
       momDeltaVnd: deltaVnd,
       momDeltaPct: deltaPct,
     };
@@ -1302,10 +1351,11 @@ async function computeBranchPayrollCostReport(
     .where('status', '=', 'calculated')
     .executeTakeFirst();
   const runEmployeeCount = Number(runLineAgg?.cnt ?? 0);
-  const runGrossVnd = toMoney(nonNegVnd(safeMoney(runLineAgg?.sum_gross)));
-  const runNetVnd = toMoney(nonNegVnd(safeMoney(runLineAgg?.sum_net)));
-  const runEmployerCostVnd = toMoney(nonNegVnd(safeMoney(runLineAgg?.sum_employer_cost)));
-  const driftVnd = toMoney(totEmpCost.minus(money(runEmployerCostVnd)).toDecimalPlaces(0));
+  const roundedRunEmployerCost = nonNegVnd(safeMoney(runLineAgg?.sum_employer_cost), runMinorUnits);
+  const runGrossVnd = formatBranchMoney(nonNegVnd(safeMoney(runLineAgg?.sum_gross), runMinorUnits), runMinorUnits);
+  const runNetVnd = formatBranchMoney(nonNegVnd(safeMoney(runLineAgg?.sum_net), runMinorUnits), runMinorUnits);
+  const runEmployerCostVnd = formatBranchMoney(roundedRunEmployerCost, runMinorUnits);
+  const driftVnd = formatBranchMoney(totEmpCost.minus(roundedRunEmployerCost).toDecimalPlaces(runMinorUnits), runMinorUnits);
 
   const deterministicChecks: HrAttendancePayDeterministicCheck[] = [];
   if (spikeAliases.length > 0) {
@@ -1332,14 +1382,15 @@ async function computeBranchPayrollCostReport(
     ? {
         month: priorSnapshot.month,
         runId: priorSnapshot.runId,
-        employerCostVnd: toMoney(priorSnapshot.totalEmployerCost),
-        momDeltaVnd: toMoney(totEmpCost.minus(priorSnapshot.totalEmployerCost)),
+        employerCostVnd: formatBranchMoney(priorSnapshot.totalEmployerCost, runMinorUnits),
+        momDeltaVnd: formatBranchMoney(totEmpCost.minus(priorSnapshot.totalEmployerCost), runMinorUnits),
         momDeltaPct: momDeltaPct(totEmpCost, priorSnapshot.totalEmployerCost),
       }
     : null;
 
   return {
     legalEntityName,
+    currency: runCurrency,
     report: zHrBranchPayrollCostResult.parse({
       legalEntityId,
       runId: run.id,
@@ -1354,20 +1405,20 @@ async function computeBranchPayrollCostReport(
       floaterTransfers,
       totals: {
         employeeCount: runEmployeeCount,
-        grossVnd: toMoney(totGross),
-        employerBhxhVnd: toMoney(totBhxh),
-        employerBhytVnd: toMoney(totBhyt),
-        employerBhtnVnd: toMoney(totBhtn),
-        employerUnionVnd: toMoney(totUnion),
-        overtimeVnd: toMoney(totOt),
-        attendanceBonusVnd: toMoney(totBonus),
-        perDayAllowanceVnd: toMoney(totPerDay),
-        netVnd: toMoney(totNet),
-        employerCostVnd: toMoney(totEmpCost),
+        grossVnd: formatBranchMoney(totGross, runMinorUnits),
+        employerBhxhVnd: formatBranchMoney(totBhxh, runMinorUnits),
+        employerBhytVnd: formatBranchMoney(totBhyt, runMinorUnits),
+        employerBhtnVnd: formatBranchMoney(totBhtn, runMinorUnits),
+        employerUnionVnd: formatBranchMoney(totUnion, runMinorUnits),
+        overtimeVnd: formatBranchMoney(totOt, runMinorUnits),
+        attendanceBonusVnd: formatBranchMoney(totBonus, runMinorUnits),
+        perDayAllowanceVnd: formatBranchMoney(totPerDay, runMinorUnits),
+        netVnd: formatBranchMoney(totNet, runMinorUnits),
+        employerCostVnd: formatBranchMoney(totEmpCost, runMinorUnits),
         floaterHoursLent: fixedHours(totFloaterHrsLent),
         floaterHoursBorrowed: fixedHours(totFloaterHrsBorrowed),
-        floaterCostLentVnd: toMoney(totFloaterCostLent),
-        floaterCostBorrowedVnd: toMoney(totFloaterCostBorrowed),
+        floaterCostLentVnd: formatBranchMoney(totFloaterCostLent, runMinorUnits),
+        floaterCostBorrowedVnd: formatBranchMoney(totFloaterCostBorrowed, runMinorUnits),
         runGrossVnd,
         runNetVnd,
         runEmployerCostVnd,
@@ -1394,7 +1445,7 @@ export async function computeBranchCostSpikeCountForEntity(
   const [curRun, prevRun] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'status'])
+      .select(['id', 'status', 'currency'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('month', '=', month)
@@ -1403,7 +1454,7 @@ export async function computeBranchCostSpikeCountForEntity(
       .executeTakeFirst(),
     ctx.trx
       .selectFrom('ludy_hr.payroll_run')
-      .select(['id'])
+      .select(['id', 'currency'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('month', '=', priorMonthOf(month))
@@ -1412,7 +1463,9 @@ export async function computeBranchCostSpikeCountForEntity(
       .limit(1)
       .executeTakeFirst(),
   ]);
-  if (!curRun || !prevRun) return 0;
+  if (!curRun || !prevRun || curRun.currency !== prevRun.currency) return 0;
+  const curMinor = branchStorageMinorUnits(curRun.currency);
+  const prevMinor = branchStorageMinorUnits(prevRun.currency);
 
   const [curStored, prevStored] = await Promise.all([
     ctx.trx
@@ -1438,8 +1491,8 @@ export async function computeBranchCostSpikeCountForEntity(
 
   const prevByKey = new Map<string, { employerCost: DecimalValue; floaterBorrowed: DecimalValue }>();
   for (const r of prevStored) {
-    const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd));
-    const floater = nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd));
+    const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd), prevMinor);
+    const floater = nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd), prevMinor);
     if (r.employee_count === 0 && empCost.isZero() && floater.isZero()) continue;
     prevByKey.set(r.work_location_id ?? UNASSIGNED_KEY, {
       employerCost: empCost,
@@ -1448,8 +1501,8 @@ export async function computeBranchCostSpikeCountForEntity(
   }
   let spikeCount = 0;
   for (const r of effectiveCurStored) {
-    const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd));
-    const floater = nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd));
+    const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd), curMinor);
+    const floater = nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd), curMinor);
     if (r.employee_count === 0 && empCost.isZero() && floater.isZero()) continue;
     const prior = prevByKey.get(r.work_location_id ?? UNASSIGNED_KEY);
     if (!prior) continue;
@@ -1503,6 +1556,7 @@ export async function buildBranchPayrollCostWorkbook(
   report: HrBranchPayrollCostResult,
   legalEntityName: string,
   lang: 'vi' | 'en',
+  currency = 'VND',
 ): Promise<Uint8Array> {
   const isVi = lang === 'vi';
   const chunks: Buffer[] = [];
@@ -1696,7 +1750,7 @@ export async function buildBranchPayrollCostWorkbook(
             'Chi nhánh nhận (Làm thực tế)',
             'Số NV điều chuyển',
             'Số giờ điều chuyển',
-            'Chi phí phân bổ (VND)',
+            `Chi phí phân bổ (${currency})`,
           ]
         : [
             'From Branch Code',
@@ -1705,7 +1759,7 @@ export async function buildBranchPayrollCostWorkbook(
             'To Branch (Host)',
             'Floater Employees',
             'Floater Hours',
-            'Allocated Cost (VND)',
+            `Allocated Cost (${currency})`,
           ],
       true,
     );
@@ -1810,8 +1864,8 @@ export const hrPayrollBranchCostExportXlsx = defineCommand({
   ): Promise<HrBranchPayrollCostExportResult> => {
     userOf(ctx.actor);
     const parsed = zHrBranchPayrollCostExportAsk.parse(input);
-    const { report, legalEntityName } = await computeBranchPayrollCostReport(ctx, parsed);
-    const bytes = await buildBranchPayrollCostWorkbook(report, legalEntityName, parsed.lang);
+    const { report, legalEntityName, currency } = await computeBranchPayrollCostReport(ctx, parsed);
+    const bytes = await buildBranchPayrollCostWorkbook(report, legalEntityName, parsed.lang, currency);
     const filename =
       parsed.lang === 'en'
         ? `branch-payroll-cost-${report.month}.xlsx`

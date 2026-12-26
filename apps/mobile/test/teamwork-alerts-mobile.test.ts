@@ -894,6 +894,9 @@ describe('Mobile Project Alerts 1-tap Approvals wiring, i18n parity, and zero em
       'projects.changeOrdersPendingClient',
       'projects.esignUnsignedOverdue',
       'projects.portalCsatRecoveryNeeded',
+      'projects.retentionReleaseDueSoon',
+      'projects.warrantyExpiringSoon',
+      'projects.warrantyDefectSlaBreach',
       'projects.triageReadyToNotify',
       'projects.more',
     ];
@@ -919,6 +922,9 @@ describe('Mobile Project Alerts 1-tap Approvals wiring, i18n parity, and zero em
     expect(isManagerOnlyProjectTodayKey('projects.marginThin')).toBe(true);
     expect(isManagerOnlyProjectTodayKey('projects.esignUnsignedOverdue')).toBe(true);
     expect(isManagerOnlyProjectTodayKey('projects.portalCsatRecoveryNeeded')).toBe(true);
+    expect(isManagerOnlyProjectTodayKey('projects.retentionReleaseDueSoon')).toBe(true);
+    expect(isManagerOnlyProjectTodayKey('projects.warrantyExpiringSoon')).toBe(true);
+    expect(isManagerOnlyProjectTodayKey('projects.warrantyDefectSlaBreach')).toBe(true);
     expect(isManagerOnlyProjectTodayKey('projects.triageReadyToNotify')).toBe(false);
 
     const viKeys = Object.keys(TEAMWORK_MESSAGES_VI).sort();

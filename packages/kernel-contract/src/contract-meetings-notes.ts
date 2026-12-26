@@ -409,6 +409,8 @@ import {
 import {
   zHighlightAdd,
   zHighlightAdded,
+  zHighlightReel,
+  zHighlightReelInput,
   zHighlightRemove,
   zHighlightRemoved,
   zHighlights,
@@ -535,6 +537,10 @@ import {
   zSopOnboardingPackUpdate,
   zSopOnboardingPackWritten,
 } from './notes-onboarding-packs.ts';
+import {
+  zMarkdownImportCall,
+  zMarkdownImportResult,
+} from './notes-import.ts';
 
   // Members' notes (#1671, ADR-0037), when the deployment runs the notes module: private to their author or shared with
   // the org; the database's row policies decide what each caller reads. Viewers read none.
@@ -548,6 +554,8 @@ export const notesContract = {
   panel: oc.input(zNoteLinkTarget).output(zNoteRecordPanelView),
   create: oc.input(zNoteCreateCall).output(zNoteWritten),
   clip: oc.input(zNoteClip).output(zNoteWritten),
+  // Wave 37D Slice 1 (#11750): client-unpacked Notion ZIP, Markdown, and DOCX notes importer.
+  importMarkdown: oc.input(zMarkdownImportCall).output(zMarkdownImportResult),
   fromMessengerThread: oc.input(zNoteFromMessengerThreadCall).output(zNoteFromMessengerThreadResult),
   fromMeetingSummary: oc.input(zNoteFromMeetingSummary).output(zNoteWritten),
   refreshFromMeetingSummary: oc.input(zNoteRefreshFromMeetingSummary).output(zNoteWritten),
@@ -1028,10 +1036,12 @@ export const meetingsContract = {
     alertGet: oc.input(zTrackerAlertGet).output(zTrackerAlertState),
     alertSet: oc.input(zTrackerAlertSet).output(zTrackerAlertState),
   },
-  // Highlights on a transcript line or range (#4819): `list` the marks of a meeting the caller may read, `add` and `remove` the caller's own (the recorder removes any mark of their meeting). A mark
-  // is an anchor in seconds and who made it, no text: the lines are read from the transcript.
+  // Highlights on a transcript line or range (#4819, #12393): `list` the marks of a meeting the caller may read,
+  // `listReel` a bounded audited multi-meeting Highlight Reel across a Customer, Deal, Project, selected meetings, or all accessible meetings,
+  // and `add` / `remove` the caller's own (the recorder removes any mark of their meeting).
   highlight: {
     list: oc.input(zMeetingRef).output(zHighlights),
+    listReel: oc.input(zHighlightReelInput).output(zHighlightReel),
     add: oc.input(zHighlightAdd).output(zHighlightAdded),
     remove: oc.input(zHighlightRemove).output(zHighlightRemoved),
   },

@@ -1,99 +1,99 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Vietnamese copy of the Ludy Cộng tác page (/cong-tac). teamwork-en.ts mirrors this shape.
+// Vietnamese copy of the Ludy Teamwork page (/cong-tac). teamwork-en.ts mirrors this shape.
 // Company names, amounts and dates are example data (Gạo Sạch Mekong).
 import type { AppPageCopy } from './app-page';
 import { N } from './roster';
 
 export const teamworkVi = {
-  appName: 'Ludy Cộng tác',
+  appName: 'Ludy Teamwork',
   meta: {
-    title: 'Ludy Cộng tác: dự án, cổng khách hàng, wiki SOP, phát sinh ký số, biên lãi và cuộc họp',
+    title: 'Ludy Teamwork: dự án, cổng khách hàng, wiki SOP, phát sinh ký số, biên lãi và họp',
     description:
-      'Ludy Cộng tác gom dự án, Việc của tôi, cổng khách hàng không cần đăng nhập, wiki SOP, phiếu phát sinh ký số 1 chạm, biên lãi dự án, di động, ghi chú và biên bản họp A4.',
+      'Ludy Teamwork gom dự án, Việc của tôi, cổng khách hàng không cần đăng nhập, wiki SOP, phiếu phát sinh ký số 1 chạm, biên lãi dự án, di động, ghi chú và biên bản họp A4.',
   },
-  ogTitle: 'Dự án, cổng khách hàng, phát sinh ký số, biên lãi và cuộc họp trong một nơi.',
+  ogTitle: 'Dự án, khách hàng, biên lãi và cuộc họp gọn về một chỗ.',
   crumbLabel: 'Đường dẫn',
   hero: {
-    title: 'Dự án, cổng khách hàng, biên lãi và cuộc họp trong một nơi.',
-    lead: `Quản lý dự án, cổng khách hàng, wiki SOP, phiếu phát sinh ký số, biên lãi, ghi chú và cuộc họp trên một dữ liệu. ${N.gm} tóm tắt nhanh khi bật AI.`,
+    title: 'Dự án, khách hàng, biên lãi và cuộc họp gọn về một chỗ.',
+    lead: `Theo dõi dự án, mở cổng cho khách, chuẩn hóa wiki SOP, chốt phát sinh ký số, xem biên lãi và in biên bản họp trên cùng dữ liệu. ${N.gm} tóm tắt nhanh khi bật AI.`,
     primary: 'Dùng thử miễn phí',
     secondary: 'Tự host miễn phí',
-    note: 'Dùng ngay trên Ludy Cloud không cần cài đặt, hoặc tự host mã nguồn mở AGPL-3.0.',
+    note: 'Mở tài khoản Ludy Cloud dùng ngay, hoặc tự cài mã nguồn mở AGPL-3.0.',
   },
   how: {
-    title: 'Bốn bước khép kín từ giao việc đến biên lãi',
-    lead: 'Dùng ngay với mặc định gọn nhẹ, chạy đầy đủ kể cả khi tắt AI.',
+    title: 'Từ giao việc đầu tuần đến xem lãi cuối dự án',
+    lead: 'Mở lên là cả nhóm dùng ngay, không bật AI vẫn đủ trọn tính năng.',
     steps: [
       { name: 'Dự án & Wiki', body: 'Việc của tôi riêng tư cạnh bảng dự án, cổng khách hàng không cần đăng nhập và gói SOP hội nhập.', outcome: 'Khách xem ngay', tone: 'neutral' },
-      { name: 'Phát sinh & Ký số', body: 'Tạo phiếu phát sinh, gửi phụ lục hợp đồng và biên bản nghiệm thu PDF ký số 1 chạm có xác thực.', outcome: 'Chốt phạm vi rõ', tone: 'accent' },
-      { name: 'Giờ làm & Biên lãi', body: 'Chấm giờ tuần, chi phí nối Tài chính và Nhân sự; xem biên lãi khách hàng, công suất và OKR.', outcome: 'Thấy lãi thực tế', tone: 'ok' },
-      { name: 'Di động & Cuộc họp', body: 'Bấm giờ ngoại tuyến trên di động, ghi chú Markdown gắn hồ sơ và họp đồng ý trước in biên bản A4.', outcome: 'Không sót việc', tone: 'ok' },
+      { name: 'Phát sinh & Ký số', body: 'Lập phiếu phát sinh, gửi phụ lục hợp đồng và biên bản nghiệm thu PDF ký số 1 chạm có xác thực.', outcome: 'Chốt phạm vi rõ', tone: 'accent' },
+      { name: 'Giờ làm & Biên lãi', body: 'Chấm giờ tuần, chi phí nối Ludy Finance và Ludy HRM; xem biên lãi khách hàng, công suất và OKR.', outcome: 'Thấy lãi thực tế', tone: 'ok' },
+      { name: 'Di động & Cuộc họp', body: 'Bấm giờ ngoại tuyến trên điện thoại, ghi chú Markdown gắn hồ sơ và họp đồng ý trước in biên bản A4.', outcome: 'Không sót việc', tone: 'ok' },
     ],
   },
   groups: {
-    title: 'Việc Ludy Cộng tác làm hôm nay',
-    lead: 'Năm khối công việc nối dự án, khách hàng, tài chính và di động trên cùng một dữ liệu.',
+    title: 'Năm mảng công việc hằng ngày trong Ludy Teamwork',
+    lead: 'Nối liền tiến độ dự án, khách hàng, biên lãi và cuộc họp mà không phải nhảy qua lại nhiều ứng dụng.',
     items: [
       {
         id: 'du-an-portal-va-wiki',
         title: 'Dự án, Việc của tôi, Cổng khách hàng và Wiki SOP',
-        lead: 'Chạy dự án nhóm cạnh việc riêng tư, mở cổng cho khách và chuẩn hóa SOP nội bộ.',
+        lead: 'Quản lý dự án nhóm cạnh danh sách việc riêng tư, mở cổng cho khách xem tiến độ và lưu SOP nội bộ.',
         points: [
-          'Việc của tôi riêng tư theo Quá hạn, Hôm nay, 7 ngày tới; chuyển thành việc dự án một chạm',
-          'Cổng khách hàng không cần đăng nhập hiện mốc bàn giao, tệp và wiki công khai nhiều trang',
-          'Gói SOP hội nhập tổ chức có xác nhận đã đọc 1 chạm để quản lý nắm rõ tỷ lệ hoàn thành',
+          'Việc của tôi riêng tư theo Quá hạn, Hôm nay, 7 ngày tới; đẩy thành việc dự án chỉ với 1 chạm',
+          'Cổng khách hàng không cần đăng nhập hiện mốc bàn giao, tệp đính kèm và wiki công khai nhiều trang',
+          'Gói SOP hội nhập có xác nhận đã đọc 1 chạm để quản lý biết ngay ai đã nắm quy trình',
         ],
       },
       {
         id: 'phat-sinh-va-ky-so',
-        title: 'Phiếu phát sinh và Ký số phụ lục, nghiệm thu 1 chạm',
-        lead: 'Chặn trượt phạm vi khi khách thêm việc, ký phụ lục và nghiệm thu liền mạch Ludy Ký số.',
+        title: 'Phiếu phát sinh và Ký phụ lục, nghiệm thu 1 chạm',
+        lead: 'Chốt rõ chi phí và ngày lùi hạn khi khách thêm việc, gửi ký phụ lục liền mạch qua Ludy eSign.',
         points: [
-          'Lập phiếu phát sinh ghi rõ hạng mục thêm, chi phí và ngày lùi hạn trước khi triển khai',
+          'Lập phiếu phát sinh ghi rõ hạng mục thêm, tiền cộng thêm và ngày lùi hạn trước khi làm',
           'Gửi phụ lục hợp đồng và biên bản nghiệm thu PDF ký số 1 chạm ngay từ màn hình dự án',
-          'Hiện trạng thái xác thực chữ ký ngay trên Cổng khách hàng và nhắc chờ ký ở bảng Hôm nay',
+          'Hiện trạng thái xác thực chữ ký trên Cổng khách hàng và nhắc chờ ký ở bảng Hôm nay',
         ],
       },
       {
         id: 'bien-lai-va-cong-suat',
         title: 'Biên lãi dự án, công suất đội, chấm giờ và OKR',
-        lead: 'Thấy rõ dự án, khách hàng nào có lãi, ai quá tải và tiến độ mục tiêu OKR công ty.',
+        lead: 'Nhìn một bảng biết ngay dự án nào có lãi, ai đang quá tải và mục tiêu OKR đi tới đâu.',
         points: [
-          'Trung tâm biên lãi đa dự án, khách hàng và công suất đội có xuất CSV, cảnh báo biên lãi mỏng',
-          'Chấm giờ tuần và chi phí dự án sau duyệt tự chảy sang Ludy Tài chính và Ludy Nhân sự',
-          'Liên kết hai chiều dự án với mục tiêu OKR công ty để tiến độ tự cập nhật kết quả then chốt',
+          'Theo dõi biên lãi từng dự án, từng khách hàng và công suất đội có xuất CSV, báo sớm biên lãi mỏng',
+          'Chấm giờ tuần và chi phí dự án sau duyệt tự chảy sang Ludy Finance và Ludy HRM không phải gõ lại',
+          'Gắn dự án với mục tiêu OKR công ty để tiến độ công việc tự cập nhật kết quả then chốt',
         ],
       },
       {
         id: 'cong-tac-di-dong',
-        title: 'Cộng tác di động: nhịp dự án, bấm giờ ngoại tuyến và SOP',
-        lead: 'Giữ nhịp ngoài văn phòng với bấm giờ ngoại tuyến, đọc SOP 1 chạm và điểm tin nhanh.',
+        title: 'Làm việc trên điện thoại: bấm giờ ngoại tuyến và SOP',
+        lead: 'Ra ngoài gặp khách vẫn bám sát dự án, bấm giờ kể cả khi mất mạng và nghe điểm tin nhanh.',
         points: [
-          'Nhịp dự án đang chạy hiện việc đến hạn, mốc quan trọng và cảnh báo ngay trên điện thoại',
-          'Bấm giờ bắt đầu, dừng trên di động; tự xếp hàng ngoại tuyến và đồng bộ khi có mạng lại',
-          `Đọc SOP tổ chức có xác nhận 1 chạm và điểm tin 30 giây từ ${N.gm} theo hạn mức AI rõ ràng`,
+          'Xem nhanh việc sắp đến hạn, mốc bàn giao và cảnh báo dự án ngay trên điện thoại',
+          'Bấm giờ bắt đầu, dừng trên di động; tự lưu hàng đợi ngoại tuyến và đồng bộ khi có mạng lại',
+          `Đọc SOP công ty có xác nhận 1 chạm và nghe điểm tin 30 giây từ ${N.gm} theo hạn mức AI rõ ràng`,
         ],
       },
       {
         id: 'ghi-chu-va-cuoc-hop',
-        title: 'Ghi chú Markdown gắn hồ sơ và Cuộc họp đồng ý trước',
-        lead: 'Viết ghi chú ngay cạnh khách hàng hay hóa đơn, ghi âm họp có đồng ý và in biên bản A4.',
+        title: 'Ghi chú Markdown gắn hồ sơ và Biên bản họp A4',
+        lead: 'Ghi chú ngay cạnh khách hàng hay hóa đơn, ghi âm họp khi cả nhóm đồng ý và in biên bản A4.',
         points: [
           'Ghi chú Markdown mặc định riêng tư, có ô đánh dấu, thẻ, ghim, thùng rác 30 ngày và xuất file',
           'Gắn ghi chú lên khách hàng, nhà cung cấp, hóa đơn, lịch hẹn; tìm không dấu qua Ctrl K',
-          `Ghi âm cuộc họp khi đã đồng ý với âm thanh mã hóa; ${N.gm} soạn nháp tóm tắt, đầu việc in A4`,
+          `Ghi âm cuộc họp đã đồng ý với bản ghi mã hóa; ${N.gm} soạn nháp tóm tắt và đầu việc in A4`,
         ],
       },
     ],
   },
   coworker: {
-    title: `${N.gm} làm gì trong Ludy Cộng tác`,
-    lead: `${N.gm} điểm tin nhanh 30 giây trên di động và soạn nháp cuộc họp theo hạn mức AI rõ ràng. Tắt AI mọi tính năng cốt lõi vẫn chạy đủ.`,
+    title: `${N.gm} giúp cả nhóm đỡ việc giấy tờ thế nào`,
+    lead: `${N.gm} điểm tin nhanh 30 giây trên di động và soạn nháp biên bản họp theo hạn mức AI. Tắt AI mọi tính năng cốt lõi vẫn chạy đủ.`,
     doesTitle: `${N.gm} và đồng nghiệp AI làm`,
     does: [
-      'Soạn điểm tin dự án 30 giây trên di động theo đồng hồ hạn mức AI khi bạn yêu cầu',
-      'Chép lời và soạn nháp tóm tắt, quyết định, đầu việc họp riêng cho người ghi duyệt',
-      'Nhận đầu việc dự án trong bảng nhóm khi bạn chủ động giao và xác nhận mô tả',
+      'Điểm tin dự án trong 30 giây trên điện thoại theo hạn mức AI khi bạn bấm yêu cầu',
+      'Chép lời và soạn nháp tóm tắt, quyết định, đầu việc cuộc họp riêng cho người ghi duyệt',
+      'Nhận đầu việc dự án trong bảng nhóm khi bạn chủ động giao và xác nhận yêu cầu',
     ],
     doesNotTitle: `${N.gm} và đồng nghiệp AI không làm`,
     doesNot: [
@@ -103,33 +103,33 @@ export const teamworkVi = {
     ],
   },
   audience: {
-    title: 'Ludy Cộng tác dành cho ai',
-    lead: 'Gọn nhẹ cho doanh nghiệp nhỏ và agency muốn nối dự án, khách hàng, biên lãi và họp làm một.',
+    title: 'Ludy Teamwork hợp với đội ngũ nào',
+    lead: 'Gọn cho doanh nghiệp nhỏ và agency muốn gom dự án, khách hàng, biên lãi và họp về một chỗ.',
     items: [
       { title: 'Chủ doanh nghiệp & agency', body: 'Nắm tiến độ dự án, phát sinh, biên lãi từng khách hàng và biên bản họp trên một màn hình.' },
-      { title: 'Quản lý dự án & kế toán', body: 'Chốt nghiệm thu ký số 1 chạm, nối giờ làm, chi phí sang Tài chính, Nhân sự và gắn ghi chú.' },
-      { title: 'Đội tự cài đặt', body: 'Mã nguồn mở AGPL-3.0, giữ dự án, wiki SOP, ghi chú và bản ghi họp mã hóa trên máy chủ riêng.' },
+      { title: 'Quản lý dự án & kế toán', body: 'Chốt nghiệm thu ký số 1 chạm, đẩy giờ làm, chi phí sang Ludy Finance, Ludy HRM và gắn ghi chú.' },
+      { title: 'Đội ngũ tự cài đặt', body: 'Mã nguồn mở AGPL-3.0, giữ dự án, wiki SOP, ghi chú và bản ghi họp mã hóa trên máy chủ riêng.' },
     ],
   },
   faq: {
-    title: 'Câu hỏi về Ludy Cộng tác',
+    title: 'Câu hỏi về Ludy Teamwork',
     items: [
-      { q: 'Ludy Notes đã đi đâu?', a: 'Ludy Notes hợp nhất cùng Dự án, Việc của tôi, Wiki SOP, Cổng khách hàng và Cuộc họp thành Ludy Cộng tác. Đường dẫn cũ tự chuyển về đây.' },
+      { q: 'Ludy Notes cũ đã đi đâu?', a: 'Ludy Notes nhập chung với Dự án, Việc của tôi, Wiki SOP, Cổng khách hàng và Cuộc họp thành Ludy Teamwork. Đường dẫn cũ tự chuyển về đây.' },
       { q: 'Khách hàng có cần tài khoản để xem Cổng khách hàng hay ký phụ lục?', a: 'Không. Khách mở liên kết không cần đăng nhập để xem tiến độ, đọc wiki và ký phụ lục, nghiệm thu 1 chạm kèm trạng thái xác thực.' },
       { q: 'Ai đọc được Việc của tôi và ghi chú riêng?', a: 'Chỉ mình bạn đọc được, kể cả chủ sở hữu hay quản trị viên cũng không xem được. Chỉ người viết mới chuyển ghi chú sang dùng chung.' },
-      { q: 'Giờ làm và chi phí dự án nối thế nào với Tài chính và Nhân sự?', a: 'Chấm giờ tuần và chi phí dự án sau duyệt tự tổng hợp vào biên lãi và chảy sang Ludy Tài chính, Ludy Nhân sự không cần nhập lại.' },
-      { q: 'Tắt AI hoặc mất mạng trên di động có dùng được không?', a: 'Có. Dự án, cổng khách hàng, wiki, ký số phát sinh, biên lãi và ghi chú chạy bình thường khi tắt AI; bấm giờ di động xếp hàng ngoại tuyến.' },
+      { q: 'Giờ làm và chi phí dự án nối thế nào với Ludy Finance và Ludy HRM?', a: 'Chấm giờ tuần và chi phí dự án sau duyệt tự tổng hợp vào biên lãi và chảy sang Ludy Finance, Ludy HRM không cần nhập lại.' },
+      { q: 'Tắt AI hoặc mất mạng trên điện thoại có dùng được không?', a: 'Có. Dự án, cổng khách hàng, wiki, ký số phát sinh, biên lãi và ghi chú chạy bình thường khi tắt AI; bấm giờ di động tự lưu ngoại tuyến.' },
     ],
   },
   cta: {
-    title: 'Trải nghiệm Ludy Cộng tác cho đội ngũ của bạn',
-    body: 'Tạo tài khoản Ludy Cloud dùng thử miễn phí trong 1 phút, hoặc tự host bằng Docker Compose.',
+    title: 'Thử Ludy Teamwork cho đội ngũ của bạn ngay hôm nay',
+    body: 'Tạo tài khoản Ludy Cloud dùng thử miễn phí trong 1 phút, hoặc tự cài bằng Docker Compose.',
     primary: 'Dùng thử miễn phí',
     secondary: 'Xem cách tự host',
   },
   fragments: {
     sample: 'Dữ liệu mẫu',
-    screenLabel: 'Ludy Cộng tác với biểu đồ tiến độ dự án, công suất và ghi chú',
+    screenLabel: 'Ludy Teamwork với biểu đồ tiến độ dự án, công suất và ghi chú',
     menuItems: ['Dự án', 'Việc của tôi', 'Wiki & SOP', 'Biên lãi', 'Ghi chú & Họp'],
     activeMenuItem: 0,
     hero: {
@@ -199,7 +199,7 @@ export const teamworkVi = {
       utilCap: 'Ngưỡng 85%',
       utilBars: [{ label: 'Chị Lan', value: 82, highlight: 'ok' as const }, { label: 'Anh Minh', value: 94, highlight: 'warn' as const }, { label: 'Anh Tuấn', value: 74, highlight: 'accent' as const }],
       syncTitle: 'Giờ làm, chi phí & OKR',
-      syncTags: ['Giờ làm -> Nhân sự', 'Chi phí -> Tài chính'],
+      syncTags: ['Giờ làm -> HRM', 'Chi phí -> Finance'],
       okrLabel: 'OKR Q4: Biên lãi >= 30%',
       okrValue: '78%',
     },

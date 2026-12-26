@@ -10,10 +10,11 @@
 // Agents never run either: neither declares an agent surface.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { EINVOICE_ISSUE_COMMAND, EINVOICE_ISSUE_KIND, ORDER_SOURCE_KIND, auditValue, zEInvoiceIssuePayload, zId, type EInvoiceIssueView } from '@ludy/kernel-contract';
+import { EINVOICE_ISSUE_COMMAND, EINVOICE_ISSUE_KIND, ORDER_SOURCE_KIND, auditValue, isGlobalPack, zEInvoiceIssuePayload, zId, type EInvoiceIssueView } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { orgLocale } from './book-currency.ts';
 import { computeDraft } from './domain/einvoice-draft.ts';
 import { loadDraft } from './einvoice-drafts.ts';
 import { connectionFor } from './einvoice-job.ts';
@@ -56,6 +57,10 @@ export const einvoicePrepareIssue = defineCommand({
   sideEffect: 'internal',
   access: EDITORS,
   handler: async (ctx, input) => {
+    const locale = await orgLocale(ctx);
+    if (isGlobalPack({ localizationPack: locale.localizationPack })) {
+      throw new DomainError('EINVOICE_VN_ONLY', 422, 'Vietnam e-invoice issuance is not available for international organizations');
+    }
     const draftId = input.draftId.toLowerCase();
     await lockDraftRequests(ctx, draftId);
     const draft = await loadDraft(ctx, draftId, await databaseToday(ctx.trx));
@@ -107,6 +112,10 @@ export const einvoiceIssue = defineCommand({
   target: (input) => ({ type: 'finance.einvoice_draft', id: input.payload.draftId }),
   handler: async (ctx, { payload }): Promise<{ draftId: string; state: 'submitting' }> => {
     if (!ctx.proposalId || ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
+    const locale = await orgLocale(ctx);
+    if (isGlobalPack({ localizationPack: locale.localizationPack })) {
+      throw new DomainError('EINVOICE_VN_ONLY', 422, 'Vietnam e-invoice issuance is not available for international organizations');
+    }
     const draftId = payload.draftId.toLowerCase();
     // The draft is locked first; the definer takes the same lock, and a line is written only under a KEY SHARE of it, so what is read below is what is committed.
     const draft = await ctx.trx

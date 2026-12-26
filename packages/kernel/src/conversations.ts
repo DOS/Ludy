@@ -21,13 +21,18 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   BIO_INQUIRY_PROVIDER,
+  LANDING_PAGE_PROVIDER,
+  WEB_CHAT_PROVIDER,
   CONVERSATION_CALL_STALE_MS,
   CONVERSATION_DRAFT_MAX,
+  CONVERSATION_PROVIDER_RULES,
   CONVERSATION_FACEBOOK_DIRECT_MAX,
   CONVERSATION_INSTAGRAM_DIRECT_MAX,
   CONVERSATION_PREVIEW_CHARS,
   CONVERSATION_REPLY_ELAPSED_MS_MAX,
   CONVERSATION_WHATSAPP_CLOCK_SKEW_MS,
+  hasAnyPublicUtm,
+  sanitizePublicUtmPayload,
   classifyDraftEditBand,
   clampReplyTiming,
   type ConversationDraftEditBand,
@@ -53,6 +58,8 @@ import {
   googleBusinessPollDelayMinutes,
   conversationRules,
   zConversationAssign,
+  zConversationAvatars,
+  type ConversationAvatarsResult,
   zConversationBulkAssign,
   zConversationBulkResolve,
   zConversationAutoAttachmentAiSet,
@@ -65,6 +72,7 @@ import {
   type ConversationLeadIngested,
   zConversationLeadExists,
   zConversationLeadIngest,
+  zConversationLandingPageLeadIngest,
   zConversationAttachmentAiBegin,
   zConversationAttachmentAiEnqueue,
   zConversationAttachmentAiRecord,
@@ -75,6 +83,9 @@ import {
   zConversationAttachmentSource,
   zConversationCounted,
   zConversationCounts,
+  zConversationInboxFacets,
+  zConversationInboxFacetsInput,
+  type ConversationInboxFacets,
   zConversationPostCounted,
   zConversationPostCounts,
   zConversationDraftDiscard,
@@ -91,12 +102,14 @@ import {
   zConversationHide,
   zConversationId,
   zConversationBioInquiryIngest,
+  zConversationWebChatIngest,
   zConversationEmailIngest,
   zConversationIngest,
   zConversationLinkContact,
   zConversationList,
   zConversationMarkRead,
   zConversationNoteAdd,
+  CONVERSATION_NOTE_MENTIONS_MAX,
   zConversationFollowUp,
   CONVERSATION_TASKS_MAX,
   CONVERSATION_TASK_TITLE_CHANNEL_CHARS,
@@ -183,8 +196,10 @@ import {
   type ConversationPurged,
   type ConversationRetention,
   type ConversationSavedReplyContext,
+  type ConversationCommentAutoCandidate,
   type ConversationDetail,
   type ConversationEvent,
+  type ConversationFaqReplyEnqueue,
   type ConversationKind,
   type ConversationStatus,
   type ConversationIngested,
@@ -207,7 +222,22 @@ import { DomainError, conversationKey, defineCommand, defineQuery, newConversati
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { conversationDraftOutcomes } from './conversation-draft-outcomes.ts';
-import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubRemovedInboundBundles, scrubSupersededInboundBundles } from './conversation-erase.ts';
+import {
+  autoAssignInboundConversation,
+  conversationRoutingCommands,
+  conversationRoutingQueries,
+  lockOrgRoutingIfEnabled,
+} from './conversation-routing.ts';
+import { conversationFaqCommands, conversationFaqQueries } from './conversation-faq.ts';
+import {
+  buildConversationCommentCommands,
+  commentOptOutHashInput,
+  conversationCommentCommands,
+  conversationCommentQueries,
+  isCommentContactOptedOut,
+} from './conversation-comment-automation.ts';
+import { webChatCommands, webChatConnectionId, webChatQueries } from './web-chat.ts';
+import { acquireDyBundleConvLocks, deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals, lockSourceConversationParties, scrubCommentSuggestionsForConversations, scrubFaqSuggestionsForConversations, scrubRemovedInboundBundles, scrubSupersededInboundBundles } from './conversation-erase.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage, mailAddressHash, unsubscribedEmailPartyIds } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
@@ -235,6 +265,7 @@ export const SYNC_QUEUED = 'kernel.conversation.sync_queued';
 export const ATTACHMENT_QUEUED = 'kernel.conversation.attachment_queued';
 export const ATTACHMENT_AI_QUEUED = 'kernel.conversation.attachment_ai_queued';
 export const DRAFT_QUEUED = 'kernel.conversation.draft_queued';
+export const CONVERSATION_NOTE_MENTIONED = 'kernel.conversation.note_mentioned';
 
 const requireUser = (ctx: Pick<CommandContext, 'actor'>): string => {
   if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
@@ -259,6 +290,8 @@ interface ConversationRow {
   sender_unverified: boolean;
   status: ConversationStatus;
   assignee_user_id: string | null;
+  assignment_manual: boolean;
+  intent: ConversationIntent | null;
   last_seq: number;
   last_inbound_at: Date | null;
   last_message_at: Date | null;
@@ -275,7 +308,7 @@ interface ConversationRow {
 }
 const CONVERSATION_COLUMNS = [
   'id', 'channel_connection_id', 'kind', 'external_thread_id', 'external_post_id', 'identity_id', 'party_id', 'party_linked_by', 'sender_unverified', 'status',
-  'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'resolved_at', 'referral_ad_id', 'away_reply_last_day',
+  'assignee_user_id', 'assignment_manual', 'intent', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'resolved_at', 'referral_ad_id', 'away_reply_last_day',
   'lead_form_name', 'lead_ad_name', 'lead_form_id', 'marketplace_order_no', 'campaign_id', 'campaign_mail_message_id',
 ] as const;
 
@@ -323,11 +356,13 @@ interface MessageRow {
   hide_settled_call_started_at: Date | null;
   platform_removed_at: Date | null;
   is_auto_reply: boolean;
+  auto_reply_kind: string | null;
+  auto_hidden_reason: string | null;
   template_kind: string | null;
 }
 const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
-  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'is_auto_reply', 'template_kind',
+  'hidden_at', 'hidden_by', 'auto_hidden_reason', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'is_auto_reply', 'auto_reply_kind', 'template_kind',
 ] as const;
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
@@ -367,9 +402,10 @@ interface ConnectionRow {
   scopes: string[];
   updated_at: Date;
 }
-// Per-org daily Google/YouTube quota cap configuration (#3149).
+// Per-org daily Google/YouTube quota cap configuration (#3149) and public origin for comment-to-DM links (#12845).
 export interface ConversationQuotaOptions {
   youtubeOrgDailyBudget?: number | undefined;
+  publicOrigin?: string | null | undefined;
 }
 
 function normalizeYoutubeOrgDailyBudget(value?: number): number {
@@ -717,6 +753,8 @@ async function ingestEvents(
   const out: ConversationIngested = { stored: 0, duplicates: 0, ignored: 0 };
   const reserved: MailImageSlot[] = [];
   const awayCandidates: ConversationAwayReplyEnqueue[] = [];
+  const faqCandidates: ConversationFaqReplyEnqueue[] = [];
+  const commentAutoCandidates: ConversationCommentAutoCandidate[] = [];
   const connection = await connectionOf(ctx, connectionId, true);
   const rules = connection && connection.status === 'active' ? conversationRules(connection.provider) : null;
   if (!connection || !rules) {
@@ -980,6 +1018,17 @@ async function ingestEvents(
   const newMsgSet = new Set<number>();
   const missingIgnoredSet = new Set<number>();
   if (eligibleEvents.length > 0) {
+    let commentAutoHideOn = false;
+    let commentAutoDmOn = false;
+    if (observedTs === null && (connection.provider === 'facebook_page' || connection.provider === 'instagram')) {
+      const commentSetting = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_setting')
+        .select(['comment_auto_hide_phone_enabled', 'comment_auto_dm_enabled'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst();
+      commentAutoHideOn = Boolean(commentSetting?.comment_auto_hide_phone_enabled);
+      commentAutoDmOn = Boolean(commentSetting?.comment_auto_dm_enabled);
+    }
     const observedIso = observedTs ? normalizeIsoUtc(observedTs.iso) : null;
     const receivedIso = receivedTs ? normalizeIsoUtc(receivedTs.iso) : null;
     const incomingIso = observedIso ?? receivedIso;
@@ -993,6 +1042,7 @@ async function ingestEvents(
     const qHasMailImages: boolean[] = [];
     const qHiddenOnly: boolean[] = [];
     const qTombKey: boolean[] = [];
+    const qCanReemitComment: boolean[] = [];
     for (const { event, eventIdx } of eligibleEvents) {
       qIdx.push(eventIdx);
       qIds.push(event.messageId);
@@ -1004,6 +1054,15 @@ async function ingestEvents(
       qHasMailImages.push(Boolean(event.kind === 'email' && event.mailImages));
       qHiddenOnly.push(Boolean(event.hiddenOnly));
       qTombKey.push(TOMBSTONE_KEY_RE.test(event.contact.id));
+      qCanReemitComment.push(
+        (commentAutoHideOn || commentAutoDmOn) &&
+          event.kind === 'comment_thread' &&
+          event.messageId !== '' &&
+          !event.removed &&
+          !event.fromBot &&
+          !event.hiddenOnly &&
+          !event.moderation,
+      );
     }
     const needRows = await sql<{ idx: number; msg_id: string; msg_row_id: string | null; author_ext_id: string | null; needs_lock: boolean; missing_ignored: boolean }>`
       WITH classified AS (
@@ -1043,6 +1102,28 @@ async function ingestEvents(
                 )
                 OR (NOT r.is_hidden_only AND NOT r.is_tomb_key AND r.has_attach AND m.direction = 'in')
                 OR (NOT r.is_hidden_only AND NOT r.is_tomb_key AND r.has_mail_images AND m.direction = 'in')
+                OR (
+                  r.can_reemit_comment
+                  AND NOT r.is_tomb_key
+                  AND m.kind = 'comment_thread'
+                  AND m.direction = 'in'
+                  AND (
+                    (${commentAutoHideOn}::boolean AND NOT EXISTS (
+                      SELECT 1
+                      FROM ludy_kernel.conversation_comment_log l
+                      WHERE l.org_id = m.org_id
+                        AND l.action_kind = 'auto_hide'
+                        AND l.comment_external_id = r.msg_id
+                    ))
+                    OR (${commentAutoDmOn}::boolean AND NOT r.is_edited AND NOT EXISTS (
+                      SELECT 1
+                      FROM ludy_kernel.conversation_comment_log l
+                      WHERE l.org_id = m.org_id
+                        AND l.action_kind = 'private_reply'
+                        AND l.comment_external_id = r.msg_id
+                    ))
+                  )
+                )
               )
             )
           ) AS needs_lock,
@@ -1057,8 +1138,9 @@ async function ingestEvents(
           pg_catalog.unnest(${qHasAttach}::boolean[]),
           pg_catalog.unnest(${qHasMailImages}::boolean[]),
           pg_catalog.unnest(${qHiddenOnly}::boolean[]),
-          pg_catalog.unnest(${qTombKey}::boolean[])
-        ) AS r(idx, msg_id, is_removed, is_edited, txt, hidden_mode, has_attach, has_mail_images, is_hidden_only, is_tomb_key)
+          pg_catalog.unnest(${qTombKey}::boolean[]),
+          pg_catalog.unnest(${qCanReemitComment}::boolean[])
+        ) AS r(idx, msg_id, is_removed, is_edited, txt, hidden_mode, has_attach, has_mail_images, is_hidden_only, is_tomb_key, can_reemit_comment)
         LEFT JOIN ludy_kernel.conversation_message m
           ON m.org_id = ${ctx.orgId}::uuid
          AND m.channel_connection_id = ${connectionId}::uuid
@@ -1107,6 +1189,11 @@ async function ingestEvents(
         SELECT u, 'erased:' || ludy_kernel.conversation_identity_hash(${connection.provider}, u) AS h
         FROM pg_catalog.unnest(${batchContactIds}::text[]) AS t(u)`.execute(ctx.trx);
       for (const row of hashedBatch.rows) tombstoneKeyByContact.set(row.u, row.h);
+    }
+    if (newMsgSet.size > 0) {
+      // Acquire the org-level routing advisory lock once before locking customer keys or conversation rows,
+      // and only when the batch carries at least one new message (duplicate redeliveries take zero locks).
+      await lockOrgRoutingIfEnabled(ctx);
     }
     await lockCustomerKeys(ctx, connection.provider, [...batchContactIds, ...tombstoneKeyByContact.values(), ...extraK1Locks]);
     // Pre-lock existing batch conversations only for new (not yet stored) messages in deterministic id order in a single batch query.
@@ -1302,7 +1389,7 @@ async function ingestEvents(
       continue;
     }
     if (needLockSet.has(eventIdx)) mutatingMsgIdsSeen.add(event.messageId);
-    const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
+    const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, event.replyWindowHours ?? rules.windowHours, event, reserved, awayCandidates, faqCandidates, commentAutoCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
     if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
     else out[result]++;
   }
@@ -1329,7 +1416,7 @@ async function ingestEvents(
       for (const entry of entries) {
         if (updatedIds.has(entry.id)) continue;
         out.duplicates--;
-        const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
+        const result = await ingestEvent(ctx, connectionId, connection.provider, accountScope, entry.event.replyWindowHours ?? rules.windowHours, entry.event, reserved, awayCandidates, faqCandidates, commentAutoCandidates, tombstoneKeyByContact, priorExistingMsgIds, observedTs, receivedTs, observedInBatch, bundleScrubQueue);
         if (result === 'deferred') out.deferred = (out.deferred ?? 0) + 1;
         else out[result]++;
       }
@@ -1370,10 +1457,23 @@ async function ingestEvents(
   const merged = mergesOfIngest.get(ctx);
   const mergedConversations = merged?.map((m) => ({ source: m.sourceConversationId, target: m.targetConversationId, message_count: m.messageCount, note_count: m.noteCount }));
   ctx.audit({ connection_id: connectionId, ...out, ...(mergedConversations ? { merged_conversations: mergedConversations } : {}) });
+  const editedCommentMessageIds = new Set(
+    commentAutoCandidates.filter((c) => c.edited).map((c) => c.inboundMessageId),
+  );
+  const finalizedCommentAutoCandidates =
+    editedCommentMessageIds.size > 0
+      ? commentAutoCandidates.map((c) => {
+          if (!editedCommentMessageIds.has(c.inboundMessageId)) return c;
+          const { expectedBodySha256: _drop, ...rest } = c;
+          return { ...rest, edited: true };
+        })
+      : commentAutoCandidates;
   return {
     ...out,
     ...(reserved.length > 0 ? { images: reserved } : {}),
     ...(awayCandidates.length > 0 ? { awayReplyCandidates: awayCandidates } : {}),
+    ...(faqCandidates.length > 0 ? { faqReplyCandidates: faqCandidates } : {}),
+    ...(finalizedCommentAutoCandidates.length > 0 ? { commentAutoCandidates: finalizedCommentAutoCandidates } : {}),
   };
 }
 
@@ -1453,7 +1553,7 @@ export const conversationBioInquiryIngest = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null }> => {
+  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null; partyId: string | null }> => {
     requireSystem(ctx);
     const connectionId = await bioInquiryConnectionId(ctx);
     const contactId = phoneKey(input.phone) ?? input.phone.trim();
@@ -1473,13 +1573,434 @@ export const conversationBioInquiryIngest = defineCommand({
     ]);
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'party_id', 'attribution'])
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('external_thread_id', '=', threadId)
+      .executeTakeFirst();
+    const bioUtm = sanitizePublicUtmPayload(input);
+    if (conv && conv.attribution === null && hasAnyPublicUtm(bioUtm)) {
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation')
+        .set({ attribution: JSON.stringify(bioUtm), updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', conv.id)
+        .execute();
+    }
+    ctx.audit({ inquiry_id: input.inquiryId, page_id: input.pageId, consent_version: input.consentVersion, stored: result.stored });
+    return { ...result, conversationId: conv?.id ?? null, partyId: conv?.party_id ?? null };
+  },
+});
+
+// A public website live chat message the worker claimed (#12307, Wave E5): lands in Hop thu as a direct conversation
+// with sender_unverified = true so Dy can triage (intent labels, contact match suggestions, reply/order draft proposals
+// for human approval) and human agents can answer back to the visitor widget without any external platform queue.
+export const conversationWebChatIngest = defineCommand({
+  name: 'kernel.conversation.web_chat_ingest',
+  input: zConversationWebChatIngest,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null; partyId: string | null; createdConversation: boolean }> => {
+    requireSystem(ctx);
+    const widget = await ctx.trx
+      .selectFrom('ludy_kernel.web_chat_widget')
+      .select('enabled')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.widgetId)
+      .executeTakeFirst();
+    if (!widget?.enabled) {
+      throw new DomainError('WEB_CHAT_DISABLED', 409, 'Khung chat trực tuyến website đã tắt');
+    }
+    const connectionId = await webChatConnectionId(ctx);
+    const threadId = `web_chat:${input.sessionId}`;
+    const existingConv = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connectionId)
       .where('external_thread_id', '=', threadId)
       .executeTakeFirst();
-    ctx.audit({ inquiry_id: input.inquiryId, page_id: input.pageId, consent_version: input.consentVersion, stored: result.stored });
-    return { ...result, conversationId: conv?.id ?? null };
+    const createdConversation = !existingConv;
+    const messageId = `wc-msg:${input.clientMessageId}`;
+    const contactLines: string[] = [];
+    if (input.visitorName) contactLines.push(`Họ tên: ${input.visitorName}`);
+    if (input.visitorPhone) contactLines.push(`Số điện thoại: ${input.visitorPhone}`);
+    if (input.visitorEmail) contactLines.push(`Email: ${input.visitorEmail}`);
+    const text = contactLines.length > 0 ? `${contactLines.join('\n')}\n\n${input.message}` : input.message;
+    const result = await ingestEvents(ctx, connectionId, [
+      {
+        kind: 'direct',
+        threadId,
+        messageId,
+        direction: 'in',
+        contact: { id: threadId, name: input.visitorName ?? 'Khách website' },
+        text,
+        at: input.sentAt,
+      },
+    ]);
+    const conv = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'party_id', 'attribution'])
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('external_thread_id', '=', threadId)
+      .executeTakeFirst();
+    const webChatUtm = sanitizePublicUtmPayload(input);
+    const hasIncomingAnyUtm = hasAnyPublicUtm(webChatUtm);
+    const hasExplicitIncomingUtm = Boolean(
+      webChatUtm.utmSource || webChatUtm.utmMedium || webChatUtm.utmCampaign || webChatUtm.utmContent,
+    );
+    const sameUtm = (a: ReturnType<typeof sanitizePublicUtmPayload>, b: ReturnType<typeof sanitizePublicUtmPayload>): boolean =>
+      a.utmSource === b.utmSource &&
+      a.utmMedium === b.utmMedium &&
+      a.utmCampaign === b.utmCampaign &&
+      a.utmContent === b.utmContent &&
+      a.referrerHost === b.referrerHost;
+    if (conv && hasIncomingAnyUtm) {
+      let existingObj: Record<string, unknown> | null = null;
+      if (conv.attribution) {
+        if (typeof conv.attribution === 'string') {
+          try {
+            const parsed: unknown = JSON.parse(conv.attribution);
+            if (parsed && typeof parsed === 'object') existingObj = parsed as Record<string, unknown>;
+          } catch {
+            existingObj = null;
+          }
+        } else if (typeof conv.attribution === 'object') {
+          existingObj = conv.attribution as Record<string, unknown>;
+        }
+      }
+      if (!existingObj) {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation')
+          .set({ attribution: JSON.stringify(webChatUtm), updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', conv.id)
+          .execute();
+      } else {
+        const existingFirst = sanitizePublicUtmPayload(existingObj);
+        const existingFirstHasExplicit = Boolean(
+          existingFirst.utmSource ||
+            existingFirst.utmMedium ||
+            existingFirst.utmCampaign ||
+            existingFirst.utmContent,
+        );
+        const rawLast = existingObj.last;
+        const existingLast =
+          rawLast && typeof rawLast === 'object'
+            ? sanitizePublicUtmPayload(rawLast as Record<string, unknown>)
+            : existingFirst;
+        const existingLastHasExplicit = Boolean(
+          existingLast.utmSource ||
+            existingLast.utmMedium ||
+            existingLast.utmCampaign ||
+            existingLast.utmContent,
+        );
+        if (!existingFirstHasExplicit && hasExplicitIncomingUtm) {
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation')
+            .set({ attribution: JSON.stringify(webChatUtm), updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', conv.id)
+            .execute();
+        } else if (
+          !sameUtm(existingLast, webChatUtm) &&
+          (hasExplicitIncomingUtm || !existingLastHasExplicit)
+        ) {
+          const nextPayload = sameUtm(existingFirst, webChatUtm)
+            ? existingFirst
+            : { ...existingFirst, last: webChatUtm };
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation')
+            .set({ attribution: JSON.stringify(nextPayload), updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', conv.id)
+            .execute();
+        }
+      }
+    }
+    ctx.audit({
+      widget_id: input.widgetId,
+      session_id: input.sessionId,
+      client_message_id: input.clientMessageId,
+      source_kind: input.sourceKind,
+      consent_version: input.consentVersion ?? null,
+      message_length: input.message.length,
+      stored: result.stored,
+    });
+    return { ...result, conversationId: conv?.id ?? null, partyId: conv?.party_id ?? null, createdConversation };
+  },
+});
+
+// The org's virtual campaign landing page channel (#12123): made on first public form submission. Carries no credential.
+async function landingPageConnectionId(ctx: CommandContext): Promise<string> {
+  const find = () =>
+    ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', LANDING_PAGE_PROVIDER)
+      .where('status', '<>', 'revoked')
+      .orderBy('connected_at')
+      .limit(1)
+      .executeTakeFirst();
+  const existing = await find();
+  if (existing) return existing.id;
+  const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select('created_by').where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
+  await ctx.trx
+    .insertInto('ludy_kernel.channel_connection')
+    .values({
+      org_id: ctx.orgId,
+      provider: LANDING_PAGE_PROVIDER,
+      external_account_id: 'landing_page',
+      display_name: 'Trang đích thu lead',
+      status: 'active',
+      connected_by: org.created_by,
+      connected_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .onConflict((oc) => oc.columns(['org_id', 'provider', 'external_account_id']).where('status', '<>', 'revoked').doNothing())
+    .execute();
+  const made = await find();
+  if (!made) throw new DomainError('LANDING_PAGE_CONNECTION', 409, 'Không mở được kênh nhận lead từ trang đích');
+  return made.id;
+}
+
+// Public campaign landing page lead submission claimed by the worker (#12123):
+// - Idempotent per (org, submissionId) via advisory lock and external_thread_id = 'lp:<submissionId>'.
+// - Deterministically matches an existing CRM contact (party) by normalized phone_key or email, or creates a new person
+//   party (`source_trust: 'external'`), works 100% with AI off.
+// - Creates a read-only `lead` conversation (`sender_unverified = true`) so Dy wakes via engage.lead_new.
+// - Stores form answers and UTM attribution as one tainted inbound message; zero visitor PII reaches audit_event.
+export const conversationLandingPageLeadIngest = defineCommand({
+  name: 'kernel.conversation.landing_page_lead_ingest',
+  input: zConversationLandingPageLeadIngest,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<ConversationLeadIngested> => {
+    requireSystem(ctx);
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.conversation.lp:${ctx.orgId}:${input.submissionId}`}, 0))`.execute(ctx.trx);
+    const connectionId = await landingPageConnectionId(ctx);
+    const threadId = `lp:${input.submissionId}`;
+    const messageId = `lp-msg:${input.submissionId}`;
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'party_id', 'lead_form_name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('kind', '=', 'lead')
+      .where('external_thread_id', '=', threadId)
+      .executeTakeFirst();
+    if (existing) {
+      return {
+        stored: 0,
+        duplicates: 1,
+        conversationId: existing.id,
+        partyId: existing.party_id,
+        partyCreated: false,
+        formName: existing.lead_form_name,
+      };
+    }
+
+    const cleanName = input.name?.trim() || null;
+    const cleanPhone = input.phone?.trim() || null;
+    const cleanEmail = input.email?.trim().toLowerCase() || null;
+    const cleanCompany = input.company?.trim() || null;
+    const cleanNote = input.note?.trim() || null;
+    const pKey = cleanPhone ? phoneKey(cleanPhone) : null;
+
+    let partyId: string | null = null;
+    let partyCreated = false;
+    if (pKey) {
+      const byPhone = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('duplicate_of', 'is', null)
+        .where('erased_at', 'is', null)
+        .where(sql<boolean>`ludy_kernel.phone_key(phone) = ${pKey}`)
+        .orderBy('updated_at', 'desc')
+        .orderBy('id', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+      if (byPhone) partyId = byPhone.id;
+    }
+    if (!partyId && cleanEmail) {
+      const byEmail = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('duplicate_of', 'is', null)
+        .where('erased_at', 'is', null)
+        .where(sql<boolean>`pg_catalog.lower(pg_catalog.btrim(email)) = ${cleanEmail}`)
+        .orderBy('updated_at', 'desc')
+        .orderBy('id', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+      if (byEmail) partyId = byEmail.id;
+    }
+    if (!partyId) {
+      const partyName = (cleanName ?? cleanPhone ?? cleanEmail ?? 'Khách từ trang đích').slice(0, 200);
+      const createdParty = await createPartyAs(
+        ctx,
+        {
+          kind: 'person',
+          name: partyName,
+          phone: cleanPhone,
+          email: cleanEmail,
+          taxCode: null,
+          address: null,
+          jobTitle: null,
+          website: null,
+        },
+        'external',
+      );
+      partyId = createdParty.partyId;
+      partyCreated = true;
+    }
+
+    const accountScope = 'landing_page';
+    const displayName = cleanName ? cleanName.slice(0, 200) : null;
+    await ctx.trx
+      .insertInto('ludy_kernel.conversation_identity')
+      .values({
+        org_id: ctx.orgId,
+        provider: LANDING_PAGE_PROVIDER,
+        account_scope: accountScope,
+        external_user_id: threadId,
+        display_name: displayName,
+        party_id: partyId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .onConflict((oc) =>
+        oc.columns(['org_id', 'provider', 'account_scope', 'external_user_id']).doUpdateSet({
+          party_id: partyId,
+          ...(displayName ? { display_name: displayName } : {}),
+          updated_at: ctx.now,
+        }),
+      )
+      .execute();
+    const identity = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_identity')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', LANDING_PAGE_PROVIDER)
+      .where('account_scope', '=', accountScope)
+      .where('external_user_id', '=', threadId)
+      .executeTakeFirstOrThrow();
+
+    const sentAt = new Date(input.consentedAt);
+    const safeSentAt = Number.isFinite(sentAt.getTime()) ? sentAt : ctx.now;
+    const formName = input.pageTitle.trim().slice(0, 300);
+    const adName = (input.utmCampaign?.trim() || input.sourceTag?.trim() || input.slug).slice(0, 300);
+
+    // Acquire the org-level routing advisory lock before inserting/locking the new lead conversation row.
+    await lockOrgRoutingIfEnabled(ctx);
+    const lpUtm = sanitizePublicUtmPayload(input);
+    const lpAttributionJson = hasAnyPublicUtm(lpUtm) ? JSON.stringify(lpUtm) : null;
+    const conversation = await ctx.trx
+      .insertInto('ludy_kernel.conversation')
+      .values({
+        org_id: ctx.orgId,
+        channel_connection_id: connectionId,
+        kind: 'lead',
+        external_thread_id: threadId,
+        external_post_id: null,
+        identity_id: identity.id,
+        party_id: partyId,
+        subject: null,
+        sender_unverified: true,
+        referral_ad_id: null,
+        lead_form_name: formName,
+        lead_ad_name: adName,
+        lead_form_id: input.slug.slice(0, 64),
+        attribution: lpAttributionJson,
+        status: 'new',
+        last_seq: 1,
+        last_inbound_at: safeSentAt,
+        last_message_at: safeSentAt,
+        reply_window_until: null,
+        opened_at: ctx.now,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    const bodyLines: string[] = [`Trang đích: ${formName} (/p/${input.slug})`];
+    if (cleanName) bodyLines.push(`Họ tên: ${cleanName}`);
+    if (cleanPhone) bodyLines.push(`Số điện thoại: ${cleanPhone}`);
+    if (cleanEmail) bodyLines.push(`Email: ${cleanEmail}`);
+    if (cleanCompany) bodyLines.push(`Công ty: ${cleanCompany}`);
+    if (cleanNote) bodyLines.push(`Ghi chú: ${cleanNote}`);
+    if (input.promoCode) bodyLines.push(`Mã ưu đãi: ${input.promoCode}`);
+    const utmParts = [
+      input.utmSource ? `utm_source=${input.utmSource}` : null,
+      input.utmMedium ? `utm_medium=${input.utmMedium}` : null,
+      input.utmCampaign ? `utm_campaign=${input.utmCampaign}` : null,
+      input.utmContent ? `utm_content=${input.utmContent}` : null,
+      input.utmTerm ? `utm_term=${input.utmTerm}` : null,
+      input.referrerHost ? `referrer=${input.referrerHost}` : null,
+    ].filter((part): part is string => part !== null);
+    if (utmParts.length > 0) bodyLines.push(`Nguồn: ${utmParts.join(' · ')}`);
+
+    const leadBody = bodyLines.join('\n').slice(0, 20_000);
+    await ctx.trx
+      .insertInto('ludy_kernel.conversation_message')
+      .values({
+        org_id: ctx.orgId,
+        conversation_id: conversation.id,
+        channel_connection_id: connectionId,
+        kind: 'lead',
+        seq: 1,
+        direction: 'in',
+        external_message_id: messageId,
+        sent_at: safeSentAt,
+        received_at: ctx.now,
+        author_kind: 'contact',
+        body: leadBody,
+        author_identity_id: identity.id,
+        send_state: null,
+        tainted: true,
+        email_refs: [],
+        sender_verified: null,
+      })
+      .execute();
+
+    const routedLead = await autoAssignInboundConversation(ctx, {
+      conversationId: conversation.id,
+      channelProvider: LANDING_PAGE_PROVIDER,
+      channelConnectionId: connectionId,
+      conversationKind: 'lead',
+      inboundText: leadBody,
+      currentAssigneeUserId: null,
+      assignmentManual: false,
+    });
+    await routeNewConversation(ctx, conversation.id, routedLead.assigneeUserId, 1);
+
+    ctx.audit({
+      submission_id: input.submissionId,
+      page_id: input.pageId,
+      conversation_id: conversation.id,
+      party_id: partyId,
+      party_created: partyCreated,
+      consent_version: input.consentVersion,
+      email_marketing_consent: input.emailMarketingConsent,
+      promo_code_id: input.promoCodeId ?? null,
+      stored: 1,
+    });
+    return {
+      stored: 1,
+      duplicates: 0,
+      conversationId: conversation.id,
+      partyId,
+      partyCreated,
+      formName,
+    };
   },
 });
 
@@ -1660,6 +2181,8 @@ export const conversationLeadIngest = defineCommand({
     const formId = input.formId ?? null;
     const adId = input.adId ?? null;
 
+    // Acquire the org-level routing advisory lock before inserting/locking the new lead conversation row.
+    await lockOrgRoutingIfEnabled(ctx);
     const conversation = await ctx.trx
       .insertInto('ludy_kernel.conversation')
       .values({
@@ -1688,6 +2211,7 @@ export const conversationLeadIngest = defineCommand({
       .returning('id')
       .executeTakeFirstOrThrow();
 
+    const leadBody = formatLeadBody(input.fields);
     await ctx.trx
       .insertInto('ludy_kernel.conversation_message')
       .values({
@@ -1701,7 +2225,7 @@ export const conversationLeadIngest = defineCommand({
         sent_at: safeSentAt,
         received_at: ctx.now,
         author_kind: 'contact',
-        body: formatLeadBody(input.fields),
+        body: leadBody,
         author_identity_id: identity.id,
         send_state: null,
         tainted: true,
@@ -1710,9 +2234,18 @@ export const conversationLeadIngest = defineCommand({
       })
       .execute();
 
+    const routedLead = await autoAssignInboundConversation(ctx, {
+      conversationId: conversation.id,
+      channelProvider: connection.provider,
+      channelConnectionId: input.connectionId,
+      conversationKind: 'lead',
+      inboundText: leadBody,
+      currentAssigneeUserId: null,
+      assignmentManual: false,
+    });
     // lead_ingest is webhook-only (never historical backfill) and strictly deduplicated per leadgen_id,
     // so every newly created lead routes a notification even if Meta delayed webhook delivery past NEW_NOTICE_AGE_MS.
-    await routeNewConversation(ctx, conversation.id, null, 1);
+    await routeNewConversation(ctx, conversation.id, routedLead.assigneeUserId, 1);
 
     ctx.audit({
       connection_id: input.connectionId,
@@ -1978,6 +2511,7 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
       party_id: mergedParty.partyId,
       party_linked_by: mergedParty.partyLinkedBy,
       assignee_user_id: target.assignee_user_id ?? source.assignee_user_id,
+      assignment_manual: target.assignment_manual || source.assignment_manual,
       status,
       ...(status === 'resolved' ? {} : { resolved_at: null, resolved_by: null }),
       updated_at: ctx.now,
@@ -1986,6 +2520,33 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
     .where('id', '=', target.id)
     .executeTakeFirst();
   await staleDrafts(ctx, [target.id, source.id]);
+
+  // Repoint FAQ auto-reply hits and suggestion source links to the target thread before deleting source
+  // so merged conversations preserve cooldown/24h caps and erasure linkage (#12306).
+  await ctx.trx
+    .updateTable('ludy_kernel.conversation_faq_hit')
+    .set({ conversation_id: target.id })
+    .where('org_id', '=', ctx.orgId)
+    .where('conversation_id', '=', source.id)
+    .execute();
+  await sql`
+    UPDATE ludy_kernel.conversation_faq_suggestion
+    SET source_conversation_ids = pg_catalog.array_replace(source_conversation_ids, ${source.id}::uuid, ${target.id}::uuid),
+        updated_at = ${ctx.now}
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND ${source.id}::uuid = ANY(source_conversation_ids)`.execute(ctx.trx);
+  await sql`
+    UPDATE ludy_kernel.conversation_comment_suggestion
+    SET source_conversation_ids = pg_catalog.array_replace(source_conversation_ids, ${source.id}::uuid, ${target.id}::uuid),
+        updated_at = ${ctx.now}
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND ${source.id}::uuid = ANY(source_conversation_ids)`.execute(ctx.trx);
+  await ctx.trx
+    .updateTable('ludy_kernel.conversation_comment_log')
+    .set({ dm_conversation_id: target.id, updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('dm_conversation_id', '=', source.id)
+    .execute();
 
   // Nothing may be left on the source: removing it would delete what stayed (the foreign keys cascade).
   const left = await ctx.trx.selectFrom('ludy_kernel.conversation_message').select('id').where('org_id', '=', ctx.orgId).where('conversation_id', '=', source.id).limit(1).executeTakeFirst();
@@ -1996,8 +2557,8 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
 
 // Threads (#3139): a reply names its direct parent, and a reply whose parent has not been stored opens a thread named by that parent's id. When the parent
 // is stored later (a lost notice, or notices that arrive out of order), the thread it opened is folded into the one the parent joined.
-async function foldThreadsOpenedByMessage(ctx: CommandContext, connectionId: string, provider: string, event: ConversationEvent, landedIn: string): Promise<void> {
-  if (provider !== 'threads' || event.kind !== 'comment_thread') return;
+async function foldThreadsOpenedByMessage(ctx: CommandContext, connectionId: string, provider: string, event: ConversationEvent, landedIn: string): Promise<boolean> {
+  if (provider !== 'threads' || event.kind !== 'comment_thread') return false;
   const opened = await ctx.trx
     .selectFrom('ludy_kernel.conversation')
     .select('id')
@@ -2007,12 +2568,13 @@ async function foldThreadsOpenedByMessage(ctx: CommandContext, connectionId: str
     .where('external_thread_id', '=', event.messageId)
     .where('id', '!=', landedIn)
     .executeTakeFirst();
-  if (!opened) return;
+  if (!opened) return false;
   const done = await mergeConversationInto(ctx, opened.id, landedIn);
-  if (!done) return;
+  if (!done) return false;
   const list = mergesOfIngest.get(ctx) ?? [];
   list.push(done);
   mergesOfIngest.set(ctx, list);
+  return true;
 }
 
 const SES_REWRITTEN_MESSAGE_ID = /^<([^<>\s@]+)@(?:[a-z0-9-]+\.)?amazonses\.com>$/i;
@@ -2411,7 +2973,7 @@ async function syncObservedHideState(
         .set({
           // Preserve hidden_by when a pending 'hide' request exists so a concurrently arriving visible notice
           // does not erase the requester before hide_record('done') commits hidden_by.
-          ...(setHidden ? { hidden_at: observedHidden ? ctx.now : null, ...(observedHidden || requirePending === 'hide' ? {} : { hidden_by: null }) } : {}),
+          ...(setHidden ? { hidden_at: observedHidden ? ctx.now : null, ...(observedHidden || requirePending === 'hide' ? {} : { hidden_by: null, auto_hidden_reason: null }) } : {}),
           hide_observed_at: incomingTs.iso,
           ...extraSet,
         })
@@ -2581,6 +3143,8 @@ async function ingestEvent(
   original: ConversationEvent,
   reserved: MailImageSlot[],
   awayCandidates: ConversationAwayReplyEnqueue[],
+  faqCandidates: ConversationFaqReplyEnqueue[],
+  commentAutoCandidates: ConversationCommentAutoCandidate[],
   tombstoneKeyByContact: ReadonlyMap<string, string>,
   priorExistingMsgIds: ReadonlySet<string>,
   observedTs: TimestampValue | null = null,
@@ -2607,8 +3171,10 @@ async function ingestEvent(
     .select([
       ...OBSERVED_HIDE_SELECT,
       'conversation_id',
+      'kind',
       'body',
       'direction',
+      'sent_at',
       'platform_removed_at',
       'author_identity_id',
       'sender_verified',
@@ -2634,6 +3200,8 @@ async function ingestEvent(
       await ctx.trx.deleteFrom('ludy_kernel.conversation_attachment').where('org_id', '=', ctx.orgId).where('message_id', '=', existing.id).execute();
       // A draft Vy wrote from what the person has now removed goes stale with its text.
       await staleDrafts(ctx, existing.conversation_id);
+      await scrubFaqSuggestionsForConversations(ctx, [existing.conversation_id]);
+      await scrubCommentSuggestionsForConversations(ctx, [existing.conversation_id]);
       if (bundleScrubQueue) {
         bundleScrubQueue.removedMessageIds.push(existing.id);
         bundleScrubQueue.removedConversationIds.push(existing.conversation_id);
@@ -2648,8 +3216,63 @@ async function ingestEvent(
       const willSyncHide = Boolean(event.hidden !== undefined && existing.direction === 'in');
       const willAttach = Boolean(existing.direction === 'in' && event.attachments && event.attachments.length > 0);
       const willMailImageSlots = Boolean(event.kind === 'email' && event.mailImages && existing.direction === 'in');
-      // Fast path for unchanged duplicate redeliveries: zero extra queries inside the channel lock.
-      if (!willEdit && !willSyncHide && !willAttach && !willMailImageSlots) return 'duplicates';
+      const maybeReemitCommentCandidate = async (): Promise<void> => {
+        if (
+          existing.kind !== 'comment_thread' ||
+          existing.direction !== 'in' ||
+          (provider !== 'facebook_page' && provider !== 'instagram') ||
+          event.messageId === '' ||
+          event.fromBot === true ||
+          event.hiddenOnly === true ||
+          event.moderation === true ||
+          observedTs !== null ||
+          isTombstoneContactKey ||
+          existing.author_erased_blocked ||
+          (existing.author_external_user_id !== null && TOMBSTONE_KEY_RE.test(existing.author_external_user_id))
+        ) {
+          return;
+        }
+        const commentSetting = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_setting')
+          .select(['comment_auto_hide_phone_enabled', 'comment_auto_dm_enabled'])
+          .where('org_id', '=', ctx.orgId)
+          .executeTakeFirst();
+        if (!commentSetting?.comment_auto_hide_phone_enabled && !commentSetting?.comment_auto_dm_enabled) return;
+        const logged = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_comment_log')
+          .select('action_kind')
+          .where('org_id', '=', ctx.orgId)
+          .where('comment_external_id', '=', event.messageId)
+          .execute();
+        const loggedKinds = new Set(logged.map((r) => r.action_kind));
+        // Preserve edited semantics on redelivery (and if a late `add` arrives after an edit changed the stored body)
+        // so edited comments remain strictly hide-only and never trigger keyword DMs.
+        const isEdited = event.edited === true || event.text !== existing.body;
+        const needsHide = commentSetting.comment_auto_hide_phone_enabled && !loggedKinds.has('auto_hide');
+        const needsDm = commentSetting.comment_auto_dm_enabled && !isEdited && !loggedKinds.has('private_reply');
+        if (!needsHide && !needsDm) return;
+        commentAutoCandidates.push({
+          conversationId: existing.conversation_id,
+          inboundMessageId: existing.id,
+          connectionId,
+          provider,
+          commentExternalId: event.messageId,
+          identityId: existing.author_identity_id,
+          externalUserId: event.contact.id || existing.author_external_user_id || null,
+          messageSentAt: existing.sent_at.toISOString(),
+          fromBot: false,
+          isHistorySync: false,
+          removed: false,
+          edited: isEdited,
+          hiddenOnly: false,
+          ...(isEdited ? {} : { expectedBodySha256: createHash('sha256').update(existing.body).digest('hex') }),
+        });
+      };
+      // Fast path for unchanged duplicate redeliveries: zero extra queries inside the channel lock (except FB/IG comments missing an enabled automation log row after a transient retry).
+      if (!willEdit && !willSyncHide && !willAttach && !willMailImageSlots) {
+        await maybeReemitCommentCandidate();
+        return 'duplicates';
+      }
       if (isTombstoneContactKey) return 'duplicates';
       // An already-tombstoned k1 author cannot have edits/attachments/mail slots applied even if erased_at was cleared or missing.
       if (existing.author_external_user_id && TOMBSTONE_KEY_RE.test(existing.author_external_user_id)) return 'ignored';
@@ -2696,6 +3319,8 @@ async function ingestEvent(
           .where('id', '=', existing.id)
           .execute();
         await staleDrafts(ctx, existing.conversation_id);
+        await scrubFaqSuggestionsForConversations(ctx, [existing.conversation_id]);
+        await scrubCommentSuggestionsForConversations(ctx, [existing.conversation_id]);
         if (bundleScrubQueue) {
           bundleScrubQueue.editedMessageIds.push(existing.id);
           bundleScrubQueue.editedConversationIds.push(existing.conversation_id);
@@ -2706,6 +3331,31 @@ async function ingestEvent(
             mode: 'edited',
           });
         }
+        // Re-evaluate edited FB/IG comments for anti-sniping phone auto-hide only (`edited: true` keeps keyword DM blocked).
+        if (
+          existing.kind === 'comment_thread' &&
+          existing.direction === 'in' &&
+          (provider === 'facebook_page' || provider === 'instagram') &&
+          event.messageId !== ''
+        ) {
+          commentAutoCandidates.push({
+            conversationId: existing.conversation_id,
+            inboundMessageId: existing.id,
+            connectionId,
+            provider,
+            commentExternalId: event.messageId,
+            identityId: existing.author_identity_id,
+            externalUserId: event.contact.id || existing.author_external_user_id || null,
+            messageSentAt: existing.sent_at.toISOString(),
+            fromBot: event.fromBot === true,
+            isHistorySync: observedTs !== null,
+            removed: false,
+            edited: true,
+            hiddenOnly: event.hiddenOnly === true,
+          });
+        }
+      } else {
+        await maybeReemitCommentCandidate();
       }
       if (willSyncHide && event.hidden !== undefined) {
         await syncObservedHideState(ctx, existing, event.hidden, observedTs, receivedTs, observedInBatch);
@@ -2864,7 +3514,7 @@ async function ingestEvent(
 
   // Nobody vouched for who wrote it: an email the receiving server did not vouch for, and every bio page inquiry (#8160), whose phone number and name
   // are whatever the visitor typed. Such a thread takes no party from the identity's other threads and is marked, so a person links it by hand.
-  const unverifiedSender = (event.kind === 'email' && event.verified !== true) || provider === BIO_INQUIRY_PROVIDER;
+  const unverifiedSender = (event.kind === 'email' && event.verified !== true) || provider === BIO_INQUIRY_PROVIDER || provider === WEB_CHAT_PROVIDER;
   const identity = await ctx.trx
     .insertInto('ludy_kernel.conversation_identity')
     .values({ org_id: ctx.orgId, provider, account_scope: accountScope, external_user_id: event.contact.id, display_name: event.contact.name ?? null, created_at: ctx.now, updated_at: ctx.now })
@@ -3188,7 +3838,7 @@ async function ingestEvent(
     .where('id', '=', conversation.id)
     .execute();
   if (inbound && event.kind === 'direct' && status === 'new') {
-    awayCandidates.push({
+    const candidateBase: ConversationAwayReplyEnqueue = {
       conversationId: conversation.id,
       connectionId,
       provider,
@@ -3201,15 +3851,86 @@ async function ingestEvent(
       edited: event.edited === true,
       hiddenOnly: event.hiddenOnly === true,
       predatesResolution,
+    };
+    awayCandidates.push(candidateBase);
+    faqCandidates.push({
+      ...candidateBase,
+      inboundMessageId: stored.id,
     });
   }
-  await foldThreadsOpenedByMessage(ctx, connectionId, provider, event, conversation.id);
-  // A thread that is New now and was not before (a first message, or a customer writing again after it was answered or resolved) is told to the
-  // members who can answer it (CV3).
+  if (
+    inbound &&
+    event.kind === 'comment_thread' &&
+    (provider === 'facebook_page' || provider === 'instagram') &&
+    event.messageId !== '' &&
+    !event.moderation
+  ) {
+    commentAutoCandidates.push({
+      conversationId: conversation.id,
+      inboundMessageId: stored.id,
+      connectionId,
+      provider,
+      commentExternalId: event.messageId,
+      identityId: identity.id,
+      externalUserId: event.contact.id || null,
+      messageSentAt: sentAt.toISOString(),
+      fromBot: event.fromBot === true,
+      isHistorySync: observedTs !== null,
+      removed: event.removed === true,
+      edited: event.edited === true,
+      hiddenOnly: event.hiddenOnly === true,
+      ...(event.edited === true ? {} : { expectedBodySha256: createHash('sha256').update(event.text).digest('hex') }),
+    });
+  }
+  const folded = await foldThreadsOpenedByMessage(ctx, connectionId, provider, event, conversation.id);
+  let effectiveAssignee = conversation.assignee_user_id;
+  let effectiveAssignmentManual = conversation.assignment_manual;
+  if (folded) {
+    const refreshed = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['assignee_user_id', 'assignment_manual'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conversation.id)
+      .executeTakeFirst();
+    if (refreshed) {
+      effectiveAssignee = refreshed.assignee_user_id;
+      effectiveAssignmentManual = refreshed.assignment_manual;
+    }
+  }
+  let autoAssignedNow = false;
+  const isFreshInboundForRouting =
+    event.kind === 'email' || sentAt.getTime() > ctx.now.getTime() - NEW_NOTICE_AGE_MS;
+  if (
+    inbound &&
+    status === 'new' &&
+    !predatesResolution &&
+    !event.removed &&
+    !event.edited &&
+    !event.hiddenOnly &&
+    effectiveAssignee === null &&
+    !effectiveAssignmentManual &&
+    isFreshInboundForRouting
+  ) {
+    const routed = await autoAssignInboundConversation(ctx, {
+      conversationId: conversation.id,
+      channelProvider: provider,
+      channelConnectionId: connectionId,
+      conversationKind: event.kind,
+      inboundText: event.text ?? '',
+      currentAssigneeUserId: effectiveAssignee,
+      assignmentManual: effectiveAssignmentManual,
+    });
+    if (routed.assigned && routed.assigneeUserId !== null) {
+      effectiveAssignee = routed.assigneeUserId;
+      autoAssignedNow = true;
+    }
+  }
+  // A thread that is New now and was not before (a first message, a customer writing again after it was answered or resolved,
+  // or a previously unassigned thread that just matched a routing rule) is told to the members who can answer it (CV3, #12124).
   // Not for a message the platform dated more than a day ago: an old thread brought in by a history read or a reconcile is not news, and a burst of
   // them would be a notice for each reader.
-  if (inbound && status === 'new' && (conversation.status !== 'new' || conversation.last_seq === 0) && (event.kind === 'email' || sentAt.getTime() > ctx.now.getTime() - NEW_NOTICE_AGE_MS)) {
-    await routeNewConversation(ctx, conversation.id, conversation.assignee_user_id, seq);
+  if (inbound && status === 'new' && (conversation.status !== 'new' || conversation.last_seq === 0 || autoAssignedNow) && (event.kind === 'email' || sentAt.getTime() > ctx.now.getTime() - NEW_NOTICE_AGE_MS)) {
+    await routeNewConversation(ctx, conversation.id, effectiveAssignee, seq);
   }
   if (
     inbound &&
@@ -3273,6 +3994,8 @@ interface SummaryRow {
   external_post_id: string | null;
   identity_id: string | null;
   identity_name: string | null;
+  identity_avatar_data_url: string | null;
+  identity_avatar_version: Date | null;
   external_user_id: string | null;
   party_id: string | null;
   party_linked_by: string | null;
@@ -3300,10 +4023,15 @@ interface SummaryRow {
 }
 
 // The summary columns of a thread with its channel, customer, party, last message and the viewer's read mark. Row-level
-// security decides which threads exist for the viewer.
-const summarySelect = (orgId: string, viewer: string | null) => sql`
+// security decides which threads exist for the viewer. `includeAvatar` embeds the inline raster data URL only for single-thread
+// detail (`conversation.get`); list queries return the tiny `identity_avatar_version` token instead and let the UI cache
+// avatars via `kernel.conversation.avatars` (#11991).
+const summarySelect = (orgId: string, viewer: string | null, includeAvatar = false) => sql`
   SELECT c.id, c.kind, c.status, c.channel_connection_id, ch.provider, ch.display_name AS channel_name, c.external_post_id,
-         c.identity_id, i.display_name AS identity_name, i.external_user_id, c.party_id, c.party_linked_by, p.name AS party_name,
+         c.identity_id, i.display_name AS identity_name,
+         ${includeAvatar ? sql`CASE WHEN i.erased_at IS NULL AND p.erased_at IS NULL AND ip.erased_at IS NULL THEN i.avatar_data_url ELSE NULL END` : sql`NULL::text`} AS identity_avatar_data_url,
+         CASE WHEN i.erased_at IS NULL AND p.erased_at IS NULL AND ip.erased_at IS NULL AND i.avatar_data_url IS NOT NULL THEN i.avatar_synced_at ELSE NULL END AS identity_avatar_version,
+         i.external_user_id, c.party_id, c.party_linked_by, p.name AS party_name,
          c.assignee_user_id, c.last_seq, c.last_message_at, c.last_inbound_at, c.reply_window_until, c.intent, c.subject, c.sender_unverified,
          c.lead_form_name, c.lead_ad_name, c.lead_form_id, c.marketplace_order_no, c.campaign_id, c.campaign_mail_message_id,
          (SELECT m.body FROM ludy_kernel.conversation_message m
@@ -3315,6 +4043,7 @@ const summarySelect = (orgId: string, viewer: string | null) => sql`
   JOIN ludy_kernel.channel_connection ch ON ch.org_id = c.org_id AND ch.id = c.channel_connection_id
   LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
   LEFT JOIN ludy_kernel.party p ON p.org_id = c.org_id AND p.id = c.party_id
+  LEFT JOIN ludy_kernel.party ip ON ip.org_id = i.org_id AND ip.id = i.party_id
   LEFT JOIN ludy_kernel.conversation_read r ON r.org_id = c.org_id AND r.conversation_id = c.id AND r.user_id = ${viewer}::uuid
   WHERE c.org_id = ${orgId}::uuid`;
 
@@ -3344,7 +4073,7 @@ function toSummary(row: SummaryRow, campaignNames?: ReadonlyMap<string, string>)
     status: row.status as ConversationSummary['status'],
     channel: { connectionId: row.channel_connection_id, provider: row.provider, displayName: row.channel_name },
     postId: row.external_post_id,
-    contact: { identityId: row.identity_id, displayName: row.identity_name, idTail: tail, partyId: row.party_id, partyName: row.party_name, ...(row.party_id !== null ? { partyLinkedBy: row.party_linked_by === 'person' ? ('person' as const) : ('grant' as const) } : {}), ...(row.kind === 'email' ? { address: row.external_user_id } : {}) },
+    contact: { identityId: row.identity_id, displayName: row.identity_name, avatarDataUrl: row.identity_avatar_data_url ?? null, avatarVersion: iso(row.identity_avatar_version), idTail: tail, partyId: row.party_id, partyName: row.party_name, ...(row.party_id !== null ? { partyLinkedBy: row.party_linked_by === 'person' ? ('person' as const) : ('grant' as const) } : {}), ...(row.kind === 'email' ? { address: row.external_user_id } : {}) },
     assigneeUserId: row.assignee_user_id,
     lastSeq: row.last_seq,
     lastMessageAt: iso(row.last_message_at),
@@ -3460,6 +4189,51 @@ export const conversationList = defineQuery({
   },
 });
 
+// Batch-reads cached customer avatars for visible Inbox rows (#11991) without inflating every `conversation.list` poll.
+// Enforces RLS by requiring at least one caller-readable conversation or message referencing each identity, and suppresses
+// avatars for erased identities or identities linked to an erased party.
+export const conversationAvatars = defineQuery({
+  name: 'kernel.conversation.avatars',
+  input: zConversationAvatars,
+  access: ALL,
+  handler: async (ctx, input): Promise<ConversationAvatarsResult> => {
+    const uniqueIds = [...new Set(input.identityIds)];
+    const { rows } = await sql<{ id: string; avatar_data_url: string }>`
+      SELECT i.id, i.avatar_data_url
+        FROM ludy_kernel.conversation_identity i
+        LEFT JOIN ludy_kernel.party ip ON ip.org_id = i.org_id AND ip.id = i.party_id
+       WHERE i.org_id = ${ctx.orgId}::uuid
+         AND i.id = ANY(${uniqueIds}::uuid[])
+         AND i.erased_at IS NULL
+         AND ip.erased_at IS NULL
+         AND i.avatar_data_url IS NOT NULL
+         AND (
+           EXISTS (
+             SELECT 1 FROM ludy_kernel.conversation c
+              LEFT JOIN ludy_kernel.party cp ON cp.org_id = c.org_id AND cp.id = c.party_id
+              WHERE c.org_id = i.org_id
+                AND c.identity_id = i.id
+                AND cp.erased_at IS NULL
+           )
+           OR EXISTS (
+             SELECT 1 FROM ludy_kernel.conversation_message m
+              WHERE m.org_id = i.org_id
+                AND m.author_identity_id = i.id
+           )
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM ludy_kernel.conversation ce
+            JOIN ludy_kernel.party ep ON ep.org_id = ce.org_id AND ep.id = ce.party_id
+            WHERE ce.org_id = i.org_id
+              AND ce.identity_id = i.id
+              AND ep.erased_at IS NOT NULL
+         )`.execute(ctx.trx);
+    const avatars: Record<string, string> = {};
+    for (const r of rows) avatars[r.id] = r.avatar_data_url;
+    return { avatars };
+  },
+});
+
 export const conversationCounts = defineQuery({
   name: 'kernel.conversation.counts',
   input: zConversationCounts,
@@ -3484,6 +4258,140 @@ export const conversationCounts = defineQuery({
       counted.unread += Number(row.unread);
     }
     return zConversationCounted.parse(counted);
+  },
+});
+
+// Grouped facet counts for the 3-column Customer Inbox (#12162) in a single SQL query:
+// - ludy_kernel.conversation is filtered by tenant RLS and ludy_kernel.conversation_access(kind, channel_connection_id, false).
+// - ludy_kernel.channel_connection is filtered by tenant RLS and explicit ludy_kernel.conversation_access(..., ch.id, false)
+//   so a member never sees counts or metadata for private channels outside their channel_access or direct-only channels
+//   when lacking kernel.conversation.direct.read.
+export const conversationInboxFacets = defineQuery({
+  name: 'kernel.conversation.inbox_facets',
+  input: zConversationInboxFacetsInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<ConversationInboxFacets> => {
+    const me = viewerOf(ctx);
+    const conversationProviders = Object.keys(CONVERSATION_PROVIDER_RULES);
+    const summaryFilters = [sql`true`];
+    if (input.kind) summaryFilters.push(sql`kind = ${input.kind}`);
+    if (input.connectionId) summaryFilters.push(sql`channel_connection_id = ${input.connectionId}::uuid`);
+    const channelFilters = input.kind ? sql`vc.kind = ${input.kind}` : sql`true`;
+    const assigneeScope = input.status ? sql`status = ${input.status}` : sql`is_open`;
+    const { rows } = await sql<{
+      assignee_me: number;
+      assignee_unassigned: number;
+      status_new: number;
+      status_pending: number;
+      status_resolved: number;
+      kind_comment_thread: number;
+      kind_direct: number;
+      kind_email: number;
+      kind_lead: number;
+      by_channel: unknown;
+    }>`
+      WITH visible_channels AS (
+        SELECT ch.id, ch.provider, ch.display_name
+        FROM ludy_kernel.channel_connection ch
+        WHERE ch.org_id = ${ctx.orgId}::uuid
+          AND ch.status <> 'revoked'
+          AND ch.provider = ANY(${conversationProviders}::text[])
+          AND CASE
+            WHEN ch.provider IN ('zalo_oa', 'whatsapp', 'telegram', 'tiktok_shop', 'bio_inquiry', 'web_chat')
+              THEN ludy_kernel.conversation_access('direct', ch.id, false)
+            WHEN ch.provider = 'email'
+              THEN ludy_kernel.conversation_access('email', ch.id, false)
+            ELSE ludy_kernel.conversation_access('comment_thread', ch.id, false)
+              OR ludy_kernel.conversation_access('direct', ch.id, false)
+          END
+      ),
+      visible_conv AS (
+        SELECT
+          c.channel_connection_id,
+          c.status,
+          c.kind,
+          c.assignee_user_id,
+          (c.status <> 'resolved') AS is_open,
+          (c.last_seq > COALESCE(r.last_read_seq, 0)) AS is_unread
+        FROM ludy_kernel.conversation c
+        LEFT JOIN ludy_kernel.conversation_read r
+          ON r.org_id = c.org_id
+          AND r.conversation_id = c.id
+          AND r.user_id = ${me}::uuid
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND ludy_kernel.conversation_access(c.kind, c.channel_connection_id, false)
+      ),
+      summary AS (
+        SELECT
+          count(*) FILTER (WHERE ${assigneeScope} AND assignee_user_id = ${me}::uuid)::int AS assignee_me,
+          count(*) FILTER (WHERE ${assigneeScope} AND assignee_user_id IS NULL)::int AS assignee_unassigned,
+          count(*) FILTER (WHERE status = 'new')::int AS status_new,
+          count(*) FILTER (WHERE status = 'pending')::int AS status_pending,
+          count(*) FILTER (WHERE status = 'resolved')::int AS status_resolved,
+          count(*) FILTER (WHERE kind = 'comment_thread')::int AS kind_comment_thread,
+          count(*) FILTER (WHERE kind = 'direct')::int AS kind_direct,
+          count(*) FILTER (WHERE kind = 'email')::int AS kind_email,
+          count(*) FILTER (WHERE kind = 'lead')::int AS kind_lead
+        FROM visible_conv
+        WHERE ${sql.join(summaryFilters, sql` AND `)}
+      ),
+      channel_agg AS (
+        SELECT
+          vc.channel_connection_id AS id,
+          count(*) FILTER (WHERE vc.is_open)::int AS open_count,
+          count(*) FILTER (WHERE vc.is_open AND vc.is_unread)::int AS unread_count
+        FROM visible_conv vc
+        WHERE ${channelFilters}
+        GROUP BY vc.channel_connection_id
+      )
+      SELECT
+        s.assignee_me,
+        s.assignee_unassigned,
+        s.status_new,
+        s.status_pending,
+        s.status_resolved,
+        s.kind_comment_thread,
+        s.kind_direct,
+        s.kind_email,
+        s.kind_lead,
+        COALESCE(
+          (
+            SELECT jsonb_agg(
+              jsonb_build_object(
+                'connectionId', ch.id,
+                'provider', ch.provider,
+                'displayName', ch.display_name,
+                'openCount', COALESCE(ca.open_count, 0),
+                'unreadCount', COALESCE(ca.unread_count, 0)
+              )
+              ORDER BY ch.display_name ASC, ch.id ASC
+            )
+            FROM visible_channels ch
+            LEFT JOIN channel_agg ca ON ca.id = ch.id
+          ),
+          '[]'::jsonb
+        ) AS by_channel
+      FROM summary s`.execute(ctx.trx);
+    const row = rows[0];
+    const byChannelRaw = Array.isArray(row?.by_channel) ? row.by_channel : [];
+    return zConversationInboxFacets.parse({
+      byAssignee: {
+        me: Number(row?.assignee_me ?? 0),
+        unassigned: Number(row?.assignee_unassigned ?? 0),
+      },
+      byStatus: {
+        new: Number(row?.status_new ?? 0),
+        pending: Number(row?.status_pending ?? 0),
+        resolved: Number(row?.status_resolved ?? 0),
+      },
+      byKind: {
+        comment_thread: Number(row?.kind_comment_thread ?? 0),
+        direct: Number(row?.kind_direct ?? 0),
+        email: Number(row?.kind_email ?? 0),
+        lead: Number(row?.kind_lead ?? 0),
+      },
+      byChannel: byChannelRaw,
+    });
   },
 });
 
@@ -3518,6 +4426,7 @@ async function loadSavedReplyContext(
   ctx: Pick<QueryContext, 'trx' | 'orgId' | 'role' | 'installed' | 'appEnabled'>,
   partyId: string | null,
   me: string | null,
+  portalGate?: { kind: ConversationKind; partyLinkedBy: string | null; senderUnverified: boolean },
 ): Promise<ConversationSavedReplyContext> {
   if (!partyId) return { ...EMPTY_SAVED_REPLY_CONTEXT };
   const partyRes = await sql<{
@@ -3553,7 +4462,13 @@ async function loadSavedReplyContext(
   if (!partyRow || partyRow.erased_at !== null) return { ...EMPTY_SAVED_REPLY_CONTEXT };
   const companyName = partyRow.company_erased_at === null ? (partyRow.company_name ?? null) : null;
   const crmOn = ctx.installed('crm') && (ctx.appEnabled ? await ctx.appEnabled('crm') : true);
-  if (!crmOn) return { companyName, nextBookingAt: null, openDealTitle: null };
+  if (!crmOn) {
+    return {
+      companyName,
+      nextBookingAt: null,
+      openDealTitle: null,
+    };
+  }
 
   const canonicalId = partyRow.canonical_id;
   const dealPromise = sql<{ title: string }>`
@@ -3597,11 +4512,51 @@ async function loadSavedReplyContext(
         LIMIT 1`.execute(ctx.trx)
     : Promise.resolve({ rows: [] as Array<{ starts_at: Date | string }> });
 
-  const [dealRes, bookingRes] = await Promise.all([dealPromise, bookingPromise]);
+  const allowPortalLink =
+    portalGate !== undefined &&
+    (portalGate.kind === 'direct' || portalGate.kind === 'email') &&
+    portalGate.partyLinkedBy === 'person' &&
+    !portalGate.senderUnverified;
+  const portalLinkPromise = allowPortalLink
+    ? sql<{ id: string }>`
+        WITH RECURSIVE cluster(id, depth) AS (
+          SELECT p.id, 1
+          FROM ludy_kernel.party p
+          WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${canonicalId}::uuid AND p.erased_at IS NULL
+          UNION
+          SELECT p.id, c.depth + 1
+          FROM cluster c
+          JOIN ludy_kernel.party p ON p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of = c.id
+          WHERE c.depth < 10 AND p.erased_at IS NULL
+        )
+        SELECT cpl.id
+        FROM ludy_crm.customer_portal_link cpl
+        WHERE cpl.org_id = ${ctx.orgId}::uuid
+          AND cpl.party_id IN (SELECT id FROM cluster)
+          AND cpl.revoked_at IS NULL
+          AND (cpl.expires_at IS NULL OR cpl.expires_at > now())
+        ORDER BY cpl.created_at DESC, cpl.id DESC
+        LIMIT 1`.execute(ctx.trx)
+    : Promise.resolve({ rows: [] as Array<{ id: string }> });
+
+  const [dealRes, bookingRes, portalLinkRes] = await Promise.all([dealPromise, bookingPromise, portalLinkPromise]);
   const openDealTitle = dealRes.rows[0]?.title ?? null;
   const bookingStart = bookingRes.rows[0]?.starts_at;
   const nextBookingAt = bookingStart !== undefined && bookingStart !== null ? new Date(bookingStart).toISOString() : null;
-  return { companyName, nextBookingAt, openDealTitle };
+  const activePortalLinkId = portalLinkRes.rows[0]?.id ?? null;
+  return activePortalLinkId !== null
+    ? {
+        companyName,
+        nextBookingAt,
+        openDealTitle,
+        hasActivePortalLink: true,
+        activePortalLinkId,
+      }
+    : {
+        companyName,
+        nextBookingAt,
+        openDealTitle,
+      };
 }
 
 export const conversationGet = defineQuery({
@@ -3610,12 +4565,13 @@ export const conversationGet = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<ConversationDetail> => {
     const me = viewerOf(ctx);
-    const { rows } = await sql<SummaryRow>`${summarySelect(ctx.orgId, me)} AND c.id = ${input.conversationId}::uuid`.execute(ctx.trx);
+    const includeAvatar = input.afterSeq === undefined;
+    const { rows } = await sql<SummaryRow>`${summarySelect(ctx.orgId, me, includeAvatar)} AND c.id = ${input.conversationId}::uuid`.execute(ctx.trx);
     const row = rows[0];
     if (!row) throw notFound();
     let messageQuery = ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
-      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at', 'is_auto_reply', 'template_kind'])
+      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'auto_hidden_reason', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at', 'is_auto_reply', 'auto_reply_kind', 'auto_reply_rule_id', 'template_kind'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId);
     if (input.afterSeq !== undefined) {
@@ -3642,17 +4598,28 @@ export const conversationGet = defineQuery({
     }
     // Who wrote each customer message: in a comment thread the replies are other people's, not the thread's contact.
     const authorIds = [...new Set(messages.map((m) => m.author_identity_id).filter((id): id is string => id !== null))];
-    const authors = new Map<string, { name: string | null; tail: string }>();
+    const authors = new Map<string, { name: string | null; tail: string; avatarDataUrl: string | null }>();
     if (authorIds.length > 0) {
-      const found = await ctx.trx.selectFrom('ludy_kernel.conversation_identity').select(['id', 'display_name', 'external_user_id']).where('org_id', '=', ctx.orgId).where('id', 'in', authorIds).execute();
-      for (const a of found) authors.set(a.id, { name: a.display_name, tail: a.external_user_id.slice(-4) });
+      const { rows: found } = await sql<{
+        id: string;
+        display_name: string | null;
+        external_user_id: string;
+        avatar_data_url: string | null;
+      }>`
+        SELECT i.id, i.display_name, i.external_user_id,
+               CASE WHEN i.erased_at IS NULL AND p.erased_at IS NULL THEN i.avatar_data_url ELSE NULL END AS avatar_data_url
+          FROM ludy_kernel.conversation_identity i
+          LEFT JOIN ludy_kernel.party p ON p.org_id = i.org_id AND p.id = i.party_id
+         WHERE i.org_id = ${ctx.orgId}::uuid
+           AND i.id = ANY(${authorIds}::uuid[])`.execute(ctx.trx);
+      for (const a of found) authors.set(a.id, { name: a.display_name, tail: a.external_user_id.slice(-4), avatarDataUrl: a.avatar_data_url ?? null });
     }
     // The stored and refused attachments of these messages, as the reader's own rule shows them (row-level security: an attachment is read
     // by those who read its message, and by nobody else, whatever route they ask by). Attachments linked to an erased person party or
     // erased conversation identity are never returned.
     const images = new Map<string, ConversationAttachmentView[]>();
+    let partyOrIdentityErased = false;
     if (messages.length > 0) {
-      let partyOrIdentityErased = false;
       if (row.party_id || row.identity_id) {
         const { rows: erasedCheck } = await sql<{ erased: boolean }>`
           SELECT (
@@ -3740,7 +4707,7 @@ export const conversationGet = defineQuery({
     }
     const notes = await ctx.trx
       .selectFrom('ludy_kernel.conversation_note')
-      .select(['id', 'author_user_id', 'body', 'created_at', 'actor_origin', 'tainted'])
+      .select(['id', 'author_user_id', 'body', 'created_at', 'actor_origin', 'tainted', 'mentioned_user_ids'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId)
       .orderBy('created_at')
@@ -3765,7 +4732,22 @@ export const conversationGet = defineQuery({
     // Hide is the provider's rule, and for YouTube (#3808) a grant that holds the comment scope.
     const hideAllowed = Boolean(rules?.canHide) && (connection?.provider !== 'youtube' || connection.scopes.includes(YOUTUBE_COMMENT_SCOPE));
     let reason: ConversationDetail['reply']['reason'] = null;
-    if (!connection || connection.status !== 'active') reason = 'channel_inactive';
+    const webChatWidgetActive =
+      connection?.provider === WEB_CHAT_PROVIDER
+        ? Boolean(
+            (
+              await ctx.trx
+                .selectFrom('ludy_kernel.web_chat_widget')
+                .select('enabled')
+                .where('org_id', '=', ctx.orgId)
+                .orderBy('created_at')
+                .orderBy('id')
+                .limit(1)
+                .executeTakeFirst()
+            )?.enabled,
+          )
+        : true;
+    if (!connection || connection.status !== 'active' || !webChatWidgetActive) reason = 'channel_inactive';
     else if (
       row.kind === 'lead' ||
       !rules ||
@@ -3861,7 +4843,11 @@ export const conversationGet = defineQuery({
           pendingPhoneStatus: consentRow.pending_phone_status as 'none' | 'pending' | 'accepted' | 'dismissed',
         }
       : null;
-    const savedReplyContext = await loadSavedReplyContext(ctx, row.party_id, me);
+    const savedReplyContext = await loadSavedReplyContext(ctx, row.party_id, me, {
+      kind: row.kind as ConversationKind,
+      partyLinkedBy: row.party_linked_by,
+      senderUnverified: row.sender_unverified === true,
+    });
     let suppressionProposal: ConversationDetail['suppressionProposal'] = null;
     if (row.kind === 'email' && row.campaign_id !== null) {
       const prop = await sql<{ id: string; status: string; detector: string | null }>`
@@ -3881,8 +4867,16 @@ export const conversationGet = defineQuery({
         };
       }
     }
+    // Deduplicated avatars for additional comment-thread authors (the primary thread contact's avatar lives once on conversation.contact.avatarDataUrl).
+    const authorAvatars: Record<string, string> = {};
+    for (const [id, info] of authors) {
+      if (id !== row.identity_id && info.avatarDataUrl !== null && (row.kind === 'comment_thread' || !partyOrIdentityErased)) {
+        authorAvatars[id] = info.avatarDataUrl;
+      }
+    }
     return {
       conversation,
+      ...(Object.keys(authorAvatars).length > 0 ? { authorAvatars } : {}),
       ...(suppressionProposal !== null ? { suppressionProposal } : {}),
       others: otherRows.map((o) => ({
         id: o.id,
@@ -3905,6 +4899,7 @@ export const conversationGet = defineQuery({
           direction: m.direction as 'in' | 'out',
           authorKind: m.author_kind as 'contact' | 'member' | 'system',
           authorUserId: m.author_user_id,
+          authorIdentityId: m.author_identity_id,
           authorName: m.author_identity_id ? (authors.get(m.author_identity_id)?.name ?? null) : null,
           authorTail: m.author_identity_id ? (authors.get(m.author_identity_id)?.tail ?? null) : null,
           body: m.body,
@@ -3913,15 +4908,36 @@ export const conversationGet = defineQuery({
           sendState: m.send_state as ConversationDetail['messages'][number]['sendState'],
           sendErrorCode: m.send_error_code,
           hidden: m.hidden_at !== null,
+          ...(m.auto_hidden_reason === 'vn_phone' ? { autoHiddenReason: 'vn_phone' as const } : {}),
           hideRequest: m.hide_request as ConversationDetail['messages'][number]['hideRequest'],
           hideErrorCode: m.hide_error_code,
           ...(m.hide_uncertain ? { hideUncertain: true } : {}),
           ...(m.hide_uncertain && m.hide_request === null && m.hide_error_code !== null && m.hide_rejected ? { hideRejected: true } : {}),
           removed: m.platform_removed_at !== null,
           templateKind: m.template_kind === 'zalo_share_info' ? ('zalo_share_info' as const) : null,
+          ...(m.is_auto_reply
+            ? {
+                isAutoReply: true,
+                autoReplyKind:
+                  m.auto_reply_kind === 'faq'
+                    ? ('faq' as const)
+                    : m.auto_reply_kind === 'comment_keyword'
+                      ? ('comment_keyword' as const)
+                      : ('away' as const),
+                autoReplyRuleId: m.auto_reply_rule_id ?? null,
+              }
+            : {}),
           privateReplyConversationId: m.external_message_id ? (privateReplies.get(m.external_message_id) ?? null) : null,
         })),
-      notes: notes.map((n) => ({ id: n.id, authorUserId: n.author_user_id, body: n.body, createdAt: n.created_at.toISOString(), actorOrigin: n.actor_origin as 'ui' | 'mcp', tainted: n.tainted })),
+      notes: notes.map((n) => ({
+        id: n.id,
+        authorUserId: n.author_user_id,
+        body: n.body,
+        createdAt: n.created_at.toISOString(),
+        actorOrigin: n.actor_origin as 'ui' | 'mcp',
+        tainted: n.tainted,
+        ...(n.mentioned_user_ids && n.mentioned_user_ids.length > 0 ? { mentionedUserIds: n.mentioned_user_ids } : {}),
+      })),
       parentId,
       reply: { allowed: reason === null, reason },
       hideAllowed,
@@ -4159,7 +5175,23 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
       const connection = await connectionOf(ctx, conversation.channel_connection_id);
       if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
+      if (connection.provider === WEB_CHAT_PROVIDER) {
+        const widgetRow = await ctx.trx
+          .selectFrom('ludy_kernel.web_chat_widget')
+          .select('enabled')
+          .where('org_id', '=', ctx.orgId)
+          .orderBy('created_at')
+          .orderBy('id')
+          .limit(1)
+          .executeTakeFirst();
+        if (!widgetRow?.enabled) {
+          throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Khung chat trực tuyến website đang tắt, hãy bật lại trước khi trả lời');
+        }
+      }
       const rules = conversationRules(connection.provider);
+      if (conversation.kind === 'comment_thread' && /\/-\/customer#[A-Za-z0-9_-]{16,}/i.test(input.body)) {
+        throw new DomainError('VALIDATION', 422, 'Không thể gửi liên kết cổng khách hàng riêng tư vào bình luận công khai');
+      }
       if (conversation.kind === 'lead' || !rules || !rules.kinds.includes(conversation.kind) || connection.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
         throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
       }
@@ -4238,6 +5270,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
           .execute();
       }
     }
+    const isWebChat = connection.provider === WEB_CHAT_PROVIDER;
     const seq = conversation.last_seq + 1;
     const message = await ctx.trx
       .insertInto('ludy_kernel.conversation_message')
@@ -4253,7 +5286,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
         author_kind: 'member',
         author_user_id: me,
         body: input.body,
-        send_state: 'queued',
+        send_state: isWebChat ? 'sent' : 'queued',
         send_attempt: 1,
         tainted: false,
         reply_assist_mode: replyAssistMode,
@@ -4263,6 +5296,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+    const isMcpWrite = await inMcpEngageWrite(ctx);
     await ctx.trx
       .updateTable('ludy_kernel.conversation')
       .set({
@@ -4273,6 +5307,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
         resolved_by: null,
         // Answering a thread nobody holds takes it; one held by another stays theirs.
         assignee_user_id: conversation.assignee_user_id ?? me,
+        ...(isMcpWrite ? {} : { assignment_manual: true }),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -4285,6 +5320,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       await ctx.trx.updateTable('ludy_kernel.saved_reply').set({ use_count: sql<number>`use_count + 1` }).where('org_id', '=', ctx.orgId).where('id', '=', input.savedReplyId).execute();
     }
     if (conversation.kind === 'email') await queueEmailReply(ctx, conversation, message.id, input.body);
+    else if (isWebChat) await recordReviewAskSentIfNeeded(ctx, message.id);
     else await ctx.emit(REPLY_QUEUED, { conversationId: conversation.id, messageId: message.id, connectionId: conversation.channel_connection_id });
     ctx.audit({
       conversation_id: conversation.id,
@@ -4402,6 +5438,7 @@ export const conversationReplyPrivately = defineCommand({
         reply_window_until: privateReplyDeadline,
         status: 'pending',
         assignee_user_id: me,
+        assignment_manual: true,
         opened_at: ctx.now,
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -4590,9 +5627,20 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
         return { action: 'none', reason: 'in_flight' };
       }
       if (message.send_state !== 'queued') return { action: 'none', reason: 'settled' };
+      const updateCommentKeywordLog = async (status: 'failed' | 'skipped', reasonCode: string): Promise<void> => {
+        if (!message.is_auto_reply || message.auto_reply_kind !== 'comment_keyword') return;
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_comment_log')
+          .set({ status, reason_code: reasonCode, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('action_kind', '=', 'private_reply')
+          .where('dm_message_id', '=', message.id)
+          .execute();
+      };
       const connection = await connectionOf(ctx, message.channel_connection_id);
       if (!connection || connection.status !== 'active' || !conversationRules(connection.provider)) {
         await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'CHANNEL_NOT_ACTIVE' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+        await updateCommentKeywordLog('failed', 'CHANNEL_NOT_ACTIVE');
         return { action: 'none', reason: 'channel_inactive' };
       }
       // Fail fast without calling YouTube when Google's quota was already exhausted by an earlier reply/poll,
@@ -4608,27 +5656,98 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
     const conversation = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
       .innerJoin('ludy_kernel.conversation_identity as i', (join) => join.onRef('i.org_id', '=', 'ludy_kernel.conversation.org_id').onRef('i.id', '=', 'ludy_kernel.conversation.identity_id'))
-      .select(['ludy_kernel.conversation.external_thread_id as thread', 'ludy_kernel.conversation.external_post_id as post', 'ludy_kernel.conversation.last_inbound_at as lastInboundAt', 'i.external_user_id as contact'])
+      .select([
+        'ludy_kernel.conversation.external_thread_id as thread',
+        'ludy_kernel.conversation.external_post_id as post',
+        'ludy_kernel.conversation.last_inbound_at as lastInboundAt',
+        'ludy_kernel.conversation.identity_id as identityId',
+        'i.external_user_id as contact',
+        'i.party_id as partyId',
+        'i.erased_at as contactErasedAt',
+      ])
       .where('ludy_kernel.conversation.org_id', '=', ctx.orgId)
       .where('ludy_kernel.conversation.id', '=', message.conversation_id)
       .executeTakeFirst();
     if (!conversation) {
       await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'NO_CONTACT' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+      await updateCommentKeywordLog('failed', 'NO_CONTACT');
       return { action: 'none', reason: 'settled' };
     }
     // An account stopped (or disconnected, or without the right to reply) after the reply was queued: nothing is sent through it.
     const threadRow = await ctx.trx.selectFrom('ludy_kernel.conversation').select('reply_window_until').where('org_id', '=', ctx.orgId).where('id', '=', message.conversation_id).executeTakeFirst();
     const businessBlock = await businessReplyBlock(ctx, message.channel_connection_id, connection.provider, conversation.thread, threadRow?.reply_window_until ?? null, ctx.now.getTime());
     if (businessBlock && businessBlock !== 'window_closed') {
-      await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: businessBlockError(businessBlock).code }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+      const errCode = businessBlockError(businessBlock).code;
+      await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: errCode }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+      await updateCommentKeywordLog('failed', errCode);
       return { action: 'none', reason: 'settled' };
     }
-    // Automated away replies on Messenger MUST stay within Meta's 24h standard window and NEVER use HUMAN_AGENT (#6830).
-    if (message.is_auto_reply && connection.provider === 'facebook_page') {
-      const lastInboundMs = conversation.lastInboundAt ? conversation.lastInboundAt.getTime() : Number.NaN;
-      if (!Number.isFinite(lastInboundMs) || ctx.now.getTime() - lastInboundMs > 24 * HOUR_MS) {
-        await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'AWAY_REPLY_WINDOW_CLOSED' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
-        return { action: 'none', reason: 'settled' };
+    // Automated replies on Meta channels:
+    // - Away/FAQ replies on Messenger MUST stay within Meta's 24h standard window and NEVER use HUMAN_AGENT (#6830).
+    // - Comment-to-DM private replies (`auto_reply_kind === 'comment_keyword'`) use Meta's 7-day private-reply
+    //   window (`private:<commentId>`, `reply_window_until`) and recheck enabled setting, contact erasure,
+    //   synthetic `commenter:` recipient, and keyed-hash opt-out right before send (#12845).
+    if (message.is_auto_reply && (connection.provider === 'facebook_page' || connection.provider === 'instagram')) {
+      if (message.auto_reply_kind === 'comment_keyword') {
+        const windowEndMs = threadRow?.reply_window_until ? threadRow.reply_window_until.getTime() : Number.NaN;
+        if (!conversation.thread.startsWith('private:') || !Number.isFinite(windowEndMs) || windowEndMs <= ctx.now.getTime()) {
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation_message')
+            .set({ send_state: 'failed', send_error_code: 'PRIVATE_REPLY_WINDOW_CLOSED' })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', message.id)
+            .execute();
+          await updateCommentKeywordLog('failed', 'PRIVATE_REPLY_WINDOW_CLOSED');
+          return { action: 'none', reason: 'settled' };
+        }
+        const commentSetting = await ctx.trx
+          .selectFrom('ludy_kernel.conversation_setting')
+          .select('comment_auto_dm_enabled')
+          .where('org_id', '=', ctx.orgId)
+          .executeTakeFirst();
+        if (!commentSetting?.comment_auto_dm_enabled) {
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation_message')
+            .set({ send_state: 'failed', send_error_code: 'COMMENT_AUTO_DM_DISABLED' })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', message.id)
+            .execute();
+          await updateCommentKeywordLog('skipped', 'disabled');
+          return { action: 'none', reason: 'settled' };
+        }
+        if (conversation.contactErasedAt !== null || !conversation.contact || conversation.contact.startsWith('commenter:')) {
+          const skipReason = conversation.contact?.startsWith('commenter:') ? 'no_recipient' : 'contact_erased';
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation_message')
+            .set({ send_state: 'failed', send_error_code: 'COMMENT_DM_CONTACT_UNAVAILABLE' })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', message.id)
+            .execute();
+          await updateCommentKeywordLog('skipped', skipReason);
+          return { action: 'none', reason: 'settled' };
+        }
+        const optedOutNow = await isCommentContactOptedOut(ctx, {
+          channelConnectionId: message.channel_connection_id,
+          externalUserId: conversation.contact,
+          identityId: conversation.identityId,
+          partyId: conversation.partyId,
+        });
+        if (optedOutNow) {
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation_message')
+            .set({ send_state: 'failed', send_error_code: 'COMMENT_DM_OPTED_OUT' })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', message.id)
+            .execute();
+          await updateCommentKeywordLog('skipped', 'opted_out');
+          return { action: 'none', reason: 'settled' };
+        }
+      } else if (connection.provider === 'facebook_page') {
+        const lastInboundMs = conversation.lastInboundAt ? conversation.lastInboundAt.getTime() : Number.NaN;
+        if (!Number.isFinite(lastInboundMs) || ctx.now.getTime() - lastInboundMs > 24 * HOUR_MS) {
+          await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'AWAY_REPLY_WINDOW_CLOSED' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+          return { action: 'none', reason: 'settled' };
+        }
       }
     }
     // Fixed Zalo OA share-info card (#8183): enforce active 48h free window at send time too and read owner-configured copy from DB.
@@ -4860,12 +5979,58 @@ export const conversationReplyRecord = defineCommand({
       await call({ state: 'succeeded', external_ref: callRefOf(ownChannel?.provider, result.externalId) });
       await countYoutubeReplyUnits(ctx, message.channel_connection_id);
       await recordReviewAskSentIfNeeded(ctx, message.id);
+      if (message.auto_reply_kind === 'comment_keyword') {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_comment_log')
+          .set({ status: 'done', reason_code: null, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('action_kind', '=', 'private_reply')
+          .where('dm_message_id', '=', message.id)
+          .execute();
+      }
       return { state: 'sent' };
     }
     if (result.kind === 'rejected') {
       const failure = code(result.code, result.error.toUpperCase());
       await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: failure }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
       await call({ state: 'failed', error_kind: result.error, error_code: code(result.code, result.error) });
+      if (message.auto_reply_kind === 'comment_keyword') {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_comment_log')
+          .set({ status: 'failed', reason_code: failure.slice(0, 80), updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('action_kind', '=', 'private_reply')
+          .where('dm_message_id', '=', message.id)
+          .execute();
+        if (failure === 'FB_RECIPIENT_UNAVAILABLE') {
+          const recipientRow = await ctx.trx
+            .selectFrom('ludy_kernel.conversation as c')
+            .innerJoin('ludy_kernel.conversation_identity as i', (join) =>
+              join.onRef('i.org_id', '=', 'c.org_id').onRef('i.id', '=', 'c.identity_id'),
+            )
+            .select(['c.channel_connection_id', 'i.id as identity_id', 'i.external_user_id'])
+            .where('c.org_id', '=', ctx.orgId)
+            .where('c.id', '=', message.conversation_id)
+            .executeTakeFirst();
+          if (recipientRow?.external_user_id) {
+            const hashInput = commentOptOutHashInput(ctx.orgId, recipientRow.channel_connection_id, recipientRow.external_user_id);
+            await sql`
+              INSERT INTO ludy_kernel.conversation_comment_opt_out (
+                org_id, channel_connection_id, external_user_id_hash, identity_id, reason, recorded_by, recorded_at
+              )
+              VALUES (
+                ${ctx.orgId}::uuid,
+                ${recipientRow.channel_connection_id}::uuid,
+                ludy_kernel.mail_address_hash(${hashInput}),
+                ${recipientRow.identity_id}::uuid,
+                'recipient_unavailable',
+                NULL,
+                ${ctx.now}
+              )
+              ON CONFLICT (org_id, channel_connection_id, external_user_id_hash) DO NOTHING`.execute(ctx.trx);
+          }
+        }
+      }
       // A reply refused for YouTube's project quota holds subsequent replies, hides, and polls until reset (#3149).
       if (ownChannel?.provider === 'youtube' && failure === 'YOUTUBE_QUOTA') {
         await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
@@ -5096,6 +6261,7 @@ export function conversationHideCommand(options: ConversationQuotaOptions = {}) 
           hide_uncheckable: false,
           hide_recheck_after: null,
           hidden_by: input.hidden ? me : message.hidden_by,
+          ...(input.hidden ? { auto_hidden_reason: null } : {}),
           ...(carryUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
         })
         .where('org_id', '=', ctx.orgId)
@@ -5160,11 +6326,22 @@ async function refuseHideBegin(
       hide_call_started_at: null,
       hide_active_calls: [...remainingActive, ...ambigTags],
       hidden_by: message.hidden_at ? message.hidden_by : null,
+      ...(message.hidden_at ? {} : { auto_hidden_reason: null }),
       ...(priorCallUncertain ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
     })
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', message.id)
     .execute();
+  if (message.hide_request === 'hide') {
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_comment_log')
+      .set({ status: 'failed', reason_code: errorCode.slice(0, 80), updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('action_kind', '=', 'auto_hide')
+      .where('comment_message_id', '=', message.id)
+      .where('status', '=', 'queued')
+      .execute();
+  }
   const ambiguousIds = [
     ...(call?.state === 'ambiguous' ? [call.id] : []),
     ...secRows.filter((r) => r.state === 'ambiguous').map((r) => r.id),
@@ -5496,6 +6673,7 @@ export const conversationHideRecord = defineCommand({
         .set({
           hidden_at: keepObservedState ? message.hidden_at : hide ? ctx.now : null,
           hidden_by: finalHidden ? message.hidden_by : null,
+          ...(finalHidden ? {} : { auto_hidden_reason: null }),
           hide_request: null,
           hide_requested_at: null,
           hide_event_id: null,
@@ -5518,6 +6696,16 @@ export const conversationHideRecord = defineCommand({
         .where('id', '=', message.id)
         .execute();
       await settle({ state: 'succeeded' });
+      if (hide && finalHidden) {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_comment_log')
+          .set({ status: 'done', reason_code: null, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('action_kind', '=', 'auto_hide')
+          .where('comment_message_id', '=', message.id)
+          .where('status', '=', 'queued')
+          .execute();
+      }
       // Hiding or showing a YouTube comment cost 50 units of the project's day, counted with the replies' (a no-op for any other channel).
       await countYoutubeReplyUnits(ctx, message.channel_connection_id, YOUTUBE_MODERATE_UNITS);
       return { state: finalHidden ? 'hidden' : 'visible' };
@@ -5539,11 +6727,21 @@ export const conversationHideRecord = defineCommand({
     const failure = code(result.code, result.error.toUpperCase());
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
-      .set({ hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: failure, hide_rejected: true, hide_contradicted: false, hide_call_started_at: null, hide_active_calls: nextActive, hidden_by: message.hidden_at ? message.hidden_by : null })
+      .set({ hide_request: null, hide_requested_at: null, hide_event_id: null, hide_error_code: failure, hide_rejected: true, hide_contradicted: false, hide_call_started_at: null, hide_active_calls: nextActive, hidden_by: message.hidden_at ? message.hidden_by : null, ...(message.hidden_at ? {} : { auto_hidden_reason: null }) })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
     await settle({ state: 'failed', error_kind: result.error, error_code: failure });
+    if (message.hide_request === 'hide') {
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation_comment_log')
+        .set({ status: 'failed', reason_code: failure.slice(0, 80), updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('action_kind', '=', 'auto_hide')
+        .where('comment_message_id', '=', message.id)
+        .where('status', '=', 'queued')
+        .execute();
+    }
     // A hide refused for YouTube's project quota holds subsequent replies, hides, and polls until reset (#3149).
     if (ownChannel?.provider === 'youtube' && failure === 'YOUTUBE_QUOTA') {
       await blockYoutubeQuota(ctx, message.channel_connection_id, result.retryAt);
@@ -5623,11 +6821,22 @@ export const conversationHideStale = defineCommand({
         hide_call_started_at: null,
         hide_active_calls: nextActive,
         hidden_by: message.hidden_at ? message.hidden_by : null,
+        ...(message.hidden_at ? {} : { auto_hidden_reason: null }),
         ...(callStartedOrAmbiguous ? { hide_uncertain: true, hide_uncertain_at: dbClockNow() } : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
+    if (message.hide_request === 'hide') {
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation_comment_log')
+        .set({ status: 'failed', reason_code: errorCode.slice(0, 80), updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('action_kind', '=', 'auto_hide')
+        .where('comment_message_id', '=', message.id)
+        .where('status', '=', 'queued')
+        .execute();
+    }
     for (const attemptCall of openCalls) {
       await ctx.trx
         .updateTable('ludy_kernel.external_call')
@@ -5690,7 +6899,17 @@ export const conversationAssign = defineCommand({
     if (input.assigneeUserId && !(await mayAssign(ctx, conversation, input.assigneeUserId))) {
       throw new DomainError('ASSIGNEE_NOT_ALLOWED', 422, 'Người này không xử lý được hội thoại này');
     }
-    await ctx.trx.updateTable('ludy_kernel.conversation').set({ assignee_user_id: input.assigneeUserId, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).execute();
+    const isMcpWrite = await inMcpEngageWrite(ctx);
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation')
+      .set({
+        assignee_user_id: input.assigneeUserId,
+        ...(isMcpWrite ? {} : { assignment_manual: true }),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conversation.id)
+      .execute();
     ctx.audit({ conversation_id: conversation.id, assigned: input.assigneeUserId !== null });
     return { conversationId: conversation.id };
   },
@@ -5926,11 +7145,20 @@ export const conversationBulkAssign = defineCommand({
       done.push(row!.id);
     }
     if (done.length > 0) {
-      await sql`
-        UPDATE ludy_kernel.conversation
-        SET assignee_user_id = ${input.assigneeUserId}::uuid, updated_at = ${ctx.now}::timestamptz
-        WHERE org_id = ${ctx.orgId}::uuid
-          AND id = ANY(${done}::uuid[])`.execute(ctx.trx);
+      const isMcpWrite = await inMcpEngageWrite(ctx);
+      if (isMcpWrite) {
+        await sql`
+          UPDATE ludy_kernel.conversation
+          SET assignee_user_id = ${input.assigneeUserId}::uuid, updated_at = ${ctx.now}::timestamptz
+          WHERE org_id = ${ctx.orgId}::uuid
+            AND id = ANY(${done}::uuid[])`.execute(ctx.trx);
+      } else {
+        await sql`
+          UPDATE ludy_kernel.conversation
+          SET assignee_user_id = ${input.assigneeUserId}::uuid, assignment_manual = true, updated_at = ${ctx.now}::timestamptz
+          WHERE org_id = ${ctx.orgId}::uuid
+            AND id = ANY(${done}::uuid[])`.execute(ctx.trx);
+      }
     }
     ctx.audit({
       assigned: input.assigneeUserId !== null,
@@ -5941,6 +7169,98 @@ export const conversationBulkAssign = defineCommand({
     return { done, skipped };
   },
 });
+
+// Filters requested @mention user IDs to active same-org members who have read access to the
+// conversation's kind and channel under conversation_access rules (#12218).
+// Owner/admin/system callers evaluate member_has_permission directly (covering role assignments,
+// permission overrides, and viewer demotion). Regular member callers cannot query another user via
+// member_has_permission, so they evaluate role assignments here and notificationDispatch (system)
+// re-verifies with member_has_permission before sending any notification.
+export async function filterReadableMentionUserIds(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor' | 'role'>,
+  conversation: { kind: string; channel_connection_id: string },
+  requestedUserIds: readonly string[],
+): Promise<string[]> {
+  const deduped = [...new Set(requestedUserIds.map((id) => id.toLowerCase()))].slice(0, CONVERSATION_NOTE_MENTIONS_MAX);
+  if (deduped.length === 0) return [];
+  const canQueryMemberPermission = ctx.actor.type === 'system' || ctx.role === 'owner' || ctx.role === 'admin';
+  const isCommentThread = conversation.kind === 'comment_thread';
+  if (canQueryMemberPermission) {
+    const { rows } = await sql<{ id: string }>`
+      SELECT u.id
+      FROM unnest(${deduped}::uuid[]) WITH ORDINALITY AS u(id, ord)
+      JOIN ludy_kernel.tenant_member m
+        ON m.org_id = ${ctx.orgId}::uuid
+       AND m.user_id = u.id
+      WHERE m.role IN ('owner', 'admin')
+         OR (
+           m.role IN ('member', 'viewer')
+           AND (
+             ${isCommentThread}
+             OR COALESCE(ludy_kernel.member_has_permission(m.org_id, m.user_id, 'kernel.conversation.direct.read'), false)
+           )
+           AND (
+             NOT EXISTS (
+               SELECT 1
+               FROM ludy_kernel.channel_access ca
+               WHERE ca.org_id = m.org_id
+                 AND ca.user_id = m.user_id
+             )
+             OR EXISTS (
+               SELECT 1
+               FROM ludy_kernel.channel_access ca
+               WHERE ca.org_id = m.org_id
+                 AND ca.user_id = m.user_id
+                 AND ca.channel_connection_id = ${conversation.channel_connection_id}::uuid
+             )
+           )
+         )
+      ORDER BY u.ord`.execute(ctx.trx);
+    return rows.map((r) => r.id);
+  }
+  const { rows } = await sql<{ id: string }>`
+    SELECT u.id
+    FROM unnest(${deduped}::uuid[]) WITH ORDINALITY AS u(id, ord)
+    JOIN ludy_kernel.tenant_member m
+      ON m.org_id = ${ctx.orgId}::uuid
+     AND m.user_id = u.id
+    WHERE m.role IN ('owner', 'admin')
+       OR (
+         m.role IN ('member', 'viewer')
+         AND (
+           ${isCommentThread}
+           OR (
+             m.role = 'member'
+             AND EXISTS (
+               SELECT 1
+               FROM ludy_kernel.role_assignment ra
+               JOIN ludy_kernel.role_permission rp ON rp.role_key = ra.role_key
+               WHERE ra.org_id = m.org_id
+                 AND ra.user_id = m.user_id
+                 AND ra.legal_entity_id IS NULL
+                 AND rp.permission = 'kernel.conversation.direct.read'
+             )
+           )
+         )
+         AND (
+           NOT EXISTS (
+             SELECT 1
+             FROM ludy_kernel.channel_access ca
+             WHERE ca.org_id = m.org_id
+               AND ca.user_id = m.user_id
+           )
+           OR EXISTS (
+             SELECT 1
+             FROM ludy_kernel.channel_access ca
+             WHERE ca.org_id = m.org_id
+               AND ca.user_id = m.user_id
+               AND ca.channel_connection_id = ${conversation.channel_connection_id}::uuid
+           )
+         )
+       )
+    ORDER BY u.ord`.execute(ctx.trx);
+  return rows.map((r) => r.id);
+}
 
 export const conversationNoteAdd = defineCommand({
   name: 'kernel.conversation.note',
@@ -5953,13 +7273,29 @@ export const conversationNoteAdd = defineCommand({
     const me = requireUser(ctx);
     const conversation = await lockConversation(ctx, input.conversationId);
     await requireConversationWriteAccess(ctx, conversation.kind, conversation.channel_connection_id);
+    const mentionedUserIds = await filterReadableMentionUserIds(ctx, conversation, input.mentionedUserIds ?? []);
     const note = await ctx.trx
       .insertInto('ludy_kernel.conversation_note')
-      .values({ org_id: ctx.orgId, conversation_id: conversation.id, author_user_id: me, body: input.body, created_at: ctx.now })
+      .values({
+        org_id: ctx.orgId,
+        conversation_id: conversation.id,
+        author_user_id: me,
+        body: input.body,
+        mentioned_user_ids: mentionedUserIds,
+        created_at: ctx.now,
+      })
       .returning('id')
       .executeTakeFirstOrThrow();
-    // The note's text is private to the thread: the audit row holds its id and length only.
-    ctx.audit({ conversation_id: conversation.id, note_id: note.id, length: input.body.length });
+    const notifyTargets = mentionedUserIds.filter((userId) => userId !== me);
+    if (notifyTargets.length > 0) {
+      await ctx.emit(CONVERSATION_NOTE_MENTIONED, {
+        conversationId: conversation.id,
+        noteId: note.id,
+        mentionedUserIds: notifyTargets,
+      });
+    }
+    // The note's text is private to the thread: the audit row holds ids, length and mention count only.
+    ctx.audit({ conversation_id: conversation.id, note_id: note.id, length: input.body.length, mention_count: mentionedUserIds.length });
     return { noteId: note.id };
   },
 });
@@ -6631,10 +7967,12 @@ async function deleteAuthoredMessages(ctx: CommandContext, authorIdentityIds: re
     )
     SELECT id, conversation_id FROM gone`.execute(ctx.trx);
   if (rows.length > 0) {
+    const affectedConversationIds = rows.map((r) => r.conversation_id);
     await scrubRemovedInboundBundles(ctx, {
       messageIds: rows.map((r) => r.id),
-      conversationIds: rows.map((r) => r.conversation_id),
+      conversationIds: affectedConversationIds,
     });
+    await scrubCommentSuggestionsForConversations(ctx, affectedConversationIds);
   }
   return rows.length;
 }
@@ -6858,6 +8196,9 @@ export const conversationEraseContact = defineCommand({
               .set({
                 display_name: null,
                 party_id: null,
+                avatar_data_url: null,
+                avatar_synced_at: null,
+                avatar_first_attempt_at: null,
                 erased_at: sql<Date>`GREATEST(
                   pg_catalog.clock_timestamp(),
                   COALESCE(ludy_kernel.conversation_identity.erased_at, pg_catalog.clock_timestamp()),
@@ -6877,7 +8218,7 @@ export const conversationEraseContact = defineCommand({
             await ctx.trx.deleteFrom('ludy_kernel.conversation_identity').where('org_id', '=', ctx.orgId).where('id', '=', k1Row.id).execute();
             const upd = await ctx.trx
               .updateTable('ludy_kernel.conversation_identity')
-              .set({ display_name: null, party_id: null, external_user_id: tombstoneKey, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+              .set({ display_name: null, party_id: null, avatar_data_url: null, avatar_synced_at: null, avatar_first_attempt_at: null, external_user_id: tombstoneKey, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
               .where('org_id', '=', ctx.orgId)
               .where('id', '=', plainRow.id)
               .executeTakeFirst();
@@ -6886,7 +8227,7 @@ export const conversationEraseContact = defineCommand({
         } else if (k1Row) {
           const upd = await ctx.trx
             .updateTable('ludy_kernel.conversation_identity')
-            .set({ display_name: null, party_id: null, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+            .set({ display_name: null, party_id: null, avatar_data_url: null, avatar_synced_at: null, avatar_first_attempt_at: null, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', k1Row.id)
             .executeTakeFirst();
@@ -6894,7 +8235,7 @@ export const conversationEraseContact = defineCommand({
         } else if (plainRow) {
           const upd = await ctx.trx
             .updateTable('ludy_kernel.conversation_identity')
-            .set({ display_name: null, party_id: null, external_user_id: tombstoneKey, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
+            .set({ display_name: null, party_id: null, avatar_data_url: null, avatar_synced_at: null, avatar_first_attempt_at: null, external_user_id: tombstoneKey, erased_at: sql<Date>`pg_catalog.clock_timestamp()`, updated_at: ctx.now })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', plainRow.id)
             .executeTakeFirst();
@@ -7347,6 +8688,17 @@ export const conversationPurgeExpired = defineCommand({
     const totalThreads = erased.threads + emptiedTtThreads;
     const totalMessages = erased.messages + purgedTtMessages;
     const identities = await deleteOrphanIdentities(ctx);
+    // Expire pending FAQ and comment-automation suggestions older than 30 days so customer sample text is bounded under retention (#12306, #12845).
+    await sql`
+      DELETE FROM ludy_kernel.conversation_faq_suggestion
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND status = 'pending'
+        AND created_at < ${ctx.now}::timestamptz - interval '30 days'`.execute(ctx.trx);
+    await sql`
+      DELETE FROM ludy_kernel.conversation_comment_suggestion
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND status = 'pending'
+        AND created_at < ${ctx.now}::timestamptz - interval '30 days'`.execute(ctx.trx);
     if (totalThreads > 0 || totalMessages > 0 || identities > 0) {
       ctx.audit({ threads: totalThreads, messages: totalMessages, identities, retention_months: retention.retentionMonths });
     }
@@ -8019,6 +9371,31 @@ export interface ProfileWork {
   action: 'call' | 'none';
   provider?: string;
   contactId?: string;
+  connectionVersion?: string;
+}
+
+async function identityHasErasedParty(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  identityId: string,
+  identityPartyId: string | null,
+): Promise<boolean> {
+  const { rows } = await sql<{ erased: boolean }>`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM ludy_kernel.party ip
+         WHERE ip.org_id = ${ctx.orgId}::uuid
+           AND ip.id = ${identityPartyId}::uuid
+           AND ip.erased_at IS NOT NULL
+      )
+      OR EXISTS (
+        SELECT 1 FROM ludy_kernel.conversation c
+         JOIN ludy_kernel.party cp ON cp.org_id = c.org_id AND cp.id = c.party_id
+         WHERE c.org_id = ${ctx.orgId}::uuid
+           AND c.identity_id = ${identityId}::uuid
+           AND cp.erased_at IS NOT NULL
+      )
+    ) AS erased`.execute(ctx.trx);
+  return rows[0]?.erased === true;
 }
 
 export const conversationProfileBegin = defineCommand({
@@ -8032,27 +9409,34 @@ export const conversationProfileBegin = defineCommand({
     requireSystem(ctx);
     const identity = await ctx.trx
       .selectFrom('ludy_kernel.conversation_identity')
-      .select(['provider', 'account_scope', 'external_user_id', 'display_name', 'erased_at'])
+      .select(['provider', 'account_scope', 'external_user_id', 'party_id', 'display_name', 'profile_checked_at', 'avatar_synced_at', 'erased_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.identityId)
       .executeTakeFirst();
     const connection = await connectionOf(ctx, input.connectionId);
-    // A customer erased, already named or with no live connection is not asked about.
+    const needsName = identity !== undefined && !identity.display_name && !identity.profile_checked_at;
+    const needsAvatar = identity !== undefined && !identity.avatar_synced_at;
+    // A customer erased (directly or via an erased linked party), already synced for both name and avatar,
+    // synthetic placeholder, or with no live connection is not asked about.
     if (
       !identity ||
       identity.erased_at ||
       TOMBSTONE_KEY_RE.test(identity.external_user_id) ||
-      identity.display_name ||
+      identity.external_user_id.startsWith('commenter:') ||
+      (!needsName && !needsAvatar) ||
       !connection ||
       connection.status !== 'active' ||
       connection.provider !== identity.provider ||
-      (identity.account_scope !== '' && identity.account_scope !== conversationAccountScope(connection.provider, connection))
+      (identity.account_scope !== '' && identity.account_scope !== conversationAccountScope(connection.provider, connection)) ||
+      (await identityHasErasedParty(ctx, input.identityId, identity.party_id))
     ) {
       return { action: 'none' };
     }
-    return { action: 'call', provider: identity.provider, contactId: identity.external_user_id };
+    return { action: 'call', provider: identity.provider, contactId: identity.external_user_id, connectionVersion: connection.updated_at.toISOString() };
   },
 });
+
+const AVATAR_TRANSIENT_RETRY_WINDOW_MS = 24 * HOUR_MS;
 
 export const conversationProfileApply = defineCommand({
   name: 'kernel.conversation.profile_apply',
@@ -8061,27 +9445,73 @@ export const conversationProfileApply = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   target: (input) => ({ type: 'kernel.conversation_identity', id: input.identityId }),
-  handler: async (ctx, input): Promise<{ named: boolean }> => {
+  handler: async (ctx, input): Promise<{ named: boolean; avatarUpdated: boolean }> => {
     requireSystem(ctx);
-    // A name the platform gave is kept only where there is none yet and the customer has not been erased since; `retry` leaves the
-    // customer to be asked again.
-    const set = input.retry
-      ? { updated_at: ctx.now }
-      : input.displayName
-        ? { display_name: input.displayName, profile_checked_at: ctx.now, updated_at: ctx.now }
-        : { profile_checked_at: ctx.now, updated_at: ctx.now };
-    const res = await ctx.trx
-      .updateTable('ludy_kernel.conversation_identity')
-      .set(set)
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_identity')
+      .select(['party_id', 'display_name', 'profile_checked_at', 'avatar_synced_at', 'avatar_first_attempt_at', 'erased_at', 'external_user_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.identityId)
-      .where('erased_at', 'is', null)
-      .where(sql<boolean>`external_user_id !~ ${TOMBSTONE_KEY_SQL_RE}`)
-      .where('display_name', 'is', null)
+      .forUpdate()
       .executeTakeFirst();
-    const named = !input.retry && input.displayName !== null && Number(res.numUpdatedRows) > 0;
-    ctx.audit({ identity_id: input.identityId, named, retry: input.retry });
-    return { named };
+    if (
+      !existing ||
+      existing.erased_at !== null ||
+      TOMBSTONE_KEY_RE.test(existing.external_user_id) ||
+      (await identityHasErasedParty(ctx, input.identityId, existing.party_id))
+    ) {
+      ctx.audit({ identity_id: input.identityId, named: false, avatar_updated: false, retry: input.retry });
+      return { named: false, avatarUpdated: false };
+    }
+    const needsName = existing.display_name === null && existing.profile_checked_at === null;
+    const needsAvatar = existing.avatar_synced_at === null;
+    if (!needsName && !needsAvatar) {
+      ctx.audit({ identity_id: input.identityId, named: false, avatar_updated: false, retry: input.retry });
+      return { named: false, avatarUpdated: false };
+    }
+    const retryWindowElapsed =
+      existing.avatar_first_attempt_at !== null &&
+      ctx.now.getTime() - existing.avatar_first_attempt_at.getTime() >= AVATAR_TRANSIENT_RETRY_WINDOW_MS;
+    if (input.retry) {
+      // Do not bump updated_at on transient retry; anchor avatar_first_attempt_at so persistent retryable adapter
+      // errors also stop retrying avatar backfill once the bounded 24h window elapses (#11991).
+      if (needsAvatar && (existing.avatar_first_attempt_at === null || retryWindowElapsed)) {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_identity')
+          .set({
+            avatar_first_attempt_at: existing.avatar_first_attempt_at ?? ctx.now,
+            ...(retryWindowElapsed ? { avatar_synced_at: ctx.now } : {}),
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.identityId)
+          .execute();
+      }
+      ctx.audit({ identity_id: input.identityId, named: false, avatar_updated: false, retry: true, ...(needsAvatar && retryWindowElapsed ? { avatar_retry_expired: true } : {}) });
+      return { named: false, avatarUpdated: false };
+    }
+    // A name the platform gave is kept only where there is none yet; verified raster avatars are stored when unsynced.
+    // Transient CDN image errors keep display_name and defer avatar_synced_at within a bounded 24h retry window
+    // anchored to avatar_first_attempt_at (so existing customers checked >24h ago still get a full retry window);
+    // every definitive answer (or expired retry window) stamps avatar_synced_at to prevent retry storms (#11991).
+    const named = existing.display_name === null && input.displayName !== null;
+    const nextAvatar = input.avatarDataUrl ?? null;
+    const avatarUpdated = needsAvatar && nextAvatar !== null;
+    const deferAvatar = needsAvatar && !avatarUpdated && input.avatarRetry === true && !retryWindowElapsed;
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_identity')
+      .set({
+        ...(named ? { display_name: input.displayName } : {}),
+        profile_checked_at: existing.profile_checked_at ?? ctx.now,
+        ...(needsAvatar ? { avatar_first_attempt_at: existing.avatar_first_attempt_at ?? ctx.now } : {}),
+        ...(avatarUpdated ? { avatar_data_url: nextAvatar } : {}),
+        ...(deferAvatar ? {} : { avatar_synced_at: existing.avatar_synced_at ?? ctx.now }),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.identityId)
+      .execute();
+    ctx.audit({ identity_id: input.identityId, named, avatar_updated: avatarUpdated, retry: false, ...(deferAvatar ? { avatar_retry: true } : {}) });
+    return { named, avatarUpdated };
   },
 });
 
@@ -8970,6 +10400,7 @@ export const conversationAwayReplyEnqueue = defineCommand({
         send_attempt: 1,
         tainted: false,
         is_auto_reply: true,
+        auto_reply_kind: 'away',
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -9409,6 +10840,8 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
   return [
     conversationAddressIssue,
     conversationBioInquiryIngest,
+    conversationWebChatIngest,
+    conversationLandingPageLeadIngest,
     conversationEmailIngest,
     conversationIngest,
     conversationLeadIngest,
@@ -9466,6 +10899,10 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationDraftEnqueue,
     conversationDraftRecord,
     conversationDraftDiscard,
+    ...conversationRoutingCommands,
+    ...conversationFaqCommands,
+    ...(options.publicOrigin !== undefined ? buildConversationCommentCommands({ publicOrigin: options.publicOrigin }) : conversationCommentCommands),
+    ...webChatCommands,
   ];
 }
 export const conversationCommands = buildConversationCommands();
@@ -9479,11 +10916,13 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     conversationTasks,
     conversationTaskTitleSource,
     conversationList,
+    conversationAvatars,
     conversationIntentSource,
     conversationContactCandidates,
     conversationAvailability,
     conversationToday,
     conversationCounts,
+    conversationInboxFacets,
     conversationPostCounts,
     conversationGet,
     conversationLeadExists,
@@ -9498,6 +10937,10 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     youtubeComments,
     conversationDraftSource,
     conversationDraftOutcomes,
+    ...conversationRoutingQueries,
+    ...conversationFaqQueries,
+    ...conversationCommentQueries,
+    ...webChatQueries,
   ];
 }
 export const conversationQueries = buildConversationQueries();

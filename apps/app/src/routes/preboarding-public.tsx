@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Public Pre-boarding Portal (`/-/preboard#<token>`, #7795 Stage 17B S17-2):
+// Public Pre-boarding & Employee Self-Onboarding Portal (`/-/preboard#<token>`, #7795 Stage 17B + #11946 Stage 41):
 // - Capability token is read ONLY from window.location.hash and cleared immediately from history.replaceState.
 // - Zero query-string tokens, zero CAPTCHA, zero login required.
-// - Explicit PDPL consent checkbox + 0-LLM ID OCR draft autofill + mobile-first 375px layout (>= 44px touch targets).
+// - Adapts automatically between Vietnam (ludy.vn: CCCD/BHXH/MST/BankSelect/OCR/PDPL) and Global (ludy.so:
+//   Government ID / Passport, TIN/SSN/UTR, Bank Name + Routing/SWIFT + IBAN/Account, Emergency Contact, Global Privacy).
+// - Skips or clearly marks fields already on file (`existingFieldFlags`) with a completion progress bar.
 import {
+  HR_PREBOARDING_GLOBAL_PRIVACY_NOTICE_VERSION,
   HR_PREBOARDING_PDPL_NOTICE_VERSION,
   HR_PREBOARDING_TOKEN_PATTERN,
   HR_RELATIONS,
@@ -11,6 +14,7 @@ import {
   type HrIdOcrAutofillResult,
   type HrIdOcrProposalDraftContract,
   type HrPreboardingDependentInput,
+  type HrPreboardingRequestableField,
   type HrPublicPreboardingSubmitResult,
   type HrPublicPreboardingView,
   type HrRelation,
@@ -128,7 +132,7 @@ export function PreboardingPublicPage({ initialToken }: { initialToken?: string 
     meta.content = 'noindex, nofollow';
     document.head.appendChild(meta);
     return () => {
-      meta.remove();
+      meta.parentNode?.removeChild(meta);
     };
   }, []);
 
@@ -161,11 +165,25 @@ function PreboardingPublicSession({ token }: { token: string }) {
     queryKey: ['public-preboarding-view', token],
     queryFn: () => fetchPreboardingView(token, locale),
     retry: false,
-    staleTime: 60_000,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    gcTime: 0,
   });
 
   const data = viewQuery.data ?? null;
-  const pageTitle = data ? `${t('title')} - ${data.orgName}` : t('title');
+  const isGlobal = data?.localizationPack === 'global';
+  const isSelfOnboarding = data?.inviteKind === 'employee_self_onboarding';
+  const existingFlags = data?.existingFieldFlags;
+  const requestedSet =
+    data?.requestedFields && data.requestedFields.length > 0
+      ? new Set<HrPreboardingRequestableField>(data.requestedFields)
+      : null;
+  const isFieldRequested = (field: HrPreboardingRequestableField): boolean =>
+    requestedSet === null || requestedSet.has(field);
+  const portalBadge = isSelfOnboarding ? t('selfOnboardingBadge') : t('badge');
+  const portalHeading = isSelfOnboarding ? t('selfOnboardingTitle') : t('title');
+  const pageTitle = data ? `${portalHeading} - ${data.orgName}` : t('title');
   useScreenTitle(pageTitle);
 
   const [displayName, setDisplayName] = useState('');
@@ -174,15 +192,26 @@ function PreboardingPublicSession({ token }: { token: string }) {
   const [phone, setPhone] = useState('');
   const [birthDate, setBirthDate] = useState('');
   const [address, setAddress] = useState('');
+  const [emergencyContact, setEmergencyContact] = useState('');
   const [nationalId, setNationalId] = useState('');
   const [taxCode, setTaxCode] = useState('');
   const [insuranceNumber, setInsuranceNumber] = useState('');
   const [bankCode, setBankCode] = useState('');
+  const [bankName, setBankName] = useState('');
+  const [bankRoutingCode, setBankRoutingCode] = useState('');
   const [bankAccount, setBankAccount] = useState('');
   const [dependents, setDependents] = useState<Array<{ fullName: string; relationship: HrRelation; birthDate: string }>>([]);
+  const [showAlreadyFilled, setShowAlreadyFilled] = useState(false);
   const [pdplConsentAccepted, setPdplConsentAccepted] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [submitted, setSubmitted] = useState<HrPublicPreboardingSubmitResult | null>(null);
+  const [submitted, setSubmitted] = useState<{
+    result: HrPublicPreboardingSubmitResult;
+    orgName: string;
+    portalBadge: string;
+  } | null>(null);
+
+  const showField = (field: HrPreboardingRequestableField, alreadyOnFile: boolean | undefined) =>
+    isFieldRequested(field) && (!alreadyOnFile || showAlreadyFilled);
 
   useEffect(() => {
     if (data?.displayName && !prefilledNameDone && !displayName) {
@@ -193,29 +222,52 @@ function PreboardingPublicSession({ token }: { token: string }) {
 
   const submitMutation = useMutation({
     mutationFn: async () => {
-      const cleanedDependents: HrPreboardingDependentInput[] = dependents
-        .filter((d) => d.fullName.trim().length > 0)
-        .map((d) => ({
-          fullName: d.fullName.trim(),
-          relationship: d.relationship,
-          ...(d.birthDate.trim() ? { birthDate: d.birthDate.trim() } : {}),
-        }));
+      const cleanedDependents: HrPreboardingDependentInput[] =
+        isGlobal || !isFieldRequested('dependents')
+          ? []
+          : dependents
+              .filter((d) => d.fullName.trim().length > 0)
+              .map((d) => ({
+                fullName: d.fullName.trim(),
+                relationship: d.relationship,
+                ...(d.birthDate.trim() ? { birthDate: d.birthDate.trim() } : {}),
+              }));
+
+      const bankActive = showField('bankPayout', existingFlags?.hasBankPayout);
+      const globalBankPayload =
+        bankActive && isGlobal && bankAccount.trim() && (bankName.trim() || bankRoutingCode.trim())
+          ? {
+              ...(bankName.trim() ? { bankName: bankName.trim() } : {}),
+              ...(bankRoutingCode.trim() ? { bankRoutingCode: bankRoutingCode.trim() } : {}),
+              bankAccount: bankAccount.trim(),
+            }
+          : {};
+      const vnBankPayload =
+        bankActive && !isGlobal && bankCode.trim() && bankAccount.trim()
+          ? { bankCode: bankCode.trim(), bankAccount: bankAccount.trim() }
+          : {};
 
       const payload = {
         token,
         pdplConsentAccepted,
-        pdplNoticeVersion: HR_PREBOARDING_PDPL_NOTICE_VERSION,
+        pdplNoticeVersion: isGlobal
+          ? HR_PREBOARDING_GLOBAL_PRIVACY_NOTICE_VERSION
+          : HR_PREBOARDING_PDPL_NOTICE_VERSION,
         displayName: displayName.trim(),
         ...(email.trim() ? { email: email.trim() } : {}),
-        ...(phone.trim() ? { phone: phone.trim() } : {}),
-        ...(address.trim() ? { address: address.trim() } : {}),
-        ...(birthDate.trim() ? { birthDate: birthDate.trim() } : {}),
-        ...(nationalId.trim() ? { nationalId: nationalId.trim() } : {}),
-        ...(taxCode.trim() ? { taxCode: taxCode.trim() } : {}),
-        ...(insuranceNumber.trim() ? { insuranceNumber: insuranceNumber.trim() } : {}),
-        ...(bankCode.trim() && bankAccount.trim()
-          ? { bankCode: bankCode.trim(), bankAccount: bankAccount.trim() }
+        ...(showField('phone', existingFlags?.hasPhone) && phone.trim() ? { phone: phone.trim() } : {}),
+        ...(showField('address', existingFlags?.hasAddress) && address.trim() ? { address: address.trim() } : {}),
+        ...(showField('emergencyContact', existingFlags?.hasEmergencyContact) && emergencyContact.trim()
+          ? { emergencyContact: emergencyContact.trim() }
           : {}),
+        ...(showField('birthDate', existingFlags?.hasBirthDate) && birthDate.trim() ? { birthDate: birthDate.trim() } : {}),
+        ...(showField('nationalId', existingFlags?.hasNationalId) && nationalId.trim() ? { nationalId: nationalId.trim() } : {}),
+        ...(showField('taxCode', existingFlags?.hasTaxCode) && taxCode.trim() ? { taxCode: taxCode.trim() } : {}),
+        ...(!isGlobal && showField('insuranceNumber', existingFlags?.hasInsuranceNumber) && insuranceNumber.trim()
+          ? { insuranceNumber: insuranceNumber.trim() }
+          : {}),
+        ...vnBankPayload,
+        ...globalBankPayload,
         ...(cleanedDependents.length > 0 ? { dependents: cleanedDependents } : {}),
       };
 
@@ -229,11 +281,24 @@ function PreboardingPublicSession({ token }: { token: string }) {
     },
     onSuccess: (res) => {
       setFormError(null);
+      setEmail('');
+      setPhone('');
+      setBirthDate('');
+      setAddress('');
       setNationalId('');
       setTaxCode('');
       setInsuranceNumber('');
+      setBankCode('');
+      setBankName('');
+      setBankRoutingCode('');
       setBankAccount('');
-      setSubmitted(res);
+      setEmergencyContact('');
+      setDependents([]);
+      setSubmitted({
+        result: res,
+        orgName: data?.orgName ?? '',
+        portalBadge,
+      });
     },
     onError: (err) => {
       setFormError(err instanceof Error ? err.message : t('submitFailed'));
@@ -241,11 +306,27 @@ function PreboardingPublicSession({ token }: { token: string }) {
   });
 
   const handleApplyOcrDraft = (draft: HrIdOcrProposalDraftContract) => {
+    let touchesHiddenFilled = false;
     if (draft.displayName && !displayName.trim()) setDisplayName(draft.displayName);
-    if (draft.idNumber) setNationalId(draft.idNumber);
-    if (draft.birthDate) setBirthDate(draft.birthDate);
-    if (draft.address) setAddress(draft.address);
-    if (draft.socialInsuranceNo) setInsuranceNumber(draft.socialInsuranceNo);
+    if (draft.idNumber && isFieldRequested('nationalId')) {
+      setNationalId(draft.idNumber);
+      if (existingFlags?.hasNationalId) touchesHiddenFilled = true;
+    }
+    if (draft.birthDate && isFieldRequested('birthDate')) {
+      setBirthDate(draft.birthDate);
+      if (existingFlags?.hasBirthDate) touchesHiddenFilled = true;
+    }
+    if (draft.address && isFieldRequested('address')) {
+      setAddress(draft.address);
+      if (existingFlags?.hasAddress) touchesHiddenFilled = true;
+    }
+    if (draft.socialInsuranceNo && !isGlobal && isFieldRequested('insuranceNumber')) {
+      setInsuranceNumber(draft.socialInsuranceNo);
+      if (existingFlags?.hasInsuranceNumber) touchesHiddenFilled = true;
+    }
+    if (touchesHiddenFilled) {
+      setShowAlreadyFilled(true);
+    }
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -255,16 +336,45 @@ function PreboardingPublicSession({ token }: { token: string }) {
       setFormError(t('displayNameRequired'));
       return;
     }
-    if ((bankCode.trim() !== '') !== (bankAccount.trim() !== '')) {
-      setFormError(t('bankPairRequired'));
-      return;
+    if (showField('bankPayout', existingFlags?.hasBankPayout)) {
+      if (isGlobal) {
+        const hasBankIdentifier = bankName.trim() !== '' || bankRoutingCode.trim() !== '';
+        const hasAccount = bankAccount.trim() !== '';
+        if (hasBankIdentifier !== hasAccount) {
+          setFormError(t('globalBankPairRequired'));
+          return;
+        }
+      } else if ((bankCode.trim() !== '') !== (bankAccount.trim() !== '')) {
+        setFormError(t('bankPairRequired'));
+        return;
+      }
     }
     if (!pdplConsentAccepted) {
-      setFormError(t('pdplRequiredError'));
+      setFormError(isGlobal ? t('globalPrivacyRequiredError') : t('pdplRequiredError'));
       return;
     }
     submitMutation.mutate();
   };
+
+  if (submitted) {
+    return (
+      <main className="mx-auto max-w-xl px-4 py-10">
+        <div className="mb-6 flex items-center gap-2">
+          <Logo />
+          <Badge variant="outline">{submitted.portalBadge}</Badge>
+        </div>
+        <Alert data-testid="preboarding-public-submitted">
+          <AlertTitle>{t('submittedTitle')}</AlertTitle>
+          <AlertDescription className="mt-2 space-y-1.5 text-sm">
+            <p>{t('submittedBody', { orgName: submitted.orgName })}</p>
+            <p className="text-xs text-muted-foreground">
+              {t('submittedAtLabel', { at: formatExpiry(submitted.result.submittedAt, locale) })}
+            </p>
+          </AlertDescription>
+        </Alert>
+      </main>
+    );
+  }
 
   if (viewQuery.isPending) {
     return (
@@ -273,7 +383,7 @@ function PreboardingPublicSession({ token }: { token: string }) {
           <Logo />
           <Badge variant="outline">{t('badge')}</Badge>
         </div>
-        <p className="mb-4 text-sm text-subtle-foreground">{t('loading')}</p>
+        <p className="mb-4 text-sm text-muted-foreground">{t('loading')}</p>
         <ListSkeleton rows={4} />
       </main>
     );
@@ -309,64 +419,168 @@ function PreboardingPublicSession({ token }: { token: string }) {
     );
   }
 
-  if (submitted) {
-    return (
-      <main className="mx-auto max-w-xl px-4 py-10">
-        <div className="mb-6 flex items-center gap-2">
-          <Logo />
-          <Badge variant="outline">{t('badge')}</Badge>
-        </div>
-        <Alert data-testid="preboarding-public-submitted">
-          <AlertTitle>{t('submittedTitle')}</AlertTitle>
-          <AlertDescription className="mt-2 space-y-1.5 text-sm">
-            <p>{t('submittedBody', { orgName: data.orgName })}</p>
-            <p className="text-xs text-subtle-foreground">
-              {t('submittedAtLabel', { at: formatExpiry(submitted.submittedAt, locale) })}
-            </p>
-          </AlertDescription>
-        </Alert>
-      </main>
-    );
-  }
+  const hasBankInput = isGlobal
+    ? (bankName.trim() !== '' || bankRoutingCode.trim() !== '') && bankAccount.trim() !== ''
+    : bankCode.trim() !== '' && bankAccount.trim() !== '';
+
+  const allTrackedFieldItems: Array<{
+    key: HrPreboardingRequestableField;
+    label: string;
+    alreadyOnFile: boolean;
+    filled: boolean;
+  }> = [
+    { key: 'phone', label: t('phoneLabel'), alreadyOnFile: Boolean(existingFlags?.hasPhone), filled: phone.trim() !== '' },
+    { key: 'birthDate', label: t('birthDateLabel'), alreadyOnFile: Boolean(existingFlags?.hasBirthDate), filled: birthDate.trim() !== '' },
+    {
+      key: 'nationalId',
+      label: isGlobal ? t('globalNationalIdLabel') : t('nationalIdLabel'),
+      alreadyOnFile: Boolean(existingFlags?.hasNationalId),
+      filled: nationalId.trim() !== '',
+    },
+    { key: 'address', label: t('addressLabel'), alreadyOnFile: Boolean(existingFlags?.hasAddress), filled: address.trim() !== '' },
+    {
+      key: 'emergencyContact',
+      label: t('emergencyContactLabel'),
+      alreadyOnFile: Boolean(existingFlags?.hasEmergencyContact),
+      filled: emergencyContact.trim() !== '',
+    },
+    {
+      key: 'taxCode',
+      label: isGlobal ? t('globalTaxCodeLabel') : t('taxCodeLabel'),
+      alreadyOnFile: Boolean(existingFlags?.hasTaxCode),
+      filled: taxCode.trim() !== '',
+    },
+    ...(!isGlobal
+      ? [
+          {
+            key: 'insuranceNumber' as const,
+            label: t('insuranceNumberLabel'),
+            alreadyOnFile: Boolean(existingFlags?.hasInsuranceNumber),
+            filled: insuranceNumber.trim() !== '',
+          },
+        ]
+      : []),
+    {
+      key: 'bankPayout',
+      label: isGlobal ? t('globalBankAccountLabel') : t('bankAccountLabel'),
+      alreadyOnFile: Boolean(existingFlags?.hasBankPayout),
+      filled: hasBankInput,
+    },
+  ];
+  const trackedFieldItems = allTrackedFieldItems.filter((item) => isFieldRequested(item.key));
+  const progressDone = trackedFieldItems.filter((item) => item.alreadyOnFile || item.filled).length;
+  const progressTotal = trackedFieldItems.length;
+  const progressPercent = progressTotal > 0 ? Math.round((progressDone / progressTotal) * 100) : 0;
+  const alreadyFilledItems = trackedFieldItems.filter((item) => item.alreadyOnFile);
+
+  const renderFieldLabel = (htmlFor: string, text: string, alreadyOnFile: boolean | undefined) => (
+    <div className="flex flex-wrap items-center justify-between gap-1.5">
+      <Label htmlFor={htmlFor}>{text}</Label>
+      {alreadyOnFile && (
+        <Badge variant="secondary" className="text-xs" data-testid="preboarding-already-on-file-badge">
+          {t('alreadyOnFileBadge')}
+        </Badge>
+      )}
+    </div>
+  );
 
   return (
-    <main className="mx-auto max-w-2xl px-4 py-6 sm:py-8">
+    <main className="mx-auto max-w-2xl px-4 py-6 sm:py-8" data-localization-pack={isGlobal ? 'global' : 'vn'}>
       <div className="mb-5 flex flex-wrap items-center gap-2">
         <Logo />
-        <Badge variant="outline">{t('badge')}</Badge>
+        <Badge variant="outline" data-testid="preboarding-public-badge">
+          {portalBadge}
+        </Badge>
       </div>
 
       <Card className="mb-5 space-y-2 p-5" data-testid="preboarding-welcome-card">
         <h1 className="text-xl font-semibold text-foreground">{data.orgName}</h1>
-        <p className="text-sm text-subtle-foreground">
+        <p className="text-sm text-muted-foreground">
           {t('legalEntityLabel')}: <span className="font-medium text-foreground">{data.legalEntityName}</span>
         </p>
         {data.jobTitle && (
-          <p className="text-sm text-subtle-foreground">
+          <p className="text-sm text-muted-foreground">
             {t('jobTitleLabel')}: <span className="font-medium text-foreground">{data.jobTitle}</span>
           </p>
         )}
         {data.expectedStartDate && (
-          <p className="text-sm text-subtle-foreground">
+          <p className="text-sm text-muted-foreground">
             {t('expectedStartLabel')}: <span className="font-medium text-foreground">{data.expectedStartDate}</span>
+          </p>
+        )}
+        {isGlobal && data.baseCurrency && (
+          <p className="text-xs text-muted-foreground" data-testid="preboarding-currency-hint">
+            {t('currencyHint', { currency: data.baseCurrency })}
           </p>
         )}
         {data.welcomeNote && (
           <p className="rounded-md bg-muted/50 px-3 py-2 text-sm text-foreground">{data.welcomeNote}</p>
         )}
-        <p className="text-xs text-subtle-foreground">
+        <p className="text-xs text-muted-foreground">
           {t('expiresHint', { at: formatExpiry(data.expiresAt, locale) })}
         </p>
       </Card>
 
-      <div className="mb-5">
-        <HrIdOcrAutofill
-          mode="self"
-          disabled={submitMutation.isPending}
-          onRunOcr={(ocrInput) => runPublicOcrRequest(token, ocrInput, locale)}
-          onApplyDraft={handleApplyOcrDraft}
-        />
-      </div>
+      <Card className="mb-5 space-y-3 p-4" data-testid="preboarding-public-progress-card">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-foreground">
+            {t('progressSummary', { done: String(progressDone), total: String(progressTotal) })}
+          </span>
+          <span className="tabular-nums text-muted-foreground">{progressPercent}%</span>
+        </div>
+        <div
+          className="h-2 w-full overflow-hidden rounded-full bg-muted"
+          role="progressbar"
+          aria-label={t('progressAria')}
+          aria-valuemin={0}
+          aria-valuemax={progressTotal}
+          aria-valuenow={progressDone}
+          data-testid="preboarding-public-progress"
+        >
+          <div
+            className="h-full rounded-full bg-primary transition-all"
+            style={{ width: `${progressPercent}%` }}
+          />
+        </div>
+        {alreadyFilledItems.length > 0 && (
+          <div className="space-y-2 border-t border-border pt-2.5" data-testid="preboarding-public-already-filled">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">
+                {t('alreadyOnFileSummary', { count: String(alreadyFilledItems.length) })}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={PHONE_TARGET}
+                aria-expanded={showAlreadyFilled}
+                onClick={() => setShowAlreadyFilled((currentlyShown) => !currentlyShown)}
+                data-testid="preboarding-public-toggle-filled"
+              >
+                {showAlreadyFilled ? t('hideAlreadyFilledButton') : t('showAlreadyFilledButton')}
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {alreadyFilledItems.map((item) => (
+                <Badge key={item.key} variant="secondary" className="text-xs">
+                  {item.label}
+                </Badge>
+              ))}
+            </div>
+          </div>
+        )}
+      </Card>
+
+      {!isGlobal && (
+        <div className="mb-5" data-testid="preboarding-vn-ocr-wrap">
+          <HrIdOcrAutofill
+            mode="self"
+            disabled={submitMutation.isPending}
+            onRunOcr={(ocrInput) => runPublicOcrRequest(token, ocrInput, locale)}
+            onApplyDraft={handleApplyOcrDraft}
+          />
+        </div>
+      )}
 
       <Card className="p-5">
         <form onSubmit={handleSubmit} className="space-y-4" data-testid="preboarding-public-form">
@@ -397,194 +611,298 @@ function PreboardingPublicSession({ token }: { token: string }) {
               />
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor={`${formIdPrefix}-phone`}>{t('phoneLabel')}</Label>
-              <Input
-                id={`${formIdPrefix}-phone`}
-                type="tel"
-                className={PHONE_TARGET}
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                disabled={submitMutation.isPending}
-                data-testid="preboarding-phone"
-              />
-            </div>
+            {showField('phone', existingFlags?.hasPhone) && (
+              <div className="space-y-1.5">
+                {renderFieldLabel(`${formIdPrefix}-phone`, t('phoneLabel'), existingFlags?.hasPhone)}
+                <Input
+                  id={`${formIdPrefix}-phone`}
+                  type="tel"
+                  className={PHONE_TARGET}
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  disabled={submitMutation.isPending}
+                  data-testid="preboarding-phone"
+                />
+              </div>
+            )}
 
-            <div className="space-y-1.5">
-              <Label htmlFor={`${formIdPrefix}-birth`}>{t('birthDateLabel')}</Label>
-              <Input
-                id={`${formIdPrefix}-birth`}
-                type="date"
-                className={PHONE_TARGET}
-                value={birthDate}
-                onChange={(e) => setBirthDate(e.target.value)}
-                disabled={submitMutation.isPending}
-                data-testid="preboarding-birth-date"
-              />
-            </div>
+            {showField('birthDate', existingFlags?.hasBirthDate) && (
+              <div className="space-y-1.5">
+                {renderFieldLabel(`${formIdPrefix}-birth`, t('birthDateLabel'), existingFlags?.hasBirthDate)}
+                <Input
+                  id={`${formIdPrefix}-birth`}
+                  type="date"
+                  className={PHONE_TARGET}
+                  value={birthDate}
+                  onChange={(e) => setBirthDate(e.target.value)}
+                  disabled={submitMutation.isPending}
+                  data-testid="preboarding-birth-date"
+                />
+              </div>
+            )}
 
-            <div className="space-y-1.5">
-              <Label htmlFor={`${formIdPrefix}-national-id`}>{t('nationalIdLabel')}</Label>
-              <Input
-                id={`${formIdPrefix}-national-id`}
-                className={PHONE_TARGET}
-                value={nationalId}
-                onChange={(e) => setNationalId(e.target.value)}
-                disabled={submitMutation.isPending}
-                autoComplete="off"
-                data-testid="preboarding-national-id"
-              />
-            </div>
+            {showField('nationalId', existingFlags?.hasNationalId) && (
+              <div className="space-y-1.5">
+                {renderFieldLabel(
+                  `${formIdPrefix}-national-id`,
+                  isGlobal ? t('globalNationalIdLabel') : t('nationalIdLabel'),
+                  existingFlags?.hasNationalId,
+                )}
+                <Input
+                  id={`${formIdPrefix}-national-id`}
+                  className={PHONE_TARGET}
+                  value={nationalId}
+                  onChange={(e) => setNationalId(e.target.value)}
+                  disabled={submitMutation.isPending}
+                  autoComplete="off"
+                  data-testid="preboarding-national-id"
+                />
+              </div>
+            )}
 
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor={`${formIdPrefix}-address`}>{t('addressLabel')}</Label>
-              <Input
-                id={`${formIdPrefix}-address`}
-                className={PHONE_TARGET}
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                disabled={submitMutation.isPending}
-                data-testid="preboarding-address"
-              />
-            </div>
+            {showField('address', existingFlags?.hasAddress) && (
+              <div className="space-y-1.5 sm:col-span-2">
+                {renderFieldLabel(`${formIdPrefix}-address`, t('addressLabel'), existingFlags?.hasAddress)}
+                <Input
+                  id={`${formIdPrefix}-address`}
+                  className={PHONE_TARGET}
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  disabled={submitMutation.isPending}
+                  data-testid="preboarding-address"
+                />
+              </div>
+            )}
 
-            <div className="space-y-1.5">
-              <Label htmlFor={`${formIdPrefix}-tax-code`}>{t('taxCodeLabel')}</Label>
-              <Input
-                id={`${formIdPrefix}-tax-code`}
-                className={PHONE_TARGET}
-                value={taxCode}
-                onChange={(e) => setTaxCode(e.target.value)}
-                disabled={submitMutation.isPending}
-                autoComplete="off"
-                data-testid="preboarding-tax-code"
-              />
-            </div>
+            {showField('emergencyContact', existingFlags?.hasEmergencyContact) && (
+              <div className="space-y-1.5 sm:col-span-2">
+                {renderFieldLabel(
+                  `${formIdPrefix}-emergency-contact`,
+                  t('emergencyContactLabel'),
+                  existingFlags?.hasEmergencyContact,
+                )}
+                <Input
+                  id={`${formIdPrefix}-emergency-contact`}
+                  className={PHONE_TARGET}
+                  value={emergencyContact}
+                  maxLength={200}
+                  placeholder={t('emergencyContactPlaceholder')}
+                  onChange={(e) => setEmergencyContact(e.target.value)}
+                  disabled={submitMutation.isPending}
+                  data-testid="preboarding-emergency-contact"
+                />
+              </div>
+            )}
 
-            <div className="space-y-1.5">
-              <Label htmlFor={`${formIdPrefix}-bhxh`}>{t('insuranceNumberLabel')}</Label>
-              <Input
-                id={`${formIdPrefix}-bhxh`}
-                className={PHONE_TARGET}
-                value={insuranceNumber}
-                onChange={(e) => setInsuranceNumber(e.target.value)}
-                disabled={submitMutation.isPending}
-                autoComplete="off"
-                data-testid="preboarding-insurance-number"
-              />
-            </div>
+            {showField('taxCode', existingFlags?.hasTaxCode) && (
+              <div className="space-y-1.5">
+                {renderFieldLabel(
+                  `${formIdPrefix}-tax-code`,
+                  isGlobal ? t('globalTaxCodeLabel') : t('taxCodeLabel'),
+                  existingFlags?.hasTaxCode,
+                )}
+                <Input
+                  id={`${formIdPrefix}-tax-code`}
+                  className={PHONE_TARGET}
+                  value={taxCode}
+                  maxLength={30}
+                  onChange={(e) => setTaxCode(e.target.value)}
+                  disabled={submitMutation.isPending}
+                  autoComplete="off"
+                  data-testid="preboarding-tax-code"
+                />
+              </div>
+            )}
 
-            <div className="space-y-1.5">
-              <Label htmlFor={`${formIdPrefix}-bank-code`}>{t('bankCodeLabel')}</Label>
-              <BankSelect
-                id={`${formIdPrefix}-bank-code`}
-                value={bankCode}
-                disabled={submitMutation.isPending}
-                onChange={setBankCode}
-              />
-            </div>
+            {!isGlobal && showField('insuranceNumber', existingFlags?.hasInsuranceNumber) && (
+              <div className="space-y-1.5">
+                {renderFieldLabel(
+                  `${formIdPrefix}-bhxh`,
+                  t('insuranceNumberLabel'),
+                  existingFlags?.hasInsuranceNumber,
+                )}
+                <Input
+                  id={`${formIdPrefix}-bhxh`}
+                  className={PHONE_TARGET}
+                  value={insuranceNumber}
+                  onChange={(e) => setInsuranceNumber(e.target.value)}
+                  disabled={submitMutation.isPending}
+                  autoComplete="off"
+                  data-testid="preboarding-insurance-number"
+                />
+              </div>
+            )}
 
-            <div className="space-y-1.5">
-              <Label htmlFor={`${formIdPrefix}-bank-account`}>{t('bankAccountLabel')}</Label>
-              <Input
-                id={`${formIdPrefix}-bank-account`}
-                className={PHONE_TARGET}
-                value={bankAccount}
-                onChange={(e) => setBankAccount(e.target.value)}
-                disabled={submitMutation.isPending}
-                autoComplete="off"
-                data-testid="preboarding-bank-account"
-              />
-            </div>
+            {showField('bankPayout', existingFlags?.hasBankPayout) &&
+              (isGlobal ? (
+                <>
+                  <div className="space-y-1.5">
+                    {renderFieldLabel(
+                      `${formIdPrefix}-bank-name`,
+                      t('globalBankNameLabel'),
+                      existingFlags?.hasBankPayout,
+                    )}
+                    <Input
+                      id={`${formIdPrefix}-bank-name`}
+                      className={PHONE_TARGET}
+                      value={bankName}
+                      maxLength={120}
+                      onChange={(e) => setBankName(e.target.value)}
+                      disabled={submitMutation.isPending}
+                      autoComplete="off"
+                      data-testid="preboarding-global-bank-name"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`${formIdPrefix}-bank-routing`}>{t('globalBankRoutingLabel')}</Label>
+                    <Input
+                      id={`${formIdPrefix}-bank-routing`}
+                      className={PHONE_TARGET}
+                      value={bankRoutingCode}
+                      maxLength={40}
+                      onChange={(e) => setBankRoutingCode(e.target.value)}
+                      disabled={submitMutation.isPending}
+                      autoComplete="off"
+                      data-testid="preboarding-global-bank-routing"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label htmlFor={`${formIdPrefix}-bank-account`}>{t('globalBankAccountLabel')}</Label>
+                    <Input
+                      id={`${formIdPrefix}-bank-account`}
+                      className={PHONE_TARGET}
+                      value={bankAccount}
+                      maxLength={34}
+                      onChange={(e) => setBankAccount(e.target.value)}
+                      disabled={submitMutation.isPending}
+                      autoComplete="off"
+                      data-testid="preboarding-bank-account"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="space-y-1.5">
+                    {renderFieldLabel(
+                      `${formIdPrefix}-bank-code`,
+                      t('bankCodeLabel'),
+                      existingFlags?.hasBankPayout,
+                    )}
+                    <BankSelect
+                      id={`${formIdPrefix}-bank-code`}
+                      value={bankCode}
+                      disabled={submitMutation.isPending}
+                      onChange={setBankCode}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`${formIdPrefix}-bank-account`}>{t('bankAccountLabel')}</Label>
+                    <Input
+                      id={`${formIdPrefix}-bank-account`}
+                      className={PHONE_TARGET}
+                      value={bankAccount}
+                      onChange={(e) => setBankAccount(e.target.value)}
+                      disabled={submitMutation.isPending}
+                      autoComplete="off"
+                      data-testid="preboarding-bank-account"
+                    />
+                  </div>
+                </>
+              ))}
           </div>
 
-          <div className="space-y-2 rounded-lg border p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-medium text-foreground">{t('dependentsHeading')}</p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className={PHONE_TARGET}
-                disabled={submitMutation.isPending || dependents.length >= 10}
-                onClick={() =>
-                  setDependents((prev) => [...prev, { fullName: '', relationship: 'child', birthDate: '' }])
-                }
-                data-testid="preboarding-add-dependent"
-              >
-                {t('addDependent')}
-              </Button>
-            </div>
-            {dependents.map((dep, idx) => (
-              <div key={idx} className="grid grid-cols-1 gap-2 rounded-md bg-muted/30 p-2.5 sm:grid-cols-3">
-                <div>
-                  <Label htmlFor={`${formIdPrefix}-dep-name-${idx}`} className="text-xs">
-                    {t('dependentNameLabel')}
-                  </Label>
-                  <Input
-                    id={`${formIdPrefix}-dep-name-${idx}`}
-                    className={PHONE_TARGET}
-                    value={dep.fullName}
-                    onChange={(e) =>
-                      setDependents((prev) =>
-                        prev.map((item, i) => (i === idx ? { ...item, fullName: e.target.value } : item)),
-                      )
-                    }
-                  />
-                </div>
-                <div>
-                  <Label htmlFor={`${formIdPrefix}-dep-rel-${idx}`} className="text-xs">
-                    {t('dependentRelationLabel')}
-                  </Label>
-                  <NativeSelect
-                    id={`${formIdPrefix}-dep-rel-${idx}`}
-                    className={PHONE_TARGET}
-                    value={dep.relationship}
-                    onChange={(e) =>
-                      setDependents((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, relationship: e.target.value as HrRelation } : item,
-                        ),
-                      )
-                    }
-                  >
-                    {HR_RELATIONS.map((rel) => (
-                      <NativeSelectOption key={rel} value={rel}>
-                        {tRel(`relations.${rel}`)}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </div>
-                <div className="flex items-end gap-2">
-                  <div className="min-w-0 flex-1">
-                    <Label htmlFor={`${formIdPrefix}-dep-dob-${idx}`} className="text-xs">
-                      {t('dependentBirthLabel')}
+          {!isGlobal && isFieldRequested('dependents') && (
+            <div className="space-y-2 rounded-lg border p-3" data-testid="preboarding-vn-dependents">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-medium text-foreground">{t('dependentsHeading')}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  disabled={submitMutation.isPending || dependents.length >= 10}
+                  onClick={() =>
+                    setDependents((prev) => [...prev, { fullName: '', relationship: 'child', birthDate: '' }])
+                  }
+                  data-testid="preboarding-add-dependent"
+                >
+                  {t('addDependent')}
+                </Button>
+              </div>
+              {dependents.map((dep, idx) => (
+                <div key={idx} className="grid grid-cols-1 gap-2 rounded-md bg-muted/30 p-2.5 sm:grid-cols-3">
+                  <div>
+                    <Label htmlFor={`${formIdPrefix}-dep-name-${idx}`} className="text-xs">
+                      {t('dependentNameLabel')}
                     </Label>
                     <Input
-                      id={`${formIdPrefix}-dep-dob-${idx}`}
-                      type="date"
+                      id={`${formIdPrefix}-dep-name-${idx}`}
                       className={PHONE_TARGET}
-                      value={dep.birthDate}
+                      value={dep.fullName}
                       onChange={(e) =>
                         setDependents((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, birthDate: e.target.value } : item)),
+                          prev.map((item, i) => (i === idx ? { ...item, fullName: e.target.value } : item)),
                         )
                       }
                     />
                   </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className={PHONE_TARGET}
-                    onClick={() => setDependents((prev) => prev.filter((_, i) => i !== idx))}
-                  >
-                    {t('removeDependent')}
-                  </Button>
+                  <div>
+                    <Label htmlFor={`${formIdPrefix}-dep-rel-${idx}`} className="text-xs">
+                      {t('dependentRelationLabel')}
+                    </Label>
+                    <NativeSelect
+                      id={`${formIdPrefix}-dep-rel-${idx}`}
+                      className={PHONE_TARGET}
+                      value={dep.relationship}
+                      onChange={(e) =>
+                        setDependents((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, relationship: e.target.value as HrRelation } : item,
+                          ),
+                        )
+                      }
+                    >
+                      {HR_RELATIONS.map((rel) => (
+                        <NativeSelectOption key={rel} value={rel}>
+                          {tRel(`relations.${rel}`)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                  <div className="flex items-end gap-2">
+                    <div className="min-w-0 flex-1">
+                      <Label htmlFor={`${formIdPrefix}-dep-dob-${idx}`} className="text-xs">
+                        {t('dependentBirthLabel')}
+                      </Label>
+                      <Input
+                        id={`${formIdPrefix}-dep-dob-${idx}`}
+                        type="date"
+                        className={PHONE_TARGET}
+                        value={dep.birthDate}
+                        onChange={(e) =>
+                          setDependents((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, birthDate: e.target.value } : item)),
+                          )
+                        }
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className={PHONE_TARGET}
+                      onClick={() => setDependents((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      {t('removeDependent')}
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
 
           <div className="rounded-lg border border-primary/25 bg-primary/5 p-3">
             <Label
@@ -599,7 +917,11 @@ function PreboardingPublicSession({ token }: { token: string }) {
                 className="mt-1 shrink-0"
                 data-testid="preboarding-pdpl-consent"
               />
-              <span>{t('pdplConsentLabel', { orgName: data.orgName })}</span>
+              <span>
+                {isGlobal
+                  ? t('globalPrivacyConsentLabel', { orgName: data.orgName })
+                  : t('pdplConsentLabel', { orgName: data.orgName })}
+              </span>
             </Label>
           </div>
 

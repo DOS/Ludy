@@ -123,6 +123,14 @@ const HR_BUDGET_FORECAST_MESSAGES_VI = {
   'hr.team.headcountSlots.error.forbidden': 'Bạn chưa có quyền xem định biên nhân sự của phạm vi này.',
   'hr.team.headcountSlots.error.rateLimited': 'Thao tác quá nhanh. Hãy thử lại sau ít giây.',
   'hr.team.headcountSlots.error.generic': 'Chưa tải được định biên nhân sự. Hãy thử lại.',
+
+  'hr.ops.budget.global.modeBadge': 'Chế độ Toàn cầu',
+  'hr.ops.budget.global.currencyBadge': 'Tiền tệ: {currency}',
+  'hr.ops.budget.global.zeroCostBadge': '0 chi phí AI',
+  'hr.ops.budget.global.lockedNotice': 'Số liệu dự báo quỹ lương ({currency}) được khóa bảo vệ bằng sinh trắc học hoặc mã khóa thiết bị và không lưu lên bộ nhớ máy.',
+  'hr.ops.budget.global.unlockPrompt': 'Xác thực để xem dự báo quỹ lương và ngân sách tháng ({currency})',
+  'hr.ops.budget.global.unlockButton': 'Mở khóa dự báo quỹ lương ({currency})',
+  'hr.ops.budget.global.ly.parityNote': 'Các cảnh báo bên dưới chạy chuẩn xác (0 chi phí AI) ngay cả khi tắt AI. Con người luôn trực tiếp xem xét và phê duyệt ngân sách hoặc kỳ lương.',
 } as const;
 
 type HrBudgetForecastMessageKey = keyof typeof HR_BUDGET_FORECAST_MESSAGES_VI;
@@ -247,6 +255,14 @@ const HR_BUDGET_FORECAST_MESSAGES_EN: Record<HrBudgetForecastMessageKey, string>
   'hr.team.headcountSlots.error.forbidden': 'You do not have permission to view headcount slots for this scope.',
   'hr.team.headcountSlots.error.rateLimited': 'Too many requests right now. Wait a few seconds and try again.',
   'hr.team.headcountSlots.error.generic': 'Could not load headcount slots. Please try again.',
+
+  'hr.ops.budget.global.modeBadge': 'Global Mode',
+  'hr.ops.budget.global.currencyBadge': 'Currency: {currency}',
+  'hr.ops.budget.global.zeroCostBadge': '0 AI cost',
+  'hr.ops.budget.global.lockedNotice': 'Payroll forecast totals ({currency}) stay locked behind device biometric or passcode confirmation and are never persisted to disk.',
+  'hr.ops.budget.global.unlockPrompt': 'Authenticate to view monthly payroll budget and forecast ({currency})',
+  'hr.ops.budget.global.unlockButton': 'Unlock payroll forecast ({currency})',
+  'hr.ops.budget.global.ly.parityNote': 'These checks run deterministically (0 AI cost) even when AI is turned off. People always review and approve budgets, hiring, and payroll.',
 };
 
 export const HR_BUDGET_FORECAST_MESSAGES = {

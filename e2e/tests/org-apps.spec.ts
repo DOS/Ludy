@@ -16,7 +16,7 @@ test('an owner switches Social off and on again from Settings', async ({ page })
 
   const social = page.getByTestId('org-app-social');
   const socialSwitch = social.getByRole('switch', { name: 'Bật hoặc tắt Hộp thư & Bài đăng' });
-  const financeSwitch = page.getByTestId('org-app-finance').getByRole('switch', { name: 'Bật hoặc tắt Tài chính' });
+  const financeSwitch = page.getByTestId('org-app-finance').getByRole('switch', { name: 'Bật hoặc tắt Finance' });
   await expect(social).toBeVisible();
   await expect(socialSwitch).toBeChecked();
   await expect(financeSwitch).toBeChecked();

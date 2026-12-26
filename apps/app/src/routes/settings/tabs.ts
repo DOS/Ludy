@@ -52,11 +52,16 @@ export const SETTINGS_CARD = {
   bookingEventTypes: 'booking-event-types',
   quoteSettings: 'quote-settings',
   salesProcess: 'sales-process',
+  crmCustomFields: 'crm-custom-fields',
+  crmLoyalty: 'crm-loyalty-tiers',
+  crmReferrals: 'crm-referrals',
   notifications: 'notification-settings',
   todayMail: 'daily-brief-mail',
   signSettings: 'sign-settings',
   orgApiKeys: 'org-api-keys',
   emailWebhooks: 'email-webhooks',
+  externalMcpConnectors: 'external-mcp-connectors',
+  accountingPartner: 'accounting-partner',
 } as const;
 
 export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
@@ -79,11 +84,16 @@ export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
   [SETTINGS_CARD.bookingEventTypes]: 'sales',
   [SETTINGS_CARD.quoteSettings]: 'sales',
   [SETTINGS_CARD.salesProcess]: 'sales',
+  [SETTINGS_CARD.crmCustomFields]: 'sales',
+  [SETTINGS_CARD.crmLoyalty]: 'sales',
+  [SETTINGS_CARD.crmReferrals]: 'sales',
   [SETTINGS_CARD.notifications]: 'security',
   [SETTINGS_CARD.todayMail]: 'security',
   [SETTINGS_CARD.signSettings]: 'connections',
   [SETTINGS_CARD.orgApiKeys]: 'connections',
   [SETTINGS_CARD.emailWebhooks]: 'connections',
+  [SETTINGS_CARD.externalMcpConnectors]: 'connections',
+  [SETTINGS_CARD.accountingPartner]: 'accounting',
 };
 
 // Where an old link to the single Settings page belongs now: the address `settings` with a card's #fragment (the booking cards, the quotes, the sales process, the members card, the integrations) or with

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression tests for Mobile MinutesVersionPublishModal hardening (#10837):
+// Regression tests for Mobile MinutesVersionPublishModal hardening (#10837, #11644):
 // strict fail-closed userId/tenant binding, fenced onKernelError on source load and publish,
 // invisible-character completeness, empty-segments guard, prototype-safe lookups,
 // deduplicated targetLanguages + effectiveLang fallback, synchronous publishActingRef tap locks,
 // and screen-reader accessibility announcements.
 
+import type { QueryClient } from '@tanstack/react-query';
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionState } from '../src/auth/session.ts';
@@ -95,6 +96,8 @@ const runtimeHarness = vi.hoisted(() => {
   };
 });
 
+const queryHarness = vi.hoisted(() => ({ qc: null as unknown as QueryClient }));
+
 const actionsMock = vi.hoisted(() => ({
   loadMeetingTranslationSource: vi.fn(),
   publishMeetingMinutesVersion: vi.fn(),
@@ -179,6 +182,11 @@ vi.mock('react', async (importOriginal) => {
   };
 });
 
+vi.mock('@tanstack/react-query', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@tanstack/react-query')>();
+  return { ...actual, useQueryClient: () => queryHarness.qc };
+});
+
 vi.mock('react-native', () => ({
   ActivityIndicator: stubComponents.ActivityIndicator,
   Modal: stubComponents.Modal,
@@ -253,9 +261,13 @@ vi.mock('../src/screens/meetings/actions.ts', () => ({
     actionsMock.publishMeetingMinutesVersion(...args),
 }));
 
-const { MinutesVersionPublishModal } = await import(
-  '../src/screens/meetings/MinutesVersionPublishModal.tsx'
-);
+const { QueryClient: RealQueryClient } = await import('@tanstack/react-query');
+const {
+  cleanPublishSegmentText,
+  isStrictlyBoundPublishSession,
+  MinutesVersionPublishModal,
+  publishRunIdFor,
+} = await import('../src/screens/meetings/MinutesVersionPublishModal.tsx');
 
 type ModalProps = Parameters<typeof MinutesVersionPublishModal>[0];
 
@@ -439,6 +451,7 @@ function createModalDriver() {
 
   return {
     render,
+    renderOnce,
     flushDirty,
     settle,
     unmount,
@@ -461,6 +474,7 @@ function resetHarness() {
   hookDriver.pendingEffects = [];
   hookDriver.dirty = false;
 
+  queryHarness.qc = new RealQueryClient();
   runtimeHarness.epoch = 1;
   runtimeHarness.sessionState = {
     status: 'active',
@@ -1131,5 +1145,313 @@ describe('MinutesVersionPublishModal hardening (#10837)', () => {
         findElementsByType(v, stubComponents.Banner).some((el) => el.props['tone'] === 'danger'),
     );
     expect(submitErrorWrappers).toHaveLength(1);
+  });
+
+  it('isStrictlyBoundPublishSession accepts only the active online session of the same user, server and org', () => {
+    const active: SessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_A };
+    const bound = { userId: USER_1, serverUrl: SERVER, orgSlug: ORG_A };
+    expect(isStrictlyBoundPublishSession(active, USER_1, bound)).toBe(true);
+
+    expect(isStrictlyBoundPublishSession(active, null, bound)).toBe(false);
+    expect(isStrictlyBoundPublishSession(active, USER_2, bound)).toBe(false);
+    expect(isStrictlyBoundPublishSession(active, null, { ...bound, userId: null })).toBe(false);
+    expect(isStrictlyBoundPublishSession(active, '', { ...bound, userId: '' })).toBe(false);
+    expect(isStrictlyBoundPublishSession(active, '  ', { ...bound, userId: '  ' })).toBe(false);
+    expect(isStrictlyBoundPublishSession({ ...active, readOnly: true }, USER_1, bound)).toBe(false);
+    expect(
+      isStrictlyBoundPublishSession({ status: 'signed-out', notice: null }, USER_1, bound),
+    ).toBe(false);
+    expect(
+      isStrictlyBoundPublishSession({ status: 'locked', serverUrl: SERVER }, USER_1, bound),
+    ).toBe(false);
+    expect(isStrictlyBoundPublishSession(active, USER_1, { ...bound, orgSlug: 'org-beta' })).toBe(
+      false,
+    );
+    expect(
+      isStrictlyBoundPublishSession(active, USER_1, {
+        ...bound,
+        serverUrl: 'https://other.example.test',
+      }),
+    ).toBe(false);
+  });
+
+  it('hides loaded text in the very render where the session, the meeting or the cache epoch no longer matches', async () => {
+    const cases: Array<{ name: string; mutate: () => Partial<ModalProps>; closes: number }> = [
+      {
+        name: 'user switch',
+        mutate: () => {
+          runtimeHarness.boundUserId = USER_2;
+          return {};
+        },
+        closes: 1,
+      },
+      {
+        name: 'org switch',
+        mutate: () => {
+          runtimeHarness.sessionState = {
+            status: 'active',
+            serverUrl: SERVER,
+            orgSlug: 'org-beta',
+          };
+          return {};
+        },
+        closes: 1,
+      },
+      {
+        name: 'silent epoch bump',
+        mutate: () => {
+          runtimeHarness.epoch += 1;
+          return {};
+        },
+        closes: 1,
+      },
+      { name: 'meeting switch', mutate: () => ({ meetingId: MEETING_2 }), closes: 0 },
+    ];
+
+    for (const tc of cases) {
+      activeDriver?.unmount();
+      resetHarness();
+      actionsMock.loadMeetingTranslationSource
+        .mockResolvedValueOnce({ ok: true, value: makeSource('en', HASH_V1) })
+        .mockReturnValue(new Promise(() => undefined));
+      const onClose = vi.fn();
+      const driver = createModalDriver();
+      activeDriver = driver;
+      driver.render(makeProps({ onClose }));
+      const loaded = await driver.settle();
+      expect(findElementsByType(loaded, stubComponents.TextInput), tc.name).toHaveLength(2);
+
+      // One render, before the effects of that commit have scrubbed the state
+      const flash = driver.renderOnce(makeProps({ onClose, ...tc.mutate() }));
+      expect(findElementsByType(flash, stubComponents.TextInput), tc.name).toHaveLength(0);
+
+      driver.flushDirty();
+      await driver.settle();
+      expect(onClose, tc.name).toHaveBeenCalledTimes(tc.closes);
+    }
+  });
+
+  it('closes and scrubs on an epoch bump seen by session.subscribe, and ignores one seen while hidden', async () => {
+    actionsMock.loadMeetingTranslationSource.mockResolvedValue({
+      ok: true,
+      value: makeSource('en', HASH_V1),
+    });
+    const onClose = vi.fn();
+    const driver = activeDriver!;
+
+    // Hidden: the bump is observed, nothing closes, and the next opening works
+    driver.render(makeProps({ visible: false, onClose }));
+    runtimeHarness.epoch += 1;
+    runtimeHarness.emitSessionChange();
+    driver.flushDirty();
+    expect(onClose).not.toHaveBeenCalled();
+
+    driver.render(makeProps({ onClose }));
+    let tree = await driver.settle();
+    expect(findElementsByType(tree, stubComponents.TextInput)).toHaveLength(2);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Open: the same user stays bound, only the epoch moved
+    runtimeHarness.epoch += 1;
+    runtimeHarness.emitSessionChange();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    tree = driver.flushDirty();
+    expect(findElementsByType(tree, stubComponents.TextInput)).toHaveLength(0);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // The parent hides it; reopening loads again under the new epoch
+    driver.render(makeProps({ visible: false, onClose }));
+    driver.render(makeProps({ onClose }));
+    tree = await driver.settle();
+    expect(findElementsByType(tree, stubComponents.TextInput)).toHaveLength(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('purges cached queries before the revoked and not-found callbacks, on load and on publish', async () => {
+    const versionsKey = ['meetings', 'minutes-versions', SERVER, ORG_A, MEETING_1];
+    const listKey = ['meetings', 'some-org-wide-list', SERVER, ORG_A];
+    const otherOrgKey = ['meetings', 'minutes-versions', SERVER, 'org-beta', MEETING_1];
+
+    for (const stage of ['load', 'publish'] as const) {
+      for (const reason of ['auth', 'module-disabled', 'not-found'] as const) {
+        const name = `${stage} ${reason}`;
+        activeDriver?.unmount();
+        resetHarness();
+        const qc = queryHarness.qc;
+        qc.setQueryData(versionsKey, { versions: [] });
+        qc.setQueryData(listKey, { items: [] });
+        qc.setQueryData(otherOrgKey, { versions: [] });
+        const removeQueries = vi.spyOn(qc, 'removeQueries');
+
+        if (stage === 'load') {
+          actionsMock.loadMeetingTranslationSource.mockResolvedValueOnce({ ok: false, reason });
+        } else {
+          actionsMock.loadMeetingTranslationSource.mockResolvedValueOnce({
+            ok: true,
+            value: makeSource('en', HASH_V1),
+          });
+          actionsMock.publishMeetingMinutesVersion.mockResolvedValueOnce({ ok: false, reason });
+        }
+
+        const purgedAtCallback: boolean[] = [];
+        const recordPurge = () => {
+          purgedAtCallback.push(removeQueries.mock.calls.length > 0);
+        };
+        const onScopeRevoked = vi.fn(recordPurge);
+        const onMeetingNotFound = vi.fn(recordPurge);
+        const onClose = vi.fn();
+        const driver = createModalDriver();
+        activeDriver = driver;
+        driver.render(
+          makeProps({
+            freshTranslations: [makeFreshTranslation('en')],
+            onScopeRevoked,
+            onMeetingNotFound,
+            onClose,
+          }),
+        );
+        const tree = await driver.settle();
+        if (stage === 'publish') {
+          const submit = findButtonByLabel(
+            tree,
+            stubComponents.PrimaryButton,
+            t('meetings.detail.minutesVersion.modal.submit'),
+          )!;
+          (submit.props['onPress'] as () => void)();
+          await driver.settle();
+        }
+
+        const revoked = reason !== 'not-found';
+        expect(onScopeRevoked, name).toHaveBeenCalledTimes(revoked ? 1 : 0);
+        expect(onMeetingNotFound, name).toHaveBeenCalledTimes(revoked ? 0 : 1);
+        expect(purgedAtCallback, name).toEqual([true]);
+        expect(onClose, name).toHaveBeenCalledTimes(1);
+        expect(qc.getQueryData(versionsKey), name).toBeUndefined();
+        if (revoked) expect(qc.getQueryData(listKey), name).toBeUndefined();
+        expect(qc.getQueryData(otherOrgKey), name).toBeDefined();
+      }
+    }
+  });
+
+  it('runs one fetch for rapid Reload taps and frees the lock once the load settles', async () => {
+    const reload = createDeferred<{ ok: false; reason: 'offline' }>();
+    actionsMock.loadMeetingTranslationSource
+      .mockResolvedValueOnce({ ok: false, reason: 'offline' })
+      .mockReturnValueOnce(reload.promise)
+      .mockResolvedValueOnce({ ok: true, value: makeSource('en', HASH_V1) });
+    const reloadLabel = t('meetings.detail.minutesVersion.modal.reloadSource');
+
+    const driver = activeDriver!;
+    driver.render(makeProps());
+    let tree = await driver.settle();
+    const press = findButtonByLabel(tree, stubComponents.SecondaryButton, reloadLabel)!.props[
+      'onPress'
+    ] as () => void;
+
+    // Taps through the same stale handler: before the re-render, and while the load is in flight
+    press();
+    press();
+    driver.flushDirty();
+    press();
+    driver.flushDirty();
+    expect(actionsMock.loadMeetingTranslationSource).toHaveBeenCalledTimes(2);
+
+    reload.resolve({ ok: false, reason: 'offline' });
+    tree = await driver.settle();
+    const again = findButtonByLabel(tree, stubComponents.SecondaryButton, reloadLabel)!;
+    (again.props['onPress'] as () => void)();
+    tree = await driver.settle();
+    expect(actionsMock.loadMeetingTranslationSource).toHaveBeenCalledTimes(3);
+    expect(findElementsByType(tree, stubComponents.TextInput)).toHaveLength(2);
+  });
+
+  it('never renders a stale error banner once the view is read-only or revoked', async () => {
+    for (const overrides of [{ isReadOnly: true }, { accessRevoked: true }]) {
+      activeDriver?.unmount();
+      resetHarness();
+      actionsMock.loadMeetingTranslationSource.mockResolvedValueOnce({
+        ok: false,
+        reason: 'offline',
+      });
+      const driver = createModalDriver();
+      activeDriver = driver;
+      driver.render(makeProps());
+      const failed = await driver.settle();
+      const dangerBanners = (node: ReactNode) =>
+        findElementsByType(node, stubComponents.Banner).filter((b) => b.props['tone'] === 'danger');
+      expect(dangerBanners(failed)).toHaveLength(1);
+
+      const flash = driver.renderOnce(makeProps(overrides));
+      expect(dangerBanners(flash)).toHaveLength(0);
+      expect(dangerBanners(driver.flushDirty())).toHaveLength(0);
+    }
+  });
+
+  it('normalizes blank, non-string and inherited run ids to null', () => {
+    expect(publishRunIdFor({ en: RUN_EN }, 'en')).toBe(RUN_EN);
+    expect(publishRunIdFor({ en: ` ${RUN_EN} ` }, 'en')).toBe(RUN_EN);
+    expect(publishRunIdFor({ en: '   ' }, 'en')).toBeNull();
+    expect(publishRunIdFor({ en: 42 }, 'en')).toBeNull();
+    expect(publishRunIdFor({ ja: RUN_EN }, 'en')).toBeNull();
+    expect(publishRunIdFor(Object.create({ en: RUN_EN }) as Record<string, unknown>, 'en')).toBeNull();
+  });
+
+  it('scrubs displayed segment text, keeps its line breaks, and labels copy buttons and AI hints for screen readers', async () => {
+    expect(cleanPublishSegmentText('A\u202EB\r\nC\uD800\u200BD\n\nE\u{E0041}')).toBe('AB\nCD\n\nE');
+    expect(cleanPublishSegmentText(null)).toBe('');
+
+    actionsMock.loadMeetingTranslationSource.mockResolvedValueOnce({
+      ok: true,
+      value: makeSource('en', HASH_V1, [
+        { key: 'summary', text: 'Dòng một\u202E\n\t- Dòng hai\u200B \u2764\uFE0F' },
+        { key: `item:${ITEM_1}`, text: 'Gửi báo giá.' },
+      ]),
+    });
+    const fresh = makeFreshTranslation('en');
+    const driver = activeDriver!;
+    driver.render(
+      makeProps({
+        freshTranslations: [
+          {
+            ...fresh,
+            segments: [
+              { ...fresh.segments[0]!, state: 'warn' },
+              { ...fresh.segments[1]!, state: 'refused' },
+            ],
+          },
+        ],
+      }),
+    );
+    const tree = await driver.settle();
+
+    const originalLabel = t('meetings.detail.minutesVersion.modal.originalLabel');
+    const texts = findElementsByType(tree, stubComponents.Text).map((el) => el.props['children']);
+    expect(texts).toContain(`${originalLabel} Dòng một\n\t- Dòng hai \u2764\uFE0F`);
+
+    const copyLabel = t('meetings.detail.minutesVersion.modal.copyOriginal');
+    const copyButtons = findElementsByType(tree, stubComponents.SecondaryButton).filter(
+      (b) => b.props['label'] === copyLabel,
+    );
+    expect(copyButtons.map((b) => b.props['accessibilityLabel'])).toEqual([
+      `${copyLabel}: ${t('meetings.detail.minutesVersion.modal.segmentSummary')}`,
+      `${copyLabel}: ${t('meetings.detail.minutesVersion.modal.segmentItem', { index: '1' })}`,
+    ]);
+
+    // Copying drops the hidden characters publishing would refuse, and nothing else
+    expect(cleanPublishSegmentText('- A\u202E\n\t- B  b\u2028\u2764\uFE0F\uD800')).toBe(
+      '- A\n\t- B  b\n\u2764\uFE0F',
+    );
+    (copyButtons[0]!.props['onPress'] as () => void)();
+    const copied = findElementsByType(driver.flushDirty(), stubComponents.TextInput);
+    expect(copied[0]?.props['value']).toBe('Dòng một\n\t- Dòng hai \u2764\uFE0F');
+
+    const hints = findElementsByType(tree, stubComponents.Banner).filter(
+      (b) => b.props['tone'] === 'warn',
+    );
+    expect(hints).toHaveLength(2);
+    for (const hint of hints) {
+      expect(hint.props['accessibilityRole']).toBe('alert');
+      expect(hint.props['accessibilityLiveRegion']).toBe('polite');
+    }
   });
 });

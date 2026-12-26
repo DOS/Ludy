@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import { HOUSEHOLD_DUE_KINDS, parseTrackerAlertTerms, TAX_OBLIGATIONS, WEEKLY_TRACKED_MAX, type HouseholdDueKind, type TaxObligation } from '@ludy/kernel-contract';
+import { COWORKER_ROSTER, HOUSEHOLD_DUE_KINDS, parseTrackerAlertTerms, TAX_OBLIGATIONS, WEEKLY_TRACKED_MAX, type CoworkerKey, type HouseholdDueKind, type TaxObligation } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
@@ -89,6 +89,8 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.file_unreadable', { filename: n.detail.filename ?? '' });
       case 'kernel.conversation_new':
         return t('text.conversation_new');
+      case 'kernel.conversation_note_mention':
+        return t('text.conversation_note_mention');
       case 'kernel.task_assigned':
         return t('text.task_assigned', { title: taskTitleText({ title: n.detail.title ?? '', tainted: n.tainted }) });
       case 'kernel.task_rerouted':
@@ -198,6 +200,8 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.projects_portal_reminder_pending', { count: Math.max(1, Number(n.detail.pendingCount) || 1) });
       case 'meetings.series_open_items':
         return t('text.series_open_items', { count: Number(n.detail.count ?? 0) });
+      case 'meetings.followup_stop':
+        return t(n.detail.outcome === 'unverified' ? 'text.followup_stop_unverified' : 'text.followup_stop_applied');
       case 'meetings.summary_ready':
         return t('text.summary_ready');
       case 'meetings.morning':
@@ -226,8 +230,11 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.telegram_chat_displaced');
       case 'kernel.ai_budget':
         return n.detail.level === 'stop' ? t('text.ai_budget_stop') : t('text.ai_budget_warn', { percent: n.detail.percent ?? '' });
-      case 'kernel.coworker_provision_stuck':
-        return t(n.detail.action === 'remove' ? 'text.coworker_provision_stuck_remove' : 'text.coworker_provision_stuck_provision');
+      case 'kernel.coworker_provision_stuck': {
+        const key = n.detail.coworkerKey;
+        const name = key && Object.hasOwn(COWORKER_ROSTER, key) ? COWORKER_ROSTER[key as CoworkerKey] : COWORKER_ROSTER.gm;
+        return t(n.detail.action === 'remove' ? 'text.coworker_provision_stuck_remove' : 'text.coworker_provision_stuck_provision', { name });
+      }
       case 'kernel.mcp_engage_reads':
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
       case 'email.guard_paused':
@@ -308,12 +315,17 @@ export function useNotificationTitle() {
         return titles('kernel_ai_budget');
       case 'kernel.conversation_new':
         return titles('kernel_conversation_new');
+      case 'kernel.conversation_note_mention':
+        return titles('kernel_conversation_note_mention');
       case 'kernel.channel_expired':
         return titles('kernel_channel_expired');
       case 'kernel.telegram_chat_displaced':
         return titles('kernel_telegram_chat_displaced');
-      case 'kernel.coworker_provision_stuck':
-        return titles('kernel_coworker_provision_stuck');
+      case 'kernel.coworker_provision_stuck': {
+        const key = n.detail.coworkerKey;
+        const name = key && Object.hasOwn(COWORKER_ROSTER, key) ? COWORKER_ROSTER[key as CoworkerKey] : COWORKER_ROSTER.gm;
+        return titles('kernel_coworker_provision_stuck', { name });
+      }
       case 'kernel.mcp_engage_reads':
         return titles('kernel_mcp_engage_reads');
       case 'email.guard_paused':
@@ -356,6 +368,8 @@ export function useNotificationTitle() {
         return titles('projects_portal_reminder_pending');
       case 'meetings.series_open_items':
         return titles('meetings_series_open_items');
+      case 'meetings.followup_stop':
+        return titles('meetings_followup_stop');
       case 'meetings.summary_ready':
         return titles('meetings_summary_ready');
       case 'meetings.morning':

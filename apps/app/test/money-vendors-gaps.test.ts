@@ -7,7 +7,9 @@ const read = (path: string): string => readFileSync(new URL(`../src/${path}`, im
 
 describe('vendors and supplier payment screens (DESIGN.md 4.1, 4.2, 5.5, 7)', () => {
   it('names the vendor search field for a screen reader', () => {
-    expect(read('routes/vendors.tsx')).toMatch(/<Input type="search" placeholder=\{t\('search'\)\} aria-label=\{t\('search'\)\} value=/);
+    const src = read('routes/vendors.tsx');
+    expect(src).toContain("const searchLabel = isGlobalOrg ? t('global.search') : t('search');");
+    expect(src).toMatch(/<Input type="search" placeholder=\{searchLabel\} aria-label=\{searchLabel\} value=/);
   });
 
   it('shows the re-export button busy with loading, not just disabled', () => {

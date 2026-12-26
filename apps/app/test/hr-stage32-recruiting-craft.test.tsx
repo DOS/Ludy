@@ -49,6 +49,35 @@ const testState = vi.hoisted(() => ({
   preboardingRevokeImpl: null as null | ((input: { inviteId: string }) => Promise<HrPreboardingInviteActionResult>),
 }));
 
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Sheet: ({ open = false, children }: { open?: boolean; children?: ReactNode }) =>
+      h('div', { 'data-slot': 'sheet', 'data-open': open ? 'true' : 'false' }, open ? children : null),
+    SheetContent: ({
+      children,
+      closeLabel,
+      side = 'right',
+      showCloseButton: _showCloseButton,
+      finalFocus: _finalFocus,
+      ...rest
+    }: {
+      children?: ReactNode;
+      closeLabel?: string;
+      side?: string;
+      showCloseButton?: boolean;
+      finalFocus?: unknown;
+      [k: string]: unknown;
+    }) => h('section', { role: 'dialog', 'data-slot': 'sheet-content', 'data-side': side, 'data-close-label': closeLabel, ...rest }, children),
+    SheetHeader: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('header', { 'data-slot': 'sheet-header', ...rest }, children),
+    SheetTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('h2', { 'data-slot': 'sheet-title', ...rest }, children),
+    SheetDescription: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('p', { 'data-slot': 'sheet-description', ...rest }, children),
+    SheetBody: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', { 'data-slot': 'sheet-body', ...rest }, children),
+    SheetFooter: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('footer', { 'data-slot': 'sheet-footer', ...rest }, children),
+    SheetClose: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('button', { type: 'button', 'data-slot': 'sheet-close', ...rest }, children),
+  };
+});
+
 vi.mock('../src/lib/auth.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/lib/auth.ts')>()),
   getConfig: () => ({ modules: ['hr', 'finance', 'sign', 'meetings'], aiEnabled: false }),
@@ -67,6 +96,11 @@ vi.mock('@tanstack/react-router', () => ({
     </a>
   ),
   useParams: () => ({ slug: 'demo-org' }),
+  useLocation: () => ({
+    searchStr: typeof window !== 'undefined' ? (window.location?.search ?? '') : '',
+    href: typeof window !== 'undefined' ? (window.location?.search ?? '') : '',
+    state: {},
+  }),
   useNavigate: () => vi.fn(),
   useSearch: () => ({}),
   useRouter: () => ({ history: { push: vi.fn() } }),
@@ -165,6 +199,53 @@ vi.mock('../src/lib/api.ts', async () => {
               }
               if (joined === 'hr.recruiting.followUpQueue') {
                 return { queryKey, queryFn: async () => makeFollowUpQueue() };
+              }
+              if (joined === 'hr.recruiting.pipeline.aiStatus') {
+                return {
+                  queryKey,
+                  queryFn: async () => ({
+                    orgContext: {
+                      localizationPack: 'vn',
+                      isGlobalPack: false,
+                      orgTimezone: 'Asia/Ho_Chi_Minh',
+                      baseCurrency: 'VND',
+                      localToday: '2026-07-01',
+                    },
+                    aiStopped: true,
+                    aiBudgetSpent: false,
+                    llmCost: 0,
+                    checks: [],
+                  }),
+                };
+              }
+              if (joined === 'hr.recruiting.pipeline.board') {
+                return {
+                  queryKey,
+                  queryFn: async () => ({
+                    orgContext: {
+                      localizationPack: 'vn',
+                      isGlobalPack: false,
+                      orgTimezone: 'Asia/Ho_Chi_Minh',
+                      baseCurrency: 'VND',
+                      localToday: '2026-07-01',
+                    },
+                    focus: 'all',
+                    summary: {
+                      totalActive: 0,
+                      bottleneckCount: 0,
+                      offerReadyCount: 0,
+                      missingOnboardingCount: 0,
+                      truncated: false,
+                    },
+                    columns: [],
+                  }),
+                };
+              }
+              if (joined === 'hr.recruiting.candidates.detail360') {
+                return {
+                  queryKey,
+                  queryFn: async () => null,
+                };
               }
               if (joined === 'hr.recruiting.interviewers.list') {
                 return { queryKey, queryFn: async () => INTERVIEWERS };
@@ -854,7 +935,9 @@ describe('Stage 32 S32-1 /hr/recruiting UI/UX craft and optimistic updates (#945
     expect(pageHtml).toContain('max-sm:[&amp;_tr]:block');
     expect(pageHtml).toContain(`data-label="${viMessages.hrRecruiting.fields.openingTitle}"`);
     expect(pageHtml).toContain(`data-label="${viMessages.hrRecruiting.fields.candidateName}"`);
-    expect(pageHtml).toContain(`data-label="${viMessages.hrRecruiting.fields.expectedWage}"`);
+    expect(pageHtml).toContain(
+      `data-label="${viMessages.hrRecruiting.fields.expectedWage.replace('{currency}', 'VND')}"`,
+    );
 
     const followUpHtml = renderSsr(
       <HrRecruitingFollowUpPanel queueOverride={makeFollowUpQueue()} entities={ENTITIES} />,

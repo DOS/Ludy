@@ -40,7 +40,7 @@ export const contractorVietQrGet = defineQuery({
 
     const payout = await ctx.trx
       .selectFrom('ludy_hr.contractor_payout')
-      .select(['id', 'legal_entity_id', 'contractor_id', 'payout_month', 'net_amount', 'status'])
+      .select(['id', 'legal_entity_id', 'contractor_id', 'payout_month', 'net_amount', 'status', 'currency', 'localization_pack'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.payoutId)
       .executeTakeFirst();
@@ -49,6 +49,14 @@ export const contractorVietQrGet = defineQuery({
     }
 
     await assertLegalEntityAllowed(ctx, payout.legal_entity_id);
+
+    if (payout.localization_pack !== 'vn' || payout.currency !== 'VND') {
+      throw new DomainError(
+        'HR_VIETQR_VN_ONLY',
+        422,
+        'VietQR contractor payout codes are only available for Vietnam VND payouts',
+      );
+    }
 
     if (payout.status !== 'approved' && payout.status !== 'paid') {
       throw new DomainError(

@@ -86,6 +86,14 @@ export async function explainHrPayrollGlReconcileWithLy(
     ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}),
   });
 
+  if (source.regime !== 'tt133' && source.regime !== 'tt99') {
+    throw new DomainError(
+      'HR_GLOBAL_PAYROLL_NOT_ENABLED',
+      422,
+      'Giải trình đối chiếu sổ cái lương hiện chỉ hỗ trợ chế độ kế toán Việt Nam (TT133/TT99)',
+    );
+  }
+
   // Strip legalEntityId, legalEntityName, runIds, and proposal UUIDs before passing anything to @ludy/agent.
   const promptInput: HrPayrollGlReconcileExplainPromptInput = {
     language: lang,

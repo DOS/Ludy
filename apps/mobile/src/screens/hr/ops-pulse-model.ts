@@ -7,10 +7,12 @@ import type { MessageKey, Translate } from '../../i18n.ts';
 import { formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus } from '../approvals/model.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { formatHrMoneyOrZero, normalizeHrCurrency, resolveHrCurrency } from './currency.ts';
 import {
   classifyHrActionError,
   formatDecimalString,
   hrFailureMessageKey,
+  vietnamTodayDate,
   type HrActionFailureReason,
 } from './model.ts';
 
@@ -68,6 +70,54 @@ export function canOpenHrOpsSubTab(role: OrgRole): boolean {
 
 export function hrOpsActionFeedScopeKey(serverUrl: string, orgSlug: string) {
   return ['hr', 'ops-action-feed', serverUrl, orgSlug] as const;
+}
+
+export function hrOpsTodayWatchesScopeKey(serverUrl: string, orgSlug: string) {
+  return ['hr', 'ops-today-watches', serverUrl, orgSlug] as const;
+}
+
+export function hrOpsTodayWatchesQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+) {
+  return ['hr', 'ops-today-watches', serverUrl, orgSlug, userId ?? ''] as const;
+}
+
+export function hrOpsTodayLeaveWatchesScopeKey(serverUrl: string, orgSlug: string) {
+  return ['hr', 'ops-today-leave-watches', serverUrl, orgSlug] as const;
+}
+
+export function hrOpsTodayLeaveWatchesQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+) {
+  return ['hr', 'ops-today-leave-watches', serverUrl, orgSlug, userId ?? ''] as const;
+}
+
+export function hrOpsTodayAttendanceWatchesScopeKey(serverUrl: string, orgSlug: string) {
+  return ['hr', 'ops-today-attendance-watches', serverUrl, orgSlug] as const;
+}
+
+export function hrOpsTodayAttendanceWatchesQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+) {
+  return ['hr', 'ops-today-attendance-watches', serverUrl, orgSlug, userId ?? ''] as const;
+}
+
+export function hrOpsTodayRecruitingWatchesScopeKey(serverUrl: string, orgSlug: string) {
+  return ['hr', 'ops-today-recruiting-watches', serverUrl, orgSlug] as const;
+}
+
+export function hrOpsTodayRecruitingWatchesQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+) {
+  return ['hr', 'ops-today-recruiting-watches', serverUrl, orgSlug, userId ?? ''] as const;
 }
 
 export function hrOpsActionFeedQueryKey(
@@ -236,10 +286,10 @@ export function countForActionFeedBucket(
   return counts[filter];
 }
 
-export function filterActionFeedItems(
-  items: readonly HrActionFeedItem[],
+export function filterActionFeedItems<T extends { bucket: HrActionFeedBucket }>(
+  items: readonly T[],
   filter: HrActionFeedFilterBucket,
-): HrActionFeedItem[] {
+): T[] {
   return items.filter((item) => matchesActionFeedBucket(item.bucket, filter));
 }
 
@@ -292,7 +342,293 @@ export function actionFeedBucketBadgeMessageKey(bucket: HrActionFeedBucket): Mes
   }
 }
 
-export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
+export const HR_GUIDED_PAYROLL_WATCH_IDS = [
+  'hr-guided-payroll-ready-to-review',
+  'hr-guided-payroll-payslips-unpublished',
+] as const;
+export type HrGuidedPayrollWatchId = (typeof HR_GUIDED_PAYROLL_WATCH_IDS)[number];
+
+export const HR_JOB_PAY_CHANGE_WATCH_IDS = [
+  'hr-job-pay-change-pending-approval',
+  'hr-job-pay-change-scheduled-due',
+] as const;
+export type HrJobPayChangeWatchId = (typeof HR_JOB_PAY_CHANGE_WATCH_IDS)[number];
+
+export const HR_LEAVE_CALENDAR_WATCH_IDS = [
+  'hr-leave-overlap-risk',
+  'hr-leave-pending-overdue',
+] as const;
+export type HrLeaveCalendarWatchId = (typeof HR_LEAVE_CALENDAR_WATCH_IDS)[number];
+
+export const HR_ATTENDANCE_WORKBENCH_WATCH_IDS = [
+  'hr-attendance-exceptions-pending',
+  'hr-attendance-pre-payroll-unfrozen',
+] as const;
+export type HrAttendanceWorkbenchWatchId = (typeof HR_ATTENDANCE_WORKBENCH_WATCH_IDS)[number];
+
+export const HR_RECRUITING_PIPELINE_WATCH_IDS = [
+  'hr-recruiting-sla-bottleneck',
+  'hr-recruiting-offer-ready-to-hire',
+] as const;
+export type HrRecruitingPipelineWatchId = (typeof HR_RECRUITING_PIPELINE_WATCH_IDS)[number];
+export type HrRecruitingWatchFocus = 'bottleneck' | 'offer_ready';
+
+export type HrActionFeedDisplayItemId =
+  | HrActionFeedItemId
+  | HrGuidedPayrollWatchId
+  | HrJobPayChangeWatchId
+  | HrLeaveCalendarWatchId
+  | HrAttendanceWorkbenchWatchId
+  | HrRecruitingPipelineWatchId;
+
+export type HrActionFeedDisplayItem = Omit<HrActionFeedItem, 'id' | 'category'> & {
+  id: HrActionFeedDisplayItemId;
+  category?: HrActionFeedItem['category'];
+};
+
+export type HrTodayWatchSourceItem = {
+  id: string;
+  app?: string;
+  count?: number;
+  severity?: 'info' | 'warn' | 'block';
+  dueAt?: string;
+  href?: string;
+};
+
+/**
+ * Projects Stage 43 Job & Pay Change watches emitted by `hr.today` (`today.list`) into
+ * Action Feed display rows so Ops Pulse exposes 1-tap shortcuts into the mobile Job & Pay
+ * Change queue without altering `HR_OPS_PILLS` or backend `hr.today.actionFeed` contracts.
+ */
+export function projectJobPayChangeTodayWatches(
+  todayItems: readonly HrTodayWatchSourceItem[] | null | undefined,
+  todayIso: string = vietnamTodayDate(),
+): HrActionFeedDisplayItem[] {
+  if (!todayItems || todayItems.length === 0) return [];
+  const watches: HrActionFeedDisplayItem[] = [];
+  for (const raw of todayItems) {
+    if (
+      raw.id !== 'hr-job-pay-change-pending-approval' &&
+      raw.id !== 'hr-job-pay-change-scheduled-due'
+    ) {
+      continue;
+    }
+    const count =
+      typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count > 0
+        ? Math.trunc(raw.count)
+        : 0;
+    if (count <= 0) continue;
+    const dueDate =
+      typeof raw.dueAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.dueAt)
+        ? raw.dueAt.slice(0, 10)
+        : null;
+    const severity: HrActionFeedSeverity =
+      raw.severity === 'block' ? 'critical' : raw.severity === 'info' ? 'info' : 'warn';
+    const bucket: HrActionFeedBucket =
+      raw.id === 'hr-job-pay-change-scheduled-due'
+        ? dueDate && dueDate < todayIso
+          ? 'overdue'
+          : 'within_7d'
+        : 'attention';
+    watches.push({
+      id: raw.id,
+      bucket,
+      severity,
+      count,
+      dueDate,
+      daysRemaining: null,
+      href:
+        raw.href ??
+        (raw.id === 'hr-job-pay-change-pending-approval'
+          ? '/hr/employees?tab=approvals&section=job_pay_changes'
+          : '/hr/employees?tab=directory&filter=scheduled_changes'),
+    });
+  }
+  return watches;
+}
+
+/**
+ * Projects Stage 44 Team Leave Calendar watches emitted by `hr.today` (`today.list`) into
+ * Action Feed display rows without altering `HR_OPS_PILLS` or Stage 43 Job & Pay Change watches.
+ */
+export function projectLeaveCalendarTodayWatches(
+  todayItems: readonly HrTodayWatchSourceItem[] | null | undefined,
+  todayIso: string = vietnamTodayDate(),
+): HrActionFeedDisplayItem[] {
+  if (!todayItems || todayItems.length === 0) return [];
+  const watches: HrActionFeedDisplayItem[] = [];
+  for (const raw of todayItems) {
+    if (raw.id !== 'hr-leave-overlap-risk' && raw.id !== 'hr-leave-pending-overdue') {
+      continue;
+    }
+    const count =
+      typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count > 0
+        ? Math.trunc(raw.count)
+        : 0;
+    if (count <= 0) continue;
+    const dueDate =
+      typeof raw.dueAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.dueAt)
+        ? raw.dueAt.slice(0, 10)
+        : null;
+    const severity: HrActionFeedSeverity =
+      raw.severity === 'block' ? 'critical' : raw.severity === 'info' ? 'info' : 'warn';
+    const bucket: HrActionFeedBucket =
+      raw.id === 'hr-leave-pending-overdue'
+        ? 'overdue'
+        : dueDate && dueDate <= todayIso
+          ? 'overdue'
+          : 'within_7d';
+    watches.push({
+      id: raw.id,
+      bucket,
+      severity,
+      count,
+      dueDate,
+      daysRemaining: null,
+      href:
+        raw.href ??
+        (raw.id === 'hr-leave-overlap-risk'
+          ? '/hr/attendance?tab=approvals&view=leave-calendar'
+          : '/hr/attendance?tab=approvals&view=leave-calendar&filter=overdue'),
+    });
+  }
+  return watches;
+}
+
+/**
+ * Projects Stage 45 Time & OT Exception Workbench watches emitted by `hr.today` (`today.list`)
+ * into Action Feed display rows (preserving month-rollover `&month=YYYY-MM` hrefs) without
+ * altering `HR_OPS_PILLS` or Stage 43/44 watches.
+ */
+export function projectAttendanceWorkbenchTodayWatches(
+  todayItems: readonly HrTodayWatchSourceItem[] | null | undefined,
+): HrActionFeedDisplayItem[] {
+  if (!todayItems || todayItems.length === 0) return [];
+  const watches: HrActionFeedDisplayItem[] = [];
+  for (const raw of todayItems) {
+    if (
+      raw.id !== 'hr-attendance-exceptions-pending' &&
+      raw.id !== 'hr-attendance-pre-payroll-unfrozen'
+    ) {
+      continue;
+    }
+    const count =
+      typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count > 0
+        ? Math.trunc(raw.count)
+        : 0;
+    if (count <= 0) continue;
+    const dueDate =
+      typeof raw.dueAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.dueAt)
+        ? raw.dueAt.slice(0, 10)
+        : null;
+    const severity: HrActionFeedSeverity =
+      raw.severity === 'block' ? 'critical' : raw.severity === 'info' ? 'info' : 'warn';
+    const bucket: HrActionFeedBucket =
+      raw.id === 'hr-attendance-pre-payroll-unfrozen'
+        ? severity === 'critical'
+          ? 'overdue'
+          : 'within_7d'
+        : 'attention';
+    watches.push({
+      id: raw.id,
+      bucket,
+      severity,
+      count,
+      dueDate,
+      daysRemaining: null,
+      href:
+        raw.href ??
+        (raw.id === 'hr-attendance-exceptions-pending'
+          ? '/hr/attendance?view=exceptions'
+          : '/hr/attendance?view=exceptions&focus=freeze'),
+    });
+  }
+  return watches;
+}
+
+/**
+ * Projects the two Stage 46 recruiting watches emitted by `hr.today` (`today.list`) into Action Feed
+ * display rows. They hold counts only, never a candidate name, and leave `HR_OPS_PILLS` unchanged.
+ */
+export function projectRecruitingPipelineTodayWatches(
+  todayItems: readonly HrTodayWatchSourceItem[] | null | undefined,
+): HrActionFeedDisplayItem[] {
+  if (!todayItems || todayItems.length === 0) return [];
+  const watches: HrActionFeedDisplayItem[] = [];
+  for (const raw of todayItems) {
+    if (
+      raw.id !== 'hr-recruiting-sla-bottleneck' &&
+      raw.id !== 'hr-recruiting-offer-ready-to-hire'
+    ) {
+      continue;
+    }
+    const count =
+      typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count > 0
+        ? Math.trunc(raw.count)
+        : 0;
+    if (count <= 0) continue;
+    const severity: HrActionFeedSeverity =
+      raw.severity === 'block' ? 'critical' : raw.severity === 'info' ? 'info' : 'warn';
+    const bucket: HrActionFeedBucket =
+      raw.id === 'hr-recruiting-sla-bottleneck'
+        ? 'attention'
+        : severity === 'critical'
+          ? 'overdue'
+          : 'within_7d';
+    watches.push({
+      id: raw.id,
+      bucket,
+      severity,
+      count,
+      dueDate: null,
+      daysRemaining: null,
+      href:
+        raw.href ??
+        (raw.id === 'hr-recruiting-sla-bottleneck'
+          ? '/hr/recruiting?view=board&focus=bottleneck'
+          : '/hr/recruiting?view=board&stage=offer'),
+    });
+  }
+  return watches;
+}
+
+export function mergeActionFeedWithJobPayWatches(
+  feedItems: readonly HrActionFeedItem[],
+  bucketCounts: HrActionFeedResult['bucketCounts'] | null | undefined,
+  watchItems: readonly HrActionFeedDisplayItem[],
+): {
+  items: HrActionFeedDisplayItem[];
+  bucketCounts: HrActionFeedResult['bucketCounts'];
+} {
+  const baseCounts: HrActionFeedResult['bucketCounts'] = bucketCounts
+    ? { ...bucketCounts }
+    : {
+        total: 0,
+        overdue: 0,
+        within_7d: 0,
+        days_8_15: 0,
+        days_16_30: 0,
+        attention: 0,
+      };
+  if (watchItems.length === 0) {
+    return { items: [...feedItems], bucketCounts: baseCounts };
+  }
+  const existingIds = new Set<string>(feedItems.map((it) => it.id));
+  const extra: HrActionFeedDisplayItem[] = [];
+  for (const w of watchItems) {
+    if (existingIds.has(w.id)) continue;
+    existingIds.add(w.id);
+    extra.push(w);
+    baseCounts.total += w.count;
+    baseCounts[w.bucket] += w.count;
+  }
+  return {
+    items: [...extra, ...feedItems],
+    bucketCounts: baseCounts,
+  };
+}
+
+export function actionFeedItemTitleKey(id: HrActionFeedDisplayItemId): MessageKey {
   switch (id) {
     case 'probation-overdue':
       return 'hr.ops.feed.items.probation-overdue';
@@ -354,6 +690,34 @@ export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
       return 'hr.ops.feed.items.payroll-budget-overrun';
     case 'hiring-budget-alert':
       return 'hr.ops.feed.items.hiring-budget-alert';
+    case 'global-payroll-draft-open':
+      return 'hr.ops.feed.items.global-payroll-draft-open';
+    case 'global-payroll-missing-payout-details':
+      return 'hr.ops.feed.items.global-payroll-missing-payout-details';
+    case 'hr-onboarding-missing-payroll-fields':
+      return 'hr.ops.feed.items.hr-onboarding-missing-payroll-fields';
+    case 'hr-self-onboarding-pending-review':
+      return 'hr.ops.feed.items.hr-self-onboarding-pending-review';
+    case 'hr-guided-payroll-ready-to-review':
+      return 'hr.ops.feed.items.hr-guided-payroll-ready-to-review';
+    case 'hr-guided-payroll-payslips-unpublished':
+      return 'hr.ops.feed.items.hr-guided-payroll-payslips-unpublished';
+    case 'hr-job-pay-change-pending-approval':
+      return 'hr.ops.feed.items.hr-job-pay-change-pending-approval';
+    case 'hr-job-pay-change-scheduled-due':
+      return 'hr.ops.feed.items.hr-job-pay-change-scheduled-due';
+    case 'hr-leave-overlap-risk':
+      return 'hr.ops.feed.items.hr-leave-overlap-risk';
+    case 'hr-leave-pending-overdue':
+      return 'hr.ops.feed.items.hr-leave-pending-overdue';
+    case 'hr-attendance-exceptions-pending':
+      return 'hr.ops.feed.items.hr-attendance-exceptions-pending';
+    case 'hr-attendance-pre-payroll-unfrozen':
+      return 'hr.ops.feed.items.hr-attendance-pre-payroll-unfrozen';
+    case 'hr-recruiting-sla-bottleneck':
+      return 'hr.ops.feed.items.hr-recruiting-sla-bottleneck';
+    case 'hr-recruiting-offer-ready-to-hire':
+      return 'hr.ops.feed.items.hr-recruiting-offer-ready-to-hire';
   }
 }
 
@@ -419,6 +783,14 @@ export function actionFeedBriefMessageKey(key: HrActionFeedBriefKey): MessageKey
       return 'hr.ops.feed.brief.payrollBudgetOverrun';
     case 'hiringBudgetAlert':
       return 'hr.ops.feed.brief.hiringBudgetAlert';
+    case 'globalPayrollDraftOpen':
+      return 'hr.ops.feed.brief.globalPayrollDraftOpen';
+    case 'globalPayrollMissingPayoutDetails':
+      return 'hr.ops.feed.brief.globalPayrollMissingPayoutDetails';
+    case 'hrOnboardingMissingPayrollFields':
+      return 'hr.ops.feed.brief.hrOnboardingMissingPayrollFields';
+    case 'hrSelfOnboardingPendingReview':
+      return 'hr.ops.feed.brief.hrSelfOnboardingPendingReview';
   }
 }
 
@@ -461,7 +833,94 @@ export type ActionFeedNavigationTarget =
       filterHighSkew?: boolean;
       buttonLabelKey: MessageKey;
     }
+  | {
+      kind: 'in-app-section';
+      section: 'self-onboarding';
+      onboardingFilter: 'payroll_blocking' | 'pending_review';
+      buttonLabelKey: MessageKey;
+    }
+  | {
+      kind: 'in-app-section';
+      section: 'payroll-close';
+      guidedStep: 1 | 2 | 3;
+      runId: string | null;
+      buttonLabelKey: MessageKey;
+    }
+  | {
+      kind: 'in-app-section';
+      section: 'job-pay-change';
+      changeFilter: 'pending_approval' | 'scheduled';
+      buttonLabelKey: MessageKey;
+    }
+  | {
+      kind: 'in-app-section';
+      section: 'attendance-workbench';
+      focus: 'exceptions' | 'freeze';
+      month: string | null;
+      buttonLabelKey: MessageKey;
+    }
+  | {
+      kind: 'in-app-section';
+      section: 'recruiting';
+      recruitingFocus: HrRecruitingWatchFocus;
+      buttonLabelKey: MessageKey;
+    }
   | { kind: 'web-only'; guidanceKey: MessageKey };
+
+const GUIDED_PAYROLL_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function extractAttendanceWorkbenchMonthFromHref(
+  href: string | null | undefined,
+): string | null {
+  if (typeof href !== 'string') return null;
+  const trimmed = href.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  const withoutHash = trimmed.split('#')[0] ?? '';
+  const queryStart = withoutHash.indexOf('?');
+  if (queryStart === -1) return null;
+  const path = withoutHash.slice(0, queryStart);
+  if (path !== '/hr/attendance' && !path.startsWith('/hr/attendance/')) return null;
+  const query = withoutHash.slice(queryStart + 1);
+  for (const part of query.split('&')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const key = part.slice(0, eq);
+    if (key !== 'month') continue;
+    try {
+      const val = decodeURIComponent(part.slice(eq + 1)).trim();
+      return MONTH_RE.test(val) ? val : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function extractGuidedPayrollRunIdFromHref(href: string | null | undefined): string | null {
+  if (typeof href !== 'string') return null;
+  const trimmed = href.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null;
+  const withoutHash = trimmed.split('#')[0] ?? '';
+  const queryStart = withoutHash.indexOf('?');
+  if (queryStart === -1) return null;
+  const path = withoutHash.slice(0, queryStart);
+  if (path !== '/hr/payroll' && !path.startsWith('/hr/payroll/')) return null;
+  const query = withoutHash.slice(queryStart + 1);
+  for (const part of query.split('&')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const key = part.slice(0, eq);
+    if (key !== 'runId') continue;
+    try {
+      const val = decodeURIComponent(part.slice(eq + 1)).trim();
+      return GUIDED_PAYROLL_UUID_RE.test(val) ? val : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 function webGuidanceKeyForHref(href: string): MessageKey {
   if (href.startsWith('/hr/employees')) return 'hr.ops.feed.guidance.employees';
@@ -474,12 +933,121 @@ function webGuidanceKeyForHref(href: string): MessageKey {
 /**
  * Resolves safe navigation for Action Feed items: pending approvals route in-app to the 'team' tab
  * when available; kiosk offline & anomaly items open the in-screen offline punch review section;
+ * Stage 41 self-onboarding watches focus Self-Onboarding; Stage 42 guided payroll watches jump
+ * directly to Payroll Close Step 2 or Step 3 without altering HR_OPS_PILLS;
  * web-only items always display read-only guidance without external URL launches.
  */
 export function resolveActionFeedNavigation(
-  item: Pick<HrActionFeedItem, 'id' | 'category' | 'href'>,
+  item: {
+    id: HrActionFeedDisplayItemId;
+    category?: HrActionFeedItem['category'];
+    href: string;
+  },
   options: { canOpenTeam: boolean },
 ): ActionFeedNavigationTarget {
+  if (item.id === 'hr-job-pay-change-pending-approval') {
+    return {
+      kind: 'in-app-section',
+      section: 'job-pay-change',
+      changeFilter: 'pending_approval',
+      buttonLabelKey: 'hr.ops.feed.actions.openJobPayChangePending',
+    };
+  }
+  if (item.id === 'hr-job-pay-change-scheduled-due') {
+    return {
+      kind: 'in-app-section',
+      section: 'job-pay-change',
+      changeFilter: 'scheduled',
+      buttonLabelKey: 'hr.ops.feed.actions.openJobPayChangeScheduled',
+    };
+  }
+  if (item.id === 'hr-attendance-exceptions-pending') {
+    return {
+      kind: 'in-app-section',
+      section: 'attendance-workbench',
+      focus: 'exceptions',
+      month: extractAttendanceWorkbenchMonthFromHref(item.href),
+      buttonLabelKey: 'hr.ops.feed.actions.openAttendanceExceptions',
+    };
+  }
+  if (item.id === 'hr-attendance-pre-payroll-unfrozen') {
+    return {
+      kind: 'in-app-section',
+      section: 'attendance-workbench',
+      focus: 'freeze',
+      month: extractAttendanceWorkbenchMonthFromHref(item.href),
+      buttonLabelKey: 'hr.ops.feed.actions.openAttendanceFreeze',
+    };
+  }
+  if (item.id === 'hr-recruiting-sla-bottleneck') {
+    return {
+      kind: 'in-app-section',
+      section: 'recruiting',
+      recruitingFocus: 'bottleneck',
+      buttonLabelKey: 'hr.ops.feed.actions.openRecruitingBottleneck',
+    };
+  }
+  if (item.id === 'hr-recruiting-offer-ready-to-hire') {
+    return {
+      kind: 'in-app-section',
+      section: 'recruiting',
+      recruitingFocus: 'offer_ready',
+      buttonLabelKey: 'hr.ops.feed.actions.openRecruitingOfferReady',
+    };
+  }
+  if (item.id === 'hr-leave-overlap-risk' || item.id === 'hr-leave-pending-overdue') {
+    if (options.canOpenTeam) {
+      return {
+        kind: 'in-app',
+        targetTab: 'team',
+        buttonLabelKey: 'hr.ops.feed.actions.openTeamLeaveCalendar',
+      };
+    }
+    return {
+      kind: 'web-only',
+      guidanceKey: 'hr.ops.feed.guidance.attendance',
+    };
+  }
+  if (item.id === 'hr-guided-payroll-ready-to-review') {
+    return {
+      kind: 'in-app-section',
+      section: 'payroll-close',
+      guidedStep: 2,
+      runId: extractGuidedPayrollRunIdFromHref(item.href),
+      buttonLabelKey: 'hr.ops.feed.actions.openGuidedPayrollReview',
+    };
+  }
+  if (item.id === 'hr-guided-payroll-payslips-unpublished') {
+    return {
+      kind: 'in-app-section',
+      section: 'payroll-close',
+      guidedStep: 3,
+      runId: extractGuidedPayrollRunIdFromHref(item.href),
+      buttonLabelKey: 'hr.ops.feed.actions.openGuidedPayrollPublish',
+    };
+  }
+  if (
+    item.id === 'hr-onboarding-missing-payroll-fields' ||
+    item.category === 'onboarding_missing_payroll_fields'
+  ) {
+    return {
+      kind: 'in-app-section',
+      section: 'self-onboarding',
+      onboardingFilter: 'payroll_blocking',
+      buttonLabelKey: 'hr.ops.feed.actions.openOnboardingMissingPayroll',
+    };
+  }
+  if (
+    item.id === 'hr-self-onboarding-pending-review' ||
+    item.category === 'self_onboarding_pending_review'
+  ) {
+    return {
+      kind: 'in-app-section',
+      section: 'self-onboarding',
+      onboardingFilter: 'pending_review',
+      buttonLabelKey: 'hr.ops.feed.actions.openSelfOnboardingReview',
+    };
+  }
   if (item.id === 'kiosk-offline-pending' || item.category === 'kiosk_offline_pending') {
     return {
       kind: 'in-app-section',
@@ -524,9 +1092,12 @@ export function formatExecutiveVnd(
   locale: Locale = 'vi',
   currency = 'VND',
 ): string {
-  const code = currency.trim().toUpperCase() || 'VND';
-  const formatted = formatMoney(raw, code, locale);
-  return formatted || formatMoney('0', code, locale);
+  const code = normalizeHrCurrency(currency);
+  if (code === 'VND') {
+    const formatted = formatMoney(raw, 'VND', locale);
+    return formatted || formatMoney('0', 'VND', locale);
+  }
+  return formatHrMoneyOrZero(raw, code, locale);
 }
 
 export function formatExecutiveDecimal(raw: string | null | undefined, locale: Locale = 'vi'): string {
@@ -591,13 +1162,15 @@ export function buildDeterministicExecutiveDigest(
   dashboard: HrExecutiveDashboardResult,
   locale: Locale,
   reason: Exclude<HrExecutiveDigestAiReason, 'ok'> = 'off',
+  orgBaseCurrency?: string | null,
 ): HrExecutiveDigestResult {
   const vi = locale === 'vi';
+  const currency = resolveHrCurrency(orgBaseCurrency);
   const k = dashboard.kpis;
-  const employerCost = formatExecutiveVnd(k.payrollEmployerCostTotal, locale);
-  const gross = formatExecutiveVnd(k.payrollGrossTotal, locale);
-  const net = formatExecutiveVnd(k.payrollNetTotal, locale);
-  const leaveAmount = formatExecutiveVnd(k.leaveLiabilityAmount, locale);
+  const employerCost = formatExecutiveVnd(k.payrollEmployerCostTotal, locale, currency);
+  const gross = formatExecutiveVnd(k.payrollGrossTotal, locale, currency);
+  const net = formatExecutiveVnd(k.payrollNetTotal, locale, currency);
+  const leaveAmount = formatExecutiveVnd(k.leaveLiabilityAmount, locale, currency);
   const leaveDays = formatExecutiveDecimal(k.remainingLeaveDaysTotal, locale);
   const turnover = formatExecutivePct(k.turnoverRatePct, locale);
 
@@ -635,7 +1208,7 @@ export function buildDeterministicExecutiveDigest(
           ? 'Chưa phân phòng ban'
           : 'Unassigned department'
         : first.departmentName;
-    const deptCost = formatExecutiveVnd(first.windowEmployerCost, locale);
+    const deptCost = formatExecutiveVnd(first.windowEmployerCost, locale, currency);
     highlights.push(
       vi
         ? `Đơn vị đang theo dõi ${dashboard.departments.length} phòng ban; phòng ban đầu bảng (${deptLabel}, ${first.activeHeadcount} nhân sự) có tổng chi phí DN ${dashboard.windowMonths} tháng là ${deptCost}.`

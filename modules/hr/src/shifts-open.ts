@@ -43,7 +43,7 @@ import {
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { resolveWorkLocation, userOf } from './employees.ts';
-import { loadHolidayOverrides } from './holidays.ts';
+import { loadHolidayOverrides, orgIncludeVietnamHolidays } from './holidays.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import {
@@ -572,6 +572,7 @@ function evaluateSelfSlotEligibility(args: {
   empAssignments: readonly ShiftWindowAssignment[];
   empUnavailDates: ReadonlyArray<{ source: 'leave' | 'trip'; startOn: string; endOn: string }>;
   holidayOverrides: readonly OrgHolidayOverrideEntry[];
+  includeVietnamDefaults?: boolean;
   isCrossBranch: boolean;
   crossBranchAllowed: boolean;
   empAllowCrossBranchShifts: boolean;
@@ -585,6 +586,7 @@ function evaluateSelfSlotEligibility(args: {
     empAssignments,
     empUnavailDates,
     holidayOverrides,
+    includeVietnamDefaults = true,
     isCrossBranch,
     crossBranchAllowed,
     empAllowCrossBranchShifts,
@@ -609,7 +611,7 @@ function evaluateSelfSlotEligibility(args: {
       ineligibleReason: unavail.source === 'leave' ? 'approved_leave' : 'approved_trip',
     };
   }
-  if (isEffectiveHoliday(workDate, holidayOverrides)) {
+  if (isEffectiveHoliday(workDate, holidayOverrides, includeVietnamDefaults)) {
     return { eligible: false, ineligibleReason: 'public_holiday' };
   }
   if (hasShortRestConflict(empAssignments, workDate, tpl)) {
@@ -1069,7 +1071,7 @@ export const shiftOpenClaimList = defineQuery({
     const extEnd = addDaysLocalDate(maxDate, 1);
     const claimEmpIds = [...new Set(rows.map((r) => r.employee_id))];
 
-    const [visibleEmps, tplMap, assignWindowsByEmp, unavailRows, holidayOverrides, locLabels] = await Promise.all([
+    const [visibleEmps, tplMap, assignWindowsByEmp, unavailRows, holidayOverrides, locLabels, includeVietnamDefaults] = await Promise.all([
       loadVisibleEmployees(ctx.trx, ctx.orgId, legalEntityId),
       loadTemplatesMap(
         ctx.trx,
@@ -1085,6 +1087,7 @@ export const shiftOpenClaimList = defineQuery({
         ctx.orgId,
         rows.map((r) => r.slot_work_location_id),
       ),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
 
     const empMap = new Map(visibleEmps.map((e) => [e.id, e]));
@@ -1107,7 +1110,7 @@ export const shiftOpenClaimList = defineQuery({
       const empUnavail = unavailByEmp.get(r.employee_id) ?? [];
       const hasLeaveConflict =
         empUnavail.some((u) => workDate >= u.startOn && workDate <= u.endOn) ||
-        isEffectiveHoliday(workDate, holidayOverrides);
+        isEffectiveHoliday(workDate, holidayOverrides, includeVietnamDefaults);
       const empWindows = assignWindowsByEmp.get(r.employee_id) ?? [];
       const hasRestConflict = tpl ? hasShortRestConflict(empWindows, workDate, tpl) : false;
       const loc = r.slot_work_location_id ? locLabels.get(r.slot_work_location_id) : undefined;
@@ -1320,10 +1323,11 @@ export const shiftOpenClaimApprove = defineCommand({
     const extStart = addDaysLocalDate(workDate, -1);
     const extEnd = addDaysLocalDate(workDate, 1);
 
-    const [assignWindowsByEmp, unavailRows, holidayOverrides] = await Promise.all([
+    const [assignWindowsByEmp, unavailRows, holidayOverrides, includeVietnamDefaults] = await Promise.all([
       computeEmployeeAssignmentWindows(ctx.trx, ctx.orgId, slot.legal_entity_id, [emp.id], extStart, extEnd, false),
       loadUnavailableSpans(ctx.trx, ctx.orgId, slot.legal_entity_id, workDate, workDate),
       loadHolidayOverrides(ctx.trx, ctx.orgId, slot.legal_entity_id, workDate, workDate),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
     ]);
 
     const empWindows = assignWindowsByEmp.get(emp.id) ?? [];
@@ -1342,7 +1346,7 @@ export const shiftOpenClaimApprove = defineCommand({
         'Nhân viên đang có đơn nghỉ phép hoặc công tác đã duyệt trong ngày này',
       );
     }
-    if (isEffectiveHoliday(workDate, holidayOverrides)) {
+    if (isEffectiveHoliday(workDate, holidayOverrides, includeVietnamDefaults)) {
       throw new DomainError(
         'HR_SHIFT_OPEN_CLAIM_INELIGIBLE',
         409,
@@ -1746,7 +1750,7 @@ export const selfShiftOpenSlotList = defineQuery({
       slotQ = slotQ.where('work_location_id', '=', parsed.workLocationId);
     }
 
-    const [selfBranchProfile, rawSlots, myClaims, assignWindowsByEmp, leaveRows, tripRows, holidayOverrides] =
+    const [selfBranchProfile, rawSlots, myClaims, assignWindowsByEmp, leaveRows, tripRows, holidayOverrides, includeVietnamDefaults] =
       await Promise.all([
         ctx.trx
           .selectFrom('ludy_hr.payroll_employee')
@@ -1793,6 +1797,7 @@ export const selfShiftOpenSlotList = defineQuery({
           .where('end_on', '>=', weekStart)
           .execute(),
         loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, weekStart, weekEnd),
+        orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
       ]);
 
     const claimBySlot = new Map<string, OpenClaimRow>();
@@ -1880,6 +1885,7 @@ export const selfShiftOpenSlotList = defineQuery({
         empAssignments,
         empUnavailDates,
         holidayOverrides,
+        includeVietnamDefaults,
         isCrossBranch,
         crossBranchAllowed,
         empAllowCrossBranchShifts: empAllowCrossBranch,
@@ -2023,7 +2029,7 @@ export const selfShiftOpenClaimSubmit = defineCommand({
     const extStart = addDaysLocalDate(workDate, -1);
     const extEnd = addDaysLocalDate(workDate, 1);
 
-    const [selfBranchProfile, assignWindowsByEmp, leaveRows, tripRows, holidayOverrides, approvedCountBySlot] =
+    const [selfBranchProfile, assignWindowsByEmp, leaveRows, tripRows, holidayOverrides, approvedCountBySlot, includeVietnamDefaults] =
       await Promise.all([
         ctx.trx
           .selectFrom('ludy_hr.payroll_employee')
@@ -2054,6 +2060,7 @@ export const selfShiftOpenClaimSubmit = defineCommand({
           .execute(),
         loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, workDate, workDate),
         loadApprovedOpenClaimCounts(ctx.trx, ctx.orgId, emp.legal_entity_id, [slot.id]),
+        orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
       ]);
 
     const approvedCount = approvedCountBySlot.get(slot.id) ?? 0;
@@ -2089,6 +2096,7 @@ export const selfShiftOpenClaimSubmit = defineCommand({
       empAssignments,
       empUnavailDates,
       holidayOverrides,
+      includeVietnamDefaults,
       isCrossBranch,
       crossBranchAllowed: Boolean(slot.cross_branch_allowed),
       empAllowCrossBranchShifts: empAllowCrossBranch,

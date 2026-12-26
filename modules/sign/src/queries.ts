@@ -66,6 +66,8 @@ import {
 } from './contract-drafter.ts';
 import { formatEnvelopeDeposit, signDepositQueries } from './deposit.ts';
 import { signInstallmentQueries } from './installments.ts';
+import { signChangeRequestQueries } from './change-requests.ts';
+import { signPostSealQueries } from './post-seal.ts';
 import { signCommentQueries } from './comments.ts';
 import { signDocxConvertQueries } from './docx-convert.ts';
 import { signDriveImportQueries } from './drive-import.ts';
@@ -3807,6 +3809,8 @@ export const signQueries: SignQueryList = [
   ...signInstallmentQueries,
   ...signSignalQueries,
   ...signDossierQueries,
+  ...signChangeRequestQueries,
+  ...signPostSealQueries,
   ...signCommentQueries,
   ...signBulkQueries,
   ...signApprovalQueries,

@@ -8,12 +8,12 @@ import { REPORTS_ROUTE_MODULES, REPORT_TABS, REPORT_TAB_MODULE, parseReportsSear
 
 describe('the tabs of the reports', () => {
   it('shows a tab for each area whose module runs, in the order of the design', () => {
-    expect(reportTabs(['kernel', 'social', 'crm', 'ads'])).toEqual(['conversations', 'sales', 'quotes', 'posts', 'ads']);
-    // Only crm: the sales tab alone. Only social: the conversations and the posts. Only ads: the ads.
-    expect(reportTabs(['kernel', 'crm'])).toEqual(['sales', 'quotes']);
+    expect(reportTabs(['kernel', 'social', 'crm', 'ads'])).toEqual(['conversations', 'sales', 'quotes', 'attribution', 'posts', 'ads']);
+    // Only crm: the sales, quotes, and attribution tabs. Only social: the conversations and the posts. Only ads: the ads.
+    expect(reportTabs(['kernel', 'crm'])).toEqual(['sales', 'quotes', 'attribution']);
     expect(reportTabs(['kernel', 'social'])).toEqual(['conversations', 'posts']);
     expect(reportTabs(['kernel', 'ads'])).toEqual(['ads']);
-    expect(reportTabs(['kernel', 'social', 'crm'])).toEqual(['conversations', 'sales', 'quotes', 'posts']);
+    expect(reportTabs(['kernel', 'social', 'crm'])).toEqual(['conversations', 'sales', 'quotes', 'attribution', 'posts']);
     expect(reportTabs(['kernel', 'finance', 'notes'])).toEqual([]);
   });
 
@@ -28,6 +28,7 @@ describe('the tabs of the reports', () => {
 
   it('reads ?area= and leaves out what is not a tab', () => {
     expect(parseReportsSearch({ area: 'sales' })).toEqual({ area: 'sales' });
+    expect(parseReportsSearch({ area: 'attribution' })).toEqual({ area: 'attribution' });
     expect(parseReportsSearch({ area: 'ads' })).toEqual({ area: 'ads' });
     for (const area of ['', 'Sales', 'money', 'deals', 7, null, undefined, ['sales']]) expect(parseReportsSearch({ area }), String(area)).toEqual({});
     // ?tab= is the social screen's own key: it never opens a report.

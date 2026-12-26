@@ -3,6 +3,7 @@
 // Strict Zod schemas and DTO types for channels, DMs, object-linked threads, inline Approval Cards,
 // @Vy mention triggers, reactions, and read cursors.
 import { z } from 'zod';
+import { zMessengerAppCard } from './messenger-webhooks.ts';
 import { zId, zProposalStatus } from './schemas.ts';
 
 export const MESSENGER_CHANNEL_KINDS = ['public', 'private', 'dm'] as const;
@@ -28,7 +29,7 @@ export const MESSENGER_CHANNEL_MEMBER_ROLES = ['owner', 'member'] as const;
 export type MessengerChannelMemberRole = (typeof MESSENGER_CHANNEL_MEMBER_ROLES)[number];
 export const zMessengerChannelMemberRole = z.enum(MESSENGER_CHANNEL_MEMBER_ROLES);
 
-export const MESSENGER_MESSAGE_SENDER_KINDS = ['user', 'vy', 'system'] as const;
+export const MESSENGER_MESSAGE_SENDER_KINDS = ['user', 'vy', 'system', 'app'] as const;
 export type MessengerMessageSenderKind = (typeof MESSENGER_MESSAGE_SENDER_KINDS)[number];
 export const zMessengerMessageSenderKind = z.enum(MESSENGER_MESSAGE_SENDER_KINDS);
 
@@ -285,6 +286,8 @@ export const zMessengerMessageView = z.object({
   parentMessageId: zId.nullable(),
   senderKind: zMessengerMessageSenderKind,
   authorUserId: zId.nullable(),
+  appName: z.string().nullable().optional(),
+  appCard: zMessengerAppCard.nullable().optional(),
   body: z.string(),
   mentions: z.array(zId),
   mentionsVy: z.boolean(),

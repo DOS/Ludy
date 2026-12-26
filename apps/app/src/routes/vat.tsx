@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { vatDueDate, vatLateFacts, vatLateKey, vatLateTemplate, type VAT_RATES, type VAT_WARNINGS, type VoucherCursor } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -9,23 +9,41 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { AmountInput } from '../components/amount-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { SalesNumberGaps } from '../components/sales-number-gaps.tsx';
-import { DataTable, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { periodParts } from '../lib/clients.ts';
 import { fromUnits, isZeroAmount, toUnits } from '../lib/decimal.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
+import { sanitizeDownloadFilename } from '../lib/save-file.ts';
 import { nextVoucherCursor } from '../lib/vouchers.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
+import {
+  VAT_INVOICE_FILTER_MODES,
+  buildVatIndicatorSummaryCsv,
+  buildVatInvoiceRegisterCsv,
+  countVatInvoiceFilters,
+  downloadVatWorkpaperCsv,
+  filterVatInvoices,
+  summarizeVatInvoices,
+  vatIndicatorSummaryCsvFilename,
+  vatInvoiceRegisterCsvFilename,
+  type VatInvoiceFilterMode,
+  type VatRegisterKind,
+} from '../lib/vat-workpaper-csv.ts';
 import {
   DEDUCT_CHOICES,
   canMarkFiled,
@@ -82,7 +100,7 @@ export function OtherRateVat({ invoices, slug }: { invoices: Invoice[]; slug: st
   const hasKhac = invoices.some((d) => d.otherRate === 'khac');
   const hasUnreadable = invoices.some((d) => d.otherRate !== 'khac');
   return (
-    <section role="alert" data-testid="vat-other-rate" className="rounded-md border border-warning p-3 text-sm">
+    <section role="alert" data-testid="vat-other-rate" className="accounting-panel-reveal rounded-md border border-warning p-3 text-sm">
       <p className="font-medium text-warning">{t('otherVat.title', { amount: f.money(total, 'VND'), count: f.number(invoices.length) })}</p>
       {hasUnreadable && <p className="mt-1 text-muted-foreground">{t('otherVat.fixUnreadableInfo')}</p>}
       {hasKhac && <p className="mt-1 text-muted-foreground">{t('otherVat.fixKhacInfo')}</p>}
@@ -94,7 +112,11 @@ export function OtherRateVat({ invoices, slug }: { invoices: Invoice[]; slug: st
           </li>
         ))}
       </ul>
-      <Link to="/$slug/sales-invoices" params={{ slug }} className="mt-1 inline-flex min-h-11 items-center text-link hover:underline">
+      <Link
+        to="/$slug/sales-invoices"
+        params={{ slug }}
+        className="mt-1 inline-flex min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
         {t('otherVat.openSales')}
       </Link>
     </section>
@@ -106,69 +128,406 @@ const NUM = 'text-right tabular-nums whitespace-nowrap';
 const VAT_TABS = ['return', 'invoices', 'rules'] as const;
 export const VAT_INVOICE_PAGE_SIZE = 50;
 
-export function InvoiceTable({ invoices, partyLabel, pageSize = VAT_INVOICE_PAGE_SIZE }: { invoices: Invoice[]; partyLabel: string; pageSize?: number }) {
+export function InvoiceTable({
+  invoices,
+  partyLabel,
+  pageSize = VAT_INVOICE_PAGE_SIZE,
+  registerKind,
+  scopeKey,
+  period,
+  orgSlug,
+  entityName,
+  canExport = true,
+}: {
+  invoices: Invoice[];
+  partyLabel: string;
+  pageSize?: number;
+  registerKind?: VatRegisterKind | undefined;
+  scopeKey?: string | undefined;
+  period?: string | undefined;
+  orgSlug?: string | undefined;
+  entityName?: string | undefined;
+  canExport?: boolean | undefined;
+}) {
   const t = useTranslations('vat');
   const tPage = useTranslations('sign.fields');
   const f = useFormat();
+  const resolvedScopeKey = scopeKey ?? `${orgSlug ?? ''}:${period ?? ''}:${registerKind ?? 'generic'}`;
+  const [prevScopeKey, setPrevScopeKey] = useState(resolvedScopeKey);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<VatInvoiceFilterMode>('all');
   const [page, setPage] = useState(1);
+  const [csvStatus, setCsvStatus] = useState<
+    | { readonly scopeKey: string; readonly kind: 'exported'; readonly count: number }
+    | { readonly scopeKey: string; readonly kind: 'failed' }
+    | null
+  >(null);
+  const searchInputId = useId();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const latestSearchQueryRef = useRef('');
+
+  if (prevScopeKey !== resolvedScopeKey) {
+    setPrevScopeKey(resolvedScopeKey);
+    setSearchQuery('');
+    setFilterMode('all');
+    setPage(1);
+    setCsvStatus(null);
+  }
+
+  useEffect(() => {
+    latestSearchQueryRef.current = '';
+    if (searchInputRef.current) {
+      searchInputRef.current.value = '';
+    }
+  }, [resolvedScopeKey]);
+
+  const registerName = registerKind ? t(`register.names.${registerKind}`) : t('register.names.generic');
+  const testIdPrefix =
+    registerKind === 'output'
+      ? 'vat-output'
+      : registerKind === 'input'
+        ? 'vat-input'
+        : registerKind === 'supplementary'
+          ? 'vat-supplementary-register'
+          : 'vat-invoice';
+
+  const filterCounts = useMemo(() => countVatInvoiceFilters(invoices), [invoices]);
+  const filteredInvoices = useMemo(
+    () => filterVatInvoices(invoices, { query: searchQuery, mode: filterMode }),
+    [invoices, searchQuery, filterMode],
+  );
+  const subtotal = useMemo(
+    () => summarizeVatInvoices(filteredInvoices, invoices.length),
+    [filteredInvoices, invoices.length],
+  );
+  const hasActiveFilters = searchQuery.trim() !== '' || filterMode !== 'all';
+  const activeCsvStatus = csvStatus?.scopeKey === resolvedScopeKey ? csvStatus : null;
+
+  const chipLabel = (mode: VatInvoiceFilterMode): string => {
+    if (mode === 'warnings') return t('register.filterWarnings', { count: f.number(filterCounts.warnings) });
+    if (mode === 'corrections') return t('register.filterCorrections', { count: f.number(filterCounts.corrections) });
+    return t('register.filterAll', { count: f.number(filterCounts.all) });
+  };
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    latestSearchQueryRef.current = '';
+    if (searchInputRef.current) {
+      searchInputRef.current.value = '';
+    }
+    setFilterMode('all');
+    setPage(1);
+    setCsvStatus(null);
+  };
+
+  const handleExportRegisterCsv = () => {
+    if (!registerKind || !canExport) return;
+    // Read live search text synchronously at click time so rapid typing before state flush is never dropped.
+    const liveQuery =
+      searchInputRef.current && typeof searchInputRef.current.value === 'string'
+        ? searchInputRef.current.value
+        : latestSearchQueryRef.current;
+    const exportInvoices = filterVatInvoices(invoices, { query: liveQuery, mode: filterMode });
+    const exportSubtotal = summarizeVatInvoices(exportInvoices, invoices.length);
+    const trimmedLiveQuery = liveQuery.trim();
+    const filterNoteParts: string[] = [];
+    if (filterMode === 'all' && trimmedLiveQuery === '') {
+      filterNoteParts.push(t('workpaperCsv.filterAllNote'));
+    } else {
+      filterNoteParts.push(
+        t('workpaperCsv.filterActiveNote', {
+          filter: chipLabel(filterMode),
+          shown: String(exportSubtotal.matchingCount),
+          total: String(exportSubtotal.totalCount),
+        }),
+      );
+      if (trimmedLiveQuery) {
+        filterNoteParts.push(t('workpaperCsv.filterSearchNote', { query: trimmedLiveQuery }));
+      }
+    }
+
+    const csv = buildVatInvoiceRegisterCsv({
+      orgSlug: orgSlug ?? '',
+      entityName: entityName ?? t('workpaperCsv.defaultEntity'),
+      period: period ?? '',
+      kind: registerKind,
+      invoices: exportInvoices,
+      subtotal: exportSubtotal,
+      labels: {
+        headers: {
+          orgSlug: t('workpaperCsv.registerHeaders.orgSlug'),
+          entity: t('workpaperCsv.registerHeaders.entity'),
+          period: t('workpaperCsv.registerHeaders.period'),
+          register: t('workpaperCsv.registerHeaders.register'),
+          issueDate: t('workpaperCsv.registerHeaders.issueDate'),
+          effectiveDate: t('workpaperCsv.registerHeaders.effectiveDate'),
+          series: t('workpaperCsv.registerHeaders.series'),
+          number: t('workpaperCsv.registerHeaders.number'),
+          partyName: t('workpaperCsv.registerHeaders.partyName'),
+          partyTaxCode: t('workpaperCsv.registerHeaders.partyTaxCode'),
+          rate: t('workpaperCsv.registerHeaders.rate'),
+          taxableVnd: t('workpaperCsv.registerHeaders.taxableVnd'),
+          vatVnd: t('workpaperCsv.registerHeaders.vatVnd'),
+          warnings: t('workpaperCsv.registerHeaders.warnings'),
+          correction: t('workpaperCsv.registerHeaders.correction'),
+        },
+        registerLabel: registerName,
+        filteredSubtotalLabel: t('workpaperCsv.sections.filteredSubtotal'),
+        rateLabel: (rate) => (t.has(`rates.${rate as Rate}`) ? t(`rates.${rate as Rate}`) : t('rates.other')),
+        warningLabel: (warning) => (t.has(`warnings.${warning as Warning}`) ? t(`warnings.${warning as Warning}`) : warning),
+        correctionLabel: (invoice) => {
+          if (!invoice.correction) return '';
+          const original = `${invoice.correction.series ? `${invoice.correction.series}-` : ''}${invoice.correction.number}`;
+          const base = t(`correction.${invoice.correction.kind}`, { original });
+          if (invoice.correction.kind !== 'adjustment') return base;
+          const basisText =
+            invoice.correction.basis === 'posting_date' && invoice.postingDate
+              ? t('correction.byPostingDate', { date: f.date(invoice.postingDate) })
+              : t('correction.byIssueDate');
+          return `${base} · ${basisText}`;
+        },
+        filterSummaryNote: filterNoteParts.join(' | '),
+      },
+    });
+
+    const filename = vatInvoiceRegisterCsvFilename({
+      orgSlug,
+      entityName,
+      period: period ?? 'period',
+      kind: registerKind,
+    });
+
+    if (downloadVatWorkpaperCsv(filename, csv)) {
+      setCsvStatus({ scopeKey: resolvedScopeKey, kind: 'exported', count: exportSubtotal.matchingCount });
+    } else {
+      setCsvStatus({ scopeKey: resolvedScopeKey, kind: 'failed' });
+    }
+  };
+
   const effectivePageSize = Math.max(1, pageSize);
-  const totalPages = Math.max(1, Math.ceil(invoices.length / effectivePageSize));
+  const totalPages = Math.max(1, Math.ceil(filteredInvoices.length / effectivePageSize));
   const currentPage = Math.min(page, totalPages);
-  const visibleInvoices = totalPages > 1 ? invoices.slice((currentPage - 1) * effectivePageSize, currentPage * effectivePageSize) : invoices;
+  const visibleInvoices =
+    totalPages > 1
+      ? filteredInvoices.slice((currentPage - 1) * effectivePageSize, currentPage * effectivePageSize)
+      : filteredInvoices;
+
   return (
-    <div>
-      <DataTable numeric={[4, 5]} stacked head={[t('columns.issueDate'), t('columns.number'), partyLabel, t('columns.rate'), t('columns.taxable'), t('columns.vat'), t('columns.notes')]}>
-        {visibleInvoices.flatMap((invoice) =>
-          invoice.rates.map((rate, i) => (
-            <TableRow key={`${invoice.id}-${rate.rate}`}>
-              <TableCell data-label={i === 0 ? t('columns.issueDate') : undefined} className="text-muted-foreground tabular-nums">
-                {i === 0 ? f.date(invoice.issueDate) : ''}
-                {i === 0 && invoice.saleDate && <span className="block text-xs text-subtle-foreground">{t('saleOn', { date: f.date(invoice.saleDate) })}</span>}
-              </TableCell>
-              <TableCell data-label={t('columns.number')} className="font-mono text-xs text-foreground">
-                {/* The second and later rates of an invoice repeat its number and buyer on a phone only, so each card says which invoice it belongs to; the table keeps them blank (#6192). */}
-                {i === 0 ? `${invoice.series ? `${invoice.series}-` : ''}${invoice.number}` : <span className="sm:hidden">{`${invoice.series ? `${invoice.series}-` : ''}${invoice.number}`}</span>}
-              </TableCell>
-              <TableCell className="text-foreground">
-                {i === 0 ? (
-                  <>
-                    {invoice.partyName}
-                    {invoice.partyTaxCode && <span className="block font-mono text-xs text-subtle-foreground">{invoice.partyTaxCode}</span>}
-                  </>
-                ) : (
-                  <span className="sm:hidden">{invoice.partyName}</span>
-                )}
-              </TableCell>
-              <TableCell data-label={t('columns.rate')} className="text-muted-foreground">{t(`rates.${rate.rate}`)}</TableCell>
-              <TableCell data-label={t('columns.taxable')} className={`${NUM} text-foreground`}>{f.money(rate.taxable, 'VND')}</TableCell>
-              <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(rate.vat, 'VND')}</TableCell>
-              <TableCell>
-                {i === 0 && (
-                  <div className="flex flex-wrap gap-1">
-                    {invoice.warnings.map((w) => (
-                      <Badge key={w} variant="warning">
-                        {t(`warnings.${w}`)}
-                      </Badge>
-                    ))}
-                  </div>
-                )}
-                {/* What a correction invoice corrects and why it counts in this period (#916): a plain note the accountant can read and question, not a warning. */}
-                {i === 0 && invoice.correction && (
-                  <p className="mt-1 text-xs text-subtle-foreground" data-testid="vat-correction-note">
-                    {t(`correction.${invoice.correction.kind}`, { original: `${invoice.correction.series ? `${invoice.correction.series}-` : ''}${invoice.correction.number}` })}
-                    {invoice.correction.kind === 'adjustment' ? ` · ${invoice.correction.basis === 'posting_date' && invoice.postingDate ? t('correction.byPostingDate', { date: f.date(invoice.postingDate) }) : t('correction.byIssueDate')}` : ''}
-                  </p>
-                )}
-              </TableCell>
-            </TableRow>
-          )),
-        )}
-      </DataTable>
+    <div className="space-y-3" data-testid={`${testIdPrefix}-register`}>
+      {invoices.length > 0 && (
+        <div className="space-y-2.5" data-testid={`${testIdPrefix}-controls`}>
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end sm:justify-between">
+            <div className="min-w-0 flex-1 space-y-1">
+              <Label htmlFor={searchInputId} className="text-xs font-medium text-muted-foreground">
+                {t('register.searchLabel', { register: registerName })}
+              </Label>
+              <Input
+                ref={searchInputRef}
+                id={searchInputId}
+                type="search"
+                value={searchQuery}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  latestSearchQueryRef.current = next;
+                  setSearchQuery(next);
+                  setPage(1);
+                  setCsvStatus(null);
+                }}
+                placeholder={t('register.searchPlaceholder')}
+                className="min-h-11 w-full min-w-0"
+                data-testid={`${testIdPrefix}-search`}
+              />
+            </div>
+            <div
+              role="group"
+              aria-label={t('register.filterGroupAria', { register: registerName })}
+              className="flex flex-wrap items-center gap-2"
+              data-testid={`${testIdPrefix}-filter-chips`}
+            >
+              {VAT_INVOICE_FILTER_MODES.map((mode) => {
+                const label = chipLabel(mode);
+                const active = filterMode === mode;
+                return (
+                  <Button
+                    key={mode}
+                    type="button"
+                    size="sm"
+                    variant={active ? 'default' : 'outline'}
+                    aria-pressed={active}
+                    aria-label={t('register.filterChipAria', { label, register: registerName })}
+                    className="h-auto min-h-11 max-w-full whitespace-normal break-words px-3 py-2 tabular-nums"
+                    data-testid={`${testIdPrefix}-filter-${mode}`}
+                    onClick={() => {
+                      setFilterMode(mode);
+                      setPage(1);
+                      setCsvStatus(null);
+                    }}
+                  >
+                    {label}
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3 py-2.5"
+            data-testid={`${testIdPrefix}-subtotal-bar`}
+          >
+            <p
+              className="min-w-0 text-xs text-muted-foreground tabular-nums break-words"
+              role="status"
+              aria-live="polite"
+              data-testid={`${testIdPrefix}-matching-summary`}
+            >
+              {t('register.showing', { shown: f.number(subtotal.matchingCount), total: f.number(subtotal.totalCount) })}
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="min-w-0 text-left sm:text-right">
+                <p className="text-xs text-muted-foreground">{t('register.filteredTaxable')}</p>
+                <p
+                  className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap"
+                  data-testid={`${testIdPrefix}-subtotal-taxable`}
+                >
+                  {f.money(subtotal.taxable, 'VND')}
+                </p>
+              </div>
+              <div className="min-w-0 text-left sm:text-right">
+                <p className="text-xs text-muted-foreground">{t('register.filteredVat')}</p>
+                <p
+                  className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap"
+                  data-testid={`${testIdPrefix}-subtotal-vat`}
+                >
+                  {f.money(subtotal.vat, 'VND')}
+                </p>
+              </div>
+              {hasActiveFilters && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                  aria-label={t('register.resetAria', { register: registerName })}
+                  data-testid={`${testIdPrefix}-reset-filters`}
+                  onClick={handleResetFilters}
+                >
+                  {t('register.reset')}
+                </Button>
+              )}
+              {registerKind && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                  disabled={!canExport}
+                  aria-label={t('register.exportCsvAria', { register: registerName })}
+                  data-testid={`${testIdPrefix}-export-csv`}
+                  onClick={handleExportRegisterCsv}
+                >
+                  {t('register.exportCsv')}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {activeCsvStatus && (
+            <p
+              role={activeCsvStatus.kind === 'failed' ? 'alert' : 'status'}
+              aria-live="polite"
+              className={cn(
+                'rounded-lg border px-3 py-2 text-xs break-words',
+                activeCsvStatus.kind === 'failed'
+                  ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                  : 'border-border bg-muted/40 text-foreground',
+              )}
+              data-testid={`${testIdPrefix}-csv-status`}
+            >
+              {activeCsvStatus.kind === 'exported'
+                ? t('workpaperCsv.exportedRegister', { register: registerName, count: f.number(activeCsvStatus.count) })
+                : t('workpaperCsv.exportFailed')}
+            </p>
+          )}
+        </div>
+      )}
+
+      {visibleInvoices.length === 0 && invoices.length > 0 ? (
+        <div data-testid={`${testIdPrefix}-no-matches`}>
+          <Empty
+            compact
+            title={t('register.noMatches')}
+            hint={t('register.noMatchesHint')}
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-auto min-h-11 max-w-full whitespace-normal py-2"
+                aria-label={t('register.resetAria', { register: registerName })}
+                data-testid={`${testIdPrefix}-empty-reset`}
+                onClick={handleResetFilters}
+              >
+                {t('register.reset')}
+              </Button>
+            }
+          />
+        </div>
+      ) : (
+        <div className="accounting-table-region accounting-stacked-cv">
+          <DataTable numeric={[4, 5]} stacked head={[t('columns.issueDate'), t('columns.number'), partyLabel, t('columns.rate'), t('columns.taxable'), t('columns.vat'), t('columns.notes')]}>
+            {visibleInvoices.flatMap((invoice) =>
+              invoice.rates.map((rate, i) => (
+                <TableRow key={`${invoice.id}-${rate.rate}`}>
+                  <TableCell data-label={i === 0 ? t('columns.issueDate') : undefined} className="text-muted-foreground tabular-nums">
+                    {i === 0 ? f.date(invoice.issueDate) : ''}
+                    {i === 0 && invoice.saleDate && <span className="block text-xs text-subtle-foreground">{t('saleOn', { date: f.date(invoice.saleDate) })}</span>}
+                  </TableCell>
+                  <TableCell data-label={t('columns.number')} className="font-mono text-xs text-foreground">
+                    {/* The second and later rates of an invoice repeat its number and buyer on a phone only, so each card says which invoice it belongs to; the table keeps them blank (#6192). */}
+                    {i === 0 ? `${invoice.series ? `${invoice.series}-` : ''}${invoice.number}` : <span className="sm:hidden">{`${invoice.series ? `${invoice.series}-` : ''}${invoice.number}`}</span>}
+                  </TableCell>
+                  <TableCell className="min-w-0 text-foreground break-words">
+                    {i === 0 ? (
+                      <>
+                        {invoice.partyName}
+                        {invoice.partyTaxCode && <span className="block font-mono text-xs text-subtle-foreground">{invoice.partyTaxCode}</span>}
+                      </>
+                    ) : (
+                      <span className="sm:hidden">{invoice.partyName}</span>
+                    )}
+                  </TableCell>
+                  <TableCell data-label={t('columns.rate')} className="text-muted-foreground">{t(`rates.${rate.rate}`)}</TableCell>
+                  <TableCell data-label={t('columns.taxable')} className={`${NUM} text-foreground`}>{f.money(rate.taxable, 'VND')}</TableCell>
+                  <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(rate.vat, 'VND')}</TableCell>
+                  <TableCell className="min-w-0 break-words">
+                    {i === 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {invoice.warnings.map((w) => (
+                          <Badge key={w} variant="warning" className="accounting-status-badge h-auto max-w-full whitespace-normal text-left leading-snug">
+                            {t(`warnings.${w}`)}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    {/* What a correction invoice corrects and why it counts in this period (#916): a plain note the accountant can read and question, not a warning. */}
+                    {i === 0 && invoice.correction && (
+                      <p className="mt-1 text-xs text-subtle-foreground break-words" data-testid="vat-correction-note">
+                        {t(`correction.${invoice.correction.kind}`, { original: `${invoice.correction.series ? `${invoice.correction.series}-` : ''}${invoice.correction.number}` })}
+                        {invoice.correction.kind === 'adjustment' ? ` · ${invoice.correction.basis === 'posting_date' && invoice.postingDate ? t('correction.byPostingDate', { date: f.date(invoice.postingDate) }) : t('correction.byIssueDate')}` : ''}
+                      </p>
+                    )}
+                  </TableCell>
+                </TableRow>
+              )),
+            )}
+          </DataTable>
+        </div>
+      )}
       {totalPages > 1 && (
         <nav
           aria-label={`${partyLabel} · ${tPage('pageNav', { current: f.number(currentPage), total: f.number(totalPages) })}`}
           data-testid="vat-invoice-pagination"
-          className="mt-3 flex items-center justify-between gap-2">
+          className="mt-3 flex flex-wrap items-center justify-between gap-2">
           <Button
             type="button"
             variant="outline"
@@ -178,7 +537,7 @@ export function InvoiceTable({ invoices, partyLabel, pageSize = VAT_INVOICE_PAGE
             onClick={() => setPage((p) => Math.max(1, Math.min(p, totalPages) - 1))}>
             {tPage('prevPage')}
           </Button>
-          <span className="text-xs text-muted-foreground tabular-nums">
+          <span className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite">
             {tPage('pageNav', { current: f.number(currentPage), total: f.number(totalPages) })}
           </span>
           <Button
@@ -217,7 +576,7 @@ export function LateSummary({ data, legalEntityId, ready, version }: { data: Pic
   // The coworker sentence only when it was written from the lists on screen (the server read them again for it).
   const text = explain.data?.ai === 'used' && explain.data.text && explain.data.key === vatLateKey(facts) ? explain.data.text : template;
   return (
-    <section aria-labelledby="vat-late-summary-title" data-testid="vat-late-summary" className="rounded-lg border border-border p-4">
+    <section aria-labelledby="vat-late-summary-title" data-testid="vat-late-summary" className="accounting-panel-reveal rounded-lg border border-border p-4">
       <h2 id="vat-late-summary-title" className="text-xs font-medium text-muted-foreground">
         {t('lateSummary.title')}
       </h2>
@@ -259,7 +618,7 @@ export function WorkingNote({
   const note = useQuery({ ...base, queryKey: [...base.queryKey, version], enabled: ready, staleTime: Infinity, retry: false, refetchOnWindowFocus: false });
   if (note.data?.ai !== 'used' || !note.data.text) return null;
   return (
-    <section className="rounded-md bg-muted/50 p-3" role="note" aria-labelledby="vat-working-note-title" aria-busy={note.isFetching ? 'true' : undefined} data-testid="vat-working-note">
+    <section className="accounting-panel-reveal rounded-md bg-muted/50 p-3" role="note" aria-labelledby="vat-working-note-title" aria-busy={note.isFetching ? 'true' : undefined} data-testid="vat-working-note">
       <h2 id="vat-working-note-title" className="text-xs font-medium text-muted-foreground">
         {t('title')}
       </h2>
@@ -303,20 +662,22 @@ export function LateSales({ data }: { data: Pick<VatReport, 'lateSales'> }) {
         {t('lateSales.title', { count: f.number(data.lateSales.length) })}
       </h2>
       <p className="mb-2 text-sm text-muted-foreground">{t('lateSales.hint')}</p>
-      <DataTable numeric={[4]} stacked head={[t('columns.number'), t('columns.buyer'), t('lateSales.saleDate'), t('lateSales.originalPeriod'), t('columns.vat'), t('columns.notes')]}>
-        {data.lateSales.map((sale) => (
-          <TableRow key={sale.documentId}>
-            <TableCell data-label={t('columns.number')} className="font-mono text-xs text-foreground">{`${sale.series ? `${sale.series}-` : ''}${sale.number}`}</TableCell>
-            <TableCell data-label={t('columns.buyer')} className="text-foreground">{sale.partyName}</TableCell>
-            <TableCell data-label={t('lateSales.saleDate')} className="text-muted-foreground tabular-nums">{f.date(sale.saleDate)}</TableCell>
-            <TableCell data-label={t('lateSales.originalPeriod')} className="text-foreground">{sale.originalPeriod}</TableCell>
-            <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(sale.vatAmount, 'VND')}</TableCell>
-            <TableCell>
-              <Badge variant="warning">{sale.supplementary ? t('lateSales.supplementary') : t('lateSales.counted')}</Badge>
-            </TableCell>
-          </TableRow>
-        ))}
-      </DataTable>
+      <div className="accounting-table-region accounting-stacked-cv">
+        <DataTable numeric={[4]} stacked head={[t('columns.number'), t('columns.buyer'), t('lateSales.saleDate'), t('lateSales.originalPeriod'), t('columns.vat'), t('columns.notes')]}>
+          {data.lateSales.map((sale) => (
+            <TableRow key={sale.documentId}>
+              <TableCell data-label={t('columns.number')} className="font-mono text-xs text-foreground">{`${sale.series ? `${sale.series}-` : ''}${sale.number}`}</TableCell>
+              <TableCell data-label={t('columns.buyer')} className="text-foreground">{sale.partyName}</TableCell>
+              <TableCell data-label={t('lateSales.saleDate')} className="text-muted-foreground tabular-nums">{f.date(sale.saleDate)}</TableCell>
+              <TableCell data-label={t('lateSales.originalPeriod')} className="text-foreground">{sale.originalPeriod}</TableCell>
+              <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(sale.vatAmount, 'VND')}</TableCell>
+              <TableCell>
+                <Badge variant="warning" className="accounting-status-badge">{sale.supplementary ? t('lateSales.supplementary') : t('lateSales.counted')}</Badge>
+              </TableCell>
+            </TableRow>
+          ))}
+        </DataTable>
+      </div>
     </section>
   );
 }
@@ -476,83 +837,85 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
       )}
       {
         <>
-          <DataTable
-            numeric={[2, 3]}
-            stacked
-            head={[t('columns.invoice'), t('columns.seller'), t('columns.total'), t('columns.vat'), t('columns.method'), t('columns.status'), ...(canMark ? [t('columns.actions')] : [])]}
-          >
-            {checks.items.map((item) => {
-              const doc = byId.get(item.documentId);
-              const selectedVoucherId = selectedVoucherForCheck(item, voucherFor);
-              const busy = markAll.isPending || (mark.isPending && mark.variables?.documentId === item.documentId);
-              return (
-                <TableRow key={item.documentId}>
-                  <TableCell className="text-foreground">
-                    <span className="font-mono text-xs">{doc ? `${doc.series ? `${doc.series}-` : ''}${doc.number}` : ''}</span>
-                    {doc && <span className="block text-xs text-subtle-foreground">{f.date(doc.issueDate)}</span>}
-                  </TableCell>
-                  <TableCell data-label={t('columns.seller')} className="text-foreground">{doc?.partyName ?? ''}</TableCell>
-                  <TableCell data-label={t('columns.total')} className={NUM}>{f.money(item.total, 'VND')}</TableCell>
-                  <TableCell data-label={t('columns.vat')} className={NUM}>{f.money(item.vatAmount, 'VND')}</TableCell>
-                  <TableCell data-label={t('columns.method')} className="text-muted-foreground">{item.paymentMethod ?? t('methodMissing')}</TableCell>
-                  <TableCell>
-                    <Badge variant={item.mark?.outcome === 'paid_by_bank' ? 'success' : 'warning'}>{status(item)}</Badge>
-                    {item.reason === 'same_day_total' && <span className="block text-xs text-subtle-foreground">{t('reason.same_day_total')}</span>}
-                    {item.mark?.voucherId && <span className="block text-xs text-subtle-foreground">{t('withVoucher')}</span>}
-                    {!item.mark && item.suggestedVoucher && (
-                      <span className="block text-xs text-subtle-foreground" data-testid="vat-suggested-voucher">
-                        {t('suggestedVoucher', { code: item.suggestedVoucher.code, date: f.date(item.suggestedVoucher.date) })}
-                      </span>
-                    )}
-                  </TableCell>
-                  {canMark && (
-                    <TableCell className="space-y-2">
-                      <PaymentVoucherPicker
-                        partyId={item.partyId}
-                        legalEntityId={legalEntityId}
-                        suggestedVoucher={item.suggestedVoucher}
-                        value={selectedVoucherId}
-                        disabled={busy}
-                        onChange={(voucherId) => setVoucherFor({ ...voucherFor, [item.documentId]: voucherId })}
-                      />
-                      <div className="flex flex-wrap gap-1">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="min-h-11 sm:min-h-8"
+          <div className="accounting-table-region accounting-stacked-cv">
+            <DataTable
+              numeric={[2, 3]}
+              stacked
+              head={[t('columns.invoice'), t('columns.seller'), t('columns.total'), t('columns.vat'), t('columns.method'), t('columns.status'), ...(canMark ? [t('columns.actions')] : [])]}
+            >
+              {checks.items.map((item) => {
+                const doc = byId.get(item.documentId);
+                const selectedVoucherId = selectedVoucherForCheck(item, voucherFor);
+                const busy = markAll.isPending || (mark.isPending && mark.variables?.documentId === item.documentId);
+                return (
+                  <TableRow key={item.documentId}>
+                    <TableCell className="text-foreground">
+                      <span className="font-mono text-xs">{doc ? `${doc.series ? `${doc.series}-` : ''}${doc.number}` : ''}</span>
+                      {doc && <span className="block text-xs text-subtle-foreground">{f.date(doc.issueDate)}</span>}
+                    </TableCell>
+                    <TableCell data-label={t('columns.seller')} className="text-foreground">{doc?.partyName ?? ''}</TableCell>
+                    <TableCell data-label={t('columns.total')} className={NUM}>{f.money(item.total, 'VND')}</TableCell>
+                    <TableCell data-label={t('columns.vat')} className={NUM}>{f.money(item.vatAmount, 'VND')}</TableCell>
+                    <TableCell data-label={t('columns.method')} className="text-muted-foreground">{item.paymentMethod ?? t('methodMissing')}</TableCell>
+                    <TableCell>
+                      <Badge variant={item.mark?.outcome === 'paid_by_bank' ? 'success' : 'warning'} className="accounting-status-badge">{status(item)}</Badge>
+                      {item.reason === 'same_day_total' && <span className="block text-xs text-subtle-foreground">{t('reason.same_day_total')}</span>}
+                      {item.mark?.voucherId && <span className="block text-xs text-subtle-foreground">{t('withVoucher')}</span>}
+                      {!item.mark && item.suggestedVoucher && (
+                        <span className="block text-xs text-subtle-foreground" data-testid="vat-suggested-voucher">
+                          {t('suggestedVoucher', { code: item.suggestedVoucher.code, date: f.date(item.suggestedVoucher.date) })}
+                        </span>
+                      )}
+                    </TableCell>
+                    {canMark && (
+                      <TableCell className="space-y-2">
+                        <PaymentVoucherPicker
+                          partyId={item.partyId}
+                          legalEntityId={legalEntityId}
+                          suggestedVoucher={item.suggestedVoucher}
+                          value={selectedVoucherId}
                           disabled={busy}
-                          onClick={() => runMark({ documentId: item.documentId, outcome: 'paid_by_bank', voucherId: selectedVoucherId || null })}>
-                          {t('markBank')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="min-h-11 sm:min-h-8"
-                          disabled={busy}
-                          onClick={() => runMark({ documentId: item.documentId, outcome: 'not_deductible' })}>
-                          {t('markNotDeductible')}
-                        </Button>
-                        {item.mark && (
+                          onChange={(voucherId) => setVoucherFor({ ...voucherFor, [item.documentId]: voucherId })}
+                        />
+                        <div className="flex flex-wrap gap-1">
                           <Button
                             type="button"
                             size="sm"
-                            variant="ghost"
+                            variant="outline"
                             className="min-h-11 sm:min-h-8"
                             disabled={busy}
-                            onClick={() => runMark({ documentId: item.documentId, outcome: 'cleared' })}>
-                            {t('clear')}
+                            onClick={() => runMark({ documentId: item.documentId, outcome: 'paid_by_bank', voucherId: selectedVoucherId || null })}>
+                            {t('markBank')}
                           </Button>
-                        )}
-                      </div>
-                    </TableCell>
-                  )}
-                </TableRow>
-              );
-            })}
-          </DataTable>
-          <p className="mt-2 text-sm text-muted-foreground">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11 sm:min-h-8"
+                            disabled={busy}
+                            onClick={() => runMark({ documentId: item.documentId, outcome: 'not_deductible' })}>
+                            {t('markNotDeductible')}
+                          </Button>
+                          {item.mark && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="min-h-11 sm:min-h-8"
+                              disabled={busy}
+                              onClick={() => runMark({ documentId: item.documentId, outcome: 'cleared' })}>
+                              {t('clear')}
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    )}
+                  </TableRow>
+                );
+              })}
+            </DataTable>
+          </div>
+          <p className="mt-2 text-sm text-muted-foreground" role="status" aria-live="polite">
             {t('summary', { atRisk: f.money(checks.vatAtRisk, 'VND'), notDeductible: f.money(checks.notDeductibleVat, 'VND'), unchecked: checks.unchecked })}
           </p>
         </>
@@ -588,10 +951,10 @@ function CarryForward({ data, text, onChange }: { data: VatReport; text: string;
       <div className="flex flex-wrap items-end gap-3">
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('label')}</span>
-          <AmountInput aria-label={t('label')} className="mt-1 w-56 tabular-nums" value={text} onChange={(v) => onChange(v)} aria-invalid={value === null} />
+          <AmountInput aria-label={t('label')} data-testid="vat-carry-input" className="mt-1 w-56 tabular-nums max-md:min-h-11" value={text} onChange={(v) => onChange(v)} aria-invalid={value === null} />
         </label>
         {value !== null && value !== amount && (
-          <Button size="sm" variant="ghost" onClick={() => onChange(null)}>
+          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => onChange(null)}>
             {t('reset')}
           </Button>
         )}
@@ -683,7 +1046,7 @@ export function FiledReturn({
       {!canFile && <p className="mt-1 text-xs text-subtle-foreground">{t('onlyAdmins')}</p>}
       {canFile && !form && (
         <div className="mt-2 flex flex-wrap gap-2">
-          <Button size="sm" variant={filed ? 'outline' : 'default'} onClick={open}>
+          <Button size="sm" variant={filed ? 'outline' : 'default'} className="max-md:min-h-11" onClick={open}>
             {filed ? t('edit') : t('mark')}
           </Button>
           {filed && (
@@ -693,7 +1056,7 @@ export function FiledReturn({
               confirm={t('withdrawConfirm.yes')}
               cancel={t('withdrawConfirm.keep')}
               destructive
-              render={<Button loading={withdraw.isPending} size="sm" variant="ghost" />}
+              render={<Button loading={withdraw.isPending} size="sm" variant="ghost" className="max-md:min-h-11" />}
               onConfirm={() => withdraw.mutate({ period, legalEntityId })}
             >
               {t('withdraw')}
@@ -703,7 +1066,7 @@ export function FiledReturn({
       )}
       {canFile && form && (
         <form
-          className="mt-2 space-y-2"
+          className="accounting-panel-reveal mt-2 space-y-2"
           onSubmit={(e) => {
             e.preventDefault();
             if (valid) save.mutate({ period, legalEntityId, figures: { carriedIn: figures.carriedIn as string, deductible: figures.deductible as string, carriedOut: figures.carriedOut as string } });
@@ -713,16 +1076,16 @@ export function FiledReturn({
             {(['c22', 'c25', 'c43'] as const).map((field) => (
               <label key={field} className="text-xs">
                 <span className="text-subtle-foreground">{t(field)}</span>
-                <AmountInput aria-label={t(field)} className="mt-1 w-56 tabular-nums" value={form[field]} onChange={(v) => change(field, v)} aria-invalid={wholeDong(form[field]) === null} />
+                <AmountInput aria-label={t(field)} className="mt-1 w-56 tabular-nums max-md:min-h-11" value={form[field]} onChange={(v) => change(field, v)} aria-invalid={wholeDong(form[field]) === null} />
               </label>
             ))}
           </div>
           {!valid && <ErrorText>{t('invalid')}</ErrorText>}
           <div className="flex flex-wrap gap-2">
-            <Button loading={save.isPending} size="sm" type="submit" disabled={!valid || save.isPending}>
+            <Button loading={save.isPending} size="sm" type="submit" className="max-md:min-h-11" disabled={!valid || save.isPending}>
               {t('save')}
             </Button>
-            <Button size="sm" type="button" variant="ghost" onClick={() => setForm(null)}>
+            <Button size="sm" type="button" variant="ghost" className="max-md:min-h-11" onClick={() => setForm(null)}>
               {t('cancel')}
             </Button>
           </div>
@@ -757,27 +1120,34 @@ export function LedgerTie({ period, tie, slug }: { period: VatReport['period']; 
           </InfoPopover>
         )}
       </div>
-      <p className="mb-2 text-xs text-subtle-foreground" role="status">
+      <p className="mb-2 text-xs text-subtle-foreground" role="status" aria-live="polite">
         {off ? t('off') : t('ok')}
       </p>
-      <DataTable numeric={[1, 2, 3]} stacked head={[t('columns.side'), t('columns.working'), t('columns.ledger'), t('columns.difference')]}>
-        {rows.map(({ key, account, line }) => (
-          <TableRow key={key} data-testid={`vat-ledger-tie-${key}`}>
-            <TableCell className="text-foreground">{t(`rows.${key}`, { account })}</TableCell>
-            <TableCell data-label={t('columns.working')} className={`${NUM} text-muted-foreground`}>
-              {f.money(line.working, 'VND')}
-            </TableCell>
-            <TableCell data-label={t('columns.ledger')} className={`${NUM} text-muted-foreground`}>
-              {f.money(line.ledger, 'VND')}
-            </TableCell>
-            <TableCell data-label={t('columns.difference')} className={`${NUM} font-medium ${isZeroAmount(line.difference) ? 'text-foreground' : 'text-warning'}`}>
-              {isZeroAmount(line.difference) ? t('match') : f.money(line.difference, 'VND')}
-            </TableCell>
-          </TableRow>
-        ))}
-      </DataTable>
+      <div className="accounting-table-region accounting-stacked-cv">
+        <DataTable numeric={[1, 2, 3]} stacked head={[t('columns.side'), t('columns.working'), t('columns.ledger'), t('columns.difference')]}>
+          {rows.map(({ key, account, line }) => (
+            <TableRow key={key} data-testid={`vat-ledger-tie-${key}`}>
+              <TableCell className="text-foreground">{t(`rows.${key}`, { account })}</TableCell>
+              <TableCell data-label={t('columns.working')} className={`${NUM} text-muted-foreground`}>
+                {f.money(line.working, 'VND')}
+              </TableCell>
+              <TableCell data-label={t('columns.ledger')} className={`${NUM} text-muted-foreground`}>
+                {f.money(line.ledger, 'VND')}
+              </TableCell>
+              <TableCell data-label={t('columns.difference')} className={`${NUM} font-medium ${isZeroAmount(line.difference) ? 'text-foreground' : 'text-warning'}`}>
+                {isZeroAmount(line.difference) ? t('match') : f.money(line.difference, 'VND')}
+              </TableCell>
+            </TableRow>
+          ))}
+        </DataTable>
+      </div>
       {off && (
-        <Link to="/$slug/journal" params={{ slug }} search={{ from: period.from, to: period.to }} className="mt-1 inline-flex min-h-11 items-center text-sm text-link hover:underline">
+        <Link
+          to="/$slug/journal"
+          params={{ slug }}
+          search={{ from: period.from, to: period.to }}
+          className="mt-1 inline-flex min-h-11 items-center rounded-sm text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           {t('link')}
         </Link>
       )}
@@ -787,19 +1157,33 @@ export function LedgerTie({ period, tie, slug }: { period: VatReport['period']; 
 
 // Ly's offer to offset the input VAT against the output VAT (#6766), shown once the period's return is marked filed. The server builds the voucher from the 133 and 3331 balances at the period's last day (no amount is
 // sent) and refuses a second one for the period; a person approves it in the Inbox, so nothing posts from here. No model is called: the offer is the button.
-export function VatOffsetPanel({ slug, period, legalEntityId }: { slug: string; period: string; legalEntityId: string | undefined }) {
+export function VatOffsetPanel({
+  slug,
+  period,
+  legalEntityId,
+  enabled = true,
+}: {
+  slug: string;
+  period: string;
+  legalEntityId: string | undefined;
+  enabled?: boolean | undefined;
+}) {
   const t = useTranslations('vat.offset');
   const f = useFormat();
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   // What the offset leaves on 133 beside the filed return's [43] (#6838): read only, a difference is a warning and changes nothing.
-  const check = useQuery({ ...orpc.vat.offsetCheck.queryOptions({ input: { period, legalEntityId } }), retry: false }).data as VatOffsetCheck | undefined;
+  const check = useQuery({ ...orpc.vat.offsetCheck.queryOptions({ input: { period, legalEntityId } }), enabled, retry: false }).data as VatOffsetCheck | undefined;
   const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
   if (request.data) {
     return (
-      <Alert data-testid="vat-offset-created">
+      <Alert role="status" aria-live="polite" className="accounting-panel-reveal" data-testid="vat-offset-created">
         <AlertDescription>
           {t('created', { period })}{' '}
-          <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+          <Link
+            to="/$slug/inbox/$id"
+            params={{ slug, id: request.data.proposalId }}
+            className="inline-flex items-center rounded-sm text-link underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+          >
             {t('view')}
           </Link>
         </AlertDescription>
@@ -808,11 +1192,12 @@ export function VatOffsetPanel({ slug, period, legalEntityId }: { slug: string; 
   }
   return (
     <form
-      className="space-y-2 rounded-md border border-border bg-muted/30 p-3"
+      className="accounting-panel-reveal space-y-2 rounded-md border border-border bg-muted/30 p-3"
       aria-label={t('title', { period })}
       data-testid="vat-offset-propose"
       onSubmit={(event) => {
         event.preventDefault();
+        if (!enabled) return;
         request.mutate({
           command: 'finance.journal_voucher.record',
           idempotencyKey,
@@ -831,14 +1216,14 @@ export function VatOffsetPanel({ slug, period, legalEntityId }: { slug: string; 
         <div data-testid="vat-offset-check" data-differs={check.differs ? 'true' : 'false'} className="space-y-1 text-xs">
           <p className="text-muted-foreground">{t('check.line', { after: f.money(check.inputAfter, 'VND'), carried: f.money(check.carriedOut, 'VND') })}</p>
           {check.differs && (
-            <p role="status" className="text-warning">
+            <p role="status" aria-live="polite" className="text-warning">
               {t('check.differs')}
             </p>
           )}
         </div>
       )}
       {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
-      <Button loading={request.isPending} type="submit" disabled={request.isPending} className="min-h-11">
+      <Button loading={request.isPending} type="submit" disabled={!enabled || request.isPending} className="min-h-11">
         {t('submit')}
       </Button>
     </form>
@@ -916,9 +1301,9 @@ export function ResultStrip({
           label={t('status')}
           value={
             data.filed ? (
-              <Badge variant="success">{t('filed', { date: f.date(data.filed.markedAt.slice(0, 10)) })}</Badge>
+              <Badge variant="success" className="accounting-status-badge">{t('filed', { date: f.date(data.filed.markedAt.slice(0, 10)) })}</Badge>
             ) : (
-              <Badge variant="warning">{t('notFiled')}</Badge>
+              <Badge variant="warning" className="accounting-status-badge">{t('notFiled')}</Badge>
             )
           }
           className="p-3"
@@ -936,49 +1321,142 @@ export function VatPage() {
   const locale = useLocale();
   // The org's tax code goes into the HTKK file (#332); without one the server refuses it, so the button waits for it.
   const org = useQuery(orpc.org.get.queryOptions());
-  const taxCode = org.data?.taxCode ?? null;
+  const params = useParams({ strict: false }) as { slug?: unknown } | undefined;
+  const slug = typeof params?.slug === 'string' && params.slug.trim().length > 0 ? params.slug.trim() : '';
+  // Fail-closed tenant match (#12879): block all VAT queries and exports unless loaded org matches route slug.
+  const orgMatchesSlug = Boolean(slug) && org.data?.slug === slug;
+  const taxCode = orgMatchesSlug ? (org.data?.taxCode ?? null) : null;
   // The org's filing period (#318) picks the kind the screen opens on, until the user picks another one. The pick lives
   // in the address (#1513), left out when it is that default.
-  const filing = org.data?.vatFilingPeriod ?? null;
-  const { slug } = useParams({ strict: false }) as { slug: string };
+  const filing = orgMatchesSlug ? (org.data?.vatFilingPeriod ?? null) : null;
+  const orgRole = orgMatchesSlug ? org.data?.role : undefined;
   const search: PeriodSearch = useSearch({ strict: false });
   const navigate = useNavigate();
   const fallback = defaultPeriod(filing ?? 'month');
   const choice = (search.period ? periodChoiceOf(search.period) : null) ?? fallback;
-  const setChoice = (next: PeriodChoice) => void navigate({ to: '/$slug/vat', params: { slug }, search: periodSearch(periodKey(next), periodKey(fallback)) });
+  const setChoice = (next: PeriodChoice) => {
+    if (!slug) return;
+    void navigate({ to: '/$slug/vat', params: { slug }, search: periodSearch(periodKey(next), periodKey(fallback)) });
+  };
   const period = periodKey(choice);
   // The VAT working of the entity chosen in the shell (#1280); the downloads and the filed mark follow it.
   const entity = useChosenEntity();
-  const report = useQuery({ ...orpc.vat.period.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const tenantReady = orgMatchesSlug && entity.ready;
+  const entityName = useMemo(() => {
+    const list = entity.entities ?? [];
+    const matched = list.find((e) => e.id === entity.legalEntityId) ?? list.find((e) => e.isDefault);
+    return matched?.name ?? t('workpaperCsv.defaultEntity');
+  }, [entity.entities, entity.legalEntityId, t]);
+  const report = useQuery({ ...orpc.vat.period.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: tenantReady });
   // The tie-out to the ledger is a read of its own (#6766): a failure of it leaves the working as it is, with no tie-out section.
-  const ledgerTie = useQuery({ ...orpc.vat.ledgerTie.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: entity.ready, retry: false });
-  const data = report.data;
+  const ledgerTie = useQuery({ ...orpc.vat.ledgerTie.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: tenantReady, retry: false });
+  const data = orgMatchesSlug ? report.data : undefined;
+  const tieData = orgMatchesSlug ? ledgerTie.data : undefined;
   // The XML is a filing, so the server refuses the other kind (PERIOD_KIND_MISMATCH); the button says why first.
   const wrongKind = filing !== null && filing !== choice.kind;
 
+  // Synchronous [slug, entity.legalEntityId] state reset (#12879) so Entity A carry-forward [22] or [25]
+  // choices never bleed into Entity B return, UI strip, or XML/CSV exports.
+  const scopeKey = `${slug}:${entity.legalEntityId ?? ''}`;
+  const summaryScopeKey = `${scopeKey}:${period}`;
+  const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
   // What [25] holds in the XML (#692, #917): 0 by default, the accountant's choice per download.
-  const [deduct, setDeduct] = useState<DeductChoice>('none');
+  const [deductState, setDeductState] = useState<{ scopeKey: string; choice: DeductChoice }>({ scopeKey, choice: 'none' });
   const [activeTab, setActiveTab] = useUrlTab(VAT_TABS, 'return');
   // [22] (#1400): the previous return's [43] as the server found it, until the accountant edits it for this period.
-  const [carriedEdit, setCarriedEdit] = useState<{ period: string; text: string } | null>(null);
-  const carriedText = carriedEdit?.period === period ? carriedEdit.text : (data?.carryForward.amount ?? '0');
+  const [carriedEdit, setCarriedEdit] = useState<{ scopeKey: string; period: string; text: string } | null>(null);
+  const [summaryCsvStatus, setSummaryCsvStatus] = useState<
+    | { readonly scopeKey: string; readonly kind: 'exported'; readonly count: number }
+    | { readonly scopeKey: string; readonly kind: 'failed' }
+    | null
+  >(null);
+
+  if (prevScopeKey !== scopeKey) {
+    setPrevScopeKey(scopeKey);
+    setDeductState({ scopeKey, choice: 'none' });
+    setCarriedEdit(null);
+    setSummaryCsvStatus(null);
+  }
+
+  const deduct: DeductChoice = deductState.scopeKey === scopeKey ? deductState.choice : 'none';
+  const setDeduct = (next: DeductChoice) => setDeductState({ scopeKey, choice: next });
+  const carriedText =
+    carriedEdit && carriedEdit.scopeKey === scopeKey && carriedEdit.period === period
+      ? carriedEdit.text
+      : (data?.carryForward.amount ?? '0');
   const carried = wholeDong(carriedText);
+  const activeSummaryCsvStatus = summaryCsvStatus?.scopeKey === summaryScopeKey ? summaryCsvStatus : null;
+
   const download = async (path: string, filename: string, extra: Record<string, string> = {}) => {
+    if (!orgMatchesSlug || !entity.ready) {
+      throw new Error(t('orgMismatchBlocked'));
+    }
     const response = await apiFetch(`${path}?${exportQuery({ period, ...extra }, entity.legalEntityId)}`);
     const url = URL.createObjectURL(await response.blob());
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    let anchor: HTMLAnchorElement | null = null;
+    let clicked = false;
+    let revokeScheduled = false;
+    try {
+      anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = sanitizeDownloadFilename(filename);
+      anchor.rel = 'noopener noreferrer';
+      if (anchor.style && typeof anchor.style === 'object') {
+        anchor.style.display = 'none';
+      }
+      if (document.body && typeof document.body.appendChild === 'function') {
+        document.body.appendChild(anchor);
+      }
+      anchor.click();
+      clicked = true;
+    } finally {
+      try {
+        if (anchor && typeof anchor.remove === 'function') {
+          anchor.remove();
+        } else if (anchor?.parentNode && typeof anchor.parentNode.removeChild === 'function') {
+          anchor.parentNode.removeChild(anchor);
+        }
+      } catch {
+        // Best-effort DOM cleanup.
+      }
+      if (clicked) {
+        try {
+          if (typeof setTimeout === 'function') {
+            setTimeout(() => {
+              try {
+                URL.revokeObjectURL(url);
+              } catch {
+                // Best-effort cleanup.
+              }
+            }, 10_000);
+            revokeScheduled = true;
+          }
+        } catch {
+          // Fall through to immediate revoke below.
+        }
+      }
+      if (!revokeScheduled) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Best-effort cleanup.
+        }
+      }
+    }
   };
   const exportXlsx = useMutation({
-    mutationFn: () => download('/api/export/vat.xlsx', t('exportFile', { period, org: getCurrentOrg() ?? 'org' })),
+    mutationFn: () => download('/api/export/vat.xlsx', t('exportFile', { period, org: slug || getCurrentOrg() || 'org' })),
   });
   const exportXml = useMutation({
     mutationFn: () =>
-      download('/api/export/vat-01gtgt.xml', t('exportXmlFile', { period, org: getCurrentOrg() ?? 'org' }), { ...deductParams(deduct), carried: carried ?? '0' }),
+      download('/api/export/vat-01gtgt.xml', t('exportXmlFile', { period, org: slug || getCurrentOrg() || 'org' }), { ...deductParams(deduct), carried: carried ?? '0' }),
   });
+  const { reset: resetExportXlsx } = exportXlsx;
+  const { reset: resetExportXml } = exportXml;
+  useEffect(() => {
+    resetExportXlsx();
+    resetExportXml();
+  }, [scopeKey, resetExportXlsx, resetExportXml]);
   const exportError = exportXlsx.error ?? exportXml.error;
 
   const wrongKindText = t('exportXmlWrongKind', {
@@ -992,9 +1470,11 @@ export function VatPage() {
     <Button
       loading={exportXml.isPending}
       size="lg"
+      className="max-md:min-h-11"
+      data-testid="vat-export-xml"
       onClick={() => exportXml.mutate()}
-      disabled={exportXml.isPending || !data || !taxCode || wrongKind || carried === null || otherVatBlocked}
-      title={org.data && !taxCode ? t('exportXmlNeedsTaxCode') : wrongKind ? wrongKindText : otherVatBlocked ? t('otherVat.exportBlocked') : undefined}>
+      disabled={exportXml.isPending || !tenantReady || !data || !taxCode || wrongKind || carried === null || otherVatBlocked}
+      title={orgMatchesSlug && !taxCode ? t('exportXmlNeedsTaxCode') : wrongKind ? wrongKindText : otherVatBlocked ? t('otherVat.exportBlocked') : undefined}>
       {t('exportXml')}
     </Button>
   );
@@ -1002,6 +1482,103 @@ export function VatPage() {
   const rateRows = data ? data.input.totals.byRate.map((input, i) => ({ input, output: data.output.totals.byRate[i] })) : [];
   // Sales at a rate Ludy cannot place count in the totals but in no form indicator (issue #358).
   const otherSales = data?.output.totals.byRate.find((r) => r.rate === 'other')?.taxable ?? '0';
+  const fileDeduct25 = data
+    ? deductAmount(deduct, data.indicators.find((i) => i.code === '24')?.amount ?? '0', data.paymentChecks.suggested25)
+    : '0';
+
+  const handleExportSummaryCsv = () => {
+    if (!tenantReady || !data) return;
+    const v35 = data.indicators.find((i) => i.code === '35')?.amount ?? '0';
+    const suggested25 = roundDong(data.paymentChecks.suggested25);
+    const effectiveC22 = data.filed ? data.filed.carriedIn : carried;
+    const effectiveC25 = data.filed ? data.filed.deductible : suggested25;
+    const result = effectiveC22 === null ? null : vatResultOf(v35, effectiveC25, effectiveC22);
+    const carriedInForCsv = effectiveC22 ?? data.carryForward.amount;
+    const carriedInEdited = !data.filed && carried !== null && carried !== data.carryForward.amount;
+    const csv = buildVatIndicatorSummaryCsv({
+      orgSlug: slug,
+      entityName,
+      period: data.period.period,
+      periodFrom: data.period.from,
+      periodTo: data.period.to,
+      carriedIn: carriedInForCsv,
+      carriedInNote: carriedInEdited ? t('workpaperCsv.summaryRows.editedNote', { amount: f.money(data.carryForward.amount, 'VND') }) : '',
+      deduct25: data.filed ? data.filed.deductible : fileDeduct25,
+      deduct25Note: data.filed ? '' : t('workpaperCsv.summaryRows.suggestedNote', { amount: f.money(suggested25, 'VND') }),
+      resultCode: result ? (result.kind === 'payable' ? '40' : '43') : '',
+      resultAmount: result?.amount ?? '',
+      resultNote: result
+        ? result.kind === 'payable'
+          ? t('workpaperCsv.summaryRows.payableNote')
+          : t('workpaperCsv.summaryRows.carriedNote')
+        : '',
+      filedNote: data.filed
+        ? t('workpaperCsv.summaryRows.filedNote', {
+            date: f.date(data.filed.markedAt.slice(0, 10)),
+            c22: f.money(data.filed.carriedIn, 'VND'),
+            c25: f.money(data.filed.deductible, 'VND'),
+            c43: f.money(data.filed.carriedOut, 'VND'),
+          })
+        : t('workpaperCsv.summaryRows.notFiledNote'),
+      indicators: data.indicators,
+      indicatorGloss: locale === 'en' ? INDICATOR_GLOSS : undefined,
+      rateRows: rateRows.map(({ input, output }) => ({
+        rate: input.rate,
+        outputTaxable: output?.taxable ?? '0',
+        outputVat: output?.vat ?? '0',
+        inputTaxable: input.taxable,
+        inputVat: input.vat,
+      })),
+      ledgerTie: tieData,
+      labels: {
+        headers: {
+          orgSlug: t('workpaperCsv.summaryHeaders.orgSlug'),
+          entity: t('workpaperCsv.summaryHeaders.entity'),
+          period: t('workpaperCsv.summaryHeaders.period'),
+          periodRange: t('workpaperCsv.summaryHeaders.periodRange'),
+          section: t('workpaperCsv.summaryHeaders.section'),
+          code: t('workpaperCsv.summaryHeaders.code'),
+          description: t('workpaperCsv.summaryHeaders.description'),
+          amountVnd: t('workpaperCsv.summaryHeaders.amountVnd'),
+          notes: t('workpaperCsv.summaryHeaders.notes'),
+        },
+        sections: {
+          summary: t('workpaperCsv.sections.summary'),
+          indicator: t('workpaperCsv.sections.indicator'),
+          rate: t('workpaperCsv.sections.rate'),
+          ledgerTie: t('workpaperCsv.sections.ledgerTie'),
+        },
+        summaryRows: {
+          carriedIn: t('workpaperCsv.summaryRows.carriedIn'),
+          deductChoice: t('workpaperCsv.summaryRows.deductChoice'),
+          estimatedResult: t('workpaperCsv.summaryRows.estimatedResult'),
+          filedStatus: t('workpaperCsv.summaryRows.filedStatus'),
+        },
+        rateLabel: (rate) => (t.has(`rates.${rate as Rate}`) ? t(`rates.${rate as Rate}`) : t('rates.other')),
+        rateBreakdownNote: (row) =>
+          t('workpaperCsv.rateBreakdownNote', {
+            outputTaxable: f.money(row.outputTaxable, 'VND'),
+            outputVat: f.money(row.outputVat, 'VND'),
+            inputTaxable: f.money(row.inputTaxable, 'VND'),
+            inputVat: f.money(row.inputVat, 'VND'),
+          }),
+        ledgerTieInputLabel: t('ledgerTie.rows.input', { account: '133' }),
+        ledgerTieOutputLabel: t('ledgerTie.rows.output', { account: '3331' }),
+        ledgerTieNote: (line) =>
+          t('workpaperCsv.ledgerTieNote', {
+            working: f.money(line.working, 'VND'),
+            ledger: f.money(line.ledger, 'VND'),
+            difference: isZeroAmount(line.difference) ? t('ledgerTie.match') : f.money(line.difference, 'VND'),
+          }),
+      },
+    });
+    const filename = vatIndicatorSummaryCsvFilename({ orgSlug: slug, entityName, period: data.period.period });
+    if (downloadVatWorkpaperCsv(filename, csv)) {
+      setSummaryCsvStatus({ scopeKey: summaryScopeKey, kind: 'exported', count: data.indicators.length });
+    } else {
+      setSummaryCsvStatus({ scopeKey: summaryScopeKey, kind: 'failed' });
+    }
+  };
 
   return (
     <PageCanvas>
@@ -1010,17 +1587,25 @@ export function VatPage() {
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
         actions={
-          <Button loading={exportXlsx.isPending} size="lg" variant="outline" onClick={() => exportXlsx.mutate()} disabled={exportXlsx.isPending || !data}>
+          <Button
+            loading={exportXlsx.isPending}
+            size="lg"
+            variant="outline"
+            className="max-md:min-h-11"
+            data-testid="vat-export-xlsx"
+            onClick={() => exportXlsx.mutate()}
+            disabled={exportXlsx.isPending || !tenantReady || !data}
+          >
             {t('export')}
           </Button>
         }
       />
-      {org.data && !taxCode && (
+      {orgMatchesSlug && !taxCode && (
         <CollapsibleAlertBar tone="info" title={t('xmlNoticeTitle')} defaultOpen className="mb-4">
           <p>{t('exportXmlNeedsTaxCode')}</p>
         </CollapsibleAlertBar>
       )}
-      {org.data && taxCode && wrongKind && (
+      {orgMatchesSlug && taxCode && wrongKind && (
         <CollapsibleAlertBar tone="info" title={t('xmlNoticeTitle')} defaultOpen className="mb-4">
           <p>{wrongKindText}</p>
         </CollapsibleAlertBar>
@@ -1028,7 +1613,7 @@ export function VatPage() {
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('kind')}</span>
-          <NativeSelect aria-label={t('kind')} className="mt-1 w-32" value={choice.kind} onChange={(e) => setChoice(switchKind(choice, e.target.value as PeriodKind))}>
+          <NativeSelect aria-label={t('kind')} className="mt-1 w-32 max-md:min-h-11" value={choice.kind} onChange={(e) => setChoice(switchKind(choice, e.target.value as PeriodKind))}>
             <NativeSelectOption value="month">{t('month')}</NativeSelectOption>
             <NativeSelectOption value="quarter">{t('quarter')}</NativeSelectOption>
           </NativeSelect>
@@ -1037,7 +1622,7 @@ export function VatPage() {
           <span className="text-subtle-foreground">{choice.kind === 'month' ? t('month') : t('quarter')}</span>
           <NativeSelect
             aria-label={choice.kind === 'month' ? t('month') : t('quarter')}
-            className="mt-1 w-28"
+            className="mt-1 w-28 max-md:min-h-11"
             value={choice.index} onChange={(e) => setChoice({ ...choice, index: Number(e.target.value) })}>
             {indexes.map((n) => (
               <NativeSelectOption key={n} value={n}>
@@ -1048,7 +1633,7 @@ export function VatPage() {
         </label>
         <label className="text-xs">
           <span className="text-subtle-foreground">{t('year')}</span>
-          <NativeSelect aria-label={t('year')} className="mt-1 w-28" value={choice.year} onChange={(e) => setChoice({ ...choice, year: Number(e.target.value) })}>
+          <NativeSelect aria-label={t('year')} className="mt-1 w-28 max-md:min-h-11" value={choice.year} onChange={(e) => setChoice({ ...choice, year: Number(e.target.value) })}>
             {yearOptions().map((y) => (
               <NativeSelectOption key={y} value={y}>
                 {y}
@@ -1056,19 +1641,59 @@ export function VatPage() {
             ))}
           </NativeSelect>
         </label>
-        {data && <p className="pb-1.5 text-sm text-muted-foreground">{t('range', { from: f.date(data.period.from), to: f.date(data.period.to) })}</p>}
+        {data && (
+          <p className="pb-1.5 text-sm text-muted-foreground" role="status" aria-live="polite" data-testid="vat-live-status">
+            {t('range', { from: f.date(data.period.from), to: f.date(data.period.to) })}
+          </p>
+        )}
       </div>
       {exportError && (
-        <div className="mb-4">
+        <div className="accounting-panel-reveal mb-4">
           <ErrorText>{errorMessage(exportError)}</ErrorText>
         </div>
       )}
-      {report.isPending ? (
-        <TableSkeleton columns={3} rows={8} />
+      {org.error ? (
+        <div className="accounting-panel-reveal" data-testid="vat-org-error">
+          <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
+        </div>
+      ) : !org.isPending && !orgMatchesSlug ? (
+        <div className="accounting-panel-reveal" data-testid="vat-tenant-mismatch">
+          <Alert role="alert">
+            <AlertDescription>{t('orgMismatchBlocked')}</AlertDescription>
+          </Alert>
+        </div>
       ) : report.error ? (
-        <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} />
+        <div className="accounting-panel-reveal">
+          <LoadError error={report.error} refetch={report.refetch} isFetching={report.isFetching} />
+        </div>
+      ) : org.isPending || !entity.ready || report.isPending ? (
+        <div className="space-y-6" data-testid="vat-skeleton">
+          <Skeleton className="h-11 w-full rounded-lg" />
+          <div className="rounded-lg border border-border bg-card p-4" data-testid="vat-strip-skeleton">
+            <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+              <div className="space-y-2">
+                <Skeleton className="h-3.5 w-32" />
+                <Skeleton className="h-9 w-48" />
+              </div>
+              <Skeleton className="h-11 w-full rounded-md md:w-44" />
+            </div>
+            <StatStrip columns={4} className="mt-4 gap-3">
+              {[0, 1, 2, 3].map((i) => (
+                <CardSkeleton key={i} className="min-h-[84px]" />
+              ))}
+            </StatStrip>
+          </div>
+          <div className="flex gap-2">
+            <Skeleton className="h-11 w-28 rounded-md" />
+            <Skeleton className="h-11 w-32 rounded-md" />
+            <Skeleton className="h-11 w-28 rounded-md" />
+          </div>
+          <div data-testid="vat-table-skeleton">
+            <TableSkeleton columns={3} rows={8} rowClassName="min-h-11 py-2" />
+          </div>
+        </div>
       ) : data ? (
-        <div className="space-y-6">
+        <div className="accounting-entry-reveal space-y-6">
           <Stepper
             steps={((): StepperStep[] => {
               const checksDone = data.paymentChecks.unchecked === 0;
@@ -1103,43 +1728,76 @@ export function VatPage() {
           <ResultStrip
             data={data}
             carried={carried}
-            fileDeduct25={deductAmount(deduct, data.indicators.find((i) => i.code === '24')?.amount ?? '0', data.paymentChecks.suggested25)}
+            fileDeduct25={fileDeduct25}
             action={xmlButton}
           />
           <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof VAT_TABS)[number])}>
             <div className="-mb-1 overflow-x-auto pb-1">
               <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
-                <TabsTrigger value="return" className="flex-none px-3" data-testid="vat-tab-return">
+                <TabsTrigger value="return" className="flex-none px-3 max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="vat-tab-return">
                   {t('tabs.return')}
                 </TabsTrigger>
-                <TabsTrigger value="invoices" className="flex-none px-3" data-testid="vat-tab-invoices">
+                <TabsTrigger value="invoices" className="flex-none px-3 max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="vat-tab-invoices">
                   {t('tabs.invoices')}
                 </TabsTrigger>
-                <TabsTrigger value="rules" className="flex-none px-3" data-testid="vat-tab-rules">
+                <TabsTrigger value="rules" className="flex-none px-3 max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="vat-tab-rules">
                   {t('tabs.rules')}
                 </TabsTrigger>
               </TabsList>
             </div>
 
-            <TabsContent value="return" className="space-y-8 pt-4">
-              <WorkingNote period={period} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} deduct={deduct} carryEdited={carried !== null && carried !== data.carryForward.amount} />
-              <LedgerTie period={data.period} tie={ledgerTie.data} slug={slug} />
-              {data.filed && <VatOffsetPanel key={`${period}:${entity.legalEntityId ?? ''}`} slug={slug} period={data.period.period} legalEntityId={entity.legalEntityId ?? undefined} />}
-              <CarryForward data={data} text={carriedText} onChange={(text) => setCarriedEdit(text === null ? null : { period, text })} />
+            <TabsContent value="return" className="accounting-entry-reveal space-y-8 pt-4">
+              <WorkingNote period={period} legalEntityId={entity.legalEntityId} ready={tenantReady} version={report.dataUpdatedAt} deduct={deduct} carryEdited={carried !== null && carried !== data.carryForward.amount} />
+              <LedgerTie period={data.period} tie={tieData} slug={slug} />
+              {data.filed && <VatOffsetPanel key={`${scopeKey}:${period}`} slug={slug} period={data.period.period} legalEntityId={entity.legalEntityId ?? undefined} enabled={tenantReady} />}
+              <CarryForward data={data} text={carriedText} onChange={(text) => setCarriedEdit(text === null ? null : { scopeKey, period, text })} />
               <section>
-                <h2 className="mb-2 text-base font-semibold text-foreground">{t('indicatorsTitle')}</h2>
-                <DataTable numeric={[2]} head={[t('columns.indicator'), t('columns.description'), t('columns.amount')]}>
-                  {data.indicators.map((indicator) => (
-                    <TableRow key={indicator.code}>
-                      <TableCell className="font-mono text-xs text-foreground">[{indicator.code}]</TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {indicator.label}
-                        {locale === 'en' && INDICATOR_GLOSS[indicator.code] && <span className="block text-xs text-subtle-foreground">{INDICATOR_GLOSS[indicator.code]}</span>}
-                      </TableCell>
-                      <TableCell className={`${NUM} font-medium text-foreground`}>{f.money(indicator.amount, 'VND')}</TableCell>
-                    </TableRow>
-                  ))}
-                </DataTable>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-base font-semibold text-foreground">{t('indicatorsTitle')}</h2>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-auto min-h-11 max-w-full whitespace-normal break-words py-2"
+                    disabled={!tenantReady || !data}
+                    aria-label={t('workpaperCsv.exportSummaryAria', { period: data.period.period })}
+                    data-testid="vat-export-summary-csv"
+                    onClick={handleExportSummaryCsv}
+                  >
+                    {t('workpaperCsv.exportSummary')}
+                  </Button>
+                </div>
+                {activeSummaryCsvStatus && (
+                  <p
+                    role={activeSummaryCsvStatus.kind === 'failed' ? 'alert' : 'status'}
+                    aria-live="polite"
+                    className={cn(
+                      'mb-2 rounded-lg border px-3 py-2 text-xs break-words',
+                      activeSummaryCsvStatus.kind === 'failed'
+                        ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                        : 'border-border bg-muted/40 text-foreground',
+                    )}
+                    data-testid="vat-summary-csv-status"
+                  >
+                    {activeSummaryCsvStatus.kind === 'exported'
+                      ? t('workpaperCsv.exportedSummary', { count: f.number(activeSummaryCsvStatus.count) })
+                      : t('workpaperCsv.exportFailed')}
+                  </p>
+                )}
+                <div className="accounting-table-region">
+                  <DataTable numeric={[2]} head={[t('columns.indicator'), t('columns.description'), t('columns.amount')]}>
+                    {data.indicators.map((indicator) => (
+                      <TableRow key={indicator.code}>
+                        <TableCell className="font-mono text-xs text-foreground">[{indicator.code}]</TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {indicator.label}
+                          {locale === 'en' && INDICATOR_GLOSS[indicator.code] && <span className="block text-xs text-subtle-foreground">{INDICATOR_GLOSS[indicator.code]}</span>}
+                        </TableCell>
+                        <TableCell className={`${NUM} font-medium text-foreground`}>{f.money(indicator.amount, 'VND')}</TableCell>
+                      </TableRow>
+                    ))}
+                  </DataTable>
+                </div>
                 {otherVatBlocked ? (
                   <div className="mt-2">
                     <OtherRateVat invoices={otherVatInvoices} slug={slug} />
@@ -1150,78 +1808,100 @@ export function VatPage() {
               </section>
 
               <FiledReturn
-                key={`${data.period.period}:${entity.legalEntityId ?? ''}`}
+                key={`${scopeKey}:${data.period.period}`}
                 data={data}
                 legalEntityId={entity.legalEntityId}
                 carried={carried}
-                deduct25={deductAmount(deduct, data.indicators.find((i) => i.code === '24')?.amount ?? '0', data.paymentChecks.suggested25)}
-                canFile={data.filable ?? canMarkFiled(org.data?.role)}
+                deduct25={fileDeduct25}
+                canFile={orgMatchesSlug && (data.filable ?? canMarkFiled(orgRole))}
               />
 
-              <section>
+              <section className="accounting-below-fold">
                 <h2 className="mb-2 text-base font-semibold text-foreground">{t('ratesTitle')}</h2>
-                <DataTable
-                  numeric={[1, 2, 3, 4]}
-                  head={[t('columns.rate'), t('columns.outputTaxable'), t('columns.outputVat'), t('columns.inputTaxable'), t('columns.inputVat')]}
-                  foot={
-                    <TableRow>
-                      <TableCell className="text-foreground">{t('total')}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.output.totals.taxable, 'VND')}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.output.totals.vat, 'VND')}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.input.totals.taxable, 'VND')}</TableCell>
-                      <TableCell className={NUM}>{f.money(data.input.totals.vat, 'VND')}</TableCell>
-                    </TableRow>
-                  }>
-                  {rateRows.map(({ input, output }) => (
-                    <TableRow key={input.rate}>
-                      <TableCell className="text-foreground">{t(`rates.${input.rate}`)}</TableCell>
-                      <TableCell className={NUM}>{f.money(output?.taxable ?? '0', 'VND')}</TableCell>
-                      <TableCell className={NUM}>{f.money(output?.vat ?? '0', 'VND')}</TableCell>
-                      <TableCell className={NUM}>{f.money(input.taxable, 'VND')}</TableCell>
-                      <TableCell className={NUM}>{f.money(input.vat, 'VND')}</TableCell>
-                    </TableRow>
-                  ))}
-                </DataTable>
+                <div className="accounting-table-region">
+                  <DataTable
+                    numeric={[1, 2, 3, 4]}
+                    head={[t('columns.rate'), t('columns.outputTaxable'), t('columns.outputVat'), t('columns.inputTaxable'), t('columns.inputVat')]}
+                    foot={
+                      <TableRow>
+                        <TableCell className="text-foreground">{t('total')}</TableCell>
+                        <TableCell className={NUM}>{f.money(data.output.totals.taxable, 'VND')}</TableCell>
+                        <TableCell className={NUM}>{f.money(data.output.totals.vat, 'VND')}</TableCell>
+                        <TableCell className={NUM}>{f.money(data.input.totals.taxable, 'VND')}</TableCell>
+                        <TableCell className={NUM}>{f.money(data.input.totals.vat, 'VND')}</TableCell>
+                      </TableRow>
+                    }>
+                    {rateRows.map(({ input, output }) => (
+                      <TableRow key={input.rate}>
+                        <TableCell className="text-foreground">{t(`rates.${input.rate}`)}</TableCell>
+                        <TableCell className={NUM}>{f.money(output?.taxable ?? '0', 'VND')}</TableCell>
+                        <TableCell className={NUM}>{f.money(output?.vat ?? '0', 'VND')}</TableCell>
+                        <TableCell className={NUM}>{f.money(input.taxable, 'VND')}</TableCell>
+                        <TableCell className={NUM}>{f.money(input.vat, 'VND')}</TableCell>
+                      </TableRow>
+                    ))}
+                  </DataTable>
+                </div>
               </section>
 
-              <section>
+              <section className="accounting-below-fold">
                 <h2 className="mb-2 text-base font-semibold text-foreground">{t('outputTitle', { count: f.number(data.output.documents.length) })}</h2>
                 {!data.output.available ? (
                   <Empty title={t('outputUnavailable')} hint={t('outputUnavailableHint')} />
                 ) : data.output.documents.length === 0 ? (
                   <Empty title={t('emptyOutput')} hint={t('emptyOutputHint')} />
                 ) : (
-                  <InvoiceTable key={`${data.period.period}:${entity.legalEntityId ?? ''}:output`} invoices={data.output.documents} partyLabel={t('columns.buyer')} />
+                  <InvoiceTable
+                    key={`${scopeKey}:${data.period.period}:output`}
+                    invoices={data.output.documents}
+                    partyLabel={t('columns.buyer')}
+                    registerKind="output"
+                    scopeKey={`${scopeKey}:${data.period.period}:output`}
+                    period={data.period.period}
+                    orgSlug={slug}
+                    entityName={entityName}
+                    canExport={tenantReady}
+                  />
                 )}
               </section>
 
-              <section>
+              <section className="accounting-below-fold">
                 <h2 className="mb-2 text-base font-semibold text-foreground">{t('inputTitle', { count: f.number(data.input.documents.length) })}</h2>
                 {data.input.documents.length === 0 ? (
                   <Empty title={t('emptyInput')} hint={t('emptyInputHint')} />
                 ) : (
-                  <InvoiceTable key={`${data.period.period}:${entity.legalEntityId ?? ''}:input`} invoices={data.input.documents} partyLabel={t('columns.seller')} />
+                  <InvoiceTable
+                    key={`${scopeKey}:${data.period.period}:input`}
+                    invoices={data.input.documents}
+                    partyLabel={t('columns.seller')}
+                    registerKind="input"
+                    scopeKey={`${scopeKey}:${data.period.period}:input`}
+                    period={data.period.period}
+                    orgSlug={slug}
+                    entityName={entityName}
+                    canExport={tenantReady}
+                  />
                 )}
               </section>
             </TabsContent>
 
-            <TabsContent value="invoices" className="space-y-8 pt-4">
-              <PaymentChecks data={data} canMark={canMarkPayment(org.data?.role)} legalEntityId={entity.legalEntityId} />
+            <TabsContent value="invoices" className="accounting-entry-reveal space-y-8 pt-4">
+              <PaymentChecks key={`${scopeKey}:${data.period.period}`} data={data} canMark={orgMatchesSlug && canMarkPayment(orgRole)} legalEntityId={entity.legalEntityId} />
 
-              <LateSummary data={data} legalEntityId={entity.legalEntityId} ready={entity.ready} version={report.dataUpdatedAt} />
+              <LateSummary data={data} legalEntityId={entity.legalEntityId} ready={tenantReady} version={report.dataUpdatedAt} />
 
-              <SupplementaryItems data={data} />
+              <SupplementaryItems key={`${scopeKey}:${data.period.period}`} data={data} />
 
               <LateSales data={data} />
 
-              <SalesNumberGaps period={period} legalEntityId={entity.legalEntityId} enabled={entity.ready && data.output.available} />
+              <SalesNumberGaps period={period} legalEntityId={entity.legalEntityId} enabled={tenantReady && data.output.available} />
             </TabsContent>
 
-            <TabsContent value="rules" className="space-y-4 pt-4">
+            <TabsContent value="rules" className="accounting-entry-reveal space-y-4 pt-4">
               <Card className="p-4" data-testid="vat-xml-deduct-card">
                 <label className="block text-xs">
                   <span className="font-medium text-foreground">{t('xmlDeduct')}</span>
-                  <NativeSelect aria-label={t('xmlDeduct')} className="mt-1.5 w-full max-w-md" value={deduct} onChange={(e) => setDeduct(e.target.value as DeductChoice)}>
+                  <NativeSelect aria-label={t('xmlDeduct')} data-testid="vat-xml-deduct-select" className="mt-1.5 w-full max-w-md max-md:min-h-11" value={deduct} onChange={(e) => setDeduct(e.target.value as DeductChoice)}>
                     {DEDUCT_CHOICES.map((c) => (
                       <NativeSelectOption key={c} value={c}>
                         {c === 'suggested' ? t('xmlDeductSuggested', { amount: f.money(data.paymentChecks.suggested25, 'VND') }) : t(c === 'all' ? 'xmlDeductAll' : 'xmlDeductNone')}

@@ -34,10 +34,10 @@ import { toast } from '../../lib/toast.ts';
 import {
   SIGN_ZALO_DRAFT_MAX,
   buildSignZaloCompletedDraft,
-  buildSignZaloDraft,
-  buildSignZaloPreviewDraft,
   buildSignZaloRemindDraft,
   buildSignZaloRemindPreviewDraft,
+  fitSignZaloDraft,
+  fitSignZaloPreviewDraft,
   canOfferSignZaloHandoff,
   downloadQrSvgAsPng,
   getEligibleSignZaloSigners,
@@ -64,6 +64,7 @@ export interface SignZaloHandoffPanelProps {
   envelope: {
     id: string;
     title: string;
+    message?: string | null | undefined;
     status: string;
     sealStatus?: string | null | undefined;
     certificateCode?: string | null | undefined;
@@ -338,7 +339,7 @@ function SignZaloHandoffInner({
             reminderMaxCount: envelope.reminderMaxCount,
             locale,
           })
-        : buildSignZaloPreviewDraft({
+        : fitSignZaloPreviewDraft({
             envelopeTitle: envelope.title,
             signerName: selectedSigner!.name,
             mintedUrl: existingMintedUrl,
@@ -346,6 +347,7 @@ function SignZaloHandoffInner({
             worstCaseUrl: worstCaseSigningUrl,
             requireEmailOtp: selectedSigner!.requireEmailOtp,
             expiresAtText,
+            customNote: envelope.message ?? null,
           });
 
   const windowEnd = detail?.conversation.replyWindowUntil ?? selectedThread?.replyWindowUntil ?? null;
@@ -432,12 +434,13 @@ function SignZaloHandoffInner({
                 reminderMaxCount: envelope.reminderMaxCount,
                 locale,
               })
-            : buildSignZaloDraft({
+            : fitSignZaloDraft({
                 envelopeTitle: envelope.title,
                 signerName: selectedSigner.name,
                 signingUrl,
                 requireEmailOtp: selectedSigner.requireEmailOtp,
                 expiresAtText,
+                customNote: envelope.message ?? null,
               });
       }
 

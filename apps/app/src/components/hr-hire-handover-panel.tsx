@@ -18,6 +18,7 @@ export interface HrHireHandoverPanelProps {
   onQuickHire?: () => void;
   canQuickHire?: boolean;
   isHiring?: boolean;
+  isGlobalOrg?: boolean;
 }
 
 export function HrHireHandoverPanel({
@@ -28,6 +29,7 @@ export function HrHireHandoverPanel({
   onQuickHire,
   canQuickHire = false,
   isHiring = false,
+  isGlobalOrg = false,
 }: HrHireHandoverPanelProps) {
   const t = useTranslations('hrRecruiting.hireHandover');
   const f = useFormat();
@@ -113,20 +115,20 @@ export function HrHireHandoverPanel({
           <p className="text-xs text-foreground tabular-nums">
             {t('offerSummary', {
               jobTitle: offer.jobTitle,
-              baseWage: f.money(offer.offeredBaseWage, 'VND'),
+              baseWage: f.money(offer.offeredBaseWage),
             })}
           </p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
             {offer.allowancesWage !== '0' && offer.allowancesWage !== '0.00' && (
-              <span>{t('allowances', { amount: f.money(offer.allowancesWage, 'VND') })}</span>
+              <span>{t('allowances', { amount: f.money(offer.allowancesWage) })}</span>
             )}
             {offer.probationWage && (
-              <span>{t('probationWage', { amount: f.money(offer.probationWage, 'VND') })}</span>
+              <span>{t('probationWage', { amount: f.money(offer.probationWage) })}</span>
             )}
           </div>
           {offer.suggestedProbationEndOn && offer.probationMonths !== null && (
             <p className="text-xs text-muted-foreground tabular-nums" data-testid="hr-hire-handover-probation-hint">
-              {t('probationCapNote', {
+              {t(isGlobalOrg ? 'probationNoteGlobal' : 'probationCapNote', {
                 months: String(offer.probationMonths),
                 endOn: f.date(offer.suggestedProbationEndOn),
               })}
@@ -149,19 +151,21 @@ export function HrHireHandoverPanel({
 
           <div className="flex flex-wrap items-center gap-1.5" data-testid="hr-hire-handover-badges">
             <Badge variant={preboarding.hasNationalId ? 'success' : 'warning'}>
-              {t('badges.nationalId')}
+              {t(isGlobalOrg ? 'badges.nationalIdGlobal' : 'badges.nationalId')}
             </Badge>
             <Badge variant={preboarding.hasTaxCode ? 'success' : 'warning'}>
-              {t('badges.taxCode')}
+              {t(isGlobalOrg ? 'badges.taxCodeGlobal' : 'badges.taxCode')}
             </Badge>
-            <Badge variant={preboarding.hasInsuranceNumber ? 'success' : 'warning'}>
-              {t('badges.insuranceNumber')}
-            </Badge>
+            {!isGlobalOrg && (
+              <Badge variant={preboarding.hasInsuranceNumber ? 'success' : 'warning'}>
+                {t('badges.insuranceNumber')}
+              </Badge>
+            )}
             <Badge variant={preboarding.hasBankAccount ? 'success' : 'warning'}>
               {preboarding.bankCode ? `${t('badges.bankAccount')} (${preboarding.bankCode})` : t('badges.bankAccount')}
             </Badge>
             <Badge variant={preboarding.pdplConsented ? 'success' : 'destructive'}>
-              {t('badges.pdpl')}
+              {t(isGlobalOrg ? 'badges.privacyGlobal' : 'badges.pdpl')}
             </Badge>
             {preboarding.dependentsCount > 0 && (
               <Badge variant="secondary" className="tabular-nums">

@@ -63,19 +63,19 @@ describe('the sidebar menu of Settings (#4499)', () => {
 
   it('shows the accounting sub-page only where finance runs and connections where finance or sign runs; Bán hàng (with the booking and quote cards) and Tài khoản của tôi everywhere', () => {
     const itemsFor = (modules: string[]) => installedItems(modules, SETTINGS_ITEMS).map((item) => item.to.replace('/$slug/', ''));
-    expect(itemsFor(['kernel'])).toEqual(['settings', 'settings/members', 'settings/apps', 'settings/sales', 'settings/security', 'settings/data']);
+    expect(itemsFor(['kernel'])).toEqual(['settings', 'settings/members', 'settings/apps', 'settings/sales', 'settings/connections', 'settings/security', 'settings/data']);
     expect(itemsFor(['kernel', 'crm'])).toContain('settings/sales');
     expect(itemsFor(['kernel', 'finance'])).toContain('settings/sales');
     expect(itemsFor(['kernel', 'finance'])).toContain('settings/accounting');
     expect(itemsFor(['kernel', 'finance'])).toContain('settings/connections');
     expect(itemsFor(['kernel', 'sign'])).toContain('settings/connections');
     expect(itemsFor(['kernel', 'sign'])).not.toContain('settings/accounting');
-    expect(itemsFor(['kernel', 'meetings'])).not.toContain('settings/connections');
+    expect(itemsFor(['kernel', 'meetings'])).toContain('settings/connections');
     expect(itemsFor(['kernel', 'meetings'])).not.toContain('settings/accounting');
     // ALL_NAV keeps all installed Settings routes discoverable in Ctrl K.
     const paletteFor = (modules: string[]) => installedItems(modules, ALL_NAV).filter((item) => item.to.startsWith('/$slug/settings')).map((item) => item.to.replace('/$slug/', ''));
     // The three merged pages keep their addresses and their names in Ctrl K (they redirect to the page that holds their cards).
-    expect(paletteFor(['kernel'])).toEqual(['settings', 'settings/members', 'settings/apps', 'settings/bookings', 'settings/sales', 'settings/notifications', 'settings/security', 'settings/data']);
+    expect(paletteFor(['kernel'])).toEqual(['settings', 'settings/members', 'settings/apps', 'settings/bookings', 'settings/sales', 'settings/connections', 'settings/integrations', 'settings/notifications', 'settings/security', 'settings/data']);
     expect(paletteFor(['kernel', 'crm'])).toContain('settings/quotes');
   });
 
@@ -159,10 +159,11 @@ describe('an old link to the single Settings page', () => {
     }
   });
 
-  it('opens the accounting and connections tabs only where their apps run, and Bán hàng in every org', async () => {
+  it('opens the accounting tab only where finance runs, and Connections / Bán hàng in every org', async () => {
     session.modules = ['kernel', 'crm'];
     expect(await lands('/acme/settings/accounting')).toBe('/acme/vy');
-    expect(await lands('/acme/settings/connections')).toBe('/acme/vy');
+    expect(await lands('/acme/settings/connections')).toBe('/acme/settings/connections');
+    expect(await lands('/acme/settings/integrations')).toBe('/acme/settings/integrations');
     expect(await lands('/acme/settings/sales')).toBe('/acme/settings/sales');
     expect(await lands('/acme/settings/apps')).toBe('/acme/settings/apps');
     session.modules = ['kernel', 'finance'];

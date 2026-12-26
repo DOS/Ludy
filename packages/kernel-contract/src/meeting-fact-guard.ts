@@ -15,10 +15,121 @@ export const MEETING_FACT_RAW_CHARS_MAX = 2_000;
 /** The most characters of a fact the model is given or the screen shows (UTF-16 units, the length `z.string().max()` counts). */
 export const MEETING_FACT_TEXT_CHARS = 300;
 
+// Hermes-safe classifier for control, format, BiDi, line/paragraph separator, whitespace,
+// variation selector, invisible filler, and Unicode Tag code points (no Unicode property escapes or lookbehinds).
+function isFactSeparatorOrInvisible(code: number): boolean {
+  if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  if (code >= 0xd800 && code <= 0xdfff) return true;
+  if (code >= 0xe0000 && code <= 0xe007f) return true;
+  if (code >= 0xe0100 && code <= 0xe01ef) return true;
+  if (code >= 0xfe00 && code <= 0xfe0f) return true;
+  return (
+    code === 0x00a0 ||
+    code === 0x00ad ||
+    code === 0x034f ||
+    (code >= 0x0600 && code <= 0x0605) ||
+    code === 0x061c ||
+    code === 0x06dd ||
+    code === 0x070f ||
+    code === 0x0890 ||
+    code === 0x0891 ||
+    code === 0x08e2 ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    code === 0x1680 ||
+    code === 0x17b4 ||
+    code === 0x17b5 ||
+    (code >= 0x180b && code <= 0x180f) ||
+    (code >= 0x2000 && code <= 0x200f) ||
+    (code >= 0x2028 && code <= 0x202f) ||
+    code === 0x205f ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0x2800 ||
+    code === 0x3000 ||
+    code === 0x3164 ||
+    code === 0xfeff ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb) ||
+    code === 0x110bd ||
+    code === 0x110cd ||
+    (code >= 0x13430 && code <= 0x1343f) ||
+    (code >= 0x1bca0 && code <= 0x1bca3) ||
+    (code >= 0x1d173 && code <= 0x1d17a)
+  );
+}
+
+// Collapses every run of separators, controls, format/BiDi chars, variation selectors, invisible fillers,
+// Unicode Tags, and lone surrogates into a single ASCII space and trims leading/trailing spaces in one linear pass.
+function flattenFact(value: string): string {
+  const len = value.length;
+  let out = '';
+  let chunkStart = -1;
+  let needSpace = false;
+
+  for (let i = 0; i < len; i += 1) {
+    const unit = value.charCodeAt(i);
+    if (unit >= 0x21 && unit <= 0x7e) {
+      if (chunkStart === -1) {
+        if (needSpace && out.length > 0) out += ' ';
+        needSpace = false;
+        chunkStart = i;
+      }
+      continue;
+    }
+
+    let cp = unit;
+    let step = 1;
+    let isSep = false;
+
+    if (unit <= 0x20 || (unit >= 0x7f && unit <= 0x9f)) {
+      isSep = true;
+    } else if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (i + 1 < len) {
+        const low = value.charCodeAt(i + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          cp = ((unit - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+          step = 2;
+          isSep = isFactSeparatorOrInvisible(cp);
+        } else {
+          isSep = true;
+        }
+      } else {
+        isSep = true;
+      }
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      isSep = true;
+    } else {
+      isSep = isFactSeparatorOrInvisible(cp);
+    }
+
+    if (isSep) {
+      if (chunkStart !== -1) {
+        out += value.slice(chunkStart, i);
+        chunkStart = -1;
+      }
+      if (out.length > 0) needSpace = true;
+    } else if (chunkStart === -1) {
+      if (needSpace && out.length > 0) out += ' ';
+      needSpace = false;
+      chunkStart = i;
+    }
+
+    if (step === 2) i += 1;
+  }
+
+  if (chunkStart !== -1) {
+    out += value.slice(chunkStart, len);
+  }
+  return out;
+}
+
 /** A text cut to at most `max` UTF-16 units, never leaving half of a surrogate pair at the end. */
 export function cutUtf16(value: string, max: number): string {
-  if (value.length <= max) return value;
-  let end = max;
+  if (typeof value !== 'string' || typeof max !== 'number' || !Number.isFinite(max)) return '';
+  const limit = Math.floor(max);
+  if (limit <= 0) return '';
+  if (value.length <= limit) return value;
+  let end = limit;
   const last = value.charCodeAt(end - 1);
   // A high surrogate at the end of the cut has lost its low half: leave it out.
   if (last >= 0xd800 && last <= 0xdbff) end -= 1;
@@ -30,10 +141,14 @@ export function cutUtf16(value: string, max: number): string {
  * `max`).
  */
 export function factFlat(value: string, max: number = MEETING_FACT_TEXT_CHARS, ellipsis = false): string {
-  const flat = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim();
-  if (flat.length <= max) return flat;
-  if (!ellipsis) return cutUtf16(flat, max);
-  return `${cutUtf16(flat, max - 1).trimEnd()}…`;
+  if (typeof value !== 'string' || typeof max !== 'number' || !Number.isFinite(max)) return '';
+  const limit = Math.floor(max);
+  if (limit <= 0) return '';
+  const flat = flattenFact(value);
+  if (flat.length <= limit) return flat;
+  if (ellipsis !== true) return cutUtf16(flat, limit);
+  if (limit === 1) return '…';
+  return `${cutUtf16(flat, limit - 1).trimEnd()}…`;
 }
 
 // A fact flattened without any cut, and in NFKC: what a join of facts reads as. Each fact is sent whole in a join, so the 300-unit cut of the shown form does not apply to it.
@@ -49,8 +164,11 @@ const holdsContact = (value: string): boolean => holdsContactDetail(value) || ho
  * the cut form is read as well as the whole one.
  */
 export function factEligible(text: string, shown: (text: string) => string = (value) => factFlat(value)): boolean {
+  if (typeof text !== 'string') return false;
   if (text.trim() === '' || holdsContact(text)) return false;
-  const sent = shown(text);
+  const format = typeof shown === 'function' ? shown : (value: string): string => factFlat(value);
+  const sent = format(text);
+  if (typeof sent !== 'string' || sent.trim() === '') return false;
   return !holdsContactDetail(sent) && !holdsContactDetail(sent.normalize('NFKC'));
 }
 
@@ -77,11 +195,57 @@ export interface FactHoldOptions {
   shown?: (text: string) => string;
 }
 
+function isUpperLetter(ch: string, code: number): boolean {
+  if (code >= 0x41 && code <= 0x5a) return true;
+  if (code < 0x80) return false;
+  if ((code >= 0x2160 && code <= 0x216f) || (code >= 0x24b6 && code <= 0x24cf)) return false;
+  return ch !== ch.toLowerCase() && ch === ch.toUpperCase();
+}
+
+function isLowerLetter(ch: string, code: number): boolean {
+  if (code >= 0x61 && code <= 0x7a) return true;
+  if (code < 0x80) return false;
+  if (code === 0x0345 || (code >= 0x2170 && code <= 0x217f) || (code >= 0x24d0 && code <= 0x24e9)) return false;
+  return ch !== ch.toUpperCase() && ch === ch.toLowerCase();
+}
+
+function isSentenceTailPunct(code: number): boolean {
+  return code === 0x2c || code === 0x3b || code === 0x3a || code === 0x21 || code === 0x3f;
+}
+
 // A fact that opens like a sentence (a capital letter then lower-case ones, as a plain word: "Khách chê giá") is not the tail of an address; "Vn/gia" and a lone "Vn" or "Com" are. The text is read flat.
 function opensSentence(read: string): boolean {
-  const tokens = read.split(' ');
-  const first = tokens[0] ?? '';
-  return /^\p{Lu}\p{Ll}+[,;:!?]*$/u.test(first) && (tokens.length > 1 || first.length >= 4);
+  const spaceAt = read.indexOf(' ');
+  const hasMoreTokens = spaceAt !== -1;
+  const first = hasMoreTokens ? read.slice(0, spaceAt) : read;
+  if (first.length === 0 || (!hasMoreTokens && first.length < 4)) return false;
+
+  const firstCp = first.codePointAt(0);
+  if (firstCp === undefined) return false;
+  const firstStep = firstCp > 0xffff ? 2 : 1;
+  if (!isUpperLetter(first.slice(0, firstStep), firstCp)) return false;
+
+  let i = firstStep;
+  let lowerCount = 0;
+  while (i < first.length) {
+    const cp = first.codePointAt(i);
+    if (cp === undefined) return false;
+    const step = cp > 0xffff ? 2 : 1;
+    if (isLowerLetter(first.slice(i, i + step), cp)) {
+      lowerCount += 1;
+      i += step;
+    } else {
+      break;
+    }
+  }
+  if (lowerCount === 0) return false;
+
+  while (i < first.length) {
+    const cp = first.codePointAt(i);
+    if (cp === undefined || !isSentenceTailPunct(cp)) return false;
+    i += 1;
+  }
+  return true;
 }
 
 /**
@@ -92,11 +256,30 @@ function opensSentence(read: string): boolean {
  * contact detail are held back, never their other neighbours. Pure, linear.
  */
 export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, options: FactHoldOptions = {}): boolean[] {
-  const link = hold.holdsLink;
-  const shown = options.shown ?? ((value: string): string => factFlat(value));
-  // The form of each fact that is sent, flat and in NFKC.
-  const reads = texts.map((text) => shown(text).normalize('NFKC'));
-  const held = texts.map((text, index) => !factEligible(text, shown) || (link !== undefined && link(reads[index] as string)));
+  if (!Array.isArray(texts)) return [];
+  const safeHold = hold !== null && typeof hold === 'object' ? hold : {};
+  const safeOptions = options !== null && typeof options === 'object' ? options : {};
+  const link = typeof safeHold.holdsLink === 'function' ? safeHold.holdsLink : undefined;
+  const shown = typeof safeOptions.shown === 'function' ? safeOptions.shown : (value: string): string => factFlat(value);
+  // The form of each fact that is sent, flat and in NFKC. Non-string entries fail closed.
+  const count = texts.length;
+  const safeTexts: Array<string | null> = [];
+  const reads: string[] = [];
+  const held: boolean[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const raw = texts[index];
+    if (typeof raw !== 'string') {
+      safeTexts.push(null);
+      reads.push('');
+      held.push(true);
+      continue;
+    }
+    safeTexts.push(raw);
+    const rawShown = shown(raw);
+    const read = typeof rawShown === 'string' ? rawShown.normalize('NFKC') : '';
+    reads.push(read);
+    held.push(!factEligible(raw, shown) || (link !== undefined && link(read)));
+  }
   // Which facts hold something alone (or are blank), before any neighbour is looked at: the facts the fail-closed option spreads from.
   const alone = held.slice();
   // The facts written, blank ones skipped, in order: the neighbours of the "@" and digit rules are the next fact written, held back or not.
@@ -112,7 +295,7 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
       if (!held[index] && read !== '') live.push(index);
     });
     const together = (from: number, to: number): boolean => {
-      const parts = live.slice(from, to + 1).map((index) => texts[index] as string);
+      const parts = live.slice(from, to + 1).map((index) => safeTexts[index] ?? '');
       const spaced = parts.join(' ');
       const glued = parts.join('');
       // For the link check a fact that opens like a sentence is not glued onto the one before it ("cao." and "Khách" are not "cao.Khách"); a tail such as "vn/gia" or "Vn/gia" is.
@@ -167,7 +350,7 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
   };
   for (let round = 0; round < MAX_PASSES; round += 1) if (!pass()) break;
   // The fail-closed option: a marked fact next to a marked fact that holds a contact detail alone.
-  const marked = options.failClosedNeighbours;
+  const marked = Array.isArray(safeOptions.failClosedNeighbours) ? safeOptions.failClosedNeighbours : undefined;
   if (marked !== undefined) {
     for (let k = 0; k < order.length; k += 1) {
       const here = order[k] as number;
@@ -176,19 +359,23 @@ export function factsHeldBack(texts: readonly string[], hold: FactHold = {}, opt
     }
   }
   // A paragraph that holds a contact detail as a whole holds back all its facts.
-  const paragraphs = options.paragraphs;
+  const paragraphs = Array.isArray(safeOptions.paragraphs) ? safeOptions.paragraphs : undefined;
   if (paragraphs !== undefined) {
     const members = new Map<number, number[]>();
-    paragraphs.forEach((paragraph, index) => {
-      if (paragraph < 0 || index >= texts.length) return;
+    const limit = Math.min(paragraphs.length, count);
+    for (let index = 0; index < limit; index += 1) {
+      const paragraph = paragraphs[index];
+      if (typeof paragraph !== 'number' || !Number.isFinite(paragraph) || paragraph < 0) continue;
       const list = members.get(paragraph);
       if (list) list.push(index);
       else members.set(paragraph, [index]);
-    });
+    }
     for (const list of members.values()) {
       if (list.length < 2) continue;
-      const parts = list.map((index) => texts[index] as string);
-      if (holdsContact(parts.join('')) || holdsContact(parts.join(' ')) || (link !== undefined && link(wholeOf(parts.join(' '))))) for (const index of list) held[index] = true;
+      const parts = list.map((index) => safeTexts[index] ?? '');
+      if (holdsContact(parts.join('')) || holdsContact(parts.join(' ')) || (link !== undefined && link(wholeOf(parts.join(' '))))) {
+        for (const index of list) held[index] = true;
+      }
     }
   }
   return held;

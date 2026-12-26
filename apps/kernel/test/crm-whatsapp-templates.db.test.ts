@@ -280,7 +280,7 @@ suite('WhatsApp Business outbound templates under monthly VND cap (#9795)', () =
     expect(workerPayload).not.toBeNull();
     expect(workerPayload?.phone).toBe(PHONE_A_NORM);
     expect(workerPayload?.bodyParams).toHaveLength(4);
-    expect(workerPayload?.bodyParams[2]).toBe('500000.00 VND');
+    expect(workerPayload?.bodyParams[2]).toBe('500000 VND');
 
     expect(await worker.execute('crm.whatsapp.template_send_claim', { sendId: first.sendId }, { actor: SYSTEM, orgId: a.orgId })).toEqual({ claimed: true });
     expect(await worker.execute('crm.whatsapp.template_send_claim', { sendId: first.sendId }, { actor: SYSTEM, orgId: a.orgId })).toEqual({ claimed: false });

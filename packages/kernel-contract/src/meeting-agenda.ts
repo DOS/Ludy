@@ -23,16 +23,75 @@ export const MEETING_PLATFORMS = ['meet', 'zoom', 'teams'] as const;
 export const zMeetingPlatform = z.enum(MEETING_PLATFORMS);
 export type MeetingPlatform = z.infer<typeof zMeetingPlatform>;
 
+const JOIN_URL_MAX = 500;
+const OVERLAP_LENGTH_MAX_SECONDS = 24 * 60 * 60;
+const OVERLAP_MINUTES_MAX = 24 * 60;
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+// Hermes-safe classifier for ASCII/C1 controls (including tab/CR/LF), BiDi, invisible fillers, variation selectors, and Unicode tags (no Unicode property escapes or lookbehinds).
+function isUnsafeJoinUrlCode(cp: number): boolean {
+  return (
+    cp <= 0x001f ||
+    (cp >= 0x007f && cp <= 0x009f) ||
+    cp === 0x00ad ||
+    cp === 0x034f ||
+    cp === 0x061c ||
+    cp === 0x115f ||
+    cp === 0x1160 ||
+    (cp >= 0x180b && cp <= 0x180e) ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x2028 && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x206f) ||
+    cp === 0x2800 ||
+    cp === 0x3164 ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    cp === 0xfeff ||
+    cp === 0xffa0 ||
+    (cp >= 0xfff9 && cp <= 0xfffb) ||
+    (cp >= 0x1d173 && cp <= 0x1d17a) ||
+    (cp >= 0xe0000 && cp <= 0xe007f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  );
+}
+
+function hasUnsafeJoinUrlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (i + 1 >= text.length) return true;
+      const low = text.charCodeAt(i + 1);
+      if (low < 0xdc00 || low > 0xdfff) return true;
+      const cp = ((unit - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+      if (isUnsafeJoinUrlCode(cp)) return true;
+      i += 1;
+      continue;
+    }
+    if (unit >= 0xdc00 && unit <= 0xdfff) return true;
+    if (isUnsafeJoinUrlCode(unit)) return true;
+  }
+  return false;
+}
+
+function trimAsciiSpaces(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text.charCodeAt(start) === 0x20) start += 1;
+  while (end > start && text.charCodeAt(end - 1) === 0x20) end -= 1;
+  return start === 0 && end === text.length ? text : text.slice(start, end);
+}
+
 function parseSafeJoinUrl(url: string | null): { platform: MeetingPlatform; href: string } | null {
-  if (!url) return null;
-  const trimmed = url.trim();
-  if (!trimmed) return null;
+  if (typeof url !== 'string') return null;
+  const trimmed = trimAsciiSpaces(url);
+  if (trimmed.length === 0 || trimmed.length > JOIN_URL_MAX) return null;
+  if (hasUnsafeJoinUrlChar(trimmed)) return null;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
     return null;
   }
+  if (parsed.href.length > JOIN_URL_MAX) return null;
   if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return null;
   const host = parsed.hostname.toLowerCase();
   if (host === '' || host.split('.').some((label) => label.length === 0)) return null;
@@ -53,22 +112,58 @@ export function safeJoinUrl(url: string | null): string | null {
   return parseSafeJoinUrl(url)?.href ?? null;
 }
 
+function safeOwnProp(obj: object, prop: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    if (!Object.hasOwn(obj, prop)) return { ok: true, value: undefined };
+    return { ok: true, value: (obj as Record<string, unknown>)[prop] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function readValidDateMs(value: unknown): number | null {
+  if (value === null || typeof value !== 'object') return null;
+  try {
+    const ms = Date.prototype.getTime.call(value);
+    return typeof ms === 'number' && Number.isFinite(ms) ? ms : null;
+  } catch {
+    return null;
+  }
+}
+
 // How far a meeting/recording interval may extend when matching against calendar events or existing Ludy meetings (B1 15-minute rule).
 export function meetingOverlapWindow(
   span: { startedAt: Date; endedAt?: Date | null; lengthSeconds?: number | null },
   overlapMinutes: number = AGENDA_OVERLAP_MINUTES,
 ): { startedAt: Date; endedAt: Date; windowStart: Date; windowEnd: Date } {
-  const startedAt = span.startedAt;
-  const seconds = span.lengthSeconds ?? null;
-  const computedEnd = seconds !== null && seconds > 0 ? new Date(startedAt.getTime() + Number(seconds) * 1000) : startedAt;
-  const rawEndedAt = span.endedAt ?? computedEnd;
-  const endedAt = rawEndedAt.getTime() >= startedAt.getTime() ? rawEndedAt : startedAt;
-  const slackMs = overlapMinutes * 60_000;
+  if (span === null || typeof span !== 'object') {
+    throw new RangeError('meetingOverlapWindow requires a span object with a valid startedAt Date');
+  }
+  const startedAtRes = safeOwnProp(span, 'startedAt');
+  const startMs = startedAtRes.ok ? readValidDateMs(startedAtRes.value) : null;
+  if (startMs === null) {
+    throw new RangeError('meetingOverlapWindow requires a valid startedAt Date');
+  }
+  const endedAtRes = safeOwnProp(span, 'endedAt');
+  const validEndedAtMs = endedAtRes.ok ? readValidDateMs(endedAtRes.value) : null;
+  let endMs: number;
+  if (validEndedAtMs !== null) {
+    endMs = validEndedAtMs >= startMs ? validEndedAtMs : startMs;
+  } else {
+    const secondsRes = safeOwnProp(span, 'lengthSeconds');
+    const rawSeconds = secondsRes.ok ? secondsRes.value : null;
+    const clampedSeconds =
+      typeof rawSeconds === 'number' && Number.isFinite(rawSeconds) && rawSeconds > 0 ? Math.min(OVERLAP_LENGTH_MAX_SECONDS, rawSeconds) : 0;
+    endMs = Math.min(MAX_DATE_MS, startMs + clampedSeconds * 1000);
+  }
+  const safeOverlapMinutes =
+    typeof overlapMinutes === 'number' && Number.isFinite(overlapMinutes) ? Math.min(OVERLAP_MINUTES_MAX, Math.max(0, overlapMinutes)) : AGENDA_OVERLAP_MINUTES;
+  const slackMs = safeOverlapMinutes * 60_000;
   return {
-    startedAt,
-    endedAt,
-    windowStart: new Date(startedAt.getTime() - slackMs),
-    windowEnd: new Date(endedAt.getTime() + slackMs),
+    startedAt: new Date(startMs),
+    endedAt: new Date(endMs),
+    windowStart: new Date(Math.max(-MAX_DATE_MS, startMs - slackMs)),
+    windowEnd: new Date(Math.min(MAX_DATE_MS, endMs + slackMs)),
   };
 }
 

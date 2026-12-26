@@ -8,6 +8,7 @@
 // the names of the filters (`active`, `bank_account_id`, `transaction_date_from`, `transaction_date_to`, `transaction_date_sort`), the date format of the filters and whether the end second is inclusive, that an account's and a transaction's `id`
 // are strings, that `reference_number` is the bank's own reference and never empty, and that `va_only` accounts read nothing on their main number, and that the `id` of a bank account is stable (the connection is keyed by the lowest active one: apps/kernel/src/bank-feed-sepay-key.ts), including that a rotated token lists the same ids.
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { BankFeedError } from './error.ts';
 import type { BankFeedAccount, BankFeedHookAck, BankFeedHookHeaders, BankFeedHookNotice, BankFeedHookVerdict, BankFeedProvider, BankFeedPull, BankFeedTransaction, Fetch } from './index.ts';
 import { vietnamStamp } from './tingee.ts';
 
@@ -52,14 +53,11 @@ export type SepayErrorKind =
 
 // An error about a call or a page. Its message carries the HTTP status and the position of a bad item, never the token, a response body or a transaction's text.
 // `itemIndex` is that position as a number (0-based, counted across the whole pull window, not within one page; null when the error is not about one item).
-export class SepayError extends Error {
-  readonly kind: SepayErrorKind;
-  readonly itemIndex: number | null;
+export class SepayError extends BankFeedError {
+  declare readonly kind: SepayErrorKind;
   constructor(kind: SepayErrorKind, message: string, itemIndex: number | null = null) {
-    super(message);
+    super(kind, message, itemIndex);
     this.name = 'SepayError';
-    this.kind = kind;
-    this.itemIndex = itemIndex;
   }
 }
 
@@ -169,6 +167,7 @@ function toLine(item: unknown, index: number): BankFeedTransaction | null {
     amount: type === 'out' ? `-${digits}` : digits,
     balance: null,
     reference,
+    currency: 'VND',
   };
 }
 
@@ -336,7 +335,7 @@ export function sepayBankFeed(options: SepayOptions): BankFeedProvider {
           const vaOnly = item.va_only === true ? ' (VA only)' : '';
           const displayName = [bank, number].filter((p) => p !== '').join(' ') + (holder !== '' ? ` - ${holder}` : '') + vaOnly;
           // The id is SePay's own (opaque): the number the account reports travels apart from it ('' when SePay gives none), so the books never read digits out of the id.
-          if (!found.has(id)) found.set(id, { externalAccountId: id, displayName: displayName.slice(0, 200), accountNumber: number.replace(/[\s.-]/g, '').slice(0, 64) });
+          if (!found.has(id)) found.set(id, { externalAccountId: id, displayName: displayName.slice(0, 200), accountNumber: number.replace(/[\s.-]/g, '').slice(0, 64), currency: 'VND' });
         }
         if (!answer.more || answer.items.length === 0) return [...found.values()];
       }

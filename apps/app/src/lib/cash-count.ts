@@ -8,12 +8,54 @@
 //   and not through 1381 or 3381: the entry here is only the start of that decision, and a person edits the lines on the voucher form. Circular 99 keeps the same two accounts (its chart); its Phụ lục II lines are a
 //   question on #61, so the same entry is proposed under both and nothing here is specific to a regime.
 // - A voucher holds no fraction of a dong, so the entry is the difference in whole dong.
-import { money } from '@ludy/l10n-vn';
+import { CURRENCY_MINOR_UNITS } from '@ludy/kernel-contract';
+import { Decimal, money } from '@ludy/l10n-vn';
+import type { Locale } from '../i18n/locale.ts';
 import type { JournalCopy } from './journal-voucher.ts';
 import { CSV_UTF8_BOM, sanitizeCsvCell } from './project-csv-export.ts';
+import { normalizeAmount } from './vouchers.ts';
 
 export const CASH_SHORTAGE_ACCOUNT = '1381';
 export const CASH_SURPLUS_ACCOUNT = '3381';
+export const GLOBAL_CASH_SHORTAGE_ACCOUNT = '1120';
+export const GLOBAL_CASH_SURPLUS_ACCOUNT = '2390';
+
+export interface CashGapAccounts {
+  readonly shortage: string;
+  readonly surplus: string;
+}
+
+export interface CashGapEntryOptions {
+  readonly currency?: string | undefined;
+  readonly isGlobalPack?: boolean | undefined;
+  readonly shortageAccount?: string | undefined;
+  readonly surplusAccount?: string | undefined;
+}
+
+export function isInternationalCashAccountCode(account: string): boolean {
+  return account === '1000' || account.startsWith('1000.');
+}
+
+export function cashCountMinorUnits(currency?: string | null): number {
+  const code = currency?.trim().toUpperCase();
+  if (!code) return 0;
+  return CURRENCY_MINOR_UNITS[code] ?? 2;
+}
+
+export function resolveCashGapAccounts(options?: {
+  readonly account?: string | undefined;
+  readonly isGlobalPack?: boolean | undefined;
+  readonly shortageAccount?: string | undefined;
+  readonly surplusAccount?: string | undefined;
+}): CashGapAccounts {
+  const useGlobal =
+    options?.isGlobalPack === true ||
+    (options?.isGlobalPack !== false && options?.account !== undefined && isInternationalCashAccountCode(options.account));
+  return {
+    shortage: options?.shortageAccount ?? (useGlobal ? GLOBAL_CASH_SHORTAGE_ACCOUNT : CASH_SHORTAGE_ACCOUNT),
+    surplus: options?.surplusAccount ?? (useGlobal ? GLOBAL_CASH_SURPLUS_ACCOUNT : CASH_SURPLUS_ACCOUNT),
+  };
+}
 
 export type CashGapKind = 'shortage' | 'surplus' | 'none';
 
@@ -29,7 +71,8 @@ export interface CashCountEntryLine {
   credit: string;
 }
 
-const DENOMINATION = /^\d{1,12}(\.\d{1,2})?$/;
+const DENOMINATION = /^\d{1,12}(?:\.(\d{1,4}))?$/;
+const AMOUNT_DECIMAL = /^\d{1,15}(?:\.(\d{1,4}))?$/;
 const COUNT = /^\d{1,9}$/;
 
 const plain = (value: { toFixed(): string }): string => {
@@ -37,22 +80,62 @@ const plain = (value: { toFixed(): string }): string => {
   return text === '-0' ? '0' : text;
 };
 
+function allowedCashCountDecimals(currency?: string | null): number {
+  if (currency === undefined || currency === null || currency.trim() === '') return 2;
+  return cashCountMinorUnits(currency);
+}
+
+// Parses a typed cash-count amount or denomination into a canonical dot-decimal string, respecting currency minor units and active UI locale (e.g. "12,50" in vi for USD).
+export function parseCashCountAmount(value: string, currency?: string | null, locale?: Locale): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const maxDecimals = allowedCashCountDecimals(currency);
+  const candidate =
+    currency !== undefined && currency !== null && currency.trim() !== '' && maxDecimals > 0
+      ? normalizeAmount(trimmed, currency, locale)
+      : trimmed;
+  const match = AMOUNT_DECIMAL.exec(candidate);
+  if (!match) return null;
+  const frac = match[1];
+  if (frac && frac.length > maxDecimals) return null;
+  return candidate;
+}
+
+export function isValidCashCountAmount(value: string, currency?: string | null, locale?: Locale): boolean {
+  return parseCashCountAmount(value, currency, locale) !== null;
+}
+
 // The rows that can be added up: a denomination above zero and a whole count. Anything else is named by its index so the screen can point at the row.
-export function denominationProblems(rows: readonly DenominationRow[]): number[] {
+export function denominationProblems(rows: readonly DenominationRow[], currency?: string | null, locale?: Locale): number[] {
+  const maxDecimals = allowedCashCountDecimals(currency);
   const bad: number[] = [];
   rows.forEach((row, index) => {
-    const denomination = row.denomination.trim();
+    const rawDenomination = row.denomination.trim();
     const count = row.count.trim();
-    if (!DENOMINATION.test(denomination) || money(denomination).lessThanOrEqualTo(0) || !COUNT.test(count)) bad.push(index);
+    const candidate =
+      currency !== undefined && currency !== null && currency.trim() !== '' && maxDecimals > 0
+        ? normalizeAmount(rawDenomination, currency, locale)
+        : rawDenomination;
+    const match = DENOMINATION.exec(candidate);
+    const decimalsOk = match !== null && (!match[1] || match[1].length <= maxDecimals);
+    if (!decimalsOk || money(candidate).lessThanOrEqualTo(0) || !COUNT.test(count)) bad.push(index);
   });
   return bad;
 }
 
 // The sum of denomination times count over the rows, or null when a row cannot be added up (the screen shows the problem first).
-export function denominationTotal(rows: readonly DenominationRow[]): string | null {
-  if (denominationProblems(rows).length > 0) return null;
+export function denominationTotal(rows: readonly DenominationRow[], currency?: string | null, locale?: Locale): string | null {
+  if (denominationProblems(rows, currency, locale).length > 0) return null;
+  const maxDecimals = allowedCashCountDecimals(currency);
   let sum = money(0);
-  for (const row of rows) sum = sum.plus(money(row.denomination.trim()).times(row.count.trim()));
+  for (const row of rows) {
+    const rawDenomination = row.denomination.trim();
+    const parsed =
+      currency !== undefined && currency !== null && currency.trim() !== '' && maxDecimals > 0
+        ? normalizeAmount(rawDenomination, currency, locale)
+        : rawDenomination;
+    sum = sum.plus(money(parsed).times(row.count.trim()));
+  }
   return plain(sum);
 }
 
@@ -67,21 +150,30 @@ export function cashGap(bookBalance: string, counted: string): CashGap {
   return { difference: plain(difference), kind: difference.isZero() ? 'none' : difference.greaterThan(0) ? 'shortage' : 'surplus' };
 }
 
-// The entry that books the gap on `account`: a shortage debits 1381 and credits the cash account, a surplus debits the cash account and credits 3381, in whole dong. A difference that rounds to nothing, or none,
-// gives no lines.
-export function cashGapEntry(account: string, difference: string): CashCountEntryLine[] {
+// The entry that books the gap on `account`:
+// - Vietnam TT133/TT99: shortage debits 1381 and credits the cash account; surplus debits the cash account and credits 3381, rounded to whole VND (0 decimals).
+// - Global pack / international regimes (1000 / 1000.*): shortage debits 1120 (Other Receivables) and surplus credits 2390 (Other Payables), preserving the book currency's ISO 4217 minor units (e.g. 2 decimals for USD/EUR/SGD).
+// A difference that rounds to nothing, or none, gives no lines.
+export function cashGapEntry(account: string, difference: string, options?: CashGapEntryOptions): CashCountEntryLine[] {
   const diff = money(difference);
-  const amount = diff.abs().toDecimalPlaces(0);
+  const scale = cashCountMinorUnits(options?.currency);
+  const amount = diff.abs().toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
   if (diff.isZero() || amount.isZero()) return [];
-  const text = plain(amount);
+  const text = scale > 0 ? amount.toFixed(scale) : plain(amount);
+  const accounts = resolveCashGapAccounts({
+    account,
+    isGlobalPack: options?.isGlobalPack,
+    shortageAccount: options?.shortageAccount,
+    surplusAccount: options?.surplusAccount,
+  });
   return diff.greaterThan(0)
     ? [
-        { account: CASH_SHORTAGE_ACCOUNT, debit: text, credit: '0' },
+        { account: accounts.shortage, debit: text, credit: '0' },
         { account, debit: '0', credit: text },
       ]
     : [
         { account, debit: text, credit: '0' },
-        { account: CASH_SURPLUS_ACCOUNT, debit: '0', credit: text },
+        { account: accounts.surplus, debit: '0', credit: text },
       ];
 }
 
@@ -93,8 +185,14 @@ export function cashCountDateLabel(date: string): string {
 
 // The general journal voucher the gap starts (the same pattern as the staff-advance settle pre-fill, #6916): two lines, dated the day of the count, with the words saying where the form came from. A person
 // reviews it and asks for it through the voucher form; nothing is posted here. Null when there is no entry to propose.
-export function cashGapVoucher(account: string, difference: string, date: string, text: { description: string; note: string }): JournalCopy | null {
-  const entry = cashGapEntry(account, difference);
+export function cashGapVoucher(
+  account: string,
+  difference: string,
+  date: string,
+  text: { description: string; note: string },
+  options?: CashGapEntryOptions,
+): JournalCopy | null {
+  const entry = cashGapEntry(account, difference, options);
   if (entry.length === 0) return null;
   const side = (value: string): string => (value === '0' ? '' : value);
   return { description: text.description, date, note: text.note, lines: entry.map((l) => ({ account: l.account, debit: side(l.debit), credit: side(l.credit) })) };
@@ -151,6 +249,6 @@ export function buildCashCountCsv(record: CashCountRecord, labels: CashCountCsvL
   return `${CSV_UTF8_BOM}${rows.join('\r\n')}\r\n`;
 }
 
-export function cashCountCsvFilename(date: string): string {
-  return `kiem-quy-${date}.csv`;
+export function cashCountCsvFilename(date: string, options?: { readonly isGlobalPack?: boolean | undefined }): string {
+  return options?.isGlobalPack ? `cash-count-${date}.csv` : `kiem-quy-${date}.csv`;
 }

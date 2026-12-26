@@ -5,6 +5,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLinkItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -38,6 +39,7 @@ import {
   type NavMessage,
   type SettingsNavItem,
 } from '../lib/apps.ts';
+import { isCanonicalPinnablePath } from '../lib/app-rail-pins.ts';
 import { installedItems } from '../lib/modules.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
@@ -99,6 +101,8 @@ import { StatusLink } from './status-link.tsx';
 import { SupportLink } from './support-link.tsx';
 import { EntitySwitcher } from './entity-switcher.tsx';
 import { QuickCreateMenu } from './quick-create-menu.tsx';
+import { isVyWorkspacePath } from '../lib/vy.ts';
+import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { ThemeSwitcher } from './theme-switcher.tsx';
 import { Logo } from './ui.tsx';
 
@@ -211,6 +215,8 @@ export interface ShellNavProps {
   secondaryCollapsed?: boolean;
   secondaryRef?: Ref<HTMLDivElement>;
   isGlobalPack?: boolean | undefined;
+  pinnedPaths?: ReadonlySet<string> | undefined;
+  onTogglePin?: ((to: NavItem['to']) => void) | undefined;
 }
 
 export type ClickModifierEvent = Pick<
@@ -261,11 +267,71 @@ function isTasksPath(pathname: string): boolean {
   return rel === 'tasks' || Boolean(rel?.startsWith('tasks/'));
 }
 
+const SIDEBAR_ACTIVE_PILL_CLASS =
+  'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground';
+
 const sidebarRowClass = (active: boolean) =>
   cn(
-    'flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1',
-    active ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+    'flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-9 md:py-1.5',
+    active ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
   );
+
+function NavItemPinMenu({
+  itemTo,
+  itemLabel,
+  labelKey,
+  pinned,
+  isDrawer,
+  onTogglePin,
+  children,
+}: {
+  itemTo: NavItem['to'];
+  itemLabel: string;
+  labelKey: string;
+  pinned: boolean;
+  isDrawer: boolean;
+  onTogglePin: (to: NavItem['to']) => void;
+  children: (props: { onContextMenu: (event: ReactMouseEvent<HTMLAnchorElement>) => void }) => ReactNode;
+}) {
+  const t = useTranslations('nav');
+  const [open, setOpen] = useState(false);
+  const hostRef = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={hostRef} className="group/nav-item relative flex min-w-0 flex-1 items-center">
+      {children({
+        onContextMenu: (event) => {
+          event.preventDefault();
+          setOpen(true);
+        },
+      })}
+      <DropdownMenu open={open} onOpenChange={setOpen}>
+        <DropdownMenuTrigger
+          type="button"
+          data-testid={`nav-pin-trigger-${labelKey}`}
+          aria-label={t('pinMenu.actions', { name: itemLabel })}
+          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none data-popup-open:opacity-100 md:size-6 md:min-h-0 md:min-w-0 md:opacity-0 md:group-hover/nav-item:opacity-100 md:group-focus-within/nav-item:opacity-100 motion-reduce:transition-none"
+        >
+          <MoreHorizontalIcon className="size-3.5" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          {...(isDrawer ? { container: hostRef } : {})}
+          side="right"
+          align="start"
+          sideOffset={4}
+          className="w-48 min-w-48"
+        >
+          <DropdownMenuItem
+            data-testid={`nav-pin-toggle-${labelKey}`}
+            onClick={() => onTogglePin(itemTo)}
+          >
+            <NavIcon name={pinned ? 'close' : 'add'} className="size-3.5" />
+            {pinned ? t('pinMenu.unpin') : t('pinMenu.pin')}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
 
 // What the desktop 240px single-column sidebar and mobile phone drawer hold (#1245, #1528, #4926, #7958, #7972):
 // Desktop (>= md) renders a unified 240px column with the App Switcher at top, contextual 2-level submenus (or direct
@@ -295,7 +361,9 @@ export function ShellNav({
   mode = 'sidebar',
   secondaryCollapsed = false,
   secondaryRef,
-  isGlobalPack = false,
+  isGlobalPack: _isGlobalPack = false,
+  pinnedPaths,
+  onTogglePin,
 }: ShellNavProps) {
   const t = useTranslations('nav');
   const tp = useTranslations('palette');
@@ -411,7 +479,7 @@ export function ShellNav({
   const accordionTabs: ReadonlyArray<{
     key: ProjectViewMode;
     label: string;
-    icon: 'board' | 'comms' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link' | 'repeat';
+    icon: 'board' | 'comms' | 'filters' | 'file' | 'clock' | 'trendingUp' | 'link' | 'checklist' | 'calendar' | 'wrench' | 'repeat';
     isActive: (v: string | null) => boolean;
   }> = [
     { key: 'board', label: t('projectTabs.workItems'), icon: 'board', isActive: isProjectWorkItemsView },
@@ -421,6 +489,24 @@ export function ShellNav({
     { key: 'time', label: t('projectTabs.time'), icon: 'clock', isActive: (v) => v === 'time' },
     { key: 'analytics', label: t('projectTabs.analytics'), icon: 'trendingUp', isActive: (v) => v === 'analytics' },
     { key: 'portal', label: t('projectTabs.portal'), icon: 'link', isActive: (v) => v === 'portal' },
+    {
+      key: 'proofs',
+      label: t('projectTabs.proofs'),
+      icon: 'checklist',
+      isActive: (v) => v === 'proofs',
+    },
+    {
+      key: 'site_logs',
+      label: t('projectTabs.siteLogs'),
+      icon: 'calendar',
+      isActive: (v) => v === 'site_logs',
+    },
+    {
+      key: 'snags_warranty',
+      label: t('projectTabs.snagsWarranty'),
+      icon: 'wrench',
+      isActive: (v) => v === 'snags_warranty',
+    },
     ...(automationsTabEnabled
       ? [
           {
@@ -555,21 +641,24 @@ export function ShellNav({
         ] as const
       ).filter((entry) => isPathVisible(entry.to));
       const engageSocialItems: ReadonlyArray<{
-        key: 'calendar' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'feeds';
-        to: '/$slug/social' | '/$slug/social/notifications' | '/$slug/social/channels' | '/$slug/social/ideas' | '/$slug/social/bio' | '/$slug/social/feeds';
+        key: 'calendar' | 'campaigns' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'landingPages' | 'qrStudio' | 'feeds';
+        to: '/$slug/social' | '/$slug/social/campaigns' | '/$slug/social/notifications' | '/$slug/social/channels' | '/$slug/social/ideas' | '/$slug/social/bio' | '/$slug/social/landing-pages' | '/$slug/social/qr-studio' | '/$slug/social/feeds';
         label: string;
         icon: 'calendar' | 'alerts' | 'link' | 'sparkles' | 'file' | 'list';
         badge?: string | number | null | undefined;
       }> = (
         [
           { key: 'calendar', to: '/$slug/social', label: t('engageSidebar.socialCalendar'), icon: 'calendar' },
+          { key: 'campaigns', to: '/$slug/social/campaigns', label: t('engageSidebar.socialCampaigns'), icon: 'sparkles' },
           { key: 'notifications', to: '/$slug/social/notifications', label: t('engageSidebar.socialNotifications'), icon: 'alerts', badge: badges.socialNotifications },
           { key: 'channels', to: '/$slug/social/channels', label: t('engageSidebar.socialChannels'), icon: 'link' },
           { key: 'ideas', to: '/$slug/social/ideas', label: t('engageSidebar.socialIdeas'), icon: 'sparkles' },
           { key: 'bio', to: '/$slug/social/bio', label: t('engageSidebar.socialBio'), icon: 'file' },
+          { key: 'landingPages', to: '/$slug/social/landing-pages', label: t('engageSidebar.socialLandingPages'), icon: 'file' },
+          { key: 'qrStudio', to: '/$slug/social/qr-studio', label: t('engageSidebar.socialQrStudio'), icon: 'link' },
           { key: 'feeds', to: '/$slug/social/feeds', label: t('engageSidebar.socialFeeds'), icon: 'list' },
         ] as const
-      ).filter((entry) => entry.key === 'calendar' || entry.key === 'channels' || entry.key === 'ideas' || entry.key === 'bio' || entry.key === 'feeds' || isPathVisible(entry.to));
+      ).filter((entry) => entry.key === 'calendar' || entry.key === 'campaigns' || entry.key === 'channels' || entry.key === 'ideas' || entry.key === 'bio' || entry.key === 'landingPages' || entry.key === 'qrStudio' || entry.key === 'feeds' || isPathVisible(entry.to));
       const engageAdsItems: ReadonlyArray<{
         key: 'figures' | 'campaigns';
         to: '/$slug/ads' | '/$slug/ads/campaigns';
@@ -630,7 +719,9 @@ export function ShellNav({
         { key: 'today', label: t('myWorkSidebar.today'), icon: 'calendar' },
         { key: 'upcoming', label: t('myWorkSidebar.upcoming'), icon: 'clock' },
       ];
-      const rootLink = (
+      const itemDisplayLabel = t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label);
+      const canPin = Boolean(onTogglePin) && isCanonicalPinnablePath(item.to);
+      const buildRootLink = (onContextMenu?: (event: ReactMouseEvent<HTMLAnchorElement>) => void) => (
         <Link
           to={item.to}
           params={{ slug }}
@@ -639,10 +730,11 @@ export function ShellNav({
             markPendingPath(resolveRoutePath(item.to), event);
             onNavigate?.();
           }}
+          onContextMenu={onContextMenu}
           className={cn(
-            'flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1',
+            'flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-9 md:py-1.5',
             isCurrent && !hasActiveNestedChild
-              ? 'bg-sidebar-accent font-medium text-foreground'
+              ? SIDEBAR_ACTIVE_PILL_CLASS
               : isCurrent && hasActiveNestedChild
                 ? 'font-medium text-foreground'
                 : 'text-muted-foreground',
@@ -651,10 +743,25 @@ export function ShellNav({
           {...(isCurrent && !activeProjectId && !hasActiveMyWorkChild && !hasActiveNotesChild ? { 'aria-current': 'page' as const } : {})}
         >
           <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', isCurrent && 'text-primary')} />
-          <span className="min-w-0 flex-1 truncate">{t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label)}</span>
+          <span className="min-w-0 flex-1 truncate">{itemDisplayLabel}</span>
           {badge ? <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{badge}</span> : null}
         </Link>
       );
+      const rootLink =
+        canPin && onTogglePin ? (
+          <NavItemPinMenu
+            itemTo={item.to as NavItem['to']}
+            itemLabel={itemDisplayLabel}
+            labelKey={item.label}
+            pinned={Boolean(pinnedPaths?.has(item.to))}
+            isDrawer={isDrawer}
+            onTogglePin={onTogglePin}
+          >
+            {({ onContextMenu }) => buildRootLink(onContextMenu)}
+          </NavItemPinMenu>
+        ) : (
+          buildRootLink()
+        );
 
       type FinanceChildEntry = {
         key: string;
@@ -725,7 +832,7 @@ export function ShellNav({
                     data-active={entry.active ? 'true' : undefined}
                     className={cn(
                       SIDEBAR_SUBITEM_CLASS,
-                      entry.active ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                      entry.active ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                     )}
                     activeOptions={{ exact: true }}
                     activeProps={{ 'aria-current': 'location' as const }}
@@ -812,12 +919,8 @@ export function ShellNav({
             { key: 'ledger', to: '/$slug/ledger', label: t('financeSidebar.booksLedger'), icon: 'ledger', testId: 'sidebar-finance-books-ledger', active: activeFinanceBooks === 'ledger' },
             { key: 'fixedAssets', to: '/$slug/fixed-assets', label: t('financeSidebar.booksFixedAssets'), icon: 'fixedAssets', testId: 'sidebar-finance-books-fixed-assets', active: activeFinanceBooks === 'fixedAssets' },
             { key: 'budgets', to: '/$slug/budgets', label: t('financeSidebar.booksBudgets'), icon: 'reports', testId: 'sidebar-finance-books-budgets', active: activeFinanceBooks === 'budgets' },
-            ...(!isGlobalPack
-              ? [
-                  { key: 'monthEnd', to: '/$slug/accounting/month-end' as const, label: t('financeSidebar.booksMonthEnd'), icon: 'monthEndHub' as const, testId: 'sidebar-finance-books-month-end', active: activeFinanceBooks === 'monthEnd' },
-                  { key: 'riskControl', to: '/$slug/accounting/risk-control' as const, label: t('financeSidebar.booksRiskControl'), icon: 'monthEndHub' as const, testId: 'sidebar-finance-books-risk-control', active: activeFinanceBooks === 'riskControl' },
-                ]
-              : []),
+            { key: 'monthEnd', to: '/$slug/accounting/month-end', label: t('financeSidebar.booksMonthEnd'), icon: 'monthEndHub', testId: 'sidebar-finance-books-month-end', active: activeFinanceBooks === 'monthEnd' },
+            { key: 'riskControl', to: '/$slug/accounting/risk-control', label: t('financeSidebar.booksRiskControl'), icon: 'monthEndHub', testId: 'sidebar-finance-books-risk-control', active: activeFinanceBooks === 'riskControl' },
           ],
         });
       }
@@ -850,7 +953,7 @@ export function ShellNav({
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
                         SIDEBAR_SUBITEM_CLASS,
-                        isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                        isEntryActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                       )}
                       activeOptions={{ exact: true }}
                       activeProps={{ 'aria-current': 'location' as const }}
@@ -899,7 +1002,7 @@ export function ShellNav({
                       data-active={isBucketActive ? 'true' : undefined}
                       className={cn(
                         SIDEBAR_SUBITEM_CLASS,
-                        isBucketActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                        isBucketActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                       )}
                       {...(isBucketActive ? { 'aria-current': 'location' as const } : {})}
                     >
@@ -910,7 +1013,7 @@ export function ShellNav({
                       )}
                       <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
                       {typeof bucket.count === 'number' && bucket.count > 0 && (
-                        <span className="text-xs text-subtle-foreground tabular-nums">{bucket.count}</span>
+                        <span className={cn('text-xs tabular-nums', isBucketActive ? 'text-current' : 'text-subtle-foreground')}>{bucket.count}</span>
                       )}
                     </a>
                   </li>
@@ -954,7 +1057,7 @@ export function ShellNav({
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
                         SIDEBAR_SUBITEM_CLASS,
-                        isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                        isEntryActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                       )}
                       {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
                     >
@@ -1006,7 +1109,7 @@ export function ShellNav({
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
                         SIDEBAR_SUBITEM_CLASS,
-                        isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                        isEntryActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                       )}
                       {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
                     >
@@ -1056,7 +1159,7 @@ export function ShellNav({
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
                         SIDEBAR_SUBITEM_CLASS,
-                        isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                        isEntryActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                       )}
                       activeOptions={{ exact: true }}
                       activeProps={{ 'aria-current': 'location' as const }}
@@ -1106,7 +1209,7 @@ export function ShellNav({
                       data-active={isEntryActive ? 'true' : undefined}
                       className={cn(
                         SIDEBAR_SUBITEM_CLASS,
-                        isEntryActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                        isEntryActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                       )}
                       {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
                     >
@@ -1146,7 +1249,7 @@ export function ShellNav({
                   data-active={onTasksRoute ? 'true' : undefined}
                   className={cn(
                     SIDEBAR_SUBITEM_CLASS,
-                    onTasksRoute ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                    onTasksRoute ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                   )}
                   activeOptions={{ exact: true }}
                   activeProps={{ 'aria-current': 'location' as const }}
@@ -1168,7 +1271,7 @@ export function ShellNav({
                   data-active={onMyWorkRoute && activeMyWorkNav === null ? 'true' : undefined}
                   className={cn(
                     SIDEBAR_SUBITEM_CLASS,
-                    onMyWorkRoute && activeMyWorkNav === null ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                    onMyWorkRoute && activeMyWorkNav === null ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                   )}
                   activeOptions={{ exact: true }}
                   {...(onMyWorkRoute && activeMyWorkNav === null ? { 'aria-current': 'page' as const } : {})}
@@ -1195,14 +1298,14 @@ export function ShellNav({
                       }}
                       className={cn(
                         SIDEBAR_SUBITEM_CLASS,
-                        isBucketActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                        isBucketActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                       )}
                       {...(isBucketActive ? { 'aria-current': 'page' as const } : {})}
                     >
                       <ProjectIcon name={bucket.icon} className={cn('size-3.5 shrink-0', isBucketActive && 'text-primary')} />
                       <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
                       {typeof bucket.count === 'number' && bucket.count > 0 && (
-                        <span className="text-xs text-subtle-foreground tabular-nums">{bucket.count}</span>
+                        <span className={cn('text-xs tabular-nums', isBucketActive ? 'text-current' : 'text-subtle-foreground')}>{bucket.count}</span>
                       )}
                     </a>
                   </li>
@@ -1231,7 +1334,7 @@ export function ShellNav({
                           }}
                           className={cn(
                             SIDEBAR_SUBITEM_CLASS,
-                            isListActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                            isListActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                           )}
                           {...(isListActive ? { 'aria-current': 'page' as const } : {})}
                         >
@@ -1243,7 +1346,7 @@ export function ShellNav({
                             {todoList.name}
                           </span>
                           {typeof todoList.openCount === 'number' && todoList.openCount > 0 && (
-                            <span className="text-xs text-subtle-foreground tabular-nums">{todoList.openCount}</span>
+                            <span className={cn('text-xs tabular-nums', isListActive ? 'text-current' : 'text-subtle-foreground')}>{todoList.openCount}</span>
                           )}
                         </a>
                       </li>
@@ -1287,14 +1390,14 @@ export function ShellNav({
                       }}
                       className={cn(
                         SIDEBAR_SUBITEM_CLASS,
-                        isBucketActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                        isBucketActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                       )}
                       {...(isBucketActive ? { 'aria-current': 'page' as const } : {})}
                     >
                       <ProjectIcon name={bucket.icon} className="size-3.5 shrink-0" />
                       <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
                       {typeof bucket.count === 'number' && bucket.count > 0 && (
-                        <span className="text-xs text-subtle-foreground tabular-nums">{bucket.count}</span>
+                        <span className={cn('text-xs tabular-nums', isBucketActive ? 'text-current' : 'text-subtle-foreground')}>{bucket.count}</span>
                       )}
                     </a>
                   </li>
@@ -1324,7 +1427,7 @@ export function ShellNav({
                           }}
                           className={cn(
                             SIDEBAR_SUBITEM_CLASS,
-                            isNotebookActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                            isNotebookActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                           )}
                           {...(isNotebookActive ? { 'aria-current': 'page' as const } : {})}
                         >
@@ -1333,7 +1436,7 @@ export function ShellNav({
                             {notebook.name}
                           </span>
                           {typeof notebook.noteCount === 'number' && notebook.noteCount > 0 && (
-                            <span className="text-xs text-subtle-foreground tabular-nums">{notebook.noteCount}</span>
+                            <span className={cn('text-xs tabular-nums', isNotebookActive ? 'text-current' : 'text-subtle-foreground')}>{notebook.noteCount}</span>
                           )}
                         </a>
                       </li>
@@ -1374,7 +1477,7 @@ export function ShellNav({
                     data-testid={`sidebar-project-item-${proj.id}`}
                     className={cn(
                       cn(SIDEBAR_SUBITEM_CLASS, 'flex-1'),
-                      isProjActive ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground',
+                      isProjActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                     )}
                     {...(isProjActive ? { 'aria-current': 'page' as const } : {})}
                   >
@@ -1439,7 +1542,7 @@ export function ShellNav({
                               data-testid={`sidebar-project-tab-${proj.id}-${tab.key}`}
                               className={cn(
                                 SIDEBAR_SUBITEM_CLASS,
-                                tabActive ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground',
+                                tabActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                               )}
                             >
                               {tab.icon === 'comms' ? (
@@ -1490,7 +1593,7 @@ export function ShellNav({
       })
     : [];
 
-  if (mode === 'sidebar' && secondaryCollapsed) return null;
+  if (mode === 'sidebar' && (secondaryCollapsed || app === 'messenger' || isVyWorkspacePath(pathname))) return null;
 
   return (
     // One landmark for the whole menu, the App Switcher included, so "the menu" is one place for a screen reader.
@@ -1687,12 +1790,12 @@ export function ShellNav({
                             {...(entry.active ? { 'aria-current': 'page' as const } : {})}
                             className={cn(
                               cn(SIDEBAR_SUBITEM_CLASS, 'rounded-lg px-2.5'),
-                              entry.active ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                              entry.active ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                             )}
                           >
                             <span className="min-w-0 flex-1 truncate">{entry.label}</span>
                             {typeof entry.count === 'number' && entry.count > 0 && (
-                              <span className="text-xs text-subtle-foreground tabular-nums">{entry.count}</span>
+                              <span className={cn('text-xs tabular-nums', entry.active ? 'text-current' : 'text-subtle-foreground')}>{entry.count}</span>
                             )}
                           </a>
                         </li>
@@ -1724,13 +1827,13 @@ export function ShellNav({
                                 {...(isFolderActive ? { 'aria-current': 'page' as const } : {})}
                                 className={cn(
                                   cn(SIDEBAR_SUBITEM_CLASS, 'rounded-lg px-2.5'),
-                                  isFolderActive ? 'bg-sidebar-accent font-medium text-foreground' : 'text-muted-foreground',
+                                  isFolderActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                                 )}
                               >
                                 <ProjectIcon name="folderTree" className="size-3.5 shrink-0" aria-hidden="true" />
                                 <span className="min-w-0 flex-1 truncate">{folder.name}</span>
                                 {typeof folder.envelopeCount === 'number' && folder.envelopeCount > 0 && (
-                                  <span className="text-xs text-subtle-foreground tabular-nums">
+                                  <span className={cn('text-xs tabular-nums', isFolderActive ? 'text-current' : 'text-subtle-foreground')}>
                                     {folder.envelopeCount}
                                   </span>
                                 )}

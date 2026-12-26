@@ -5,10 +5,11 @@
 //   and the org's own earlier rates. No credential, no bank account, no provider data, no amount: the model is shown the text and the names. The model is asked outside any transaction, by the API.
 // Nothing is written here and nothing is issued.
 import { sql } from 'kysely';
-import { zEInvoicePreviousInput, zEInvoiceSuggestInput, type EInvoicePrevious } from '@ludy/kernel-contract';
+import { isGlobalPack, zEInvoicePreviousInput, zEInvoiceSuggestInput, type EInvoicePrevious } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { money, salesVatRatesOn } from '@ludy/l10n-vn';
+import { money, salesVatRatesOn, writtenVatRate } from '@ludy/l10n-vn';
+import { CURRENCY_MINOR_UNITS, orgLocale } from './book-currency.ts';
 import { invoiceSourceLines, invoiceSourceText, type SourceInvoiceLine, type SourceLine } from './domain/einvoice-source.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -42,6 +43,10 @@ export interface EInvoiceSuggestSource {
   invoice: { text: string; lines?: readonly SourceInvoiceLine[] } | null;
   // The VAT rates of the earlier drafts to the customer the form already names (#2713), with how many lines each; null when the form names none (or one that is not a customer of the org).
   formBuyerRates: RateCount[] | null;
+  // True for Global-pack organizations where international tax percentages and non-VN tax IDs apply.
+  international?: boolean;
+  // The organization's book currency (ISO 4217, e.g. 'USD', 'GBP', 'EUR', 'VND').
+  currency?: string;
 }
 
 type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
@@ -50,7 +55,7 @@ const plain = (value: string): string => money(value).toFixed();
 
 // The lines of an invoice to `buyerPartyId` that was issued, in the books of `entity` (the row policies of the draft tables also decide what the caller sees), or null. Another org's invoice, a draft
 // that was not issued, another buyer's and another entity's are all the same answer: none.
-async function issuedLines(ctx: Ctx, draftId: string, buyerPartyId: string, entity: string): Promise<SourceLine[] | null> {
+async function issuedLines(ctx: Ctx, draftId: string, buyerPartyId: string, entity: string, expectedCurrency: string): Promise<SourceLine[] | null> {
   const draft = await ctx.trx
     .selectFrom('ludy_finance.einvoice_draft')
     .select('id')
@@ -59,6 +64,7 @@ async function issuedLines(ctx: Ctx, draftId: string, buyerPartyId: string, enti
     .where('state', '=', 'issued')
     .where('buyer_party_id', '=', buyerPartyId)
     .where('legal_entity_id', '=', entity)
+    .where('currency', '=', expectedCurrency)
     .executeTakeFirst();
   if (!draft) return null;
   const rows = await ctx.trx
@@ -103,14 +109,23 @@ export const einvoiceDraftSuggestSource = defineQuery({
   input: zEInvoiceSuggestInput,
   access: EDITORS,
   handler: async (ctx, input): Promise<EInvoiceSuggestSource> => {
+    const locale = await orgLocale(ctx);
+    const international = isGlobalPack({ localizationPack: locale.localizationPack });
+    const requestedCurrency = input.currency?.trim().toUpperCase();
+    const currency =
+      international && requestedCurrency && requestedCurrency in CURRENCY_MINOR_UNITS
+        ? requestedCurrency
+        : international
+          ? locale.baseCurrency
+          : 'VND';
     const words = nameWords(input.text);
     const formBuyerRates = await formBuyerRatesOf(ctx, input.formBuyerPartyId);
     let invoice: EInvoiceSuggestSource['invoice'] = null;
     if (input.invoiceDraftId !== undefined && input.buyerPartyId !== undefined) {
       const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-      const lines = await issuedLines(ctx, input.invoiceDraftId, input.buyerPartyId, entity);
+      const lines = await issuedLines(ctx, input.invoiceDraftId, input.buyerPartyId, entity, currency);
       if (lines === null) throw new DomainError('EINVOICE_DRAFT_NOT_FOUND', 404, 'Không tìm thấy hóa đơn này');
-      const allowed = salesVatRatesOn(input.date);
+      const allowed = international ? null : salesVatRatesOn(input.date);
       invoice = { text: invoiceSourceText(lines, allowed), lines: invoiceSourceLines(lines, allowed) };
     }
     const orgRatesRows = await sql<{ vat_rate: string; n: number }>`
@@ -119,7 +134,7 @@ export const einvoiceDraftSuggestSource = defineQuery({
       WHERE l.org_id = ${ctx.orgId}
       GROUP BY l.vat_rate`.execute(ctx.trx);
     const orgRates = orgRatesRows.rows.map((r) => ({ vatRate: r.vat_rate, n: r.n }));
-    if (words.length === 0) return { parties: [], orgRates, invoice, formBuyerRates };
+    if (words.length === 0) return { parties: [], orgRates, invoice, formBuyerRates, international, currency };
     // The score of a customer is the number of the text's words its name holds; the best come first, and a customer none of them fits is not offered.
     const score = sql.join(words.map((word) => sql`(pg_catalog.strpos(pg_catalog.lower(normalize(p.name, NFC)), ${word}) > 0)::int`), sql` + `);
     const partyRows = await sql<{ id: string; kind: 'organization' | 'person'; name: string; tax_code: string | null; address: string | null; email: string | null }>`
@@ -139,7 +154,7 @@ export const einvoiceDraftSuggestSource = defineQuery({
       email: p.email,
       rates: rateRows.filter((r) => r.party_id === p.id).map((r) => ({ vatRate: r.vat_rate, n: r.n })),
     }));
-    return { parties, orgRates, invoice, formBuyerRates };
+    return { parties, orgRates, invoice, formBuyerRates, international, currency };
   },
 });
 
@@ -150,6 +165,15 @@ export const einvoicePreviousInvoice = defineQuery({
   input: zEInvoicePreviousInput,
   access: EDITORS,
   handler: async (ctx, input): Promise<EInvoicePrevious> => {
+    const locale = await orgLocale(ctx);
+    const international = isGlobalPack({ localizationPack: locale.localizationPack });
+    const requestedCurrency = input.currency?.trim().toUpperCase();
+    const targetCurrency =
+      international && requestedCurrency && requestedCurrency in CURRENCY_MINOR_UNITS
+        ? requestedCurrency
+        : international
+          ? locale.baseCurrency
+          : 'VND';
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
     const draft = await ctx.trx
       .selectFrom('ludy_finance.einvoice_draft')
@@ -158,6 +182,7 @@ export const einvoicePreviousInvoice = defineQuery({
       .where('buyer_party_id', '=', input.buyerPartyId)
       .where('legal_entity_id', '=', entity)
       .where('state', '=', 'issued')
+      .where('currency', '=', targetCurrency)
       .orderBy('issued_at', 'desc')
       .orderBy('id', 'desc')
       .limit(1)
@@ -180,7 +205,7 @@ export const einvoicePreviousInvoice = defineQuery({
       const value = fresh?.trim() ?? '';
       return value !== '' && value.length <= max ? value : held;
     };
-    const allowed = salesVatRatesOn(input.date);
+    const allowed = international ? null : salesVatRatesOn(input.date);
     const date = typeof draft.invoice_date === 'string' ? draft.invoice_date : new Date(draft.invoice_date).toISOString().slice(0, 10);
     return {
       invoice: {
@@ -197,7 +222,7 @@ export const einvoicePreviousInvoice = defineQuery({
           // The identity an individual gave stays with its own invoice: a draft made from this one starts without it.
           identity: null,
         },
-        lines: rows.map((r) => ({ description: r.description, unit: r.unit, quantity: plain(r.quantity), unitPrice: plain(r.unit_price), vatRate: r.vat_rate, vatAllowed: allowed.includes(r.vat_rate) })),
+        lines: rows.map((r) => ({ description: r.description, unit: r.unit, quantity: plain(r.quantity), unitPrice: plain(r.unit_price), vatRate: r.vat_rate, vatAllowed: allowed === null ? writtenVatRate(r.vat_rate) !== null : allowed.includes(r.vat_rate) })),
       },
     };
   },

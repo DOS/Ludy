@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, type X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
@@ -35,6 +35,7 @@ import {
   PORTAL_SESSION_HEADER,
   PORTAL_TOKEN_HEADER,
   PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
+  PROJECT_SNAG_PHOTO_MAX_BYTES,
   PROJECT_PORTAL_TOKEN_PATTERN,
   NOTE_SHARE_PAGE_PREFIX,
   PROJECT_INTAKE_PAGE_PREFIX,
@@ -42,6 +43,12 @@ import {
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
   SIGN_DIRECT_PAGE_PATH,
+  extractReferralCodeFromUrl,
+  extractUtmFromUrl,
+  mergePublicUtm,
+  sanitizeAffiliateCode,
+  sanitizePublicUtmPayload,
+  sanitizeReferralCode,
   SIGN_PAGE_PATH,
   SIGN_PUBLIC_HUB_PAGE_PREFIX,
   SOCIAL_IMAGE_TYPES,
@@ -89,6 +96,8 @@ import {
   conversationAttachmentMaxBytes,
   type ConversationAttachmentKind,
   type ConversationAttachmentType,
+  WEB_CHAT_TOKEN_HEADER,
+  WEB_CHAT_WIDGET_HEADER,
 } from '@ludy/kernel-contract';
 import {
   BlobConflictError,
@@ -229,13 +238,28 @@ import { exportAad, exportSealer } from './export-seal.ts';
 import { streamedBody } from './owner-run-export.ts';
 import { MAX_EMAIL_BYTES, acceptInboundEmail, secretMatches } from './inbound.ts';
 import { MAX_MAIL_WEBHOOK_BYTES, acceptMailWebhook } from './mail-events.ts';
+import {
+  EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE,
+  EMAIL_PROVIDER_WEBHOOK_PATH,
+  acceptEmailProviderWebhook,
+  isValidEmailProviderName,
+  isValidEmailProviderWebhookKey,
+} from './email-provider-webhook.ts';
 import { MAX_BANK_FEED_WEBHOOK_BYTES, acceptBankFeedWebhook } from './bank-feed-webhook.ts';
 import { BANK_FEED_HOOKS_PER_MINUTE, MAX_BANK_FEED_HOOK_BYTES, acceptBankFeedHook, bankFeedHookAckOf } from './bank-feed-hook.ts';
+import type { PaymentDisbursementProvider } from '@ludy/payment-disbursement';
+import {
+  acceptDisbursementHook,
+  DISBURSEMENT_HOOKS_PER_MINUTE,
+  DISBURSEMENT_WEBHOOKS_PER_MINUTE,
+  MAX_DISBURSEMENT_HOOK_BYTES,
+} from './payment-disbursement-webhook.ts';
 import {
   MAX_PAYMENT_COLLECTION_HOOK_BYTES,
   PAYMENT_COLLECTION_HOOKS_PER_MINUTE,
   acceptPaymentCollectionWebhook,
 } from './payment-collection-hook.ts';
+import { acceptPaymentCollectionHook } from './payment-collection-webhook.ts';
 import {
   SANDBOX_COLLECTION_SECRET,
   sandboxPaymentCollection,
@@ -278,6 +302,17 @@ import {
   isValidListeningHookKey,
   verifyListeningWebhookHeaders,
 } from './social-listening-webhook.ts';
+import {
+  MESSENGER_INCOMING_WEBHOOK_HOOK_LIMIT_PER_MINUTE,
+  MESSENGER_INCOMING_WEBHOOK_IP_LIMIT_PER_MINUTE,
+  MESSENGER_INCOMING_WEBHOOK_MAX_BYTES,
+  MESSENGER_INCOMING_WEBHOOK_PATH,
+  MESSENGER_WEBHOOK_TOKEN_HEADER,
+  extractMessengerWebhookToken,
+  handleMessengerIncomingWebhook,
+  isValidMessengerHookKey,
+  sha256HexUtf8,
+} from './messenger-incoming-webhook.ts';
 import { MAX_MISA_AMIS_CALLBACK_BYTES, acceptMisaAmisCallback, unsignedMisaAmisLimiterFor } from './misa-amis-callback.ts';
 import type { AmisCallbackKey } from '@ludy/misa-amis';
 import { FACEBOOK_MAX_NOTICE_BYTES, TELEGRAM_MAX_NOTICE_BYTES, WHATSAPP_MAX_NOTICE_BYTES, ZALO_MAX_NOTICE_BYTES } from '@ludy/channel';
@@ -297,6 +332,7 @@ import type { MailProvider } from './mail.ts';
 import { RateLimiter, type RateLimitDecision } from './rate-limit.ts';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { mountMcp, mountOauthProvider } from './mcp-endpoint.ts';
+import { mountPartnerApiV1 } from './partner-api-v1.ts';
 import type { OauthServer } from './oauth-server.ts';
 import { reviewAnswer, reviewFile, reviewMedia, reviewView, REVIEW_ANSWERS_PER_MINUTE, REVIEW_ANSWERS_PER_TOKEN_PER_MINUTE, REVIEW_FILES_PER_MINUTE, REVIEW_VIEWS_PER_MINUTE } from './review-link.ts';
 import { minutesView, MINUTES_VIEWS_PER_MINUTE } from './minutes-link.ts';
@@ -366,7 +402,31 @@ import {
   runKioskQr,
   runKioskStatus,
 } from './hr-kiosk-http.ts';
-import { QuoteAcceptError, quoteAcceptPublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
+import { QuoteAcceptError, quoteAcceptPublic, quoteDeclinePublic, quoteLogo, quoteView, readLogoFile, QUOTE_ACCEPTS_PER_MINUTE, QUOTE_DECLINES_PER_MINUTE, QUOTE_LOGO_READS_MAX, QUOTE_VIEWS_PER_MINUTE } from './quote-link.ts';
+import {
+  orderLogo,
+  orderReturnClaimSubmit,
+  orderView,
+  ORDER_LOGO_READS_MAX,
+  ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE,
+  ORDER_VIEWS_PER_MINUTE,
+} from './order-link.ts';
+import {
+  customerPortalFeedbackSubmit,
+  customerPortalLogo,
+  customerPortalReturnClaimSubmit,
+  customerPortalView,
+  CUSTOMER_PORTAL_FEEDBACK_SUBMITS_PER_MINUTE,
+  CUSTOMER_PORTAL_LOGO_READS_MAX,
+  CUSTOMER_PORTAL_RETURN_CLAIM_SUBMITS_PER_MINUTE,
+  CUSTOMER_PORTAL_VIEWS_PER_MINUTE,
+} from './customer-portal-link.ts';
+import {
+  feedbackLinkSubmit,
+  feedbackLinkView,
+  FEEDBACK_SUBMITS_PER_MINUTE,
+  FEEDBACK_VIEWS_PER_MINUTE,
+} from './feedback-link.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -397,16 +457,21 @@ import {
   runSignPublicHubList,
 } from './sign-public-hub.ts';
 import {
+  EMAIL_API_V1_BATCH_MAX_BODY_BYTES,
+  EMAIL_API_V1_CANCEL_MAX_BODY_BYTES,
   EMAIL_API_V1_IP_PER_MINUTE,
   EMAIL_API_V1_KEY_PER_MINUTE,
   EMAIL_API_V1_MAX_BODY_BYTES,
   runEmailApiV1AudienceMembersMutate,
   runEmailApiV1ContactUpsert,
   runEmailApiV1DomainsList,
+  runEmailApiV1MessageCancel,
   runEmailApiV1MessageGet,
   runEmailApiV1Send,
+  runEmailApiV1SendBatch,
   runEmailApiV1SequenceEnroll,
   runEmailApiV1SubscriptionRecord,
+  runEmailApiV1SuppressionsList,
   runEmailApiV1TemplateGet,
   runEmailApiV1TemplatesList,
   type EmailApiV1Outcome,
@@ -447,6 +512,24 @@ import {
   PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE,
   PORTAL_PUBLIC_CSAT_SUBMITS_PER_MINUTE,
   PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE,
+  PORTAL_PUBLIC_DEFECT_PHOTO_TOKEN_UPLOADS_PER_MINUTE,
+  PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_MAX_CONCURRENT,
+  PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_PER_IP_CONCURRENT,
+  PORTAL_PUBLIC_DEFECT_PHOTO_UPLOADS_PER_MINUTE,
+  PORTAL_PUBLIC_DEFECT_SUBMITS_PER_MINUTE,
+  PORTAL_PUBLIC_DEFECT_TOKEN_SUBMITS_PER_MINUTE,
+  PORTAL_PUBLIC_PROOF_DECIDES_PER_MINUTE,
+  PORTAL_PUBLIC_PROOF_FILE_MAX_CONCURRENT,
+  PORTAL_PUBLIC_PROOF_FILE_PER_IP_CONCURRENT,
+  PORTAL_PUBLIC_PROOF_FILES_PER_MINUTE,
+  PORTAL_PUBLIC_PROOF_PINS_PER_MINUTE,
+  PORTAL_PUBLIC_PROOF_TOKEN_DECIDES_PER_MINUTE,
+  PORTAL_PUBLIC_PROOF_TOKEN_FILES_PER_MINUTE,
+  PORTAL_PUBLIC_PROOF_TOKEN_PINS_PER_MINUTE,
+  PORTAL_PUBLIC_SITE_LOG_PHOTO_MAX_CONCURRENT,
+  PORTAL_PUBLIC_SITE_LOG_PHOTO_PER_IP_CONCURRENT,
+  PORTAL_PUBLIC_SITE_LOG_PHOTOS_PER_MINUTE,
+  PORTAL_PUBLIC_SITE_LOG_TOKEN_PHOTOS_PER_MINUTE,
   PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT,
@@ -464,11 +547,17 @@ import {
   handleProjectPortalDocumentRequestDownload,
   portalChangeOrderDecide,
   portalCsatSubmit,
+  portalDefectPhotoUpload,
+  portalDefectSubmit,
   portalDeliverableDownload,
   portalDocumentRequestUpload,
   portalFeedbackSubmit,
   portalOtpRequest,
   portalOtpVerify,
+  portalProofDecide,
+  portalProofFile,
+  portalProofPinCreate,
+  portalSiteLogPhoto,
   portalView,
   verifyPortalSessionForBody,
 } from './projects-portal.ts';
@@ -530,6 +619,9 @@ import {
   SIGN_ATTACHMENTS_PER_MINUTE,
   SIGN_DELEGATES_PER_MINUTE,
   SIGN_COMMENTS_PER_MINUTE,
+  SIGN_CHANGE_REQUESTS_PER_MINUTE,
+  SIGN_TOKEN_CHANGE_REQUESTS_PER_MINUTE,
+  runSignChangeRequest,
   SIGN_ENGAGEMENT_PER_MINUTE,
   SIGN_TOKEN_ENGAGEMENT_PER_MINUTE,
   runSignPageEngagement,
@@ -574,6 +666,12 @@ import {
   type SignBilling,
 } from './sign-link.ts';
 import { bookingFeed, renderBookingFeedIcs } from './booking-feed.ts';
+import {
+  GIFT_CARD_TOKEN_VIEWS_PER_MINUTE,
+  GIFT_CARD_VIEWS_PER_MINUTE,
+  extractGiftCardToken,
+  giftCardView,
+} from './gift-card-link.ts';
 import { CALENDAR_FEED_HITS_PER_MINUTE, calendarFeed, renderIcs } from './calendar-feed.ts';
 import { notesTodoFeed, renderTodoFeedIcs } from './notes-todo-feed.ts';
 import { projectCalendarFeed, renderProjectCalendarFeedIcs } from './projects-calendar-feed.ts';
@@ -584,7 +682,7 @@ import {
   BIO_INQUIRY_PER_IP_PER_SLUG_PER_HOUR,
   BIO_INQUIRY_PER_SLUG_PER_MINUTE,
   BIO_INQUIRY_REQUESTS_PER_MINUTE,
-  BIO_PAGE_CSP,
+  bioPageCsp,
   bioGo,
   bioImage,
   bioInquirySubmit,
@@ -593,6 +691,53 @@ import {
   renderBioPage,
   type BioInquiryFormValues,
 } from './bio-page.ts';
+import {
+  LANDING_PAGE_IMAGE_MAX_CONCURRENT_READS,
+  LANDING_PAGE_PER_IP_PER_SLUG_PER_HOUR,
+  LANDING_PAGE_PER_SLUG_PER_MINUTE,
+  LANDING_PAGE_PROMO_CHECKS_PER_MINUTE,
+  LANDING_PAGE_SUBMITS_PER_MINUTE,
+  LANDING_PAGE_SUBMIT_BODY_MAX,
+  LANDING_PAGE_VIEWS_PER_MINUTE,
+  extractReferrerHost,
+  isValidLandingSlug,
+  landingPageCheckout,
+  landingPageCsp,
+  landingPageImage,
+  landingPagePromoPreview,
+  landingPageRestockWaitlistJoin,
+  landingPageSubmit,
+  landingPageView,
+  landingValuesForView,
+  normalizeLandingCatalogPayload,
+  renderLandingPage,
+  type LandingPageRenderValues,
+  type LandingPageUtms,
+} from './landing-page-http.ts';
+import {
+  WEB_CHAT_CONFIG_PER_MINUTE,
+  WEB_CHAT_MESSAGE_BODY_MAX,
+  WEB_CHAT_MESSAGE_PER_MINUTE,
+  WEB_CHAT_MESSAGE_PER_SESSION_PER_MINUTE,
+  WEB_CHAT_POLL_PER_MINUTE,
+  WEB_CHAT_READ_BODY_MAX,
+  WEB_CHAT_READ_PER_MINUTE,
+  WEB_CHAT_SCRIPT_PER_MINUTE,
+  WEB_CHAT_SESSION_BODY_MAX,
+  WEB_CHAT_SESSION_PER_MINUTE,
+  WEB_CHAT_SESSION_PER_WIDGET_PER_MINUTE,
+  isValidWebChatToken,
+  isValidWebChatWidgetKey,
+  renderWebChatWidgetScript,
+  resolveWebChatCors,
+  toPublicConfigResponse,
+  webChatCorsHeaders,
+  webChatMarkRead,
+  webChatMessageSend,
+  webChatMessagesPoll,
+  webChatPublicConfig,
+  webChatSessionCreate,
+} from './web-chat-http.ts';
 import {
   ChallengeStore,
   ConcurrencySemaphore,
@@ -652,22 +797,50 @@ import {
   bookingRequest,
   bookingStatus,
   bookingView,
+  groupSessionPublicCancel,
+  groupSessionPublicRegister,
+  groupSessionPublicStatus,
 } from './booking-page.ts';
 import { STATUS_PAGE_CSP, readStatusFile, renderStatusPage, statusView, type ProbeStatus } from './status-page.ts';
 import { AUTH_MAIL_TEMPLATE_CSP, AUTH_MAIL_TEMPLATE_ROUTE, renderAuthMailTemplate } from './auth-mail-templates.ts';
 import { WEB_MANIFEST_PATH, brandedManifest } from './web-manifest.ts';
+import { decodeAvatarDataUrl, fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
+import { OAuthPendingSelectionStore } from './oauth-pending-selection.ts';
 import { opsAlert } from './ops-alert.ts';
+import { campaignQrTarget, CAMPAIGN_QR_HITS_PER_MINUTE } from './campaign-qr-link.ts';
 import { shortLinkTarget, SHORT_LINK_HITS_PER_MINUTE } from './short-link.ts';
 import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
-import { createExternalAgentHttpClient, NOOP_EXTERNAL_AGENT_CHAT_PORT, withAiScope, type AiMeter, type ExternalAgentChatPort } from '@ludy/agent';
+import {
+  createAgentProvisioningHttpClient,
+  createExternalAgentConnectorsHttpClient,
+  createExternalAgentHttpClient,
+  NOOP_AGENT_PROVISIONING_PORT,
+  NOOP_EXTERNAL_AGENT_CHAT_PORT,
+  NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
+  withAiScope,
+  type AgentProvisioningPort,
+  type AiMeter,
+  type ExternalAgentChatPort,
+  type ExternalAgentConnectorsPort,
+} from '@ludy/agent';
 import { mountAdsManagedSpendRoutes } from './ads-managed-spend.ts';
 import { mountCoworkerChatRoutes } from './coworker-chat.ts';
+import { mountExternalConnectorRoutes } from './external-connectors.ts';
 import { CRM_DOSSIER_UPLOAD_MAX_BODY_BYTES, handleCrmCompanyDossierUpload } from './crm-company-dossier-http.ts';
 import { handleHrCvExtractPoll, handleHrCvExtractUpload } from './hr-cv-http.ts';
 import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extract-http.ts';
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
+import type { CoworkerBillingSnapshotPort, SeatCeilingSnapshotReader } from '@ludy/kernel';
+import {
+  BILLING_INVALIDATE_CHANNEL,
+  BILLING_INVALIDATE_MAX_BYTES,
+  BILLING_INVALIDATE_PATH,
+  BILLING_INVALIDATE_PER_MINUTE,
+  verifyBillingInvalidateRequest,
+  type BillingInvalidateKeyConfig,
+} from './billing-invalidate.ts';
 import { createRpcHandler, resolveMembership, resolveOrg, type BookingReader, type RpcChannels, type SocialDrafter } from './rpc.ts';
 import {
   EXTERNAL_ORG_WEBHOOK_MAX_BYTES,
@@ -690,6 +863,16 @@ import {
   PROJECT_ATTACHMENT_CSP,
   handleProjectCommsAttachmentDownload,
   handleProjectCommsAttachmentUpload,
+  handleProjectDrawingRevisionDownload,
+  handleProjectDrawingRevisionUpload,
+  handleProjectProofRevisionDownload,
+  handleProjectProofRevisionUpload,
+  handleProjectEquipmentPhotoDownload,
+  handleProjectEquipmentPhotoUpload,
+  handleProjectPunchItemPhotoDownload,
+  handleProjectPunchItemPhotoUpload,
+  handleProjectSiteLogPhotoDownload,
+  handleProjectSiteLogPhotoUpload,
   handleProjectTaskAttachmentDownload,
   handleProjectTaskAttachmentUpload,
 } from './project-attachments.ts';
@@ -755,6 +938,10 @@ export interface HttpDeps {
   unsubscribeKeyRing?: UnsubscribeKeyRing;
   // Refused requests per minute per client address on POST /webhooks/mail/:provider (counted on 400/401, peeked before bodyLimit).
   mailWebhookLimit?: RateLimiter;
+  // Refused requests per minute per client address + webhookKey on POST /webhooks/mail/org/:provider/:webhookKey (#11940, Wave C5b).
+  emailProviderWebhookLimit?: RateLimiter;
+  // Separate higher per-IP ceiling across webhook keys to cap key-guessing without letting one misconfigured org starve peers on shared ESP IPs.
+  emailProviderWebhookIpLimit?: RateLimiter;
   // The bank feed adapters that take signed notices, by provider id (ADR-0039): POST /api/bank-feed/<id>/webhook exists
   // for these alone, with finance installed.
   bankFeedWebhooks?: Readonly<Record<string, BankFeedProvider>>;
@@ -766,7 +953,18 @@ export interface HttpDeps {
   // Requests per minute per client address, checked before the body is read, and notices per minute per hook, checked once the hook is found.
   bankFeedHookLimit?: RateLimiter;
   bankFeedHookBudget?: RateLimiter;
-  // Payment collection webhook handlers (Tingee and offline sandbox; Issue #9532):
+  // Isolated supplier batch payout ("Chi ho") signed webhook hooks (Wave 26-1, #12946):
+  // POST /api/payment-disbursement/:provider/webhook/:hookKey validates per-IP rate limit, 16 KB cap,
+  // timestamp window, and SHA-256 hookKey lookup (org_app_on('finance') -> opaque 404); worker verifies HMAC-SHA512.
+  disbursementHooks?: Readonly<Record<string, PaymentDisbursementProvider>>;
+  disbursementHookLimit?: RateLimiter;
+  disbursementHookBudget?: RateLimiter;
+  // Live payment collection webhooks (Tingee, ADR-0025; Issue #12908):
+  // POST /api/payment-collection/:provider/webhook/:hookKey parks raw notices via API-only definer (zero broker.open).
+  paymentCollectionLiveHooks?: Readonly<Record<string, PaymentCollectionProvider>>;
+  paymentCollectionLiveHookLimit?: RateLimiter;
+  paymentCollectionLiveHookBudget?: RateLimiter;
+  // Offline sandbox payment collection webhook handlers (dev/tests only; Issue #9532):
   // POST /api/payment-collection/:provider/webhook/:orgId validates raw-body HMAC-SHA512 + +/-5 min replay window.
   paymentCollectionHooks?: Readonly<
     Record<
@@ -802,6 +1000,16 @@ export interface HttpDeps {
   zoomWebhookLimit?: RateLimiter;
   // The notices that route has answered lately (replay guard); unset: its own, one per process.
   zoomReplays?: ZoomReplayCache;
+  // Vendor-neutral optional signed internal billing cache-invalidation route (#12738 Slice 1D, Section 4.5).
+  // Unset (default self-host when BILLING_ENTITLEMENTS_URL is unset): POST /api/internal/billing/invalidate returns 404.
+  billingInvalidate?: {
+    keys: BillingInvalidateKeyConfig;
+    onInvalidate?: ((orgId: string) => void) | undefined;
+    limit?: RateLimiter | undefined;
+    now?: (() => number) | undefined;
+  };
+  // Server-side billing snapshot reader for Cloud paid coworker manual-enable gating (#12738 Slice 1D).
+  billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
   // Vendor-neutral optional signed webhook port for external OIDC org lifecycle events (ADR-0068 Step 2, #8037).
   // Unset (default self-host) or EXTERNAL_ORG_SYNC_MODE=off: POST /api/internal/external-org/webhook returns 404.
   externalOrgWebhook?: {
@@ -877,14 +1085,37 @@ export interface HttpDeps {
   quoteLimit?: RateLimiter;
   quoteAcceptLimit?: RateLimiter;
   quoteAcceptTokenLimit?: RateLimiter;
+  quoteDeclineLimit?: RateLimiter;
+  quoteDeclineTokenLimit?: RateLimiter;
   // The public minutes page's budget per client (#4822), apart from the quote page's. Unset: MINUTES_VIEWS_PER_MINUTE.
   minutesLimit?: RateLimiter;
   // The public quote page's logo budget per client (#2814), apart from the page's. Unset: QUOTE_VIEWS_PER_MINUTE.
   quoteLogoLimit?: RateLimiter;
   // How many logo reads (a stored file read whole into memory) run at once in this process, across every client (#2814). Unset: QUOTE_LOGO_READS_MAX.
   quoteLogoReads?: ConcurrencyLimiter;
+  // The public sales order tracking/payment page's budgets per client (#12303) and return/warranty claims (#12631). Unset: ORDER_VIEWS_PER_MINUTE / ORDER_LOGO_READS_MAX.
+  orderLimit?: RateLimiter;
+  orderLogoLimit?: RateLimiter;
+  orderLogoReads?: ConcurrencyLimiter;
+  orderReturnClaimLimit?: RateLimiter;
+  orderReturnClaimTokenLimit?: RateLimiter;
+  // The public Unified Customer Self-Service Hub page's budgets per client (#12389), inline CSAT submit (#12508), and inline return/warranty claim submit (#12631).
+  customerPortalLimit?: RateLimiter;
+  customerPortalLogoLimit?: RateLimiter;
+  customerPortalLogoReads?: ConcurrencyLimiter;
+  customerPortalFeedbackLimit?: RateLimiter;
+  customerPortalFeedbackTokenLimit?: RateLimiter;
+  customerPortalReturnClaimLimit?: RateLimiter;
+  customerPortalReturnClaimTokenLimit?: RateLimiter;
+  // The public CSAT feedback collector page's budgets per client and per token hash (#12508, Wave G4).
+  feedbackViewLimit?: RateLimiter;
+  feedbackSubmitLimit?: RateLimiter;
+  feedbackSubmitTokenLimit?: RateLimiter;
+  // The public Digital Gift Card / Store Credit balance viewer's budgets per client and per token hash (#12629, Wave H3).
+  giftCardLimit?: RateLimiter;
+  giftCardTokenLimit?: RateLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
-  billing?: SignBilling;
+  billing?: SignBilling & { snapshot?: SeatCeilingSnapshotReader | undefined };
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
   signLimits?: Partial<{
     views: RateLimiter;
@@ -904,6 +1135,8 @@ export interface HttpDeps {
     tokenComment: RateLimiter;
     engagement: RateLimiter;
     tokenEngagement: RateLimiter;
+    changeRequest: RateLimiter;
+    tokenChangeRequest: RateLimiter;
     attachment: RateLimiter;
     tokenAttachment: RateLimiter;
     attachmentUploads: ConcurrencyLimiter;
@@ -974,6 +1207,21 @@ export interface HttpDeps {
     changeOrderTokenDecides: RateLimiter;
     csatSubmit: RateLimiter;
     csatTokenSubmit: RateLimiter;
+    defectSubmit: RateLimiter;
+    defectTokenSubmit: RateLimiter;
+    defectPhotoUploads: RateLimiter;
+    defectPhotoTokenUploads: RateLimiter;
+    defectPhotoUploadSlots: ConcurrencyLimiter;
+    proofFiles: RateLimiter;
+    proofTokenFiles: RateLimiter;
+    proofFileSlots: ConcurrencyLimiter;
+    proofPins: RateLimiter;
+    proofTokenPins: RateLimiter;
+    proofDecides: RateLimiter;
+    proofTokenDecides: RateLimiter;
+    siteLogPhotos: RateLimiter;
+    siteLogTokenPhotos: RateLimiter;
+    siteLogPhotoSlots: ConcurrencyLimiter;
     intakeViews: RateLimiter;
     intakeSubmits: RateLimiter;
     intakeFormSubmits: RateLimiter;
@@ -1058,12 +1306,35 @@ export interface HttpDeps {
     now?: () => number;
   };
   bioImageSemaphore?: ConcurrencySemaphore;
+  // Per-client, per-slug, and image concurrency limiters for public campaign landing pages (/p/<slug>, #12123).
+  landingPageLimits?: {
+    views?: RateLimiter;
+    submits?: RateLimiter;
+    promoChecks?: RateLimiter;
+    perSlug?: RateLimiter;
+    perIpPerSlugHour?: WindowRateLimiter;
+    now?: () => number;
+  };
+  landingPageImageSemaphore?: ConcurrencySemaphore;
+  // Per-client, per-widget, and per-session rate limiters for public website live chat widget routes (#12307).
+  webChatLimits?: Partial<{
+    script: RateLimiter;
+    config: RateLimiter;
+    sessionIp: RateLimiter;
+    sessionIpWidgetHour: WindowRateLimiter;
+    sessionWidget: RateLimiter;
+    messageIp: RateLimiter;
+    messageSession: RateLimiter;
+    poll: RateLimiter;
+    read: RateLimiter;
+  }>;
   // The public booking page (#1318): page reads, requests per address, and requests per event type.
   bookingLimits?: { views: RateLimiter; requests: RateLimiter; perType: RateLimiter; polls: RateLimiter };
   // Checks a booking request's Turnstile token (#1353); unset, built from TURNSTILE_SECRET when the deployment sets it.
   turnstile?: TurnstileVerifier | null;
   // The per-client budget of short link redirects (#706), replaceable in tests.
   shortLinkLimit?: RateLimiter;
+  campaignQrLimit?: RateLimiter;
   // Exchanges of a one-time code for an extension token per minute per client address (#2582), replaceable in tests.
   extensionTokenLimit?: RateLimiter;
   // Requests per minute per client address that carry an extension token, counted before the token is looked up.
@@ -1129,6 +1400,10 @@ export interface HttpDeps {
   socialListeningNow?: () => number;
   // External AI coworker chat gateway port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
+  // External AI coworker provisioning gateway port (#7289); defaults to NOOP_AGENT_PROVISIONING_PORT when AGENT_GATEWAY_URL is unset.
+  agentProvisioning?: AgentProvisioningPort | null;
+  // External AI agent connectors bridge port (#11756); defaults to NOOP_EXTERNAL_AGENT_CONNECTORS_PORT when AGENT_GATEWAY_URL is unset.
+  externalAgentConnectors?: ExternalAgentConnectorsPort | null;
   coworkerChatConcurrency?: ConcurrencyLimiter;
 }
 
@@ -1727,10 +2002,13 @@ export function createHttpApp(deps: HttpDeps) {
     const broker = deps.broker ?? deps.channels?.broker;
     return broker && broker.id !== 'none' ? broker : createCredentialBroker(config);
   })();
+  // The account selections of multi-account OAuth grants (#9012), shared by the RPC calls that make and use them and by the route below that shows their pictures (#12694).
+  const oauthPendingSelections = deps.channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(deps.channels?.connectClock ? { now: deps.channels.connectClock } : {});
+  const rpcChannels = deps.channels ? { ...deps.channels, oauthPendingSelections } : undefined;
   const rpc = createRpcHandler(
     runtime,
     deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined,
-    deps.channels,
+    rpcChannels,
     deps.socialWriter,
     deps.taxLookup,
     drafts,
@@ -1748,6 +2026,7 @@ export function createHttpApp(deps: HttpDeps) {
     drafts.replicas,
     config.EXTERNAL_ORG_SYNC_MODE === 'jwt' && deps.db ? { mode: 'jwt', db: deps.db } : undefined,
     dealBookingBroker,
+    deps.billing?.snapshot ? (orgId) => deps.billing!.snapshot!(orgId) : undefined,
   );
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
@@ -1802,7 +2081,9 @@ export function createHttpApp(deps: HttpDeps) {
       c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
     }
   });
-  // Allow cross-origin iframe embedding on /-/sign ONLY when ?embed=1&org=<slug> emitted validated HTTPS frame-ancestors (#9930).
+  // Allow cross-origin iframe embedding on /-/sign ONLY when ?embed=1&org=<slug> emitted validated HTTPS frame-ancestors (#9930),
+  // and cross-origin script embedding for the public website live chat widget on GET/HEAD /api/web-chat/widget.js (#12307).
+  // Runs outside secureHeaders so the outer pass preserves Cross-Origin-Resource-Policy: cross-origin after secureHeaders runs.
   app.use('*', async (c, next) => {
     await next();
     if (c.req.path === SIGN_PAGE_PATH) {
@@ -1811,6 +2092,12 @@ export function createHttpApp(deps: HttpDeps) {
         c.res.headers.delete('x-frame-options');
         c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
       }
+    } else if (
+      c.req.path === '/api/web-chat/widget.js' &&
+      (c.req.method === 'GET' || c.req.method === 'HEAD') &&
+      c.res.status === 200
+    ) {
+      c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
     }
   });
   app.use('*', secureHeaders({ crossOriginResourcePolicy: 'same-site', ...(googlePickerOn ? { crossOriginOpenerPolicy: 'same-origin-allow-popups' } : {}) }));
@@ -1877,6 +2164,12 @@ export function createHttpApp(deps: HttpDeps) {
       serverVersion: config.LUDY_BUILD ?? 'dev',
       draftBudget: drafts,
     });
+    mountPartnerApiV1(app, {
+      config,
+      runtime,
+      oauth: deps.oauth,
+      clientKey: (c) => clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)),
+    });
   }
 
   // OpenAI Apps / Connectors Directory domain verification challenge (#9027, docs/plan/mcp-directory-submission.md):
@@ -1917,6 +2210,14 @@ export function createHttpApp(deps: HttpDeps) {
       aiEnabled: deps.aiEnabled,
       // The MCP endpoint and its authorization server are on (OAUTH_SERVER=on, #2975): Settings then lists the connected AI apps.
       mcpEnabled: deps.oauth !== undefined,
+      // External Agent Gateway (DOS Claw) is configured (AGENT_GATEWAY_URL, #5682, #11756); false in standalone self-host mode.
+      externalAgentEnabled: Boolean(config.externalAgentGateway),
+      // Automatic coworker provisioning via the External Agent Gateway (#7289); false in standalone self-host mode.
+      externalAgentProvisioning:
+        Boolean(config.externalAgentGateway) ||
+        (deps.agentProvisioning !== undefined &&
+          deps.agentProvisioning !== null &&
+          deps.agentProvisioning !== NOOP_AGENT_PROVISIONING_PORT),
       // presigned: the app uploads to a staging key and downloads from the bucket (plan §7.6); direct: through the kernel.
       uploads: store.direct ? 'presigned' : 'direct',
       // Active Social video upload ceiling in bytes (#414; up to 500 MiB, configurable via SOCIAL_VIDEO_MAX_BYTES).
@@ -1964,11 +2265,15 @@ export function createHttpApp(deps: HttpDeps) {
       signupPolicy: config.AUTH_SIGNUP_POLICY,
       // Channels the app may offer to connect without a platform account (ADR-0025).
       // OAuth providers only with a credential key: their tokens could not be sealed otherwise.
-      // Bank feeds (ADR-0039): which providers this deployment offers; none hides the feature.
+      // Bank feeds (ADR-0039, Wave 26-2 #12947): which providers this deployment offers; none hides the feature.
       bankFeeds: {
         sandbox: Boolean(deps.channels?.bankFeedSandbox),
         tingee: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_tingee')),
         sepay: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_sepay')),
+        wise: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_wise')),
+        stripe: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_stripe')),
+        plaid: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_plaid')),
+        gocardless: Boolean(deps.channels?.bankFeedHosted && Object.hasOwn(deps.channels.bankFeedHosted, 'bank_gocardless')),
       },
       // Ad platforms (ADR-0040): which this deployment offers; none leaves the Ads screen with nothing to connect.
       ads: { sandbox: Object.hasOwn(deps.channels?.adsPlatforms ?? {}, 'sandbox_ads') },
@@ -2106,8 +2411,9 @@ export function createHttpApp(deps: HttpDeps) {
     });
   }
 
-  // Delivery events from the mail provider (#539, #4960), when it has signed webhooks (Resend with RESEND_WEBHOOK_SECRET, Amazon SES with SES_SNS_TOPIC_ARN).
-  // Outside /api: the provider authenticates with its signature, not a session. Unknown providers and throttled probes are refused before bodyLimit;
+  // Delivery events from the mail provider (#539, #4960, #11939), when it has signed/authenticated webhooks
+  // (Resend with RESEND_WEBHOOK_SECRET, Amazon SES with SES_SNS_TOPIC_ARN, Postmark with POSTMARK_WEBHOOK_SECRET or Basic Auth).
+  // Outside /api: the provider authenticates with its signature/secret, not a session. Unknown providers and throttled probes are refused before bodyLimit;
   // reserve atomically with take() ahead of bodyLimit and refund on verified 200/202 deliveries or transient 503 capacity so concurrent invalid bursts cannot bypass peek().
   const mailer = deps.mailer;
   if (mailer?.parseWebhook) {
@@ -2115,6 +2421,7 @@ export function createHttpApp(deps: HttpDeps) {
     app.post(
       '/webhooks/mail/:provider',
       async (c, next) => {
+        c.header('cache-control', 'no-store');
         if (c.req.param('provider') !== mailer.name) {
           c.header('connection', 'close');
           return c.json({ code: 'NOT_FOUND' }, 404);
@@ -2127,6 +2434,7 @@ export function createHttpApp(deps: HttpDeps) {
           return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
         }
         await next();
+        c.res.headers.set('cache-control', 'no-store');
       },
       bodyLimit({ maxSize: MAX_MAIL_WEBHOOK_BYTES }),
       async (c) => {
@@ -2152,6 +2460,146 @@ export function createHttpApp(deps: HttpDeps) {
         }
       },
     );
+  }
+
+  // Per-org BYO email provider signed webhooks (#11940, Wave C5b): Resend, Amazon SES (SNS), and Postmark.
+  // Outside /api: each org's provider authenticates with its sealed webhook secret / SNS topic ARN / Basic Auth.
+  // Unknown providers, malformed webhook keys, and throttled probes are refused before bodyLimit; reserve atomically
+  // with take() ahead of bodyLimit and refund on verified 200/202 deliveries or transient 503 capacity.
+  if (runtime.installed('email')) {
+    const emailProviderBroker = deps.channels?.broker ?? deps.broker;
+    if (emailProviderBroker && emailProviderBroker.id !== 'none') {
+      const emailProviderBilling = deps.billing ?? { entitlements: async () => ['full'] };
+      const emailProviderLimit = deps.emailProviderWebhookLimit ?? new RateLimiter({ perMinute: EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE });
+      const emailProviderIpLimit =
+        deps.emailProviderWebhookIpLimit ?? new RateLimiter({ perMinute: EMAIL_PROVIDER_WEBHOOKS_PER_MINUTE * 5 });
+      // Bounded short-lived cache of cryptographically verified webhook keys (max 4096, 5m TTL).
+      // Only populated after a verified 200/202 delivery and evicted on 404, so unknown-key floods from a shared
+      // ESP IP hit emailProviderIpLimit without blocking verified tenants on that same IP.
+      const KNOWN_WEBHOOK_KEYS_MAX = 4096;
+      const KNOWN_WEBHOOK_KEY_TTL_MS = 5 * 60_000;
+      const knownWebhookKeys = new Map<string, number>();
+      const chargedIpBucket = new WeakMap<Request, boolean>();
+      const isKnownWebhookKey = (cacheKey: string, nowMs: number): boolean => {
+        const exp = knownWebhookKeys.get(cacheKey);
+        if (exp === undefined) return false;
+        if (exp <= nowMs) {
+          knownWebhookKeys.delete(cacheKey);
+          return false;
+        }
+        return true;
+      };
+      const rememberKnownWebhookKey = (cacheKey: string, nowMs: number): void => {
+        if (knownWebhookKeys.has(cacheKey)) knownWebhookKeys.delete(cacheKey);
+        else if (knownWebhookKeys.size >= KNOWN_WEBHOOK_KEYS_MAX) {
+          const oldest = knownWebhookKeys.keys().next().value;
+          if (oldest !== undefined) knownWebhookKeys.delete(oldest);
+        }
+        knownWebhookKeys.set(cacheKey, nowMs + KNOWN_WEBHOOK_KEY_TTL_MS);
+      };
+      const sesCertCache = new Map<string, X509Certificate>();
+      app.post(
+        EMAIL_PROVIDER_WEBHOOK_PATH,
+        async (c, next) => {
+          c.header('cache-control', 'no-store');
+          const providerParam = c.req.param('provider') ?? '';
+          const webhookKeyParam = c.req.param('webhookKey') ?? '';
+          if (
+            !isValidEmailProviderName(providerParam) ||
+            !isValidEmailProviderWebhookKey(webhookKeyParam)
+          ) {
+            c.header('connection', 'close');
+            return c.json({ code: 'NOT_FOUND' }, 404);
+          }
+          const ipBucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const keyBucket = `${ipBucket}:${webhookKeyParam}`;
+          const keyCacheKey = `${providerParam}:${webhookKeyParam}`;
+          const decision = emailProviderLimit.take(keyBucket);
+          if (!decision.allowed) {
+            warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+            c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
+            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+          }
+          if (!isKnownWebhookKey(keyCacheKey, Date.now())) {
+            const ipDecision = emailProviderIpLimit.take(ipBucket);
+            if (!ipDecision.allowed) {
+              emailProviderLimit.refund(keyBucket);
+              warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+              c.header('retry-after', String(ipDecision.retryAfterSeconds));
+              c.header('connection', 'close');
+              return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: ipDecision.retryAfterSeconds }, 429);
+            }
+            chargedIpBucket.set(c.req.raw, true);
+          }
+          await next();
+          c.res.headers.set('cache-control', 'no-store');
+        },
+        bodyLimit({ maxSize: MAX_MAIL_WEBHOOK_BYTES }),
+        async (c) => {
+          const providerParam = c.req.param('provider') ?? '';
+          const webhookKeyParam = c.req.param('webhookKey') ?? '';
+          const ipBucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const keyBucket = `${ipBucket}:${webhookKeyParam}`;
+          const keyCacheKey = `${providerParam}:${webhookKeyParam}`;
+          const refundIpIfCharged = () => {
+            if (chargedIpBucket.get(c.req.raw)) {
+              chargedIpBucket.delete(c.req.raw);
+              emailProviderIpLimit.refund(ipBucket);
+            }
+          };
+          try {
+            const rawBytes = new Uint8Array(await c.req.arrayBuffer());
+            let rawBody: string;
+            try {
+              rawBody = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
+            } catch {
+              return c.json({ code: 'WEBHOOK_MALFORMED' }, 400);
+            }
+            const headers: Record<string, string | undefined> = {};
+            c.req.raw.headers.forEach((value, name) => {
+              headers[name.toLowerCase()] = value;
+            });
+            const outcome = await acceptEmailProviderWebhook(
+              runtime,
+              emailProviderBroker,
+              {
+                provider: providerParam,
+                webhookKey: webhookKeyParam,
+                headers,
+                rawBody,
+                bodyBytes: rawBytes.byteLength,
+              },
+              emailProviderBilling,
+              { sesCertCache },
+            );
+            if (outcome.status === 404) {
+              knownWebhookKeys.delete(keyCacheKey);
+              c.header('connection', 'close');
+              return c.json({ code: 'NOT_FOUND' }, 404);
+            }
+            if (outcome.status === 503) {
+              emailProviderLimit.refund(keyBucket);
+              refundIpIfCharged();
+              c.header('retry-after', String(outcome.retryAfterSeconds));
+              return c.json({ code: outcome.code }, 503);
+            }
+            if (outcome.status === 401 || outcome.status === 400) {
+              // The key resolved to a real account: per-key emailProviderLimit throttles that account's bad
+              // requests, so refund the shared IP bucket to prevent cross-tenant 429s on shared ESP egress IPs.
+              if (outcome.knownAccount) refundIpIfCharged();
+              return c.json({ code: outcome.code }, outcome.status);
+            }
+            rememberKnownWebhookKey(keyCacheKey, Date.now());
+            emailProviderLimit.refund(keyBucket);
+            refundIpIfCharged();
+            return c.json({ queued: outcome.queued }, outcome.status);
+          } catch (error) {
+            return problem(c, error);
+          }
+        },
+      );
+    }
   }
 
   // A bank feed provider's signed notice (ADR-0039, #2044): public like the mail provider's, checked by the adapter's
@@ -2252,9 +2700,65 @@ export function createHttpApp(deps: HttpDeps) {
     );
   }
 
-  // Inbound payment collection webhooks (Tingee and explicit opt-in offline sandbox; Issue #9532).
-  // Never mount the sandbox provider by default in production: only mount when deps.paymentCollectionHooks
-  // is explicitly supplied or LUDY_PAYMENT_COLLECTION_SANDBOX=1 is enabled for local docker compose / tests.
+  // Isolated supplier batch payout ("Chi ho") signed webhook intake (Wave 26-1, #12946).
+  // API edge holds zero secrets; per-IP rate limit runs ahead of 16 KB body cap; unknown/disabled orgs return opaque 404.
+  const disbursementHooks = deps.disbursementHooks;
+  if (disbursementHooks && Object.keys(disbursementHooks).length > 0 && runtime.installed('finance')) {
+    const disbAddressLimit = deps.disbursementHookLimit ?? new RateLimiter({ perMinute: DISBURSEMENT_WEBHOOKS_PER_MINUTE });
+    const disbBudget = deps.disbursementHookBudget ?? new RateLimiter({ perMinute: DISBURSEMENT_HOOKS_PER_MINUTE });
+    app.post(
+      '/api/payment-disbursement/:provider/webhook/:hookKey',
+      async (c, next) => {
+        if (!Object.hasOwn(disbursementHooks, c.req.param('provider'))) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
+        const decision = disbAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_DISBURSEMENT_HOOK_BYTES }),
+      async (c) => {
+        try {
+          const headers: Record<string, string | undefined> = {};
+          c.req.raw.headers.forEach((value, header) => {
+            headers[header.toLowerCase()] = value;
+          });
+          const hookProvider = disbursementHooks[c.req.param('provider')] as PaymentDisbursementProvider;
+          const outcome = await acceptDisbursementHook(
+            runtime,
+            hookProvider,
+            { key: c.req.param('hookKey'), headers, body: new Uint8Array(await c.req.arrayBuffer()) },
+            disbBudget,
+          );
+          if (outcome.status === 200) {
+            return c.json({ code: '00', message: 'Success' }, 200);
+          }
+          if (outcome.status === 404) return c.json({ code: 'NOT_FOUND' }, 404);
+          if (outcome.status === 429) {
+            c.header('retry-after', String(outcome.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSeconds }, 429);
+          }
+          return c.json({ code: outcome.code }, outcome.status);
+        } catch (error) {
+          console.error('[payment-disbursement-webhook] request failed:', error instanceof Error ? error.name : 'error');
+          return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
+        }
+      },
+    );
+  }
+
+  // Inbound payment collection webhooks:
+  //   1. Live ADR-0025 path: POST /api/payment-collection/:provider/webhook/:hookKey (Issue #12908)
+  //      Per-IP rate limit -> 16 KB body cap -> SHA-256 hookKey lookup -> per-hook budget -> park raw notice
+  //      via API-only definer (zero broker.open in API edge); worker verifies HMAC-SHA512 + +/-5 min window.
+  //   2. Offline sandbox path (dev/tests only): POST /api/payment-collection/:provider/webhook/:orgId (Issue #9532).
+  const collectionLiveHooks = deps.paymentCollectionLiveHooks;
   const collectionHooks:
     | Readonly<
         Record<
@@ -2275,12 +2779,111 @@ export function createHttpApp(deps: HttpDeps) {
           },
         }
       : undefined);
-  if (collectionHooks && Object.keys(collectionHooks).length > 0 && runtime.installed('finance')) {
-    const collectionHookLimit = deps.paymentCollectionHookLimit ?? new RateLimiter({ perMinute: PAYMENT_COLLECTION_HOOKS_PER_MINUTE });
+
+  const hasLiveCollectionHooks = Boolean(collectionLiveHooks && Object.keys(collectionLiveHooks).length > 0);
+  const hasSandboxCollectionHooks = Boolean(collectionHooks && Object.keys(collectionHooks).length > 0);
+  const collectionHookLimit = deps.paymentCollectionHookLimit ?? new RateLimiter({ perMinute: PAYMENT_COLLECTION_HOOKS_PER_MINUTE });
+  const collectionLiveHookLimit = deps.paymentCollectionLiveHookLimit ?? new RateLimiter({ perMinute: BANK_FEED_WEBHOOKS_PER_MINUTE });
+  const collectionLiveHookBudget = deps.paymentCollectionLiveHookBudget ?? new RateLimiter({ perMinute: PAYMENT_COLLECTION_HOOKS_PER_MINUTE });
+
+  const handleSandboxCollectionWebhook = async (c: Context, providerName: string, orgId: string) => {
+    try {
+      const entry = collectionHooks?.[providerName];
+      if (!entry) return c.json({ code: 'NOT_FOUND' }, 404);
+      const secret = await entry.resolveSecret(orgId);
+      if (!secret) return c.json({ code: 'NOT_FOUND' }, 404);
+      const headers: Record<string, string | undefined> = {};
+      c.req.raw.headers.forEach((value, header) => {
+        headers[header.toLowerCase()] = value;
+      });
+      const outcome = await acceptPaymentCollectionWebhook(runtime, entry.provider, secret, {
+        orgId,
+        headers,
+        body: new Uint8Array(await c.req.arrayBuffer()),
+      });
+      if (outcome.status === 200) {
+        return c.json(
+          {
+            code: '00',
+            message: 'Success',
+            duplicate: outcome.result.duplicate,
+            matched: outcome.result.matched,
+            proposalId: outcome.result.proposalId,
+          },
+          200,
+        );
+      }
+      return c.json({ code: outcome.code }, outcome.status);
+    } catch (error) {
+      if (error instanceof DomainError && (error.status === 404 || error.code === 'ORG_NOT_FOUND' || error.code === 'MODULE_NOT_INSTALLED')) {
+        return c.json({ code: 'NOT_FOUND' }, 404);
+      }
+      console.error('[payment-collection-hook] request failed:', error instanceof Error ? error.name : 'error');
+      return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
+    }
+  };
+
+  if (hasLiveCollectionHooks && runtime.installed('finance')) {
+    app.post(
+      '/api/payment-collection/:provider/webhook/:hookKey',
+      async (c, next) => {
+        const providerName = c.req.param('provider');
+        const isLive = Boolean(collectionLiveHooks && Object.hasOwn(collectionLiveHooks, providerName));
+        const isSandbox = Boolean(collectionHooks && Object.hasOwn(collectionHooks, providerName));
+        if (!isLive && !isSandbox) {
+          c.header('connection', 'close');
+          return c.json({ code: 'NOT_FOUND' }, 404);
+        }
+        const limiter = isLive ? collectionLiveHookLimit : collectionHookLimit;
+        const decision = limiter.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MAX_PAYMENT_COLLECTION_HOOK_BYTES }),
+      async (c) => {
+        const providerName = c.req.param('provider');
+        if (!collectionLiveHooks || !Object.hasOwn(collectionLiveHooks, providerName)) {
+          return handleSandboxCollectionWebhook(c, providerName, c.req.param('hookKey'));
+        }
+        try {
+          const headers: Record<string, string | undefined> = {};
+          c.req.raw.headers.forEach((value, header) => {
+            headers[header.toLowerCase()] = value;
+          });
+          const hookProvider = collectionLiveHooks[providerName] as PaymentCollectionProvider;
+          const outcome = await acceptPaymentCollectionHook(
+            runtime,
+            hookProvider,
+            { key: c.req.param('hookKey'), headers, body: new Uint8Array(await c.req.arrayBuffer()) },
+            collectionLiveHookBudget,
+          );
+          if (outcome.status === 200) {
+            return c.json({ code: '00', message: 'Success' }, 200);
+          }
+          if (outcome.status === 404) return c.json({ code: 'NOT_FOUND' }, 404);
+          if (outcome.status === 429) {
+            c.header('retry-after', String(outcome.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSeconds }, 429);
+          }
+          return c.json({ code: outcome.code }, outcome.status);
+        } catch (error) {
+          console.error('[payment-collection-hook] request failed:', error instanceof Error ? error.name : 'error');
+          return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
+        }
+      },
+    );
+  }
+
+  if (hasSandboxCollectionHooks && runtime.installed('finance')) {
     app.post(
       '/api/payment-collection/:provider/webhook/:orgId',
       async (c, next) => {
-        if (!Object.hasOwn(collectionHooks, c.req.param('provider'))) {
+        if (!collectionHooks || !Object.hasOwn(collectionHooks, c.req.param('provider'))) {
           c.header('connection', 'close');
           return c.json({ code: 'NOT_FOUND' }, 404);
         }
@@ -2294,43 +2897,7 @@ export function createHttpApp(deps: HttpDeps) {
         await next();
       },
       bodyLimit({ maxSize: MAX_PAYMENT_COLLECTION_HOOK_BYTES }),
-      async (c) => {
-        try {
-          const entry = collectionHooks[c.req.param('provider')];
-          if (!entry) return c.json({ code: 'NOT_FOUND' }, 404);
-          const orgId = c.req.param('orgId');
-          const secret = await entry.resolveSecret(orgId);
-          if (!secret) return c.json({ code: 'NOT_FOUND' }, 404);
-          const headers: Record<string, string | undefined> = {};
-          c.req.raw.headers.forEach((value, header) => {
-            headers[header.toLowerCase()] = value;
-          });
-          const outcome = await acceptPaymentCollectionWebhook(runtime, entry.provider, secret, {
-            orgId,
-            headers,
-            body: new Uint8Array(await c.req.arrayBuffer()),
-          });
-          if (outcome.status === 200) {
-            return c.json(
-              {
-                code: '00',
-                message: 'Success',
-                duplicate: outcome.result.duplicate,
-                matched: outcome.result.matched,
-                proposalId: outcome.result.proposalId,
-              },
-              200,
-            );
-          }
-          return c.json({ code: outcome.code }, outcome.status);
-        } catch (error) {
-          if (error instanceof DomainError && (error.status === 404 || error.code === 'ORG_NOT_FOUND' || error.code === 'MODULE_NOT_INSTALLED')) {
-            return c.json({ code: 'NOT_FOUND' }, 404);
-          }
-          console.error('[payment-collection-hook] request failed:', error instanceof Error ? error.name : 'error');
-          return c.json({ code: 'INTERNAL', message: 'Lỗi hệ thống' }, 500);
-        }
-      },
+      async (c) => handleSandboxCollectionWebhook(c, c.req.param('provider'), c.req.param('orgId')),
     );
   }
 
@@ -2741,6 +3308,77 @@ export function createHttpApp(deps: HttpDeps) {
     });
   }
 
+  // Messenger Pillar 2 channel-scoped Incoming Webhook ingress (#11757):
+  // Enforces pre-body hookKey & token format check, per-IP and per-hookKey-hash rate limits, 32 KB body cap,
+  // constant-time SHA-256 token verification (with 24h rotation grace), and Zod App Card validation.
+  if (runtime.installed('messenger')) {
+    const messengerWebhookIpLimit = new RateLimiter({ perMinute: MESSENGER_INCOMING_WEBHOOK_IP_LIMIT_PER_MINUTE });
+    const messengerWebhookHookLimit = new RateLimiter({ perMinute: MESSENGER_INCOMING_WEBHOOK_HOOK_LIMIT_PER_MINUTE });
+    const messengerBilling = deps.billing ?? { entitlements: async () => ['full'] };
+
+    app.post(
+      MESSENGER_INCOMING_WEBHOOK_PATH,
+      async (c, next) => {
+        const hookKey = c.req.param('hookKey') ?? '';
+        const token = extractMessengerWebhookToken({
+          authorization: c.req.header('authorization'),
+          webhookToken: c.req.header(MESSENGER_WEBHOOK_TOKEN_HEADER),
+        });
+        if (!isValidMessengerHookKey(hookKey) || !token) {
+          c.header('connection', 'close');
+          return c.json({ code: 'UNAUTHORIZED' }, 401);
+        }
+        const ipDecision = messengerWebhookIpLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!ipDecision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(ipDecision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: ipDecision.retryAfterSeconds }, 429);
+        }
+        const hookDecision = messengerWebhookHookLimit.take(sha256HexUtf8(hookKey));
+        if (!hookDecision.allowed) {
+          c.header('retry-after', String(hookDecision.retryAfterSeconds));
+          c.header('connection', 'close');
+          return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: hookDecision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: MESSENGER_INCOMING_WEBHOOK_MAX_BYTES }),
+      async (c) => {
+        try {
+          const hookKey = c.req.param('hookKey') ?? '';
+          const token = extractMessengerWebhookToken({
+            authorization: c.req.header('authorization'),
+            webhookToken: c.req.header(MESSENGER_WEBHOOK_TOKEN_HEADER),
+          });
+          if (!token) {
+            return c.json({ code: 'UNAUTHORIZED' }, 401);
+          }
+          const rawBytes = new Uint8Array(await c.req.arrayBuffer());
+          let rawBody: string;
+          try {
+            rawBody = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
+          } catch {
+            return c.json({ code: 'INVALID_PAYLOAD' }, 400);
+          }
+          const outcome = await handleMessengerIncomingWebhook(
+            { runtime, billing: messengerBilling },
+            {
+              hookKey,
+              token,
+              rawBody,
+              idempotencyKeyHeader: c.req.header('idempotency-key'),
+            },
+          );
+          c.header('cache-control', 'no-store');
+          return c.json(outcome.body, outcome.status);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+  }
+
   // Vendor-neutral optional signed webhook port for external OIDC organization lifecycle events (ADR-0068 Step 2, #8037).
   // Mounted unconditionally so route-coverage invariants verify it; returns 404 whenever EXTERNAL_ORG_SYNC_MODE=off or
   // no ExternalOrgWebhookVerifier is injected (default standalone self-host).
@@ -2787,6 +3425,76 @@ export function createHttpApp(deps: HttpDeps) {
           { headers, rawBody },
         );
         return c.json(outcome.body, outcome.status);
+      } catch (error) {
+        return problem(c, error);
+      }
+    },
+  );
+
+  // Vendor-neutral optional signed internal billing cache-invalidation route (#12738 Slice 1D, Section 4.5).
+  // Mounted unconditionally (POST only) so route-coverage invariants verify it; returns opaque 404 whenever
+  // BILLING_ENTITLEMENTS_URL is unset and no billingInvalidate config is injected (default standalone self-host).
+  const billingInvalidateKeys: BillingInvalidateKeyConfig | null =
+    deps.billingInvalidate?.keys ??
+    (config.BILLING_ENTITLEMENTS_URL &&
+    config.BILLING_ENTITLEMENTS_KEY_ID &&
+    config.BILLING_ENTITLEMENTS_SECRET
+      ? {
+          keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+          secret: config.BILLING_ENTITLEMENTS_SECRET,
+          ...(config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID && config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET
+            ? {
+                previousKeyId: config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID,
+                previousSecret: config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET,
+              }
+            : {}),
+        }
+      : null);
+  const billingInvalidateLimit =
+    deps.billingInvalidate?.limit ?? new RateLimiter({ perMinute: BILLING_INVALIDATE_PER_MINUTE });
+  const billingInvalidateNow = deps.billingInvalidate?.now ?? Date.now;
+  app.post(
+    BILLING_INVALIDATE_PATH,
+    async (c, next) => {
+      c.header('cache-control', 'no-store');
+      if (!billingInvalidateKeys) {
+        return c.json({ code: 'NOT_FOUND' }, 404);
+      }
+      const decision = billingInvalidateLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        c.header('connection', 'close');
+        return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      await next();
+    },
+    bodyLimit({ maxSize: BILLING_INVALIDATE_MAX_BYTES }),
+    async (c) => {
+      c.header('cache-control', 'no-store');
+      if (!billingInvalidateKeys) {
+        return c.json({ code: 'NOT_FOUND' }, 404);
+      }
+      try {
+        const headers: Record<string, string | undefined> = {};
+        c.req.raw.headers.forEach((value, key) => {
+          headers[key.toLowerCase()] = value;
+        });
+        const rawBody = new Uint8Array(await c.req.arrayBuffer());
+        const verified = verifyBillingInvalidateRequest(
+          billingInvalidateKeys,
+          { headers, rawBody },
+          billingInvalidateNow(),
+        );
+        if (!verified.ok) {
+          return c.json({ code: verified.code }, verified.status);
+        }
+        await deps.pool.query('SELECT pg_catalog.pg_notify($1, $2)', [
+          BILLING_INVALIDATE_CHANNEL,
+          verified.orgId,
+        ]);
+        deps.billingInvalidate?.onInvalidate?.(verified.orgId);
+        return c.json({ ok: true, orgId: verified.orgId }, 200);
       } catch (error) {
         return problem(c, error);
       }
@@ -3131,6 +3839,7 @@ export function createHttpApp(deps: HttpDeps) {
       const limited = budget(c, limits.views);
       if (limited) return limited;
       c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
       try {
         const page = await bookingView(runtime, c.req.param('org'), c.req.param('type'), { from: c.req.query('from'), to: c.req.query('to') });
         return page ? c.json(page) : notFound(c);
@@ -3140,6 +3849,7 @@ export function createHttpApp(deps: HttpDeps) {
     });
     app.post('/api/booking/:org/:type', bodyLimit({ maxSize: 4096 }), async (c) => {
       c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
       const body: unknown = await c.req.json().catch(() => null);
       const org = c.req.param('org');
       const type = c.req.param('type');
@@ -3156,6 +3866,41 @@ export function createHttpApp(deps: HttpDeps) {
           if (limited) return limited;
           const ask = await bookingManageAsk(runtime, org, type, body);
           return ask ? c.json(ask, 202) : c.json({ code: 'BOOKING_LINK_NOT_FOUND', message: 'Liên kết này không còn dùng được' }, 404);
+        }
+        // Group session registration status & self-cancel (#12628, Wave H2).
+        if (body && typeof body === 'object' && 'sessionToken' in body) {
+          if ('action' in body) {
+            const limited = budget(c, limits.requests);
+            if (limited) return limited;
+            const cancelled = await groupSessionPublicCancel(runtime, org, type, body);
+            return cancelled
+              ? c.json(cancelled)
+              : c.json({ code: 'GROUP_SESSION_REGISTRATION_NOT_FOUND', message: 'Không tìm thấy lượt đăng ký buổi học này' }, 404);
+          }
+          const limited = budget(c, limits.polls);
+          if (limited) return limited;
+          const status = await groupSessionPublicStatus(runtime, org, type, body);
+          return status
+            ? c.json(status)
+            : c.json({ code: 'GROUP_SESSION_REGISTRATION_NOT_FOUND', message: 'Không tìm thấy lượt đăng ký buổi học này' }, 404);
+        }
+        // Group session public registration (#12628, Wave H2): shares the same per-IP/per-type abuse caps and Turnstile check.
+        if (body && typeof body === 'object' && 'sessionId' in body) {
+          const limited = budget(c, limits.requests) ?? budget(c, limits.perType, `${org}/${type}`);
+          if (limited) return limited;
+          let regBody: unknown = body;
+          if ('turnstile' in body) {
+            const { turnstile: _token, ...rest } = body as Record<string, unknown>;
+            regBody = rest;
+          }
+          if (turnstile) {
+            const token = (body as { turnstile?: unknown }).turnstile;
+            if (typeof token !== 'string' || !(await turnstile(token, clientIp(c, config.TRUSTED_PROXY_HOPS)))) {
+              return c.json({ code: 'BOOKING_CHECK_FAILED', message: 'Chưa xác minh được bạn không phải máy, hãy thử lại' }, 403);
+            }
+          }
+          const registered = await groupSessionPublicRegister(runtime, org, type, regBody);
+          return registered ? c.json(registered, 201) : notFound(c);
         }
         // Following a request: the token alone.
         if (body && typeof body === 'object' && Object.keys(body).length === 1 && 'token' in body) {
@@ -3179,7 +3924,11 @@ export function createHttpApp(deps: HttpDeps) {
             return c.json({ code: 'BOOKING_CHECK_FAILED', message: 'Chưa xác minh được bạn không phải máy, hãy thử lại' }, 403);
           }
         }
-        const request = await bookingRequest(runtime, org, type, requestBody, { broker: dealBookingBroker });
+        const bookingFallbackUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'));
+        const request = await bookingRequest(runtime, org, type, requestBody, {
+          broker: dealBookingBroker,
+          fallbackUtm: bookingFallbackUtm,
+        });
         return request ? c.json(request, 202) : notFound(c);
       } catch (error) {
         return problem(c, error);
@@ -3294,6 +4043,375 @@ export function createHttpApp(deps: HttpDeps) {
         release();
       }
     });
+    // Public sales order tracking & VietQR payment page (#12303, Wave E1):
+    // fragment token in POST JSON body (never URL), strict per-IP budget, uniform opaque 404, no-store/no-referrer/noindex.
+    const orderLimit = deps.orderLimit ?? new RateLimiter({ perMinute: ORDER_VIEWS_PER_MINUTE });
+    app.post('/api/order/view', bodyLimit({ maxSize: 1024 }), async (c) => {
+      const decision = orderLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      try {
+        const view = await orderView(runtime, await c.req.json().catch(() => null));
+        return view ? c.json(view) : c.json({ code: 'ORDER_LINK_INVALID', message: 'Liên kết đơn hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    const orderLogoLimit = deps.orderLogoLimit ?? new RateLimiter({ perMinute: ORDER_VIEWS_PER_MINUTE });
+    const orderLogoReads = deps.orderLogoReads ?? new ConcurrencyLimiter({ total: ORDER_LOGO_READS_MAX, perKey: ORDER_LOGO_READS_MAX });
+    app.post('/api/order/logo', bodyLimit({ maxSize: 1024 }), async (c) => {
+      const decision = orderLogoLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const release = orderLogoReads.tryAcquire('order-logo');
+      if (!release) {
+        c.header('retry-after', '2');
+        return c.json({ code: 'ORDER_LOGO_BUSY', message: 'Máy chủ đang bận, hãy thử lại sau vài giây' }, 503);
+      }
+      try {
+        const image = await orderLogo(runtime, store, await c.req.json().catch(() => null));
+        if (!image) return c.json({ code: 'ORDER_LINK_INVALID', message: 'Liên kết đơn hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        return new Response(body(image.bytes), {
+          headers: {
+            'content-type': image.contentType,
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-robots-tag': 'noindex, nofollow',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
+          },
+        });
+      } catch (error) {
+        return problem(c, error);
+      } finally {
+        release();
+      }
+    });
+    // Public return/exchange/warranty claim submit on the Order Tracking Page (/-/order#<token>, #12631, Wave H5):
+    // fragment token in POST JSON body only, 4 KB cap, per-IP and per-token-hash rate limits, uniform opaque 404.
+    const orderReturnClaimLimit =
+      deps.orderReturnClaimLimit ?? new RateLimiter({ perMinute: ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    const orderReturnClaimTokenLimit =
+      deps.orderReturnClaimTokenLimit ?? new RateLimiter({ perMinute: ORDER_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/order/return-claim',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = orderReturnClaimLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 8 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = orderReturnClaimTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await orderReturnClaimSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'ORDER_LINK_INVALID', message: 'Liên kết đơn hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    // Public Unified Customer Self-Service Hub (/-/customer#<token>, #12389, Wave F3):
+    // fragment token in POST JSON body (never URL), 1 KB cap, strict per-IP budget, uniform opaque 404, no-store/no-referrer/noindex.
+    const customerPortalLimit = deps.customerPortalLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_VIEWS_PER_MINUTE });
+    // Public Digital Gift Card & Prepaid Store Credit Balance Viewer (/-/gift#<token>, #12629, Wave H3):
+    // fragment token in POST JSON body (never URL), 1 KB cap, per-IP and per-token-hash budgets, uniform opaque 404, no-store/no-referrer/noindex.
+    const giftCardLimit = deps.giftCardLimit ?? new RateLimiter({ perMinute: GIFT_CARD_VIEWS_PER_MINUTE });
+    const giftCardTokenLimit = deps.giftCardTokenLimit ?? new RateLimiter({ perMinute: GIFT_CARD_TOKEN_VIEWS_PER_MINUTE });
+    app.post('/api/gift-card/view', bodyLimit({ maxSize: 1024 }), async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const decision = giftCardLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      const rawBody = await c.req.json().catch(() => null);
+      const token = extractGiftCardToken(rawBody);
+      if (token) {
+        const tokenHash = createHash('sha256').update(token, 'utf8').digest('hex').slice(0, 24);
+        const tokenDecision = giftCardTokenLimit.take(tokenHash);
+        if (!tokenDecision.allowed) {
+          c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+        }
+      }
+      try {
+        const view = await giftCardView(runtime, rawBody);
+        return view
+          ? c.json(view)
+          : c.json({ code: 'GIFT_CARD_LINK_INVALID', message: 'Liên kết thẻ quà tặng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    app.post('/api/customer-portal/view', bodyLimit({ maxSize: 1024 }), async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const decision = customerPortalLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      try {
+        const view = await customerPortalView(runtime, await c.req.json().catch(() => null));
+        return view
+          ? c.json(view)
+          : c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    const customerPortalLogoLimit = deps.customerPortalLogoLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_VIEWS_PER_MINUTE });
+    const customerPortalLogoReads =
+      deps.customerPortalLogoReads ?? new ConcurrencyLimiter({ total: CUSTOMER_PORTAL_LOGO_READS_MAX, perKey: CUSTOMER_PORTAL_LOGO_READS_MAX });
+    app.post('/api/customer-portal/logo', bodyLimit({ maxSize: 1024 }), async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-robots-tag', 'noindex, nofollow');
+      const decision = customerPortalLogoLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      const release = customerPortalLogoReads.tryAcquire('customer-portal-logo');
+      if (!release) {
+        c.header('retry-after', '2');
+        return c.json({ code: 'CUSTOMER_PORTAL_LOGO_BUSY', message: 'Máy chủ đang bận, hãy thử lại sau vài giây' }, 503);
+      }
+      try {
+        const image = await customerPortalLogo(runtime, store, await c.req.json().catch(() => null));
+        if (!image) {
+          return c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        }
+        return new Response(body(image.bytes), {
+          headers: {
+            'content-type': image.contentType,
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-robots-tag': 'noindex, nofollow',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
+          },
+        });
+      } catch (error) {
+        return problem(c, error);
+      } finally {
+        release();
+      }
+    });
+    // Inline CSAT feedback submit directly from the Unified Customer Self-Service Hub (/-/customer#<token>, #12508, Wave G4):
+    // fragment token in POST JSON body only, 4 KB cap, per-IP and per-token-hash rate limits, uniform opaque 404.
+    const customerPortalFeedbackLimit =
+      deps.customerPortalFeedbackLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_FEEDBACK_SUBMITS_PER_MINUTE });
+    const customerPortalFeedbackTokenLimit =
+      deps.customerPortalFeedbackTokenLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_FEEDBACK_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/customer-portal/feedback',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = customerPortalFeedbackLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 4 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = customerPortalFeedbackTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await customerPortalFeedbackSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    // Inline return/exchange/warranty claim submit directly from the Unified Customer Self-Service Hub (/-/customer#<token>, #12631, Wave H5):
+    // fragment token in POST JSON body only, 4 KB cap, per-IP and per-token-hash rate limits, uniform opaque 404.
+    const customerPortalReturnClaimLimit =
+      deps.customerPortalReturnClaimLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    const customerPortalReturnClaimTokenLimit =
+      deps.customerPortalReturnClaimTokenLimit ?? new RateLimiter({ perMinute: CUSTOMER_PORTAL_RETURN_CLAIM_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/customer-portal/return-claim',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = customerPortalReturnClaimLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 8 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = customerPortalReturnClaimTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await customerPortalReturnClaimSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'CUSTOMER_PORTAL_LINK_INVALID', message: 'Liên kết cổng khách hàng không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    // Public Post-Order & Post-Booking CSAT Collector (/-/feedback#<token>, #12508, Wave G4):
+    // fragment token in POST JSON body only, strict per-IP and per-token-hash rate limits, no-store/no-referrer/nosniff/noindex, uniform opaque 404.
+    const feedbackViewLimit = deps.feedbackViewLimit ?? new RateLimiter({ perMinute: FEEDBACK_VIEWS_PER_MINUTE });
+    app.post(
+      '/api/feedback/view',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = feedbackViewLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: 1024 }),
+      async (c) => {
+        try {
+          const view = await feedbackLinkView(runtime, await c.req.json().catch(() => null));
+          return view
+            ? c.json(view)
+            : c.json({ code: 'FEEDBACK_LINK_INVALID', message: 'Liên kết đánh giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    const feedbackSubmitLimit = deps.feedbackSubmitLimit ?? new RateLimiter({ perMinute: FEEDBACK_SUBMITS_PER_MINUTE });
+    const feedbackSubmitTokenLimit = deps.feedbackSubmitTokenLimit ?? new RateLimiter({ perMinute: FEEDBACK_SUBMITS_PER_MINUTE });
+    app.post(
+      '/api/feedback/submit',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = feedbackSubmitLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 4 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawBody = await c.req.json().catch(() => null);
+        const rawToken =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+            ? (rawBody as { token: string }).token
+            : null;
+        if (rawToken) {
+          const tokenDecision = feedbackSubmitTokenLimit.take(createHash('sha256').update(rawToken, 'utf8').digest('hex'));
+          if (!tokenDecision.allowed) {
+            c.header('retry-after', String(tokenDecision.retryAfterSeconds));
+            return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: tokenDecision.retryAfterSeconds }, 429);
+          }
+        }
+        try {
+          const submitted = await feedbackLinkSubmit(runtime, rawBody);
+          return submitted
+            ? c.json(submitted)
+            : c.json({ code: 'FEEDBACK_LINK_INVALID', message: 'Liên kết đánh giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
     // Public quote direct customer self-accept (#9750): fragment token in POST JSON body (never URL), strict per-IP and
     // per-token-hash rate limits, 4 KB body cap, no-store/no-referrer headers, atomic quote_link_accept(...) recalculation,
     // and worker sales-order finalization inside Runtime.execute().
@@ -3327,6 +4445,49 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+    // Public quote customer decline and revision request (#11935): fragment token in POST JSON body only,
+    // strict per-IP and per-token-hash rate limits, 4 KB body cap, no-store/no-referrer/nosniff/noindex headers,
+    // uniform opaque 404 on invalid/expired/revoked/off-org/ineligible states, and zero-PII Dy wake via outbox.
+    const quoteDeclineLimit = deps.quoteDeclineLimit ?? new RateLimiter({ perMinute: QUOTE_DECLINES_PER_MINUTE });
+    const quoteDeclineTokenLimit = deps.quoteDeclineTokenLimit ?? new RateLimiter({ perMinute: QUOTE_DECLINES_PER_MINUTE });
+    app.post(
+      '/api/quote/decline',
+      async (c, next) => {
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        c.header('x-content-type-options', 'nosniff');
+        c.header('x-robots-tag', 'noindex, nofollow');
+        const decision = quoteDeclineLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json(
+            { code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds },
+            429,
+          );
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 4 * 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        const rawKey = c.req.header('idempotency-key')?.trim();
+        const idempotencyKey = rawKey && IDEMPOTENCY_KEY_RE.test(rawKey) ? rawKey : undefined;
+        try {
+          const result = await quoteDeclinePublic(runtime, await c.req.json().catch(() => null), {
+            tokenLimit: quoteDeclineTokenLimit,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+          return result
+            ? c.json(result)
+            : c.json({ code: 'QUOTE_LINK_INVALID', message: 'Liên kết báo giá không hợp lệ, đã bị thu hồi hoặc đã hết hạn' }, 404);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
   }
 
   // The published minutes a link shares with a person outside the org (#4822, meetings module): the same edge as the quote page, with its own budget per client. The link's token is the only
@@ -3731,6 +4892,8 @@ export function createHttpApp(deps: HttpDeps) {
     const signTokenCommentLimit = deps.signLimits?.tokenComment ?? new RateLimiter({ perMinute: SIGN_TOKEN_COMMENTS_PER_MINUTE });
     const signEngagementLimit = deps.signLimits?.engagement ?? new RateLimiter({ perMinute: SIGN_ENGAGEMENT_PER_MINUTE });
     const signTokenEngagementLimit = deps.signLimits?.tokenEngagement ?? new RateLimiter({ perMinute: SIGN_TOKEN_ENGAGEMENT_PER_MINUTE });
+    const signChangeRequestLimit = deps.signLimits?.changeRequest ?? new RateLimiter({ perMinute: SIGN_CHANGE_REQUESTS_PER_MINUTE });
+    const signTokenChangeRequestLimit = deps.signLimits?.tokenChangeRequest ?? new RateLimiter({ perMinute: SIGN_TOKEN_CHANGE_REQUESTS_PER_MINUTE });
     const signAttachmentLimit = deps.signLimits?.attachment ?? new RateLimiter({ perMinute: SIGN_ATTACHMENTS_PER_MINUTE });
     const signTokenAttachmentLimit = deps.signLimits?.tokenAttachment ?? new RateLimiter({ perMinute: SIGN_TOKEN_ATTACHMENTS_PER_MINUTE });
     const signAttachmentUploads = deps.signLimits?.attachmentUploads ?? new ConcurrencyLimiter({ total: SIGN_ATTACHMENT_UPLOADS_MAX, perKey: SIGN_ATTACHMENT_UPLOADS_MAX });
@@ -3943,6 +5106,34 @@ export function createHttpApp(deps: HttpDeps) {
         if (res.status === 'not_found') return signOpaqueNotFound(c);
         if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
         return c.body(null, 204);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/public/sign/change-request', signEdgeGuard(signChangeRequestLimit), signBodyLimit(8 * 1024), async (c) => {
+      try {
+        const res = await runSignChangeRequest(
+          runtime,
+          signBilling,
+          await c.req.json().catch(() => null),
+          (hash) => signTokenChangeRequestLimit.take(hash),
+        );
+        if (res.status === 'not_found') return signOpaqueNotFound(c);
+        if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
+        if (res.status === 'limit_reached') {
+          return c.json(
+            {
+              code: 'SIGN_CHANGE_REQUEST_LIMIT_REACHED',
+              message: 'Maximum open change requests reached for this signer',
+            },
+            429,
+          );
+        }
+        if (res.status === 'validation_error') {
+          return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        }
+        return c.json(res.result, 201);
       } catch (error) {
         return problem(c, error);
       }
@@ -4253,7 +5444,14 @@ export function createHttpApp(deps: HttpDeps) {
 
     app.post('/api/sign/direct/start', signEdgeGuard(signDirectStartLimit), signBodyLimit(64 * 1024), async (c) => {
       try {
-        const res = await runSignDirectStart(runtime, signBilling, await c.req.json().catch(() => null), signMeta(c), (hash) => signDirectTokenStartLimit.take(hash));
+        const res = await runSignDirectStart(
+          runtime,
+          signBilling,
+          await c.req.json().catch(() => null),
+          signMeta(c),
+          (hash) => signDirectTokenStartLimit.take(hash),
+          deps.store,
+        );
         if (res.status === 'not_found') return signOpaqueNotFound(c);
         if (res.status === 'rate_limited') return signRateLimited(c, res.retryAfterSeconds);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
@@ -4739,6 +5937,36 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
+    app.post(
+      '/api/v1/email/send-batch',
+      emailApiV1Guard,
+      emailApiV1BodyLimit(EMAIL_API_V1_BATCH_MAX_BODY_BYTES),
+      async (c) => {
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await runEmailApiV1SendBatch(
+            runtime,
+            emailApiV1Billing,
+            c.req.header('authorization'),
+            c.req.header('idempotency-key'),
+            rawBody,
+            {
+              publicUrl: config.PUBLIC_URL,
+              mailProvider: config.MAIL_PROVIDER,
+              smtpFrom: config.SMTP_FROM,
+            },
+            takeEmailApiV1KeyLimit(c),
+            peekEmailApiV1KeyLimit(c),
+          );
+          if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+          if (res.replayed) c.header('idempotency-replayed', 'true');
+          return c.json(res.data, 202);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
     app.get('/api/v1/email/messages/:id', emailApiV1Guard, async (c) => {
       try {
         const res = await runEmailApiV1MessageGet(
@@ -4746,6 +5974,50 @@ export function createHttpApp(deps: HttpDeps) {
           emailApiV1Billing,
           c.req.header('authorization'),
           c.req.param('id'),
+          takeEmailApiV1KeyLimit(c),
+          peekEmailApiV1KeyLimit(c),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post(
+      '/api/v1/email/messages/:id/cancel',
+      emailApiV1Guard,
+      emailApiV1BodyLimit(EMAIL_API_V1_CANCEL_MAX_BODY_BYTES),
+      async (c) => {
+        try {
+          const res = await runEmailApiV1MessageCancel(
+            runtime,
+            emailApiV1Billing,
+            c.req.header('authorization'),
+            c.req.param('id'),
+            takeEmailApiV1KeyLimit(c),
+            peekEmailApiV1KeyLimit(c),
+          );
+          if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+          return c.json(res.data, 200);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.get('/api/v1/email/suppressions', emailApiV1Guard, async (c) => {
+      try {
+        const res = await runEmailApiV1SuppressionsList(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          {
+            scope: c.req.query('scope'),
+            reason: c.req.query('reason'),
+            limit: c.req.query('limit'),
+            offset: c.req.query('offset'),
+          },
           takeEmailApiV1KeyLimit(c),
           peekEmailApiV1KeyLimit(c),
         );
@@ -5131,6 +6403,58 @@ export function createHttpApp(deps: HttpDeps) {
     const portalCsatTokenSubmitLimit =
       deps.portalLimits?.csatTokenSubmit ??
       new RateLimiter({ perMinute: PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE });
+    const portalDefectSubmitLimit =
+      deps.portalLimits?.defectSubmit ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DEFECT_SUBMITS_PER_MINUTE });
+    const portalDefectTokenSubmitLimit =
+      deps.portalLimits?.defectTokenSubmit ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DEFECT_TOKEN_SUBMITS_PER_MINUTE });
+    const portalDefectPhotoUploadLimit =
+      deps.portalLimits?.defectPhotoUploads ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DEFECT_PHOTO_UPLOADS_PER_MINUTE });
+    const portalDefectPhotoTokenUploadLimit =
+      deps.portalLimits?.defectPhotoTokenUploads ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_DEFECT_PHOTO_TOKEN_UPLOADS_PER_MINUTE });
+    const portalDefectPhotoUploadSlots =
+      deps.portalLimits?.defectPhotoUploadSlots ??
+      new ConcurrencyLimiter({
+        total: PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_MAX_CONCURRENT,
+        perKey: PORTAL_PUBLIC_DEFECT_PHOTO_UPLOAD_PER_IP_CONCURRENT,
+      });
+    const portalProofFileLimit =
+      deps.portalLimits?.proofFiles ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_PROOF_FILES_PER_MINUTE });
+    const portalProofTokenFileLimit =
+      deps.portalLimits?.proofTokenFiles ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_PROOF_TOKEN_FILES_PER_MINUTE });
+    const portalProofFileSlots =
+      deps.portalLimits?.proofFileSlots ??
+      new ConcurrencyLimiter({
+        total: PORTAL_PUBLIC_PROOF_FILE_MAX_CONCURRENT,
+        perKey: PORTAL_PUBLIC_PROOF_FILE_PER_IP_CONCURRENT,
+      });
+    const portalProofPinLimit =
+      deps.portalLimits?.proofPins ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_PROOF_PINS_PER_MINUTE });
+    const portalProofTokenPinLimit =
+      deps.portalLimits?.proofTokenPins ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_PROOF_TOKEN_PINS_PER_MINUTE });
+    const portalProofDecideLimit =
+      deps.portalLimits?.proofDecides ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_PROOF_DECIDES_PER_MINUTE });
+    const portalProofTokenDecideLimit =
+      deps.portalLimits?.proofTokenDecides ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_PROOF_TOKEN_DECIDES_PER_MINUTE });
+    const portalSiteLogPhotoLimit =
+      deps.portalLimits?.siteLogPhotos ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_SITE_LOG_PHOTOS_PER_MINUTE });
+    const portalSiteLogTokenPhotoLimit =
+      deps.portalLimits?.siteLogTokenPhotos ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_SITE_LOG_TOKEN_PHOTOS_PER_MINUTE });
+    const portalSiteLogPhotoSlots =
+      deps.portalLimits?.siteLogPhotoSlots ??
+      new ConcurrencyLimiter({
+        total: PORTAL_PUBLIC_SITE_LOG_PHOTO_MAX_CONCURRENT,
+        perKey: PORTAL_PUBLIC_SITE_LOG_PHOTO_PER_IP_CONCURRENT,
+      });
     const intakeViewLimit =
       deps.portalLimits?.intakeViews ?? new RateLimiter({ perMinute: PROJECT_INTAKE_VIEWS_PER_MINUTE });
     const intakeSubmitLimit =
@@ -5624,6 +6948,462 @@ export function createHttpApp(deps: HttpDeps) {
           if (res.status === 'limit_reached') return c.json({ code: res.code, message: res.message }, 422);
           if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
           return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal post-handover warranty defect intake (#11829, Wave 37C Slice 1):
+    // 256-bit capability token strictly in x-portal-token header (never URL query), per-IP +
+    // per-token-hash rate limits BEFORE bodyLimit(8192), optional OTP session, tainted = true only.
+    const portalDefectPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+        return portalOpaqueInvalid(c);
+      }
+      const decision = portalDefectTokenSubmitLimit.take(sha256Hex(headerToken));
+      if (!decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      await next();
+    };
+
+    app.post(
+      '/api/projects/portal/defect',
+      portalEdgeGuard(portalDefectSubmitLimit),
+      portalDefectPreBodyTokenGuard,
+      portalBodyLimit(32768),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await portalDefectSubmit(
+            runtime,
+            headerToken,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
+          if (res.status === 'warranty_not_found') return c.json({ code: res.code, message: res.message }, 404);
+          if (res.status === 'limit_reached') return c.json({ code: res.code, message: res.message }, 422);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal warranty defect photo upload (#11829, Wave 37C Slice 1):
+    // token in x-portal-token header or multipart form field (never URL query), per-IP + per-token
+    // rate limits and concurrency cap BEFORE bodyLimit, 4-MIME image/PDF magic-byte allowlist, 10 MiB cap.
+    const portalDefectPhotoPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (headerToken.length > 0) {
+        if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+          return portalOpaqueInvalid(c);
+        }
+        const decision = portalDefectPhotoTokenUploadLimit.take(sha256Hex(headerToken));
+        if (!decision.allowed) {
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json(
+            {
+              code: 'RATE_LIMITED',
+              message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+              retryAfterSeconds: decision.retryAfterSeconds,
+            },
+            429,
+          );
+        }
+      }
+      await next();
+    };
+
+    const portalDefectPhotoUploadConcurrencyGuard: MiddlewareHandler = async (c, next) => {
+      const slotKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const release = portalDefectPhotoUploadSlots.tryAcquire(slotKey);
+      if (!release) {
+        c.header('retry-after', '5');
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Hệ thống đang xử lý quá nhiều tệp tải lên cùng lúc, vui lòng thử lại sau',
+            retryAfterSeconds: 5,
+          },
+          429,
+        );
+      }
+      try {
+        await next();
+      } finally {
+        release();
+      }
+    };
+
+    const parsePortalDefectPhotoUploadBody = async (
+      c: Context,
+      headerToken: string,
+    ): Promise<
+      | { status: 'invalid' }
+      | {
+          status: 'ok';
+          token: string;
+          snagId: unknown;
+          filename: unknown;
+          declaredType: string | null;
+          bytes: Uint8Array | null;
+          oversize: boolean;
+          tooManyFiles: boolean;
+        }
+    > => {
+      const form = await c.req.parseBody({ all: true }).catch(() => null);
+      if (!form) return { status: 'invalid' };
+      let formToken = '';
+      if (form.token !== undefined) {
+        if (typeof form.token !== 'string') return { status: 'invalid' };
+        formToken = form.token.trim();
+      }
+      if (headerToken.length > 0 && formToken.length > 0 && headerToken !== formToken) {
+        return { status: 'invalid' };
+      }
+      const token = headerToken.length > 0 ? headerToken : formToken;
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+        return { status: 'invalid' };
+      }
+      if (Array.isArray(form.snagId)) {
+        return { status: 'invalid' };
+      }
+      const snagId = form.snagId;
+      const file = form.file;
+      const tooManyFiles = Array.isArray(file);
+      let filename: unknown = null;
+      let declaredType: string | null = null;
+      let bytes: Uint8Array | null = null;
+      let oversize = false;
+      if (!tooManyFiles && file instanceof File) {
+        filename = file.name;
+        declaredType = file.type || null;
+        if (file.size > PROJECT_SNAG_PHOTO_MAX_BYTES) {
+          oversize = true;
+        } else {
+          bytes = new Uint8Array(await file.arrayBuffer());
+        }
+      }
+      return {
+        status: 'ok',
+        token,
+        snagId,
+        filename,
+        declaredType,
+        bytes,
+        oversize,
+        tooManyFiles,
+      };
+    };
+
+    app.post(
+      '/api/projects/portal/defect/photo',
+      portalEdgeGuard(portalDefectPhotoUploadLimit),
+      portalDefectPhotoPreBodyTokenGuard,
+      portalDefectPhotoUploadConcurrencyGuard,
+      portalBodyLimit(PROJECT_SNAG_PHOTO_MAX_BYTES + 256 * 1024),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const headerTokenAlreadyCharged =
+            headerToken.length > 0 && PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken);
+          const parsed = await parsePortalDefectPhotoUploadBody(c, headerToken);
+          if (parsed.status === 'invalid') return portalOpaqueInvalid(c);
+          const res = await portalDefectPhotoUpload(
+            runtime,
+            store,
+            {
+              token: parsed.token,
+              snagId: parsed.snagId,
+              filename: parsed.filename,
+              declaredType: parsed.declaredType,
+              bytes: parsed.bytes,
+              oversize: parsed.oversize,
+              tooManyFiles: parsed.tooManyFiles,
+            },
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+            headerTokenAlreadyCharged
+              ? undefined
+              : (tokenHash) => portalDefectPhotoTokenUploadLimit.take(tokenHash),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal visual deliverable proofing routes (#12078, Wave 38A Slice 1):
+    // POST-only, token in x-portal-token header or JSON body (never URL query), per-IP + per-token
+    // rate limits, uniform 404 when disabled/revoked/unentitled/not-portal-visible, zero CAPTCHA.
+    const makePortalProofPreBodyTokenGuard = (tokenLimit: RateLimiter): MiddlewareHandler => async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (headerToken.length > 0) {
+        if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+          return portalOpaqueInvalid(c);
+        }
+        const decision = tokenLimit.take(sha256Hex(headerToken));
+        if (!decision.allowed) {
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json(
+            {
+              code: 'RATE_LIMITED',
+              message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+              retryAfterSeconds: decision.retryAfterSeconds,
+            },
+            429,
+          );
+        }
+      }
+      await next();
+    };
+
+    const resolvePortalProofToken = (
+      c: Context,
+      rawBody: unknown,
+      tokenLimit: RateLimiter,
+    ): { status: 'ok'; token: string } | { status: 'invalid' } | { status: 'rate_limited'; retryAfterSeconds: number } => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (headerToken.length > 0) {
+        return { status: 'ok', token: headerToken };
+      }
+      if (rawBody !== null && typeof rawBody === 'object' && !Array.isArray(rawBody)) {
+        const bodyToken = (rawBody as Record<string, unknown>).token;
+        if (typeof bodyToken === 'string' && PROJECT_PORTAL_TOKEN_PATTERN.test(bodyToken)) {
+          const decision = tokenLimit.take(sha256Hex(bodyToken));
+          if (!decision.allowed) {
+            return { status: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds };
+          }
+          return { status: 'ok', token: bodyToken };
+        }
+      }
+      return { status: 'invalid' };
+    };
+
+    app.post(
+      '/api/projects/portal/proof/file',
+      portalEdgeGuard(portalProofFileLimit),
+      makePortalProofPreBodyTokenGuard(portalProofTokenFileLimit),
+      portalBodyLimit(2048),
+      async (c) => {
+        const slotKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const release = portalProofFileSlots.tryAcquire(slotKey);
+        if (!release) {
+          c.header('retry-after', '5');
+          return c.json(
+            {
+              code: 'RATE_LIMITED',
+              message: 'Hệ thống đang xử lý quá nhiều lượt tải cùng lúc, vui lòng thử lại sau',
+              retryAfterSeconds: 5,
+            },
+            429,
+          );
+        }
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const resolved = resolvePortalProofToken(c, rawBody, portalProofTokenFileLimit);
+          if (resolved.status === 'invalid') return portalOpaqueInvalid(c);
+          if (resolved.status === 'rate_limited') return roadmapRateLimited(c, resolved.retryAfterSeconds);
+          const res = await portalProofFile(
+            runtime,
+            store,
+            resolved.token,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return new Response(new Uint8Array(res.bytes), {
+            status: 200,
+            headers: {
+              'content-type': res.contentType,
+              'content-length': String(res.bytes.byteLength),
+              'content-disposition': formatAttachmentContentDisposition(res.filename, 'attachment'),
+              'content-security-policy': PROJECT_ATTACHMENT_CSP,
+              'x-content-type-options': 'nosniff',
+              'cache-control': 'no-store',
+              'referrer-policy': 'no-referrer',
+              'x-robots-tag': 'noindex, nofollow',
+            },
+          });
+        } catch (error) {
+          return problem(c, error);
+        } finally {
+          release();
+        }
+      },
+    );
+
+    app.post(
+      '/api/projects/portal/site-log/photo',
+      portalEdgeGuard(portalSiteLogPhotoLimit),
+      makePortalProofPreBodyTokenGuard(portalSiteLogTokenPhotoLimit),
+      portalBodyLimit(2048),
+      async (c) => {
+        const slotKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const release = portalSiteLogPhotoSlots.tryAcquire(slotKey);
+        if (!release) {
+          c.header('retry-after', '5');
+          return c.json(
+            {
+              code: 'RATE_LIMITED',
+              message: 'Hệ thống đang xử lý quá nhiều lượt tải cùng lúc, vui lòng thử lại sau',
+              retryAfterSeconds: 5,
+            },
+            429,
+          );
+        }
+        let handedOff = false;
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const resolved = resolvePortalProofToken(c, rawBody, portalSiteLogTokenPhotoLimit);
+          if (resolved.status === 'invalid') return portalOpaqueInvalid(c);
+          if (resolved.status === 'rate_limited') return roadmapRateLimited(c, resolved.retryAfterSeconds);
+          const res = await portalSiteLogPhoto(
+            runtime,
+            store,
+            resolved.token,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          const payload = new Uint8Array(res.bytes);
+          const stream = heldStream(
+            (async function* () {
+              yield payload;
+            })(),
+            release,
+          );
+          handedOff = true;
+          return new Response(stream, {
+            status: 200,
+            headers: {
+              'content-type': res.contentType,
+              'content-length': String(payload.byteLength),
+              'content-disposition': formatAttachmentContentDisposition(res.filename, 'attachment'),
+              'content-security-policy': PROJECT_ATTACHMENT_CSP,
+              'x-content-type-options': 'nosniff',
+              'cache-control': 'no-store',
+              'referrer-policy': 'no-referrer',
+              'x-robots-tag': 'noindex, nofollow',
+            },
+          });
+        } catch (error) {
+          return problem(c, error);
+        } finally {
+          if (!handedOff) release();
+        }
+      },
+    );
+
+    app.post(
+      '/api/projects/portal/proof/pin',
+      portalEdgeGuard(portalProofPinLimit),
+      makePortalProofPreBodyTokenGuard(portalProofTokenPinLimit),
+      portalBodyLimit(16384),
+      async (c) => {
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const resolved = resolvePortalProofToken(c, rawBody, portalProofTokenPinLimit);
+          if (resolved.status === 'invalid') return portalOpaqueInvalid(c);
+          if (resolved.status === 'rate_limited') return roadmapRateLimited(c, resolved.retryAfterSeconds);
+          const res = await portalProofPinCreate(
+            runtime,
+            resolved.token,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'limit_reached') return c.json({ code: res.code, message: res.message }, 422);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    app.post(
+      '/api/projects/portal/proof/decide',
+      portalEdgeGuard(portalProofDecideLimit),
+      makePortalProofPreBodyTokenGuard(portalProofTokenDecideLimit),
+      portalBodyLimit(16384),
+      async (c) => {
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const resolved = resolvePortalProofToken(c, rawBody, portalProofTokenDecideLimit);
+          if (resolved.status === 'invalid') return portalOpaqueInvalid(c);
+          if (resolved.status === 'rate_limited') return roadmapRateLimited(c, resolved.retryAfterSeconds);
+          const res = await portalProofDecide(
+            runtime,
+            resolved.token,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 200);
         } catch (error) {
           return problem(c, error);
         }
@@ -6681,6 +8461,7 @@ export function createHttpApp(deps: HttpDeps) {
       try {
         const form = await emailSignupFormView(runtime, c.req.param('form'));
         if (!form) return emailNotFound(c);
+        const pageUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'));
         const embedRequested = c.req.query('embed') === '1';
         if (embedRequested) {
           const embedOrigins = form.embedEnabled ? validatedEmbedOrigins(form.embedAllowedOrigins) : [];
@@ -6695,13 +8476,14 @@ export function createHttpApp(deps: HttpDeps) {
               turnstileSiteKey: emailTurnstileSiteKey,
               embed: true,
               scriptNonce,
+              utm: pageUtm,
             }),
             200,
             emailPageHeaders(Boolean(emailTurnstileSiteKey), { embedOrigins, scriptNonce }),
           );
         }
         return c.html(
-          renderSignupFormPage({ form, brand: config.BRAND_NAME, turnstileSiteKey: emailTurnstileSiteKey }),
+          renderSignupFormPage({ form, brand: config.BRAND_NAME, turnstileSiteKey: emailTurnstileSiteKey, utm: pageUtm }),
           200,
           emailPageHeaders(Boolean(emailTurnstileSiteKey)),
         );
@@ -6733,6 +8515,7 @@ export function createHttpApp(deps: HttpDeps) {
         let company: string | null = null;
         let formVersion: string | undefined;
         let turnstileToken: unknown;
+        let bodyUtm = sanitizePublicUtmPayload(null);
         if (isJson) {
           const body: unknown = await c.req.json().catch(() => null);
           if (body && typeof body === 'object') {
@@ -6743,6 +8526,7 @@ export function createHttpApp(deps: HttpDeps) {
             if (typeof obj.company === 'string') company = obj.company;
             if (obj.formVersion !== undefined) formVersion = typeof obj.formVersion === 'string' ? obj.formVersion : '';
             turnstileToken = obj.turnstile;
+            bodyUtm = sanitizePublicUtmPayload(obj);
           }
         } else {
           const body = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
@@ -6752,6 +8536,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (typeof body.company === 'string') company = body.company;
           if (body.formVersion !== undefined) formVersion = typeof body.formVersion === 'string' ? body.formVersion : '';
           turnstileToken = body['cf-turnstile-response'] ?? body.turnstile;
+          bodyUtm = sanitizePublicUtmPayload(body);
         }
         if (emailTurnstile) {
           const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
@@ -6763,6 +8548,7 @@ export function createHttpApp(deps: HttpDeps) {
           }
         }
         const metaSha256 = requestMetaSha256(clientIp(c, config.TRUSTED_PROXY_HOPS), c.req.header('user-agent'));
+        const signupUtm = mergePublicUtm(bodyUtm, extractUtmFromUrl(c.req.url, c.req.header('referer')));
         const submitted = await emailSignupFormSubmit(runtime, {
           slug,
           email,
@@ -6773,6 +8559,7 @@ export function createHttpApp(deps: HttpDeps) {
           expectedFormVersion: isJson ? formVersion : (formVersion ?? ''),
           mailer: deps.mailer,
           publicUrl: config.PUBLIC_URL,
+          utm: signupUtm,
         });
         if (!submitted) return emailNotFound(c);
         if (isJson) {
@@ -7038,6 +8825,27 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+    // Offline-to-online campaign QR redirect (#12630, Wave H4): resolves strictly to verified internal org routes
+    // (/p/<slug>, /b/<slug>, /-/b/<org>/<slug>) with sanitized offline QR UTM parameters; zero open redirects.
+    const campaignQrLimit = deps.campaignQrLimit ?? new RateLimiter({ perMinute: CAMPAIGN_QR_HITS_PER_MINUTE });
+    app.get('/q/:code', async (c) => {
+      const limited = reviewBudget(c, campaignQrLimit);
+      if (limited) return limited;
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      try {
+        const target = await campaignQrTarget(
+          runtime,
+          c.req.param('code'),
+          c.req.header('user-agent'),
+          config.APP_URL ? appUrl(config) : undefined,
+        );
+        return target ? c.redirect(target, 302) : c.text('Mã QR không tồn tại hoặc đã bị lưu trữ', 404);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
     // An org's link-in-bio page (#707, #8199): the page, its counted links and its images, under one per-client budget.
     // Inquiry submissions (#6828, #8199) use the shared public-edge kit: per-IP burst limit with zero-third-party
     // challenge, fair per-(IP, slug) hourly share so one IP cannot exhaust the DB 30/hr cap, HTML error re-rendering
@@ -7067,7 +8875,7 @@ export function createHttpApp(deps: HttpDeps) {
       if (!isValidBioSlug(slug)) return null;
       const view = await bioView(runtime, slug).catch(() => null);
       if (!view || !view.inquiryEnabled) return null;
-      return renderBioPage(slug, view, config.BRAND_NAME, state);
+      return renderBioPage(slug, { ...view, webChatWidgetKey: null }, config.BRAND_NAME, state);
     };
     app.get('/b/:slug', async (c) => {
       const limited = reviewBudget(c, bioLimit);
@@ -7076,8 +8884,18 @@ export function createHttpApp(deps: HttpDeps) {
         const slug = c.req.param('slug');
         const view = await bioView(runtime, slug);
         if (!view) return notFound(c);
-        const inquiryStatus = c.req.query('inquiry') === 'sent' ? 'sent' : undefined;
-        return c.html(renderBioPage(slug, view, config.BRAND_NAME, inquiryStatus), 200, { 'content-security-policy': BIO_PAGE_CSP, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+        const pageUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'));
+        const bioRef = sanitizeReferralCode(c.req.query('ref'));
+        const inquiryState =
+          c.req.query('inquiry') === 'sent'
+            ? { status: 'sent' as const, utm: pageUtm, referralCode: bioRef }
+            : { utm: pageUtm, referralCode: bioRef };
+        return c.html(renderBioPage(slug, view, config.BRAND_NAME, inquiryState), 200, {
+          'content-security-policy': bioPageCsp(Boolean(view.webChatWidgetKey)),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+        });
       } catch (error) {
         return problem(c, error);
       }
@@ -7164,6 +8982,12 @@ export function createHttpApp(deps: HttpDeps) {
           },
           onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
         });
+        const bioFallbackUtm = extractUtmFromUrl(c.req.url, c.req.header('referer'), new URL(c.req.url).hostname);
+        const safeBioUtm = mergePublicUtm(sanitizePublicUtmPayload(rawPayload), bioFallbackUtm);
+        const bioFallbackRef =
+          sanitizeReferralCode(c.req.query('ref')) ?? extractReferralCodeFromUrl(c.req.header('referer'));
+        const safeBioRef =
+          sanitizeReferralCode(rawPayload?.referralCode ?? rawPayload?.ref) ?? bioFallbackRef;
         if (!rl.allowed) {
           const message = rl.challenge
             ? 'Bạn gửi nhiều yêu cầu liên tiếp. Vui lòng hoàn thành bước xác minh bên dưới để tiếp tục.'
@@ -7174,7 +8998,7 @@ export function createHttpApp(deps: HttpDeps) {
           return formError(
             c,
             canRenderPage
-              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge })
+              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge, utm: safeBioUtm, referralCode: safeBioRef })
               : null,
             message,
             {
@@ -7188,7 +9012,7 @@ export function createHttpApp(deps: HttpDeps) {
           );
         }
         try {
-          const result = await bioInquirySubmit(runtime, slug, inquiryPayload);
+          const result = await bioInquirySubmit(runtime, slug, inquiryPayload, bioFallbackUtm, bioFallbackRef);
           if (!result) {
             rl.refundNotStored();
             return notFound(c);
@@ -7209,7 +9033,7 @@ export function createHttpApp(deps: HttpDeps) {
           const canRenderPage = !isJson && (status === 422 || status === 429) && bioInquiryErrorRenders.take(ipKey).allowed;
           return formError(
             c,
-            canRenderPage ? () => renderBioInquiryPage(slug, { error: message, values: safeValues }) : null,
+            canRenderPage ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, utm: safeBioUtm }) : null,
             message,
             {
               status,
@@ -7262,6 +9086,1114 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+    // One-page campaign landing pages (/p/<slug>, /p/<slug>/submit, /p/<slug>/img/:file, #12123):
+    // pre-body slug validation -> per-IP / per-slug / per-(IP, slug) hourly rate limit -> 8 KB body cap ->
+    // optional Turnstile verification -> opaque 404 when unpublished or social app disabled.
+    const landingViews = deps.landingPageLimits?.views ?? new RateLimiter({ perMinute: LANDING_PAGE_VIEWS_PER_MINUTE });
+    const landingSubmits = deps.landingPageLimits?.submits ?? new RateLimiter({ perMinute: LANDING_PAGE_SUBMITS_PER_MINUTE });
+    const landingPromoChecks =
+      deps.landingPageLimits?.promoChecks ?? new RateLimiter({ perMinute: LANDING_PAGE_PROMO_CHECKS_PER_MINUTE });
+    const landingPerSlug = deps.landingPageLimits?.perSlug ?? new RateLimiter({ perMinute: LANDING_PAGE_PER_SLUG_PER_MINUTE });
+    const landingPerIpPerSlugHour =
+      deps.landingPageLimits?.perIpPerSlugHour ??
+      new WindowRateLimiter({
+        limit: LANDING_PAGE_PER_IP_PER_SLUG_PER_HOUR,
+        windowMs: 3_600_000,
+        now: deps.landingPageLimits?.now,
+      });
+    const landingErrorRenders = new RateLimiter({ perMinute: 30 });
+    const landingImageSemaphore =
+      deps.landingPageImageSemaphore ?? new ConcurrencySemaphore({ maxConcurrent: LANDING_PAGE_IMAGE_MAX_CONCURRENT_READS });
+    const landingTurnstile =
+      deps.turnstile !== undefined ? deps.turnstile : config.TURNSTILE_SECRET ? createTurnstileVerifier(config.TURNSTILE_SECRET) : null;
+    const landingTurnstileSiteKey = landingTurnstile ? (config.TURNSTILE_SITE_KEY ?? null) : null;
+    const landingRefunds = new WeakMap<Request, () => void>();
+    const landingNotFound = (c: Context) =>
+      c.text('Không tìm thấy trang này', 404, {
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'x-robots-tag': 'noindex',
+      });
+    const landingPageHeaders = (withTurnstile: boolean, withWebChat = false) => ({
+      'content-security-policy': landingPageCsp(withTurnstile, withWebChat),
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'x-robots-tag': 'noindex',
+    });
+    const renderLandingErrorPage = async (
+      slug: string,
+      state: Parameters<typeof renderLandingPage>[3],
+      submitted: Parameters<typeof landingValuesForView>[1] = {},
+    ): Promise<string | null> => {
+      if (!isValidLandingSlug(slug)) return null;
+      const view = await landingPageView(runtime, slug).catch(() => null);
+      if (!view) return null;
+      return renderLandingPage(slug, { ...view, webChatWidgetKey: null }, config.BRAND_NAME, {
+        ...state,
+        ...(state?.values ? { values: landingValuesForView(state.values, submitted, view) } : {}),
+        turnstileSiteKey: landingTurnstileSiteKey,
+      });
+    };
+    const landingSubmitPreBodyGuard: MiddlewareHandler = async (c, next) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      const slug = c.req.param('slug') ?? '';
+      if (!isValidLandingSlug(slug)) return landingNotFound(c);
+      const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const rl = rateLimit(c, {
+        ipKey,
+        target: slug,
+        perIp: landingSubmits,
+        perTarget: landingPerSlug,
+        perIpPerTarget: landingPerIpPerSlugHour,
+        onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
+      });
+      if (!rl.allowed) {
+        const message =
+          rl.scope === 'per_ip_target_hour'
+            ? 'Bạn đã đạt giới hạn gửi thông tin trong giờ này cho trang này, vui lòng thử lại sau.'
+            : 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau';
+        return formError(c, null, message, {
+          status: 429,
+          code: 'RATE_LIMITED',
+          retryAfterSeconds: rl.retryAfterSeconds,
+          backHref: `/p/${slug}`,
+          brand: config.BRAND_NAME,
+        });
+      }
+      landingRefunds.set(c.req.raw, rl.refundNotStored);
+      await next();
+    };
+    const landingPromoPreBodyGuard: MiddlewareHandler = async (c, next) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      const slug = c.req.param('slug') ?? '';
+      if (!isValidLandingSlug(slug)) return landingNotFound(c);
+      const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const rl = rateLimit(c, {
+        ipKey,
+        target: slug,
+        perIp: landingPromoChecks,
+        perTarget: landingPerSlug,
+        onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
+      });
+      if (!rl.allowed) {
+        return formError(c, null, 'Bạn gửi quá nhiều yêu cầu kiểm tra mã, hãy thử lại sau', {
+          status: 429,
+          code: 'RATE_LIMITED',
+          retryAfterSeconds: rl.retryAfterSeconds,
+          backHref: `/p/${slug}`,
+          brand: config.BRAND_NAME,
+        });
+      }
+      landingRefunds.set(c.req.raw, rl.refundNotStored);
+      await next();
+    };
+    app.get('/p/:slug', async (c) => {
+      const limited = reviewBudget(c, landingViews);
+      if (limited) return limited;
+      try {
+        const slug = c.req.param('slug');
+        const view = await landingPageView(runtime, slug);
+        if (!view) return landingNotFound(c);
+        const utms: LandingPageUtms = {
+          utm_source: c.req.query('utm_source'),
+          utm_medium: c.req.query('utm_medium'),
+          utm_campaign: c.req.query('utm_campaign'),
+          utm_content: c.req.query('utm_content'),
+          utm_term: c.req.query('utm_term'),
+        };
+        const submitted = c.req.query('submitted') === '1';
+        const waitlistSubmitted = c.req.query('waitlist') === '1';
+        const referrerHost = extractReferrerHost(c.req.header('referer'));
+        const referralCode = sanitizeReferralCode(c.req.query('ref'));
+        const affiliateCode = sanitizeAffiliateCode(c.req.query('ctv'));
+        return c.html(
+          renderLandingPage(slug, view, config.BRAND_NAME, {
+            submitted,
+            waitlistSubmitted,
+            utms,
+            referrerHost,
+            referralCode,
+            affiliateCode,
+            turnstileSiteKey: landingTurnstileSiteKey,
+          }),
+          200,
+          landingPageHeaders(Boolean(landingTurnstileSiteKey), Boolean(view.webChatWidgetKey)),
+        );
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    app.post(
+      '/p/:slug/submit',
+      landingSubmitPreBodyGuard,
+      bodyLimit({
+        maxSize: LANDING_PAGE_SUBMIT_BODY_MAX,
+        onError: async (c) => {
+          landingRefunds.get(c.req.raw)?.();
+          const slug = c.req.param('slug') ?? '';
+          const message = 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại';
+          const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const canRenderPage = !wantsJson(c) && isValidLandingSlug(slug) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage ? () => renderLandingErrorPage(slug, { error: message }) : null,
+            message,
+            {
+              status: 413,
+              code: 'TOO_LARGE',
+              backHref: isValidLandingSlug(slug) ? `/p/${slug}` : undefined,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        },
+      }),
+      async (c) => {
+        const slug = c.req.param('slug');
+        const refundNotStored = landingRefunds.get(c.req.raw) ?? (() => {});
+        const isJson = wantsJson(c);
+        const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        let rawPayload: Record<string, unknown> | null = null;
+        if (contentType.includes('application/json') || contentType.includes('+json')) {
+          const parsed = await c.req.json().catch(() => null);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            rawPayload = parsed as Record<string, unknown>;
+          }
+        } else {
+          const form = await c.req.parseBody().catch(() => null);
+          if (form && typeof form === 'object') {
+            const obj: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(form)) {
+              if (typeof v === 'string') obj[k] = v;
+            }
+            rawPayload = obj;
+          }
+        }
+        const turnstileToken =
+          typeof rawPayload?.['cf-turnstile-response'] === 'string'
+            ? rawPayload['cf-turnstile-response']
+            : typeof rawPayload?.turnstile === 'string'
+              ? rawPayload.turnstile
+              : undefined;
+        const payloadObj: Record<string, unknown> = {};
+        if (rawPayload) {
+          for (const [k, v] of Object.entries(rawPayload)) {
+            if (k !== 'cf-turnstile-response' && k !== 'turnstile') payloadObj[k] = v;
+          }
+        }
+        if (typeof payloadObj.referrerHost !== 'string' || !payloadObj.referrerHost.trim()) {
+          const headerRefHost = extractReferrerHost(c.req.header('referer'));
+          if (headerRefHost) payloadObj.referrerHost = headerRefHost;
+        }
+        if (
+          (typeof payloadObj.referralCode !== 'string' || !payloadObj.referralCode.trim()) &&
+          (typeof payloadObj.ref !== 'string' || !payloadObj.ref.trim())
+        ) {
+          const headerRefCode =
+            sanitizeReferralCode(c.req.query('ref')) ?? extractReferralCodeFromUrl(c.req.header('referer'));
+          if (headerRefCode) payloadObj.referralCode = headerRefCode;
+        }
+        const safeValues: LandingPageRenderValues = {
+          ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
+          ...(typeof rawPayload?.email === 'string' ? { email: rawPayload.email } : {}),
+          ...(typeof rawPayload?.phone === 'string' ? { phone: rawPayload.phone } : {}),
+          ...(typeof rawPayload?.company === 'string' ? { company: rawPayload.company } : {}),
+          ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
+          ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
+          ...(typeof rawPayload?.giftCardCode === 'string' ? { giftCardCode: rawPayload.giftCardCode } : {}),
+          ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
+            ? { consent: true }
+            : {}),
+          ...(rawPayload?.emailMarketingConsent === true ||
+          rawPayload?.emailMarketingConsent === 'on' ||
+          rawPayload?.emailMarketingConsent === 'true' ||
+          rawPayload?.emailMarketingConsent === '1'
+            ? { emailMarketingConsent: true }
+            : {}),
+        };
+        const safeUtms: LandingPageUtms = {
+          ...(typeof rawPayload?.utm_source === 'string' ? { utm_source: rawPayload.utm_source } : {}),
+          ...(typeof rawPayload?.utm_medium === 'string' ? { utm_medium: rawPayload.utm_medium } : {}),
+          ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
+          ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
+          ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+        };
+        if (landingTurnstile) {
+          const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
+          const verified = typeof turnstileToken === 'string' && (await landingTurnstile(turnstileToken, ip));
+          if (!verified) {
+            refundNotStored();
+            const message = 'Xác minh chống tự động không hợp lệ, vui lòng thử lại';
+            const canRenderPage = !isJson && landingErrorRenders.take(ipKey).allowed;
+            return formError(
+              c,
+              canRenderPage
+                ? () =>
+                    renderLandingErrorPage(slug, {
+                      error: message,
+                      values: safeValues,
+                      utms: safeUtms,
+                      referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                      referralCode: typeof payloadObj.referralCode === 'string' ? payloadObj.referralCode : undefined,
+                    }, payloadObj)
+                : null,
+              message,
+              {
+                status: 403,
+                code: 'TURNSTILE_FAILED',
+                backHref: `/p/${slug}`,
+                brand: config.BRAND_NAME,
+                headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+              },
+            );
+          }
+        }
+        try {
+          const result = await landingPageSubmit(runtime, slug, payloadObj);
+          if (!result) {
+            refundNotStored();
+            return landingNotFound(c);
+          }
+          c.header('cache-control', 'no-store');
+          return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/p/${slug}?submitted=1`, 303);
+        } catch (error) {
+          if (
+            error instanceof DomainError &&
+            error.code !== 'PROMO_CODE_INVALID' &&
+            error.code !== 'GIFT_CARD_INVALID' &&
+            (error.status === 409 || error.status === 422 || error.status === 429)
+          ) {
+            refundNotStored();
+          }
+          const domain = error instanceof DomainError ? error : null;
+          const status: 400 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 =
+            domain &&
+            (domain.status === 400 ||
+              domain.status === 403 ||
+              domain.status === 404 ||
+              domain.status === 409 ||
+              domain.status === 413 ||
+              domain.status === 422 ||
+              domain.status === 429 ||
+              domain.status === 503)
+              ? domain.status
+              : 500;
+          if (status === 500) console.error('[http]', error);
+          const message = domain ? domain.message : 'Lỗi hệ thống, vui lòng thử lại sau';
+          const code = domain ? domain.code : 'INTERNAL';
+          const canRenderPage =
+            !isJson && (status === 409 || status === 422 || status === 429) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage
+              ? () =>
+                  renderLandingErrorPage(slug, {
+                    error: message,
+                    values: safeValues,
+                    utms: safeUtms,
+                    referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                    referralCode: typeof payloadObj.referralCode === 'string' ? payloadObj.referralCode : undefined,
+                  }, payloadObj)
+              : null,
+            message,
+            {
+              status,
+              code,
+              backHref: `/p/${slug}`,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        }
+      },
+    );
+    app.post(
+      '/p/:slug/promo-check',
+      landingPromoPreBodyGuard,
+      bodyLimit({
+        maxSize: LANDING_PAGE_SUBMIT_BODY_MAX,
+        onError: async (c) => {
+          landingRefunds.get(c.req.raw)?.();
+          const slug = c.req.param('slug') ?? '';
+          const message = 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại';
+          const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const canRenderPage = !wantsJson(c) && isValidLandingSlug(slug) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage ? () => renderLandingErrorPage(slug, { error: message }) : null,
+            message,
+            {
+              status: 413,
+              code: 'TOO_LARGE',
+              backHref: isValidLandingSlug(slug) ? `/p/${slug}` : undefined,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        },
+      }),
+      async (c) => {
+        const slug = c.req.param('slug');
+        const refundNotStored = landingRefunds.get(c.req.raw) ?? (() => {});
+        const isJson = wantsJson(c);
+        const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        let rawPayload: Record<string, unknown> | null = null;
+        if (contentType.includes('application/json') || contentType.includes('+json')) {
+          const parsed = await c.req.json().catch(() => null);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            rawPayload = parsed as Record<string, unknown>;
+          }
+        } else {
+          const form = await c.req.parseBody().catch(() => null);
+          if (form && typeof form === 'object') {
+            const obj: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(form)) {
+              if (typeof v === 'string') obj[k] = v;
+            }
+            rawPayload = obj;
+          }
+        }
+        const { payload: normalized, quantities } = normalizeLandingCatalogPayload(rawPayload);
+        const safeValues: LandingPageRenderValues = {
+          ...(typeof rawPayload?.buyerName === 'string' ? { buyerName: rawPayload.buyerName } : {}),
+          ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
+          ...(typeof rawPayload?.email === 'string' ? { email: rawPayload.email } : {}),
+          ...(typeof rawPayload?.phone === 'string' ? { phone: rawPayload.phone } : {}),
+          ...(typeof rawPayload?.shippingAddress === 'string' ? { shippingAddress: rawPayload.shippingAddress } : {}),
+          ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
+          ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
+          ...(typeof rawPayload?.giftCardCode === 'string' ? { giftCardCode: rawPayload.giftCardCode } : {}),
+          ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
+            ? { consent: true }
+            : {}),
+          quantities,
+        };
+        const safeUtms: LandingPageUtms = {
+          ...(typeof rawPayload?.utm_source === 'string' ? { utm_source: rawPayload.utm_source } : {}),
+          ...(typeof rawPayload?.utm_medium === 'string' ? { utm_medium: rawPayload.utm_medium } : {}),
+          ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
+          ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
+          ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+        };
+        const referrerHost =
+          typeof normalized.referrerHost === 'string' && normalized.referrerHost.trim()
+            ? normalized.referrerHost
+            : extractReferrerHost(c.req.header('referer'));
+        const referralCode =
+          typeof normalized.referralCode === 'string'
+            ? normalized.referralCode
+            : typeof normalized.ref === 'string'
+              ? normalized.ref
+              : undefined;
+        const affiliateCode =
+          typeof normalized.affiliateCode === 'string'
+            ? normalized.affiliateCode
+            : typeof normalized.ctv === 'string'
+              ? normalized.ctv
+              : undefined;
+        try {
+          const preview = await landingPagePromoPreview(runtime, slug, {
+            items: normalized.items,
+            ...(typeof normalized.promoCode === 'string' ? { promoCode: normalized.promoCode } : {}),
+            ...(typeof normalized.giftCardCode === 'string' ? { giftCardCode: normalized.giftCardCode } : {}),
+          });
+          if (!preview) {
+            refundNotStored();
+            return landingNotFound(c);
+          }
+          c.header('cache-control', 'no-store');
+          c.header('referrer-policy', 'no-referrer');
+          c.header('x-content-type-options', 'nosniff');
+          if (isJson) return c.json(preview, 200);
+          const view = await landingPageView(runtime, slug);
+          if (!view) return landingNotFound(c);
+          return c.html(
+            renderLandingPage(slug, view, config.BRAND_NAME, {
+              values: safeValues,
+              promoPreview: preview,
+              utms: safeUtms,
+              referrerHost,
+              referralCode,
+              affiliateCode,
+              turnstileSiteKey: landingTurnstileSiteKey,
+            }),
+            200,
+            landingPageHeaders(Boolean(landingTurnstileSiteKey), Boolean(view.webChatWidgetKey)),
+          );
+        } catch (error) {
+          if (
+            error instanceof DomainError &&
+            error.code !== 'PROMO_CODE_INVALID' &&
+            error.code !== 'GIFT_CARD_INVALID' &&
+            (error.status === 409 || error.status === 422 || error.status === 429)
+          ) {
+            refundNotStored();
+          }
+          const domain = error instanceof DomainError ? error : null;
+          const status: 400 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 =
+            domain &&
+            (domain.status === 400 ||
+              domain.status === 403 ||
+              domain.status === 404 ||
+              domain.status === 409 ||
+              domain.status === 413 ||
+              domain.status === 422 ||
+              domain.status === 429 ||
+              domain.status === 503)
+              ? domain.status
+              : 500;
+          if (status === 500) console.error('[http]', error);
+          const message = domain ? domain.message : 'Lỗi hệ thống, vui lòng thử lại sau';
+          const code = domain ? domain.code : 'INTERNAL';
+          const canRenderPage =
+            !isJson && (status === 409 || status === 422 || status === 429) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage
+              ? () =>
+                  renderLandingErrorPage(slug, {
+                    error: message,
+                    values: safeValues,
+                    utms: safeUtms,
+                    referrerHost,
+                    referralCode,
+                    affiliateCode,
+                  }, normalized)
+              : null,
+            message,
+            {
+              status,
+              code,
+              backHref: `/p/${slug}`,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        }
+      },
+    );
+    app.post(
+      '/p/:slug/checkout',
+      landingSubmitPreBodyGuard,
+      bodyLimit({
+        maxSize: LANDING_PAGE_SUBMIT_BODY_MAX,
+        onError: async (c) => {
+          landingRefunds.get(c.req.raw)?.();
+          const slug = c.req.param('slug') ?? '';
+          const message = 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại';
+          const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const canRenderPage = !wantsJson(c) && isValidLandingSlug(slug) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage ? () => renderLandingErrorPage(slug, { error: message }) : null,
+            message,
+            {
+              status: 413,
+              code: 'TOO_LARGE',
+              backHref: isValidLandingSlug(slug) ? `/p/${slug}` : undefined,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        },
+      }),
+      async (c) => {
+        const slug = c.req.param('slug');
+        const refundNotStored = landingRefunds.get(c.req.raw) ?? (() => {});
+        const isJson = wantsJson(c);
+        const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        let rawPayload: Record<string, unknown> | null = null;
+        if (contentType.includes('application/json') || contentType.includes('+json')) {
+          const parsed = await c.req.json().catch(() => null);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            rawPayload = parsed as Record<string, unknown>;
+          }
+        } else {
+          const form = await c.req.parseBody().catch(() => null);
+          if (form && typeof form === 'object') {
+            const obj: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(form)) {
+              if (typeof v === 'string') obj[k] = v;
+            }
+            rawPayload = obj;
+          }
+        }
+        const turnstileToken =
+          typeof rawPayload?.['cf-turnstile-response'] === 'string'
+            ? rawPayload['cf-turnstile-response']
+            : typeof rawPayload?.turnstile === 'string'
+              ? rawPayload.turnstile
+              : undefined;
+        const { payload: payloadObj, quantities } = normalizeLandingCatalogPayload(rawPayload);
+        if (typeof payloadObj.referrerHost !== 'string' || !payloadObj.referrerHost.trim()) {
+          const headerRefHost = extractReferrerHost(c.req.header('referer'));
+          if (headerRefHost) payloadObj.referrerHost = headerRefHost;
+        }
+        const safeValues: LandingPageRenderValues = {
+          ...(typeof rawPayload?.buyerName === 'string' ? { buyerName: rawPayload.buyerName } : {}),
+          ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
+          ...(typeof rawPayload?.email === 'string' ? { email: rawPayload.email } : {}),
+          ...(typeof rawPayload?.phone === 'string' ? { phone: rawPayload.phone } : {}),
+          ...(typeof rawPayload?.shippingAddress === 'string' ? { shippingAddress: rawPayload.shippingAddress } : {}),
+          ...(typeof rawPayload?.note === 'string' ? { note: rawPayload.note } : {}),
+          ...(typeof rawPayload?.promoCode === 'string' ? { promoCode: rawPayload.promoCode } : {}),
+          ...(typeof rawPayload?.giftCardCode === 'string' ? { giftCardCode: rawPayload.giftCardCode } : {}),
+          ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
+            ? { consent: true }
+            : {}),
+          quantities,
+        };
+        const safeUtms: LandingPageUtms = {
+          ...(typeof rawPayload?.utm_source === 'string' ? { utm_source: rawPayload.utm_source } : {}),
+          ...(typeof rawPayload?.utm_medium === 'string' ? { utm_medium: rawPayload.utm_medium } : {}),
+          ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
+          ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
+          ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+        };
+        const checkoutReferralCode =
+          typeof payloadObj.referralCode === 'string'
+            ? payloadObj.referralCode
+            : typeof payloadObj.ref === 'string'
+              ? payloadObj.ref
+              : undefined;
+        const checkoutAffiliateCode =
+          typeof payloadObj.affiliateCode === 'string'
+            ? payloadObj.affiliateCode
+            : typeof payloadObj.ctv === 'string'
+              ? payloadObj.ctv
+              : sanitizeAffiliateCode(c.req.query('ctv')) ?? undefined;
+        if (
+          checkoutAffiliateCode &&
+          (typeof payloadObj.affiliateCode !== 'string' || !payloadObj.affiliateCode.trim()) &&
+          (typeof payloadObj.ctv !== 'string' || !payloadObj.ctv.trim())
+        ) {
+          payloadObj.affiliateCode = checkoutAffiliateCode;
+        }
+        if (landingTurnstile) {
+          const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
+          const verified = typeof turnstileToken === 'string' && (await landingTurnstile(turnstileToken, ip));
+          if (!verified) {
+            refundNotStored();
+            const message = 'Xác minh chống tự động không hợp lệ, vui lòng thử lại';
+            const canRenderPage = !isJson && landingErrorRenders.take(ipKey).allowed;
+            return formError(
+              c,
+              canRenderPage
+                ? () =>
+                    renderLandingErrorPage(slug, {
+                      error: message,
+                      values: safeValues,
+                      utms: safeUtms,
+                      referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                      referralCode: checkoutReferralCode,
+                      affiliateCode: checkoutAffiliateCode,
+                    }, payloadObj)
+                : null,
+              message,
+              {
+                status: 403,
+                code: 'TURNSTILE_FAILED',
+                backHref: `/p/${slug}`,
+                brand: config.BRAND_NAME,
+                headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+              },
+            );
+          }
+        }
+        try {
+          const result = await landingPageCheckout(runtime, slug, payloadObj);
+          if (!result) {
+            refundNotStored();
+            return landingNotFound(c);
+          }
+          c.header('cache-control', 'no-store');
+          c.header('referrer-policy', 'no-referrer');
+          c.header('x-content-type-options', 'nosniff');
+          if (!result.orderUrl) {
+            return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/p/${slug}?submitted=1`, 303);
+          }
+          return isJson
+            ? c.json(
+                {
+                  accepted: result.accepted,
+                  orderUrl: result.orderUrl,
+                  orderNumber: result.orderNumber,
+                  status: result.status,
+                  currency: result.currency,
+                  subtotal: result.subtotal,
+                  vatAmount: result.vatAmount,
+                  promoCode: result.promoCode,
+                  promoDiscountAmount: result.promoDiscountAmount,
+                  giftCardCode: result.giftCardCode,
+                  giftCardAppliedAmount: result.giftCardAppliedAmount,
+                  total: result.total,
+                  amountDue: result.amountDue,
+                  paymentCode: result.paymentCode,
+                },
+                201,
+              )
+            : c.redirect(result.orderUrl, 303);
+        } catch (error) {
+          if (
+            error instanceof DomainError &&
+            error.code !== 'PROMO_CODE_INVALID' &&
+            error.code !== 'GIFT_CARD_INVALID' &&
+            (error.status === 409 || error.status === 422 || error.status === 429)
+          ) {
+            refundNotStored();
+          }
+          const domain = error instanceof DomainError ? error : null;
+          const status: 400 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 =
+            domain &&
+            (domain.status === 400 ||
+              domain.status === 403 ||
+              domain.status === 404 ||
+              domain.status === 409 ||
+              domain.status === 413 ||
+              domain.status === 422 ||
+              domain.status === 429 ||
+              domain.status === 503)
+              ? domain.status
+              : 500;
+          if (status === 500) console.error('[http]', error);
+          const message = domain ? domain.message : 'Lỗi hệ thống, vui lòng thử lại sau';
+          const code = domain ? domain.code : 'INTERNAL';
+          const canRenderPage =
+            !isJson && (status === 409 || status === 422 || status === 429) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage
+              ? () =>
+                  renderLandingErrorPage(slug, {
+                    error: message,
+                    values: safeValues,
+                    utms: safeUtms,
+                    referrerHost: typeof payloadObj.referrerHost === 'string' ? payloadObj.referrerHost : undefined,
+                    referralCode: checkoutReferralCode,
+                    affiliateCode: checkoutAffiliateCode,
+                  }, payloadObj)
+              : null,
+            message,
+            {
+              status,
+              code,
+              backHref: `/p/${slug}`,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        }
+      },
+    );
+    app.post(
+      '/p/:slug/restock-waitlist',
+      landingSubmitPreBodyGuard,
+      bodyLimit({
+        maxSize: LANDING_PAGE_SUBMIT_BODY_MAX,
+        onError: async (c) => {
+          landingRefunds.get(c.req.raw)?.();
+          const slug = c.req.param('slug') ?? '';
+          const message = 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại';
+          const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const canRenderPage = !wantsJson(c) && isValidLandingSlug(slug) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage ? () => renderLandingErrorPage(slug, { waitlistError: message }) : null,
+            message,
+            {
+              status: 413,
+              code: 'TOO_LARGE',
+              backHref: isValidLandingSlug(slug) ? `/p/${slug}` : undefined,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        },
+      }),
+      async (c) => {
+        const slug = c.req.param('slug');
+        const refundNotStored = landingRefunds.get(c.req.raw) ?? (() => {});
+        const isJson = wantsJson(c);
+        const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        let rawPayload: Record<string, unknown> | null = null;
+        if (contentType.includes('application/json') || contentType.includes('+json')) {
+          const parsed = await c.req.json().catch(() => null);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            rawPayload = parsed as Record<string, unknown>;
+          }
+        } else {
+          const form = await c.req.parseBody().catch(() => null);
+          if (form && typeof form === 'object') {
+            const obj: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(form)) {
+              if (typeof v === 'string') obj[k] = v;
+            }
+            rawPayload = obj;
+          }
+        }
+        const turnstileToken =
+          typeof rawPayload?.['cf-turnstile-response'] === 'string'
+            ? rawPayload['cf-turnstile-response']
+            : typeof rawPayload?.turnstile === 'string'
+              ? rawPayload.turnstile
+              : undefined;
+        const payloadObj: Record<string, unknown> = {};
+        if (rawPayload) {
+          for (const [k, v] of Object.entries(rawPayload)) {
+            if (k === 'cf-turnstile-response' || k === 'turnstile') continue;
+            payloadObj[k] = v;
+          }
+        }
+        if (landingTurnstile) {
+          const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
+          const verified = typeof turnstileToken === 'string' && (await landingTurnstile(turnstileToken, ip));
+          if (!verified) {
+            refundNotStored();
+            const message = 'Xác minh chống tự động không hợp lệ, vui lòng thử lại';
+            const canRenderPage = !isJson && landingErrorRenders.take(ipKey).allowed;
+            return formError(
+              c,
+              canRenderPage ? () => renderLandingErrorPage(slug, { waitlistError: message }, payloadObj) : null,
+              message,
+              {
+                status: 403,
+                code: 'TURNSTILE_FAILED',
+                backHref: `/p/${slug}`,
+                brand: config.BRAND_NAME,
+                headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+              },
+            );
+          }
+        }
+        try {
+          const result = await landingPageRestockWaitlistJoin(runtime, slug, payloadObj);
+          if (!result) {
+            refundNotStored();
+            return landingNotFound(c);
+          }
+          c.header('cache-control', 'no-store');
+          c.header('referrer-policy', 'no-referrer');
+          c.header('x-content-type-options', 'nosniff');
+          return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/p/${slug}?waitlist=1`, 303);
+        } catch (error) {
+          if (error instanceof DomainError && (error.status === 409 || error.status === 422 || error.status === 429)) {
+            refundNotStored();
+          }
+          const domain = error instanceof DomainError ? error : null;
+          const status: 400 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503 =
+            domain &&
+            (domain.status === 400 ||
+              domain.status === 403 ||
+              domain.status === 404 ||
+              domain.status === 409 ||
+              domain.status === 413 ||
+              domain.status === 422 ||
+              domain.status === 429 ||
+              domain.status === 503)
+              ? domain.status
+              : 500;
+          if (status === 500) console.error('[http]', error);
+          const message = domain ? domain.message : 'Lỗi hệ thống, vui lòng thử lại sau';
+          const code = domain ? domain.code : 'INTERNAL';
+          const canRenderPage =
+            !isJson && (status === 409 || status === 422 || status === 429) && landingErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage ? () => renderLandingErrorPage(slug, { waitlistError: message }, payloadObj) : null,
+            message,
+            {
+              status,
+              code,
+              backHref: `/p/${slug}`,
+              brand: config.BRAND_NAME,
+              headers: landingPageHeaders(Boolean(landingTurnstileSiteKey)),
+            },
+          );
+        }
+      },
+    );
+    app.get('/p/:slug/img/:file', async (c) => {
+      const limited = reviewBudget(c, landingViews);
+      if (limited) return limited;
+      try {
+        const image = await landingPageImage(runtime, store, c.req.param('slug'), c.req.param('file'), {
+          semaphore: landingImageSemaphore,
+        });
+        if (!image) return landingNotFound(c);
+        return new Response(body(image.bytes), {
+          headers: {
+            'content-type': image.contentType,
+            'cache-control': 'public, max-age=300',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
+          },
+        });
+      } catch (error) {
+        if (error instanceof DomainError && error.code === 'BUSY') {
+          const wait = (error.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
+          if (typeof wait === 'number' && Number.isFinite(wait) && wait > 0) {
+            c.header('retry-after', String(Math.ceil(wait)));
+          }
+        }
+        return problem(c, error);
+      }
+    });
+    // Public website live chat widget routes (web_chat, #12307, Wave E5):
+    // static widget.js script + 4 tenant-backed endpoints gated by publicPageAllowed('social', 'web_chat') -> opaque 404,
+    // explicit per-widget allowed_origins CORS (never wildcard with credentials), opaque 256-bit visitor session tokens
+    // sent strictly in X-Ludy-Web-Chat-Token header (never in URLs), pre-body rate limits, and strict body caps.
+    const webChatScriptLimit = deps.webChatLimits?.script ?? new RateLimiter({ perMinute: WEB_CHAT_SCRIPT_PER_MINUTE });
+    const webChatConfigLimit = deps.webChatLimits?.config ?? new RateLimiter({ perMinute: WEB_CHAT_CONFIG_PER_MINUTE });
+    const webChatSessionIpLimit = deps.webChatLimits?.sessionIp ?? new RateLimiter({ perMinute: WEB_CHAT_SESSION_PER_MINUTE });
+    const webChatSessionIpWidgetHourLimit =
+      deps.webChatLimits?.sessionIpWidgetHour ??
+      new WindowRateLimiter({ limit: 20, windowMs: 3_600_000 });
+    const webChatSessionWidgetLimit =
+      deps.webChatLimits?.sessionWidget ?? new RateLimiter({ perMinute: WEB_CHAT_SESSION_PER_WIDGET_PER_MINUTE });
+    const webChatMessageIpLimit = deps.webChatLimits?.messageIp ?? new RateLimiter({ perMinute: WEB_CHAT_MESSAGE_PER_MINUTE });
+    const webChatMessageSessionLimit =
+      deps.webChatLimits?.messageSession ?? new RateLimiter({ perMinute: WEB_CHAT_MESSAGE_PER_SESSION_PER_MINUTE });
+    const webChatPollLimit = deps.webChatLimits?.poll ?? new RateLimiter({ perMinute: WEB_CHAT_POLL_PER_MINUTE });
+    const webChatReadLimit = deps.webChatLimits?.read ?? new RateLimiter({ perMinute: WEB_CHAT_READ_PER_MINUTE });
+    const webChatPublicOrigin = (() => {
+      try {
+        return config.PUBLIC_URL ? new URL(config.PUBLIC_URL).origin : null;
+      } catch {
+        return null;
+      }
+    })();
+    // Only trust the incoming request URL origin when PUBLIC_URL is unset (local dev/tests).
+    const webChatSelfOrigin = (c: Context): string | null => {
+      if (webChatPublicOrigin) return null;
+      try {
+        return new URL(c.req.url).origin;
+      } catch {
+        return null;
+      }
+    };
+    const webChatApplyHeaders = (c: Context, headers: Record<string, string>) => {
+      for (const [k, v] of Object.entries(headers)) c.header(k, v);
+    };
+    const webChatNotFound = (c: Context, corsOrigin: string | null = null, methods = 'GET, POST, OPTIONS') =>
+      c.json(
+        { code: 'NOT_FOUND', message: 'Không tìm thấy kênh chat này' },
+        404,
+        webChatCorsHeaders(corsOrigin, methods),
+      );
+    const webChatOriginForbidden = (c: Context) =>
+      c.json(
+        { code: 'ORIGIN_NOT_ALLOWED', message: 'Tên miền này chưa được cho phép nhúng khung chat' },
+        403,
+        webChatCorsHeaders(null),
+      );
+    const webChatRateLimitResponse = (
+      c: Context,
+      retryAfterSeconds: number,
+      corsOrigin: string | null = null,
+      methods = 'GET, POST, OPTIONS',
+    ) =>
+      c.json(
+        { code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds },
+        429,
+        { ...webChatCorsHeaders(corsOrigin, methods), 'retry-after': String(retryAfterSeconds) },
+      );
+    const webChatTooLargeResponse = (c: Context) =>
+      c.json(
+        { code: 'TOO_LARGE', message: 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại' },
+        413,
+        webChatCorsHeaders(null),
+      );
+    const webChatHandlePreflight = async (c: Context, allowedMethods: string) => {
+      const ipDecision = webChatPollLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, allowedMethods);
+      const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? c.req.query('widget') ?? '';
+      let corsOrigin: string | null = null;
+      if (isValidWebChatWidgetKey(widgetKey)) {
+        const cfg = await webChatPublicConfig(runtime, widgetKey).catch(() => null);
+        if (cfg) {
+          const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+          if (cors.allowed) corsOrigin = cors.corsOrigin;
+        }
+      }
+      return new Response(null, { status: 204, headers: webChatCorsHeaders(corsOrigin, allowedMethods) });
+    };
+    const webChatScriptBody = renderWebChatWidgetScript();
+    app.get('/api/web-chat/widget.js', async (c) => {
+      const ipDecision = webChatScriptLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'GET');
+      return new Response(webChatScriptBody, {
+        status: 200,
+        headers: {
+          'content-type': 'application/javascript; charset=utf-8',
+          'cache-control': 'public, max-age=300',
+          'cross-origin-resource-policy': 'cross-origin',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+          'x-robots-tag': 'noindex',
+        },
+      });
+    });
+    app.options('/api/web-chat/config', (c) => webChatHandlePreflight(c, 'GET, OPTIONS'));
+    app.get('/api/web-chat/config', async (c) => {
+      const ipDecision = webChatConfigLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'GET, OPTIONS');
+      try {
+        const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+        if (!isValidWebChatWidgetKey(widgetKey)) return webChatNotFound(c, null, 'GET, OPTIONS');
+        const cfg = await webChatPublicConfig(runtime, widgetKey);
+        if (!cfg) return webChatNotFound(c, null, 'GET, OPTIONS');
+        const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+        if (!cors.allowed) return webChatOriginForbidden(c);
+        return c.json(toPublicConfigResponse(cfg), 200, webChatCorsHeaders(cors.corsOrigin, 'GET, OPTIONS'));
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    app.options('/api/web-chat/sessions', (c) => webChatHandlePreflight(c, 'POST, OPTIONS'));
+    app.post(
+      '/api/web-chat/sessions',
+      async (c, next) => {
+        const ipBucket = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const ipDecision = webChatSessionIpLimit.take(ipBucket);
+        if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'POST, OPTIONS');
+        const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+        if (isValidWebChatWidgetKey(widgetKey)) {
+          const fairShare = webChatSessionIpWidgetHourLimit.take(`${ipBucket}:${widgetKey}`);
+          if (!fairShare.allowed) return webChatRateLimitResponse(c, fairShare.retryAfterSeconds, null, 'POST, OPTIONS');
+          const widgetDecision = webChatSessionWidgetLimit.take(widgetKey);
+          if (!widgetDecision.allowed) return webChatRateLimitResponse(c, widgetDecision.retryAfterSeconds, null, 'POST, OPTIONS');
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: WEB_CHAT_SESSION_BODY_MAX, onError: webChatTooLargeResponse }),
+      async (c) => {
+        let corsOrigin: string | null = null;
+        try {
+          const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+          if (!isValidWebChatWidgetKey(widgetKey)) return webChatNotFound(c, null, 'POST, OPTIONS');
+          const cfg = await webChatPublicConfig(runtime, widgetKey);
+          if (!cfg) return webChatNotFound(c, null, 'POST, OPTIONS');
+          const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+          if (!cors.allowed) return webChatOriginForbidden(c);
+          corsOrigin = cors.corsOrigin;
+          const payload = await c.req.json().catch(() => ({}));
+          const created = await webChatSessionCreate(runtime, widgetKey, payload, cors.originHost);
+          if (!created) return webChatNotFound(c, corsOrigin, 'POST, OPTIONS');
+          return c.json(created, 201, webChatCorsHeaders(corsOrigin, 'POST, OPTIONS'));
+        } catch (error) {
+          webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'POST, OPTIONS'));
+          return problem(c, error);
+        }
+      },
+    );
+    app.options('/api/web-chat/messages', (c) => webChatHandlePreflight(c, 'GET, POST, OPTIONS'));
+    app.get('/api/web-chat/messages', async (c) => {
+      const ipDecision = webChatPollLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'GET, POST, OPTIONS');
+      let corsOrigin: string | null = null;
+      try {
+        const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+        const token = c.req.header(WEB_CHAT_TOKEN_HEADER) ?? '';
+        if (!isValidWebChatWidgetKey(widgetKey)) return webChatNotFound(c, null, 'GET, POST, OPTIONS');
+        const cfg = await webChatPublicConfig(runtime, widgetKey);
+        if (!cfg) return webChatNotFound(c, null, 'GET, POST, OPTIONS');
+        const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+        if (!cors.allowed) return webChatOriginForbidden(c);
+        corsOrigin = cors.corsOrigin;
+        if (!isValidWebChatToken(token)) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
+        const afterRaw = c.req.query('afterSeq') ?? '0';
+        const afterSeq = /^\d{1,12}$/.test(afterRaw) ? Number(afterRaw) : 0;
+        const polled = await webChatMessagesPoll(runtime, widgetKey, token, afterSeq);
+        if (!polled) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
+        return c.json(polled, 200, webChatCorsHeaders(corsOrigin, 'GET, POST, OPTIONS'));
+      } catch (error) {
+        webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'GET, POST, OPTIONS'));
+        return problem(c, error);
+      }
+    });
+    app.post(
+      '/api/web-chat/messages',
+      async (c, next) => {
+        const ipDecision = webChatMessageIpLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'GET, POST, OPTIONS');
+        const token = c.req.header(WEB_CHAT_TOKEN_HEADER) ?? '';
+        if (isValidWebChatToken(token)) {
+          const sessionDecision = webChatMessageSessionLimit.take(sha256Hex(token));
+          if (!sessionDecision.allowed) return webChatRateLimitResponse(c, sessionDecision.retryAfterSeconds, null, 'GET, POST, OPTIONS');
+        }
+        await next();
+      },
+      bodyLimit({ maxSize: WEB_CHAT_MESSAGE_BODY_MAX, onError: webChatTooLargeResponse }),
+      async (c) => {
+        let corsOrigin: string | null = null;
+        try {
+          const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+          const token = c.req.header(WEB_CHAT_TOKEN_HEADER) ?? '';
+          if (!isValidWebChatWidgetKey(widgetKey)) return webChatNotFound(c, null, 'GET, POST, OPTIONS');
+          const cfg = await webChatPublicConfig(runtime, widgetKey);
+          if (!cfg) return webChatNotFound(c, null, 'GET, POST, OPTIONS');
+          const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+          if (!cors.allowed) return webChatOriginForbidden(c);
+          corsOrigin = cors.corsOrigin;
+          if (!isValidWebChatToken(token)) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
+          const payload = await c.req.json().catch(() => null);
+          // For embedded widgets, the HTTP Referer header is the embedding page itself (not an external referrer);
+          // extract only UTM query params from it and leave external referrerHost to the widget's document.referrer check.
+          const webChatFallbackUtm = extractUtmFromUrl(c.req.header('referer') ?? c.req.url, undefined);
+          const sent = await webChatMessageSend(runtime, widgetKey, token, payload, webChatFallbackUtm);
+          if (!sent) return webChatNotFound(c, corsOrigin, 'GET, POST, OPTIONS');
+          return c.json(
+            { accepted: true, clientMessageId: sent.clientMessageId, expiresAt: sent.expiresAt },
+            202,
+            webChatCorsHeaders(corsOrigin, 'GET, POST, OPTIONS'),
+          );
+        } catch (error) {
+          webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'GET, POST, OPTIONS'));
+          return problem(c, error);
+        }
+      },
+    );
+    app.options('/api/web-chat/read', (c) => webChatHandlePreflight(c, 'POST, OPTIONS'));
+    app.post(
+      '/api/web-chat/read',
+      async (c, next) => {
+        const ipDecision = webChatReadLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'POST, OPTIONS');
+        await next();
+      },
+      bodyLimit({ maxSize: WEB_CHAT_READ_BODY_MAX, onError: webChatTooLargeResponse }),
+      async (c) => {
+        let corsOrigin: string | null = null;
+        try {
+          const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+          const token = c.req.header(WEB_CHAT_TOKEN_HEADER) ?? '';
+          if (!isValidWebChatWidgetKey(widgetKey)) return webChatNotFound(c, null, 'POST, OPTIONS');
+          const cfg = await webChatPublicConfig(runtime, widgetKey);
+          if (!cfg) return webChatNotFound(c, null, 'POST, OPTIONS');
+          const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+          if (!cors.allowed) return webChatOriginForbidden(c);
+          corsOrigin = cors.corsOrigin;
+          if (!isValidWebChatToken(token)) return webChatNotFound(c, corsOrigin, 'POST, OPTIONS');
+          const payload = await c.req.json().catch(() => null);
+          const updated = await webChatMarkRead(runtime, widgetKey, token, payload);
+          if (!updated) return webChatNotFound(c, corsOrigin, 'POST, OPTIONS');
+          return c.json(updated, 200, webChatCorsHeaders(corsOrigin, 'POST, OPTIONS'));
+        } catch (error) {
+          webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'POST, OPTIONS'));
+          return problem(c, error);
+        }
+      },
+    );
     // The post's images and video (#624): ids per channel, then each file by id, both for the link's token only.
     const reviewFiles = deps.reviewLimits?.files ?? new RateLimiter({ perMinute: REVIEW_FILES_PER_MINUTE });
     // Files read whole into memory (no download URL to hand out) at most this many at once, across every client: the
@@ -8153,12 +11085,32 @@ export function createHttpApp(deps: HttpDeps) {
   const externalAgentChat =
     deps.externalAgentChat ??
     (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT);
+  const agentProvisioning =
+    deps.agentProvisioning ??
+    (config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT);
   mountCoworkerChatRoutes(app, {
     config,
     runtime,
     externalAgentChat,
+    agentProvisioning,
+    billingSnapshot: deps.billingSnapshot,
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
+    store,
+    extract: deps.extract,
+    requireAppOn,
+    ingestFile: ingest,
+    problem,
+  });
+  const externalAgentConnectors =
+    deps.externalAgentConnectors ??
+    (config.externalAgentGateway
+      ? createExternalAgentConnectorsHttpClient(config.externalAgentGateway)
+      : NOOP_EXTERNAL_AGENT_CONNECTORS_PORT);
+  mountExternalConnectorRoutes(app, {
+    config,
+    runtime,
+    externalAgentConnectors,
     problem,
   });
   mountAdsManagedSpendRoutes(app, { runtime, problem });
@@ -8795,6 +11747,39 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
+  // The picture of an account waiting to be picked after a multi-account OAuth grant (#12694), for the member who made the grant, in its
+  // org, while the selection is open. The browser never gets the platform's address (img-src allows no other host): the server downloads
+  // the picture through the guarded avatar fetcher and answers verified raster bytes. Every other case is the same 404.
+  app.get('/api/channels/oauth-selections/:selectionId/accounts/:externalAccountId/avatar', async (c) => {
+    try {
+      const user = c.get('user');
+      const { orgId, role } = await resolveMembership(runtime, user, readOrgHeader(c));
+      if (role !== 'owner' && role !== 'admin') throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được kênh');
+      // Enforce org-scoped session revocation (ADR-0028 §4) before reading in-memory selection state.
+      await runtime.query(STREAM_CHECK_QUERY, {}, { actor: actorOf(user), orgId });
+      const selectionId = c.req.param('selectionId');
+      const dataUrl = UUID_TEXT.test(selectionId)
+        ? await oauthPendingSelections.avatar(
+            { selectionId: selectionId.toLowerCase(), orgId, userId: user.userId, externalAccountId: c.req.param('externalAccountId') },
+            deps.channels?.fetchChannelAvatar ?? fetchChannelAvatarDataUrl,
+          )
+        : null;
+      const picture = dataUrl === null ? null : decodeAvatarDataUrl(dataUrl);
+      if (!picture) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy ảnh đại diện');
+      return new Response(body(picture.bytes), {
+        headers: {
+          'content-type': picture.contentType,
+          'cache-control': 'private, max-age=300',
+          vary: 'Origin, Authorization, X-Ludy-Org',
+          'content-security-policy': "default-src 'none'; sandbox",
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
   // Isolated note attachments (#3561, docs/plan/notes-v2.md V2-5, owner decision A3, ADR-0037):
   // never touches ludy_kernel.file, refuses extension tokens (403), checks Origin on POST, streams <= 25 MiB,
   // and serves downloads with strict sandbox CSP, X-Content-Type-Options: nosniff, and safe Content-Disposition.
@@ -8898,6 +11883,285 @@ export function createHttpApp(deps: HttpDeps) {
         user,
         orgId,
         attachmentId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Visual deliverable proofing revision uploads & downloads (#12078, Wave 38A Slice 1):
+  // strictly enforces 4-MIME magic-byte allowlist (PNG/JPEG/WebP/PDF), <= 25 MiB cap,
+  // refuses extension tokens (403), checks Origin on POST, and serves downloads with attachment CSP.
+  app.post('/api/projects/:projectId/proofs/:proofId/revisions', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectProofRevisionUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        proofId: c.req.param('proofId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/proofs/revisions/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PROJECT_PROOF_REVISION_NOT_FOUND', 404, 'Không tìm thấy phiên bản tệp của bản duyệt này');
+      }
+      return await handleProjectProofRevisionDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        revisionId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Daily site log before/after photo uploads & downloads (#12328, Wave 39B Slice 1):
+  // strictly enforces 3-MIME magic-byte allowlist (PNG/JPEG/WebP), <= 10 MiB cap,
+  // refuses extension tokens (403), checks Origin on POST, and serves downloads with attachment CSP.
+  app.post('/api/projects/:projectId/site-logs/:logId/photos', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectSiteLogPhotoUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        siteLogId: c.req.param('logId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/site-logs/photos/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PROJECT_SITE_LOG_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nhật ký công trường này');
+      }
+      return await handleProjectSiteLogPhotoDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        photoId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Project punch-list site verification photo uploads & downloads (#12670, Wave 42B Slice 1):
+  // strictly enforces 3-MIME magic-byte allowlist (PNG/JPEG/WebP), <= 10 MiB cap, EXIF stripping,
+  // server-generated photoId/storageKey (no client-chosen keys), Origin check on POST, and attachment CSP on GET.
+  app.post('/api/projects/:projectId/punch-items/:itemId/photos', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectPunchItemPhotoUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        punchItemId: c.req.param('itemId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/punch-items/photos/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('PROJECT_PUNCH_ITEM_PHOTO_NOT_FOUND', 404, 'Không tìm thấy ảnh nghiệm thu này');
+      }
+      return await handleProjectPunchItemPhotoDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        photoId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Project equipment checkout condition photo uploads & downloads (#12912, Wave 43B Slice 1):
+  // strictly enforces 3-MIME magic-byte allowlist (PNG/JPEG/WebP), <= 10 MiB cap, EXIF stripping,
+  // server-generated photoId/storageKey (no client-chosen keys), Origin check on POST, and attachment CSP on GET.
+  app.post('/api/projects/:projectId/equipment-checkouts/:checkoutId/photos', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectEquipmentPhotoUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        checkoutId: c.req.param('checkoutId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/equipment-checkouts/photos/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError(
+          'PROJECT_EQUIPMENT_PHOTO_NOT_FOUND',
+          404,
+          'Không tìm thấy ảnh tình trạng thiết bị này',
+        );
+      }
+      return await handleProjectEquipmentPhotoDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        photoId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Project drawing & document revision register uploads & downloads (#13028, Wave 44B Slice 1):
+  // strictly enforces 4-MIME magic-byte allowlist (PDF/PNG/JPEG/WebP), <= 25 MiB cap, EXIF stripping
+  // on raster images only (preserving PDF bytes intact), server-generated revisionId/storageKey,
+  // Origin check on POST, and attachment CSP + nosniff on GET.
+  app.post('/api/projects/:projectId/drawings/:drawingId/revisions', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectDrawingRevisionUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        drawingId: c.req.param('drawingId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/drawings/revisions/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError(
+          'PROJECT_DRAWING_REVISION_NOT_FOUND',
+          404,
+          'Không tìm thấy phiên bản bản vẽ này',
+        );
+      }
+      return await handleProjectDrawingRevisionDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        revisionId: c.req.param('id'),
       });
     } catch (error) {
       return problem(c, error);
@@ -11774,7 +15038,32 @@ export function createHttpApp(deps: HttpDeps) {
       }
       return c.body(manifest, 200, { 'content-type': 'application/manifest+json', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' });
     });
-    app.use('/assets/*', serveStatic({ root }));
+    const serveAssets = serveStatic({ root });
+    // Serve content-hashed build outputs under /assets/h/ with a one-year immutable cache header on 200 responses
+    // only (#12173). Fixed-name /assets/* files stay revalidated, and missing /assets/* files return 404 instead of
+    // falling through to the SPA index.html shell (never caching a 404 or error with immutable).
+    app.use('/assets/*', async (c, next) => {
+      let fellThrough = false;
+      const response = await serveAssets(c, async () => {
+        fellThrough = true;
+      });
+      if (fellThrough || !response) {
+        if (c.req.method === 'GET' || c.req.method === 'HEAD') {
+          return c.notFound();
+        }
+        return next();
+      }
+      if (c.req.path.startsWith('/assets/h/') && response.status === 200) {
+        const headers = new Headers(response.headers);
+        headers.set('cache-control', 'public, max-age=31536000, immutable');
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        });
+      }
+      return response;
+    });
     app.use('/favicon.svg', serveStatic({ root }));
     const indexPath = join(config.WEB_DIST, 'index.html');
     const authOriginUrl = publicAuthUrl(config);

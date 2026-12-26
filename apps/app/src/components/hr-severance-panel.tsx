@@ -339,7 +339,7 @@ export function SeveranceCalculatorPanel({
     const hasTaxableExcess = money(jobLossDisplay.taxableExcess).gt(0);
     const hasPaidAmount = jobLossDisplay.paidAmount !== null && money(jobLossDisplay.paidAmount).gt(0);
     const excessNote = hasTaxableExcess
-      ? t('jobLoss.lyExcessWarn', { excess: f.money(jobLossDisplay.taxableExcess, 'VND') })
+      ? t('jobLoss.lyExcessWarn', { excess: f.money(jobLossDisplay.taxableExcess) })
       : hasPaidAmount
         ? t('jobLoss.lyNoExcess')
         : t('jobLoss.lyNoPayout');
@@ -351,7 +351,7 @@ export function SeveranceCalculatorPanel({
         excludedMonths: String(excludedMonths),
         qualifyingMonths: String(jobLossDisplay.qualifyingMonths),
         qualifyingYears: jobLossDisplay.qualifyingYears,
-        amount: f.money(jobLossDisplay.amount, 'VND'),
+        amount: f.money(jobLossDisplay.amount),
         excessNote,
       });
     }
@@ -359,7 +359,7 @@ export function SeveranceCalculatorPanel({
       excludedMonths: String(excludedMonths),
       qualifyingMonths: String(jobLossDisplay.qualifyingMonths),
       qualifyingYears: jobLossDisplay.qualifyingYears,
-      amount: f.money(jobLossDisplay.amount, 'VND'),
+      amount: f.money(jobLossDisplay.amount),
       excessNote,
     });
   })();
@@ -557,26 +557,26 @@ export function SeveranceCalculatorPanel({
               </div>
               <div>
                 <dt className="text-xs text-muted-foreground">{t('severance.averageWage')}</dt>
-                <dd className="tabular-nums">{f.money(display.averageWage, 'VND')}</dd>
+                <dd className="tabular-nums">{f.money(display.averageWage)}</dd>
               </div>
               <div>
                 <dt className="text-xs text-muted-foreground">
                   {mode === 'severance' ? t('severance.amount') : t('jobLoss.amount')}
                 </dt>
                 <dd className="font-semibold tabular-nums" data-testid="hr-severance-amount">
-                  {f.money(display.amount, 'VND')}
+                  {f.money(display.amount)}
                 </dd>
               </div>
               <div>
                 <dt className="text-xs text-muted-foreground">{t('severance.pitExemptAmount')}</dt>
                 <dd className="tabular-nums" data-testid="hr-severance-exempt">
-                  {f.money(display.pitExemptAmount, 'VND')}
+                  {f.money(display.pitExemptAmount)}
                 </dd>
               </div>
               <div>
                 <dt className="text-xs text-muted-foreground">{t('severance.taxableExcess')}</dt>
                 <dd className="tabular-nums" data-testid="hr-severance-excess">
-                  {f.money(display.taxableExcess, 'VND')}
+                  {f.money(display.taxableExcess)}
                 </dd>
               </div>
             </dl>
@@ -596,7 +596,7 @@ export function SeveranceCalculatorPanel({
               <ul className="mt-1 flex flex-wrap gap-2 text-xs">
                 {activeData.sixMonthWages.map((wage, idx) => (
                   <li key={idx} className="rounded bg-muted/30 px-2 py-1 tabular-nums">
-                    {t('severance.sixMonthWageItem', { index: String(idx + 1) })}: {f.money(wage, 'VND')}
+                    {t('severance.sixMonthWageItem', { index: String(idx + 1) })}: {f.money(wage)}
                   </li>
                 ))}
               </ul>

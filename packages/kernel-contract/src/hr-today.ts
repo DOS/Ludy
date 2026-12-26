@@ -46,6 +46,10 @@ export const HR_ACTION_FEED_CATEGORIES = [
   'commission_clawback_review',
   'payroll_budget_overrun',
   'hiring_budget_alert',
+  'global_payroll_draft_open',
+  'global_payroll_missing_payout_details',
+  'onboarding_missing_payroll_fields',
+  'self_onboarding_pending_review',
 ] as const;
 export type HrActionFeedCategory = (typeof HR_ACTION_FEED_CATEGORIES)[number];
 
@@ -80,6 +84,10 @@ export const HR_ACTION_FEED_ITEM_IDS = [
   'commission-clawback-review',
   'payroll-budget-overrun',
   'hiring-budget-alert',
+  'global-payroll-draft-open',
+  'global-payroll-missing-payout-details',
+  'hr-onboarding-missing-payroll-fields',
+  'hr-self-onboarding-pending-review',
 ] as const;
 export type HrActionFeedItemId = (typeof HR_ACTION_FEED_ITEM_IDS)[number];
 
@@ -114,6 +122,10 @@ export const HR_ACTION_FEED_BRIEF_KEYS = [
   'commissionClawbackReview',
   'payrollBudgetOverrun',
   'hiringBudgetAlert',
+  'globalPayrollDraftOpen',
+  'globalPayrollMissingPayoutDetails',
+  'hrOnboardingMissingPayrollFields',
+  'hrSelfOnboardingPendingReview',
 ] as const;
 export type HrActionFeedBriefKey = (typeof HR_ACTION_FEED_BRIEF_KEYS)[number];
 

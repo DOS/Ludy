@@ -235,9 +235,34 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(127);
+    expect(personal.length).toBe(189);
     expect(personal).toEqual(
       expect.arrayContaining([
+        'ludy_projects.project_drawings.title',
+        'ludy_projects.project_drawings.description',
+        'ludy_projects.project_drawing_revisions.filename',
+        'ludy_projects.project_drawing_revisions.change_summary',
+        'ludy_projects.project_drawing_revisions.review_note',
+        'ludy_projects.project_equipment_assets.name',
+        'ludy_projects.project_equipment_assets.serial_number',
+        'ludy_projects.project_equipment_assets.vendor_name',
+        'ludy_projects.project_equipment_assets.notes',
+        'ludy_projects.project_equipment_checkouts.custodian_name',
+        'ludy_projects.project_equipment_checkouts.checkout_note',
+        'ludy_projects.project_equipment_checkouts.return_note',
+        'ludy_projects.project_equipment_photos.caption',
+        'ludy_projects.project_equipment_photos.filename',
+        'ludy_projects.project_punch_items.title',
+        'ludy_projects.project_punch_items.description',
+        'ludy_projects.project_punch_items.location',
+        'ludy_projects.project_punch_items.resolution_note',
+        'ludy_projects.project_punch_item_photos.caption',
+        'ludy_projects.project_punch_item_photos.filename',
+        'ludy_projects.project_handovers.title',
+        'ludy_projects.project_handovers.scope_summary',
+        'ludy_projects.project_handovers.client_name',
+        'ludy_projects.project_handovers.client_contact',
+        'ludy_projects.project_handovers.signed_by_client_name',
         'ludy_projects.portal_notification.recipient_masked',
         'ludy_projects.portal_notification.subject',
         'ludy_projects.portal_notification.body_text',
@@ -262,6 +287,43 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_material_issue.item_name',
         'ludy_projects.project_material_issue.note',
         'ludy_projects.project_material_return.return_note',
+        'ludy_projects.project_budget_line.name',
+        'ludy_projects.project_budget_line.note',
+        'ludy_projects.project_warranty.title',
+        'ludy_projects.project_warranty.scope_md',
+        'ludy_projects.project_warranty.note',
+        'ludy_projects.project_snag.title',
+        'ludy_projects.project_snag.description',
+        'ludy_projects.project_snag.location',
+        'ludy_projects.project_snag.reporter_name',
+        'ludy_projects.project_snag.reporter_contact',
+        'ludy_projects.project_snag.photo_filename',
+        'ludy_projects.project_snag.resolution_note',
+        'ludy_projects.project_deliverable_proof.title',
+        'ludy_projects.project_deliverable_proof.description',
+        'ludy_projects.project_deliverable_proof.decision_note',
+        'ludy_projects.project_deliverable_proof.decided_by_name',
+        'ludy_projects.project_deliverable_proof_revision.filename',
+        'ludy_projects.project_deliverable_proof_revision.notes',
+        'ludy_projects.project_deliverable_proof_pin.body',
+        'ludy_projects.project_deliverable_proof_pin.author_name',
+        'ludy_projects.project_site_log.title',
+        'ludy_projects.project_site_log.summary',
+        'ludy_projects.project_site_log.work_completed',
+        'ludy_projects.project_site_log.blockers',
+        'ludy_projects.project_site_log.safety_notes',
+        'ludy_projects.project_site_log_photo.caption',
+        'ludy_projects.project_site_log_photo.filename',
+        'ludy_projects.project_subcontract.vendor_name',
+        'ludy_projects.project_subcontract.vendor_contact',
+        'ludy_projects.project_subcontract.title',
+        'ludy_projects.project_subcontract.scope_summary',
+        'ludy_projects.project_subcontract_cert.work_summary',
+        'ludy_projects.project_subcontract_cert.inspection_notes',
+        'ludy_projects.project_material_receipt.material_name',
+        'ludy_projects.project_material_receipt.supplier_name',
+        'ludy_projects.project_material_receipt.supplier_contact',
+        'ludy_projects.project_material_receipt.notes',
         'ludy_projects.portal_csat_rating.author_name',
         'ludy_projects.portal_csat_rating.note',
         'ludy_projects.portal_csat_rating.recovery_note',
@@ -391,6 +453,8 @@ describe('personal-data registry: projects (#2591)', () => {
         key === 'ludy_projects.portal_zns_consent.phone_last3'
       ) {
         expect(entries[key]).toMatchObject({ kind: 'other', handling: 'erase' });
+      } else if (key === 'ludy_projects.project_handovers.signed_by_client_name') {
+        expect(entries[key]).toMatchObject({ kind: 'free_text', handling: 'keep_record' });
       } else {
         expect(entries[key]).toMatchObject({ kind: 'free_text', handling: 'erase' });
       }

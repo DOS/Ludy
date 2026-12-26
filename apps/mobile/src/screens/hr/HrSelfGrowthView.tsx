@@ -27,9 +27,15 @@ import {
   SectionHeading,
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
-import { formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
+import { formatDateShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { purgeSelfCommissionQueries } from './commission-model.ts';
+import {
+  DEFAULT_HR_CURRENCY,
+  formatHrMoney,
+  resolveHrCurrency,
+  type HrLocalizationPack,
+} from './currency.ts';
 import { HrSelfCommissionSection } from './HrSelfCommissionSection.tsx';
 import { formatDecimalString, type HrSelfProfile } from './model.ts';
 import {
@@ -144,6 +150,8 @@ export interface HrSelfGrowthViewProps {
   userId: string | null;
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   employeeLinked: boolean;
   employeeStatus: HrSelfProfile['status'] | null;
   isActiveTab: boolean;
@@ -181,6 +189,7 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
     userId,
     role,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
     employeeLinked,
     employeeStatus,
     isActiveTab,
@@ -188,6 +197,7 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
     headerContent,
     onScopeRevoked,
   } = props;
+  const currency = resolveHrCurrency(baseCurrency);
 
   const palette = usePalette();
   const qc = useQueryClient();
@@ -2273,6 +2283,7 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
               orgSlug={orgSlug}
               userId={userId}
               locale={locale}
+              baseCurrency={currency}
               employeeLinked={employeeLinked}
               isActive={isActiveTab && pill === 'growth'}
               isReadOnly={isReadOnly}
@@ -2436,7 +2447,7 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                       {rec.spotBonusAmount ? (
                         <Text style={[styles.meta, { color: palette.text }]}>
                           {t('hr.selfGrowth.kudos.spotBonus', {
-                            amount: formatMoney(rec.spotBonusAmount, 'VND', locale),
+                            amount: formatHrMoney(rec.spotBonusAmount, currency, locale),
                           })}
                         </Text>
                       ) : null}
@@ -2717,12 +2728,14 @@ export function HrSelfGrowthView(props: HrSelfGrowthViewProps) {
                               kr.metricType,
                               kr.unit,
                               locale,
+                              currency,
                             ),
                             target: formatOkrMetricValue(
                               kr.targetValue,
                               kr.metricType,
                               kr.unit,
                               locale,
+                              currency,
                             ),
                             pct: formatDecimalString(kr.progressPct, locale) || kr.progressPct,
                           })}

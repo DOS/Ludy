@@ -7,6 +7,7 @@ import { privateText, revealPrivateText } from '../private-text.ts';
 import { SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const WORD_LOOKALIKES_LIMITS = {
   maxSuggestions: 5,
@@ -58,7 +59,7 @@ const HIDDEN_MARKS = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|\u034f/u;
 // Redaction markers placed by transcript redaction: whole-word matching must skip tokens inside them (e.g. "email" inside "[đã ẩn: email]").
 const REDACTION_MARKS = ['[đã ẩn: email]', '[đã ẩn: số điện thoại]', '[đã ẩn: CCCD]', '[đã ẩn: mã số thuế]', '[đã ẩn: số tài khoản]'] as const;
 
-const nfc = (text: string): string => text.normalize('NFC');
+const nfc = (text: string): string => safeNormalize(text, 'NFC');
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function redactionSpans(haystack: string): Array<{ start: number; end: number }> {
@@ -150,7 +151,7 @@ export function checkWordLookalikes(
       token === '' ||
       token.length > WORD_LOOKALIKES_LIMITS.maxTokenChars ||
       NOT_ALLOWED_IN_WORD.test(token) ||
-      NOT_ALLOWED_IN_WORD.test(token.normalize('NFKC')) ||
+      NOT_ALLOWED_IN_WORD.test(safeNormalize(token, 'NFKC')) ||
       HIDDEN_MARKS.test(token) ||
       !WORD_CHAR.test(pointAt(token, 0)) ||
       !WORD_CHAR.test(pointBefore(token, token.length)) ||

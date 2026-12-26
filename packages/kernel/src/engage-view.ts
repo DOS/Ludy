@@ -3,13 +3,31 @@
 // sends exactly what was stored, so the card shows exactly that: a control character, a bidirectional embedding, override or isolate or a zero-width mark is NOT dropped (the customer would then read something
 // other than what the approver read) but written out as a visible marker, <U+202E>. Each value is cut to a bounded length.
 import { sql, type Transaction } from 'kysely';
-import { ORDER_ZNS_NOTICE_TYPES, WHATSAPP_TEMPLATE_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageCardKind, markHiddenText, resolveBookingTypeCreateInput, type BookingTypeCreateProposal, type EngageProposalView, type OrderZnsNoticeType, type WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
+import {
+  CURRENCY_MINOR_UNITS,
+  DIRECT_ORDER_PROPOSAL_LINES_MAX,
+  ORDER_ZNS_NOTICE_TYPES,
+  QUOTE_DEFAULT_VAT,
+  WHATSAPP_TEMPLATE_NOTICE_TYPES,
+  ZALO_BROADCAST_MAX_RECIPIENTS,
+  isEngageCardKind,
+  markHiddenText,
+  resolveBookingTypeCreateInput,
+  shippingCarrierLabel,
+  viettelPostProvinceNameById,
+  type BookingTypeCreateProposal,
+  type EngageProposalView,
+  type OrderZnsNoticeType,
+  type QuoteDiscountApproval,
+  type WhatsAppTemplateNoticeType,
+} from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
-import type { QueryContext } from '@ludy/kernel-runtime';
-import { money } from '@ludy/l10n-vn';
+import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
+import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { canonicalPhoneKey, conversationShowsContact } from './parties.ts';
 import { resolvePartyWhatsAppConsents } from './whatsapp-consent.ts';
 import { resolvePartyZnsConsents } from './zns-consent.ts';
+import { evaluateReplyItemGrounding } from './reply-item-check.ts';
 import { zaloShareInfoSettingOf } from './zalo-share-info.ts';
 
 const MAX_FIELDS = 40;
@@ -56,6 +74,7 @@ export async function engageAboutOf(
   command: string,
   payload: unknown,
   query?: QueryContext['query'],
+  proposalStatus: string = 'pending',
 ): Promise<About> {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return [];
   const p = payload as Record<string, unknown>;
@@ -63,7 +82,7 @@ export async function engageAboutOf(
     case 'kernel.conversation.reply_approved':
     case 'kernel.conversation.reply_privately_approved':
     case 'kernel.conversation.hide_approved':
-      return conversationAbout(trx, orgId, p, command);
+      return conversationAbout(trx, orgId, p, command, query, proposalStatus);
     case 'kernel.conversation.follow_up_approved':
       return followUpAbout(trx, orgId, p);
     case 'kernel.conversation.request_info_approved':
@@ -79,12 +98,15 @@ export async function engageAboutOf(
     case 'crm.booking.move_approved':
     case 'crm.booking.cancel_approved':
     case 'crm.booking.rebook_invite_approved':
+    case 'crm.booking.send_deposit_reminder_approved':
     case 'crm.booking.zns_remind_approved':
       return bookingAbout(trx, orgId, p, command);
     case 'crm.quote.send_approved':
-      return quoteAbout(trx, orgId, p);
+      return quoteAbout(trx, orgId, p, query);
     case 'crm.quote.accept_approved':
       return quoteAcceptAbout(trx, orgId, p);
+    case 'crm.sales_order.create_direct_approved':
+      return salesOrderCreateDirectAbout(trx, orgId, p, query);
     case 'crm.order.shipment_create_approved':
       return orderShipmentAbout(trx, orgId, p);
     case 'crm.order.zns_notify_approved':
@@ -93,7 +115,26 @@ export async function engageAboutOf(
       return whatsappTemplateSendAbout(trx, orgId, p, query);
     case 'crm.sales_order.deliver_approved':
     case 'crm.sales_order.cancel_approved':
+    case 'crm.sales_order.confirm_approved':
       return salesOrderAbout(trx, orgId, p);
+    case 'crm.sales_order.send_payment_link_approved':
+      return salesOrderSendPaymentLinkAbout(trx, orgId, p);
+    case 'crm.custom_field.fill_approved':
+      return crmCustomFieldFillAbout(trx, orgId, p);
+    case 'crm.retainer.renewal_approve':
+      return crmRetainerRenewalAbout(trx, orgId, p);
+    case 'crm.service_pack.send_renewal_approved':
+      return crmServicePackRenewalAbout(trx, orgId, p);
+    case 'crm.group_session.send_waitlist_offer_approved':
+      return crmGroupSessionWaitlistOfferAbout(trx, orgId, p);
+    case 'crm.gift_card.send_expiry_reminder_approved':
+      return crmGiftCardExpiryReminderAbout(trx, orgId, p);
+    case 'crm.affiliate.send_settlement_notice_approved':
+      return crmAffiliateSettlementNoticeAbout(trx, orgId, p);
+    case 'crm.lifecycle.send_reminder_approved':
+      return crmLifecycleReminderAbout(trx, orgId, p);
+    case 'crm.restock_waitlist.send_notice_approved':
+      return crmRestockWaitlistNoticeAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -125,7 +166,14 @@ export async function engageAboutOf(
 
 // The thread itself: the channel, the customer's name and what the customer last wrote (or, for hiding, the comment itself; for a private reply, the comment it answers). A reply carries the number of the last message the AI read
 // (`lastSeenSeq`); the approval refuses it when the thread has moved on (CONVERSATION_MOVED), so the card says so beforehand (#8200).
-async function conversationAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>, command = ''): Promise<About> {
+async function conversationAbout(
+  trx: Transaction<Database>,
+  orgId: string,
+  p: Record<string, unknown>,
+  command = '',
+  query?: QueryContext['query'],
+  proposalStatus: string = 'pending',
+): Promise<About> {
   const messageId = idOf(p.messageId);
   const conversationId = idOf(p.conversationId);
   if (!messageId && !conversationId) return [];
@@ -149,6 +197,31 @@ async function conversationAbout(trx: Transaction<Database>, orgId: string, p: R
   // A private reply answers one comment: the comment itself, so the approver reads which one (a contact can have several threads).
   push(out, command === 'kernel.conversation.reply_privately_approved' ? 'targetComment' : 'customerMessage', row.said, 600);
   if (command === 'kernel.conversation.reply_approved' && typeof p.lastSeenSeq === 'number' && row.last_seq !== null && String(p.lastSeenSeq) !== row.last_seq) push(out, 'conversationMoved', 'yes');
+  if (
+    proposalStatus === 'pending' &&
+    (command === 'kernel.conversation.reply_approved' || command === 'kernel.conversation.reply_privately_approved') &&
+    typeof p.body === 'string'
+  ) {
+    const citedItemIds = Array.isArray(p.citedItemIds) ? p.citedItemIds.filter((v): v is string => isId(v)) : undefined;
+    const savedReplyId = idOf(p.savedReplyId);
+    const savedReplyBody = savedReplyId
+      ? (await trx.selectFrom('ludy_kernel.saved_reply').select('body').where('org_id', '=', orgId).where('id', '=', savedReplyId).executeTakeFirst())?.body ?? null
+      : null;
+    const grounding = await evaluateReplyItemGrounding(p.body, citedItemIds, query, { savedReplyBody });
+    if (grounding.checkStatus === 'verified') {
+      const itemsSuffix = grounding.verifiedItems.length > 0 ? `:${grounding.verifiedItems.join(', ')}` : '';
+      push(out, 'itemFiguresCheck', `verified:${grounding.matchedCount}${itemsSuffix}`);
+    } else if (grounding.checkStatus === 'no_figures') {
+      push(out, 'itemFiguresCheck', `no_figures:${grounding.verifiedItems.join(', ')}`);
+    } else if (grounding.checkStatus === 'mismatch') {
+      push(out, 'itemFiguresCheck', `mismatch:${grounding.unmatched.slice(0, 6).join(', ')}`);
+    } else if (grounding.checkStatus === 'missing_source') {
+      push(out, 'itemFiguresCheck', 'missing_source');
+    }
+    if (grounding.stockPromise !== null) {
+      push(out, 'stockPromiseFlag', grounding.stockPromise, 120);
+    }
+  }
   return out;
 }
 
@@ -336,7 +409,7 @@ async function bookingAbout(trx: Transaction<Database>, orgId: string, p: Record
 }
 
 // The quote and its customer, with the customer's own email beside the address the AI proposes to send it to, so a different one is seen.
-async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>, query?: QueryContext['query']): Promise<About> {
   const quoteId = idOf(p.quoteId);
   if (!quoteId) return [];
   const { rows } = await sql<{ number: string | null; status: string | null; total: string | null; currency: string | null; party: string | null; email: string | null; email_trust: string | null }>`
@@ -359,6 +432,11 @@ async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<s
   // Only a send by email goes to an address: by link the address is not used.
   if (p.via === 'email' && to !== '' && to !== partyEmail) push(out, 'recipientMismatch', 'yes');
   if (p.via === 'email' && row.email_trust === 'unverified' && (to === '' || to === partyEmail)) push(out, 'contactEmailTrust', 'unverified');
+  // A discount above the org's own threshold (#11936), by the CRM's rule: the approver reads it before a quote with it goes out.
+  if (query && row.status === 'draft') {
+    const discount = await query<QuoteDiscountApproval | null>('crm.quote.discount_check', { quoteId });
+    if (discount.status === 'ok' && discount.value) push(out, 'requiresDiscountApproval', `${discount.value.percent}% > ${discount.value.thresholdPercent}%`);
+  }
   return out;
 }
 
@@ -394,6 +472,222 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   return out;
 }
 
+const normalizeStockUnit = (value: string): string => value.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+const cleanPreviewText = (value: string, max: number): string => markHiddenText(value.slice(0, max)).slice(0, max);
+
+// Creating a direct sales order from an Inbox conversation (#12121, ADR-0051): shows the channel, customer,
+// cited message with deterministic citationState, line summary with server-resolved stock SKU/name/unit,
+// and server-computed total (never trusts AI totals or blind stockItemId labels).
+async function salesOrderCreateDirectAbout(
+  trx: Transaction<Database>,
+  orgId: string,
+  p: Record<string, unknown>,
+  query?: QueryContext['query'],
+): Promise<About> {
+  const out: About = [];
+  const conversationId = idOf(p.conversationId);
+  const messageId = idOf(p.messageId);
+  const payloadPartyId = idOf(p.partyId);
+  if (conversationId) {
+    const { rows } = await sql<{
+      channel: string | null;
+      provider: string | null;
+      contact: string | null;
+      party_name: string | null;
+      conv_party_id: string | null;
+      linked_by: string | null;
+      said: string | null;
+      direction: string | null;
+      msg_conv_id: string | null;
+      removed: boolean | null;
+      by_customer: boolean | null;
+      found: boolean | null;
+    }>`
+      SELECT cc.display_name AS channel,
+             cc.provider AS provider,
+             COALESCE(a.display_name, ci.display_name) AS contact,
+             pt.name AS party_name,
+             c.party_id AS conv_party_id,
+             c.party_linked_by AS linked_by,
+             m.body AS said,
+             m.direction AS direction,
+             m.conversation_id AS msg_conv_id,
+             (m.platform_removed_at IS NOT NULL) AS removed,
+             (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer,
+             (m.id IS NOT NULL) AS found
+      FROM ludy_kernel.conversation c
+      LEFT JOIN ludy_kernel.channel_connection cc ON cc.org_id = c.org_id AND cc.id = c.channel_connection_id
+      LEFT JOIN ludy_kernel.conversation_identity ci ON ci.org_id = c.org_id AND ci.id = c.identity_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = c.org_id AND pt.id = c.party_id
+      LEFT JOIN ludy_kernel.conversation_message m ON m.org_id = c.org_id AND m.id = ${messageId ?? '00000000-0000-0000-0000-000000000000'}::uuid
+      LEFT JOIN ludy_kernel.conversation_identity a ON a.org_id = m.org_id AND a.id = m.author_identity_id
+      WHERE c.org_id = ${orgId}::uuid AND c.id = ${conversationId}::uuid
+      LIMIT 1`.execute(trx);
+    const row = rows[0];
+    if (row) {
+      if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
+      // Always show server-owned linked party or verified thread contact (never AI-supplied buyerName, which stays in fields).
+      push(out, 'party', row.party_name ?? row.contact);
+      if (!messageId || !row.found || row.msg_conv_id !== conversationId) {
+        push(out, 'citationState', 'missing');
+      } else {
+        push(out, 'customerMessage', row.said, 600);
+        const partyMismatch = Boolean(payloadPartyId && (!row.conv_party_id || payloadPartyId !== row.conv_party_id));
+        const state =
+          row.direction !== 'in' || row.removed || !row.by_customer
+            ? 'not_customer'
+            : partyMismatch
+              ? 'wrong_thread'
+              : row.conv_party_id && row.linked_by !== 'person'
+                ? 'linked_by_app'
+                : 'ok';
+        push(out, 'citationState', state);
+      }
+    }
+  }
+  const [tenant, quoteSetting] = await Promise.all([
+    trx.selectFrom('ludy_kernel.tenant').select(['base_currency', 'localization_pack']).where('org_id', '=', orgId).executeTakeFirst(),
+    trx.selectFrom('ludy_crm.quote_setting').select(['default_vat']).where('org_id', '=', orgId).executeTakeFirst(),
+  ]);
+  const currency = (typeof p.currency === 'string' && p.currency.trim() !== '' ? p.currency : (tenant?.base_currency ?? 'VND')).trim().toUpperCase();
+  const defaultVat = quoteSetting?.default_vat ?? (tenant?.localization_pack === 'global' ? '0%' : QUOTE_DEFAULT_VAT);
+  const minorUnits = CURRENCY_MINOR_UNITS[currency] ?? 0;
+  if (Array.isArray(p.lines)) {
+    const lineSummaries: string[] = [];
+    const pricedTotals: Array<{ amount: string; vatAmount: string }> = [];
+    let totalValid = p.lines.length <= DIRECT_ORDER_PROPOSAL_LINES_MAX;
+    const boundedLines = p.lines.slice(0, DIRECT_ORDER_PROPOSAL_LINES_MAX);
+    const requestedStockIds = [
+      ...new Set(
+        boundedLines
+          .filter(
+            (raw): raw is Record<string, unknown> =>
+              typeof raw === 'object' && raw !== null && (raw as Record<string, unknown>).kind === 'item',
+          )
+          .map((raw) => idOf(raw.stockItemId))
+          .filter((id): id is string => id !== null),
+      ),
+    ];
+    type StockItemPreview = { id: string; legalEntityId: string; code: string; name: string; unit: string; active: boolean };
+    const stockById = new Map<string, StockItemPreview>();
+    if (query && requestedStockIds.length > 0) {
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .orderBy('is_default', 'desc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+      if (entity) {
+        try {
+          const res = await query<StockItemPreview[]>('finance.stock_item.list', {
+            legalEntityId: entity.id,
+            includeInactive: false,
+            ids: requestedStockIds,
+          });
+          if (res.status === 'ok') {
+            for (const s of res.value) {
+              if (s.active && s.legalEntityId.toLowerCase() === entity.id.toLowerCase()) {
+                stockById.set(s.id.toLowerCase(), s);
+              }
+            }
+          }
+        } catch (error) {
+          if (
+            !(
+              error instanceof DomainError &&
+              (error.code === 'MODULE_OFF' || error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED')
+            )
+          ) {
+            throw error;
+          }
+        }
+      }
+    }
+    type OrderStockLinkPreview =
+      | { line: number; status: 'ok'; code: string; name: string; unit: string }
+      | { line: number; status: 'unit_mismatch'; code: string; name: string; unit: string; lineUnit: string }
+      | { line: number; status: 'invalid' };
+    const stockLinks: OrderStockLinkPreview[] = [];
+    for (let idx = 0; idx < boundedLines.length; idx += 1) {
+      const raw = boundedLines[idx];
+      if (typeof raw !== 'object' || raw === null) {
+        totalValid = false;
+        continue;
+      }
+      const item = raw as Record<string, unknown>;
+      const desc = typeof item.description === 'string' ? item.description.trim() : '';
+      if (!desc) {
+        totalValid = false;
+        continue;
+      }
+      let stockSuffix = '';
+      if (item.kind === 'item' && typeof item.stockItemId === 'string' && item.stockItemId.trim() !== '') {
+        const sid = idOf(item.stockItemId);
+        const resolved = sid ? stockById.get(sid) : undefined;
+        if (!resolved) {
+          stockLinks.push({ line: idx + 1, status: 'invalid' });
+          stockSuffix = ' [stock: invalid]';
+        } else {
+          const rawLineUnit = typeof item.unit === 'string' ? item.unit.trim() : '';
+          const code = cleanPreviewText(resolved.code, 60);
+          const name = cleanPreviewText(resolved.name, 100);
+          const unit = cleanPreviewText(resolved.unit, 32);
+          if (rawLineUnit !== '' && normalizeStockUnit(rawLineUnit) !== normalizeStockUnit(resolved.unit)) {
+            const lineUnit = cleanPreviewText(rawLineUnit, 32);
+            stockLinks.push({ line: idx + 1, status: 'unit_mismatch', code, name, unit, lineUnit });
+            stockSuffix = ` [${code} - ${name} (${unit} != ${lineUnit})]`;
+          } else {
+            stockLinks.push({ line: idx + 1, status: 'ok', code, name, unit });
+            stockSuffix = ` [${code} - ${name} (${unit})]`;
+          }
+        }
+      }
+      if (item.kind === 'item') {
+        if (typeof item.quantity !== 'string' || typeof item.unitPrice !== 'string') {
+          totalValid = false;
+          if (lineSummaries.length < 20) lineSummaries.push(`${desc}${stockSuffix}`);
+          continue;
+        }
+        const rate = normalizeVatRate(typeof item.vatRate === 'string' ? item.vatRate : defaultVat) ?? defaultVat;
+        const discount = typeof item.discountPercent === 'string' ? item.discountPercent : '0';
+        try {
+          const calc = computeLineTotals({
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+            discountPercent: discount,
+            vatRate: rate,
+            minorUnits,
+          });
+          pricedTotals.push({ amount: calc.amount, vatAmount: calc.vatAmount });
+          if (lineSummaries.length < 20) {
+            lineSummaries.push(`${money(item.quantity).toFixed()} x ${desc} (${money(item.unitPrice).toFixed()} ${currency})${stockSuffix}`);
+          }
+        } catch {
+          totalValid = false;
+          if (lineSummaries.length < 20) lineSummaries.push(`${item.quantity} x ${desc}${stockSuffix}`);
+        }
+      } else if (lineSummaries.length < 20) {
+        lineSummaries.push(desc);
+      }
+    }
+    if (lineSummaries.length > 0) {
+      const overflow = p.lines.length > 20 ? `; (+${p.lines.length - 20})` : '';
+      push(out, 'orderItems', `${lineSummaries.join('; ')}${overflow}`, 600);
+    }
+    if (stockLinks.length > 0) {
+      push(out, 'orderStockLinks', JSON.stringify(stockLinks), VALUE_MAX);
+    }
+    if (totalValid && pricedTotals.length > 0) {
+      const sums = sumLineTotals(pricedTotals);
+      push(out, 'orderTotal', `${money(sums.total).toFixed()} ${currency}`);
+    }
+  }
+  return out;
+}
+
 // Creating a GHN shipment from a confirmed sales order (#6823, #8195): shows the order number, buyer/customer name,
 // carrier (GHN), and server-owned quoted fee with timestamp plus recipient, phone, delivery address, COD, and parcel weight
 // read directly from ludy_crm.sales_order_shipment (never from the AI's proposal payload).
@@ -419,9 +713,10 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       partyPhoneTrust = row.phone_trust;
     }
   }
-  push(out, 'carrier', 'GHN');
+  let carrierLabel = 'GHN';
   if (orderId && shipmentId) {
     const { rows } = await sql<{
+      carrier: string;
       quoted_fee_vnd: string;
       quoted_at: Date | string | null;
       cod_amount_vnd: string;
@@ -429,20 +724,58 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       recipient_name: string | null;
       recipient_phone: string | null;
       recipient_address: string | null;
+      to_district: string | null;
+      to_province: string | null;
+      to_province_id: number | null;
     }>`
-      SELECT s.quoted_fee_vnd::text AS quoted_fee_vnd, s.quoted_at, s.cod_amount_vnd::text AS cod_amount_vnd,
-             s.weight_grams, s.recipient_name, s.recipient_phone, s.recipient_address
+      SELECT s.carrier, s.quoted_fee_vnd::text AS quoted_fee_vnd, s.quoted_at, s.cod_amount_vnd::text AS cod_amount_vnd,
+             s.weight_grams, s.recipient_name, s.recipient_phone, s.recipient_address,
+             s.to_district, s.to_province, s.to_province_id
       FROM ludy_crm.sales_order_shipment s
       WHERE s.org_id = ${orgId}::uuid AND s.id = ${shipmentId}::uuid AND s.order_id = ${orderId}::uuid
       LIMIT 1`.execute(trx);
     const s = rows[0];
     if (s) {
+      carrierLabel = shippingCarrierLabel(s.carrier);
+      push(out, 'carrier', carrierLabel);
       if (s.quoted_at !== null) {
         push(out, 'quotedFee', `${s.quoted_fee_vnd} VND (${new Date(s.quoted_at).toISOString()})`);
       }
       push(out, 'shipmentRecipient', s.recipient_name);
       push(out, 'shipmentPhone', s.recipient_phone);
-      push(out, 'shipmentAddress', s.recipient_address, 300);
+      const normSeg = (val: string) =>
+        val
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/đ/gi, 'd')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, ' ')
+          .trim();
+      const addrParts: string[] = [];
+      const seenSegments: string[] = [];
+      if (s.recipient_address) {
+        addrParts.push(s.recipient_address);
+        for (const seg of s.recipient_address.split(',')) {
+          const n = normSeg(seg);
+          if (n) seenSegments.push(n);
+        }
+      }
+      if (s.to_district && !seenSegments.includes(normSeg(s.to_district))) {
+        addrParts.push(s.to_district);
+        seenSegments.push(normSeg(s.to_district));
+      }
+      if (s.to_province_id !== null) {
+        const resolvedName = viettelPostProvinceNameById(s.to_province_id);
+        const provinceLabel = resolvedName ? `${resolvedName} (#${s.to_province_id})` : `Province #${s.to_province_id}`;
+        if (s.to_province && !seenSegments.includes(normSeg(s.to_province))) {
+          addrParts.push(`${s.to_province} -> ${provinceLabel}`);
+        } else {
+          addrParts.push(provinceLabel);
+        }
+      } else if (s.to_province && !seenSegments.includes(normSeg(s.to_province))) {
+        addrParts.push(s.to_province);
+      }
+      push(out, 'shipmentAddress', addrParts.length > 0 ? addrParts.join(', ') : null, 600);
       push(out, 'shipmentCod', `${s.cod_amount_vnd} VND`);
       push(out, 'shipmentWeight', `${s.weight_grams} g`);
       if (
@@ -453,7 +786,11 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       ) {
         push(out, 'contactPhoneTrust', 'unverified');
       }
+    } else {
+      push(out, 'carrier', carrierLabel);
     }
+  } else {
+    push(out, 'carrier', carrierLabel);
   }
   return out;
 }
@@ -638,6 +975,45 @@ async function salesOrderAbout(trx: Transaction<Database>, orgId: string, p: Rec
   const out: About = [];
   push(out, 'order', row.number);
   push(out, 'party', row.buyer);
+  return out;
+}
+
+// Sending an order payment/tracking link reminder to a customer conversation (#12303, Wave E1):
+// shows order number, total/currency, payment status, transfer code, conversation channel, and customer name.
+async function salesOrderSendPaymentLinkAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const orderId = idOf(p.orderId);
+  const conversationId = idOf(p.conversationId);
+  if (!orderId) return [];
+  const { rows } = await sql<{
+    number: string | null;
+    buyer: string | null;
+    total: string | null;
+    currency: string | null;
+    payment_status: string | null;
+    payment_code: string | null;
+    channel: string | null;
+  }>`
+    SELECT o.number AS number,
+           o.buyer_name AS buyer,
+           pg_catalog.trim_scale(o.total)::text AS total,
+           o.currency AS currency,
+           o.payment_status AS payment_status,
+           o.payment_code AS payment_code,
+           COALESCE(cc.display_name, cc.provider) AS channel
+    FROM ludy_crm.sales_order o
+    LEFT JOIN ludy_kernel.conversation c ON c.org_id = o.org_id AND c.id = ${conversationId}::uuid
+    LEFT JOIN ludy_kernel.channel_connection cc ON cc.org_id = c.org_id AND cc.id = c.channel_connection_id
+    WHERE o.org_id = ${orgId}::uuid AND o.id = ${orderId}::uuid
+    LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'order', row.number);
+  push(out, 'orderTotal', row.total ? [row.total, row.currency].filter(Boolean).join(' ') : null);
+  push(out, 'paymentStatus', row.payment_status);
+  push(out, 'paymentCode', row.payment_code);
+  push(out, 'party', row.buyer);
+  push(out, 'channel', row.channel);
   return out;
 }
 
@@ -978,5 +1354,544 @@ async function zaloBroadcastAbout(trx: Transaction<Database>, orgId: string, p: 
   push(out, 'zaloBroadcastCost', `${cost.toFixed(2)} VND`);
   push(out, 'zaloBroadcastCap', `${cap.toFixed(2)} VND`);
   if (cooldownActive && nextAllowed) push(out, 'zaloBroadcastCooldown', nextAllowed.toISOString());
+  return out;
+}
+
+// Dy structured CRM custom field auto-fill proposal (#12122): resolves the target Contact, Company, or Deal name,
+// each proposed field's label, field type, PDPL data class, current value, warning flags (archived, entity mismatch,
+// human-verified lock, erased target), and citation so a human approves with full WYSIWYG context.
+async function crmCustomFieldFillAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const entityType = typeof p.entityType === 'string' ? p.entityType : null;
+  const entityId = idOf(p.entityId);
+  if (!entityType || !entityId) return [];
+  const out: About = [];
+  let targetErased = false;
+  if (entityType === 'deal') {
+    const { rows } = await sql<{ title: string | null }>`
+      SELECT title FROM ludy_crm.deal WHERE org_id = ${orgId}::uuid AND id = ${entityId}::uuid LIMIT 1`.execute(trx);
+    const dealRow = rows[0];
+    push(
+      out,
+      'customFieldTarget',
+      dealRow
+        ? dealRow.title
+          ? `deal: ${dealRow.title}`
+          : 'deal'
+        : 'deal [WARNING: target record not found]',
+    );
+  } else {
+    const { rows } = await sql<{ name: string | null; erased_at: Date | string | null }>`
+      SELECT name, erased_at FROM ludy_kernel.party WHERE org_id = ${orgId}::uuid AND id = ${entityId}::uuid LIMIT 1`.execute(trx);
+    const partyRow = rows[0];
+    if (partyRow?.name) push(out, 'party', partyRow.name);
+    targetErased = partyRow?.erased_at !== null && partyRow?.erased_at !== undefined;
+    const targetSuffix = !partyRow
+      ? ' [WARNING: target record not found]'
+      : targetErased
+        ? ' [WARNING: target party erased - approving will fail]'
+        : '';
+    push(out, 'customFieldTarget', `${entityType}${targetSuffix}`);
+  }
+  const entries = Array.isArray(p.values) ? p.values : [];
+  const fieldIds = entries
+    .map((e) => (e && typeof e === 'object' ? idOf((e as Record<string, unknown>).fieldId) : null))
+    .filter((id): id is string => id !== null);
+  if (fieldIds.length > 0) {
+    const { rows: defs } = await sql<{
+      id: string;
+      name: string;
+      field_type: string;
+      data_class: string;
+      entity_type: string;
+      archived_at: Date | string | null;
+      options: Array<{ key: string; label: string }> | null;
+    }>`
+      SELECT id, name, field_type, data_class, entity_type, archived_at, options
+      FROM ludy_crm.custom_field_definition
+      WHERE org_id = ${orgId}::uuid AND id = ANY(${fieldIds}::uuid[])`.execute(trx);
+    const { rows: existing } = await sql<{
+      field_id: string;
+      text_value: string | null;
+      numeric_value: string | null;
+      date_value: string | Date | null;
+      bool_value: boolean | null;
+      option_key: string | null;
+      human_verified_at: Date | string | null;
+    }>`
+      SELECT field_id, text_value, numeric_value, date_value, bool_value, option_key, human_verified_at
+      FROM ludy_crm.custom_field_value
+      WHERE org_id = ${orgId}::uuid
+        AND entity_type = ${entityType}
+        AND entity_id = ${entityId}::uuid
+        AND field_id = ANY(${fieldIds}::uuid[])`.execute(trx);
+    const defById = new Map(defs.map((d) => [d.id, d]));
+    const currentByFieldId = new Map<string, string>();
+    const humanVerifiedFieldIds = new Set<string>();
+    for (const row of existing) {
+      if (row.human_verified_at !== null && row.human_verified_at !== undefined) {
+        humanVerifiedFieldIds.add(row.field_id);
+      }
+      const def = defById.get(row.field_id);
+      let cur: string | null = null;
+      if (row.text_value !== null) cur = row.text_value;
+      else if (row.numeric_value !== null) {
+        const rawNum = String(row.numeric_value);
+        if (!rawNum.includes('.')) {
+          cur = rawNum;
+        } else {
+          const trimmed =
+            def?.field_type === 'number'
+              ? rawNum.slice(0, rawNum.indexOf('.'))
+              : rawNum.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+          cur = trimmed === '-0' ? '0' : trimmed;
+        }
+      } else if (row.date_value !== null) {
+        cur = row.date_value instanceof Date ? row.date_value.toISOString().slice(0, 10) : String(row.date_value).slice(0, 10);
+      } else if (row.bool_value !== null) cur = row.bool_value ? 'true' : 'false';
+      else if (row.option_key !== null) {
+        const opt = Array.isArray(def?.options) ? def.options.find((o) => o.key === row.option_key) : undefined;
+        cur = opt ? opt.label : row.option_key;
+      }
+      if (cur !== null) currentByFieldId.set(row.field_id, cur);
+    }
+    const summaryParts: string[] = [];
+    for (const raw of entries.slice(0, 10)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Record<string, unknown>;
+      const fid = idOf(item.fieldId);
+      const def = fid ? defById.get(fid) : undefined;
+      const label = def?.name ?? fid ?? 'field';
+      const metaTags: string[] = [];
+      if (def) {
+        metaTags.push(`[${def.field_type}]`);
+        if (def.data_class === 'pii') metaTags.push('[PII]');
+      }
+      let val = typeof item.value === 'boolean' ? (item.value ? 'true' : 'false') : String(item.value ?? '');
+      if (def?.field_type === 'select' && typeof item.value === 'string' && Array.isArray(def.options)) {
+        const opt = def.options.find((o) => o.key === item.value);
+        if (opt) val = opt.label;
+      }
+      const cur = fid ? currentByFieldId.get(fid) : undefined;
+      const change = cur !== undefined ? `${cur} -> ${val}` : val;
+      const warnings: string[] = [];
+      if (!def) warnings.push('[WARNING: unknown field]');
+      if (def?.archived_at !== null && def?.archived_at !== undefined) warnings.push('[WARNING: archived field]');
+      if (def && def.entity_type !== entityType) warnings.push(`[WARNING: entity_type mismatch (${def.entity_type})]`);
+      if (fid && humanVerifiedFieldIds.has(fid)) warnings.push('[WARNING: already human-verified - approving will fail]');
+      if (targetErased) warnings.push('[WARNING: target party erased]');
+      const cite = typeof item.citation === 'string' ? item.citation.trim() : '';
+      const head = metaTags.length > 0 ? `${label} ${metaTags.join(' ')}` : label;
+      const warnSuffix = warnings.length > 0 ? ` ${warnings.join(' ')}` : '';
+      summaryParts.push(cite ? `${head}: ${change} ("${cite.slice(0, 80)}")${warnSuffix}` : `${head}: ${change}${warnSuffix}`);
+    }
+    if (summaryParts.length > 0) {
+      // The joined list is never cut: the card hides the raw `values` when this is present, so a cut here would hide a write from the
+      // approver (#12309). The size is bounded by the proposal itself (10 entries of bounded values and citations).
+      out.push({ label: 'customFieldUpdates', value: markHiddenText(summaryParts.join('\n')) });
+    }
+  }
+  if (typeof p.reason === 'string' && p.reason.trim()) push(out, 'fillEvidence', p.reason, 240);
+  return out;
+}
+
+// Dy recurring retainer renewal quote + check-in proposal (#12304, Wave E2): resolves the retainer, customer party,
+// renewal deal, computed quote total via decimal.js, line summary, and check-in draft so a human approver reviews every detail.
+async function crmRetainerRenewalAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const retainerId = idOf(p.retainerId);
+  const renewalDealId = idOf(p.renewalDealId);
+  const partyId = idOf(p.partyId);
+  const out: About = [];
+  if (retainerId) {
+    const { rows } = await sql<{ title: string | null; status: string | null; cadence: string | null }>`
+      SELECT title, status, cadence FROM ludy_crm.retainer WHERE org_id = ${orgId}::uuid AND id = ${retainerId}::uuid LIMIT 1`.execute(trx);
+    const r = rows[0];
+    if (r?.title) {
+      const suffix = r.status && r.status !== 'active' ? ` [${r.status}]` : '';
+      push(out, 'retainerTitle', `${r.title}${suffix}`);
+    }
+  }
+  if (partyId) {
+    const { rows } = await sql<{ name: string | null; erased_at: Date | string | null }>`
+      SELECT name, erased_at FROM ludy_kernel.party WHERE org_id = ${orgId}::uuid AND id = ${partyId}::uuid LIMIT 1`.execute(trx);
+    const pt = rows[0];
+    if (pt?.name) {
+      push(out, 'party', pt.erased_at ? `${pt.name} [WARNING: erased]` : pt.name);
+    }
+  }
+  if (typeof p.cadence === 'string' && p.cadence) push(out, 'retainerCadence', p.cadence, 40);
+  if (typeof p.renewalDate === 'string' && p.renewalDate) push(out, 'renewalDate', p.renewalDate, 40);
+  if (renewalDealId) {
+    const { rows } = await sql<{ title: string | null }>`
+      SELECT title FROM ludy_crm.deal WHERE org_id = ${orgId}::uuid AND id = ${renewalDealId}::uuid LIMIT 1`.execute(trx);
+    push(out, 'renewalDeal', rows[0]?.title ?? renewalDealId);
+  }
+  const currency = typeof p.currency === 'string' && /^[A-Z]{3}$/.test(p.currency) ? p.currency : 'VND';
+  const minor = CURRENCY_MINOR_UNITS[currency] ?? 2;
+  const rawLines = Array.isArray(p.lines) ? p.lines : [];
+  const summaryLines: string[] = [];
+  const computed: Array<{ amount: string; vatAmount: string }> = [];
+  let totalItemLines = 0;
+  for (const raw of rawLines) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    if (item.kind !== 'item') continue;
+    totalItemLines += 1;
+    const desc = typeof item.description === 'string' ? item.description.trim() : '';
+    const qty = typeof item.quantity === 'string' ? item.quantity : '0';
+    const unitPrice = typeof item.unitPrice === 'string' ? item.unitPrice : '0';
+    const discountPercent = typeof item.discountPercent === 'string' ? item.discountPercent : '0';
+    const vatRateRaw = typeof item.vatRate === 'string' ? item.vatRate : QUOTE_DEFAULT_VAT;
+    try {
+      const normalizedVat = normalizeVatRate(vatRateRaw) ?? QUOTE_DEFAULT_VAT;
+      const totals = computeLineTotals({
+        quantity: qty,
+        unitPrice,
+        discountPercent,
+        vatRate: normalizedVat,
+        minorUnits: minor,
+      });
+      computed.push({ amount: totals.amount, vatAmount: totals.vatAmount });
+      if (summaryLines.length < 20) {
+        const unitLabel = typeof item.unit === 'string' && item.unit.trim() ? ` ${item.unit.trim()}` : '';
+        summaryLines.push(`${desc} (${qty}${unitLabel} x ${money(unitPrice).toFixed(minor)} ${currency}, VAT ${normalizedVat})`);
+      }
+    } catch {
+      if (summaryLines.length < 20 && desc) summaryLines.push(desc);
+    }
+  }
+  if (summaryLines.length > 0) {
+    const omitted = totalItemLines - summaryLines.length;
+    if (omitted > 0) summaryLines.push(`... (+${omitted})`);
+    push(out, 'renewalLines', summaryLines.join('\n'), 2000);
+  }
+  if (computed.length > 0) {
+    const summed = sumLineTotals(computed);
+    push(out, 'quoteTotal', `${money(summed.total).toFixed(minor)} ${currency}`, 80);
+  }
+  if (typeof p.checkinDraft === 'string' && p.checkinDraft.trim()) {
+    push(out, 'renewalCheckin', p.checkinDraft, 1000);
+  }
+  return out;
+}
+
+// Prepaid service pack renewal outreach (#12506, Wave G2): reads the authoritative pack name, remaining/total sessions,
+// expiry date, and customer contact directly from the database so the approver verifies grounded facts before sending.
+async function crmServicePackRenewalAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const packId = idOf(p.packId);
+  if (!packId) return [];
+  const { rows } = await sql<{
+    name: string;
+    remaining_sessions: number;
+    total_sessions: number;
+    status: string;
+    expires_at: string | null;
+    party_name: string | null;
+    party_email: string | null;
+    party_email_trust: string | null;
+    party_erased_at: Date | string | null;
+  }>`
+    SELECT sp.name,
+           sp.remaining_sessions,
+           sp.total_sessions,
+           sp.status,
+           CASE WHEN sp.expires_at IS NOT NULL THEN to_char(sp.expires_at AT TIME ZONE 'UTC', ${ISO_UTC}) ELSE NULL END AS expires_at,
+           pt.name AS party_name,
+           pt.email AS party_email,
+           pt.email_trust AS party_email_trust,
+           pt.erased_at AS party_erased_at
+      FROM ludy_crm.customer_service_pack sp
+      LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = sp.org_id AND pt0.id = sp.party_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+     WHERE sp.org_id = ${orgId}::uuid
+       AND sp.id = ${packId}::uuid
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'servicePack', `${row.name}${row.status !== 'active' ? ` [${row.status}]` : ''}`, 160);
+  push(out, 'servicePackRemaining', `${row.remaining_sessions}/${row.total_sessions}`, 40);
+  if (row.expires_at) push(out, 'servicePackExpiresAt', row.expires_at.slice(0, 10), 40);
+  if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
+  push(out, 'partyEmail', row.party_email);
+  if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
+  return out;
+}
+
+// Group session waitlist seat-opening offer (#12628, Wave H2): reads the authoritative session title, start time,
+// current confirmed/max capacity, and waitlisted attendee contact from the database for human approval.
+async function crmGroupSessionWaitlistOfferAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const registrationId = idOf(p.registrationId);
+  if (!registrationId) return [];
+  const { rows } = await sql<{
+    session_title: string;
+    session_status: string;
+    starts_at: string;
+    max_attendees: number;
+    confirmed_count: number;
+    visitor_name: string | null;
+    email: string | null;
+    reg_status: string;
+    party_erased_at: Date | string | null;
+  }>`
+    SELECT gs.title AS session_title,
+           gs.status AS session_status,
+           to_char(gs.starts_at AT TIME ZONE 'UTC', ${ISO_UTC}) AS starts_at,
+           gs.max_attendees,
+           (
+             SELECT count(*)::int
+               FROM ludy_crm.group_session_registration c
+              WHERE c.org_id = gs.org_id
+                AND c.session_id = gs.id
+                AND c.status IN ('confirmed', 'checked_in', 'no_show')
+                AND NOT (
+                  c.status = 'confirmed'
+                  AND c.deposit_status = 'pending'
+                  AND c.deposit_expires_at IS NOT NULL
+                  AND c.deposit_expires_at <= pg_catalog.now()
+                )
+           ) AS confirmed_count,
+           r.visitor_name,
+           r.email,
+           r.status AS reg_status,
+           pt.erased_at AS party_erased_at
+      FROM ludy_crm.group_session_registration r
+      JOIN ludy_crm.group_session gs ON gs.org_id = r.org_id AND gs.id = r.session_id
+      LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = r.org_id AND pt0.id = r.party_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+     WHERE r.org_id = ${orgId}::uuid
+       AND r.id = ${registrationId}::uuid
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'groupSession', `${row.session_title}${row.session_status !== 'scheduled' ? ` [${row.session_status}]` : ''}`, 160);
+  push(out, 'groupSessionStartsAt', row.starts_at, 40);
+  push(out, 'groupSessionCapacity', `${row.confirmed_count}/${row.max_attendees}`, 40);
+  if (row.visitor_name) {
+    const suffix = row.party_erased_at ? ' [WARNING: erased]' : row.reg_status !== 'waitlisted' ? ` [${row.reg_status}]` : '';
+    push(out, 'guest', `${row.visitor_name}${suffix}`);
+  }
+  push(out, 'guestEmail', row.email);
+  return out;
+}
+
+async function crmGiftCardExpiryReminderAbout(trx: Transaction<Database>, orgId: string, payload: Record<string, unknown>): Promise<About> {
+  const giftCardId = idOf(payload.giftCardId);
+  if (!giftCardId) return [];
+  const { rows } = await sql<{
+    kind: string;
+    code_norm: string;
+    balance_amount: string;
+    currency: string;
+    status: string;
+    expires_at: string | null;
+    party_name: string | null;
+    party_email: string | null;
+    party_email_trust: string | null;
+    party_erased_at: Date | string | null;
+  }>`
+    SELECT gc.kind,
+           gc.code_norm,
+           pg_catalog.trim_scale(gc.balance_amount)::text AS balance_amount,
+           gc.currency,
+           gc.status,
+           CASE WHEN gc.expires_at IS NOT NULL THEN to_char(gc.expires_at AT TIME ZONE 'UTC', ${ISO_UTC}) ELSE NULL END AS expires_at,
+           pt.name AS party_name,
+           pt.email AS party_email,
+           pt.email_trust AS party_email_trust,
+           pt.erased_at AS party_erased_at
+      FROM ludy_crm.gift_card gc
+      LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = gc.org_id AND pt0.id = gc.party_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+     WHERE gc.org_id = ${orgId}::uuid
+       AND gc.id = ${giftCardId}::uuid
+       AND gc.erased_at IS NULL
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'giftCard', `${row.code_norm} (${row.kind === 'store_credit' ? 'store_credit' : 'gift_card'})${row.status !== 'active' ? ` [${row.status}]` : ''}`, 160);
+  push(out, 'giftCardBalance', `${row.balance_amount} ${row.currency}`, 60);
+  if (row.expires_at) push(out, 'giftCardExpiresAt', row.expires_at.slice(0, 10), 40);
+  if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
+  push(out, 'partyEmail', row.party_email);
+  if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
+  return out;
+}
+
+// Restock waitlist back-in-stock notice (#12849, Wave I5): reads authoritative catalog item, page slug,
+// waitlist status, and canonical contact from the database for human approval.
+async function crmRestockWaitlistNoticeAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const waitlistId = idOf(p.waitlistId);
+  if (!waitlistId) return [];
+  const { rows } = await sql<{
+    status: string;
+    item_title: string | null;
+    page_slug: string | null;
+    party_name: string | null;
+    party_email: string | null;
+    party_email_trust: string | null;
+    party_erased_at: string | null;
+  }>`
+    SELECT rw.status,
+           ci.display_title AS item_title,
+           lp.slug AS page_slug,
+           pt.name AS party_name,
+           pt.email AS party_email,
+           pt.email_trust AS party_email_trust,
+           pt.erased_at AS party_erased_at
+      FROM ludy_crm.restock_waitlist rw
+      LEFT JOIN ludy_social.landing_page_catalog_item ci ON ci.org_id = rw.org_id AND ci.id = rw.catalog_item_id
+      LEFT JOIN ludy_social.landing_page lp ON lp.org_id = rw.org_id AND lp.id = rw.page_id
+      LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = rw.org_id AND pt0.id = rw.party_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+     WHERE rw.org_id = ${orgId}::uuid
+       AND rw.id = ${waitlistId}::uuid
+       AND rw.status <> 'erased'
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  if (row.item_title) push(out, 'restockItem', row.item_title, 160);
+  if (row.page_slug) push(out, 'restockPage', `/p/${row.page_slug}`, 80);
+  push(out, 'restockWaitlistStatus', row.status, 32);
+  if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
+  push(out, 'partyEmail', row.party_email);
+  if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
+  return out;
+}
+
+async function crmAffiliateSettlementNoticeAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const affiliatePartnerId = idOf(p.affiliatePartnerId);
+  const statementMonth = typeof p.statementMonth === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(p.statementMonth)
+    ? p.statementMonth
+    : null;
+  if (!affiliatePartnerId) return [];
+  const { rows } = await sql<{
+    code_norm: string;
+    status: string;
+    rate_kind: string;
+    rate_value: string;
+    party_name: string | null;
+    party_email: string | null;
+    party_email_trust: string | null;
+    party_erased_at: Date | string | null;
+  }>`
+    SELECT ap.code_norm,
+           ap.status,
+           ap.rate_kind,
+           pg_catalog.trim_scale(ap.rate_value)::text AS rate_value,
+           pt.name AS party_name,
+           pt.email AS party_email,
+           pt.email_trust AS party_email_trust,
+           pt.erased_at AS party_erased_at
+      FROM ludy_crm.affiliate_partner ap
+      LEFT JOIN ludy_kernel.party pt0 ON pt0.org_id = ap.org_id AND pt0.id = ap.party_id
+      LEFT JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+     WHERE ap.org_id = ${orgId}::uuid
+       AND ap.id = ${affiliatePartnerId}::uuid
+       AND ap.erased_at IS NULL
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  const rateLabel = row.rate_kind === 'percent' ? `${row.rate_value}%` : `${row.rate_value} VND`;
+  push(out, 'affiliatePartner', `${row.code_norm} (${rateLabel})${row.status !== 'active' ? ` [${row.status}]` : ''}`, 160);
+  if (statementMonth) push(out, 'statementMonth', statementMonth, 20);
+  if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
+  push(out, 'partyEmail', row.party_email);
+  if (row.party_email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
+  return out;
+}
+
+async function crmLifecycleReminderAbout(trx: Transaction<Database>, orgId: string, payload: Record<string, unknown>): Promise<About> {
+  const partyId = idOf(payload.partyId);
+  if (!partyId) return [];
+  const contactPointId = idOf(payload.contactPointId);
+  const quotePresetId = idOf(payload.quotePresetId);
+  const promoCodeId = idOf(payload.promoCodeId);
+  const { rows } = await sql<{
+    party_name: string | null;
+    party_email: string | null;
+    party_email_trust: string | null;
+    party_erased_at: Date | string | null;
+    target_email: string | null;
+    target_source_trust: string | null;
+    target_verified_at: Date | string | null;
+    preset_name: string | null;
+    promo_code: string | null;
+  }>`
+    SELECT pt.name AS party_name,
+           pt.email AS party_email,
+           pt.email_trust AS party_email_trust,
+           pt.erased_at AS party_erased_at,
+           target_cp.value_norm AS target_email,
+           target_cp.source_trust AS target_source_trust,
+           target_cp.verified_at AS target_verified_at,
+           qp.name AS preset_name,
+           pc.code AS promo_code
+      FROM ludy_kernel.party pt0
+      JOIN ludy_kernel.party pt ON pt.org_id = pt0.org_id AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+      LEFT JOIN LATERAL (
+        SELECT cp.value_norm,
+               cp.source_trust,
+               cp.verified_at
+          FROM ludy_kernel.party pm
+          JOIN ludy_kernel.contact_point cp
+            ON cp.org_id = pm.org_id
+           AND cp.party_id = pm.id
+           AND cp.kind = 'email'
+           AND cp.erased_at IS NULL
+           AND cp.value_norm IS NOT NULL
+           AND pg_catalog.btrim(cp.value_norm) <> ''
+          JOIN ludy_email.subscription s
+            ON s.org_id = cp.org_id
+           AND s.contact_point_id = cp.id
+           AND s.status = 'subscribed'
+          JOIN ludy_email.topic tp
+            ON tp.org_id = s.org_id
+           AND tp.id = s.topic_id
+           AND tp.archived_at IS NULL
+         WHERE pm.org_id = pt.org_id
+           AND pm.erased_at IS NULL
+           AND COALESCE(pm.duplicate_of, pm.id) = pt.id
+           AND (${contactPointId}::uuid IS NULL OR cp.id = ${contactPointId}::uuid)
+         ORDER BY
+           (pt.email IS NOT NULL AND pg_catalog.btrim(pt.email) <> '' AND pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = pg_catalog.lower(pg_catalog.btrim(pt.email))) DESC,
+           (pm.duplicate_of IS NULL) DESC,
+           tp.is_default DESC,
+           s.updated_at DESC,
+           cp.id ASC
+         LIMIT 1
+      ) target_cp ON true
+      LEFT JOIN ludy_crm.quote_preset qp ON qp.org_id = pt0.org_id AND qp.id = ${quotePresetId}::uuid
+      LEFT JOIN ludy_crm.promo_code pc ON pc.org_id = pt0.org_id AND pc.id = ${promoCodeId}::uuid
+     WHERE pt0.org_id = ${orgId}::uuid
+       AND pt0.id = ${partyId}::uuid
+     LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  if (typeof payload.kind === 'string') push(out, 'lifecycleKind', payload.kind, 40);
+  if (typeof payload.dueOn === 'string') push(out, 'dueOn', payload.dueOn.slice(0, 10), 40);
+  if (row.preset_name) push(out, 'product', row.preset_name, 160);
+  if (row.promo_code) push(out, 'promoCode', row.promo_code, 64);
+  if (typeof payload.checkoutSlug === 'string' && payload.checkoutSlug.trim()) {
+    push(out, 'checkoutPath', `/p/${payload.checkoutSlug.trim()}`, 140);
+  }
+  if (row.party_name) push(out, 'party', row.party_erased_at ? `${row.party_name} [WARNING: erased]` : row.party_name);
+  const targetEmail = row.target_email?.trim() || null;
+  const partyEmail = row.party_email?.trim() || null;
+  push(out, 'partyEmail', targetEmail);
+  if ((contactPointId && targetEmail === null) || (targetEmail !== null && partyEmail !== null && targetEmail.toLowerCase() !== partyEmail.toLowerCase())) {
+    push(out, 'recipientMismatch', 'yes');
+  }
+  if (
+    targetEmail !== null &&
+    ((row.target_source_trust === 'external' && row.target_verified_at === null) ||
+      (row.party_email_trust === 'unverified' && partyEmail !== null && targetEmail.toLowerCase() === partyEmail.toLowerCase()))
+  ) {
+    push(out, 'contactEmailTrust', 'unverified');
+  }
   return out;
 }

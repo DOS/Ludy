@@ -84,6 +84,7 @@ describe('EmailSequencesPanel UI (#8770)', () => {
           topicId: sampleTopics[0]!.id,
           topicName: sampleTopics[0]!.name,
           triggerKind: 'topic_subscribed',
+          triggerConfig: null,
           status: 'active',
           stopOnReply: true,
           stopOnUnsubscribe: true,
@@ -127,6 +128,66 @@ describe('EmailSequencesPanel UI (#8770)', () => {
     expect(htmlEn).toContain('Active: 5');
     expect(htmlEn).toContain('Completed: 12');
     expect(htmlEn).toContain('Stopped: 3');
+  });
+
+  it('renders CRM trigger badges (tag_added, deal_won, deal_lost, manual_api) in VI and EN without em dashes (#11817)', () => {
+    const base = {
+      topicId: sampleTopics[0]!.id,
+      topicName: sampleTopics[0]!.name,
+      status: 'active' as const,
+      stopOnReply: true,
+      stopOnUnsubscribe: true,
+      utmEnabled: true,
+      utmSource: null,
+      utmMedium: null,
+      utmCampaign: null,
+      utmContent: null,
+      currentContentHash: 'b'.repeat(64),
+      approvedContentHash: 'b'.repeat(64),
+      approvedBy: '00000000-0000-7000-8000-000000000099',
+      approvedAt: '2026-12-10T00:00:00.000Z',
+      aiDrafted: false,
+      stepCount: 2,
+      counts: {
+        active: 1,
+        completed: 0,
+        stoppedUnsubscribed: 0,
+        stoppedReplied: 0,
+        stoppedSuppressed: 0,
+        stoppedManual: 0,
+        paused: 0,
+        total: 1,
+      },
+      createdBy: '00000000-0000-7000-8000-000000000099',
+      updatedBy: '00000000-0000-7000-8000-000000000099',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-10T00:00:00.000Z',
+    };
+    const crmSeqList: EmailSequenceList = {
+      sequences: [
+        { ...base, id: '00000000-0000-7000-8000-000000000021', name: 'Chuỗi VIP', triggerKind: 'tag_added', triggerConfig: { tag: 'VIP' } },
+        { ...base, id: '00000000-0000-7000-8000-000000000022', name: 'Chào mừng sau chốt đơn', triggerKind: 'deal_won', triggerConfig: { stageId: '00000000-0000-7000-8000-000000000088' } },
+        { ...base, id: '00000000-0000-7000-8000-000000000023', name: 'Chăm sóc lại cơ hội thua', triggerKind: 'deal_lost', triggerConfig: null },
+        { ...base, id: '00000000-0000-7000-8000-000000000024', name: 'Chuỗi API thủ công', triggerKind: 'manual_api', triggerConfig: null },
+      ],
+    };
+    client.current.setQueryData(['email', 'sequences', {}], crmSeqList);
+
+    const htmlVi = renderWithIntl('vi', <EmailSequencesPanel topics={sampleTopics} role="owner" />);
+    expect(htmlVi).toContain('Gắn thẻ: VIP');
+    expect(htmlVi).toContain('Khi thắng cơ hội (lọc giai đoạn)');
+    expect(htmlVi).toContain('Khi thua cơ hội');
+    expect(htmlVi).toContain('Thủ công / API');
+    expect(htmlVi).not.toMatch(/[\u2014\u2013]/);
+    expect(htmlVi).not.toContain('Hỏi Uy');
+
+    const htmlEn = renderWithIntl('en', <EmailSequencesPanel topics={sampleTopics} role="owner" />);
+    expect(htmlEn).toContain('Tag added: VIP');
+    expect(htmlEn).toContain('When deal won (filtered stage)');
+    expect(htmlEn).toContain('When deal lost');
+    expect(htmlEn).toContain('Manual / API');
+    expect(htmlEn).not.toMatch(/[\u2014\u2013]/);
+    expect(htmlEn).not.toContain('Ask Uy');
   });
 
   it('escapes HTML and drops javascript: button URLs in sandboxed preview HTML', () => {

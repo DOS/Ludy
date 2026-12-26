@@ -9,7 +9,11 @@ import { Input } from '@ludy/ui/components/input';
 import { GlobalFinanceInfoNote } from '../../components/vn-only-guard.tsx';
 import { useLegalEntity } from '../../components/entity-switcher.tsx';
 import { GlobalBooksSettingsCard } from '../../components/finance/global-books-settings-card.tsx';
+import { AccountingPartnerSettingsCard } from '../../components/finance/accounting-partner-settings-card.tsx';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
+import { ConversationFaqCard } from '../../components/conversation-faq-card.tsx';
+import { ConversationCommentAutomationCard } from '../../components/conversation-comment-automation-card.tsx';
+import { ConversationRoutingCard } from '../../components/conversation-routing-card.tsx';
 import { ZaloShareInfoCard } from '../../components/zalo-share-info-card.tsx';
 import { ZaloBroadcastPanel } from '../../components/zalo-broadcast-panel.tsx';
 import { WhatsAppTemplatesCard } from '../../components/whatsapp-templates-card.tsx';
@@ -20,6 +24,7 @@ import { MeetingPlatforms } from '../../components/meeting-platforms.tsx';
 import { GlossaryCard } from '../../components/glossary-card.tsx';
 import { MinutesTemplatesCard } from '../../components/minutes-templates.tsx';
 import { OrgApiKeysCard } from '../../components/org-api-keys-card.tsx';
+import { ExternalMcpConnectorsCard } from '../../components/external-mcp-connectors.tsx';
 import { EmailWebhooksCard } from '../../components/email-webhooks-card.tsx';
 import { OrgAppsCard } from '../../components/org-apps.tsx';
 import { OrgExtensionDevices } from '../../components/org-extension-devices.tsx';
@@ -44,6 +49,9 @@ import { LegalEntitiesCard } from '../legal-entities.tsx';
 import { MisaGoodsCodesCard } from '../misa-goods-codes.tsx';
 import { WorkingHoursCard } from '../working-hours.tsx';
 import { AddressField, ContactEmailField, OrgLocaleField, OrgSlugField, ProposalRemindersField, RotateInboundAddress, TaxCalendarField, TaxCodeField, VatFilingPeriodField } from './fields.tsx';
+import { CrmCustomFieldsSettings } from '../../components/crm-custom-fields-settings.tsx';
+import { LoyaltyTiersSettings } from '../../components/loyalty-tiers-settings.tsx';
+import { ReferralProgramPanel } from '../../components/referral-program-panel.tsx';
 import { Anchor, SettingsFrame, SettingsSection } from './frame.tsx';
 import { MembersCard } from './members-card.tsx';
 import { NotificationPreferences } from './notifications-card.tsx';
@@ -62,14 +70,14 @@ export function SettingsOrgPage() {
     <SettingsFrame>
       {({ org, canManage, modules }) => (
         <>
-          <Card padding="md" className="block">
+          <Card padding="md" className="block min-w-0">
             <p className="text-sm font-semibold text-foreground">{t('org')}</p>
             <dl className="mt-3 space-y-3 text-sm">
-              <div>
+              <div className="min-w-0">
                 <dt className="text-subtle-foreground">{t('name')}</dt>
-                <dd className="text-foreground">{org.name}</dd>
+                <dd className="break-words text-foreground">{org.name}</dd>
               </div>
-              <div>
+              <div className="min-w-0">
                 <dt className="flex flex-wrap items-center gap-2 text-subtle-foreground">
                   <span>{t('slug')}</span>
                   {org.externallySynced && (
@@ -92,14 +100,14 @@ export function SettingsOrgPage() {
                         className="max-w-xs cursor-default bg-muted/50 font-mono text-foreground"
                       />
                     </dd>
-                    <dd id="org-slug-synced-hint" className="mt-1 text-xs text-subtle-foreground">
+                    <dd id="org-slug-synced-hint" className="mt-1 break-words text-xs text-subtle-foreground">
                       {t('slugSyncedHint')}
                     </dd>
                   </>
                 ) : org.role === 'owner' ? (
                   <OrgSlugField key={`slug:${org.slug}`} slug={org.slug} />
                 ) : (
-                  <dd className="font-mono text-foreground">{org.slug}</dd>
+                  <dd className="break-all font-mono text-foreground">{org.slug}</dd>
                 )}
               </div>
               {/* Global Mode v1 (#11155): region/pack, ISO-2 country, and base currency. */}
@@ -115,12 +123,12 @@ export function SettingsOrgPage() {
               {modules.includes('finance') && (
                 <ContactEmailField key={`contact-email:${org.slug}:${org.contactEmail ?? ''}`} email={org.contactEmail ?? null} canManage={canManage} />
               )}
-              <div>
+              <div className="min-w-0">
                 <dt className="text-subtle-foreground">{t('inboundAddress')}</dt>
                 <dd className="break-all font-mono text-foreground">{org.inboundAddress ?? t('inboundOff')}</dd>
                 {/* Mail to an address retired in the last 30 days is dropped without a bounce; only the count is kept (#139). */}
                 {(org.inboundDroppedCount ?? 0) > 0 && (
-                  <dd className="mt-1 text-xs text-warning" role="status">
+                  <dd className="mt-1 break-words text-xs text-warning" role="status">
                     {t('inboundDropped', { count: org.inboundDroppedCount ?? 0 })}
                   </dd>
                 )}
@@ -135,7 +143,7 @@ export function SettingsOrgPage() {
           {/* What the tax office knows of the org: its tax code, VAT filing period and tax calendar, one value then "Sửa" each (ST-6). */}
           {modules.includes('finance') && org.localizationPack !== 'global' && (
           <Anchor id={SETTINGS_CARD.taxProfile}>
-            <Card padding="md" className="block">
+            <Card padding="md" className="block min-w-0">
               <h2 className="text-sm font-semibold text-foreground">{t('taxProfile')}</h2>
               <dl className="mt-3 space-y-3 text-sm">
                 <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} name={org.name} address={org.address ?? null} />
@@ -201,7 +209,10 @@ export function SettingsAppsPage() {
 // Bán hàng (lean nav F9, #4799): the pages Bán hàng, Báo giá and Lịch hẹn in one, as three collapsible sections. The first the person can open starts open; a link to a card (#fragment) opens the section that holds it. The sales
 // process and the quotes are owners' and admins', with the crm module (the wake rules also with social); the member's own working hours and the booking pages' event types (crm) are everyone's.
 const SALES_SECTION_CARDS = {
-  sales: [SETTINGS_CARD.salesProcess, 'whatsapp-templates'],
+  sales: [SETTINGS_CARD.salesProcess, 'conversation-faq', 'conversation-comment-automation', 'conversation-routing', 'whatsapp-templates'],
+  customFields: [SETTINGS_CARD.crmCustomFields],
+  loyalty: [SETTINGS_CARD.crmLoyalty],
+  referrals: [SETTINGS_CARD.crmReferrals],
   quotes: [SETTINGS_CARD.quoteSettings],
   bookings: [SETTINGS_CARD.bookingSettings, SETTINGS_CARD.bookingEventTypes],
 } as const;
@@ -220,7 +231,11 @@ export function SettingsSalesPage() {
         const crm = modules.includes('crm');
         const showSales = canManage && (crm || modules.includes('social'));
         const showQuotes = canManage && crm;
-        const shown = [...(showSales ? (['sales'] as const) : []), ...(showQuotes ? (['quotes'] as const) : []), 'bookings' as const];
+        const shown = [
+          ...(showSales ? (['sales'] as const) : []),
+          ...(showQuotes ? (['customFields', 'loyalty', 'referrals', 'quotes'] as const) : []),
+          'bookings' as const,
+        ];
         // The section a link names opens, and nothing else: opening a booking card does not build the sales process, which sets up the default stages when it shows. With no link, the sections are closed (three
         // open cards are 1248 px tall at 1440 wide, over the page rule) unless the page has one section only, which is open.
         const first = namedSection(SALES_SECTION_CARDS, hash, shown) ?? (shown.length === 1 ? shown[0] : null);
@@ -234,12 +249,33 @@ export function SettingsSalesPage() {
                 <EngageWakeRulesCard key={`engage-wake-rules:${org.slug}`} />
                 {/* One fixed away message outside working hours (#6830, owner decision 2026-12-06): Messenger and Zalo OA only, text approved once by owner/admin. */}
                 <AwayAutoReplyCard key={`away-auto-reply:${org.slug}`} />
+                {/* Owner-approved fixed keyword/FAQ auto-replies and Uy/Dy weekly repeated-question mining (#12306, Wave E4). */}
+                <ConversationFaqCard key={`conversation-faq:${org.slug}`} />
+                {/* Facebook/Instagram comment anti-sniping auto-hide and keyword comment-to-DM funnel (#12845, Wave I1). */}
+                <ConversationCommentAutomationCard key={`conversation-comment-automation:${org.slug}`} orgSlug={org.slug} />
+                {/* Opt-in deterministic Inbox smart routing, team auto-assignment rules, overdue-reply threshold, and Uy workload bottleneck digest (#12124, Wave D4). */}
+                <ConversationRoutingCard key={`conversation-routing:${org.slug}`} members={org.members} />
                 {/* Fixed Zalo OA share-info card copy (#8183, owner decision 2026-12-12): owner-configured title & subtitle for Decree 13 consent capture. */}
                 <ZaloShareInfoCard key={`zalo-share-info:${org.slug}`} />
                 {/* Zalo OA follower broadcast (#8182, owner decision 2026-12-12): owner-configured monthly VND cap (default 0), 7-day cooldown, AI-off composer and Uy drafts. */}
                 <ZaloBroadcastPanel key={`zalo-broadcast:${org.slug}`} isOwner={org.role === 'owner'} />
                 {/* WhatsApp Business outbound templates under monthly VND cap (#9795): server-owned fixed templates, PDPL consent, Dy proposals, and AI-off send controls. */}
                 {crm && <WhatsAppTemplatesCard key={`whatsapp-templates:${org.slug}`} canManage={canManage} />}
+              </SettingsSection>
+            )}
+            {showQuotes && (
+              <SettingsSection id="crm-custom-fields" title={root('crmCustomFields.sectionTitle')} cards={SALES_SECTION_CARDS.customFields} defaultOpen={first === 'customFields'}>
+                <CrmCustomFieldsSettings key={`crm-custom-fields:${org.slug}`} canManage={canManage} />
+              </SettingsSection>
+            )}
+            {showQuotes && (
+              <SettingsSection id="crm-loyalty" title={root('contacts.loyalty.settings.sectionTitle')} cards={SALES_SECTION_CARDS.loyalty} defaultOpen={first === 'loyalty'}>
+                <LoyaltyTiersSettings key={`crm-loyalty:${org.slug}`} canManage={canManage} />
+              </SettingsSection>
+            )}
+            {showQuotes && (
+              <SettingsSection id="crm-referrals" title={root('deals.referrals.sectionTitle')} cards={SALES_SECTION_CARDS.referrals} defaultOpen={first === 'referrals'}>
+                <ReferralProgramPanel key={`crm-referrals:${org.slug}`} canManage={canManage} canEdit={org.role !== 'viewer'} compactSettings />
               </SettingsSection>
             )}
             {showQuotes && (
@@ -292,6 +328,7 @@ function GlobalBooksSettingsSlot({
 
 // Kế toán và thuế, with the finance module: the master data the books and the exports read.
 export function SettingsAccountingPage() {
+  const tPartner = useTranslations('accountingPartnerSettings');
   return (
     <SettingsFrame>
       {({ org, canManage }) => {
@@ -317,9 +354,9 @@ export function SettingsAccountingPage() {
                 <Tt58ProfileCard key={`tt58-profile:${org.slug}`} role={org.role} />
               </Anchor>
             )}
-            {/* The chart of accounts belongs to the finance module (#319). */}
+            {/* The chart of accounts belongs to the finance module (#319, #12112). */}
             <Anchor id={SETTINGS_CARD.chartOfAccounts}>
-              <ChartOfAccountsCard canManage={canManage} />
+              <ChartOfAccountsCard key={`chart-of-accounts:${org.slug}`} canManage={canManage} isGlobal={isGlobal} orgSlug={org.slug} />
             </Anchor>
             {/* The MISA codes of stock purchases (#1398), for the goods purchase export. */}
             {!isGlobal && (
@@ -342,6 +379,17 @@ export function SettingsAccountingPage() {
             </Card>
             {/* The VAT of marketplace sales (#4303): one closed line until opened, only where marketplace sales can exist. */}
             {!isGlobal && <MarketplaceVatRateCard key={`marketplace-vat-rate:${org.slug}`} role={org.role} />}
+            {/* Accounting Partner Connect (#11761, Refs #11267, ADR-0070): collapsed by default so SettingsAccountingPage stays under 1200 px; opens automatically when linked via #accounting-partner. */}
+            <SettingsSection
+              id="accounting-partner"
+              title={tPartner('title')}
+              cards={[SETTINGS_CARD.accountingPartner]}
+              defaultOpen={false}
+            >
+              <Anchor id={SETTINGS_CARD.accountingPartner}>
+                <AccountingPartnerSettingsCard key={`accounting-partner:${org.slug}`} canManage={canManage} members={org.members} />
+              </Anchor>
+            </SettingsSection>
           </>
         );
       }}
@@ -354,7 +402,18 @@ export function SettingsConnectionsPage() {
   const t = useTranslations('settings');
   const root = useTranslations();
   return (
-    <SettingsFrame>
+    <SettingsFrame
+      actions={({ org }) => (
+        <Link
+          to="/$slug/settings/integrations"
+          params={{ slug: org.slug }}
+          className={buttonVariants({ variant: 'outline', size: 'lg' })}
+          data-testid="settings-integrations-hub-link"
+        >
+          {root('integrationsHub.openHub')}
+        </Link>
+      )}
+    >
       {({ org, canManage, modules }) => (
         <>
           {/* The bank feed (ADR-0039, #2099) and the e-invoice provider (ADR-0044, #2501), each only where the deployment offers one or the org has one connected. */}
@@ -369,7 +428,12 @@ export function SettingsConnectionsPage() {
           {/* The numbers of the bank accounts (#2183): how a statement file finds its account without a bank feed; owners and admins. */}
           {modules.includes('finance') && canManage && (
             <Anchor id={SETTINGS_CARD.bankAccountNumbers}>
-              <BankAccountNumbersCard key={`bank-account-numbers:${org.slug}`} canManage={canManage} />
+              <BankAccountNumbersCard
+                key={`bank-account-numbers:${org.slug}`}
+                canManage={canManage}
+                isGlobal={isGlobalPack(org)}
+                orgSlug={org.slug}
+              />
             </Anchor>
           )}
           {/* eSign CA, company stamps, playbook rules, API keys, and deposit profile (#4797): one click from Settings when eSign is installed. */}
@@ -391,11 +455,15 @@ export function SettingsConnectionsPage() {
               </Card>
             </Anchor>
           )}
-          {/* Unified organization API keys (#10368) and External Email API v1.1 signed delivery webhooks (#10370): share one collapsed section so Connections stays under 1200 px; opens automatically when linked via #org-api-keys or #email-webhooks. */}
+          {/* Unified organization API keys (#10368), External Email API v1.1 signed delivery webhooks (#10370), and Pillar 3 External MCP Connectors (#11758): share one collapsed section so Connections stays under 1200 px; opens automatically when linked via #org-api-keys, #email-webhooks, or #external-mcp-connectors. */}
           <SettingsSection
             id="org-api-keys"
             title={modules.includes('email') ? t('emailWebhooks.combinedSectionTitle') : t('apiKeys.sectionTitle')}
-            cards={modules.includes('email') ? [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.emailWebhooks] : [SETTINGS_CARD.orgApiKeys]}
+            cards={
+              modules.includes('email')
+                ? [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.emailWebhooks, SETTINGS_CARD.externalMcpConnectors]
+                : [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.externalMcpConnectors]
+            }
             defaultOpen={false}
           >
             <Anchor id={SETTINGS_CARD.orgApiKeys}>
@@ -406,6 +474,9 @@ export function SettingsConnectionsPage() {
                 <EmailWebhooksCard key={`email-webhooks:${org.slug}`} slug={org.slug} role={org.role} />
               </Anchor>
             )}
+            <Anchor id={SETTINGS_CARD.externalMcpConnectors}>
+              <ExternalMcpConnectorsCard key={`external-mcp:${org.slug}`} canManage={canManage} />
+            </Anchor>
           </SettingsSection>
           {/* The connections of other AI tools (MCP) sit here with the other integrations (lean nav F8, #4798); the route keeps its address, and the deployment's rule (`aiConnectionsVisible`) still decides whether it shows. */}
           {aiConnectionsVisible(getConfig().mcpEnabled) && (

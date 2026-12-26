@@ -68,14 +68,26 @@ describe('payroll posting (#2532)', () => {
     expect(r.obligations[1]?.debits).toEqual([{ account: '3383', amount: '10200000' }, { account: '3384', amount: '1800000' }, { account: '3386', amount: '800000' }]);
   });
 
-  it('keeps the TT133 map unconfirmed and the TT99 map confirmed, as read against the primary text (#1403)', () => {
-    expect(Object.values(PAYROLL_POSTING_MAPS).map((m) => [m.regime, m.status])).toEqual([['tt133', 'commentary'], ['tt99', 'confirmed']]);
+  it('keeps TT133 unconfirmed and TT99 plus international regimes confirmed (#1403, #11624)', () => {
+    expect(Object.values(PAYROLL_POSTING_MAPS).map((m) => [m.regime, m.status])).toEqual([
+      ['tt133', 'commentary'],
+      ['tt99', 'confirmed'],
+      ['us_gaap', 'confirmed'],
+      ['uk_gaap', 'confirmed'],
+      ['ifrs_sme', 'confirmed'],
+    ]);
     // What the text leaves open is written in the map's cite.
     expect(PAYROLL_POSTING_MAPS.tt99.cite).toContain('Open, for the accountant');
     expect(PAYROLL_POSTING_MAPS.tt99.unemployment).toBe('3386');
     expect(PAYROLL_POSTING_MAPS.tt133.unemployment).toBe('3385');
-    // How a correction of an earlier month is booked (the period and the sign) is a rule of its own, and waits for the accountant too.
-    expect(Object.values(PAYROLL_POSTING_MAPS).map((m) => m.adjustments.status)).toEqual(['commentary', 'commentary']);
+    // Vietnam adjustment rules wait for accountant confirmation; international accrual adjustments are confirmed.
+    expect(Object.values(PAYROLL_POSTING_MAPS).map((m) => [m.regime, m.adjustments.status])).toEqual([
+      ['tt133', 'commentary'],
+      ['tt99', 'commentary'],
+      ['us_gaap', 'confirmed'],
+      ['uk_gaap', 'confirmed'],
+      ['ifrs_sme', 'confirmed'],
+    ]);
   });
 
   it('adds a correction line with signed amounts', () => {

@@ -12,9 +12,15 @@ import { LINE_WAKE_EVENTS, lineTypeProblem, wakeBody } from '../../src/mcp-wake-
 // The events a person's decision or request raises for a connected coworker (#6817, #9552, ADR-0051 decisions 10 and 13, step 0): registered like a rule's type, in the engage namespace and under `ludy.engage.write`, but no sweep
 // runs them, so they are not in ENGAGE_WAKE_RULES. The list lets a name in and does not require it (the registry may hold none of them yet); every check below applies to a name that is registered.
 const DECISION_EVENTS: Record<string, string> = {
+  // #12849 (Wave I5, graduated from Step 0 #12884): zero-PII wake when staff restock a mini-catalog item that has waiting contacts (ids, a day and enum words only; the count comes from `crm.wake.restock_waitlist`).
+  'engage.catalog_restocked': 'ludy.engage.write',
   'engage.dossier_requested': 'ludy.engage.write',
   'engage.proposal_decided': 'ludy.engage.write',
   'engage.quote_accepted': 'ludy.engage.write',
+  'engage.quote_declined': 'ludy.engage.write',
+  'engage.quote_revision_requested': 'ludy.engage.write',
+  // #12504 (Wave G1, Step 0): zero-PII immediate wake when a customer places a self-service landing-page order.
+  'engage.self_service_order_placed': 'ludy.engage.write',
 };
 const REGISTERED: { type: string; scope: string }[] = [
   ...ENGAGE_WAKE_RULES.map((r) => ({ type: r.type, scope: r.scope })),

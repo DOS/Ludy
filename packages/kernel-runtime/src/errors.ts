@@ -155,6 +155,10 @@ export function toDomainError(error: unknown): DomainError {
       if (pg.message === 'MCP_GRANT_INVALID') {
         return new DomainError('MCP_GRANT_INVALID', 401, 'Quyền kết nối MCP không còn hiệu lực');
       }
+      // ludy_kernel.partner_grant_check (issue #11760, ADR-0070): the partner grant is revoked, expired, or its consenting user is no longer an owner or admin.
+      if (pg.message === 'PARTNER_GRANT_INVALID') {
+        return new DomainError('PARTNER_GRANT_INVALID', 401, 'Quyền kết nối đối tác kế toán không còn hiệu lực');
+      }
       return new DomainError('UNAUTHENTICATED', 401, 'Phiên đăng nhập đã hết hiệu lực, hãy đăng nhập lại');
     case '55000':
       if (pg.message?.includes('AUTH_GRANTS_MISSING')) {

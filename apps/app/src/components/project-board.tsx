@@ -2602,7 +2602,7 @@ export function ProjectBoardView({
         tabIndex={rowKbdActive ? 0 : -1}
         className={`project-list-row vt-card group flex min-h-11 flex-wrap items-center justify-between gap-2 ${
           isCompact ? 'px-3 py-1.5 md:min-h-9 md:px-2.5 md:py-1' : 'px-3 py-1.5'
-        } transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none sm:flex-nowrap ${
+        } transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none ${
           pendingCreate ? 'opacity-85' : ''
         } ${
           indentedChild ? 'border-l-2 border-l-primary/40 bg-muted/10 pl-8' : ''
@@ -2610,7 +2610,7 @@ export function ProjectBoardView({
           rowKbdActive ? 'ring-2 ring-inset ring-primary' : ''
         }`}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:min-w-48">
           {canEdit && onToggleTaskSelect && (
             <button
               type="button"
@@ -2669,15 +2669,15 @@ export function ProjectBoardView({
             <Link
               to="/$slug/tasks/$id"
               params={{ slug, id: task.id }}
-              className="min-w-0 truncate rounded text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="inline-flex min-h-11 min-w-0 items-center rounded text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
             >
-              {taskTitleText(task)}
+              <span className="truncate">{taskTitleText(task)}</span>
             </Link>
           )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 max-sm:w-full max-sm:justify-between sm:flex-nowrap">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground sm:flex-nowrap">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 max-sm:w-full max-sm:justify-between">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             {task.tainted && (
               <Tooltip>
                 <TooltipTrigger render={<Badge variant="warning" className="h-5 px-1.5 text-xs" />}>

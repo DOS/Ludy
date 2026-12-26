@@ -6,6 +6,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { openApp } from '../lib/app-nav.ts';
+import { openMenu } from '../lib/finance-nav.ts';
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
@@ -41,7 +42,7 @@ test('a member adds deals, moves them between stages and the board keeps its ord
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Khách hàng ABC', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
 
   await openApp(page, 'CRM');
-  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Deals' }).click();
+  await openMenu(page, 'Deals');
   await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
   const board = page.getByTestId('deal-board');
 

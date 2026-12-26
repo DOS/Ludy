@@ -81,6 +81,27 @@ export interface LudySignEmbedInstance {
   destroy: () => void;
 }
 
+export interface VerifyLudySignPostMessageOptions {
+  /** Expected https:// origin of the Ludy eSign iframe (e.g. `https://app.ludy.vn`). */
+  expectedOrigin: string;
+  /** Optional iframe `contentWindow` reference for strict source window verification. */
+  expectedSource?: unknown;
+}
+
+export interface ListenLudySignEmbedEventsOptions {
+  /** Expected https:// origin of the Ludy eSign iframe (e.g. `https://app.ludy.vn`). */
+  expectedOrigin: string;
+  /** Optional iframe element whose `contentWindow` must match `event.source`. */
+  iframe?: { readonly contentWindow: unknown } | null | undefined;
+  onReady?: ((event: LudySignEmbedEvent) => void) | undefined;
+  onSigned?: ((event: LudySignEmbedEvent) => void) | undefined;
+  onDeclined?: ((event: LudySignEmbedEvent) => void) | undefined;
+  onError?: ((event: LudySignEmbedEvent) => void) | undefined;
+  onEvent?: ((event: LudySignEmbedEvent) => void) | undefined;
+  /** Optional window override for testing in non-browser runtimes. */
+  windowRef?: LudySignEmbedWindowLike | undefined;
+}
+
 export const LUDY_SIGN_EMBED_SANDBOX =
   'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads';
 
@@ -210,4 +231,99 @@ export function createLudySignEmbed(options: CreateLudySignEmbedOptions): LudySi
   };
 
   return { iframe, src: url, origin, destroy };
+}
+
+/**
+ * Normalizes a strict `https://` origin string (e.g. `https://app.ludy.vn`).
+ * Rejects non-HTTPS protocols, embedded credentials, query strings, fragments, and non-root paths.
+ */
+export function normalizeLudySignOrigin(originOrUrl: string): string | null {
+  const trimmed = originOrUrl.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') {
+    return null;
+  }
+  if (parsed.search !== '' || parsed.hash !== '') {
+    return null;
+  }
+  if (parsed.pathname !== '' && parsed.pathname !== '/') {
+    return null;
+  }
+  return parsed.origin.toLowerCase();
+}
+
+/**
+ * Verifies a browser `MessageEvent` against a strict HTTPS Ludy origin and optional iframe source window,
+ * returning the narrowed non-PII `LudySignEmbedEvent` or `null` when invalid.
+ */
+export function verifyLudySignPostMessage(
+  event: LudySignEmbedMessageEventLike,
+  options: VerifyLudySignPostMessageOptions,
+): LudySignEmbedEvent | null {
+  const expectedOrigin = normalizeLudySignOrigin(options.expectedOrigin);
+  if (!expectedOrigin) return null;
+  if (typeof event.origin !== 'string' || event.origin.trim().toLowerCase() !== expectedOrigin) {
+    return null;
+  }
+  if (options.expectedSource !== undefined) {
+    if (!options.expectedSource || event.source !== options.expectedSource) {
+      return null;
+    }
+  }
+  return parseLudySignEmbedEvent(event.data);
+}
+
+/**
+ * Subscribes to origin-verified Ludy eSign `postMessage` lifecycle events for custom-rendered iframes.
+ * Returns an idempotent unsubscribe function that removes the window listener.
+ */
+export function listenLudySignEmbedEvents(options: ListenLudySignEmbedEventsOptions): () => void {
+  const expectedOrigin = normalizeLudySignOrigin(options.expectedOrigin);
+  if (!expectedOrigin) {
+    throw new Error('listenLudySignEmbedEvents requires a valid https:// expectedOrigin');
+  }
+  const win = options.windowRef ?? (typeof window !== 'undefined' ? window : undefined);
+  if (!win) {
+    throw new Error('listenLudySignEmbedEvents requires a browser window (or windowRef)');
+  }
+
+  const onMessage = (messageEvent: LudySignEmbedMessageEventLike) => {
+    const parsed = verifyLudySignPostMessage(messageEvent, {
+      expectedOrigin,
+      ...(options.iframe !== undefined
+        ? { expectedSource: options.iframe?.contentWindow ?? null }
+        : {}),
+    });
+    if (!parsed) return;
+    options.onEvent?.(parsed);
+    switch (parsed.type) {
+      case 'ludy:sign:ready':
+        options.onReady?.(parsed);
+        break;
+      case 'ludy:sign:signed':
+        options.onSigned?.(parsed);
+        break;
+      case 'ludy:sign:declined':
+        options.onDeclined?.(parsed);
+        break;
+      case 'ludy:sign:error':
+        options.onError?.(parsed);
+        break;
+    }
+  };
+
+  win.addEventListener('message', onMessage);
+
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    win.removeEventListener('message', onMessage);
+  };
 }

@@ -28,6 +28,7 @@ vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: 'acme' }),
   useLocation: () => ({ pathname: state.pathname }),
   useNavigate: () => () => Promise.resolve(),
+  useRouter: () => ({ preloadRoute: () => Promise.resolve() }),
 }));
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -379,10 +380,13 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
     expect(menuNames(mktHtml)).toEqual([
       'Bài đăng',
       'Lịch đăng',
+      'Chiến dịch đa kênh',
       'Thông báo bài đăng',
       'Kênh đã kết nối',
       'Ý tưởng',
       'Trang bio',
+      'Trang đích',
+      'QR chiến dịch',
       'Nguồn tin',
       'Quảng cáo',
       'Số liệu QC',

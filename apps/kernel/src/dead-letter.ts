@@ -103,6 +103,10 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
   // Mark permanently failed extract jobs so HTTP poll routes return 422 instead of staying pending forever.
   const deadJobData = job.data !== null && typeof job.data === 'object' ? (job.data as Record<string, unknown>) : null;
   const deadJobId = deadJobData && typeof deadJobData.jobId === 'string' && UUID.test(deadJobData.jobId) ? deadJobData.jobId : null;
+  const deadAttachmentId =
+    deadJobData && typeof deadJobData.attachmentId === 'string' && UUID.test(deadJobData.attachmentId)
+      ? deadJobData.attachmentId
+      : null;
   const deadEnvelopeId = deadJobData && typeof deadJobData.envelopeId === 'string' && UUID.test(deadJobData.envelopeId) ? deadJobData.envelopeId : null;
   const deadTemplateId = deadJobData && typeof deadJobData.templateId === 'string' && UUID.test(deadJobData.templateId) ? deadJobData.templateId : null;
   const deadDocumentId = deadJobData && typeof deadJobData.documentId === 'string' && UUID.test(deadJobData.documentId) ? deadJobData.documentId : null;
@@ -111,7 +115,20 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
       ? deadJobData.sourceDocxSha256
       : null;
   const deadExtractCommand =
-    queue === 'hr-cv-extract' && deadJobId
+    queue === 'kernel-coworker-attachment-extract' && deadAttachmentId
+      ? {
+          command: 'kernel.coworker.attachment.extract_complete',
+          input: {
+            attachmentId: deadAttachmentId,
+            extractionStatus: 'failed',
+            extractedText: null,
+            extractedMeta: { errorCode: 'EXTRACT_DEAD_LETTER' },
+          },
+          component: 'kernel.coworker_attachment_extract',
+          label: 'Vy attachment',
+          idemKey: `dead-letter-extract:${queue}:${deadAttachmentId}`,
+        }
+      : queue === 'hr-cv-extract' && deadJobId
       ? {
           command: 'hr.recruiting.cv_extract.complete',
           input: { jobId: deadJobId, ok: false, resultSha256: null, errorCode: 'HR_CV_EXTRACT_FAILED' },

@@ -46,6 +46,7 @@ interface TodayUsageRow {
 interface CountsRow {
   total: number | string | null;
   queued: number | string | null;
+  scheduled: number | string | null;
   sending: number | string | null;
   sent: number | string | null;
   delivered: number | string | null;
@@ -54,6 +55,7 @@ interface CountsRow {
   failed: number | string | null;
   suppressed: number | string | null;
   ambiguous: number | string | null;
+  cancelled: number | string | null;
 }
 
 interface ApiMessageRow {
@@ -100,6 +102,7 @@ export const emailApiUsageOverview = defineQuery({
       SELECT
         pg_catalog.count(*)::integer AS total,
         pg_catalog.count(*) FILTER (WHERE m.status = 'queued')::integer AS queued,
+        pg_catalog.count(*) FILTER (WHERE m.status = 'scheduled')::integer AS scheduled,
         pg_catalog.count(*) FILTER (WHERE m.status = 'sending')::integer AS sending,
         pg_catalog.count(*) FILTER (WHERE m.status = 'sent')::integer AS sent,
         pg_catalog.count(*) FILTER (WHERE m.status = 'delivered')::integer AS delivered,
@@ -107,7 +110,8 @@ export const emailApiUsageOverview = defineQuery({
         pg_catalog.count(*) FILTER (WHERE m.status = 'complained')::integer AS complained,
         pg_catalog.count(*) FILTER (WHERE m.status = 'failed')::integer AS failed,
         pg_catalog.count(*) FILTER (WHERE m.status = 'suppressed')::integer AS suppressed,
-        pg_catalog.count(*) FILTER (WHERE m.status = 'ambiguous')::integer AS ambiguous
+        pg_catalog.count(*) FILTER (WHERE m.status = 'ambiguous')::integer AS ambiguous,
+        pg_catalog.count(*) FILTER (WHERE m.status = 'cancelled')::integer AS cancelled
       FROM ludy_kernel.mail_message m
       WHERE m.org_id = ${ctx.orgId}::uuid
         AND m.source = 'email.api_v1'
@@ -118,6 +122,7 @@ export const emailApiUsageOverview = defineQuery({
     const counts: EmailApiUsageCounts = {
       total: Number(rawCounts?.total ?? 0),
       queued: Number(rawCounts?.queued ?? 0),
+      scheduled: Number(rawCounts?.scheduled ?? 0),
       sending: Number(rawCounts?.sending ?? 0),
       sent: Number(rawCounts?.sent ?? 0),
       delivered: Number(rawCounts?.delivered ?? 0),
@@ -126,6 +131,7 @@ export const emailApiUsageOverview = defineQuery({
       failed: Number(rawCounts?.failed ?? 0),
       suppressed: Number(rawCounts?.suppressed ?? 0),
       ambiguous: Number(rawCounts?.ambiguous ?? 0),
+      cancelled: Number(rawCounts?.cancelled ?? 0),
     };
 
     const statusPredicate = input.status ? sql`AND m.status = ${input.status}` : sql``;

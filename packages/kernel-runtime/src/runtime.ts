@@ -72,6 +72,27 @@ export interface ExtensionQueryAccess {
   scope: ExtensionScope;
 }
 
+// Accounting Partner Connect scopes (ADR-0070, issue #11760): a command or query is reachable by a partner OAuth actor
+// only when it explicitly declares a partner scope the live partner_grant holds. Direct ledger posting (R3) is forbidden.
+export const PARTNER_SCOPES = Object.freeze([
+  'finance:partner:read',
+  'finance:partner:dossier',
+  'finance:partner:doc-request',
+  'finance:partner:propose',
+] as const);
+export type PartnerRuntimeScope = (typeof PARTNER_SCOPES)[number];
+
+export interface PartnerGrant {
+  grantId: string;
+  orgId: string;
+  clientId: string;
+  scopes: readonly PartnerRuntimeScope[];
+}
+
+export interface PartnerAccess {
+  scope: PartnerRuntimeScope;
+}
+
 // The scopes an MCP grant may hold (ADR-0051 decision 2, issue #2975). A QUERY declares a read scope (QueryDef.mcp). A COMMAND may declare a write scope
 // (CommandDef.mcp) only from the short list below, which the owner widened one scope at a time (#3227, 2026-11-14: `ludy.social.draft`, one command that creates a
 // draft post for a person to review); every other command is closed to an MCP grant. ludy_kernel.agent_grant's CHECK lists the same scopes; a new one is a migration
@@ -141,6 +162,10 @@ export interface UserActor {
   // Set when the request carried a meeting bot's session token (L4b-3, #6081): the user is the recorder who started the bot. There is no Supabase session. The actor reaches only the one command that declares
   // `bot`, for its own meeting, and never carries an extension token or an MCP grant as well; every refusal is FORBIDDEN with the rule 'bot_facet'. Every audit row names the session and says it came over the bot.
   bot?: BotGrant;
+  // Set when the request carried an Accounting Partner Connect OAuth 2.1 access token (ADR-0070, #11760).
+  // There is no Supabase session: the runtime re-verifies ludy_kernel.partner_grant_check in every transaction,
+  // enforces strict deny-by-default command/query allowlisting via `partner: { scope }`, and forbids R3 commands.
+  partner?: PartnerGrant;
 }
 
 // A position-holding agent acting in one of its runs (ADR-0029). It enters only in the worker, through
@@ -363,6 +388,9 @@ export interface CommandDef<I = unknown, O = unknown> {
   // MCP_WRITE_SCOPES on an R1 command that has no side effect beyond its transaction, runs for owners and admins by a role list, and is no extension, agent, member-mode,
   // bootstrap, sensitive or permission command; the database lets the sealed write context write only what its guard names.
   mcp?: McpWriteAccess;
+  // Opens the command to an Accounting Partner Connect OAuth grant holding this scope (ADR-0070, #11760).
+  // Absent: a partner grant never runs it. Only R0/R1 user commands with a role list (never R3 / direct ledger posting).
+  partner?: PartnerAccess;
   // Declarative read-only MCP queries executed in `mcp_company` read context strictly before entering a sealed MCP write transaction (`def.mcp`),
   // gated by `SET TRANSACTION READ ONLY`, `enter_mcp_company_context`, `authorizeQuery`, `authorizeMcp`, and `refuseIfAppOff`.
   mcpPrefetch?: (input: I) => ReadonlyArray<{ query: string; input: unknown }>;
@@ -509,6 +537,9 @@ export interface QueryDef<I = unknown, O = unknown> {
   // Opens the query to an MCP grant that holds this scope (ADR-0051, #2975; absent: an MCP grant never reads it). Only a query with a role
   // list that is not sensitive and not streamed, and that holds no data private to one member until the member-bound grant exists.
   mcp?: McpAccess;
+  // Opens the query to an Accounting Partner Connect OAuth grant holding this scope (ADR-0070, #11760).
+  // Absent: a partner grant never reads it. Only non-streamed, non-step-up queries with a role list.
+  partner?: PartnerAccess;
   // A streamed read (the org export, #212): it runs only through Runtime.stream(), which hands the handler a sink for
   // its batches and opens one REPEATABLE READ, READ ONLY transaction, so every batch comes from the same snapshot.
   // Runtime.query() and ctx.query refuse it (STREAM_ONLY) after the usual context and access checks.
@@ -612,6 +643,13 @@ export interface CommandContext extends QueryContext {
   // none, and answers the text to store in the column at `place` (ADR-0017). Only a user's command seals (never an agent, the system or the worker); the
   // value is 1 byte to 4 KiB. Sealing is the command's own step, before its insert: no other path writes a sealed column.
   seal(ref: string, place: string, value: string): Promise<string>;
+  // Re-seals already-sealed values from `fromRef` to `toRef` inside the runtime without exposing plaintext to the command handler.
+  // Only a user's command may re-seal; both subject references and every place are validated, and every unwrapped data key is zeroed before returning.
+  resealSubject(
+    fromRef: string,
+    toRef: string,
+    items: readonly { sealed: string; place: string }[],
+  ): Promise<string[]>;
   // Computes HMAC-SHA256 hex of `value` under a purpose-derived key from the subject `ref`'s data key (`subject_key`).
   // By default (`create: true`), creates the subject's key if missing (user owner/admin/member only). With `{ create: false }`,
   // looks up an existing key without creating one and returns null when absent or shredded.
@@ -891,7 +929,13 @@ function sessionDetail(actor: UserActor): Record<string, unknown> {
   if (actor.bot) Object.assign(detail, botDetail(actor.bot));
   // An MCP call is the client's, not the person's own click: the row names the grant and the client, and says it came over MCP.
   if (actor.mcp) Object.assign(detail, mcpDetail(actor.mcp));
+  // An Accounting Partner Connect call names the partner grant and client id (ADR-0070, #11760).
+  if (actor.partner) Object.assign(detail, partnerDetail(actor.partner));
   return detail;
+}
+
+function partnerDetail(partner: PartnerGrant): Record<string, unknown> {
+  return { partnerGrant: partner.grantId, partnerClient: partner.clientId };
 }
 
 function botDetail(bot: BotGrant): Record<string, unknown> {
@@ -933,7 +977,7 @@ function botRefused(): DomainError {
 function guardBot(actor: Actor, access: BotAccess | undefined): void {
   if (actor.type !== 'user' || actor.bot === undefined) return;
   const bot = actor.bot as Partial<BotGrant> | null;
-  if (actor.extension || actor.mcp || access === undefined || !bot || typeof bot.sessionId !== 'string' || !BOT_UUID.test(bot.sessionId) || typeof bot.meetingId !== 'string' || !BOT_UUID.test(bot.meetingId)) {
+  if (actor.extension || actor.mcp || actor.partner || access === undefined || !bot || typeof bot.sessionId !== 'string' || !BOT_UUID.test(bot.sessionId) || typeof bot.meetingId !== 'string' || !BOT_UUID.test(bot.meetingId)) {
     throw botRefused();
   }
 }
@@ -959,7 +1003,16 @@ function authorizeExtension(access: ExtensionAccess | undefined, actor: Actor): 
 // session and, for a refusal caught by ctx.tryRun, the command that ran it. A command's own facts (DomainError audit)
 // never set them, also when the error names no rule, the actor is a system actor, which has no session, or the
 // refusal was not caught by ctx.tryRun.
-const RESERVED_REFUSAL_KEYS = ['code', 'rule', 'aal', 'sessionId', 'mfaAt', 'component', 'agentRun', 'extensionToken', 'mcpCall', 'mcpGrant', 'mcpClient', 'mcpClientName', 'parentCommand', 'parentCommandId', 'workerInstance'] as const;
+// A user actor made from an Accounting Partner Connect OAuth grant reaches a command or query only when it declares
+// a partner scope the grant holds (ADR-0070, #11760). Deny-by-default for every other command and query.
+function authorizePartner(access: PartnerAccess | undefined, actor: Actor): void {
+  if (actor.type !== 'user' || !actor.partner) return;
+  if (actor.extension || actor.mcp || actor.bot || !access || !actor.partner.scopes.includes(access.scope)) {
+    throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối đối tác kế toán không được thực hiện việc này', { rule: 'partner_scope' });
+  }
+}
+
+const RESERVED_REFUSAL_KEYS = ['code', 'rule', 'aal', 'sessionId', 'mfaAt', 'component', 'agentRun', 'extensionToken', 'mcpCall', 'mcpGrant', 'mcpClient', 'mcpClientName', 'partnerGrant', 'partnerClient', 'parentCommand', 'parentCommandId', 'workerInstance'] as const;
 
 // The statuses a refused command is audited for once its org was entered (executeIn, ctx.tryRun).
 const AUDITED_REFUSAL_STATUSES: ReadonlySet<number> = new Set([403, 404, 409, 422]);
@@ -991,7 +1044,7 @@ export function isNeverRecovered(code: string): boolean {
 
 // Keys of an audit row only the runtime writes (a ctx.tryRun refusal's parent command, a proposal's link from a
 // command run under it, #1706), so ctx.audit never sets them.
-const RESERVED_OK_KEYS = ['extensionToken', 'mcpCall', 'mcpGrant', 'mcpClient', 'mcpClientName', 'parentCommand', 'parentCommandId', 'under_proposal', 'workerInstance'] as const;
+const RESERVED_OK_KEYS = ['extensionToken', 'mcpCall', 'mcpGrant', 'mcpClient', 'mcpClientName', 'partnerGrant', 'partnerClient', 'parentCommand', 'parentCommandId', 'under_proposal', 'workerInstance'] as const;
 
 // A JSON copy of an error's details or audit facts, frozen all the way down (what the audit row stores is JSON), or
 // null when the value has no JSON form (a cycle, a BigInt).
@@ -1098,6 +1151,7 @@ function actorDetail(actor: Actor): Record<string, unknown> {
   if (actor.extension) return { extensionToken: actor.extension.tokenId };
   if (actor.bot) return botDetail(actor.bot);
   if (actor.mcp) return mcpDetail(actor.mcp);
+  if (actor.partner) return partnerDetail(actor.partner);
   return {};
 }
 
@@ -1544,6 +1598,15 @@ function snapshotExtension(value: unknown, what: string, allowNull = false): unk
   return Object.freeze(copy);
 }
 
+function snapshotPartner(value: unknown, what: string): unknown {
+  if (value === undefined) return undefined;
+  const copy = plainCopy(value, what);
+  if (typeof copy.scope !== 'string' || !(PARTNER_SCOPES as readonly string[]).includes(copy.scope) || Object.keys(copy).length !== 1) {
+    throw new Error(`${what}: the scope is one of ${PARTNER_SCOPES.join(', ')}`);
+  }
+  return Object.freeze(copy);
+}
+
 // What register() keeps of a bot access declaration: a frozen copy whose meetingField names an input field.
 function snapshotBot(value: unknown, what: string): unknown {
   const copy = plainCopy(value, what);
@@ -1576,6 +1639,7 @@ function snapshotCommand(def: CommandDef<any, any>): CommandDef<unknown, unknown
   if (Object.hasOwn(copy, 'extension')) copy.extension = snapshotExtension(copy.extension, `${label}: extension`, true);
   if (Object.hasOwn(copy, 'bot')) copy.bot = snapshotBot(copy.bot, `${label}: bot`);
   if (Object.hasOwn(copy, 'mcp')) copy.mcp = snapshotMcp(copy.mcp, `${label}: mcp`, MCP_WRITE_SCOPES);
+  if (Object.hasOwn(copy, 'partner')) copy.partner = snapshotPartner(copy.partner, `${label}: partner`);
   if (Array.isArray(copy.writes)) {
     copy.writes = Object.freeze(
       copy.writes.map((w: unknown, i: number) => {
@@ -1603,6 +1667,7 @@ function snapshotQuery(def: QueryDef<any, any>): QueryDef<unknown, unknown> {
   if (Object.hasOwn(copy, 'memberBriefing')) copy.memberBriefing = snapshotMemberVy(copy.memberBriefing, `${label}: memberBriefing`);
   if (Object.hasOwn(copy, 'extension')) copy.extension = snapshotExtension(copy.extension, `${label}: extension`, false);
   if (Object.hasOwn(copy, 'mcp')) copy.mcp = snapshotMcp(copy.mcp, `${label}: mcp`);
+  if (Object.hasOwn(copy, 'partner')) copy.partner = snapshotPartner(copy.partner, `${label}: partner`);
   return Object.freeze(copy) as unknown as QueryDef<unknown, unknown>;
 }
 
@@ -1879,6 +1944,7 @@ export class Runtime {
   readonly #entitlementCache = new Map<string, { keys: readonly string[]; at: number; failed?: boolean }>();
   // One port call at a time per org: concurrent callers share it.
   readonly #entitlementInflight = new Map<string, Promise<readonly string[]>>();
+  readonly #entitlementGenerations = new Map<string, number>();
   #entitlementFailureLoggedAt = 0;
   #appsOffColumn = false;
   // appOn's answer per org, shared by the callers of one sweep.
@@ -2100,6 +2166,22 @@ export class Runtime {
         throw new Error(`command ${c.name}: an extension token reaches only a user command with a role list as access, below R3, that no agent runs and that creates no org (ADR-0047 point 10)`);
       }
       if (
+        c.partner !== undefined &&
+        (!Array.isArray(c.access) ||
+          (c.risk !== 'R0' && c.risk !== 'R1') ||
+          c.agent !== undefined ||
+          c.agentApprovers !== undefined ||
+          c.memberVy !== undefined ||
+          c.bootstrap !== undefined ||
+          c.extension !== undefined ||
+          c.mcp !== undefined ||
+          c.bot !== undefined ||
+          c.permission !== undefined ||
+          c.proposalEditor === true)
+      ) {
+        throw new Error(`command ${c.name}: a partner grant reaches only a user command with a role list as access, R1 or below, that is no agent, member-mode, bootstrap, extension, MCP, bot, permission or proposal-editor command (ADR-0070, #11760)`);
+      }
+      if (
         c.bot !== undefined &&
         (!Array.isArray(c.access) ||
           (c.risk !== 'R0' && c.risk !== 'R1') ||
@@ -2212,6 +2294,9 @@ export class Runtime {
       if (q.extension !== undefined && (!Array.isArray(q.access) || q.stream === true || q.stepUp === true)) {
         throw new Error(`query ${q.name}: an extension token reaches only a query with a role list as access, and no streamed or step-up one (ADR-0047 point 10)`);
       }
+      if (q.partner !== undefined && (!Array.isArray(q.access) || q.stream === true || q.stepUp === true || q.sensitive === true)) {
+        throw new Error(`query ${q.name}: a partner grant reaches only a non-streamed, non-sensitive, non-step-up query with a role list as access (ADR-0070, #11760)`);
+      }
       this.#queries.set(q.name, q as QueryDef<unknown, unknown>);
       this.#installedModules.add(moduleOf(q.name));
     }
@@ -2257,22 +2342,47 @@ export class Runtime {
   // switched back on a moment ago is never read as still off.
   async appOn(orgId: string, module: string, options: { fresh?: boolean } = {}): Promise<boolean> {
     if (module === 'kernel') return true;
+    const key = orgId.toLowerCase();
     const now = Date.now();
-    const hit = this.#appsOnCache.get(orgId);
+    const hit = this.#appsOnCache.get(key);
     if (hit && !options.fresh && now - hit.at < 5_000) return (await hit.modules).has(module);
+    const gen = this.#entitlementGenerations.get(key) ?? 0;
     const modules = this.effectiveModules(orgId).then((list) => new Set(list) as ReadonlySet<string>);
-    this.#appsOnCache.delete(orgId);
-    this.#appsOnCache.set(orgId, { at: now, modules });
-    if (this.#appsOnCache.size > 2_000) {
-      const oldest = this.#appsOnCache.keys().next().value;
-      if (oldest !== undefined) this.#appsOnCache.delete(oldest);
+    if ((this.#entitlementGenerations.get(key) ?? 0) === gen) {
+      this.#appsOnCache.delete(key);
+      this.#appsOnCache.set(key, { at: now, modules });
+      if (this.#appsOnCache.size > 2_000) {
+        const oldest = this.#appsOnCache.keys().next().value;
+        if (oldest !== undefined) this.#appsOnCache.delete(oldest);
+      }
     }
     try {
       return (await modules).has(module);
     } catch (error) {
-      this.#appsOnCache.delete(orgId);
+      if (this.#appsOnCache.get(key)?.modules === modules) this.#appsOnCache.delete(key);
       throw error;
     }
+  }
+
+  // Expires this process's cached billing entitlements and clears derived appOn state for one org (#12738 Slice 1D).
+  // Bumps a per-org generation counter so any inflight fetch started before invalidation never writes stale data back.
+  // Keeps the last-known keys as an expired entry (at: 0) so the next read always refetches immediately, while an
+  // outage right after invalidation still falls back to the last-known restricted modules instead of widening to ['full'].
+  invalidateEntitlements(orgId: string): void {
+    const key = orgId.toLowerCase();
+    const nextGen = (this.#entitlementGenerations.get(key) ?? 0) + 1;
+    this.#entitlementGenerations.delete(key);
+    this.#entitlementGenerations.set(key, nextGen);
+    if (this.#entitlementGenerations.size > ENTITLEMENT_CACHE_MAX) {
+      const oldest = this.#entitlementGenerations.keys().next().value;
+      if (oldest !== undefined) this.#entitlementGenerations.delete(oldest);
+    }
+    this.#entitlementInflight.delete(key);
+    const existing = this.#entitlementCache.get(key);
+    if (existing) {
+      this.#entitlementCache.set(key, { keys: existing.keys, at: 0 });
+    }
+    this.#appsOnCache.delete(key);
   }
 
   // Whether this runtime registered `module` and the org holds a billing entitlement for it (ADR-0053 section 2).
@@ -2292,16 +2402,20 @@ export class Runtime {
   private entitlementsOf(orgId: string, actor: Actor | null): Promise<readonly string[]> {
     const port = this.#entitlementsPort;
     if (!port) return Promise.resolve(['full']);
+    const key = orgId.toLowerCase();
     const now = Date.now();
-    const cached = this.#entitlementCache.get(orgId);
+    const cached = this.#entitlementCache.get(key);
     if (cached && now - cached.at < ENTITLEMENT_TTL_MS) return Promise.resolve(cached.keys);
-    const running = this.#entitlementInflight.get(orgId);
+    const running = this.#entitlementInflight.get(key);
     if (running) return running;
-    const call = this.askEntitlements(orgId, port, cached?.keys, now).finally(() => this.#entitlementInflight.delete(orgId));
-    this.#entitlementInflight.set(orgId, call);
+    const gen = this.#entitlementGenerations.get(key) ?? 0;
+    const call = this.askEntitlements(orgId, key, gen, port, cached?.keys, now).finally(() => {
+      if (this.#entitlementInflight.get(key) === call) this.#entitlementInflight.delete(key);
+    });
+    this.#entitlementInflight.set(key, call);
     // The note belongs to the call that started the port call, and its actor.
     void call.then((keys) => {
-      const failed = this.#entitlementCache.get(orgId)?.failed === true;
+      const failed = this.#entitlementCache.get(key)?.failed === true;
       if (failed && keys && actor && actor.type !== 'system' && Date.now() - this.#entitlementFailureNotedAt > 60_000) {
         this.#entitlementFailureNotedAt = Date.now();
         setImmediate(() => void this.noteSecurityEvent('runtime.entitlements', actor, orgId, 'ENTITLEMENTS_UNAVAILABLE'));
@@ -2310,11 +2424,12 @@ export class Runtime {
     return call;
   }
 
-  private async askEntitlements(orgId: string, port: (orgId: string) => Promise<readonly string[]>, last: readonly string[] | undefined, now: number): Promise<readonly string[]> {
+  private async askEntitlements(orgId: string, key: string, gen: number, port: (orgId: string) => Promise<readonly string[]>, last: readonly string[] | undefined, now: number): Promise<readonly string[]> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const remember = (keys: readonly string[], at: number, failed: boolean) => {
-      this.#entitlementCache.delete(orgId);
-      this.#entitlementCache.set(orgId, { keys, at, failed });
+      if ((this.#entitlementGenerations.get(key) ?? 0) !== gen) return;
+      this.#entitlementCache.delete(key);
+      this.#entitlementCache.set(key, { keys, at, failed });
       if (this.#entitlementCache.size > ENTITLEMENT_CACHE_MAX) {
         const oldest = this.#entitlementCache.keys().next().value;
         if (oldest !== undefined) this.#entitlementCache.delete(oldest);
@@ -2475,6 +2590,7 @@ export class Runtime {
   private authorizeQuery(def: QueryDef<unknown, unknown>, actor: Actor, entered: Entered): void {
     guardBot(actor, undefined);
     authorizeExtension(def.extension, actor);
+    authorizePartner(def.partner, actor);
     authorizeMcp(def.mcp, actor);
     const { role, agent, memberVy, memberBriefing } = entered;
     if (memberBriefing) {
@@ -2579,6 +2695,16 @@ export class Runtime {
       // is entered, so a revoke or a removal applies at once. It names one org: org-less work is refused.
       if (orgId === null) throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy chỉ dùng được trong tổ chức đã cấp', { rule: 'extension_org' });
       await sql`SELECT ludy_kernel.extension_token_check(${actor.extension.tokenId}::uuid, ${actor.userId}::uuid, ${orgId}::uuid)`.execute(trx);
+      return;
+    }
+    if (actor.type === 'user' && actor.partner) {
+      // An Accounting Partner Connect OAuth grant has no Supabase session (ADR-0070, #11760). Its live standing
+      // (non-revoked, unexpired, active tenant, consenting user still active owner/admin) is checked here in this
+      // transaction before context entry, bound strictly to the grant's single org_id.
+      if (orgId === null || actor.partner.orgId !== orgId) {
+        throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối đối tác kế toán chỉ dùng được trong tổ chức đã cấp', { rule: 'partner_org' });
+      }
+      await sql`SELECT ludy_kernel.partner_grant_check(${actor.partner.grantId}::uuid, ${actor.userId}::uuid, ${orgId}::uuid)`.execute(trx);
       return;
     }
     if (actor.type !== 'user' || !this.#sessions) return;
@@ -2756,6 +2882,7 @@ export class Runtime {
     // First of all: a meeting bot reaches only the command that declares it (a nested ctx.run included), and an extension token only through the scope the command declares (ADR-0047 point 10).
     guardBot(actor, def.bot);
     authorizeExtension(def.extension, actor);
+    authorizePartner(def.partner, actor);
     // An MCP grant runs a command only when it declares a write scope the grant holds; every other command is closed to it.
     authorizeMcp((mcpTarget ?? def).mcp, actor);
     try {
@@ -3216,6 +3343,13 @@ export class Runtime {
           // The reference is stored in the clear: a sealed value is never part of it.
           refuseSealed('ctx.seal reference', ref);
           return aside(() => this.sealSubject(trx, base.orgId, base.actor, ref, place, value));
+        }),
+      resealSubject: (fromRef, toRef, items) =>
+        pending(async () => {
+          refuseClosed('ctx.resealSubject');
+          refuseSealed('ctx.resealSubject fromRef', fromRef);
+          refuseSealed('ctx.resealSubject toRef', toRef);
+          return aside(() => this.resealSubjectItems(trx, base.orgId, base.actor, fromRef, toRef, items));
         }),
       subjectHash: ((ref: string, purpose: string, value: string, options?: { create?: boolean }) =>
         pending(async () => {
@@ -4034,6 +4168,53 @@ export class Runtime {
     if (!SUBJECT_REF.test(ref)) throw new Error('ctx.seal: the subject reference is malformed');
     if (!SEAL_PLACE.test(place)) throw new Error(`ctx.seal: ${place} is not a place`);
     return this.withEnsuredSubjectKey(vault, trx, orgId, ref, (dataKey, subjectId) => vault.seal(dataKey, orgId, subjectId, place, value));
+  }
+
+  // ctx.resealSubject: transfers sealed values from a staging subject ref to a target subject ref inside the runtime
+  // without exposing plaintext to command handlers, preserving `open_sensitive_only`.
+  private async resealSubjectItems(
+    trx: Transaction<Database>,
+    orgId: string,
+    actor: Actor,
+    fromRef: string,
+    toRef: string,
+    items: readonly { sealed: string; place: string }[],
+  ): Promise<string[]> {
+    const vault = this.subjectVaultFor(actor);
+    if (!SUBJECT_REF.test(fromRef) || !SUBJECT_REF.test(toRef)) {
+      throw new Error('ctx.resealSubject: the subject reference is malformed');
+    }
+    if (items.length === 0) return [];
+    const parsed = items.map((item) => {
+      const p = parseSealed(item.sealed);
+      if (!p) throw new Error('ctx.resealSubject: not a sealed value');
+      if (!SEAL_PLACE.test(item.place)) throw new Error(`ctx.resealSubject: ${item.place} is not a place`);
+      return { ...p, place: item.place };
+    });
+    const ids = [...new Set(parsed.map((p) => p.subjectId))];
+    const keys = new Map<string, { dataKey: Buffer; ref: string }>();
+    try {
+      const { rows } = await sql<{ id: string; key_id: string; wrapped_key: Buffer; ref: string }>`
+        SELECT id, key_id, wrapped_key, ref FROM ludy_kernel.subject_key_wrapped(${ids}::uuid[])
+      `.execute(trx);
+      for (const row of rows) {
+        keys.set(row.id, { dataKey: vault.unwrap(orgId, row.id, row.key_id, row.wrapped_key), ref: row.ref });
+      }
+      for (const p of parsed) {
+        const key = keys.get(p.subjectId);
+        if (!key) throw new SubjectKeyError('source subject key was erased');
+        if (key.ref !== fromRef) throw new SubjectKeyError('sealed value belongs to another subject');
+      }
+      return await this.withEnsuredSubjectKey(vault, trx, orgId, toRef, (destKey, destSubjectId) =>
+        parsed.map((p) => {
+          const src = keys.get(p.subjectId)!;
+          const plain = vault.open(src.dataKey, orgId, p.subjectId, p.place, p.packed);
+          return vault.seal(destKey, orgId, destSubjectId, p.place, plain);
+        }),
+      );
+    } finally {
+      for (const key of keys.values()) key.dataKey.fill(0);
+    }
   }
 
   // ctx.subjectHash: computes HMAC-SHA256 under a purpose-derived key from the subject's data key.

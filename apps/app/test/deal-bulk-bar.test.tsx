@@ -12,6 +12,7 @@ import {
   type DealBulkUpdate,
   type DealBulkUpdateResult,
   type PipelineStage,
+  type SalesPipeline,
 } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { en } from '../src/i18n/messages/en.ts';
@@ -29,6 +30,7 @@ const state = vi.hoisted(() => ({
   client: null as unknown as QueryClient,
   slug: 'acme',
   role: 'owner' as 'owner' | 'admin' | 'member' | 'viewer',
+  pipelines: [] as SalesPipeline[],
   stages: [] as PipelineStage[],
   deals: [] as Deal[],
   hasNextPage: false,
@@ -212,7 +214,14 @@ vi.mock('../src/lib/api.ts', async () => {
                     ],
                   };
                 }
-                if (route === 'crm.pipeline.stages') return state.stages;
+                if (route === 'crm.pipeline.list') return state.pipelines;
+                if (route === 'crm.pipeline.stages') {
+                  const input = opts?.input as { pipelineId?: string | null } | undefined;
+                  if (input?.pipelineId) {
+                    return state.stages.filter((s) => s.pipelineId === input.pipelineId);
+                  }
+                  return state.stages;
+                }
                 if (route === 'crm.deals.board') {
                   return {
                     columns: state.stages.map((s) => ({
@@ -369,6 +378,7 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     state.slug = 'acme';
     state.role = 'owner';
+    state.pipelines = [];
     state.stages = DEFAULT_STAGES;
     state.deals = [makeDeal(1), makeDeal(2), makeDeal(3)];
     state.hasNextPage = false;
@@ -643,5 +653,154 @@ describe('DealBulkBar and DealsPage bulk actions (#11030)', () => {
     });
     await flush();
     expect(findByTestId(container, 'deal-bulk-notice')).toBeNull();
+  });
+
+  it('loads all active pipelines stages grouped by pipeline for DealBulkBar even when Deals list is filtered to one pipeline (#12026)', async () => {
+    const PL_RETAIL = '01900000-0000-7000-8000-000000000201';
+    const PL_B2B = '01900000-0000-7000-8000-000000000202';
+    const PL_ARCHIVED = '01900000-0000-7000-8000-000000000203';
+    const ST_RETAIL_NEW = '01900000-0000-7000-8000-000000000301';
+    const ST_RETAIL_WON = '01900000-0000-7000-8000-000000000302';
+    const ST_B2B_QUOTE = '01900000-0000-7000-8000-000000000303';
+    const ST_B2B_WON = '01900000-0000-7000-8000-000000000304';
+    const ST_ARCHIVED_WON = '01900000-0000-7000-8000-000000000305';
+
+    const pipelines: SalesPipeline[] = [
+      { id: PL_RETAIL, name: 'Bán lẻ', isDefault: true, position: 1, archivedAt: null, openDealCount: 1, stageCount: 2, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' },
+      { id: PL_B2B, name: 'Bán sỉ B2B', isDefault: false, position: 2, archivedAt: null, openDealCount: 0, stageCount: 2, createdAt: '2026-12-02T00:00:00Z', updatedAt: '2026-12-02T00:00:00Z' },
+      { id: PL_ARCHIVED, name: 'Quy trình cũ', isDefault: false, position: 3, archivedAt: '2026-12-10T00:00:00Z', openDealCount: 0, stageCount: 1, createdAt: '2026-12-03T00:00:00Z', updatedAt: '2026-12-10T00:00:00Z' },
+    ];
+    state.pipelines = pipelines;
+    state.stages = [
+      { id: ST_RETAIL_NEW, pipelineId: PL_RETAIL, name: 'Mới', kind: 'open', position: 1, winProbability: 10 },
+      { id: ST_RETAIL_WON, pipelineId: PL_RETAIL, name: 'Thắng', kind: 'won', position: 2, winProbability: 100 },
+      { id: ST_B2B_QUOTE, pipelineId: PL_B2B, name: 'Báo giá B2B', kind: 'open', position: 1, winProbability: 50 },
+      { id: ST_B2B_WON, pipelineId: PL_B2B, name: 'Chốt B2B', kind: 'won', position: 2, winProbability: 100 },
+      { id: ST_ARCHIVED_WON, pipelineId: PL_ARCHIVED, name: 'Thắng cũ', kind: 'won', position: 1, winProbability: 100 },
+    ];
+    state.deals = [makeDeal(1, { pipelineId: PL_RETAIL, pipelineName: 'Bán lẻ', stageId: ST_RETAIL_NEW })];
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <I18nProvider>
+            <DealsPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    // Filter the Deals list to a single pipeline (Bán lẻ).
+    const switcher = findByTestId(container, 'deals-pipeline-switcher');
+    expect(switcher).not.toBeNull();
+    await act(async () => {
+      setSelectValue(switcher!, PL_RETAIL);
+    });
+    await flush();
+
+    // Select deal and open bulk Move Stage dialog.
+    const rowBoxes = findAllByTestId(container, 'deal-row-checkbox');
+    expect(rowBoxes).toHaveLength(1);
+    await act(async () => {
+      clickNode(rowBoxes[0]!);
+    });
+    await flush();
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'deal-bulk-move-stage-btn')!);
+    });
+    await flush();
+
+    // Bulk stage select must include optgroups for BOTH active pipelines and exclude the archived pipeline.
+    const bulkSelect = findByTestId(container, 'deal-bulk-stage-select')!;
+    const optgroups = bulkSelect.querySelectorAll('optgroup');
+    expect(optgroups.map((g) => g.getAttribute('label'))).toEqual(['Bán lẻ', 'Bán sỉ B2B']);
+    const optionValues = bulkSelect.querySelectorAll('option').map((o) => o.value);
+    expect(optionValues).toContain(ST_RETAIL_NEW);
+    expect(optionValues).toContain(ST_RETAIL_WON);
+    expect(optionValues).toContain(ST_B2B_QUOTE);
+    expect(optionValues).toContain(ST_B2B_WON);
+    expect(optionValues).not.toContain(ST_ARCHIVED_WON);
+
+    // Pick cross-pipeline B2B stage, verify summary names pipeline + stage, and submit.
+    await act(async () => {
+      setSelectValue(bulkSelect, ST_B2B_QUOTE);
+    });
+    await flush();
+    expect(findByTestId(container, 'deal-bulk-confirm-summary')!.textContent).toContain('Bán sỉ B2B · Báo giá B2B');
+
+    await act(async () => {
+      submitForm(container);
+    });
+    await flush();
+
+    expect(state.bulkCalls).toEqual([
+      {
+        action: 'move_stage',
+        dealIds: [state.deals[0]!.id],
+        stageId: ST_B2B_QUOTE,
+      },
+    ]);
+  });
+
+  it('keeps single-pipeline DealBulkBar stage select flat without optgroups or pipeline prefix (#12026)', async () => {
+    const PL_ONLY = '01900000-0000-7000-8000-000000000211';
+    const onlyPipeline: SalesPipeline = {
+      id: PL_ONLY,
+      name: 'Quy trình bán hàng',
+      isDefault: true,
+      position: 1,
+      archivedAt: null,
+      openDealCount: 1,
+      stageCount: 3,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    };
+    const singleStages = DEFAULT_STAGES.map((s) => ({ ...s, pipelineId: PL_ONLY }));
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.client}>
+          <I18nProvider>
+            <DealBulkBar
+              selectedDeals={[makeDeal(1, { pipelineId: PL_ONLY })]}
+              cappedAtMax={false}
+              canEdit={true}
+              stages={singleStages}
+              pipelines={[onlyPipeline]}
+              members={[]}
+              orgSlug="acme"
+              onClearSelection={() => undefined}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'deal-bulk-move-stage-btn')!);
+    });
+    await flush();
+
+    const bulkSelect = findByTestId(container, 'deal-bulk-stage-select')!;
+    expect(bulkSelect.querySelectorAll('optgroup')).toHaveLength(0);
+    await act(async () => {
+      setSelectValue(bulkSelect, STAGE_QUOTE);
+    });
+    await flush();
+    const summaryText = findByTestId(container, 'deal-bulk-confirm-summary')!.textContent ?? '';
+    expect(summaryText).toContain('Báo giá');
+    expect(summaryText).not.toContain('Quy trình bán hàng ·');
   });
 });

@@ -10,6 +10,7 @@
 // the report carries `tainted: true`. Works with AI off for owners and admins (`ads.attribution.report`).
 import { Decimal } from 'decimal.js';
 import { sql } from 'kysely';
+import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
   ADS_ATTRIBUTION_MAX_DAYS,
@@ -333,4 +334,326 @@ export const adsAttributionReport = defineQuery({
   handler: async (ctx, input): Promise<AdsAttributionReport> => loadMetaAttribution(ctx, input),
 });
 
-export const attributionQueries = [adsAttributionReport];
+export interface AdsAttributionSpendResult {
+  hasConnectedAds: boolean;
+  accountSpend: Array<{ provider: string; currency: string; spend: string }>;
+  campaignSpend: Array<{
+    provider: string;
+    externalObjectId: string;
+    objectName: string;
+    currency: string;
+    spend: string;
+  }>;
+  adToCampaign: Array<{ provider: string; externalAdId: string; campaignExternalId: string; campaignName: string }>;
+}
+
+// Read-only cross-module spend aggregate for CRM cross-channel attribution & ROAS (#12390, Wave F4):
+// bounded to <= 366 inclusive days, zero PII, respects org_app_on('ads') and RLS via ctx.query().
+const zAdsAttributionSpendInput = z.strictObject({
+  fromDay: z.iso.date(),
+  toDay: z.iso.date(),
+});
+
+export const adsAttributionSpend = defineQuery({
+  name: 'ads.attribution.spend',
+  input: zAdsAttributionSpendInput,
+  access: ['owner', 'admin', 'member', 'viewer'],
+  handler: async (ctx, input): Promise<AdsAttributionSpendResult> => {
+    if (input.fromDay > input.toDay || (Date.parse(`${input.toDay}T00:00:00Z`) - Date.parse(`${input.fromDay}T00:00:00Z`)) / 86_400_000 >= 366) {
+      throw new DomainError('ADS_RANGE_INVALID', 422, 'Khoảng ngày chi phí quảng cáo không hợp lệ');
+    }
+    const { rows: acctCount } = await sql<{ n: number }>`
+      SELECT pg_catalog.count(*)::int AS n
+      FROM ludy_ads.ad_account
+      WHERE org_id = ${ctx.orgId}::uuid
+    `.execute(ctx.trx);
+    const hasConnectedAds = (acctCount[0]?.n ?? 0) > 0;
+    if (!hasConnectedAds) {
+      return { hasConnectedAds: false, accountSpend: [], campaignSpend: [], adToCampaign: [] };
+    }
+    const [acctSpendRes, campSpendRes, objectRows] = await Promise.all([
+      sql<{ provider: string; currency: string; spend: string }>`
+        SELECT
+          a.provider,
+          d.currency,
+          coalesce(pg_catalog.sum(d.spend), 0)::text AS spend
+        FROM ludy_ads.ad_spend_day d
+        JOIN ludy_ads.ad_account a
+          ON a.org_id = d.org_id
+         AND a.id = d.ad_account_id
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.level = 'account'
+          AND d.day >= ${input.fromDay}::date
+          AND d.day <= ${input.toDay}::date
+        GROUP BY a.provider, d.currency
+      `.execute(ctx.trx),
+      sql<{ provider: string; external_object_id: string; object_name: string; currency: string; spend: string }>`
+        SELECT
+          a.provider,
+          d.external_object_id,
+          (pg_catalog.array_agg(d.object_name ORDER BY d.day DESC))[1] AS object_name,
+          d.currency,
+          coalesce(pg_catalog.sum(d.spend), 0)::text AS spend
+        FROM ludy_ads.ad_spend_day d
+        JOIN ludy_ads.ad_account a
+          ON a.org_id = d.org_id
+         AND a.id = d.ad_account_id
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.level = 'campaign'
+          AND d.day >= ${input.fromDay}::date
+          AND d.day <= ${input.toDay}::date
+        GROUP BY a.provider, d.external_object_id, d.currency
+      `.execute(ctx.trx),
+      ctx.trx
+        .selectFrom('ludy_ads.ad_object as o')
+        .innerJoin('ludy_ads.ad_account as a', (j) =>
+          j.onRef('a.org_id', '=', 'o.org_id').onRef('a.id', '=', 'o.ad_account_id'),
+        )
+        .select(['a.provider', 'o.launch_id', 'o.level', 'o.external_id', 'o.name'])
+        .where('o.org_id', '=', ctx.orgId)
+        .where('o.level', 'in', ['campaign', 'ad'])
+        .execute(),
+    ]);
+    const campByLaunch = new Map<string, { provider: string; externalId: string; name: string }>();
+    for (const row of objectRows) {
+      if (row.level === 'campaign') {
+        campByLaunch.set(row.launch_id, { provider: row.provider, externalId: row.external_id, name: row.name });
+      }
+    }
+    const adToCampaign: Array<{ provider: string; externalAdId: string; campaignExternalId: string; campaignName: string }> = [];
+    for (const row of objectRows) {
+      if (row.level !== 'ad') continue;
+      const camp = campByLaunch.get(row.launch_id);
+      if (!camp) continue;
+      adToCampaign.push({
+        provider: camp.provider,
+        externalAdId: row.external_id,
+        campaignExternalId: camp.externalId,
+        campaignName: camp.name,
+      });
+    }
+    return {
+      hasConnectedAds: true,
+      accountSpend: acctSpendRes.rows.map((r) => ({ provider: r.provider, currency: r.currency, spend: r.spend })),
+      campaignSpend: campSpendRes.rows.map((r) => ({
+        provider: r.provider,
+        externalObjectId: r.external_object_id,
+        objectName: r.object_name,
+        currency: r.currency,
+        spend: r.spend,
+      })),
+      adToCampaign,
+    };
+  },
+});
+
+export interface AdsCampaignWorkspaceDraftItem {
+  id: string;
+  name: string;
+  status: string;
+  provider: string;
+  currency: string;
+  startOn: string | null;
+  endOn: string | null;
+  dailyBudget: string | null;
+  maxSpend: string | null;
+  linkUrl: string | null;
+  launchState: string | null;
+}
+
+export interface AdsCampaignWorkspaceSummaryResult {
+  hasConnectedAds: boolean;
+  drafts: AdsCampaignWorkspaceDraftItem[];
+  pickerDrafts: AdsCampaignWorkspaceDraftItem[];
+  spendByCurrency: Array<{ currency: string; amount: string; count: number }>;
+}
+
+const zAdsCampaignWorkspaceSummaryInput = z.strictObject({
+  ids: z.array(z.uuid()).max(100).default([]),
+  utmCampaign: z.string().trim().max(80).optional(),
+  fromDay: z.iso.date(),
+  toDay: z.iso.date(),
+  includePicker: z.boolean().optional(),
+});
+
+export const adsCampaignWorkspaceSummary = defineQuery({
+  name: 'ads.campaign.workspace_summary',
+  input: zAdsCampaignWorkspaceSummaryInput,
+  access: ['owner', 'admin', 'member', 'viewer'],
+  handler: async (ctx, input): Promise<AdsCampaignWorkspaceSummaryResult> => {
+    if (
+      input.fromDay > input.toDay ||
+      (Date.parse(`${input.toDay}T00:00:00Z`) - Date.parse(`${input.fromDay}T00:00:00Z`)) / 86_400_000 >= 366
+    ) {
+      throw new DomainError('ADS_RANGE_INVALID', 422, 'Khoảng ngày chi phí quảng cáo không hợp lệ');
+    }
+
+    const uniqueIds = [...new Set(input.ids)];
+    const utm = input.utmCampaign ? input.utmCampaign.trim().toLowerCase() : null;
+
+    const { rows: acctCount } = await sql<{ n: number }>`
+      SELECT pg_catalog.count(*)::int AS n
+      FROM ludy_ads.ad_account
+      WHERE org_id = ${ctx.orgId}::uuid
+    `.execute(ctx.trx);
+    const hasConnectedAds = (acctCount[0]?.n ?? 0) > 0;
+
+    const loadDrafts = async (ids?: readonly string[]) => {
+      let q = ctx.trx
+        .selectFrom('ludy_ads.ad_campaign_draft as d')
+        .innerJoin('ludy_ads.ad_account as a', (j) =>
+          j.onRef('a.org_id', '=', 'd.org_id').onRef('a.id', '=', 'd.ad_account_id'),
+        )
+        .select([
+          'd.id',
+          'd.name',
+          'd.status',
+          'a.provider',
+          'a.currency',
+          sql<string | null>`d.start_on::text`.as('start_on'),
+          sql<string | null>`d.end_on::text`.as('end_on'),
+          sql<string | null>`d.daily_budget::text`.as('daily_budget'),
+          sql<string | null>`d.max_spend::text`.as('max_spend'),
+          'd.link_url',
+        ])
+        .where('d.org_id', '=', ctx.orgId);
+
+      if (ids) {
+        if (ids.length === 0) return [];
+        q = q.where('d.id', 'in', [...ids]);
+      } else {
+        q = q.where('d.status', '<>', 'discarded').orderBy('d.updated_at', 'desc').limit(100);
+      }
+
+      const draftRows = await q.execute();
+      if (draftRows.length === 0) return [];
+
+      const draftIds = draftRows.map((r) => r.id);
+      const launchRows = await ctx.trx
+        .selectFrom('ludy_ads.ad_launch')
+        .select(['draft_id', 'state', 'created_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('draft_id', 'in', draftIds)
+        .orderBy('created_at', 'desc')
+        .execute();
+      const latestLaunchByDraft = new Map<string, string>();
+      for (const l of launchRows) {
+        if (!latestLaunchByDraft.has(l.draft_id)) {
+          latestLaunchByDraft.set(l.draft_id, l.state);
+        }
+      }
+
+      return draftRows.map(
+        (r): AdsCampaignWorkspaceDraftItem => ({
+          id: r.id,
+          name: plainLine(r.name, NAME_MAX),
+          status: r.status,
+          provider: r.provider,
+          currency: r.currency ?? 'VND',
+          startOn: r.start_on,
+          endOn: r.end_on,
+          dailyBudget: r.daily_budget,
+          maxSpend: r.max_spend,
+          linkUrl: r.link_url,
+          launchState: latestLaunchByDraft.get(r.id) ?? null,
+        }),
+      );
+    };
+
+    const isViewer = ctx.actor.type === 'user' && ctx.role === 'viewer';
+    const [drafts, pickerDrafts] = isViewer
+      ? [[], []]
+      : await Promise.all([
+          loadDrafts(uniqueIds),
+          input.includePicker ? loadDrafts() : Promise.resolve([]),
+        ]);
+
+    const spendByCurrencyMap = new Map<string, { spend: Decimal; campaigns: Set<string> }>();
+    if (hasConnectedAds && (uniqueIds.length > 0 || utm)) {
+      // Find launched campaign external_ids belonging to linked drafts.
+      const linkedExternalKeys = new Set<string>();
+      if (uniqueIds.length > 0) {
+        const { rows: objRows } = await sql<{ ad_account_id: string; external_id: string }>`
+          SELECT DISTINCT o.ad_account_id, o.external_id
+          FROM ludy_ads.ad_launch l
+          JOIN ludy_ads.ad_object o
+            ON o.org_id = l.org_id
+           AND o.launch_id = l.id
+          WHERE l.org_id = ${ctx.orgId}::uuid
+            AND l.draft_id = ANY(${uniqueIds}::uuid[])
+            AND o.level = 'campaign'
+        `.execute(ctx.trx);
+        for (const r of objRows) {
+          linkedExternalKeys.add(`${r.ad_account_id}:${r.external_id}`);
+        }
+      }
+
+      const { rows: spendRows } = await sql<{
+        ad_account_id: string;
+        external_object_id: string;
+        object_name: string;
+        currency: string;
+        spend: string;
+      }>`
+        SELECT
+          d.ad_account_id,
+          d.external_object_id,
+          (pg_catalog.array_agg(d.object_name ORDER BY d.day DESC))[1] AS object_name,
+          d.currency,
+          coalesce(pg_catalog.sum(d.spend), 0)::text AS spend
+        FROM ludy_ads.ad_spend_day d
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.level = 'campaign'
+          AND d.day >= ${input.fromDay}::date
+          AND d.day <= ${input.toDay}::date
+        GROUP BY d.ad_account_id, d.external_object_id, d.currency
+      `.execute(ctx.trx);
+
+      // Match unlinked platform campaigns strictly by exact name/external ID or an explicit
+      // `utm_campaign=<utm>` tag so generic UTMs (e.g. "sale") never claim unrelated campaigns.
+      const escapedUtm = utm !== null && utm.length > 0 ? utm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : null;
+      const explicitUtmTagRe = escapedUtm
+        ? new RegExp(`(?:^|[^a-z0-9_-])utm_campaign=${escapedUtm}(?![a-z0-9_-])`)
+        : null;
+
+      for (const r of spendRows) {
+        const key = `${r.ad_account_id}:${r.external_object_id}`;
+        const nameLower = r.object_name.trim().toLowerCase();
+        const extLower = r.external_object_id.trim().toLowerCase();
+        const matched =
+          linkedExternalKeys.has(key) ||
+          (utm !== null &&
+            utm.length > 0 &&
+            (extLower === utm ||
+              nameLower === utm ||
+              (explicitUtmTagRe !== null && explicitUtmTagRe.test(nameLower))));
+        if (!matched) continue;
+        const curr = r.currency || 'VND';
+        let entry = spendByCurrencyMap.get(curr);
+        if (!entry) {
+          entry = { spend: new Decimal(0), campaigns: new Set() };
+          spendByCurrencyMap.set(curr, entry);
+        }
+        entry.spend = entry.spend.plus(new Decimal(r.spend));
+        entry.campaigns.add(key);
+      }
+    }
+
+    const spendByCurrency = [...spendByCurrencyMap.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([currency, data]) => ({
+        currency,
+        amount: spendText(data.spend, currency),
+        count: data.campaigns.size,
+      }));
+
+    return {
+      hasConnectedAds,
+      drafts,
+      pickerDrafts,
+      spendByCurrency,
+    };
+  },
+});
+
+export const attributionQueries = [adsAttributionReport, adsAttributionSpend, adsCampaignWorkspaceSummary];

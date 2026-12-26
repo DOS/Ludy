@@ -425,4 +425,71 @@ suite('internal bank transfers and cash 111 <-> 112 (#6764)', () => {
     );
     expect(closeAfterReversal.items.find((i) => i.key === 'bank')?.count).toBe(2);
   });
+
+  it('resolves cash account 1000 for cash deposit lines on 1010 under international regimes (US GAAP)', async () => {
+    const intlOwner = await person('intl-owner');
+    const created = await createOrg(rt, asUser(intlOwner), 'Global Cash Transfer Co', randomUUID(), 'team', {
+      countryCode: 'US',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    });
+    const intlEntity = await admin(
+      async (c) =>
+        (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`, [created.orgId])).rows[0]
+          ?.id as string,
+    );
+    // Before configuring an international standard, importing into Vietnam 1121 is rejected so configure_global_books cannot be stranded,
+    // while read-only finance.bank.lines still succeeds for any legacy 1121 rows.
+    await expect(
+      rt.execute(
+        'finance.bank.import',
+        {
+          bankAccount: '1121',
+          legalEntityId: intlEntity,
+          filename: '1121.csv',
+          rows: [makeRow('2026-10-12', '250', '', 'US-1121-BLOCK', 'Cash deposit at branch')],
+        },
+        { actor: asUser(intlOwner), orgId: created.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_A_BANK_ACCOUNT', status: 422 });
+    const legacyRead = await rt.query<BankLines>(
+      'finance.bank.lines',
+      { bankAccount: '1121', period: '2026-10', legalEntityId: intlEntity },
+      { actor: asUser(intlOwner), orgId: created.orgId },
+    );
+    expect(legacyRead.lines).toEqual([]);
+    await rt.execute(
+      'finance.books.configure_global',
+      { legalEntityId: intlEntity, regime: 'us_gaap', fiscalYearEndMonth: 12 },
+      { actor: asMfa(intlOwner), orgId: created.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'finance.bank.import',
+      {
+        bankAccount: '1010',
+        legalEntityId: intlEntity,
+        filename: '1010.csv',
+        rows: [makeRow('2026-10-12', '250', '', 'US-DEP-250', 'Cash deposit at branch')],
+      },
+      { actor: asUser(intlOwner), orgId: created.orgId, idempotencyKey: randomUUID() },
+    );
+    const lines = await rt.query<BankLines>(
+      'finance.bank.lines',
+      { bankAccount: '1010', period: '2026-10', legalEntityId: intlEntity },
+      { actor: asUser(intlOwner), orgId: created.orgId },
+    );
+    const depositLine = lines.lines.find((l) => l.reference === 'US-DEP-250');
+    expect(depositLine).toBeDefined();
+
+    const matches = await rt.query<BankInternalTransferMatches>(
+      'finance.bank.internal_transfer_matches',
+      { bankLineIds: [depositLine!.id] },
+      { actor: asUser(intlOwner), orgId: created.orgId },
+    );
+    expect(matches.matches[0]?.cashTransfer).toMatchObject({
+      kind: 'cash_deposit',
+      counterAccount: '1000',
+      amount: '250',
+    });
+  });
 });

@@ -4,8 +4,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const order = vi.hoisted(() => [] as string[]);
-vi.mock('../src/lib/api.ts', () => ({ client: {}, orglessClient: {}, orpc: { me: { get: { queryOptions: () => ({}) } } }, queryClient: { fetchQuery: vi.fn() } }));
-vi.mock('../src/lib/auth.ts', () => ({ auth: () => ({ getSession: async () => ({ data: { session: null } }), signOut: async () => void order.push('signOut') }) }));
+vi.mock('../src/lib/api.ts', () => ({ client: {}, orglessClient: {}, orpc: { me: { get: { queryOptions: () => ({}) } } }, queryClient: { fetchQuery: vi.fn(), clear: vi.fn() } }));
+vi.mock('../src/lib/auth.ts', () => ({
+  AUTH_STORAGE_KEY: 'ludy-auth',
+  LEGACY_AUTH_STORAGE_KEY: 'crove-auth',
+  auth: () => ({ getSession: async () => ({ data: { session: null } }), signOut: async () => void order.push('signOut') }),
+  getConfig: () => ({ signIn: 'form', oauthSignIn: null }),
+}));
 vi.mock('../src/lib/invite.ts', () => ({ forgetInvite: () => void order.push('forgetInvite') }));
 vi.mock('../src/lib/push.ts', () => ({ forgetPushDevice: async () => void order.push('forgetPush') }));
 vi.mock('../src/lib/social-share.ts', () => ({ forgetShare: () => void order.push('forgetShare') }));

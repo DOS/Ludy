@@ -24,6 +24,7 @@ import type { AiAvailabilityStatus } from '../../lib/ai-availability.ts';
 import type { OverdueBankProfile } from '../../lib/sign-overdue-followup.ts';
 import { formatOverdueMoney, formatYmdDisplay } from '../../lib/sign-overdue-followup.ts';
 import {
+  RENEWAL_CALENDAR_SOURCE_LIMIT,
   buildRenewalCalendar,
   buildRenewalPlanText,
   buildRenewalSmsReminder,
@@ -34,7 +35,15 @@ import {
   type RenewalCalendarMode,
   type RenewalCalendarRow,
 } from '../../lib/sign-renewal-calendar.ts';
+import {
+  downloadRenewalCalendarIcs,
+  downloadRenewalRegisterCsv,
+  summarizeRenewalExportScope,
+} from '../../lib/sign-renewal-export.ts';
+import { buildExpiryAlertDigest } from '../../features/sign/expiry-alert-digest.ts';
 import { toast } from '../../lib/toast.ts';
+import { ExpiryAlertDigestDrawer } from './expiry-alert-digest-drawer.tsx';
+import { RenewalQuickActions } from './renewal-quick-actions.tsx';
 
 /** Rows shown per period before "show more". */
 export const RENEWAL_CALENDAR_ROWS_PER_GROUP = 6;
@@ -66,6 +75,9 @@ export interface SignRenewalCalendarProps {
   truncated?: boolean | undefined;
   initialMode?: RenewalCalendarMode | undefined;
   vy?: SignRenewalCalendarVy | undefined;
+  canCreateFollowupFor?: ((item: SignObligationRenewalListItem['envelope']) => boolean) | undefined;
+  onRenew?: ((entry: SignObligationRenewalListItem) => void) | undefined;
+  onAddendum?: ((entry: SignObligationRenewalListItem) => void) | undefined;
 }
 
 async function copyTextSafe(text: string, successMessage: string, errorMessage: string): Promise<void> {
@@ -102,18 +114,66 @@ export function SignRenewalCalendar({
   truncated = false,
   initialMode = 'month',
   vy,
+  canCreateFollowupFor,
+  onRenew,
+  onAddendum,
 }: SignRenewalCalendarProps) {
   const t = useTranslations('sign.renewalCalendar');
+  const tDigest = useTranslations('sign.expiryAlertDigest');
   const localeRaw = useLocale();
   const locale: RenewalCalendarLocale = localeRaw === 'en' ? 'en' : 'vi';
   const [mode, setMode] = useState<RenewalCalendarMode>(initialMode);
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [showAllGroups, setShowAllGroups] = useState(false);
+  const [expiryDigestOpen, setExpiryDigestOpen] = useState(false);
 
   const calendar = useMemo(
     () => buildRenewalCalendar({ renewals, deposits, installments, todayYmd, mode }),
     [renewals, deposits, installments, todayYmd, mode],
   );
+
+  const renewalByEnvelopeId = useMemo(() => {
+    const map = new Map<string, SignObligationRenewalListItem>();
+    for (const entry of renewals ?? []) {
+      map.set(entry.envelope.id, entry);
+    }
+    return map;
+  }, [renewals]);
+
+  const exportScope = useMemo(() => summarizeRenewalExportScope(renewals, todayYmd), [renewals, todayYmd]);
+  const expiryDigestCount = useMemo(
+    () => buildExpiryAlertDigest(renewals, { todayYmd }).totalCount,
+    [renewals, todayYmd],
+  );
+  const renewalsAtSourceCap = (renewals?.length ?? 0) >= RENEWAL_CALENDAR_SOURCE_LIMIT;
+
+  const handleExportCsv = () => {
+    const res = downloadRenewalRegisterCsv(renewals, { locale, todayYmd });
+    if (res.ok) {
+      toast(
+        renewalsAtSourceCap
+          ? t('exportCsvTruncatedSuccess', { limit: String(RENEWAL_CALENDAR_SOURCE_LIMIT) })
+          : t('exportCsvSuccess'),
+        'success',
+      );
+    } else {
+      toast(t('exportError'), 'error');
+    }
+  };
+
+  const handleExportIcs = () => {
+    const res = downloadRenewalCalendarIcs(renewals, { locale, todayYmd });
+    if (res.ok) {
+      toast(
+        renewalsAtSourceCap
+          ? t('exportIcsTruncatedSuccess', { limit: String(RENEWAL_CALENDAR_SOURCE_LIMIT) })
+          : t('exportIcsSuccess'),
+        'success',
+      );
+    } else {
+      toast(t('exportError'), 'error');
+    }
+  };
 
   const planText = useMemo(
     () =>
@@ -214,11 +274,46 @@ export function SignRenewalCalendar({
             size="sm"
             variant="outline"
             className="min-h-11 text-xs"
+            data-testid="sign-renewal-calendar-expiry-digest-btn"
+            disabled={isLoading || isError || renewalsError}
+            onClick={() => setExpiryDigestOpen(true)}
+          >
+            {expiryDigestCount > 0
+              ? tDigest('openButtonWithCount', { count: String(expiryDigestCount) })
+              : tDigest('openButton')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 text-xs"
             data-testid="sign-renewal-calendar-copy-plan"
             disabled={isLoading || isError || calendar.groups.length === 0}
             onClick={() => void copyTextSafe(planText, t('copyPlanSuccess'), t('copyError'))}
           >
             {t('copyPlanButton')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 text-xs"
+            data-testid="sign-renewal-calendar-export-csv"
+            disabled={isLoading || isError || exportScope.exportableCount === 0}
+            onClick={handleExportCsv}
+          >
+            {t('exportCsvButton')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 text-xs"
+            data-testid="sign-renewal-calendar-export-ics"
+            disabled={isLoading || isError || exportScope.icsEventCount === 0}
+            onClick={handleExportIcs}
+          >
+            {t('exportIcsButton')}
           </Button>
         </div>
       </CardHeader>
@@ -395,6 +490,24 @@ export function SignRenewalCalendar({
                               )}
                               {row.awaitingCheck ? null : (
                                 <>
+                                  {row.kind === 'renewal' && (onRenew || onAddendum)
+                                    ? (() => {
+                                        const renewalEntry = renewalByEnvelopeId.get(row.envelopeId);
+                                        if (
+                                          !renewalEntry ||
+                                          (canCreateFollowupFor && !canCreateFollowupFor(renewalEntry.envelope))
+                                        ) {
+                                          return null;
+                                        }
+                                        return (
+                                          <RenewalQuickActions
+                                            entry={renewalEntry}
+                                            onRenew={onRenew}
+                                            onAddendum={onAddendum}
+                                          />
+                                        );
+                                      })()
+                                    : null}
                                   <Button
                                     type="button"
                                     size="sm"
@@ -491,6 +604,21 @@ export function SignRenewalCalendar({
             ) : null}
 
             <p className="text-xs text-muted-foreground">{t('copyOnlyHint')}</p>
+            <div className="space-y-0.5 text-xs text-muted-foreground">
+              <p data-testid="sign-renewal-calendar-export-confidential-default">
+                {t('exportConfidentialDefaultNote')}
+              </p>
+              {exportScope.excludedConfidentialCount > 0 ? (
+                <p data-testid="sign-renewal-calendar-export-confidential-excluded">
+                  {t('exportConfidentialExcludedNote', { count: exportScope.excludedConfidentialCount })}
+                </p>
+              ) : null}
+              {renewalsAtSourceCap ? (
+                <p data-testid="sign-renewal-calendar-export-truncated-note">
+                  {t('exportTruncatedNote', { limit: String(RENEWAL_CALENDAR_SOURCE_LIMIT) })}
+                </p>
+              ) : null}
+            </div>
 
             {vy ? (
               <div
@@ -567,6 +695,33 @@ export function SignRenewalCalendar({
           </>
         )}
       </CardContent>
+      {expiryDigestOpen ? (
+        <ExpiryAlertDigestDrawer
+          open={expiryDigestOpen}
+          onOpenChange={setExpiryDigestOpen}
+          renewals={renewals}
+          todayYmd={todayYmd}
+          slug={slug}
+          truncated={renewalsAtSourceCap}
+          canCreateFollowupFor={canCreateFollowupFor}
+          onRenew={
+            onRenew
+              ? (entry) => {
+                  setExpiryDigestOpen(false);
+                  onRenew(entry);
+                }
+              : undefined
+          }
+          onAddendum={
+            onAddendum
+              ? (entry) => {
+                  setExpiryDigestOpen(false);
+                  onAddendum(entry);
+                }
+              : undefined
+          }
+        />
+      ) : null}
     </Card>
   );
 }

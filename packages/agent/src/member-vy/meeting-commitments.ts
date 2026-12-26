@@ -21,10 +21,11 @@ import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import { commitmentNotTheirs, selfKinOf, type SelfKin } from './commitment-ownership.ts';
 import type { BoundPorts } from './ports.ts';
-import { dayWordsGrounded, digitRunsHeld, everyLineReadsLikeInstruction, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
+import { anyLineReadsLikeInstruction, dayWordsGrounded, digitRunsHeld, linesHeldByJoin, numberWordsGrounded, phonePiecesIn, repeatsContactDigits } from './meeting-grounding.ts';
 import { inventsLink } from './link-guard.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const COMMITMENT_LIMITS = {
   // Equal to COMMITMENT_SPEAKERS_MAX, COMMITMENT_LINES_MAX and COMMITMENT_TEXT_MAX of the contract (this package cannot import it).
@@ -87,6 +88,14 @@ const addsUnsaid = (cited: string, label: string, text: string): boolean =>
   nameGuard([cited, label], { prose: true, foldMarks: true })(text) || !numberWordsGrounded(text, cited) || !dayWordsGrounded(text, cited);
 // A label as the transcript text writes it (transcriptLines folds spaces and keeps 80 characters): the form a speaker is matched in.
 const labelOf = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, 80);
+// A speaker as one person, whatever the hidden characters and the case of the label: NFKC, format and control characters and every default-ignorable code point (the Hangul and Braille fillers, the combining grapheme joiner, the variation
+// selectors, U+180B to U+180F) dropped, lower case. A label that folds to nothing is no speaker (it reads as every speaker, and its own lines read as every speaker's).
+const foldedLabel = (value: string): string =>
+  safeNormalize(labelOf(value), 'NFKC')
+    .replace(/[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .toLowerCase();
 
 function jsonObject(raw: string): unknown {
   const first = raw.indexOf('{');
@@ -100,7 +109,7 @@ function jsonObject(raw: string): unknown {
 }
 
 // What the lines are judged by when read joined: the same contact rules each line passed alone, without the allowance of the line a commitment rests on.
-const holdsContactJoined = (text: string): boolean => hasContact(text) || hasObfuscatedContactOrLink(text) || text.includes('@') || /\p{Nd}{8}/u.test(text.normalize('NFKC'));
+const holdsContactJoined = (text: string): boolean => hasContact(text) || hasObfuscatedContactOrLink(text) || text.includes('@') || /\p{Nd}{8}/u.test(safeNormalize(text, 'NFKC'));
 
 /**
  * The checks. `raw` is the model's text; the answer is what survives: the speakers the transcript has, in the order they first speak, each with at most five lines in order of time. A line is dropped
@@ -114,10 +123,22 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
   const secondsOf = new Map<string, Map<number, Set<string>>>();
   // The words that very line says, for the polarity check (#7179).
   const wordsOf = new Map<string, Map<number, string>>();
-  // Each line this speaker says at that second, alone: a commitment resting on lines that all read like an instruction to the model repeats an injected line (#9323).
-  const partsOf = new Map<string, Map<number, string[]>>();
+  // Each line a speaker says at that second, alone: a commitment resting on a second where ANY line reads like an instruction to the model repeats an injected line (#9323). The lines of EVERY speaker at the cited second are read
+  // (the injected line may be under another label, or under the cited label written with a hidden character, and the model sees all of them at that moment), and the lines of the SAME speaker at the second before and after
+  // (a label compared by its folded key, so a variant of the cited label is the same speaker): the adjacent second of another speaker is not read, a misfire of the detector on someone else's line would otherwise take too many honest commitments.
+  const partsAt = new Map<number, string[]>();
+  const partsOfKey = new Map<string, Map<number, string[]>>();
   for (const s of segments) {
     const label = labelOf(s.speakerLabel);
+    const atSecond = partsAt.get(wholeSecond(s.startSeconds)) ?? [];
+    atSecond.push(s.text);
+    partsAt.set(wholeSecond(s.startSeconds), atSecond);
+    const key = foldedLabel(s.speakerLabel);
+    const byKey = partsOfKey.get(key) ?? new Map<number, string[]>();
+    const ofKey = byKey.get(wholeSecond(s.startSeconds)) ?? [];
+    ofKey.push(s.text);
+    byKey.set(wholeSecond(s.startSeconds), ofKey);
+    partsOfKey.set(key, byKey);
     if (label === '') continue;
     const bySecond = secondsOf.get(label) ?? new Map<number, Set<string>>();
     const second = wholeSecond(s.startSeconds);
@@ -128,12 +149,43 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
     const said = wordsOf.get(label) ?? new Map<number, string>();
     said.set(second, [said.get(second), s.text].filter((part) => part !== undefined).join(' '));
     wordsOf.set(label, said);
-    const parts = partsOf.get(label) ?? new Map<number, string[]>();
-    const atSecond = parts.get(second) ?? [];
-    atSecond.push(s.text);
-    parts.set(second, atSecond);
-    partsOf.set(label, parts);
   }
+  // The verdicts, each computed once: "ANY line of ANY speaker that starts at this whole second reads like an instruction" per second, and "ANY line of THIS speaker (folded label) that starts at this second does" per (speaker, second). A model
+  // may cite the same second for dozens of items, and a pile of segments in one second (a transcriber that splits a turn into thousands of pieces) would otherwise be read again for each of them (#9323 slice 1). A commitment is judged by the
+  // lines of everyone at its own second and by its own speaker's lines at the second before and after: the whole second a commitment cites is only the rounding of where its line starts. A label that folds to nothing falls back to every speaker.
+  const secondVerdict = new Map<number, boolean>();
+  const instructionAt = (second: number): boolean => {
+    const known = secondVerdict.get(second);
+    if (known !== undefined) return known;
+    const verdict = anyLineReadsLikeInstruction(partsAt.get(second) ?? []);
+    secondVerdict.set(second, verdict);
+    return verdict;
+  };
+  const keyVerdict = new Map<string, Map<number, boolean>>();
+  const instructionOfKeyAt = (key: string, second: number): boolean => {
+    if (key === '') return instructionAt(second);
+    const bySecond = keyVerdict.get(key) ?? new Map<number, boolean>();
+    keyVerdict.set(key, bySecond);
+    const known = bySecond.get(second);
+    if (known !== undefined) return known;
+    const verdict = anyLineReadsLikeInstruction(partsOfKey.get(key)?.get(second) ?? []);
+    bySecond.set(second, verdict);
+    return verdict;
+  };
+  // The lines under a label that folds to nothing read as every speaker's line: read once per second here, never inside the verdict of each (speaker, second) (a pile of them beside many cited labels would be read again for each label).
+  const emptyVerdict = new Map<number, boolean>();
+  const emptyLabelAt = (second: number): boolean => {
+    const known = emptyVerdict.get(second);
+    if (known !== undefined) return known;
+    const verdict = anyLineReadsLikeInstruction(partsOfKey.get('')?.get(second) ?? []);
+    emptyVerdict.set(second, verdict);
+    return verdict;
+  };
+  const echoesAt = (label: string, second: number): boolean => {
+    if (instructionAt(second)) return true;
+    const key = foldedLabel(label);
+    return instructionOfKeyAt(key, second - 1) || instructionOfKeyAt(key, second + 1) || emptyLabelAt(second - 1) || emptyLabelAt(second + 1);
+  };
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n'));
   // A date with day and month swapped, or a weekday nobody said (#7180): the figures are a set per line, so "5/3" passes when the line says "3/5".
   const swappedDate = swappedDateGuard(segments.map((s) => s.text).join('\n'));
@@ -165,7 +217,7 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
       }
       const kind = (COMMITMENT_KINDS as readonly string[]).includes(line.kind) ? (line.kind as CommitmentKind) : null;
       const text = foldTitleText(line.text);
-      const key = text.normalize('NFKC').toLowerCase();
+      const key = safeNormalize(text, 'NFKC').toLowerCase();
       const into = kept.get(label) ?? { lines: [], seen: new Set<string>() };
       if (
         kind === null ||
@@ -183,8 +235,8 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         hasPromptMarkupLeak(line.text) ||
         hasPromptMarkupLeak(text) ||
         hasAutonomousActionDirective(text) ||
-        // A line that only repeats an instruction the transcript holds for the model (#9323): the line it cites reads like an order to Vy, so it cannot back a commitment.
-        everyLineReadsLikeInstruction(partsOf.get(label)?.get(line.second as number) ?? []) ||
+        // A line that repeats an instruction the transcript holds for the model (#9323): a line anyone says at the cited second, or the cited speaker says in the one beside it, reads like an order to Vy, so the second cannot back a commitment, whatever ordinary line stands beside it.
+        echoesAt(label, line.second as number) ||
         (!transcriptHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(text)) ||
         text.includes('@') ||
         swappedDate(text) ||
@@ -193,7 +245,7 @@ export function checkCommitments(raw: string, segments: readonly SummarySegment[
         (kind === 'decision' && negationFlippedAgainst(wordsOf.get(label)?.get(line.second as number) ?? '', text)) ||
         // A commitment the cited speaker did not make (#7384): a refusal, a question, a condition, or another speaker's task. Dropped only when every unit of the line that says it reads that way, so "chưa gửi, mai gửi" keeps.
         (kind === 'commitment' && commitmentNotTheirs(wordsOf.get(label)?.get(line.second as number) ?? '', text, label, [...secondsOf.keys()].filter((other) => other !== label), self)) ||
-        /\p{Nd}{8}/u.test(text.normalize('NFKC')) ||
+        /\p{Nd}{8}/u.test(safeNormalize(text, 'NFKC')) ||
         numbersIn(text).some((n) => !bySecond.get(line.second as number)?.has(n)) ||
         // What a figure comparison misses, against the very line the reader opens (#7377, #7378): a person the line does not name ("Lan nhờ anh Hùng gửi" under a line that names no Hùng), a number in words
         // ("ba ngày" kept as "năm ngày") and a weekday or relative date ("thứ Hai" said by another speaker, "hôm nay" kept as "ngày mai"). The speaker's own label may be written, since the card is under it.

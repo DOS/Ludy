@@ -35,6 +35,7 @@ const KNOWN_PLATFORMS: ReadonlySet<string> = new Set([
   'discord',
   'meta',
   'google',
+  'web_chat',
   'sandbox',
 ]);
 
@@ -287,6 +288,17 @@ function PlatformGlyph({ provider, instagramGradientId }: { provider: string; in
             strokeWidth="2.6"
             strokeLinecap="round"
             strokeLinejoin="round"
+          />
+        </>
+      );
+
+    case 'web_chat':
+      return (
+        <>
+          <circle cx="20" cy="20" r="20" className="fill-primary" />
+          <path
+            d="M20 10.5c-5.8 0-10.5 3.9-10.5 8.8 0 2.5 1.3 4.8 3.4 6.4l-.8 3.8 4-1.9c1.2.4 2.5.5 3.9.5 5.8 0 10.5-3.9 10.5-8.8s-4.7-8.8-10.5-8.8Z"
+            className="fill-platform-glyph"
           />
         </>
       );

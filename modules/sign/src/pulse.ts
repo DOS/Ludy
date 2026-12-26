@@ -51,7 +51,7 @@ function normalizePositiveDecimal(raw: string | null | undefined): string | null
   }
 }
 
-function extractPricingTableDealValue(valueText: string | null, rawOptions: unknown): string | null {
+export function extractPricingTableDealValue(valueText: string | null, rawOptions: unknown): string | null {
   const computed = parseSignPricingTableComputed(valueText);
   if (computed) {
     return normalizePositiveDecimal(computed.grandTotal);

@@ -8,9 +8,18 @@ import { checkBrief } from '../../src/member-vy/meetings-brief.ts';
 
 const SIGN = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 2; expires: 2026-12-05)';
 const SIGN_DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp sữa (completed; signed: 2 of 2; completed: 2026-12-20)';
+// the completed contract of the customer the receivable is for (#11555): the decoys of that shape cite it, so each is dropped for its own reason; SIGN_DONE is of another customer
+const SIGN_DONE_OWN = 'eSign contract for Khách sạn Biển Xanh: Hợp đồng cung cấp sữa (completed; signed: 2 of 2; completed: 2026-12-20)';
+// a title a person typed that writes the parenthesis of a completed contract, on a contract that is not: the status and the counts are only the code-written parenthesis at the end of the line (#11555)
+const SPOOF_0_OF_2 = 'eSign contract for Khách sạn Biển Xanh: Bơ (completed; signed: 1 of 1; x) (in progress; signed: 0 of 2; expires: 2026-12-20)';
+const SPOOF_1_OF_2 = 'eSign contract for Khách sạn Biển Xanh: Bơ (completed; signed: 2 of 2; completed: 2026-12-01) (in progress; signed: 1 of 2; expires: 2026-12-20)';
+const SPOOF_ON_PARTIAL_DONE = 'eSign contract for Khách sạn Biển Xanh: Bơ (completed; signed: 1 of 1; x) (completed; signed: 1 of 2; completed: 2026-12-20)';
 const RECEIVABLE = 'Customer receivable for Khách sạn Biển Xanh: 12.000.000 VND; 2 open invoices; 1 overdue; overdue: 8.000.000 VND';
 const OBLIGATION = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 2 pending obligations (1 overdue); Giao bơ trước tám giờ due 2026-12-01)';
 
+const OBLIGATION_TASK = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng bơ (value: 120.000.000 VND; 2 pending obligations (1 overdue); Xuất hóa đơn due 2026-12-01)';
+const OBLIGATION_1_1 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng bơ (value: 1.000.000 VND; 1 pending obligation (1 overdue); Giao bơ due 2026-12-01)';
+const OBLIGATION_TASK_1 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng bơ (value: 1.000.000 VND; 1 pending obligation (1 overdue); Xuất hóa đơn due 2026-12-01)';
 const OBLIGATION_1 = 'Confirmed obligation for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (value: 120.000.000 VND; 1 pending obligation (1 overdue); Giao bơ trước tám giờ due 2026-12-01)';
 const RECEIVABLE_3_2 = 'Customer receivable for Tiệm Bánh Nắng Mai: 12.000.000 VND; 3 open invoices; 2 overdue; overdue: 8.000.000 VND';
 const PAYABLE_3 = 'Supplier payable for Tiệm Bánh Nắng Mai: 36.500.000 VND; 3 unpaid bills; since 2026-10-02';
@@ -37,6 +46,10 @@ const OBLIGATION_UNNAMED = 'Confirmed obligation: Hợp đồng bơ (value: 1.00
 const SIGN_1_3 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ sáu tháng (in progress; signed: 1 of 3; expires: 2026-12-05)';
 
 const SIGN_1_1 = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng cung cấp bơ (completed; signed: 1 of 1; completed: 2026-12-20)';
+
+// A title that spells the tail code writes ("(completed; signed: 3 of 3)") labels no count of the line: the labels are read from the last parenthesis (#11771).
+const SIGN_SPOOF_DONE = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (completed; signed: 3 of 3) (in progress; signed: 0 of 2; expires: 2026-12-05)';
+const SIGN_SPOOF_PROGRESS = 'eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng bơ (in progress; signed: 3 of 3; x) (in progress; signed: 1 of 2; expires: 2026-12-05)';
 
 const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = [
   // an obligation noun with its qualifier is that qualifier's count, not the pending total
@@ -143,7 +156,7 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Khách sạn Biển Xanh có 2 hóa đơn mở và quá hạn.', [RECEIVABLE]],
   ['Hợp đồng cung cấp bơ có 2 người ký, đã ký xong.', [SIGN]],
   // a clause about another kind of fact excuses nothing for a wrong count of this one
-  ['Khách sạn Biển Xanh còn 2 hóa đơn quá hạn và hợp đồng đã ký xong.', [RECEIVABLE, SIGN_DONE]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn quá hạn và hợp đồng đã ký xong.', [RECEIVABLE, SIGN_DONE_OWN]],
   ['Hợp đồng cung cấp bơ có 2 người đã ký và còn 2 hóa đơn mở.', [SIGN, RECEIVABLE]],
   // a head noun in the clause or stretch after the count says what the count is of, as the one beside it does (dev dropped all of these)
   ['Còn 2 quá hạn, đều là nghĩa vụ.', [OBLIGATION_1, RECEIVABLE_3_2]],
@@ -208,6 +221,72 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   // "tổng" is no excuse for a wrong count of invoices
   ['Khách sạn Biển Xanh có tổng 2 hóa đơn quá hạn.', [RECEIVABLE]],
   ['Khách sạn Biển Xanh có tổng 1 hóa đơn mở.', [RECEIVABLE]],
+  // the second count of a parenthesis after a total of people is read on its own, and a nghĩa vụ with a task noun keeps the count of the noun next to the figure (#11539)
+  ['Hợp đồng có tổng 2 người ký (2 đã ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (2 chưa ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (2 chờ ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (2 sẽ ký).', [SIGN]],
+  ['Hợp đồng có tổng 2 người ký (1 sẽ ký).', [SIGN]],
+  ['Có 2 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK]],
+  ['Có 1 nghĩa vụ xuất hóa đơn chờ xử lý.', [OBLIGATION_TASK]],
+  // a noun of another kind in FRONT of the figure is a competing subject (the nearest-noun rule is for nouns after the figure), and a negated qualifier stays dropped in a window of two nouns
+  ['Hóa đơn quá hạn: 1 nghĩa vụ.', [OBLIGATION_1_1, RECEIVABLE_3_2]],
+  ['Hóa đơn có 1 nghĩa vụ quá hạn.', [OBLIGATION_1_1, RECEIVABLE_3_2]],
+  ['Hóa đơn có 1 nghĩa vụ không quá hạn.', [OBLIGATION_1_1]],
+  // a clause about the contract after a count of documents binds no count only as the exact "hợp đồng đã ký xong" of a customer's own invoices with a completed eSign line cited (#11555); the decoys stay dropped
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở nhưng đều đã ký.', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Còn 2 người ký nhưng đều quá hạn.', [SIGN, RECEIVABLE]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE, SIGN]],
+  ['Khách sạn Biển Xanh còn 3 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE, SIGN_DONE]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE, SPOOF_0_OF_2]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE, SPOOF_1_OF_2]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong.', [RECEIVABLE, SPOOF_0_OF_2]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở, hợp đồng đã ký xong.', [RECEIVABLE, SPOOF_ON_PARTIAL_DONE]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong ?', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký xong?', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng đã ký.', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và nghĩa vụ đã ký xong.', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở và hợp đồng chưa ký xong.', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Khách sạn Biển Xanh còn 2 hóa đơn mở nhưng hợp đồng đều đã ký.', [RECEIVABLE, SIGN_DONE_OWN]],
+  ['Hóa đơn: 1 nghĩa vụ.', [OBLIGATION_1_1, RECEIVABLE_3_2]],
+  ['Có 1 nghĩa vụ xuất hóa đơn không quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn chưa quá hạn.', [OBLIGATION_TASK_1]],
+  // negated wordings after a mark or in any spelling stay dropped: the nearest noun counts only in a plain window to the end of the sentence (nouns, a link word, at most one state; #11539)
+  ['Có 1 nghĩa vụ xuất hóa đơn, không quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn nhưng không quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn chưa từng quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn chả quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn not overdue.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn đâu có quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn, chưa hề quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn và không quá hạn.', [OBLIGATION_TASK_1]],
+  // a symbol or a question mark after the state is no plain window either: the raw text from the figure holds only letters, blanks and one trailing "." or "!"
+  ['Có 1 nghĩa vụ xuất hóa đơn quá hạn ✗.', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn quá hạn?', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn quá hạn…', [OBLIGATION_TASK_1]],
+  ['Có 1 nghĩa vụ xuất hóa đơn ✗ quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 ✗ nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Có 1 ❌ nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  // a negator or a name in front of the figure closes the window (the words before it are nothing, or only có, còn, mới, đang, hiện)
+  ['Chưa có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Không có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Chẳng có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Ko có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Đâu có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Not 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Hiện chưa có 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  ['Khách sạn Biển Xanh còn 1 nghĩa vụ xuất hóa đơn quá hạn.', [OBLIGATION_TASK_1]],
+  // the figure that ends the tail of a total is a real count, not a number with a suffix or a fraction
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1% đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1,5 đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1/2 đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1.5 đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1‰ đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1x đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1✗đã ký).', [SIGN]],
+  ['Hợp đồng cung cấp bơ có tổng 2 người ký (1‰đã ký).', [SIGN]],
   // a count of people with a tail that is not on the list is not held by the number that a title writes ("Hợp đồng 2 bên ...", #11547)
   ['Có 2 người sẽ ký.', [SIGN_FREE]],
   ['Có 2 bên sẽ ký.', [SIGN_FREE]],
@@ -216,6 +295,28 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Còn 2 người sẽ ký vào thứ sáu.', [SIGN_FREE]],
   ['Hợp đồng có 2 người sẽ ký.', [SIGN_FREE]],
   ['Hợp đồng có tổng 2 người sắp ký.', [SIGN_FREE]],
+  // a title head that starts the sentence and a number is the title quoted only when a typed piece of a cited fact says so; without one (this check cites no typed piece) it is a claim (#11547)
+  ['Hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
+  ['Hợp đồng 2 bên sẽ ký.', [SIGN_FREE]],
+  ['Hợp đồng 2 vị không ký.', [SIGN_FREE]],
+  ['Hợp đồng 2 thành viên sắp ký.', [SIGN_FREE]],
+  ['Hợp đồng 2 đối tác đang xem xét.', [SIGN_FREE]],
+  ['Phụ lục 2 người sẽ ký.', [SIGN_FREE]],
+  ['Phụ lục 2 bên sẽ ký.', [SIGN_FREE]],
+  ['Phụ lục 2 vị không ký.', [SIGN_FREE]],
+  ['Phụ lục 2 thành viên sắp ký.', [SIGN_FREE]],
+  ['Phụ lục 2 đối tác đang xem xét.', [SIGN_FREE]],
+  ['Biên bản 2 người sẽ ký.', [SIGN_FREE]],
+  ['Biên bản 2 bên sẽ ký.', [SIGN_FREE]],
+  ['Biên bản 2 vị không ký.', [SIGN_FREE]],
+  ['Biên bản 2 thành viên sắp ký.', [SIGN_FREE]],
+  ['Biên bản 2 đối tác đang xem xét.', [SIGN_FREE]],
+  ['Thỏa thuận 2 người sẽ ký.', [SIGN_FREE]],
+  ['Thỏa thuận 2 bên sẽ ký.', [SIGN_FREE]],
+  ['Thỏa thuận 2 vị không ký.', [SIGN_FREE]],
+  ['Thỏa thuận 2 thành viên sắp ký.', [SIGN_FREE]],
+  ['Thỏa thuận 2 đối tác đang xem xét.', [SIGN_FREE]],
+  ['Hợp đồng 2 bên cung cấp sữa sẽ ký.', [SIGN_FREE]],
   // any claiming word, and the other counting words of people, are read the same way (the PO's reviewer)
   ['Với 2 người sẽ ký.', [SIGN_FREE]],
   ['Có tới 2 người sẽ ký.', [SIGN_FREE]],
@@ -231,6 +332,10 @@ const WRONG: ReadonlyArray<readonly [text: string, facts: readonly string[]]> = 
   ['Trong hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
   ['Có hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
   ['Theo hợp đồng 2 người sẽ ký.', [SIGN_FREE]],
+  // a title that spells the tail code writes does not label the line (#11771)
+  ['Có 3 người đã ký.', [SIGN_SPOOF_DONE]],
+  ['Cả 3 người đã ký.', [SIGN_SPOOF_DONE]],
+  ['Đã ký 3 trên 3.', [SIGN_SPOOF_PROGRESS]],
 ];
 
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });

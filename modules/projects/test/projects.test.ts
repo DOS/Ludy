@@ -42,6 +42,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_automation_proposal',
       'project_automation_rule',
       'project_automation_run',
+      'project_budget_line',
       'project_calendar_feed',
       'project_cash_advance',
       'project_cash_advance_settlement',
@@ -57,24 +58,42 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_cycle',
       'project_cycle_snapshot',
       'project_cycle_task_history',
+      'project_deliverable_proof',
+      'project_deliverable_proof_pin',
+      'project_deliverable_proof_revision',
+      'project_drawing_revisions',
+      'project_drawings',
+      'project_equipment_assets',
+      'project_equipment_checkouts',
+      'project_equipment_photos',
       'project_expense',
       'project_goal',
       'project_goal_link',
       'project_handover_pack',
+      'project_handovers',
       'project_intake_form',
       'project_issue_template',
       'project_label',
       'project_material_issue',
+      'project_material_receipt',
       'project_material_return',
       'project_member',
       'project_meta_field',
       'project_meta_field_value',
       'project_milestone',
+      'project_punch_item_photos',
+      'project_punch_items',
       'project_saved_view',
+      'project_site_log',
+      'project_site_log_photo',
+      'project_snag',
+      'project_subcontract',
+      'project_subcontract_cert',
       'project_task',
       'project_task_field_value',
       'project_task_label',
       'project_triage_item',
+      'project_warranty',
       'project_work_order',
       'project_work_order_attachment',
       'project_work_order_submission',
@@ -235,6 +254,75 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_work_order_attachment.filename).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_work_order_attachment.uploader_ip_hash).toBe('sensitive');
     expect(projectsManifest.tables.ludy_projects.project_work_order_attachment.storage_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof.description).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof.decision_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof.decided_by_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_revision.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_revision.notes).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_revision.storage_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_pin.body).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_pin.author_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_deliverable_proof_pin.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_site_log.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log.summary).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log.work_completed).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log.blockers).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log.safety_notes).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_site_log_photo.caption).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log_photo.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_site_log_photo.storage_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract.vendor_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract.vendor_contact).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract.scope_summary).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract.contract_amount).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract_cert.work_summary).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract_cert.inspection_notes).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract_cert.net_payable).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_subcontract_cert.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_material_receipt.material_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_material_receipt.supplier_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_material_receipt.supplier_contact).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_material_receipt.notes).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_material_receipt.total_amount).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_material_receipt.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_punch_items.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_punch_items.description).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_punch_items.location).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_punch_items.resolution_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_punch_items.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_punch_item_photos.caption).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_punch_item_photos.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_punch_item_photos.storage_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_handovers.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handovers.scope_summary).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handovers.client_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handovers.client_contact).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handovers.signed_by_client_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handovers.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_assets.name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_assets.serial_number).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_assets.vendor_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_assets.notes).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_assets.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_checkouts.custodian_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_checkouts.checkout_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_checkouts.return_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_checkouts.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_photos.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_photos.caption).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_equipment_photos.storage_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_drawings.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_drawings.description).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_drawings.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_drawing_revisions.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_drawing_revisions.change_summary).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_drawing_revisions.review_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_drawing_revisions.storage_key).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_csat_rating', table: 'portal_csat_rating', legalEntityScoped: false, audit: 'command' },
@@ -259,15 +347,33 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_comms_read', table: 'project_comms_read', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_thread', table: 'project_comms_thread', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_custom_field', table: 'project_custom_field', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_deliverable_proof', table: 'project_deliverable_proof', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_deliverable_proof_pin', table: 'project_deliverable_proof_pin', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_deliverable_proof_revision', table: 'project_deliverable_proof_revision', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_drawing_revisions', table: 'project_drawing_revisions', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_drawings', table: 'project_drawings', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_equipment_assets', table: 'project_equipment_assets', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_equipment_checkouts', table: 'project_equipment_checkouts', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_equipment_photos', table: 'project_equipment_photos', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_expense', table: 'project_expense', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal_link', table: 'project_goal_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_handover_pack', table: 'project_handover_pack', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_handovers', table: 'project_handovers', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_intake_form', table: 'project_intake_form', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_material_receipt', table: 'project_material_receipt', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_meta_field', table: 'project_meta_field', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_meta_field_value', table: 'project_meta_field_value', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_punch_item_photos', table: 'project_punch_item_photos', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_punch_items', table: 'project_punch_items', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_saved_view', table: 'project_saved_view', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_site_log', table: 'project_site_log', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_site_log_photo', table: 'project_site_log_photo', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_snag', table: 'project_snag', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_subcontract', table: 'project_subcontract', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_subcontract_cert', table: 'project_subcontract_cert', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_warranty', table: 'project_warranty', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_work_order', table: 'project_work_order', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_work_order_attachment', table: 'project_work_order_attachment', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_work_order_submission', table: 'project_work_order_submission', legalEntityScoped: false, audit: 'command' },
@@ -282,7 +388,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 233 commands and 155 queries with consistent module prefix', () => {
+  it('exports all 264 commands and 170 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -297,6 +403,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.rule.delete',
       'projects.automation.rule.update',
       'projects.automation.run.retry',
+      'projects.budget_line.batch_assign',
+      'projects.budget_line.bulk_upsert',
+      'projects.budget_line.create',
+      'projects.budget_line.delete',
+      'projects.budget_line.reorder',
+      'projects.budget_line.update',
       'projects.calendar_feed.revoke',
       'projects.calendar_feed.rotate',
       'projects.calendar_feed.upsert',
@@ -354,6 +466,24 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle.update',
       'projects.dependency.add',
       'projects.dependency.remove',
+      'projects.drawing.archive',
+      'projects.drawing.create',
+      'projects.drawing.delete',
+      'projects.drawing.update',
+      'projects.drawing_revision.approve_ifc',
+      'projects.drawing_revision.create',
+      'projects.drawing_revision.delete',
+      'projects.drawing_revision.supersede',
+      'projects.equipment_advisor.apply_proposal',
+      'projects.equipment_asset.create',
+      'projects.equipment_asset.delete',
+      'projects.equipment_asset.update',
+      'projects.equipment_checkout.cancel',
+      'projects.equipment_checkout.create',
+      'projects.equipment_checkout.return',
+      'projects.equipment_checkout.update',
+      'projects.equipment_photo.attach',
+      'projects.equipment_photo.delete',
       'projects.expense.create',
       'projects.expense.create_passthrough_invoice_draft',
       'projects.expense.delete',
@@ -380,6 +510,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.link',
       'projects.goal.unlink',
       'projects.goal.update',
+      'projects.handover.create',
+      'projects.handover.delete',
+      'projects.handover.mark_ready',
+      'projects.handover.sign',
+      'projects.handover.update',
+      'projects.handover.void',
       'projects.handover_pack.approve',
       'projects.handover_pack.generate_draft',
       'projects.handover_pack.link_esign',
@@ -402,6 +538,11 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.material.return',
       'projects.material.sync_finance_costs',
       'projects.material.update_manual',
+      'projects.material_receipt.apply_proposal',
+      'projects.material_receipt.create',
+      'projects.material_receipt.decide',
+      'projects.material_receipt.delete',
+      'projects.material_receipt.update',
       'projects.member.add',
       'projects.member.remove',
       'projects.meta_field.archive',
@@ -451,9 +592,26 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.create',
       'projects.project.create_from_crm_quote',
       'projects.project.create_from_template',
+      'projects.project.import',
       'projects.project.set_owner',
       'projects.project.set_status',
       'projects.project.update',
+      'projects.proof.apply_proposal',
+      'projects.proof.archive',
+      'projects.proof.create',
+      'projects.proof.decide',
+      'projects.proof.pin_create',
+      'projects.proof.pin_link_task',
+      'projects.proof.pin_resolve',
+      'projects.proof.revision_add',
+      'projects.proof.update',
+      'projects.punch_handover.apply_proposal',
+      'projects.punch_item.create',
+      'projects.punch_item.delete',
+      'projects.punch_item.photo_attach',
+      'projects.punch_item.photo_delete',
+      'projects.punch_item.transition',
+      'projects.punch_item.update',
       'projects.recurring.advance',
       'projects.retainer.batch_month_end_rollover',
       'projects.retainer.batch_request_billing_proposals',
@@ -480,10 +638,32 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.saved_view.save',
       'projects.saved_view.set_shared',
       'projects.settings.goals_toggle',
+      'projects.site_log.apply_proposal',
+      'projects.site_log.create',
+      'projects.site_log.delete',
+      'projects.site_log.photo_attach',
+      'projects.site_log.photo_delete',
+      'projects.site_log.photo_update',
+      'projects.site_log.publish',
+      'projects.site_log.update',
+      'projects.snag.create',
+      'projects.snag.delete',
+      'projects.snag.dispatch_work_order',
+      'projects.snag.link_task',
+      'projects.snag.transition',
+      'projects.snag.update',
       'projects.sop_playbook.archive',
       'projects.sop_playbook.create',
       'projects.sop_playbook.run_now',
       'projects.sop_playbook.update',
+      'projects.subcontract.apply_proposal',
+      'projects.subcontract.create',
+      'projects.subcontract.create_cert',
+      'projects.subcontract.decide_cert',
+      'projects.subcontract.delete',
+      'projects.subcontract.delete_cert',
+      'projects.subcontract.update',
+      'projects.subcontract.update_cert',
       'projects.task.add',
       'projects.task.attachment.create',
       'projects.task.attachment.delete',
@@ -529,6 +709,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage.merge',
       'projects.triage.reopen',
       'projects.triage.snooze',
+      'projects.warranty.create',
+      'projects.warranty.delete',
+      'projects.warranty.mark_retention_status',
+      'projects.warranty.request_retention_release',
+      'projects.warranty.spawn_maintenance_task',
+      'projects.warranty.update',
       'projects.weekly_status.send_mail',
       'projects.weekly_status.share_note',
       'projects.work_order.accept',
@@ -555,6 +741,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.board_snapshots',
       'projects.budget.health_inputs',
       'projects.budget.retainer_rollover',
+      'projects.budget_line.advisor_inputs',
+      'projects.budget_line.list',
+      'projects.budget_line.variance_summary',
       'projects.calendar_feed.get',
       'projects.cash_advance.get',
       'projects.cash_advance.list',
@@ -586,7 +775,19 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle.metrics',
       'projects.cycle_summary_source',
       'projects.dependency.list',
+      'projects.drawing.get',
+      'projects.drawing.list',
+      'projects.drawing_advisor.source',
+      'projects.drawing_revision.download_meta',
+      'projects.drawing_revision.list',
       'projects.embeds.resolve',
+      'projects.equipment_advisor.source',
+      'projects.equipment_asset.get',
+      'projects.equipment_asset.list',
+      'projects.equipment_checkout.get',
+      'projects.equipment_checkout.list',
+      'projects.equipment_checkout.summary',
+      'projects.equipment_photo.download_meta',
       'projects.esign_handoff.vy_draft_source',
       'projects.expense.cost_audit_source',
       'projects.expense.list',
@@ -605,11 +806,15 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.checkins',
       'projects.goal.list',
       'projects.handover.email_enroll_options',
+      'projects.handover.get',
+      'projects.handover.list',
       'projects.handover_pack.esign_status',
       'projects.handover_pack.get',
       'projects.handover_pack.list',
       'projects.handover_pack.vy_client_summary_source',
       'projects.handover_pack.vy_retrospective_source',
+      'projects.import.seats',
+      'projects.import_assist.source',
       'projects.intake_form.list',
       'projects.issue.triage_suggest_source',
       'projects.issue_template.list',
@@ -618,6 +823,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.material.finance_catalog',
       'projects.material.get',
       'projects.material.list',
+      'projects.material_receipt.advisor_source',
+      'projects.material_receipt.get',
+      'projects.material_receipt.list',
+      'projects.material_receipt.summary',
       'projects.mcp.roadmap_demand_summary',
       'projects.mcp.roadmap_ideas',
       'projects.mcp.triage_summary',
@@ -662,6 +871,15 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.get',
       'projects.project.list',
       'projects.project.titles',
+      'projects.proof.advisor_source',
+      'projects.proof.get',
+      'projects.proof.list',
+      'projects.proof.revision_download_meta',
+      'projects.punch_handover.advisor_source',
+      'projects.punch_item.get',
+      'projects.punch_item.list',
+      'projects.punch_item.photo_download_meta',
+      'projects.punch_item.summary',
       'projects.retainer.advisor_inputs',
       'projects.retainer.month_end_brief_inputs',
       'projects.retainer.month_end_console',
@@ -677,11 +895,21 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.signal.rollup',
       'projects.saved_view.list',
       'projects.settings.get',
+      'projects.site_log.advisor_source',
+      'projects.site_log.get',
+      'projects.site_log.list',
+      'projects.site_log.photo_download_meta',
+      'projects.snag.get',
+      'projects.snag.list',
       'projects.sop_playbook.advisor_inputs',
       'projects.sop_playbook.bottlenecks',
       'projects.sop_playbook.list',
       'projects.sop_playbook.preview_from_note',
       'projects.sop_playbook.runs',
+      'projects.subcontract.advisor_source',
+      'projects.subcontract.get',
+      'projects.subcontract.list',
+      'projects.subcontract.summary',
       'projects.task.attachment.download_meta',
       'projects.task.attachment.list',
       'projects.task.bulk_triage_source',
@@ -708,6 +936,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.triage.vy_inputs',
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
+      'projects.voice_capture.context',
+      'projects.warranty.advisor_source',
+      'projects.warranty.list',
+      'projects.warranty.summary',
       'projects.weekly_status_source',
       'projects.work_order.attachment.download_meta',
       'projects.work_order.audit_submission_source',
@@ -774,6 +1006,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.column.delete' ||
         command.name === 'projects.project.create_from_crm_quote' ||
         command.name === 'projects.project.create_from_template' ||
+        command.name === 'projects.project.import' ||
         command.name === 'projects.recurring.advance' ||
         command.name === 'projects.retainer.rollover_cycle' ||
         command.name === 'projects.retainer.batch_month_end_rollover' ||
@@ -803,7 +1036,17 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.cash_advance.propose_finance_settlement' ||
         command.name === 'projects.cash_advance.reset_finance_link' ||
         command.name === 'projects.material.issue' ||
-        command.name === 'projects.material.return'
+        command.name === 'projects.material.return' ||
+        command.name === 'projects.snag.link_task' ||
+        command.name === 'projects.proof.pin_link_task' ||
+        command.name === 'projects.proof.apply_proposal' ||
+        command.name === 'projects.site_log.apply_proposal' ||
+        command.name === 'projects.subcontract.apply_proposal' ||
+        command.name === 'projects.material_receipt.apply_proposal' ||
+        command.name === 'projects.punch_handover.apply_proposal' ||
+        command.name === 'projects.equipment_advisor.apply_proposal' ||
+        command.name === 'projects.warranty.request_retention_release' ||
+        command.name === 'projects.warranty.spawn_maintenance_task'
       ) {
         expect(command.writes).toBeUndefined();
       } else {

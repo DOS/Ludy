@@ -765,6 +765,8 @@ const SOURCE_LABEL: Readonly<Record<string, string>> = {
   count: 'Kiểm kê',
   crm_order_line: 'Giao hàng của đơn bán',
   sale_return: 'Hàng khách trả lại',
+  manual_return: 'Hoàn nhập kho',
+  transfer: 'Chuyển kho nội bộ',
 };
 
 export async function buildS2dWorkbook(book: HouseholdS2d, brand = 'Ludy'): Promise<Uint8Array> {

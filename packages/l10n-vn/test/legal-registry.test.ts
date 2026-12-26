@@ -159,4 +159,13 @@ describe('Offline bitemporal VN tax-law registry (#10814)', () => {
     expect(() => resolveLegalCitation('vn/tt/45-2013-btc/art-3', '2026-02-30')).toThrow(RangeError);
     expect(() => listLegalCitations('not-a-date')).toThrow(RangeError);
   });
+
+  it('resolves Decree 441/2026/ND-CP as not_yet_effective before 2026-12-14 and effective from 2026-12-14 (#11958)', () => {
+    expect(isLegalCitationId('vn/nd/441-2026-nd-cp/art-1')).toBe(true);
+    const beforeIssue = resolveLegalCitation('vn/nd/441-2026-nd-cp/art-1', '2026-12-13');
+    expect(beforeIssue?.status).toBe('not_yet_effective');
+    const onEffectiveDate = resolveLegalCitation('vn/nd/441-2026-nd-cp/art-1', '2026-12-14');
+    expect(onEffectiveDate?.status).toBe('effective');
+    expect(onEffectiveDate?.citation.shortCode).toBe('NĐ 441/2026/NĐ-CP');
+  });
 });

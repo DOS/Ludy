@@ -51,11 +51,40 @@ export function agentCurrencyMinorUnits(currency: string): number {
   return 2;
 }
 
+export interface NormalizeAgentDecimalOptions {
+  readonly currency?: string | null | undefined;
+  readonly language?: 'vi' | 'en' | undefined;
+}
+
 /**
- * Normalizes a numeric token (plain, grouped integer, EN grouped decimal "1,250.50",
- * or VI grouped decimal "1.250,50") into canonical unsigned decimal string ("1250.5" or "1250").
+ * Normalizes a canonical unsigned/signed decimal string from verified facts
+ * (e.g. "1.234", "-12.345", "1250.50", "0.000") without ever stripping "."
+ * as a thousands separator.
  */
-export function normalizeAgentDecimalToken(raw: string): string {
+export function normalizeCanonicalAgentDecimal(raw: string): string {
+  const trimmed = raw.trim().replace(/^[+-]/, '');
+  if (!trimmed) return '0';
+  if (trimmed.includes('.')) {
+    const [intPart = '0', fracPart = ''] = trimmed.split('.');
+    const cleanInt = intPart.replace(/^0+(?=\d)/, '') || '0';
+    const cleanFrac = fracPart.replace(/0+$/, '');
+    return cleanFrac.length > 0 ? `${cleanInt}.${cleanFrac}` : cleanInt;
+  }
+  return trimmed.replace(/^0+(?=\d)/, '') || '0';
+}
+
+/**
+ * Normalizes a locale-formatted numeric token (plain, grouped integer, EN grouped decimal "1,250.50",
+ * or VI grouped decimal "1.250,50") into a canonical unsigned decimal string ("1250.5" or "1250").
+ *
+ * When a 3+ minor-unit currency (e.g. KWD, BHD, OMR, JOD, TND) is active, a single separator
+ * followed by 3 digits matching the active locale's decimal separator ("1.234" in EN/canonical,
+ * "1,234" in VI) is preserved as a decimal rather than inflated 1000x as a grouped integer.
+ */
+export function normalizeAgentDecimalToken(
+  raw: string,
+  options?: NormalizeAgentDecimalOptions,
+): string {
   const trimmed = raw.trim().replace(/^[+-]/, '');
   if (/^\d{1,3}(?:,\d{3})+\.\d+$/.test(trimmed)) {
     const [intPart = '0', fracPart = ''] = trimmed.replace(/,/g, '').split('.');
@@ -69,8 +98,17 @@ export function normalizeAgentDecimalToken(raw: string): string {
     const cleanFrac = fracPart.replace(/0+$/, '');
     return cleanFrac.length > 0 ? `${cleanInt}.${cleanFrac}` : cleanInt;
   }
-  if (/^[1-9]\d{0,2}(?:[.,]\d{3})+$/.test(trimmed)) {
+  if (/^[1-9]\d{0,2}(?:\.\d{3}){2,}$/.test(trimmed) || /^[1-9]\d{0,2}(?:,\d{3}){2,}$/.test(trimmed)) {
     return trimmed.replace(/[.,]/g, '').replace(/^0+(?=\d)/, '') || '0';
+  }
+  const singleThreeDigitMatch = /^[1-9]\d{0,2}([.,])\d{3}$/.exec(trimmed);
+  if (singleThreeDigitMatch) {
+    const sep = singleThreeDigitMatch[1];
+    const minor = options?.currency ? agentCurrencyMinorUnits(options.currency) : 0;
+    const decimalSep = options?.language === 'vi' ? ',' : '.';
+    if (minor < 3 || sep !== decimalSep) {
+      return trimmed.replace(/[.,]/g, '').replace(/^0+(?=\d)/, '') || '0';
+    }
   }
   const dot = trimmed.replace(',', '.');
   if (dot.includes('.')) {

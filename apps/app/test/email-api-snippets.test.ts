@@ -4,6 +4,9 @@
 import { createHmac } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildEmailApiBatchCurlSnippet,
+  buildEmailApiBatchPythonSnippet,
+  buildEmailApiBatchTypeScriptSnippet,
   buildEmailApiContactsCurlSnippet,
   buildEmailApiContactsPythonSnippet,
   buildEmailApiContactsTypeScriptSnippet,
@@ -16,6 +19,9 @@ import {
   buildEmailApiMessageStatusTypeScriptSnippet,
   buildEmailApiOpenApiUrl,
   buildEmailApiPythonSnippet,
+  buildEmailApiSuppressionsCurlSnippet,
+  buildEmailApiSuppressionsPythonSnippet,
+  buildEmailApiSuppressionsTypeScriptSnippet,
   buildEmailApiTypeScriptSnippet,
   buildPlaygroundSendPayload,
   buildWebhookHmacPythonSnippet,
@@ -170,6 +176,56 @@ describe('expanded Email API v1.2 snippet builders (#10874)', () => {
     expect(pythonHmac).toContain('len(candidate) != 64');
     expect(pythonHmac).toContain('LUDY_EMAIL_WEBHOOK_SECRET');
     expect(pythonHmac).not.toContain('whsec_');
+  });
+
+  it('generates v1.3 sendAt/tags payload, send-batch, cancel, and suppressions snippets with zero hardcoded domains or secrets (#11819)', () => {
+    const v13Payload = buildPlaygroundSendPayload({
+      mode: 'template',
+      to: 'buyer@example.com',
+      templateSlug: 'order_receipt',
+      variables: { order_id: 'ORD-99' },
+      sendAt: '2026-12-25T09:00:00.000Z',
+      tags: [
+        { name: 'service', value: 'billing' },
+        { name: 'env', value: 'prod' },
+      ],
+    });
+    expect(v13Payload['sendAt']).toBe('2026-12-25T09:00:00.000Z');
+    expect(v13Payload['tags']).toEqual([
+      { name: 'service', value: 'billing' },
+      { name: 'env', value: 'prod' },
+    ]);
+
+    const v13Snippets = [
+      buildEmailApiBatchCurlSnippet({ origin, payload: v13Payload }),
+      buildEmailApiBatchTypeScriptSnippet({ origin, payload: v13Payload }),
+      buildEmailApiBatchPythonSnippet({ origin, payload: v13Payload }),
+      buildEmailApiMessageStatusCurlSnippet(origin),
+      buildEmailApiMessageStatusTypeScriptSnippet(origin),
+      buildEmailApiMessageStatusPythonSnippet(origin),
+      buildEmailApiSuppressionsCurlSnippet(origin),
+      buildEmailApiSuppressionsTypeScriptSnippet(origin),
+      buildEmailApiSuppressionsPythonSnippet(origin),
+    ];
+
+    for (const code of v13Snippets) {
+      expect(code).toContain(origin);
+      expect(code).not.toMatch(/ludy\.(vn|so)/i);
+      expect(code).not.toContain('ludy_ak_');
+      expect(code).not.toContain('whsec_');
+    }
+
+    for (const batchCode of v13Snippets.slice(0, 3)) {
+      expect(batchCode).toContain('/api/v1/email/send-batch');
+      expect(batchCode).toContain('2026-12-25T09:00:00.000Z');
+      expect(batchCode).toContain('billing');
+    }
+    for (const statusCode of v13Snippets.slice(3, 6)) {
+      expect(statusCode).toContain('/cancel');
+    }
+    for (const suppressionsCode of v13Snippets.slice(6, 9)) {
+      expect(suppressionsCode).toContain('/api/v1/email/suppressions');
+    }
   });
 
   it('resolves active dual-domain runtime API origin for app.ludy.so -> api.ludy.so, app.ludy.vn -> api.ludy.vn, and self-hosted origins (#11196)', async () => {

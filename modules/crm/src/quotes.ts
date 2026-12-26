@@ -10,7 +10,15 @@
 // value, a price or a line text.
 import { createHash, randomBytes } from 'node:crypto';
 import { sql, type Nullable, type SelectQueryBuilder } from 'kysely';
+import { restoreGiftCardForTarget } from './gift-cards.ts';
 import { z } from 'zod';
+import {
+  cloneQuoteMilestonesToQuoteInTrx,
+  computeMilestoneSummary,
+  ensureQuoteMilestonePaymentCodesInTrx,
+  loadQuoteMilestones,
+  syncDraftQuoteMilestonesInTrx,
+} from './payment-milestones.ts';
 import {
   CURRENCY_MINOR_UNITS,
   QUOTE_DEFAULT_VAT,
@@ -27,11 +35,15 @@ import {
   QUOTE_VALID_DAYS_DEFAULT,
   vietnamToday,
   zDealQuotesQuery,
+  zQuoteApplyPromo,
+  zQuoteDiscountDecide,
+  zQuoteDiscountRequest,
   zQuoteDefaultsQuery,
   zQuoteLinkRevoke,
   zQuoteLogoSet,
   zQuoteListQuery,
   zQuoteRef,
+  zQuoteRemovePromo,
   zQuoteSave,
   zQuoteSend,
   zQuoteSettingSet,
@@ -39,6 +51,7 @@ import {
   type Quote,
   type QuoteDefaults,
   type QuoteDeleted,
+  type QuoteDiscountApproval,
   type QuoteHint,
   type QuoteLinkCreated,
   type QuoteLinkLive,
@@ -57,6 +70,10 @@ import { createMailMessage } from '@ludy/kernel';
 import { computeLineTotals, money, normalizeVatRate, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { QUOTE_MAIL_SOURCE, QUOTE_MAIL_TEMPLATE, zQuoteMail } from './quote-mail.ts';
+import { maskGiftCardCode } from './gift-cards.ts';
+import { assertQuotePromoStillValid, claimPromoRedemption, recomputeQuotePromoAfterSave, releasePromoRedemption } from './promo-codes.ts';
+import { discountBlocks, quoteDiscountApproval } from './quote-discount.ts';
+import { allocateQuotePaymentCode } from './quote-payments.ts';
 import { sentQuotePdfSha256, type QuoteParty } from './pdf/quote-document.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -80,6 +97,8 @@ async function lockDraft(ctx: Pick<CommandContext, 'trx' | 'orgId'>, quoteId: st
 }
 const notFound = () => new DomainError('QUOTE_NOT_FOUND', 404, 'Không tìm thấy báo giá này');
 const stale = () => new DomainError('STALE_VERSION', 409, 'Báo giá này vừa được người khác sửa; hãy mở lại để xem bản mới');
+const discountNeedsApproval = (approval: QuoteDiscountApproval | null) =>
+  new DomainError('QUOTE_DISCOUNT_APPROVAL_REQUIRED', 403, `Giảm giá ${approval?.percent ?? ''}% vượt ngưỡng ${approval?.thresholdPercent ?? ''}%; cần chủ sở hữu hoặc quản trị viên duyệt trước khi gửi`);
 const notDraft = () => new DomainError('QUOTE_NOT_DRAFT', 409, 'Báo giá đã gửi không sửa được; hãy tạo bản sửa đổi');
 
 // Most digits before the point of a line amount or a total (the column holds more; this keeps every sum inside it).
@@ -104,11 +123,11 @@ async function readOrgLocale(ctx: Pick<Reader, 'trx' | 'orgId'>): Promise<{ base
 async function loadSetting(ctx: Reader, orgLocale?: { localizationPack: LocalizationPack }): Promise<QuoteSetting> {
   const row = await ctx.trx
     .selectFrom('ludy_crm.quote_setting')
-    .select(['valid_days', 'default_vat', 'default_terms', 'phone', 'email', 'bank_note', 'logo_file_id'])
+    .select(['valid_days', 'default_vat', 'default_terms', 'phone', 'email', 'bank_note', 'logo_file_id', 'discount_approval_threshold_pct'])
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
   if (row) {
-    return { validDays: row.valid_days, defaultVat: row.default_vat, defaultTerms: row.default_terms, phone: row.phone, email: row.email, bankNote: row.bank_note, logoFileId: row.logo_file_id };
+    return { validDays: row.valid_days, defaultVat: row.default_vat, defaultTerms: row.default_terms, phone: row.phone, email: row.email, bankNote: row.bank_note, logoFileId: row.logo_file_id, discountApprovalThresholdPct: row.discount_approval_threshold_pct === null ? null : trimDecimal(row.discount_approval_threshold_pct) };
   }
   const locale = orgLocale ?? (await readOrgLocale(ctx));
   return {
@@ -119,6 +138,7 @@ async function loadSetting(ctx: Reader, orgLocale?: { localizationPack: Localiza
     email: null,
     bankNote: null,
     logoFileId: null,
+    discountApprovalThresholdPct: null,
   };
 }
 
@@ -148,13 +168,13 @@ export const quoteSettingSet = defineCommand({
     const email = text(input.email);
     const bankNote = text(input.bankNote);
     if (email !== null && !PLAIN_ADDRESS.test(email)) throw new DomainError('QUOTE_EMAIL_INVALID', 422, 'Địa chỉ email không hợp lệ');
-    const values = { valid_days: input.validDays, default_vat: vat, default_terms: terms, phone, email, bank_note: bankNote, set_by: userId, updated_at: ctx.now };
+    const values = { valid_days: input.validDays, default_vat: vat, default_terms: terms, phone, email, bank_note: bankNote, set_by: userId, updated_at: ctx.now, ...(input.discountApprovalThresholdPct === undefined ? {} : { discount_approval_threshold_pct: input.discountApprovalThresholdPct }) };
     await ctx.trx
       .insertInto('ludy_crm.quote_setting')
       .values({ org_id: ctx.orgId, created_at: ctx.now, ...values })
       .onConflict((oc) => oc.column('org_id').doUpdateSet(values))
       .execute();
-    ctx.audit({ validDays: input.validDays });
+    ctx.audit({ validDays: input.validDays, ...(input.discountApprovalThresholdPct === undefined ? {} : { discountApprovalThresholdPct: input.discountApprovalThresholdPct }) });
     return loadSetting(ctx);
   },
 });
@@ -295,6 +315,12 @@ export interface SummaryRow {
   subtotal: string;
   vat_amount: string;
   total: string;
+  promo_code_id: string | null;
+  promo_code: string | null;
+  promo_discount_amount: string;
+  gift_card_id: string | null;
+  gift_card_code: string | null;
+  gift_card_applied_amount: string;
   version: number;
   created_by: string;
   created_at: Date | string;
@@ -318,6 +344,18 @@ export interface SummaryRow {
   accepted_note: string | null;
   accepted_at: Date | string | null;
   accepted_line_nos: number[] | null;
+  customer_response_action: string | null;
+  customer_response_reason_code: string | null;
+  customer_response_note: string | null;
+  customer_response_at: Date | string | null;
+  payment_code: string | null;
+  payment_status: string;
+  payment_proposed_at: Date | string | null;
+  payment_proposed_source: string | null;
+  payment_proposed_amount: string | null;
+  payment_paid_at: Date | string | null;
+  payment_paid_source: string | null;
+  payment_paid_amount: string | null;
 }
 
 export type QuoteBaseDb = Database & {
@@ -348,6 +386,12 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
       'q.subtotal',
       'q.vat_amount',
       'q.total',
+      'q.promo_code_id',
+      'q.promo_code',
+      'q.promo_discount_amount',
+      'q.gift_card_id',
+      'q.gift_card_code',
+      'q.gift_card_applied_amount',
       'q.version',
       'q.created_by',
       'q.created_at',
@@ -363,6 +407,18 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
       'q.accepted_note',
       'q.accepted_at',
       'q.accepted_line_nos',
+      'q.customer_response_action',
+      'q.customer_response_reason_code',
+      'q.customer_response_note',
+      'q.customer_response_at',
+      'q.payment_code',
+      'q.payment_status',
+      'q.payment_proposed_at',
+      'q.payment_proposed_source',
+      'q.payment_proposed_amount',
+      'q.payment_paid_at',
+      'q.payment_paid_source',
+      'q.payment_paid_amount',
       'q.buyer_name',
       'q.buyer_tax_code',
       'q.buyer_address',
@@ -377,7 +433,7 @@ function base(ctx: Reader): SelectQueryBuilder<QuoteBaseDb, 'q' | 'd' | 'p' | 'r
 }
 
 // Expired is derived, never stored: a sent quote whose validity date is before today in Vietnam's calendar.
-function summary(r: SummaryRow, now: Date): QuoteSummary {
+function summary(r: SummaryRow, now: Date, maskGiftCard = false): QuoteSummary {
   const validUntil = day(r.valid_until);
   return {
     id: r.id,
@@ -395,6 +451,12 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
     subtotal: money(r.subtotal).toFixed(),
     vatAmount: money(r.vat_amount).toFixed(),
     total: money(r.total).toFixed(),
+    promoCodeId: r.promo_code_id ?? null,
+    promoCode: r.promo_code ?? null,
+    promoDiscountAmount: money(r.promo_discount_amount ?? '0').toFixed(),
+    giftCardId: r.gift_card_id ?? null,
+    giftCardCode: r.gift_card_code ? (maskGiftCard ? maskGiftCardCode(r.gift_card_code) : r.gift_card_code) : null,
+    giftCardAppliedAmount: money(r.gift_card_applied_amount ?? '0').toFixed(),
     lineCount: r.line_count,
     sentAt: r.sent_at === null ? null : iso(r.sent_at),
     sentVia: r.sent_via as QuoteSummary['sentVia'],
@@ -411,13 +473,25 @@ function summary(r: SummaryRow, now: Date): QuoteSummary {
     acceptedNote: r.accepted_note ?? null,
     acceptedAt: r.accepted_at === null || r.accepted_at === undefined ? null : iso(r.accepted_at),
     acceptedLineNos: r.accepted_line_nos ?? null,
+    customerResponseAction: (r.customer_response_action ?? null) as QuoteSummary['customerResponseAction'],
+    customerResponseReasonCode: (r.customer_response_reason_code ?? null) as QuoteSummary['customerResponseReasonCode'],
+    customerResponseNote: r.customer_response_note ?? null,
+    customerResponseAt: r.customer_response_at === null || r.customer_response_at === undefined ? null : iso(r.customer_response_at),
+    paymentCode: r.payment_code ?? null,
+    paymentStatus: (r.payment_status ?? 'unpaid') as QuoteSummary['paymentStatus'],
+    paymentProposedAt: r.payment_proposed_at === null || r.payment_proposed_at === undefined ? null : iso(r.payment_proposed_at),
+    paymentProposedSource: (r.payment_proposed_source ?? null) as QuoteSummary['paymentProposedSource'],
+    paymentProposedAmount: r.payment_proposed_amount === null || r.payment_proposed_amount === undefined ? null : money(r.payment_proposed_amount).toFixed(),
+    paymentPaidAt: r.payment_paid_at === null || r.payment_paid_at === undefined ? null : iso(r.payment_paid_at),
+    paymentPaidSource: (r.payment_paid_source ?? null) as QuoteSummary['paymentPaidSource'],
+    paymentPaidAmount: r.payment_paid_amount === null || r.payment_paid_amount === undefined ? null : money(r.payment_paid_amount).toFixed(),
   };
 }
 
 async function loadLines(ctx: Reader, quoteId: string, acceptedLineNos?: readonly number[] | null): Promise<QuoteLine[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.quote_line')
-    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
+    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'quote_preset_id', 'optional', 'selected', 'warranty_months'])
     .where('org_id', '=', ctx.orgId)
     .where('quote_id', '=', quoteId)
     .orderBy('line_no')
@@ -435,8 +509,10 @@ async function loadLines(ctx: Reader, quoteId: string, acceptedLineNos?: readonl
     amount: money(l.amount).toFixed(),
     vatAmount: money(l.vat_amount).toFixed(),
     stockItemId: l.stock_item_id,
+    quotePresetId: l.quote_preset_id,
     optional: l.optional,
     selected: locked ? l.kind === 'text' || locked.has(l.line_no) : l.selected,
+    warrantyMonths: l.warranty_months,
   }));
 }
 
@@ -462,19 +538,34 @@ async function loadLinks(ctx: Reader, quoteId: string, now: Date): Promise<Quote
   }));
 }
 
-export async function loadQuote(ctx: Reader, quoteId: string, now: Date = new Date()): Promise<Quote> {
+export async function loadQuote(ctx: Reader, quoteId: string, now: Date = new Date(), maskGiftCard = false): Promise<Quote> {
   const row = await base(ctx).where('q.id', '=', quoteId).executeTakeFirst();
   if (!row) throw notFound();
   const buyer = row.buyer_name === null ? null : { name: row.buyer_name, taxCode: row.buyer_tax_code, address: row.buyer_address, email: row.buyer_email };
   const acceptedLineNos = row.status === 'accepted' ? row.accepted_line_nos : null;
-  return { ...summary(row, now), notes: row.remarks, terms: row.terms, buyer, lines: await loadLines(ctx, quoteId, acceptedLineNos), links: await loadLinks(ctx, quoteId, now) };
+  const [lines, links, milestones, discountApproval] = await Promise.all([
+    loadLines(ctx, quoteId, acceptedLineNos),
+    loadLinks(ctx, quoteId, now),
+    loadQuoteMilestones(ctx, quoteId),
+    row.status === 'draft' ? quoteDiscountApproval(ctx, quoteId) : Promise.resolve(null),
+  ]);
+  const milestoneSummary = computeMilestoneSummary(
+    milestones.map((m) => ({
+      position: m.position,
+      amount: m.amount,
+      dueDate: m.dueDate,
+      status: 'pending' as const,
+    })),
+    vietnamToday(now),
+  );
+  return { ...summary(row, now, maskGiftCard), notes: row.remarks, terms: row.terms, buyer, lines, links, milestones, milestoneSummary, discountApproval };
 }
 
 export const quoteGet = defineQuery({
   name: 'crm.quote.get',
   input: zQuoteRef,
   access: ALL,
-  handler: async (ctx, input): Promise<Quote> => loadQuote(ctx, input.quoteId),
+  handler: async (ctx, input): Promise<Quote> => loadQuote(ctx, input.quoteId, new Date(), ctx.role === 'viewer'),
 });
 
 // Locks the quote row FOR SHARE inside a writable caller transaction (e.g. sign.envelope.create) so
@@ -497,6 +588,15 @@ export const quoteSignCheck = defineQuery({
   },
 });
 
+// Whether a draft's discount is above the org's threshold, and where its approval stands (#11936): the approval card of a coworker's send reads it, and
+// eSign before an envelope of the quote is made or sent.
+export const quoteDiscountCheck = defineQuery({
+  name: 'crm.quote.discount_check',
+  input: zQuoteRef,
+  access: ALL,
+  handler: async (ctx, input): Promise<QuoteDiscountApproval | null> => quoteDiscountApproval(ctx, input.quoteId),
+});
+
 export const quoteList = defineQuery({
   name: 'crm.quote.list',
   input: zQuoteListQuery,
@@ -510,7 +610,8 @@ export const quoteList = defineQuery({
     if (input.cursor) q = q.where(sql<boolean>`(q.created_at, q.id) < (${new Date(input.cursor.createdAt)}::timestamptz, ${input.cursor.id}::uuid)`);
     const rows = await q.orderBy('q.created_at', 'desc').orderBy('q.id', 'desc').limit(limit + 1).execute();
     const now = new Date();
-    const items = rows.slice(0, limit).map((r) => summary(r, now));
+    const maskGiftCard = ctx.role === 'viewer';
+    const items = rows.slice(0, limit).map((r) => summary(r, now, maskGiftCard));
     const last = items.at(-1);
     return { items, next: rows.length > limit && last ? { createdAt: last.createdAt, id: last.id } : null };
   },
@@ -524,7 +625,8 @@ export const dealQuotes = defineQuery({
   handler: async (ctx, input): Promise<QuoteSummary[]> => {
     const rows = await base(ctx).where('q.deal_id', '=', input.dealId).orderBy('q.created_at', 'desc').orderBy('q.id', 'desc').limit(100).execute();
     const now = new Date();
-    return rows.map((r) => summary(r, now));
+    const maskGiftCard = ctx.role === 'viewer';
+    return rows.map((r) => summary(r, now, maskGiftCard));
   },
 });
 
@@ -544,8 +646,10 @@ interface LineRow {
   amount: string;
   vat_amount: string;
   stock_item_id: string | null;
+  quote_preset_id: string | null;
   optional: boolean;
   selected: boolean;
+  warranty_months: number | null;
 }
 
 const tooLarge = () => new DomainError('QUOTE_TOTAL_TOO_LARGE', 422, 'Số tiền của báo giá quá lớn');
@@ -557,7 +661,7 @@ function computeRows(lines: readonly QuoteLineInput[], currency: string = 'VND')
   const rows: LineRow[] = lines.map((line, i): LineRow => {
     const lineNo = i + 1;
     if (line.kind === 'text') {
-      return { line_no: lineNo, kind: 'text', description: line.description, unit: null, quantity: null, unit_price: null, discount_percent: '0', vat_rate: null, amount: '0', vat_amount: '0', stock_item_id: null, optional: false, selected: true };
+      return { line_no: lineNo, kind: 'text', description: line.description, unit: null, quantity: null, unit_price: null, discount_percent: '0', vat_rate: null, amount: '0', vat_amount: '0', stock_item_id: null, quote_preset_id: null, optional: false, selected: true, warranty_months: null };
     }
     if (money(line.quantity).lessThanOrEqualTo(0) || money(line.unitPrice).lessThanOrEqualTo(0)) {
       throw new DomainError('QUOTE_LINE_INVALID', 422, `Dòng ${lineNo}: số lượng và đơn giá phải lớn hơn 0`);
@@ -585,8 +689,10 @@ function computeRows(lines: readonly QuoteLineInput[], currency: string = 'VND')
       amount: totals.amount,
       vat_amount: totals.vatAmount,
       stock_item_id: line.stockItemId ?? null,
+      quote_preset_id: line.quotePresetId ?? null,
       optional,
       selected,
+      warranty_months: line.warrantyMonths ?? null,
     };
   });
   const totals = sumLineTotals(rows.filter((r) => r.kind === 'item' && r.selected).map((r) => ({ amount: r.amount, vatAmount: r.vat_amount })));
@@ -597,6 +703,18 @@ function computeRows(lines: readonly QuoteLineInput[], currency: string = 'VND')
 
 async function insertLines(ctx: CommandContext, quoteId: string, rows: readonly LineRow[]): Promise<void> {
   if (rows.length === 0) return;
+  const presetIds = [...new Set(rows.map((r) => r.quote_preset_id).filter((id): id is string => id !== null))];
+  if (presetIds.length > 0) {
+    const found = await ctx.trx
+      .selectFrom('ludy_crm.quote_preset')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', presetIds)
+      .execute();
+    if (found.length !== presetIds.length) {
+      throw new DomainError('QUOTE_PRESET_NOT_FOUND', 422, 'Không tìm thấy mục hàng mẫu đã chọn trong danh mục của tổ chức');
+    }
+  }
   await ctx.trx
     .insertInto('ludy_crm.quote_line')
     .values(rows.map((r) => ({ org_id: ctx.orgId, quote_id: quoteId, ...r })))
@@ -656,18 +774,68 @@ export const quoteSave = defineCommand({
     }
     const before = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'currency', 'remarks', 'terms'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'version', 'valid_until', 'currency', 'remarks', 'terms', 'revises_id', 'promo_code_id', 'promo_code', 'gift_card_id', 'gift_card_applied_amount'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirst();
     if (!before) throw notFound();
     if (input.dealId !== undefined && input.dealId !== before.deal_id) throw new DomainError('QUOTE_DEAL_MISMATCH', 422, 'Báo giá này thuộc về một cơ hội khác');
     if (before.status !== 'draft') throw notDraft();
+    if (ctx.actor.type === 'user' && ctx.actor.mcp && (before.promo_code_id || before.gift_card_id)) {
+      throw new DomainError('FORBIDDEN', 403, 'Không thể sửa báo giá đang áp dụng mã ưu đãi hoặc thẻ quà tặng qua MCP');
+    }
     const locked = await lockDraft(ctx, before.id);
     if (!locked) throw notFound();
     if (locked.version !== input.version) throw stale();
-    const currency = input.currency ?? before.currency;
+    // Re-read post-lock quote state so concurrent promo or gift card application cannot race with quoteSave.
+    const current = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['deal_id', 'party_id', 'valid_until', 'currency', 'remarks', 'terms', 'revises_id', 'promo_code_id', 'gift_card_id', 'gift_card_applied_amount'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', before.id)
+      .executeTakeFirstOrThrow();
+    if (ctx.actor.type === 'user' && ctx.actor.mcp && (current.promo_code_id || current.gift_card_id)) {
+      throw new DomainError('FORBIDDEN', 403, 'Không thể sửa báo giá đang áp dụng mã ưu đãi hoặc thẻ quà tặng qua MCP');
+    }
+    const currency = input.currency ?? current.currency;
+    if (current.gift_card_id && currency !== current.currency) {
+      throw new DomainError(
+        'GIFT_CARD_CURRENCY_MISMATCH',
+        422,
+        'Không thể đổi đơn vị tiền tệ của báo giá đang áp dụng thẻ quà tặng',
+      );
+    }
     const computed = computeRows(input.lines, currency);
+    let promoDiscountAmount = '0';
+    let finalTotal = computed.total;
+    const clearingPromo = Boolean(input.removePromo && current.promo_code_id);
+    if (clearingPromo) {
+      await releasePromoRedemption(ctx, {
+        targetKind: 'quote',
+        targetId: before.id,
+        releasedBy: userId,
+        reason: 'quote_saved_remove_promo',
+      });
+    } else if (current.promo_code_id) {
+      const recomputed = await recomputeQuotePromoAfterSave(ctx, {
+        quoteId: before.id,
+        partyId: current.party_id,
+        currency,
+        subtotal: computed.subtotal,
+        vatAmount: computed.vatAmount,
+        promoCodeId: current.promo_code_id,
+        excludeQuoteId: current.revises_id,
+      });
+      promoDiscountAmount = recomputed.discountAmount;
+      finalTotal = recomputed.total;
+    }
+    if (current.gift_card_id && money(current.gift_card_applied_amount).gt(money(finalTotal))) {
+      throw new DomainError(
+        'GIFT_CARD_EXCEEDS_TARGET',
+        422,
+        'Tổng báo giá mới nhỏ hơn số tiền thẻ quà tặng đã áp dụng; hãy giữ tổng >= phần thẻ đã trừ hoặc xóa báo giá để hoàn thẻ',
+      );
+    }
     await ctx.trx.deleteFrom('ludy_crm.quote_line').where('org_id', '=', ctx.orgId).where('quote_id', '=', before.id).execute();
     await insertLines(ctx, before.id, computed.rows);
     await ctx.trx
@@ -679,7 +847,9 @@ export const quoteSave = defineCommand({
         terms: terms === undefined ? before.terms : terms,
         subtotal: computed.subtotal,
         vat_amount: computed.vatAmount,
-        total: computed.total,
+        ...(clearingPromo ? { promo_code_id: null, promo_code: null } : {}),
+        promo_discount_amount: promoDiscountAmount,
+        total: finalTotal,
         version: locked.version + 1,
         updated_by: userId,
         updated_at: ctx.now,
@@ -687,7 +857,155 @@ export const quoteSave = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', before.id)
       .execute();
+    await syncDraftQuoteMilestonesInTrx(ctx, before.id, finalTotal, currency);
     ctx.audit({ quoteId: before.id, dealId: before.deal_id, partyId: before.party_id, lines: computed.rows.length, created: false });
+    return loadQuote(ctx, before.id, ctx.now);
+  },
+});
+
+export const quoteApplyPromo = defineCommand({
+  name: 'crm.quote.apply_promo',
+  input: zQuoteApplyPromo,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
+  handler: async (ctx, input): Promise<Quote> => {
+    const userId = userOf(ctx.actor);
+    const before = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'subtotal', 'vat_amount', 'promo_code_id', 'revises_id', 'gift_card_id', 'gift_card_applied_amount'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.quoteId)
+      .executeTakeFirst();
+    if (!before) throw notFound();
+    if (before.status !== 'draft') throw notDraft();
+    const locked = await lockDraft(ctx, before.id);
+    if (!locked) throw notFound();
+    if (locked.version !== input.version) throw stale();
+    const currentQuote = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['currency', 'subtotal', 'vat_amount', 'promo_code_id', 'revises_id', 'gift_card_id', 'gift_card_applied_amount'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', before.id)
+      .executeTakeFirstOrThrow();
+
+    // Deterministic lock ordering when replacing one promo code with another prevents AB-BA deadlocks.
+    if (currentQuote.promo_code_id) {
+      const normalizedTarget = input.code.trim().toUpperCase();
+      const targetRow = await ctx.trx
+        .selectFrom('ludy_crm.promo_code')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('code', '=', normalizedTarget)
+        .executeTakeFirst();
+      const lockIds = [...new Set([currentQuote.promo_code_id, ...(targetRow ? [targetRow.id] : [])])].sort();
+      if (lockIds.length > 0) {
+        await ctx.trx
+          .selectFrom('ludy_crm.promo_code')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', lockIds)
+          .orderBy('id', 'asc')
+          .forNoKeyUpdate()
+          .execute();
+      }
+      await releasePromoRedemption(ctx, {
+        targetKind: 'quote',
+        targetId: before.id,
+        releasedBy: userId,
+        reason: 'quote_promo_replaced',
+      });
+    }
+
+    const claimed = await claimPromoRedemption(ctx, {
+      code: input.code,
+      targetKind: 'quote',
+      quoteId: before.id,
+      salesOrderId: null,
+      partyId: before.party_id,
+      currency: currentQuote.currency,
+      subtotal: money(currentQuote.subtotal).toFixed(),
+      vatAmount: money(currentQuote.vat_amount).toFixed(),
+      appliedBy: userId,
+      excludeQuoteId: currentQuote.revises_id,
+    });
+    if (currentQuote.gift_card_id && money(currentQuote.gift_card_applied_amount).gt(money(claimed.total))) {
+      throw new DomainError(
+        'GIFT_CARD_EXCEEDS_TARGET',
+        422,
+        'Tổng báo giá sau mã ưu đãi nhỏ hơn số tiền thẻ quà tặng đã áp dụng',
+      );
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.quote')
+      .set({
+        promo_code_id: claimed.promoCodeId,
+        promo_code: claimed.code,
+        promo_discount_amount: claimed.discountAmount,
+        total: claimed.total,
+        version: locked.version + 1,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', before.id)
+      .execute();
+
+    await syncDraftQuoteMilestonesInTrx(ctx, before.id, claimed.total, before.currency);
+    ctx.audit({ quoteId: before.id, promoCodeId: claimed.promoCodeId, dealId: before.deal_id, partyId: before.party_id });
+    return loadQuote(ctx, before.id, ctx.now);
+  },
+});
+
+export const quoteRemovePromo = defineCommand({
+  name: 'crm.quote.remove_promo',
+  input: zQuoteRemovePromo,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
+  handler: async (ctx, input): Promise<Quote> => {
+    const userId = userOf(ctx.actor);
+    const before = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['id', 'deal_id', 'party_id', 'status', 'currency', 'subtotal', 'vat_amount', 'promo_code_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.quoteId)
+      .executeTakeFirst();
+    if (!before) throw notFound();
+    if (before.status !== 'draft') throw notDraft();
+    const locked = await lockDraft(ctx, before.id);
+    if (!locked) throw notFound();
+    if (locked.version !== input.version) throw stale();
+    if (!before.promo_code_id) return loadQuote(ctx, before.id, ctx.now);
+
+    await releasePromoRedemption(ctx, {
+      targetKind: 'quote',
+      targetId: before.id,
+      releasedBy: userId,
+      reason: 'quote_promo_removed',
+    });
+
+    const restoredTotal = money(before.subtotal).plus(money(before.vat_amount)).toFixed();
+    await ctx.trx
+      .updateTable('ludy_crm.quote')
+      .set({
+        promo_code_id: null,
+        promo_code: null,
+        promo_discount_amount: '0',
+        total: restoredTotal,
+        version: locked.version + 1,
+        updated_by: userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', before.id)
+      .execute();
+
+    await syncDraftQuoteMilestonesInTrx(ctx, before.id, restoredTotal, before.currency);
+    ctx.audit({ quoteId: before.id, promoCodeId: before.promo_code_id, dealId: before.deal_id, partyId: before.party_id, removed: true });
     return loadQuote(ctx, before.id, ctx.now);
   },
 });
@@ -700,10 +1018,10 @@ export const quoteDeleteDraft = defineCommand({
   access: EDITORS,
   target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
   handler: async (ctx, input): Promise<QuoteDeleted> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     const quote = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'gift_card_id', 'gift_card_applied_amount'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirst();
@@ -711,6 +1029,29 @@ export const quoteDeleteDraft = defineCommand({
     if (quote.status !== 'draft') throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Chỉ xóa được báo giá nháp');
     // A draft that was sent or removed between the read and the lock is refused, and nothing is audited for it.
     if (!(await lockDraft(ctx, quote.id))) throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Chỉ xóa được báo giá nháp');
+    // Re-read gift card columns AFTER locking the draft so a concurrent gift card redemption is never lost.
+    const lockedQuote = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['gift_card_id', 'gift_card_applied_amount'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', quote.id)
+      .executeTakeFirstOrThrow();
+    if (lockedQuote.gift_card_id && money(lockedQuote.gift_card_applied_amount).gt(0)) {
+      await restoreGiftCardForTarget(ctx, {
+        giftCardId: lockedQuote.gift_card_id,
+        amount: lockedQuote.gift_card_applied_amount,
+        quoteId: quote.id,
+        partyId: quote.party_id,
+        actorUserId: userId,
+        note: 'Restored after deleting draft quote',
+      });
+    }
+    await releasePromoRedemption(ctx, {
+      targetKind: 'quote',
+      targetId: quote.id,
+      releasedBy: userId,
+      reason: 'quote_deleted',
+    });
     // The lines go with the quote (the foreign key cascades).
     const removed = await ctx.trx.deleteFrom('ludy_crm.quote').where('org_id', '=', ctx.orgId).where('id', '=', quote.id).executeTakeFirst();
     if (removed.numDeletedRows !== 1n) throw new DomainError('QUOTE_NOT_DRAFT', 409, 'Chỉ xóa được báo giá nháp');
@@ -733,20 +1074,27 @@ export const quoteRevise = defineCommand({
     const userId = userOf(ctx.actor);
     const source = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'revision', 'currency', 'remarks', 'terms'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'revision', 'currency', 'remarks', 'terms'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
+      .forUpdate()
       .executeTakeFirst();
     if (!source) throw notFound();
     if (source.status !== 'sent' && source.status !== 'declined') {
       throw new DomainError('QUOTE_NOT_REVISABLE', 409, source.status === 'draft' ? 'Báo giá nháp được sửa trực tiếp' : 'Báo giá này không tạo được bản sửa đổi');
+    }
+    if (source.payment_status === 'paid') {
+      throw new DomainError('QUOTE_ALREADY_PAID', 409, 'Báo giá đã được xác nhận thanh toán nên không thể tạo bản sửa đổi');
+    }
+    if (source.payment_status === 'proposed') {
+      throw new DomainError('QUOTE_PAYMENT_PROPOSAL_PENDING', 409, 'Báo giá đang có đề xuất thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi sửa đổi');
     }
     const existing = await ctx.trx.selectFrom('ludy_crm.quote').select('id').where('org_id', '=', ctx.orgId).where('revises_id', '=', source.id).executeTakeFirst();
     if (existing) throw new DomainError('QUOTE_ALREADY_REVISED', 409, 'Báo giá này đã có một bản sửa đổi');
     const setting = await loadSetting(ctx);
     const lines = await ctx.trx
       .selectFrom('ludy_crm.quote_line')
-      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected'])
+      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'quote_preset_id', 'optional', 'selected', 'warranty_months'])
       .where('org_id', '=', ctx.orgId)
       .where('quote_id', '=', source.id)
       .orderBy('line_no')
@@ -781,6 +1129,7 @@ export const quoteRevise = defineCommand({
         throw error;
       });
     await insertLines(ctx, copy.id, rows);
+    await cloneQuoteMilestonesToQuoteInTrx(ctx, source.id, copy.id, totals.total, source.currency);
     ctx.audit({ quoteId: copy.id, revisesId: source.id, dealId: source.deal_id, partyId: source.party_id, lines: rows.length });
     await ctx.activity('kernel.party', source.party_id, 'quote.revised', 'Tạo bản sửa đổi của một báo giá');
     return loadQuote(ctx, copy.id, ctx.now);
@@ -822,6 +1171,75 @@ async function makeLink(ctx: CommandContext, quote: { id: string; valid_until: D
   return { linkId: row.id, token, expiresAt: new Date(expires).toISOString(), path: `${QUOTE_PAGE_PATH}#${token}` };
 }
 
+// The draft a discount request or decision is about, locked, at the version the person read, with its discount above the threshold.
+async function lockDiscountedDraft(ctx: CommandContext, input: { quoteId: string; version: number }): Promise<{ partyId: string; discount: QuoteDiscountApproval }> {
+  const quote = await ctx.trx.selectFrom('ludy_crm.quote').select(['status', 'party_id']).where('org_id', '=', ctx.orgId).where('id', '=', input.quoteId).executeTakeFirst();
+  if (!quote) throw notFound();
+  if (quote.status !== 'draft') throw notDraft();
+  const locked = await lockDraft(ctx, input.quoteId);
+  if (!locked) throw notDraft();
+  if (locked.version !== input.version) throw stale();
+  const discount = await quoteDiscountApproval(ctx, input.quoteId);
+  if (!discount || discount.state === 'approved') throw new DomainError('QUOTE_DISCOUNT_APPROVAL_NOT_NEEDED', 409, 'Giảm giá của báo giá này không cần duyệt');
+  return { partyId: quote.party_id, discount };
+}
+
+// A member asks an owner or an admin to approve the discount of the draft as it was saved (#11936). It shows on their Home ("Hôm nay cần bạn") and on the quote; asking twice changes nothing.
+export const quoteRequestDiscountApproval = defineCommand({
+  name: 'crm.quote.request_discount_approval',
+  input: zQuoteDiscountRequest,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
+  handler: async (ctx, input): Promise<Quote> => {
+    const userId = userOf(ctx.actor);
+    const { partyId, discount } = await lockDiscountedDraft(ctx, input);
+    ctx.audit({ quoteId: input.quoteId, version: input.version, discountPercent: discount.percent, thresholdPercent: discount.thresholdPercent });
+    if (discount.state === 'needed') {
+      await ctx.trx
+        .updateTable('ludy_crm.quote')
+        .set({ discount_requested_version: input.version, discount_requested_by: userId, discount_requested_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.quoteId)
+        .execute();
+      await ctx.activity('kernel.party', partyId, 'quote.discount_requested', 'Xin duyệt giảm giá của một báo giá');
+    }
+    return loadQuote(ctx, input.quoteId, ctx.now);
+  },
+});
+
+// An owner or an admin approves the discount of the draft as it stands, or turns the request down (#11936). A person's click only: no AI app may run it, and the database refuses any other
+// approver. The version is not raised, so the approval holds until the next save.
+export const quoteDecideDiscount = defineCommand({
+  name: 'crm.quote.decide_discount',
+  input: zQuoteDiscountDecide,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
+  handler: async (ctx, input): Promise<Quote> => {
+    const userId = userOf(ctx.actor);
+    const { partyId, discount } = await lockDiscountedDraft(ctx, input);
+    // Nobody is asking (or another manager already turned it down): there is nothing to decline.
+    if (!input.approve && discount.state !== 'requested') return loadQuote(ctx, input.quoteId, ctx.now);
+    await ctx.trx
+      .updateTable('ludy_crm.quote')
+      .set({
+        discount_requested_version: null,
+        discount_requested_by: null,
+        discount_requested_at: null,
+        ...(input.approve ? { discount_approved_version: input.version, discount_approved_by: userId, discount_approved_at: ctx.now, discount_approved_pct: discount.percent } : {}),
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.quoteId)
+      .execute();
+    ctx.audit({ quoteId: input.quoteId, version: input.version, approved: input.approve, discountPercent: discount.percent, thresholdPercent: discount.thresholdPercent });
+    await ctx.activity('kernel.party', partyId, input.approve ? 'quote.discount_approved' : 'quote.discount_declined', input.approve ? 'Duyệt giảm giá của một báo giá' : 'Từ chối giảm giá của một báo giá');
+    return loadQuote(ctx, input.quoteId, ctx.now);
+  },
+});
+
 const NOT_SENDABLE = 'Báo giá cần ít nhất một dòng hàng có giá và tổng tiền lớn hơn 0 trước khi gửi';
 
 // A person sends a draft: it needs a priced line, a total above zero and a validity date that has not passed. The quote takes its number (a revision keeps the
@@ -860,7 +1278,7 @@ export const quoteSend = defineCommand({
     if (locked.version !== input.version) throw stale();
     const quote = await ctx.trx
       .selectFrom('ludy_crm.quote')
-      .select(['id', 'deal_id', 'party_id', 'status', 'valid_until', 'currency', 'remarks', 'terms', 'subtotal', 'vat_amount', 'total', 'revises_id', 'revision'])
+      .select(['id', 'deal_id', 'party_id', 'status', 'valid_until', 'currency', 'remarks', 'terms', 'subtotal', 'vat_amount', 'promo_code_id', 'promo_code', 'promo_discount_amount', 'total', 'revises_id', 'revision'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.quoteId)
       .executeTakeFirstOrThrow();
@@ -874,6 +1292,8 @@ export const quoteSend = defineCommand({
       .where('selected', '=', true)
       .executeTakeFirstOrThrow();
     if (Number(items.n) === 0 || money(quote.total).lessThanOrEqualTo(0)) throw new DomainError('QUOTE_NOT_SENDABLE', 422, NOT_SENDABLE);
+    const discount = await quoteDiscountApproval(ctx, quote.id);
+    if (discountBlocks(discount, ctx.role)) throw discountNeedsApproval(discount);
     const sentAt = ctx.now;
     const today = vietnamToday(sentAt);
     if (day(quote.valid_until) < today) throw new DomainError('QUOTE_VALIDITY_PAST', 422, 'Ngày hiệu lực đã qua; hãy chọn ngày hiệu lực mới rồi gửi');
@@ -888,9 +1308,31 @@ export const quoteSend = defineCommand({
       (await ctx.trx.selectFrom('ludy_kernel.legal_entity').select(['id', 'name', 'tax_code']).where('org_id', '=', ctx.orgId).orderBy('created_at').orderBy('id').executeTakeFirst());
     if (!issuer) throw new DomainError('QUOTE_ISSUER_MISSING', 422, 'Tổ chức chưa có pháp nhân để phát hành báo giá');
     let number: string;
+    let supersededGiftCard: { giftCardId: string; amount: string; partyId: string } | null = null;
     if (quote.revises_id) {
-      const source = await ctx.trx.selectFrom('ludy_crm.quote').select(['number', 'status', 'issuer_entity_id']).where('org_id', '=', ctx.orgId).where('id', '=', quote.revises_id).executeTakeFirst();
+      // Lock the superseded quote BEFORE locking promo_code/gift_card so our lock order (quote -> promo_code/gift_card -> number_series)
+      // matches quoteDecline and quotePublicDeclineFinalize without AB-BA deadlocks.
+      const source = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select(['number', 'status', 'payment_status', 'issuer_entity_id', 'promo_code_id', 'party_id', 'gift_card_id', 'gift_card_applied_amount'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', quote.revises_id)
+        .forUpdate()
+        .executeTakeFirst();
       if (!source?.number || (source.status !== 'sent' && source.status !== 'declined')) throw new DomainError('QUOTE_NOT_REVISABLE', 409, 'Báo giá gốc của bản sửa đổi này không còn gửi lại được');
+      if (source.status === 'sent' && source.gift_card_id && money(source.gift_card_applied_amount).gt(0)) {
+        supersededGiftCard = {
+          giftCardId: source.gift_card_id,
+          amount: source.gift_card_applied_amount,
+          partyId: source.party_id,
+        };
+      }
+      if (source.payment_status === 'paid') {
+        throw new DomainError('QUOTE_ALREADY_PAID', 409, 'Báo giá gốc đã được xác nhận thanh toán nên không thể thay thế bằng bản sửa đổi');
+      }
+      if (source.payment_status === 'proposed') {
+        throw new DomainError('QUOTE_PAYMENT_PROPOSAL_PENDING', 409, 'Báo giá gốc đang có đề xuất thanh toán chờ xác nhận; hãy xác nhận hoặc bỏ qua trước khi gửi bản sửa đổi');
+      }
       number = source.number;
       // The revision keeps the number, so it keeps the entity whose series gave it: with the default entity changed in between, the number would otherwise sit in another
       // entity's key and collide with a quote of that entity's own series.
@@ -898,7 +1340,42 @@ export const quoteSend = defineCommand({
         const sourceIssuer = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select(['id', 'name', 'tax_code']).where('org_id', '=', ctx.orgId).where('id', '=', source.issuer_entity_id).executeTakeFirst();
         if (sourceIssuer) issuer = sourceIssuer;
       }
+      // Lock both promo_code rows in sorted id order before validating/releasing so two concurrent revision sends
+      // swapping different promo codes cannot AB-BA deadlock.
+      const lockPromoIds = [...new Set([quote.promo_code_id, source.promo_code_id].filter((id): id is string => id !== null))].sort();
+      if (lockPromoIds.length > 0) {
+        await ctx.trx
+          .selectFrom('ludy_crm.promo_code')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', lockPromoIds)
+          .orderBy('id', 'asc')
+          .forNoKeyUpdate()
+          .execute();
+      }
+      if (quote.promo_code_id) {
+        await assertQuotePromoStillValid(ctx, {
+          quoteId: quote.id,
+          partyId: quote.party_id,
+          currency: quote.currency,
+          subtotal: money(quote.subtotal).toFixed(),
+          vatAmount: money(quote.vat_amount).toFixed(),
+          promoCodeId: quote.promo_code_id,
+          excludeQuoteId: quote.revises_id,
+        });
+      }
     } else {
+      if (quote.promo_code_id) {
+        await assertQuotePromoStillValid(ctx, {
+          quoteId: quote.id,
+          partyId: quote.party_id,
+          currency: quote.currency,
+          subtotal: money(quote.subtotal).toFixed(),
+          vatAmount: money(quote.vat_amount).toFixed(),
+          promoCodeId: quote.promo_code_id,
+          excludeQuoteId: null,
+        });
+      }
       // The kernel's gapless yearly series of this entity: one number for this quote, given back if the command fails.
       const allocated = await ctx.numbering.allocate({ legalEntityId: issuer.id, docType: 'crm.quote', documentDate: today, targetType: 'crm.quote', targetId: quote.id });
       const year = /^\d{4}/.test(allocated.periodKey) ? allocated.periodKey.slice(0, 4) : today.slice(0, 4);
@@ -947,6 +1424,8 @@ export const quoteSend = defineCommand({
         status: 'sent',
         subtotal: money(quote.subtotal).toFixed(),
         vatAmount: money(quote.vat_amount).toFixed(),
+        promoCode: quote.promo_code,
+        promoDiscountAmount: money(quote.promo_discount_amount).toFixed(),
         total: money(quote.total).toFixed(),
         notes: quote.remarks,
         terms: quote.terms,
@@ -958,6 +1437,8 @@ export const quoteSend = defineCommand({
       currency: quote.currency,
       localizationPack,
     });
+    const paymentCode = quote.currency === 'VND' ? await allocateQuotePaymentCode(ctx) : null;
+    await ensureQuoteMilestonePaymentCodesInTrx(ctx, quote.id, quote.currency);
     await ctx.trx
       .updateTable('ludy_crm.quote')
       .set({
@@ -980,6 +1461,7 @@ export const quoteSend = defineCommand({
         buyer_tax_code: party.tax_code,
         buyer_address: party.address,
         buyer_email: buyerEmail,
+        payment_code: paymentCode,
         version: locked.version + 1,
         updated_by: userId,
         updated_at: sentAt,
@@ -991,11 +1473,28 @@ export const quoteSend = defineCommand({
       .catch((error: unknown) => {
         const { code, constraint } = error as { code?: string; constraint?: string };
         if (code === '23505' && constraint === 'quote_number_entity_uq') throw new DomainError('QUOTE_NUMBER_TAKEN', 409, 'Số báo giá này đã có trong pháp nhân; hãy thử lại');
+        if (code === '23505' && constraint === 'quote_payment_code_uq') throw new DomainError('QUOTE_PAYMENT_CODE_TAKEN', 409, 'Mã chuyển khoản báo giá vừa trùng; hãy gửi lại');
         throw error;
       });
     let revoked = 0;
     if (quote.revises_id) {
-      // The older quote is replaced, and no link of it opens any more.
+      // The older quote is replaced, its promo redemption is released, and no link of it opens any more.
+      await releasePromoRedemption(ctx, {
+        targetKind: 'quote',
+        targetId: quote.revises_id,
+        releasedBy: userId,
+        reason: 'quote_superseded',
+      });
+      if (supersededGiftCard) {
+        await restoreGiftCardForTarget(ctx, {
+          giftCardId: supersededGiftCard.giftCardId,
+          amount: supersededGiftCard.amount,
+          quoteId: quote.revises_id,
+          partyId: supersededGiftCard.partyId,
+          actorUserId: userId,
+          note: 'Restored after superseding sent quote with revision',
+        });
+      }
       await ctx.trx.updateTable('ludy_crm.quote').set({ status: 'superseded', updated_by: userId, updated_at: sentAt }).where('org_id', '=', ctx.orgId).where('id', '=', quote.revises_id).execute();
       const links = await ctx.trx
         .updateTable('ludy_crm.quote_link')
@@ -1030,7 +1529,7 @@ export const quoteSend = defineCommand({
       mail = 'queued';
       messageId = queued.id;
     }
-    ctx.audit({ quoteId: quote.id, dealId: quote.deal_id, partyId: quote.party_id, via: input.via, revision: quote.revision, supersedes: quote.revises_id, linksRevoked: revoked, messageId });
+    ctx.audit({ quoteId: quote.id, dealId: quote.deal_id, partyId: quote.party_id, via: input.via, revision: quote.revision, supersedes: quote.revises_id, linksRevoked: revoked, messageId, ...(discount ? { discountPercent: discount.percent, discountThresholdPercent: discount.thresholdPercent, discountApproved: discount.state === 'approved' } : {}) });
     await ctx.activity('kernel.party', quote.party_id, 'quote.sent', input.via === 'email' ? 'Gửi báo giá bằng email' : 'Gửi báo giá bằng liên kết');
     return { quote: await loadQuote(ctx, quote.id, sentAt), mail };
   },
@@ -1141,8 +1640,8 @@ export const quoteLiveLinks = defineQuery({
   },
 });
 
-export const quoteCommands = [quoteSave, quoteDeleteDraft, quoteRevise, quoteSend, quoteMailData, quoteLinkCreate, quoteLinkRevoke, quoteSettingSet, quoteLogoSet, quoteLogoRemove];
-export const quoteQueries = [quoteGet, quoteSignCheck, quoteList, dealQuotes, quoteDefaults, quoteSettingGet, quoteLiveLinks];
+export const quoteCommands = [quoteSave, quoteApplyPromo, quoteRemovePromo, quoteDeleteDraft, quoteRevise, quoteRequestDiscountApproval, quoteDecideDiscount, quoteSend, quoteMailData, quoteLinkCreate, quoteLinkRevoke, quoteSettingSet, quoteLogoSet, quoteLogoRemove];
+export const quoteQueries = [quoteGet, quoteSignCheck, quoteDiscountCheck, quoteList, dealQuotes, quoteDefaults, quoteSettingGet, quoteLiveLinks];
 
 // The quote reads' own rows for the MCP projection (crm.mcp.quotes, crm.mcp.quote), under names that do not clash with the deal reads'.
 export { base as quoteBase, summary as quoteSummaryView };

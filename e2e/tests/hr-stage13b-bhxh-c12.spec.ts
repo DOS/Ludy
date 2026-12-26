@@ -5,6 +5,7 @@
 // and Ly summary with AI off.
 import { expect, test } from '@playwright/test';
 import ExcelJS from 'exceljs';
+import { pickAddEmployeeBank } from '../lib/hr-add-form.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 function vietnamMonthNow(): string {
@@ -23,8 +24,7 @@ test('owner reconciles BHXH C12 CSV and XLSX inside /hr/declarations with AI off
     await page.getByTestId('hr-employee-new').click();
     const form = page.getByTestId('hr-employee-form');
     await form.getByLabel('Họ và tên').fill('Nguyễn Văn Minh');
-    await form.getByLabel('Tìm ngân hàng').fill('ngoai thuong');
-    await form.getByLabel('Ngân hàng', { exact: true }).selectOption('VCB');
+    await pickAddEmployeeBank(page, form, 'ngoai thuong', 'VCB');
     await form.getByLabel('Lương cơ bản (đ/tháng)').fill('20000000');
     await page.getByTestId('hr-employee-save').click();
     await expect(page.getByTestId('hr-employee-row').filter({ hasText: 'Nguyễn Văn Minh' })).toBeVisible();

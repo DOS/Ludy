@@ -267,9 +267,9 @@ const FALLBACK_BY_CODE: Readonly<Record<string, FallbackTemplate>> = {
   },
   non_cash_invoice_unchecked: {
     draftVi:
-      'Gợi ý giải trình: Có hóa đơn mua vào đạt hoặc vượt ngưỡng bắt buộc thanh toán không dùng tiền mặt nhưng chưa gắn chứng từ thanh toán ngân hàng. Cần bổ sung chứng từ chuyển khoản hoặc hợp đồng trả chậm theo đúng điều kiện khấu trừ thuế GTGT và tính chi phí được trừ.',
+      'Gợi ý giải trình (phạm vi khấu trừ thuế GTGT đầu vào): Có hóa đơn mua vào đạt hoặc vượt ngưỡng bắt buộc thanh toán không dùng tiền mặt theo quy định thuế GTGT nhưng chưa gắn chứng từ thanh toán ngân hàng. Cần bổ sung chứng từ chuyển khoản hoặc hợp đồng trả chậm theo đúng điều kiện khấu trừ thuế GTGT đầu vào (tách biệt với các ngoại lệ chi phí được trừ thuế TNDN theo Nghị định 441/2026/NĐ-CP).',
     draftEn:
-      'Suggested explanation: Purchase invoices at or above the statutory non-cash threshold lack linked bank payment evidence. Please attach bank transfer proofs or deferred payment contracts to support VAT deduction and CIT deductibility.',
+      'Suggested explanation (input VAT deduction scope): Purchase invoices at or above the statutory VAT non-cash threshold lack linked bank payment evidence. Please attach bank transfer proofs or deferred payment contracts to support input VAT deduction (distinct from CIT deductible-expense exceptions under Decree 441/2026/ND-CP).',
     checklistVi: [
       'Hóa đơn mua vào kèm hợp đồng kinh tế quy định rõ thời hạn thanh toán (nếu chưa đến hạn trả tiền)',
       'Ủy nhiệm chi hoặc sao kê ngân hàng chứng minh thanh toán không dùng tiền mặt từ tài khoản công ty',
@@ -279,6 +279,38 @@ const FALLBACK_BY_CODE: Readonly<Record<string, FallbackTemplate>> = {
       'Purchase invoices together with commercial contracts stating deferred payment terms (if not yet due)',
       'Bank transfer orders or bank statements proving non-cash payment from the company account',
       'Signed debt-offsetting minutes if settled by mutual offset',
+    ],
+  },
+  cit_decree441_cash_purchase_review: {
+    draftVi:
+      'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP: Gợi ý rà soát các giao dịch chi tiền mặt thu mua nông sản trực tiếp từ người sản xuất hoặc lập bảng kê 01/TNDN của cá nhân, hộ kinh doanh có tổng từ 5 triệu đồng trở lên cùng người bán trong ngày (kỳ thuế TNDN từ năm 2026). Hệ thống không tự kết luận tính được trừ; kế toán cần kiểm tra đầy đủ bảng kê, xác nhận địa bàn/cư trú và chứng từ chi trước khi quyết toán.',
+    draftEn:
+      'Needs accountant verification under Decree 441/2026/ND-CP: Suggested review of cash payments for direct agricultural purchases from producers or Form 01/TNDN list-based purchases from individuals or household businesses totaling 5,000,000 VND or more from the same seller on the same day (tax year 2026+). Deductibility is never auto-concluded; please verify the purchase list, seller confirmation, and payment vouchers before CIT finalization.',
+    checklistVi: [
+      'Bảng kê thu mua hàng hóa, dịch vụ mua vào không có hóa đơn (mẫu 01/TNDN) có chữ ký người bán và đại diện doanh nghiệp',
+      'Giấy tờ xác nhận người bán là cá nhân trực tiếp sản xuất nông sản hoặc hộ kinh doanh kèm thông tin cư trú, địa chỉ',
+      'Phiếu chi tiền mặt, chứng từ giao nhận hàng hóa và phê duyệt chi của người có thẩm quyền',
+    ],
+    checklistEn: [
+      'Purchase list of goods and services without invoices (Form 01/TNDN) signed by the seller and company representative',
+      'Confirmation of seller status (direct agricultural producer, individual, or household business) and residence/address details',
+      'Cash payment vouchers, goods delivery receipts, and authorized disbursement approvals',
+    ],
+  },
+  cit_decree441_cash_payroll_review: {
+    draftVi:
+      'Cần kế toán xác minh ngoại lệ Nghị định 441/2026/NĐ-CP: Gợi ý rà soát các khoản chi lương, thưởng bằng tiền mặt phát sinh từ kỳ thuế 2026 để kiểm tra xem nơi làm việc hoặc nơi cư trú hiện tại của người lao động có thuộc địa bàn kinh tế - xã hội khó khăn hoặc đặc biệt khó khăn hay không. Hệ thống không tự kết luận tính được trừ thuế TNDN; kế toán cần đối chiếu hồ sơ nhân sự và chứng từ chi trước khi quyết toán.',
+    draftEn:
+      'Needs accountant verification under Decree 441/2026/ND-CP: Suggested review of cash salary or bonus payments from tax year 2026+ to verify whether the recipient workplace or current residence falls in an eligible difficult or specially difficult socio-economic area. Deductibility is never auto-concluded; please verify payroll and location records before CIT finalization.',
+    checklistVi: [
+      'Bảng thanh toán tiền lương, tiền thưởng bằng tiền mặt có đầy đủ chữ ký người nhận và phê duyệt',
+      'Hồ sơ xác minh nơi làm việc hoặc nơi cư trú hiện tại của người lao động thuộc địa bàn khó khăn hoặc đặc biệt khó khăn',
+      'Hợp đồng lao động, quy chế lương thưởng và phiếu chi tiền mặt hợp lệ',
+    ],
+    checklistEn: [
+      'Cash payroll or bonus disbursement sheet with recipient signatures and management approval',
+      'Verification records confirming workplace or current residence in an eligible difficult or specially difficult socio-economic area',
+      'Employment contracts, compensation policy, and valid cash payment vouchers',
     ],
   },
   cash_voucher_above_threshold: {

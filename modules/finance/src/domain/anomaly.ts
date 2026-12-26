@@ -8,7 +8,7 @@
 // of its last invoices, the unit prices of their lines, and the bank accounts its earlier proposals carried. A vendor
 // with too little history raises nothing against history, except the narrow first-invoice fraud guard (#6772): a seller
 // never seen in the books whose invoice is not signature-verified and names a receiving bank account.
-import type { SignatureStatus } from '@ludy/kernel-contract';
+import { isInternationalRegime, type AccountingRegime, type SignatureStatus } from '@ludy/kernel-contract';
 import { bankAccountRuns, Decimal, money, normalizeRuleText, type DecimalValue, type InvoiceCheck } from '@ludy/l10n-vn';
 import { canonical, minorUnits } from './money.ts';
 import { nonCashThreshold, type NonCashThreshold } from './non-cash-payment.ts';
@@ -291,12 +291,24 @@ export function payrollCashCheck(count: number, localizationPack = 'vn'): Invoic
   };
 }
 
-// Account prefixes on a cash payment voucher that indicate a supplier, inventory or expense payment (#6644).
-export const SUPPLIER_CASH_ACCOUNT_PREFIXES = ['331', '15', '6'] as const;
+// Account prefixes on a cash payment voucher that indicate a supplier, inventory, COGS or expense payment (#6644, #12442).
+// VN TT133/TT99 uses 331 (AP), 15* (inventory), 6* (COGS and expenses).
+// Global 4-digit COA (US GAAP, UK GAAP, IFRS for SMEs) uses 2000 (AP), 12* (inventory), 5* (COGS), 6* (operating expenses).
+export const VN_SUPPLIER_CASH_ACCOUNT_PREFIXES = ['331', '15', '6'] as const;
+export const GLOBAL_SUPPLIER_CASH_ACCOUNT_PREFIXES = ['2000', '12', '5', '6'] as const;
+export const SUPPLIER_CASH_ACCOUNT_PREFIXES = ['331', '15', '6', '2000', '12', '5'] as const;
 
-export function isSupplierCashAccount(account: string): boolean {
+export function supplierCashAccountPrefixesFor(regime?: AccountingRegime): readonly string[] {
+  if (regime !== undefined && isInternationalRegime(regime)) {
+    return GLOBAL_SUPPLIER_CASH_ACCOUNT_PREFIXES;
+  }
+  return VN_SUPPLIER_CASH_ACCOUNT_PREFIXES;
+}
+
+export function isSupplierCashAccount(account: string, regime?: AccountingRegime): boolean {
   const code = account.trim();
-  return SUPPLIER_CASH_ACCOUNT_PREFIXES.some((prefix) => code.startsWith(prefix));
+  if (code.length === 0) return false;
+  return supplierCashAccountPrefixesFor(regime).some((prefix) => code.startsWith(prefix));
 }
 
 export interface SupplierCashCheckInput {
@@ -305,6 +317,7 @@ export interface SupplierCashCheckInput {
   amount: string | null;
   isSupplier: boolean;
   lines: ReadonlyArray<{ account: string }>;
+  regime?: AccountingRegime | undefined;
 }
 
 const formatVndInteger = (value: string): string => value.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
@@ -313,15 +326,16 @@ const formatVndInteger = (value: string): string => value.replace(/\B(?=(\d{3})+
 // the statutory non-cash threshold for the voucher date (#6644; Law on VAT 48/2024/QH15 Art. 14 / Decree 181/2025/ND-CP:
 // 5,000,000 VND from 2025-07-01, 20,000,000 VND before). Non-blocking warning in the anomaly_cash family, so the
 // proposal is approved one by one; never tries to judge which invoice is being paid.
-// Applies strictly to the Vietnam statutory pack (`localizationPack === 'vn'`).
+// Applies strictly to the Vietnam statutory pack (`localizationPack === 'vn'`) and Vietnam regimes.
 export function supplierCashCheck(
   input: SupplierCashCheckInput,
   rules?: readonly NonCashThreshold[],
   localizationPack = 'vn',
 ): InvoiceCheck | null {
   if (localizationPack.trim().toLowerCase() !== 'vn') return null;
+  if (input.regime !== undefined && isInternationalRegime(input.regime)) return null;
   if (input.type !== 'cash_payment') return null;
-  if (!input.isSupplier && !input.lines.some((line) => isSupplierCashAccount(line.account))) return null;
+  if (!input.isSupplier && !input.lines.some((line) => isSupplierCashAccount(line.account, input.regime))) return null;
   if (input.amount === null) return null;
   let amount: DecimalValue;
   try {

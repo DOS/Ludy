@@ -2,10 +2,11 @@
 // Linear-style right-side Employee Peek Drawer and extracted Detail view for /hr/employees (#9514).
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { startTransition, useEffect, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_CONTRACT_FORMS,
   HR_CONTRACT_TYPES,
+  HR_GLOBAL_TAX_CODE_PATTERN,
   HR_JOB_TITLE_MAX,
   HR_PAY_BASES,
   HR_PAY_FUNCTIONS,
@@ -27,6 +28,7 @@ import {
   type HrEmploymentView,
   type HrPayBasis,
   type HrPayFunction,
+  type HrPreboardingInviteCreated,
   type HrProbationRoleTier,
   type HrRegion,
   type HrRelation,
@@ -37,6 +39,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -60,10 +63,20 @@ import { childAge18Status } from '../hr-dependents-cards.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from '../quote-sign-handoff.tsx';
 import { StepUpPrompt } from '../two-factor.tsx';
 import { DateInput, datesBlockSave, hasInvalidDate } from '../date-input.tsx';
+import { HrEmployeeLifecycleTimelinePanel } from './hr-employee-lifecycle-timeline.tsx';
+import { HrEmployeeSelfOnboardingPanel } from './hr-employee-self-onboarding-panel.tsx';
+import { HrJobPayChangeDrawer } from './hr-job-pay-change-drawer.tsx';
 import { EmployeeDetailSkeleton } from './hr-skeletons.tsx';
 import { DataTable, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, PeekSheet, useFieldErrors } from '../ui.tsx';
 import { useFormat } from '../../i18n/provider.tsx';
+import type { Locale } from '../../i18n/locale.ts';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../../lib/api.ts';
+import {
+  normalizeHrCurrencyInput,
+  normalizeHrRateInput,
+  sanitizeHrMoneyInput,
+  useHrCurrency,
+} from '../../lib/hr-currency.ts';
 import type { ListPeekNav } from '../../lib/list-peek-nav.ts';
 import { scrollBehavior } from '../../lib/media.ts';
 import { toast } from '../../lib/toast.ts';
@@ -75,8 +88,15 @@ export const HR_NUM_CELL = 'text-right font-sans tabular-nums whitespace-nowrap'
 export const HR_PHONE_TARGET = 'max-md:min-h-11';
 export const HR_PHONE_SELECT_TARGET = 'max-w-full max-md:min-h-11 [&_select]:max-md:min-h-11';
 
-export const EMPLOYEE_PEEK_QUICK_TABS = ['all', 'profile', 'contracts', 'compensation', 'assets', 'leave'] as const;
+export const EMPLOYEE_PEEK_QUICK_TABS = ['all', 'timeline', 'profile', 'contracts', 'compensation', 'assets', 'leave'] as const;
 export type EmployeePeekQuickTab = (typeof EMPLOYEE_PEEK_QUICK_TABS)[number];
+
+export const globalTaxCodeOk = (v: string): boolean =>
+  v.trim() === '' || HR_GLOBAL_TAX_CODE_PATTERN.test(v.trim());
+export const globalBankCodeOk = (v: string): boolean => {
+  const normalized = v.trim().toUpperCase();
+  return normalized === '' || /^[A-Z0-9]{2,12}$/.test(normalized);
+};
 
 export interface TermsState {
   effectiveFrom: string;
@@ -120,13 +140,33 @@ export const blankTerms = (): TermsState => ({
 
 export const idNumberOk = (v: string) => v.trim() === '' || /^(\d{10}|\d{12})$/.test(v.trim());
 export const workPermitNumberOk = (v: string) => v.trim() === '' || /^[A-Za-z0-9][A-Za-z0-9 ./-]{3,29}$/.test(v.trim());
-const wageOk = (v: string) => /^\d{1,16}(\.\d{1,2})?$/.test(v);
+const wageOk = (v: string) => /^\d{1,16}(\.\d{1,4})?$/.test(v);
 const positiveWageOk = (v: string) => wageOk(v) && /[1-9]/.test(v);
+const parseTermsMoney = (raw: string, currency?: string, locale?: Locale): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (currency && locale) return normalizeHrCurrencyInput(trimmed, currency, locale);
+  return trimmed;
+};
+const parseTermsRate = (raw: string, locale?: Locale): string => {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (locale) return normalizeHrRateInput(trimmed, locale, 4);
+  return trimmed;
+};
 export const scheduledHoursOk = (v: string) => v.trim() === '' || isValidScheduledHoursPerDay(v);
-export function termsValid(terms: TermsState): boolean {
-  if (terms.payBasis === 'hourly') return positiveWageOk(terms.hourlyRate) && scheduledHoursOk(terms.scheduledHoursPerDay);
-  if (terms.payBasis === 'piece_rate') return positiveWageOk(terms.pieceRate);
-  return wageOk(terms.baseWage);
+export function termsValid(terms: TermsState, currency?: string, locale?: Locale): boolean {
+  const probationRaw = terms.probationWage.trim();
+  if (probationRaw !== '' && !wageOk(parseTermsMoney(probationRaw, currency, locale))) {
+    return false;
+  }
+  if (terms.payBasis === 'hourly') {
+    return positiveWageOk(parseTermsRate(terms.hourlyRate, locale)) && scheduledHoursOk(terms.scheduledHoursPerDay);
+  }
+  if (terms.payBasis === 'piece_rate') {
+    return positiveWageOk(parseTermsRate(terms.pieceRate, locale));
+  }
+  return wageOk(parseTermsMoney(terms.baseWage, currency, locale));
 }
 
 function hasContractDetails(terms: TermsState): boolean {
@@ -141,20 +181,27 @@ function hasContractDetails(terms: TermsState): boolean {
   );
 }
 
-export function buildEmploymentPayload(terms: TermsState): HrEmploymentTerms {
+export function buildEmploymentPayload(
+  terms: TermsState,
+  currency?: string,
+  locale?: Locale,
+): HrEmploymentTerms {
   const termMonthsRaw = terms.termMonths.trim();
-  const probationWageRaw = terms.probationWage.trim();
+  const probationWageParsed = parseTermsMoney(terms.probationWage, currency, locale);
+  const baseWageParsed = parseTermsMoney(terms.baseWage, currency, locale);
+  const hourlyRateParsed = parseTermsRate(terms.hourlyRate, locale);
+  const pieceRateParsed = parseTermsRate(terms.pieceRate, locale);
   const scheduledHoursRaw = terms.scheduledHoursPerDay.trim();
   return {
     effectiveFrom: terms.effectiveFrom,
     contractType: terms.contractType,
     region: terms.region,
-    baseWage: terms.payBasis === 'monthly' ? terms.baseWage : '0',
+    baseWage: terms.payBasis === 'monthly' ? baseWageParsed : '0',
     payFunction: terms.payFunction,
     payBasis: terms.payBasis,
-    ...(terms.payBasis === 'hourly' && terms.hourlyRate.trim() !== '' ? { hourlyRate: terms.hourlyRate.trim() } : {}),
+    ...(terms.payBasis === 'hourly' && hourlyRateParsed !== '' ? { hourlyRate: hourlyRateParsed } : {}),
     ...(terms.payBasis === 'hourly' && scheduledHoursRaw !== '' ? { scheduledHoursPerDay: scheduledHoursRaw } : {}),
-    ...(terms.payBasis === 'piece_rate' && terms.pieceRate.trim() !== '' ? { pieceRate: terms.pieceRate.trim() } : {}),
+    ...(terms.payBasis === 'piece_rate' && pieceRateParsed !== '' ? { pieceRate: pieceRateParsed } : {}),
     taxResident: terms.taxResident,
     ...(terms.contractForm !== '' ? { contractForm: terms.contractForm } : {}),
     ...(termMonthsRaw !== '' ? { termMonths: Number(termMonthsRaw) } : {}),
@@ -162,7 +209,7 @@ export function buildEmploymentPayload(terms: TermsState): HrEmploymentTerms {
     ...(terms.fixedTermSequence !== '' ? { fixedTermSequence: Number(terms.fixedTermSequence) } : {}),
     ...(terms.probationRoleTier !== '' ? { probationRoleTier: terms.probationRoleTier } : {}),
     ...(terms.probationEndOn !== '' ? { probationEndOn: terms.probationEndOn } : {}),
-    ...(probationWageRaw !== '' ? { probationWage: probationWageRaw } : {}),
+    ...(probationWageParsed !== '' ? { probationWage: probationWageParsed } : {}),
   };
 }
 
@@ -173,7 +220,11 @@ function autoEndDateFor(terms: TermsState): string | null {
   return deriveFixedTermEndDateIso(terms.effectiveFrom, Number(raw));
 }
 
-export function previewContractCheck(terms: TermsState): LaborContractFinding[] {
+export function previewContractCheck(
+  terms: TermsState,
+  currency?: string,
+  locale?: Locale,
+): LaborContractFinding[] {
   if (!hasContractDetails(terms)) return [];
   const termMonthsRaw = terms.termMonths.trim();
   const parsedTermMonths =
@@ -187,10 +238,11 @@ export function previewContractCheck(terms: TermsState): LaborContractFinding[] 
     terms.probationRoleTier !== '' || terms.probationEndOn !== '' || terms.probationWage.trim() !== '';
   const contractualWage =
     terms.payBasis === 'hourly'
-      ? terms.hourlyRate
+      ? parseTermsRate(terms.hourlyRate, locale)
       : terms.payBasis === 'piece_rate'
-        ? terms.pieceRate
-        : terms.baseWage;
+        ? parseTermsRate(terms.pieceRate, locale)
+        : parseTermsMoney(terms.baseWage, currency, locale);
+  const probationWage = parseTermsMoney(terms.probationWage, currency, locale);
   const result = checkLaborContractTerms({
     contractKind: terms.contractType === 'none' ? 'under_one_month' : terms.contractType,
     ...(terms.contractForm !== '' ? { form: terms.contractForm } : {}),
@@ -204,7 +256,7 @@ export function previewContractCheck(terms: TermsState): LaborContractFinding[] 
           roleTier: terms.probationRoleTier,
           startDate: terms.effectiveFrom,
           endDate: terms.probationEndOn !== '' ? terms.probationEndOn : null,
-          wage: terms.probationWage.trim() !== '' ? terms.probationWage.trim() : null,
+          wage: probationWage !== '' ? probationWage : null,
         }
       : null,
   });
@@ -239,15 +291,15 @@ function formatContractAlert(t: ReturnType<typeof useTranslations<'hrEmployees'>
 
 export function formatPaySummary(t: ReturnType<typeof useTranslations<'hrEmployees'>>, f: ReturnType<typeof useFormat>, row: HrEmploymentView): string {
   if (row.payBasis === 'hourly') {
-    const base = t('hourlyRateUnit', { rate: f.money(row.hourlyRate ?? '0', 'VND') });
+    const base = t('hourlyRateUnit', { rate: f.money(row.hourlyRate ?? '0') });
     if (row.scheduledHoursPerDay !== null) {
       const hours = row.scheduledHoursPerDay.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1');
       return t('hourlyRateWithSchedule', { base, hours });
     }
     return base;
   }
-  if (row.payBasis === 'piece_rate') return t('pieceRateUnit', { rate: f.money(row.pieceRate ?? '0', 'VND') });
-  return f.money(row.baseWage, 'VND');
+  if (row.payBasis === 'piece_rate') return t('pieceRateUnit', { rate: f.money(row.pieceRate ?? '0') });
+  return f.money(row.baseWage);
 }
 
 export function ContractAlertBadges({
@@ -289,7 +341,7 @@ function formatProbationSummary(t: ReturnType<typeof useTranslations<'hrEmployee
   const parts: string[] = [];
   if (row.probationRoleTier !== null) parts.push(t(`probationTiersShort.${row.probationRoleTier}`));
   if (row.probationEndOn !== null) parts.push(f.date(row.probationEndOn));
-  if (row.probationWage !== null) parts.push(f.money(row.probationWage, 'VND'));
+  if (row.probationWage !== null) parts.push(f.money(row.probationWage));
   return parts.length > 0 ? parts.join(' - ') : '-';
 }
 
@@ -320,21 +372,317 @@ export function TermsFields({
   value,
   onChange,
   defaultExpanded = false,
+  progressive = false,
+  isGlobalOrg = false,
 }: {
   id: string;
   value: TermsState;
   onChange: (patch: Partial<TermsState>) => void;
   defaultExpanded?: boolean;
+  progressive?: boolean;
+  isGlobalOrg?: boolean;
 }) {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
+  const locale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
+  const currencyUnitLabel = locale === 'vi' && orgCurrency === 'VND' ? 'đ' : orgCurrency;
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const findings = previewContractCheck(value);
+  const findings = previewContractCheck(value, orgCurrency, locale);
   const errors = findings.filter((item) => item.severity === 'error');
   const warnings = findings.filter((item) => item.severity === 'warning');
   const derivedEnd = autoEndDateFor(value);
   const scheduledHoursInvalid =
     value.scheduledHoursPerDay.trim() !== '' && !scheduledHoursOk(value.scheduledHoursPerDay);
+
+  const regionField = (
+    <div className="space-y-1">
+      <Label htmlFor={`${id}-region`}>{t('region')}</Label>
+      <NativeSelect id={`${id}-region`} className="w-full max-w-full" value={value.region} onChange={(e) => onChange({ region: e.target.value as HrRegion })}>
+        {HR_REGIONS.map((k) => (
+          <NativeSelectOption key={k} value={k}>
+            {t('regionOption', { region: k })}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+    </div>
+  );
+
+  const payFunctionField = (
+    <div className="space-y-1">
+      <Label htmlFor={`${id}-function`}>{t('payFunction')}</Label>
+      <NativeSelect id={`${id}-function`} className="w-full max-w-full" value={value.payFunction} onChange={(e) => onChange({ payFunction: e.target.value as HrPayFunction })}>
+        {HR_PAY_FUNCTIONS.map((k) => (
+          <NativeSelectOption key={k} value={k}>
+            {t(`payFunctions.${k}`)}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+    </div>
+  );
+
+  const payBasisField = (
+    <div className="space-y-1">
+      <Label htmlFor={`${id}-pay-basis`}>{t('payBasis')}</Label>
+      <NativeSelect
+        id={`${id}-pay-basis`}
+        className="w-full max-w-full"
+        value={value.payBasis}
+        onChange={(e) => onChange({ payBasis: e.target.value as HrPayBasis })}
+        data-testid="hr-terms-pay-basis"
+      >
+        {HR_PAY_BASES.map((k) => (
+          <NativeSelectOption key={k} value={k}>
+            {t(`payBases.${k}`)}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+    </div>
+  );
+
+  const baseWageField = value.payBasis === 'monthly' ? (
+    <div className="space-y-1">
+      <Label htmlFor={`${id}-wage`}>{t('baseWage', { currency: currencyUnitLabel })}</Label>
+      <Input id={`${id}-wage`} value={value.baseWage} inputMode="decimal" maxLength={24} onChange={(e) => onChange({ baseWage: sanitizeHrMoneyInput(e.target.value) })} />
+    </div>
+  ) : null;
+
+  const hourlyFields = value.payBasis === 'hourly' ? (
+    <>
+      <div className="space-y-1">
+        <Label htmlFor={`${id}-hourly-rate`}>{t('hourlyRate', { currency: currencyUnitLabel })}</Label>
+        <Input
+          id={`${id}-hourly-rate`}
+          value={value.hourlyRate}
+          inputMode="decimal"
+          maxLength={24}
+          className="max-md:min-h-11"
+          onChange={(e) => onChange({ hourlyRate: sanitizeHrMoneyInput(e.target.value) })}
+          data-testid="hr-terms-hourly-rate"
+        />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor={`${id}-scheduled-hours`}>{t('scheduledHoursPerDay')}</Label>
+        <Input
+          id={`${id}-scheduled-hours`}
+          value={value.scheduledHoursPerDay}
+          inputMode="decimal"
+          maxLength={6}
+          placeholder={t('scheduledHoursPerDayPlaceholder')}
+          aria-invalid={scheduledHoursInvalid || undefined}
+          aria-describedby={
+            scheduledHoursInvalid
+              ? `${id}-scheduled-hours-error ${id}-scheduled-hours-hint`
+              : `${id}-scheduled-hours-hint`
+          }
+          className="max-md:min-h-11"
+          onChange={(e) => onChange({ scheduledHoursPerDay: e.target.value.replace(/[^\d.]/g, '') })}
+          data-testid="hr-terms-scheduled-hours"
+        />
+        <FieldError id={`${id}-scheduled-hours`}>
+          {scheduledHoursInvalid ? t('scheduledHoursPerDayError') : null}
+        </FieldError>
+        <p id={`${id}-scheduled-hours-hint`} className="text-xs text-muted-foreground">
+          {t('scheduledHoursPerDayHint')}
+        </p>
+      </div>
+    </>
+  ) : null;
+
+  const pieceRateField = value.payBasis === 'piece_rate' ? (
+    <div className="space-y-1">
+      <Label htmlFor={`${id}-piece-rate`}>{t('pieceRate', { currency: currencyUnitLabel })}</Label>
+      <Input
+        id={`${id}-piece-rate`}
+        value={value.pieceRate}
+        inputMode="decimal"
+        maxLength={24}
+        onChange={(e) => onChange({ pieceRate: sanitizeHrMoneyInput(e.target.value) })}
+        data-testid="hr-terms-piece-rate"
+      />
+    </div>
+  ) : null;
+
+  const taxResidentField = (
+    <div className="space-y-1">
+      <Label htmlFor={`${id}-tax-resident`}>{t('taxResidency')}</Label>
+      <NativeSelect
+        id={`${id}-tax-resident`}
+        className="w-full max-w-full"
+        value={value.taxResident ? 'resident' : 'non_resident'}
+        onChange={(e) => onChange({ taxResident: e.target.value === 'resident' })}
+        data-testid="hr-terms-tax-resident"
+      >
+        <NativeSelectOption value="resident">{t('taxResidencyOptions.resident')}</NativeSelectOption>
+        <NativeSelectOption value="non_resident">{t('taxResidencyOptions.non_resident')}</NativeSelectOption>
+      </NativeSelect>
+    </div>
+  );
+
+  const contractDetailsSection = (
+    <div className="sm:col-span-full space-y-2">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className={HR_PHONE_TARGET}
+        aria-expanded={expanded}
+        aria-pressed={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        data-testid="hr-contract-details-toggle"
+      >
+        {t('contractDetailsToggle')}
+      </Button>
+      {expanded && (
+        <div className="grid gap-3 rounded-md bg-muted/30 p-3 sm:grid-cols-3" data-testid="hr-contract-details-panel">
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-contract-form`}>{t('contractForm')}</Label>
+            <NativeSelect
+              id={`${id}-contract-form`}
+              value={value.contractForm}
+              onChange={(e) => onChange({ contractForm: e.target.value as HrContractForm | '' })}
+            >
+              <NativeSelectOption value="">{t('contractFormUnset')}</NativeSelectOption>
+              {HR_CONTRACT_FORMS.map((k) => (
+                <NativeSelectOption key={k} value={k}>
+                  {t(`contractForms.${k}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-term-months`}>{t('termMonths')}</Label>
+            <Input
+              id={`${id}-term-months`}
+              value={value.termMonths}
+              inputMode="numeric"
+              maxLength={2}
+              onChange={(e) => onChange({ termMonths: e.target.value.replace(/\D/g, '') })}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-contract-end`}>{t('contractEndOn')}</Label>
+            <DateInput
+              id={`${id}-contract-end`}
+              value={value.contractEndOn}
+              onChange={(v) => onChange({ contractEndOn: v })}
+            />
+            {derivedEnd && (
+              <p className="text-xs text-muted-foreground" data-testid="hr-contract-auto-end">
+                {t('autoContractEndHint', { date: f.date(derivedEnd) })}
+              </p>
+            )}
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-fixed-seq`}>{t('fixedTermSequence')}</Label>
+            <NativeSelect
+              id={`${id}-fixed-seq`}
+              value={value.fixedTermSequence}
+              onChange={(e) => onChange({ fixedTermSequence: e.target.value as '' | '1' | '2' })}
+            >
+              <NativeSelectOption value="">{t('sequenceUnset')}</NativeSelectOption>
+              <NativeSelectOption value="1">{t('sequenceOptions.1')}</NativeSelectOption>
+              <NativeSelectOption value="2">{t('sequenceOptions.2')}</NativeSelectOption>
+            </NativeSelect>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-probation-tier`}>{t('probationRoleTier')}</Label>
+            <NativeSelect
+              id={`${id}-probation-tier`}
+              value={value.probationRoleTier}
+              onChange={(e) => onChange({ probationRoleTier: e.target.value as HrProbationRoleTier | '' })}
+            >
+              <NativeSelectOption value="">{t('probationRoleUnset')}</NativeSelectOption>
+              {HR_PROBATION_ROLE_TIERS.map((k) => (
+                <NativeSelectOption key={k} value={k}>
+                  {t(`probationTiers.${k}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-probation-end`}>{t('probationEndOn')}</Label>
+            <DateInput
+              id={`${id}-probation-end`}
+              value={value.probationEndOn}
+              onChange={(v) => onChange({ probationEndOn: v })}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-probation-wage`}>{t('probationWage', { currency: currencyUnitLabel })}</Label>
+            <Input
+              id={`${id}-probation-wage`}
+              value={value.probationWage}
+              inputMode="decimal"
+              maxLength={24}
+              onChange={(e) => onChange({ probationWage: sanitizeHrMoneyInput(e.target.value) })}
+            />
+          </div>
+        </div>
+      )}
+      {errors.length > 0 && (
+        <div className="space-y-1" data-testid="hr-contract-validation-errors">
+          {errors.map((item, index) => (
+            <ErrorText key={`${item.code}-${index}`}>{t(`contractCheck.findings.${item.code}`)}</ErrorText>
+          ))}
+        </div>
+      )}
+      {warnings.length > 0 && (
+        <div className="space-y-1 text-xs text-warning" data-testid="hr-contract-validation-warnings">
+          {warnings.map((item, index) => (
+            <p key={`${item.code}-${index}`}>{t(`contractCheck.findings.${item.code}`)}</p>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  if (progressive) {
+    const defaultsSummary = [
+      ...(isGlobalOrg ? [] : [t('regionOption', { region: value.region })]),
+      t(`payFunctions.${value.payFunction}`),
+      t(`payBases.${value.payBasis}`),
+      value.taxResident ? t('taxResidencyShort.resident') : t('taxResidencyShort.non_resident'),
+    ].join(' · ');
+
+    return (
+      <>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-from`}>{t('effectiveFrom')}</Label>
+          <DateInput id={`${id}-from`} value={value.effectiveFrom} onChange={(v) => onChange({ effectiveFrom: v })} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={`${id}-contract`}>{t('contractType')}</Label>
+          <NativeSelect id={`${id}-contract`} className="w-full max-w-full" value={value.contractType} onChange={(e) => onChange({ contractType: e.target.value as HrContractType })}>
+            {HR_CONTRACT_TYPES.map((k) => (
+              <NativeSelectOption key={k} value={k}>
+                {t(`contracts.${k}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        {baseWageField}
+        {contractDetailsSection}
+        <DisclosureCard
+          title={t('payrollDefaultsTitle')}
+          summary={defaultsSummary}
+          keepMounted
+          className="sm:col-span-full"
+          data-testid="hr-add-payroll-defaults"
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            {!isGlobalOrg && regionField}
+            {payFunctionField}
+            {payBasisField}
+            {taxResidentField}
+            {hourlyFields}
+            {pieceRateField}
+          </div>
+        </DisclosureCard>
+      </>
+    );
+  }
+
   return (
     <>
       <div className="space-y-1">
@@ -351,230 +699,14 @@ export function TermsFields({
           ))}
         </NativeSelect>
       </div>
-      <div className="space-y-1">
-        <Label htmlFor={`${id}-region`}>{t('region')}</Label>
-        <NativeSelect id={`${id}-region`} className="w-full max-w-full" value={value.region} onChange={(e) => onChange({ region: e.target.value as HrRegion })}>
-          {HR_REGIONS.map((k) => (
-            <NativeSelectOption key={k} value={k}>
-              {t('regionOption', { region: k })}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-      </div>
-      <div className="space-y-1">
-        <Label htmlFor={`${id}-function`}>{t('payFunction')}</Label>
-        <NativeSelect id={`${id}-function`} className="w-full max-w-full" value={value.payFunction} onChange={(e) => onChange({ payFunction: e.target.value as HrPayFunction })}>
-          {HR_PAY_FUNCTIONS.map((k) => (
-            <NativeSelectOption key={k} value={k}>
-              {t(`payFunctions.${k}`)}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-      </div>
-      <div className="space-y-1">
-        <Label htmlFor={`${id}-pay-basis`}>{t('payBasis')}</Label>
-        <NativeSelect
-          id={`${id}-pay-basis`}
-          className="w-full max-w-full"
-          value={value.payBasis}
-          onChange={(e) => onChange({ payBasis: e.target.value as HrPayBasis })}
-          data-testid="hr-terms-pay-basis"
-        >
-          {HR_PAY_BASES.map((k) => (
-            <NativeSelectOption key={k} value={k}>
-              {t(`payBases.${k}`)}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-      </div>
-      {value.payBasis === 'monthly' && (
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-wage`}>{t('baseWage')}</Label>
-          <Input id={`${id}-wage`} value={value.baseWage} inputMode="numeric" maxLength={19} onChange={(e) => onChange({ baseWage: e.target.value.replace(/[^\d.]/g, '') })} />
-        </div>
-      )}
-      {value.payBasis === 'hourly' && (
-        <>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-hourly-rate`}>{t('hourlyRate')}</Label>
-            <Input
-              id={`${id}-hourly-rate`}
-              value={value.hourlyRate}
-              inputMode="decimal"
-              maxLength={19}
-              className="max-md:min-h-11"
-              onChange={(e) => onChange({ hourlyRate: e.target.value.replace(/[^\d.]/g, '') })}
-              data-testid="hr-terms-hourly-rate"
-            />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`${id}-scheduled-hours`}>{t('scheduledHoursPerDay')}</Label>
-            <Input
-              id={`${id}-scheduled-hours`}
-              value={value.scheduledHoursPerDay}
-              inputMode="decimal"
-              maxLength={6}
-              placeholder={t('scheduledHoursPerDayPlaceholder')}
-              aria-invalid={scheduledHoursInvalid || undefined}
-              aria-describedby={
-                scheduledHoursInvalid
-                  ? `${id}-scheduled-hours-error ${id}-scheduled-hours-hint`
-                  : `${id}-scheduled-hours-hint`
-              }
-              className="max-md:min-h-11"
-              onChange={(e) => onChange({ scheduledHoursPerDay: e.target.value.replace(/[^\d.]/g, '') })}
-              data-testid="hr-terms-scheduled-hours"
-            />
-            <FieldError id={`${id}-scheduled-hours`}>
-              {scheduledHoursInvalid ? t('scheduledHoursPerDayError') : null}
-            </FieldError>
-            <p id={`${id}-scheduled-hours-hint`} className="text-xs text-muted-foreground">
-              {t('scheduledHoursPerDayHint')}
-            </p>
-          </div>
-        </>
-      )}
-      {value.payBasis === 'piece_rate' && (
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-piece-rate`}>{t('pieceRate')}</Label>
-          <Input
-            id={`${id}-piece-rate`}
-            value={value.pieceRate}
-            inputMode="decimal"
-            maxLength={19}
-            onChange={(e) => onChange({ pieceRate: e.target.value.replace(/[^\d.]/g, '') })}
-            data-testid="hr-terms-piece-rate"
-          />
-        </div>
-      )}
-      <div className="space-y-1">
-        <Label htmlFor={`${id}-tax-resident`}>{t('taxResidency')}</Label>
-        <NativeSelect
-          id={`${id}-tax-resident`}
-          className="w-full max-w-full"
-          value={value.taxResident ? 'resident' : 'non_resident'}
-          onChange={(e) => onChange({ taxResident: e.target.value === 'resident' })}
-          data-testid="hr-terms-tax-resident"
-        >
-          <NativeSelectOption value="resident">{t('taxResidencyOptions.resident')}</NativeSelectOption>
-          <NativeSelectOption value="non_resident">{t('taxResidencyOptions.non_resident')}</NativeSelectOption>
-        </NativeSelect>
-      </div>
-      <div className="sm:col-span-full space-y-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className={HR_PHONE_TARGET}
-          aria-expanded={expanded}
-          aria-pressed={expanded}
-          onClick={() => setExpanded((v) => !v)}
-          data-testid="hr-contract-details-toggle"
-        >
-          {t('contractDetailsToggle')}
-        </Button>
-        {expanded && (
-          <div className="grid gap-3 rounded-md bg-muted/30 p-3 sm:grid-cols-3" data-testid="hr-contract-details-panel">
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-contract-form`}>{t('contractForm')}</Label>
-              <NativeSelect
-                id={`${id}-contract-form`}
-                value={value.contractForm}
-                onChange={(e) => onChange({ contractForm: e.target.value as HrContractForm | '' })}
-              >
-                <NativeSelectOption value="">{t('contractFormUnset')}</NativeSelectOption>
-                {HR_CONTRACT_FORMS.map((k) => (
-                  <NativeSelectOption key={k} value={k}>
-                    {t(`contractForms.${k}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-term-months`}>{t('termMonths')}</Label>
-              <Input
-                id={`${id}-term-months`}
-                value={value.termMonths}
-                inputMode="numeric"
-                maxLength={2}
-                onChange={(e) => onChange({ termMonths: e.target.value.replace(/\D/g, '') })}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-contract-end`}>{t('contractEndOn')}</Label>
-              <DateInput
-                id={`${id}-contract-end`}
-                value={value.contractEndOn}
-                onChange={(v) => onChange({ contractEndOn: v })}
-              />
-              {derivedEnd && (
-                <p className="text-xs text-muted-foreground" data-testid="hr-contract-auto-end">
-                  {t('autoContractEndHint', { date: f.date(derivedEnd) })}
-                </p>
-              )}
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-fixed-seq`}>{t('fixedTermSequence')}</Label>
-              <NativeSelect
-                id={`${id}-fixed-seq`}
-                value={value.fixedTermSequence}
-                onChange={(e) => onChange({ fixedTermSequence: e.target.value as '' | '1' | '2' })}
-              >
-                <NativeSelectOption value="">{t('sequenceUnset')}</NativeSelectOption>
-                <NativeSelectOption value="1">{t('sequenceOptions.1')}</NativeSelectOption>
-                <NativeSelectOption value="2">{t('sequenceOptions.2')}</NativeSelectOption>
-              </NativeSelect>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-probation-tier`}>{t('probationRoleTier')}</Label>
-              <NativeSelect
-                id={`${id}-probation-tier`}
-                value={value.probationRoleTier}
-                onChange={(e) => onChange({ probationRoleTier: e.target.value as HrProbationRoleTier | '' })}
-              >
-                <NativeSelectOption value="">{t('probationRoleUnset')}</NativeSelectOption>
-                {HR_PROBATION_ROLE_TIERS.map((k) => (
-                  <NativeSelectOption key={k} value={k}>
-                    {t(`probationTiers.${k}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-probation-end`}>{t('probationEndOn')}</Label>
-              <DateInput
-                id={`${id}-probation-end`}
-                value={value.probationEndOn}
-                onChange={(v) => onChange({ probationEndOn: v })}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${id}-probation-wage`}>{t('probationWage')}</Label>
-              <Input
-                id={`${id}-probation-wage`}
-                value={value.probationWage}
-                inputMode="numeric"
-                maxLength={19}
-                onChange={(e) => onChange({ probationWage: e.target.value.replace(/[^\d.]/g, '') })}
-              />
-            </div>
-          </div>
-        )}
-        {errors.length > 0 && (
-          <div className="space-y-1" data-testid="hr-contract-validation-errors">
-            {errors.map((item, index) => (
-              <ErrorText key={`${item.code}-${index}`}>{t(`contractCheck.findings.${item.code}`)}</ErrorText>
-            ))}
-          </div>
-        )}
-        {warnings.length > 0 && (
-          <div className="space-y-1 text-xs text-warning" data-testid="hr-contract-validation-warnings">
-            {warnings.map((item, index) => (
-              <p key={`${item.code}-${index}`}>{t(`contractCheck.findings.${item.code}`)}</p>
-            ))}
-          </div>
-        )}
-      </div>
+      {!isGlobalOrg && regionField}
+      {payFunctionField}
+      {payBasisField}
+      {baseWageField}
+      {hourlyFields}
+      {pieceRateField}
+      {taxResidentField}
+      {contractDetailsSection}
     </>
   );
 }
@@ -709,7 +841,7 @@ export function hasEditEmployeeChanges(draft: EditEmployeeDraft): boolean {
       draft.address.trim() ||
       draft.identity.trim() ||
       draft.account.trim() ||
-      draft.bank ||
+      draft.bank.trim() ||
       draft.birth ||
       draft.tax.trim() ||
       draft.insurance.trim() ||
@@ -747,7 +879,7 @@ export function buildEditPayload(employeeId: string, draft: EditEmployeeDraft): 
   if (draft.clear.account) payload.accountNumber = null;
   else if (draft.account.trim()) payload.accountNumber = draft.account.trim();
   if (draft.clear.bank) payload.bankCode = null;
-  else if (draft.bank) payload.bankCode = draft.bank;
+  else if (draft.bank.trim()) payload.bankCode = draft.bank.trim().toUpperCase();
   if (draft.clear.birth) payload.birthDate = null;
   else if (draft.birth) payload.birthDate = draft.birth;
   if (draft.clear.tax) payload.taxCode = null;
@@ -790,6 +922,7 @@ export function EditForm({
   pending,
   onSubmit,
   onCancel,
+  isGlobalOrg = false,
 }: {
   employee: Pick<
     HrEmployee,
@@ -816,11 +949,23 @@ export function EditForm({
   pending: boolean;
   onSubmit: () => void;
   onCancel: () => void;
+  isGlobalOrg?: boolean | undefined;
 }) {
   const t = useTranslations('hrEmployees');
   const limited = employee.status !== 'active';
-  const fields = useFieldErrors<'taxCode' | 'insuranceNumber' | 'workPermitNumber'>((field) => {
-    if (field === 'taxCode') return !draft.clear.tax && !idNumberOk(draft.tax) ? t('taxCodeInvalid') : null;
+  const fields = useFieldErrors<'taxCode' | 'bankCode' | 'insuranceNumber' | 'workPermitNumber'>((field) => {
+    if (field === 'taxCode') {
+      if (draft.clear.tax) return null;
+      return (isGlobalOrg ? globalTaxCodeOk(draft.tax) : idNumberOk(draft.tax))
+        ? null
+        : isGlobalOrg
+          ? t('taxCodeGlobalInvalid')
+          : t('taxCodeInvalid');
+    }
+    if (field === 'bankCode') {
+      if (!isGlobalOrg || draft.clear.bank) return null;
+      return globalBankCodeOk(draft.bank) ? null : t('bankCodeGlobalInvalid');
+    }
     if (field === 'insuranceNumber') return !draft.clear.insurance && !idNumberOk(draft.insurance) ? t('insuranceNumberInvalid') : null;
     return !draft.clear.workPermitNumber && !workPermitNumberOk(draft.workPermitNumber) ? t('workPermitNumberInvalid') : null;
   });
@@ -828,7 +973,7 @@ export function EditForm({
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!hasChange || pending) return;
-    if (!fields.checkAll(['taxCode', 'insuranceNumber', 'workPermitNumber']) || hasInvalidDate(event.currentTarget)) {
+    if (!fields.checkAll(['taxCode', 'bankCode', 'insuranceNumber', 'workPermitNumber']) || hasInvalidDate(event.currentTarget)) {
       focusFirstInvalid(event.currentTarget);
       return;
     }
@@ -909,7 +1054,7 @@ export function EditForm({
             )}
           </div>
           <div className="space-y-1">
-            <Label htmlFor="hr-edit-identity">{t('identityNumber')}</Label>
+            <Label htmlFor="hr-edit-identity">{isGlobalOrg ? t('globalIdentityNumber') : t('identityNumber')}</Label>
             <Input
               id="hr-edit-identity"
               value={draft.identity}
@@ -947,18 +1092,42 @@ export function EditForm({
         )}
       </div>
       <div className="space-y-1">
-        <Label htmlFor="hr-edit-bank">{t('bankName')}</Label>
-        <BankSelect
-          id="hr-edit-bank"
-          value={draft.bank}
-          disabled={draft.clear.bank}
-          onChange={(code) => onChange({ ...draft, bank: code })}
-        />
+        <Label htmlFor="hr-edit-bank">{isGlobalOrg ? t('globalBankCode') : t('bankName')}</Label>
+        {isGlobalOrg ? (
+          <>
+            <Input
+              {...fieldControl('hr-edit-bank', { error: Boolean(fields.of('bankCode')) })}
+              value={draft.bank}
+              maxLength={12}
+              autoComplete="off"
+              disabled={draft.clear.bank}
+              placeholder={employee.bankCode ?? undefined}
+              onChange={(ev) => {
+                onChange({ ...draft, bank: ev.target.value });
+                fields.edit('bankCode');
+              }}
+              onBlur={(ev) => fields.blur('bankCode', ev.target.value)}
+              data-testid="hr-edit-global-bank-code"
+            />
+            <FieldError id="hr-edit-bank">{fields.of('bankCode')}</FieldError>
+          </>
+        ) : (
+          <BankSelect
+            id="hr-edit-bank"
+            value={draft.bank}
+            disabled={draft.clear.bank}
+            onChange={(code) => onChange({ ...draft, bank: code })}
+          />
+        )}
         {employee.bankCode !== null && (
           <ClearStoredCheckbox
             checked={draft.clear.bank}
             label={t('clearStored')}
-            onChange={(checked) => onChange({ ...draft, clear: { ...draft.clear, bank: checked } })}
+            onChange={(checked) => {
+              onChange({ ...draft, clear: { ...draft.clear, bank: checked } });
+              if (checked) fields.edit('bankCode');
+            }}
+            testId="hr-edit-clear-bank"
           />
         )}
       </div>
@@ -983,12 +1152,12 @@ export function EditForm({
         )}
       </div>
       <div className="space-y-1">
-        <Label htmlFor="hr-edit-tax">{t('taxCode')}</Label>
+        <Label htmlFor="hr-edit-tax">{isGlobalOrg ? t('globalTaxCode') : t('taxCode')}</Label>
         <Input
           {...fieldControl('hr-edit-tax', { error: Boolean(fields.of('taxCode')) })}
           value={draft.tax}
-          inputMode="numeric"
-          maxLength={20}
+          inputMode={isGlobalOrg ? undefined : 'numeric'}
+          maxLength={isGlobalOrg ? 30 : 20}
           autoComplete="off"
           disabled={draft.clear.tax}
           onChange={(ev) => {
@@ -1012,36 +1181,38 @@ export function EditForm({
           />
         )}
       </div>
-      <div className="space-y-1">
-        <Label htmlFor="hr-edit-insurance">{t('insuranceNumber')}</Label>
-        <Input
-          {...fieldControl('hr-edit-insurance', { error: Boolean(fields.of('insuranceNumber')) })}
-          value={draft.insurance}
-          inputMode="numeric"
-          maxLength={20}
-          autoComplete="off"
-          disabled={draft.clear.insurance}
-          onChange={(ev) => {
-            onChange({ ...draft, insurance: ev.target.value });
-            fields.edit('insuranceNumber');
-          }}
-          onBlur={(ev) => {
-            if (!draft.clear.insurance) fields.blur('insuranceNumber', ev.target.value);
-          }}
-        />
-        <FieldError id="hr-edit-insurance">{fields.of('insuranceNumber')}</FieldError>
-        {employee.insuranceNumber !== null && (
-          <ClearStoredCheckbox
-            checked={draft.clear.insurance}
-            label={t('clearStored')}
-            onChange={(checked) => {
-              onChange({ ...draft, clear: { ...draft.clear, insurance: checked } });
-              if (checked) fields.edit('insuranceNumber');
+      {(!isGlobalOrg || employee.insuranceNumber !== null) && (
+        <div className="space-y-1">
+          <Label htmlFor="hr-edit-insurance">{t('insuranceNumber')}</Label>
+          <Input
+            {...fieldControl('hr-edit-insurance', { error: Boolean(fields.of('insuranceNumber')) })}
+            value={draft.insurance}
+            inputMode="numeric"
+            maxLength={20}
+            autoComplete="off"
+            disabled={draft.clear.insurance}
+            onChange={(ev) => {
+              onChange({ ...draft, insurance: ev.target.value });
+              fields.edit('insuranceNumber');
             }}
-            testId="hr-edit-insurance-clear"
+            onBlur={(ev) => {
+              if (!draft.clear.insurance) fields.blur('insuranceNumber', ev.target.value);
+            }}
           />
-        )}
-      </div>
+          <FieldError id="hr-edit-insurance">{fields.of('insuranceNumber')}</FieldError>
+          {employee.insuranceNumber !== null && (
+            <ClearStoredCheckbox
+              checked={draft.clear.insurance}
+              label={t('clearStored')}
+              onChange={(checked) => {
+                onChange({ ...draft, clear: { ...draft.clear, insurance: checked } });
+                if (checked) fields.edit('insuranceNumber');
+              }}
+              testId="hr-edit-insurance-clear"
+            />
+          )}
+        </div>
+      )}
       {!limited && (
         <>
           <div className="space-y-1">
@@ -1143,6 +1314,8 @@ export function Detail({
   orgName,
   orgTaxCode,
   orgAddress,
+  orgSlug = '',
+  isGlobalOrg = false,
   onOpenRenewal,
   initialProbationOpen = false,
   initialOffboardingOpen = false,
@@ -1162,6 +1335,8 @@ export function Detail({
   orgName?: string | null | undefined;
   orgTaxCode?: string | null | undefined;
   orgAddress?: string | null | undefined;
+  orgSlug?: string | undefined;
+  isGlobalOrg?: boolean | undefined;
   onOpenRenewal?: ((employeeId: string, mode?: HrContractRenewalMode) => void) | undefined;
   initialProbationOpen?: boolean | undefined;
   initialOffboardingOpen?: boolean | undefined;
@@ -1174,6 +1349,8 @@ export function Detail({
 }) {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
+  const detailCurrency = useHrCurrency();
+  const detailLocale: Locale = useLocale() === 'vi' ? 'vi' : 'en';
   const signEnabled = useSignAppEnabled();
   // The opened numbers are not kept in the cache once the card closes (gcTime 0).
   const q = useQuery({ ...orpc.hr.payroll.employees.get.queryOptions({ input: { employeeId } }), ...HR_ONCE, gcTime: 0 });
@@ -1226,6 +1403,16 @@ export function Detail({
     }
   };
   const [shown, setShown] = useState(false);
+  const [createdSelfOnboardingInvite, setCreatedSelfOnboardingInvite] = useState<HrPreboardingInviteCreated | null>(null);
+  const detailOwnerAliveRef = useRef(true);
+  useEffect(() => {
+    detailOwnerAliveRef.current = true;
+    setCreatedSelfOnboardingInvite(null);
+    return () => {
+      detailOwnerAliveRef.current = false;
+      setCreatedSelfOnboardingInvite(null);
+    };
+  }, [employeeId, orgSlug]);
   const [terms, setTerms] = useState(blankTerms);
   const [dep, setDep] = useState<{
     name: string;
@@ -1250,6 +1437,7 @@ export function Detail({
     if (initialContractsOpen) setAddendumOpen(true);
   }, [initialContractsOpen]);
   const [timelineOpen, setTimelineOpen] = useState(false);
+  const [jobPayChangeOpen, setJobPayChangeOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [certificatesOpen, setCertificatesOpen] = useState(false);
   const [documentsOpen, setDocumentsOpen] = useState(false);
@@ -1301,7 +1489,11 @@ export function Detail({
   });
   const addTerms = useMutation(
     run(
-      () => client.hr.payroll.employments.add({ employeeId, ...buildEmploymentPayload(terms) }),
+      () =>
+        client.hr.payroll.employments.add({
+          employeeId,
+          ...buildEmploymentPayload(terms, detailCurrency, detailLocale),
+        }),
       t('toast.termsAdded'),
       () => setTerms(blankTerms()),
     ),
@@ -1316,7 +1508,7 @@ export function Detail({
       toast(errorMessage(err), 'error');
     },
   });
-  const contractErrors = previewContractCheck(terms).filter((item) => item.severity === 'error');
+  const contractErrors = previewContractCheck(terms, detailCurrency, detailLocale).filter((item) => item.severity === 'error');
   const addDependent = useMutation(
     run(
       () =>
@@ -1452,7 +1644,7 @@ export function Detail({
         <dd>{e.address ?? none}</dd>
       </div>
       <div>
-        <dt className="text-muted-foreground">{t('identityNumber')}</dt>
+        <dt className="text-muted-foreground">{isGlobalOrg ? t('globalIdentityNumber') : t('identityNumber')}</dt>
         <dd data-testid="hr-employee-identity">{e.identityNumber === null ? none : shown ? e.identityNumber : '••••••••'}</dd>
       </div>
       <div>
@@ -1473,13 +1665,27 @@ export function Detail({
         <dd data-testid="hr-employee-birth">{e.birthDate === null ? none : f.date(e.birthDate)}</dd>
       </div>
       <div>
-        <dt className="text-muted-foreground">{t('taxCode')}</dt>
+        <dt className="text-muted-foreground">{isGlobalOrg ? t('globalTaxCode') : t('taxCode')}</dt>
         <dd data-testid="hr-employee-tax">{e.taxCode === null ? none : shown ? e.taxCode : '••••••••'}</dd>
       </div>
-      <div>
-        <dt className="text-muted-foreground">{t('insuranceNumber')}</dt>
-        <dd data-testid="hr-employee-insurance">{e.insuranceNumber === null ? none : shown ? e.insuranceNumber : '••••••••'}</dd>
-      </div>
+      {(!isGlobalOrg || e.insuranceNumber !== null) && (
+        <div>
+          <dt className="text-muted-foreground">{t('insuranceNumber')}</dt>
+          <dd data-testid="hr-employee-insurance">{e.insuranceNumber === null ? none : shown ? e.insuranceNumber : '••••••••'}</dd>
+        </div>
+      )}
+      {e.phone && (
+        <div>
+          <dt className="text-muted-foreground">{t('phone')}</dt>
+          <dd data-testid="hr-employee-phone">{e.phone}</dd>
+        </div>
+      )}
+      {e.emergencyContact && (
+        <div>
+          <dt className="text-muted-foreground">{t('emergencyContact')}</dt>
+          <dd data-testid="hr-employee-emergency-contact">{e.emergencyContact}</dd>
+        </div>
+      )}
       {e.isForeign && (
         <div>
           <dt className="text-muted-foreground">{t('workPermitStatus')}</dt>
@@ -1530,6 +1736,7 @@ export function Detail({
             employee={e}
             departments={activeDepartments}
             draft={edit}
+            isGlobalOrg={isGlobalOrg}
             onChange={setEdit}
             pending={saveEdit.isPending}
             onSubmit={() => saveEdit.mutate(edit)}
@@ -1541,6 +1748,21 @@ export function Detail({
         )}
         {saveEdit.error && <ErrorText>{errorMessage(saveEdit.error)}</ErrorText>}
       </div>
+    ) : null;
+
+  // One button on the page at a time: under the name, on every tab, for a person still employed whose terms are recorded.
+  const renderJobPayChangeButton = () =>
+    active && !e.erased && e.employments.length > 0 ? (
+      <Button
+        type="button"
+        size="sm"
+        className="min-h-11"
+        aria-haspopup="dialog"
+        onClick={() => setJobPayChangeOpen(true)}
+        data-testid="hr-job-pay-change-open"
+      >
+        {t('jobPayChange.open')}
+      </Button>
     ) : null;
 
   const renderTermsTable = (includeRenewalHeader: boolean) => (
@@ -1574,10 +1796,10 @@ export function Detail({
         stacked
         head={
           e.erased
-            ? [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage')]
+            ? [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage', { currency: detailCurrency })]
             : signEnabled
-              ? [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage'), t('sign.column'), '']
-              : [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage'), '']
+              ? [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage', { currency: detailCurrency }), t('sign.column'), '']
+              : [t('effectiveFrom'), t('contractType'), t('contractTermCol'), t('probationCol'), t('region'), t('baseWage', { currency: detailCurrency }), '']
         }
         numeric={[5]}
       >
@@ -1591,7 +1813,7 @@ export function Detail({
               <TableCell data-label={t('contractTermCol')}>{formatContractTermSummary(t, f, row)}</TableCell>
               <TableCell data-label={t('probationCol')}>{formatProbationSummary(t, f, row)}</TableCell>
               <TableCell data-label={t('region')}>{t('regionOption', { region: row.region })}</TableCell>
-              <TableCell data-label={t('baseWage')} className={HR_NUM_CELL}>
+              <TableCell data-label={t('baseWage', { currency: detailCurrency })} className={HR_NUM_CELL}>
                 {formatPaySummary(t, f, row)}
                 {row.payBasis !== 'monthly' && (
                   <Badge className="ml-2" variant="secondary">
@@ -1662,9 +1884,9 @@ export function Detail({
     active ? (
       <div className="space-y-2">
         <div className="grid gap-3 sm:grid-cols-4" data-date-block>
-          <TermsFields id="hr-terms" value={terms} onChange={(patch) => setTerms((s) => ({ ...s, ...patch }))} />
+          <TermsFields id="hr-terms" value={terms} isGlobalOrg={isGlobalOrg} onChange={(patch) => setTerms((s) => ({ ...s, ...patch }))} />
           <div className="sm:col-span-4">
-            <Button className={HR_PHONE_TARGET} loading={addTerms.isPending} disabled={!termsValid(terms) || contractErrors.length > 0} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) addTerms.mutate(); }} data-testid="hr-terms-add">
+            <Button className={HR_PHONE_TARGET} loading={addTerms.isPending} disabled={!termsValid(terms, detailCurrency, detailLocale) || contractErrors.length > 0} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) addTerms.mutate(); }} data-testid="hr-terms-add">
               {t('addTerms')}
             </Button>
             <span className="ml-2 text-xs text-muted-foreground">{t('termsHint')}</span>
@@ -2016,6 +2238,7 @@ export function Detail({
           className={inSheet ? 'space-y-4' : 'mt-3 space-y-4'}
           data-testid="hr-employee-peek-tabs"
         >
+          {renderJobPayChangeButton()}
           <TabsList variant="line" className="w-full justify-start overflow-x-auto border-b border-border pb-1" aria-label={t('peek.drawerTabsLabel')}>
             {EMPLOYEE_PEEK_QUICK_TABS.map((tab) => (
               <TabsTrigger
@@ -2035,6 +2258,15 @@ export function Detail({
                 {renderProfileFields()}
                 {renderAuthorizationControl()}
                 {renderEditSection()}
+                <HrEmployeeSelfOnboardingPanel
+                  employeeId={e.id}
+                  active={active}
+                  isGlobalOrg={isGlobalOrg}
+                  orgSlug={orgSlug}
+                  createdInvite={createdSelfOnboardingInvite}
+                  onCreatedInviteChange={setCreatedSelfOnboardingInvite}
+                  ownerAliveRef={detailOwnerAliveRef}
+                />
                 {renderTermsTable(true)}
                 {renderAddTermsBlock()}
                 {renderDependentsSection()}
@@ -2046,11 +2278,26 @@ export function Detail({
             )}
           </TabsContent>
 
+          <TabsContent value="timeline" className="space-y-5">
+            {activeQuickTab === 'timeline' && (
+              <HrEmployeeLifecycleTimelinePanel employee={e} employer={employerMeta} signEnabled={signEnabled} />
+            )}
+          </TabsContent>
+
           <TabsContent value="profile" className="space-y-5">
             {activeQuickTab === 'profile' && (
               <>
                 {renderProfileFields()}
                 {renderEditSection()}
+                <HrEmployeeSelfOnboardingPanel
+                  employeeId={e.id}
+                  active={active}
+                  isGlobalOrg={isGlobalOrg}
+                  orgSlug={orgSlug}
+                  createdInvite={createdSelfOnboardingInvite}
+                  onCreatedInviteChange={setCreatedSelfOnboardingInvite}
+                  ownerAliveRef={detailOwnerAliveRef}
+                />
                 {renderDependentsSection()}
                 <HrProbationPanel
                   employeeId={e.id}
@@ -2110,6 +2357,19 @@ export function Detail({
           </TabsContent>
         </Tabs>
       )}
+      {jobPayChangeOpen && !e.erased && (
+        <HrJobPayChangeDrawer
+          employee={e}
+          departments={activeDepartments}
+          employer={employerMeta}
+          signEnabled={signEnabled}
+          onConvertProbation={() => {
+            setJobPayChangeOpen(false);
+            triggerRenewal(e.id, 'probation_conversion');
+          }}
+          onClose={() => setJobPayChangeOpen(false)}
+        />
+      )}
       {!onOpenRenewal && localRenewal !== null && (
         <HrContractRenewalDrawer
           open={true}
@@ -2149,6 +2409,8 @@ export interface HrEmployeePeekSheetProps {
   orgName?: string | null | undefined;
   orgTaxCode?: string | null | undefined;
   orgAddress?: string | null | undefined;
+  orgSlug?: string | undefined;
+  isGlobalOrg?: boolean | undefined;
   quickTab: EmployeePeekQuickTab;
   onQuickTabChange: (tab: EmployeePeekQuickTab) => void;
   onOpenRenewal: (employeeId: string, mode?: HrContractRenewalMode) => void;
@@ -2172,6 +2434,8 @@ export function HrEmployeePeekSheet({
   orgName,
   orgTaxCode,
   orgAddress,
+  orgSlug = '',
+  isGlobalOrg = false,
   quickTab,
   onQuickTabChange,
   onOpenRenewal,
@@ -2240,6 +2504,8 @@ export function HrEmployeePeekSheet({
           orgName={orgName ?? null}
           orgTaxCode={orgTaxCode ?? null}
           orgAddress={orgAddress ?? null}
+          orgSlug={orgSlug}
+          isGlobalOrg={isGlobalOrg}
           onOpenRenewal={onOpenRenewal}
           initialProbationOpen={initialProbationOpen}
           initialOffboardingOpen={initialOffboardingOpen}

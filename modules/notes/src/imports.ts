@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   NOTE_ATTACHMENTS_PER_NOTE_MAX,
+  NOTE_LINKS_MAX,
   NOTEBOOKS_MAX,
   REBALANCE_AT,
   TODO_LISTS_MAX,
@@ -15,9 +16,12 @@ import {
   parseTodoistCsv,
   spreadKeys,
   zEnexImportCommand,
+  zMarkdownImportCommand,
   zTodoistImportCommand,
   type EnexImportNoteInput,
   type EnexImportResult,
+  type MarkdownImportNoteInput,
+  type MarkdownImportResult,
   type NoteImportFailure,
   type ParsedTodoistTask,
   type TodoListSection,
@@ -30,6 +34,7 @@ import { lockNotebookReorder, lockNotebooksSharedInOrder, lockNotesEraseShared }
 import { NOTEBOOK_REBALANCE_AT, rebalanceEditableNotebooksBatch } from './notebooks.ts';
 import { hasWholeOrgScope, resolveNotebookForNote, rethrowNotebookConstraintError } from './notes.ts';
 import { detailsOf, due, lockTodoListOrder, lockTodoSortOrder, lockTodosInOrder, ownKeys, parseSections, remindAt } from './todos.ts';
+import { extractWikiLinks, normalizeWikiTitle } from './wikilinks.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const INSERT_BATCH_SIZE = 200;
@@ -396,6 +401,377 @@ export const noteImportEnex = defineCommand({
   },
 });
 
+export const noteImportMarkdown = defineCommand({
+  name: 'notes.note.import_markdown',
+  input: zMarkdownImportCommand,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  handler: async (ctx, input): Promise<MarkdownImportResult> => {
+    const userId = requireHumanUser(ctx.actor);
+
+    if (input.skipDuplicates) {
+      // Serialize duplicate checks per user before acquiring any org-wide notebook lock.
+      const importLockKey = `notes.note.import_markdown:${ctx.orgId.toLowerCase()}:${userId.toLowerCase()}`;
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${importLockKey}, 0))`.execute(ctx.trx);
+    }
+
+    // Hold shared notes.erase upfront for every import path so concurrent personal_data.erase
+    // cannot commit over imported private notes (#5035, #11750).
+    await lockNotesEraseShared(ctx);
+
+    const targetNotebookId = input.targetNotebookId ? input.targetNotebookId.toLowerCase() : null;
+    if (targetNotebookId !== null) {
+      await resolveNotebookForNote(ctx, targetNotebookId, userId, 'private');
+    }
+
+    const neededFileNotebookNames = new Set<string>();
+    if (targetNotebookId === null && !input.ignoreFileNotebooks) {
+      for (const item of input.notes) {
+        if (item.notebookName) neededFileNotebookNames.add(item.notebookName.trim().toLowerCase());
+      }
+    }
+
+    const privateNotebookByName = new Map<string, string>();
+    let totalOwnedNotebooks = 0;
+    let lastNotebookSortKey: string | null = null;
+    let wholeOrg = false;
+    if (neededFileNotebookNames.size > 0) {
+      const loadPrivateNotebooks = async (): Promise<Map<string, string[]>> => {
+        privateNotebookByName.clear();
+        const idsByKey = new Map<string, string[]>();
+        const existingNotebooks = await ctx.trx
+          .selectFrom('ludy_notes.notebook')
+          .select(['id', 'name', 'sort_key'])
+          .where('org_id', '=', ctx.orgId)
+          .where('author_user_id', '=', userId)
+          .where('visibility', '=', 'private')
+          .orderBy('sort_key')
+          .orderBy('id')
+          .execute();
+        for (const nb of existingNotebooks) {
+          const key = nb.name.trim().toLowerCase();
+          if (!privateNotebookByName.has(key)) privateNotebookByName.set(key, nb.id);
+          const list = idsByKey.get(key);
+          if (list) list.push(nb.id);
+          else idsByKey.set(key, [nb.id]);
+        }
+        return idsByKey;
+      };
+
+      let idsByKey = await loadPrivateNotebooks();
+      let heldReorderLock = false;
+      if ([...neededFileNotebookNames].some((key) => !privateNotebookByName.has(key))) {
+        await lockNotebookReorder(ctx);
+        heldReorderLock = true;
+        idsByKey = await loadPrivateNotebooks();
+      }
+
+      const matchedExistingIds = [...new Set(
+        [...neededFileNotebookNames].flatMap((key) => idsByKey.get(key) ?? []),
+      )].sort();
+      const lockedExistingSet = new Set(matchedExistingIds.map((id) => id.toLowerCase()));
+      if (matchedExistingIds.length > 0) {
+        await lockNotebooksSharedInOrder(ctx, matchedExistingIds);
+        await sql`WITH locked AS MATERIALIZED (
+          SELECT id FROM ludy_notes.notebook
+           WHERE org_id = ${ctx.orgId}::uuid AND id = ANY(${matchedExistingIds}::uuid[])
+           ORDER BY id FOR SHARE
+        )
+        SELECT pg_catalog.count(*)::int AS n FROM locked`.execute(ctx.trx);
+        await loadPrivateNotebooks();
+      }
+
+      let missingAfterLock = false;
+      for (const key of neededFileNotebookNames) {
+        const resolvedId = privateNotebookByName.get(key);
+        if (resolvedId !== undefined) {
+          if (!lockedExistingSet.has(resolvedId.toLowerCase())) {
+            throw new DomainError('CONFLICT', 409, 'Danh sách sổ tay vừa thay đổi; vui lòng thử lại');
+          }
+        } else if (!heldReorderLock) {
+          throw new DomainError('CONFLICT', 409, 'Danh sách sổ tay vừa thay đổi; vui lòng thử lại');
+        } else {
+          missingAfterLock = true;
+        }
+      }
+
+      if (missingAfterLock) {
+        wholeOrg = await hasWholeOrgScope(ctx.trx);
+        const existingAllCountRow = await ctx.trx
+          .selectFrom('ludy_notes.notebook')
+          .select(({ fn }) => fn.countAll<string>().as('n'))
+          .where('org_id', '=', ctx.orgId)
+          .where('author_user_id', '=', userId)
+          .executeTakeFirst();
+        totalOwnedNotebooks = Number(existingAllCountRow?.n ?? 0);
+
+        const { rows: lastNbRows } = await sql<{ last: string | null }>`
+          SELECT pg_catalog.max(sort_key) AS last FROM ludy_notes.notebook WHERE org_id = ${ctx.orgId}::uuid`.execute(ctx.trx);
+        lastNotebookSortKey = lastNbRows[0]?.last ?? null;
+      }
+    }
+
+    const seenNoteKeys = new Set<string>();
+    if (input.skipDuplicates) {
+      const existingNotes = await ctx.trx
+        .selectFrom('ludy_notes.note')
+        .select(['notebook_id', 'title'])
+        .where('org_id', '=', ctx.orgId)
+        .where('author_user_id', '=', userId)
+        .where('visibility', '=', 'private')
+        .where('deleted_at', 'is', null)
+        .execute();
+      for (const n of existingNotes) {
+        seenNoteKeys.add(`${n.notebook_id ?? 'unfiled'}:${n.title.trim().toLowerCase()}`);
+      }
+    }
+
+    const createdNoteIds: string[] = [];
+    const createdNotebookIds: string[] = [];
+    const createdNotebookIdSet = new Set<string>();
+    const reusedNotebookIds = new Set<string>();
+    const pendingNotes: Array<{
+      item: MarkdownImportNoteInput;
+      tags: string[];
+      notebookId: string | null;
+      createdAt: Date;
+      updatedAt: Date;
+    }> = [];
+    let skippedDuplicates = 0;
+    let rebalancedTailKeys: string[] | null = null;
+    let rebalancedTailIdx = 0;
+
+    for (const item of input.notes) {
+      const titleKey = item.title.trim().toLowerCase();
+      let noteNotebookId: string | null = targetNotebookId;
+      if (noteNotebookId === null && !input.ignoreFileNotebooks && item.notebookName) {
+        noteNotebookId = privateNotebookByName.get(item.notebookName.trim().toLowerCase()) ?? null;
+      }
+
+      if (noteNotebookId !== null || input.ignoreFileNotebooks || !item.notebookName) {
+        const noteDupKey = `${noteNotebookId ?? 'unfiled'}:${titleKey}`;
+        if (input.skipDuplicates && seenNoteKeys.has(noteDupKey)) {
+          skippedDuplicates += 1;
+          continue;
+        }
+        seenNoteKeys.add(noteDupKey);
+        if (noteNotebookId !== null && !createdNotebookIdSet.has(noteNotebookId)) {
+          reusedNotebookIds.add(noteNotebookId);
+        }
+      } else {
+        const nbKey = item.notebookName.trim().toLowerCase();
+        if (totalOwnedNotebooks >= NOTEBOOKS_MAX) {
+          throw new DomainError('NOTEBOOK_LIMIT_REACHED', 422, `Đã đạt giới hạn ${NOTEBOOKS_MAX} sổ tay; hãy xóa bớt sổ tay không còn dùng`);
+        }
+        let nextSortKey: string;
+        if (rebalancedTailKeys !== null && rebalancedTailIdx < rebalancedTailKeys.length) {
+          nextSortKey = rebalancedTailKeys[rebalancedTailIdx++] as string;
+        } else {
+          nextSortKey = keyBetween(lastNotebookSortKey, null);
+          if (nextSortKey.length > NOTEBOOK_REBALANCE_AT) {
+            const remainingMissing = [...neededFileNotebookNames].filter((key) => !privateNotebookByName.has(key)).length;
+            rebalancedTailKeys = await rebalanceEditableNotebooksBatch(ctx, userId, wholeOrg, remainingMissing);
+            rebalancedTailIdx = 1;
+            nextSortKey = rebalancedTailKeys[0] as string;
+          }
+        }
+        const nbRow = await ctx.trx
+          .insertInto('ludy_notes.notebook')
+          .values({
+            org_id: ctx.orgId,
+            author_user_id: userId,
+            visibility: 'private',
+            name: item.notebookName,
+            stack_name: null,
+            pinned: false,
+            sort_key: nextSortKey,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        lastNotebookSortKey = nextSortKey;
+        totalOwnedNotebooks += 1;
+        privateNotebookByName.set(nbKey, nbRow.id);
+        createdNotebookIdSet.add(nbRow.id);
+        createdNotebookIds.push(nbRow.id);
+        noteNotebookId = nbRow.id;
+        seenNoteKeys.add(`${noteNotebookId}:${titleKey}`);
+      }
+
+      const createdAt = parseSanitizedTimestamp(item.createdAt, ctx.now, ctx.now);
+      const rawUpdated = parseSanitizedTimestamp(item.updatedAt, createdAt, ctx.now);
+      const updatedAt = rawUpdated.getTime() < createdAt.getTime() ? createdAt : rawUpdated;
+      pendingNotes.push({
+        item,
+        tags: [...new Set(item.tags)],
+        notebookId: noteNotebookId,
+        createdAt,
+        updatedAt,
+      });
+    }
+
+    const insertedEntries: Array<{ id: string; body: string }> = [];
+    for (let offset = 0; offset < pendingNotes.length; offset += INSERT_BATCH_SIZE) {
+      const chunk = pendingNotes.slice(offset, offset + INSERT_BATCH_SIZE);
+      let insertedNotes: Array<{ id: string }>;
+      try {
+        insertedNotes = await ctx.trx
+          .insertInto('ludy_notes.note')
+          .values(
+            chunk.map((entry) => ({
+              org_id: ctx.orgId,
+              author_user_id: userId,
+              notebook_id: entry.notebookId,
+              visibility: 'private' as const,
+              title: entry.item.title,
+              body: entry.item.body,
+              tags: entry.tags,
+              tainted: true,
+              created_at: entry.createdAt,
+              updated_at: entry.updatedAt,
+            })),
+          )
+          .returning('id')
+          .execute();
+      } catch (err) {
+        rethrowNotebookConstraintError(err);
+      }
+      if (insertedNotes.length !== chunk.length) {
+        throw new Error('note batch insert count mismatch');
+      }
+      insertedNotes.forEach((row, i) => {
+        createdNoteIds.push(row.id);
+        insertedEntries.push({ id: row.id, body: chunk[i]!.item.body });
+      });
+    }
+
+    // Batched wikilink resolution for imported notes containing [[Page Title]] links (zero N+1).
+    // Only persist linked_note_ids when every non-self link in a note resolves completely; if any link
+    // is unresolved (e.g. a forward link to a later import batch), leave linked_note_ids empty so the
+    // read-time fallback in notebooks.ts resolves all links once later batches commit.
+    const parsedByNote: Array<{ id: string; links: ReturnType<typeof extractWikiLinks> }> = [];
+    const wantedIds = new Set<string>();
+    const wantedTitles = new Set<string>();
+    const MAX_BATCH_WIKI_LOOKUP = 1000;
+    let lookupCapped = false;
+    for (const entry of insertedEntries) {
+      if (!entry.body.includes('[[')) continue;
+      const links = extractWikiLinks(entry.body);
+      if (links.length === 0) continue;
+      parsedByNote.push({ id: entry.id, links });
+      for (const link of links) {
+        if (link.noteId !== undefined) {
+          const lowerId = link.noteId.toLowerCase();
+          if (!wantedIds.has(lowerId)) {
+            if (wantedIds.size < MAX_BATCH_WIKI_LOOKUP) wantedIds.add(lowerId);
+            else lookupCapped = true;
+          }
+        } else {
+          const norm = normalizeWikiTitle(link.title);
+          if (norm.length > 0 && !wantedTitles.has(norm)) {
+            if (wantedTitles.size < MAX_BATCH_WIKI_LOOKUP) wantedTitles.add(norm);
+            else lookupCapped = true;
+          }
+        }
+      }
+    }
+
+    if (parsedByNote.length > 0 && (wantedIds.size > 0 || wantedTitles.size > 0)) {
+      const idList = [...wantedIds];
+      const titleList = [...wantedTitles];
+      const candidates = await ctx.trx
+        .selectFrom('ludy_notes.note')
+        .select(['id', 'title', 'visibility', 'updated_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('deleted_at', 'is', null)
+        .where(({ eb, or }) => {
+          const conds = [];
+          if (idList.length > 0) conds.push(eb('id', 'in', idList));
+          if (titleList.length > 0) {
+            conds.push(
+              sql<boolean>`pg_catalog.lower(pg_catalog.btrim(pg_catalog.regexp_replace(title, '[[:space:]]+', ' ', 'g'))) = ANY(${titleList}::text[])`,
+            );
+          }
+          return conds.length === 1 ? conds[0]! : or(conds);
+        })
+        .orderBy(sql`visibility = 'org'`, 'desc')
+        .orderBy('updated_at', 'desc')
+        .orderBy('id')
+        .limit(MAX_BATCH_WIKI_LOOKUP * 2)
+        .execute();
+
+      const byId = new Map<string, string>();
+      const byTitle = new Map<string, string>();
+      for (const row of candidates) {
+        byId.set(row.id.toLowerCase(), row.id);
+        const normTitle = normalizeWikiTitle(row.title);
+        if (normTitle.length > 0 && !byTitle.has(normTitle)) {
+          byTitle.set(normTitle, row.id);
+        }
+      }
+
+      const linkUpdates: Array<{ id: string; linked_note_ids: string[] }> = [];
+      for (const item of parsedByNote) {
+        const selfId = item.id.toLowerCase();
+        const resolved: string[] = [];
+        const seen = new Set<string>();
+        let hasUnresolvedLink = lookupCapped;
+        for (const link of item.links) {
+          if (link.noteId !== undefined && link.noteId.toLowerCase() === selfId) continue;
+          const matched =
+            link.noteId !== undefined
+              ? byId.get(link.noteId.toLowerCase())
+              : byTitle.get(normalizeWikiTitle(link.title));
+          if (!matched) {
+            hasUnresolvedLink = true;
+            break;
+          }
+          if (matched.toLowerCase() === selfId || seen.has(matched)) continue;
+          if (resolved.length >= NOTE_LINKS_MAX) break;
+          seen.add(matched);
+          resolved.push(matched);
+        }
+        if (!hasUnresolvedLink && resolved.length > 0) {
+          linkUpdates.push({ id: item.id, linked_note_ids: resolved });
+        }
+      }
+
+      if (linkUpdates.length > 0) {
+        await sql`
+          UPDATE ludy_notes.note AS n
+             SET linked_note_ids = ARRAY(SELECT pg_catalog.jsonb_array_elements_text(v.linked_note_ids)::uuid)
+            FROM pg_catalog.jsonb_to_recordset(${JSON.stringify(linkUpdates)}::jsonb) AS v(id uuid, linked_note_ids jsonb)
+           WHERE n.org_id = ${ctx.orgId}::uuid
+             AND n.author_user_id = ${userId}::uuid
+             AND n.id = v.id`.execute(ctx.trx);
+      }
+    }
+
+    ctx.audit({
+      sourceKind: input.sourceKind,
+      importedNotes: createdNoteIds.length,
+      createdNotebooks: createdNotebookIds.length,
+      reusedNotebooks: reusedNotebookIds.size,
+      skippedDuplicates,
+      visibility: 'private',
+      tainted: true,
+      noteIds: createdNoteIds,
+    });
+
+    return {
+      sourceKind: input.sourceKind,
+      importedNotes: createdNoteIds.length,
+      createdNotebooks: createdNotebookIds.length,
+      reusedNotebooks: reusedNotebookIds.size,
+      skippedDuplicates,
+      noteIds: createdNoteIds,
+      notebookIds: [...createdNotebookIds, ...reusedNotebookIds],
+    };
+  },
+});
+
 export const todoImportTodoist = defineCommand({
   name: 'notes.todo.import_todoist',
   input: zTodoistImportCommand,
@@ -732,4 +1108,4 @@ export const todoImportTodoist = defineCommand({
   },
 });
 
-export const importCommands = [noteImportEnex, todoImportTodoist];
+export const importCommands = [noteImportEnex, noteImportMarkdown, todoImportTodoist];

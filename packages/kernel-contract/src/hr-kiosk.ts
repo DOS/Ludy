@@ -369,10 +369,20 @@ export const zHrKioskOfflinePunchList = z.strictObject({
 });
 export type HrKioskOfflinePunchList = z.input<typeof zHrKioskOfflinePunchList>;
 
+export const zHrKioskOfflinePunchBranchSummary = z.object({
+  workLocationId: zId,
+  workLocationCode: z.string().nullable(),
+  workLocationName: z.string().nullable(),
+  pendingCount: z.number().int().nonnegative(),
+});
+export type HrKioskOfflinePunchBranchSummary = z.infer<typeof zHrKioskOfflinePunchBranchSummary>;
+
 export const zHrKioskOfflinePunchListResult = z.object({
   legalEntityId: zId,
   items: z.array(zHrKioskOfflinePunchView),
   pendingCount: z.number().int().nonnegative(),
+  totalPendingCount: z.number().int().nonnegative().optional(),
+  pendingBranches: z.array(zHrKioskOfflinePunchBranchSummary).optional(),
   hasMore: z.boolean(),
 });
 export type HrKioskOfflinePunchListResult = z.infer<typeof zHrKioskOfflinePunchListResult>;

@@ -22,11 +22,14 @@ export const LAST_CONSENT_METHOD_KEY = 'ludy-extension-last-consent-method';
 export const LAST_SUMMARY_TEMPLATE_KEY = 'ludy-extension-last-summary-template';
 
 const ROOM_CODE_MAX_CODE_POINTS = 200;
+const MAX_RAW_TEXT_SCAN_CHARS = 16_384;
 const LONE_SURROGATE_RE = /\p{Cs}+/gu;
 const LINE_BREAK_OR_TAB_RE = /[\t\n\v\f\r\u0085\u2028\u2029]+/gu;
 const INVISIBLE_OR_CONTROL_RE =
-  /(?:[\p{Cc}\p{Cf}\u034F\u115F\u1160\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]|\p{Variation_Selector})+/gu;
+  /(?:[\p{Cc}\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180E\u2065\u2800\u3164\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]|\p{Variation_Selector})+/gu;
 const COMBINING_OR_ZWJ_RE = /^[\p{M}\u200D]$/u;
+
+type StorageMethodName = 'get' | 'set' | 'remove';
 
 // Serialize preference reads, writes, and clears per StorageArea so sign-out or org-switch clears
 // can never be overwritten by an earlier slow save resolving out of order (#10323).
@@ -49,12 +52,25 @@ function readProp(record: Record<string, unknown>, key: string): unknown {
   }
 }
 
-function hasStorageMethod(area: unknown, method: 'get' | 'set' | 'remove'): area is StorageArea {
-  if (!isPlainRecord(area)) return false;
+function safeHasOwn(record: Record<string, unknown>, key: string): boolean {
   try {
-    return typeof area[method] === 'function';
+    return Object.hasOwn(record, key);
   } catch {
     return false;
+  }
+}
+
+function snapshotStorageMethod<K extends StorageMethodName>(
+  area: unknown,
+  method: K,
+): StorageArea[K] | null {
+  if (!isPlainRecord(area)) return null;
+  const fn = readProp(area, method);
+  if (typeof fn !== 'function') return null;
+  try {
+    return Function.prototype.bind.call(fn, area) as StorageArea[K];
+  } catch {
+    return null;
   }
 }
 
@@ -72,12 +88,22 @@ function sanitizeTabInput(rawTab: unknown): { url?: string; title?: string } | n
   return out;
 }
 
-function enqueueStorageOp<T>(area: StorageArea, op: () => Promise<T>): Promise<T> {
-  if (!area || typeof area !== 'object') {
-    return Promise.reject(new TypeError('Invalid storage area'));
+function enqueueStorageOp<T, K extends StorageMethodName>(
+  area: StorageArea,
+  method: K,
+  fallback: () => T,
+  op: (fn: StorageArea[K]) => Promise<T>,
+): Promise<T> {
+  if (!isPlainRecord(area)) {
+    return Promise.resolve(fallback());
   }
   const prev = storageQueues.get(area) ?? Promise.resolve();
-  const run = prev.then(op, op);
+  const execute = async (): Promise<T> => {
+    const bound = snapshotStorageMethod(area, method);
+    if (!bound) return fallback();
+    return op(bound);
+  };
+  const run = prev.then(execute, execute);
   const settled = run.then(
     () => undefined,
     () => undefined,
@@ -107,8 +133,20 @@ function boundCodePoints(text: string, max: number): string {
   return points.slice(0, end).join('').trimEnd();
 }
 
+function sliceRawTextBounded(raw: string, maxChars: number): string {
+  if (raw.length <= maxChars) return raw;
+  let end = maxChars;
+  const last = raw.charCodeAt(end - 1);
+  const next = raw.charCodeAt(end);
+  if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    end -= 1;
+  }
+  return raw.slice(0, end);
+}
+
 function cleanUnicodeText(raw: string): string {
-  const withoutLoneSurrogates = raw.replace(LONE_SURROGATE_RE, '');
+  const bounded = sliceRawTextBounded(raw, MAX_RAW_TEXT_SCAN_CHARS);
+  const withoutLoneSurrogates = bounded.replace(LONE_SURROGATE_RE, '');
   const wellFormed =
     typeof withoutLoneSurrogates.toWellFormed === 'function'
       ? withoutLoneSurrogates.toWellFormed()
@@ -145,36 +183,46 @@ export function readLastConsentMethod(raw: unknown, strictOrg = false): ConsentM
 }
 
 export async function loadLastConsentMethod(area: StorageArea, strictOrg = false): Promise<ConsentMethod | ''> {
-  if (!hasStorageMethod(area, 'get')) return '';
-  return enqueueStorageOp(area, async () => {
-    try {
-      if (!hasStorageMethod(area, 'get')) return '';
-      const stored: unknown = await area.get(LAST_CONSENT_METHOD_KEY);
-      const raw =
-        isPlainRecord(stored) && Object.hasOwn(stored, LAST_CONSENT_METHOD_KEY)
-          ? stored[LAST_CONSENT_METHOD_KEY]
-          : undefined;
-      return readLastConsentMethod(raw, strictOrg);
-    } catch {
-      return '';
-    }
-  });
+  return enqueueStorageOp<ConsentMethod | '', 'get'>(
+    area,
+    'get',
+    () => '',
+    async (get) => {
+      try {
+        const stored: unknown = await get(LAST_CONSENT_METHOD_KEY);
+        const raw =
+          isPlainRecord(stored) && safeHasOwn(stored, LAST_CONSENT_METHOD_KEY)
+            ? readProp(stored, LAST_CONSENT_METHOD_KEY)
+            : undefined;
+        return readLastConsentMethod(raw, strictOrg);
+      } catch {
+        return '';
+      }
+    },
+  );
 }
 
 export async function saveLastConsentMethod(area: StorageArea, method: ConsentMethod): Promise<void> {
-  if (!isConsentMethod(method) || !hasStorageMethod(area, 'set')) return;
-  return enqueueStorageOp(area, async () => {
-    if (!hasStorageMethod(area, 'set')) return;
-    await area.set({ [LAST_CONSENT_METHOD_KEY]: method });
-  });
+  if (!isConsentMethod(method)) return;
+  return enqueueStorageOp<void, 'set'>(
+    area,
+    'set',
+    () => undefined,
+    async (set) => {
+      await set({ [LAST_CONSENT_METHOD_KEY]: method });
+    },
+  );
 }
 
 export async function clearLastConsentMethod(area: StorageArea): Promise<void> {
-  if (!hasStorageMethod(area, 'remove')) return;
-  return enqueueStorageOp(area, async () => {
-    if (!hasStorageMethod(area, 'remove')) return;
-    await area.remove(LAST_CONSENT_METHOD_KEY);
-  });
+  return enqueueStorageOp<void, 'remove'>(
+    area,
+    'remove',
+    () => undefined,
+    async (remove) => {
+      await remove(LAST_CONSENT_METHOD_KEY);
+    },
+  );
 }
 
 export function readLastSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
@@ -182,36 +230,46 @@ export function readLastSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
 }
 
 export async function loadLastSummaryTemplate(area: StorageArea): Promise<BuiltInSummaryTemplate> {
-  if (!hasStorageMethod(area, 'get')) return DEFAULT_SUMMARY_TEMPLATE;
-  return enqueueStorageOp(area, async () => {
-    try {
-      if (!hasStorageMethod(area, 'get')) return DEFAULT_SUMMARY_TEMPLATE;
-      const stored: unknown = await area.get(LAST_SUMMARY_TEMPLATE_KEY);
-      const raw =
-        isPlainRecord(stored) && Object.hasOwn(stored, LAST_SUMMARY_TEMPLATE_KEY)
-          ? stored[LAST_SUMMARY_TEMPLATE_KEY]
-          : undefined;
-      return readLastSummaryTemplate(raw);
-    } catch {
-      return DEFAULT_SUMMARY_TEMPLATE;
-    }
-  });
+  return enqueueStorageOp<BuiltInSummaryTemplate, 'get'>(
+    area,
+    'get',
+    () => DEFAULT_SUMMARY_TEMPLATE,
+    async (get) => {
+      try {
+        const stored: unknown = await get(LAST_SUMMARY_TEMPLATE_KEY);
+        const raw =
+          isPlainRecord(stored) && safeHasOwn(stored, LAST_SUMMARY_TEMPLATE_KEY)
+            ? readProp(stored, LAST_SUMMARY_TEMPLATE_KEY)
+            : undefined;
+        return readLastSummaryTemplate(raw);
+      } catch {
+        return DEFAULT_SUMMARY_TEMPLATE;
+      }
+    },
+  );
 }
 
 export async function saveLastSummaryTemplate(area: StorageArea, template: BuiltInSummaryTemplate): Promise<void> {
-  if (!isBuiltInSummaryTemplate(template) || !hasStorageMethod(area, 'set')) return;
-  return enqueueStorageOp(area, async () => {
-    if (!hasStorageMethod(area, 'set')) return;
-    await area.set({ [LAST_SUMMARY_TEMPLATE_KEY]: template });
-  });
+  if (!isBuiltInSummaryTemplate(template)) return;
+  return enqueueStorageOp<void, 'set'>(
+    area,
+    'set',
+    () => undefined,
+    async (set) => {
+      await set({ [LAST_SUMMARY_TEMPLATE_KEY]: template });
+    },
+  );
 }
 
 export async function clearLastSummaryTemplate(area: StorageArea): Promise<void> {
-  if (!hasStorageMethod(area, 'remove')) return;
-  return enqueueStorageOp(area, async () => {
-    if (!hasStorageMethod(area, 'remove')) return;
-    await area.remove(LAST_SUMMARY_TEMPLATE_KEY);
-  });
+  return enqueueStorageOp<void, 'remove'>(
+    area,
+    'remove',
+    () => undefined,
+    async (remove) => {
+      await remove(LAST_SUMMARY_TEMPLATE_KEY);
+    },
+  );
 }
 
 function two(n: number): string {
@@ -221,7 +279,8 @@ function two(n: number): string {
 export function formatMeetingStamp(now: Date): string {
   let safeNow: Date;
   try {
-    safeNow = now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+    const ms = Date.prototype.getTime.call(now);
+    safeNow = Number.isFinite(ms) ? new Date(ms) : new Date();
   } catch {
     safeNow = new Date();
   }

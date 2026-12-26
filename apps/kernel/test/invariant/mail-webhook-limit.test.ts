@@ -5,7 +5,7 @@
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import type { BlobStore, Runtime } from '@ludy/kernel-runtime';
-import { WebhookRejected, type MailProvider } from '@ludy/mail';
+import { createPostmarkProvider, WebhookRejected, type MailProvider } from '@ludy/mail';
 import { loadConfig } from '../../src/config.ts';
 import { createHttpApp } from '../../src/http.ts';
 import { RateLimiter } from '../../src/rate-limit.ts';
@@ -143,5 +143,82 @@ describe('mail webhook route pre-body rate limit and ordering invariants (#4960)
     const statuses = (await Promise.all([p1, p2, p3])).map((r) => r.status);
     expect(statuses.sort()).toEqual([401, 429, 429]);
     expect(parseCalls).toBe(1);
+  });
+
+  it('enforces Cache-Control: no-store, pre-body rate limit, body size cap, and auth on /webhooks/mail/postmark (#11939)', async () => {
+    const secret = 'pm-invariant-secret-0123456789abcdef';
+    const http = buildApp({
+      perMinute: 1,
+      mailer: createPostmarkProvider({
+        serverToken: 'pm-token-invariant-0123456789',
+        from: 'noreply@mail.example.com',
+        webhookSecret: secret,
+      }),
+    });
+
+    // Wrong provider -> 404 with Cache-Control: no-store
+    const notFound = await http.request('/webhooks/mail/resend', { method: 'POST', body: '{}' });
+    expect(notFound.status).toBe(404);
+    expect(notFound.headers.get('cache-control')).toBe('no-store');
+
+    // Valid authenticated Delivery -> 202 with Cache-Control: no-store (refunds token)
+    const accepted = await http.request('/webhooks/mail/postmark', {
+      method: 'POST',
+      headers: { 'x-postmark-webhook-secret': secret, 'content-type': 'application/json' },
+      body: JSON.stringify({ RecordType: 'Delivery', MessageID: 'pm-1', DeliveredAt: '2026-12-23T09:00:00Z' }),
+    });
+    expect(accepted.status).toBe(202);
+    expect(accepted.headers.get('cache-control')).toBe('no-store');
+
+    // Valid authenticated Click -> 200 with Cache-Control: no-store (refunds token)
+    const ignored = await http.request('/webhooks/mail/postmark', {
+      method: 'POST',
+      headers: { 'x-postmark-webhook-secret': secret, 'content-type': 'application/json' },
+      body: JSON.stringify({ RecordType: 'Click', MessageID: 'pm-1' }),
+    });
+    expect(ignored.status).toBe(200);
+    expect(ignored.headers.get('cache-control')).toBe('no-store');
+
+    // Oversized body (> 512 KiB) -> 413 with Cache-Control: no-store (spends token, so use fresh app below for 400/401/429)
+    const oversized = await http.request('/webhooks/mail/postmark', {
+      method: 'POST',
+      headers: { 'x-postmark-webhook-secret': secret, 'content-type': 'application/json' },
+      body: 'x'.repeat(512 * 1024 + 128),
+    });
+    expect(oversized.status).toBe(413);
+    expect(oversized.headers.get('cache-control')).toBe('no-store');
+
+    // Fresh app for 400 -> 401 -> 429 checks
+    const http2 = buildApp({
+      perMinute: 2,
+      mailer: createPostmarkProvider({
+        serverToken: 'pm-token-invariant-0123456789',
+        from: 'noreply@mail.example.com',
+        webhookSecret: secret,
+      }),
+    });
+    const malformed = await http2.request('/webhooks/mail/postmark', {
+      method: 'POST',
+      headers: { 'x-postmark-webhook-secret': secret },
+      body: '{invalid-json',
+    });
+    expect(malformed.status).toBe(400);
+    expect(malformed.headers.get('cache-control')).toBe('no-store');
+
+    const badSecret = await http2.request('/webhooks/mail/postmark', {
+      method: 'POST',
+      headers: { 'x-postmark-webhook-secret': 'wrong-secret' },
+      body: '{invalid-json',
+    });
+    expect(badSecret.status).toBe(401);
+    expect(badSecret.headers.get('cache-control')).toBe('no-store');
+
+    const limited = await http2.request('/webhooks/mail/postmark', {
+      method: 'POST',
+      headers: { 'x-postmark-webhook-secret': 'wrong-secret' },
+      body: '{}',
+    });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('cache-control')).toBe('no-store');
   });
 });

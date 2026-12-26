@@ -14,14 +14,16 @@ import {
 } from '@ludy/channel';
 import { EXTRACT_TIMING } from '@ludy/extract-contract';
 import { misaBlockers } from '@ludy/einvoice';
-import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
+import { POSTMARK_MESSAGE_STREAM_PATTERN, SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
 import {
   MAX_SOCIAL_VIDEO_BYTES,
   MODULE_IDS,
   TRANSLATION_FLAGGED_TARGETS,
   YOUTUBE_ORG_DAILY_BUDGET_MAX,
   YOUTUBE_ORG_DAILY_BUDGET_UNITS,
+  parseAccountingPartnerDirectory,
   zExtensionId,
+  type AccountingPartnerDirectory,
   type ModuleId,
   type TranslationFlaggedTarget,
 } from '@ludy/kernel-contract';
@@ -373,6 +375,9 @@ const schema = z.object({
   AUTH_SIGN_IN: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.enum(['form', 'oauth']).default('form')),
   // The words on the OAuth button ("Continue with ..."): a plain label, at most 40 characters.
   AUTH_OAUTH_NAME: optional,
+  // Public landing URL the browser navigates to after local sign-out in AUTH_SIGN_IN=oauth mode (#12672).
+  // Unset: stay on /login with the manual sign-in button (self-hosted default).
+  AUTH_POST_LOGOUT_URL: optional,
   // Policy P11: R3 needs MFA in the last 5 minutes. off is accepted on local URLs only.
   AUTH_STEP_UP: z.enum(['required', 'off']).default('required'),
   // Mirrors GOTRUE_MAILER_AUTOCONFIRM so the kernel can refuse unsafe public deployments.
@@ -620,6 +625,17 @@ const schema = z.object({
   BANK_FEED_SEPAY: z.enum(['true', 'false']).default('false'),
   // Points the SePay adapter at SePay's sandbox host instead of production, for the UAT run (S5): only with BANK_FEED_SEPAY=true, never on a public deployment.
   BANK_FEED_SEPAY_SANDBOX: z.enum(['true', 'false']).default('false'),
+  // Global read-only bank feeds (ADR-0039, Wave 26-2 #12947): all off by default so `docker compose up` reaches no external host.
+  BANK_FEED_WISE: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_WISE_SANDBOX: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_STRIPE: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_PLAID: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_PLAID_SANDBOX: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_PLAID_CLIENT_ID: optional,
+  BANK_FEED_PLAID_SECRET: optional,
+  BANK_FEED_GOCARDLESS: z.enum(['true', 'false']).default('false'),
+  BANK_FEED_GOCARDLESS_SECRET_ID: optional,
+  BANK_FEED_GOCARDLESS_SECRET_KEY: optional,
   // The offline sandbox ad platform (ADR-0040, #2217): connect a test ad account and read made-up daily figures without any
   // platform account. Left out, it is on for a local PUBLIC_URL and off for a public one (compose passes it through empty). Its figures
   // reach no books: the ads screen only shows them beside the ledger's total.
@@ -1026,11 +1042,12 @@ const schema = z.object({
   SMTP_FROM: optional,
   // The sending provider's SPF include (for example spf.resend.com): the sender domain check wants it in the org's SPF record, and the Email screen shows it (email plan 3.4, #540). Unset: the check wants an SPF record that does not allow everyone.
   MAIL_SPF_INCLUDE: optional,
-  // The provider of Ludy's own mails (#539, #4960, Email plan §3.9): smtp (the settings above; off without SMTP_HOST),
+  // The provider of Ludy's own mails (#539, #4960, #11939, Email plan §3.9): smtp (the settings above; off without SMTP_HOST),
   // resend (RESEND_API_KEY; SMTP_FROM, on a domain verified at Resend, stays the sender; RESEND_WEBHOOK_SECRET whsec_...),
-  // or ses (Amazon SES v2 HTTP API with SES_REGION, SES_ACCESS_KEY_ID, SES_SECRET_ACCESS_KEY, optional SES_CONFIGURATION_SET
-  // and optional SES_SNS_TOPIC_ARN for SNS delivery event webhooks).
-  MAIL_PROVIDER: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['smtp', 'resend', 'ses']).default('smtp')),
+  // ses (Amazon SES v2 HTTP API with SES_REGION, SES_ACCESS_KEY_ID, SES_SECRET_ACCESS_KEY, optional SES_CONFIGURATION_SET
+  // and optional SES_SNS_TOPIC_ARN for SNS delivery event webhooks), or postmark (POSTMARK_SERVER_TOKEN, optional
+  // POSTMARK_MESSAGE_STREAM, and optional POSTMARK_WEBHOOK_SECRET or POSTMARK_WEBHOOK_BASIC_USER/PASS for webhooks).
+  MAIL_PROVIDER: z.preprocess((v) => (v === '' ? undefined : v), z.enum(['smtp', 'resend', 'ses', 'postmark']).default('smtp')),
   RESEND_API_KEY: optional,
   RESEND_WEBHOOK_SECRET: optional.pipe(z.string().regex(/^whsec_[A-Za-z0-9+/=]{24,}$/, 'RESEND_WEBHOOK_SECRET is the whsec_... signing secret of the webhook').optional()),
   SES_REGION: optional.pipe(z.string().regex(SES_REGION_PATTERN, 'SES_REGION is an AWS region such as ap-southeast-1').optional()),
@@ -1039,6 +1056,24 @@ const schema = z.object({
   SES_CONFIGURATION_SET: optional.pipe(z.string().regex(SES_CONFIGURATION_SET_PATTERN, 'SES_CONFIGURATION_SET is the configuration set name (letters, digits, - and _)').optional()),
   SES_SNS_TOPIC_ARN: optional.pipe(
     z.string().regex(SES_SNS_TOPIC_ARN_PATTERN, 'SES_SNS_TOPIC_ARN is the ARN of the Amazon SNS topic (arn:aws:sns:<region>:<account>:<topic>)').optional(),
+  ),
+  POSTMARK_SERVER_TOKEN: optional.pipe(
+    z.string().regex(/^[\x21-\x7e]{1,256}$/, 'POSTMARK_SERVER_TOKEN must be 1 to 256 printable ASCII characters without whitespace').optional(),
+  ),
+  POSTMARK_MESSAGE_STREAM: optional.pipe(
+    z.string().regex(POSTMARK_MESSAGE_STREAM_PATTERN, 'POSTMARK_MESSAGE_STREAM is the Postmark message stream ID (letters, digits, ., - and _)').optional(),
+  ),
+  POSTMARK_BROADCAST_MESSAGE_STREAM: optional.pipe(
+    z.string().regex(POSTMARK_MESSAGE_STREAM_PATTERN, 'POSTMARK_BROADCAST_MESSAGE_STREAM is the Postmark broadcast stream ID (letters, digits, ., - and _)').optional(),
+  ),
+  POSTMARK_WEBHOOK_SECRET: optional.pipe(
+    z.string().regex(/^[\x21-\x7e]{16,256}$/, 'POSTMARK_WEBHOOK_SECRET must be 16 to 256 printable ASCII characters without whitespace').optional(),
+  ),
+  POSTMARK_WEBHOOK_BASIC_USER: optional.pipe(
+    z.string().regex(/^[\x21-\x39\x3b-\x7e]{1,128}$/, 'POSTMARK_WEBHOOK_BASIC_USER must be 1 to 128 printable ASCII characters without whitespace or colons').optional(),
+  ),
+  POSTMARK_WEBHOOK_BASIC_PASS: optional.pipe(
+    z.string().regex(/^[\x21-\x7e]{16,256}$/, 'POSTMARK_WEBHOOK_BASIC_PASS must be 16 to 256 printable ASCII characters without whitespace').optional(),
   ),
   // The build this image was made from (#892): the git SHA the release workflow passes as the image's LUDY_BUILD build
   // argument. GET /version reports it, so the deploy's smoke test can tell the new image from the old one. Unset (a
@@ -1158,6 +1193,15 @@ const schema = z.object({
   GITHUB_APP_SLUG: optional.pipe(z.string().regex(/^[a-z0-9-]{1,100}$/, 'GITHUB_APP_SLUG is a GitHub App URL slug').optional()),
   GITHUB_APP_WEBHOOK_SECRET: optional.pipe(z.string().min(16).max(500).optional()),
   GITHUB_APP_WEBHOOK_SECRET_PREVIOUS: optional.pipe(z.string().min(16).max(500).optional()),
+  // Vendor-neutral signed HTTP billing entitlements and usage reporting (docs/plan/ludy-cloud-billing-entitlements.md, #12738).
+  // Unset by default so self-hosted deployments run with selfHostBilling and zero external billing dependencies.
+  BILLING_ENTITLEMENTS_URL: optional,
+  BILLING_ENTITLEMENTS_KEY_ID: optional,
+  BILLING_ENTITLEMENTS_SECRET: optional,
+  BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID: optional,
+  BILLING_ENTITLEMENTS_PREVIOUS_SECRET: optional,
+  BILLING_AI_CURRENCY: optional.pipe(z.enum(['VND', 'USD']).optional()),
+  BILLING_USAGE_REPORT_URL: optional,
   // Role passwords applied by `migrate` (self-host).
   LUDY_APP_DB_PASSWORD: optional,
   LUDY_WORKER_DB_PASSWORD: optional,
@@ -1176,6 +1220,7 @@ export type Config = Omit<z.infer<typeof schema>, 'AUTH_ISSUER' | 'AUTH_SESSION_
   EINVOICE_SANDBOX: 'true' | 'false';
   ADS_SANDBOX: 'true' | 'false';
   externalAgentGateway: ExternalAgentHttpConfig | null;
+  accountingPartnerDirectory: AccountingPartnerDirectory;
 };
 
 const RETIRED_MIGRATE_CREDENTIAL_PAIRS: ReadonlyArray<readonly [oldKey: string, newKey: string, localDefault: string | null]> = [
@@ -1249,6 +1294,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   } catch (error) {
     throw new Error(error instanceof Error ? error.message : String(error));
   }
+  const accountingPartnerDirectory = parseAccountingPartnerDirectory(
+    env.ACCOUNTING_PARTNER_DIRECTORY_JSON,
+    (reason) => {
+      console.warn(`[config] ${reason}`);
+    },
+  );
   const config: Config = {
     ...raw,
     AUTH_ISSUER: raw.AUTH_ISSUER,
@@ -1257,6 +1308,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // Same rule as EINVOICE_SANDBOX: compose passes it through empty, so a public URL never inherits a sandbox default.
     ADS_SANDBOX: raw.ADS_SANDBOX ?? (isLocalUrl(raw.PUBLIC_URL) ? 'true' : 'false'),
     externalAgentGateway,
+    accountingPartnerDirectory,
   };
   // #2503: the MISA adapter is built and off. This is the same refusal as einvoiceProvidersOf's, said at start so a deployment never boots with it half on.
   if (config.EINVOICE_PROVIDERS.split(',').some((id) => id.trim() === 'misa') && misaBlockers().length > 0) {
@@ -1435,6 +1487,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         throw new Error(`SES_SNS_TOPIC_ARN region (${snsRegion}) must match SES_REGION (${config.SES_REGION})`);
       }
     }
+  }
+  if (Boolean(config.POSTMARK_WEBHOOK_BASIC_USER) !== Boolean(config.POSTMARK_WEBHOOK_BASIC_PASS)) {
+    throw new Error('set both POSTMARK_WEBHOOK_BASIC_USER and POSTMARK_WEBHOOK_BASIC_PASS, or neither');
+  }
+  if (config.POSTMARK_WEBHOOK_SECRET && /change-?me/i.test(config.POSTMARK_WEBHOOK_SECRET)) {
+    throw new Error('POSTMARK_WEBHOOK_SECRET still has a sample value');
+  }
+  if (config.POSTMARK_WEBHOOK_BASIC_PASS && /change-?me/i.test(config.POSTMARK_WEBHOOK_BASIC_PASS)) {
+    throw new Error('POSTMARK_WEBHOOK_BASIC_PASS still has a sample value');
+  }
+  if (config.MAIL_PROVIDER === 'postmark' && (!config.POSTMARK_SERVER_TOKEN || !config.SMTP_FROM)) {
+    throw new Error('MAIL_PROVIDER=postmark needs POSTMARK_SERVER_TOKEN and SMTP_FROM, the sender address on a domain verified at Postmark');
   }
   const presigned = config.STORAGE === 's3' && config.S3_PRESIGNED_URLS === 'true';
   // Cloudflare R2 has no POST policy uploads: with presigned URLs on, every browser upload would fail at the bucket.
@@ -1741,6 +1805,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.BANK_FEED_SEPAY === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
     throw new Error('BANK_FEED_SEPAY=true seals each org\'s SePay token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
   }
+  if (config.BANK_FEED_WISE_SANDBOX === 'true' && config.BANK_FEED_WISE !== 'true') throw new Error('BANK_FEED_WISE_SANDBOX=true is set without BANK_FEED_WISE=true');
+  if (config.BANK_FEED_WISE === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_WISE=true seals each org\'s Wise token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (config.BANK_FEED_STRIPE === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_STRIPE=true seals each org\'s Stripe restricted key: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (config.BANK_FEED_PLAID_SANDBOX === 'true' && config.BANK_FEED_PLAID !== 'true') throw new Error('BANK_FEED_PLAID_SANDBOX=true is set without BANK_FEED_PLAID=true');
+  if (Boolean(config.BANK_FEED_PLAID_CLIENT_ID) !== Boolean(config.BANK_FEED_PLAID_SECRET)) {
+    throw new Error('set both BANK_FEED_PLAID_CLIENT_ID and BANK_FEED_PLAID_SECRET, or neither');
+  }
+  if (config.BANK_FEED_PLAID === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_PLAID=true seals each org\'s Plaid token: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
+  if (Boolean(config.BANK_FEED_GOCARDLESS_SECRET_ID) !== Boolean(config.BANK_FEED_GOCARDLESS_SECRET_KEY)) {
+    throw new Error('set both BANK_FEED_GOCARDLESS_SECRET_ID and BANK_FEED_GOCARDLESS_SECRET_KEY, or neither');
+  }
+  if (config.BANK_FEED_GOCARDLESS === 'true' && config.CREDENTIAL_KEY === undefined && config.CREDENTIAL_KEY_FILE === undefined) {
+    throw new Error('BANK_FEED_GOCARDLESS=true seals each org\'s GoCardless requisition: set CREDENTIAL_KEY (or CREDENTIAL_KEY_FILE)');
+  }
   if (Boolean(config.CHANNEL_ZALO_APP_ID) !== Boolean(config.CHANNEL_ZALO_APP_SECRET)) throw new Error('set both CHANNEL_ZALO_APP_ID and CHANNEL_ZALO_APP_SECRET, or neither');
   if (config.CHANNEL_ZALO_APP_ID && !/^\d{1,32}$/.test(config.CHANNEL_ZALO_APP_ID)) throw new Error('CHANNEL_ZALO_APP_ID is the numeric id of the Zalo app');
   if (config.CHANNEL_ZALO_OA_SECRET_KEY_PREVIOUS !== undefined) {
@@ -1884,6 +1968,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (config.AUTH_SIGN_IN === 'oauth' && config.PUBLIC_AUTH_URL !== undefined && isLocalUrl(config.PUBLIC_AUTH_URL)) {
       throw new Error('AUTH_SIGN_IN=oauth: PUBLIC_AUTH_URL is a localhost address on a public PUBLIC_URL; use the identity provider\'s https address');
     }
+    if (config.AUTH_SIGN_IN === 'oauth' && config.AUTH_POST_LOGOUT_URL !== undefined && isLocalUrl(config.AUTH_POST_LOGOUT_URL)) {
+      throw new Error('AUTH_SIGN_IN=oauth: AUTH_POST_LOGOUT_URL is a localhost address on a public PUBLIC_URL; use an https address');
+    }
     if (config.externalAgentGateway && isLocalUrl(config.externalAgentGateway.gatewayUrl)) {
       throw new Error('AGENT_GATEWAY_URL is a localhost address on a public PUBLIC_URL; use the gateway\'s https address');
     }
@@ -1923,6 +2010,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // SePay's sandbox host answers with test data, so a public deployment keeps to production.
     if (config.BANK_FEED_SEPAY_SANDBOX === 'true') {
       throw new Error('BANK_FEED_SEPAY_SANDBOX=true reads SePay\'s test environment; it is for the UAT run only');
+    }
+    if (config.BANK_FEED_WISE_SANDBOX === 'true') {
+      throw new Error('BANK_FEED_WISE_SANDBOX=true reads Wise\'s sandbox environment; it is for local/UAT runs only');
+    }
+    if (config.BANK_FEED_PLAID_SANDBOX === 'true') {
+      throw new Error('BANK_FEED_PLAID_SANDBOX=true reads Plaid\'s sandbox environment; it is for local/UAT runs only');
     }
     // ADR-0039 point 3: the sandbox feed writes made-up bank lines, so it stays on development deployments.
     if (config.BANK_FEED_SANDBOX === 'true') {
@@ -2052,7 +2145,106 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (live && !config.PUBLIC_AUTH_ANON_KEY && isHostedSupabase(live)) {
     throw new Error('hosted Supabase Auth needs PUBLIC_AUTH_ANON_KEY (the publishable key) for the R3 live check');
   }
+  validateBillingConfig(config, env);
   return config;
+}
+
+const BILLING_KEY_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+function validateBillingEndpointUrl(
+  name: 'BILLING_ENTITLEMENTS_URL' | 'BILLING_USAGE_REPORT_URL',
+  raw: string,
+  config: Pick<Config, 'PUBLIC_URL'>,
+  env: NodeJS.ProcessEnv,
+): void {
+  if (!URL.canParse(raw)) {
+    throw new Error(`${name} is not a valid URL`);
+  }
+  const url = new URL(raw);
+  if (url.username !== '' || url.password !== '') {
+    throw new Error(`${name} must not include userinfo credentials`);
+  }
+  if (url.search !== '' || raw.includes('?')) {
+    throw new Error(`${name} must not include a query string`);
+  }
+  if (url.hash !== '' || raw.includes('#')) {
+    throw new Error(`${name} must not include a URL fragment`);
+  }
+  const allowLoopbackHttp = env.NODE_ENV === 'test' && isLocalUrl(raw);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && allowLoopbackHttp)) {
+    throw new Error(`${name} must use https (http is allowed only on loopback when NODE_ENV=test)`);
+  }
+  if (!isLocalUrl(config.PUBLIC_URL) && isLocalUrl(raw)) {
+    throw new Error(`${name} must not be a localhost address on a public PUBLIC_URL`);
+  }
+}
+
+function validateBillingConfig(config: Config, env: NodeJS.ProcessEnv): void {
+  const hasUrl = config.BILLING_ENTITLEMENTS_URL !== undefined;
+  const hasPrevKeyId = config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID !== undefined;
+  const hasPrevSecret = config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET !== undefined;
+
+  if (!hasUrl) {
+    if (
+      config.BILLING_ENTITLEMENTS_KEY_ID !== undefined ||
+      config.BILLING_ENTITLEMENTS_SECRET !== undefined ||
+      hasPrevKeyId ||
+      hasPrevSecret ||
+      config.BILLING_AI_CURRENCY !== undefined ||
+      config.BILLING_USAGE_REPORT_URL !== undefined
+    ) {
+      throw new Error('BILLING_* settings require BILLING_ENTITLEMENTS_URL');
+    }
+    return;
+  }
+
+  validateBillingEndpointUrl('BILLING_ENTITLEMENTS_URL', config.BILLING_ENTITLEMENTS_URL as string, config, env);
+
+  if (config.BILLING_ENTITLEMENTS_KEY_ID === undefined) {
+    throw new Error('BILLING_ENTITLEMENTS_URL requires BILLING_ENTITLEMENTS_KEY_ID');
+  }
+  if (!BILLING_KEY_ID_RE.test(config.BILLING_ENTITLEMENTS_KEY_ID)) {
+    throw new Error('BILLING_ENTITLEMENTS_KEY_ID must be 1 to 64 characters of letters, digits, ., _, or -');
+  }
+  if (config.BILLING_ENTITLEMENTS_SECRET === undefined) {
+    throw new Error('BILLING_ENTITLEMENTS_URL requires BILLING_ENTITLEMENTS_SECRET');
+  }
+  if (config.BILLING_ENTITLEMENTS_SECRET.length < 32) {
+    throw new Error('BILLING_ENTITLEMENTS_SECRET must be at least 32 characters');
+  }
+  if (/change-?me/i.test(config.BILLING_ENTITLEMENTS_SECRET)) {
+    throw new Error('BILLING_ENTITLEMENTS_SECRET still has a sample value');
+  }
+  if (config.BILLING_AI_CURRENCY === undefined) {
+    throw new Error('BILLING_ENTITLEMENTS_URL requires BILLING_AI_CURRENCY (VND or USD)');
+  }
+
+  if (hasPrevKeyId !== hasPrevSecret) {
+    throw new Error('set both BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID and BILLING_ENTITLEMENTS_PREVIOUS_SECRET, or neither');
+  }
+  if (hasPrevKeyId && hasPrevSecret) {
+    const prevKeyId = config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID as string;
+    const prevSecret = config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET as string;
+    if (!BILLING_KEY_ID_RE.test(prevKeyId)) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID must be 1 to 64 characters of letters, digits, ., _, or -');
+    }
+    if (prevKeyId === config.BILLING_ENTITLEMENTS_KEY_ID) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID must differ from BILLING_ENTITLEMENTS_KEY_ID');
+    }
+    if (prevSecret.length < 32) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_SECRET must be at least 32 characters');
+    }
+    if (/change-?me/i.test(prevSecret)) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_SECRET still has a sample value');
+    }
+    if (prevSecret === config.BILLING_ENTITLEMENTS_SECRET) {
+      throw new Error('BILLING_ENTITLEMENTS_PREVIOUS_SECRET must differ from BILLING_ENTITLEMENTS_SECRET');
+    }
+  }
+
+  if (config.BILLING_USAGE_REPORT_URL !== undefined) {
+    validateBillingEndpointUrl('BILLING_USAGE_REPORT_URL', config.BILLING_USAGE_REPORT_URL, config, env);
+  }
 }
 
 // The domains CHANNEL_ZALO_MEDIA_HOSTS names, in lower case; none when it is unset.

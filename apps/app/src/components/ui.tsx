@@ -39,7 +39,7 @@ export function PageCanvas({
   children: ReactNode;
 }) {
   return (
-    <div data-slot="page-canvas" data-variant={variant} className={cn(PAGE_CANVAS_VARIANTS[variant], className)}>
+    <div data-slot="page-canvas" data-variant={variant} className={cn('min-w-0', PAGE_CANVAS_VARIANTS[variant], className)}>
       {children}
     </div>
   );
@@ -339,11 +339,21 @@ export function Spinner({
 
 // While a table loads (DESIGN.md §4.3 and §5.3, #1379): the table's card, its header strip and rows of its own height,
 // so the page does not jump when the rows arrive. The region says it is busy; the bars say nothing to screen readers.
-export function TableSkeleton({ columns = 4, rows = 5 }: { columns?: number; rows?: number }) {
+export function TableSkeleton({
+  columns = 4,
+  rows = 5,
+  className,
+  rowClassName,
+}: {
+  columns?: number;
+  rows?: number;
+  className?: string;
+  rowClassName?: string;
+}) {
   const t = useTranslations('common');
   const cells = Array.from({ length: columns }, (_, i) => i);
   return (
-    <div aria-busy="true" className="overflow-hidden rounded-xl border bg-card">
+    <div aria-busy="true" className={cn('overflow-hidden rounded-xl border bg-card', className)}>
       <span className="sr-only">{t('loading')}</span>
       <div className="flex h-9 items-center gap-6 bg-muted px-3">
         {cells.map((i) => (
@@ -351,7 +361,7 @@ export function TableSkeleton({ columns = 4, rows = 5 }: { columns?: number; row
         ))}
       </div>
       {Array.from({ length: rows }, (_, r) => (
-        <div key={r} className="flex h-9 items-center gap-6 border-t px-3">
+        <div key={r} className={cn('flex items-center gap-6 border-t px-3', rowClassName ?? 'h-9')}>
           {cells.map((i) => (
             // The first column holds a name, the others shorter values: the bars follow that shape.
             <Skeleton key={i} className={cn('h-3.5', i === 0 ? 'flex-[2]' : 'flex-1')} />
@@ -389,35 +399,35 @@ function HeaderSkeleton() {
   );
 }
 
-// While a whole page loads (DESIGN.md §5.3, #2005): its header and, below it, a table, a list of cards or a two-column
-// grid of cards (a settings page), so no page waits behind a lone spinner.
+// While a whole page loads (DESIGN.md §5.3, #2005, #11741): its header and, below it, a table, a list of cards or a
+// single-column stack of settings cards matching SettingsFrame's `max-w-4xl` rhythm so loading never shifts tracks.
 export function PageSkeleton({ body = 'table', columns }: { body?: 'table' | 'list' | 'cards'; columns?: number }) {
   return (
-    <div>
+    <PageCanvas>
       <HeaderSkeleton />
       {body === 'table' ? (
         <TableSkeleton {...(columns ? { columns } : {})} />
       ) : body === 'list' ? (
         <ListSkeleton />
       ) : (
-        <div className="grid gap-6 lg:grid-cols-2">
-          {[0, 1, 2, 3].map((i) => (
-            <CardSkeleton key={i} />
+        <div className="grid max-w-4xl gap-6">
+          {[0, 1, 2].map((i) => (
+            <CardSkeleton key={i} className="min-h-36" />
           ))}
         </div>
       )}
-    </div>
+    </PageCanvas>
   );
 }
 
 // While the rows of a settings card load: the card's divided rows, a name on the left and a value on the right.
-export function RowsSkeleton({ rows = 3 }: { rows?: number }) {
+export function RowsSkeleton({ rows = 3, className }: { rows?: number; className?: string }) {
   const t = useTranslations('common');
   return (
-    <div aria-busy="true" className="mt-3 divide-y">
+    <div aria-busy="true" className={cn('mt-3 divide-y', className)}>
       <span className="sr-only">{t('loading')}</span>
       {Array.from({ length: rows }, (_, r) => (
-        <div key={r} className="flex items-center gap-6 py-3">
+        <div key={r} className="flex min-h-11 items-center gap-6 py-3">
           <Skeleton className="h-3.5 w-1/3" />
           <Skeleton className="ml-auto h-3 w-1/5" />
         </div>
@@ -533,7 +543,7 @@ export function DataTable({ head, numeric = [], foot, stacked = false, stickyFir
       <Table
         stickyFirstCol={stickyFirstCol}
         className={cn(fit ? 'min-w-0' : 'min-w-[640px]', '[&_td]:whitespace-normal print:min-w-0', stacked && STACKED)}
-        container={{ ref: scroller, className: cn('max-h-[max(24rem,calc(100dvh-10rem))] overflow-y-auto print:max-h-none print:overflow-visible', stacked && 'max-sm:max-h-none max-sm:overflow-visible', scrollFade && !scrolledToEnd && 'accounting-table-scroll-fade'), tabIndex: scrolls ? 0 : undefined }}
+        container={{ ref: scroller, className: cn('app-shell-scroll max-h-[max(24rem,calc(100dvh-10rem))] overflow-y-auto print:max-h-none print:overflow-visible', stacked && 'max-sm:max-h-none max-sm:overflow-visible', scrollFade && !scrolledToEnd && 'accounting-table-scroll-fade'), tabIndex: scrolls ? 0 : undefined }}
       >
         {/* The rule under the header is a shadow: a collapsed border does not move with a sticky row. */}
         <TableHeader ref={header} className="sticky top-0 z-10 bg-muted [&_th]:bg-muted [&_th]:shadow-[inset_0_-1px_0_var(--color-border)] [&_tr]:border-b-0">

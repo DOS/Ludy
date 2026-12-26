@@ -1317,6 +1317,187 @@ describe('HR Stage 39D S39D-3: Payroll Budget Planner, +1 Hire Simulator, Headco
         ],
       }),
     ).toBe('100000000');
+
+    // Non-VND minor unit preservation (#11833): USD (2dp), JPY (0dp), KWD (3dp), and VND (0dp) parity.
+    // USD manual cap: 100.50 USD/month -> 1206.00 USD/year (never rounded to 101 -> 1212).
+    const usdManual = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      currency: 'USD',
+      manualMonthlyCapVnd: '100.50',
+    });
+    expect(usdManual).toEqual({
+      payload: {
+        legalEntityId: LE_ID,
+        fiscalYear: 2026,
+        periodMonth: null,
+        scopeType: 'org',
+        payrollCapVnd: '1206.00',
+        employerBurdenIncluded: true,
+      },
+      monthlyCapVnd: '100.50',
+      sourceKind: 'manual_cap',
+    });
+
+    // USD revenue-ratio cap: 402.00 USD/month x 25% = 100.50 USD/month -> 1206.00 USD/year.
+    const usdRatio = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      minorUnits: 2,
+      targetMonthlyRevenueVnd: '402.00',
+      targetPayrollPctOfRevenue: '25',
+    });
+    expect(usdRatio).toEqual({
+      payload: {
+        legalEntityId: LE_ID,
+        fiscalYear: 2026,
+        periodMonth: null,
+        scopeType: 'org',
+        payrollCapVnd: '1206.00',
+        targetRevenueVnd: '4824.00',
+        targetPayrollPctOfRevenue: '25',
+        employerBurdenIncluded: true,
+      },
+      monthlyCapVnd: '100.50',
+      sourceKind: 'target_revenue_pct',
+    });
+
+    // USD existing annual plan ratio edit preserves fractional monthly revenue (4824.60 / 12 = 402.05).
+    const usdExistingRatioEdit = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      currency: 'USD',
+      manualMonthlyCapVnd: '100.50',
+      targetMonthlyRevenueVnd: '402.05',
+      targetPayrollPctOfRevenue: '20',
+      manualCapEdited: false,
+      targetRevEdited: false,
+      targetPctEdited: true,
+      existingPlan: {
+        payrollCapVnd: '1206.00',
+        targetRevenueVnd: '4824.60',
+        targetPayrollPctOfRevenue: '25',
+        employerBurdenIncluded: true,
+        note: null,
+      },
+    });
+    expect(usdExistingRatioEdit.monthlyCapVnd).toBe('80.41');
+    expect(usdExistingRatioEdit.payload.payrollCapVnd).toBe('964.92');
+
+    // JPY (0 minor units): ROUND_HALF_UP rounds 100000.5 -> 100001 -> 1200012/year in both branches.
+    const jpyManual = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      currency: 'JPY',
+      manualMonthlyCapVnd: '100000.5',
+    });
+    expect(jpyManual.monthlyCapVnd).toBe('100001');
+    expect(jpyManual.payload.payrollCapVnd).toBe('1200012');
+
+    const jpyRatio = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      currency: 'JPY',
+      targetMonthlyRevenueVnd: '400002',
+      targetPayrollPctOfRevenue: '25',
+    });
+    expect(jpyRatio.monthlyCapVnd).toBe('100001');
+    expect(jpyRatio.payload.payrollCapVnd).toBe('1200012');
+    expect(jpyRatio.payload.targetRevenueVnd).toBe('4800024');
+
+    // KWD (3 minor units): explicit minorUnits: 3 preserves 3dp with ROUND_HALF_UP in both branches,
+    // while currency: 'KWD' caps to 2dp matching zHrBudgetNonNegativeMoney / NUMERIC(18, 2) API limits.
+    const kwdManual = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      minorUnits: 3,
+      manualMonthlyCapVnd: '100.505',
+    });
+    expect(kwdManual.monthlyCapVnd).toBe('100.505');
+    expect(kwdManual.payload.payrollCapVnd).toBe('1206.060');
+
+    const kwdRatio = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      minorUnits: 3,
+      targetMonthlyRevenueVnd: '402.020',
+      targetPayrollPctOfRevenue: '25',
+    });
+    expect(kwdRatio.monthlyCapVnd).toBe('100.505');
+    expect(kwdRatio.payload.payrollCapVnd).toBe('1206.060');
+    expect(kwdRatio.payload.targetRevenueVnd).toBe('4824.240');
+
+    const kwdHalfUp = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      minorUnits: 3,
+      manualMonthlyCapVnd: '100.5055',
+    });
+    expect(kwdHalfUp.monthlyCapVnd).toBe('100.506');
+    expect(kwdHalfUp.payload.payrollCapVnd).toBe('1206.072');
+
+    const kwdApiCapped = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      currency: 'KWD',
+      manualMonthlyCapVnd: '100.505',
+    });
+    expect(kwdApiCapped.monthlyCapVnd).toBe('100.51');
+    expect(kwdApiCapped.payload.payrollCapVnd).toBe('1206.12');
+
+    // VND (0 minor units) explicit and default parity: 1000000 VND/month -> 12000000 VND/year.
+    const vndExplicit = buildAnnualOrgBudgetUpsertInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      currency: 'VND',
+      manualMonthlyCapVnd: '1000000',
+    });
+    expect(vndExplicit.monthlyCapVnd).toBe('1000000');
+    expect(vndExplicit.payload.payrollCapVnd).toBe('12000000');
+
+    // Sibling helpers also preserve minor units for non-VND plans.
+    expect(
+      keptMonthlyCapFromSeedResult({
+        currency: 'USD',
+        baselineMonthlyCapVnd: '90.00',
+        plans: [
+          {
+            id: SLOT_1,
+            legalEntityId: LE_ID,
+            fiscalYear: 2026,
+            periodMonth: null,
+            scopeType: 'org',
+            departmentId: null,
+            departmentName: null,
+            workLocationId: null,
+            workLocationName: null,
+            payrollCapVnd: '1206.00',
+            targetRevenueVnd: null,
+            targetPayrollPctOfRevenue: null,
+            employerBurdenIncluded: true,
+            status: 'active',
+            note: null,
+            createdBy: null,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      }),
+    ).toBe('100.50');
+
+    const usdOverwriteSeed = buildSeedBaselineInput({
+      legalEntityId: LE_ID,
+      fiscalYear: 2026,
+      currency: 'USD',
+      overwriteExisting: true,
+      existingPlan: {
+        targetRevenueVnd: '4824.60',
+        targetPayrollPctOfRevenue: '25',
+        employerBurdenIncluded: true,
+        note: null,
+      },
+    });
+    expect(usdOverwriteSeed.targetRevenueVnd).toBe('402.05');
   });
 
   it('enforces exact VI/EN key & placeholder parity, zero em/en dashes, and #1210 Vy-only compliance', () => {

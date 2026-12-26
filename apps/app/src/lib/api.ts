@@ -25,6 +25,7 @@ import {
   retryWhileBusy,
 } from './errors.ts';
 import { apiFetch, getCurrentOrg, orgHeaders, setCurrentOrg } from './http-fetch.ts';
+import { clearCustomerPortalLinks } from './customer-portal-session.ts';
 import { isNetworkFailure } from './network-error.ts';
 import { createSessionErrorHandler, rememberOrgLeft, requestHeaders, takeOrgLeft } from './org-access.ts';
 
@@ -64,6 +65,7 @@ const onError = createSessionErrorHandler({
   leaveOrg: (slug) => {
     const me = queryClient.getQueryData<{ orgs: Array<{ slug: string; name: string }> }>(orpc.me.get.queryKey());
     rememberOrgLeft(sessionStore(), { name: me?.orgs.find((o) => o.slug === slug)?.name ?? slug });
+    clearCustomerPortalLinks();
     setCurrentOrg(null);
     queryClient.clear();
     window.location.assign('/');
@@ -90,7 +92,8 @@ export const queryClient = new QueryClient({
   mutationCache: new MutationCache({ onError }),
   defaultOptions: {
     queries: {
-      staleTime: 10_000,
+      staleTime: 30_000,
+      gcTime: 5 * 60_000,
       refetchOnWindowFocus: true,
       retry: (count, error) => !isUnauthenticated(error) && !isMfaRequired(error) && !isOrgAccessRevoked(error) && count < 1,
     },
@@ -161,6 +164,12 @@ export async function fetchFile(fileId: string): Promise<Blob> {
     }
   }
   return (await apiFetch(`/api/files/${fileId}`)).blob();
+}
+
+// The picture of an account waiting to be picked after an OAuth grant (#12694), from Ludy's own address.
+export async function fetchOAuthSelectionAvatar(slug: string, selectionId: string, externalAccountId: string): Promise<Blob> {
+  const path = `/api/channels/oauth-selections/${encodeURIComponent(selectionId)}/accounts/${encodeURIComponent(externalAccountId)}/avatar`;
+  return (await apiFetch(path, { orgSlug: slug })).blob();
 }
 
 // A customer's attachment of a conversation message (#2357, #9833): the kernel streams it after the same authorization as the

@@ -451,6 +451,114 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_sign_org_seal_config.sql',
       // #11385 (Projects Wave 36C Slice 1): org_purge restates the full table list adding ludy_projects.project_cash_advance_settlement, project_cash_advance, project_material_return, and project_material_issue ahead of ludy_projects.project_expense and ludy_projects.project, preserving the meetings translation policy intact.
       'ludy_projects_cash_advance_materials.sql',
+      // #11624 (HR Stage 40 S40-1): org_purge restates the full table list adding ludy_hr.global_deduction_rule ahead of ludy_hr.payroll_employee and ludy_kernel.legal_entity, preserving the meetings translation policy intact.
+      'ludy_hr_stage40_global_mode_payroll.sql',
+      // #11699 (Accounting Partner Connect Slice 1, ADR-0070): org_purge restates the full table list adding ludy_kernel.partner_grant next to ludy_kernel.agent_grant, preserving the meetings translation policy intact.
+      'ludy_kernel_partner_connect.sql',
+      // #11757 (Messenger Pillar 2): org_purge restates the full table list adding ludy_messenger.outgoing_webhook_delivery, outgoing_webhook, and incoming_webhook ahead of ludy_messenger.message, preserving the meetings translation policy intact.
+      'ludy_messenger_apps_webhooks.sql',
+      // #11758 (Pillar 3 External MCP Connectors): org_purge restates the full table list adding external_mcp_action_proposal, external_mcp_tool, external_mcp_server_secret, and external_mcp_server, preserving the meetings translation policy intact.
+      'ludy_kernel_external_mcp_connectors.sql',
+      // #11763 (Projects Wave 37A Slice 1): org_purge restates the full table list adding ludy_projects.project_budget_line after expenses/materials/work orders/cash advances and before change_order/milestone/project, preserving the meetings translation policy intact.
+      'ludy_projects_budget_lines.sql',
+      // #11829 (Projects Wave 37C Slice 1): org_purge restates the full table list adding ludy_projects.project_snag and ludy_projects.project_warranty ahead of work orders/portal_link/project and unioning snag photo storage keys, preserving the meetings translation policy intact.
+      'ludy_projects_snags_warranty_retention.sql',
+      // #11871 (eSign Wave 38B Slice 108): org_purge restates the full table list adding ludy_sign.envelope_change_request ahead of ludy_sign.signer and ludy_sign.envelope, preserving the meetings translation policy intact.
+      'ludy_sign_envelope_change_request.sql',
+      // #11938 (Wave C4 CRM-2 Multiple sales pipelines): org_purge restates the full table list adding ludy_crm.pipeline strictly after ludy_crm.pipeline_stage, preserving the meetings translation policy intact.
+      'ludy_crm_multiple_pipelines.sql',
+      // #11940 (Email Wave C5b): org_purge restates the full table list adding ludy_email.provider_event_pending, ludy_email.provider_account_secret, and ludy_email.provider_account ahead of ludy_email.sender_domain, preserving the meetings translation policy intact.
+      'ludy_email_provider_account.sql',
+      // #12078 (Projects Wave 38A Slice 1): org_purge restates the full table list adding ludy_projects.project_deliverable_proof_pin, project_deliverable_proof_revision, and project_deliverable_proof ahead of ludy_projects.project_task/project and unioning proof revision storage keys, preserving the meetings translation policy intact.
+      'ludy_projects_deliverable_proofing.sql',
+      // #12124 (Wave D4 Inbox smart routing): org_purge restates the full table list adding ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule before channel_connection, preserving the meetings translation policy intact.
+      'ludy_kernel_conversation_routing.sql',
+      // #12196 (Phase A2): org_purge restates the full table list adding ludy_kernel.member_nav_prefs next to ludy_kernel.member_home_layout in v_kernel_first, preserving the meetings translation policy intact.
+      'ludy_kernel_member_nav_prefs.sql',
+      // #12122 (Wave D2 CRM custom fields): org_purge restates the full table list adding ludy_crm.custom_field_value and ludy_crm.custom_field_definition, preserving the meetings translation policy intact.
+      'ludy_crm_custom_fields.sql',
+      // #12123 (Wave D3 campaign landing pages): org_purge restates the full table list adding ludy_social.landing_page_submission ahead of ludy_social.landing_page, preserving the meetings translation policy intact.
+      'ludy_social_landing_pages.sql',
+      // #12328 (Projects Wave 39B Slice 1): org_purge restates the full table list adding ludy_projects.project_site_log_photo and project_site_log ahead of project_task/project and unioning site log photo storage keys, preserving the meetings translation policy intact.
+      'ludy_projects_site_logs.sql',
+      // #12304 (Wave E2 CRM recurring retainers): org_purge restates the full table list adding ludy_crm.retainer_cycle and ludy_crm.retainer ahead of ludy_crm.sales_order and ludy_crm.deal, preserving the meetings translation policy intact.
+      'ludy_crm_recurring_retainers.sql',
+      // #12306 (Wave E4 Inbox FAQ auto-replies): org_purge restates the full table list adding ludy_kernel.conversation_faq_hit and ludy_kernel.conversation_faq_suggestion ahead of conversation_message and ludy_kernel.conversation_faq_rule after conversation, preserving the meetings translation policy intact.
+      'ludy_kernel_conversation_faq.sql',
+      // #12303 (Wave E1 Sales Order VietQR & public payment/tracking link): org_purge restates the full table list adding ludy_crm.sales_order_link ahead of ludy_crm.sales_order, preserving the meetings translation policy intact.
+      'ludy_crm_order_payment_link.sql',
+      // #12307 (Wave E5 website live chat widget): org_purge restates the full table list adding ludy_kernel.web_chat_session and ludy_kernel.web_chat_widget in v_kernel_first, preserving the meetings translation policy intact.
+      'ludy_kernel_web_chat_widget.sql',
+      // #12415 (Projects Wave 40B Slice 1): org_purge restates the full table list adding ludy_projects.project_subcontract_cert and ludy_projects.project_subcontract ahead of project_site_log/project_expense/project_budget_line/project, preserving the meetings translation policy intact.
+      'ludy_projects_subcontracts.sql',
+      // #12390 (Wave F4 cross-channel attribution): org_purge restates the full table list adding ludy_crm.attribution_touch ahead of ludy_crm.deal, preserving the meetings translation policy intact.
+      'ludy_crm_attribution.sql',
+      // #12387 (Wave F1 promo and voucher codes): org_purge restates the full table list adding ludy_crm.promo_redemption ahead of ludy_crm.sales_order/quote and ludy_crm.promo_code after ludy_crm.quote, preserving the meetings translation policy intact.
+      'ludy_crm_promo_codes.sql',
+      // #12389 (Wave F3 Unified Customer Self-Service Hub): org_purge restates the full table list adding ludy_crm.customer_portal_link ahead of ludy_crm.sales_order_link, preserving the meetings translation policy intact.
+      'ludy_crm_customer_portal.sql',
+      // #12391 (Wave F5 customer loyalty tiers & repeat-buyer LTV): org_purge restates the full table list adding ludy_crm.party_loyalty and ludy_crm.loyalty_tier ahead of ludy_crm.party_profile, preserving the meetings translation policy intact.
+      'ludy_crm_loyalty_tiers.sql',
+      // #12483 (eSign Wave 43-CA Step 1): org_purge restates the full table list adding ludy_sign.member_ca_connection after ludy_sign.ca_signing_request, preserving the meetings translation policy intact.
+      'ludy_sign_member_ca_connection.sql',
+      // #12509 (Wave G5 customer-group & loyalty-tier price lists and combo bundles): org_purge restates the full table list adding ludy_crm.price_list_item, ludy_crm.price_list, ludy_crm.item_bundle_line, and ludy_crm.item_bundle, preserving the meetings translation policy intact.
+      'ludy_crm_price_lists_bundles.sql',
+      // #12504 (Wave G1 landing-page mini-catalog & direct checkout): org_purge restates the full table list adding ludy_social.landing_page_catalog_item ahead of ludy_social.landing_page, preserving the meetings translation policy intact.
+      'ludy_social_landing_catalog_checkout.sql',
+      // #12551 (Projects Wave 41B Slice 1): org_purge restates the full table list adding ludy_projects.project_material_receipt ahead of project_subcontract_cert/project_site_log/project_expense/project_budget_line/project, preserving the meetings translation policy intact.
+      'ludy_projects_materials.sql',
+      // #12518 (HR Stage 43 S43-1): org_purge restates the full table list deleting ludy_hr.employee_lifecycle_change and clearing payroll_employee.manager_employee_id ahead of payroll_employee, preserving the meetings translation policy intact.
+      'ludy_hr_stage43_job_pay_changes.sql',
+      // #12506 (Wave G2 prepaid service packages & session credit packs): org_purge restates the full table list adding ludy_crm.session_credit_ledger, ludy_crm.customer_service_pack, and ludy_crm.service_pack_template, preserving the meetings translation policy intact.
+      'ludy_crm_service_packs.sql',
+      // #12508 (Wave G4 CSAT collector & verified testimonials): org_purge restates the full table list adding ludy_crm.customer_feedback ahead of ludy_crm.booking, preserving the meetings translation policy intact.
+      'ludy_crm_csat_testimonials.sql',
+      // #12507 (Wave G3 customer referral codes & automated reward vouchers): org_purge restates the full table list adding ludy_crm.referral_conversion, ludy_crm.customer_referral_code, and ludy_crm.referral_program ahead of ludy_crm.promo_redemption, preserving the meetings translation policy intact.
+      'ludy_crm_referral_rewards.sql',
+      // #12631 (Wave H5 sales order returns, exchanges, and warranty claims): org_purge restates the full table list adding ludy_crm.order_return_claim ahead of ludy_crm.sales_order_delivery, preserving the meetings translation policy intact.
+      'ludy_crm_order_returns_warranty.sql',
+      // #12630 (Wave H4 Offline-to-Online Campaign QR Studio): org_purge restates the full table list adding ludy_social.campaign_qr_scan_daily and ludy_social.campaign_qr ahead of ludy_social.landing_page_submission, preserving the meetings translation policy intact.
+      'ludy_social_campaign_qr_studio.sql',
+      // #12627 (Wave H1 split-milestone & deposit VietQR payment schedules): org_purge restates the full table list adding ludy_crm.sales_order_payment_milestone and ludy_crm.quote_payment_milestone ahead of ludy_crm.sales_order and ludy_crm.quote, preserving the meetings translation policy intact.
+      'ludy_crm_payment_milestones.sql',
+      // #12670 (Projects Wave 42B Slice 1): org_purge restates the full table list adding ludy_projects.project_punch_item_photos, project_punch_items, and project_handovers ahead of project_subcontract/project_task/project, preserving the meetings translation policy intact.
+      'ludy_projects_punch_handover.sql',
+      // #7289 (multi-role coworker provisioning): org_purge restates the full table list to queue all 4 provisionable coworker roles (gm, finance, sales, marketing) into ludy_kernel.coworker_agent_end.
+      'ludy_kernel_coworker_provision_roles.sql',
+      // #12628 (Wave H2 group classes, workshops, and capacity-capped event registrations with waitlist): org_purge restates the full table list adding ludy_crm.group_session_registration and ludy_crm.group_session ahead of parents, preserving the meetings translation policy intact.
+      'ludy_crm_group_sessions_waitlist.sql',
+      // #12629 (Wave H3 digital gift cards & prepaid store credit wallets VND): org_purge restates the full table list adding ludy_crm.gift_card_ledger and ludy_crm.gift_card ahead of ludy_crm.sales_order/quote, preserving the meetings translation policy intact.
+      'ludy_crm_gift_cards_store_credit.sql',
+      // #12912 (Projects Wave 43B Slice 1): org_purge restates the full table list adding ludy_projects.project_equipment_photos, project_equipment_checkouts, and project_equipment_assets ahead of project_expense and project, preserving the meetings translation policy intact.
+      'ludy_projects_equipment.sql',
+      // #12904 (Wave 25-5 recurring customer invoices): org_purge restates the full table list adding ludy_finance.recurring_invoice_generation and ludy_finance.recurring_invoice_template ahead of ludy_finance.einvoice_draft, preserving the meetings translation policy intact.
+      'ludy_finance_recurring_invoices.sql',
+      // #12908 (Wave 25-1 Tingee live payment collection & VA worker wiring): org_purge restates the full table list adding ludy_finance.payment_collection_webhook_notice and ludy_finance.payment_collection_hook ahead of payment_collection_webhook_event, preserving the meetings translation policy intact.
+      'ludy_finance_payment_collection_live.sql',
+      // #12848 (Wave I4 Unified Multi-Channel Campaign Workspace): org_purge restates the full table list adding ludy_social.marketing_campaign_item and ludy_social.marketing_campaign ahead of ludy_social.campaign_qr_scan_daily, preserving the meetings translation policy intact.
+      'ludy_social_marketing_campaigns.sql',
+      // #12946 (Wave 26-1 Tingee supplier batch payout): org_purge restates the full table list adding the 6 ludy_finance.disbursement_* tables ahead of supplier_payment, preserving the meetings translation policy intact.
+      'ludy_finance_supplier_disbursement.sql',
+      // #12738 (Slice 1B open-core AiMeter commercial overage): org_purge restates the full table list adding ludy_kernel.ai_overage_event in v_kernel_first ahead of ludy_kernel.ai_step, preserving the meetings translation policy intact.
+      'ludy_kernel_billing_ai_overage.sql',
+      // #12847 (Wave I3 external CTV / KOC affiliate tracking links & monthly commission statements): org_purge restates the full table list adding ludy_crm.affiliate_commission_ledger and ludy_crm.affiliate_partner ahead of ludy_crm.sales_order/quote, preserving the meetings translation policy intact.
+      'ludy_crm_affiliate_ctv_commissions.sql',
+      // #12846 (Wave I2 customer birthday perks and product consumable reorder cadence): org_purge restates the full table list adding ludy_crm.lifecycle_reminder ahead of ludy_crm.party_profile, preserving the meetings translation policy intact.
+      'ludy_crm_birthday_reorder_cadence.sql',
+      // #12845 (Wave I1 comment anti-sniping auto-hide & keyword comment-to-DM funnel): org_purge restates the full table list adding ludy_kernel.conversation_comment_log, conversation_comment_suggestion, conversation_comment_opt_out, and conversation_comment_rule ahead of conversation_message/conversation_identity/conversation, preserving the meetings translation policy intact.
+      'ludy_kernel_conversation_comment_automation.sql',
+      // #13028 (Projects Wave 44B Slice 1): org_purge restates the full table list adding ludy_projects.project_drawing_revisions and project_drawings ahead of project and unioning revision storage keys into blob cleanup, preserving the meetings translation policy intact.
+      'ludy_projects_drawing_revisions.sql',
+      // #13039 (eSign Wave 54A Slice 189): org_purge restates the full table list adding ludy_sign.envelope_post_seal_state ahead of ludy_sign.envelope, preserving the meetings translation policy intact.
+      'ludy_kernel_org_purge_post_seal_state.sql',
+      // #12849 (Wave I5 flash sales & restock waitlist): org_purge restates the full table list adding ludy_crm.restock_waitlist ahead of landing_page_catalog_item and party, preserving the meetings translation policy intact.
+      'ludy_social_flash_sales_restock_waitlist.sql',
+      // #13109 (Wave J2 deterministic + AI lead scoring rules and hot-lead priority queue): org_purge restates the full table list adding ludy_crm.lead_score_snapshot and ludy_crm.lead_score_rule ahead of ludy_kernel.party, preserving the meetings translation policy intact.
+      'ludy_crm_lead_scoring.sql',
+      // #13114 (Vy chat attachments Slice 1b): org_purge restates the full table list adding ludy_kernel.member_coworker_attachment ahead of member_coworker_thread and collecting coworker/<org_id>/<sha256> blob keys, preserving the meetings translation policy intact.
+      'ludy_kernel_member_coworker_attachment.sql',
+      // #13110 (Wave J3 customer journey builder): org_purge restates the full table list adding ludy_email.journey_step_log, ludy_email.journey_enrollment, and ludy_email.journey, preserving the meetings translation policy intact.
+      'ludy_email_customer_journeys.sql',
     ]);
   });
 });

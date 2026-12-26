@@ -151,6 +151,7 @@ export function QuoteProjectKickoffForm({
   const [playbookId, setPlaybookId] = useState('');
   const [visibility, setVisibility] = useState<ProjectVisibility>('org');
   const [createMilestonesFromLines, setCreateMilestonesFromLines] = useState(true);
+  const [createBudgetLinesFromQuote, setCreateBudgetLinesFromQuote] = useState(false);
   const [selectedLineNosOverride, setSelectedLineNosOverride] = useState<number[] | null>(null);
   const [enableClientPortal, setEnableClientPortal] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(() => generateIdempotencyKey());
@@ -194,6 +195,7 @@ export function QuoteProjectKickoffForm({
     setPlaybookId('');
     setVisibility('org');
     setCreateMilestonesFromLines(true);
+    setCreateBudgetLinesFromQuote(false);
     setSelectedLineNosOverride(null);
     setEnableClientPortal(false);
     setIdempotencyKey(generateIdempotencyKey());
@@ -290,6 +292,8 @@ export function QuoteProjectKickoffForm({
     const linesLoaded = !needsQuoteDetail || quoteDetailQuery.data !== undefined;
     const shouldCreateMilestones =
       createMilestonesFromLines && (!linesLoaded || selectedLineNos.length > 0);
+    const shouldCreateBudgetLines =
+      createBudgetLinesFromQuote && (!linesLoaded || selectedLineNos.length > 0);
 
     const originEpoch = getCacheEpoch(queryClient);
     const originOrg = getCurrentOrg();
@@ -310,7 +314,8 @@ export function QuoteProjectKickoffForm({
         ...templateRef,
         ...(playbookId ? { playbookId } : {}),
         createMilestonesFromLines: shouldCreateMilestones,
-        ...(shouldCreateMilestones && linesLoaded && itemLines.length > 0
+        ...(shouldCreateBudgetLines ? { createBudgetLinesFromQuote: true } : {}),
+        ...((shouldCreateMilestones || shouldCreateBudgetLines) && linesLoaded && itemLines.length > 0
           ? { selectedLineNos }
           : {}),
         enableClientPortal: isPrivate ? false : enableClientPortal,
@@ -491,7 +496,17 @@ export function QuoteProjectKickoffForm({
           <span>{t('milestonesToggle')}</span>
         </label>
 
-        {createMilestonesFromLines && (
+        <label className="flex min-h-11 md:min-h-8 cursor-pointer items-center gap-2 text-sm font-medium text-foreground">
+          <Checkbox
+            checked={createBudgetLinesFromQuote}
+            onCheckedChange={(checked) => setCreateBudgetLinesFromQuote(Boolean(checked))}
+            data-testid="quote-kickoff-budget-lines-toggle"
+          />
+          <span>{t('budgetLinesToggle')}</span>
+        </label>
+        <p className="pl-6 text-xs text-muted-foreground">{t('budgetLinesHint')}</p>
+
+        {(createMilestonesFromLines || createBudgetLinesFromQuote) && (
           <div className="space-y-1.5 pl-6">
             {needsQuoteDetail && quoteDetailQuery.isPending ? (
               <p className="text-xs text-muted-foreground">{t('milestonesLoading')}</p>

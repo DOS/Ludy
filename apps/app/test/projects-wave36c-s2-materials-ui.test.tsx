@@ -138,6 +138,7 @@ function sampleMaterialIssue(overrides: Partial<ProjectMaterialIssue> = {}): Pro
     projectId: PROJECT_ID,
     taskId: null,
     milestoneId: null,
+    budgetLineId: null,
     sourceKind: 'manual',
     financeStockItemId: null,
     financeWarehouseId: null,

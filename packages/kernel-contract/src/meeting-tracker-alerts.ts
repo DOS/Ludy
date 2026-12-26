@@ -36,18 +36,65 @@ export interface TrackerAlertTerm {
   termId: string;
   count: number;
 }
-export function encodeTrackerAlertTerms(terms: readonly TrackerAlertTerm[]): { terms: string } {
-  return { terms: terms.slice(0, TRACKER_ALERT_TERMS_MAX).map((t) => `${t.termId}:${Math.max(1, Math.min(100_000, Math.floor(t.count)))}`).join(',') };
-}
+const TRACKER_ALERT_COUNT_MAX = 100_000;
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PAIR = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([1-9][0-9]{0,5})$/;
+
+function safeOwnProp(obj: object, prop: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    if (!Object.hasOwn(obj, prop)) return { ok: true, value: undefined };
+    return { ok: true, value: (obj as Record<string, unknown>)[prop] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function encodeTrackerAlertTerms(terms: readonly TrackerAlertTerm[]): { terms: string } {
+  if (!Array.isArray(terms)) return { terms: '' };
+  const encoded: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < terms.length && encoded.length < TRACKER_ALERT_TERMS_MAX; i += 1) {
+    let entry: unknown;
+    try {
+      if (!Object.hasOwn(terms, i)) continue;
+      entry = terms[i];
+    } catch {
+      continue;
+    }
+    if (entry === null || typeof entry !== 'object') continue;
+    const termIdRes = safeOwnProp(entry, 'termId');
+    if (!termIdRes.ok || typeof termIdRes.value !== 'string' || !CANONICAL_UUID.test(termIdRes.value)) continue;
+    if (seen.has(termIdRes.value)) continue;
+    const countRes = safeOwnProp(entry, 'count');
+    if (!countRes.ok || typeof countRes.value !== 'number' || !Number.isFinite(countRes.value)) continue;
+    const floored = Math.floor(countRes.value);
+    if (floored <= 0) continue;
+    const clamped = Math.min(TRACKER_ALERT_COUNT_MAX, floored);
+    seen.add(termIdRes.value);
+    encoded.push(`${termIdRes.value}:${clamped}`);
+  }
+  return { terms: encoded.join(',') };
+}
+
 export function parseTrackerAlertTerms(detail: { terms?: unknown } | null | undefined): TrackerAlertTerm[] {
-  const raw = detail?.terms;
+  if (detail === null || detail === undefined || typeof detail !== 'object') return [];
+  const rawRes = safeOwnProp(detail, 'terms');
+  if (!rawRes.ok) return [];
+  const raw = rawRes.value;
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > 400) return [];
+  const parts = raw.split(',');
+  if (parts.length > TRACKER_ALERT_TERMS_MAX) return [];
   const out: TrackerAlertTerm[] = [];
-  for (const pair of raw.split(',').slice(0, TRACKER_ALERT_TERMS_MAX)) {
+  const seen = new Set<string>();
+  for (const pair of parts) {
     const m = PAIR.exec(pair);
     if (!m) return [];
-    out.push({ termId: m[1] as string, count: Number(m[2]) });
+    const termId = m[1] as string;
+    if (seen.has(termId)) return [];
+    const count = Number(m[2]);
+    if (!Number.isSafeInteger(count) || count < 1 || count > TRACKER_ALERT_COUNT_MAX) return [];
+    seen.add(termId);
+    out.push({ termId, count });
   }
   return out;
 }

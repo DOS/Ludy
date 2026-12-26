@@ -153,7 +153,7 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
                 maxLength={20}
                 placeholder="0101234567"
                 aria-label={t('taxCode')}
-                className={inputClassName ?? 'w-48 font-mono'}
+                className={inputClassName ?? 'w-48 max-w-full font-mono'}
               />
             )}
           </TaxCodeFieldRow>
@@ -186,7 +186,7 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
           {canManage && lookup.canLookup && <TaxLookupButton isPending={lookup.isPending} onClick={lookup.lookUpNow} />}
         </dd>
       )}
-      <dd className="mt-1 text-xs text-subtle-foreground">{t('taxCodeHint')}</dd>
+      <dd className="mt-1 break-words text-xs text-subtle-foreground">{t('taxCodeHint')}</dd>
       {canManage && (
         <dd>
         <TaxLookupCard
@@ -266,7 +266,7 @@ export function VatFilingPeriodField({ period, canManage }: { period: 'month' | 
           )}
         </dd>
       )}
-      <dd className="mt-1 text-xs text-subtle-foreground">{t('vatFilingHint')}</dd>
+      <dd className="mt-1 break-words text-xs text-subtle-foreground">{t('vatFilingHint')}</dd>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
     </div>
   );
@@ -395,7 +395,7 @@ export function TaxCalendarField({ canManage }: { canManage: boolean }) {
         </dd>
       ) : (
         <dd className="flex flex-wrap items-start gap-2">
-          <span className={stored.obligations.length > 0 ? 'text-foreground' : 'text-subtle-foreground'}>
+          <span className={stored.obligations.length > 0 ? 'min-w-0 break-words text-foreground' : 'min-w-0 break-words text-subtle-foreground'}>
             {stored.obligations.length > 0 ? stored.obligations.map((o) => tt(`obligations.${o}`)).join(', ') : t('taxCalendarNone')}
             {stored.obligations.includes('pit_withholding') && ` (${t('pitFilingPeriod')}: ${periodLabel(stored.pitFilingPeriod)})`}
             {` · ${t('fiscalYearEnd')} ${t('fiscalYearEndMonth', { month: String(stored.fiscalYearEndMonth) })}`}
@@ -407,7 +407,7 @@ export function TaxCalendarField({ canManage }: { canManage: boolean }) {
           )}
         </dd>
       )}
-      <dd className="mt-1 text-xs text-subtle-foreground">{t('taxCalendarHint')}</dd>
+      <dd className="mt-1 break-words text-xs text-subtle-foreground">{t('taxCalendarHint')}</dd>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
     </div>
   );
@@ -507,8 +507,8 @@ export function ProposalRemindersField({ canManage }: { canManage: boolean }) {
           )}
         </dd>
       )}
-      <dd className="mt-1 text-xs text-subtle-foreground">{t('proposalRemindersHint')}</dd>
-      <dd className="mt-1 text-xs text-subtle-foreground">{t('proposalExpiryHint')}</dd>
+      <dd className="mt-1 break-words text-xs text-subtle-foreground">{t('proposalRemindersHint')}</dd>
+      <dd className="mt-1 break-words text-xs text-subtle-foreground">{t('proposalExpiryHint')}</dd>
       {expiryTurnedOff && (
         <dd className="mt-1 text-xs text-warning" role="status">
           {t('expiryTurnedOff')}
@@ -543,7 +543,7 @@ export function AddressField({ address, canManage }: { address: string | null; c
       <dt className="text-subtle-foreground">{t('address')}</dt>
       {editing ? (
         <form onSubmit={submit} aria-label={t('address')} className="mt-1 flex flex-wrap items-center gap-2">
-          <Input value={value} onChange={(e) => setValue(e.target.value)} maxLength={500} aria-label={t('address')} className="min-w-64 flex-1" />
+          <Input value={value} onChange={(e) => setValue(e.target.value)} maxLength={500} aria-label={t('address')} className="min-w-0 basis-full sm:min-w-64 sm:flex-1" />
           <Button loading={save.isPending} type="submit" size="sm">
             {t('addressSave')}
           </Button>
@@ -562,7 +562,7 @@ export function AddressField({ address, canManage }: { address: string | null; c
         </form>
       ) : (
         <dd className="flex flex-wrap items-center gap-2">
-          <span className={address ? 'text-foreground' : 'text-subtle-foreground'}>{address ?? t('addressUnset')}</span>
+          <span className={address ? 'break-words text-foreground' : 'text-subtle-foreground'}>{address ?? t('addressUnset')}</span>
           {canManage && (
             <Button type="button" size="sm" variant="outline" onClick={() => setEditing(true)}>
               {address ? t('addressChange') : t('addressSet')}
@@ -600,7 +600,7 @@ export function ContactEmailField({ email, canManage }: { email: string | null; 
       <dt className="text-subtle-foreground">{t('contactEmail')}</dt>
       {editing ? (
         <form onSubmit={submit} aria-label={t('contactEmail')} className="mt-1 flex flex-wrap items-center gap-2">
-          <Input type="email" value={value} onChange={(e) => setValue(e.target.value)} maxLength={320} aria-label={t('contactEmail')} className="min-w-64 flex-1" />
+          <Input type="email" value={value} onChange={(e) => setValue(e.target.value)} maxLength={320} aria-label={t('contactEmail')} className="min-w-0 basis-full sm:min-w-64 sm:flex-1" />
           <Button loading={save.isPending} type="submit" size="sm">
             {t('contactEmailSave')}
           </Button>
@@ -627,7 +627,7 @@ export function ContactEmailField({ email, canManage }: { email: string | null; 
           )}
         </dd>
       )}
-      <dd className="mt-1 text-xs text-subtle-foreground">{t('contactEmailHint')}</dd>
+      <dd className="mt-1 break-words text-xs text-subtle-foreground">{t('contactEmailHint')}</dd>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
     </div>
   );
@@ -683,7 +683,7 @@ export function OrgSlugField({ slug }: { slug: string }) {
   if (!editing) {
     return (
       <dd className="mt-1 flex flex-wrap items-center gap-2">
-        <span className="font-mono text-foreground" data-testid="org-slug-value">
+        <span className="break-all font-mono text-foreground" data-testid="org-slug-value">
           {slug}
         </span>
         <Button
@@ -753,11 +753,11 @@ export function OrgSlugField({ slug }: { slug: string }) {
           </Button>
         </div>
         <FieldError id={inputId}>{fields.of('slug')}</FieldError>
-        <p className="text-xs text-subtle-foreground" data-testid="org-slug-preview">
+        <p className="break-words text-xs text-subtle-foreground" data-testid="org-slug-preview">
           <span>{t('slugPreview')} </span>
           <span className="break-all font-mono text-foreground">{`${origin}/${previewSlug}`}</span>
         </p>
-        <p className="text-xs text-muted-foreground" role="note">
+        <p className="break-words text-xs text-muted-foreground" role="note">
           {t('slugWarning')}
         </p>
         {rename.error && <ErrorText>{errorMessage(rename.error)}</ErrorText>}
@@ -822,7 +822,7 @@ export function OrgLocaleField({
       {editing ? (
         <dd className="mt-1">
           <form onSubmit={submit} aria-label={copy.settingsTitle} className="space-y-3">
-            <div className="grid max-w-xl grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-3 *:min-w-0">
               <div className="space-y-1">
                 <label htmlFor={packId} className="block text-xs text-muted-foreground">
                   {copy.settingsPackLabel}
@@ -933,7 +933,7 @@ export function OrgLocaleField({
           )}
         </dd>
       )}
-      <dd className="mt-1 text-xs text-subtle-foreground">{copy.settingsHint}</dd>
+      <dd className="mt-1 break-words text-xs text-subtle-foreground">{copy.settingsHint}</dd>
     </div>
   );
 }

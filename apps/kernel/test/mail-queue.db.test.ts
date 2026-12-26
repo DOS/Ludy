@@ -13,7 +13,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createMailMessage, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { DomainError, Runtime, defineCommand, type UserActor } from '@ludy/kernel-runtime';
-import { createLogProvider, type MailProvider, type OutboundMail, type SendResult } from '@ludy/mail';
+import { createLogProvider, createPostmarkProvider, type MailProvider, type OutboundMail, type SendResult } from '@ludy/mail';
 import { MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, purgeMail, runMailJob, sweepMail, type MailJob, type MailTemplates } from '../src/mail-queue.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -314,6 +314,52 @@ suite('queued mail (#548)', () => {
     const stop = await admin(async (c) => (await c.query<{ scope: string; reason: string }>('SELECT scope, reason FROM ludy_kernel.mail_suppression WHERE source_message_id = $1', [refused])).rows);
     expect(stop).toEqual([{ scope: 'all', reason: 'hard_bounce' }]);
     expect(await row(off)).toMatchObject({ status: 'failed', error_code: 'MAIL_OFF' });
+  });
+
+  it('scopes a Postmark broadcast-stream 406 suppression to marketing while keeping transactional mail deliverable (#11939)', async () => {
+    const recipient = 'stream-scoped@example.vn';
+    const seenStreams: string[] = [];
+    const postmark = createPostmarkProvider({
+      serverToken: 'pm-test-token-0123456789abcdef',
+      from: 'noreply@mail.example.com',
+      messageStream: 'outbound',
+      broadcastMessageStream: 'broadcast',
+      fetch: async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { MessageStream?: string };
+        seenStreams.push(body.MessageStream ?? '');
+        if (body.MessageStream === 'broadcast') {
+          return Response.json({ ErrorCode: 406, Message: 'Inactive recipient' }, { status: 422 });
+        }
+        return Response.json({ MessageID: 'pm-tx-ok-1' }, { status: 200 });
+      },
+    });
+
+    const marketingFirst = await queue(recipient, 'marketing');
+    const marketingQueued = await queue(recipient, 'marketing');
+    expect(await runMailJob(deps(postmark), { orgId, messageId: marketingFirst })).toEqual({
+      action: 'recorded',
+      outcome: 'failed',
+      code: 'POSTMARK_422_406',
+    });
+    const suppressions = await admin(
+      async (c) =>
+        (await c.query<{ scope: string; reason: string }>('SELECT scope, reason FROM ludy_kernel.mail_suppression WHERE source_message_id = $1', [marketingFirst])).rows,
+    );
+    expect(suppressions).toEqual([{ scope: 'marketing', reason: 'provider' }]);
+
+    // An already-queued marketing mail is suppressed before sending, and a newly queued one starts suppressed.
+    expect(await runMailJob(deps(postmark), { orgId, messageId: marketingQueued })).toEqual({ action: 'suppressed' });
+    const marketingAfter = await queue(recipient, 'marketing');
+    expect(await row(marketingAfter)).toMatchObject({ status: 'suppressed', attempts: 0 });
+
+    // A transactional mail (invoice/invite) to the same address still sends on the transactional stream.
+    const transactional = await queue(recipient, 'transactional');
+    expect(await runMailJob(deps(postmark), { orgId, messageId: transactional })).toEqual({
+      action: 'recorded',
+      outcome: 'sent',
+      code: null,
+    });
+    expect(seenStreams).toEqual(['broadcast', 'outbound']);
   });
 
   it('drops addresses and subjects after 13 months and merge data 30 days after a final status, keeping the hash', async () => {

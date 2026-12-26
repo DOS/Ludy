@@ -14,7 +14,7 @@ import type {
   TaxRiskSeverityContract,
 } from '@ludy/kernel-contract';
 
-export const MONTH_END_HUB_TABS = ['checklist', 'cross_audit', 'managerial_pnl', 'receipts', 'dossier'] as const;
+export const MONTH_END_HUB_TABS = ['checklist', 'cross_audit', 'managerial_pnl', 'receipts', 'dossier', 'period_review'] as const;
 export type MonthEndHubTab = (typeof MONTH_END_HUB_TABS)[number];
 
 const MONTH_PARAM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -97,6 +97,17 @@ export function pairTotalDiffAmount(pair: TaxRiskPairSummaryContract): string | 
 }
 
 /**
+ * True when Decree 441/2026/ND-CP scan hit its period row cap on an applicable Pair 7 audit.
+ */
+export function isAuditDecree441Truncated(audit: TaxRiskAuditOut | undefined): boolean {
+  if (!audit) return false;
+  if (!audit.decree441Truncated && !audit.decree441Scan?.truncated) return false;
+  return audit.pairs.some(
+    (pair) => pair.key === 'cit_deductibility_provisional' && pair.status !== 'not_applicable',
+  );
+}
+
+/**
  * Deterministic top 1-3 actions when Ly AI is off, out of budget, busy, or refused.
  * Ranked strictly by (hardBlocker DESC, high DESC, medium DESC, pairOrder ASC), then filing/lock steps.
  */
@@ -136,6 +147,19 @@ export function buildDeterministicMonthEndActions(
         findingCount: item.pair.findings.length,
       });
     }
+  }
+
+  if (
+    actions.length < 3 &&
+    isAuditDecree441Truncated(audit) &&
+    !actions.some((action) => action.actionKey === 'cit_deductibility_provisional')
+  ) {
+    actions.push({
+      actionKey: 'cit_deductibility_provisional',
+      severity: 'medium',
+      hardBlocker: false,
+      findingCount: 0,
+    });
   }
 
   if (actions.length < 3 && filingStatus === 'not_filed') {

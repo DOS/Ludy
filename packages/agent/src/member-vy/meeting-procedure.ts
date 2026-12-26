@@ -14,11 +14,13 @@ import { privateText, revealPrivateText } from '../private-text.ts';
 import { negationFlippedAgainst } from '../translation-negation.ts';
 import { foldTitleText } from './meeting-chapters.ts';
 import { claimsGrounded } from './meeting-grounding.ts';
+import { obligationInverted } from './procedure-polarity.ts';
 import { inventsLink } from './link-guard.ts';
 import { contactsIn } from './meeting-translation.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { hasContact, numbersIn, SUMMARY_LIMITS, transcriptLines, type SummarySegment } from './meeting-summary.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const PROCEDURE_LIMITS = {
   // Equal to PROCEDURE_STEPS_MAX, PROCEDURE_TITLE_MIN, PROCEDURE_TITLE_MAX, PROCEDURE_STEP_TEXT_MIN, PROCEDURE_STEP_TEXT_MAX, PROCEDURE_CITES_MAX and PROCEDURE_WHO_MAX of the contract (this package cannot import it).
@@ -78,7 +80,7 @@ const wholeSecond = (seconds: number): number => Math.max(0, Math.floor(seconds)
 // A label as the transcript text writes it (transcriptLines folds spaces and keeps 80 characters): the form a speaker is matched in.
 const labelOf = (value: string | null | undefined): string => (value ?? '').replace(/\s+/g, ' ').trim().slice(0, PROCEDURE_LIMITS.whoChars);
 // Text as it is checked and shown: Unicode NFKC first (so a full-width digit or at sign is the plain one), then one line without control or invisible characters.
-const cleanText = (raw: string): string => foldTitleText(raw.normalize('NFKC'));
+const cleanText = (raw: string): string => foldTitleText(safeNormalize(raw, 'NFKC'));
 const length = (text: string): number => Array.from(text).length;
 
 function jsonObject(raw: string): unknown {
@@ -100,6 +102,8 @@ interface Facts {
   figuresAt: Map<number, Set<string>>;
   // The text of the lines that start at each whole second, and who speaks them: what a step citing that second is held against (#7379).
   textAt: Map<number, string>;
+  // The same lines one by one: the polarity check reads which lines of a second sit in the same source line (#12100).
+  segmentsAt: Map<number, string[]>;
   speakersAt: Map<number, Set<string>>;
   taintedAt: Set<number>;
   labels: Set<string>;
@@ -110,6 +114,7 @@ interface Facts {
 function factsOf(segments: readonly SummarySegment[]): Facts {
   const figuresAt = new Map<number, Set<string>>();
   const textAt = new Map<number, string>();
+  const segmentsAt = new Map<number, string[]>();
   const speakersAt = new Map<number, Set<string>>();
   const taintedAt = new Set<number>();
   const labels = new Set<string>();
@@ -124,6 +129,9 @@ function factsOf(segments: readonly SummarySegment[]): Facts {
     figuresAt.set(second, figures);
     const previous = textAt.get(second);
     textAt.set(second, previous !== undefined ? `${previous}\n${s.text}` : s.text);
+    const lines = segmentsAt.get(second) ?? [];
+    lines.push(s.text);
+    segmentsAt.set(second, lines);
     // A line that carries a way to reach someone, a prompt tag or an order to act on its own, or an override of the prompt or the rules cannot back a step (readsLikeInstruction lets an honest negated or past named rule through, #9308, but the excuse never reads the sentence beside the rule nor what stands before it, and a payload there reads like talk, so a line the older detector flags backs a step only when it is that rule alone: isWholeRuleLine, #9323): it is data about the meeting, and here it reads like an attempt to command Vy.
     if (contactsIn(s.text).size > 0 || hasObfuscatedContactOrLink(s.text) || hasPromptMarkupLeak(s.text) || hasAutonomousExecutionDirective(s.text) || readsLikeInstruction(s.text) || (hasAutonomousActionDirective(s.text) && !isWholeRuleLine(s.text))) taintedAt.add(second);
     const label = labelOf(s.speakerLabel);
@@ -134,7 +142,7 @@ function factsOf(segments: readonly SummarySegment[]): Facts {
       speakersAt.set(second, speakers);
     }
   }
-  return { figuresAt, textAt, speakersAt, taintedAt, labels, allFigures, moneyScaleInTranscript: hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) };
+  return { figuresAt, textAt, segmentsAt, speakersAt, taintedAt, labels, allFigures, moneyScaleInTranscript: hasUngroundedMoneyOrScaleWords(segments.map((s) => s.text).join('\n')) };
 }
 
 // The text rules a title and a step share (the figures are compared by the caller, against the lines each rests on).
@@ -200,6 +208,7 @@ export function checkProcedure(raw: string, segments: readonly SummarySegment[])
     const said = new Set<string>();
     // The lines the step cites, as the reader finds them, and who speaks them (#7379): what its words, names and negation are held against.
     const citedLines: string[] = [];
+    const citedSegments: string[] = [];
     const citedSpeakers = new Set<string>();
     let linesReal = wholeCites && cites.length >= 1 && cites.length <= PROCEDURE_LIMITS.cites && new Set(cites).size === cites.length;
     let backedByTaintedLine = false;
@@ -212,6 +221,7 @@ export function checkProcedure(raw: string, segments: readonly SummarySegment[])
         }
         for (const n of figures) said.add(n);
         citedLines.push(facts.textAt.get(c) ?? '');
+        citedSegments.push(...(facts.segmentsAt.get(c) ?? []));
         for (const speaker of facts.speakersAt.get(c) ?? []) citedSpeakers.add(speaker);
         if (facts.taintedAt.has(c)) backedByTaintedLine = true;
       }
@@ -222,10 +232,12 @@ export function checkProcedure(raw: string, segments: readonly SummarySegment[])
       backedByTaintedLine ||
       textBreaks(step.text, text, hasUngroundedMoneyOrScaleWords(citedText), PROCEDURE_LIMITS.minChars, PROCEDURE_LIMITS.textChars, citedText) ||
       numbersIn(text).some((n) => !said.has(n)) ||
-      // A number in words, a weekday or relative day or a quotation that no cited line says; a name nobody said in them; a step that turns a cited line around ("Đừng gửi" written as "Gửi").
+      // A number in words, a weekday or relative day or a quotation that no cited line says; a name nobody said in them; a step that turns a cited line around ("Đừng gửi" written as "Gửi", or a cited "must" written as "need not").
       !claimsGrounded(text, citedText) ||
       nameGuard([citedText, ...citedSpeakers], { prose: true, foldMarks: true })(text) ||
       negationFlippedAgainst(citedText, text) ||
+      // A step that says "need not" about what a cited line says "must", or the other way round ("Đừng bỏ qua quy tắc hai người ký" written as "Không cần hai người ký", #9394).
+      obligationInverted(citedText, text, citedSegments) ||
       seen.has(key) ||
       kept.length >= PROCEDURE_LIMITS.steps
     ) {

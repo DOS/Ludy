@@ -38,12 +38,21 @@ import {
   loadHrSelfShifts,
   submitHrCheckIn,
   submitHrCheckOut,
+  type HrActionOutcome,
 } from './attendance-actions.ts';
+import {
+  DEFAULT_HR_CURRENCY,
+  DEFAULT_HR_LOCALIZATION_PACK,
+  type HrLocalizationPack,
+} from './currency.ts';
 import { HrAttendanceCorrectionsSection } from './HrAttendanceCorrectionsSection.tsx';
 import { HrSelfAttendancePayCard } from './HrSelfAttendancePayCard.tsx';
 import { HrSelfKioskPinCard } from './HrSelfKioskPinCard.tsx';
 import { HrSelfTimesheetSection } from './HrSelfTimesheetSection.tsx';
-import { resolveAttendanceQrErrorMessageKey } from './kiosk-model.ts';
+import {
+  resolveAttendanceQrErrorMessageKey,
+  toggleCheckOutQrPanelState,
+} from './kiosk-model.ts';
 import { hrSelfAttendancePayScopeKey } from './payroll-close-model.ts';
 import {
   attendanceAnomalyMessageKey,
@@ -80,6 +89,8 @@ interface HrAttendanceViewProps {
   role: OrgRole;
   employeeLinked: boolean;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   employeeStatus: HrSelfProfile['status'] | null;
   isActiveTab: boolean;
   isReadOnly: boolean;
@@ -215,6 +226,8 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     role,
     employeeLinked,
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     employeeStatus,
     isActiveTab,
     isReadOnly,
@@ -593,7 +606,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   }
 
   function handleActionOutcome(
-    outcome: { ok: true } | { ok: false; reason: HrActionFailureReason; message?: string },
+    outcome: HrActionOutcome<unknown>,
     kind: 'checkin' | 'checkout',
     submittedQrToken?: string | null,
   ): boolean {
@@ -622,7 +635,11 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       onScopeRevoked?.(outcome.reason);
       return false;
     }
-    if (outcome.reason === 'qr-invalid') {
+    if (
+      outcome.reason === 'qr-invalid' ||
+      outcome.code === 'HR_ATTENDANCE_QR_WRONG_BRANCH' ||
+      outcome.subcode === 'HR_ATTENDANCE_QR_WRONG_BRANCH'
+    ) {
       setActionError(t(resolveAttendanceQrErrorMessageKey(outcome, submittedQrToken, kind)));
     } else {
       setActionError(t(hrFailureMessageKey(outcome.reason, phaseGeofence.isStrict ? 'strict' : 'advisory')));
@@ -1241,10 +1258,22 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                   expanded={checkOutQrOpen}
                   disabled={pending || isReadOnly}
                   onPress={() => {
-                    setQrScanNotice(null);
-                    setCheckOutQrOpen((prev) => !prev);
+                    const next = toggleCheckOutQrPanelState({
+                      open: checkOutQrOpen,
+                      token: checkOutQrToken,
+                    });
+                    setCheckOutQrOpen(next.open);
+                    setCheckOutQrToken(next.token);
+                    setQrScanNotice(
+                      next.clearedToken
+                        ? { tone: 'info', key: 'hr.kiosk.qr.checkOutQrCleared' }
+                        : null,
+                    );
                   }}
                 />
+                {!checkOutQrOpen && qrScanNotice?.key === 'hr.kiosk.qr.checkOutQrCleared' ? (
+                  <Body tone="muted">{t(qrScanNotice.key)}</Body>
+                ) : null}
                 {checkOutQrOpen ? (
                   <View style={{ gap: 8 }}>
                     <Text style={[styles.meta, { color: palette.muted }]}>
@@ -1506,6 +1535,8 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
             role={role}
             employeeLinked={employeeLinked}
             locale={locale}
+            baseCurrency={baseCurrency}
+            localizationPack={localizationPack}
             month={month}
             isActive={isActiveTab && section === 'checkin'}
             isReadOnly={isReadOnly}

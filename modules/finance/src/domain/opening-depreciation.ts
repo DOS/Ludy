@@ -5,8 +5,9 @@
 // Per 214 account, the register's total (every asset with a brought-forward amount, an ended one too: it was in 214 at the opening date) is set against the opening entry's net credit on that account. An asset whose
 // first month to post (its start month plus the months brought forward) is not the month after the opening entry in force was registered against another opening date, or against an opening entry that is gone.
 // Amounts are decimal strings and the arithmetic is decimal.js; no JS number touches an amount.
-import { BF_214_MISMATCH, BF_OPENING_MOVED } from '@ludy/kernel-contract';
+import { BF_214_MISMATCH, BF_OPENING_MOVED, type AccountingRegime } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
+import { accountFor, isInternationalRegime } from './account-map.ts';
 import { addMonths, firstOfMonth } from './depreciation.ts';
 import { canonical } from './money.ts';
 
@@ -15,14 +16,15 @@ export interface BroughtForwardAsset {
   id: string;
   name: string;
   accumulatedAccount: string | null;
+  assetAccount?: string | null | undefined;
   amount: string;
   // The months of use the opening entry carries for it, counted from its start month.
   broughtMonths: number;
   startMonth: string;
 }
 
-// The opening entry in force: its date and its net credit (credit less debit) per account of 214, whole-account codes as posted.
-interface OpeningCredits {
+// The opening entry in force: its date and its net credit (credit less debit) per accumulated depreciation account, whole-account codes as posted.
+export interface OpeningCredits {
   entryDate: string;
   byAccount: ReadonlyMap<string, string>;
 }
@@ -65,10 +67,33 @@ export function firstPostedMonth(date: string): string {
   return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 7);
 }
 
-export function openingDepreciationCheck(assets: readonly BroughtForwardAsset[], opening: OpeningCredits | null): OpeningDepreciationCheck {
+// Regime-aware fallback when a brought-forward fixed asset has no explicit accumulated_account:
+// Global regimes default to 1610 (accumulated amortization) for intangible assets (1600*) and 1510 (accumulated depreciation)
+// for tangible PPE (1500* or unspecified); Vietnam TT133/TT99 defaults to 214.
+export function defaultAccumulatedAccount(
+  regime: AccountingRegime = 'tt133',
+  assetAccount?: string | null,
+): string {
+  if (isInternationalRegime(regime)) {
+    const asset = assetAccount?.trim() ?? '';
+    const intangible = accountFor(regime, 'intangible_assets');
+    if (asset.startsWith(intangible)) {
+      return accountFor(regime, 'accumulated_amortization');
+    }
+    return accountFor(regime, 'accumulated_depreciation');
+  }
+  return accountFor(regime, 'accumulated_depreciation');
+}
+
+export function openingDepreciationCheck(
+  assets: readonly BroughtForwardAsset[],
+  opening: OpeningCredits | null,
+  regime: AccountingRegime = 'tt133',
+): OpeningDepreciationCheck {
   const registered = new Map<string, ReturnType<typeof money>>();
   for (const a of assets) {
-    const account = a.accumulatedAccount ?? '214';
+    const explicit = a.accumulatedAccount?.trim();
+    const account = explicit ? explicit : defaultAccumulatedAccount(regime, a.assetAccount);
     registered.set(account, (registered.get(account) ?? money(0)).plus(money(a.amount)));
   }
   const codes = [...new Set([...registered.keys(), ...(opening ? opening.byAccount.keys() : [])])].sort();

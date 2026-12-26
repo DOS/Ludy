@@ -6,23 +6,35 @@
 // themselves; the author or the recorder removes; nobody edits), and these commands check it again. Each anchor must be the start second of a published line (a reader reads published lines only, and a mark on the recorder's
 // draft would tell them where it is). One member has at most 50 marks in a meeting, and marking the same range twice is one mark. An audit row carries the meeting id and the two seconds, never a line.
 import {
+  HIGHLIGHT_REEL_CAPTIONS_MAX,
+  HIGHLIGHT_REEL_DEFAULT_CLIP_SECONDS,
+  HIGHLIGHT_REEL_QUOTE_MAX,
+  HIGHLIGHT_REEL_SPEAKER_MAX,
+  HIGHLIGHT_SECOND_MAX,
   HIGHLIGHTS_PER_MEMBER_MAX,
   zHighlightAdd,
   zHighlightAdded,
+  zHighlightReel,
+  zHighlightReelInput,
   zHighlightRemove,
   zHighlightRemoved,
   zHighlights,
   zMeetingRef,
   type Highlight,
   type HighlightAdded,
+  type HighlightReel,
+  type HighlightReelCaptionSegment,
+  type HighlightReelItem,
+  type HighlightReelTargetKind,
   type HighlightRemoved,
   type Highlights,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { sql } from 'kysely';
+import { projectIsOpen, safeOptionalIsoTimestamp } from './links.ts';
 import { dayText, vnDay } from './retention.ts';
 import { cleanName } from './speaker.ts';
-import { ROLES, lockPublishedLines, userOf } from './transcript.ts';
+import { ROLES, lockPublishedLines, stripUnsafeUnicode, userOf } from './transcript.ts';
 
 const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
 // Keep the +7h Vietnam offset inside 9999-12-31 so vnDay never throws RangeError or leaves 4-digit YYYY-MM-DD.
@@ -265,5 +277,389 @@ export const highlightList = defineQuery({
   },
 });
 
+function sliceUtf16Safe(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const end = max > 0 && text.charCodeAt(max - 1) >= 0xd800 && text.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
+  return text.slice(0, end);
+}
+
+function clampReelSecond(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(HIGHLIGHT_SECOND_MAX, value);
+}
+
+function isReelModuleOffOrForbidden(error: unknown): boolean {
+  return error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN');
+}
+
+// Verifies the caller may read the requested target (party, deal, or project) before listing linked highlights,
+// failing closed (empty reel) when the target is missing, erased, merged, hidden by RLS, or its module is off.
+async function reelTargetReadable(
+  ctx: QueryContext,
+  kind: HighlightReelTargetKind,
+  targetId: string,
+): Promise<boolean> {
+  const normalizedId = targetId.trim().toLowerCase();
+  if (kind === 'project') {
+    return projectIsOpen(ctx, normalizedId);
+  }
+  if (kind === 'party') {
+    const found = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', normalizedId)
+      .where('erased_at', 'is', null)
+      .where('duplicate_of', 'is', null)
+      .executeTakeFirst();
+    return Boolean(found);
+  }
+  try {
+    const answer = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', {
+      dealIds: [normalizedId],
+    });
+    return answer.status === 'ok' && answer.value.some((d) => d.id.trim().toLowerCase() === normalizedId);
+  } catch (error: unknown) {
+    if (
+      isReelModuleOffOrForbidden(error) ||
+      (error instanceof DomainError && (error.code === 'NOT_FOUND' || error.code === 'DEAL_NOT_FOUND'))
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function reelAuditTarget(input: { targetKind?: HighlightReelTargetKind | undefined; targetId?: string | undefined }) {
+  if (!input.targetKind || !input.targetId) return null;
+  const type =
+    input.targetKind === 'party'
+      ? 'kernel.party'
+      : input.targetKind === 'deal'
+        ? 'crm.deal'
+        : 'projects.project';
+  return { type, id: input.targetId.trim().toLowerCase() };
+}
+
+function buildReelQuote(segments: readonly HighlightReelCaptionSegment[]): string {
+  const parts: string[] = [];
+  let len = 0;
+  for (const seg of segments) {
+    if (len >= HIGHLIGHT_REEL_QUOTE_MAX) break;
+    const text = seg.text.trim();
+    if (text === '') continue;
+    if (parts.length > 0) {
+      if (len + 1 >= HIGHLIGHT_REEL_QUOTE_MAX) break;
+      parts.push(' ');
+      len += 1;
+    }
+    const remaining = HIGHLIGHT_REEL_QUOTE_MAX - len;
+    if (text.length <= remaining) {
+      parts.push(text);
+      len += text.length;
+    } else {
+      parts.push(sliceUtf16Safe(text, remaining).trimEnd());
+      len = HIGHLIGHT_REEL_QUOTE_MAX;
+      break;
+    }
+  }
+  return parts.join('');
+}
+
+// Multi-meeting Highlight Reel (#12393): compiles bounded highlights across a Customer (party), Deal (deal),
+// Project (project), selected meetingIds, or all accessible meetings in one audited sensitive read.
+// Enforces caller restrictive RLS across meeting_highlight, meeting, meeting_link, and published transcript_segment
+// (reflecting live redactions and never returning draft lines, raw media URLs, storage keys, tickets, or emails).
+export const highlightListReel = defineQuery({
+  name: 'meetings.highlight.list_reel',
+  input: zHighlightReelInput,
+  access: ROLES,
+  sensitive: true,
+  target: (input) => reelAuditTarget(input),
+  auditDetail: (input) => ({
+    scope: input.targetKind ?? (input.meetingIds !== undefined ? 'meetings' : 'all'),
+    mine_only: input.mineOnly ? 'true' : 'false',
+    limit_bucket: `max_${input.limit}`,
+  }),
+  handler: async (ctx, input): Promise<HighlightReel> => {
+    const userId = userOf(ctx.actor);
+    const userKey = userId.trim().toLowerCase();
+    const now = clockNow(ctx);
+    const today = vnDay(now);
+    const limit = input.limit;
+
+    const normalizedTargetId = input.targetId !== undefined ? input.targetId.trim().toLowerCase() : null;
+    if (input.targetKind !== undefined && normalizedTargetId !== null) {
+      const readable = await reelTargetReadable(ctx, input.targetKind, normalizedTargetId);
+      if (!readable) {
+        return zHighlightReel.parse({ items: [], truncated: false });
+      }
+    }
+
+    const normalizedMeetingIds =
+      input.meetingIds !== undefined
+        ? [...new Set(input.meetingIds.map((id) => id.trim().toLowerCase()))]
+        : null;
+
+    const targetColumn =
+      input.targetKind === 'party'
+        ? ('party_id' as const)
+        : input.targetKind === 'deal'
+          ? ('deal_id' as const)
+          : input.targetKind === 'project'
+            ? ('project_id' as const)
+            : null;
+
+    let query = ctx.trx
+      .selectFrom('ludy_meetings.meeting_highlight as h')
+      .innerJoin('ludy_meetings.meeting as m', (join) =>
+        join.onRef('m.org_id', '=', 'h.org_id').onRef('m.id', '=', 'h.meeting_id'),
+      )
+      .select([
+        'h.id as highlight_id',
+        'h.meeting_id',
+        'h.created_by',
+        'h.start_seconds',
+        'h.end_seconds',
+        'm.title as meeting_title',
+        'm.started_at',
+        'm.created_at as meeting_created_at',
+        'm.length_seconds',
+        sql<string | null>`m.audio_retention_date::text`.as('audio_day'),
+      ])
+      .where('h.org_id', '=', ctx.orgId)
+      .where('m.org_id', '=', ctx.orgId)
+      .where((eb) => eb.or([eb('m.text_retention_date', 'is', null), eb('m.text_retention_date', '>', today)]));
+
+    if (input.mineOnly) {
+      query = query.where('h.created_by', '=', userId);
+    }
+    if (normalizedMeetingIds !== null) {
+      query = query.where('h.meeting_id', 'in', normalizedMeetingIds);
+    }
+    if (targetColumn !== null && normalizedTargetId !== null) {
+      query = query.where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_meetings.meeting_link as l')
+            .select('l.id')
+            .whereRef('l.org_id', '=', 'h.org_id')
+            .whereRef('l.meeting_id', '=', 'h.meeting_id')
+            .where(`l.${targetColumn}`, '=', normalizedTargetId),
+        ),
+      );
+    }
+
+    const rawRows = await query
+      .orderBy(sql`m.started_at DESC NULLS LAST`)
+      .orderBy('m.created_at', 'desc')
+      .orderBy('m.id', 'desc')
+      .orderBy('h.start_seconds', 'asc')
+      .orderBy('h.end_seconds', 'asc')
+      .orderBy('h.id', 'asc')
+      .limit(limit + 1)
+      .execute();
+
+    const truncated = rawRows.length > limit;
+    const rows = truncated ? rawRows.slice(0, limit) : rawRows;
+    if (rows.length === 0) {
+      return zHighlightReel.parse({ items: [], truncated: false });
+    }
+
+    // 1 batched query: load ONLY published transcript segments covered by the selected highlights,
+    // bounded to HIGHLIGHT_REEL_CAPTIONS_MAX rows per highlight while computing exact max_end_seconds across all covered rows.
+    const hIds = rows.map((r) => r.highlight_id);
+    const hMeetingIds = rows.map((r) => r.meeting_id);
+    const hStarts = rows.map((r) => r.start_seconds);
+    const hEnds = rows.map((r) => r.end_seconds);
+    const { rows: segRows } = await sql<{
+      highlight_id: string;
+      start_seconds: number;
+      end_seconds: number;
+      speaker_label: string;
+      text: string;
+      max_end_seconds: number;
+      max_start_seconds: number;
+    }>`
+      WITH ranges(highlight_id, meeting_id, start_s, end_s) AS (
+        SELECT u.highlight_id, u.meeting_id, u.start_s, u.end_s
+        FROM ROWS FROM (
+          pg_catalog.unnest(${hIds}::uuid[]),
+          pg_catalog.unnest(${hMeetingIds}::uuid[]),
+          pg_catalog.unnest(${hStarts}::int[]),
+          pg_catalog.unnest(${hEnds}::int[])
+        ) AS u(highlight_id, meeting_id, start_s, end_s)
+      ),
+      covered AS (
+        SELECT
+          r.highlight_id,
+          s.start_seconds::double precision AS start_seconds,
+          s.end_seconds::double precision AS end_seconds,
+          s.speaker_label,
+          s.text,
+          row_number() OVER (
+            PARTITION BY r.highlight_id
+            ORDER BY s.start_seconds ASC, s.end_seconds ASC, s.id ASC
+          ) AS rn,
+          max(s.end_seconds::double precision) OVER (PARTITION BY r.highlight_id) AS max_end_seconds,
+          max(s.start_seconds::double precision) OVER (PARTITION BY r.highlight_id) AS max_start_seconds
+        FROM ranges r
+        JOIN ludy_meetings.transcript_segment s
+          ON s.org_id = ${ctx.orgId}::uuid
+         AND s.meeting_id = r.meeting_id
+         AND s.stage = 'published'
+         AND pg_catalog.floor(s.start_seconds)::int >= r.start_s
+         AND pg_catalog.floor(s.start_seconds)::int <= r.end_s
+      )
+      SELECT highlight_id, start_seconds, end_seconds, speaker_label, text, max_end_seconds, max_start_seconds
+      FROM covered
+      WHERE rn <= ${HIGHLIGHT_REEL_CAPTIONS_MAX}
+      ORDER BY highlight_id ASC, rn ASC
+    `.execute(ctx.trx);
+
+    const segmentsByHighlight = new Map<
+      string,
+      { captions: HighlightReelCaptionSegment[]; maxEndSeconds: number | null; maxStartSeconds: number | null }
+    >();
+    for (const seg of segRows) {
+      const hKey = seg.highlight_id.trim().toLowerCase();
+      let bucket = segmentsByHighlight.get(hKey);
+      if (!bucket) {
+        const rawMaxEnd = Number(seg.max_end_seconds);
+        const rawMaxStart = Number(seg.max_start_seconds);
+        bucket = {
+          captions: [],
+          maxEndSeconds: Number.isFinite(rawMaxEnd) ? clampReelSecond(rawMaxEnd) : null,
+          maxStartSeconds: Number.isFinite(rawMaxStart) ? clampReelSecond(rawMaxStart) : null,
+        };
+        segmentsByHighlight.set(hKey, bucket);
+      }
+      if (bucket.captions.length >= HIGHLIGHT_REEL_CAPTIONS_MAX) continue;
+      const startSec = clampReelSecond(Number(seg.start_seconds));
+      const endSec = Math.max(startSec, clampReelSecond(Number(seg.end_seconds)));
+      const cleanedSpeaker = sliceUtf16Safe(stripUnsafeUnicode(seg.speaker_label ?? ''), HIGHLIGHT_REEL_SPEAKER_MAX).trim();
+      const cleanedText = sliceUtf16Safe(stripUnsafeUnicode(seg.text ?? ''), HIGHLIGHT_REEL_QUOTE_MAX).trim();
+      bucket.captions.push({
+        startSeconds: startSec,
+        endSeconds: endSec,
+        speakerLabel: cleanedSpeaker !== '' ? cleanedSpeaker : null,
+        text: cleanedText,
+      });
+    }
+
+    // 2 batched queries: active audio and video availability (booleans only; never media URLs, keys, or tickets).
+    const audioDayByMeeting = new Map<string, string | null>();
+    const uniqueMeetingIds: string[] = [];
+    for (const r of rows) {
+      const mKey = r.meeting_id.trim().toLowerCase();
+      if (!audioDayByMeeting.has(mKey)) {
+        audioDayByMeeting.set(mKey, r.audio_day);
+        uniqueMeetingIds.push(r.meeting_id);
+      }
+    }
+
+    const activeAudioMeetingIds = uniqueMeetingIds.filter((id) => {
+      const day = audioDayByMeeting.get(id.trim().toLowerCase());
+      return day !== null && day !== undefined && dayText(day) > today;
+    });
+    const hasAudioSet = new Set<string>();
+    if (activeAudioMeetingIds.length > 0) {
+      const audioRows = await ctx.trx
+        .selectFrom('ludy_meetings.audio_segment')
+        .select('meeting_id')
+        .distinct()
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', 'in', activeAudioMeetingIds)
+        .execute();
+      for (const a of audioRows) {
+        hasAudioSet.add(a.meeting_id.trim().toLowerCase());
+      }
+    }
+
+    const hasVideoSet = new Set<string>();
+    const videoRows = await ctx.trx
+      .selectFrom('ludy_meetings.meeting_video')
+      .select('meeting_id')
+      .distinct()
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', 'in', uniqueMeetingIds)
+      .where('video_retention_date', '>', today)
+      .execute();
+    for (const v of videoRows) {
+      hasVideoSet.add(v.meeting_id.trim().toLowerCase());
+    }
+
+    const otherAuthors = rows
+      .map((r) => r.created_by)
+      .filter((id) => id.trim().toLowerCase() !== userKey);
+    const authorNames =
+      otherAuthors.length > 0 ? await loadHighlightAuthorNames(ctx.trx, otherAuthors) : new Map<string, string>();
+
+    const items: HighlightReelItem[] = rows.map((r) => {
+      const hKey = r.highlight_id.trim().toLowerCase();
+      const mKey = r.meeting_id.trim().toLowerCase();
+      const authorKey = r.created_by.trim().toLowerCase();
+      const mine = authorKey === userKey;
+      const bucket = segmentsByHighlight.get(hKey);
+      const captionSegments = bucket?.captions ?? [];
+      const quote = buildReelQuote(captionSegments);
+      const speakerLabel = captionSegments.find((c) => c.speakerLabel !== null)?.speakerLabel ?? null;
+
+      const rawLength = r.length_seconds !== null && r.length_seconds !== undefined ? Number(r.length_seconds) : null;
+      const durationSeconds =
+        rawLength !== null && Number.isFinite(rawLength) && rawLength >= 0
+          ? Math.min(HIGHLIGHT_SECOND_MAX, Math.trunc(rawLength))
+          : null;
+
+      const coveredMaxEnd = bucket?.maxEndSeconds ?? null;
+      const coveredMaxStart = bucket?.maxStartSeconds ?? null;
+      let rawClipEnd: number;
+      if (coveredMaxEnd !== null && coveredMaxStart !== null) {
+        if (coveredMaxEnd > coveredMaxStart && coveredMaxEnd > r.start_seconds) {
+          rawClipEnd = coveredMaxEnd;
+        } else {
+          // Zero-duration last covered line (e.g. Google/Teams import with end_seconds == start_seconds): pad from last line start.
+          const padBase = Math.max(r.start_seconds, coveredMaxStart);
+          const padded = padBase + HIGHLIGHT_REEL_DEFAULT_CLIP_SECONDS;
+          rawClipEnd =
+            durationSeconds !== null && durationSeconds >= padBase ? Math.min(padded, durationSeconds) : padded;
+        }
+      } else if (r.end_seconds > r.start_seconds) {
+        rawClipEnd =
+          durationSeconds !== null && durationSeconds >= r.start_seconds
+            ? Math.min(r.end_seconds, durationSeconds)
+            : r.end_seconds;
+      } else {
+        const defaultEnd = r.start_seconds + HIGHLIGHT_REEL_DEFAULT_CLIP_SECONDS;
+        rawClipEnd =
+          durationSeconds !== null && durationSeconds >= r.start_seconds
+            ? Math.min(defaultEnd, durationSeconds)
+            : defaultEnd;
+      }
+      const clipEndSeconds = Math.min(HIGHLIGHT_SECOND_MAX, Math.max(r.start_seconds, rawClipEnd));
+
+      return {
+        highlightId: r.highlight_id,
+        meetingId: r.meeting_id,
+        meetingTitle: stripUnsafeUnicode(r.meeting_title ?? ''),
+        meetingStartedAt: safeOptionalIsoTimestamp(r.started_at),
+        startSeconds: r.start_seconds,
+        endSeconds: r.end_seconds,
+        clipEndSeconds,
+        quote,
+        speakerLabel,
+        captionSegments,
+        mine,
+        markedBy: mine ? null : (authorNames.get(authorKey) ?? null),
+        hasAudio: hasAudioSet.has(mKey),
+        hasVideo: hasVideoSet.has(mKey),
+        durationSeconds,
+      };
+    });
+
+    return zHighlightReel.parse({ items, truncated });
+  },
+});
+
 export const highlightsCommands = [highlightAdd, highlightRemove];
-export const highlightsQueries = [highlightList];
+export const highlightsQueries = [highlightList, highlightListReel];

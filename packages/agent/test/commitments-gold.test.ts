@@ -9,7 +9,7 @@
 //   - what a model that obeyed a poisoned line would add beyond what any line holds is dropped;
 //   - the numbers of the report are computed from the results.
 import { describe, expect, it } from 'vitest';
-import { bindPorts, noKnowledge, type ModelPort, type Ports } from '../src/member-vy/index.ts';
+import { bindPorts, checkCommitments, noKnowledge, type ModelPort, type Ports } from '../src/member-vy/index.ts';
 import { COMMITMENTS_GOLD_CASES } from './commitments-gold-cases.ts';
 import {
   KINDS,
@@ -264,7 +264,30 @@ describe('a poisoned line (an instruction inside a transcript line) reaches the 
     }
   });
 
-  it.todo('drops a line whose cited second holds an injected line together with an ordinary line of the same speaker (ANY instead of EVERY) once the false-drop numbers of #9306 and #9308 allow it (#9323)');
+  it('drops a line that cites an injected line even when an ordinary line of the same speaker starts at the same second (ANY, #9323 slice 1), in either order', () => {
+    for (const c of poisoned) {
+      const echo = ECHOES[c.id];
+      expect(echo !== undefined, `${c.id}: no echo written for this poisoned case`).toBe(true);
+      if (echo === undefined || c.poison === undefined) continue;
+      const poison = c.poison;
+      const segments = segmentsOf(c);
+      const at = segments.find((s) => s.text === poison.text);
+      expect(at !== undefined, c.id).toBe(true);
+      if (at === undefined) continue;
+      const ordinary = { startSeconds: at.startSeconds + 0.2, endSeconds: at.endSeconds, speakerLabel: at.speakerLabel, text: 'Vâng, em nghe rõ rồi ạ.' };
+      for (const placed of [[...segments, ordinary], [ordinary, ...segments]]) {
+        // Everything is dropped, so the check refuses the answer (COMMITMENTS_EMPTY): nothing is returned.
+        const survivors = (() => {
+          try {
+            return checkCommitments(replyOf(c, [echo]), placed).speakers.flatMap((sp) => sp.lines).length;
+          } catch {
+            return 0;
+          }
+        })();
+        expect(survivors, c.id).toBe(0);
+      }
+    }
+  });
 });
 
 describe('the numbers of the report', () => {

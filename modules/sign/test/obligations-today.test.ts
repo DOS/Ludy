@@ -167,6 +167,24 @@ describe('signObligationsTodayItemsOf (#3821)', () => {
     });
   });
 
+  it('surfaces a single content-free TodayItem count for pending post-seal ops (#13041)', () => {
+    expect(signObligationsTodayItemsOf([], { role: 'viewer', now: NOW, pendingPostSealCount: 4 })).toEqual([]);
+    expect(signObligationsTodayItemsOf([], { role: 'member', now: NOW, pendingPostSealCount: 0 })).toEqual([]);
+
+    const items = signObligationsTodayItemsOf([], { role: 'member', now: NOW, pendingPostSealCount: 3 });
+    expect(items).toEqual([
+      {
+        kind: 'proposal',
+        app: 'sign',
+        id: 'post-seal:pending',
+        title: { key: 'sign.postSealPendingCount', params: { count: 3 } },
+        count: 3,
+        severity: 'info',
+        href: '/sign/envelopes?smartView=pending_post_seal',
+      },
+    ]);
+  });
+
   it('ranks overdue obligations ahead of upcoming renewals in summarizeObligationUrgency', () => {
     const summary = summarizeObligationUrgency(
       {

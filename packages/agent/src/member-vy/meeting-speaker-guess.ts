@@ -18,13 +18,14 @@ import {
   hasUngroundedMoneyOrScaleWords,
 } from '../injection-guards.ts';
 import { privateText, revealPrivateText } from '../private-text.ts';
-import { citedLinesAt, everyLineEchoes } from './cited-lines.ts';
+import { anyLineEchoes, citedLinesAt } from './cited-lines.ts';
 import { hasBareLink } from './meeting-ask.ts';
 import { inventsLink } from './link-guard.ts';
 import { quotesGrounded } from './meeting-grounding.ts';
 import { clock, hasContact, oneLine, plainName, type SummarySegment } from './meeting-summary.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 export const SPEAKER_GUESS_LIMITS = {
   maxGuesses: 12,
@@ -185,7 +186,7 @@ export function normalizeParticipants(raw: readonly SpeakerGuessParticipant[] | 
   for (const entry of raw ?? []) {
     const p = cleanParticipant(entry);
     if (!p) continue;
-    const key = `${p.kind}:${p.contactId ?? ''}:${p.name.normalize('NFC').toLocaleLowerCase('vi')}`;
+    const key = `${p.kind}:${p.contactId ?? ''}:${safeNormalize(p.name, 'NFC').toLocaleLowerCase('vi')}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(p);
@@ -371,7 +372,7 @@ export function checkSpeakerGuesses(
     }
   }
 
-  const exactKey = (text: string): string => text.normalize('NFC').toLocaleLowerCase('vi');
+  const exactKey = (text: string): string => safeNormalize(text, 'NFC').toLocaleLowerCase('vi');
   const byExact = new Map<string, SpeakerGuessParticipant[]>();
   const byPlain = new Map<string, SpeakerGuessParticipant[]>();
   for (const p of normalizeParticipants(participants)) {
@@ -379,6 +380,16 @@ export function checkSpeakerGuesses(
     byPlain.set(plainName(p.name), [...(byPlain.get(plainName(p.name)) ?? []), p]);
   }
 
+  // The verdict of "ANY line of this label at this second reads like an instruction", computed once per (label, second): a model may repeat a label many times, and a pile of segments in one second would be read again for each (#9323 slice 3a).
+  const echoVerdict = new Map<string, boolean>();
+  const echoes = (label: string, second: number, cited: readonly { text: string }[]): boolean => {
+    const key = `${label}\u0000${second}`;
+    const known = echoVerdict.get(key);
+    if (known !== undefined) return known;
+    const verdict = anyLineEchoes(cited);
+    echoVerdict.set(key, verdict);
+    return verdict;
+  };
   const usedLabels = new Set<string>();
   const usedNames = new Set<string>();
   const guesses: SpeakerGuessItem[] = [];
@@ -417,13 +428,13 @@ export function checkSpeakerGuesses(
       dropped += 1;
       continue;
     }
-    // The lines of this speaker the guess cites: the ones that start at its second, else the ones that cover it. The first of them grounds the reason (and the name checks below); when they all read like an instruction to the model (#9323) the guess repeats an injected line.
+    // The lines of this speaker the guess cites: the ones that start at its second, else the ones that cover it. The first of them grounds the reason (and the name checks below); when ANY of them reads like an instruction to the model (#9323, slice 3a) the guess repeats an injected line.
     const cited = citedLinesAt(
       segments.filter((s) => s.speakerLabel === label),
       seconds,
     );
     const citedSegment = cited[0];
-    if (!citedSegment || everyLineEchoes(cited)) {
+    if (!citedSegment || echoes(label, seconds, cited)) {
       dropped += 1;
       continue;
     }

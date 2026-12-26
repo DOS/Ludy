@@ -8,6 +8,7 @@
 // month first, so it is 25 November (#7173). A day or month of zero, a day past 31 and a dash pair with no year ("5-10 người") are no date.
 // The check only says what it can see: a translation date that no source date holds, or a weekday the source does not hold, when each text has one. A date or weekday the translation leaves out is the
 // digit rule's to find, and a form this file cannot read is silent. Linear scans and bounded patterns only: the text is a model's, and no pattern runs more than linearly on it.
+import { safeNormalize } from './mark-run-cap.ts';
 
 export interface DateMention {
   day: number;
@@ -65,7 +66,7 @@ const mention = (day: string, month: number, year: string | undefined): DateMent
 
 /** The dates a text writes, in the order of the forms (numeric, Vietnamese, English), as (day, month, year). NFKC, so full-width digits read as digits. */
 export function datesIn(rawText: string, readOrder = false): DateMention[] {
-  const text = rawText.normalize('NFKC');
+  const text = safeNormalize(rawText, 'NFKC');
   const found: DateMention[] = [];
   for (const m of text.matchAll(NUMERIC)) {
     if (m[1] !== undefined) {
@@ -103,7 +104,7 @@ const SUNDAY_VI = /(?<![\p{L}\p{N}])chủ {1,3}nhật(?![\p{L}\p{N}])/u;
 
 /** The weekdays a text writes as indexes (Monday 1 to Sunday 7), from Vietnamese ("thứ hai", "thứ 2", "chủ nhật") and English (full names). */
 export function weekdaysIn(rawText: string): Set<number> {
-  const text = rawText.normalize('NFKC').toLowerCase();
+  const text = safeNormalize(rawText, 'NFKC').toLowerCase();
   const found = new Set<number>();
   for (const m of text.matchAll(ENGLISH_WEEKDAY)) found.add(ENGLISH_WEEKDAYS[m[1] as string] as number);
   for (const m of text.matchAll(VIETNAMESE_WEEKDAY)) {

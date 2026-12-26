@@ -4,7 +4,7 @@ import { IntlProvider, useTranslations } from 'use-intl';
 import { formatDate, formatDateTime, formatFileSize, formatTime, formatDecimal, formatMoney, formatMonthYear, formatNumber, formatWeekdayShort } from '../lib/format.ts';
 import { LOCALES, LOCALE_NAMES, type Locale } from './locale.ts';
 import { brandName, subscribeBrand } from './brand.ts';
-import { activeLocale, catalog, setActiveLocale, subscribeLocale } from './runtime.ts';
+import { activeLocale, catalog, catalogVersion, setActiveLocale, subscribeCatalog, subscribeLocale } from './runtime.ts';
 
 const LocaleContext = createContext<{ locale: Locale; setLocale: (locale: Locale) => void }>({
   locale: activeLocale(),
@@ -38,7 +38,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const locale = useSyncExternalStore(subscribeLocale, activeLocale, activeLocale);
   // The product name is set once at start (issue #1040); following it keeps the tree right if it is set later.
   const brand = useSyncExternalStore(subscribeBrand, brandName, brandName);
-  const messages = useMemo(() => catalog(locale), [locale, brand]);
+  // Bumped whenever a lazy namespace chunk merges into the active locale catalog (#12172).
+  const version = useSyncExternalStore(subscribeCatalog, catalogVersion, catalogVersion);
+  const messages = useMemo(() => catalog(locale), [locale, brand, version]);
   const value = useMemo(() => ({ locale, setLocale: setActiveLocale }), [locale]);
   return (
     <LocaleContext.Provider value={value}>

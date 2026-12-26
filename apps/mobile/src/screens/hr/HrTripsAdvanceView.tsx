@@ -43,9 +43,15 @@ import {
   SectionHeading,
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
-import { formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
+import { formatDateShort, type Locale } from '../approvals/format.ts';
 import { formatFileSize } from '../capture/validation.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import {
+  DEFAULT_HR_CURRENCY,
+  formatHrMoney,
+  resolveHrCurrency,
+  type HrLocalizationPack,
+} from './currency.ts';
 import { HrStaffExpenseSection } from './HrStaffExpenseSection.tsx';
 import {
   hrSelfStaffExpensesScopeKey,
@@ -119,6 +125,8 @@ interface HrTripsAdvanceViewProps {
   userId: string | null;
   role?: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   employeeStatus: HrSelfProfile['status'] | null;
   isActiveTab: boolean;
   isReadOnly: boolean;
@@ -185,6 +193,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
     userId,
     role = 'member',
     locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
     employeeStatus,
     isActiveTab,
     isReadOnly,
@@ -194,6 +203,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
     mediaPort = deviceReceiptMedia,
     blobPort = deviceReceiptBlobPort,
   } = props;
+  const currency = resolveHrCurrency(baseCurrency);
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
@@ -1312,6 +1322,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
           userId={userId}
           role={role}
           locale={locale}
+          baseCurrency={currency}
           employeeStatus={employeeStatus}
           isActive={isActiveTab && section === 'daily-expenses'}
           isReadOnly={isReadOnly}
@@ -1378,7 +1389,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
 
             <View style={{ gap: 4 }}>
               <Text style={[styles.meta, { color: palette.text }]}>
-                {t('hr.tripsAdvance.trips.allowanceLabel')}
+                {t('hr.tripsAdvance.trips.allowanceLabel', { currency })}
               </Text>
               <TextInput
                 value={tripAllowance}
@@ -1387,7 +1398,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                 keyboardType="decimal-pad"
                 placeholder={t('hr.tripsAdvance.trips.allowancePlaceholder')}
                 placeholderTextColor={palette.muted}
-                accessibilityLabel={t('hr.tripsAdvance.trips.allowanceLabel')}
+                accessibilityLabel={t('hr.tripsAdvance.trips.allowanceLabel', { currency })}
                 style={[styles.input, { borderColor: palette.border, color: palette.text, backgroundColor: palette.background }]}
               />
             </View>
@@ -1474,7 +1485,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
 
                   <Text style={[styles.body, { color: palette.text }]}>
                     {t('hr.tripsAdvance.trips.allowanceValue', {
-                      amount: formatMoney(item.estimatedAllowance, 'VND', locale),
+                      amount: formatHrMoney(item.estimatedAllowance, currency, locale),
                     })}
                   </Text>
 
@@ -1531,21 +1542,21 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               <View style={styles.row}>
                 <Text style={[styles.meta, { color: palette.muted }]}>
                   {t('hr.tripsAdvance.expenses.totalDraft')}:{' '}
-                  {formatMoney(expensesQuery.data.totals.draftTotal, 'VND', locale)}
+                  {formatHrMoney(expensesQuery.data.totals.draftTotal, currency, locale)}
                 </Text>
                 <Text style={[styles.meta, { color: palette.warning }]}>
                   {t('hr.tripsAdvance.expenses.totalSubmitted')}:{' '}
-                  {formatMoney(expensesQuery.data.totals.submittedTotal, 'VND', locale)}
+                  {formatHrMoney(expensesQuery.data.totals.submittedTotal, currency, locale)}
                 </Text>
               </View>
               <View style={styles.row}>
                 <Text style={[styles.meta, { color: palette.success }]}>
                   {t('hr.tripsAdvance.expenses.totalApproved')}:{' '}
-                  {formatMoney(expensesQuery.data.totals.approvedTotal, 'VND', locale)}
+                  {formatHrMoney(expensesQuery.data.totals.approvedTotal, currency, locale)}
                 </Text>
                 <Text style={[styles.meta, { color: palette.danger }]}>
                   {t('hr.tripsAdvance.expenses.totalRejected')}:{' '}
-                  {formatMoney(expensesQuery.data.totals.rejectedTotal, 'VND', locale)}
+                  {formatHrMoney(expensesQuery.data.totals.rejectedTotal, currency, locale)}
                 </Text>
               </View>
             </View>
@@ -1689,7 +1700,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
 
             <View style={{ gap: 4 }}>
               <Text style={[styles.meta, { color: palette.text }]}>
-                {t('hr.tripsAdvance.expenses.amountLabel')}
+                {t('hr.tripsAdvance.expenses.amountLabel', { currency })}
               </Text>
               <TextInput
                 value={expenseAmount}
@@ -1698,7 +1709,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                 keyboardType="decimal-pad"
                 placeholder={t('hr.tripsAdvance.expenses.amountPlaceholder')}
                 placeholderTextColor={palette.muted}
-                accessibilityLabel={t('hr.tripsAdvance.expenses.amountLabel')}
+                accessibilityLabel={t('hr.tripsAdvance.expenses.amountLabel', { currency })}
                 style={[styles.input, { borderColor: palette.border, color: palette.text, backgroundColor: palette.background }]}
               />
             </View>
@@ -1867,7 +1878,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
               >
                 <View style={styles.row}>
                   <Text style={[styles.amount, { color: palette.text }]}>
-                    {formatMoney(item.amount, 'VND', locale)}
+                    {formatHrMoney(item.amount, currency, locale)}
                   </Text>
                   <Badge
                     tone={workflowStatusBadgeTone(item.status)}
@@ -2026,7 +2037,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
 
               <View style={{ gap: 4 }}>
                 <Text style={[styles.meta, { color: palette.text }]}>
-                  {t('hr.tripsAdvance.advance.amountLabel')}
+                  {t('hr.tripsAdvance.advance.amountLabel', { currency })}
                 </Text>
                 <TextInput
                   value={advanceAmount}
@@ -2035,7 +2046,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                   keyboardType="decimal-pad"
                   placeholder={t('hr.tripsAdvance.advance.amountPlaceholder')}
                   placeholderTextColor={palette.muted}
-                  accessibilityLabel={t('hr.tripsAdvance.advance.amountLabel')}
+                  accessibilityLabel={t('hr.tripsAdvance.advance.amountLabel', { currency })}
                   style={[styles.input, { borderColor: palette.border, color: palette.text, backgroundColor: palette.background }]}
                 />
               </View>
@@ -2211,7 +2222,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                     <Banner tone="danger">
                       <Body tone="danger">
                         {t('hr.tripsAdvance.advance.warnBlockedByCap', {
-                          max: formatMoney(preview.statutoryMaxAmount, 'VND', locale),
+                          max: formatHrMoney(preview.statutoryMaxAmount, currency, locale),
                         })}
                       </Body>
                     </Banner>
@@ -2219,7 +2230,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                     <Banner tone="warn">
                       <Body tone="warning">
                         {t('hr.tripsAdvance.advance.warnExceedsCapWarnMode', {
-                          max: formatMoney(preview.statutoryMaxAmount, 'VND', locale),
+                          max: formatHrMoney(preview.statutoryMaxAmount, currency, locale),
                         })}
                       </Body>
                     </Banner>
@@ -2242,7 +2253,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                       {t('hr.tripsAdvance.advance.previewBaseWage')}
                     </Text>
                     <Text style={[styles.body, { color: palette.text }]}>
-                      {formatMoney(preview.baseWage, 'VND', locale)}
+                      {formatHrMoney(preview.baseWage, currency, locale)}
                     </Text>
                   </View>
 
@@ -2251,7 +2262,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                       {t('hr.tripsAdvance.advance.previewSalaryBasis')}
                     </Text>
                     <Text style={[styles.body, { color: palette.text }]}>
-                      {formatMoney(preview.monthlySalaryBasis, 'VND', locale)}
+                      {formatHrMoney(preview.monthlySalaryBasis, currency, locale)}
                     </Text>
                   </View>
 
@@ -2262,7 +2273,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                       })}
                     </Text>
                     <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
-                      {formatMoney(preview.statutoryMaxAmount, 'VND', locale)}
+                      {formatHrMoney(preview.statutoryMaxAmount, currency, locale)}
                     </Text>
                   </View>
 
@@ -2274,7 +2285,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                       })}
                     </Text>
                     <Text style={[styles.body, { color: palette.text }]}>
-                      {formatMoney(preview.earnedSalaryEstimate, 'VND', locale)}
+                      {formatHrMoney(preview.earnedSalaryEstimate, currency, locale)}
                     </Text>
                   </View>
 
@@ -2283,7 +2294,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                       {t('hr.tripsAdvance.advance.previewActiveBalance')}
                     </Text>
                     <Text style={[styles.body, { color: palette.text }]}>
-                      {formatMoney(preview.activeUnOffsetBalance, 'VND', locale)}
+                      {formatHrMoney(preview.activeUnOffsetBalance, currency, locale)}
                     </Text>
                   </View>
 
@@ -2292,7 +2303,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                       {t('hr.tripsAdvance.advance.previewHeadroom')}
                     </Text>
                     <Text style={[styles.body, { color: palette.success, fontWeight: '600' }]}>
-                      {formatMoney(preview.remainingCapHeadroom, 'VND', locale)}
+                      {formatHrMoney(preview.remainingCapHeadroom, currency, locale)}
                     </Text>
                   </View>
 
@@ -2303,7 +2314,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                       {t('hr.tripsAdvance.advance.previewEstimatedGross')}
                     </Text>
                     <Text style={[styles.body, { color: palette.text }]}>
-                      {formatMoney(preview.estimatedGross, 'VND', locale)}
+                      {formatHrMoney(preview.estimatedGross, currency, locale)}
                     </Text>
                   </View>
 
@@ -2312,7 +2323,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                       {t('hr.tripsAdvance.advance.previewNetBefore')}
                     </Text>
                     <Text style={[styles.body, { color: palette.text }]}>
-                      {formatMoney(preview.estimatedNetBeforeAdvance, 'VND', locale)}
+                      {formatHrMoney(preview.estimatedNetBeforeAdvance, currency, locale)}
                     </Text>
                   </View>
 
@@ -2321,7 +2332,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                       {t('hr.tripsAdvance.advance.previewFirstInstallment')}
                     </Text>
                     <Text style={[styles.body, { color: palette.warning }]}>
-                      {formatMoney(preview.firstInstallmentAmount, 'VND', locale)}
+                      {formatHrMoney(preview.firstInstallmentAmount, currency, locale)}
                     </Text>
                   </View>
 
@@ -2335,7 +2346,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                         { color: preview.netBelowZero ? palette.danger : palette.text },
                       ]}
                     >
-                      {formatMoney(preview.estimatedNetAfterFirstInstallment, 'VND', locale)}
+                      {formatHrMoney(preview.estimatedNetAfterFirstInstallment, currency, locale)}
                     </Text>
                   </View>
 
@@ -2349,7 +2360,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                           {t('hr.tripsAdvance.advance.scheduleRow', {
                             no: String(row.installmentNo),
                             month: row.month,
-                            amount: formatMoney(row.amount, 'VND', locale),
+                            amount: formatHrMoney(row.amount, currency, locale),
                           })}
                         </Text>
                       ))}
@@ -2437,7 +2448,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
                 >
                   <View style={styles.row}>
                     <Text style={[styles.amount, { color: palette.text }]}>
-                      {formatMoney(item.amount, 'VND', locale)}
+                      {formatHrMoney(item.amount, currency, locale)}
                     </Text>
                     <Badge
                       tone={workflowStatusBadgeTone(item.status)}

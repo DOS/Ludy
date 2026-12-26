@@ -27,6 +27,8 @@ const LOST_REASON_MAX_GROUPS = 50;
 
 export interface StageAnalyticsRow {
   id: string;
+  pipeline_id?: string | undefined;
+  pipeline_name?: string | undefined;
   name: string;
   kind: string;
   position: number;
@@ -112,6 +114,7 @@ function round1Pct(part: number, total: number): number | null {
 /** Pure calculator turning SQL aggregates into a monotonic conversion funnel & lost-reason report. */
 export function computeDealAnalytics(params: {
   days: number | null;
+  pipelineId?: string | null | undefined;
   currency?: string;
   otherCurrencyCount?: number;
   otherCurrencies?: readonly string[];
@@ -121,49 +124,12 @@ export function computeDealAnalytics(params: {
   lostReasons: readonly LostReasonAggRow[];
   avgCycleDaysRaw: string | null;
 }): DealAnalytics {
-  const ordered = [...params.stages].sort((a, b) => {
-    const rank = (kind: string) => (kind === 'open' ? 0 : kind === 'won' ? 1 : 2);
-    const diff = rank(a.kind) - rank(b.kind);
-    if (diff !== 0) return diff;
-    if (a.position !== b.position) return a.position - b.position;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
-
+  const rank = (kind: string) => (kind === 'open' ? 0 : kind === 'won' ? 1 : 2);
   const byStage = new Map<string, { count: number; amount: DecimalValue }>();
   for (const row of params.stageTotals) {
     byStage.set(row.stage_id, { count: row.n, amount: money(row.amount) });
   }
 
-  let openCount = 0;
-  let openAmount = money('0');
-  let wonCount = 0;
-  let wonAmount = money('0');
-  let lostCount = 0;
-  let lostAmount = money('0');
-
-  for (const stage of ordered) {
-    const agg = byStage.get(stage.id);
-    if (!agg) continue;
-    if (stage.kind === 'open') {
-      openCount += agg.count;
-      openAmount = openAmount.plus(agg.amount);
-    } else if (stage.kind === 'won') {
-      wonCount += agg.count;
-      wonAmount = wonAmount.plus(agg.amount);
-    } else if (stage.kind === 'lost') {
-      lostCount += agg.count;
-      lostAmount = lostAmount.plus(agg.amount);
-    }
-  }
-
-  const totalDeals = openCount + wonCount + lostCount;
-  const totalAmount = openAmount.plus(wonAmount).plus(lostAmount);
-  const closedCount = wonCount + lostCount;
-  const winRatePct = closedCount > 0 ? round1Pct(wonCount, closedCount) : null;
-  const avgCycleDays =
-    params.avgCycleDaysRaw !== null ? new Decimal(params.avgCycleDaysRaw).toDecimalPlaces(1).toNumber() : null;
-
-  const openStages = ordered.filter((s) => s.kind === 'open');
   const lostFurthestByStage = new Map<string, { count: number; amount: DecimalValue }>();
   for (const row of params.lostFurthestOpenTotals ?? []) {
     const prev = lostFurthestByStage.get(row.stage_id);
@@ -174,69 +140,143 @@ export function computeDealAnalytics(params: {
       lostFurthestByStage.set(row.stage_id, { count: row.n, amount: money(row.amount) });
     }
   }
-  const openSuffixCounts = new Map<string, number>();
-  const openSuffixAmounts = new Map<string, DecimalValue>();
-  let runningCount = wonCount;
-  let runningAmount = wonAmount;
-  for (let i = openStages.length - 1; i >= 0; i -= 1) {
-    const stage = openStages[i]!;
-    const agg = byStage.get(stage.id);
-    const lostFurthest = lostFurthestByStage.get(stage.id);
-    runningCount += (agg?.count ?? 0) + (lostFurthest?.count ?? 0);
-    runningAmount = runningAmount.plus(agg?.amount ?? money('0')).plus(lostFurthest?.amount ?? money('0'));
-    openSuffixCounts.set(stage.id, runningCount);
-    openSuffixAmounts.set(stage.id, runningAmount);
+
+  // Group stages by pipeline_id (preserving SQL pipeline order) so all-pipelines rollups compute
+  // each pipeline's monotonic funnel strictly within that pipeline without mixing counts across pipelines.
+  const groups: StageAnalyticsRow[][] = [];
+  const groupByKey = new Map<string, StageAnalyticsRow[]>();
+  for (const stage of params.stages) {
+    const key = stage.pipeline_id ?? '__single__';
+    let list = groupByKey.get(key);
+    if (!list) {
+      list = [];
+      groupByKey.set(key, list);
+      groups.push(list);
+    }
+    list.push(stage);
   }
 
-  let prevReachedCount: number | null = null;
-  let lastOpenReachedCount: number | null = null;
-  const funnel: DealFunnelStage[] = ordered.map((stage) => {
-    const agg = byStage.get(stage.id);
-    const currentCount = agg?.count ?? 0;
-    const currentAmount = formatMoney((agg?.amount ?? money('0')).toFixed());
+  let openCount = 0;
+  let openAmount = money('0');
+  let wonCount = 0;
+  let wonAmount = money('0');
+  let lostCount = 0;
+  let lostAmount = money('0');
+  const funnel: DealFunnelStage[] = [];
 
-    let reachedCount = currentCount;
-    let reachedDecimal = agg?.amount ?? money('0');
-    let conversionFromPrevPct: number | null = null;
+  for (const rawGroup of groups) {
+    const ordered = [...rawGroup].sort((a, b) => {
+      const diff = rank(a.kind) - rank(b.kind);
+      if (diff !== 0) return diff;
+      if (a.position !== b.position) return a.position - b.position;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
 
-    if (stage.kind === 'open') {
-      const isFirstOpen = openStages[0]?.id === stage.id;
-      if (isFirstOpen) {
-        // Every deal created in the window entered at the top of the pipeline.
-        reachedCount = totalDeals;
-        reachedDecimal = totalAmount;
-        conversionFromPrevPct = reachedCount > 0 ? 100 : null;
-      } else {
-        reachedCount = openSuffixCounts.get(stage.id) ?? 0;
-        reachedDecimal = openSuffixAmounts.get(stage.id) ?? money('0');
-        conversionFromPrevPct = round1Pct(reachedCount, prevReachedCount ?? 0);
+    let pOpenCount = 0;
+    let pOpenAmount = money('0');
+    let pWonCount = 0;
+    let pWonAmount = money('0');
+    let pLostCount = 0;
+    let pLostAmount = money('0');
+
+    for (const stage of ordered) {
+      const agg = byStage.get(stage.id);
+      if (!agg) continue;
+      if (stage.kind === 'open') {
+        pOpenCount += agg.count;
+        pOpenAmount = pOpenAmount.plus(agg.amount);
+      } else if (stage.kind === 'won') {
+        pWonCount += agg.count;
+        pWonAmount = pWonAmount.plus(agg.amount);
+      } else if (stage.kind === 'lost') {
+        pLostCount += agg.count;
+        pLostAmount = pLostAmount.plus(agg.amount);
       }
-      prevReachedCount = reachedCount;
-      lastOpenReachedCount = reachedCount;
-    } else if (stage.kind === 'won') {
-      reachedCount = currentCount;
-      reachedDecimal = agg?.amount ?? money('0');
-      const denom = lastOpenReachedCount ?? totalDeals;
-      conversionFromPrevPct = round1Pct(reachedCount, denom);
-    } else {
-      reachedCount = currentCount;
-      reachedDecimal = agg?.amount ?? money('0');
-      conversionFromPrevPct = null;
     }
 
-    return {
-      stageId: stage.id,
-      name: stage.name,
-      kind: stage.kind as DealStageKind,
-      position: stage.position,
-      currentCount,
-      currentAmount,
-      reachedCount,
-      reachedAmount: formatMoney(reachedDecimal.toFixed()),
-      conversionFromPrevPct,
-      conversionFromTopPct: round1Pct(reachedCount, totalDeals),
-    };
-  });
+    openCount += pOpenCount;
+    openAmount = openAmount.plus(pOpenAmount);
+    wonCount += pWonCount;
+    wonAmount = wonAmount.plus(pWonAmount);
+    lostCount += pLostCount;
+    lostAmount = lostAmount.plus(pLostAmount);
+
+    const pTotalDeals = pOpenCount + pWonCount + pLostCount;
+    const pTotalAmount = pOpenAmount.plus(pWonAmount).plus(pLostAmount);
+    const openStages = ordered.filter((s) => s.kind === 'open');
+    const openSuffixCounts = new Map<string, number>();
+    const openSuffixAmounts = new Map<string, DecimalValue>();
+    let runningCount = pWonCount;
+    let runningAmount = pWonAmount;
+    for (let i = openStages.length - 1; i >= 0; i -= 1) {
+      const stage = openStages[i]!;
+      const agg = byStage.get(stage.id);
+      const lostFurthest = lostFurthestByStage.get(stage.id);
+      runningCount += (agg?.count ?? 0) + (lostFurthest?.count ?? 0);
+      runningAmount = runningAmount.plus(agg?.amount ?? money('0')).plus(lostFurthest?.amount ?? money('0'));
+      openSuffixCounts.set(stage.id, runningCount);
+      openSuffixAmounts.set(stage.id, runningAmount);
+    }
+
+    let prevReachedCount: number | null = null;
+    let lastOpenReachedCount: number | null = null;
+    for (const stage of ordered) {
+      const agg = byStage.get(stage.id);
+      const currentCount = agg?.count ?? 0;
+      const currentAmount = formatMoney((agg?.amount ?? money('0')).toFixed());
+
+      let reachedCount = currentCount;
+      let reachedDecimal = agg?.amount ?? money('0');
+      let conversionFromPrevPct: number | null = null;
+
+      if (stage.kind === 'open') {
+        const isFirstOpen = openStages[0]?.id === stage.id;
+        if (isFirstOpen) {
+          // Every deal created in the window entered at the top of this pipeline.
+          reachedCount = pTotalDeals;
+          reachedDecimal = pTotalAmount;
+          conversionFromPrevPct = reachedCount > 0 ? 100 : null;
+        } else {
+          reachedCount = openSuffixCounts.get(stage.id) ?? 0;
+          reachedDecimal = openSuffixAmounts.get(stage.id) ?? money('0');
+          conversionFromPrevPct = round1Pct(reachedCount, prevReachedCount ?? 0);
+        }
+        prevReachedCount = reachedCount;
+        lastOpenReachedCount = reachedCount;
+      } else if (stage.kind === 'won') {
+        reachedCount = currentCount;
+        reachedDecimal = agg?.amount ?? money('0');
+        const denom = lastOpenReachedCount ?? pTotalDeals;
+        conversionFromPrevPct = round1Pct(reachedCount, denom);
+      } else {
+        reachedCount = currentCount;
+        reachedDecimal = agg?.amount ?? money('0');
+        conversionFromPrevPct = null;
+      }
+
+      funnel.push({
+        stageId: stage.id,
+        ...(stage.pipeline_id ? { pipelineId: stage.pipeline_id } : {}),
+        ...(stage.pipeline_name ? { pipelineName: stage.pipeline_name } : {}),
+        name: stage.name,
+        kind: stage.kind as DealStageKind,
+        position: stage.position,
+        currentCount,
+        currentAmount,
+        reachedCount,
+        reachedAmount: formatMoney(reachedDecimal.toFixed()),
+        conversionFromPrevPct,
+        conversionFromTopPct: round1Pct(reachedCount, pTotalDeals),
+      });
+    }
+  }
+
+  const totalDeals = openCount + wonCount + lostCount;
+  const totalAmount = openAmount.plus(wonAmount).plus(lostAmount);
+  const closedCount = wonCount + lostCount;
+  const winRatePct = closedCount > 0 ? round1Pct(wonCount, closedCount) : null;
+  const avgCycleDays =
+    params.avgCycleDaysRaw !== null ? new Decimal(params.avgCycleDaysRaw).toDecimalPlaces(1).toNumber() : null;
 
   const lostReasons: DealLostReasonSummary[] = params.lostReasons.slice(0, LOST_REASON_MAX_GROUPS).map((row) => ({
     reason: row.reason,
@@ -248,6 +288,7 @@ export function computeDealAnalytics(params: {
 
   return {
     days: params.days,
+    ...(params.pipelineId !== undefined ? { pipelineId: params.pipelineId } : {}),
     currency: params.currency ?? DEFAULT_CRM_CURRENCY,
     otherCurrencyCount: params.otherCurrencyCount ?? 0,
     otherCurrencies: params.otherCurrencies ? [...params.otherCurrencies] : [],
@@ -333,32 +374,50 @@ export function aggregateLostReasonCategories(
 async function loadDealAnalyticsWithLostRows(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   days: number | null,
+  pipelineId: string | null = null,
 ): Promise<{ analytics: DealAnalytics; allLostReasons: LostReasonAggRow[] }> {
   const baseCurrency = await loadOrgBaseCurrency(ctx);
   const [stagesRes, stageTotalsRes, lostFurthestOpenRes, cycleRes, lostReasonsRes, otherCurrencyRes] = await Promise.all([
     sql<StageAnalyticsRow>`
-      SELECT s.id, s.name, s.kind, s.position
+      SELECT s.id, s.pipeline_id, p.name AS pipeline_name, s.name, s.kind, s.position
       FROM ludy_crm.pipeline_stage s
+      JOIN ludy_crm.pipeline p ON p.org_id = s.org_id AND p.id = s.pipeline_id
       WHERE s.org_id = ${ctx.orgId}::uuid
-      ORDER BY CASE WHEN s.kind = 'open' THEN 0 WHEN s.kind = 'won' THEN 1 ELSE 2 END, s.position ASC, s.id ASC
+        AND (${pipelineId}::uuid IS NULL OR s.pipeline_id = ${pipelineId}::uuid)
+        AND (
+          ${pipelineId}::uuid IS NOT NULL
+          OR p.archived_at IS NULL
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_crm.deal d
+            JOIN ludy_crm.pipeline_stage ds ON ds.org_id = d.org_id AND ds.id = d.stage_id
+            WHERE d.org_id = p.org_id
+              AND ds.pipeline_id = p.id
+              AND (${days}::int IS NULL OR d.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${days}::int))
+          )
+        )
+      ORDER BY (p.archived_at IS NOT NULL) ASC, p.position ASC, CASE WHEN s.kind = 'open' THEN 0 WHEN s.kind = 'won' THEN 1 ELSE 2 END, s.position ASC, s.id ASC
     `.execute(ctx.trx),
     sql<StageDealAggRow>`
       SELECT d.stage_id, pg_catalog.count(*)::int AS n, coalesce(pg_catalog.sum(d.amount), 0)::text AS amount
       FROM ludy_crm.deal d
+      JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
       WHERE d.org_id = ${ctx.orgId}::uuid
+        AND (${pipelineId}::uuid IS NULL OR s.pipeline_id = ${pipelineId}::uuid)
         AND d.currency = ${baseCurrency}
         AND (${days}::int IS NULL OR d.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${days}::int))
       GROUP BY d.stage_id
     `.execute(ctx.trx),
-    // Furthest open stage reached by each lost deal in the cohort, backed by ludy_crm.deal_stage_history (#9188)
+    // Furthest open stage reached by each lost deal in its closing pipeline, backed by ludy_crm.deal_stage_history (#9188)
     // without scanning ludy_kernel.audit_event. Pre-migration lost deals whose backfill row only carries their
     // final lost stage still count at the first open stage via totalDeals.
     sql<StageDealAggRow>`
       WITH lost_deals AS (
-        SELECT d.id, d.amount
+        SELECT d.id, d.amount, s.pipeline_id
         FROM ludy_crm.deal d
         JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
         WHERE d.org_id = ${ctx.orgId}::uuid
+          AND (${pipelineId}::uuid IS NULL OR s.pipeline_id = ${pipelineId}::uuid)
           AND d.currency = ${baseCurrency}
           AND s.kind = 'lost'
           AND (${days}::int IS NULL OR d.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${days}::int))
@@ -374,6 +433,7 @@ async function loadDealAnalyticsWithLostRows(
          AND h.deal_id = ld.id
         JOIN ludy_crm.pipeline_stage os
           ON os.org_id = h.org_id
+         AND os.pipeline_id = ld.pipeline_id
          AND os.kind = 'open'
          AND (os.id = h.to_stage_id OR os.id = h.from_stage_id)
         ORDER BY ld.id, os.position DESC, os.id DESC
@@ -389,6 +449,7 @@ async function loadDealAnalyticsWithLostRows(
       FROM ludy_crm.deal d
       JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
       WHERE d.org_id = ${ctx.orgId}::uuid
+        AND (${pipelineId}::uuid IS NULL OR s.pipeline_id = ${pipelineId}::uuid)
         AND d.currency = ${baseCurrency}
         AND s.kind IN ('won', 'lost')
         AND d.closed_at IS NOT NULL
@@ -401,6 +462,7 @@ async function loadDealAnalyticsWithLostRows(
       FROM ludy_crm.deal d
       JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
       WHERE d.org_id = ${ctx.orgId}::uuid
+        AND (${pipelineId}::uuid IS NULL OR s.pipeline_id = ${pipelineId}::uuid)
         AND d.currency = ${baseCurrency}
         AND s.kind = 'lost'
         AND (${days}::int IS NULL OR d.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${days}::int))
@@ -410,7 +472,9 @@ async function loadDealAnalyticsWithLostRows(
     sql<{ currency: string; n: number }>`
       SELECT d.currency, pg_catalog.count(*)::int AS n
       FROM ludy_crm.deal d
+      JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
       WHERE d.org_id = ${ctx.orgId}::uuid
+        AND (${pipelineId}::uuid IS NULL OR s.pipeline_id = ${pipelineId}::uuid)
         AND d.currency <> ${baseCurrency}
         AND (${days}::int IS NULL OR d.created_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${days}::int))
       GROUP BY d.currency
@@ -423,6 +487,7 @@ async function loadDealAnalyticsWithLostRows(
 
   const analytics = computeDealAnalytics({
     days,
+    pipelineId,
     currency: baseCurrency,
     otherCurrencyCount,
     otherCurrencies,
@@ -438,8 +503,9 @@ async function loadDealAnalyticsWithLostRows(
 export async function loadDealAnalytics(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   days: number | null,
+  pipelineId: string | null = null,
 ): Promise<DealAnalytics> {
-  const { analytics } = await loadDealAnalyticsWithLostRows(ctx, days);
+  const { analytics } = await loadDealAnalyticsWithLostRows(ctx, days, pipelineId);
   return analytics;
 }
 
@@ -449,7 +515,7 @@ export const dealsAnalytics = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<DealAnalytics> => {
     const days = input.days === undefined ? DEFAULT_DAYS : input.days;
-    return loadDealAnalytics(ctx, days);
+    return loadDealAnalytics(ctx, days, input.pipelineId ?? null);
   },
 });
 
@@ -462,6 +528,7 @@ export const pipelineInsightsSource = defineQuery({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới yêu cầu phân tích từ đồng nghiệp AI');
     }
     const days = input.days === undefined ? DEFAULT_DAYS : input.days;
+    const pipelineId = input.pipelineId ?? null;
     const [aiGateRes, full] = await Promise.all([
       sql<{ ai_stopped: boolean; budget_spent: boolean }>`
         SELECT
@@ -476,7 +543,7 @@ export const pipelineInsightsSource = defineQuery({
           ) AS ai_stopped,
           ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'crm', NULL::uuid) AS budget_spent
       `.execute(ctx.trx),
-      loadDealAnalyticsWithLostRows(ctx, days),
+      loadDealAnalyticsWithLostRows(ctx, days, pipelineId),
     ]);
 
     const aggregatedLostReasons = aggregateLostReasonCategories(full.allLostReasons, full.analytics.lostCount);

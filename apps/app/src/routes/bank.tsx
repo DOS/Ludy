@@ -4,9 +4,12 @@
 // one; "Enter voucher" opens the voucher form prefilled from the line, with the party Ludy suggests.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  ACCOUNTING_STANDARD_META,
+  isGlobalPack,
+  isInternationalRegime,
   vietnamToday,
   type BankAccountBalanceCheck,
   type BankCashTransferCandidate,
@@ -21,6 +24,7 @@ import {
   type BankSignDepositCandidate,
   type BankStatementParsePdfResult,
   type DocumentRequestByBankLineRow,
+  type InternationalAccountingRegime,
   type PdfBankCodeContract,
   type SkippedStatementRow,
 } from '@ludy/kernel-contract';
@@ -57,6 +61,16 @@ import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { bankLineConfidenceOf, filterBankLinesByConfidence, indexBankMatchConfidence } from '../lib/bank-confidence.ts';
+import {
+  BANK_STATEMENT_DIRECTION_FILTERS,
+  BANK_STATEMENT_SEARCH_MAX_LENGTH,
+  bankStatementCsvFilename,
+  buildBankStatementCsv,
+  downloadBankStatementCsv,
+  filterBankStatementLines,
+  summarizeBankStatementTotals,
+  type BankStatementDirectionFilter,
+} from '../lib/bank-statement-csv.ts';
 import { scrollBehavior } from '../lib/media.ts';
 import { canApproveProposals, countByConfidenceTier, type ConfidenceFilter } from '../lib/review.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
@@ -257,6 +271,7 @@ export function StatementImportPreview({
       )}
       <SkippedStatementRowsAlert rows={skippedRows} count={skippedRowCount} testId="bank-skipped-rows" />
       {/* Left as a table on a phone: the preview lists up to PREVIEW_ROWS rows, which as cards would be a very long scroll before the Import button (#6192). */}
+      <div className="accounting-table-region">
       <DataTable numeric={[4, 5, 6]} head={[t('columns.row'), t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('columns.status')]}>
         {shownRows.map((row) => {
           const out = row.amount?.startsWith('-') ?? false;
@@ -272,7 +287,7 @@ export function StatementImportPreview({
               <TableCell>
                 {row.status ? (
                   <>
-                    <Badge variant={STATUS_VARIANT[row.status]}>{t(`status.${row.status}`)}</Badge>
+                    <Badge variant={STATUS_VARIANT[row.status]} className="accounting-status-badge">{t(`status.${row.status}`)}</Badge>
                     {row.clash && <p className="mt-1 text-xs text-subtle-foreground">{t('clash', { date: f.date(row.clash.date), amount: f.money(row.clash.amount) })}</p>}
                   </>
                 ) : (
@@ -283,6 +298,7 @@ export function StatementImportPreview({
           );
         })}
       </DataTable>
+      </div>
       {data.rows.length > shownRows.length && <p className="text-xs text-subtle-foreground">{t('moreRows', { count: data.rows.length - shownRows.length })}</p>}
       <StickyActionBar
         ref={importBarRef}
@@ -291,7 +307,7 @@ export function StatementImportPreview({
         data-testid="bank-import-action-bar"
         status={!data.ok ? <span className="text-destructive">{t('fixRows')}</span> : t('importReady', { count: toStore })}
         actions={
-          <Button loading={importing} size="lg" disabled={!data.ok || toStore === 0 || importing} onClick={onImport}>
+          <Button loading={importing} size="lg" className="min-h-11 md:min-h-10" disabled={!data.ok || toStore === 0 || importing} onClick={onImport}>
             {t('import', { count: toStore })}
           </Button>
         }
@@ -337,10 +353,12 @@ export function StatementImportedNotice({
 export function StatementImport({
   bankAccount,
   slug,
+  isInternational = false,
   onImported,
 }: {
   bankAccount: string;
   slug?: string;
+  isInternational?: boolean | undefined;
   onImported: (result: BankImportResult, to: string | null) => void;
 }) {
   const t = useTranslations('bank');
@@ -441,7 +459,7 @@ export function StatementImport({
     <Card className="mb-6 block space-y-4 p-4" data-testid="bank-statement-import-card">
       <div>
         <h2 className="text-sm font-semibold text-foreground">{t('importTitle')}</h2>
-        <p className="text-sm text-muted-foreground">{t('importHint')}</p>
+        <p className="text-sm text-muted-foreground">{isInternational ? t('intl.importHint') : t('importHint')}</p>
       </div>
       {/* A file area like the Inbox's (#3602): the browser's own "Choose file" text is in the browser's language, so the input is hidden and this area, in the app's language, opens it or takes a dropped file. */}
       <div
@@ -480,7 +498,11 @@ export function StatementImport({
           {t('pickFile')}
         </Button>
         <p className="max-w-full break-words text-xs text-subtle-foreground" aria-live="polite" data-testid="bank-statement-file-hint">
-          {file.status === 'read' || file.status === 'read_pdf' ? t('chosenFile', { name: file.name }) : t('fileFormats')}
+          {file.status === 'read' || file.status === 'read_pdf'
+            ? t('chosenFile', { name: file.name })
+            : isInternational
+              ? t('intl.fileFormats')
+              : t('fileFormats')}
         </p>
       </div>
       {file.status === 'reading' && <Spinner />}
@@ -584,7 +606,7 @@ function LinkVoucherPanel({ line, onClose }: { line: BankLine; onClose: () => vo
   const vouchers = list.data?.vouchers ?? [];
 
   return (
-    <Card className="mb-6 p-4" data-testid="bank-link-voucher-panel">
+    <Card className="mb-6 p-4 accounting-panel-reveal" data-testid="bank-link-voucher-panel">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-foreground">{t('linkPanel.title')}</h2>
@@ -592,7 +614,7 @@ function LinkVoucherPanel({ line, onClose }: { line: BankLine; onClose: () => vo
             {t('linkPanel.subtitle', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
           </p>
         </div>
-        <Button type="button" variant="ghost" size="sm" className="pointer-coarse:min-h-11" onClick={onClose}>
+        <Button type="button" variant="ghost" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={onClose}>
           {t('linkPanel.close')}
         </Button>
       </div>
@@ -624,7 +646,7 @@ function LinkVoucherPanel({ line, onClose }: { line: BankLine; onClose: () => vo
                 type="button"
                 variant="outline"
                 size="sm"
-                className="pointer-coarse:min-h-11"
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
                 loading={linkingId === v.id}
                 disabled={linkingId !== null && linkingId !== v.id}
                 onClick={() => void doLink(v.id)}
@@ -674,7 +696,7 @@ function LineState({
     const linkId = line.state.linkId;
     return (
       <div className="flex flex-wrap items-center gap-1.5">
-        <Badge variant="success">{line.state.code}</Badge>
+        <Badge variant="success" className="accounting-status-badge">{line.state.code}</Badge>
         {canEnter && linkId ? (
           <ConfirmDialog
             destructive
@@ -708,7 +730,7 @@ function LineState({
       // The proposal waiting for a person, in its chip (DESIGN.md §4.4, #2000); the chip is the link that opens it.
       <Badge
         variant="proposal"
-        className="hover:underline max-md:h-auto max-md:min-h-11 pointer-coarse:h-auto pointer-coarse:min-h-11"
+        className="accounting-status-badge hover:underline max-md:h-auto max-md:min-h-11 pointer-coarse:h-auto pointer-coarse:min-h-11"
         render={<Link to="/$slug/inbox/$id" params={{ slug, id: line.state.proposalId }} />}
       >
         {t('state.proposed')}
@@ -722,7 +744,7 @@ function LineState({
         type="button"
         variant="outline"
         size="sm"
-        className="pointer-coarse:min-h-11"
+        className="max-md:min-h-11 pointer-coarse:min-h-11"
         aria-label={t('makeVoucherFor', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
         onClick={onEnter}
       >
@@ -732,7 +754,7 @@ function LineState({
         type="button"
         variant="ghost"
         size="sm"
-        className="pointer-coarse:min-h-11"
+        className="max-md:min-h-11 pointer-coarse:min-h-11"
         aria-label={t('linkVoucherFor', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
         onClick={onLink}
       >
@@ -765,7 +787,7 @@ function BalanceCheckCard({ check }: { check: BankAccountBalanceCheck }) {
           <h2 className="text-sm font-semibold text-foreground">{t('balanceCheck.title')}</h2>
           <p className="text-xs text-subtle-foreground">{t('balanceCheck.asOf', { date: f.date(check.asOfDate) })}</p>
         </div>
-        <Badge variant={check.matched ? 'success' : 'warning'} data-testid="bank-balance-check-status">
+        <Badge variant={check.matched ? 'success' : 'warning'} className="accounting-status-badge" data-testid="bank-balance-check-status">
           {check.matched ? t('balanceCheck.matched') : t('balanceCheck.mismatched')}
         </Badge>
       </div>
@@ -808,6 +830,58 @@ function BalanceCheckCard({ check }: { check: BankAccountBalanceCheck }) {
   );
 }
 
+export function InternationalBankCoaBanner({
+  slug,
+  regime,
+}: {
+  slug: string;
+  regime: InternationalAccountingRegime | null;
+}) {
+  const t = useTranslations('bank');
+  const meta = regime ? ACCOUNTING_STANDARD_META[regime] : null;
+  return (
+    <Card className="mb-4 p-4" data-testid="bank-intl-coa-banner">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="secondary" data-testid="bank-intl-standard-badge">
+              {meta ? meta.displayLabel : t('intl.standardNotConfigured')}
+            </Badge>
+            <span className="text-sm font-medium text-foreground">{t('intl.bannerTitle')}</span>
+          </div>
+          <p className="text-xs text-muted-foreground">{t('intl.bannerSubtitle')}</p>
+          <div className="flex flex-wrap items-center gap-1.5 pt-1" data-testid="bank-intl-coa-hints">
+            <span className="text-xs text-subtle-foreground">{t('intl.coaHintsLabel')}</span>
+            <Badge variant="outline" className="font-mono text-xs">
+              1000 · {t('intl.coaCash')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              1010 · {t('intl.coaBank')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              1100 · {t('intl.coaAr')}
+            </Badge>
+            <Badge variant="outline" className="font-mono text-xs">
+              2000 · {t('intl.coaAp')}
+            </Badge>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/$slug/ledger"
+            params={{ slug }}
+            search={{ report: 'trialBalance' }}
+            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+            data-testid="bank-intl-trial-balance-link"
+          >
+            {t('intl.openTrialBalance')}
+          </Link>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 export function BankPage() {
   const t = useTranslations('bank');
   const tShortcuts = useTranslations('financeIntake.shortcuts');
@@ -815,13 +889,46 @@ export function BankPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   const search: { account?: string; month?: string; docRequests?: 'open' } = useSearch({ strict: false });
+  // The statement lines of the entity chosen in the shell (#1280).
+  const entity = useChosenEntity();
+  const todayYmd = vietnamToday();
   const org = useQuery(orpc.org.get.queryOptions());
-  const accounts = useQuery(orpc.accounts.list.queryOptions());
-  // The org's bank accounts: TT133 accounts under 112 and its sub-accounts rolling up to one (the 112 group itself
-  // holds none).
-  const bankAccounts = (accounts.data ?? []).filter((a) => a.rootCode.startsWith('112') && a.code !== '112');
+  const orgMatchesSlug = org.data?.slug === undefined || org.data.slug === slug;
+  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const booksEffective = useQuery({
+    ...orpc.booksRegime.effective.queryOptions({
+      input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
+    }),
+    enabled: isGlobalOrg && entity.ready,
+  });
+  const activeIntlRegime: InternationalAccountingRegime | null =
+    isGlobalOrg && booksEffective.data && isInternationalRegime(booksEffective.data.regime)
+      ? booksEffective.data.regime
+      : null;
+  const accounts = useQuery({
+    ...(isGlobalOrg
+      ? orpc.accounts.list.queryOptions({
+          input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : { date: todayYmd },
+        })
+      : orpc.accounts.list.queryOptions()),
+    enabled: !org.isPending && orgMatchesSlug && entity.ready,
+  });
+  // The org's bank accounts: under Vietnam regimes TT133 accounts under 112 (excluding the 112 group header);
+  // under international regimes, account 1010 and its sub-accounts.
+  const bankAccounts = useMemo(() => {
+    const all = accounts.data ?? [];
+    if (isGlobalOrg || activeIntlRegime !== null) {
+      const intl = all.filter((a) => a.code === '1010' || a.rootCode === '1010' || a.rootCode.startsWith('1010.'));
+      if (intl.length > 0 || !search.account) return intl;
+      // Allow read-only viewing of an explicitly requested legacy 112x account if one was linked before standard setup.
+      return all.filter((a) => a.code === search.account && a.rootCode.startsWith('112') && a.code !== '112');
+    }
+    return all.filter((a) => a.rootCode.startsWith('112') && a.code !== '112');
+  }, [accounts.data, activeIntlRegime, isGlobalOrg, search.account]);
+  const defaultBankAccount = isGlobalOrg || activeIntlRegime !== null ? '1010' : '1121';
   const [picked, setPicked] = useState<string | null>(search.account ?? null);
-  const account = picked ?? bankAccounts.find((a) => a.active)?.code ?? null;
+  const validPicked = picked && bankAccounts.some((a) => a.code === picked) ? picked : null;
+  const account = validPicked ?? bankAccounts.find((a) => a.active)?.code ?? null;
   const current = bankAccounts.find((a) => a.code === account);
   const [month, setMonth] = useState(() => search.month ?? lastFullMonth());
   // A link to another account or month while the page is open (back and forward between two of them) moves it there.
@@ -831,24 +938,25 @@ export function BankPage() {
   useEffect(() => {
     if (search.month) setMonth(search.month);
   }, [search.month]);
-  const canImport = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
-  // Bank accounts are sub-accounts of 112 in the chart of accounts, which owners and admins keep (#319).
-  const canManageAccounts = org.data?.role === 'owner' || org.data?.role === 'admin';
-  // The statement lines of the entity chosen in the shell (#1280).
-  const entity = useChosenEntity();
+  const canImport =
+    orgMatchesSlug &&
+    (org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member') &&
+    (!isGlobalOrg || activeIntlRegime !== null);
+  // Bank accounts are sub-accounts of 112 (VN) or 1010 (Global) in the chart of accounts, which owners and admins keep (#319).
+  const canManageAccounts = orgMatchesSlug && (org.data?.role === 'owner' || org.data?.role === 'admin');
   const lines = useQuery({
-    ...orpc.bank.lines.queryOptions({ input: { bankAccount: account ?? '1121', period: month, legalEntityId: entity.legalEntityId } }),
-    enabled: entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
+    ...orpc.bank.lines.queryOptions({ input: { bankAccount: account ?? defaultBankAccount, period: month, legalEntityId: entity.legalEntityId } }),
+    enabled: !org.isPending && orgMatchesSlug && entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
   });
   const balanceCheck = useQuery({
     ...orpc.bank.balanceCheck.queryOptions({
       input: {
         month,
-        bankAccount: account ?? '1121',
+        bankAccount: account ?? defaultBankAccount,
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
-    enabled: entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
+    enabled: !org.isPending && orgMatchesSlug && entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
   });
   const accountBalanceCheck = balanceCheck.data?.accounts[0] ?? null;
   // The first open money-out lines of the month, for owners and admins: batched payroll and supplier payment matches (#8170).
@@ -884,7 +992,7 @@ export function BankPage() {
   const openInflowLines = new Set(openInflowLineIds);
   const signDepositMatches = useQuery({
     ...orpc.bank.signDepositMatches.queryOptions({ input: { bankLineIds: openInflowLineIds } }),
-    enabled: openInflowLineIds.length > 0,
+    enabled: !org.isPending && orgMatchesSlug && !isGlobalOrg && openInflowLineIds.length > 0,
     staleTime: BANK_MATCH_STALE_TIME_MS,
   });
   const signDepositCandidatesByLine = new Map(
@@ -913,7 +1021,7 @@ export function BankPage() {
   const feeSettlementCandidates = useQuery({
     ...orpc.bank.feeSettlementCandidates.queryOptions({
       input: {
-        bankAccount: account ?? '1121',
+        bankAccount: account ?? defaultBankAccount,
         period: month,
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
@@ -951,18 +1059,36 @@ export function BankPage() {
       staleTime: BANK_MATCH_STALE_TIME_MS,
     })),
   });
-  const requestsByLine = new Map<string, DocumentRequestByBankLineRow>();
-  for (const query of documentRequestQueries) {
-    for (const r of query.data ?? []) {
-      const existing = requestsByLine.get(r.bank_line_id);
-      if (!existing) {
-        requestsByLine.set(r.bank_line_id, r);
-      } else if ((existing.item_status === 'matched' || existing.status === 'completed') && r.item_status !== 'matched' && r.status !== 'completed') {
-        requestsByLine.set(r.bank_line_id, r);
+  const requestsByLineCacheRef = useRef<{
+    datas: ReadonlyArray<readonly DocumentRequestByBankLineRow[] | undefined>;
+    map: Map<string, DocumentRequestByBankLineRow>;
+  }>({
+    datas: [],
+    map: new Map(),
+  });
+  const documentRequestDatas = documentRequestQueries.map((q) => q.data);
+  if (
+    documentRequestDatas.length !== requestsByLineCacheRef.current.datas.length ||
+    documentRequestDatas.some((data, index) => data !== requestsByLineCacheRef.current.datas[index])
+  ) {
+    const map = new Map<string, DocumentRequestByBankLineRow>();
+    for (const rows of documentRequestDatas) {
+      for (const r of rows ?? []) {
+        const existing = map.get(r.bank_line_id);
+        if (!existing) {
+          map.set(r.bank_line_id, r);
+        } else if (
+          (existing.item_status === 'matched' || existing.status === 'completed') &&
+          r.item_status !== 'matched' &&
+          r.status !== 'completed'
+        ) {
+          map.set(r.bank_line_id, r);
+        }
       }
     }
+    requestsByLineCacheRef.current = { datas: documentRequestDatas, map };
   }
-  const todayYmd = vietnamToday();
+  const requestsByLine = requestsByLineCacheRef.current.map;
 
   // The line whose voucher is being entered.
   const [entering, setEntering] = useState<BankLine | null>(null);
@@ -1064,6 +1190,16 @@ export function BankPage() {
       toast(t('doc_req_copy_failed'), 'error');
     }
   };
+  const searchInputId = useId();
+  const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [directionFilter, setDirectionFilter] = useState<BankStatementDirectionFilter>('all');
+  const [lineStatusFilter, setLineStatusFilter] = useState<'all' | 'open' | 'matched'>('all');
+  const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
+  const [csvExportStatus, setCsvExportStatus] = useState<
+    { kind: 'exported'; count: number } | { kind: 'error' } | null
+  >(null);
+
   useEffect(() => {
     setSelectedLineIds(new Set());
     setRotatedLink(null);
@@ -1073,6 +1209,7 @@ export function BankPage() {
     setFeeSettlementTarget(null);
     setQueuedFeeProposal(null);
     setDocumentRequestDrawerOpen(false);
+    setCsvExportStatus(null);
   }, [account, month, entity.legalEntityId]);
   useEffect(() => {
     if (rotatedLink) {
@@ -1084,36 +1221,174 @@ export function BankPage() {
     () => [...selectedLineIds].filter((id) => openBankLineIdSet.has(id)).length,
     [selectedLineIds, openBankLineIdSet],
   );
-  const [lineStatusFilter, setLineStatusFilter] = useState<'all' | 'open' | 'matched'>('all');
-  const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
+
+  // Reset local filter and export state on org or legal-entity switch so filters never leak across tenants.
+  useEffect(() => {
+    setSearchQuery('');
+    setDirectionFilter('all');
+    setLineStatusFilter('all');
+    setConfidenceFilter('all');
+    setCsvExportStatus(null);
+  }, [slug, entity.legalEntityId]);
+
   const matchGroups = useQuery({
-    ...orpc.bank.matchGroups.queryOptions({ input: { bankAccount: account ?? '1121', period: month, legalEntityId: entity.legalEntityId } }),
-    enabled: canImport && entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
+    ...orpc.bank.matchGroups.queryOptions({ input: { bankAccount: account ?? defaultBankAccount, period: month, legalEntityId: entity.legalEntityId } }),
+    enabled: !org.isPending && orgMatchesSlug && canImport && entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
     staleTime: BANK_MATCH_STALE_TIME_MS,
   });
   const matchByLine = useMemo(() => indexBankMatchConfidence(matchGroups.data), [matchGroups.data]);
   const matchGroupsReady = Boolean(matchGroups.data);
-  const rawBankLines = lines.data?.lines;
-  const statusFilteredLines = useMemo(() => {
-    const list = rawBankLines ?? [];
-    if (lineStatusFilter === 'all') return list;
-    if (lineStatusFilter === 'open') return list.filter((l) => l.state.status !== 'matched');
-    return list.filter((l) => l.state.status === 'matched');
-  }, [rawBankLines, lineStatusFilter]);
+  const counterpartiesByLine = useMemo(() => {
+    const map = new Map<string, string[]>();
+    const add = (lineId: string, value: string | null | undefined) => {
+      if (!value) return;
+      const list = map.get(lineId);
+      if (list) list.push(value);
+      else map.set(lineId, [value]);
+    };
+    for (const [lineId, match] of matchByLine) {
+      add(lineId, match.suggested?.party.name);
+      add(lineId, match.suggested?.party.taxCode);
+      for (const candidate of match.candidates) {
+        add(lineId, candidate.party.name);
+        add(lineId, candidate.party.taxCode);
+      }
+    }
+    for (const match of supplierMatches.data?.matches ?? []) {
+      for (const candidate of match.candidates) {
+        add(match.bankLineId, candidate.partyName);
+      }
+    }
+    for (const [lineId, req] of requestsByLine) {
+      add(lineId, req.recipient_name);
+    }
+    return map;
+  }, [matchByLine, supplierMatches.data?.matches, requestsByLine]);
+  const rawBankLines = orgMatchesSlug ? lines.data?.lines : undefined;
+  const statusAndQueryLines = useMemo(
+    () =>
+      filterBankStatementLines(rawBankLines ?? [], {
+        status: lineStatusFilter,
+        direction: 'all',
+        query: deferredSearchQuery,
+        counterpartiesByLine,
+      }),
+    [rawBankLines, lineStatusFilter, deferredSearchQuery, counterpartiesByLine],
+  );
+  const baseFilteredLines = useMemo(
+    () =>
+      directionFilter === 'all'
+        ? statusAndQueryLines
+        : filterBankStatementLines(statusAndQueryLines, { direction: directionFilter }),
+    [statusAndQueryLines, directionFilter],
+  );
+  const directionPool = useMemo(
+    () => filterBankLinesByConfidence(statusAndQueryLines, confidenceFilter, matchByLine, matchGroupsReady),
+    [statusAndQueryLines, confidenceFilter, matchByLine, matchGroupsReady],
+  );
+  const directionCounts = useMemo(() => summarizeBankStatementTotals(directionPool), [directionPool]);
   const confidenceTierCounts = useMemo(
     () =>
       countByConfidenceTier(
-        statusFilteredLines.map((line) => {
+        baseFilteredLines.map((line) => {
           const conf = bankLineConfidenceOf(line, matchByLine, matchGroupsReady);
           return { confidenceTier: conf?.confidenceTier };
         }),
       ),
-    [statusFilteredLines, matchByLine, matchGroupsReady],
+    [baseFilteredLines, matchByLine, matchGroupsReady],
   );
   const visibleBankLines = useMemo(
-    () => filterBankLinesByConfidence(statusFilteredLines, confidenceFilter, matchByLine, matchGroupsReady),
-    [statusFilteredLines, confidenceFilter, matchByLine, matchGroupsReady],
+    () => filterBankLinesByConfidence(baseFilteredLines, confidenceFilter, matchByLine, matchGroupsReady),
+    [baseFilteredLines, confidenceFilter, matchByLine, matchGroupsReady],
   );
+  const statementTotals = useMemo(
+    () => summarizeBankStatementTotals(visibleBankLines),
+    [visibleBankLines],
+  );
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    directionFilter !== 'all' ||
+    lineStatusFilter !== 'all' ||
+    confidenceFilter !== 'all';
+  const clearFilters = useCallback(() => {
+    setSearchQuery('');
+    setDirectionFilter('all');
+    setLineStatusFilter('all');
+    setConfidenceFilter('all');
+    setCsvExportStatus(null);
+  }, []);
+  const exportCsvDisabled =
+    org.isPending || !orgMatchesSlug || lines.isLoading || visibleBankLines.length === 0;
+  const handleExportCsv = useCallback(() => {
+    if (org.isPending || !orgMatchesSlug || lines.isLoading || visibleBankLines.length === 0) return;
+    const csv = buildBankStatementCsv({
+      lines: visibleBankLines,
+      resolveConfidenceTier: (line) =>
+        canImport ? (bankLineConfidenceOf(line, matchByLine, matchGroupsReady)?.confidenceTier ?? null) : null,
+      labels: {
+        headers: {
+          date: t('statementCsv.headers.date'),
+          description: t('statementCsv.headers.description'),
+          reference: t('statementCsv.headers.reference'),
+          direction: t('statementCsv.headers.direction'),
+          amount: t('statementCsv.headers.amount'),
+          balance: t('statementCsv.headers.balance'),
+          status: t('statementCsv.headers.status'),
+          confidenceTier: t('statementCsv.headers.confidenceTier'),
+          voucherCode: t('statementCsv.headers.voucherCode'),
+        },
+        direction: {
+          inflow: t('statementCsv.direction.inflow'),
+          outflow: t('statementCsv.direction.outflow'),
+          zero: t('statementCsv.direction.zero'),
+        },
+        status: {
+          open: t('statementCsv.status.open'),
+          proposed: t('statementCsv.status.proposed'),
+          matched: t('statementCsv.status.matched'),
+        },
+        confidence: {
+          high: t('statementCsv.confidence.high'),
+          medium: t('statementCsv.confidence.medium'),
+          low: t('statementCsv.confidence.low'),
+        },
+      },
+    });
+    const filename = bankStatementCsvFilename({
+      orgSlug: slug,
+      period: month,
+      bankAccount: account ?? undefined,
+      status: lineStatusFilter,
+      direction: directionFilter,
+      confidence: confidenceFilter,
+    });
+    try {
+      if (downloadBankStatementCsv(filename, csv)) {
+        setCsvExportStatus({ kind: 'exported', count: visibleBankLines.length });
+      } else {
+        setCsvExportStatus({ kind: 'error' });
+        toast(t('statementCsv.exportFailed'), 'error');
+      }
+    } catch {
+      setCsvExportStatus({ kind: 'error' });
+      toast(t('statementCsv.exportFailed'), 'error');
+    }
+  }, [
+    org.isPending,
+    orgMatchesSlug,
+    lines.isLoading,
+    visibleBankLines,
+    canImport,
+    matchByLine,
+    matchGroupsReady,
+    t,
+    slug,
+    month,
+    account,
+    lineStatusFilter,
+    directionFilter,
+    confidenceFilter,
+  ]);
   const visibleBankLineIds = useMemo(() => visibleBankLines.map((line) => line.id), [visibleBankLines]);
   const bankShortcutEntries = useMemo(
     () =>
@@ -1207,19 +1482,38 @@ export function BankPage() {
           </div>
         }
       />
-      {accounts.isLoading ? (
-        <TableSkeleton columns={5} />
+      {isGlobalOrg && !booksEffective.isPending && !booksEffective.error && (
+        <InternationalBankCoaBanner slug={slug} regime={activeIntlRegime} />
+      )}
+      {org.error && !org.data ? (
+        <LoadError error={org.error} refetch={org.refetch} isFetching={org.isFetching} />
+      ) : isGlobalOrg && booksEffective.error && !booksEffective.data ? (
+        <LoadError error={booksEffective.error} refetch={booksEffective.refetch} isFetching={booksEffective.isFetching} />
+      ) : org.isPending || !orgMatchesSlug || !entity.ready || (isGlobalOrg && booksEffective.isPending) || accounts.isPending || accounts.isLoading ? (
+        <TableSkeleton columns={7} rows={6} rowClassName="min-h-11 py-2" />
       ) : accounts.error ? (
         <LoadError error={accounts.error} refetch={accounts.refetch} isFetching={accounts.isFetching} />
       ) : account === null ? (
         <Empty
-          title={t('noAccounts')}
-          hint={t('noAccountsHint')}
+          title={isGlobalOrg ? t('intl.noAccounts') : t('noAccounts')}
+          hint={isGlobalOrg ? t('intl.noAccountsHint') : t('noAccountsHint')}
           action={
             canManageAccounts ? (
-              <Link to="/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" className={buttonVariants({ variant: 'outline' })}>
-                {t('openSettings')}
-              </Link>
+              isGlobalOrg ? (
+                <Link
+                  to="/$slug/settings/accounting"
+                  params={{ slug }}
+                  hash="books-regime"
+                  className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 md:min-h-9')}
+                  data-testid="bank-intl-open-accounting-settings"
+                >
+                  {t('intl.openAccountingSettings')}
+                </Link>
+              ) : (
+                <Link to="/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" className={cn(buttonVariants({ variant: 'outline' }), 'min-h-11 md:min-h-9')}>
+                  {t('openSettings')}
+                </Link>
+              )
             ) : undefined
           }
         />
@@ -1238,6 +1532,7 @@ export function BankPage() {
               key={`${account}:${entity.legalEntityId ?? ''}`}
               bankAccount={account}
               slug={slug}
+              isInternational={isGlobalOrg}
               onImported={(_result, to) => to && setMonth(to.slice(0, 7))}
             />
           )}
@@ -1245,17 +1540,29 @@ export function BankPage() {
           {canImport && /^\d{4}-\d{2}$/.test(month) && (
             <BankMatchGroups key={`${account}:${month}`} slug={slug} bankAccount={account} month={month} canApprove={canApproveProposals(org.data?.role, org.data?.permissions)} />
           )}
-          {entering && <LineVoucher key={entering.id} slug={slug} line={entering} onClose={() => setEntering(null)} />}
+          {entering && (
+            <div key={entering.id} className="accounting-panel-reveal">
+              <LineVoucher slug={slug} line={entering} onClose={() => setEntering(null)} />
+            </div>
+          )}
           {linking && <LinkVoucherPanel key={`link:${linking.id}`} line={linking} onClose={() => setLinking(null)} />}
-          {enteringDeposit && <VoucherFormPanel key={`deposit:${enteringDeposit.line.id}`} slug={slug} onClose={() => setEnteringDeposit(null)} fromLine={enteringDeposit} />}
+          {enteringDeposit && (
+            <div key={`deposit:${enteringDeposit.line.id}`} className="accounting-panel-reveal">
+              <VoucherFormPanel slug={slug} onClose={() => setEnteringDeposit(null)} fromLine={enteringDeposit} />
+            </div>
+          )}
           {enteringTransfer && (
-            <VoucherFormPanel
+            <div
               key={`transfer:${enteringTransfer.fromLine.line.id}:${enteringTransfer.counterBankLine?.id ?? 'cash'}`}
-              slug={slug}
-              onClose={() => setEnteringTransfer(null)}
-              fromLine={enteringTransfer.fromLine}
-              {...(enteringTransfer.counterBankLine ? { initialCounterBankLine: enteringTransfer.counterBankLine } : {})}
-            />
+              className="accounting-panel-reveal"
+            >
+              <VoucherFormPanel
+                slug={slug}
+                onClose={() => setEnteringTransfer(null)}
+                fromLine={enteringTransfer.fromLine}
+                {...(enteringTransfer.counterBankLine ? { initialCounterBankLine: enteringTransfer.counterBankLine } : {})}
+              />
+            </div>
           )}
           <Card className="overflow-hidden gap-0 py-0">
             <CardHeader className="flex flex-wrap items-center justify-between gap-2 border-b py-3">
@@ -1265,27 +1572,41 @@ export function BankPage() {
                   {canImport ? tShortcuts('bankInlineHint') : tShortcuts('bankInlineHintReadOnly')}
                 </p>
               </div>
-              <Button
-                ref={bankLegendTriggerRef}
-                type="button"
-                variant="outline"
-                size="sm"
-                className="min-h-11 shrink-0"
-                aria-label={tShortcuts('buttonAria')}
-                data-testid="bank-shortcuts-btn"
-                onClick={() => setBankLegendOpen(true)}
-              >
-                {tShortcuts('buttonLabel')}
-              </Button>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 shrink-0"
+                  disabled={exportCsvDisabled}
+                  aria-label={t('statementCsv.exportAria', { count: visibleBankLines.length })}
+                  data-testid="bank-statement-export-csv"
+                  onClick={handleExportCsv}
+                >
+                  {t('statementCsv.exportButton')}
+                </Button>
+                <Button
+                  ref={bankLegendTriggerRef}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 shrink-0"
+                  aria-label={tShortcuts('buttonAria')}
+                  data-testid="bank-shortcuts-btn"
+                  onClick={() => setBankLegendOpen(true)}
+                >
+                  {tShortcuts('buttonLabel')}
+                </Button>
+              </div>
             </CardHeader>
             <FilterBar
               variant="embedded"
               filters={
-                <div className="space-y-3">
+                <div className="w-full space-y-3">
                   <div className="flex flex-wrap items-end gap-3">
                     <label className="text-xs">
                       <span className="text-subtle-foreground">{t('account')}</span>
-                      <NativeSelect aria-label={t('account')} className="mt-1 w-80 max-w-full" value={account} onChange={(e) => setPicked(e.target.value)}>
+                      <NativeSelect aria-label={t('account')} className="mt-1 w-80 max-w-full max-md:min-h-11 pointer-coarse:min-h-11 [&_select]:pointer-coarse:min-h-11" value={account} onChange={(e) => setPicked(e.target.value)}>
                         {bankAccounts.map((a) => (
                           <NativeSelectOption key={a.code} value={a.code}>
                             {`${a.code} ${a.name}${a.active ? '' : ` (${t('inactive')})`}`}
@@ -1295,21 +1616,75 @@ export function BankPage() {
                     </label>
                     <label className="text-xs">
                       <span className="text-subtle-foreground">{t('month')}</span>
-                      <DateInput kind="month" aria-label={t('month')} className="mt-1 w-44" value={month} onChange={setMonth} />
+                      <DateInput kind="month" aria-label={t('month')} className="mt-1 w-44" inputClassName="max-md:min-h-11 pointer-coarse:min-h-11" value={month} onChange={setMonth} />
                     </label>
                     <label className="text-xs">
                       <span className="text-subtle-foreground">{t('filterStatus')}</span>
                       <NativeSelect
                         aria-label={t('filterStatus')}
-                        className="mt-1 w-40"
+                        className="mt-1 w-40 max-md:min-h-11 pointer-coarse:min-h-11 [&_select]:pointer-coarse:min-h-11"
                         value={lineStatusFilter}
-                        onChange={(e) => setLineStatusFilter(e.target.value as 'all' | 'open' | 'matched')}
+                        onChange={(e) => {
+                          setLineStatusFilter(e.target.value as 'all' | 'open' | 'matched');
+                          setCsvExportStatus(null);
+                        }}
+                        data-testid="bank-status-filter"
                       >
                         <NativeSelectOption value="all">{t('filterStatusAll')}</NativeSelectOption>
                         <NativeSelectOption value="open">{t('filterStatusOpen')}</NativeSelectOption>
                         <NativeSelectOption value="matched">{t('filterStatusMatched')}</NativeSelectOption>
                       </NativeSelect>
                     </label>
+                    <div className="min-w-56 flex-1 text-xs sm:max-w-xs">
+                      <label htmlFor={searchInputId} className="block text-subtle-foreground">
+                        {t('statementFilters.searchLabel')}
+                      </label>
+                      <Input
+                        id={searchInputId}
+                        type="search"
+                        maxLength={BANK_STATEMENT_SEARCH_MAX_LENGTH}
+                        placeholder={
+                          canImport
+                            ? t('statementFilters.searchPlaceholder')
+                            : t('statementFilters.searchPlaceholderReadOnly')
+                        }
+                        className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11"
+                        value={searchQuery}
+                        onChange={(e) => {
+                          setSearchQuery(e.target.value.slice(0, BANK_STATEMENT_SEARCH_MAX_LENGTH));
+                          setCsvExportStatus(null);
+                        }}
+                        data-testid="bank-statement-search-input"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('statementFilters.directionLabel')} data-testid="bank-direction-filter-group">
+                    {BANK_STATEMENT_DIRECTION_FILTERS.map((dir) => {
+                      const pressed = directionFilter === dir;
+                      const label =
+                        dir === 'all'
+                          ? t('statementFilters.directionAll', { count: directionCounts.visibleCount })
+                          : dir === 'inflow'
+                            ? t('statementFilters.directionInflow', { count: directionCounts.inflowCount })
+                            : t('statementFilters.directionOutflow', { count: directionCounts.outflowCount });
+                      return (
+                        <Button
+                          key={dir}
+                          type="button"
+                          variant={pressed ? 'secondary' : 'outline'}
+                          size="sm"
+                          className="min-h-11"
+                          aria-pressed={pressed}
+                          data-testid={`bank-filter-direction-${dir}`}
+                          onClick={() => {
+                            setDirectionFilter((currentDir) => (dir === 'all' ? 'all' : currentDir === dir ? 'all' : dir));
+                            setCsvExportStatus(null);
+                          }}
+                        >
+                          {label}
+                        </Button>
+                      );
+                    })}
                   </div>
                   {canImport && matchGroupsReady && (
                     <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('confidenceFilter.label')} data-testid="bank-confidence-filter-group">
@@ -1320,9 +1695,12 @@ export function BankPage() {
                         className="min-h-11"
                         aria-pressed={confidenceFilter === 'all'}
                         data-testid="bank-filter-confidence-all"
-                        onClick={() => setConfidenceFilter('all')}
+                        onClick={() => {
+                          setConfidenceFilter('all');
+                          setCsvExportStatus(null);
+                        }}
                       >
-                        {t('confidenceFilter.all', { count: statusFilteredLines.length })}
+                        {t('confidenceFilter.all', { count: baseFilteredLines.length })}
                       </Button>
                       <Button
                         type="button"
@@ -1331,7 +1709,10 @@ export function BankPage() {
                         className="min-h-11"
                         aria-pressed={confidenceFilter === 'high'}
                         data-testid="bank-filter-confidence-high"
-                        onClick={() => setConfidenceFilter((current) => (current === 'high' ? 'all' : 'high'))}
+                        onClick={() => {
+                          setConfidenceFilter((currentTier) => (currentTier === 'high' ? 'all' : 'high'));
+                          setCsvExportStatus(null);
+                        }}
                       >
                         {t('confidenceFilter.high', { count: confidenceTierCounts.high })}
                       </Button>
@@ -1342,7 +1723,10 @@ export function BankPage() {
                         className="min-h-11"
                         aria-pressed={confidenceFilter === 'medium'}
                         data-testid="bank-filter-confidence-medium"
-                        onClick={() => setConfidenceFilter((current) => (current === 'medium' ? 'all' : 'medium'))}
+                        onClick={() => {
+                          setConfidenceFilter((currentTier) => (currentTier === 'medium' ? 'all' : 'medium'));
+                          setCsvExportStatus(null);
+                        }}
                       >
                         {t('confidenceFilter.medium', { count: confidenceTierCounts.medium })}
                       </Button>
@@ -1353,7 +1737,10 @@ export function BankPage() {
                         className="min-h-11"
                         aria-pressed={confidenceFilter === 'low'}
                         data-testid="bank-filter-confidence-low"
-                        onClick={() => setConfidenceFilter((current) => (current === 'low' ? 'all' : 'low'))}
+                        onClick={() => {
+                          setConfidenceFilter((currentTier) => (currentTier === 'low' ? 'all' : 'low'));
+                          setCsvExportStatus(null);
+                        }}
                       >
                         {t('confidenceFilter.low', { count: confidenceTierCounts.low })}
                       </Button>
@@ -1361,16 +1748,78 @@ export function BankPage() {
                   )}
                 </div>
               }
-              hasActiveFilters={lineStatusFilter !== 'all' || confidenceFilter !== 'all'}
-              onClearAll={() => {
-                setLineStatusFilter('all');
-                setConfidenceFilter('all');
-              }}
+              hasActiveFilters={hasActiveFilters}
+              onClearAll={clearFilters}
               clearLabel={t('clearFilter')}
             />
+            {orgMatchesSlug && lines.data && !lines.isLoading && allBankLines.length > 0 && (
+              <section
+                aria-label={t('statementSummary.label')}
+                className="accounting-panel-reveal border-b border-border bg-muted/25 px-4 py-3"
+                data-testid="bank-statement-summary-strip"
+              >
+                <dl className="grid grid-cols-2 gap-x-6 gap-y-2 sm:flex sm:flex-wrap sm:items-baseline">
+                  <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('statementSummary.visibleCount')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="bank-kpi-visible-count">
+                      {t('statementSummary.visibleCountValue', {
+                        shown: statementTotals.visibleCount,
+                        total: allBankLines.length,
+                      })}
+                    </dd>
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('statementSummary.inflow')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="bank-kpi-inflow">
+                      {f.money(statementTotals.inflow)}
+                    </dd>
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('statementSummary.outflow')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="bank-kpi-outflow">
+                      {f.money(statementTotals.outflow)}
+                    </dd>
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('statementSummary.net')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="bank-kpi-net">
+                      {f.money(statementTotals.net)}
+                    </dd>
+                  </div>
+                  <div className="col-span-2 flex flex-col sm:col-span-1 sm:flex-row sm:items-baseline sm:gap-2">
+                    <dt className="text-xs text-subtle-foreground">{t('statementSummary.open')}</dt>
+                    <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="bank-kpi-open">
+                      {t('statementSummary.openValue', {
+                        count: statementTotals.openCount,
+                        net: f.money(statementTotals.openNet),
+                      })}
+                    </dd>
+                  </div>
+                </dl>
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="mt-1.5 text-xs text-subtle-foreground"
+                  data-testid="bank-statement-live-status"
+                >
+                  {csvExportStatus?.kind === 'exported'
+                    ? t('statementCsv.exportedStatus', { count: csvExportStatus.count })
+                    : csvExportStatus?.kind === 'error'
+                      ? t('statementCsv.exportFailed')
+                      : t('statementSummary.liveStatus', {
+                          shown: statementTotals.visibleCount,
+                          total: allBankLines.length,
+                          inflow: f.money(statementTotals.inflow),
+                          outflow: f.money(statementTotals.outflow),
+                          net: f.money(statementTotals.net),
+                          openCount: statementTotals.openCount,
+                        })}
+                </p>
+              </section>
+            )}
             {lines.isLoading ? (
               <div className="p-4">
-                <TableSkeleton columns={5} />
+                <TableSkeleton columns={canImport ? 8 : 7} rows={6} rowClassName="min-h-11 py-2" />
               </div>
             ) : lines.error ? (
               <div className="p-4">
@@ -1381,15 +1830,40 @@ export function BankPage() {
                 <Empty title={t('empty')} hint={canImport ? t('emptyHint') : undefined} compact />
               </div>
             ) : lines.data && visibleBankLines.length === 0 ? (
-              <div className="p-4">
-                <Empty title={confidenceFilter !== 'all' ? t('confidenceFilter.empty') : t('emptyFiltered')} compact />
+              <div className="p-4" data-testid="bank-statement-filtered-empty">
+                <Empty
+                  title={
+                    confidenceFilter !== 'all' && searchQuery.trim() === '' && directionFilter === 'all' && lineStatusFilter === 'all'
+                      ? t('confidenceFilter.empty')
+                      : hasActiveFilters
+                        ? t('statementFilters.emptyFiltered')
+                        : t('emptyFiltered')
+                  }
+                  hint={hasActiveFilters ? t('statementFilters.emptyFilteredHint') : undefined}
+                  action={
+                    hasActiveFilters ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11"
+                        onClick={clearFilters}
+                        data-testid="bank-statement-clear-filters"
+                      >
+                        {t('clearFilter')}
+                      </Button>
+                    ) : undefined
+                  }
+                  compact
+                />
               </div>
             ) : lines.data ? (
-              <div className="[&>div]:rounded-none [&>div]:border-0">
+              <div className="accounting-table-region accounting-stacked-cv [&>div]:rounded-none [&>div]:border-0">
                 {queuedFeeProposal && (
                   <div
-                    className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 p-4 text-sm"
+                    className="accounting-panel-reveal flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 p-4 text-sm"
                     role="status"
+                    aria-live="polite"
                     data-testid="bank-fee-settlement-queued-banner"
                   >
                     <p className="min-w-0 flex-1 text-foreground">
@@ -1423,7 +1897,7 @@ export function BankPage() {
                 {rotatedLink && (
                   <div
                     ref={rotatedLinkBannerRef}
-                    className="space-y-2 border-b border-border bg-muted/40 p-4"
+                    className="accounting-panel-reveal space-y-2 border-b border-border bg-muted/40 p-4"
                     data-testid="bank-rotated-link-banner"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1504,8 +1978,12 @@ export function BankPage() {
                       <TableCell className="text-foreground" colSpan={canImport ? 4 : 3}>
                         {t('total')}
                       </TableCell>
-                      <TableCell data-label={t('columns.moneyIn')} className={NUM}>{f.money(lines.data.moneyIn)}</TableCell>
-                      <TableCell data-label={t('columns.moneyOut')} className={NUM}>{f.money(lines.data.moneyOut)}</TableCell>
+                      <TableCell data-label={t('columns.moneyIn')} className={NUM}>
+                        {f.money(hasActiveFilters ? statementTotals.inflow : lines.data.moneyIn)}
+                      </TableCell>
+                      <TableCell data-label={t('columns.moneyOut')} className={NUM}>
+                        {f.money(hasActiveFilters ? statementTotals.outflow : lines.data.moneyOut)}
+                      </TableCell>
                       <TableCell />
                       <TableCell />
                     </TableRow>
@@ -1657,7 +2135,7 @@ export function BankPage() {
                         match={supplierMatches.isError ? null : (supplierMatchByLine.get(line.id) ?? null)}
                       />
                     )}
-                    {openInflowLines.has(line.id) && (
+                    {!isGlobalOrg && openInflowLines.has(line.id) && (
                       <BankSignDepositLine
                         line={line}
                         candidates={signDepositCandidatesByLine.get(line.id) ?? []}
@@ -1684,6 +2162,7 @@ export function BankPage() {
                       <BankInternalTransferLine
                         line={line}
                         match={internalTransferByLine.get(line.id)}
+                        isInternational={isGlobalOrg}
                         onPreparePair={(pickedLine: BankLine, pair: BankInternalTransferCandidate) => {
                           setEntering(null);
                           setEnteringDeposit(null);

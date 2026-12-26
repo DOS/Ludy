@@ -4,6 +4,20 @@ import { z } from 'zod';
 import { ORG_KINDS } from './apps.ts';
 import { zOrgSlugRenameInput } from './org-slug.ts';
 import {
+  zExternalMcpActionDecideInput,
+  zExternalMcpActionProposeInput,
+  zExternalMcpProposalView,
+  zExternalMcpReadInvokeInput,
+  zExternalMcpServerRemoveInput,
+  zExternalMcpServerTestInput,
+  zExternalMcpServerTestResult,
+  zExternalMcpServerUpsertInput,
+  zExternalMcpServerView,
+  zExternalMcpTaintedToolResult,
+  zExternalMcpToolUpdateInput,
+  zExternalMcpToolView,
+} from './external-mcp.ts';
+import {
   zOrgApiKeyCreateInput,
   zOrgApiKeyCreateResult,
   zOrgApiKeyListInput,
@@ -62,6 +76,7 @@ import {
   zTodayWeeklyInput,
 } from './today.ts';
 import { zHomeLayoutSaveInput, zHomeLayoutView } from './home-layout.ts';
+import { zMemberNavPrefsSetInput, zMemberNavPrefsView } from './member-nav-prefs.ts';
 import { zLegalEntity, zLegalEntityInput } from './legal-entity.ts';
 import { zBuiltinRoleKey, zMemberRoles, zRoleAssignInput } from './roles.ts';
 import {
@@ -159,6 +174,11 @@ export const coreContractParts = {
       get: oc.output(zHomeLayoutView),
       save: oc.input(zHomeLayoutSaveInput).output(zHomeLayoutView),
     },
+  },
+  // Per-member, per-org pinned AppRail sub-apps (#12196, Phase A2); every member role reads/writes only their own.
+  navPrefs: {
+    get: oc.output(zMemberNavPrefsView),
+    set: oc.input(zMemberNavPrefsSetInput).output(zMemberNavPrefsView),
   },
   org: {
     // A retry with the same idempotencyKey returns the org the first request created. `kind` (ORG_KINDS): 'solo' starts the org with only Tài chính, Cộng tác and Ludy AI on,
@@ -469,5 +489,30 @@ export const coreContractParts = {
       .input(z.object({ provider: zOAuthProvider, state: zOAuthState, code: z.string().min(1).max(2048) }))
       .output(zOAuthFinishResult),
     oauthSelect: oc.input(zOAuthSelectInput).output(zOAuthSelectResult),
+  },
+  // Pillar 3 External MCP Connectors client for org workspaces (#11758).
+  externalMcp: {
+    listServers: oc.output(z.array(zExternalMcpServerView)),
+    upsertServer: oc.input(zExternalMcpServerUpsertInput).output(zExternalMcpServerView),
+    removeServer: oc.input(zExternalMcpServerRemoveInput).output(z.object({ removed: z.boolean() })),
+    testAndDiscover: oc.input(zExternalMcpServerTestInput).output(zExternalMcpServerTestResult),
+    updateTool: oc.input(zExternalMcpToolUpdateInput).output(zExternalMcpToolView),
+    listProposals: oc
+      .input(z.object({ status: z.enum(['all', 'pending', 'decided']).optional() }).optional())
+      .output(z.array(zExternalMcpProposalView)),
+    proposeAction: oc.input(zExternalMcpActionProposeInput).output(zExternalMcpProposalView),
+    decideProposal: oc.input(zExternalMcpActionDecideInput).output(zExternalMcpProposalView),
+    resolveStaleProposal: oc
+      .input(z.object({ proposalId: zId, note: z.string().trim().max(500).optional() }))
+      .output(zExternalMcpProposalView),
+    invokeReadTool: oc.input(zExternalMcpReadInvokeInput).output(zExternalMcpTaintedToolResult),
+    dispatchForVy: oc
+      .input(zExternalMcpActionProposeInput)
+      .output(
+        z.discriminatedUnion('kind', [
+          z.object({ kind: z.literal('executed'), result: zExternalMcpTaintedToolResult }),
+          z.object({ kind: z.literal('approval_required'), proposal: zExternalMcpProposalView }),
+        ]),
+      ),
   },
 };

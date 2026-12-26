@@ -2,6 +2,7 @@
 // and starts the server roles; it builds no adapter itself. main.ts wires the open-source defaults from
 // configuration (defaultAdapters); a Ludy Cloud entrypoint wires its own adapters into the same factory.
 import { hostname } from 'node:os';
+import pg from 'pg';
 import { serve } from '@hono/node-server';
 import type { Server } from 'node:http';
 import { configureUploadTimeouts } from './upload-timeouts.ts';
@@ -27,9 +28,12 @@ import {
   createAgentProvisioningHttpClient,
   createProjectTriageThreadAi,
   generateMessengerVyReplyText,
+  createExternalAgentConnectorsHttpClient,
   createExternalAgentHttpClient,
+  NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
   type AgentProvisioningPort,
   type ExternalAgentChatPort,
+  type ExternalAgentConnectorsPort,
   type InvoiceReader,
 } from '@ludy/agent';
 import {
@@ -91,11 +95,14 @@ import {
   type Publisher,
   type Refresher,
   createGhnShippingAdapter,
+  createGhtkShippingAdapter,
+  createViettelPostShippingAdapter,
 } from '@ludy/channel';
 import { createExtractClient } from '@ludy/extract-contract';
 import { MEETING_PLATFORM_VIDEO_MAX_BYTES, type ModuleManifest } from '@ludy/kernel-contract';
 import { assertRlsEnforced, assertSystemContextAccess, createDb, createPool, singleCell, type CellResolver, type Db } from '@ludy/db';
 import {
+  SELF_HOST_BILLING_SNAPSHOT,
   TaxLookupLimiter,
   buildKernelCommands,
   createEntitlementsReader,
@@ -104,6 +111,7 @@ import {
   offTaxLookupProvider,
   setMeetingPlatformVideoImport,
   setMessageIdDomain,
+  type EntitlementsReader,
   type OverviewContribution,
   type PartyTaxLookupOptions,
   type TaxLookupProvider,
@@ -132,7 +140,7 @@ import { createBitbucketClient, createGithubClient, createGitlabClient } from '@
 import { createBitbucketTransport, createGitlabTransport, githubTransport } from './github-transport.ts';
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { analyticsCommands, analyticsManifest, analyticsQueries } from '@ludy/mod-analytics';
-import { messengerCommands, messengerManifest, messengerQueries } from '@ludy/mod-messenger';
+import { messengerCommands, messengerManifest, messengerQueries, setMessengerWebhookBrokerAvailable } from '@ludy/mod-messenger';
 import { configureEmail, emailCommands, emailManifest, emailQueries, setEmailWebhookBrokerAvailable } from '@ludy/mod-email';
 import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setBotRtmsEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
@@ -158,6 +166,14 @@ import { withLazadaIncome, withShopeeIncome } from './marketplace-income-leg.ts'
 import { withLazadaAuthorize } from './marketplace-lazada-authorize.ts';
 import { isMarketplacePushAdapter } from './marketplace-push.ts';
 import { createAuthenticator, type Authenticate } from './auth.ts';
+import {
+  ENTITLEMENT_CACHE_MAX,
+  createHttpBillingAdapter,
+  normalizeCanonicalOrgId,
+  type BillingSnapshot,
+  type BillingSnapshotResult,
+} from './billing-http.ts';
+import { startBillingInvalidateListener } from './billing-invalidate.ts';
 import { AVAILABLE_MODULES, appUrl, assertExportKey, assertSplitRoles, extractConcurrency, isLocalUrl, usageLimits, zaloMediaHostsOf, type Config, type ModuleId } from './config.ts';
 import { resolveContextTokenKey } from './context-token-key.ts';
 import { registerRuntimeExtractClient } from './hr-id-ocr.ts';
@@ -203,7 +219,20 @@ import { createPushSender, loadVapidKeys } from './web-push.ts';
 import type { NativePushOutcome, NativePushPayload, NativePushSender, NativePushTarget } from './native-push.ts';
 export type { NativePushOutcome, NativePushPayload, NativePushSender, NativePushTarget };
 import { WORKER_LAG_EXIT_MS, WORKER_LAG_SUSTAIN_MS, startLagWatchdog } from './back-pressure.ts';
-import { bankFeedHostedProviders, bankFeedProviders, type BankFeedProvider } from '@ludy/bank-feed';
+import { allowlistedFetch, bankFeedHostedProviders, bankFeedProviders, type BankFeedProvider } from '@ludy/bank-feed';
+import {
+  TINGEE_COLLECTION_PRODUCTION_HOST,
+  TINGEE_COLLECTION_UAT_HOST,
+  tingeePaymentCollection,
+  type PaymentCollectionProvider,
+} from '@ludy/payment-collection';
+import {
+  TINGEE_DISBURSEMENT_HOSTS,
+  TINGEE_DISBURSEMENT_UAT_HOST,
+  createSandboxDisbursementProvider,
+  createTingeeDisbursementProvider,
+  type PaymentDisbursementProvider,
+} from '@ludy/payment-disbursement';
 import { hostBoundFetch } from './marketplace-adapter-kit.ts';
 import { LAZADA_TOKEN_HOSTS, LazadaRefresher } from './marketplace-lazada-token.ts';
 import { partnerAppRefresher, resolvePartnerSecret, withPartnerApp, type PartnerApp } from './marketplace-partner-app.ts';
@@ -246,8 +275,12 @@ export interface Connector {
 // which holds no app but kernel. Throw (or time out, 3 seconds) only when the service itself is unavailable: the runtime then fails open to the
 // last answer it had for the org, `full` when it has none, so a failing port must never be how an org is told it holds nothing. The runtime
 // caches an answer for a minute per org and asks once at a time per org; the function should be cheap and safe to call often.
+export type { BillingSnapshot, BillingSnapshotResult };
+
 export interface Billing {
   entitlements(orgId: string): Promise<readonly string[]>;
+  snapshot?(orgId: string): Promise<BillingSnapshotResult>;
+  invalidate?(orgId: string): void;
 }
 
 export interface KernelAdapters {
@@ -255,9 +288,9 @@ export interface KernelAdapters {
   // The AI invoice reader; null runs without AI (e-invoice XML still works, PDF and images do not).
   ai: InvoiceReader | null;
   // Drafts Social posts (Social plan S7) through the same endpoint; null runs without AI drafting.
-  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels'>>) | null;
+  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions' | 'draftLandingPage' | 'draftLandingCatalogCopy' | 'draftLandingFlashCopy' | 'draftCampaignQrCopy' | 'draftMarketingCampaignKit' | 'summarizeMarketingCampaignRoi' | 'draftPromoCopy' | 'draftTestimonialQuote' | 'suggestLandingTestimonials' | 'draftWorkshopPromo'>>) | null;
   // Drafts and rewrites Email campaigns, drip sequences, signup form copy, dynamic segment filters, and sequence funnel summaries (Email plan E9, #546, #8770, #8944, #8946, #10762); null runs without AI drafting.
-  emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel'>>) | null;
+  emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel' | 'recommendJourneys' | 'draftJourneyStepCopy'>>) | null;
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
   // the next free slots only.
   scheduler?: Pick<SchedulingReader, 'read'> | null;
@@ -266,7 +299,7 @@ export interface KernelAdapters {
   // Uy's campaign reply opt-out classifier (#9834); null uses deterministic keyword detection only.
   emailReplyOptOutWriter?: Pick<EmailReplyOptOutWriter, 'classify'> | null;
   // Vy's reply drafts for the conversation core (CV8, #2310) and Dy's attachment summaries (#9833) through the same endpoint; null runs without AI.
-  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment'>>) | null;
+  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions'>>) | null;
   // Vy's daily brief on Home (#2383) through the same endpoint; null: Home shows the plain template.
   today?: Pick<TodayWriter, 'brief'> | null;
   // Vy's "Tuần này" on Home (#3257) through the same endpoint; null: Home shows the template built from the figures.
@@ -292,7 +325,7 @@ export interface KernelAdapters {
           >
         >)
     | null;
-  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'monthEndSummary' | 'taxCalendarBrief' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'classifyIntakeDocument' | 'suggestExportTemplate' | 'draftLyAction' | 'cashForecastSentence' | 'budgetAlertSentence' | 'recurringSalesBrief' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'marketplaceStockAnomaly' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'crmFollowupWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'projectPortalFeedbackDigest' | 'projectPortalReplyDraft' | 'projectPortalDocReminderDraft' | 'projectEsignHandoffDraft' | 'projectClientDeliveryBrief' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'projectPortfolioExecutiveBrief' | 'projectOkrRiskBrief' | 'projectCashGapBrief' | 'projectRetainerAdvisor' | 'projectMarginAudit' | 'projectRetainerMonthEndBrief' | 'notesWikiSopAudit' | 'teamworkMobileDailyBrief' | 'projectHandoverClientSummary' | 'projectHandoverRetroDraft' | 'projectBulkTriageSuggest' | 'projectSopAdvisor' | 'projectExpenseCostAudit' | 'projectTimeBillingAudit' | 'projectChangeOrderDraft' | 'projectCrmKickoffPlan' | 'projectMessengerThreadActions' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'hrContractorPayoutCheck' | 'hrPreboardingReadiness' | 'hrShiftScheduleCheck' | 'hrTimesheetFreezeCheck' | 'hrPayrollVarianceDigest' | 'hrPayrollGlReconcileExplain' | 'hrPayrollPitAnnualExplain' | 'hrPayrollBhxhReconcileExplain' | 'hrOffboardingExplain' | 'hrContractConversionAudit' | 'hrSelfPayslipVarianceExplain' | 'hrPayrollCloseAudit' | 'hrTeamManagerCoverageAdvise' | 'hrStaffExpenseBrief' | 'hrCommissionBrief' | 'hrBudgetBrief' | 'signAcceptanceDraft' | 'projectPortalCashCsatDraft' | 'projectPortalNotificationDraft' | 'projectWorkOrderBriefDraft' | 'projectWorkOrderSubmissionAudit' | 'projectCostControlAudit'>>) | null;
+  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'monthEndSummary' | 'taxCalendarBrief' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'classifyIntakeDocument' | 'suggestExportTemplate' | 'draftLyAction' | 'cashForecastSentence' | 'budgetAlertSentence' | 'recurringSalesBrief' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'marketplaceStockAnomaly' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'chatOrderDraft' | 'crmFollowupWords' | 'retainerRenewalWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'projectPortalFeedbackDigest' | 'projectPortalReplyDraft' | 'projectPortalDocReminderDraft' | 'projectEsignHandoffDraft' | 'projectClientDeliveryBrief' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'projectPortfolioExecutiveBrief' | 'projectOkrRiskBrief' | 'projectCashGapBrief' | 'projectRetainerAdvisor' | 'projectMarginAudit' | 'projectRetainerMonthEndBrief' | 'notesWikiSopAudit' | 'teamworkMobileDailyBrief' | 'projectHandoverClientSummary' | 'projectHandoverRetroDraft' | 'projectBulkTriageSuggest' | 'projectSopAdvisor' | 'projectExpenseCostAudit' | 'projectTimeBillingAudit' | 'projectChangeOrderDraft' | 'projectCrmKickoffPlan' | 'projectMessengerThreadActions' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'hrContractorPayoutCheck' | 'hrPreboardingReadiness' | 'hrShiftScheduleCheck' | 'hrTimesheetFreezeCheck' | 'hrPayrollVarianceDigest' | 'hrPayrollGlReconcileExplain' | 'hrPayrollPitAnnualExplain' | 'hrPayrollBhxhReconcileExplain' | 'hrOffboardingExplain' | 'hrContractConversionAudit' | 'hrSelfPayslipVarianceExplain' | 'hrPayrollCloseAudit' | 'hrTeamManagerCoverageAdvise' | 'hrStaffExpenseBrief' | 'hrCommissionBrief' | 'hrBudgetBrief' | 'hrGlobalPayrollBrief' | 'hrGuidedPayrollBrief' | 'hrJobPayChangeBrief' | 'hrLeaveCalendarBrief' | 'hrAttendanceWorkbenchBrief' | 'hrRecruitingPipelineBrief' | 'signAcceptanceDraft' | 'projectPortalCashCsatDraft' | 'projectPortalNotificationDraft' | 'projectWorkOrderBriefDraft' | 'projectWorkOrderSubmissionAudit' | 'projectCostControlAudit' | 'projectBoqAdvisor' | 'projectWarrantyAdvisor' | 'projectProofAdvisor' | 'projectSiteLogAdvisor' | 'projectSubcontractAdvisor' | 'projectMaterialReceiptAdvisor' | 'projectPunchHandoverAdvisor' | 'projectEquipmentAdvisor' | 'projectDrawingAdvisor' | 'projectImportAssist' | 'projectVoiceCapture'>>) | null;
   storage: BlobStore;
   // Outbound mail (member invites, issue #129); the default logs that nothing was sent.
   mail?: MailProvider;
@@ -305,6 +338,8 @@ export interface KernelAdapters {
   partyTaxLookup?: PartyTaxLookupOptions | null;
   // External AI coworker chat port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
+  // External AI agent connectors bridge port (#11756); defaults to NOOP_EXTERNAL_AGENT_CONNECTORS_PORT when AGENT_GATEWAY_URL is unset.
+  externalAgentConnectors?: ExternalAgentConnectorsPort | null;
   // Org provisioning port (#7278): creates an org's default Vy at the agent gateway and ends it when the entitlement is disabled; defaults to NOOP_AGENT_PROVISIONING_PORT (no call) when AGENT_GATEWAY_URL is unset.
   agentProvisioning?: AgentProvisioningPort | null;
   // Post-seal eSign hash anchor provider (ADR-0069, #9230): defaults to NoopHashAnchorProvider ('none') when SIGN_HASH_ANCHOR_PROVIDER is unset.
@@ -341,7 +376,66 @@ export interface Kernel {
 }
 
 // No-op defaults for the optional ports: nothing can be bound, no connector is installed, every module is on.
-export const selfHostBilling: Billing = { entitlements: async () => ['full'] };
+export const selfHostBilling: Billing = {
+  entitlements: async () => ['full'],
+  snapshot: async () => ({ kind: 'self_host' }),
+  invalidate: () => {},
+};
+
+// Wraps a Billing port for direct HTTP route callers (public sign links, v1 APIs, HR careers, bot exchange)
+// that do not run through Runtime.entitlementsOf(): on outage, falls back to snapshot()'s stale last-known-good
+// modules (and retains the last-known modules even past 24h to match Runtime's ADR-0053 behavior, never widening
+// a restricted org to ['full']), or ['full'] on cold start, while Runtime itself keeps the raw throwing port.
+export function failOpenHttpBilling(billing: Billing): Billing {
+  const lastKnown = new Map<string, readonly string[]>();
+  const remember = (key: string, modules: readonly string[]) => {
+    if (!lastKnown.has(key) && lastKnown.size >= ENTITLEMENT_CACHE_MAX) {
+      const oldest = lastKnown.keys().next().value;
+      if (oldest !== undefined) lastKnown.delete(oldest);
+    }
+    lastKnown.set(key, modules);
+  };
+  const keyOf = (orgId: string) => normalizeCanonicalOrgId(orgId) ?? orgId;
+
+  if (!billing.snapshot) {
+    return {
+      async entitlements(orgId: string): Promise<readonly string[]> {
+        const key = keyOf(orgId);
+        try {
+          const modules = await billing.entitlements(orgId);
+          remember(key, modules);
+          return modules;
+        } catch {
+          return lastKnown.get(key) ?? ['full'];
+        }
+      },
+      invalidate: (orgId: string) => {
+        // Keep lastKnown as outage fallback (never widen a restricted org to ['full'] on post-invalidate outage).
+        billing.invalidate?.(orgId);
+      },
+    };
+  }
+  const snapshotPort = billing.snapshot.bind(billing);
+  return {
+    async entitlements(orgId: string): Promise<readonly string[]> {
+      const key = keyOf(orgId);
+      const result = await snapshotPort(orgId);
+      if (result.kind === 'fresh' || result.kind === 'stale') {
+        remember(key, result.snapshot.modules);
+        return result.snapshot.modules;
+      }
+      if (result.kind === 'unavailable') {
+        return lastKnown.get(key) ?? ['full'];
+      }
+      return ['full'];
+    },
+    snapshot: snapshotPort,
+    invalidate: (orgId: string) => {
+      // Keep lastKnown as outage fallback (never widen a restricted org to ['full'] on post-invalidate outage).
+      billing.invalidate?.(orgId);
+    },
+  };
+}
 
 const REQUIRED = ['identity', 'ai', 'storage'] as const;
 
@@ -406,6 +500,7 @@ export function defaultPartyTaxLookupProvider(
 export function moduleDefinitions(
   config: Config,
   billing: Billing = selfHostBilling,
+  homeLayoutReader?: EntitlementsReader,
 ): ModuleDefinitions {
   // Mail a module queues (the scheduled report, #704) gets the deployment's Message-ID domain too.
   setMessageIdDomain(messageIdDomain(config));
@@ -423,7 +518,12 @@ export function moduleDefinitions(
   configureEmail({
     spfInclude: config.MAIL_SPF_INCLUDE,
     deploymentFrom: config.SMTP_FROM,
-    complaintsSupported: config.MAIL_PROVIDER === 'resend' || config.MAIL_PROVIDER === 'ses',
+    complaintsSupported:
+      config.MAIL_PROVIDER === 'resend' ||
+      config.MAIL_PROVIDER === 'ses' ||
+      (config.MAIL_PROVIDER === 'postmark' &&
+        (Boolean(config.POSTMARK_WEBHOOK_SECRET) ||
+          Boolean(config.POSTMARK_WEBHOOK_BASIC_USER && config.POSTMARK_WEBHOOK_BASIC_PASS))),
     brandName: config.BRAND_NAME,
     defaultMonthlySendCap: config.EMAIL_DEFAULT_MONTHLY_SEND_CAP,
     requireVerifiedApiDomain: !isLocalUrl(config.PUBLIC_URL) || config.MAIL_PROVIDER !== 'smtp',
@@ -440,6 +540,7 @@ export function moduleDefinitions(
   setSignCaBrokerAvailable(hasCredentialKey);
   setSignWebhookBrokerAvailable(hasCredentialKey);
   setEmailWebhookBrokerAvailable(hasCredentialKey);
+  setMessengerWebhookBrokerAvailable(hasCredentialKey);
   setProjectsGithubBrokerAvailable(hasCredentialKey);
   setProjectsGithubAppInfo({
     configured: Boolean(
@@ -454,7 +555,11 @@ export function moduleDefinitions(
   const all: Record<ModuleId, () => ModuleDefinitions> = {
     kernel: () => {
       // Share one 60s ADR-0053 entitlement reader cache between homeLayoutGetQuery and homeLayoutSaveCommand.
-      const homeLayoutEntitlementsReader = createEntitlementsReader((orgId) => billing.entitlements(orgId));
+      const homeLayoutEntitlementsReader =
+        homeLayoutReader ?? createEntitlementsReader((orgId) => billing.entitlements(orgId));
+      const billingSnapshot = billing.snapshot
+        ? (orgId: string) => billing.snapshot!(orgId)
+        : SELF_HOST_BILLING_SNAPSHOT;
       return {
         commands: buildKernelCommands({
           orgCreateLimits: { perDay: config.ORG_CREATE_LIMIT_PER_DAY, total: config.ORG_CREATE_LIMIT_TOTAL },
@@ -467,10 +572,13 @@ export function moduleDefinitions(
           appBusy: { meetings: meetingsBusy, ads: adsBusy },
           apps: {
             deployment: config.LUDY_MODULES,
-            entitlements: (orgId) => billing.entitlements(orgId),
+            entitlements: homeLayoutEntitlementsReader,
             entitlementsReader: homeLayoutEntitlementsReader,
           },
+          billingSnapshot,
+          billingCommercial: Boolean(config.BILLING_ENTITLEMENTS_URL),
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
+          publicOrigin: config.PUBLIC_URL,
         }),
         queries: kernelQueries({
           inboundDomain: config.INBOUND_DOMAIN ?? null,
@@ -478,10 +586,11 @@ export function moduleDefinitions(
           apps: {
             shipped: AVAILABLE_MODULES,
             deployment: config.LUDY_MODULES,
-            entitlements: (orgId) => billing.entitlements(orgId),
+            entitlements: homeLayoutEntitlementsReader,
             entitlementsReader: homeLayoutEntitlementsReader,
           },
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
+          billingSnapshot,
         }),
       };
     },
@@ -567,10 +676,11 @@ export function serverRuntime(
   config: Config,
   options: Omit<RuntimeOptions, 'absentModules' | 'manifests' | 'entitlements'> & {
     billing?: Billing;
+    homeLayoutEntitlementsReader?: EntitlementsReader;
     partyTaxLookup?: PartyTaxLookupOptions | null;
   },
 ): Runtime {
-  const { billing, partyTaxLookup, ...runtimeOptions } = options;
+  const { billing, homeLayoutEntitlementsReader, partyTaxLookup, ...runtimeOptions } = options;
   // Modules this build ships that LUDY_MODULES leaves out (ADR-0031).
   const absentModules = AVAILABLE_MODULES.filter((module) => !config.LUDY_MODULES.includes(module));
   const runtime = new Runtime(cells, {
@@ -588,7 +698,7 @@ export function serverRuntime(
     subjectVault: subjectVaultOf(config),
     // Every declared write must name a manifest table with that manifest's column classes (P04, #1710).
     manifests: moduleManifests(config).map((manifest) => manifest.tables),
-  }).register(moduleDefinitions(config, billing));
+  }).register(moduleDefinitions(config, billing, homeLayoutEntitlementsReader));
   // A command registry that does not fit together (a reviser naming no proposal command, two revisers for one
   // command) fails the boot (#216). Revisers of commands in modules this deployment leaves out are not checked.
   runtime.validate({ absentModules });
@@ -882,14 +992,52 @@ export function metaConversationSecrets(
 // The e-invoice providers this deployment offers, by adapter id (ADR-0044 point 7): the offline sandbox when EINVOICE_SANDBOX is on, and each real adapter EINVOICE_PROVIDERS names.
 // `misa` (#2503) is built but off: naming it is refused until the issues in MISA_GATES are done and written in the issue (misaBlockers), here and in loadConfig. An id this build
 // does not know is left out, so a typo offers nothing.
-// The real bank feed adapters this deployment offers (ADR-0039, #2045, S2 of #5492): Tingee when BANK_FEED_TINGEE is on and SePay when BANK_FEED_SEPAY is on, each at its test host for the UAT run. The sandbox is not here (bankFeedProviders).
-export function bankFeedHostedOf(config: Pick<Config, 'BANK_FEED_TINGEE' | 'BANK_FEED_TINGEE_UAT' | 'BANK_FEED_SEPAY' | 'BANK_FEED_SEPAY_SANDBOX'>): Readonly<Record<string, BankFeedProvider>> {
+// The real bank feed adapters this deployment offers (ADR-0039, #2045, S2 of #5492, Wave 26-2 #12947): Tingee, SePay, Wise, Stripe, Plaid, and GoCardless. The sandbox is not here (bankFeedProviders).
+export function bankFeedHostedOf(
+  config: Pick<
+    Config,
+    | 'BANK_FEED_TINGEE'
+    | 'BANK_FEED_TINGEE_UAT'
+    | 'BANK_FEED_SEPAY'
+    | 'BANK_FEED_SEPAY_SANDBOX'
+    | 'BANK_FEED_WISE'
+    | 'BANK_FEED_WISE_SANDBOX'
+    | 'BANK_FEED_STRIPE'
+    | 'BANK_FEED_PLAID'
+    | 'BANK_FEED_PLAID_SANDBOX'
+    | 'BANK_FEED_PLAID_CLIENT_ID'
+    | 'BANK_FEED_PLAID_SECRET'
+    | 'BANK_FEED_GOCARDLESS'
+    | 'BANK_FEED_GOCARDLESS_SECRET_ID'
+    | 'BANK_FEED_GOCARDLESS_SECRET_KEY'
+  >,
+): Readonly<Record<string, BankFeedProvider>> {
   return bankFeedHostedProviders({
     tingee: config.BANK_FEED_TINGEE === 'true',
     uat: config.BANK_FEED_TINGEE_UAT === 'true',
     sepay: config.BANK_FEED_SEPAY === 'true',
     sepaySandbox: config.BANK_FEED_SEPAY_SANDBOX === 'true',
+    wise: config.BANK_FEED_WISE === 'true',
+    wiseSandbox: config.BANK_FEED_WISE_SANDBOX === 'true',
+    stripe: config.BANK_FEED_STRIPE === 'true',
+    plaid: config.BANK_FEED_PLAID === 'true',
+    plaidSandbox: config.BANK_FEED_PLAID_SANDBOX === 'true',
+    plaidClientId: config.BANK_FEED_PLAID_CLIENT_ID,
+    plaidSecret: config.BANK_FEED_PLAID_SECRET,
+    gocardless: config.BANK_FEED_GOCARDLESS === 'true',
+    gocardlessSecretId: config.BANK_FEED_GOCARDLESS_SECRET_ID,
+    gocardlessSecretKey: config.BANK_FEED_GOCARDLESS_SECRET_KEY,
   });
+}
+
+export function paymentCollectionHostedOf(
+  config: Pick<Config, 'BANK_FEED_TINGEE' | 'BANK_FEED_TINGEE_UAT'>,
+): Readonly<Record<string, PaymentCollectionProvider>> {
+  if (config.BANK_FEED_TINGEE !== 'true') return {};
+  const host = config.BANK_FEED_TINGEE_UAT === 'true' ? TINGEE_COLLECTION_UAT_HOST : TINGEE_COLLECTION_PRODUCTION_HOST;
+  return {
+    tingee: tingeePaymentCollection({ fetch: allowlistedFetch([host]), host }),
+  };
 }
 
 export function einvoiceProvidersOf(config: Pick<Config, 'EINVOICE_SANDBOX' | 'EINVOICE_PROVIDERS'>, transport = misaTransport()): Readonly<Record<string, EInvoiceProvider>> {
@@ -1450,6 +1598,11 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     externalAgentChat:
       adapters.externalAgentChat ??
       (config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT),
+    externalAgentConnectors:
+      adapters.externalAgentConnectors ??
+      (config.externalAgentGateway
+        ? createExternalAgentConnectorsHttpClient(config.externalAgentGateway)
+        : NOOP_EXTERNAL_AGENT_CONNECTORS_PORT),
     agentProvisioning:
       adapters.agentProvisioning ?? (config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT),
     signHashAnchor: adapters.signHashAnchor ?? resolveHashAnchorProviderFromConfig(config),
@@ -1465,10 +1618,12 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
   ) {
     const pool = createPool({ connectionString, applicationName, max, resetOnRelease: config.DB_RESET_ON_RELEASE === 'true', discardTemp: config.LUDY_SHARED_DATABASE === 'true' });
     const db = createDb(pool);
+    const homeLayoutEntitlementsReader = createEntitlementsReader((orgId) => resolved.billing.entitlements(orgId));
     // One database is the control plane and the only cell (Decision 14, plan §3.6).
     const runtime = serverRuntime(singleCell(db), config, {
       // The org's entitlements, for kernel.org.apps (ADR-0053).
       billing: resolved.billing,
+      homeLayoutEntitlementsReader,
       ...(partyTaxLookup ? { partyTaxLookup } : {}),
       // Approval audit rows name the build their policy ran under (plan §4.7, #1402).
       build: config.LUDY_BUILD ?? 'dev',
@@ -1491,7 +1646,12 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         windowSeconds: config.REFUSAL_AUDIT_WINDOW_SECONDS,
       },
     });
-    return { pool, db, runtime };
+    const invalidateBillingOrg = (orgId: string): void => {
+      resolved.billing.invalidate?.(orgId);
+      runtime.invalidateEntitlements(orgId);
+      homeLayoutEntitlementsReader.invalidate(orgId);
+    };
+    return { pool, db, runtime, invalidateBillingOrg };
   }
 
   async function start(role: ServerRole): Promise<() => Promise<void>> {
@@ -1535,7 +1695,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
 
     try {
       if (api) {
-        const { pool, db, runtime } = buildRuntime(
+        const { pool, db, runtime, invalidateBillingOrg } = buildRuntime(
           config.DATABASE_URL,
           'crove-api',
           config.DATABASE_POOL_MAX,
@@ -1587,6 +1747,26 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         const whatsappCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.whatsapp);
         // The MCP endpoint's authorization server (ADR-0051 decision 2, #2975), only when the deployment turned it on (OAUTH_SERVER=on, keys and cookie secrets checked at load).
         const oauth = config.OAUTH_SERVER === 'on' ? await createOauthServer(config, (fn) => runtime.orgless(fn)) : null;
+        const httpBilling = failOpenHttpBilling(resolved.billing);
+        const invalidateApiBillingOrg = (orgId: string): void => {
+          httpBilling.invalidate?.(orgId);
+          invalidateBillingOrg(orgId);
+        };
+        if (config.BILLING_ENTITLEMENTS_URL) {
+          const listenUrl = config.DATABASE_LISTEN_URL ?? config.DATABASE_URL;
+          const billingListener = await startBillingInvalidateListener({
+            createClient: () =>
+              new pg.Client({
+                connectionString: listenUrl,
+                application_name: 'ludy-billing-invalidate-listen',
+                keepAlive: true,
+                keepAliveInitialDelayMillis: 10_000,
+                connectionTimeoutMillis: 10_000,
+              }),
+            onInvalidate: invalidateApiBillingOrg,
+          });
+          stops.push(() => billingListener.close());
+        }
         const app = createHttpApp({
           config,
           ...(oauth ? { oauth } : {}),
@@ -1595,12 +1775,40 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           authenticate,
           pool,
           db,
-          billing: resolved.billing,
+          billing: httpBilling,
+          billingSnapshot: resolved.billing.snapshot
+            ? (orgId) => resolved.billing.snapshot!(orgId)
+            : async () => ({ kind: 'self_host' as const }),
+          ...(config.BILLING_ENTITLEMENTS_URL &&
+          config.BILLING_ENTITLEMENTS_KEY_ID &&
+          config.BILLING_ENTITLEMENTS_SECRET
+            ? {
+                billingInvalidate: {
+                  keys: {
+                    keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+                    secret: config.BILLING_ENTITLEMENTS_SECRET,
+                    ...(config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID && config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET
+                      ? {
+                          previousKeyId: config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID,
+                          previousSecret: config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET,
+                        }
+                      : {}),
+                  },
+                  onInvalidate: invalidateApiBillingOrg,
+                },
+              }
+            : {}),
           // The meetings media route seals and opens with the same broker as the worker's reseal pass. The 'none' broker
           // is left out so the route keeps its own fallback (createCredentialBroker(config)).
           ...(resolved.broker.id !== 'none' ? { broker: resolved.broker } : {}),
           aiEnabled: resolved.ai !== null,
-          aiMeter: (actor) => memberMeter(runtime, actor, { price: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK } }),
+          aiMeter: (actor) =>
+            memberMeter(runtime, actor, {
+              price: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK },
+              billingSnapshot: resolved.billing.snapshot
+                ? (orgId) => resolved.billing.snapshot!(orgId)
+                : SELF_HOST_BILLING_SNAPSHOT,
+            }),
           ...(resolved.writer ? { socialWriter: { ...socialDrafter(resolved.writer, config.AI_VISION === 'true' ? store : null), ...(resolved.today ? { brief: resolved.today.brief.bind(resolved.today) } : {}), ...(resolved.weekly ? { weekly: resolved.weekly.weekly.bind(resolved.weekly) } : {}) } } : {}),
           ...(resolved.scheduler ? { bookingReader: resolved.scheduler } : {}),
           ...(resolved.inboxReader ? { conversationReader: resolved.inboxReader } : {}),
@@ -1721,6 +1929,20 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           // The adapters whose notices are signed with each customer's own secret (Tingee, #4203): the hook route exists only for these.
           // Only with a credential broker, as the worker's drain and nightly sweep of the stored notices need one (#4203): without it the route is not registered and no raw notice can be stored.
           bankFeedHooks: resolved.broker.id !== 'none' ? Object.fromEntries(Object.entries(bankFeedHostedOf(config)).filter(([, p]) => p.verifyHook && p.hookTimestampFresh)) : {},
+          disbursementHooks: {
+            ...(process.env.TINGEE_DISBURSEMENT_SANDBOX_ENABLED === 'true'
+              ? { disbursement_sandbox: createSandboxDisbursementProvider() }
+              : {}),
+            ...(resolved.broker.id !== 'none' && process.env.TINGEE_DISBURSEMENT_ENABLED === 'true'
+              ? {
+                  disbursement_tingee: createTingeeDisbursementProvider({
+                    allowlistedFetch: hostBoundFetch(TINGEE_DISBURSEMENT_HOSTS),
+                    ...(process.env.TINGEE_DISBURSEMENT_UAT === 'true' ? { host: TINGEE_DISBURSEMENT_UAT_HOST } : {}),
+                  }),
+                }
+              : {}),
+          } satisfies Readonly<Record<string, PaymentDisbursementProvider>>,
+          paymentCollectionLiveHooks: resolved.broker.id !== 'none' ? paymentCollectionHostedOf(config) : {},
           // The marketplaces whose signed push the API stores for the worker (#4346, S2 of #4315): only the adapters this deployment runs (MARKETPLACE_PROVIDERS), and only with a credential broker, as the worker's relay needs one
           // to open the connection's secret: without it the route is not registered and no raw push can be stored.
           ...(resolved.broker.id !== 'none' ? { marketplacePush: { adapters: Object.keys(marketplaceProvidersOf(config)).filter(isMarketplacePushAdapter), apps: marketplacePartnerAppsOf(config) } } : {}),
@@ -1735,6 +1957,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           })(),
           ...(stream ? { stream } : {}),
           ...(resolved.externalAgentChat ? { externalAgentChat: resolved.externalAgentChat } : {}),
+          ...(resolved.agentProvisioning ? { agentProvisioning: resolved.agentProvisioning } : {}),
+          ...(resolved.externalAgentConnectors ? { externalAgentConnectors: resolved.externalAgentConnectors } : {}),
           // An API process of its own waits in /readyz for its workers' build (#1952); the single "all" process is its
           // own worker, so it has none to wait for.
           workerBuildCheck: role === 'api',
@@ -1745,6 +1969,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         console.log(`[api] listening on ${config.HOST}:${config.PORT}`);
         stops.push(async () => {
           await resolved.externalAgentChat?.close?.();
+          await resolved.agentProvisioning?.close?.();
+          await resolved.externalAgentConnectors?.close?.();
           await new Promise<void>((resolve) => server.close(() => resolve()));
         });
         // Stopped before the server (stops run in reverse): open streams would keep server.close() waiting.
@@ -1764,7 +1990,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         // The instance the heartbeat names is in every system audit row this worker writes (#1951), cut to what fits in
         // the connections' application_name, so both name it alike.
         const instance = hostname().slice(0, 50);
-        const { pool, db, runtime } = buildRuntime(workerUrl, workerApplicationName(instance), config.WORKER_DATABASE_POOL_MAX, 'worker', resolved.partyTaxLookup);
+        const { pool, db, runtime, invalidateBillingOrg: invalidateWorkerBillingOrg } = buildRuntime(workerUrl, workerApplicationName(instance), config.WORKER_DATABASE_POOL_MAX, 'worker', resolved.partyTaxLookup);
         stops.push(() => pool.end());
         await assertRlsEnforced(pool);
         await assertSystemContextAccess(pool, 'granted');
@@ -1786,6 +2012,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             dyBundleWriter: resolved.dyBundleWriter,
             emailReplyOptOutWriter: resolved.emailReplyOptOutWriter,
             bookingBriefReader: resolved.inboxReader?.meetingBrief ? { meetingBrief: resolved.inboxReader.meetingBrief.bind(resolved.inboxReader) } : null,
+            retainerRenewalWriter: resolved.inboxReader?.retainerRenewalWords ? { retainerRenewalWords: resolved.inboxReader.retainerRenewalWords.bind(resolved.inboxReader) } : null,
             meetingsBriefWriter: resolved.summaryModel ? createMeetingsBriefWriter(resolved.summaryModel) : null,
             extract: createExtractClient({ url: extractUrl, concurrency: extractConcurrency(config) }),
             inboundDomain: config.INBOUND_DOMAIN ?? null,
@@ -1801,7 +2028,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             ...(config.MEDIA_MAX_INPUT_BYTES ? { meetingsImportMediaInputBytes: config.MEDIA_MAX_INPUT_BYTES } : {}),
             channels: (() => {
               const oauthHubClient = buildOAuthHubHttpClient(config);
-              return { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWriters: marketplaceStockWritersOf(config), marketplacePartnerApps: marketplacePartnerAppsOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', googleBusinessHistory: config.CHANNEL_GOOGLE_BUSINESS_HISTORY === 'true', tiktokShopHistory: config.CHANNEL_TIKTOK_SHOP_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), ...(oauthHubClient ? { oauthHubRevoker: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), shippingCarriers: { ghn: createGhnShippingAdapter() }, github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) };
+              return { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWriters: marketplaceStockWritersOf(config), marketplacePartnerApps: marketplacePartnerAppsOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', googleBusinessHistory: config.CHANNEL_GOOGLE_BUSINESS_HISTORY === 'true', tiktokShopHistory: config.CHANNEL_TIKTOK_SHOP_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), ...(oauthHubClient ? { oauthHubRevoker: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), shippingCarriers: { ghn: createGhnShippingAdapter(), ghtk: createGhtkShippingAdapter(), viettel_post: createViettelPostShippingAdapter() }, github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), paymentCollectionHosted: paymentCollectionHostedOf(config), ...(process.env.TINGEE_DISBURSEMENT_SANDBOX_ENABLED === 'true' ? { paymentDisbursementSandbox: createSandboxDisbursementProvider() } : {}), ...(process.env.TINGEE_DISBURSEMENT_ENABLED === 'true' ? { paymentDisbursement: createTingeeDisbursementProvider({ allowlistedFetch: hostBoundFetch(TINGEE_DISBURSEMENT_HOSTS), ...(process.env.TINGEE_DISBURSEMENT_UAT === 'true' ? { host: TINGEE_DISBURSEMENT_UAT_HOST } : {}) }) } : {}), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) };
             })(),
             publicUrl: config.PUBLIC_URL,
             appUrl: appUrl(config),
@@ -1811,7 +2038,29 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             archive: { store: archiveStore, lagSeconds: config.ARCHIVE_LAG_SECONDS, restoreAlertDays: config.ARCHIVE_RESTORE_ALERT_DAYS },
             usageLimits: usageLimits(config),
             securityAlerts: alerts,
-            aiPrice: { inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK, outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK, audioPerMinute: config.AI_PRICE_AUDIO_PER_MIN, defaultMonthlyBudget: config.AI_DEFAULT_MONTHLY_BUDGET ?? null },
+            aiPrice: {
+              inputPerMTok: config.AI_PRICE_INPUT_PER_MTOK,
+              outputPerMTok: config.AI_PRICE_OUTPUT_PER_MTOK,
+              audioPerMinute: config.AI_PRICE_AUDIO_PER_MIN,
+              defaultMonthlyBudget: config.AI_DEFAULT_MONTHLY_BUDGET ?? null,
+              billingSnapshot: resolved.billing.snapshot
+                ? (orgId) => resolved.billing.snapshot!(orgId)
+                : SELF_HOST_BILLING_SNAPSHOT,
+              billingCoworkerSnapshot: resolved.billing.snapshot
+                ? (orgId) => resolved.billing.snapshot!(orgId)
+                : async () => ({ kind: 'self_host' as const }),
+              ...(config.BILLING_ENTITLEMENTS_URL ? { billingInvalidate: invalidateWorkerBillingOrg } : {}),
+              billingCommercial: Boolean(config.BILLING_ENTITLEMENTS_URL),
+              ...(config.BILLING_USAGE_REPORT_URL && config.BILLING_ENTITLEMENTS_KEY_ID && config.BILLING_ENTITLEMENTS_SECRET
+                ? {
+                    billingUsageReport: {
+                      url: config.BILLING_USAGE_REPORT_URL,
+                      keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+                      secret: config.BILLING_ENTITLEMENTS_SECRET,
+                    },
+                  }
+                : {}),
+            },
             ...(transcribeEnabled(config) ? { meetingsTranscribe: { provider: { baseURL: config.TRANSCRIBE_BASE_URL as string, apiKey: resolveTranscribeApiKey(config), model: config.TRANSCRIBE_MODEL as string, mode: config.TRANSCRIBE_API_MODE }, measurer: mediaMeasurerFor(config.MEDIA_URL, config.MEDIA_CALL_TIMEOUT_MS) } } : {}),
             outboxLagPauseSeconds: config.OUTBOX_LAG_PAUSE_SECONDS,
             ...(vapid ? { push: { sender: createPushSender(vapid), brand: config.BRAND_NAME } } : {}),
@@ -1983,7 +2232,20 @@ export function socialDrafter(writer: NonNullable<KernelAdapters['writer']>, sto
     ...(writer.ideas ? { ideas: writer.ideas.bind(writer) } : {}),
     ...(writer.summary ? { summary: writer.summary.bind(writer) } : {}),
     ...(writer.triageListening ? { triageListening: writer.triageListening.bind(writer) } : {}),
+    ...(writer.draftLandingPage ? { draftLandingPage: writer.draftLandingPage.bind(writer) } : {}),
+    ...(writer.draftLandingCatalogCopy ? { draftLandingCatalogCopy: writer.draftLandingCatalogCopy.bind(writer) } : {}),
+    ...(writer.draftLandingFlashCopy ? { draftLandingFlashCopy: writer.draftLandingFlashCopy.bind(writer) } : {}),
+    ...(writer.draftCampaignQrCopy ? { draftCampaignQrCopy: writer.draftCampaignQrCopy.bind(writer) } : {}),
+    ...(writer.draftMarketingCampaignKit ? { draftMarketingCampaignKit: writer.draftMarketingCampaignKit.bind(writer) } : {}),
+    ...(writer.summarizeMarketingCampaignRoi ? { summarizeMarketingCampaignRoi: writer.summarizeMarketingCampaignRoi.bind(writer) } : {}),
+    ...(writer.draftPromoCopy ? { draftPromoCopy: writer.draftPromoCopy.bind(writer) } : {}),
+    ...(writer.draftTestimonialQuote ? { draftTestimonialQuote: writer.draftTestimonialQuote.bind(writer) } : {}),
+    ...(writer.suggestLandingTestimonials ? { suggestLandingTestimonials: writer.suggestLandingTestimonials.bind(writer) } : {}),
+    ...(writer.draftWorkshopPromo ? { draftWorkshopPromo: writer.draftWorkshopPromo.bind(writer) } : {}),
     ...(writer.suggestLabels ? { suggestLabels: writer.suggestLabels.bind(writer) } : {}),
+    ...(writer.analyzeInboxBottlenecks ? { analyzeInboxBottlenecks: writer.analyzeInboxBottlenecks.bind(writer) } : {}),
+    ...(writer.mineFaqSuggestions ? { mineFaqSuggestions: writer.mineFaqSuggestions.bind(writer) } : {}),
+    ...(writer.mineCommentRuleSuggestions ? { mineCommentRuleSuggestions: writer.mineCommentRuleSuggestions.bind(writer) } : {}),
     ...(store && describe
       ? { describeStored: async (file, mime, language, maxChars) => describe({ image: await readVerified(store, file, file.sizeBytes), mime, language, maxChars: maxChars ?? null }) }
       : {}),
@@ -2031,7 +2293,28 @@ export function defaultAdapters(config: Config): KernelAdapters {
     mail: createMailer(config),
     // crove-local: the vault keyed by CREDENTIAL_KEY or CREDENTIAL_KEY_FILE; none without a key (ADR-0025).
     broker: createCredentialBroker(config),
+    billing:
+      config.BILLING_ENTITLEMENTS_URL &&
+      config.BILLING_ENTITLEMENTS_KEY_ID &&
+      config.BILLING_ENTITLEMENTS_SECRET &&
+      config.BILLING_AI_CURRENCY
+        ? createHttpBillingAdapter({
+            baseUrl: config.BILLING_ENTITLEMENTS_URL,
+            keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+            secret: config.BILLING_ENTITLEMENTS_SECRET,
+            ...(config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID && config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET
+              ? {
+                  previousKeyId: config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID,
+                  previousSecret: config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET,
+                }
+              : {}),
+            aiCurrency: config.BILLING_AI_CURRENCY,
+          })
+        : selfHostBilling,
     externalAgentChat: config.externalAgentGateway ? createExternalAgentHttpClient(config.externalAgentGateway) : NOOP_EXTERNAL_AGENT_CHAT_PORT,
+    externalAgentConnectors: config.externalAgentGateway
+      ? createExternalAgentConnectorsHttpClient(config.externalAgentGateway)
+      : NOOP_EXTERNAL_AGENT_CONNECTORS_PORT,
     agentProvisioning: config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT,
     signHashAnchor: resolveHashAnchorProviderFromConfig(config),
   };

@@ -30,12 +30,18 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { HrAddendumEsignStatusBadge, HrAddendumEsignSyncBar } from './hr-addendum-esign-panel.tsx';
+import {
+  HrAddendumEsignStatusBadge,
+  HrAddendumEsignSyncBar,
+  isSettledNonPayLinkedAddendum,
+  vietnamTodayIso,
+} from './hr-addendum-esign-panel.tsx';
 import { HrContractSignHandoff } from './hr-contract-sign-handoff.tsx';
 import { signEnvelopePollMs } from './quote-sign-handoff.tsx';
 import { ErrorText, TableSkeleton } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useHrCurrency } from '../lib/hr-currency.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_TARGET = 'max-md:min-h-11';
@@ -57,6 +63,9 @@ const TIMELINE_BADGE = {
   employment_started: 'secondary',
   probation_reviewed: 'proposal',
   addendum_issued: 'success',
+  job_pay_change: 'proposal',
+  recognition_discipline: 'secondary',
+  offboarding: 'warning',
 } as const;
 
 export function countUnreturnedAssets(items: readonly Pick<HrAssetView, 'status'>[] | undefined): number {
@@ -93,6 +102,7 @@ export function HrAddendumPanel({
 }) {
   const t = useTranslations('hrEmployees.addendum');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const { locale } = useLocaleSetting();
 
   const latestEmployment = employee.employments[employee.employments.length - 1] ?? null;
@@ -256,8 +266,14 @@ export function HrAddendumPanel({
       signEnvelopeByAddendum.set(env.sourceId, env);
     }
   }
+  const todayVn = vietnamTodayIso();
   const pendingEsignSyncCount = addendums.filter((item) => {
-    if (item.status !== 'issued' || item.signEnvelopeId === null || item.syncedEmploymentId !== null) {
+    if (
+      item.status !== 'issued' ||
+      item.signEnvelopeId === null ||
+      item.syncedEmploymentId !== null ||
+      isSettledNonPayLinkedAddendum(item, todayVn)
+    ) {
       return false;
     }
     const liveEnv = signEnvelopeByAddendum.get(item.id);
@@ -611,7 +627,12 @@ export function HrAddendumPanel({
                           }
                         />
                       )}
-                      {item.status !== 'voided' && item.syncedEmploymentId === null && (
+                      {item.status !== 'voided' &&
+                        item.syncedEmploymentId === null &&
+                        !(
+                          item.esignStatus === 'completed' &&
+                          (item.linkedChangeStatus === 'scheduled' || item.linkedChangeStatus === 'applied')
+                        ) && (
                         <Button
                           type="button"
                           size="sm"
@@ -633,8 +654,8 @@ export function HrAddendumPanel({
                     {(item.previousPayRate !== null || item.newPayRate !== null) && (
                       <span>
                         {t('payDeltaSummary', {
-                          prev: item.previousPayRate ? f.money(item.previousPayRate, 'VND') : '-',
-                          next: item.newPayRate ? f.money(item.newPayRate, 'VND') : '-',
+                          prev: item.previousPayRate ? f.money(item.previousPayRate, orgCurrency) : '-',
+                          next: item.newPayRate ? f.money(item.newPayRate, orgCurrency) : '-',
                         })}
                       </span>
                     )}
@@ -688,6 +709,7 @@ export function HrAddendumPanel({
 export function HrCareerTimelinePanel({ employeeId }: { employeeId: string }) {
   const t = useTranslations('hrEmployees.timeline');
   const f = useFormat();
+  const orgCurrency = useHrCurrency();
   const q = useQuery({
     ...orpc.hr.timeline.get.queryOptions({ input: { employeeId } }),
     ...ONCE,
@@ -724,7 +746,7 @@ export function HrCareerTimelinePanel({ employeeId }: { employeeId: string }) {
               {ev.subtitle && (
                 <p className="text-xs text-subtle-foreground">
                   {ev.kind === 'employment_started' && typeof ev.metadata.baseWage === 'string'
-                    ? f.money(ev.metadata.baseWage, 'VND')
+                    ? f.money(ev.metadata.baseWage, orgCurrency)
                     : ev.subtitle}
                 </p>
               )}

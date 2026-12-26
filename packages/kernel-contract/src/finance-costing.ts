@@ -3,6 +3,7 @@
 // Read-only query finance.costing.profitability computing per-SKU, per-Customer, and per-Channel
 // revenue, COGS, gross profit, gross margin %, MoM margin delta, and loss/thin status flags.
 import { z } from 'zod';
+import { zAccountingRegime } from './accounting-standards.ts';
 import { zCloseMonth } from './finance-month-close.ts';
 import { zId, zMoney } from './schemas.ts';
 
@@ -47,7 +48,7 @@ export const zCostingProfitabilityReport = z.object({
   month: zCloseMonth,
   priorMonth: zCloseMonth,
   legalEntityId: zId,
-  regime: z.enum(['tt133', 'tt99']),
+  regime: zAccountingRegime,
   stockClosePending: z.boolean(),
   totals: zCostingProfitabilityTotals,
   bySku: z.array(zCostingProfitabilityRow),

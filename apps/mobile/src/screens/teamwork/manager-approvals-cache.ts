@@ -18,6 +18,9 @@ export const MAX_CACHED_APPROVAL_PROJECTS = 8;
 export const MAX_CACHED_APPROVAL_TIMESHEETS = 120;
 export const MAX_CACHED_APPROVAL_EXPENSES = 80;
 export const MAX_CACHED_APPROVAL_AUTOMATIONS = 60;
+export const MAX_CACHED_APPROVAL_CHANGE_ORDERS = 60;
+export const MAX_CACHED_APPROVAL_WORK_ORDERS = 60;
+export const MAX_CACHED_APPROVAL_CASH_ADVANCES = 60;
 
 const MAX_TITLE_LEN = 240;
 const MAX_NOTE_LEN = 500;
@@ -118,6 +121,99 @@ export interface CachedAutomationProposal {
   updatedAt: string | null;
 }
 
+export type CachedChangeOrderPendingStatus = 'draft' | 'sent' | 'approved';
+export type CachedChangeOrderApprovedVia = 'portal' | 'esign' | 'internal';
+
+export interface CachedManagerApprovalChangeOrder {
+  id: string;
+  projectId: string;
+  projectName: string;
+  code: string;
+  seqNo: number;
+  title: string;
+  description: string | null;
+  amountDelta: string | null;
+  currency: string;
+  hoursDeltaMinutes: number;
+  scheduleDeltaDays: number;
+  status: CachedChangeOrderPendingStatus;
+  approvedVia: CachedChangeOrderApprovedVia | null;
+  esignEnvelopeId: string | null;
+  decisionNote: string | null;
+  decidedByName: string | null;
+  decidedAt: string | null;
+  tainted: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CachedWorkOrderVendorKind = 'person' | 'company';
+export type CachedWorkOrderVatRate = 'KCT' | '0%' | '5%' | '8%' | '10%';
+
+export interface CachedManagerApprovalWorkOrder {
+  id: string;
+  projectId: string;
+  projectName: string;
+  vendorName: string;
+  vendorKind: CachedWorkOrderVendorKind;
+  vendorPartyId: string | null;
+  title: string;
+  agreedAmount: string;
+  latestClaimedAmount: string | null;
+  currency: string;
+  vatRate: CachedWorkOrderVatRate;
+  dueOn: string | null;
+  status: 'submitted';
+  latestRoundNo: number;
+  pitReminderRequired: boolean;
+  financeEnabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CachedCashAdvanceFinanceStage =
+  | 'unbridged'
+  | 'advance_pending'
+  | 'advance_rejected'
+  | 'settlement_ready'
+  | 'settlement_pending'
+  | 'settlement_rejected';
+
+export type CachedCashAdvanceStatus = 'open' | 'partially_settled' | 'settled';
+
+export interface CachedManagerApprovalCashAdvance {
+  id: string;
+  projectId: string;
+  projectName: string;
+  recipientPartyId: string | null;
+  recipientName: string;
+  purpose: string;
+  advanceDate: string;
+  dueDate: string | null;
+  amount: string;
+  settledExpenseAmount: string;
+  returnedCashAmount: string;
+  overspendReimbursedAmount: string;
+  openRemainingAmount: string;
+  currency: string;
+  status: CachedCashAdvanceStatus;
+  isOverdue: boolean;
+  financeStage: CachedCashAdvanceFinanceStage;
+  financeEnabled: boolean;
+  financeAdvanceId: string | null;
+  financeAdvanceStatus: string | null;
+  financeAdvanceCurrency: string | null;
+  financeAdvanceProposalId: string | null;
+  financeAdvanceProposalStatus: string | null;
+  financeAdvanceDecisionNote: string | null;
+  unbridgedReceiptCount: number;
+  unbridgedCashReturnCount: number;
+  pendingSettlementProposalId: string | null;
+  pendingInboxProposal: CachedExpensePendingInboxProposal | null;
+  note: string | null;
+  updatedAt: string;
+}
+
 export interface CachedManagerApprovalsSnapshot {
   v: 1;
   serverUrl: string;
@@ -127,16 +223,47 @@ export interface CachedManagerApprovalsSnapshot {
   isManagerScoped: true;
   savedAt: number;
   financeEnabled: boolean;
+  orgBaseCurrency: string | null;
   projects: CachedManagerApprovalProject[];
   truncated: boolean;
   timesheetsTruncated: boolean;
   expensesTruncated: boolean;
+  changeOrdersTruncated: boolean;
+  workOrdersTruncated: boolean;
+  cashAdvancesTruncated: boolean;
   totalManageableProjects: number;
   partialFailureCount: number;
   timesheets: CachedSubmittedTimeEntry[];
   expenses: CachedManagerApprovalExpense[];
   automations: CachedAutomationProposal[];
+  changeOrders: CachedManagerApprovalChangeOrder[];
+  workOrders: CachedManagerApprovalWorkOrder[];
+  cashAdvances: CachedManagerApprovalCashAdvance[];
 }
+
+export type SaveManagerApprovalsSnapshotInput = Omit<
+  CachedManagerApprovalsSnapshot,
+  | 'v'
+  | 'orgBaseCurrency'
+  | 'changeOrdersTruncated'
+  | 'workOrdersTruncated'
+  | 'cashAdvancesTruncated'
+  | 'changeOrders'
+  | 'workOrders'
+  | 'cashAdvances'
+> &
+  Partial<
+    Pick<
+      CachedManagerApprovalsSnapshot,
+      | 'orgBaseCurrency'
+      | 'changeOrdersTruncated'
+      | 'workOrdersTruncated'
+      | 'cashAdvancesTruncated'
+      | 'changeOrders'
+      | 'workOrders'
+      | 'cashAdvances'
+    >
+  >;
 
 export interface ManagerApprovalsCacheScope {
   serverUrl: string;
@@ -153,7 +280,7 @@ export interface TeamworkManagerApprovalsCache {
     userId: string | null,
   ): Promise<CachedManagerApprovalsSnapshot | null>;
   save(
-    snapshot: Omit<CachedManagerApprovalsSnapshot, 'v'>,
+    snapshot: SaveManagerApprovalsSnapshotInput,
     options?: { expectedEpoch?: number },
   ): Promise<boolean>;
   clearScope(scope: ManagerApprovalsCacheScope): Promise<void>;
@@ -423,6 +550,215 @@ function sanitizeAutomation(raw: unknown): CachedAutomationProposal | null {
   };
 }
 
+function isValidChangeOrderStatus(value: unknown): value is CachedChangeOrderPendingStatus {
+  return value === 'draft' || value === 'sent' || value === 'approved';
+}
+
+function isValidChangeOrderApprovedVia(value: unknown): value is CachedChangeOrderApprovedVia {
+  return value === 'portal' || value === 'esign' || value === 'internal';
+}
+
+function sanitizeChangeOrder(raw: unknown): CachedManagerApprovalChangeOrder | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  if (
+    !isNonEmptyString(item.id) ||
+    !isNonEmptyString(item.projectId) ||
+    !isNonEmptyString(item.projectName) ||
+    !isNonEmptyString(item.code) ||
+    !isNonEmptyString(item.title) ||
+    !isValidChangeOrderStatus(item.status) ||
+    !isNonEmptyString(item.createdAt) ||
+    !isNonEmptyString(item.updatedAt)
+  ) {
+    return null;
+  }
+  const seqNo =
+    typeof item.seqNo === 'number' && Number.isInteger(item.seqNo) && item.seqNo >= 1
+      ? item.seqNo
+      : 1;
+  const hoursDeltaMinutes =
+    typeof item.hoursDeltaMinutes === 'number' && Number.isFinite(item.hoursDeltaMinutes)
+      ? Math.trunc(item.hoursDeltaMinutes)
+      : 0;
+  const scheduleDeltaDays =
+    typeof item.scheduleDeltaDays === 'number' && Number.isFinite(item.scheduleDeltaDays)
+      ? Math.trunc(item.scheduleDeltaDays)
+      : 0;
+  return {
+    id: item.id.trim(),
+    projectId: item.projectId.trim(),
+    projectName: truncateText(item.projectName, MAX_TITLE_LEN),
+    code: truncateText(item.code, 32),
+    seqNo,
+    title: truncateText(item.title, MAX_TITLE_LEN),
+    description: sanitizeNullableText(item.description, MAX_NOTE_LEN),
+    amountDelta: isDecimalString(item.amountDelta) ? item.amountDelta.trim() : null,
+    currency: isNonEmptyString(item.currency) ? item.currency.trim().toUpperCase() : 'VND',
+    hoursDeltaMinutes,
+    scheduleDeltaDays,
+    status: item.status,
+    approvedVia: isValidChangeOrderApprovedVia(item.approvedVia) ? item.approvedVia : null,
+    esignEnvelopeId: isNonEmptyString(item.esignEnvelopeId) ? item.esignEnvelopeId.trim() : null,
+    decisionNote: sanitizeNullableText(item.decisionNote, MAX_NOTE_LEN),
+    decidedByName: sanitizeNullableText(item.decidedByName, MAX_TITLE_LEN),
+    decidedAt: isNonEmptyString(item.decidedAt) ? item.decidedAt.trim() : null,
+    tainted: item.tainted === true,
+    createdAt: item.createdAt.trim(),
+    updatedAt: item.updatedAt.trim(),
+  };
+}
+
+function isValidWorkOrderVendorKind(value: unknown): value is CachedWorkOrderVendorKind {
+  return value === 'person' || value === 'company';
+}
+
+function isValidWorkOrderVatRate(value: unknown): value is CachedWorkOrderVatRate {
+  return (
+    value === 'KCT' || value === '0%' || value === '5%' || value === '8%' || value === '10%'
+  );
+}
+
+function sanitizeWorkOrder(raw: unknown): CachedManagerApprovalWorkOrder | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  if (
+    !isNonEmptyString(item.id) ||
+    !isNonEmptyString(item.projectId) ||
+    !isNonEmptyString(item.projectName) ||
+    !isNonEmptyString(item.vendorName) ||
+    !isNonEmptyString(item.title) ||
+    !isDecimalString(item.agreedAmount) ||
+    item.status !== 'submitted' ||
+    !isNonEmptyString(item.createdAt) ||
+    !isNonEmptyString(item.updatedAt)
+  ) {
+    return null;
+  }
+  const latestRoundNo =
+    typeof item.latestRoundNo === 'number' &&
+    Number.isInteger(item.latestRoundNo) &&
+    item.latestRoundNo >= 0
+      ? item.latestRoundNo
+      : 0;
+  return {
+    id: item.id.trim(),
+    projectId: item.projectId.trim(),
+    projectName: truncateText(item.projectName, MAX_TITLE_LEN),
+    vendorName: truncateText(item.vendorName, MAX_TITLE_LEN),
+    vendorKind: isValidWorkOrderVendorKind(item.vendorKind) ? item.vendorKind : 'person',
+    vendorPartyId: isNonEmptyString(item.vendorPartyId) ? item.vendorPartyId.trim() : null,
+    title: truncateText(item.title, MAX_TITLE_LEN),
+    agreedAmount: item.agreedAmount.trim(),
+    latestClaimedAmount: isDecimalString(item.latestClaimedAmount)
+      ? item.latestClaimedAmount.trim()
+      : null,
+    currency: isNonEmptyString(item.currency) ? item.currency.trim().toUpperCase() : 'VND',
+    vatRate: isValidWorkOrderVatRate(item.vatRate) ? item.vatRate : 'KCT',
+    dueOn: isNonEmptyString(item.dueOn) ? item.dueOn.trim() : null,
+    status: 'submitted',
+    latestRoundNo,
+    pitReminderRequired: item.pitReminderRequired === true,
+    financeEnabled: item.financeEnabled !== false,
+    createdAt: item.createdAt.trim(),
+    updatedAt: item.updatedAt.trim(),
+  };
+}
+
+function isValidCashAdvanceStage(value: unknown): value is CachedCashAdvanceFinanceStage {
+  return (
+    value === 'unbridged' ||
+    value === 'advance_pending' ||
+    value === 'advance_rejected' ||
+    value === 'settlement_ready' ||
+    value === 'settlement_pending' ||
+    value === 'settlement_rejected'
+  );
+}
+
+function isValidCashAdvanceStatus(value: unknown): value is CachedCashAdvanceStatus {
+  return value === 'open' || value === 'partially_settled' || value === 'settled';
+}
+
+function sanitizeCashAdvance(raw: unknown): CachedManagerApprovalCashAdvance | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  if (
+    !isNonEmptyString(item.id) ||
+    !isNonEmptyString(item.projectId) ||
+    !isNonEmptyString(item.projectName) ||
+    !isNonEmptyString(item.recipientName) ||
+    !isNonEmptyString(item.purpose) ||
+    !isNonEmptyString(item.advanceDate) ||
+    !isDecimalString(item.amount) ||
+    !isValidCashAdvanceStatus(item.status) ||
+    !isValidCashAdvanceStage(item.financeStage) ||
+    !isNonEmptyString(item.updatedAt)
+  ) {
+    return null;
+  }
+  const unbridgedReceiptCount =
+    typeof item.unbridgedReceiptCount === 'number' &&
+    Number.isInteger(item.unbridgedReceiptCount) &&
+    item.unbridgedReceiptCount >= 0
+      ? item.unbridgedReceiptCount
+      : 0;
+  const unbridgedCashReturnCount =
+    typeof item.unbridgedCashReturnCount === 'number' &&
+    Number.isInteger(item.unbridgedCashReturnCount) &&
+    item.unbridgedCashReturnCount >= 0
+      ? item.unbridgedCashReturnCount
+      : 0;
+  return {
+    id: item.id.trim(),
+    projectId: item.projectId.trim(),
+    projectName: truncateText(item.projectName, MAX_TITLE_LEN),
+    recipientPartyId: isNonEmptyString(item.recipientPartyId)
+      ? item.recipientPartyId.trim()
+      : null,
+    recipientName: truncateText(item.recipientName, MAX_TITLE_LEN),
+    purpose: truncateText(item.purpose, MAX_TITLE_LEN),
+    advanceDate: item.advanceDate.trim(),
+    dueDate: isNonEmptyString(item.dueDate) ? item.dueDate.trim() : null,
+    amount: item.amount.trim(),
+    settledExpenseAmount: isDecimalString(item.settledExpenseAmount)
+      ? item.settledExpenseAmount.trim()
+      : '0',
+    returnedCashAmount: isDecimalString(item.returnedCashAmount)
+      ? item.returnedCashAmount.trim()
+      : '0',
+    overspendReimbursedAmount: isDecimalString(item.overspendReimbursedAmount)
+      ? item.overspendReimbursedAmount.trim()
+      : '0',
+    openRemainingAmount: isDecimalString(item.openRemainingAmount)
+      ? item.openRemainingAmount.trim()
+      : item.amount.trim(),
+    currency: isNonEmptyString(item.currency) ? item.currency.trim().toUpperCase() : 'VND',
+    status: item.status,
+    isOverdue: item.isOverdue === true,
+    financeStage: item.financeStage,
+    financeEnabled: item.financeEnabled !== false,
+    financeAdvanceId: isNonEmptyString(item.financeAdvanceId) ? item.financeAdvanceId.trim() : null,
+    financeAdvanceStatus: sanitizeNullableText(item.financeAdvanceStatus, 60),
+    financeAdvanceCurrency: isNonEmptyString(item.financeAdvanceCurrency)
+      ? item.financeAdvanceCurrency.trim().toUpperCase()
+      : null,
+    financeAdvanceProposalId: isNonEmptyString(item.financeAdvanceProposalId)
+      ? item.financeAdvanceProposalId.trim()
+      : null,
+    financeAdvanceProposalStatus: sanitizeNullableText(item.financeAdvanceProposalStatus, 60),
+    financeAdvanceDecisionNote: sanitizeNullableText(item.financeAdvanceDecisionNote, MAX_NOTE_LEN),
+    unbridgedReceiptCount,
+    unbridgedCashReturnCount,
+    pendingSettlementProposalId: isNonEmptyString(item.pendingSettlementProposalId)
+      ? item.pendingSettlementProposalId.trim()
+      : null,
+    pendingInboxProposal: sanitizePendingInboxProposal(item.pendingInboxProposal),
+    note: sanitizeNullableText(item.note, MAX_NOTE_LEN),
+    updatedAt: item.updatedAt.trim(),
+  };
+}
+
 export function sanitizeManagerApprovalsSnapshot(
   raw: unknown,
 ): CachedManagerApprovalsSnapshot | null {
@@ -465,6 +801,24 @@ export function sanitizeManagerApprovalsSnapshot(
         .filter((a): a is CachedAutomationProposal => a !== null)
         .slice(0, MAX_CACHED_APPROVAL_AUTOMATIONS)
     : [];
+  const validChangeOrders = Array.isArray(obj.changeOrders)
+    ? obj.changeOrders
+        .map(sanitizeChangeOrder)
+        .filter((co): co is CachedManagerApprovalChangeOrder => co !== null)
+    : [];
+  const changeOrders = validChangeOrders.slice(0, MAX_CACHED_APPROVAL_CHANGE_ORDERS);
+  const validWorkOrders = Array.isArray(obj.workOrders)
+    ? obj.workOrders
+        .map(sanitizeWorkOrder)
+        .filter((wo): wo is CachedManagerApprovalWorkOrder => wo !== null)
+    : [];
+  const workOrders = validWorkOrders.slice(0, MAX_CACHED_APPROVAL_WORK_ORDERS);
+  const validCashAdvances = Array.isArray(obj.cashAdvances)
+    ? obj.cashAdvances
+        .map(sanitizeCashAdvance)
+        .filter((ca): ca is CachedManagerApprovalCashAdvance => ca !== null)
+    : [];
+  const cashAdvances = validCashAdvances.slice(0, MAX_CACHED_APPROVAL_CASH_ADVANCES);
 
   return {
     v: 1,
@@ -475,10 +829,21 @@ export function sanitizeManagerApprovalsSnapshot(
     isManagerScoped: true,
     savedAt: obj.savedAt,
     financeEnabled: obj.financeEnabled !== false,
+    orgBaseCurrency: isNonEmptyString(obj.orgBaseCurrency)
+      ? obj.orgBaseCurrency.trim().toUpperCase()
+      : null,
     projects,
     truncated: obj.truncated === true,
     timesheetsTruncated: obj.timesheetsTruncated === true,
     expensesTruncated: obj.expensesTruncated === true,
+    changeOrdersTruncated:
+      obj.changeOrdersTruncated === true ||
+      validChangeOrders.length > MAX_CACHED_APPROVAL_CHANGE_ORDERS,
+    workOrdersTruncated:
+      obj.workOrdersTruncated === true || validWorkOrders.length > MAX_CACHED_APPROVAL_WORK_ORDERS,
+    cashAdvancesTruncated:
+      obj.cashAdvancesTruncated === true ||
+      validCashAdvances.length > MAX_CACHED_APPROVAL_CASH_ADVANCES,
     totalManageableProjects:
       typeof obj.totalManageableProjects === 'number' &&
       Number.isFinite(obj.totalManageableProjects) &&
@@ -494,6 +859,9 @@ export function sanitizeManagerApprovalsSnapshot(
     timesheets,
     expenses,
     automations,
+    changeOrders,
+    workOrders,
+    cashAdvances,
   };
 }
 
@@ -599,16 +967,38 @@ function fitToChunkBudget(
   let maxTimesheets = candidate.timesheets.length;
   let maxExpenses = candidate.expenses.length;
   let maxAutomations = candidate.automations.length;
+  let maxChangeOrders = candidate.changeOrders.length;
+  let maxWorkOrders = candidate.workOrders.length;
+  let maxCashAdvances = candidate.cashAdvances.length;
   const originalTimesheetCount = candidate.timesheets.length;
   const originalExpenseCount = candidate.expenses.length;
-  while (chunks.length > MAX_CHUNKS && (maxTimesheets > 5 || maxExpenses > 5 || maxAutomations > 5)) {
+  const originalChangeOrderCount = candidate.changeOrders.length;
+  const originalWorkOrderCount = candidate.workOrders.length;
+  const originalCashAdvanceCount = candidate.cashAdvances.length;
+  while (
+    chunks.length > MAX_CHUNKS &&
+    (maxTimesheets > 5 ||
+      maxExpenses > 5 ||
+      maxAutomations > 5 ||
+      maxChangeOrders > 5 ||
+      maxWorkOrders > 5 ||
+      maxCashAdvances > 5)
+  ) {
     maxTimesheets = Math.max(5, Math.floor(maxTimesheets * 0.7));
     maxExpenses = Math.max(5, Math.floor(maxExpenses * 0.7));
     maxAutomations = Math.max(5, Math.floor(maxAutomations * 0.7));
+    maxChangeOrders = Math.max(5, Math.floor(maxChangeOrders * 0.7));
+    maxWorkOrders = Math.max(5, Math.floor(maxWorkOrders * 0.7));
+    maxCashAdvances = Math.max(5, Math.floor(maxCashAdvances * 0.7));
     candidate = {
       ...candidate,
       timesheetsTruncated: candidate.timesheetsTruncated || maxTimesheets < originalTimesheetCount,
       expensesTruncated: candidate.expensesTruncated || maxExpenses < originalExpenseCount,
+      changeOrdersTruncated:
+        candidate.changeOrdersTruncated || maxChangeOrders < originalChangeOrderCount,
+      workOrdersTruncated: candidate.workOrdersTruncated || maxWorkOrders < originalWorkOrderCount,
+      cashAdvancesTruncated:
+        candidate.cashAdvancesTruncated || maxCashAdvances < originalCashAdvanceCount,
       timesheets: candidate.timesheets.slice(0, maxTimesheets),
       expenses: candidate.expenses.slice(0, maxExpenses),
       automations: candidate.automations.slice(0, maxAutomations).map((a) =>
@@ -616,6 +1006,9 @@ function fitToChunkBudget(
           ? { ...a, payloadFullText: null, payloadTruncated: true }
           : a,
       ),
+      changeOrders: candidate.changeOrders.slice(0, maxChangeOrders),
+      workOrders: candidate.workOrders.slice(0, maxWorkOrders),
+      cashAdvances: candidate.cashAdvances.slice(0, maxCashAdvances),
     };
     chunks = splitUtf8Chunks(JSON.stringify(candidate), MAX_MANAGER_APPROVALS_CACHE_CHUNK_BYTES);
   }
@@ -625,6 +1018,9 @@ function fitToChunkBudget(
       ...candidate,
       timesheetsTruncated: candidate.timesheetsTruncated || originalTimesheetCount > 5,
       expensesTruncated: candidate.expensesTruncated || originalExpenseCount > 5,
+      changeOrdersTruncated: candidate.changeOrdersTruncated || originalChangeOrderCount > 5,
+      workOrdersTruncated: candidate.workOrdersTruncated || originalWorkOrderCount > 5,
+      cashAdvancesTruncated: candidate.cashAdvancesTruncated || originalCashAdvanceCount > 5,
       timesheets: candidate.timesheets.slice(0, 5).map((t) => ({ ...t, note: null })),
       expenses: candidate.expenses.slice(0, 5).map((e) => ({ ...e, note: null, proposalDecisionNote: null })),
       automations: candidate.automations.slice(0, 5).map((a) => ({
@@ -634,6 +1030,31 @@ function fitToChunkBudget(
         payloadFullText: null,
         payloadTruncated: a.payloadTruncated || a.payloadFullText !== null || a.payloadSummary.length > 0,
       })),
+      changeOrders: candidate.changeOrders
+        .slice(0, 5)
+        .map((co) => ({ ...co, description: null, decisionNote: null })),
+      workOrders: candidate.workOrders.slice(0, 5),
+      cashAdvances: candidate.cashAdvances
+        .slice(0, 5)
+        .map((ca) => ({ ...ca, note: null, financeAdvanceDecisionNote: null })),
+    };
+    chunks = splitUtf8Chunks(JSON.stringify(candidate), MAX_MANAGER_APPROVALS_CACHE_CHUNK_BYTES);
+  }
+
+  if (chunks.length > MAX_CHUNKS) {
+    candidate = {
+      ...candidate,
+      timesheetsTruncated: candidate.timesheetsTruncated || originalTimesheetCount > 3,
+      expensesTruncated: candidate.expensesTruncated || originalExpenseCount > 3,
+      changeOrdersTruncated: candidate.changeOrdersTruncated || originalChangeOrderCount > 3,
+      workOrdersTruncated: candidate.workOrdersTruncated || originalWorkOrderCount > 3,
+      cashAdvancesTruncated: candidate.cashAdvancesTruncated || originalCashAdvanceCount > 3,
+      timesheets: candidate.timesheets.slice(0, 3),
+      expenses: candidate.expenses.slice(0, 3),
+      automations: candidate.automations.slice(0, 3),
+      changeOrders: candidate.changeOrders.slice(0, 3),
+      workOrders: candidate.workOrders.slice(0, 3),
+      cashAdvances: candidate.cashAdvances.slice(0, 3),
     };
     chunks = splitUtf8Chunks(JSON.stringify(candidate), MAX_MANAGER_APPROVALS_CACHE_CHUNK_BYTES);
   }
@@ -765,7 +1186,7 @@ export function createTeamworkManagerApprovalsCache(
     },
 
     async save(
-      snapshot: Omit<CachedManagerApprovalsSnapshot, 'v'>,
+      snapshot: SaveManagerApprovalsSnapshotInput,
       options?: { expectedEpoch?: number },
     ): Promise<boolean> {
       return enqueue(async () => {

@@ -39,6 +39,23 @@ export const emailManifest = defineModule({
       consent_event: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
       // The sealed DKIM private key of a domain: definer-only machinery (dkim_key_put), no grant to any login role.
       dkim_key: columns(['org_id', 'id', 'sender_domain_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
+      // Multi-branch visual customer journey definitions, enrollments, and append-only step logs (#13110).
+      journey: columns([
+        'org_id', 'id', 'name', 'description', 'template_key', 'topic_id', 'trigger_kind', 'status',
+        'graph', 'quiet_hours_enabled', 'quiet_start_hour', 'quiet_end_hour',
+        'max_steps_per_enrollment', 'max_sends_per_24h', 'requires_external_approval',
+        'content_hash', 'approved_content_hash', 'approved_by', 'approved_at',
+        'ai_drafted', 'created_by', 'updated_by', 'created_at', 'updated_at',
+      ]),
+      journey_enrollment: columns([
+        'org_id', 'id', 'journey_id', 'contact_point_id', 'party_id', 'current_node_id',
+        'status', 'exit_reason', 'next_run_at', 'step_count', 'context_snapshot',
+        'enrolled_at', 'completed_at', 'updated_at',
+      ]),
+      journey_step_log: columns([
+        'org_id', 'id', 'journey_id', 'enrollment_id', 'node_id', 'node_type',
+        'step_index', 'outcome', 'next_node_id', 'detail', 'executed_at',
+      ]),
       marketing_setting: columns([
         'org_id', 'id', 'qc_label_enabled', 'four_eyes_above', 'four_eyes_enabled', 'click_tracking_enabled',
         'open_tracking_enabled', 'monthly_send_cap', 'api_daily_send_cap',
@@ -46,19 +63,60 @@ export const emailManifest = defineModule({
         'guard_paused_at', 'guard_pause_reason', 'guard_complaint_rate', 'guard_bounce_rate',
         'guard_resumed_at', 'guard_resumed_by', 'guard_resume_reason',
         'api_guard_paused_at', 'api_guard_pause_reason', 'api_guard_resumed_at',
-        'api_guard_complaint_rate', 'api_guard_bounce_rate', 'created_at', 'updated_at',
+        'api_guard_complaint_rate', 'api_guard_bounce_rate', 'byo_complaints_supported', 'byo_provider', 'created_at', 'updated_at',
       ]),
       // Single-use SHA-256 hashes of pending double opt-in confirmation tokens: definer-only machinery (signup_form_* and opt_in_token_put), never raw tokens.
       opt_in_token: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'consent_event_id', 'mail_id', 'to_hash', 'token_sha256', 'source', 'consent_text_version', 'expires_at', 'consumed_at', 'created_at']),
+      // Per-org opt-in BYO email provider accounts (Wave C5b, #11940): non-secret metadata only.
+      provider_account: columns([
+        'org_id',
+        'id',
+        'provider',
+        'is_active',
+        'status',
+        'webhook_key',
+        'webhook_configured',
+        'masked_key_hint',
+        'credential_generation',
+        'ses_region',
+        'ses_configuration_set',
+        'ses_sns_topic_arn',
+        'postmark_message_stream',
+        'postmark_broadcast_stream',
+        'postmark_webhook_secret_header',
+        'last_health_check_at',
+        'last_health_check_status',
+        'last_error_code',
+        'last_error_at',
+        'created_by',
+        'updated_by',
+        'created_at',
+        'updated_at',
+      ]),
+      // Sealed BYO email provider credentials: definer-only MACHINERY table (zero grants to login roles).
+      provider_account_secret: columns(['org_id', 'id', 'provider_account_id', 'purpose', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
+      // Org-bound BYO email provider webhook event pending queue: definer-only MACHINERY table.
+      provider_event_pending: columns([
+        'org_id',
+        'id',
+        'seq',
+        'provider',
+        'provider_event_id',
+        'provider_message_id',
+        'kind',
+        'occurred_at',
+        'detail',
+        'received_at',
+      ]),
       // A domain an org sends from and what the last DNS check found. verify_token is the value of the proof-of-control TXT record, published in
       // DNS by design, so internal.
       sender_domain: columns([
-        'org_id', 'id', 'domain', 'status', 'is_default', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'check_error',
+        'org_id', 'id', 'domain', 'status', 'is_default', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'spf_checked_include', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'check_error',
         'held_elsewhere', 'verified_at', 'failing_since', 'unavailable_since', 'checked_at', 'check_requested_at', 'next_check_at', 'created_by', 'created_at', 'updated_at',
       ]),
       // Hosted email signup forms served orglessly at /-/f/<slug>.
       sequence: columns([
-        'org_id', 'id', 'name', 'topic_id', 'trigger_kind', 'status',
+        'org_id', 'id', 'name', 'topic_id', 'trigger_kind', 'trigger_config', 'status',
         'stop_on_reply', 'stop_on_unsubscribe', 'approved_content_hash', 'approved_by', 'approved_at',
         'ai_drafted', 'created_by', 'updated_by', 'created_at', 'updated_at',
         'utm_enabled', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content',
@@ -148,7 +206,11 @@ export const emailManifest = defineModule({
     { type: 'email.campaign', table: 'campaign', legalEntityScoped: false, audit: 'command' },
     { type: 'email.campaign_approval', table: 'campaign_approval', legalEntityScoped: false, audit: 'command' },
     { type: 'email.consent_event', table: 'consent_event', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.journey', table: 'journey', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.journey_enrollment', table: 'journey_enrollment', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.journey_step_log', table: 'journey_step_log', legalEntityScoped: false, audit: 'command' },
     { type: 'email.marketing_setting', table: 'marketing_setting', legalEntityScoped: false, audit: 'command' },
+    { type: 'email.provider_account', table: 'provider_account', legalEntityScoped: false, audit: 'command' },
     { type: 'email.sender_domain', table: 'sender_domain', legalEntityScoped: false, audit: 'command' },
     { type: 'email.sequence', table: 'sequence', legalEntityScoped: false, audit: 'command' },
     { type: 'email.sequence_enrollment', table: 'sequence_enrollment', legalEntityScoped: false, audit: 'command' },

@@ -2,7 +2,14 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { calculateThirteenthMonthSalary, money, sum, toMoney } from '@ludy/l10n-vn';
+import {
+  calculateThirteenthMonthSalary,
+  formatPayrollAmount,
+  money,
+  payrollCurrencyMinorUnits,
+  sum,
+  toMoney,
+} from '@ludy/l10n-vn';
 import { HR_THIRTEENTH_MONTH_MODES, type HrThirteenthMonthMode, type HrThirteenthMonthPreviewResult } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -53,23 +60,34 @@ export function ThirteenthMonthPanel({
   });
 
   const data: HrThirteenthMonthPreviewResult | undefined = q.data;
+  const currency = data?.currency ?? 'VND';
+  const minorUnits = payrollCurrencyMinorUnits(currency);
   const rows = (data?.rows ?? []).map((row) => {
     const checked = selected[row.lineId] ?? true;
     const workedInput = workedEdits[row.lineId] ?? row.workedMonths;
     const workedValid = WORKED_MONTHS_RE.test(workedInput.trim());
     const proratedAmount = workedValid
-      ? calculateThirteenthMonthSalary({ baseWage: row.baseWage, workedMonths: workedInput.trim() }).amount
+      ? calculateThirteenthMonthSalary({
+          baseWage: row.baseWage,
+          workedMonths: workedInput.trim(),
+          minorUnits,
+        }).amount
       : row.amount;
     const resultingBonus =
       mode === 'add'
-        ? toMoney(money(row.existingBonus).plus(money(proratedAmount)))
+        ? minorUnits > 0
+          ? formatPayrollAmount(money(row.existingBonus).plus(money(proratedAmount)), minorUnits)
+          : toMoney(money(row.existingBonus).plus(money(proratedAmount)))
         : proratedAmount;
     return { ...row, checked, workedInput, workedValid, proratedAmount, resultingBonus };
   });
 
   const selectedRows = rows.filter((r) => r.checked);
   const hasInvalidWorked = selectedRows.some((r) => !r.workedValid);
-  const totalSelectedAmount = toMoney(sum(selectedRows.map((r) => r.proratedAmount)));
+  const totalSelectedAmount =
+    minorUnits > 0
+      ? formatPayrollAmount(sum(selectedRows.map((r) => r.proratedAmount)), minorUnits)
+      : toMoney(sum(selectedRows.map((r) => r.proratedAmount)));
 
   const apply = useMutation({
     mutationFn: () =>
@@ -170,7 +188,7 @@ export function ThirteenthMonthPanel({
                   {t('thirteenthMonth.total')}
                 </TableCell>
                 <TableCell className={`${NUM} font-medium`} data-testid="hr-13th-month-total">
-                  {f.money(totalSelectedAmount, 'VND')}
+                  {f.money(totalSelectedAmount, currency)}
                 </TableCell>
                 <TableCell />
                 <TableCell />
@@ -193,7 +211,7 @@ export function ThirteenthMonthPanel({
                 <TableCell className="text-xs text-muted-foreground tabular-nums">
                   {f.date(r.hireDate)} - {r.endedOn ? f.date(r.endedOn) : t('thirteenthMonth.activeStatus')}
                 </TableCell>
-                <TableCell className={NUM}>{f.money(r.baseWage, 'VND')}</TableCell>
+                <TableCell className={NUM}>{f.money(r.baseWage, currency)}</TableCell>
                 <TableCell>
                   <Input
                     aria-label={`${t('thirteenthMonth.colWorkedMonths')}: ${r.employeeName}`}
@@ -209,9 +227,9 @@ export function ThirteenthMonthPanel({
                     data-testid="hr-13th-month-worked"
                   />
                 </TableCell>
-                <TableCell className={NUM}>{f.money(r.proratedAmount, 'VND')}</TableCell>
-                <TableCell className={NUM}>{f.money(r.existingBonus, 'VND')}</TableCell>
-                <TableCell className={NUM}>{f.money(r.resultingBonus, 'VND')}</TableCell>
+                <TableCell className={NUM}>{f.money(r.proratedAmount, currency)}</TableCell>
+                <TableCell className={NUM}>{f.money(r.existingBonus, currency)}</TableCell>
+                <TableCell className={NUM}>{f.money(r.resultingBonus, currency)}</TableCell>
               </TableRow>
             ))}
           </DataTable>

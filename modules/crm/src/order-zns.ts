@@ -17,6 +17,7 @@ import {
   BOOKING_ZNS_PER_PHONE_MONTHLY_MAX,
   ORDER_ZNS_CONSENT_VERSION,
   ORDER_ZNS_NOTICE_TYPES,
+  shippingCarrierLabel,
   zId,
   zOrderZnsNotify,
   zOrderZnsParamMap,
@@ -38,6 +39,7 @@ import { money } from '@ludy/l10n-vn';
 import {
   BOOKING_ZNS_REMIND_QUEUED_EVENT,
   formatMoney2,
+  formatOrderAmountDisplay,
   lockOrgZnsCap,
   monthPhoneSendCount,
   monthSpentVnd,
@@ -78,9 +80,33 @@ function parseParamMap(raw: unknown): OrderZnsParamMap {
   return parsed.success ? parsed.data : {};
 }
 
-function formatOrderAmountDisplay(raw: string, currency: string | null | undefined): string {
-  const code = (currency ?? 'VND').trim().toUpperCase() || 'VND';
-  return `${formatMoney2(money(raw))} ${code}`;
+export function buildOrderZnsTemplateData(input: {
+  paramMap: unknown;
+  orderNumber: string;
+  customerName: string;
+  orderTotal: string;
+  orderCurrency?: string | null;
+  orderDate: string;
+  trackingCode?: string;
+  carrierName?: string;
+  businessName: string;
+}): Record<string, string> {
+  const fieldValues: Record<OrderZnsParamSource, string> = {
+    order_number: input.orderNumber,
+    customer_name: input.customerName,
+    order_total: formatOrderAmountDisplay(input.orderTotal, input.orderCurrency),
+    order_date: input.orderDate,
+    tracking_code: input.trackingCode ?? '',
+    carrier_name: input.carrierName ?? '',
+    business_name: input.businessName,
+  };
+  const paramMap = parseParamMap(input.paramMap);
+  const templateData: Record<string, string> = {};
+  for (const [paramKey, sourceField] of Object.entries(paramMap)) {
+    const val = fieldValues[sourceField];
+    if (val !== '') templateData[paramKey] = val.slice(0, 120);
+  }
+  return templateData;
 }
 
 async function resolveCanonicalParty(
@@ -554,11 +580,12 @@ async function isOrderDeliveredForZns(
 
   const { rows } = await sql<{ deliverable: number; delivered: number }>`
     SELECT
-      COUNT(*) FILTER (WHERE l.kind = 'item')::int AS deliverable,
-      COUNT(*) FILTER (
+      pg_catalog.count(*) FILTER (WHERE l.kind = 'item')::int AS deliverable,
+      pg_catalog.count(*) FILTER (
         WHERE l.kind = 'item'
-          AND EXISTS (
-            SELECT 1
+          AND l.quantity IS NOT NULL
+          AND (
+            SELECT COALESCE(pg_catalog.sum(d.quantity), 0)
             FROM ludy_crm.sales_order_delivery d
             WHERE d.org_id = l.org_id
               AND d.order_id = l.order_id
@@ -571,7 +598,7 @@ async function isOrderDeliveredForZns(
                   AND rev.reverses_id = d.id
                   AND rev.kind = 'reversal'
               )
-          )
+          ) >= l.quantity
       )::int AS delivered
     FROM ludy_crm.sales_order_line l
     WHERE l.org_id = ${ctx.orgId}::uuid
@@ -1112,35 +1139,30 @@ export const orderZnsSendRead = defineQuery({
       }
       if (!inactive && row.tracking_code) {
         trackingCode = row.tracking_code;
-        carrierName = row.carrier ? row.carrier.toUpperCase() : 'GHN';
+        carrierName = row.carrier ? shippingCarrierLabel(row.carrier) : 'GHN';
       }
     }
     if (row.notice_type === 'order_shipped' && !trackingCode) {
       const latest = await resolveOrderShipmentForZns(ctx, row.order_id);
       if (!latest) return null;
       trackingCode = latest.tracking_code;
-      carrierName = latest.carrier.toUpperCase();
+      carrierName = shippingCarrierLabel(latest.carrier);
     }
     if (row.notice_type === 'order_delivered') {
       if (!(await isOrderDeliveredForZns(ctx, row.order_id, row.shipment_id))) return null;
     }
 
-    const fieldValues: Record<OrderZnsParamSource, string> = {
-      order_number: row.order_number,
-      customer_name: (row.buyer_name ?? 'Quý khách').trim() || 'Quý khách',
-      order_total: formatOrderAmountDisplay(row.order_total, row.order_currency),
-      order_date: typeof row.order_date === 'string' ? row.order_date.slice(0, 10) : new Date(row.order_date).toISOString().slice(0, 10),
-      tracking_code: trackingCode,
-      carrier_name: carrierName,
-      business_name: row.business_name,
-    };
-
-    const paramMap = parseParamMap(row.param_map);
-    const templateData: Record<string, string> = {};
-    for (const [paramKey, sourceField] of Object.entries(paramMap)) {
-      const val = fieldValues[sourceField];
-      if (val !== '') templateData[paramKey] = val.slice(0, 120);
-    }
+    const templateData = buildOrderZnsTemplateData({
+      paramMap: row.param_map,
+      orderNumber: row.order_number,
+      customerName: (row.buyer_name ?? 'Quý khách').trim() || 'Quý khách',
+      orderTotal: row.order_total,
+      orderCurrency: row.order_currency,
+      orderDate: typeof row.order_date === 'string' ? row.order_date.slice(0, 10) : new Date(row.order_date).toISOString().slice(0, 10),
+      trackingCode,
+      carrierName,
+      businessName: row.business_name,
+    });
     if (Object.keys(templateData).length === 0) return null;
 
     return {

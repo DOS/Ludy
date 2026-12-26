@@ -12,6 +12,7 @@ import {
   type DealBulkUpdate,
   type DealBulkUpdateResult,
   type PipelineStage,
+  type SalesPipeline,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -27,7 +28,8 @@ import {
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { useLocaleSetting } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { activePipelinesOf, activeStagesOf } from '../lib/pipelines.ts';
+import { client, errorMessage, orpc } from '../lib/api.ts';
 import { buildDealsCsv, dealsCsvFilename, downloadDealsCsv } from '../lib/deal-csv-export.ts';
 import { formatDate } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -45,8 +47,10 @@ export interface DealBulkBarProps {
   cappedAtMax: boolean;
   canEdit: boolean;
   stages: readonly PipelineStage[];
+  pipelines?: readonly SalesPipeline[] | undefined;
   members: readonly Member[];
   orgSlug?: string | undefined;
+  hasCustomFields?: boolean | undefined;
   onClearSelection: () => void;
   onBulkSuccess?: ((result: DealBulkUpdateResult, action: BulkActionKind) => void) | undefined;
 }
@@ -56,12 +60,15 @@ export function DealBulkBar({
   cappedAtMax,
   canEdit,
   stages,
+  pipelines = [],
   members,
   orgSlug,
+  hasCustomFields = false,
   onClearSelection,
   onBulkSuccess,
 }: DealBulkBarProps) {
   const t = useTranslations('deals');
+  const tCf = useTranslations('crmCustomFields');
   const common = useTranslations('common');
   const { locale } = useLocaleSetting();
 
@@ -142,7 +149,18 @@ export function DealBulkBar({
   };
 
   const count = selectedDeals.length;
-  const selectedStage = stages.find((s) => s.id === targetStageId) ?? null;
+  const activePipelines = activePipelinesOf(pipelines);
+  const selectableStages = activeStagesOf(stages, pipelines);
+  const selectedStage = selectableStages.find((s) => s.id === targetStageId) ?? null;
+  const selectedStagePipeline =
+    activePipelines.length >= 2 && selectedStage?.pipelineId
+      ? (activePipelines.find((p) => p.id === selectedStage.pipelineId) ?? null)
+      : null;
+  const selectedStageTarget = selectedStage
+    ? selectedStagePipeline
+      ? `${selectedStagePipeline.name} · ${selectedStage.name}`
+      : selectedStage.name
+    : '';
   const selectedMember =
     targetOwnerChoice && targetOwnerChoice !== UNASSIGNED_SENTINEL
       ? (members.find((m) => m.userId === targetOwnerChoice) ?? null)
@@ -197,30 +215,90 @@ export function DealBulkBar({
     }
   };
 
-  const handleExportCsv = () => {
-    if (count === 0) return;
-    const csv = buildDealsCsv(selectedDeals, stages, members, {
-      headers: {
-        title: t('bulk.csvHeaders.title'),
-        party: t('bulk.csvHeaders.party'),
-        stage: t('bulk.csvHeaders.stage'),
-        status: t('bulk.csvHeaders.status'),
-        amount: t('bulk.csvHeaders.amount'),
-        currency: t('bulk.csvHeaders.currency'),
-        expectedClose: t('bulk.csvHeaders.expectedClose'),
-        owner: t('bulk.csvHeaders.owner'),
-        lostReason: t('bulk.csvHeaders.lostReason'),
-        closedAt: t('bulk.csvHeaders.closedAt'),
-        createdAt: t('bulk.csvHeaders.createdAt'),
+  const finishExportCsv = (
+    customFieldsExport?: {
+      definitions: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['definitions'];
+      byEntityId: Record<string, Record<string, string | boolean | null>>;
+      yesLabel: string;
+      noLabel: string;
+    },
+  ) => {
+    const csv = buildDealsCsv(
+      selectedDeals,
+      stages,
+      members,
+      {
+        headers: {
+          title: t('bulk.csvHeaders.title'),
+          party: t('bulk.csvHeaders.party'),
+          stage: t('bulk.csvHeaders.stage'),
+          status: t('bulk.csvHeaders.status'),
+          amount: t('bulk.csvHeaders.amount'),
+          currency: t('bulk.csvHeaders.currency'),
+          expectedClose: t('bulk.csvHeaders.expectedClose'),
+          owner: t('bulk.csvHeaders.owner'),
+          lostReason: t('bulk.csvHeaders.lostReason'),
+          closedAt: t('bulk.csvHeaders.closedAt'),
+          createdAt: t('bulk.csvHeaders.createdAt'),
+        },
+        statusLabels: {
+          open: t('bulk.csvStatus.open'),
+          won: t('bulk.csvStatus.won'),
+          lost: t('bulk.csvStatus.lost'),
+        },
       },
-      statusLabels: {
-        open: t('bulk.csvStatus.open'),
-        won: t('bulk.csvStatus.won'),
-        lost: t('bulk.csvStatus.lost'),
-      },
-    });
+      customFieldsExport,
+    );
     downloadDealsCsv(dealsCsvFilename(orgSlug), csv);
     setNotice(t('bulk.exportedCsv', { count }));
+  };
+
+  const handleExportCsv = () => {
+    if (count === 0) return;
+    if (!hasCustomFields) {
+      finishExportCsv();
+      return;
+    }
+    void (async () => {
+      let customFieldsExport:
+        | {
+            definitions: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['definitions'];
+            byEntityId: Record<string, Record<string, string | boolean | null>>;
+            yesLabel: string;
+            noLabel: string;
+          }
+        | undefined;
+      try {
+        const entityIds = selectedDeals.map((d) => d.id);
+        const CHUNK = 500;
+        let definitions: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['definitions'] = [];
+        const byEntityId: Record<string, Record<string, string | boolean | null>> = {};
+        for (let i = 0; i < entityIds.length; i += CHUNK) {
+          const batch = await client.crm.crmCustomFields.valuesBatch({
+            entityType: 'deal',
+            entityIds: entityIds.slice(i, i + CHUNK),
+          });
+          if (i === 0 && Array.isArray(batch?.definitions)) definitions = batch.definitions;
+          if (definitions.length === 0) break;
+          if (batch?.byEntityId && typeof batch.byEntityId === 'object') {
+            Object.assign(byEntityId, batch.byEntityId);
+          }
+        }
+        if (definitions.length > 0) {
+          customFieldsExport = {
+            definitions,
+            byEntityId,
+            yesLabel: tCf('detail.yes'),
+            noLabel: tCf('detail.no'),
+          };
+        }
+      } catch (err) {
+        shouldFocusNoticeRef.current = true;
+        setNotice(errorMessage(err));
+        return;
+      }
+      finishExportCsv(customFieldsExport);
+    })();
   };
 
   if (count === 0 && notice === null) return null;
@@ -362,11 +440,29 @@ export function DealBulkBar({
                         }}
                       >
                         <option value="">{t('bulk.stagePlaceholder')}</option>
-                        {stages.map((stage) => (
-                          <option key={stage.id} value={stage.id}>
-                            {stage.name}
-                          </option>
-                        ))}
+                        {(() => {
+                          const hasTagged = selectableStages.some((s) => Boolean(s.pipelineId));
+                          if (activePipelines.length >= 2 && hasTagged) {
+                            return activePipelines.map((pipeline) => {
+                              const groupStages = selectableStages.filter((s) => s.pipelineId === pipeline.id);
+                              if (groupStages.length === 0) return null;
+                              return (
+                                <optgroup key={pipeline.id} label={pipeline.name}>
+                                  {groupStages.map((stage) => (
+                                    <option key={stage.id} value={stage.id}>
+                                      {stage.name}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              );
+                            });
+                          }
+                          return selectableStages.map((stage) => (
+                            <option key={stage.id} value={stage.id}>
+                              {stage.name}
+                            </option>
+                          ));
+                        })()}
                       </NativeSelect>
                     )}
                   </Field>
@@ -444,7 +540,7 @@ export function DealBulkBar({
                   className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-foreground"
                 >
                   {modalAction === 'move_stage' && selectedStage
-                    ? t('bulk.confirmSummary.move_stage', { count, target: selectedStage.name })
+                    ? t('bulk.confirmSummary.move_stage', { count, target: selectedStageTarget })
                     : modalAction === 'reassign_owner'
                       ? t('bulk.confirmSummary.reassign_owner', { count, target: targetOwnerLabel })
                       : clearCloseDate

@@ -2402,6 +2402,45 @@ describe('mobile meetings.create request body matches contract schema', () => {
     const serverKey = contract.factsKeyOf(serverLines.map((l) => l.text));
     expect(mobileKey).toBe(serverKey);
 
+    // Byte-for-byte parity on U+FE0F, ZWSP, ZWJ, NFD Vietnamese, and lone-surrogate inputs (#11712).
+    const dirtyBriefSample = {
+      ...briefFactsSample,
+      decisions: [
+        'Quye\u0302\u0301t\u200B đi\u0323nh ⚠️ cho\u0302\u0301t\u200D gia\u0301',
+        'Ba\u0300n giao ❤️ đu\u0301ng ha\u0323n\udc00\ud800',
+      ],
+      customer: { partyId: PARTY_ID, name: 'Co\u0302ng\u200B ty Minh\u200D An ⚠️' },
+      items: [
+        {
+          ...briefFactsSample.items[0]!,
+          title: 'Gu\u031B\u0309i ho\u031B\u0323p đo\u0302\u0300ng ❤️ ba\u0309n cuo\u0302\u0301i\u200B',
+          who: 'Minh\u200B An\u200D',
+        },
+      ],
+      deals: [
+        {
+          ...briefFactsSample.deals[0]!,
+          title: 'Go\u0301i ⚠️ Q4\u200B',
+          stage: 'Thu\u031Bo\u031Bng\u200D tha\u0309o',
+        },
+      ],
+      sign: {
+        ...briefFactsSample.sign!,
+        contracts: [
+          {
+            ...briefFactsSample.sign!.contracts[0]!,
+            title: 'Ho\u031B\u0323p đo\u0302\u0300ng ❤️ 2026\u200B',
+          },
+        ],
+      },
+    };
+    const dirtyMobileLines = buildMeetingBriefLines(dirtyBriefSample);
+    const dirtyServerLines = contract.briefLines(dirtyBriefSample);
+    expect(dirtyMobileLines).toEqual(dirtyServerLines);
+    expect(meetingBriefPageFactsKey(dirtyBriefSample)).toBe(
+      contract.factsKeyOf(dirtyServerLines.map((l) => l.text)),
+    );
+
     expect(
       contract.zBriefStatus.safeParse(
         sanitizeMeetingBriefStatus({

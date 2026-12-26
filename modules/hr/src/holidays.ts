@@ -2,6 +2,7 @@
 // HR Stage 11A (#6513, S11-1, Refs #6385): Org-level holiday and compensatory workday overrides
 // (`ludy_hr.org_holiday_override`) layered over Vietnamese statutory defaults (`packages/kernel-contract/src/holidays.ts`).
 import {
+  isVietnamPack,
   listEffectiveHolidaysForYear,
   tableWrite,
   vietnamToday,
@@ -50,6 +51,16 @@ function toOverrideView(row: {
   };
 }
 
+/** True when the organization uses the Vietnam localization pack and receives Vietnam statutory holiday defaults. */
+export async function orgIncludeVietnamHolidays(trx: Trx, orgId: string): Promise<boolean> {
+  const tenant = await trx
+    .selectFrom('ludy_kernel.tenant')
+    .select('localization_pack')
+    .where('org_id', '=', orgId)
+    .executeTakeFirst();
+  return isVietnamPack(tenant);
+}
+
 /** Loads org holiday & compensatory workday overrides for one legal entity across `[startOn, endOn]` (inclusive). */
 export async function loadHolidayOverrides(
   trx: Trx,
@@ -88,16 +99,19 @@ export const attendanceHolidaysList = defineQuery({
     const startOn = `${year}-01-01`;
     const endOn = `${year}-12-31`;
 
-    const rows = await ctx.trx
-      .selectFrom('ludy_hr.org_holiday_override')
-      .select(['id', 'legal_entity_id', 'override_date', 'kind', 'label', 'note', 'updated_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('override_date', '>=', startOn)
-      .where('override_date', '<=', endOn)
-      .orderBy('override_date', 'asc')
-      .limit(HOLIDAY_LIST_LIMIT)
-      .execute();
+    const [rows, includeVietnamDefaults] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.org_holiday_override')
+        .select(['id', 'legal_entity_id', 'override_date', 'kind', 'label', 'note', 'updated_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('override_date', '>=', startOn)
+        .where('override_date', '<=', endOn)
+        .orderBy('override_date', 'asc')
+        .limit(HOLIDAY_LIST_LIMIT)
+        .execute(),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
+    ]);
 
     const overrides = rows.map(toOverrideView);
     const holidays = listEffectiveHolidaysForYear(
@@ -109,6 +123,7 @@ export const attendanceHolidaysList = defineQuery({
         label: o.label,
         note: o.note,
       })),
+      { includeVietnamDefaults },
     );
     return { year, legalEntityId, holidays, overrides };
   },
@@ -122,12 +137,15 @@ export const selfHolidaysList = defineQuery({
     const parsed = zHrSelfHolidayListAsk.parse(input);
     const uid = userOf(ctx.actor);
     const year = parsed.year ?? Number(vietnamToday(new Date()).slice(0, 4));
-    const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, uid);
+    const [emp, includeVietnamDefaults] = await Promise.all([
+      resolveSelfEmployee(ctx.trx, ctx.orgId, uid),
+      orgIncludeVietnamHolidays(ctx.trx, ctx.orgId),
+    ]);
     if (!emp) {
       return {
         year,
         legalEntityId: null,
-        holidays: listEffectiveHolidaysForYear(year, []),
+        holidays: listEffectiveHolidaysForYear(year, [], { includeVietnamDefaults }),
         overrides: [],
       };
     }
@@ -155,6 +173,7 @@ export const selfHolidaysList = defineQuery({
         label: o.label,
         note: o.note,
       })),
+      { includeVietnamDefaults },
     );
     return { year, legalEntityId: emp.legal_entity_id, holidays, overrides };
   },

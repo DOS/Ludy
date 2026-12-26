@@ -51,7 +51,7 @@ function AuditLog({ search }: { search: AuditSearch }) {
   const f = useFormat();
   const locale = useLocale();
   const messages = useMessages();
-  const labels = messages.commands;
+  const labels: CommandLabels = (messages as { commands?: CommandLabels }).commands ?? {};
   const done: CommandLabels = messages.audit.done;
   const objects: CommandLabels = messages.audit.objects;
   const org = useQuery(orpc.org.get.queryOptions());

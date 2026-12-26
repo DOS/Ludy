@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import { COWORKER_ROSTER, isGlobalPack } from '@ludy/kernel-contract';
+import { COWORKER_ROSTER, MAX_MEMBER_NAV_PINNED_PATHS, isGlobalPack } from '@ludy/kernel-contract';
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import {
@@ -27,8 +27,17 @@ import { normalizeOrgCurrency, OrgCurrencyProvider, useFormat, useLocaleSetting 
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { useAnimatedPresence } from '../lib/animated-presence.ts';
 
-import { orpc } from '../lib/api.ts';
-import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps } from '../lib/apps.ts';
+import { clientForOrg, orpc } from '../lib/api.ts';
+import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { reconcileShellCacheUser } from '../lib/shell-cache.ts';
+import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps, type NavItem } from '../lib/apps.ts';
+import {
+  clearAppRailPins,
+  createAppRailPinSyncController,
+  resolvePinnedNavItems,
+  useAppRailPins,
+} from '../lib/app-rail-pins.ts';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
 import { installedModules, setOrgModules, useModulesVersion } from '../lib/org-modules.ts';
@@ -43,6 +52,7 @@ import {
   type HrQuickActionRole,
 } from '../lib/palette-entries.ts';
 import {
+  clearRecentItems,
   detailSectionKeyForPath,
   isRecentItemVisible,
   normalizeOrgRelativePath,
@@ -57,7 +67,8 @@ import { documentNumber } from '../lib/search.ts';
 import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
-import { hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS, hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { INBOX_SPLIT_UP, useMediaQuery } from '../lib/media.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
 import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
@@ -88,10 +99,21 @@ function useSettled<T>(value: T, ms: number): T {
 }
 
 export function OrgLayout() {
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const activeQueryClient = useQueryClient();
+  const keepPreviousOrgData = useMemo(
+    () => createOrgScopedKeepPreviousData(activeQueryClient, slug, getCurrentOrg),
+    [activeQueryClient, slug],
+  );
   // The org's own apps (ADR-0053, slice d): the router read them before this screen opened; the stream's org_apps hint, or this tab's own switch, makes this read them again, and a change
   // rebuilds the menus and remounts the screen so every "is this app installed" question below it answers again. A failed read leaves the deployment's list.
   const appsLive = useStreamLive();
-  const orgApps = useQuery({ ...orpc.org.apps.queryOptions(), refetchInterval: pollEvery(appsLive, 60_000, SAFETY_POLL_MS) });
+  const orgApps = useQuery({
+    ...orpc.org.apps.queryOptions(),
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
+    refetchInterval: pollEvery(appsLive, 60_000, SAFETY_POLL_MS),
+  });
   useEffect(() => {
     if (orgApps.data) setOrgModules(effectiveModules(getConfig().modules, orgApps.data.apps));
   }, [orgApps.data]);
@@ -103,6 +125,15 @@ export function OrgLayout() {
   // belong to no app: the shell shows the rail and no secondary menu there (#3588). Settings shows its own sub-page menu (#4499).
   const { pathname } = useLocation();
   const resolvedPathname = useRouterState({ select: (s) => (s.resolvedLocation ?? s.location).pathname });
+  const contentPathname = useRouterState({
+    select: (s) => {
+      const leaf = Array.isArray(s.matches) ? s.matches.at(-1) : undefined;
+      return leaf?.status === 'pending' ? s.location.pathname : (s.resolvedLocation ?? s.location).pathname;
+    },
+  });
+  const isRoutePending = useRouterState({
+    select: (s) => s.status === 'pending' && s.location.pathname !== (s.resolvedLocation ?? s.location).pathname,
+  });
   const screenApp = appOfPath(pathname);
   const [menuOpen, setMenuOpen] = useState(false);
   // The active top header sticks to the top: a control the keyboard focuses stops below it, never under it (#1575, #4926).
@@ -110,7 +141,6 @@ export function OrgLayout() {
   const main = useRef<HTMLElement>(null);
   const screenName = useRouteFocus(main);
   useScrollRoom(topChrome, 'top');
-  const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   // A change of the apps runs the router's guards and renders the screen again (router.invalidate): a screen of an app that was just switched off goes to the overview, as one opened
   // by address does (ADR-0053 section 3), and every other screen is rendered again with the new list, keeping what its user has typed. Not on the first render.
@@ -123,7 +153,17 @@ export function OrgLayout() {
   }, [modulesVersion, router]);
   const t = useTranslations('nav');
   const tc = useTranslations('common');
-  const me = useQuery(orpc.me.get.queryOptions());
+  const me = useQuery({ ...orpc.me.get.queryOptions(), staleTime: 60_000 });
+  useEffect(() => {
+    if (me.data?.userId) {
+      reconcileShellCacheUser(me.data.userId, {
+        onUserSwitch: () => {
+          clearRecentItems();
+          clearAppRailPins();
+        },
+      });
+    }
+  }, [me.data?.userId]);
   // Hints of this org's changes (issue #69); the counts below poll only while the stream is down.
   useInvalidationStream(slug);
   const live = useStreamLive();
@@ -139,7 +179,12 @@ export function OrgLayout() {
   const attention = useQuery({ ...orpc.social.attentionInbox.queryOptions({ input: {} }), enabled: socialOn, refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS) });
   // And background work that failed (#1720), which only owners and admins see.
   const org = me.data?.orgs.find((o) => o.slug === slug);
-  const orgDetail = useQuery({ ...orpc.org.get.queryOptions(), enabled: Boolean(org) });
+  const orgDetail = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: Boolean(org),
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
+  });
   const isGlobalOrg = orgDetail.data?.slug === slug && isGlobalPack(orgDetail.data);
   const bookCurrency = normalizeOrgCurrency(orgDetail.data?.slug === slug ? orgDetail.data.baseCurrency : undefined);
   const roleHere = org?.role;
@@ -188,7 +233,8 @@ export function OrgLayout() {
   const isVyWorkspace = isVyWorkspacePath(pathname);
   const isVyWorkspaceRef = useRef(isVyWorkspace);
   isVyWorkspaceRef.current = isVyWorkspace;
-  const hasSecondary = hasSecondaryNav(screenApp, apps, pathname);
+  const inboxSplitUp = useMediaQuery(INBOX_SPLIT_UP);
+  const hasSecondary = hasSecondaryNav(screenApp, apps, pathname, inboxSplitUp);
   const sidebarCollapsed = !hasSecondary || userCollapsed;
   const sidebarPresence = useAnimatedPresence(!sidebarCollapsed, desktopSidebarRef);
   useEffect(() => {
@@ -363,14 +409,15 @@ export function OrgLayout() {
       })),
     };
   }, [signOn, roleHere, sidebarSignEnvelopesQuery.data?.items, sidebarSignFoldersQuery.data?.items, signSidebarNowMs]);
-  const fullBleed = isFullBleedWorkspacePath(pathname);
+  const fullBleed = isFullBleedWorkspacePath(contentPathname);
   const canQuickCapture = notesOn && me.isSuccess && Boolean(org) && roleHere !== 'viewer';
   const canCreateTeamTask = me.isSuccess && Boolean(org) && agentPermissions(roleHere).tasks;
   const aiMeter = useQuery({
     ...orpc.ai.meter.queryOptions({ input: {} }),
     enabled: Boolean(org),
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
-    staleTime: 15_000,
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
   });
   const vyToday = useQuery({ ...orpc.today.list.queryOptions(), enabled: vyDrawerOpen && !isVyWorkspace && Boolean(org) });
   const canUseVy = hasVyPermission(orgDetail.data?.permissions);
@@ -406,6 +453,67 @@ export function OrgLayout() {
   );
   const orgIdHere = org?.orgId;
   const userIdHere = me.data?.userId;
+  const pinScope = useMemo(
+    () => (me.isSuccess && orgIdHere && userIdHere ? { orgId: orgIdHere, userId: userIdHere } : null),
+    [me.isSuccess, orgIdHere, userIdHere],
+  );
+  const pinScopeKey = pinScope ? `${pinScope.userId}:${pinScope.orgId}` : null;
+  const pinnedPaths = useAppRailPins(pinScope);
+  const navPrefsQuery = useQuery({
+    ...orpc.navPrefs.get.queryOptions(),
+    enabled: Boolean(pinScope),
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
+    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+  });
+  const activeQueryClientRef = useRef(activeQueryClient);
+  activeQueryClientRef.current = activeQueryClient;
+  const pinSyncRef = useRef<ReturnType<typeof createAppRailPinSyncController> | null>(null);
+  if (!pinSyncRef.current) {
+    pinSyncRef.current = createAppRailPinSyncController({
+      maxServerPaths: MAX_MEMBER_NAV_PINNED_PATHS,
+      saveToServer: async (targetSlug, paths) => {
+        if (getCurrentOrg() === targetSlug) {
+          await activeQueryClientRef.current.cancelQueries({ queryKey: orpc.navPrefs.get.queryKey() });
+        }
+        return clientForOrg(targetSlug).navPrefs.set({ pinnedPaths: paths });
+      },
+      onServerSaved: (_scopeKey, targetSlug, saved) => {
+        if (getCurrentOrg() !== targetSlug) return;
+        void activeQueryClientRef.current.cancelQueries({ queryKey: orpc.navPrefs.get.queryKey() });
+        activeQueryClientRef.current.setQueryData(orpc.navPrefs.get.queryKey(), saved);
+      },
+    });
+  }
+  useEffect(() => {
+    pinSyncRef.current?.setActiveScope(pinScopeKey);
+  }, [pinScopeKey]);
+  useEffect(() => {
+    if (!pinScope || !pinScopeKey || !navPrefsQuery.data || navPrefsQuery.isPlaceholderData) return;
+    if (getCurrentOrg() !== slug) return;
+    pinSyncRef.current?.onServerData(pinScope, pinScopeKey, slug, navPrefsQuery.data);
+  }, [pinScope, pinScopeKey, slug, navPrefsQuery.data, navPrefsQuery.dataUpdatedAt, navPrefsQuery.isPlaceholderData]);
+  useEffect(() => {
+    if (!pinScope || !pinScopeKey) return;
+    const onOnline = () => pinSyncRef.current?.retryDirty(pinScope, pinScopeKey, slug);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [pinScope, pinScopeKey, slug]);
+  const pinnedNavItems = useMemo(() => resolvePinnedNavItems(pinnedPaths, NAV), [pinnedPaths, NAV]);
+  const pinnedPathSet = useMemo(() => new Set<string>(pinnedPaths), [pinnedPaths]);
+  const visiblePinnedPathSet = useMemo(() => new Set<string>(pinnedNavItems.map((item) => item.to)), [pinnedNavItems]);
+  const handleTogglePin = (to: NavItem['to']) => {
+    if (!pinScope || !pinScopeKey) return;
+    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, slug, { type: 'toggle', to });
+  };
+  const handleUnpinItem = (to: NavItem['to']) => {
+    if (!pinScope || !pinScopeKey) return;
+    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, slug, { type: 'unpin', to });
+  };
+  const handleReorderPin = (to: NavItem['to'], direction: 'up' | 'down') => {
+    if (!pinScope || !pinScopeKey) return;
+    pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, slug, { type: 'reorder', to, direction, visiblePaths: visiblePinnedPathSet });
+  };
   const recentScope = useMemo(
     () => ({ orgId: orgIdHere, userId: userIdHere }),
     [orgIdHere, userIdHere],
@@ -839,6 +947,8 @@ export function OrgLayout() {
       email={me.data?.email}
       mode={mode}
       isGlobalPack={isGlobalOrg}
+      pinnedPaths={pinnedPathSet}
+      onTogglePin={pinScope ? handleTogglePin : undefined}
       {...(mode === 'sidebar' ? { secondaryCollapsed: sidebarContentCollapsed, secondaryRef: secondarySidebarRef } : {})}
       onOpenPalette={() => {
         onNavigate?.();
@@ -877,7 +987,7 @@ export function OrgLayout() {
       <div role="status" aria-live="polite" data-route-announcer className="sr-only">
         <span key={screenName.seq}>{screenName.name}</span>
       </div>
-      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 print:hidden">
+      <div ref={topChrome} className="app-shell-header sticky top-0 z-30 min-h-15 md:min-h-12 print:hidden">
         <GlobalTopBar
           slug={slug}
           pathname={pathname}
@@ -929,9 +1039,12 @@ export function OrgLayout() {
           variant="desktop"
           slug={slug}
           apps={apps}
+          pinnedItems={pinnedNavItems}
           currentAppId={screenApp ?? null}
-          badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
+          badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, socialNotifications: unread ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
           appDots={{ marketing: unread !== null }}
+          onUnpinItem={pinScope ? handleUnpinItem : undefined}
+          onReorderPin={pinScope ? handleReorderPin : undefined}
           canUseVy={canUseVy}
           gmName={gmName}
         />
@@ -945,10 +1058,10 @@ export function OrgLayout() {
               'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
               sidebarCollapsed
                 ? 'pointer-events-none w-0 border-r-0 opacity-0'
-                : 'w-48 border-r border-sidebar-border opacity-100',
+                : `${DESKTOP_SUB_SIDEBAR_WIDTH_CLASS} border-r border-sidebar-border opacity-100`,
             )}
           >
-            <div className="flex min-h-0 w-48 flex-1 flex-col">
+            <div className={cn('flex min-h-0 flex-1 flex-col', DESKTOP_SUB_SIDEBAR_WIDTH_CLASS)}>
               {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
             </div>
           </aside>
@@ -960,8 +1073,9 @@ export function OrgLayout() {
                 variant="drawer"
                 slug={slug}
                 apps={apps}
+                pinnedItems={pinnedNavItems}
                 currentAppId={screenApp ?? null}
-                badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
+                badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, socialNotifications: unread ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
                 appDots={{ marketing: unread !== null }}
                 onNavigate={() => setMenuOpen(false)}
                 canUseVy={canUseVy}
@@ -977,11 +1091,20 @@ export function OrgLayout() {
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
             className={cn(
-              'mx-auto w-full flex-1 outline-none print:max-w-none print:p-0',
+              'relative mx-auto w-full min-w-0 flex-1 outline-none print:max-w-none print:p-0',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
               showVyDock && !fullBleed && 'md:pb-20',
             )}
           >
+            {isRoutePending && (
+              <div
+                aria-hidden="true"
+                data-testid="route-pending-bar"
+                className="pointer-events-none absolute inset-x-0 top-0 z-20 h-0.5 overflow-hidden bg-primary/15 print:hidden"
+              >
+                <div className="h-full w-1/3 animate-pulse bg-primary motion-reduce:w-full motion-reduce:animate-none" />
+              </div>
+            )}
             <OrgLeftNotice />
             {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet key={slug} />}
           </main>

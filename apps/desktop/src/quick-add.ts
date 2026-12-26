@@ -13,8 +13,19 @@ export const QUICK_ADD_DETAILS_MAX = 4_000;
 export const QUICK_ADD_TAG_MAX = 40;
 export const QUICK_ADD_TAGS_MAX = 20;
 
+const MAX_TAG_SCAN_SEGMENTS = 200;
+const MAX_TAG_SCAN_CHARS = 16_384;
+
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const LINE_BREAK_RE = /\r\n?|[\u2028\u2029]/g;
+// Keep U+FE0F only immediately after an emoji base, U+200D only inside valid emoji ZWJ sequences,
+// and Unicode Tag chars only inside valid U+1F3F4 emoji subdivision flag sequences; strip all stray occurrences.
+const STRAY_EMOJI_VS_RE = /(?<!\p{Emoji})\uFE0F|(?<=[0-9#*])\uFE0F(?!\u20E3)/gu;
+const NON_EMOJI_ZWJ_RE =
+  /(?<!\p{Extended_Pictographic}[\p{Emoji_Modifier}\uFE0F]?)\u200D|\u200D(?!\p{Extended_Pictographic})/gu;
+const VALID_EMOJI_TAG_OR_STRAY_TAG_RE =
+  /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{1,30}\u{E007F})|[\u{E0000}-\u{E007F}]+/gu;
 
 function isControlChar(code: number): boolean {
   return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
@@ -35,32 +46,107 @@ function isBidiChar(code: number): boolean {
   );
 }
 
-function isZeroWidthChar(code: number): boolean {
-  return code === 0x200b || code === 0x200c || code === 0x200d || code === 0x2060 || code === 0xfeff;
+function isUnconditionalInvisibleOrFillerChar(code: number): boolean {
+  return (
+    (code >= 0xd800 && code <= 0xdfff) ||
+    code === 0x00ad ||
+    code === 0x034f ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180e) ||
+    code === 0x200b ||
+    code === 0x200c ||
+    (code >= 0x2060 && code <= 0x2069) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    (code >= 0xfe00 && code <= 0xfe0e) ||
+    code === 0xfeff ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb) ||
+    (code >= 0xe0100 && code <= 0xe01ef)
+  );
+}
+
+function isStrictInvisibleOrFillerChar(code: number): boolean {
+  return (
+    isUnconditionalInvisibleOrFillerChar(code) ||
+    code === 0x200d ||
+    code === 0xfe0f ||
+    (code >= 0xe0000 && code <= 0xe007f)
+  );
+}
+
+function isUnsafeStrictChar(code: number): boolean {
+  return (
+    isControlChar(code) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    isBidiChar(code) ||
+    isStrictInvisibleOrFillerChar(code)
+  );
 }
 
 function isUnsafeTagChar(code: number): boolean {
-  return isControlChar(code) || isZeroWidthChar(code) || isBidiChar(code);
+  return (
+    isControlChar(code) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    isBidiChar(code) ||
+    isUnconditionalInvisibleOrFillerChar(code)
+  );
 }
 
 function isUnsafeTextChar(code: number): boolean {
-  return isUnsafeMultilineControl(code) || isBidiChar(code);
+  return isUnsafeMultilineControl(code) || isBidiChar(code) || isUnconditionalInvisibleOrFillerChar(code);
+}
+
+function stripStrayEmojiInvisibleChars(value: string): string {
+  return value
+    .replace(VALID_EMOJI_TAG_OR_STRAY_TAG_RE, (_match, validFlag: string | undefined) => validFlag ?? '')
+    .replace(STRAY_EMOJI_VS_RE, '')
+    .replace(NON_EMOJI_ZWJ_RE, '');
+}
+
+function sanitizeEmojiSafeText(value: string, predicate: (code: number) => boolean): string {
+  return stripStrayEmojiInvisibleChars(stripCodePoints(value, predicate));
 }
 
 function hasControlOrInvisibleChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
-    if (isUnsafeTagChar(value.charCodeAt(i))) return true;
+    const unit = value.charCodeAt(i);
+    let code = unit;
+    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        code = ((unit - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+        i += 1;
+      }
+    }
+    if (isUnsafeStrictChar(code)) return true;
   }
   return false;
 }
 
-function stripChars(value: string, predicate: (code: number) => boolean): string {
+function stripCodePoints(value: string, predicate: (code: number) => boolean): string {
   let out = '';
   let start = 0;
   for (let i = 0; i < value.length; i += 1) {
-    if (predicate(value.charCodeAt(i))) {
+    const unit = value.charCodeAt(i);
+    let code = unit;
+    let width = 1;
+    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        code = ((unit - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+        width = 2;
+      }
+    }
+    if (predicate(code)) {
       if (i > start) out += value.slice(start, i);
-      start = i + 1;
+      start = i + width;
+    }
+    if (width === 2) {
+      i += 1;
     }
   }
   if (start === 0) return value;
@@ -133,14 +219,14 @@ function normalizeBaseUrl(raw: unknown): string | null {
   return `${parsed.origin}${normalizedPath}`;
 }
 
-function resolveSessionBaseUrl(session: QuickAddSession): string | null {
-  if (session.apiUrl !== undefined && session.apiUrl !== null) {
-    if (typeof session.apiUrl !== 'string') return null;
-    if (session.apiUrl.trim().length > 0) {
-      return normalizeBaseUrl(session.apiUrl);
+function resolveSessionBaseUrl(rawApiUrl: unknown, rawLudyUrl: unknown): string | null {
+  if (rawApiUrl !== undefined && rawApiUrl !== null) {
+    if (typeof rawApiUrl !== 'string' || hasControlOrInvisibleChar(rawApiUrl)) return null;
+    if (rawApiUrl.trim().length > 0) {
+      return normalizeBaseUrl(rawApiUrl);
     }
   }
-  return normalizeBaseUrl(session.ludyUrl);
+  return normalizeBaseUrl(rawLudyUrl);
 }
 
 function validateSessionToken(raw: unknown): string | null {
@@ -177,38 +263,78 @@ export type ValidatedQuickAdd =
 
 /** Parses comma-separated tags into lowercase unique tags within server limits. */
 export function parseQuickAddTags(raw: string): string[] {
-  if (typeof raw !== 'string') return [];
+  if (typeof raw !== 'string' || raw.length === 0) return [];
   const tags: string[] = [];
   const seen = new Set<string>();
-  for (const part of raw.split(',')) {
-    const clean = stripChars(part, isUnsafeTagChar)
-      .trim()
-      .replace(/^#+/, '')
-      .trim()
-      .normalize('NFC')
-      .toLowerCase()
-      .normalize('NFC');
-    const len = countCodePoints(clean);
-    if (len === 0 || len > QUICK_ADD_TAG_MAX || seen.has(clean)) continue;
-    seen.add(clean);
-    tags.push(clean);
-    if (tags.length >= QUICK_ADD_TAGS_MAX) break;
+  const truncated = raw.length > MAX_TAG_SCAN_CHARS;
+  const source = truncated ? raw.slice(0, MAX_TAG_SCAN_CHARS + 1) : raw;
+  let pos = 0;
+  let segments = 0;
+  while (pos <= source.length && segments < MAX_TAG_SCAN_SEGMENTS && tags.length < QUICK_ADD_TAGS_MAX) {
+    const comma = source.indexOf(',', pos);
+    if (comma === -1 && truncated) break;
+    const partEnd = comma === -1 ? source.length : comma;
+    segments += 1;
+    if (partEnd > pos) {
+      const strippedHash = sanitizeEmojiSafeText(source.slice(pos, partEnd), isUnsafeTagChar)
+        .trim()
+        .replace(/^(?:#(?!\uFE0F?\u20E3))+/, '');
+      const clean = stripStrayEmojiInvisibleChars(strippedHash)
+        .trim()
+        .normalize('NFC')
+        .toLowerCase()
+        .normalize('NFC');
+      const len = countCodePoints(clean);
+      if (len > 0 && len <= QUICK_ADD_TAG_MAX && !seen.has(clean)) {
+        seen.add(clean);
+        tags.push(clean);
+      }
+    }
+    if (comma === -1) break;
+    pos = comma + 1;
   }
   return tags;
 }
 
 /** Validates user input before sending a note clip or quick to-do. */
 export function validateQuickAddDraft(draft: QuickAddInput): ValidatedQuickAdd {
-  if (draft === null || typeof draft !== 'object' || Array.isArray(draft)) {
+  let rawKind: unknown;
+  let rawTitle: unknown;
+  let rawBody: unknown;
+  let rawTags: unknown;
+  let rawDueOn: unknown;
+  let rawDueTime: unknown;
+  let rawTimeZone: unknown;
+
+  try {
+    if (draft === null || typeof draft !== 'object' || Array.isArray(draft)) {
+      return { ok: false, error: 'Dữ liệu lưu nhanh không hợp lệ.' };
+    }
+    rawKind = draft.kind;
+    if (rawKind !== 'note' && rawKind !== 'todo') {
+      return { ok: false, error: 'Loại mục lưu nhanh không hợp lệ.' };
+    }
+    rawTitle = draft.title;
+    rawBody = draft.body;
+    if (rawKind === 'note') {
+      rawTags = draft.tags;
+    } else {
+      const todoDraft = draft as QuickAddTodoDraft;
+      rawDueOn = todoDraft.dueOn;
+      rawDueTime = todoDraft.dueTime;
+      rawTimeZone = todoDraft.timeZone;
+    }
+  } catch {
     return { ok: false, error: 'Dữ liệu lưu nhanh không hợp lệ.' };
   }
-  if (draft.kind !== 'note' && draft.kind !== 'todo') {
-    return { ok: false, error: 'Loại mục lưu nhanh không hợp lệ.' };
-  }
-  if (typeof draft.title !== 'string') {
+
+  if (typeof rawTitle !== 'string') {
     return { ok: false, error: 'Hãy nhập tiêu đề trước khi lưu.' };
   }
-  const title = stripChars(draft.title.replace(/\r\n?/g, '\n'), isUnsafeTextChar).replace(/\s+/g, ' ').trim();
+  const title = sanitizeEmojiSafeText(rawTitle.replace(LINE_BREAK_RE, '\n'), isUnsafeTextChar)
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim();
   const titleLen = countCodePoints(title);
   if (titleLen === 0) {
     return { ok: false, error: 'Hãy nhập tiêu đề trước khi lưu.' };
@@ -217,38 +343,39 @@ export function validateQuickAddDraft(draft: QuickAddInput): ValidatedQuickAdd {
     return { ok: false, error: `Tiêu đề tối đa ${QUICK_ADD_TITLE_MAX} ký tự.` };
   }
 
-  if (draft.body !== undefined && typeof draft.body !== 'string') {
+  if (rawBody !== undefined && typeof rawBody !== 'string') {
     return { ok: false, error: 'Nội dung không hợp lệ.' };
   }
-  const rawText = stripChars((draft.body ?? '').replace(/\r\n?/g, '\n'), isUnsafeTextChar).trim();
+  const rawText = sanitizeEmojiSafeText((rawBody ?? '').replace(LINE_BREAK_RE, '\n'), isUnsafeTextChar)
+    .normalize('NFC')
+    .trim();
   const rawTextLen = countCodePoints(rawText);
-  if (draft.kind === 'note') {
+  if (rawKind === 'note') {
     if (rawTextLen > QUICK_ADD_BODY_MAX) {
       return { ok: false, error: `Nội dung ghi chú tối đa ${QUICK_ADD_BODY_MAX} ký tự.` };
     }
-    if (draft.tags !== undefined && typeof draft.tags !== 'string') {
+    if (rawTags !== undefined && typeof rawTags !== 'string') {
       return { ok: false, error: 'Thẻ không hợp lệ.' };
     }
-    const tags = parseQuickAddTags(draft.tags ?? '');
+    const tags = parseQuickAddTags(rawTags ?? '');
     return { ok: true, kind: 'note', title, body: rawText, tags };
   }
 
   if (rawTextLen > QUICK_ADD_DETAILS_MAX) {
     return { ok: false, error: `Chi tiết việc cần làm tối đa ${QUICK_ADD_DETAILS_MAX} ký tự.` };
   }
-  const todoDraft = draft as QuickAddTodoDraft;
-  if (todoDraft.dueOn !== undefined && todoDraft.dueOn !== null && typeof todoDraft.dueOn !== 'string') {
+  if (rawDueOn !== undefined && rawDueOn !== null && typeof rawDueOn !== 'string') {
     return { ok: false, error: 'Ngày hạn không hợp lệ.' };
   }
-  if (todoDraft.dueTime !== undefined && todoDraft.dueTime !== null && typeof todoDraft.dueTime !== 'string') {
+  if (rawDueTime !== undefined && rawDueTime !== null && typeof rawDueTime !== 'string') {
     return { ok: false, error: 'Giờ hạn không hợp lệ.' };
   }
   let timeZone: string | undefined;
-  if (todoDraft.timeZone !== undefined) {
-    if (typeof todoDraft.timeZone !== 'string' || todoDraft.timeZone.length > 64 || hasControlOrInvisibleChar(todoDraft.timeZone)) {
+  if (rawTimeZone !== undefined) {
+    if (typeof rawTimeZone !== 'string' || rawTimeZone.length > 64 || hasControlOrInvisibleChar(rawTimeZone)) {
       return { ok: false, error: 'Múi giờ không hợp lệ.' };
     }
-    const trimmedTz = todoDraft.timeZone.trim();
+    const trimmedTz = rawTimeZone.trim();
     if (trimmedTz.length > 0) {
       if (/\s/.test(trimmedTz) || !isValidTimeZone(trimmedTz)) {
         return { ok: false, error: 'Múi giờ không hợp lệ.' };
@@ -256,14 +383,14 @@ export function validateQuickAddDraft(draft: QuickAddInput): ValidatedQuickAdd {
       timeZone = trimmedTz;
     }
   }
-  if (typeof todoDraft.dueOn === 'string' && hasControlOrInvisibleChar(todoDraft.dueOn)) {
+  if (typeof rawDueOn === 'string' && hasControlOrInvisibleChar(rawDueOn)) {
     return { ok: false, error: 'Ngày hạn không hợp lệ.' };
   }
-  if (typeof todoDraft.dueTime === 'string' && hasControlOrInvisibleChar(todoDraft.dueTime)) {
+  if (typeof rawDueTime === 'string' && hasControlOrInvisibleChar(rawDueTime)) {
     return { ok: false, error: 'Giờ hạn không hợp lệ.' };
   }
-  const dueOnRaw = typeof todoDraft.dueOn === 'string' ? todoDraft.dueOn.trim() : '';
-  const dueTimeRaw = typeof todoDraft.dueTime === 'string' ? todoDraft.dueTime.trim() : '';
+  const dueOnRaw = typeof rawDueOn === 'string' ? rawDueOn.trim() : '';
+  const dueTimeRaw = typeof rawDueTime === 'string' ? rawDueTime.trim() : '';
   if (dueOnRaw.length > 0) {
     if (!DATE_RE.test(dueOnRaw)) {
       return { ok: false, error: 'Ngày hạn phải đúng định dạng YYYY-MM-DD.' };
@@ -308,22 +435,40 @@ export async function submitQuickAdd(
   session: QuickAddSession | null,
   draft: QuickAddInput,
 ): Promise<QuickAddSubmitResult> {
-  if (session === null || typeof session !== 'object' || Array.isArray(session)) {
-    return { ok: false, error: 'Bạn chưa đăng nhập vào Ludy.' };
+  let rawToken: unknown;
+  let rawApiUrl: unknown;
+  let rawLudyUrl: unknown;
+
+  try {
+    if (session === null || typeof session !== 'object' || Array.isArray(session)) {
+      return { ok: false, error: 'Bạn chưa đăng nhập vào Ludy.' };
+    }
+    if (session.notesEnabled !== true) {
+      return {
+        ok: false,
+        error: 'Tài khoản hoặc phiên đăng nhập hiện tại chưa bật quyền Lưu nhanh ghi chú (hãy kết nối lại trong Cài đặt).',
+      };
+    }
+    rawToken = session.token;
+    rawApiUrl = session.apiUrl;
+    rawLudyUrl = session.ludyUrl;
+  } catch {
+    return { ok: false, error: 'Phiên đăng nhập không hợp lệ, hãy đăng nhập lại.' };
   }
-  if (session.notesEnabled !== true) {
-    return { ok: false, error: 'Tài khoản hoặc phiên đăng nhập hiện tại chưa bật quyền Lưu nhanh ghi chú (hãy kết nối lại trong Cài đặt).' };
-  }
-  const token = validateSessionToken(session.token);
+
+  const token = validateSessionToken(rawToken);
   if (token === null) {
     return { ok: false, error: 'Phiên đăng nhập không hợp lệ, hãy đăng nhập lại.' };
   }
-  const apiUrl = resolveSessionBaseUrl(session);
+  const apiUrl = resolveSessionBaseUrl(rawApiUrl, rawLudyUrl);
   if (apiUrl === null) {
     return { ok: false, error: 'Địa chỉ máy chủ Ludy không hợp lệ.' };
   }
   const validated = validateQuickAddDraft(draft);
   if (!validated.ok) return { ok: false, error: validated.error };
+  if (typeof fetchImpl !== 'function') {
+    return { ok: false, error: 'Không kết nối được máy chủ Ludy. Kiểm tra mạng rồi thử lại.' };
+  }
 
   try {
     if (validated.kind === 'note') {
@@ -332,7 +477,12 @@ export async function submitQuickAdd(
         body: validated.body,
         tags: validated.tags,
       });
-      return { ok: true, kind: 'note', id: res.noteId };
+      const rawNoteId: unknown = res !== null && typeof res === 'object' ? res.noteId : undefined;
+      const noteId = typeof rawNoteId === 'string' ? rawNoteId.trim() : '';
+      if (noteId.length === 0) {
+        return { ok: false, error: 'Không lưu được vào Ludy, hãy thử lại sau.' };
+      }
+      return { ok: true, kind: 'note', id: noteId };
     }
     const res = await quickCaptureDesktopTodo(fetchImpl, apiUrl, token, {
       title: validated.title,
@@ -341,22 +491,34 @@ export async function submitQuickAdd(
       dueTime: validated.dueTime,
       ...(validated.timeZone ? { timeZone: validated.timeZone } : {}),
     });
-    return { ok: true, kind: 'todo', id: res.todoId };
+    const rawTodoId: unknown = res !== null && typeof res === 'object' ? res.todoId : undefined;
+    const todoId = typeof rawTodoId === 'string' ? rawTodoId.trim() : '';
+    if (todoId.length === 0) {
+      return { ok: false, error: 'Không lưu được vào Ludy, hãy thử lại sau.' };
+    }
+    return { ok: true, kind: 'todo', id: todoId };
   } catch (error: unknown) {
-    if (error instanceof DesktopApiError) {
-      if (error.status === 401) {
+    let isApiError = false;
+    try {
+      isApiError = error instanceof DesktopApiError;
+    } catch {
+      isApiError = false;
+    }
+    if (isApiError) {
+      const apiError = error as DesktopApiError;
+      if (apiError.status === 401) {
         return { ok: false, error: 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.', unauthorized: true };
       }
-      if (error.status === 403 || error.status === 404) {
+      if (apiError.status === 403 || apiError.status === 404) {
         return { ok: false, error: 'Tổ chức hoặc phiên đăng nhập chưa bật mô-đun Ghi chú.' };
       }
-      if (error.status === 429) {
+      if (apiError.status === 429) {
         return { ok: false, error: 'Bạn gửi quá nhanh, hãy đợi một chút rồi thử lại.' };
       }
-      if (error.status === 400 || error.status === 422) {
+      if (apiError.status === 400 || apiError.status === 422) {
         return { ok: false, error: 'Dữ liệu chưa hợp lệ, hãy kiểm tra lại tiêu đề, nội dung hoặc ngày giờ.' };
       }
-      if (error.status >= 500) {
+      if (apiError.status >= 500) {
         return { ok: false, error: 'Máy chủ Ludy đang bận hoặc gặp sự cố, hãy thử lại sau.' };
       }
       return { ok: false, error: 'Không lưu được vào Ludy, hãy thử lại sau.' };

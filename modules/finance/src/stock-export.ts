@@ -19,6 +19,8 @@ const SOURCES: Record<string, string> = {
   count: 'Kiểm kê',
   crm_order_line: 'Từ đơn bán hàng',
   sale_return: 'Khách trả hàng',
+  manual_return: 'Hoàn nhập kho',
+  transfer: 'Chuyển kho nội bộ',
 };
 const COSTING_METHOD_LABELS: Record<StockCostingMethod, string> = {
   monthly_weighted_average: 'Bình quân gia quyền cuối kỳ',

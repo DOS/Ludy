@@ -11,8 +11,9 @@ import type { MessageKey } from '../../i18n.ts';
 import { t } from '../../runtime.ts';
 import { Badge, Banner, Body, SecondaryButton } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
-import { formatMoney, type Locale } from '../approvals/format.ts';
+import type { Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
+import { DEFAULT_HR_CURRENCY, formatHrMoney, resolveHrCurrency } from './currency.ts';
 import { formatDecimalString } from './model.ts';
 import {
   canAccessPayrollClose,
@@ -32,6 +33,7 @@ import {
 export interface HrBranchPayrollCostCardProps {
   role: OrgRole;
   locale: Locale;
+  baseCurrency?: string;
   branchCost: HrBranchPayrollCostResult | null;
   errorReason: PayrollCloseFailureReason | null;
   isReadOnly: boolean;
@@ -57,7 +59,16 @@ function momBadgeTone(rawDelta: string): 'warn' | 'success' | 'info' {
 }
 
 export function HrBranchPayrollCostCard(props: HrBranchPayrollCostCardProps) {
-  const { role, locale, branchCost, errorReason, isReadOnly, onRetry } = props;
+  const {
+    role,
+    locale,
+    baseCurrency = DEFAULT_HR_CURRENCY,
+    branchCost,
+    errorReason,
+    isReadOnly,
+    onRetry,
+  } = props;
+  const currency = resolveHrCurrency(baseCurrency);
   const palette = usePalette();
   const [showAllBranches, setShowAllBranches] = useState(false);
 
@@ -137,7 +148,7 @@ export function HrBranchPayrollCostCard(props: HrBranchPayrollCostCardProps) {
                 {t('hr.branchPayrollCost.totals.employerCost')}
               </Text>
               <Text style={[styles.amount, { color: palette.text }]}>
-                {formatMoney(branchCost.totals.employerCostVnd, 'VND', locale)}
+                {formatHrMoney(branchCost.totals.employerCostVnd, currency, locale)}
               </Text>
             </View>
             <View style={styles.row}>
@@ -145,7 +156,7 @@ export function HrBranchPayrollCostCard(props: HrBranchPayrollCostCardProps) {
                 {t('hr.branchPayrollCost.totals.gross')}
               </Text>
               <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                {formatMoney(branchCost.totals.grossVnd, 'VND', locale)}
+                {formatHrMoney(branchCost.totals.grossVnd, currency, locale)}
               </Text>
             </View>
             <View style={styles.row}>
@@ -153,7 +164,7 @@ export function HrBranchPayrollCostCard(props: HrBranchPayrollCostCardProps) {
                 {t('hr.branchPayrollCost.totals.net')}
               </Text>
               <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                {formatMoney(branchCost.totals.netVnd, 'VND', locale)}
+                {formatHrMoney(branchCost.totals.netVnd, currency, locale)}
               </Text>
             </View>
             {showAttendanceBonusTotal ? (
@@ -162,7 +173,7 @@ export function HrBranchPayrollCostCard(props: HrBranchPayrollCostCardProps) {
                   {t('hr.branchPayrollCost.totals.attendanceBonus')}
                 </Text>
                 <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                  {formatMoney(branchCost.totals.attendanceBonusVnd, 'VND', locale)}
+                  {formatHrMoney(branchCost.totals.attendanceBonusVnd, currency, locale)}
                 </Text>
               </View>
             ) : null}
@@ -172,7 +183,7 @@ export function HrBranchPayrollCostCard(props: HrBranchPayrollCostCardProps) {
                   {t('hr.branchPayrollCost.totals.perDayAllowance')}
                 </Text>
                 <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
-                  {formatMoney(branchCost.totals.perDayAllowanceVnd, 'VND', locale)}
+                  {formatHrMoney(branchCost.totals.perDayAllowanceVnd, currency, locale)}
                 </Text>
               </View>
             ) : null}
@@ -186,12 +197,20 @@ export function HrBranchPayrollCostCard(props: HrBranchPayrollCostCardProps) {
                   priorMonthPct
                     ? t('hr.branchPayrollCost.totals.momBadgeWithPct', {
                         month: branchCost.priorMonth.month,
-                        delta: formatSignedVndDelta(branchCost.priorMonth.momDeltaVnd, locale),
+                        delta: formatSignedVndDelta(
+                          branchCost.priorMonth.momDeltaVnd,
+                          locale,
+                          currency,
+                        ),
                         pct: priorMonthPct,
                       })
                     : t('hr.branchPayrollCost.totals.momBadge', {
                         month: branchCost.priorMonth.month,
-                        delta: formatSignedVndDelta(branchCost.priorMonth.momDeltaVnd, locale),
+                        delta: formatSignedVndDelta(
+                          branchCost.priorMonth.momDeltaVnd,
+                          locale,
+                          currency,
+                        ),
                       })
                 }
               />
@@ -223,7 +242,7 @@ export function HrBranchPayrollCostCard(props: HrBranchPayrollCostCardProps) {
                           : row.workLocationName}
                       </Text>
                       <Text style={[styles.body, { color: palette.text, fontWeight: '700' }]}>
-                        {formatMoney(row.employerCostVnd, 'VND', locale)}
+                        {formatHrMoney(row.employerCostVnd, currency, locale)}
                       </Text>
                     </View>
 
@@ -248,11 +267,11 @@ export function HrBranchPayrollCostCard(props: HrBranchPayrollCostCardProps) {
                           label={
                             rowPct
                               ? t('hr.branchPayrollCost.branch.momDeltaWithPct', {
-                                  delta: formatSignedVndDelta(row.momDeltaVnd, locale),
+                                  delta: formatSignedVndDelta(row.momDeltaVnd, locale, currency),
                                   pct: rowPct,
                                 })
                               : t('hr.branchPayrollCost.branch.momDelta', {
-                                  delta: formatSignedVndDelta(row.momDeltaVnd, locale),
+                                  delta: formatSignedVndDelta(row.momDeltaVnd, locale, currency),
                                 })
                           }
                         />
@@ -263,10 +282,10 @@ export function HrBranchPayrollCostCard(props: HrBranchPayrollCostCardProps) {
                       <Text style={[styles.meta, { color: palette.muted }]}>
                         {t('hr.branchPayrollCost.branch.floaterSummary', {
                           lentHours: formatDecimalString(row.floaterHoursLent, locale) || '0',
-                          lentCost: formatMoney(row.floaterCostLentVnd, 'VND', locale),
+                          lentCost: formatHrMoney(row.floaterCostLentVnd, currency, locale),
                           borrowedHours:
                             formatDecimalString(row.floaterHoursBorrowed, locale) || '0',
-                          borrowedCost: formatMoney(row.floaterCostBorrowedVnd, 'VND', locale),
+                          borrowedCost: formatHrMoney(row.floaterCostBorrowedVnd, currency, locale),
                         })}
                       </Text>
                     ) : null}
@@ -316,7 +335,7 @@ export function HrBranchPayrollCostCard(props: HrBranchPayrollCostCardProps) {
                     {t('hr.branchPayrollCost.floaters.rowMeta', {
                       employees: String(tr.floaterEmployeeCount),
                       hours: formatDecimalString(tr.hours, locale) || '0',
-                      cost: formatMoney(tr.costVnd, 'VND', locale),
+                      cost: formatHrMoney(tr.costVnd, currency, locale),
                     })}
                   </Text>
                 </View>

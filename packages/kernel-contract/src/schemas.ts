@@ -635,6 +635,9 @@ export const zOAuthSelectionCandidate = z.object({
   alreadyConnected: z.boolean(),
   hasPaymentMethod: z.boolean().optional(),
   billingWarning: z.enum(OAUTH_CANDIDATE_BILLING_WARNINGS).optional(),
+  // The platform gave a picture for this account: the picker loads it from the same-origin selection avatar route (#12694). The
+  // platform's own address never leaves the server.
+  hasAvatar: z.boolean().optional(),
 });
 export type OAuthSelectionCandidate = z.infer<typeof zOAuthSelectionCandidate>;
 
@@ -1188,8 +1191,22 @@ export const zEngageProposalAbout = z.object({
     'zaloBroadcastCost',
     'zaloBroadcastCap',
     'zaloBroadcastCooldown',
+    'giftCard',
+    'giftCardBalance',
+    'giftCardExpiresAt',
+    'affiliatePartner',
+    'statementMonth',
+    'lifecycleKind',
+    'dueOn',
+    'product',
+    'promoCode',
+    'checkoutPath',
+    'restockItem',
+    'restockPage',
+    'restockWaitlistStatus',
     'citationState',
     'recipientMismatch',
+    'requiresDiscountApproval',
     'conversationMoved',
     'targetComment',
     'packPosts',
@@ -1202,6 +1219,27 @@ export const zEngageProposalAbout = z.object({
     'threadLinkState',
     'fillEvidence',
     'suppressionDetector',
+    'itemFiguresCheck',
+    'stockPromiseFlag',
+    'orderItems',
+    'orderTotal',
+    'orderStockLinks',
+    'paymentStatus',
+    'paymentCode',
+    'customFieldTarget',
+    'customFieldUpdates',
+    'retainerTitle',
+    'retainerCadence',
+    'renewalDate',
+    'renewalDeal',
+    'renewalLines',
+    'renewalCheckin',
+    'servicePack',
+    'servicePackRemaining',
+    'servicePackExpiresAt',
+    'groupSession',
+    'groupSessionStartsAt',
+    'groupSessionCapacity',
   ]),
   value: z.string(),
 });
@@ -1238,8 +1276,25 @@ export const zInboxAdvanceRequestPreview = z.object({
   currency: zBaseCurrency,
   payoutAccount: zAccountCode,
   purpose: z.string().min(1).max(500),
+  regime: z.string().min(1).max(40).optional(),
 });
 export type InboxAdvanceRequestPreview = z.infer<typeof zInboxAdvanceRequestPreview>;
+
+// Safe preview for a return-only TK 141 employee advance cash refund proposal (kind finance.advance_refund, #11438).
+export const zInboxAdvanceRefundPreview = z.object({
+  advanceId: zId,
+  legalEntityId: zId,
+  partyId: zId,
+  partyName: z.string().min(1).max(300),
+  date: zLocalDate,
+  amount: zMoney,
+  total: zMoney,
+  currency: zBaseCurrency,
+  receiptAccount: zAccountCode,
+  note: z.string().min(1).max(300),
+  regime: z.string().min(1).max(40).optional(),
+});
+export type InboxAdvanceRefundPreview = z.infer<typeof zInboxAdvanceRefundPreview>;
 
 export const zInboxExpenseClaimLyFlag = z.object({
   code: z.enum(['non_cash_vat_risk_5m', 'missing_vat_invoice', 'overdue_advance_141']),
@@ -1272,6 +1327,7 @@ export const zInboxExpenseClaimPreview = z.object({
   acknowledgeNonCashVatRisk: z.boolean(),
   lyFlags: z.array(zInboxExpenseClaimLyFlag),
   lineCount: z.number().int().min(1).max(50),
+  regime: z.string().min(1).max(40).optional(),
 });
 export type InboxExpenseClaimPreview = z.infer<typeof zInboxExpenseClaimPreview>;
 
@@ -1288,6 +1344,8 @@ export const zInboxDetail = zInboxItem.extend({
   supplierPayment: zInboxSupplierPaymentPreview.nullable().optional(),
   // Standalone TK 141 employee advance request (kind finance.advance_request, #10103, Wave 5C-B2); null for any other kind.
   advanceRequest: zInboxAdvanceRequestPreview.nullable().optional(),
+  // Return-only TK 141 employee advance cash refund (kind finance.advance_refund, #11438); null for any other kind.
+  advanceRefund: zInboxAdvanceRefundPreview.nullable().optional(),
   // Standalone expense claim / advance settlement (kind finance.expense_claim, #10103, Wave 5C-B2); null for any other kind.
   expenseClaim: zInboxExpenseClaimPreview.nullable().optional(),
   // The ask of an AI coworker in an Engage line (a reply, a quote, a booking change, a post, an ad change), for its card; null for every other proposal.
@@ -3027,6 +3085,7 @@ export const zSocialBioPage = z.object({
   showPosts: z.boolean(),
   published: z.boolean(),
   inquiryEnabled: z.boolean(),
+  webChatEnabled: z.boolean(),
   updatedAt: z.string(),
   clicks: z.record(z.string(), z.number()),
 });
@@ -3039,6 +3098,7 @@ export const zSocialBioSave = z.strictObject({
   showPosts: z.boolean(),
   published: z.boolean(),
   inquiryEnabled: z.boolean().optional(),
+  webChatEnabled: z.boolean().optional(),
 });
 // A blog feed an org drafts posts from (#708), and how its reads went.
 export const zSocialFeed = z.object({

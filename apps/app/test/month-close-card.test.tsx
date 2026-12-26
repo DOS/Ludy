@@ -42,6 +42,7 @@ const NONE = (ai: MonthCloseNote['ai']): MonthCloseNote => ({ ai, text: null, or
 
 async function render(checklist: MonthClose | null, note: MonthCloseNote | null, locale: 'vi' | 'en', updatedAt = 1000): Promise<string> {
   cache.current.clear();
+  cache.current.setQueryData(['org', 'get'], { slug: 'demo', role: 'owner', localizationPack: 'vn', baseCurrency: 'VND' });
   if (checklist) cache.current.setQueryData(['financeMonthClose', 'get'], checklist, { updatedAt: updatedAt });
   // The note is asked again whenever the set of open items changes, so its key carries that set (and not the time they were read: a poll that finds the same items keeps the note).
   if (note && checklist) cache.current.setQueryData(['financeMonthClose', 'explain', checklist.items.filter((i) => i.count > 0).map((i) => i.key).join(',')], note);
@@ -185,6 +186,7 @@ describe('the month-close checklist card', () => {
 
   it('shows a retry button 44 px high when the checklist cannot be read', async () => {
     cache.current.clear();
+    cache.current.setQueryData(['org', 'get'], { slug: 'demo', role: 'owner', localizationPack: 'vn', baseCurrency: 'VND' });
     cache.current
       .getQueryCache()
       .build(cache.current, { queryKey: ['financeMonthClose', 'get'] })

@@ -57,6 +57,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { EmailTemplatesPanel } = await import('../src/components/email-templates-panel.tsx');
+const { JourneyBuilderPanel } = await import('../src/components/marketing/journey-builder.tsx');
 const { EmailMessagesPanel } = await import('../src/components/email-messages-panel.tsx');
 const { EmailCampaignsPanel, CampaignSenderSummary } = await import('../src/components/email-campaigns-panel.tsx');
 const { EmailLintChecklist } = await import('../src/components/email-lint-checklist.tsx');
@@ -122,7 +123,7 @@ describe('Email E4 UI panels (#541)', () => {
 
   it('renders message log statuses and recipient rows in English and Vietnamese', () => {
     const data: EmailMessageListResult = {
-      total: 2,
+      total: 3,
       messages: [
         {
           id: '22222222-2222-2222-2222-222222222222',
@@ -137,7 +138,9 @@ describe('Email E4 UI panels (#541)', () => {
           errorCode: null,
           createdAt: '2026-10-20T01:00:00.000Z',
           updatedAt: '2026-10-20T01:01:00.000Z',
+          scheduledAt: null,
           sentAt: '2026-10-20T01:01:00.000Z',
+          tags: [],
           lastEvent: {
             id: '33333333-3333-3333-3333-333333333333',
             kind: 'delivered',
@@ -158,7 +161,27 @@ describe('Email E4 UI panels (#541)', () => {
           errorCode: '550',
           createdAt: '2026-10-20T02:00:00.000Z',
           updatedAt: '2026-10-20T02:01:00.000Z',
+          scheduledAt: null,
           sentAt: '2026-10-20T02:01:00.000Z',
+          tags: [],
+          lastEvent: null,
+        },
+        {
+          id: '55555555-5555-5555-5555-555555555555',
+          stream: 'transactional',
+          source: 'email.api_v1',
+          templateKey: 'email.api_v1',
+          templateVersion: 1,
+          toAddress: 'scheduled@example.test',
+          status: 'scheduled',
+          attempts: 0,
+          provider: null,
+          errorCode: null,
+          createdAt: '2026-10-20T03:00:00.000Z',
+          updatedAt: '2026-10-20T03:00:00.000Z',
+          scheduledAt: '2026-10-21T03:00:00.000Z',
+          sentAt: null,
+          tags: [{ name: 'service', value: 'billing' }],
           lastEvent: null,
         },
       ],
@@ -169,10 +192,14 @@ describe('Email E4 UI panels (#541)', () => {
     expect(viHtml).toContain('alice@example.test');
     expect(viHtml).toContain('Đã tới hộp thư');
     expect(viHtml).toContain('Bị trả lại');
+    expect(viHtml).toContain('Đã hẹn gửi');
+    expect(viHtml).toContain('service:billing');
 
     const enHtml = renderWithIntl('en', <EmailMessagesPanel />);
     expect(enHtml).toContain('Delivered');
     expect(enHtml).toContain('Bounced');
+    expect(enHtml).toContain('Scheduled');
+    expect(enHtml).toContain('service:billing');
   });
 
   it('validates preview iframe URLs against configured userContentUrl or expected server/page origin', () => {
@@ -786,6 +813,8 @@ describe('Email E4 UI panels (#541)', () => {
     expect(DEFAULT_EMAIL_TAB).toBe('campaigns');
     expect(parseEmailSearch({})).toEqual({});
     expect(parseEmailSearch({ tab: 'campaigns' })).toEqual({ tab: 'campaigns' });
+    expect(parseEmailSearch({ tab: 'sequences' })).toEqual({ tab: 'sequences' });
+    expect(parseEmailSearch({ tab: 'journeys' })).toEqual({ tab: 'journeys' });
     expect(parseEmailSearch({ tab: 'audiences' })).toEqual({ tab: 'audiences' });
     expect(parseEmailSearch({ tab: 'contacts' })).toEqual({ tab: 'contacts' });
     expect(parseEmailSearch({ tab: 'templates' })).toEqual({ tab: 'templates' });
@@ -840,5 +869,54 @@ describe('Email E4 UI panels (#541)', () => {
     expect(memberEn).toContain('0/3 steps');
     expect(memberEn).toContain('Admin required');
     expect(memberEn).not.toContain('data-testid="email-quickstart-domain"');
+  });
+
+  it('renders visual Customer Journey Builder with 4 SME templates and zero chatbot UI (#13110)', () => {
+    client.current.clear();
+    client.current.setQueryData(['email', 'journeys', {}], { journeys: [] });
+    client.current.setQueryData(['email', 'recommendJourneysWithAi', { language: 'vi' }], {
+      source: 'deterministic_fallback',
+      tainted: false,
+      recommendations: [
+        {
+          templateKey: 'welcome_new_customer',
+          priority: 'high',
+          reason: 'Chưa bật kịch bản chào mừng tự động cho khách mới đăng ký.',
+          metricHint: '10 liên hệ',
+        },
+      ],
+    });
+    client.current.setQueryData(['email', 'contacts', { limit: 50 }], { contacts: [] });
+
+    const viHtml = renderWithIntl(
+      'vi',
+      <JourneyBuilderPanel topics={[]} role="owner" active localizationPack="vn" />,
+    );
+    expect(viHtml).toContain('data-testid="journey-builder-panel"');
+    expect(viHtml).toContain('data-testid="journey-template-welcome_new_customer"');
+    expect(viHtml).toContain('data-testid="journey-template-abandoned_quote_48h"');
+    expect(viHtml).toContain('data-testid="journey-template-post_purchase_vip"');
+    expect(viHtml).toContain('data-testid="journey-template-winback_30d"');
+    expect(viHtml).not.toContain('Hỏi Uy');
+
+    client.current.setQueryData(['email', 'recommendJourneysWithAi', { language: 'en' }], {
+      source: 'deterministic_fallback',
+      tainted: false,
+      recommendations: [
+        {
+          templateKey: 'abandoned_quote_48h',
+          priority: 'high',
+          reason: 'Follow up politely on open quotes after 48h.',
+          metricHint: '48h follow-up',
+        },
+      ],
+    });
+    const enHtml = renderWithIntl(
+      'en',
+      <JourneyBuilderPanel topics={[]} role="member" active localizationPack="global" />,
+    );
+    expect(enHtml).toContain('Welcome New Customer');
+    expect(enHtml).toContain('48h Abandoned Quote / Order Follow-up');
+    expect(enHtml).not.toContain('Ask Uy');
   });
 });

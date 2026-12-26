@@ -13,8 +13,11 @@ import {
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import {
   CONTRACTOR_POSTING_MAPS,
+  PAYROLL_REGIMES,
   buildContractorPostingLines,
+  formatPayrollAmount,
   money,
+  payrollCurrencyMinorUnits,
   type PayrollRegime,
 } from '@ludy/l10n-vn';
 import { MANAGERS, assertLegalEntityAllowed, resolveEntity } from './employees.ts';
@@ -47,6 +50,8 @@ export const contractorPostingSubmit = defineCommand({
         'pit_amount',
         'net_amount',
         'status',
+        'currency',
+        'localization_pack',
         'finance_proposal_id',
       ])
       .where('org_id', '=', ctx.orgId)
@@ -133,7 +138,39 @@ export const contractorPostingSubmit = defineCommand({
     );
     const postingDate = input.postingDate ?? latestPayoutDate;
 
-    let regime: PayrollRegime = 'tt133';
+    const tenantLocale = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['base_currency', 'localization_pack', 'country_code'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+
+    if (eligible.some((r) => r.currency !== tenantLocale.base_currency)) {
+      throw new DomainError(
+        'HR_POSTING_CURRENCY_MISMATCH',
+        422,
+        `Tiền tệ của khoản chi trả cộng tác viên không khớp đồng tiền cơ sở của tổ chức (${tenantLocale.base_currency})`,
+        { baseCurrency: tenantLocale.base_currency },
+      );
+    }
+
+    const stampedPack = eligible[0]!.localization_pack;
+    if (eligible.some((r) => r.localization_pack !== stampedPack)) {
+      throw new DomainError(
+        'HR_POSTING_CURRENCY_MISMATCH',
+        422,
+        'Cannot post a single contractor batch mixing Vietnam and Global Mode payouts; post each pack separately',
+      );
+    }
+
+    const defaultGlobalRegime = (): PayrollRegime => {
+      const country = (tenantLocale.country_code ?? '').trim().toUpperCase();
+      if (country === 'US') return 'us_gaap';
+      if (country === 'GB') return 'uk_gaap';
+      return 'ifrs_sme';
+    };
+
+    let regime: PayrollRegime =
+      stampedPack === 'global' ? defaultGlobalRegime() : 'tt133';
     if (ctx.installed('finance')) {
       try {
         const res = await ctx.tryRun<{ regime: string; chartVersion: string }>(
@@ -146,45 +183,63 @@ export const contractorPostingSubmit = defineCommand({
               refusal.code === 'FINANCE_LEDGER_UNCONFIGURED',
           },
         );
-        if (res.status === 'ok' && res.value.regime === 'tt99') {
-          regime = 'tt99';
+        if (res.status === 'ok' && (PAYROLL_REGIMES as readonly string[]).includes(res.value.regime)) {
+          regime = res.value.regime as PayrollRegime;
         }
       } catch (err) {
         // resolveNested throws COMMAND_NOT_FOUND before the savepoint when Finance commands are unregistered;
-        // rethrow all other errors (including DB/transient Errors and permission refusals) so TT99 never silently falls back to TT133.
+        // rethrow all other errors (including DB/transient Errors and permission refusals) so TT99/intl never silently falls back to TT133.
         if (!(err instanceof DomainError && err.code === 'COMMAND_NOT_FOUND')) {
           throw err;
         }
       }
     }
 
-    const tenantLocale = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select('base_currency')
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirstOrThrow();
-    if (tenantLocale.base_currency !== 'VND') {
+    const isVnRegime = regime === 'tt133' || regime === 'tt99';
+    if (
+      (stampedPack === 'vn' || isVnRegime) &&
+      tenantLocale.base_currency !== 'VND'
+    ) {
       throw new DomainError(
         'HR_POSTING_REQUIRES_VND',
         422,
         'Hạch toán chi trả cộng tác viên sang Tài chính hiện chỉ hỗ trợ tổ chức dùng đồng tiền cơ sở VND',
       );
     }
+    if (stampedPack === 'global' && isVnRegime) {
+      throw new DomainError(
+        'HR_POSTING_MISMATCH',
+        422,
+        'Hạch toán chi trả cộng tác viên chế độ toàn cầu cần hệ thống tài khoản quốc tế (US GAAP, UK GAAP hoặc IFRS for SMEs)',
+        { what: 'regime' },
+      );
+    }
+
+    const minorUnits = payrollCurrencyMinorUnits(tenantLocale.base_currency);
+    const fmt = (raw: unknown) => formatPayrollAmount(money(String(raw)), minorUnits);
 
     const built = buildContractorPostingLines({
       regime,
       payableChoice: input.payableAccount,
       costFunctionOverride: input.costFunction,
+      currency: tenantLocale.base_currency,
       items: eligible.map((r) => ({
         costFunction: r.cost_function as HrPayFunction,
-        grossAmount: money(String(r.gross_amount)).toFixed(0),
-        pitAmount: money(String(r.pit_amount)).toFixed(0),
-        netAmount: money(String(r.net_amount)).toFixed(0),
+        grossAmount: fmt(r.gross_amount),
+        pitAmount: fmt(r.pit_amount),
+        netAmount: fmt(r.net_amount),
       })),
     });
 
     const monthLabel = `${input.payoutMonth.slice(5, 7)}/${input.payoutMonth.slice(0, 4)}`;
-    const description = `Hạch toán chi trả cộng tác viên tháng ${monthLabel} (${eligible.length} khoản)`;
+    const description =
+      stampedPack === 'global'
+        ? `Contractor payout accrual ${monthLabel} (${eligible.length} payout(s))`
+        : `Hạch toán chi trả cộng tác viên tháng ${monthLabel} (${eligible.length} khoản)`;
+    const regulatoryNote =
+      stampedPack === 'global'
+        ? `International accounting map (${regime}). Human approval in Inbox is required before posting to the general ledger.`
+        : HR_CONTRACTOR_POSTING_REGULATORY_NOTE;
 
     const proposalRes = await ctx.run<{ proposalId: string }>('kernel.proposal.request', {
       command: JOURNAL_VOUCHER_COMMAND,
@@ -225,13 +280,15 @@ export const contractorPostingSubmit = defineCommand({
       payoutMonth: input.payoutMonth,
       postingDate,
       regime,
+      currency: tenantLocale.base_currency,
+      localizationPack: stampedPack,
       payableAccount: built.payableAccount,
       payoutCount: eligible.length,
       grossTotal: built.grossTotal,
       pitTotal: built.pitTotal,
       netTotal: built.netTotal,
       lines: built.lines,
-      regulatoryNote: HR_CONTRACTOR_POSTING_REGULATORY_NOTE,
+      regulatoryNote,
     };
   },
 });

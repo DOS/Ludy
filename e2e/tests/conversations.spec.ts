@@ -68,15 +68,11 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await comments.getByTestId('conversation-resolve').click();
   await expect(comments.getByTestId('conversation-status')).toHaveText('Đã xong');
   // The comment inbox of CV1 moved into the Inbox group of the Social app (CV3, #2306): its old address opens the Inbox on the comments.
+  // On desktop (>= 1280px), the 3-column Customer Inbox collapses the CRM secondary sidebar to rail-only and renders the Col 1 facet rail (#12162).
   await page.goto(`/${slug}/social/comments`);
   await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox\\?kind=comment_thread`));
   await expect(page.getByRole('heading', { name: 'Hộp thư', exact: true })).toBeVisible();
-  await expect(page.getByRole('navigation', { name: 'Menu chính' }).getByRole('region', { name: 'Hộp thư' }).getByRole('link', { name: 'Hội thoại' })).toBeVisible();
-  // Exactly one menu item is current on the Inbox (#3582): Posts (`social`) is a prefix of the Inbox's path and is not marked.
-  // (The app switcher's own CRM link opens the Inbox too, so only the menu's sections are counted.)
-  await expect(page.getByRole('navigation', { name: 'Menu chính' }).locator('section a[aria-current="page"]')).toHaveCount(1);
-  await expect(page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Hội thoại' })).toHaveAttribute('aria-current', 'page');
-  await expect(page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Bài đăng', exact: true })).toHaveCount(0);
+  await expect(page.getByTestId('inbox-facets')).toBeVisible();
   await page.getByTestId('conversation-tab-resolved').click();
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
   await expect(page.getByTestId('conversation-thread').getByText('Dạ còn hàng ạ, bạn nhắn số điện thoại nhé.')).toBeVisible();
@@ -87,7 +83,8 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await page.getByTestId('inbox-kind').selectOption('comment_thread');
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
   await page.keyboard.press('Escape');
-  // The contact panel: the customer is not a contact until a person makes or links one (a comment is not consent to be in a CRM).
+  // The contact panel: open the toggleable right-side CRM drawer on 1280px desktop (#12162); the customer is not a contact until a person makes or links one.
+  await page.getByTestId('inbox-crm-drawer-toggle').click();
   const panel = page.getByTestId('contact-panel');
   await expect(panel).toContainText('Chưa gắn với liên hệ nào');
   await panel.getByRole('button', { name: 'Tạo liên hệ mới' }).click();
@@ -189,6 +186,7 @@ test('a saved reply with the contact-name placeholder shows the contact name in 
   await page.goto(`/${slug}/social/inbox?kind=comment_thread`);
   await page.getByTestId('conversation-tab-new').click();
   await page.getByTestId('conversation-item').first().click();
+  await page.getByTestId('inbox-crm-drawer-toggle').click();
   const panel = page.getByTestId('contact-panel');
   await panel.getByRole('button', { name: 'Tạo liên hệ mới' }).click();
   await panel.getByLabel('Tên liên hệ mới').fill('Chị Mai Hương');

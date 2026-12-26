@@ -39,10 +39,13 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { EmailApiUsagePanel } from '../components/email-api-usage-panel.tsx';
 import { EmailAudiencesPanel } from '../components/email-audiences-panel.tsx';
 import { EmailDeliverabilityHealthCard } from '../components/email-deliverability-health-card.tsx';
+import { EmailProviderSettingsCard } from '../components/email-provider-settings-card.tsx';
 import { EmailCampaignsPanel } from '../components/email-campaigns-panel.tsx';
 import { EmailMessagesPanel } from '../components/email-messages-panel.tsx';
 import { EmailSequencesPanel } from '../components/email-sequences-panel.tsx';
+import { JourneyBuilderPanel } from '../components/marketing/journey-builder.tsx';
 import { EmailSignupFormsPanel } from '../components/email-signup-forms-panel.tsx';
+import { EmailSuppressionsCard } from '../components/email-suppressions-card.tsx';
 import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, Field, PageHeader, TableSkeleton, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -976,7 +979,7 @@ function TopicsFormsTab({ canManage, topics, forms }: { canManage: boolean; topi
             return (
               <Card key={tp.id} padding="md" className="space-y-2" data-testid="email-topic-card">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-medium text-foreground">{tp.name}</h3>
+                  <h2 className="font-medium text-foreground">{tp.name}</h2>
                   {tp.isDefault && <Badge variant="secondary">{t('topicDefault')}</Badge>}
                 </div>
                 <p className="text-sm text-muted-foreground">{tp.preferenceText}</p>
@@ -1462,7 +1465,7 @@ export function EmailQuickStartBanner({
   );
 }
 
-const EMAIL_CAMPAIGNS_GROUP: readonly EmailTab[] = ['campaigns', 'sequences'];
+const EMAIL_CAMPAIGNS_GROUP: readonly EmailTab[] = ['campaigns', 'sequences', 'journeys'];
 const EMAIL_AUDIENCES_GROUP: readonly EmailTab[] = ['audiences', 'contacts', 'import'];
 
 export function EmailPage() {
@@ -1539,9 +1542,15 @@ export function EmailPage() {
     switch (tab) {
       case 'campaigns':
       case 'sequences':
+      case 'journeys':
         return {
           title: tNav('engageSidebar.emailCampaigns'),
-          subtitle: tab === 'sequences' ? t('sequences.subtitle') : t('campaigns.subtitle'),
+          subtitle:
+            tab === 'journeys'
+              ? t('journeys.subtitle')
+              : tab === 'sequences'
+                ? t('sequences.subtitle')
+                : t('campaigns.subtitle'),
         };
       case 'audiences':
       case 'contacts':
@@ -1617,6 +1626,9 @@ export function EmailPage() {
           <TabsContent value="sequences" keepMounted>
             <EmailSequencesPanel topics={topics} role={memberRole} active={tab === 'sequences'} localizationPack={orgLocalizationPack} />
           </TabsContent>
+          <TabsContent value="journeys" keepMounted>
+            <JourneyBuilderPanel topics={topics} role={memberRole} active={tab === 'journeys'} localizationPack={orgLocalizationPack} />
+          </TabsContent>
         </Tabs>
       ) : isAudiencesGroup ? (
         <Tabs value={tab} onValueChange={(value) => setTab(value as EmailTab)} className="gap-5">
@@ -1676,6 +1688,8 @@ export function EmailPage() {
       ) : (
         <div className="space-y-6">
           <EmailDeliverabilityHealthCard />
+          <EmailProviderSettingsCard onProviderChanged={() => setWatchUntil(Date.now() + WATCH_MS)} />
+          <EmailSuppressionsCard />
           <Card padding="md">
             <AddDomain />
           </Card>

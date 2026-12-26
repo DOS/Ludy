@@ -2,7 +2,7 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import { zPartyBalanceConfirmation, zPartyBalanceConfirmationInput } from './party-balance-confirmation.ts';
-import { zAdvanceRequestPrepareInput, zExpenseClaimPrepareInput } from './finance-employee-advances.ts';
+import { zAdvanceRefundPrepareInput, zAdvanceRequestPrepareInput, zExpenseClaimPrepareInput } from './finance-employee-advances.ts';
 import {
   zPartyTaxLookupInput,
   zPartyTaxLookupResult,
@@ -79,11 +79,15 @@ import {
 } from './saved-view.ts';
 import {
   zConversationAssign,
+  zConversationAvatars,
+  zConversationAvatarsResult,
   zConversationBulkAssign,
   zConversationBulkResolve,
   zConversationBulkResult,
   zConversationCounted,
   zConversationCounts,
+  zConversationInboxFacets,
+  zConversationInboxFacetsInput,
   zConversationPostCounted,
   zConversationPostCounts,
   zConversationDetail,
@@ -135,11 +139,38 @@ import {
   zConversationAutoAttachmentAi,
   zConversationAutoAttachmentAiSet,
   zConversationAttachmentAiRequest,
+  zConversationAutoAssign,
+  zConversationAutoAssigned,
   zConversationAutoDraft,
   zConversationAutoDraftSet,
   zConversationAwayReply,
   zConversationAwayReplyApprove,
   zConversationAwayReplySet,
+  zConversationFaqMineInput,
+  zConversationFaqMineResult,
+  zConversationFaqRuleApprove,
+  zConversationFaqRuleCreate,
+  zConversationFaqRuleDelete,
+  zConversationFaqRuleList,
+  zConversationFaqRuleUpdate,
+  zConversationFaqRuleView,
+  zConversationFaqSettings,
+  zConversationFaqSettingsSet,
+  zConversationFaqSuggestionApprove,
+  zConversationFaqSuggestionDismiss,
+  zConversationFaqSuggestionList,
+  zConversationFaqTestMatchInput,
+  zConversationFaqTestMatchResult,
+  zConversationRoutingRuleCreate,
+  zConversationRoutingRuleDelete,
+  zConversationRoutingRuleList,
+  zConversationRoutingRuleReorder,
+  zConversationRoutingRuleUpdate,
+  zConversationRoutingRuleView,
+  zConversationRoutingSettings,
+  zConversationWorkloadDigest,
+  zConversationWorkloadDigestAiResult,
+  zConversationWorkloadDigestInput,
   zYoutubeCommentsSet,
   zYoutubeCommentsStatusList,
   zConversationDraftDiscard,
@@ -152,7 +183,31 @@ import {
   zSavedReplyListed,
   zSavedReplyUpdate,
 } from './conversations.ts';
+import {
+  zConversationCommentLeadDecide,
+  zConversationCommentLinkTargets,
+  zConversationCommentLogList,
+  zConversationCommentLogListInput,
+  zConversationCommentMineInput,
+  zConversationCommentMineResult,
+  zConversationCommentOptOutList,
+  zConversationCommentOptOutRemove,
+  zConversationCommentRuleApprove,
+  zConversationCommentRuleCreate,
+  zConversationCommentRuleDelete,
+  zConversationCommentRuleList,
+  zConversationCommentRuleUpdate,
+  zConversationCommentRuleView,
+  zConversationCommentSettings,
+  zConversationCommentSettingsSet,
+  zConversationCommentSuggestionApprove,
+  zConversationCommentSuggestionDismiss,
+  zConversationCommentSuggestionList,
+  zConversationCommentTestMatchInput,
+  zConversationCommentTestMatchResult,
+} from './conversation-comment-automation.ts';
 import { zEngageWakeRules, zEngageWakeRulesView } from './engage-wake.ts';
+import { zWebChatWidgetRotateKey, zWebChatWidgetSave, zWebChatWidgetView } from './web-chat.ts';
 import {
   zZaloBroadcastConfigSet,
   zZaloBroadcastConfigView,
@@ -328,6 +383,8 @@ export const inboxContractParts = {
           z.object({ command: z.literal('finance.marketplace_fee_clearing.record'), input: zMarketplaceFeeClearingRequest, idempotencyKey: zId }),
           // Standalone TK 141 employee advance disbursement (#10102, Wave 5C-B1): posts Nợ 141 / Có 111* or 112* cash/bank voucher under lockBooks.
           z.object({ command: z.literal('finance.advance_request.approve'), input: zAdvanceRequestPrepareInput, idempotencyKey: zId }),
+          // Return-only TK 141 employee advance cash refund (#11438): posts Nợ 111*|112* / Có 141 cash/bank receipt voucher under lockBooks.
+          z.object({ command: z.literal('finance.advance_request.refund_approve'), input: zAdvanceRefundPrepareInput, idempotencyKey: zId }),
           // Standalone expense claim / advance settlement or direct reimbursement (#10102, Wave 5C-B1): posts expense/VAT/141/331 ledger + optional delta cash/bank voucher with 5M VND non-cash VAT gate.
           z.object({ command: z.literal('finance.expense_claim.approve'), input: zExpenseClaimPrepareInput, idempotencyKey: zId }),
         ]),
@@ -481,7 +538,9 @@ export const inboxContractParts = {
   // carries the last seq its sender saw (409 CONVERSATION_MOVED when a newer message exists).
   conversations: {
     list: oc.input(zConversationList).output(zConversationListed),
+    avatars: oc.input(zConversationAvatars).output(zConversationAvatarsResult),
     counts: oc.input(zConversationCounts).output(zConversationCounted),
+    inboxFacets: oc.input(zConversationInboxFacetsInput).output(zConversationInboxFacets),
     // The comment threads still New under each of the posts a screen shows, in one read (#3298).
     postCounts: oc.input(zConversationPostCounts).output(zConversationPostCounted),
     get: oc.input(zConversationGet).output(zConversationDetail),
@@ -562,6 +621,52 @@ export const inboxContractParts = {
     zaloBroadcastDraftSave: oc.input(zZaloBroadcastDraftSave).output(zZaloBroadcastDraftSaved),
     zaloBroadcastSend: oc.input(zZaloBroadcastSend).output(zZaloBroadcastSent),
     zaloBroadcastOptOutAdd: oc.input(zZaloBroadcastOptOutAdd).output(z.strictObject({ optedOut: z.literal(true) })),
+    // Smart routing & team auto-assignment rules + Uy workload bottleneck digest (#12124, Wave D4).
+    routingSettings: oc.input(z.strictObject({})).output(zConversationRoutingSettings),
+    setRoutingSettings: oc.input(zConversationRoutingSettings).output(zConversationRoutingSettings),
+    routingRules: oc.input(z.strictObject({})).output(zConversationRoutingRuleList),
+    createRoutingRule: oc.input(zConversationRoutingRuleCreate).output(zConversationRoutingRuleView),
+    updateRoutingRule: oc.input(zConversationRoutingRuleUpdate).output(zConversationRoutingRuleView),
+    deleteRoutingRule: oc.input(zConversationRoutingRuleDelete).output(z.strictObject({ id: zId })),
+    reorderRoutingRules: oc.input(zConversationRoutingRuleReorder).output(zConversationRoutingRuleList),
+    autoAssign: oc.input(zConversationAutoAssign).output(zConversationAutoAssigned),
+    workloadDigest: oc.input(zConversationWorkloadDigestInput).output(zConversationWorkloadDigest),
+    workloadDigestAi: oc.input(zConversationWorkloadDigestInput).output(zConversationWorkloadDigestAiResult),
+    // Owner-approved fixed keyword/FAQ auto-replies + Uy/Dy weekly repeated-question mining (#12306, Wave E4).
+    faqSettings: oc.input(z.strictObject({})).output(zConversationFaqSettings),
+    setFaqSettings: oc.input(zConversationFaqSettingsSet).output(zConversationFaqSettings),
+    faqRules: oc.input(z.strictObject({})).output(zConversationFaqRuleList),
+    createFaqRule: oc.input(zConversationFaqRuleCreate).output(zConversationFaqRuleView),
+    updateFaqRule: oc.input(zConversationFaqRuleUpdate).output(zConversationFaqRuleView),
+    approveFaqRule: oc.input(zConversationFaqRuleApprove).output(zConversationFaqRuleView),
+    deleteFaqRule: oc.input(zConversationFaqRuleDelete).output(z.strictObject({ id: zId })),
+    testFaqMatch: oc.input(zConversationFaqTestMatchInput).output(zConversationFaqTestMatchResult),
+    faqSuggestions: oc.input(z.strictObject({})).output(zConversationFaqSuggestionList),
+    mineFaqSuggestions: oc.input(zConversationFaqMineInput).output(zConversationFaqMineResult),
+    approveFaqSuggestion: oc.input(zConversationFaqSuggestionApprove).output(zConversationFaqRuleView),
+    dismissFaqSuggestion: oc.input(zConversationFaqSuggestionDismiss).output(z.strictObject({ id: zId })),
+    // Facebook/Instagram comment anti-sniping auto-hide and keyword comment-to-DM funnel (#12845, Wave I1).
+    commentSettings: oc.input(z.strictObject({})).output(zConversationCommentSettings),
+    setCommentSettings: oc.input(zConversationCommentSettingsSet).output(zConversationCommentSettings),
+    commentRules: oc.input(z.strictObject({})).output(zConversationCommentRuleList),
+    createCommentRule: oc.input(zConversationCommentRuleCreate).output(zConversationCommentRuleView),
+    updateCommentRule: oc.input(zConversationCommentRuleUpdate).output(zConversationCommentRuleView),
+    approveCommentRule: oc.input(zConversationCommentRuleApprove).output(zConversationCommentRuleView),
+    deleteCommentRule: oc.input(zConversationCommentRuleDelete).output(z.strictObject({ id: zId })),
+    commentLinkTargets: oc.input(z.strictObject({})).output(zConversationCommentLinkTargets),
+    testCommentMatch: oc.input(zConversationCommentTestMatchInput).output(zConversationCommentTestMatchResult),
+    commentLogs: oc.input(zConversationCommentLogListInput).output(zConversationCommentLogList),
+    decideCommentLead: oc.input(zConversationCommentLeadDecide).output(z.strictObject({ logId: zId, status: z.enum(['followed_up', 'dismissed']) })),
+    commentOptOuts: oc.input(z.strictObject({})).output(zConversationCommentOptOutList),
+    removeCommentOptOut: oc.input(zConversationCommentOptOutRemove).output(z.strictObject({ id: zId })),
+    commentSuggestions: oc.input(z.strictObject({})).output(zConversationCommentSuggestionList),
+    mineCommentSuggestions: oc.input(zConversationCommentMineInput).output(zConversationCommentMineResult),
+    approveCommentSuggestion: oc.input(zConversationCommentSuggestionApprove).output(zConversationCommentRuleView),
+    dismissCommentSuggestion: oc.input(zConversationCommentSuggestionDismiss).output(z.strictObject({ id: zId })),
+    // Website live chat widget (#12307, Wave E5): zero-setup embed for /p/<slug>, /b/<slug>, and allowed external origins.
+    webChatWidget: oc.input(z.strictObject({})).output(zWebChatWidgetView),
+    saveWebChatWidget: oc.input(zWebChatWidgetSave).output(zWebChatWidgetView),
+    rotateWebChatWidgetKey: oc.input(zWebChatWidgetRotateKey).output(zWebChatWidgetView),
   },
   // Every role (#673): parties by name or tax code, documents by series, number or party, journal entries by
   // description or amount. Vietnamese marks and case are ignored, and each word matches the start of a word.

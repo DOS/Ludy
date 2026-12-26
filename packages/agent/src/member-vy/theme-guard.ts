@@ -6,6 +6,7 @@
 // Nothing here reads a database, calls a model or keeps state; every function is pure and linear in the length of its text (a bounded look-ahead after each number, a single pass over the words).
 import { hasInvisibleFormat } from '../injection-guards.ts';
 import { NAME_GLUE } from '../name-glue.ts';
+import { safeNormalize } from '../mark-run-cap.ts';
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Exact counts
@@ -39,11 +40,11 @@ function cleanMarks(nfd: string): string {
   return kept.replace(HORN_AFTER_U, '$1$2̛').replace(HORN_BEFORE_O, '$1̛$2');
 }
 function canonicalWord(word: string): string {
-  const parts = cleanMarks(word.normalize('NFD'));
+  const parts = cleanMarks(safeNormalize(word, 'NFD'));
   const tone = parts.match(TONES)?.[0] ?? '';
   return `${parts.replace(TONES, '')}${tone}`;
 }
-const canonical = (text: string): string => text.normalize('NFKC').replace(WORD, canonicalWord);
+const canonical = (text: string): string => safeNormalize(text, 'NFKC').replace(WORD, canonicalWord);
 
 // A number as people write it: digits (a run is taken whole, with an optional percent sign: one alternative, so the scan never backtracks over a long run), or a number word with its accents AS WRITTEN. A few number
 // words are also typed without any mark ("mot", "bon", "chin"); the ones whose bare form is an ordinary word of its own (tu, nam, sau, tam) are not read that way. The tens and units ("hai mươi", "hai mốt", "hai lăm",
@@ -114,7 +115,7 @@ const NUMBER = new RegExp(
   'gu',
 );
 // The number words as written (NFC, tones where typed): read only for a word glued to its noun.
-const WRITTEN_ALTERNATIVES = NUMBER_WORDS.map((word) => word.normalize('NFC').toLocaleLowerCase('vi').replace(/ /gu, String.raw`\s+`))
+const WRITTEN_ALTERNATIVES = NUMBER_WORDS.map((word) => safeNormalize(word, 'NFC').toLocaleLowerCase('vi').replace(/ /gu, String.raw`\s+`))
   .sort((a, b) => b.length - a.length)
   .join('|');
 const WRITTEN_NUMBER = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}])(?:${WRITTEN_ALTERNATIVES})`, 'gu');
@@ -128,7 +129,7 @@ const SENTENCE_END = /\.\s+\p{Lu}/uy;
 // (the gap before it has no length limit).
 const AFTER_GAP_CHARS = 120;
 // Case and marks folded, đ as d: the form a noun is read in, so that a missing mark on the noun does not hide it ("khach", "cuoc hop").
-const fold = (text: string): string => text.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/đ/gu, 'd');
+const fold = (text: string): string => safeNormalize(text, 'NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/đ/gu, 'd');
 
 const patterns = new Map<string, { spaced: RegExp; glued: RegExp }>();
 function patternsOf(nounSource: string): { spaced: RegExp; glued: RegExp } {
@@ -162,7 +163,7 @@ export function writesCount(text: string, nounSource: string): boolean {
   const aligned = lowered.length === cased.length;
   const { spaced, glued } = patternsOf(nounSource);
   // A number word written together with its noun ("sáukhách"): its tone mark is where it was typed, so the word is also read in NFC, with the tones as written.
-  const written = cleanMarks(text.normalize('NFKC').normalize('NFD')).normalize('NFC').toLocaleLowerCase('vi');
+  const written = safeNormalize(cleanMarks(safeNormalize(safeNormalize(text, 'NFKC'), 'NFD')), 'NFC').toLocaleLowerCase('vi');
   for (const match of written.matchAll(WRITTEN_NUMBER)) {
     const end = (match.index ?? 0) + match[0].length;
     if (end < written.length && /[\p{L}\p{M}]/u.test(written.charAt(end)) && !GAP_CHAR.test(written.charAt(end)) && glued.test(fold(written.slice(end, end + AFTER_GAP_CHARS)))) return true;
@@ -206,8 +207,7 @@ const isCapitalised = (word: string): boolean => {
   return first !== lowerVi(first) && first === first.toLocaleUpperCase('vi');
 };
 const wordsOf = (value: string): string[] =>
-  value
-    .normalize('NFKC')
+  safeNormalize(value, 'NFKC')
     .split(/[^\p{L}\p{N}]+/u)
     .flatMap((word) => word.split(NAME_GLUE))
     .filter((word) => word !== '');

@@ -26,7 +26,14 @@ function sources(dir: string, out: string[] = []): string[] {
 }
 
 const ALL = ['apps', 'packages', 'modules', 'tools'].filter((d) => existsSync(join(ROOT, d))).flatMap((d) => sources(join(ROOT, d)));
-const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
+const READ_CACHE = new Map<string, string>();
+const read = (path: string): string => {
+  const cached = READ_CACHE.get(path);
+  if (cached !== undefined) return cached;
+  const content = readFileSync(join(ROOT, path), 'utf8');
+  READ_CACHE.set(path, content);
+  return content;
+};
 const AD_PLATFORM_PKG = '@ludy/ad-platform';
 const singleAdPlatformImport = (src: string): boolean => {
   if (collectDynamicModuleLoads(src).length > 0) return false;
@@ -36,7 +43,14 @@ const singleAdPlatformImport = (src: string): boolean => {
 const pauseNamedImports = (src: string): string[] => exactPkgNamedImports(src, AD_PLATFORM_PKG).names;
 const naming = (text: string) => ALL.filter((path) => read(path).includes(text)).sort();
 // Code only: the lines that are not comments.
-const code = (path: string) => read(path).split('\n').filter((line) => !line.trimStart().startsWith('//') && !line.trimStart().startsWith('*')).join('\n');
+const CODE_CACHE = new Map<string, string>();
+const code = (path: string): string => {
+  const cached = CODE_CACHE.get(path);
+  if (cached !== undefined) return cached;
+  const stripped = read(path).split('\n').filter((line) => !line.trimStart().startsWith('//') && !line.trimStart().startsWith('*')).join('\n');
+  CODE_CACHE.set(path, stripped);
+  return stripped;
+};
 const count = (text: string, part: string) => text.split(part).length - 1;
 
 describe('what the pause job may reach of the platform\'s writer (#2296, W2-4a)', () => {

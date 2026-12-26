@@ -85,10 +85,11 @@ export function SignCompletionHandoffKit({
     [envelope, signers, language, origin],
   );
   const qr = useMemo(() => {
-    if (!data.verifyUrl) return null;
-    const result = safeQrSvgPath(data.verifyUrl, QR_QUIET_ZONE);
+    const targetUrl = data.verifyQrUrl ?? data.verifyUrl;
+    if (!targetUrl) return null;
+    const result = safeQrSvgPath(targetUrl, QR_QUIET_ZONE);
     return result.ok ? { viewBox: result.viewBox, d: result.d } : null;
-  }, [data.verifyUrl]);
+  }, [data.verifyQrUrl, data.verifyUrl]);
 
   const deterministicNote = useMemo(() => buildDeterministicHandoffNote(data, language), [data, language]);
   const [remembered] = useState(() => getCompletionKitDraft(draftScope, envelope.id));
@@ -238,9 +239,36 @@ export function SignCompletionHandoffKit({
           </div>
         </div>
       ) : (
-        <Alert data-testid="sign-completion-kit-no-code">
-          <AlertDescription className="text-xs">{t('noCertificateCode')}</AlertDescription>
-        </Alert>
+        <div className="space-y-2">
+          <Alert data-testid="sign-completion-kit-no-code">
+            <AlertDescription className="text-xs">
+              {data.verifyQrUrl && qr ? t('noCertificateCodeWithQr') : t('noCertificateCode')}
+            </AlertDescription>
+          </Alert>
+          {data.verifyQrUrl && qr ? (
+            <div className="flex flex-wrap items-center gap-3" data-testid="sign-completion-kit-verify-qr-only">
+              <svg
+                viewBox={qr.viewBox}
+                className="h-28 w-28 shrink-0 rounded-md border border-border bg-background text-foreground"
+                role="img"
+                aria-label={t('qrAria')}
+                shapeRendering="crispEdges"
+                data-testid="sign-completion-kit-qr"
+              >
+                <path d={qr.d} fill="currentColor" />
+              </svg>
+              <a
+                href={data.verifyQrUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-11 items-center rounded-md px-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:min-h-9"
+                data-testid="sign-completion-kit-open-verify"
+              >
+                {t('openVerifyPage')}
+              </a>
+            </div>
+          ) : null}
+        </div>
       )}
 
       <section className="space-y-1.5" aria-labelledby={`${previewId}-signers`}>
