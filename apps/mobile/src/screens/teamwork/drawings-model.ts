@@ -544,7 +544,7 @@ export function effectiveCanManageDrawings(input: {
   isTemplate?: boolean;
 }): boolean {
   if (input.isTemplate) return false;
-  if (input.projectStatus === 'archived' || input.projectStatus === 'completed') return false;
+  if (input.projectStatus === 'archived') return false;
   if (typeof input.serverCanManage === 'boolean') return input.serverCanManage;
   return input.fallbackCanManage;
 }
@@ -1279,6 +1279,7 @@ export interface QueuedDrawingAction {
   kind: 'approve_ifc' | 'supersede';
   reviewNote: string;
   expectedUpdatedAt: string | null;
+  expectedCurrentRevisionId?: string | null;
   idempotencyKey: string;
   status: QueuedDrawingItemStatus;
   attempts: number;
@@ -1516,7 +1517,8 @@ export interface TeamworkDrawingsQueue {
     > & { idempotencyKey?: string; outcomeUnknown?: boolean },
     crypto: RandomBytesPort,
     nowMs?: number,
-  ): Promise<{ ok: true; item: QueuedDrawingCreate; state: DrawingsQueueState } | { ok: false; reason: 'duplicate' | 'full' | 'invalid_scope' }>;
+    options?: { expectedEpoch?: number },
+  ): Promise<{ ok: true; item: QueuedDrawingCreate; state: DrawingsQueueState } | { ok: false; reason: 'duplicate' | 'full' | 'invalid_scope' | 'stale_scope' }>;
   enqueueRevision(
     scope: TeamworkQueueScope,
     input: Omit<
@@ -1533,7 +1535,8 @@ export interface TeamworkDrawingsQueue {
     > & { outcomeUnknown?: boolean },
     crypto: RandomBytesPort,
     nowMs?: number,
-  ): Promise<{ ok: true; item: QueuedDrawingRevisionUpload; state: DrawingsQueueState } | { ok: false; reason: 'duplicate' | 'full' | 'invalid_scope' }>;
+    options?: { expectedEpoch?: number },
+  ): Promise<{ ok: true; item: QueuedDrawingRevisionUpload; state: DrawingsQueueState } | { ok: false; reason: 'duplicate' | 'full' | 'invalid_scope' | 'stale_scope' }>;
   enqueueAction(
     scope: TeamworkQueueScope,
     input: Omit<
@@ -1551,7 +1554,8 @@ export interface TeamworkDrawingsQueue {
     > & { idempotencyKey?: string; outcomeUnknown?: boolean },
     crypto: RandomBytesPort,
     nowMs?: number,
-  ): Promise<{ ok: true; item: QueuedDrawingAction; state: DrawingsQueueState } | { ok: false; reason: 'duplicate' | 'full' | 'invalid_scope' }>;
+    options?: { expectedEpoch?: number },
+  ): Promise<{ ok: true; item: QueuedDrawingAction; state: DrawingsQueueState } | { ok: false; reason: 'duplicate' | 'full' | 'invalid_scope' | 'stale_scope' }>;
   removeItem(
     scope: TeamworkQueueScope,
     bucket: 'drawings' | 'revisions' | 'actions',
@@ -1681,10 +1685,13 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
         return { applied: true, state: next };
       });
     },
-    async enqueueDrawing(rawScope, input, crypto, nowMs = Date.now()) {
+    async enqueueDrawing(rawScope, input, crypto, nowMs = Date.now(), options) {
       const scope = normalizeScope(rawScope);
       if (!scope) return { ok: false, reason: 'invalid_scope' };
       return withLock(async () => {
+        if (options?.expectedEpoch !== undefined && options.expectedEpoch !== writeEpoch) {
+          return { ok: false as const, reason: 'stale_scope' as const };
+        }
         const cur = await readInternal(scope);
         const dup = cur.drawings.some(
           (d) =>
@@ -1731,10 +1738,13 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
         return { ok: true as const, item, state: next };
       });
     },
-    async enqueueRevision(rawScope, input, crypto, nowMs = Date.now()) {
+    async enqueueRevision(rawScope, input, crypto, nowMs = Date.now(), options) {
       const scope = normalizeScope(rawScope);
       if (!scope) return { ok: false, reason: 'invalid_scope' };
       return withLock(async () => {
+        if (options?.expectedEpoch !== undefined && options.expectedEpoch !== writeEpoch) {
+          return { ok: false as const, reason: 'stale_scope' as const };
+        }
         const cur = await readInternal(scope);
         const revCodeNorm = input.revisionCode.trim().toLowerCase();
         const dup = cur.revisions.some(
@@ -1783,10 +1793,13 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
         return { ok: true as const, item, state: next };
       });
     },
-    async enqueueAction(rawScope, input, crypto, nowMs = Date.now()) {
+    async enqueueAction(rawScope, input, crypto, nowMs = Date.now(), options) {
       const scope = normalizeScope(rawScope);
       if (!scope) return { ok: false, reason: 'invalid_scope' };
       return withLock(async () => {
+        if (options?.expectedEpoch !== undefined && options.expectedEpoch !== writeEpoch) {
+          return { ok: false as const, reason: 'stale_scope' as const };
+        }
         const cur = await readInternal(scope);
         const dup = cur.actions.some(
           (a) =>
@@ -1812,6 +1825,7 @@ export function createTeamworkDrawingsQueue(kv: KeyValue): TeamworkDrawingsQueue
           kind: input.kind,
           reviewNote: input.reviewNote,
           expectedUpdatedAt: input.expectedUpdatedAt,
+          expectedCurrentRevisionId: input.expectedCurrentRevisionId ?? null,
           localId: createIdempotencyKey(crypto),
           idempotencyKey: reusedKey,
           status: 'pending',
@@ -2172,6 +2186,8 @@ export function mapDrawingErrorToMessageKey(
   outcome: Pick<Extract<DrawingsActionOutcome<never>, { ok: false }>, 'kind' | 'code'>,
 ): MessageKey {
   switch (outcome.code) {
+    case 'PROJECT_DRAWING_IFC_CHANGED':
+      return 'teamwork.drawings.error.ifcChanged';
     case 'PROJECT_DRAWING_STALE':
     case 'PROJECT_DRAWING_REVISION_STALE':
       return 'teamwork.drawings.error.stale';
@@ -3299,6 +3315,75 @@ export async function flushDrawingsQueue(deps: {
           if (item.nextRetryAt !== null && item.nextRetryAt > nowMs) continue;
         } else if (item.outcomeUnknown && nowMs - item.createdAt > DRAWINGS_IDEMPOTENCY_WINDOW_MS) {
           continue;
+        }
+
+        // Safety precheck for never-sent offline IFC approvals: ensure the server's current IFC
+        // revision has not changed since the approval was queued, so a stale offline approval can
+        // never silently supersede a newer office-approved IFC revision. Items with outcomeUnknown
+        // already reached the network once and replay safely with their original idempotency key.
+        if (item.kind === 'approve_ifc' && !item.outcomeUnknown) {
+          const precheck = await getDrawingOnServer(
+            deps.client,
+            { projectId: item.projectId, drawingId: item.drawingId },
+            deps.onKernelError,
+          );
+          if (!precheck.ok) {
+            if (precheck.kind === 'mfa' || precheck.kind === 'auth') {
+              stoppedReason = precheck.kind;
+              break;
+            }
+            if (precheck.kind === 'offline') {
+              stoppedReason = 'offline';
+              break;
+            }
+            const nextAttempts = item.attempts + 1;
+            const retryable =
+              isRetryableOutcome(precheck) && nextAttempts < DRAWINGS_QUEUE_MAX_ATTEMPTS;
+            const delayMs = computeDrawingsRetryDelayMs(nextAttempts);
+            failedCount += 1;
+            const ok = await commitUpdate((fresh) => ({
+              ...fresh,
+              actions: fresh.actions.map((a) =>
+                a.localId === item.localId
+                  ? {
+                      ...a,
+                      status: retryable ? ('pending' as const) : ('failed' as const),
+                      attempts: nextAttempts,
+                      nextRetryAt: retryable ? now() + delayMs : null,
+                      lastErrorCode: precheck.code,
+                      lastError: precheck.message,
+                      retryable,
+                    }
+                  : a,
+              ),
+            }));
+            if (!ok) break;
+            continue;
+          }
+
+          const serverCurrentId = precheck.value.drawing.currentRevision?.id ?? null;
+          const expectedCurrentId = item.expectedCurrentRevisionId ?? null;
+          if (serverCurrentId !== expectedCurrentId) {
+            failedCount += 1;
+            const ok = await commitUpdate((fresh) => ({
+              ...fresh,
+              actions: fresh.actions.map((a) =>
+                a.localId === item.localId
+                  ? {
+                      ...a,
+                      status: 'failed' as const,
+                      attempts: a.attempts + 1,
+                      nextRetryAt: null,
+                      lastErrorCode: 'PROJECT_DRAWING_IFC_CHANGED',
+                      lastError: null,
+                      retryable: false,
+                    }
+                  : a,
+              ),
+            }));
+            if (!ok) break;
+            continue;
+          }
         }
 
         const outcome =

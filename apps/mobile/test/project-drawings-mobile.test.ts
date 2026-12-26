@@ -1268,6 +1268,134 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
     expect(computeDrawingsFlushCooldownMs('offline')).toBe(10_000);
     expect(computeDrawingsFlushCooldownMs('done')).toBe(0);
     expect(computeDrawingsFlushCooldownMs('mfa')).toBe(0);
+
+    // Project status gating: archived is read-only, while done remains editable matching server
+    expect(effectiveCanManageDrawings({ fallbackCanManage: true, projectStatus: 'archived' })).toBe(false);
+    expect(effectiveCanManageDrawings({ fallbackCanManage: true, projectStatus: 'done' })).toBe(true);
+  });
+
+  it('blocks a never-sent offline IFC approval when a newer IFC revision was approved on server, while replaying outcomeUnknown approvals', async () => {
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+
+    // Manager queued REV-A approval offline while drawing had no current IFC (null)
+    const queuedOffline = await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_1,
+        revisionCode: 'REV-A',
+        kind: 'approve_ifc',
+        reviewNote: 'Offline approval',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        expectedCurrentRevisionId: null,
+      },
+      crypto,
+      1000,
+    );
+    expect(queuedOffline.ok).toBe(true);
+
+    // Meanwhile, office approved REV-B as the current IFC!
+    const approveSpy = vi.fn(async () => ({
+      drawing: makeDrawing(),
+      revision: makeRevision({ id: REV_ID_1 }),
+      summary: makeSummary(),
+    }));
+    const officeAdvancedClient = makeClient({
+      get: vi.fn(async () => ({
+        drawing: makeDrawing({
+          currentRevision: makeRevision({ id: REV_ID_2, revisionCode: 'REV-B', status: 'approved_ifc', isCurrent: true }),
+        }),
+        revisions: [
+          makeRevision({ id: REV_ID_2, revisionCode: 'REV-B', status: 'approved_ifc', isCurrent: true }),
+          makeRevision({ id: REV_ID_1, revisionCode: 'REV-A', status: 'in_review', isCurrent: false }),
+        ],
+        canManage: true,
+      })),
+      approveIfc: approveSpy,
+    });
+
+    const blockedRes = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: officeAdvancedClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 2000,
+    });
+    expect(blockedRes.syncedCount).toBe(0);
+    expect(blockedRes.failedCount).toBe(1);
+    expect(approveSpy).not.toHaveBeenCalled();
+    expect(blockedRes.state.actions[0]?.status).toBe('failed');
+    expect(blockedRes.state.actions[0]?.retryable).toBe(false);
+    expect(blockedRes.state.actions[0]?.lastErrorCode).toBe('PROJECT_DRAWING_IFC_CHANGED');
+
+    // Now test that an outcomeUnknown action STILL replays safely with its original idempotency key
+    await queue.wipe();
+    const replayKey = '99999999-9999-4999-8999-999999999998';
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_1,
+        revisionCode: 'REV-A',
+        kind: 'approve_ifc',
+        reviewNote: '',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        expectedCurrentRevisionId: null,
+        idempotencyKey: replayKey,
+        outcomeUnknown: true,
+      },
+      crypto,
+      3000,
+    );
+    const replayRes = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: officeAdvancedClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 4000,
+    });
+    expect(replayRes.syncedCount).toBe(1);
+    expect(approveSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects stale-epoch enqueueRevision after mid-flight org wipe', async () => {
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+
+    const epochBeforeWipe = queue.epoch();
+    await queue.wipe();
+
+    const res = await queue.enqueueRevision(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionCode: 'REV-Z',
+        revisionStatus: 'draft',
+        changeSummary: '',
+        reviewNote: '',
+        localUri: 'file:///tmp/rev-z.png',
+        filename: 'rev-z.png',
+        mimeType: 'image/png',
+        sizeBytes: 12,
+        sha256: null,
+      },
+      crypto,
+      1000,
+      { expectedEpoch: epochBeforeWipe },
+    );
+    expect(res).toEqual({ ok: false, reason: 'stale_scope' });
+    expect(countDrawingsQueueItems(await queue.load(SCOPE_A))).toBe(0);
   });
 
   it('preserves untouched long text on partial update, schedules open-sheet auto-retry, and prefers localized errors', () => {
@@ -1538,10 +1666,14 @@ describe('Click-only @Vy (gm) IFC Readiness Advisor & DESIGN.md 1.1 compliance',
     expect(sheetSrc).toContain('handleFocusDrawingFromAdvisor');
     expect(sheetSrc).toContain('advisorResultsByKey');
 
-    // Open-sheet auto-retry, modal error visibility, partial update diff, live-detail protection, and cooldowns
+    // Open-sheet auto-retry, modal error visibility, partial update diff, live-detail protection, stable refs, and cooldowns
     expect(sheetSrc).toContain('computeNextDrawingsQueueRetryAt');
     expect(sheetSrc).toContain('computeDrawingsFlushCooldownMs');
     expect(sheetSrc).toContain('shouldApplyCachedDrawingDetail');
+    expect(sheetSrc).toContain('onKernelErrorRef');
+    expect(sheetSrc).toContain('expectedCurrentRevisionId');
+    expect(sheetSrc).toContain('expectedEpoch: startEpoch');
+    expect(sheetSrc).toContain('teamwork.drawings.list.truncatedOnline');
     expect(sheetSrc).toContain('prevOfflineRef');
     expect(sheetSrc).toContain('approveError');
     expect(sheetSrc).toContain("setApproveNote('')");

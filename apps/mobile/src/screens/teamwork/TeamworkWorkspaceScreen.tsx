@@ -183,6 +183,7 @@ import {
   type ProjectDrawingsTarget,
 } from './ProjectDrawingsSheet.tsx';
 import {
+  computeDrawingsFlushCooldownMs,
   computeNextDrawingsQueueRetryAt,
   countDrawingsQueueItems,
   emptyDrawingsQueueState,
@@ -2116,13 +2117,17 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           onKernelError: (err) => void session.reportKernelError(err),
         });
         if (!isScopeStillActive()) return;
-        setQueuedDrawings(res.state);
+        const cooldownMs = computeDrawingsFlushCooldownMs(res.stoppedReason);
+        if (cooldownMs > 0) {
+          drawingsCooldownUntilRef.current = Date.now() + cooldownMs;
+        }
         if (res.stoppedReason === 'mfa' || res.stoppedReason === 'auth') {
           drawingsAuthPausedRef.current = true;
+          setQueuedDrawings(res.state);
           return;
         }
-        if (res.stoppedReason === 'storage_error') {
-          drawingsCooldownUntilRef.current = Date.now() + 10_000;
+        setQueuedDrawings(res.state);
+        if (res.stoppedReason === 'storage_error' || res.stoppedReason === 'offline') {
           return;
         }
         if (res.syncedCount > 0) {
@@ -2132,10 +2137,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           if (selectedProjectId) {
             void qc.invalidateQueries({ queryKey: projectBoardQueryKey });
           }
-        } else if (
-          res.stoppedReason === 'busy' ||
-          (res.stoppedReason === 'done' && res.remainingCount > 0)
-        ) {
+        } else if (res.stoppedReason === 'done' && res.remainingCount > 0) {
           drawingsCooldownUntilRef.current = Date.now() + 2_000;
         }
       } finally {

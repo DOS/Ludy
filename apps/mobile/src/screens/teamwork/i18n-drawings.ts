@@ -16,7 +16,7 @@ export const DRAWINGS_MESSAGES_VI = {
   'teamwork.drawings.viewerBanner':
     'Chế độ chỉ đọc: bạn có thể xem bản vẽ, lịch sử phiên bản và mở tệp, nhưng chỉ quản lý dự án mới được tạo bản vẽ, tải phiên bản mới hoặc duyệt IFC.',
   'teamwork.drawings.archivedProjectBanner':
-    'Dự án đã lưu trữ hoặc hoàn tất nên sổ bản vẽ đang ở chế độ chỉ đọc.',
+    'Dự án đã lưu trữ nên sổ bản vẽ đang ở chế độ chỉ đọc.',
   'teamwork.drawings.templateProjectBanner':
     'Dự án mẫu nên không thể chỉnh sửa sổ bản vẽ trực tiếp trên điện thoại.',
   'teamwork.drawings.mfaTitle': 'Cần xác thực bước hai (MFA)',
@@ -199,6 +199,8 @@ export const DRAWINGS_MESSAGES_VI = {
     'Thiết bị này chưa bật trình chọn ảnh/PDF cục bộ. Bạn có thể mở Ludy Web để tải tệp phiên bản lên ngay.',
   'teamwork.drawings.cache.partialNotice':
     'Bộ nhớ ngoại tuyến chỉ lưu tạm {shown}/{total} bản vẽ gần nhất để đảm bảo an toàn dung lượng. Kết nối mạng để xem đầy đủ.',
+  'teamwork.drawings.list.truncatedOnline':
+    'Đang hiển thị {shown}/{total} bản vẽ gần nhất. Dùng ô tìm kiếm bên dưới để tra cứu toàn bộ sổ bản vẽ trên máy chủ.',
 
   // Approve IFC & Supersede Confirmation
   'teamwork.drawings.approveIfc.title': 'Xác nhận phê duyệt bản thi công chính thức (IFC)',
@@ -308,6 +310,8 @@ export const DRAWINGS_MESSAGES_VI = {
     'Thao tác này đã có sẵn trong hàng đợi ngoại tuyến.',
   'teamwork.drawings.error.stale':
     'Bản vẽ vừa được người khác cập nhật. Hãy làm mới rồi thử lại.',
+  'teamwork.drawings.error.ifcChanged':
+    'Bản vẽ đã có phiên bản IFC mới hơn trên máy chủ. Hãy hủy mục này, làm mới bản vẽ và kiểm tra lại trước khi phê duyệt.',
   'teamwork.drawings.error.numberTaken':
     'Mã bản vẽ này đã tồn tại trong dự án. Hãy chọn mã khác.',
   'teamwork.drawings.error.archived':
@@ -348,7 +352,7 @@ export const DRAWINGS_MESSAGES_EN: Record<DrawingsMessageKey, string> = {
   'teamwork.drawings.viewerBanner':
     'Read-only access: you can view drawings, revision history, and files, while only project managers can create drawings, upload revisions, or approve IFC.',
   'teamwork.drawings.archivedProjectBanner':
-    'This project is archived or completed, so the drawing register is read-only.',
+    'This project is archived, so the drawing register is read-only.',
   'teamwork.drawings.templateProjectBanner':
     'This project is a template and cannot be edited from the mobile drawing register.',
   'teamwork.drawings.mfaTitle': 'Two-factor verification required',
@@ -531,6 +535,8 @@ export const DRAWINGS_MESSAGES_EN: Record<DrawingsMessageKey, string> = {
     'Local photo/PDF picking is not yet enabled on this device build. Open Ludy Web to upload a revision file now.',
   'teamwork.drawings.cache.partialNotice':
     'Offline storage kept the most recent {shown}/{total} drawings within encrypted storage limits. Connect online to view the full register.',
+  'teamwork.drawings.list.truncatedOnline':
+    'Showing {shown}/{total} most recent drawings. Use the search box below to search all drawings on the server.',
 
   // Approve IFC & Supersede Confirmation
   'teamwork.drawings.approveIfc.title': 'Confirm Issued-for-Construction (IFC) Approval',
@@ -635,6 +641,8 @@ export const DRAWINGS_MESSAGES_EN: Record<DrawingsMessageKey, string> = {
     'This action is already queued offline.',
   'teamwork.drawings.error.stale':
     'This drawing was updated by someone else. Refresh and try again.',
+  'teamwork.drawings.error.ifcChanged':
+    'A newer IFC revision was approved on the server. Discard this queued action, refresh the drawing, and review before approving.',
   'teamwork.drawings.error.numberTaken':
     'That drawing number already exists in this project. Choose another number.',
   'teamwork.drawings.error.archived': 'This drawing is archived and cannot be modified.',
