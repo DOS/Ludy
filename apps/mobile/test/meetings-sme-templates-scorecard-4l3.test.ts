@@ -1393,6 +1393,8 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
     };
 
     let tree = renderWithDriver(MobileCallScorecardCard, props);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    tree = renderWithDriver(MobileCallScorecardCard, props);
 
     // Click [00:42] jump citation
     const [jumpBtn] = findElements(
@@ -1422,25 +1424,49 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
     });
     expect(stored?.overrides.budget_pricing).toBe('pass');
 
-    // Type coaching note & share scrubbed summary
+    // Type private coaching note -> excluded from share text by default
     const [noteInput] = findElements(
       tree,
       (el) => el.props.testID === 'scorecard-coaching-note-input',
     );
-    (noteInput!.props.onChangeText as (v: string) => void)('Liên hệ an@khach.example.com sau buổi demo');
+    (noteInput!.props.onChangeText as (v: string) => void)(
+      'Ghi chú riêng nội bộ: liên hệ an@khach.example.com sau buổi demo',
+    );
     tree = renderWithDriver(MobileCallScorecardCard, props);
 
-    const [shareBtn] = findElements(
+    const [shareBtnDefault] = findElements(
       tree,
       (el) => el.type === uiStubs.SecondaryButton && el.props.label === 'Chia sẻ chấm điểm',
     );
-    expect(shareBtn).toBeDefined();
-    await (shareBtn!.props.onPress as () => Promise<void>)();
+    expect(shareBtnDefault).toBeDefined();
+    await (shareBtnDefault!.props.onPress as () => Promise<void>)();
     expect(sharePort.copyText).toHaveBeenCalledTimes(1);
-    const sharedText = (sharePort.copyText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as string;
-    expect(sharedText).not.toContain('an@khach.example.com');
-    expect(sharedText).not.toContain(['090', '912', '3456'].join(''));
-    expect(sharedText).toContain('[00:42]');
+    const defaultSharedText = (sharePort.copyText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as string;
+    expect(defaultSharedText).not.toContain('Ghi chú riêng nội bộ');
+    expect(defaultSharedText).not.toContain('an@khach.example.com');
+    expect(defaultSharedText).not.toContain(['090', '912', '3456'].join(''));
+    expect(defaultSharedText).toContain('[00:42]');
+
+    // Opt in to include note when sharing -> includes scrubbed coaching note
+    const [includeNoteToggle] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-include-note-toggle',
+    );
+    expect(includeNoteToggle).toBeDefined();
+    (includeNoteToggle!.props.onPress as () => void)();
+    tree = renderWithDriver(MobileCallScorecardCard, props);
+
+    const [shareBtnWithNote] = findElements(
+      tree,
+      (el) => el.type === uiStubs.SecondaryButton && el.props.label === 'Chia sẻ chấm điểm',
+    );
+    await (shareBtnWithNote!.props.onPress as () => Promise<void>)();
+    expect(sharePort.copyText).toHaveBeenCalledTimes(2);
+    const optedInSharedText = (sharePort.copyText as ReturnType<typeof vi.fn>).mock.calls[1]?.[0] as string;
+    expect(optedInSharedText).toContain('Ghi chú riêng nội bộ');
+    expect(optedInSharedText).not.toContain('an@khach.example.com');
+    expect(optedInSharedText).not.toContain(['090', '912', '3456'].join(''));
+    expect(optedInSharedText).toContain('[00:42]');
   });
 
   it('disables editing/sharing while transcriptLoading or without transcript data, and reloads no-transcript saved notes', async () => {
@@ -1562,6 +1588,8 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
     };
 
     let tree = renderWithDriver(MobileCallScorecardCard, props);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    tree = renderWithDriver(MobileCallScorecardCard, props);
     const [noteInput] = findElements(
       tree,
       (el) => el.props.testID === 'scorecard-coaching-note-input',
@@ -1595,6 +1623,8 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       isReadOnly: true,
     };
     let offlineTree = renderWithDriver(MobileCallScorecardCard, offlineProps);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    offlineTree = renderWithDriver(MobileCallScorecardCard, offlineProps);
     const [offlineNoteInput] = findElements(
       offlineTree,
       (el) => el.props.testID === 'scorecard-coaching-note-input',
@@ -1634,6 +1664,8 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
     // Unmount flush after evictMeeting is fenced out and NEVER resurrects deleted meeting
     resetHookDriver();
     let evictTree = renderWithDriver(MobileCallScorecardCard, props);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    evictTree = renderWithDriver(MobileCallScorecardCard, props);
     const [evictInput] = findElements(
       evictTree,
       (el) => el.props.testID === 'scorecard-coaching-note-input',
@@ -1656,6 +1688,250 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
         userId: USER_A,
         meetingId: MEETING_1,
         transcriptSignature: 'text:1:abc123',
+      }),
+    ).toBeNull();
+  });
+
+  it('invalidates pre-redaction S1 data loaded offline when redacted S2 arrives (both non-dirty and dirty) and blocks pre-hydration overwrites', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+    const sharePort: SharePort = {
+      copyText: vi.fn(async () => true),
+      shareText: vi.fn(async () => 'shared' as const),
+    };
+
+    const baseProps = {
+      meetingId: MEETING_1,
+      meetingTitle: 'Khảo sát B2B',
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      role: 'member' as const,
+      locale: 'vi' as const,
+      transcriptSegments: [] as MeetingTranscriptSegment[],
+      results: null,
+      transcriptSignature: 'none',
+      transcriptLoading: false,
+      isReadOnly: true,
+      accessRevoked: false,
+      sharePort,
+      scorecardCache: cache,
+    };
+
+    const redactedSegments: MeetingTranscriptSegment[] = [
+      {
+        id: '00000000-0000-4000-8000-000000000709',
+        speakerLabel: 'Sales',
+        text: 'Bản chép lời sau khi ẩn thông tin.',
+        startSeconds: 10,
+        endSeconds: 15,
+        stage: 'published',
+        corrected: false,
+        source: 'ludy',
+      },
+    ];
+
+    // Seed pre-redaction S1 entry on device
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:sig-s1',
+      rubricId: 'sales_b2b',
+      overrides: { budget_pricing: 'pass' },
+      coachingNote: 'Ghi chú trước khi ẩn dữ liệu S1',
+      savedAt: Date.now(),
+    });
+
+    // 1. Editing before cache load settles MUST be ignored and never overwrite stored data
+    resetHookDriver();
+    let tree = renderWithDriver(MobileCallScorecardCard, baseProps);
+    const [preHydrateBtn] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-override-needs-work-need_pain',
+    );
+    expect(preHydrateBtn?.props.disabled).toBe(true);
+    (preHydrateBtn!.props.onPress as () => void)();
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    tree = renderWithDriver(MobileCallScorecardCard, baseProps);
+    const [hydratedNoteInput] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(hydratedNoteInput?.props.value).toBe('Ghi chú trước khi ẩn dữ liệu S1');
+    const [hydratedBudgetPass] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-override-pass-budget_pricing',
+    );
+    expect((hydratedBudgetPass?.props.accessibilityState as { selected?: boolean })?.selected).toBe(
+      true,
+    );
+
+    // 2. Non-dirty case: reconnect -> redacted S2 arrives -> UI resets & S1 evicted, never re-saved under S2
+    tree = renderWithDriver(MobileCallScorecardCard, {
+      ...baseProps,
+      isReadOnly: false,
+      transcriptLoading: true,
+    });
+    tree = renderWithDriver(MobileCallScorecardCard, {
+      ...baseProps,
+      isReadOnly: false,
+      transcriptLoading: false,
+      transcriptSegments: redactedSegments,
+      transcriptSignature: 'text:1:sig-s2',
+    });
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    tree = renderWithDriver(MobileCallScorecardCard, {
+      ...baseProps,
+      isReadOnly: false,
+      transcriptLoading: false,
+      transcriptSegments: redactedSegments,
+      transcriptSignature: 'text:1:sig-s2',
+    });
+    const [noteAfterNonDirtyRedaction] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(noteAfterNonDirtyRedaction?.props.value).toBe('');
+    const [budgetPassAfterRedaction] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-override-pass-budget_pricing',
+    );
+    expect(
+      (budgetPassAfterRedaction?.props.accessibilityState as { selected?: boolean })?.selected,
+    ).toBe(false);
+    expect(
+      await cache.loadMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_1,
+        transcriptSignature: 'text:1:sig-s2',
+      }),
+    ).toBeNull();
+
+    // 3. Dirty case: S1 loaded offline -> user edits note offline -> redacted S2 arrives ->
+    // pre-redaction edit is discarded, NOT saved under S2, and S1 is evicted
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_2,
+      transcriptSignature: 'text:1:sig-s1',
+      rubricId: 'sales_b2b',
+      overrides: { need_pain: 'pass' },
+      coachingNote: 'Bản S1 cũ',
+      savedAt: Date.now(),
+    });
+    const dirtyBaseProps = { ...baseProps, meetingId: MEETING_2 };
+    resetHookDriver();
+    let dirtyTree = renderWithDriver(MobileCallScorecardCard, dirtyBaseProps);
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    dirtyTree = renderWithDriver(MobileCallScorecardCard, dirtyBaseProps);
+    const [dirtyInput] = findElements(
+      dirtyTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(dirtyInput?.props.value).toBe('Bản S1 cũ');
+    (dirtyInput!.props.onChangeText as (v: string) => void)('Sửa offline trên bản S1 trước khi ẩn');
+    dirtyTree = renderWithDriver(MobileCallScorecardCard, dirtyBaseProps);
+
+    // Reconnect and receive redacted S2
+    dirtyTree = renderWithDriver(MobileCallScorecardCard, {
+      ...dirtyBaseProps,
+      isReadOnly: false,
+      transcriptLoading: true,
+    });
+    dirtyTree = renderWithDriver(MobileCallScorecardCard, {
+      ...dirtyBaseProps,
+      isReadOnly: false,
+      transcriptLoading: false,
+      transcriptSegments: redactedSegments,
+      transcriptSignature: 'text:1:sig-s2',
+    });
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    dirtyTree = renderWithDriver(MobileCallScorecardCard, {
+      ...dirtyBaseProps,
+      isReadOnly: false,
+      transcriptLoading: false,
+      transcriptSegments: redactedSegments,
+      transcriptSignature: 'text:1:sig-s2',
+    });
+    const [noteAfterDirtyRedaction] = findElements(
+      dirtyTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(noteAfterDirtyRedaction?.props.value).toBe('');
+    expect(
+      await cache.loadMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_2,
+        transcriptSignature: 'text:1:sig-s2',
+      }),
+    ).toBeNull();
+  });
+
+  it('completes overlapping concurrent evictMeeting calls without dropping earlier evictions', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+    const now = Date.now();
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:a',
+      rubricId: 'sales_b2b',
+      overrides: { need_pain: 'pass' },
+      coachingNote: 'Note A',
+      savedAt: now,
+    });
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_2,
+      transcriptSignature: 'text:1:b',
+      rubricId: 'cs_renewal',
+      overrides: { adoption_health: 'pass' },
+      coachingNote: 'Note B',
+      savedAt: now,
+    });
+
+    await Promise.all([
+      cache.evictMeeting({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_1,
+      }),
+      cache.evictMeeting({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_2,
+      }),
+    ]);
+
+    expect(
+      await cache.loadMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_1,
+        transcriptSignature: 'text:1:a',
+      }),
+    ).toBeNull();
+    expect(
+      await cache.loadMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_2,
+        transcriptSignature: 'text:1:b',
       }),
     ).toBeNull();
   });

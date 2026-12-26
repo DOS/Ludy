@@ -147,6 +147,10 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     tone: 'info' | 'warn' | 'danger';
     text: string;
   } | null>(null);
+  const [hydrated, setHydrated] = useState<boolean>(
+    () => eligible && !transcriptLoading && !activeCache,
+  );
+  const [includeNoteInShare, setIncludeNoteInShare] = useState(false);
   const [shareBusy, setShareBusy] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<{
     tone: 'info' | 'danger';
@@ -260,7 +264,9 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   // Reset state and rehydrate offline overrides/notes whenever scope or a settled transcript
   // signature changes (redaction alters transcriptSignature, invalidating stale overrides & note).
   // Never reset on an `isReadOnly` flip alone; on a same-meeting `'none' -> realSig` transition,
-  // preserve any unsaved dirty note/overrides written offline and persist them under the new signature.
+  // compare against `loadedSignatureRef.current ?? prevSig` so a pre-redaction S1 entry loaded
+  // offline is always invalidated when S2 arrives, while genuine first-time offline notes (or
+  // edits on unchanged S1) are preserved and saved under the settled signature.
   useEffect(() => {
     const meetingChanged = tenantMeetingKeyRef.current !== tenantMeetingKey;
     const prevSig = prevSignatureRef.current;
@@ -276,16 +282,31 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     shareInFlightRef.current = false;
     observedEpochRef.current = readMeetingsEpoch();
 
+    const baselineSig =
+      loadedSignatureRef.current && loadedSignatureRef.current !== 'none'
+        ? loadedSignatureRef.current
+        : prevSig;
+    const isBaselineReal = baselineSig !== '' && baselineSig !== 'none';
+    const isNextReal = transcriptSignature !== '' && transcriptSignature !== 'none';
+
+    const isRealSignatureRedactionChange =
+      !meetingChanged &&
+      !transcriptLoading &&
+      isBaselineReal &&
+      isNextReal &&
+      baselineSig !== transcriptSignature;
+
     const isFirstTranscriptArrivalWithDirtyEdit =
       !meetingChanged &&
       !transcriptLoading &&
+      !isRealSignatureRedactionChange &&
       (prevSig === '' || prevSig === 'none') &&
-      transcriptSignature !== '' &&
-      transcriptSignature !== 'none' &&
+      isNextReal &&
       dirtyNoteRef.current;
 
     if (isFirstTranscriptArrivalWithDirtyEdit) {
       loadedSignatureRef.current = transcriptSignature;
+      setHydrated(true);
       const snap = latestFlushRef.current;
       const capturedMeetingsEpoch = dirtyMeetingsEpochRef.current;
       const capturedCacheEpoch = dirtyCacheEpochRef.current;
@@ -318,20 +339,13 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       return;
     }
 
-    const isRealSignatureRedactionChange =
-      !meetingChanged &&
-      !transcriptLoading &&
-      prevSig !== '' &&
-      prevSig !== 'none' &&
-      transcriptSignature !== '' &&
-      transcriptSignature !== 'none' &&
-      prevSig !== transcriptSignature;
-
     if (meetingChanged || isRealSignatureRedactionChange) {
+      loadedSignatureRef.current = null;
       dirtyNoteRef.current = false;
       setSelectedRubricId(null);
       setOverrides({});
       setCoachingNote('');
+      setIncludeNoteInShare(false);
       setSaveFeedback(null);
       setShareBusy(false);
       setShareFeedback(null);
@@ -339,13 +353,19 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
 
     if (
       !eligible ||
-      !activeCache ||
       transcriptLoading ||
       !isSessionMatchingScope(serverUrl, orgSlug, userId)
     ) {
+      setHydrated(false);
       return;
     }
 
+    if (!activeCache) {
+      setHydrated(true);
+      return;
+    }
+
+    setHydrated(false);
     const seq = loadSeqRef.current;
     const startScope = currentScopeKey;
     const startEpoch = observedEpochRef.current;
@@ -376,9 +396,27 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           setSelectedRubricId(entry.rubricId);
           setOverrides({ ...entry.overrides });
           setCoachingNote(entry.coachingNote);
+        } else {
+          loadedSignatureRef.current = null;
+          setSelectedRubricId(null);
+          setOverrides({});
+          setCoachingNote('');
+          setIncludeNoteInShare(false);
         }
+        setHydrated(true);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (
+          !mountedRef.current ||
+          scopeKeyRef.current !== startScope ||
+          loadSeqRef.current !== seq ||
+          readMeetingsEpoch() !== startEpoch ||
+          !isSessionMatchingScope(serverUrl, orgSlug, userId)
+        ) {
+          return;
+        }
+        setHydrated(true);
+      });
   }, [
     currentScopeKey,
     tenantMeetingKey,
@@ -411,6 +449,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           setSelectedRubricId(null);
           setOverrides({});
           setCoachingNote('');
+          setIncludeNoteInShare(false);
           setSaveFeedback(null);
           setShareBusy(false);
           setShareFeedback(null);
@@ -520,8 +559,10 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       });
   }
 
+  const editingDisabled = transcriptLoading || !hydrated;
+
   function handleSelectRubric(rubricId: ScorecardRubricId) {
-    if (transcriptLoading) return;
+    if (editingDisabled) return;
     loadSeqRef.current += 1;
     dirtyNoteRef.current = false;
     setSelectedRubricId(rubricId);
@@ -531,7 +572,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   }
 
   function handleToggleOverride(criterionId: string, nextValue: ScorecardManualOverride) {
-    if (transcriptLoading) return;
+    if (editingDisabled) return;
     loadSeqRef.current += 1;
     dirtyNoteRef.current = false;
     const nextOverrides: Record<string, ScorecardManualOverride> = { ...overrides };
@@ -546,7 +587,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   }
 
   function handleNoteChange(raw: string) {
-    if (transcriptLoading) return;
+    if (editingDisabled) return;
     loadSeqRef.current += 1;
     dirtyNoteRef.current = true;
     dirtyMeetingsEpochRef.current = readMeetingsEpoch();
@@ -556,11 +597,14 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
         ? truncateCodePointsSafe(raw, SCORECARD_CACHE_MAX_NOTE_LEN)
         : raw;
     setCoachingNote(capped);
+    if (capped.trim().length === 0) {
+      setIncludeNoteInShare(false);
+    }
     setSaveFeedback(null);
   }
 
   function handleSaveNote() {
-    if (transcriptLoading) return;
+    if (editingDisabled) return;
     loadSeqRef.current += 1;
     dirtyNoteRef.current = false;
     setShareFeedback(null);
@@ -568,7 +612,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   }
 
   const canScoreOrShare =
-    !transcriptLoading && (scorecard.hasTranscriptData || scorecard.hasAnyOverrides);
+    !editingDisabled && (scorecard.hasTranscriptData || scorecard.hasAnyOverrides);
 
   async function handleShareScorecard() {
     if (
@@ -583,7 +627,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     const text = formatCallScorecardShareText({
       meetingTitle,
       scorecard,
-      coachingNote,
+      coachingNote: includeNoteInShare ? coachingNote : '',
       locale,
     });
     if (!text) return;
@@ -671,7 +715,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           {isEn ? 'Call Quality Scorecard' : 'Chấm điểm chất lượng cuộc gọi'}
         </SectionHeading>
         <View style={styles.actionsRow}>
-          {transcriptLoading ? (
+          {editingDisabled ? (
             <Badge label={isEn ? 'Loading...' : 'Đang tải...'} tone="info" />
           ) : canScoreOrShare ? (
             <Badge
@@ -729,7 +773,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
                 isEn ? `Select rubric ${rLabel}` : `Chọn bộ tiêu chí ${rLabel}`
               }
               selected={effectiveRubricId === rId}
-              disabled={transcriptLoading}
+              disabled={editingDisabled}
               onPress={() => handleSelectRubric(rId)}
             />
           );
@@ -834,8 +878,8 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
                       ? `Mark ${criterion.label} as Pass`
                       : `Đánh dấu Đạt cho ${criterion.label}`
                   }
-                  accessibilityState={{ selected: isManualPass, disabled: transcriptLoading }}
-                  disabled={transcriptLoading}
+                  accessibilityState={{ selected: isManualPass, disabled: editingDisabled }}
+                  disabled={editingDisabled}
                   onPress={() => handleToggleOverride(criterion.id, 'pass')}
                   style={{
                     minHeight: 48,
@@ -868,8 +912,8 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
                       ? `Mark ${criterion.label} as Needs work`
                       : `Đánh dấu Cần bổ sung cho ${criterion.label}`
                   }
-                  accessibilityState={{ selected: isManualNeedsWork, disabled: transcriptLoading }}
-                  disabled={transcriptLoading}
+                  accessibilityState={{ selected: isManualNeedsWork, disabled: editingDisabled }}
+                  disabled={editingDisabled}
                   onPress={() => handleToggleOverride(criterion.id, 'needs_work')}
                   style={{
                     minHeight: 48,
@@ -914,7 +958,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           accessibilityLabel={
             isEn ? 'Private coaching note' : 'Nhập ghi chú huấn luyện riêng cho cuộc họp'
           }
-          editable={!transcriptLoading}
+          editable={!editingDisabled}
           value={coachingNote}
           onChangeText={handleNoteChange}
           onBlur={handleSaveNote}
@@ -938,6 +982,79 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           ]}
         />
 
+        <Pressable
+          testID="scorecard-include-note-toggle"
+          accessibilityRole="checkbox"
+          accessibilityLabel={
+            isEn
+              ? 'Include private coaching note when sharing scorecard'
+              : 'Kèm ghi chú huấn luyện khi chia sẻ bảng chấm điểm'
+          }
+          accessibilityState={{
+            checked: includeNoteInShare && coachingNote.trim().length > 0,
+            disabled: editingDisabled || coachingNote.trim().length === 0,
+          }}
+          disabled={editingDisabled || coachingNote.trim().length === 0}
+          onPress={() => {
+            if (editingDisabled || coachingNote.trim().length === 0) return;
+            setIncludeNoteInShare((prev) => !prev);
+            setShareFeedback(null);
+          }}
+          style={{
+            minHeight: 48,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+            paddingHorizontal: 10,
+            paddingVertical: 8,
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor:
+              includeNoteInShare && coachingNote.trim().length > 0
+                ? palette.primary
+                : palette.border,
+            backgroundColor: palette.background,
+            opacity: editingDisabled || coachingNote.trim().length === 0 ? 0.55 : 1,
+          }}
+        >
+          <View
+            style={{
+              width: 22,
+              height: 22,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor:
+                includeNoteInShare && coachingNote.trim().length > 0
+                  ? palette.primary
+                  : palette.border,
+              backgroundColor:
+                includeNoteInShare && coachingNote.trim().length > 0
+                  ? palette.primary
+                  : palette.surface,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 13,
+                fontWeight: '700',
+                color:
+                  includeNoteInShare && coachingNote.trim().length > 0
+                    ? palette.primaryText
+                    : palette.muted,
+              }}
+            >
+              {includeNoteInShare && coachingNote.trim().length > 0 ? '✓' : ''}
+            </Text>
+          </View>
+          <Text style={[styles.meta, { color: palette.text, flex: 1 }]}>
+            {isEn
+              ? 'Include this note when sharing (kept private on this device by default)'
+              : 'Kèm ghi chú này khi chia sẻ (mặc định giữ riêng trên máy)'}
+          </Text>
+        </Pressable>
+
         <View style={styles.actionsRow}>
           <SecondaryButton
             label={isEn ? 'Save note offline' : 'Lưu ghi chú'}
@@ -946,7 +1063,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
                 ? 'Save private coaching note offline'
                 : 'Lưu ghi chú huấn luyện ngoại tuyến trên máy'
             }
-            disabled={transcriptLoading}
+            disabled={editingDisabled}
             onPress={handleSaveNote}
           />
           <SecondaryButton

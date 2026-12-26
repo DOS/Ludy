@@ -974,13 +974,15 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
       if (isWriteFencedOut(params)) return Promise.resolve();
       // Advance epoch synchronously on eviction so any in-flight or unmount-flushed save
       // captured before eviction is immediately fenced out and can never resurrect the entry.
+      // Do not fence the queued eviction itself against later epoch bumps so overlapping
+      // `Promise.all([evictMeeting(A), evictMeeting(B)])` or concurrent `clearScope` calls
+      // never drop an earlier eviction (operations are serialized, so running after a
+      // clear is a safe no-op).
       clearEpoch += 1;
-      const evictEpoch = clearEpoch;
       const userId = params.userId;
 
       return serialize(async () => {
         if (params.signal?.aborted) return;
-        if (clearEpoch !== evictEpoch) return;
         if (params.isSessionStillActive && !params.isSessionStillActive()) return;
         const nowMs = Date.now();
         const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId, nowMs);
@@ -1003,7 +1005,6 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
           },
           {
             signal: params.signal,
-            expectedEpoch: evictEpoch,
             isSessionStillActive: params.isSessionStillActive,
           },
         );
