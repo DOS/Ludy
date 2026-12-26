@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { CashForecast } from '@ludy/kernel-contract';
+import type { CashForecast, FinanceRecurringInvoiceGenerateDraftsResult } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -82,8 +82,9 @@ suite('cash-flow forecast recurring AR & scheduled disbursement sources (#13049)
     const supplierId = randomUUID();
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
-         VALUES ($1, $2, 'organization', 'Khach hang Dinh ky'), ($1, $3, 'organization', 'NCC Chi ho')`,
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email)
+         VALUES ($1, $2, 'organization', 'Khach hang Dinh ky', '0312345678', 'billing@cf-sources.test'),
+                ($1, $3, 'organization', 'NCC Chi ho', '0398765432', 'ap@cf-sources.test')`,
         [orgId, customerId, supplierId],
       );
     });
@@ -260,11 +261,12 @@ suite('cash-flow forecast recurring AR & scheduled disbursement sources (#13049)
     );
 
     // Generate draft for 2026-01 so 2026-01 MUST be deduplicated and never double-counted
-    await rt.execute(
+    const gen = await rt.execute<FinanceRecurringInvoiceGenerateDraftsResult>(
       'finance.recurring_invoice.generate_drafts',
       { legalEntityId: org.entity, month: '2026-01', templateIds: [tplId] },
       { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
+    expect(gen.created).toHaveLength(1);
 
     // Seed a queued 60M Tingee disbursement batch item scheduled on 2026-01-20 backed by an AP 331 bill
     await seedQueuedDisbursement(org, org.entity, {
