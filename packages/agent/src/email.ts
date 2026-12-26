@@ -2444,6 +2444,12 @@ export class EmailWriter {
     if (draftLinksOutside(combined, []).length > 0 || hasObfuscatedContactOrLink(combined, [])) {
       return { kind: 'none', code: 'LINK' };
     }
+    const allowedMergeFields = new Set(['recipient_name', 'brand_name', 'org_name']);
+    for (const field of [subject, preheader, heading, body]) {
+      if (field && !hasValidMergeFields(field, allowedMergeFields).ok) {
+        return { kind: 'none', code: 'INVALID' };
+      }
+    }
 
     const blocks: EmailWriterBlock[] = [];
     if (heading) blocks.push({ type: 'heading', level: 2, text: heading });

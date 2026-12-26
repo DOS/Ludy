@@ -253,7 +253,7 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
     });
     expect(sideEffects).toEqual({ logs: 0, mails: 0 });
 
-    // Editing active journey resets status back to draft and clears approval
+    // Editing active journey guardrails/graph resets status back to draft and clears approval
     const edited = await exec<EmailJourneyDetail>('email.journey.update', {
       id: created.id,
       name: 'Chào mừng khách mới v2',
@@ -261,7 +261,7 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
       topicId: topic.id,
       graph,
       quietHoursEnabled: true,
-      quietStartHour: 21,
+      quietStartHour: 22,
       quietEndHour: 8,
       maxStepsPerEnrollment: 25,
       maxSendsPer24h: 2,
@@ -342,7 +342,7 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
       name: 'Nguyễn Văn A',
       topicIds: [topic.id],
       consentBasis: 'in_person',
-      consentSource: 'crm_quote',
+      consentSource: 'front_desk',
     });
 
     await exec('email.journey.enroll', {
@@ -352,9 +352,9 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
     });
 
     // Run worker sweep twice so bounded inline ticks finish all 7 nodes cleanly
-    const sweep1 = await sweepEmailJourneys(workerDb, worker, 20);
-    const sweep2 = await sweepEmailJourneys(workerDb, worker, 20);
-    expect(sweep1.claimed + sweep2.claimed).toBeGreaterThanOrEqual(1);
+    const sweep1 = await sweepEmailJourneys(workerDb, worker);
+    const sweep2 = await sweepEmailJourneys(workerDb, worker);
+    expect(sweep1 + sweep2).toBeGreaterThanOrEqual(1);
 
     const detail = await query<EmailJourneyDetail>('email.journey.get', { id: created.id });
     expect(detail.counts.completed).toBe(1);
@@ -362,7 +362,7 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
     // Verify side effects: 1 queued mail_message, 1 CRM task, and step_log showing ZNS skipped_consent
     const verified = await admin(async (c) => {
       const mails = await c.query<{ cnt: string }>(
-        `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1 AND template = 'email.journey'`,
+        `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1 AND template_key = 'email.journey'`,
         [orgId],
       );
       const tasks = await c.query<{ cnt: string }>(

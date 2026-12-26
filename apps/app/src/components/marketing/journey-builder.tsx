@@ -1057,7 +1057,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                     {t('journeys.approveAndActivate')}
                   </Button>
                 )}
-              {savedDetail && savedDetail.status === 'active' && (
+              {savedDetail && savedDetail.status === 'active' && canApprove && (
                 <Button
                   type="button"
                   variant="outline"
@@ -1138,11 +1138,14 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
             <div className="flex flex-wrap items-end gap-2 rounded-md border border-border bg-muted/30 p-3">
               <div className="min-w-52 flex-1">
                 <Field label={t('journeys.rejectReasonLabel')}>
-                  <Input
-                    value={rejectReason}
-                    onChange={(e) => setRejectReason(e.target.value)}
-                    placeholder={t('journeys.rejectReasonPlaceholder')}
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      value={rejectReason}
+                      onChange={(e) => setRejectReason(e.target.value)}
+                      placeholder={t('journeys.rejectReasonPlaceholder')}
+                    />
+                  )}
                 </Field>
               </div>
               <Button
@@ -1198,30 +1201,36 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                 <div className="flex flex-wrap items-end gap-2 rounded-md border border-border bg-card p-3">
                   <div className="min-w-40 flex-1">
                     <Field label={t('journeys.addStepTypeLabel')}>
-                      <NativeSelect
-                        value={addNodeType}
-                        onChange={(e) => setAddNodeType(e.target.value as Exclude<JourneyNode['type'], 'trigger'>)}
-                      >
-                        <NativeSelectOption value="wait">{t('journeys.nodeTypes.wait')}</NativeSelectOption>
-                        <NativeSelectOption value="condition">{t('journeys.nodeTypes.condition')}</NativeSelectOption>
-                        <NativeSelectOption value="action_email">{t('journeys.nodeTypes.action_email')}</NativeSelectOption>
-                        <NativeSelectOption value="action_zns">{t('journeys.nodeTypes.action_zns')}</NativeSelectOption>
-                        <NativeSelectOption value="action_tag">{t('journeys.nodeTypes.action_tag')}</NativeSelectOption>
-                        <NativeSelectOption value="action_crm_task">{t('journeys.nodeTypes.action_crm_task')}</NativeSelectOption>
-                        <NativeSelectOption value="exit">{t('journeys.nodeTypes.exit')}</NativeSelectOption>
-                      </NativeSelect>
+                      {(control) => (
+                        <NativeSelect
+                          {...control}
+                          value={addNodeType}
+                          onChange={(e) => setAddNodeType(e.target.value as Exclude<JourneyNode['type'], 'trigger'>)}
+                        >
+                          <NativeSelectOption value="wait">{t('journeys.nodeTypes.wait')}</NativeSelectOption>
+                          <NativeSelectOption value="condition">{t('journeys.nodeTypes.condition')}</NativeSelectOption>
+                          <NativeSelectOption value="action_email">{t('journeys.nodeTypes.action_email')}</NativeSelectOption>
+                          <NativeSelectOption value="action_zns">{t('journeys.nodeTypes.action_zns')}</NativeSelectOption>
+                          <NativeSelectOption value="action_tag">{t('journeys.nodeTypes.action_tag')}</NativeSelectOption>
+                          <NativeSelectOption value="action_crm_task">{t('journeys.nodeTypes.action_crm_task')}</NativeSelectOption>
+                          <NativeSelectOption value="exit">{t('journeys.nodeTypes.exit')}</NativeSelectOption>
+                        </NativeSelect>
+                      )}
                     </Field>
                   </div>
                   {selectedNode.type === 'condition' && (
                     <div className="w-32">
                       <Field label={t('journeys.branchLabel')}>
-                        <NativeSelect
-                          value={addBranch === 'next' ? 'yes' : addBranch}
-                          onChange={(e) => setAddBranch(e.target.value as EmailJourneyEdgeBranch)}
-                        >
-                          <NativeSelectOption value="yes">{t('journeys.branchYes')}</NativeSelectOption>
-                          <NativeSelectOption value="no">{t('journeys.branchNo')}</NativeSelectOption>
-                        </NativeSelect>
+                        {(control) => (
+                          <NativeSelect
+                            {...control}
+                            value={addBranch === 'next' ? 'yes' : addBranch}
+                            onChange={(e) => setAddBranch(e.target.value as EmailJourneyEdgeBranch)}
+                          >
+                            <NativeSelectOption value="yes">{t('journeys.branchYes')}</NativeSelectOption>
+                            <NativeSelectOption value="no">{t('journeys.branchNo')}</NativeSelectOption>
+                          </NativeSelect>
+                        )}
                       </Field>
                     </div>
                   )}
@@ -1256,30 +1265,39 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
               <div className="space-y-3 rounded-lg border border-border bg-card p-4">
                 <h3 className="text-sm font-semibold text-foreground">{t('journeys.settingsTitle')}</h3>
                 <Field label={t('journeys.nameLabel')}>
-                  <Input
-                    value={activeDraft.name}
-                    onChange={(e) => mutateDraft((prev) => ({ ...prev, name: e.target.value }))}
-                  />
+                  {(control) => (
+                    <Input
+                      {...control}
+                      value={activeDraft.name}
+                      onChange={(e) => mutateDraft((prev) => ({ ...prev, name: e.target.value }))}
+                    />
+                  )}
                 </Field>
                 <Field label={t('journeys.descriptionLabel')}>
-                  <Textarea
-                    rows={2}
-                    value={activeDraft.description}
-                    onChange={(e) => mutateDraft((prev) => ({ ...prev, description: e.target.value }))}
-                  />
+                  {(control) => (
+                    <Textarea
+                      {...control}
+                      rows={2}
+                      value={activeDraft.description}
+                      onChange={(e) => mutateDraft((prev) => ({ ...prev, description: e.target.value }))}
+                    />
+                  )}
                 </Field>
                 <Field label={t('journeys.topicLabel')}>
-                  <NativeSelect
-                    value={activeDraft.topicId}
-                    onChange={(e) => mutateDraft((prev) => ({ ...prev, topicId: e.target.value }))}
-                  >
-                    <NativeSelectOption value="">{t('journeys.selectTopicPlaceholder')}</NativeSelectOption>
-                    {topics.map((tp) => (
-                      <NativeSelectOption key={tp.id} value={tp.id}>
-                        {tp.name}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
+                  {(control) => (
+                    <NativeSelect
+                      {...control}
+                      value={activeDraft.topicId}
+                      onChange={(e) => mutateDraft((prev) => ({ ...prev, topicId: e.target.value }))}
+                    >
+                      <NativeSelectOption value="">{t('journeys.selectTopicPlaceholder')}</NativeSelectOption>
+                      {topics.map((tp) => (
+                        <NativeSelectOption key={tp.id} value={tp.id}>
+                          {tp.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  )}
                 </Field>
 
                 {/* Vietnam Quiet Hours (UTC+7) & Frequency Cap */}
@@ -1296,70 +1314,82 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <Field label={t('journeys.quietStartLabel')}>
-                      <Input
-                        type="number"
-                        min={0}
-                        max={23}
-                        value={activeDraft.quietStartHour}
-                        disabled={!activeDraft.quietHoursEnabled}
-                        onChange={(e) =>
-                          mutateDraft((prev) => ({
-                            ...prev,
-                            quietStartHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
-                          }))
-                        }
-                      />
+                      {(control) => (
+                        <Input
+                          {...control}
+                          type="number"
+                          min={0}
+                          max={23}
+                          value={activeDraft.quietStartHour}
+                          disabled={!activeDraft.quietHoursEnabled}
+                          onChange={(e) =>
+                            mutateDraft((prev) => ({
+                              ...prev,
+                              quietStartHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                            }))
+                          }
+                        />
+                      )}
                     </Field>
                     <Field label={t('journeys.quietEndLabel')}>
-                      <Input
-                        type="number"
-                        min={0}
-                        max={23}
-                        value={activeDraft.quietEndHour}
-                        disabled={!activeDraft.quietHoursEnabled}
-                        onChange={(e) =>
-                          mutateDraft((prev) => ({
-                            ...prev,
-                            quietEndHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
-                          }))
-                        }
-                      />
+                      {(control) => (
+                        <Input
+                          {...control}
+                          type="number"
+                          min={0}
+                          max={23}
+                          value={activeDraft.quietEndHour}
+                          disabled={!activeDraft.quietHoursEnabled}
+                          onChange={(e) =>
+                            mutateDraft((prev) => ({
+                              ...prev,
+                              quietEndHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                            }))
+                          }
+                        />
+                      )}
                     </Field>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <Field label={t('journeys.maxStepsLabel')}>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={EMAIL_JOURNEY_MAX_STEPS_LIMIT}
-                        value={activeDraft.maxStepsPerEnrollment}
-                        onChange={(e) =>
-                          mutateDraft((prev) => ({
-                            ...prev,
-                            maxStepsPerEnrollment: Math.max(
-                              1,
-                              Math.min(EMAIL_JOURNEY_MAX_STEPS_LIMIT, Number(e.target.value) || 1),
-                            ),
-                          }))
-                        }
-                      />
+                      {(control) => (
+                        <Input
+                          {...control}
+                          type="number"
+                          min={1}
+                          max={EMAIL_JOURNEY_MAX_STEPS_LIMIT}
+                          value={activeDraft.maxStepsPerEnrollment}
+                          onChange={(e) =>
+                            mutateDraft((prev) => ({
+                              ...prev,
+                              maxStepsPerEnrollment: Math.max(
+                                1,
+                                Math.min(EMAIL_JOURNEY_MAX_STEPS_LIMIT, Number(e.target.value) || 1),
+                              ),
+                            }))
+                          }
+                        />
+                      )}
                     </Field>
                     <Field label={t('journeys.freqCapLabel')}>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={EMAIL_JOURNEY_MAX_SENDS_24H}
-                        value={activeDraft.maxSendsPer24h}
-                        onChange={(e) =>
-                          mutateDraft((prev) => ({
-                            ...prev,
-                            maxSendsPer24h: Math.max(
-                              1,
-                              Math.min(EMAIL_JOURNEY_MAX_SENDS_24H, Number(e.target.value) || 1),
-                            ),
-                          }))
-                        }
-                      />
+                      {(control) => (
+                        <Input
+                          {...control}
+                          type="number"
+                          min={1}
+                          max={EMAIL_JOURNEY_MAX_SENDS_24H}
+                          value={activeDraft.maxSendsPer24h}
+                          onChange={(e) =>
+                            mutateDraft((prev) => ({
+                              ...prev,
+                              maxSendsPer24h: Math.max(
+                                1,
+                                Math.min(EMAIL_JOURNEY_MAX_SENDS_24H, Number(e.target.value) || 1),
+                              ),
+                            }))
+                          }
+                        />
+                      )}
                     </Field>
                   </div>
                 </div>
@@ -1393,104 +1423,122 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                   </div>
 
                   <Field label={t('journeys.nodeLabelField')}>
-                    <Input
-                      value={selectedNode.label}
-                      onChange={(e) => updateSelectedNode((n) => ({ ...n, label: e.target.value }))}
-                    />
+                    {(control) => (
+                      <Input
+                        {...control}
+                        value={selectedNode.label}
+                        onChange={(e) => updateSelectedNode((n) => ({ ...n, label: e.target.value }))}
+                      />
+                    )}
                   </Field>
 
                   {selectedNode.type === 'trigger' && (
                     <Field label={t('journeys.triggerKindLabel')}>
-                      <NativeSelect
-                        value={selectedNode.triggerKind}
-                        onChange={(e) =>
-                          updateSelectedNode((n) =>
-                            n.type === 'trigger'
-                              ? { ...n, triggerKind: e.target.value as EmailJourneyTriggerKind }
-                              : n,
-                          )
-                        }
-                      >
-                        {EMAIL_JOURNEY_TRIGGER_KINDS.map((kind) => (
-                          <NativeSelectOption key={kind} value={kind}>
-                            {t(`journeys.triggers.${kind}`)}
-                          </NativeSelectOption>
-                        ))}
-                      </NativeSelect>
+                      {(control) => (
+                        <NativeSelect
+                          {...control}
+                          value={selectedNode.triggerKind}
+                          onChange={(e) =>
+                            updateSelectedNode((n) =>
+                              n.type === 'trigger'
+                                ? { ...n, triggerKind: e.target.value as EmailJourneyTriggerKind }
+                                : n,
+                            )
+                          }
+                        >
+                          {EMAIL_JOURNEY_TRIGGER_KINDS.map((kind) => (
+                            <NativeSelectOption key={kind} value={kind}>
+                              {t(`journeys.triggers.${kind}`)}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                      )}
                     </Field>
                   )}
 
                   {selectedNode.type === 'wait' && (
                     <Field label={t('journeys.waitHoursLabel')}>
-                      <Input
-                        type="number"
-                        min={0}
-                        max={EMAIL_JOURNEY_MAX_WAIT_HOURS}
-                        value={selectedNode.delayHours}
-                        onChange={(e) =>
-                          updateSelectedNode((n) =>
-                            n.type === 'wait'
-                              ? {
-                                  ...n,
-                                  delayHours: Math.max(
-                                    0,
-                                    Math.min(EMAIL_JOURNEY_MAX_WAIT_HOURS, Number(e.target.value) || 0),
-                                  ),
-                                }
-                              : n,
-                          )
-                        }
-                      />
+                      {(control) => (
+                        <Input
+                          {...control}
+                          type="number"
+                          min={0}
+                          max={EMAIL_JOURNEY_MAX_WAIT_HOURS}
+                          value={selectedNode.delayHours}
+                          onChange={(e) =>
+                            updateSelectedNode((n) =>
+                              n.type === 'wait'
+                                ? {
+                                    ...n,
+                                    delayHours: Math.max(
+                                      0,
+                                      Math.min(EMAIL_JOURNEY_MAX_WAIT_HOURS, Number(e.target.value) || 0),
+                                    ),
+                                  }
+                                : n,
+                            )
+                          }
+                        />
+                      )}
                     </Field>
                   )}
 
                   {selectedNode.type === 'condition' && (
                     <>
                       <Field label={t('journeys.conditionFieldLabel')}>
-                        <NativeSelect
-                          value={selectedNode.field}
-                          onChange={(e) =>
-                            updateSelectedNode((n) =>
-                              n.type === 'condition'
-                                ? { ...n, field: e.target.value as EmailJourneyConditionField }
-                                : n,
-                            )
-                          }
-                        >
-                          {EMAIL_JOURNEY_CONDITION_FIELDS.map((field) => (
-                            <NativeSelectOption key={field} value={field}>
-                              {t(`journeys.conditions.${field}`)}
-                            </NativeSelectOption>
-                          ))}
-                        </NativeSelect>
+                        {(control) => (
+                          <NativeSelect
+                            {...control}
+                            value={selectedNode.field}
+                            onChange={(e) =>
+                              updateSelectedNode((n) =>
+                                n.type === 'condition'
+                                  ? { ...n, field: e.target.value as EmailJourneyConditionField }
+                                  : n,
+                              )
+                            }
+                          >
+                            {EMAIL_JOURNEY_CONDITION_FIELDS.map((field) => (
+                              <NativeSelectOption key={field} value={field}>
+                                {t(`journeys.conditions.${field}`)}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        )}
                       </Field>
                       {selectedNode.field === 'has_tag' && (
                         <Field label={t('journeys.tagValueLabel')}>
-                          <Input
-                            value={selectedNode.tagValue ?? ''}
-                            onChange={(e) =>
-                              updateSelectedNode((n) =>
-                                n.type === 'condition' ? { ...n, tagValue: e.target.value } : n,
-                              )
-                            }
-                          />
+                          {(control) => (
+                            <Input
+                              {...control}
+                              value={selectedNode.tagValue ?? ''}
+                              onChange={(e) =>
+                                updateSelectedNode((n) =>
+                                  n.type === 'condition' ? { ...n, tagValue: e.target.value } : n,
+                                )
+                              }
+                            />
+                          )}
                         </Field>
                       )}
                       {(selectedNode.field === 'order_count_gte' || selectedNode.field === 'days_inactive_gte') && (
                         <Field label={t('journeys.thresholdLabel')}>
-                          <Input
-                            type="number"
-                            min={0}
-                            max={10000}
-                            value={selectedNode.threshold ?? 1}
-                            onChange={(e) =>
-                              updateSelectedNode((n) =>
-                                n.type === 'condition'
-                                  ? { ...n, threshold: Math.max(0, Number(e.target.value) || 0) }
-                                  : n,
-                              )
-                            }
-                          />
+                          {(control) => (
+                            <Input
+                              {...control}
+                              type="number"
+                              min={0}
+                              max={10000}
+                              value={selectedNode.threshold ?? 1}
+                              onChange={(e) =>
+                                updateSelectedNode((n) =>
+                                  n.type === 'condition'
+                                    ? { ...n, threshold: Math.max(0, Number(e.target.value) || 0) }
+                                    : n,
+                                )
+                              }
+                            />
+                          )}
                         </Field>
                       )}
                     </>
@@ -1499,49 +1547,61 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                   {selectedNode.type === 'action_email' && (
                     <>
                       <Field label={t('journeys.emailSubjectLabel')}>
-                        <Input
-                          value={selectedNode.subject}
-                          onChange={(e) =>
-                            updateSelectedNode((n) =>
-                              n.type === 'action_email' ? { ...n, subject: e.target.value } : n,
-                            )
-                          }
-                        />
+                        {(control) => (
+                          <Input
+                            {...control}
+                            value={selectedNode.subject}
+                            onChange={(e) =>
+                              updateSelectedNode((n) =>
+                                n.type === 'action_email' ? { ...n, subject: e.target.value } : n,
+                              )
+                            }
+                          />
+                        )}
                       </Field>
                       <Field label={t('journeys.emailPreheaderLabel')}>
-                        <Input
-                          value={selectedNode.preheader ?? ''}
-                          onChange={(e) =>
-                            updateSelectedNode((n) =>
-                              n.type === 'action_email' ? { ...n, preheader: e.target.value || null } : n,
-                            )
-                          }
-                        />
+                        {(control) => (
+                          <Input
+                            {...control}
+                            value={selectedNode.preheader ?? ''}
+                            onChange={(e) =>
+                              updateSelectedNode((n) =>
+                                n.type === 'action_email' ? { ...n, preheader: e.target.value || null } : n,
+                              )
+                            }
+                          />
+                        )}
                       </Field>
                       <Field label={t('journeys.emailHeadingLabel')}>
-                        <Input
-                          value={readHeading(selectedNode.blocks)}
-                          onChange={(e) =>
-                            updateSelectedNode((n) =>
-                              n.type === 'action_email'
-                                ? { ...n, blocks: updateEmailBlocks(n.blocks, e.target.value, readText(n.blocks)) }
-                                : n,
-                            )
-                          }
-                        />
+                        {(control) => (
+                          <Input
+                            {...control}
+                            value={readHeading(selectedNode.blocks)}
+                            onChange={(e) =>
+                              updateSelectedNode((n) =>
+                                n.type === 'action_email'
+                                  ? { ...n, blocks: updateEmailBlocks(n.blocks, e.target.value, readText(n.blocks)) }
+                                  : n,
+                              )
+                            }
+                          />
+                        )}
                       </Field>
                       <Field label={t('journeys.emailBodyLabel')}>
-                        <Textarea
-                          rows={3}
-                          value={readText(selectedNode.blocks)}
-                          onChange={(e) =>
-                            updateSelectedNode((n) =>
-                              n.type === 'action_email'
-                                ? { ...n, blocks: updateEmailBlocks(n.blocks, readHeading(n.blocks), e.target.value) }
-                                : n,
-                            )
-                          }
-                        />
+                        {(control) => (
+                          <Textarea
+                            {...control}
+                            rows={3}
+                            value={readText(selectedNode.blocks)}
+                            onChange={(e) =>
+                              updateSelectedNode((n) =>
+                                n.type === 'action_email'
+                                  ? { ...n, blocks: updateEmailBlocks(n.blocks, readHeading(n.blocks), e.target.value) }
+                                  : n,
+                              )
+                            }
+                          />
+                        )}
                       </Field>
                     </>
                   )}
@@ -1549,37 +1609,47 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                   {selectedNode.type === 'action_zns' && (
                     <>
                       <Field label={t('journeys.znsTemplateCodeLabel')}>
-                        <Input
-                          value={selectedNode.templateCode}
-                          onChange={(e) =>
-                            updateSelectedNode((n) =>
-                              n.type === 'action_zns' ? { ...n, templateCode: e.target.value } : n,
-                            )
-                          }
-                        />
+                        {(control) => (
+                          <Input
+                            {...control}
+                            value={selectedNode.templateCode}
+                            onChange={(e) =>
+                              updateSelectedNode((n) =>
+                                n.type === 'action_zns' ? { ...n, templateCode: e.target.value } : n,
+                              )
+                            }
+                          />
+                        )}
                       </Field>
                       <Field label={t('journeys.znsPreviewTextLabel')}>
-                        <Textarea
-                          rows={3}
-                          value={selectedNode.previewText}
-                          onChange={(e) =>
-                            updateSelectedNode((n) =>
-                              n.type === 'action_zns' ? { ...n, previewText: e.target.value } : n,
-                            )
-                          }
-                        />
+                        {(control) => (
+                          <Textarea
+                            {...control}
+                            rows={3}
+                            value={selectedNode.previewText}
+                            onChange={(e) =>
+                              updateSelectedNode((n) =>
+                                n.type === 'action_zns' ? { ...n, previewText: e.target.value } : n,
+                              )
+                            }
+                          />
+                        )}
                       </Field>
                     </>
                   )}
 
                   {(selectedNode.type === 'action_email' || selectedNode.type === 'action_zns') && (
                     <div className="space-y-2 rounded-md border border-border bg-muted/20 p-3">
-                      <div className="text-xs font-medium text-foreground">{t('journeys.uyDraftStepTitle')}</div>
-                      <Input
-                        value={aiCopyGoal}
-                        onChange={(e) => setAiCopyGoal(e.target.value)}
-                        placeholder={t('journeys.uyDraftGoalPlaceholder')}
-                      />
+                      <Field label={t('journeys.uyDraftStepTitle')}>
+                        {(control) => (
+                          <Input
+                            {...control}
+                            value={aiCopyGoal}
+                            onChange={(e) => setAiCopyGoal(e.target.value)}
+                            placeholder={t('journeys.uyDraftGoalPlaceholder')}
+                          />
+                        )}
+                      </Field>
                       <AiActionButton
                         type="button"
                         variant="secondary"
@@ -1605,29 +1675,35 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                   {selectedNode.type === 'action_tag' && (
                     <>
                       <Field label={t('journeys.tagValueLabel')}>
-                        <Input
-                          value={selectedNode.tag}
-                          onChange={(e) =>
-                            updateSelectedNode((n) =>
-                              n.type === 'action_tag' ? { ...n, tag: e.target.value } : n,
-                            )
-                          }
-                        />
+                        {(control) => (
+                          <Input
+                            {...control}
+                            value={selectedNode.tag}
+                            onChange={(e) =>
+                              updateSelectedNode((n) =>
+                                n.type === 'action_tag' ? { ...n, tag: e.target.value } : n,
+                              )
+                            }
+                          />
+                        )}
                       </Field>
                       <Field label={t('journeys.tagOperationLabel')}>
-                        <NativeSelect
-                          value={selectedNode.operation}
-                          onChange={(e) =>
-                            updateSelectedNode((n) =>
-                              n.type === 'action_tag'
-                                ? { ...n, operation: e.target.value as 'add' | 'remove' }
-                                : n,
-                            )
-                          }
-                        >
-                          <NativeSelectOption value="add">{t('journeys.tagAdd')}</NativeSelectOption>
-                          <NativeSelectOption value="remove">{t('journeys.tagRemove')}</NativeSelectOption>
-                        </NativeSelect>
+                        {(control) => (
+                          <NativeSelect
+                            {...control}
+                            value={selectedNode.operation}
+                            onChange={(e) =>
+                              updateSelectedNode((n) =>
+                                n.type === 'action_tag'
+                                  ? { ...n, operation: e.target.value as 'add' | 'remove' }
+                                  : n,
+                              )
+                            }
+                          >
+                            <NativeSelectOption value="add">{t('journeys.tagAdd')}</NativeSelectOption>
+                            <NativeSelectOption value="remove">{t('journeys.tagRemove')}</NativeSelectOption>
+                          </NativeSelect>
+                        )}
                       </Field>
                     </>
                   )}
@@ -1635,29 +1711,35 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                   {selectedNode.type === 'action_crm_task' && (
                     <>
                       <Field label={t('journeys.crmTaskTitleLabel')}>
-                        <Input
-                          value={selectedNode.taskTitle}
-                          onChange={(e) =>
-                            updateSelectedNode((n) =>
-                              n.type === 'action_crm_task' ? { ...n, taskTitle: e.target.value } : n,
-                            )
-                          }
-                        />
+                        {(control) => (
+                          <Input
+                            {...control}
+                            value={selectedNode.taskTitle}
+                            onChange={(e) =>
+                              updateSelectedNode((n) =>
+                                n.type === 'action_crm_task' ? { ...n, taskTitle: e.target.value } : n,
+                              )
+                            }
+                          />
+                        )}
                       </Field>
                       <Field label={t('journeys.crmTaskDueLabel')}>
-                        <Input
-                          type="number"
-                          min={1}
-                          max={720}
-                          value={selectedNode.dueInHours}
-                          onChange={(e) =>
-                            updateSelectedNode((n) =>
-                              n.type === 'action_crm_task'
-                                ? { ...n, dueInHours: Math.max(1, Math.min(720, Number(e.target.value) || 24)) }
-                                : n,
-                            )
-                          }
-                        />
+                        {(control) => (
+                          <Input
+                            {...control}
+                            type="number"
+                            min={1}
+                            max={720}
+                            value={selectedNode.dueInHours}
+                            onChange={(e) =>
+                              updateSelectedNode((n) =>
+                                n.type === 'action_crm_task'
+                                  ? { ...n, dueInHours: Math.max(1, Math.min(720, Number(e.target.value) || 24)) }
+                                  : n,
+                              )
+                            }
+                          />
+                        )}
                       </Field>
                     </>
                   )}
@@ -1675,17 +1757,23 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                   <div className="flex flex-wrap items-end gap-2">
                     <div className="min-w-52">
                       <Field label={t('journeys.manualEnrollLabel')}>
-                        <NativeSelect
-                          value={enrollContactId}
-                          onChange={(e) => setEnrollContactId(e.target.value)}
-                        >
-                          <NativeSelectOption value="">{t('journeys.selectContactPlaceholder')}</NativeSelectOption>
-                          {(contactsQuery.data?.contacts ?? []).map((c) => (
-                            <NativeSelectOption key={c.contactPointId} value={c.contactPointId}>
-                              {c.partyName ? `${c.partyName} (${c.email})` : c.email}
-                            </NativeSelectOption>
-                          ))}
-                        </NativeSelect>
+                        {(control) => (
+                          <NativeSelect
+                            {...control}
+                            value={enrollContactId}
+                            onChange={(e) => setEnrollContactId(e.target.value)}
+                          >
+                            <NativeSelectOption value="">{t('journeys.selectContactPlaceholder')}</NativeSelectOption>
+                            {(contactsQuery.data?.contacts ?? []).map((c) => {
+                              const emailLabel = c.valueNorm ?? c.id;
+                              return (
+                                <NativeSelectOption key={c.id} value={c.id}>
+                                  {c.partyName ? `${c.partyName} (${emailLabel})` : emailLabel}
+                                </NativeSelectOption>
+                              );
+                            })}
+                          </NativeSelect>
+                        )}
                       </Field>
                     </div>
                     <Button
@@ -1782,14 +1870,19 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
             </div>
 
             <Field label={t('journeys.dryRunContactLabel')}>
-              <NativeSelect value={dryRunContactId} onChange={(e) => setDryRunContactId(e.target.value)}>
-                <NativeSelectOption value="">{t('journeys.dryRunSampleProfileOption')}</NativeSelectOption>
-                {(contactsQuery.data?.contacts ?? []).map((c) => (
-                  <NativeSelectOption key={c.contactPointId} value={c.contactPointId}>
-                    {c.partyName ? `${c.partyName} (${c.email})` : c.email}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+              {(control) => (
+                <NativeSelect {...control} value={dryRunContactId} onChange={(e) => setDryRunContactId(e.target.value)}>
+                  <NativeSelectOption value="">{t('journeys.dryRunSampleProfileOption')}</NativeSelectOption>
+                  {(contactsQuery.data?.contacts ?? []).map((c) => {
+                    const emailLabel = c.valueNorm ?? c.id;
+                    return (
+                      <NativeSelectOption key={c.id} value={c.id}>
+                        {c.partyName ? `${c.partyName} (${emailLabel})` : emailLabel}
+                      </NativeSelectOption>
+                    );
+                  })}
+                </NativeSelect>
+              )}
             </Field>
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1833,40 +1926,49 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
 
             <div className="grid grid-cols-3 gap-2">
               <Field label={t('journeys.sampleOrdersLabel')}>
-                <Input
-                  type="number"
-                  min={0}
-                  max={1000}
-                  value={dryRunSample.orderCount}
-                  onChange={(e) =>
-                    setDryRunSample((prev) => ({ ...prev, orderCount: Math.max(0, Number(e.target.value) || 0) }))
-                  }
-                />
+                {(control) => (
+                  <Input
+                    {...control}
+                    type="number"
+                    min={0}
+                    max={1000}
+                    value={dryRunSample.orderCount}
+                    onChange={(e) =>
+                      setDryRunSample((prev) => ({ ...prev, orderCount: Math.max(0, Number(e.target.value) || 0) }))
+                    }
+                  />
+                )}
               </Field>
               <Field label={t('journeys.sampleInactiveDaysLabel')}>
-                <Input
-                  type="number"
-                  min={0}
-                  max={3650}
-                  value={dryRunSample.daysInactive}
-                  onChange={(e) =>
-                    setDryRunSample((prev) => ({ ...prev, daysInactive: Math.max(0, Number(e.target.value) || 0) }))
-                  }
-                />
+                {(control) => (
+                  <Input
+                    {...control}
+                    type="number"
+                    min={0}
+                    max={3650}
+                    value={dryRunSample.daysInactive}
+                    onChange={(e) =>
+                      setDryRunSample((prev) => ({ ...prev, daysInactive: Math.max(0, Number(e.target.value) || 0) }))
+                    }
+                  />
+                )}
               </Field>
               <Field label={t('journeys.sampleVnHourLabel')}>
-                <Input
-                  type="number"
-                  min={0}
-                  max={23}
-                  value={dryRunSample.simulatedVietnamHour}
-                  onChange={(e) =>
-                    setDryRunSample((prev) => ({
-                      ...prev,
-                      simulatedVietnamHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
-                    }))
-                  }
-                />
+                {(control) => (
+                  <Input
+                    {...control}
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={dryRunSample.simulatedVietnamHour}
+                    onChange={(e) =>
+                      setDryRunSample((prev) => ({
+                        ...prev,
+                        simulatedVietnamHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                      }))
+                    }
+                  />
+                )}
               </Field>
             </div>
 

@@ -886,7 +886,7 @@ describe('Email E4 UI panels (#541)', () => {
         },
       ],
     });
-    client.current.setQueryData(['email', 'contacts', { limit: 50 }], { contacts: [], total: 0 });
+    client.current.setQueryData(['email', 'contacts', { limit: 50 }], { contacts: [] });
 
     const viHtml = renderWithIntl(
       'vi',

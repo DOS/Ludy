@@ -100,7 +100,7 @@ describe('Customer Journey DAG validator and 4 SME templates (#13110)', () => {
     };
     const res = validateJourneyGraph(missingNoBranch, 25);
     expect(res.valid).toBe(false);
-    expect(res.issues.some((i) => i.code === 'INVALID_CONDITION_BRANCHES')).toBe(true);
+    expect(res.issues.some((i) => i.code === 'CONDITION_MISSING_BRANCH')).toBe(true);
     expect(res.issues.some((i) => i.code === 'UNREACHABLE_NODE')).toBe(true);
   });
 
@@ -108,7 +108,7 @@ describe('Customer Journey DAG validator and 4 SME templates (#13110)', () => {
     const graphA = EMAIL_JOURNEY_TEMPLATES[0]!.buildGraph('vi');
     const graphB = EMAIL_JOURNEY_TEMPLATES[1]!.buildGraph('vi');
     const hash1 = computeJourneyContentHash({
-      name: 'Welcome',
+      triggerKind: 'topic_subscribed',
       topicId: '11111111-1111-4111-8111-111111111111',
       graph: graphA,
       quietHoursEnabled: true,
@@ -119,7 +119,7 @@ describe('Customer Journey DAG validator and 4 SME templates (#13110)', () => {
       requiresExternalApproval: true,
     });
     const hash2 = computeJourneyContentHash({
-      name: 'Welcome',
+      triggerKind: 'topic_subscribed',
       topicId: '11111111-1111-4111-8111-111111111111',
       graph: graphA,
       quietHoursEnabled: true,
@@ -130,7 +130,7 @@ describe('Customer Journey DAG validator and 4 SME templates (#13110)', () => {
       requiresExternalApproval: true,
     });
     const hash3 = computeJourneyContentHash({
-      name: 'Welcome',
+      triggerKind: 'topic_subscribed',
       topicId: '11111111-1111-4111-8111-111111111111',
       graph: graphB,
       quietHoursEnabled: true,
@@ -173,7 +173,7 @@ describe('Zero-side-effect dry-run simulator (#13110)', () => {
 
     const withZns = simulateJourneyDryRun({
       graph: welcomeGraph,
-      sample: {
+      profile: {
         emailSubscribed: true,
         emailSuppressed: false,
         znsOptedIn: true,
@@ -200,7 +200,7 @@ describe('Zero-side-effect dry-run simulator (#13110)', () => {
 
     const withoutZnsDuringQuietHours = simulateJourneyDryRun({
       graph: welcomeGraph,
-      sample: {
+      profile: {
         emailSubscribed: true,
         emailSuppressed: false,
         znsOptedIn: false,
@@ -225,7 +225,7 @@ describe('Zero-side-effect dry-run simulator (#13110)', () => {
 
     const unsubscribed = simulateJourneyDryRun({
       graph: welcomeGraph,
-      sample: {
+      profile: {
         emailSubscribed: false,
         emailSuppressed: false,
         znsOptedIn: false,

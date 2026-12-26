@@ -1233,7 +1233,7 @@ export const emailJourneyDecide = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .execute();
-      ctx.audit({ journeyId: existing.id, decision: 'reject', reason: input.reason ?? null });
+      ctx.audit({ journeyId: existing.id, decision: 'reject', hasReason: Boolean(input.reason?.trim()) });
     } else {
       await ensureActiveTopic(ctx, existing.topic_id);
       const { graph } = parseGraphOrThrow(existing.graph, existing.max_steps_per_enrollment);
@@ -1495,6 +1495,7 @@ export const emailJourneyEnroll = defineCommand({
         completed_at: null,
         updated_at: ctx.now,
       })
+      .onConflict((oc) => oc.doNothing())
       .returning([
         'id',
         'journey_id',
@@ -1509,7 +1510,50 @@ export const emailJourneyEnroll = defineCommand({
         'completed_at',
         'updated_at',
       ])
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+
+    if (!inserted) {
+      const raced = await ctx.trx
+        .selectFrom('ludy_email.journey_enrollment')
+        .select([
+          'id',
+          'journey_id',
+          'contact_point_id',
+          'party_id',
+          'current_node_id',
+          'status',
+          'exit_reason',
+          'next_run_at',
+          'step_count',
+          'enrolled_at',
+          'completed_at',
+          'updated_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('journey_id', '=', journey.id)
+        .where('contact_point_id', '=', input.contactPointId)
+        .where('status', 'in', ['active', 'waiting'])
+        .executeTakeFirstOrThrow();
+      return {
+        alreadyEnrolled: true,
+        enrollment: {
+          id: raced.id,
+          journeyId: raced.journey_id,
+          contactPointId: raced.contact_point_id,
+          partyId: raced.party_id ?? null,
+          contactEmail: live.emailNorm,
+          contactName: null,
+          currentNodeId: raced.current_node_id,
+          status: raced.status,
+          exitReason: raced.exit_reason ?? null,
+          nextRunAt: raced.next_run_at ? raced.next_run_at.toISOString() : null,
+          stepCount: raced.step_count,
+          enrolledAt: raced.enrolled_at.toISOString(),
+          completedAt: raced.completed_at ? raced.completed_at.toISOString() : null,
+          updatedAt: raced.updated_at.toISOString(),
+        },
+      };
+    }
 
     ctx.audit({ journeyId: journey.id, enrollmentId: inserted.id, contactPointId: input.contactPointId });
     return {
@@ -1994,7 +2038,14 @@ export const emailJourneyDispatchEnrollment = defineCommand({
           });
           await ctx.trx
             .updateTable('ludy_email.journey_enrollment')
-            .set({ current_node_id: node.id, next_run_at: wakeAt, step_count: stepCount, updated_at: ctx.now })
+            .set({
+              current_node_id: node.id,
+              status: 'active',
+              next_run_at: wakeAt,
+              step_count: stepCount,
+              context_snapshot: JSON.stringify(snapshot),
+              updated_at: ctx.now,
+            })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', enrollment.id)
             .execute();
@@ -2021,7 +2072,14 @@ export const emailJourneyDispatchEnrollment = defineCommand({
           });
           await ctx.trx
             .updateTable('ludy_email.journey_enrollment')
-            .set({ current_node_id: node.id, next_run_at: wakeAt, step_count: stepCount, updated_at: ctx.now })
+            .set({
+              current_node_id: node.id,
+              status: 'active',
+              next_run_at: wakeAt,
+              step_count: stepCount,
+              context_snapshot: JSON.stringify(snapshot),
+              updated_at: ctx.now,
+            })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', enrollment.id)
             .execute();

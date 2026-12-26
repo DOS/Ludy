@@ -262,13 +262,15 @@ export function simulateJourneyDryRun(input: {
           nodeId: node.id,
           nodeType: node.type,
           nodeLabel: node.label,
-          branchTaken: next ? 'next' : null,
+          branchTaken: null,
           outcome: 'skipped_consent',
           summary: profile.emailSuppressed
-            ? 'Skipped email: address is suppressed'
-            : 'Skipped email: contact is not subscribed to topic',
+            ? 'Exited journey: address is suppressed'
+            : 'Exited journey: contact is not subscribed to topic',
           cumulativeWaitHours,
         });
+        finalStatus = 'exited';
+        break;
       } else if (simulatedSends >= maxSends) {
         trace.push({
           stepIndex,

@@ -322,14 +322,14 @@ suite('Customer Journey Builder security, RLS, R2 guard, PDPL erasure, and org_p
           [member, orgId, journey.id],
         );
       }),
-    ).rejects.toThrow(/human owner or admin/);
+    ).rejects.toThrow(/JOURNEY_APPROVAL_ADMIN_ONLY/);
 
-    // 2. Direct DELETE on ludy_email.journey is refused by b_journey_delete_guard.
+    // 2. Direct DELETE on ludy_email.journey is refused (no DELETE grant + b_journey_delete_guard).
     await expect(
       runAsUser(owner, async (c) => {
         await c.query(`DELETE FROM ludy_email.journey WHERE org_id = $1 AND id = $2`, [orgId, journey.id]);
       }),
-    ).rejects.toThrow(/archived, never deleted/);
+    ).rejects.toThrow(/permission denied|JOURNEY_DELETE_FORBIDDEN/);
 
     // 3. Direct UPDATE on append-only ludy_email.journey_step_log is refused (no UPDATE privilege).
     await expect(

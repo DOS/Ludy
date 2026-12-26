@@ -492,6 +492,7 @@ BEGIN
        WHERE ms.org_id = NEW.org_id
          AND ms.to_hash = ludy_kernel.mail_address_hash(v_email_norm)
          AND ms.lifted_at IS NULL
+         AND ms.scope <> 'followup'
     ) THEN
       RETURN NEW;
     END IF;
