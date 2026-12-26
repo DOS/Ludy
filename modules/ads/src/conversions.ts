@@ -931,7 +931,7 @@ export const adsConversionRetry = defineCommand({
     requireDirectHumanAdmin(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_ads.conversion_event_log')
-      .select(['id', 'destination_id', 'source_type', 'party_id', 'status'])
+      .select(['id', 'destination_id', 'source_type', 'party_id', 'status', 'transport_mode'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.eventLogId)
       .forUpdate()
@@ -951,7 +951,7 @@ export const adsConversionRetry = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', row.destination_id)
       .executeTakeFirst();
-    if (row.source_type === 'test_event') {
+    if (row.source_type === 'test_event' || row.transport_mode !== 'live') {
       if (!dest || !dest.test_mode) {
         throw new DomainError(
           'TEST_EVENT_REQUIRES_TEST_MODE',
@@ -959,7 +959,8 @@ export const adsConversionRetry = defineCommand({
           'Chỉ có thể gửi lại sự kiện thử nghiệm khi đích đang ở chế độ thử nghiệm',
         );
       }
-    } else {
+    }
+    if (row.source_type !== 'test_event') {
       if (!dest || !dest.enabled) {
         throw new DomainError(
           'CONVERSION_DESTINATION_PAUSED',
@@ -1457,6 +1458,7 @@ export interface ConversionDeliveryLoadOutput {
   consentActive: boolean;
   partyErased: boolean;
   status: AdsConversionEventStatus;
+  transportMode: AdsConversionTransportMode;
   attemptCount: number;
 }
 
@@ -1494,6 +1496,7 @@ export const adsConversionDeliveryLoad = defineQuery({
         'e.click_id',
         'e.click_id_kind',
         'e.status',
+        'e.transport_mode',
         'e.attempt_count',
       ])
       .where('e.org_id', '=', ctx.orgId)
@@ -1536,6 +1539,7 @@ export const adsConversionDeliveryLoad = defineQuery({
       consentActive,
       partyErased,
       status: row.status as AdsConversionEventStatus,
+      transportMode: row.transport_mode as AdsConversionTransportMode,
       attemptCount: row.attempt_count,
     };
   },

@@ -228,4 +228,211 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
       ),
     ).toBe('TOKEN-TO-ROTATE-13108');
   });
+
+  it('never upgrades a real order queued in stub or test_event mode to live after switching the destination to live (#13108)', async () => {
+    const partyId = randomUUID();
+    const adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
+    await adminClient.connect();
+    try {
+      await adminClient.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone) VALUES ($1, $2, 'person', 'Dry Run Buyer', 'dryrun@example.com', '0909888777')`,
+        [orgId, partyId],
+      );
+    } finally {
+      await adminClient.end();
+    }
+    await runtime.execute(
+      'ads.conversion.consent_set',
+      { partyId, consentStatus: 'granted', consentSource: 'checkout' },
+      { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 1. Real order queued while destination is in zero-credential stub mode (testMode: true, hasSecret: false).
+    const stubDestId = randomUUID();
+    await runtime.execute<AdsConversionDestinationView>(
+      'ads.conversion.destination_save',
+      {
+        destinationId: stubDestId,
+        platform: 'meta_capi',
+        label: 'Stub To Live Guard Pixel',
+        pixelOrDatasetId: '111222333',
+        testMode: true,
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: false,
+        triggerBookingScheduled: false,
+      },
+      { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+    );
+    const stubOrderId = randomUUID();
+    const enqStub = await runAdsConversionEnqueue(
+      { runtime: workerRuntime },
+      {
+        orgId,
+        sourceType: 'sales_order',
+        sourceId: stubOrderId,
+        partyId,
+        valueAmount: '500000',
+        currency: 'VND',
+      },
+    );
+    expect(enqStub.enqueued).toBeGreaterThanOrEqual(1);
+
+    const stubLogsBefore = await runtime.query<AdsConversionEventLogView[]>(
+      'ads.conversion.event_log',
+      { destinationId: stubDestId, limit: 5 },
+      { actor: asOwner(), orgId },
+    );
+    const stubEvent = stubLogsBefore.find((row) => row.sourceId === stubOrderId);
+    expect(stubEvent).toBeDefined();
+    expect(stubEvent?.transportMode).toBe('stub');
+    expect(stubEvent?.status).toBe('queued');
+
+    // Switch destination to live WITH a sealed secret BEFORE the delivery worker runs.
+    const sealedStubLive = sealAdsConversionToken(vaultOld, orgId, stubDestId, 'LIVE-TOKEN-STUB-GUARD');
+    await runtime.execute<AdsConversionDestinationView>(
+      'ads.conversion.destination_save',
+      {
+        destinationId: stubDestId,
+        platform: 'meta_capi',
+        label: 'Stub To Live Guard Pixel',
+        pixelOrDatasetId: '111222333',
+        testMode: false,
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: false,
+        triggerBookingScheduled: false,
+        secretKeyId: sealedStubLive.secretKeyId,
+        secretEnvelopeBase64: sealedStubLive.secretEnvelopeBase64,
+        maskedTokenSuffix: sealedStubLive.maskedTokenSuffix,
+      },
+      { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+    );
+
+    let stubVendorCalls = 0;
+    const stubOutcome = await runAdsConversionDeliver(
+      {
+        runtime: workerRuntime,
+        workerDb,
+        broker: vaultOld,
+        egress: {
+          resolve: async () => {
+            stubVendorCalls += 1;
+            throw new Error('stub-queued order must never trigger outbound live HTTP');
+          },
+        },
+      },
+      { orgId, eventLogId: stubEvent!.id, destinationId: stubDestId },
+    );
+    expect(stubOutcome).toBe('sent');
+    expect(stubVendorCalls).toBe(0);
+
+    const stubLogsAfter = await runtime.query<AdsConversionEventLogView[]>(
+      'ads.conversion.event_log',
+      { destinationId: stubDestId, limit: 5 },
+      { actor: asOwner(), orgId },
+    );
+    const stubEventAfter = stubLogsAfter.find((row) => row.id === stubEvent!.id);
+    expect(stubEventAfter?.status).toBe('sent');
+    expect(stubEventAfter?.transportMode).toBe('stub');
+    expect(stubEventAfter?.responseSummary).toContain('stub_accepted:meta_capi:Purchase');
+
+    // 2. Real order queued while destination is in test_event mode (testMode: true, hasSecret: true).
+    const testEventDestId = randomUUID();
+    const sealedTestEvent = sealAdsConversionToken(vaultOld, orgId, testEventDestId, 'LIVE-TOKEN-TEST-EVENT-GUARD');
+    await runtime.execute<AdsConversionDestinationView>(
+      'ads.conversion.destination_save',
+      {
+        destinationId: testEventDestId,
+        platform: 'meta_capi',
+        label: 'TestEvent To Live Guard Pixel',
+        pixelOrDatasetId: '444555666',
+        testMode: true,
+        testEventCode: 'TEST_GUARD_13108',
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: false,
+        triggerBookingScheduled: false,
+        secretKeyId: sealedTestEvent.secretKeyId,
+        secretEnvelopeBase64: sealedTestEvent.secretEnvelopeBase64,
+        maskedTokenSuffix: sealedTestEvent.maskedTokenSuffix,
+      },
+      { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+    );
+    const testModeOrderId = randomUUID();
+    await runAdsConversionEnqueue(
+      { runtime: workerRuntime },
+      {
+        orgId,
+        sourceType: 'sales_order',
+        sourceId: testModeOrderId,
+        partyId,
+        valueAmount: '750000',
+        currency: 'VND',
+      },
+    );
+    const testEventLogsBefore = await runtime.query<AdsConversionEventLogView[]>(
+      'ads.conversion.event_log',
+      { destinationId: testEventDestId, limit: 5 },
+      { actor: asOwner(), orgId },
+    );
+    const testModeOrderEvent = testEventLogsBefore.find((row) => row.sourceId === testModeOrderId);
+    expect(testModeOrderEvent).toBeDefined();
+    expect(testModeOrderEvent?.transportMode).toBe('test_event');
+    expect(testModeOrderEvent?.status).toBe('queued');
+
+    // Switch destination to live (testMode: false) BEFORE delivery runs.
+    await runtime.execute<AdsConversionDestinationView>(
+      'ads.conversion.destination_save',
+      {
+        destinationId: testEventDestId,
+        platform: 'meta_capi',
+        label: 'TestEvent To Live Guard Pixel',
+        pixelOrDatasetId: '444555666',
+        testMode: false,
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: false,
+        triggerBookingScheduled: false,
+      },
+      { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+    );
+
+    let testEventVendorCalls = 0;
+    const testEventOutcome = await runAdsConversionDeliver(
+      {
+        runtime: workerRuntime,
+        workerDb,
+        broker: vaultOld,
+        egress: {
+          resolve: async () => {
+            testEventVendorCalls += 1;
+            throw new Error('test_event-queued order must never trigger outbound live HTTP');
+          },
+        },
+      },
+      { orgId, eventLogId: testModeOrderEvent!.id, destinationId: testEventDestId },
+    );
+    expect(testEventOutcome).toBe('failed');
+    expect(testEventVendorCalls).toBe(0);
+
+    const testEventLogsAfter = await runtime.query<AdsConversionEventLogView[]>(
+      'ads.conversion.event_log',
+      { destinationId: testEventDestId, limit: 5 },
+      { actor: asOwner(), orgId },
+    );
+    const testEventRowAfter = testEventLogsAfter.find((row) => row.id === testModeOrderEvent!.id);
+    expect(testEventRowAfter?.status).toBe('failed');
+    expect(testEventRowAfter?.transportMode).toBe('test_event');
+    expect(testEventRowAfter?.lastErrorCode).toBe('TEST_EVENT_REQUIRES_TEST_MODE');
+
+    // Retrying that test_event row while the destination is in live mode must also be refused.
+    await expect(
+      runtime.execute(
+        'ads.conversion.retry',
+        { eventLogId: testModeOrderEvent!.id },
+        { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'TEST_EVENT_REQUIRES_TEST_MODE' });
+  });
 });
