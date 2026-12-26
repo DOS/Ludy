@@ -198,6 +198,7 @@ function toLine(item: unknown, index: number): BankFeedTransaction | null {
     amount: type === 'debit' ? `-${digits}` : digits,
     balance: null,
     reference,
+    currency: 'VND',
   };
 }
 
@@ -362,7 +363,7 @@ export function tingeeBankFeed(options: TingeeOptions): BankFeedProvider {
           const bank = typeof item.bankName === 'string' && item.bankName.trim() !== '' ? item.bankName.trim() : typeof item.bankBin === 'string' ? item.bankBin.trim() : '';
           const owner = typeof item.accountName === 'string' ? cleanText(item.accountName).trim() : '';
           const displayName = [bank, id].filter((p) => p !== '').join(' ') + (owner !== '' ? ` - ${owner}` : '');
-          if (!found.has(id)) found.set(id, { externalAccountId: id, displayName: displayName.slice(0, 200) });
+          if (!found.has(id)) found.set(id, { externalAccountId: id, displayName: displayName.slice(0, 200), currency: 'VND' });
         }
         skip += items.length;
         if (typeof data.totalCount !== 'number') throw new TingeeError('upstream', 'tingee: the account list has no total');

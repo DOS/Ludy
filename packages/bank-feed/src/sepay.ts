@@ -167,6 +167,7 @@ function toLine(item: unknown, index: number): BankFeedTransaction | null {
     amount: type === 'out' ? `-${digits}` : digits,
     balance: null,
     reference,
+    currency: 'VND',
   };
 }
 
@@ -334,7 +335,7 @@ export function sepayBankFeed(options: SepayOptions): BankFeedProvider {
           const vaOnly = item.va_only === true ? ' (VA only)' : '';
           const displayName = [bank, number].filter((p) => p !== '').join(' ') + (holder !== '' ? ` - ${holder}` : '') + vaOnly;
           // The id is SePay's own (opaque): the number the account reports travels apart from it ('' when SePay gives none), so the books never read digits out of the id.
-          if (!found.has(id)) found.set(id, { externalAccountId: id, displayName: displayName.slice(0, 200), accountNumber: number.replace(/[\s.-]/g, '').slice(0, 64) });
+          if (!found.has(id)) found.set(id, { externalAccountId: id, displayName: displayName.slice(0, 200), accountNumber: number.replace(/[\s.-]/g, '').slice(0, 64), currency: 'VND' });
         }
         if (!answer.more || answer.items.length === 0) return [...found.values()];
       }

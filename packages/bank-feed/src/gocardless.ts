@@ -250,7 +250,8 @@ function toLine(item: unknown, index: number): BankFeedTransaction | null {
     if (joined) parts.push(joined);
   }
   const description = (parts.join(' - ') || 'Bank transaction').slice(0, 1000);
-  return { date, description, amount: amount.toFixed(), balance, reference };
+  const currency = typeof txAmount.currency === 'string' && /^[A-Z]{3}$/.test(txAmount.currency) ? txAmount.currency : undefined;
+  return { date, description, amount: amount.toFixed(), balance, reference, ...(currency ? { currency } : {}) };
 }
 
 export function gocardlessBankFeed(options: GocardlessOptions): BankFeedProvider & {
@@ -319,7 +320,7 @@ export function gocardlessBankFeed(options: GocardlessOptions): BankFeedProvider
         const tail = iban.length >= 4 ? `(••••${iban.slice(-4)})` : '';
         const displayName = [name, tail, currency].filter(Boolean).join(' ').slice(0, 200);
         // GoCardless account UUID is opaque: '' tells finance never to read digits from it.
-        out.push({ externalAccountId: accountId, displayName, accountNumber: '' });
+        out.push({ externalAccountId: accountId, displayName, accountNumber: '', ...(currency ? { currency } : {}) });
       }
       return out;
     },

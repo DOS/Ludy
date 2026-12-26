@@ -105,6 +105,8 @@ export function feedFromMin(provider: string, mapped: BankFeedAccountView | null
 // The name of a hosted feed's provider as the screen says it, for the webhook block and the disconnect note.
 export const feedProviderName = (provider: string): string => {
   switch (provider) {
+    case 'bank_tingee':
+      return 'Tingee';
     case 'bank_sepay':
       return 'SePay';
     case 'bank_wise':
@@ -115,8 +117,10 @@ export const feedProviderName = (provider: string): string => {
       return 'Plaid';
     case 'bank_gocardless':
       return 'GoCardless';
+    case 'bank_sandbox':
+      return 'Sandbox';
     default:
-      return 'Tingee';
+      return 'Nguồn giao dịch ngân hàng';
   }
 };
 

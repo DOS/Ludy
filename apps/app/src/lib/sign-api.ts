@@ -43,6 +43,7 @@ import {
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
   type SignCounterpartyLineageResult,
+  type SignCounterpartyMstLookupResult,
   type SignDriveImportCompletedResult,
   type SignDriveImportResult,
   type SignEnvelopeApprovalConfigureInput,
@@ -1683,6 +1684,8 @@ export const signApi = {
     client.sign.envelope.lineage({ envelopeId }),
   getCounterpartyLineage: (input: { search?: string | undefined; limit?: number | undefined } = {}): Promise<SignCounterpartyLineageResult> =>
     client.sign.envelope.counterparty_lineage(input),
+  lookupCounterpartyMst: (taxCode: string): Promise<SignCounterpartyMstLookupResult> =>
+    client.sign.counterparty.lookup_mst({ taxCode }),
   starterCatalog: (): Promise<SignStarterCatalogResult> => client.sign.template.starterCatalog(),
   installStarter: (input: SignTemplateInstallStarterInput): Promise<SignTemplateInstallStarterResult> =>
     client.sign.template.installStarter(input),

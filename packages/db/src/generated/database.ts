@@ -3175,6 +3175,7 @@ export interface FinanceBankFeedListedAccountTable {
   display_name: string;
   listed_at: ColumnType<Date, Date | string | undefined, Date | string>;
   account_number: string | null;
+  currency: string | null;
 }
 
 /** ludy_finance.bank_line */
