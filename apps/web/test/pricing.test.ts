@@ -174,6 +174,10 @@ describe('Option A Ludy Cloud pricing (#12737)', () => {
       expect(html, `${label} no buy-now EN combo wording`).not.toContain('Add Full AI Team Combo');
     }
 
+    // Global pilot notices mention the non-VND Finance rollout caveat in both EN and VI.
+    expect(enGlobalHtml).toContain('non-VND book-currency Ludy Finance is rolling out next');
+    expect(viGlobalHtml).toContain('Ludy Finance đa tiền tệ ngoài VND đang mở rộng tiếp theo');
+
     // Pilot notice tone aligns with /marketing in both languages.
     expect(marketingVi.pricing.pilotNote).toContain('Giai đoạn thử nghiệm chưa bật thu phí tự động');
     expect(marketingEn.pricing.pilotNote).toContain('automatic billing is not live yet');
@@ -188,6 +192,7 @@ describe('Option A Ludy Cloud pricing (#12737)', () => {
     expect(viUy?.summary).toContain('xem trước AI quảng cáo thử nghiệm');
     expect(enUy?.summary).toContain('basic pilot Ads AI preview');
     expect(marketingVi.pricing.cloud.items.join(' ')).toContain('290.000 VNĐ/tháng');
+    expect(marketingVi.pricing.cloud.items.join(' ')).toContain('25 USD/tháng');
     expect(marketingVi.pricing.cloud.items.join(' ')).toContain(N.marketing);
     expect(marketingEn.pricing.cloud.items.join(' ')).toContain('290,000 VND/month');
     expect(marketingEn.pricing.cloud.items.join(' ')).toContain('25 USD/month');

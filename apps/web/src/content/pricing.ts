@@ -121,7 +121,7 @@ export const pricingVi: PricingCopy = {
     saveBadge: '-20%',
     monthlyHint: 'Biểu phí dự kiến theo tháng; nâng cấp hoặc hủy linh hoạt khi bật thanh toán.',
     annualHint: 'Tiết kiệm 20% khi thanh toán theo năm (hiển thị giá quy đổi mỗi tháng).',
-    pilotNotice: `Giai đoạn thử nghiệm chưa bật thu phí tự động cho các gói trả phí, đồng nghiệp AI hay gói nạp bổ sung. Tài khoản mới mở hôm nay được dùng thử miễn phí đủ 9 ứng dụng cốt lõi cùng ${N.gm} trong hạn mức AI thử nghiệm.`,
+    pilotNotice: `Giai đoạn thử nghiệm chưa bật thu phí tự động cho các gói trả phí, đồng nghiệp AI hay gói nạp bổ sung. Tài khoản mới mở hôm nay được dùng thử miễn phí đủ 9 ứng dụng cốt lõi (gồm cả ${N.gm}) trong hạn mức AI thử nghiệm.`,
   },
   tiers: [
     {
@@ -311,7 +311,7 @@ export const pricingEn: PricingCopy = {
     saveBadge: '-20%',
     monthlyHint: 'Planned monthly rate; upgrade or cancel anytime once online checkout opens.',
     annualHint: 'Save 20%+ with annual billing (shown as effective monthly rate).',
-    pilotNotice: `Pilot notice: automatic billing is not live yet for paid plans, AI coworker add-ons, or top-ups. New accounts created today start free with all 9 core apps and ${N.gm} within a pilot AI allowance.`,
+    pilotNotice: `Pilot notice: automatic billing is not live yet for paid plans, AI coworker add-ons, or top-ups. New accounts created today start free with all 9 core apps, including ${N.gm}, within a pilot AI allowance.`,
   },
   tiers: [
     {
@@ -521,7 +521,11 @@ export function pricingForEdition(pricing: PricingCopy, edition: Edition, lang: 
     const topUpPrices = ['10 / 50 USD', '0,20 USD/HĐ', '1 USD / 1.000 email'] as const;
     return {
       ...pricing,
-      billing: { ...pricing.billing, annualHint: 'Tiết kiệm từ 20% khi thanh toán theo năm (hiển thị giá quy đổi mỗi tháng).' },
+      billing: {
+        ...pricing.billing,
+        annualHint: 'Tiết kiệm từ 20% khi thanh toán theo năm (hiển thị giá quy đổi mỗi tháng).',
+        pilotNotice: `Giai đoạn thử nghiệm chưa bật thu phí tự động cho các gói trả phí, đồng nghiệp AI hay gói nạp bổ sung. Tài khoản mới mở hôm nay được dùng thử miễn phí các ứng dụng vận hành cùng Inbox, Messenger và ${N.gm} trong hạn mức AI thử nghiệm (Ludy Finance đa tiền tệ ngoài VND đang mở rộng tiếp theo).`,
+      },
       tiers: pricing.tiers.map((tier) => ({
         ...tier,
         monthlyPrice: VI_USD_TIERS[tier.key].monthly,
