@@ -1430,7 +1430,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       'SELECT org_id, message_id FROM ludy_crm.rep_mailbox_stale_sending_due(15, 200)',
     );
     expect(staleDue.rows.some((r) => r.org_id === orgId && r.message_id === stuckReply.id)).toBe(true);
-    const staleMark = await worker.execute<{ updated: boolean }>(
+    const staleSendingMark = await worker.execute<{ updated: boolean }>(
       'crm.rep_mailbox.reply_mark',
       {
         messageId: stuckReply.id,
@@ -1440,7 +1440,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       },
       { actor: systemActor, orgId },
     );
-    expect(staleMark.updated).toBe(true);
+    expect(staleSendingMark.updated).toBe(true);
     const stuckRow = await adminPool.query<{ delivery_status: string; send_error: string | null }>(
       'SELECT delivery_status, send_error FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = $2',
       [orgId, stuckReply.id],
