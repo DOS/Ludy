@@ -3,8 +3,8 @@
 // zero extra RPCs on mount, RBAC/module fail-closed gating, live evidence checkbox assembly (AI-off),
 // redacted transcript exclusion, Quote save & navigation, Quote copy-without-write & no-deal links,
 // eSign deterministic template suggestion & lazy ContractDrafterDialog with lazy CRM party autofill,
-// Project Task lazy projects.list when unlinked, distinct idempotency keys & partial-failure retry
-// without duplicating tasks, strict (slug, orgId, meetingId, cacheEpoch) scope fencing, and a11y/44px targets.
+// Project Task lazy projects.list when unlinked, atomic projects.createTask with stable idempotencyKey retry,
+// archived-project fallback, attendees-only audience acknowledgement, strict (slug, orgId, meetingId, cacheEpoch) scope fencing, and a11y/44px targets.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createContext, useContext, type ReactNode } from 'react';
 import type { Root } from 'react-dom/client';

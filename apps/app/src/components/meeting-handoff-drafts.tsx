@@ -56,6 +56,7 @@ import {
   assembleQuoteDraftNotesWithMeta,
   buildHandoffCrmContacts,
   buildHandoffEvidenceBundle,
+  clampCodePointText,
   createHandoffUuid,
   extractLinkedHandoffTargets,
   getMeetingHandoffCopy,
@@ -914,7 +915,7 @@ function MeetingHandoffDraftsInner({
 
               {/* Selectable Evidence Panel */}
               <div
-                className="space-y-3 rounded-lg border border-border bg-muted/30 p-3"
+                className="min-w-0 space-y-3 rounded-lg border border-border bg-muted/30 p-3"
                 data-testid="meeting-handoff-evidence"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1005,7 +1006,7 @@ function MeetingHandoffDraftsInner({
                                   htmlFor={checkboxId}
                                   className="flex min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-1.5 text-xs leading-snug font-normal text-foreground"
                                 >
-                                  <span>{item.title}</span>
+                                  <span className="break-words">{item.title}</span>
                                   {item.whenDate && (
                                     <Badge variant="outline" className="text-xs tabular-nums">
                                       {item.whenDate}
@@ -1059,7 +1060,7 @@ function MeetingHandoffDraftsInner({
 
               {/* Flow 1: Quote Draft */}
               {openKind === 'quote' && (
-                <form className="space-y-3" onSubmit={handleSaveQuoteDraft} data-testid="meeting-handoff-quote-form">
+                <form className="min-w-0 space-y-3" onSubmit={handleSaveQuoteDraft} data-testid="meeting-handoff-quote-form">
                   {linksQuery.isError && (
                     <Alert variant="destructive" className="p-3 text-xs" data-testid="handoff-links-error">
                       <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
@@ -1080,24 +1081,28 @@ function MeetingHandoffDraftsInner({
                     </Alert>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
                     {linked.deal && (
                       <Badge
                         variant="secondary"
-                        className="max-w-full truncate text-xs"
+                        className="max-w-full text-xs"
                         data-testid="handoff-quote-deal-badge"
                       >
-                        {copy.quote.linkedDealLabel}:{' '}
-                        {resolvedDealLabel || (linkedDealQuery.isPending ? copy.loadingRecord : copy.unnamedRecord)}
+                        <span className="min-w-0 truncate">
+                          {copy.quote.linkedDealLabel}:{' '}
+                          {resolvedDealLabel || (linkedDealQuery.isPending ? copy.loadingRecord : copy.unnamedRecord)}
+                        </span>
                       </Badge>
                     )}
                     {(linked.parties[0] || resolvedCustomerLabel) && (
                       <Badge
                         variant="outline"
-                        className="max-w-full truncate text-xs"
+                        className="max-w-full text-xs"
                         data-testid="handoff-quote-party-badge"
                       >
-                        {copy.quote.linkedCustomerLabel}: {resolvedCustomerLabel || copy.unnamedRecord}
+                        <span className="min-w-0 truncate">
+                          {copy.quote.linkedCustomerLabel}: {resolvedCustomerLabel || copy.unnamedRecord}
+                        </span>
                       </Badge>
                     )}
                   </div>
@@ -1166,7 +1171,7 @@ function MeetingHandoffDraftsInner({
                       disabled={saveQuoteMutation.isPending}
                       onChange={(e) => {
                         setQuoteNotesEdited(true);
-                        setQuoteNotes(e.target.value.slice(0, QUOTE_TEXT_MAX));
+                        setQuoteNotes(clampCodePointText(e.target.value, QUOTE_TEXT_MAX));
                       }}
                       className="max-md:text-base md:text-xs"
                       data-testid="handoff-quote-notes"
@@ -1252,7 +1257,7 @@ function MeetingHandoffDraftsInner({
 
               {/* Flow 2: eSign Contract Draft */}
               {openKind === 'esign' && (
-                <div className="space-y-3" data-testid="meeting-handoff-esign-panel">
+                <div className="min-w-0 space-y-3" data-testid="meeting-handoff-esign-panel">
                   {linksQuery.isError && (
                     <Alert variant="destructive" className="p-3 text-xs" data-testid="handoff-links-error">
                       <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
@@ -1415,7 +1420,7 @@ function MeetingHandoffDraftsInner({
               {/* Flow 3: Project Task */}
               {openKind === 'project_task' && (
                 <form
-                  className="space-y-3"
+                  className="min-w-0 space-y-3"
                   onSubmit={handleProjectTaskSubmit}
                   data-testid="meeting-handoff-project-task-form"
                 >

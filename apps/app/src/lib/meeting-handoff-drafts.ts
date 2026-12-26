@@ -248,7 +248,7 @@ export function sanitizeHandoffMultiline(raw: unknown, maxChars?: number): strin
 /** Linear-time Vietnamese/English accent-folded ASCII normalizer for deterministic keyword matching. */
 export function foldHandoffSearchText(raw: string): string {
   if (typeof raw !== 'string' || raw.length === 0) return '';
-  let normalized = raw
+  const normalized = raw
     .normalize('NFKC')
     .replaceAll('\u0110', 'd')
     .replaceAll('\u0111', 'd')
@@ -281,7 +281,7 @@ export function isRedactedTranscriptText(raw: unknown): boolean {
   const cleaned = sanitizeHandoffLine(raw);
   if (cleaned === '') return true;
 
-  let folded = cleaned
+  const folded = cleaned
     .normalize('NFKC')
     .replace(FORMAT_CHARS_RE, '')
     .replace(VARIATION_SELECTORS_RE, '');
@@ -306,6 +306,7 @@ export function isRedactedTranscriptText(raw: unknown): boolean {
     .replace(WHITESPACE_RUN_RE, ' ');
 
   if (skeleton.includes('[da an:') || skeleton.includes('[da an]')) return true;
+  if (skeleton.includes('[da xoa]') || skeleton.includes('[da xoa:')) return true;
   if (skeleton.includes('[redacted:') || skeleton.includes('[redacted]')) return true;
   return false;
 }
@@ -812,7 +813,7 @@ function assembleBoundedSections(input: {
 
   let keptDecisions: string[] = [];
   if (decisionLines.length > 0) {
-    const sep = header ? 2 : 0;
+    const sep = header || reservedHighlights.length > 0 ? 2 : 0;
     const fitted = fitLinesWithin(decisionHeading, decisionLines, Math.max(0, remaining - sep));
     keptDecisions = fitted.kept;
     if (fitted.used > 0) {
@@ -822,7 +823,7 @@ function assembleBoundedSections(input: {
 
   let keptItems: string[] = [];
   if (itemLines.length > 0) {
-    const sep = header || keptDecisions.length > 0 ? 2 : 0;
+    const sep = header || keptDecisions.length > 0 || reservedHighlights.length > 0 ? 2 : 0;
     const fitted = fitLinesWithin(itemHeading, itemLines, Math.max(0, remaining - sep));
     keptItems = fitted.kept;
     if (fitted.used > 0) {
@@ -1139,7 +1140,6 @@ export interface MeetingHandoffCopy {
   readonly audienceAckLabel: string;
   readonly audienceAckRequiredError: string;
   readonly resyncEvidenceButton: string;
-  readonly draftBadge: string;
   readonly unnamedRecord: string;
   readonly copySuccessToast: string;
   readonly copyFailedToast: string;
@@ -1193,13 +1193,10 @@ export interface MeetingHandoffCopy {
     readonly checklistPlaceholder: string;
     readonly checklistHint: string;
     readonly submitButton: string;
-    readonly retryAttachButton: string;
-    readonly partialFailureNotice: string;
     readonly createdSuccessTitle: string;
     readonly openProjectLink: string;
     readonly openTaskLink: string;
     readonly createdToast: string;
-    readonly attachedRetryToast: string;
   };
   readonly templateKindLabels: Record<SignStarterTemplateKind, string>;
 }
@@ -1272,7 +1269,6 @@ const VI_COPY: MeetingHandoffCopy = {
   audienceAckLabel: 'Tôi xác nhận chia sẻ nội dung đã chọn sang chứng từ / công việc này.',
   audienceAckRequiredError: 'Vui lòng đánh dấu xác nhận chia sẻ nội dung từ cuộc họp giới hạn người dự trước khi lưu.',
   resyncEvidenceButton: 'Cập nhật lại theo mục đã chọn',
-  draftBadge: 'Nháp',
   unnamedRecord: 'Bản ghi chưa đặt tên',
   copySuccessToast: 'Đã sao chép nội dung trích dẫn.',
   copyFailedToast: 'Không thể sao chép vào bộ nhớ tạm. Vui lòng sao chép thủ công.',
@@ -1326,13 +1322,10 @@ const VI_COPY: MeetingHandoffCopy = {
     checklistPlaceholder: 'Mỗi dòng là một mục kiểm tra...',
     checklistHint: 'Để trống nếu không cần tạo danh sách việc con.',
     submitButton: 'Tạo & gắn vào Dự án',
-    retryAttachButton: 'Thử gắn lại vào Dự án',
-    partialFailureNotice: 'Công việc đã được tạo thành công nhưng chưa gắn được vào Dự án. Bấm "Thử gắn lại vào Dự án" để hoàn tất mà không tạo trùng công việc.',
     createdSuccessTitle: 'Đã tạo công việc và gắn vào dự án thành công.',
     openProjectLink: 'Mở Dự án',
     openTaskLink: 'Mở Công việc',
     createdToast: 'Đã tạo công việc và gắn vào dự án.',
-    attachedRetryToast: 'Đã gắn công việc vào dự án thành công.',
   },
   templateKindLabels: VI_TEMPLATE_LABELS,
 };
@@ -1371,7 +1364,6 @@ const EN_COPY: MeetingHandoffCopy = {
   audienceAckLabel: 'I confirm sharing the selected content into this record.',
   audienceAckRequiredError: 'Please confirm sharing content from this attendees-only meeting before saving.',
   resyncEvidenceButton: 'Refresh from selected evidence',
-  draftBadge: 'Draft',
   unnamedRecord: 'Unnamed record',
   copySuccessToast: 'Copied cited content to clipboard.',
   copyFailedToast: 'Could not copy to clipboard. Please copy manually.',
@@ -1425,13 +1417,10 @@ const EN_COPY: MeetingHandoffCopy = {
     checklistPlaceholder: 'One checklist item per line...',
     checklistHint: 'Leave blank if no checklist steps are needed.',
     submitButton: 'Create & attach to Project',
-    retryAttachButton: 'Retry attach to Project',
-    partialFailureNotice: 'The task was created, but attaching it to the Project failed. Click "Retry attach to Project" to finish without creating a duplicate task.',
     createdSuccessTitle: 'Task created and attached to project.',
     openProjectLink: 'Open Project',
     openTaskLink: 'Open Task',
     createdToast: 'Task created and attached to project.',
-    attachedRetryToast: 'Task attached to project.',
   },
   templateKindLabels: EN_TEMPLATE_LABELS,
 };
