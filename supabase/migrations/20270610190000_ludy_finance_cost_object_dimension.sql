@@ -58,7 +58,7 @@ BEGIN
       WHERE c.conrelid = v_reg AND c.conname = v_short || '_cost_object_kind_check'
     ) THEN
       EXECUTE pg_catalog.format(
-        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (cost_object_kind IS NULL OR cost_object_kind IN (''project'', ''contract'', ''department'')) NOT VALID',
+        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (cost_object_kind IS NULL OR cost_object_kind IN (''project'', ''contract'', ''department''))',
         v_table,
         v_short || '_cost_object_kind_check'
       );
@@ -69,7 +69,7 @@ BEGIN
       WHERE c.conrelid = v_reg AND c.conname = v_short || '_cost_object_code_check'
     ) THEN
       EXECUTE pg_catalog.format(
-        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (cost_object_code IS NULL OR (pg_catalog.char_length(cost_object_code) BETWEEN 1 AND 64)) NOT VALID',
+        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (cost_object_code IS NULL OR (pg_catalog.char_length(cost_object_code) BETWEEN 1 AND 64))',
         v_table,
         v_short || '_cost_object_code_check'
       );

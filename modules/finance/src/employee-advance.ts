@@ -1887,7 +1887,12 @@ export const expenseClaimApprove = defineCommand({
         throw new DomainError('EXPENSE_CLAIM_INVALID', 422, cashBankAccountErrorMessage(regime, 'claim'));
       }
       const hasPrebookedDocs = evaluated.lines.some((l) => l.purchaseDocumentId !== null);
-      const voucherLines: Array<{ account: string; amount: string; memo?: string; costObject?: { kind: 'project' | 'contract' | 'department'; code: string; id?: string | null } }> = [];
+      const voucherLines: Array<{
+        account: string;
+        amount: string;
+        memo?: string;
+        costObject?: { kind: 'project' | 'contract' | 'department'; code: string; id?: string | null | undefined } | null | undefined;
+      }> = [];
       if (!hasPrebookedDocs) {
         for (const l of evaluated.lines) {
           const net = money(l.amountNet);

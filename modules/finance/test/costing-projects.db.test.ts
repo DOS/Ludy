@@ -10,11 +10,12 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
+import { z } from 'zod';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { CostingProjectPnlReportOut } from '@ludy/kernel-contract';
-import { Runtime, withTenantContext } from '@ludy/kernel-runtime';
+import { Runtime, defineCommand } from '@ludy/kernel-runtime';
 import { financeCommands, financeManifest, financeQueries } from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -70,6 +71,36 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
     return { orgId, owner, viewer, entity };
   }
 
+  const postEntryTestCmd = defineCommand({
+    name: 'finance.test.post_costing_entry',
+    input: z.object({
+      date: z.string(),
+      description: z.string(),
+      sourceType: z.string(),
+      sourceId: z.string(),
+      linesJson: z.string(),
+      reversesEntryId: z.string().nullable(),
+      legalEntityId: z.string(),
+    }),
+    risk: 'R1',
+    sideEffect: 'internal',
+    access: ['owner'],
+    handler: async (ctx, input): Promise<{ id: string }> => {
+      const { rows } = await sql<{ id: string }>`
+        SELECT ludy_finance.post_journal_entry(
+          ${input.date}::date,
+          ${input.description},
+          ${input.sourceType},
+          ${input.sourceId}::uuid,
+          ${input.linesJson}::jsonb,
+          ${input.reversesEntryId}::uuid,
+          1::int,
+          ${input.legalEntityId}::uuid
+        ) AS id`.execute(ctx.trx);
+      return { id: rows[0]!.id };
+    },
+  });
+
   async function postEntryViaDefiner(
     org: OrgCtx,
     opts: {
@@ -94,24 +125,20 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
       }>;
     },
   ): Promise<string> {
-    return withTenantContext(
-      appDb,
-      { orgId: org.orgId, actor: asUser(org.owner), role: 'owner', leScope: [org.entity] },
-      async (trx) => {
-        const { rows } = await sql<{ id: string }>`
-          SELECT ludy_finance.post_journal_entry(
-            ${opts.date}::date,
-            ${opts.description},
-            ${opts.sourceType ?? 'finance.journal_voucher'},
-            ${opts.sourceId ?? randomUUID()}::uuid,
-            ${JSON.stringify(opts.lines)}::jsonb,
-            ${opts.reversesEntryId ?? null}::uuid,
-            1::int,
-            ${org.entity}::uuid
-          ) AS id`.execute(trx);
-        return rows[0]!.id;
+    const res = await rt.execute<{ id: string }>(
+      'finance.test.post_costing_entry',
+      {
+        date: opts.date,
+        description: opts.description,
+        sourceType: opts.sourceType ?? 'finance.journal_voucher',
+        sourceId: opts.sourceId ?? randomUUID(),
+        linesJson: JSON.stringify(opts.lines),
+        reversesEntryId: opts.reversesEntryId ?? null,
+        legalEntityId: org.entity,
       },
+      { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
+    return res.id;
   }
 
   async function configureBooksRegime(org: OrgCtx, regime: 'tt99' | 'us_gaap', effectiveFrom: string): Promise<void> {
@@ -130,37 +157,38 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
   }
 
   beforeAll(async () => {
-    const base = new URL(ADMIN!);
-    const rootPool = createPool(ADMIN!, 2);
+    const rootPool = createPool({ connectionString: ADMIN as string, max: 1 });
     await rootPool.query(`CREATE DATABASE ${dbName}`);
     await rootPool.end();
 
+    const base = new URL(ADMIN as string);
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
-    adminPool = createPool(adminUrl, 4);
-    await migrate(adminUrl, MIGRATIONS);
 
+    await migrate({ adminUrl, dir: MIGRATIONS });
     const appPassword = `app_${randomUUID().slice(0, 12)}`;
     await setRolePasswords(adminUrl, { ludy_app: appPassword, ludy_worker: `wrk_${randomUUID().slice(0, 12)}` });
+
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
     appUrl.password = appPassword;
-    appPool = createPool(appUrl.toString(), 4);
+
+    adminPool = createPool({ connectionString: adminUrl, max: 2 });
+    appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
     appDb = createDb(appPool);
 
-    rt = new Runtime({ db: appDb, manifests: [kernelManifest, financeManifest] });
-    for (const cmd of [...kernelCommands, ...financeCommands]) rt.registerCommand(cmd);
-    for (const q of [...kernelQueries, ...financeQueries]) rt.registerQuery(q);
+    rt = new Runtime(appDb, { manifests: [kernelManifest.tables, financeManifest.tables] })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: [...financeCommands, postEntryTestCmd], queries: financeQueries });
   }, 120_000);
 
   afterAll(async () => {
     await appPool?.end();
     await adminPool?.end();
-    if (ADMIN) {
-      const rootPool = createPool(ADMIN, 1);
-      await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-      await rootPool.end();
-    }
+    if (!ADMIN) return;
+    const rootPool = createPool({ connectionString: ADMIN, max: 1 });
+    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await rootPool.end();
   });
 
   it('persists optional cost object tags via post_journal_entry, stays backwards compatible, and rejects invalid tags or mutated replays', async () => {

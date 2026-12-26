@@ -400,7 +400,8 @@ export async function buildVoucherProposal(
     account: l.account,
     amount: l.amount,
     ...(l.memo?.trim() ? { memo: l.memo.trim() } : {}),
-    ...(l.costObject ? { costObject: l.costObject } : {}),
+    // Preserve explicit null so a line can opt out of the voucher-level costObject default.
+    ...(l.costObject !== undefined ? { costObject: l.costObject } : {}),
     ...(fxSettlements[i] ? { fxSettlement: fxSettlements[i] } : {}),
   }));
   const invoiceAllocations = input.invoiceAllocations?.map((a) => ({ documentId: a.documentId, amount: a.amount }));
@@ -682,12 +683,20 @@ export async function recordVoucherPayload(
     }
   }
 
-  const lineCostObjects = payload.lines.map((l) => l.costObject ?? payload.costObject ?? null);
+  const lineCostObjects = payload.lines.map((l) => (l.costObject !== undefined ? l.costObject : (payload.costObject ?? null)));
   const firstTag = lineCostObjects[0] ?? null;
+  const firstCode = firstTag ? firstTag.code.trim().toUpperCase() : null;
   const sharedTag =
     firstTag !== null &&
-    lineCostObjects.every((t) => t !== null && t.kind === firstTag.kind && t.code === firstTag.code && (t.id ?? null) === (firstTag.id ?? null))
-      ? firstTag
+    firstCode !== null &&
+    lineCostObjects.every(
+      (t) =>
+        t !== null &&
+        t.kind === firstTag.kind &&
+        t.code.trim().toUpperCase() === firstCode &&
+        (t.id ?? null) === (firstTag.id ?? null),
+    )
+      ? { ...firstTag, code: firstCode }
       : null;
 
   const voucher = await ctx.trx

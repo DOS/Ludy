@@ -399,5 +399,42 @@ describe('buildProjectPnlReport (#13187)', () => {
     const taggedZeroNet = buildTaggedInvoiceJournal('purchase', zeroNetPurchase, '0', 'zero-net');
     expect(taggedZeroNet.find((l) => l.costObject?.code === 'PRJ-A')).toMatchObject({ accountCode: '642', debit: '100', credit: '0' });
     expect(taggedZeroNet.find((l) => l.costObject?.code === 'PRJ-B')).toMatchObject({ accountCode: '642', debit: '0', credit: '100' });
+
+    // TT99 sale mixing direct 521 line with negative 5111 line must NOT double-count 521.
+    const dup521Sale = [
+      { lineNo: 1, description: 'Main', unit: 'goi', quantity: '1', unitPrice: '200', amount: '200', vatRate: '0%', reason: 'ok', account: '511', costObject: { kind: 'project' as const, code: 'PRJ-A' } },
+      { lineNo: 2, description: 'Return', unit: 'goi', quantity: '1', unitPrice: '-50', amount: '-50', vatRate: '0%', reason: 'ok', account: '5111', costObject: { kind: 'project' as const, code: 'PRJ-B' } },
+      { lineNo: 3, description: 'Direct rebate', unit: 'goi', quantity: '1', unitPrice: '-10', amount: '-10', vatRate: '0%', reason: 'ok', account: '521', costObject: { kind: 'project' as const, code: 'PRJ-C' } },
+    ];
+    const dup521Journal = buildTaggedInvoiceJournal('sale', dup521Sale, '0', 'dup-521', 'tt99');
+    const debit521 = dup521Journal
+      .filter((l) => l.accountCode === '521')
+      .reduce((acc, l) => acc + Number(l.debit), 0);
+    expect(debit521).toBe(60);
+    expect(dup521Journal.filter((l) => l.accountCode === '131')[0]?.debit).toBe('140');
+  });
+
+  it('includes otherAssigned overflow bucket even when filterKind is active', () => {
+    const report = buildProjectPnlReport({
+      periodKind: 'month',
+      period: '2026-07',
+      from: '2026-07-01',
+      to: '2026-07-31',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      regime: 'tt99',
+      projectsLookupAvailable: false,
+      filterKind: 'project',
+      limit: 1,
+      rows: [
+        { costObjectKind: 'project', costObjectCode: 'P1', costObjectId: null, revenue: '200', cogs: '0', wip: '0', opex: '0', entryCount: 1 },
+        { costObjectKind: 'project', costObjectCode: 'P2', costObjectId: null, revenue: '100', cogs: '0', wip: '0', opex: '0', entryCount: 1 },
+        { costObjectKind: 'contract', costObjectCode: 'C1', costObjectId: null, revenue: '50', cogs: '0', wip: '0', opex: '0', entryCount: 1 },
+      ],
+      periodTotals: { b02NetRevenue: '350', b02Cogs: '0', wipMovement: '0', b02Opex: '0' },
+    });
+    expect(report.truncated).toBe(true);
+    expect(report.projects.map((p) => p.costObjectCode)).toEqual(['P1']);
+    expect(report.otherAssigned).toMatchObject({ costObjectKind: 'project', revenue: '100' });
+    expect(report.tieOut.reconciled).toBe(true);
   });
 });

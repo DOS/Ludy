@@ -140,7 +140,7 @@ export interface EvaluatedClaimLineInput {
   invoiceDate: string | null;
   purchaseDocumentId: string | null;
   receiptFileId: string | null;
-  costObject?: CostObjectTag | null;
+  costObject?: CostObjectTag | null | undefined;
 }
 
 export interface EvaluatedClaimLine extends EvaluatedClaimLineInput {
@@ -392,7 +392,7 @@ export interface ClaimPostingLine {
   credit: string;
   partyId: string | null;
   memo: string;
-  costObject?: CostObjectTag | null;
+  costObject?: CostObjectTag | null | undefined;
 }
 
 export function buildSettlementJournalLines(input: {
@@ -409,7 +409,7 @@ export function buildSettlementJournalLines(input: {
     total: string;
     purchaseDocumentId: string | null;
     supplierPartyId?: string | null;
-    costObject?: CostObjectTag | null;
+    costObject?: CostObjectTag | null | undefined;
   }>;
 }): ClaimPostingLine[] {
   const result: ClaimPostingLine[] = [];
@@ -515,7 +515,7 @@ export function computeClaimLinesDigest(input: {
     invoiceNumber: string | null;
     invoiceDate: string | null;
     purchaseDocumentId: string | null;
-    costObject?: CostObjectTag | null;
+    costObject?: CostObjectTag | null | undefined;
   }>;
 }): string {
   const canonicalPayload = JSON.stringify({

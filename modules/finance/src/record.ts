@@ -166,7 +166,7 @@ export function buildTaggedInvoiceJournal(
   memo: string,
   regime?: string,
 ): TaggedJournalLineDraft[] {
-  const canonicalJournal = invoiceJournal(direction, lines, vatTotal, memo, regime);
+  const canonicalJournal = invoiceJournal(direction, [...lines], vatTotal, memo, regime);
   const intl = regime !== undefined && isInternationalRegime(regime);
   const sale = direction === 'sale';
   const counterAccount = intl
@@ -247,11 +247,17 @@ export function buildTaggedInvoiceJournal(
   };
 
   const out: Array<Omit<TaggedJournalLineDraft, 'lineNo'>> = [];
+  const processedAccounts = new Set<string>();
   for (const entry of canonicalJournal) {
     if (entry.accountCode === counterAccount || isVatLine(entry.accountCode)) {
       out.push({ accountCode: entry.accountCode, debit: entry.debit, credit: entry.credit, memo: entry.memo });
       continue;
     }
+
+    // buildSalesJournal can emit two lines for 521 (a direct 521 line plus an auto-routed negative 511 line).
+    // Process each account's tag-split groups exactly once so deductions are never doubled.
+    if (processedAccounts.has(entry.accountCode)) continue;
+    processedAccounts.add(entry.accountCode);
 
     const candidates = effectiveLinesByAccount.get(entry.accountCode);
     if (!candidates || candidates.length === 0) {

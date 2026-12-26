@@ -264,11 +264,11 @@ export function buildProjectPnlReport(input: BuildProjectPnlInput): CostingProje
 
   const totalAssignedCount = allAssigned.length;
   const visibleProjects = filteredAssigned.slice(0, limit);
-  const overflowAll = allAssigned.slice(limit);
-  const truncated = filteredAssigned.length > limit;
+  const overflowAll = filteredAssigned.slice(limit);
+  const truncated = overflowAll.length > 0;
 
   let otherAssigned: CostingProjectPnlBucketOut | null = null;
-  if (input.filterKind === undefined && normalizedFilterCode === null && overflowAll.length > 0) {
+  if (overflowAll.length > 0) {
     let otherRev = ZERO;
     let otherDirect = ZERO;
     let otherOpex = ZERO;
@@ -280,7 +280,7 @@ export function buildProjectPnlReport(input: BuildProjectPnlInput): CostingProje
       otherEntries += item.entryCount;
     }
     otherAssigned = finalizeBucket(
-      null,
+      input.filterKind ?? null,
       OTHER_ASSIGNED_COST_OBJECT_CODE,
       null,
       'Other assigned cost objects',
