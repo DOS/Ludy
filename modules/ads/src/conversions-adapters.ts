@@ -22,14 +22,15 @@ export const PINNED_CAPI_HOSTS: Readonly<Record<AdsConversionPlatform, string>> 
 };
 
 export const META_CAPI_API_VERSION = 'v21.0';
-export const GOOGLE_ADS_API_VERSION = 'v18';
+export const GOOGLE_ADS_API_VERSION = 'v26';
 export const TIKTOK_EVENTS_API_VERSION = 'v1.3';
 
 export const CONVERSION_MAX_ATTEMPTS = 5;
 export const CONVERSION_RESPONSE_SUMMARY_MAX = 240;
 
-const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 const SAFE_RESOURCE_PATH_RE = /^[A-Za-z0-9_.:/-]{1,128}$/;
+const GOOGLE_CUSTOMER_DIGITS_RE = /^\d{7,15}$/;
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 export function sha256Hex(value: string): string {
@@ -84,12 +85,22 @@ export function hashEmailForCapi(raw: string | null | undefined): string | null 
   return normalized ? sha256Hex(normalized) : null;
 }
 
-export function hashPhoneForCapi(raw: string | null | undefined, defaultCountryCode = '84'): string | null {
-  const normalized = normalizePhoneE164ForCapi(raw, defaultCountryCode);
+export function hashPhoneForCapi(
+  raw: string | null | undefined,
+  platformOrCountryCode?: AdsConversionPlatform | string,
+  defaultCountryCode = '84',
+): string | null {
+  const isPlatform =
+    platformOrCountryCode === 'meta_capi' ||
+    platformOrCountryCode === 'google_offline' ||
+    platformOrCountryCode === 'tiktok_events';
+  const platform = isPlatform ? platformOrCountryCode : undefined;
+  const countryCode = isPlatform ? defaultCountryCode : (platformOrCountryCode ?? defaultCountryCode);
+  const normalized = normalizePhoneE164ForCapi(raw, countryCode);
   if (!normalized) return null;
-  // Meta / TikTok / Google all hash E.164 (Google & TikTok accept E.164 with leading `+`,
-  // and consistent E.164 hashing ensures deterministic cross-platform EMQ matching).
-  return sha256Hex(normalized);
+  // Meta Conversions API requires digits-only without leading `+` (`84901234567`);
+  // Google Offline Conversions and TikTok Events API require E.164 with leading `+` (`+84901234567`).
+  return sha256Hex(platform === 'meta_capi' ? normalized.slice(1) : normalized);
 }
 
 /**
@@ -160,6 +171,7 @@ export interface ConversionRequestPayloadInput {
   phoneSha256: string | null;
   clickId: string | null;
   clickIdKind: AdsConversionClickIdKind | null;
+  clickTouchedAtIso?: string | null | undefined;
 }
 
 export interface BuiltConversionHttpRequest {
@@ -199,10 +211,22 @@ function formatGoogleEventTime(iso: string): string {
  * Never performs network I/O; always enforces pinned HTTPS vendor hostnames via `assertPinnedVendorUrl`.
  */
 export function buildConversionVendorRequest(input: ConversionRequestPayloadInput): BuiltConversionHttpRequest {
-  const unixSec = Math.floor(new Date(input.eventTimeIso).getTime() / 1000);
-  const safeUnix = Number.isFinite(unixSec) && unixSec > 0 ? unixSec : 0;
+  const eventTimeMs = new Date(input.eventTimeIso).getTime();
+  const safeMs = Number.isFinite(eventTimeMs) && eventTimeMs > 0 ? eventTimeMs : 0;
+  const safeUnix = Math.floor(safeMs / 1000);
+  const clickMsRaw = input.clickTouchedAtIso ? new Date(input.clickTouchedAtIso).getTime() : NaN;
+  const fbcMs = Number.isFinite(clickMsRaw) && clickMsRaw > 0 ? clickMsRaw : safeMs;
   const formattedValue = formatMoneyForVendor(input.valueAmount);
   const valueNum = Number(formattedValue);
+
+  if (
+    input.testMode &&
+    input.accessToken !== 'stub-token' &&
+    (input.platform === 'meta_capi' || input.platform === 'tiktok_events') &&
+    (!input.testEventCode || input.testEventCode.trim() === '')
+  ) {
+    throw new Error('TEST_EVENT_CODE_REQUIRED');
+  }
 
   if (input.platform === 'meta_capi') {
     const pixelId = assertSafeIdentifier(input.pixelOrDatasetId, 'pixel_id');
@@ -214,7 +238,7 @@ export function buildConversionVendorRequest(input: ConversionRequestPayloadInpu
     if (input.emailSha256) userData.em = [input.emailSha256];
     if (input.phoneSha256) userData.ph = [input.phoneSha256];
     if (input.clickId && input.clickIdKind === 'fbclid') {
-      userData.fbc = `fb.1.${safeUnix}.${input.clickId}`;
+      userData.fbc = `fb.1.${fbcMs}.${input.clickId}`;
     }
     const body: Record<string, unknown> = {
       data: [
@@ -248,6 +272,9 @@ export function buildConversionVendorRequest(input: ConversionRequestPayloadInpu
 
   if (input.platform === 'google_offline') {
     const customerId = assertSafeIdentifier(input.pixelOrDatasetId, 'customer_id').replace(/-/g, '');
+    if (!GOOGLE_CUSTOMER_DIGITS_RE.test(customerId)) {
+      throw new Error('INVALID_CUSTOMER_ID');
+    }
     const url = assertPinnedVendorUrl(
       `https://${PINNED_CAPI_HOSTS.google_offline}/${GOOGLE_ADS_API_VERSION}/customers/${encodeURIComponent(customerId)}:uploadClickConversions`,
       'google_offline',
@@ -343,6 +370,62 @@ export function buildConversionVendorRequest(input: ConversionRequestPayloadInpu
   };
 }
 
+export interface ParsedConversionVendorResponse {
+  ok: boolean;
+  errorCode?: string;
+  retryable: boolean;
+}
+
+/**
+ * Interprets vendor HTTP status and JSON body semantics per platform:
+ * - Google Ads `partialFailure: true` returns HTTP 200 with `partialFailureError` when conversions are rejected.
+ * - TikTok Events API returns HTTP 200 with numeric `code !== 0` on auth, validation, or rate-limit errors.
+ * - Meta CAPI returns `error` on application failures.
+ */
+export function parseConversionVendorResponse(
+  platform: AdsConversionPlatform,
+  status: number,
+  rawBody: string,
+): ParsedConversionVendorResponse {
+  if (status < 200 || status >= 300) {
+    return { ok: false, errorCode: `HTTP_${status}`, retryable: isRetryableHttpStatus(status) };
+  }
+  const trimmed = rawBody.trim();
+  if (!trimmed) return { ok: true, retryable: false };
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const candidate: unknown = JSON.parse(trimmed);
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      parsed = candidate as Record<string, unknown>;
+    }
+  } catch {
+    return { ok: true, retryable: false };
+  }
+  if (!parsed) return { ok: true, retryable: false };
+
+  if (platform === 'google_offline') {
+    const partial = parsed.partialFailureError;
+    if (partial && typeof partial === 'object') {
+      const code = (partial as { code?: unknown }).code;
+      const retryable = code === 4 || code === 8 || code === 13 || code === 14;
+      return { ok: false, errorCode: 'GOOGLE_PARTIAL_FAILURE', retryable };
+    }
+    if (parsed.error) {
+      return { ok: false, errorCode: 'GOOGLE_API_ERROR', retryable: false };
+    }
+  } else if (platform === 'tiktok_events') {
+    if (typeof parsed.code === 'number' && parsed.code !== 0) {
+      const retryable = parsed.code === 40100 || parsed.code === 50000 || parsed.code === 51000;
+      return { ok: false, errorCode: `TIKTOK_API_${parsed.code}`, retryable };
+    }
+  } else if (platform === 'meta_capi') {
+    if (parsed.error) {
+      return { ok: false, errorCode: 'META_API_ERROR', retryable: false };
+    }
+  }
+  return { ok: true, retryable: false };
+}
+
 /**
  * Strips any accidental tokens, emails, phones, URLs, and control characters from vendor HTTP responses,
  * returning a safe ASCII/UTF-8 diagnostic summary capped at 240 characters.
@@ -355,6 +438,9 @@ export function sanitizeVendorResponseSummary(raw: string | null | undefined): s
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
     .replace(/\+?\d[\d\s().-]{7,18}\d/g, '[redacted-phone]')
     .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [redacted]')
+    .replace(/(?:Access-Token|developer-token)\s*[:=]\s*[^\s,;"}]+/gi, '[redacted-token]')
+    .replace(/"(?:access_token|token|developer_token)"\s*:\s*"[^"]*"/gi, '"token":"[redacted]"')
+    .replace(/(?:access_token|token)=[^\s&"']+/gi, 'token=[redacted]')
     .replace(/https?:\/\/\S+/gi, '[redacted-url]')
     .replace(/[<>]/g, '')
     .replace(/\s+/g, ' ')

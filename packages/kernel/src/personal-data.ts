@@ -8182,16 +8182,23 @@ export const personalDataErase = defineCommand({
                  phone_sha256 = NULL,
                  click_id = NULL,
                  click_id_kind = NULL,
-                 status = CASE WHEN l.status = 'queued' THEN 'skipped_no_consent' ELSE l.status END,
-                 next_attempt_at = CASE WHEN l.status = 'queued' THEN NULL ELSE l.next_attempt_at END,
-                 response_summary = CASE WHEN l.status = 'queued' THEN 'erased_by_pdpl' ELSE l.response_summary END,
+                 has_email_hash = false,
+                 has_phone_hash = false,
+                 has_click_id = false,
+                 status = CASE WHEN l.status IN ('queued', 'failed') THEN 'skipped_no_consent' ELSE l.status END,
+                 next_attempt_at = CASE WHEN l.status IN ('queued', 'failed') THEN NULL ELSE l.next_attempt_at END,
+                 last_error_code = CASE WHEN l.status IN ('queued', 'failed') THEN 'PDPL_ERASED' ELSE l.last_error_code END,
+                 response_summary = CASE WHEN l.status IN ('queued', 'failed') THEN 'erased_by_pdpl' ELSE l.response_summary END,
                  updated_at = ${ctx.now}
            WHERE l.org_id = ${ctx.orgId}::uuid
              AND (
                l.email_sha256 IS NOT NULL
                OR l.phone_sha256 IS NOT NULL
                OR l.click_id IS NOT NULL
-               OR l.status = 'queued'
+               OR l.has_email_hash = true
+               OR l.has_phone_hash = true
+               OR l.has_click_id = true
+               OR l.status IN ('queued', 'failed')
              )
              AND l.party_id IN (
                SELECT lp.id

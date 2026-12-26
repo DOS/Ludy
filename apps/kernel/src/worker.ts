@@ -7382,6 +7382,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 const bookingId = String(row.payload.booking_id);
                 const startsAt = String(row.payload.starts_at);
                 if (ads && bookingId) {
+                  // Use booking confirmation time (ctx.now on enqueue), never future `startsAt` which Meta/Google reject.
                   await boss.send(
                     QUEUES.adsConversionEnqueue,
                     {
@@ -7391,7 +7392,6 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                       partyId: null,
                       valueAmount: '0',
                       currency: 'VND',
-                      eventTime: startsAt,
                     } satisfies AdsConversionEnqueueJob,
                     {
                       singletonKey: jobKey(row.org_id, QUEUES.adsConversionEnqueue, `booking:${bookingId}`),

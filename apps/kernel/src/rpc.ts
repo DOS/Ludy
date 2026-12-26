@@ -16112,7 +16112,11 @@ export function createRpcHandler(
         inAds(context, (orgId, actor) => runtime.query('ads.conversion.destinations', {}, { actor, orgId })),
       ),
       conversionsSaveDestination: os.ads.conversionsSaveDestination.handler(({ context, input }) =>
-        inAds(context, (orgId, actor) => {
+        inAds(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới cấu hình được đích Conversion API');
+          }
           const { idempotencyKey, accessToken, ...rest } = input;
           const destinationId = rest.destinationId ?? randomUUID();
           const sealed =
@@ -16168,6 +16172,7 @@ export function createRpcHandler(
               ...(socialWriter?.analyzeAdsConversionHealth
                 ? { analyze: socialWriter.analyzeAdsConversionHealth }
                 : {}),
+              takeDraft: () => drafts.take(orgId, actor.userId),
             },
             { orgId, actor },
             input,

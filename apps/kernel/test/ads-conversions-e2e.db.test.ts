@@ -202,6 +202,7 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
         label: 'Reseal Meta Pixel',
         pixelOrDatasetId: '555666777',
         testMode: true,
+        testEventCode: 'TEST_RESEAL',
         enabled: false,
         triggerSalesOrderPaid: true,
         triggerDealWon: false,

@@ -702,15 +702,6 @@ export const dealMove = defineCommand({
       await revokeReferralRewardOnDealReopenInTrx(ctx, { dealId: input.dealId, userId });
     }
     if (!sameClosedKind && stage.kind === 'won') {
-      ctx.emit('crm.deal.won', {
-        deal_id: input.dealId,
-        party_id: before.party_id,
-        value_amount: before.amount !== null && money(before.amount).gt(0) ? money(before.amount).toFixed() : '0',
-        currency: before.currency,
-        won_at: ctx.now.toISOString(),
-      });
-    }
-    if (!sameClosedKind && stage.kind === 'won' && before.amount !== null && money(before.amount).gt(0)) {
       const linkedOrder = await ctx.trx
         .selectFrom('ludy_crm.sales_order')
         .select('id')
@@ -719,16 +710,27 @@ export const dealMove = defineCommand({
         .where('status', '=', 'confirmed')
         .limit(1)
         .executeTakeFirst();
+      // Skip emitting `crm.deal.won` when a linked confirmed sales order already exists so revenue
+      // is not double-counted alongside `crm.sales_order.paid` in outbound Conversions API (#13108).
       if (!linkedOrder) {
-        await evaluateAndIssueReferralRewardInTrx(ctx, {
-          sourceKind: 'deal',
-          dealId: input.dealId,
-          partyId: before.party_id,
-          amount: money(before.amount).toFixed(),
+        ctx.emit('crm.deal.won', {
+          deal_id: input.dealId,
+          party_id: before.party_id,
+          value_amount: before.amount !== null && money(before.amount).gt(0) ? money(before.amount).toFixed() : '0',
           currency: before.currency,
-          referredByPartyId: before.referred_by_party_id,
-          userId,
+          won_at: ctx.now.toISOString(),
         });
+        if (before.amount !== null && money(before.amount).gt(0)) {
+          await evaluateAndIssueReferralRewardInTrx(ctx, {
+            sourceKind: 'deal',
+            dealId: input.dealId,
+            partyId: before.party_id,
+            amount: money(before.amount).toFixed(),
+            currency: before.currency,
+            referredByPartyId: before.referred_by_party_id,
+            userId,
+          });
+        }
       }
     }
     return loadView(ctx, input.dealId);

@@ -262,9 +262,9 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
       [orgA, partyConsented, partyUnconsented, canaryEmail, canaryPhone],
     );
     await sqlAdmin(
-      `INSERT INTO ludy_crm.attribution_touch (org_id, id, party_id, source, channel, click_id, click_id_kind)
-       VALUES ($1, $2, $3, 'meta', 'paid_social', 'fb_click_canary_13108', 'fbclid'),
-              ($1, $4, $5, 'meta', 'paid_social', 'fb_click_unconsented_13108', 'fbclid')`,
+      `INSERT INTO ludy_crm.attribution_touch (org_id, id, party_id, touch_role, source_kind, click_id, click_id_kind)
+       VALUES ($1, $2, $3, 'last', 'paid_ads', 'fb_click_canary_13108', 'fbclid'),
+              ($1, $4, $5, 'last', 'paid_ads', 'fb_click_unconsented_13108', 'fbclid')`,
       [orgA, randomUUID(), partyConsented, randomUUID(), partyUnconsented],
     );
 
@@ -348,31 +348,77 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     expect(queuedRows.rows).toHaveLength(1);
     expect(queuedRows.rows[0]?.status).toBe('queued');
     expect(queuedRows.rows[0]?.email_sha256).toBe(hashEmailForCapi(canaryEmail));
-    expect(queuedRows.rows[0]?.phone_sha256).toBe(hashPhoneForCapi(canaryPhone));
+    expect(queuedRows.rows[0]?.phone_sha256).toBe(hashPhoneForCapi(canaryPhone, 'meta_capi'));
     expect(queuedRows.rows[0]?.click_id).toBe('fb_click_canary_13108');
     expect(queuedRows.rows[0]?.value_amount).toBe('1250000.5000');
 
-    // 3. Revoking consent immediately scrubs queued rows for that party.
+    // 3. Revoking consent as a `member` immediately scrubs BOTH queued and failed rows,
+    //    and `ads.conversion.retry` refuses to re-queue a failed row after revocation.
+    const failedOrder = randomUUID();
+    await workerRuntime.execute(
+      'ads.conversion.enqueue_from_event',
+      {
+        sourceType: 'sales_order',
+        sourceId: failedOrder,
+        partyId: partyConsented,
+        valueAmount: '500000',
+        currency: 'VND',
+      },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const failedLog = await sqlAdmin<{ id: string; destination_id: string }>(
+      `SELECT id, destination_id FROM ludy_ads.conversion_event_log WHERE org_id = $1 AND source_id = $2`,
+      [orgA, failedOrder],
+    );
+    await workerRuntime.execute(
+      'ads.conversion.delivery_record',
+      {
+        eventLogId: failedLog.rows[0]!.id,
+        destinationId: failedLog.rows[0]!.destination_id,
+        outcome: 'failed',
+        transportMode: 'test_event',
+        errorCode: 'HTTP_500',
+      },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+
     await runtime.execute(
       'ads.conversion.consent_set',
       { partyId: partyConsented, consentStatus: 'revoked', consentSource: 'crm_manual' },
-      { actor: asUser('admin'), orgId: orgA, idempotencyKey: randomUUID() },
+      { actor: asUser('member'), orgId: orgA, idempotencyKey: randomUUID() },
     );
     const afterRevoke = await sqlAdmin<{
+      source_id: string;
       status: string;
       email_sha256: string | null;
       phone_sha256: string | null;
       click_id: string | null;
+      has_email_hash: boolean;
+      has_phone_hash: boolean;
+      has_click_id: boolean;
     }>(
-      `SELECT status, email_sha256, phone_sha256, click_id FROM ludy_ads.conversion_event_log WHERE org_id = $1 AND source_id = $2`,
-      [orgA, orderConsented],
+      `SELECT source_id, status, email_sha256, phone_sha256, click_id, has_email_hash, has_phone_hash, has_click_id
+       FROM ludy_ads.conversion_event_log
+       WHERE org_id = $1 AND source_id IN ($2, $3)`,
+      [orgA, orderConsented, failedOrder],
     );
-    expect(afterRevoke.rows[0]).toEqual({
-      status: 'skipped_no_consent',
-      email_sha256: null,
-      phone_sha256: null,
-      click_id: null,
-    });
+    expect(afterRevoke.rows).toHaveLength(2);
+    for (const row of afterRevoke.rows) {
+      expect(row.status).toBe('skipped_no_consent');
+      expect(row.email_sha256).toBeNull();
+      expect(row.phone_sha256).toBeNull();
+      expect(row.click_id).toBeNull();
+      expect(row.has_email_hash).toBe(false);
+      expect(row.has_phone_hash).toBe(false);
+      expect(row.has_click_id).toBe(false);
+    }
+    await refusal(
+      runtime.execute(
+        'ads.conversion.retry',
+        { eventLogId: failedLog.rows[0]!.id },
+        { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+      ),
+    );
 
     // 4. Re-grant, enqueue a new deal, then run PDPL erasure -> revokes consent and scrubs click_ids + queued events.
     await runtime.execute(
@@ -410,15 +456,110 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     );
     expect(touchAfterErase.rows.every((r) => r.click_id === null)).toBe(true);
 
-    const dealLogAfterErase = await sqlAdmin<{ status: string; email_sha256: string | null; click_id: string | null }>(
-      `SELECT status, email_sha256, click_id FROM ludy_ads.conversion_event_log WHERE org_id = $1 AND source_id = $2`,
+    const dealLogAfterErase = await sqlAdmin<{
+      status: string;
+      email_sha256: string | null;
+      click_id: string | null;
+      has_email_hash: boolean;
+      has_phone_hash: boolean;
+      has_click_id: boolean;
+    }>(
+      `SELECT status, email_sha256, click_id, has_email_hash, has_phone_hash, has_click_id FROM ludy_ads.conversion_event_log WHERE org_id = $1 AND source_id = $2`,
       [orgA, dealId],
     );
     expect(dealLogAfterErase.rows[0]).toEqual({
       status: 'skipped_no_consent',
       email_sha256: null,
       click_id: null,
+      has_email_hash: false,
+      has_phone_hash: false,
+      has_click_id: false,
     });
+  });
+
+  it('enforces platform immutability, live/test safety rules, and ad_account ON DELETE SET NULL (ad_account_id)', async () => {
+    const dests = await runtime.query<AdsConversionDestinationView[]>(
+      'ads.conversion.destinations',
+      {},
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    const metaDest = dests[0]!;
+
+    // Changing platform on an existing destination is refused (prevents Meta token sent to TikTok).
+    await refusal(
+      runtime.execute(
+        'ads.conversion.destination_save',
+        {
+          destinationId: metaDest.id,
+          platform: 'tiktok_events',
+          label: metaDest.label,
+          pixelOrDatasetId: metaDest.pixelOrDatasetId,
+          testMode: true,
+          testEventCode: 'TEST13108',
+          enabled: true,
+          triggerSalesOrderPaid: true,
+          triggerDealWon: true,
+          triggerBookingScheduled: true,
+        },
+        { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+      ),
+    );
+
+    // Live mode without an access token is refused (never silently falls back to stub).
+    await refusal(
+      runtime.execute(
+        'ads.conversion.destination_save',
+        {
+          platform: 'tiktok_events',
+          label: 'Live No Token',
+          pixelOrDatasetId: 'TT_LIVE_NO_TOKEN',
+          testMode: false,
+          enabled: true,
+          triggerSalesOrderPaid: true,
+          triggerDealWon: false,
+          triggerBookingScheduled: false,
+        },
+        { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+      ),
+    );
+
+    // Deleting a linked ad_account nulls ONLY ad_account_id and keeps the conversion_destination row intact.
+    const channelConnId = randomUUID();
+    const adAccountId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+       VALUES ($1, $2, 'sandbox_ads', 'act_13108_fk', 'Meta Account 13108', $3)`,
+      [orgA, channelConnId, users.owner],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
+       VALUES ($1, $2, $3, 'sandbox_ads', 'act_13108_fk', 'Meta Account 13108', '2026-01-01', 'VND', 'Asia/Ho_Chi_Minh')`,
+      [orgA, adAccountId, channelConnId],
+    );
+    await runtime.execute(
+      'ads.conversion.destination_save',
+      {
+        destinationId: metaDest.id,
+        adAccountId,
+        platform: 'meta_capi',
+        label: metaDest.label,
+        pixelOrDatasetId: metaDest.pixelOrDatasetId,
+        testMode: true,
+        testEventCode: 'TEST13108',
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: true,
+        triggerBookingScheduled: true,
+      },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await sqlAdmin(`DELETE FROM ludy_ads.ad_account WHERE org_id = $1 AND id = $2`, [orgA, adAccountId]);
+    const afterAccountDelete = await sqlAdmin<{ ad_account_id: string | null }>(
+      `SELECT ad_account_id FROM ludy_ads.conversion_destination WHERE org_id = $1 AND id = $2`,
+      [orgA, metaDest.id],
+    );
+    expect(afterAccountDelete.rows).toHaveLength(1);
+    expect(afterAccountDelete.rows[0]?.ad_account_id).toBeNull();
   });
 
   it('enforces zero-PII MCP health access gates and R2 proposal-only destination action approval', async () => {
@@ -435,7 +576,7 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     expect(health.totalDestinations).toBe(1);
     const serialized = JSON.stringify(health);
     expect(serialized).not.toContain('CANARY-META-SECRET-TOKEN-13108');
-    expect(serialized).not.toContain('khach.hang.13108@example.vn');
+    expect(serialized).not.toContain('khach.hang.13108@example.com');
     expect(serialized).not.toContain('fb_click_canary_13108');
 
     // Member role or member-bound grant MUST be refused on ads.mcp.conversions_health.
@@ -490,7 +631,48 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
       { actor: asUser('foreign'), orgId: orgB, idempotencyKey: randomUUID() },
     );
 
-    await sqlAdmin(`SELECT ludy_kernel.org_purge($1::uuid)`, [orgA]);
+    const dayMs = 86_400_000;
+    const adminClient = createDbClient({ connectionString: adminUrl }, dbIds);
+    await adminClient.connect();
+    try {
+      await adminClient.query('BEGIN');
+      await adminClient.query('SET LOCAL session_replication_role = replica');
+      await adminClient.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgA]);
+      await adminClient.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [
+          orgA,
+          new Date(Date.now() - 36 * dayMs),
+          users.owner,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+      await adminClient.query('COMMIT');
+    } finally {
+      await adminClient.end();
+    }
+
+    const wc = await workerPool.connect();
+    try {
+      await wc.query('BEGIN');
+      await wc.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA]);
+      const purgeRes = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
+      );
+      expect(purgeRes.rows[0]?.outcome).toBe('ok');
+      expect(purgeRes.rows[0]?.counts.deleted['ludy_ads.conversion_destination']).toBeGreaterThanOrEqual(1);
+      expect(purgeRes.rows[0]?.counts.deleted['ludy_ads.conversion_destination_secret']).toBeGreaterThanOrEqual(1);
+      expect(purgeRes.rows[0]?.counts.deleted['ludy_ads.conversion_event_log']).toBeGreaterThanOrEqual(1);
+      expect(purgeRes.rows[0]?.counts.deleted['ludy_ads.party_conversion_consent']).toBeGreaterThanOrEqual(1);
+      await wc.query('COMMIT');
+    } finally {
+      wc.release();
+    }
 
     for (const table of [
       'ludy_ads.conversion_destination',

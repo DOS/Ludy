@@ -18,11 +18,12 @@ import {
 import { DomainError, egressFetch, type CredentialBroker, type EgressOptions, type Runtime } from '@ludy/kernel-runtime';
 import {
   CONVERSION_MAX_ATTEMPTS,
+  PINNED_CAPI_HOSTS,
   assertPinnedVendorUrl,
   buildConversionVendorRequest,
   computeConversionBackoffSeconds,
-  isRetryableHttpStatus,
   maskConversionTokenSuffix,
+  parseConversionVendorResponse,
   sanitizeVendorResponseSummary,
   type ConversionDeliveryLoadOutput,
 } from '@ludy/mod-ads';
@@ -161,6 +162,23 @@ export async function runAdsConversionDeliver(
   if (!loaded || loaded.status !== 'queued') {
     return 'skipped';
   }
+  if (loaded.sourceType !== 'test_event' && (!loaded.consentActive || loaded.partyErased)) {
+    const mode: AdsConversionTransportMode =
+      loaded.testMode && !loaded.hasSecret ? 'stub' : loaded.testMode ? 'test_event' : 'live';
+    await deps.runtime.execute(
+      'ads.conversion.delivery_record',
+      {
+        eventLogId: loaded.eventLogId,
+        destinationId: loaded.destinationId,
+        outcome: 'skipped_no_consent',
+        transportMode: mode,
+        errorCode: loaded.partyErased ? 'PDPL_ERASED' : 'CONSENT_REVOKED',
+        responseSummary: loaded.partyErased ? 'erased_by_pdpl' : 'consent_revoked',
+      },
+      ctx,
+    );
+    return 'skipped';
+  }
   if (!loaded.enabled && loaded.sourceType !== 'test_event') {
     return 'skipped';
   }
@@ -168,8 +186,23 @@ export async function runAdsConversionDeliver(
   const now = deps.now ? deps.now() : new Date();
   const nextAttemptNumber = loaded.attemptCount + 1;
 
-  // Local stub mode (no external credentials required; works out of the box in `docker compose up`).
+  // Local stub mode is strictly permitted ONLY when `testMode` is enabled and no secret is stored.
   if (!loaded.hasSecret) {
+    if (!loaded.testMode) {
+      await deps.runtime.execute(
+        'ads.conversion.delivery_record',
+        {
+          eventLogId: loaded.eventLogId,
+          destinationId: loaded.destinationId,
+          outcome: 'failed',
+          transportMode: 'live',
+          errorCode: 'SECRET_MISSING',
+          responseSummary: 'Live destination has no sealed access token',
+        },
+        ctx,
+      );
+      return 'failed';
+    }
     const mode: AdsConversionTransportMode = 'stub';
     // Still build & validate the pinned vendor request shape to guarantee invariants even in stub mode.
     const built = buildConversionVendorRequest({
@@ -188,6 +221,7 @@ export async function runAdsConversionDeliver(
       phoneSha256: loaded.phoneSha256,
       clickId: loaded.clickId,
       clickIdKind: loaded.clickIdKind,
+      clickTouchedAtIso: loaded.clickTouchedAtIso,
     });
     assertPinnedVendorUrl(built.url, loaded.platform);
 
@@ -271,14 +305,17 @@ export async function runAdsConversionDeliver(
       phoneSha256: loaded.phoneSha256,
       clickId: loaded.clickId,
       clickIdKind: loaded.clickIdKind,
+      clickTouchedAtIso: loaded.clickTouchedAtIso,
     });
     const pinnedUrl = assertPinnedVendorUrl(built.url, loaded.platform);
+    const expectedHost = PINNED_CAPI_HOSTS[loaded.platform];
 
     const send = egressFetch({
       timeoutMs: ATTEMPT_MS,
       maxBytes: MAX_ANSWER_BYTES,
       overLimit: 'truncate',
       httpsOnly: true,
+      hostAllowed: (host) => host.toLowerCase() === expectedHost,
       userAgent: 'Ludy-CAPI/1',
       ...deps.egress,
     });
@@ -290,8 +327,9 @@ export async function runAdsConversionDeliver(
 
     const rawText = await resp.text().catch(() => '');
     const summary = sanitizeVendorResponseSummary(rawText);
+    const parsedResp = parseConversionVendorResponse(loaded.platform, resp.status, rawText);
 
-    if (resp.status >= 200 && resp.status < 300) {
+    if (parsedResp.ok) {
       await deps.runtime.execute(
         'ads.conversion.delivery_record',
         {
@@ -307,7 +345,7 @@ export async function runAdsConversionDeliver(
       return 'sent';
     }
 
-    const canRetry = isRetryableHttpStatus(resp.status) && nextAttemptNumber < CONVERSION_MAX_ATTEMPTS;
+    const canRetry = parsedResp.retryable && nextAttemptNumber < CONVERSION_MAX_ATTEMPTS;
     const backoffSec = computeConversionBackoffSeconds(nextAttemptNumber);
     const nextAttemptAt = canRetry ? new Date(now.getTime() + backoffSec * 1000).toISOString() : null;
     await deps.runtime.execute(
@@ -319,17 +357,30 @@ export async function runAdsConversionDeliver(
         transportMode,
         responseStatus: resp.status,
         responseSummary: summary ?? `http_${resp.status}`,
-        errorCode: `HTTP_${resp.status}`,
+        errorCode: parsedResp.errorCode ?? `HTTP_${resp.status}`,
         nextAttemptAt,
       },
       ctx,
     );
     return canRetry ? 'retry' : 'failed';
   } catch (error) {
-    const canRetry = nextAttemptNumber < CONVERSION_MAX_ATTEMPTS;
+    const rawMsg = error instanceof Error ? error.message : '';
+    const isDeterministicConfigError =
+      (error instanceof DomainError && error.status < 500) ||
+      rawMsg.startsWith('PINNED_HOST_') ||
+      rawMsg.startsWith('INVALID_') ||
+      rawMsg === 'TEST_EVENT_CODE_REQUIRED';
+    const canRetry = !isDeterministicConfigError && nextAttemptNumber < CONVERSION_MAX_ATTEMPTS;
     const backoffSec = computeConversionBackoffSeconds(nextAttemptNumber);
     const nextAttemptAt = canRetry ? new Date(now.getTime() + backoffSec * 1000).toISOString() : null;
-    const errorCode = error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'NETWORK_ERROR';
+    const errorCode =
+      error instanceof DomainError
+        ? error.code
+        : isDeterministicConfigError && rawMsg
+          ? rawMsg
+          : error instanceof Error
+            ? error.name
+            : 'NETWORK_ERROR';
     await deps.runtime.execute(
       'ads.conversion.delivery_record',
       {

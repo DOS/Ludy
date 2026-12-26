@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS ludy_ads.conversion_destination (
   ad_account_id uuid NULL,
   platform text NOT NULL CONSTRAINT conversion_destination_platform_chk CHECK (platform IN ('meta_capi', 'google_offline', 'tiktok_events')),
   label text NOT NULL CONSTRAINT conversion_destination_label_chk CHECK (pg_catalog.char_length(pg_catalog.btrim(label)) BETWEEN 1 AND 80),
-  pixel_or_dataset_id text NOT NULL CONSTRAINT conversion_destination_pixel_chk CHECK (pixel_or_dataset_id ~ '^[A-Za-z0-9_.:/-]{1,128}$'),
+  pixel_or_dataset_id text NOT NULL CONSTRAINT conversion_destination_pixel_chk CHECK (pixel_or_dataset_id ~ '^[A-Za-z0-9_.-]{1,128}$'),
   conversion_action_id text NULL CONSTRAINT conversion_destination_action_chk CHECK (conversion_action_id IS NULL OR conversion_action_id ~ '^[A-Za-z0-9_.:/-]{1,128}$'),
   test_mode boolean NOT NULL DEFAULT true,
   test_event_code text NULL CONSTRAINT conversion_destination_test_code_chk CHECK (test_event_code IS NULL OR test_event_code ~ '^[A-Za-z0-9_.-]{1,64}$'),
@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS ludy_ads.conversion_destination (
   PRIMARY KEY (org_id, id),
   CONSTRAINT conversion_destination_platform_pixel_uq UNIQUE (org_id, platform, pixel_or_dataset_id),
   CONSTRAINT conversion_destination_ad_account_fk FOREIGN KEY (org_id, ad_account_id)
-    REFERENCES ludy_ads.ad_account (org_id, id) ON DELETE SET NULL
+    REFERENCES ludy_ads.ad_account (org_id, id) ON DELETE SET NULL (ad_account_id)
 );
 
 CREATE INDEX IF NOT EXISTS conversion_destination_org_created_idx
@@ -569,12 +569,24 @@ CREATE POLICY conversion_event_log_update ON ludy_ads.conversion_event_log
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'user'
-      AND EXISTS (
-        SELECT 1
-        FROM ludy_kernel.tenant_member m
-        WHERE m.org_id = conversion_event_log.org_id
-          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-          AND m.role IN ('owner', 'admin')
+      AND (
+        EXISTS (
+          SELECT 1
+          FROM ludy_kernel.tenant_member m
+          WHERE m.org_id = conversion_event_log.org_id
+            AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+            AND m.role IN ('owner', 'admin')
+        )
+        OR (
+          conversion_event_log.status IN ('queued', 'failed')
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_kernel.tenant_member m
+            WHERE m.org_id = conversion_event_log.org_id
+              AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+              AND m.role = 'member'
+          )
+        )
       )
     )
   )
@@ -582,12 +594,31 @@ CREATE POLICY conversion_event_log_update ON ludy_ads.conversion_event_log
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'user'
-      AND EXISTS (
-        SELECT 1
-        FROM ludy_kernel.tenant_member m
-        WHERE m.org_id = conversion_event_log.org_id
-          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-          AND m.role IN ('owner', 'admin')
+      AND (
+        EXISTS (
+          SELECT 1
+          FROM ludy_kernel.tenant_member m
+          WHERE m.org_id = conversion_event_log.org_id
+            AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+            AND m.role IN ('owner', 'admin')
+        )
+        OR (
+          conversion_event_log.status = 'skipped_no_consent'
+          AND conversion_event_log.email_sha256 IS NULL
+          AND conversion_event_log.phone_sha256 IS NULL
+          AND conversion_event_log.click_id IS NULL
+          AND conversion_event_log.click_id_kind IS NULL
+          AND conversion_event_log.has_email_hash = false
+          AND conversion_event_log.has_phone_hash = false
+          AND conversion_event_log.has_click_id = false
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_kernel.tenant_member m
+            WHERE m.org_id = conversion_event_log.org_id
+              AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+              AND m.role = 'member'
+          )
+        )
       )
     )
   );

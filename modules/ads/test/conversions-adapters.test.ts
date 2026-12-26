@@ -15,6 +15,7 @@ import {
   maskConversionTokenSuffix,
   normalizeEmailForCapi,
   normalizePhoneE164ForCapi,
+  parseConversionVendorResponse,
   PINNED_CAPI_HOSTS,
   sanitizeVendorResponseSummary,
   sha256Hex,
@@ -50,6 +51,11 @@ describe('PII normalization and SHA-256 hashing (#13108)', () => {
     const hashE164 = hashPhoneForCapi('+84901234567');
     expect(hashLocal).toBe(sha256Hex('+84901234567'));
     expect(hashLocal).toBe(hashE164);
+
+    // Meta CAPI hashes digits-only without leading `+`; Google/TikTok hash E.164 with `+`.
+    expect(hashPhoneForCapi('0901-234-567', 'meta_capi')).toBe(sha256Hex('84901234567'));
+    expect(hashPhoneForCapi('0901-234-567', 'google_offline')).toBe(sha256Hex('+84901234567'));
+    expect(hashPhoneForCapi('0901-234-567', 'tiktok_events')).toBe(sha256Hex('+84901234567'));
   });
 
   it('computes deterministic 64-char hex deduplication event_id scoped by org, destination, and source', () => {
@@ -68,7 +74,7 @@ describe('PII normalization and SHA-256 hashing (#13108)', () => {
 describe('SSRF host pinning and vendor payload builders (#13108)', () => {
   it('accepts only exact pinned HTTPS vendor hosts and blocks SSRF bypasses', () => {
     expect(assertPinnedVendorUrl(`https://${PINNED_CAPI_HOSTS.meta_capi}/v21.0/12345/events`, 'meta_capi').hostname).toBe('graph.facebook.com');
-    expect(assertPinnedVendorUrl(`https://${PINNED_CAPI_HOSTS.google_offline}/v18/customers/123:uploadClickConversions`, 'google_offline').hostname).toBe('googleads.googleapis.com');
+    expect(assertPinnedVendorUrl(`https://${PINNED_CAPI_HOSTS.google_offline}/v26/customers/1234567890:uploadClickConversions`, 'google_offline').hostname).toBe('googleads.googleapis.com');
     expect(assertPinnedVendorUrl(`https://${PINNED_CAPI_HOSTS.tiktok_events}/open_api/v1.3/event/track/`, 'tiktok_events').hostname).toBe('business-api.tiktok.com');
 
     const blocked: Array<[string, 'meta_capi' | 'google_offline' | 'tiktok_events']> = [
@@ -115,6 +121,7 @@ describe('SSRF host pinning and vendor payload builders (#13108)', () => {
       phoneSha256: phoneHash,
       clickId: 'fb_click_123',
       clickIdKind: 'fbclid',
+      clickTouchedAtIso: '2026-12-20T09:00:00.000Z',
     });
     expect(metaReq.url).toBe('https://graph.facebook.com/v21.0/1234567890/events');
     expect(metaReq.headers.Authorization).toBe('Bearer secret-meta-token');
@@ -122,8 +129,30 @@ describe('SSRF host pinning and vendor payload builders (#13108)', () => {
     const metaPayload = JSON.stringify(metaReq.body);
     expect(metaPayload).toContain(emailHash!);
     expect(metaPayload).toContain(phoneHash!);
+    expect(metaPayload).toContain(`fb.1.${Date.parse('2026-12-20T09:00:00.000Z')}.fb_click_123`);
     expect(metaPayload).not.toContain('buyer@example.com');
     expect(metaPayload).not.toContain('0901234567');
+
+    // Meta/TikTok test mode with a real token refuses to send without testEventCode.
+    expect(() =>
+      buildConversionVendorRequest({
+        platform: 'meta_capi',
+        pixelOrDatasetId: '1234567890',
+        conversionActionId: null,
+        accessToken: 'secret-meta-token',
+        testMode: true,
+        testEventCode: null,
+        eventId,
+        eventName: 'Purchase',
+        eventTimeIso: '2026-12-20T10:00:00Z',
+        valueAmount: '550000',
+        currency: 'VND',
+        emailSha256: emailHash,
+        phoneSha256: phoneHash,
+        clickId: null,
+        clickIdKind: null,
+      }),
+    ).toThrow(/TEST_EVENT_CODE_REQUIRED/);
 
     const googleReq = buildConversionVendorRequest({
       platform: 'google_offline',
@@ -142,11 +171,32 @@ describe('SSRF host pinning and vendor payload builders (#13108)', () => {
       clickId: 'gclid_abc',
       clickIdKind: 'gclid',
     });
-    expect(googleReq.url).toBe('https://googleads.googleapis.com/v18/customers/1234567890:uploadClickConversions');
+    expect(googleReq.url).toBe('https://googleads.googleapis.com/v26/customers/1234567890:uploadClickConversions');
     expect(googleReq.body.validateOnly).toBe(true);
     expect((googleReq.body.conversions as Array<Record<string, unknown>>)[0]?.conversionAction).toBe(
       'customers/1234567890/conversionActions/987654321',
     );
+
+    // Non-numeric Google customer ID (e.g. '---') is rejected.
+    expect(() =>
+      buildConversionVendorRequest({
+        platform: 'google_offline',
+        pixelOrDatasetId: '---',
+        conversionActionId: null,
+        accessToken: 'secret-google-token',
+        testMode: true,
+        testEventCode: null,
+        eventId,
+        eventName: 'Purchase',
+        eventTimeIso: '2026-12-20T10:00:00Z',
+        valueAmount: '100',
+        currency: 'USD',
+        emailSha256: null,
+        phoneSha256: null,
+        clickId: null,
+        clickIdKind: null,
+      }),
+    ).toThrow(/INVALID_CUSTOMER_ID/);
 
     const tiktokReq = buildConversionVendorRequest({
       platform: 'tiktok_events',
@@ -171,15 +221,45 @@ describe('SSRF host pinning and vendor payload builders (#13108)', () => {
     expect((tiktokReq.body.data as Array<Record<string, unknown>>)[0]?.event).toBe('CompletePayment');
   });
 
-  it('sanitizes vendor responses, masks token suffixes, and calculates EMQ and backoff deterministically', () => {
-    const raw = 'Error for user@example.com phone +84901234567 Bearer secret_tok_123 at https://evil.test/x <script>alert(1)</script> ' + 'A'.repeat(300);
+  it('sanitizes vendor responses, parses platform 2xx errors, masks token suffixes, and calculates EMQ and backoff deterministically', () => {
+    const raw = 'Error for user@example.com phone +84901234567 Bearer secret_tok_123 Access-Token: tt_secret_999 {"access_token":"json_tok_888"} at https://evil.test/x <script>alert(1)</script> ' + 'A'.repeat(300);
     const clean = sanitizeVendorResponseSummary(raw)!;
     expect(clean.length).toBeLessThanOrEqual(240);
     expect(clean).not.toContain('user@example.com');
     expect(clean).not.toContain('84901234567');
     expect(clean).not.toContain('secret_tok_123');
+    expect(clean).not.toContain('tt_secret_999');
+    expect(clean).not.toContain('json_tok_888');
     expect(clean).not.toContain('https://evil.test');
     expect(clean).not.toContain('<script>');
+
+    // Platform-aware HTTP 200 application error parsing.
+    expect(parseConversionVendorResponse('google_offline', 200, JSON.stringify({ results: [{}] })).ok).toBe(true);
+    expect(
+      parseConversionVendorResponse(
+        'google_offline',
+        200,
+        JSON.stringify({ partialFailureError: { code: 3, message: 'INVALID_ARGUMENT' } }),
+      ),
+    ).toEqual({ ok: false, errorCode: 'GOOGLE_PARTIAL_FAILURE', retryable: false });
+    expect(
+      parseConversionVendorResponse(
+        'google_offline',
+        200,
+        JSON.stringify({ partialFailureError: { code: 14, message: 'UNAVAILABLE' } }),
+      ),
+    ).toEqual({ ok: false, errorCode: 'GOOGLE_PARTIAL_FAILURE', retryable: true });
+    expect(parseConversionVendorResponse('tiktok_events', 200, JSON.stringify({ code: 0, message: 'OK' })).ok).toBe(true);
+    expect(
+      parseConversionVendorResponse('tiktok_events', 200, JSON.stringify({ code: 40002, message: 'Invalid pixel' })),
+    ).toEqual({ ok: false, errorCode: 'TIKTOK_API_40002', retryable: false });
+    expect(
+      parseConversionVendorResponse('tiktok_events', 200, JSON.stringify({ code: 40100, message: 'Rate limited' })),
+    ).toEqual({ ok: false, errorCode: 'TIKTOK_API_40100', retryable: true });
+    expect(parseConversionVendorResponse('meta_capi', 200, JSON.stringify({ events_received: 1 })).ok).toBe(true);
+    expect(
+      parseConversionVendorResponse('meta_capi', 200, JSON.stringify({ error: { message: 'Invalid OAuth' } })),
+    ).toEqual({ ok: false, errorCode: 'META_API_ERROR', retryable: false });
 
     expect(maskConversionTokenSuffix('short')).toBe('...hort');
     expect(maskConversionTokenSuffix('abc')).toBe('****');

@@ -173,78 +173,136 @@ export const adsConversionDestinationSave = defineCommand({
           .executeTakeFirst()
       : undefined;
 
-    let destinationId: string;
-    if (existing) {
-      destinationId = existing.id;
-      const nextHasSecret = hasNewSecret ? true : input.clearSecret ? false : existing.has_secret;
-      const nextMaskedSuffix = hasNewSecret
-        ? (input.maskedTokenSuffix ?? null)
-        : input.clearSecret
-          ? null
-          : existing.masked_token_suffix;
+    if (existing && existing.platform !== input.platform) {
+      throw new DomainError(
+        'PLATFORM_IMMUTABLE',
+        409,
+        'Không thể đổi nền tảng sau khi đã tạo đích Conversion API; hãy tạo đích mới',
+      );
+    }
 
-      await ctx.trx
-        .updateTable('ludy_ads.conversion_destination')
-        .set({
-          ad_account_id: input.adAccountId === undefined ? existing.ad_account_id : input.adAccountId,
-          platform: input.platform,
-          label,
-          pixel_or_dataset_id: input.pixelOrDatasetId,
-          conversion_action_id:
-            input.conversionActionId === undefined ? existing.conversion_action_id : input.conversionActionId,
-          test_mode: input.testMode,
-          test_event_code: input.testEventCode === undefined ? existing.test_event_code : input.testEventCode,
-          enabled: input.enabled,
-          trigger_sales_order_paid: input.triggerSalesOrderPaid,
-          trigger_deal_won: input.triggerDealWon,
-          trigger_booking_scheduled: input.triggerBookingScheduled,
-          has_secret: nextHasSecret,
-          masked_token_suffix: nextMaskedSuffix,
-          updated_by: userId,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', destinationId)
-        .execute();
-    } else {
-      const countRow = await ctx.trx
-        .selectFrom('ludy_ads.conversion_destination')
-        .select((eb) => eb.fn.countAll<string>().as('n'))
-        .where('org_id', '=', ctx.orgId)
-        .executeTakeFirst();
-      if (Number(countRow?.n ?? 0) >= ADS_CONVERSION_DESTINATIONS_MAX) {
+    if (input.platform === 'google_offline') {
+      const stripped = input.pixelOrDatasetId.replace(/-/g, '');
+      if (!/^\d{7,15}$/.test(stripped)) {
         throw new DomainError(
-          'CONVERSION_DESTINATION_LIMIT',
+          'INVALID_CUSTOMER_ID',
           422,
-          `Mỗi tổ chức chỉ tạo được tối đa ${ADS_CONVERSION_DESTINATIONS_MAX} đích Conversion API`,
+          'Google Customer ID phải gồm 7 đến 15 chữ số (có thể kèm dấu gạch ngang)',
         );
       }
-      destinationId = input.destinationId ?? randomUUID();
-      await ctx.trx
-        .insertInto('ludy_ads.conversion_destination')
-        .values({
-          org_id: ctx.orgId,
-          id: destinationId,
-          ad_account_id: input.adAccountId ?? null,
-          platform: input.platform,
-          label,
-          pixel_or_dataset_id: input.pixelOrDatasetId,
-          conversion_action_id: input.conversionActionId ?? null,
-          test_mode: input.testMode,
-          test_event_code: input.testEventCode ?? null,
-          enabled: input.enabled,
-          trigger_sales_order_paid: input.triggerSalesOrderPaid,
-          trigger_deal_won: input.triggerDealWon,
-          trigger_booking_scheduled: input.triggerBookingScheduled,
-          has_secret: hasNewSecret,
-          masked_token_suffix: hasNewSecret ? (input.maskedTokenSuffix ?? null) : null,
-          consecutive_failures: 0,
-          created_by: userId,
-          updated_by: userId,
-          created_at: ctx.now,
-          updated_at: ctx.now,
-        })
-        .execute();
+    }
+
+    const nextHasSecret = existing
+      ? hasNewSecret
+        ? true
+        : input.clearSecret
+          ? false
+          : existing.has_secret
+      : hasNewSecret;
+    const nextTestEventCode =
+      input.testEventCode === undefined ? (existing?.test_event_code ?? null) : input.testEventCode;
+
+    if (!input.testMode && !nextHasSecret) {
+      throw new DomainError(
+        'SECRET_REQUIRED_FOR_LIVE',
+        422,
+        'Chế độ chạy thật cần có mã truy cập API; hãy bật chế độ thử nghiệm để dùng stub nội bộ',
+      );
+    }
+    if (
+      input.testMode &&
+      nextHasSecret &&
+      (input.platform === 'meta_capi' || input.platform === 'tiktok_events') &&
+      (!nextTestEventCode || nextTestEventCode.trim() === '')
+    ) {
+      throw new DomainError(
+        'TEST_EVENT_CODE_REQUIRED',
+        422,
+        'Cần nhập mã Test Event Code khi bật chế độ thử nghiệm có mã truy cập cho Meta/TikTok',
+      );
+    }
+
+    let destinationId: string;
+    try {
+      if (existing) {
+        destinationId = existing.id;
+        const nextMaskedSuffix = hasNewSecret
+          ? (input.maskedTokenSuffix ?? null)
+          : input.clearSecret
+            ? null
+            : existing.masked_token_suffix;
+
+        await ctx.trx
+          .updateTable('ludy_ads.conversion_destination')
+          .set({
+            ad_account_id: input.adAccountId === undefined ? existing.ad_account_id : input.adAccountId,
+            label,
+            pixel_or_dataset_id: input.pixelOrDatasetId,
+            conversion_action_id:
+              input.conversionActionId === undefined ? existing.conversion_action_id : input.conversionActionId,
+            test_mode: input.testMode,
+            test_event_code: nextTestEventCode,
+            enabled: input.enabled,
+            trigger_sales_order_paid: input.triggerSalesOrderPaid,
+            trigger_deal_won: input.triggerDealWon,
+            trigger_booking_scheduled: input.triggerBookingScheduled,
+            has_secret: nextHasSecret,
+            masked_token_suffix: nextMaskedSuffix,
+            updated_by: userId,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', destinationId)
+          .execute();
+      } else {
+        const countRow = await ctx.trx
+          .selectFrom('ludy_ads.conversion_destination')
+          .select((eb) => eb.fn.countAll<string>().as('n'))
+          .where('org_id', '=', ctx.orgId)
+          .executeTakeFirst();
+        if (Number(countRow?.n ?? 0) >= ADS_CONVERSION_DESTINATIONS_MAX) {
+          throw new DomainError(
+            'CONVERSION_DESTINATION_LIMIT',
+            422,
+            `Mỗi tổ chức chỉ tạo được tối đa ${ADS_CONVERSION_DESTINATIONS_MAX} đích Conversion API`,
+          );
+        }
+        destinationId = input.destinationId ?? randomUUID();
+        await ctx.trx
+          .insertInto('ludy_ads.conversion_destination')
+          .values({
+            org_id: ctx.orgId,
+            id: destinationId,
+            ad_account_id: input.adAccountId ?? null,
+            platform: input.platform,
+            label,
+            pixel_or_dataset_id: input.pixelOrDatasetId,
+            conversion_action_id: input.conversionActionId ?? null,
+            test_mode: input.testMode,
+            test_event_code: nextTestEventCode,
+            enabled: input.enabled,
+            trigger_sales_order_paid: input.triggerSalesOrderPaid,
+            trigger_deal_won: input.triggerDealWon,
+            trigger_booking_scheduled: input.triggerBookingScheduled,
+            has_secret: hasNewSecret,
+            masked_token_suffix: hasNewSecret ? (input.maskedTokenSuffix ?? null) : null,
+            consecutive_failures: 0,
+            created_by: userId,
+            updated_by: userId,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .execute();
+      }
+    } catch (error) {
+      if ((error as { code?: string })?.code === '23505') {
+        throw new DomainError(
+          'CONVERSION_DESTINATION_DUPLICATE',
+          409,
+          'Đích Conversion API cho nền tảng và Pixel/Dataset ID này đã tồn tại',
+        );
+      }
+      throw error;
     }
 
     if (hasNewSecret && input.secretKeyId && input.secretEnvelopeBase64) {
@@ -439,7 +497,7 @@ export const adsConversionConsentSet = defineCommand({
         })
         .where('org_id', '=', ctx.orgId)
         .where('party_id', '=', input.partyId)
-        .where('status', '=', 'queued')
+        .where('status', 'in', ['queued', 'failed'])
         .execute();
     }
 
@@ -539,7 +597,7 @@ export const adsConversionEnqueueFromEvent = defineCommand({
 
     let consentGranted = false;
     let emailSha256: string | null = null;
-    let phoneSha256: string | null = null;
+    let partyPhoneRaw: string | null = null;
 
     if (resolvedPartyId) {
       const [party, consent] = await Promise.all([
@@ -560,7 +618,7 @@ export const adsConversionEnqueueFromEvent = defineCommand({
       if (party && party.erased_at === null && consent?.consent_status === 'granted') {
         consentGranted = true;
         emailSha256 = hashEmailForCapi(party.email);
-        phoneSha256 = hashPhoneForCapi(party.phone);
+        partyPhoneRaw = party.phone;
       }
     }
 
@@ -574,12 +632,11 @@ export const adsConversionEnqueueFromEvent = defineCommand({
     let deduplicated = 0;
 
     for (const dest of destinations) {
+      const platform = dest.platform as AdsConversionPlatform;
+      const phoneSha256 = consentGranted ? hashPhoneForCapi(partyPhoneRaw, platform) : null;
       const eventId = computeConversionEventId(ctx.orgId, dest.id, input.sourceType, input.sourceId);
-      const transportMode: AdsConversionTransportMode = !dest.has_secret
-        ? 'stub'
-        : dest.test_mode
-          ? 'test_event'
-          : 'live';
+      const transportMode: AdsConversionTransportMode =
+        dest.test_mode && !dest.has_secret ? 'stub' : dest.test_mode ? 'test_event' : 'live';
       const status: AdsConversionEventStatus = consentGranted ? 'queued' : 'skipped_no_consent';
 
       const inserted = await ctx.trx
@@ -647,22 +704,37 @@ export const adsConversionSendTest = defineCommand({
     requireDirectHumanAdmin(ctx);
     const dest = await ctx.trx
       .selectFrom('ludy_ads.conversion_destination')
-      .select(['id', 'platform', 'test_mode', 'has_secret'])
+      .select(['id', 'platform', 'test_mode', 'test_event_code', 'has_secret'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.destinationId)
       .executeTakeFirst();
     if (!dest) {
       throw new DomainError('CONVERSION_DESTINATION_NOT_FOUND', 404, 'Không tìm thấy đích Conversion API này');
     }
+    if (!dest.test_mode) {
+      throw new DomainError(
+        'TEST_EVENT_REQUIRES_TEST_MODE',
+        409,
+        'Hãy bật chế độ thử nghiệm trên đích này trước khi gửi sự kiện kiểm thử để tránh làm nhiễu dữ liệu chạy thật',
+      );
+    }
+    if (
+      dest.has_secret &&
+      (dest.platform === 'meta_capi' || dest.platform === 'tiktok_events') &&
+      (!dest.test_event_code || dest.test_event_code.trim() === '')
+    ) {
+      throw new DomainError(
+        'TEST_EVENT_CODE_REQUIRED',
+        422,
+        'Cần nhập mã Test Event Code trước khi gửi sự kiện kiểm thử qua API thật',
+      );
+    }
 
     const sourceId = randomUUID();
     const eventId = computeConversionEventId(ctx.orgId, dest.id, 'test_event', sourceId);
-    const transportMode: AdsConversionTransportMode = !dest.has_secret
-      ? 'stub'
-      : dest.test_mode
-        ? 'test_event'
-        : 'live';
+    const transportMode: AdsConversionTransportMode = !dest.has_secret ? 'stub' : 'test_event';
     const safeAmount = new Decimal(input.valueAmount).toDecimalPlaces(4).toFixed(4);
+    const platform = dest.platform as AdsConversionPlatform;
 
     const inserted = await ctx.trx
       .insertInto('ludy_ads.conversion_event_log')
@@ -678,7 +750,7 @@ export const adsConversionSendTest = defineCommand({
         value_amount: safeAmount,
         currency: input.currency,
         email_sha256: sha256Hex('test-event@ludy.invalid'),
-        phone_sha256: sha256Hex('+84900000000'),
+        phone_sha256: hashPhoneForCapi('+84900000000', platform),
         click_id: null,
         click_id_kind: null,
         has_email_hash: true,
@@ -719,7 +791,7 @@ export const adsConversionRetry = defineCommand({
     requireDirectHumanAdmin(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_ads.conversion_event_log')
-      .select(['id', 'destination_id', 'status'])
+      .select(['id', 'destination_id', 'source_type', 'party_id', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.eventLogId)
       .forUpdate()
@@ -732,6 +804,32 @@ export const adsConversionRetry = defineCommand({
     }
     if (row.status === 'sent') {
       throw new DomainError('CONVERSION_ALREADY_SENT', 409, 'Sự kiện này đã được gửi thành công trước đó');
+    }
+    if (row.source_type !== 'test_event') {
+      if (!row.party_id) {
+        throw new DomainError('CONVERSION_NO_CONSENT', 409, 'Sự kiện thiếu liên hệ có đồng ý PDPL nên không thể gửi lại');
+      }
+      const [party, consent] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select(['erased_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', row.party_id)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_ads.party_conversion_consent')
+          .select(['consent_status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('party_id', '=', row.party_id)
+          .executeTakeFirst(),
+      ]);
+      if (!party || party.erased_at !== null || consent?.consent_status !== 'granted') {
+        throw new DomainError(
+          'CONVERSION_NO_CONSENT',
+          409,
+          'Liên hệ đã thu hồi đồng ý PDPL hoặc đã xóa dữ liệu nên không thể gửi lại sự kiện này',
+        );
+      }
     }
 
     await ctx.trx
@@ -778,10 +876,16 @@ export const adsConversionDeliveryRecord = defineCommand({
       return { recorded: false };
     }
 
-    const nextAttempts = row.attempt_count + 1;
+    const nextAttempts = input.outcome === 'skipped_no_consent' ? row.attempt_count : row.attempt_count + 1;
     const safeSummary = sanitizeVendorResponseSummary(input.responseSummary ?? null);
     const nextStatus: AdsConversionEventStatus =
-      input.outcome === 'sent' ? 'sent' : input.outcome === 'retry' ? 'queued' : 'failed';
+      input.outcome === 'sent'
+        ? 'sent'
+        : input.outcome === 'retry'
+          ? 'queued'
+          : input.outcome === 'skipped_no_consent'
+            ? 'skipped_no_consent'
+            : 'failed';
     const nextAttemptAt =
       input.outcome === 'retry' && input.nextAttemptAt ? new Date(input.nextAttemptAt) : null;
 
@@ -795,7 +899,23 @@ export const adsConversionDeliveryRecord = defineCommand({
         sent_at: input.outcome === 'sent' ? ctx.now : null,
         response_status: input.responseStatus ?? null,
         response_summary: safeSummary,
-        last_error_code: input.outcome === 'sent' ? null : (input.errorCode ?? 'DELIVERY_FAILED'),
+        last_error_code:
+          input.outcome === 'sent'
+            ? null
+            : input.outcome === 'skipped_no_consent'
+              ? (input.errorCode ?? 'CONSENT_REVOKED')
+              : (input.errorCode ?? 'DELIVERY_FAILED'),
+        ...(input.outcome === 'skipped_no_consent'
+          ? {
+              email_sha256: null,
+              phone_sha256: null,
+              click_id: null,
+              click_id_kind: null,
+              has_email_hash: false,
+              has_phone_hash: false,
+              has_click_id: false,
+            }
+          : {}),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -814,7 +934,7 @@ export const adsConversionDeliveryRecord = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', row.destination_id)
         .execute();
-    } else {
+    } else if (input.outcome !== 'skipped_no_consent') {
       await ctx.trx
         .updateTable('ludy_ads.conversion_destination')
         .set({
@@ -1092,6 +1212,7 @@ export const adsConversionHealth = defineQuery({
 export interface AdsConversionHealthAdvisorSource {
   health: AdsConversionHealthSummary;
   aiPaused: boolean;
+  canInvokeAi: boolean;
 }
 
 export const adsConversionHealthAdvisorSource = defineQuery({
@@ -1116,6 +1237,7 @@ export const adsConversionHealthAdvisorSource = defineQuery({
     return {
       health,
       aiPaused: gate.rows[0]?.blocked === true,
+      canInvokeAi: ctx.role !== 'viewer',
     };
   },
 });
@@ -1172,6 +1294,9 @@ export interface ConversionDeliveryLoadOutput {
   phoneSha256: string | null;
   clickId: string | null;
   clickIdKind: AdsConversionClickIdKind | null;
+  clickTouchedAtIso: string | null;
+  consentActive: boolean;
+  partyErased: boolean;
   status: AdsConversionEventStatus;
   attemptCount: number;
 }
@@ -1190,6 +1315,7 @@ export const adsConversionDeliveryLoad = defineQuery({
       .select([
         'e.id',
         'e.destination_id',
+        'e.party_id',
         'd.platform',
         'd.pixel_or_dataset_id',
         'd.conversion_action_id',
@@ -1215,6 +1341,41 @@ export const adsConversionDeliveryLoad = defineQuery({
       .executeTakeFirst();
 
     if (!row) return null;
+
+    let consentActive = row.source_type === 'test_event';
+    let partyErased = false;
+    let clickTouchedAtIso: string | null = null;
+    if (row.source_type !== 'test_event' && row.party_id) {
+      const [party, consent, touch] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select(['erased_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', row.party_id)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_ads.party_conversion_consent')
+          .select(['consent_status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('party_id', '=', row.party_id)
+          .executeTakeFirst(),
+        row.click_id
+          ? ctx.trx
+              .selectFrom('ludy_crm.attribution_touch')
+              .select(['touched_at'])
+              .where('org_id', '=', ctx.orgId)
+              .where('party_id', '=', row.party_id)
+              .where('click_id', '=', row.click_id)
+              .orderBy('touched_at', 'desc')
+              .limit(1)
+              .executeTakeFirst()
+          : Promise.resolve(undefined),
+      ]);
+      partyErased = !party || party.erased_at !== null;
+      consentActive = !partyErased && consent?.consent_status === 'granted';
+      clickTouchedAtIso = iso(touch?.touched_at ?? null);
+    }
+
     return {
       eventLogId: row.id,
       destinationId: row.destination_id,
@@ -1235,6 +1396,9 @@ export const adsConversionDeliveryLoad = defineQuery({
       phoneSha256: row.phone_sha256,
       clickId: row.click_id,
       clickIdKind: row.click_id_kind as AdsConversionClickIdKind | null,
+      clickTouchedAtIso,
+      consentActive,
+      partyErased,
       status: row.status as AdsConversionEventStatus,
       attemptCount: row.attempt_count,
     };

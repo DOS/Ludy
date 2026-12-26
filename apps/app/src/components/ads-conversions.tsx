@@ -258,6 +258,7 @@ export function AdsConversionsPanel({
                 type="button"
                 variant={days === d ? 'secondary' : 'ghost'}
                 size="sm"
+                aria-pressed={days === d}
                 className={TOUCH_BUTTON}
                 onClick={() => setDays(d)}
               >
@@ -404,7 +405,7 @@ export function AdsConversionsPanel({
                     {...control}
                     className="w-full"
                     value={form.platform}
-                    disabled={saveMutation.isPending}
+                    disabled={saveMutation.isPending || form.destinationId !== null}
                     onChange={(e) =>
                       setForm({ ...form, platform: e.target.value as AdsConversionPlatform })
                     }
@@ -652,6 +653,8 @@ export function AdsConversionsPanel({
                       variant="outline"
                       size="sm"
                       className={TOUCH_BUTTON}
+                      disabled={!dest.testMode}
+                      aria-label={!dest.testMode ? t('actions.sendTestRequiresTestMode') : undefined}
                       loading={sendTestMutation.isPending}
                       onClick={() =>
                         sendTestMutation.mutate({
@@ -835,5 +838,99 @@ export function AdsConversionsPanel({
         )}
       </div>
     </section>
+  );
+}
+
+// Contact-level VN PDPL ad conversion consent control (#13108):
+// lets owners, admins, and CRM editors record explicit grant or immediate revocation for a person.
+export function PartyConversionConsentCard({
+  partyId,
+  canEdit,
+}: {
+  partyId: string;
+  canEdit: boolean;
+}) {
+  const t = useTranslations('ads.conversions.consent');
+  const fmt = useFormat();
+
+  const consentQuery = useQuery({
+    ...orpc.ads.conversionsPartyConsentGet.queryOptions({ input: { partyId } }),
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const setConsentMutation = useMutation({
+    mutationFn: (consentStatus: 'granted' | 'revoked') =>
+      client.ads.conversionsPartyConsentSet({
+        partyId,
+        consentStatus,
+        consentSource: 'crm_manual',
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({
+        queryKey: orpc.ads.conversionsPartyConsentGet.queryOptions({ input: { partyId } }).queryKey,
+      });
+      void queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsHealth.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.ads.conversionsEvents.key() });
+      toast(
+        updated.consentStatus === 'granted' ? t('grantedToast') : t('revokedToast'),
+        'success',
+      );
+    },
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+
+  if (consentQuery.isPending || consentQuery.error || !consentQuery.data) {
+    return null;
+  }
+
+  const consent = consentQuery.data;
+  const isGranted = consent.consentStatus === 'granted';
+  const isRevoked = consent.consentStatus === 'revoked';
+
+  return (
+    <Card className="p-4 space-y-3" data-testid="party-conversion-consent-card">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-foreground">{t('title')}</h3>
+        <Badge variant={isGranted ? 'success' : isRevoked ? 'warning' : 'secondary'}>
+          {isGranted ? t('status.granted') : isRevoked ? t('status.revoked') : t('status.unset')}
+        </Badge>
+      </div>
+      <p className="text-xs text-muted-foreground">{t('description')}</p>
+      {consent.updatedAt && (
+        <p className="text-xs text-muted-foreground">
+          {t('updatedAt', { when: fmt.dateTime(consent.updatedAt) })}
+        </p>
+      )}
+      {canEdit && (
+        <div className="flex flex-wrap gap-2">
+          {!isGranted && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={TOUCH_BUTTON}
+              loading={setConsentMutation.isPending}
+              onClick={() => setConsentMutation.mutate('granted')}
+            >
+              {t('grantAction')}
+            </Button>
+          )}
+          {isGranted && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={TOUCH_BUTTON}
+              loading={setConsentMutation.isPending}
+              onClick={() => setConsentMutation.mutate('revoked')}
+            >
+              {t('revokeAction')}
+            </Button>
+          )}
+        </div>
+      )}
+    </Card>
   );
 }

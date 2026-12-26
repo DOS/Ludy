@@ -5,6 +5,7 @@
 // whenever AI is off, paused, over budget, busy, or produces unsafe/ungrounded output.
 import {
   AiBudgetExhaustedError,
+  AiMeterMissingError,
   buildDeterministicConversionHealthAdvice,
   type AdsConversionHealthAdvisorInput,
   type AdsConversionHealthCheckResult,
@@ -20,6 +21,7 @@ import type { AdsConversionHealthAdvisorSource } from '@ludy/mod-ads';
 export interface AdsConversionAdvisorDeps {
   runtime: Runtime;
   analyze?: ((input: AdsConversionHealthAdvisorInput) => Promise<AdsConversionHealthCheckResult>) | undefined;
+  takeDraft?: (() => { allowed: boolean; release: () => void }) | undefined;
 }
 
 export async function runAdsConversionHealthAdvisor(
@@ -33,7 +35,7 @@ export async function runAdsConversionHealthAdvisor(
     { days: input.days },
     scope,
   );
-  const { health, aiPaused } = source;
+  const { health, aiPaused, canInvokeAi } = source;
 
   const advisorInput: AdsConversionHealthAdvisorInput = {
     days: health.days,
@@ -67,7 +69,7 @@ export async function runAdsConversionHealthAdvisor(
     };
   }
 
-  if (!deps.analyze) {
+  if (!deps.analyze || !canInvokeAi) {
     return {
       days: health.days,
       aiState: 'ai_off',
@@ -82,6 +84,18 @@ export async function runAdsConversionHealthAdvisor(
     return {
       days: health.days,
       aiState: 'paused',
+      summary: deterministic.summary,
+      recommendations: deterministic.recommendations,
+      deterministicFallback: true,
+      generatedAt: nowIso,
+    };
+  }
+
+  const ticket = deps.takeDraft ? deps.takeDraft() : null;
+  if (ticket && !ticket.allowed) {
+    return {
+      days: health.days,
+      aiState: 'busy',
       summary: deterministic.summary,
       recommendations: deterministic.recommendations,
       deterministicFallback: true,
@@ -104,11 +118,16 @@ export async function runAdsConversionHealthAdvisor(
     }
     aiState = 'refused';
   } catch (error) {
+    if (error instanceof AiMeterMissingError) {
+      throw error;
+    }
     if (error instanceof AiBudgetExhaustedError) {
       aiState = 'budget';
     } else {
       aiState = 'busy';
     }
+  } finally {
+    ticket?.release();
   }
 
   return {

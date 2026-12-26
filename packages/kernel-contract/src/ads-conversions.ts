@@ -58,7 +58,7 @@ export const ADS_CONVERSION_DESTINATIONS_MAX = 50;
 const zPixelOrDatasetId = z
   .string()
   .trim()
-  .regex(/^[A-Za-z0-9_.:/-]{1,128}$/, 'must be 1..128 safe identifier characters');
+  .regex(/^[A-Za-z0-9_.-]{1,128}$/, 'must be 1..128 alphanumeric/._- characters');
 const zConversionActionId = z
   .string()
   .trim()
@@ -294,7 +294,7 @@ export type McpAdsConversionsHealthInput = z.infer<typeof zMcpAdsConversionsHeal
 export const zAdsConversionDeliveryRecordInput = z.strictObject({
   eventLogId: zId,
   destinationId: zId,
-  outcome: z.enum(['sent', 'retry', 'failed']),
+  outcome: z.enum(['sent', 'retry', 'failed', 'skipped_no_consent']),
   transportMode: z.enum(ADS_CONVERSION_TRANSPORT_MODES),
   responseStatus: z.number().int().min(100).max(599).nullable().optional(),
   responseSummary: z.string().max(240).nullable().optional(),
