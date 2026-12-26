@@ -100,6 +100,7 @@ export interface RecurringScheduleFormState {
   buyerEmail: string;
   lines: RecurringScheduleLineForm[];
   note: string;
+  attachPaymentLink: boolean;
 }
 
 export interface RecurringScheduleFormErrors {
@@ -184,6 +185,7 @@ export function blankRecurringForm(
     buyerEmail: '',
     lines: [blankRecurringLine(isInternational)],
     note: '',
+    attachPaymentLink: false,
   };
 }
 
@@ -218,6 +220,7 @@ export function recurringFormFromSchedule(
           }))
         : [blankRecurringLine()],
     note: schedule.note ?? '',
+    attachPaymentLink: Boolean(schedule.attachPaymentLink),
   };
 }
 
@@ -548,6 +551,7 @@ export function buildCreateSchedulePayload(
       vatRate: isInternational ? (normalizeIntlTaxRate(line.vatRate) ?? line.vatRate) : line.vatRate,
     })),
     note: orNull(form.note),
+    attachPaymentLink: isInternational ? false : form.attachPaymentLink,
   };
 }
 

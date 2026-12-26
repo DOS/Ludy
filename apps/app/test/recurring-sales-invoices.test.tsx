@@ -115,6 +115,7 @@ function makeSchedule(overrides: Partial<RecurringSalesInvoice> = {}): Recurring
     vatAmount: '500000',
     total: '5500000',
     note: 'HĐ-2026-01',
+    attachPaymentLink: false,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-11-05T00:00:00.000Z',
     ...overrides,
@@ -449,5 +450,41 @@ describe('RecurringSalesInvoicesPage SSR rendering', () => {
     expect(memberHtml).toContain(`data-testid="recurring-sales-edit-${schedule.id}"`);
     expect(memberHtml).toContain(`data-testid="recurring-sales-run-${schedule.id}"`);
     expect(memberHtml).not.toContain(`data-testid="recurring-sales-delete-${schedule.id}"`);
+    // Unified chosen-month generation toolbar is rendered for editors
+    expect(memberHtml).toContain('data-testid="recurring-sales-generate-month"');
+    expect(memberHtml).toContain('data-testid="recurring-sales-generate-for-month"');
+  });
+
+  it('renders payment-link badge on schedules with attachPaymentLink and removes duplicate panel from sales-invoices (#13038)', () => {
+    const schedule = makeSchedule({ attachPaymentLink: true });
+    qcHolder.current.setQueryData(['org', 'get'], { slug: 'acme', role: 'owner', localizationPack: 'vn' });
+    qcHolder.current.setQueryData(['einvoice', 'recurringSales', 'list'], {
+      legalEntityId: ENTITY_ID,
+      limit: 200,
+      items: [schedule],
+    } satisfies RecurringSalesInvoiceList);
+    qcHolder.current.setQueryData(['einvoice', 'recurringSales', 'summary'], {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2026-12-01',
+      horizonDays: 7,
+      activeScheduleCount: 1,
+      pausedScheduleCount: 0,
+      endedScheduleCount: 0,
+      dueTodayCount: 0,
+      dueWithinHorizonCount: 1,
+      dueWithinHorizonTotal: '5500000',
+      unissuedDraftCount: 0,
+      unissuedDraftTotal: '0',
+      overdueUnissuedDraftCount: 0,
+      failedRunCount: 0,
+    } satisfies RecurringSalesInvoiceSummary);
+
+    const html = renderPage('vi');
+    expect(html).toContain('data-testid="recurring-sales-payment-link-badge"');
+
+    const here = dirname(fileURLToPath(import.meta.url));
+    const salesInvoicesSource = readFileSync(resolve(here, '../src/routes/sales-invoices.tsx'), 'utf8');
+    expect(salesInvoicesSource).not.toContain('RecurringInvoicesPanel');
+    expect(salesInvoicesSource).toContain('/$slug/sales-invoices/recurring');
   });
 });

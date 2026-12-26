@@ -32,6 +32,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { PortalBrandHeader } from '../components/projects/portal-brand-header.tsx';
 import { PortalChangeOrdersCard } from '../components/projects/portal-change-orders-card.tsx';
 import { PortalDeliverableCard } from '../components/projects/portal-deliverable-card.tsx';
+import { PortalDrawingsSection } from '../components/projects/portal-drawings-section.tsx';
 import { PortalDocumentRequestsChecklist } from '../components/projects/portal-document-requests-checklist.tsx';
 import { PortalHandoverCsatCard } from '../components/projects/portal-handover-csat-card.tsx';
 import { PortalMilestoneProgressStrip } from '../components/projects/portal-milestone-progress-strip.tsx';
@@ -890,6 +891,15 @@ export function PublicPortalView({
                 </div>
               ))}
             </section>
+          )}
+
+          {(openView.drawings?.length ?? 0) > 0 && (
+            <PortalDrawingsSection
+              drawings={openView.drawings ?? []}
+              token={token}
+              onOtpRequired={onRetry}
+              onInvalidLink={onRetry}
+            />
           )}
 
           {(openView.proofs?.length ?? 0) > 0 && (

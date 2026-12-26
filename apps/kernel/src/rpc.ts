@@ -131,7 +131,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceRecurringInvoiceTemplatesList, FinanceRecurringInvoiceTemplateSaved, FinanceRecurringInvoiceTemplateRemoved, FinanceRecurringInvoiceGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
@@ -152,6 +152,8 @@ import {
   type MarketingCampaignRoiBriefInput,
   type LandingCatalogCopyAiDraftCheckResult,
   type LandingCatalogCopyAiDraftInput,
+  type LandingFlashCopyAiDraftCheckResult,
+  type LandingFlashCopyAiDraftInput,
   type LandingPageAiDraftCheckResult,
   type LandingPageAiDraftInput,
   type LandingTestimonialsCheckResult,
@@ -720,6 +722,7 @@ import { draftServicePackRenewalForPack, servicePackAi } from './service-pack-ai
 import { draftGroupSessionPromo, draftGroupSessionWaitlistOffer, groupSessionAi } from './group-session-ai.ts';
 import { draftGiftCardExpiryReminder, draftGiftCardPromoCopy, giftCardAi } from './gift-card-ai.ts';
 import { affiliateAi, draftAffiliatePromoKit, draftAffiliateSettlementNotice } from './affiliate-ai.ts';
+import { draftRestockWaitlistNotice, restockWaitlistAi } from './restock-waitlist-ai.ts';
 import { customerPortalAi, suggestCustomerPortalForConversation } from './customer-portal-ai.ts';
 import {
   crmFeedbackAi,
@@ -1061,6 +1064,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     draftLandingPage?: (input: LandingPageAiDraftInput) => Promise<LandingPageAiDraftCheckResult>;
     // Uy's grounded offer & FAQ copy draft for landing page mini-catalog (#12504, Wave G1).
     draftLandingCatalogCopy?: (input: LandingCatalogCopyAiDraftInput) => Promise<LandingCatalogCopyAiDraftCheckResult>;
+    // Uy's grounded pre-drop teaser & last-call copy draft for flash sales and limited drops (#12849, Wave I5).
+    draftLandingFlashCopy?: (input: LandingFlashCopyAiDraftInput) => Promise<LandingFlashCopyAiDraftCheckResult>;
     // Uy's placement-matched print-card headline & CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4).
     draftCampaignQrCopy?: (input: CampaignQrCopyAiDraftInput) => Promise<CampaignQrCopyAiDraftCheckResult>;
     // Uy's multi-channel starter campaign kit draft (#12848, Wave I4), strictly draft-only.
@@ -2466,6 +2471,12 @@ export function createRpcHandler(
               }
             : {}),
         }
+      : null,
+    suggestionBudget(),
+  );
+  const restockWaitlistCoworker = restockWaitlistAi(
+    conversationReader?.draftRestockWaitlistNotice
+      ? { draftRestockWaitlistNotice: conversationReader.draftRestockWaitlistNotice.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -7117,6 +7128,18 @@ export function createRpcHandler(
           ),
         ),
       },
+      restockWaitlist: {
+        list: os.crm.restockWaitlist.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.restock_waitlist.list', input, { actor, orgId })),
+        ),
+        sendNotice: os.crm.restockWaitlist.sendNotice.handler(crmCommand('crm.restock_waitlist.send_notice')),
+        cancel: os.crm.restockWaitlist.cancel.handler(crmCommand('crm.restock_waitlist.cancel')),
+        draftNotice: os.crm.restockWaitlist.draftNotice.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            draftRestockWaitlistNotice(runtime, restockWaitlistCoworker, orgId, actor, input),
+          ),
+        ),
+      },
       customerPortal: {
         listLinks: os.crm.customerPortal.listLinks.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.customer_portal.links_list', input, { actor, orgId })),
@@ -8750,6 +8773,74 @@ export function createRpcHandler(
           }),
         ),
         catalogSources: os.social.landingPages.catalogSources.handler(socialQuery('social.landing_page.catalog_sources')),
+        catalogRestock: os.social.landingPages.catalogRestock.handler(socialCommand('social.catalog_item.restock')),
+        flashCopyDraft: os.social.landingPages.flashCopyDraft.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới dùng được tính năng soạn nội dung Flash Sale bằng AI');
+            }
+            if (!socialWriter?.draftLandingFlashCopy) {
+              return { state: 'off' as const, draft: null };
+            }
+            const status = await runtime.query<{
+              aiStopped: boolean;
+              aiBudgetSpent: boolean;
+              brandVoice: { description: string; useWords: string[]; avoidWords: string[] } | null;
+            }>('social.landing_page.ai_status', {}, { actor, orgId });
+            if (status.aiStopped) return { state: 'paused' as const, draft: null };
+            if (status.aiBudgetSpent) return { state: 'budget' as const, draft: null };
+            const loaded = await runtime.query<{ page: LandingPageDetail }>(
+              'social.landing_page.get',
+              { id: input.pageId },
+              { actor, orgId },
+            );
+            const selectedItems = input.catalogItemId
+              ? loaded.page.catalogItems.filter((item) => item.id === input.catalogItemId)
+              : loaded.page.catalogItems.filter((item) => item.active);
+            if (selectedItems.length === 0) {
+              throw new DomainError('VALIDATION', 422, 'Vui lòng gắn ít nhất 1 sản phẩm vào danh mục trước khi soạn nội dung Flash Sale');
+            }
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              return { state: 'busy' as const, draft: null };
+            }
+            try {
+              const res = await socialWriter.draftLandingFlashCopy({
+                language: input.language,
+                angle: input.angle,
+                pageTitle: loaded.page.title,
+                headline: loaded.page.headline,
+                items: selectedItems.map((item) => ({
+                  displayTitle: item.displayTitle,
+                  unitPrice: item.unitPrice,
+                  flashPriceAmount: item.flashPriceAmount,
+                  flashStartsAt: item.flashStartsAt,
+                  flashEndsAt: item.flashEndsAt,
+                  quantityCap: item.quantityCap,
+                  remainingQuantity: item.remainingQuantity,
+                  currency: item.currency,
+                })),
+                brandVoice: status.brandVoice,
+              });
+              if (res.kind !== 'ok') {
+                return { state: 'refused' as const, draft: null };
+              }
+              return { state: 'ok' as const, draft: res.draft };
+            } catch (error: unknown) {
+              if (error instanceof AiBudgetExhaustedError) {
+                return { state: 'budget' as const, draft: null };
+              }
+              if (error instanceof Error && error.name === 'AiMeterMissingError') {
+                throw error;
+              }
+              console.error('[social-ai] landing page flash copy draft failed', error instanceof Error ? error.name : typeof error);
+              return { state: 'failed' as const, draft: null };
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
         catalogCopyDraft: os.social.landingPages.catalogCopyDraft.handler(({ context, input }) =>
           inSocial(context, async (orgId, actor) => {
             const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
@@ -12115,20 +12206,6 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringExpenseGenerateDraftsResult>('finance.recurring_expense.generate_drafts', input, { actor, orgId })),
       ),
     },
-    financeRecurringInvoices: {
-      templatesList: os.financeRecurringInvoices.templatesList.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.query<FinanceRecurringInvoiceTemplatesList>('finance.recurring_invoice_templates.list', input, { actor, orgId })),
-      ),
-      templateSet: os.financeRecurringInvoices.templateSet.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringInvoiceTemplateSaved>('finance.recurring_invoice_template.set', input, { actor, orgId })),
-      ),
-      templateRemove: os.financeRecurringInvoices.templateRemove.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringInvoiceTemplateRemoved>('finance.recurring_invoice_template.remove', input, { actor, orgId })),
-      ),
-      generateDrafts: os.financeRecurringInvoices.generateDrafts.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringInvoiceGenerateDraftsResult>('finance.recurring_invoice.generate_drafts', input, { actor, orgId })),
-      ),
-    },
     financeUnusualEntries: {
       get: os.financeUnusualEntries.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceUnusualEntries>('finance.unusual_entries.list', input, { actor, orgId }))),
       // The notes are asked of the model outside any transaction, from the hits the review read in the member's own one (their legal entities only).
@@ -12919,6 +12996,9 @@ export function createRpcHandler(
         ),
         runPeriod: os.einvoice.recurringSales.runPeriod.handler(({ context, input }) =>
           inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.run_period', input, { actor, orgId })),
+        ),
+        generateForMonth: os.einvoice.recurringSales.generateForMonth.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.generate_for_month', input, { actor, orgId })),
         ),
       },
     },

@@ -63,10 +63,12 @@ import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { isDraftSignEnvelopeStale } from '../quote-sign-handoff.tsx';
 import { ErrorText } from '../ui.tsx';
 import { AcceptanceLiquidationDialog } from './acceptance-liquidation-dialog.tsx';
+import { isPostSealExpenseEligible } from '../../features/sign/post-seal-expense.ts';
 import {
   PostSealProjectKickoffDialog,
   type PostSealProjectKickoffCreated,
 } from './post-seal-project-kickoff-dialog.tsx';
+import { PostSealExpenseCard } from './post-seal-expense-card.tsx';
 
 export interface PostSealBridgeCardProps {
   slug: string;
@@ -765,7 +767,9 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
 
   const postSealState = postSealStateQuery.data?.state ?? null;
   const contractDirection = postSealState?.contractDirection ?? 'revenue';
+  const vyDraftEpochRef = useRef(0);
   const persistedInvoiceDraftId = postSealState?.salesInvoiceDraftId ?? null;
+  const persistedExpenseBillRefId = postSealState?.expenseBillRefId ?? null;
   const persistedProjectId = postSealState?.projectId ?? null;
   const opsStatus = postSealState?.opsStatus ?? 'pending';
   const isStandalone = envelope.sourceKind === 'standalone';
@@ -851,8 +855,12 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const prefillPricing = resolveSalesInvoicePrefillPricing({ quote });
 
   const vyDraftMutation = useMutation({
-    mutationFn: () => signApi.draftPostSealSummary(envelope.id, locale),
-    onSuccess: (res) => {
+    mutationFn: (epoch: number) =>
+      signApi.draftPostSealSummary(envelope.id, locale).then((res) => ({ res, epoch })),
+    onSuccess: ({ res, epoch }) => {
+      if (vyDraftEpochRef.current !== epoch) {
+        return;
+      }
       setAiDraft(res);
       if (res.proposedByAi) {
         toast(t('vyDraftReadyToast'));
@@ -863,6 +871,11 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', envelope.id] });
     },
   });
+
+  const invalidateVyDraft = () => {
+    vyDraftEpochRef.current += 1;
+    setAiDraft(null);
+  };
 
   const orderInvoiceMutation = useMutation({
     mutationFn: async (orderId: string) => {
@@ -1126,7 +1139,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const protocolCurrencyUnsupported = contractCurrency !== 'VND';
   const protocolCurrencyNoteId = `${idPrefix}-protocol-currency-unsupported-note`;
   const postSealStateUnavailable = postSealStateQuery.isPending || postSealStateQuery.isError;
-  const isExpenseContract = isStandalone && contractDirection === 'expense';
+  const isExpenseContract = isPostSealExpenseEligible(envelope, contractDirection);
   const isInternalContract = isStandalone && contractDirection === 'internal';
   const isNonRevenueContract = isExpenseContract || isInternalContract;
   const invoiceAlreadyCreated = Boolean(persistedInvoiceDraftId);
@@ -1211,6 +1224,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 aria-pressed={!postSealStateUnavailable && contractDirection === 'revenue'}
                 onClick={() => {
                   if (contractDirection !== 'revenue') {
+                    invalidateVyDraft();
                     recordPostSealMutation.mutate(
                       { contractDirection: 'revenue' },
                       { onSuccess: () => toast(t('directionUpdatedToast')) },
@@ -1230,6 +1244,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 aria-pressed={!postSealStateUnavailable && contractDirection === 'expense'}
                 onClick={() => {
                   if (contractDirection !== 'expense') {
+                    invalidateVyDraft();
                     recordPostSealMutation.mutate(
                       { contractDirection: 'expense' },
                       { onSuccess: () => toast(t('directionUpdatedToast')) },
@@ -1249,6 +1264,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 aria-pressed={!postSealStateUnavailable && contractDirection === 'internal'}
                 onClick={() => {
                   if (contractDirection !== 'internal') {
+                    invalidateVyDraft();
                     recordPostSealMutation.mutate(
                       { contractDirection: 'internal' },
                       { onSuccess: () => toast(t('directionUpdatedToast')) },
@@ -1290,209 +1306,331 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
         </dl>
 
         {hasFinance ? (
-          <div className="space-y-2">
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                className="min-h-11"
-                disabled={invoiceButtonDisabled}
-                aria-describedby={invoiceDescribedBy}
-                loading={orderInvoiceMutation.isPending}
-                onClick={handleOpenInvoicePrefill}
-                data-testid="post-seal-create-invoice-btn"
-              >
-                {hasPricingTableDirectDraft ? t('pricingOpenDialogButton') : t('createInvoiceDraft')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="min-h-11"
-                loading={vyDraftMutation.isPending}
-                onClick={() => vyDraftMutation.mutate()}
-                data-testid="post-seal-vy-draft-btn"
-              >
-                {t('vySuggestButton')}
-              </Button>
-            </div>
-
-            {showCrmDisabledNote ? (
-              <p id={crmDisabledNoteId} className="text-warning" data-testid="post-seal-crm-disabled-note">
-                {t('crmDisabledInvoiceUnavailable')}
-              </p>
-            ) : null}
-
-            {showOrderCancelledNote ? (
-              <p id={orderCancelledNoteId} className="text-muted-foreground" data-testid="post-seal-order-cancelled-note">
-                {t('orderInvoiceUnavailable')}
-              </p>
-            ) : null}
-
-            {showCurrencyUnsupportedNote && invoiceCurrency ? (
-              <p id={currencyUnsupportedNoteId} className="text-warning" data-testid="post-seal-currency-unsupported-note">
-                {t('currencyInvoiceUnavailable', { currency: invoiceCurrency })}
-              </p>
-            ) : null}
-
-            {orderInvoiceMutation.error && !isOrderAlreadyInvoicedError(orderInvoiceMutation.error) ? (
-              <ErrorText>{errorMessage(orderInvoiceMutation.error)}</ErrorText>
-            ) : null}
-
-            {isNonRevenueContract ? (
-              <p id={expenseHintNoteId} className="text-muted-foreground" data-testid="post-seal-expense-finance-hint">
-                {isInternalContract ? t('directionInternalFinanceHint') : t('directionExpenseFinanceHint')}
-              </p>
-            ) : null}
-
-            {invoiceNotice || persistedInvoiceDraftId ? (
-              <div className="rounded-md border border-border bg-muted/20 p-2.5" data-testid="post-seal-invoice-link-box">
-                <p className="text-foreground">
-                  {invoiceNotice
-                    ? invoiceNotice.kind === 'already_invoiced'
-                      ? t('orderAlreadyInvoicedToast')
-                      : invoiceNotice.kind === 'nothing_to_invoice'
-                        ? t('orderNothingToInvoiceToast')
-                        : invoiceNotice.kind === 'pricing_created'
-                          ? t('pricingDraftCreatedToast')
-                          : t('invoiceFromOrderToast')
-                    : t('persistedInvoiceCreatedNote')}
-                </p>
-                {invoiceNotice && invoiceNotice.skippedLines.length > 0 ? (
-                  <p className="mt-1 text-muted-foreground" data-testid="post-seal-skipped-lines">
-                    {t('skippedLinesNote', { lines: invoiceNotice.skippedLines.join(', ') })}
-                  </p>
-                ) : null}
-                <div className="mt-1 flex flex-wrap items-center gap-3">
-                  <Link
-                    to="/$slug/sales-invoices"
-                    params={{ slug }}
-                    className="inline-flex min-h-11 items-center font-medium text-link underline"
-                    data-testid="post-seal-open-invoices-link"
-                  >
-                    {t('openSalesInvoicesLink')}
-                  </Link>
-                  {persistedInvoiceDraftId && canEdit ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="min-h-11 text-xs text-muted-foreground"
-                      disabled={recordPostSealMutation.isPending}
-                      onClick={() => {
-                        setInvoiceNotice(null);
-                        setPricingDialogResetKey((k) => k + 1);
-                        recordPostSealMutation.mutate({ salesInvoiceDraftId: null });
-                      }}
-                      data-testid="post-seal-reset-invoice-btn"
+          isExpenseContract ? (
+            <div className="space-y-2">
+              <PostSealExpenseCard
+                slug={slug}
+                envelope={envelope}
+                obligation={obligation}
+                kycItems={kycItems}
+                vendorName={buyerName}
+                vendorTaxCode={buyerTaxCode}
+                contractAmount={contractAmount}
+                contractCurrency={contractCurrency}
+                depositDueDays={deposit?.dueDays ?? null}
+                persistedExpenseBillRefId={persistedExpenseBillRefId}
+                canEdit={canEdit}
+                disabled={
+                  postSealStateUnavailable ||
+                  obligationQuery.isPending ||
+                  obligationQuery.isError ||
+                  kycQuery.isPending ||
+                  kycQuery.isError ||
+                  recordPostSealMutation.isPending
+                }
+                aiDraft={aiDraft}
+                vyPending={vyDraftMutation.isPending}
+                onRequestVyDraft={() => vyDraftMutation.mutate(vyDraftEpochRef.current)}
+                onResetExpenseBillRef={
+                  persistedExpenseBillRefId && canEdit
+                    ? () => recordPostSealMutation.mutate({ expenseBillRefId: null })
+                    : undefined
+                }
+              />
+              {persistedInvoiceDraftId ? (
+                <div className="rounded-md border border-border bg-muted/20 p-2.5" data-testid="post-seal-invoice-link-box">
+                  <p className="text-foreground">{t('persistedInvoiceCreatedNote')}</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-3">
+                    <Link
+                      to="/$slug/sales-invoices"
+                      params={{ slug }}
+                      className="inline-flex min-h-11 items-center font-medium text-link underline"
+                      data-testid="post-seal-open-invoices-link"
                     >
-                      {t('resetHandoffLinkButton')}
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
-
-            {aiDraft ? (
-              <ProposalSurface
-                proposed={aiDraft.proposedByAi}
-                className="space-y-1.5 p-3"
-                data-testid="post-seal-vy-draft-surface"
-              >
-                <CoworkerAttribution
-                  coworker="gm"
-                  badgeLabel={aiDraft.proposedByAi ? t('proposedBadge') : t('deterministicBadge')}
-                  badgeVariant={aiDraft.proposedByAi ? 'proposal' : 'secondary'}
-                  badgeTestId="post-seal-vy-badge"
-                  tag={aiDraft.proposedByAi ? 'ai' : null}
-                />
-                <p className="font-medium text-foreground">{aiDraft.invoiceDescription}</p>
-                {aiDraft.summaryNote ? <p className="text-muted-foreground">{aiDraft.summaryNote}</p> : null}
-                {aiDraft.paymentMemo ? <p className="text-muted-foreground">{aiDraft.paymentMemo}</p> : null}
-                {aiDraft.suggestedDueDate ? (
-                  <p className="text-muted-foreground">
-                    {t('pricingSuggestedDueDate', { date: aiDraft.suggestedDueDate })}
-                  </p>
-                ) : null}
-                {isStandalone && aiDraft.contractDirection ? (
-                  <div className="space-y-1 border-t border-border/60 pt-1.5" data-testid="post-seal-vy-direction-box">
-                    <p className="font-medium text-foreground">
-                      {t('vyDirectionLabel', {
-                        direction:
-                          aiDraft.contractDirection === 'expense'
-                            ? t('directionExpenseOption')
-                            : aiDraft.contractDirection === 'internal'
-                              ? t('directionInternalOption')
-                              : t('directionRevenueOption'),
-                      })}
-                    </p>
-                    {aiDraft.directionRationale ? (
-                      <p className="text-muted-foreground">{aiDraft.directionRationale}</p>
-                    ) : null}
-                    {aiDraft.directionQuoteExcerpt && aiDraft.directionPageNumber ? (
-                      <p className="italic text-muted-foreground" data-testid="post-seal-vy-direction-quote">
-                        {t('vyDirectionQuote', {
-                          page: String(aiDraft.directionPageNumber),
-                          quote: aiDraft.directionQuoteExcerpt,
-                        })}
-                      </p>
-                    ) : null}
-                    {canEdit && aiDraft.contractDirection !== contractDirection ? (
+                      {t('openSalesInvoicesLink')}
+                    </Link>
+                    {canEdit ? (
                       <Button
                         type="button"
                         size="sm"
-                        variant="outline"
-                        className="min-h-11"
+                        variant="ghost"
+                        className="min-h-11 text-xs text-muted-foreground"
                         disabled={recordPostSealMutation.isPending}
                         onClick={() => {
-                          if (aiDraft.contractDirection) {
-                            recordPostSealMutation.mutate(
-                              { contractDirection: aiDraft.contractDirection },
-                              { onSuccess: () => toast(t('directionUpdatedToast')) },
-                            );
-                          }
+                          setInvoiceNotice(null);
+                          setPricingDialogResetKey((k) => k + 1);
+                          recordPostSealMutation.mutate({ salesInvoiceDraftId: null });
                         }}
-                        data-testid="post-seal-vy-direction-apply-btn"
+                        data-testid="post-seal-reset-invoice-btn"
                       >
-                        {t('vyDirectionApplyButton')}
+                        {t('resetHandoffLinkButton')}
                       </Button>
                     ) : null}
                   </div>
-                ) : null}
-              </ProposalSurface>
-            ) : null}
+                </div>
+              ) : null}
+              {aiDraft?.proposedByAi && aiDraft.contractDirection && aiDraft.contractDirection !== contractDirection ? (
+                <div
+                  className="space-y-1 rounded-md border border-border bg-muted/10 p-2.5"
+                  data-testid="post-seal-vy-direction-box"
+                >
+                  <CoworkerAttribution
+                    coworker="gm"
+                    badgeLabel={t('proposedBadge')}
+                    badgeVariant="proposal"
+                    tag="ai"
+                  />
+                  <p className="font-medium text-foreground">
+                    {t('vyDirectionLabel', {
+                      direction:
+                        aiDraft.contractDirection === 'expense'
+                          ? t('directionExpenseOption')
+                          : aiDraft.contractDirection === 'internal'
+                            ? t('directionInternalOption')
+                            : t('directionRevenueOption'),
+                    })}
+                  </p>
+                  {aiDraft.directionRationale ? (
+                    <p className="text-muted-foreground">{aiDraft.directionRationale}</p>
+                  ) : null}
+                  {aiDraft.directionQuoteExcerpt && aiDraft.directionPageNumber ? (
+                    <p className="italic text-muted-foreground" data-testid="post-seal-vy-direction-quote">
+                      {t('vyDirectionQuote', {
+                        page: String(aiDraft.directionPageNumber),
+                        quote: aiDraft.directionQuoteExcerpt,
+                      })}
+                    </p>
+                  ) : null}
+                  {canEdit ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-11"
+                      disabled={recordPostSealMutation.isPending}
+                      onClick={() => {
+                        if (aiDraft.contractDirection) {
+                          invalidateVyDraft();
+                          recordPostSealMutation.mutate(
+                            { contractDirection: aiDraft.contractDirection },
+                            { onSuccess: () => toast(t('directionUpdatedToast')) },
+                          );
+                        }
+                      }}
+                      data-testid="post-seal-vy-direction-apply-btn"
+                    >
+                      {t('vyDirectionApplyButton')}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="min-h-11"
+                  disabled={invoiceButtonDisabled}
+                  aria-describedby={invoiceDescribedBy}
+                  loading={orderInvoiceMutation.isPending}
+                  onClick={handleOpenInvoicePrefill}
+                  data-testid="post-seal-create-invoice-btn"
+                >
+                  {hasPricingTableDirectDraft ? t('pricingOpenDialogButton') : t('createInvoiceDraft')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11"
+                  loading={vyDraftMutation.isPending}
+                  onClick={() => vyDraftMutation.mutate(vyDraftEpochRef.current)}
+                  data-testid="post-seal-vy-draft-btn"
+                >
+                  {t('vySuggestButton')}
+                </Button>
+              </div>
 
-            {hasPricingTableDirectDraft && signedPricingTable ? (
-              <PricingInvoiceDraftDialog
-                key={pricingDialogResetKey}
-                open={pricingDialogOpen}
-                onOpenChange={setPricingDialogOpen}
-                slug={slug}
-                envelope={envelope}
-                pricingTable={signedPricingTable}
-                deposit={deposit}
-                buyerName={buyerName}
-                buyerTaxCode={buyerTaxCode}
-                canEdit={canEdit}
-                aiDraft={aiDraft}
-                vyPending={vyDraftMutation.isPending}
-                onRequestVyDraft={() => vyDraftMutation.mutate()}
-                onBeforeSave={async () => {
-                  const latest = await postSealStateQuery.refetch({ throwOnError: true });
-                  if (!latest.data) return 'unavailable';
-                  if (latest.data.state.salesInvoiceDraftId) return 'already_recorded';
-                  if (isStandalone && latest.data.state.contractDirection !== 'revenue') return 'non_revenue';
-                  return 'ok';
-                }}
-                onDraftRecorded={async (draftId) => {
-                  await recordPostSealMutation.mutateAsync({ salesInvoiceDraftId: draftId });
-                }}
-                onDraftCreated={() => {
-                  setInvoiceNotice({ kind: 'pricing_created', skippedLines: [] });
-                }}
-              />
-            ) : null}
-          </div>
+              {showCrmDisabledNote ? (
+                <p id={crmDisabledNoteId} className="text-warning" data-testid="post-seal-crm-disabled-note">
+                  {t('crmDisabledInvoiceUnavailable')}
+                </p>
+              ) : null}
+
+              {showOrderCancelledNote ? (
+                <p id={orderCancelledNoteId} className="text-muted-foreground" data-testid="post-seal-order-cancelled-note">
+                  {t('orderInvoiceUnavailable')}
+                </p>
+              ) : null}
+
+              {showCurrencyUnsupportedNote && invoiceCurrency ? (
+                <p id={currencyUnsupportedNoteId} className="text-warning" data-testid="post-seal-currency-unsupported-note">
+                  {t('currencyInvoiceUnavailable', { currency: invoiceCurrency })}
+                </p>
+              ) : null}
+
+              {orderInvoiceMutation.error && !isOrderAlreadyInvoicedError(orderInvoiceMutation.error) ? (
+                <ErrorText>{errorMessage(orderInvoiceMutation.error)}</ErrorText>
+              ) : null}
+
+              {isNonRevenueContract ? (
+                <p id={expenseHintNoteId} className="text-muted-foreground" data-testid="post-seal-expense-finance-hint">
+                  {isInternalContract ? t('directionInternalFinanceHint') : t('directionExpenseFinanceHint')}
+                </p>
+              ) : null}
+
+              {invoiceNotice || persistedInvoiceDraftId ? (
+                <div className="rounded-md border border-border bg-muted/20 p-2.5" data-testid="post-seal-invoice-link-box">
+                  <p className="text-foreground">
+                    {invoiceNotice
+                      ? invoiceNotice.kind === 'already_invoiced'
+                        ? t('orderAlreadyInvoicedToast')
+                        : invoiceNotice.kind === 'nothing_to_invoice'
+                          ? t('orderNothingToInvoiceToast')
+                          : invoiceNotice.kind === 'pricing_created'
+                            ? t('pricingDraftCreatedToast')
+                            : t('invoiceFromOrderToast')
+                      : t('persistedInvoiceCreatedNote')}
+                  </p>
+                  {invoiceNotice && invoiceNotice.skippedLines.length > 0 ? (
+                    <p className="mt-1 text-muted-foreground" data-testid="post-seal-skipped-lines">
+                      {t('skippedLinesNote', { lines: invoiceNotice.skippedLines.join(', ') })}
+                    </p>
+                  ) : null}
+                  <div className="mt-1 flex flex-wrap items-center gap-3">
+                    <Link
+                      to="/$slug/sales-invoices"
+                      params={{ slug }}
+                      className="inline-flex min-h-11 items-center font-medium text-link underline"
+                      data-testid="post-seal-open-invoices-link"
+                    >
+                      {t('openSalesInvoicesLink')}
+                    </Link>
+                    {persistedInvoiceDraftId && canEdit ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11 text-xs text-muted-foreground"
+                        disabled={recordPostSealMutation.isPending}
+                        onClick={() => {
+                          setInvoiceNotice(null);
+                          setPricingDialogResetKey((k) => k + 1);
+                          recordPostSealMutation.mutate({ salesInvoiceDraftId: null });
+                        }}
+                        data-testid="post-seal-reset-invoice-btn"
+                      >
+                        {t('resetHandoffLinkButton')}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {aiDraft ? (
+                <ProposalSurface
+                  proposed={aiDraft.proposedByAi}
+                  className="space-y-1.5 p-3"
+                  data-testid="post-seal-vy-draft-surface"
+                >
+                  <CoworkerAttribution
+                    coworker="gm"
+                    badgeLabel={aiDraft.proposedByAi ? t('proposedBadge') : t('deterministicBadge')}
+                    badgeVariant={aiDraft.proposedByAi ? 'proposal' : 'secondary'}
+                    badgeTestId="post-seal-vy-badge"
+                    tag={aiDraft.proposedByAi ? 'ai' : null}
+                  />
+                  <p className="font-medium text-foreground">{aiDraft.invoiceDescription}</p>
+                  {aiDraft.summaryNote ? <p className="text-muted-foreground">{aiDraft.summaryNote}</p> : null}
+                  {aiDraft.paymentMemo ? <p className="text-muted-foreground">{aiDraft.paymentMemo}</p> : null}
+                  {aiDraft.suggestedDueDate ? (
+                    <p className="text-muted-foreground">
+                      {t('pricingSuggestedDueDate', { date: aiDraft.suggestedDueDate })}
+                    </p>
+                  ) : null}
+                  {isStandalone && aiDraft.contractDirection ? (
+                    <div className="space-y-1 border-t border-border/60 pt-1.5" data-testid="post-seal-vy-direction-box">
+                      <p className="font-medium text-foreground">
+                        {t('vyDirectionLabel', {
+                          direction:
+                            aiDraft.contractDirection === 'expense'
+                              ? t('directionExpenseOption')
+                              : aiDraft.contractDirection === 'internal'
+                                ? t('directionInternalOption')
+                                : t('directionRevenueOption'),
+                        })}
+                      </p>
+                      {aiDraft.directionRationale ? (
+                        <p className="text-muted-foreground">{aiDraft.directionRationale}</p>
+                      ) : null}
+                      {aiDraft.directionQuoteExcerpt && aiDraft.directionPageNumber ? (
+                        <p className="italic text-muted-foreground" data-testid="post-seal-vy-direction-quote">
+                          {t('vyDirectionQuote', {
+                            page: String(aiDraft.directionPageNumber),
+                            quote: aiDraft.directionQuoteExcerpt,
+                          })}
+                        </p>
+                      ) : null}
+                      {canEdit && aiDraft.contractDirection !== contractDirection ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11"
+                          disabled={recordPostSealMutation.isPending}
+                          onClick={() => {
+                            if (aiDraft.contractDirection) {
+                              invalidateVyDraft();
+                              recordPostSealMutation.mutate(
+                                { contractDirection: aiDraft.contractDirection },
+                                { onSuccess: () => toast(t('directionUpdatedToast')) },
+                              );
+                            }
+                          }}
+                          data-testid="post-seal-vy-direction-apply-btn"
+                        >
+                          {t('vyDirectionApplyButton')}
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </ProposalSurface>
+              ) : null}
+
+              {hasPricingTableDirectDraft && signedPricingTable ? (
+                <PricingInvoiceDraftDialog
+                  key={pricingDialogResetKey}
+                  open={pricingDialogOpen}
+                  onOpenChange={setPricingDialogOpen}
+                  slug={slug}
+                  envelope={envelope}
+                  pricingTable={signedPricingTable}
+                  deposit={deposit}
+                  buyerName={buyerName}
+                  buyerTaxCode={buyerTaxCode}
+                  canEdit={canEdit}
+                  aiDraft={aiDraft}
+                  vyPending={vyDraftMutation.isPending}
+                  onRequestVyDraft={() => vyDraftMutation.mutate(vyDraftEpochRef.current)}
+                  onBeforeSave={async () => {
+                    const latest = await postSealStateQuery.refetch({ throwOnError: true });
+                    if (!latest.data) return 'unavailable';
+                    if (latest.data.state.salesInvoiceDraftId) return 'already_recorded';
+                    if (isStandalone && latest.data.state.contractDirection !== 'revenue') return 'non_revenue';
+                    return 'ok';
+                  }}
+                  onDraftRecorded={async (draftId) => {
+                    await recordPostSealMutation.mutateAsync({ salesInvoiceDraftId: draftId });
+                  }}
+                  onDraftCreated={() => {
+                    setInvoiceNotice({ kind: 'pricing_created', skippedLines: [] });
+                  }}
+                />
+              ) : null}
+            </div>
+          )
         ) : null}
 
         {canShowProjectKickoff ? (
@@ -1570,7 +1708,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               aiDraft={aiDraft}
               vyPending={vyDraftMutation.isPending}
               idempotencyEpoch={postSealState?.updatedAt ?? 'initial'}
-              onRequestVyDraft={() => vyDraftMutation.mutate()}
+              onRequestVyDraft={() => vyDraftMutation.mutate(vyDraftEpochRef.current)}
               onBeforeCreateProject={async () => {
                 const latest = await postSealStateQuery.refetch({ throwOnError: true });
                 return Boolean(latest.data && !latest.data.state.projectId);

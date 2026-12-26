@@ -230,10 +230,16 @@ const PENDING_TABLES = new Set<string>([
   // #12627 (Wave H1, graduated from Step 0 #12639): ludy_crm.quote_payment_milestone and ludy_crm.sales_order_payment_milestone graduated to active RLS checks.
   // #12847 (Wave I3, graduated from Step 0 #12853): ludy_crm.affiliate_partner and append-only ludy_crm.affiliate_commission_ledger graduated to active RLS checks.
   // #12846 (Wave I2, graduated from Step 0 #12856): ludy_crm.lifecycle_reminder graduated to active RLS checks.
-  // #12849 (Wave I5, Step 0): opted-in contacts waiting for a sold-out mini-catalog item. Lands before its table.
-  'ludy_crm.restock_waitlist',
+  // #12849 (Wave I5, graduated from Step 0 #12884): ludy_crm.restock_waitlist graduated to active RLS checks.
+  // #13109 (Wave J2, Step 0): deterministic CRM lead scoring rules and per-party snapshots. Land before their tables.
+  'ludy_crm.lead_score_rule',
+  'ludy_crm.lead_score_snapshot',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
+  // #13110 (Wave J3 Step 0): multi-branch customer journey builder definitions, enrollments, and NO_UPDATE step logs. Lands before its migration.
+  'ludy_email.journey',
+  'ludy_email.journey_enrollment',
+  'ludy_email.journey_step_log',
   'ludy_email.opt_in_token',
   // #11940 (Wave C5b, graduated from Step 0 #11996): ludy_email.provider_account, ludy_email.provider_account_secret (MACHINERY), and ludy_email.provider_event_pending (MACHINERY) graduated to active RLS checks.
   'ludy_email.signup_form',
@@ -1085,6 +1091,8 @@ const APPEND_ONLY = new Set<string>([
 const NO_UPDATE = new Set<string>([
   // #544 (Email E7, step 1 of 2): audience list memberships are added or removed, never updated in place.
   'ludy_email.audience_member',
+  // #13110 (Wave J3 Step 0): per-enrollment journey step execution logs are inserted and cascade-deleted on PDPL erasure, never updated in place.
+  'ludy_email.journey_step_log',
   // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): emoji reactions are added or removed, never updated in place.
   'ludy_messenger.message_reaction',
   // #8318 (step 0): per-org switched-off campaign pack occasions are inserted to switch off and deleted to switch back on, never updated in place.
@@ -3510,6 +3518,43 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'description = description' },
   },
+  // #13109 (Wave J2, Step 0): configurable per-org CRM lead scoring rules (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, signal_type), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.lead_score_rule': {
+    noInsertControl: 'at most nine rules per org (UNIQUE (org_id, signal_type)); owners and admins write rules through crm.lead_scoring.rules.save (lead-scoring.db.test.ts tests it)',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        signal_type: 'inbox_reply',
+        points: 25,
+        decay_days: 14,
+        active: 'true',
+        position: 0,
+        updated_by: o.owner,
+      },
+    }),
+    update: { set: 'updated_at = updated_at' },
+  },
+  // #13109 (Wave J2, Step 0): per-party deterministic 0..100 lead score snapshot and top factors (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, party_id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.lead_score_snapshot': {
+    make: (o) => {
+      const partyId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'person', name: `RLS lead score party ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          score: 75,
+          previous_score: 50,
+          score_delta: 25,
+          tier: 'hot',
+          top_factors: '[]',
+        },
+      };
+    },
+    update: { set: 'updated_at = updated_at' },
+  },
   // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, party_id, kind, cycle_key), apply_tenant_rls, REVOKE DELETE). Lands in PENDING_TABLES before its migration.
   'ludy_crm.lifecycle_reminder': {
     make: (o) => {
@@ -4087,8 +4132,8 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'salutation = salutation' },
   },
-  // #12849 (Wave I5, Step 0): one opted-in contact waiting for a sold-out mini-catalog item (org_id, PRIMARY KEY (org_id, id), composite FKs, contact details only on the linked
-  // party, apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #12849 (Wave I5, graduated from Step 0 #12884): one opted-in contact waiting for a sold-out mini-catalog item (org_id, PRIMARY KEY (org_id, id), composite FKs, contact details only on the linked
+  // party, apply_tenant_rls). Active RLS check.
   'ludy_crm.restock_waitlist': {
     make: (o) => {
       const page = socialLandingPageRow(o);
@@ -4920,6 +4965,143 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           { table: 'ludy_email.sender_domain', values: { org_id: o.id, id: domain, domain: `rls-${tag()}.vn`, verify_token: randomBytes(16).toString('hex'), dkim_selector: 'ludy202611', dkim_public_key: 'A'.repeat(120) } },
         ],
         row: { org_id: o.id, id: randomUUID(), sender_domain_id: domain, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #13110 (Wave J3 Step 0): multi-branch customer journey definitions (starts in draft; human owner/admin R2 approval required before active). Lands in PENDING_TABLES before its migration.
+  'ludy_email.journey': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      return {
+        setup: [{ table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          name: `RLS journey ${tag()}`,
+          topic_id: topic,
+          trigger_kind: 'topic_subscribed',
+          status: 'draft',
+          graph: JSON.stringify({
+            version: 1,
+            entryNodeId: 'trigger_1',
+            nodes: [
+              { id: 'trigger_1', type: 'trigger', label: 'Start', triggerKind: 'topic_subscribed' },
+              { id: 'exit_1', type: 'exit', label: 'End' },
+            ],
+            edges: [{ from: 'trigger_1', to: 'exit_1', branch: 'next' }],
+          }),
+          content_hash: hex64(),
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #13110 (Wave J3 Step 0): per-contact journey enrollment cursor and status. Lands in PENDING_TABLES before its migration.
+  'ludy_email.journey_enrollment': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const topic = randomUUID();
+      const journey = randomUUID();
+      const contactPoint = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          {
+            table: 'ludy_email.journey',
+            values: {
+              org_id: o.id,
+              id: journey,
+              name: `RLS journey ${tag()}`,
+              topic_id: topic,
+              trigger_kind: 'topic_subscribed',
+              status: 'draft',
+              graph: JSON.stringify({
+                version: 1,
+                entryNodeId: 'trigger_1',
+                nodes: [
+                  { id: 'trigger_1', type: 'trigger', label: 'Start', triggerKind: 'topic_subscribed' },
+                  { id: 'exit_1', type: 'exit', label: 'End' },
+                ],
+                edges: [{ from: 'trigger_1', to: 'exit_1', branch: 'next' }],
+              }),
+              content_hash: hex64(),
+              created_by: o.owner,
+            },
+          },
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `je-${tag()}@rls.test`, source_trust: 'user' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          journey_id: journey,
+          contact_point_id: contactPoint,
+          current_node_id: 'trigger_1',
+          status: 'active',
+          next_run_at: '2027-01-01T00:00:00Z',
+          step_count: 0,
+        },
+      };
+    },
+  },
+  // #13110 (Wave J3 Step 0): per-enrollment journey step execution log (NO_UPDATE: insert and delete only; UPDATE revoked). Lands in PENDING_TABLES before its migration.
+  'ludy_email.journey_step_log': {
+    make: (o) => {
+      const topic = randomUUID();
+      const journey = randomUUID();
+      const contactPoint = randomUUID();
+      const enrollment = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_email.topic', values: { org_id: o.id, id: topic, name: `RLS topic ${tag()}`, preference_text: 'Bản tin hằng tháng' } },
+          {
+            table: 'ludy_email.journey',
+            values: {
+              org_id: o.id,
+              id: journey,
+              name: `RLS journey ${tag()}`,
+              topic_id: topic,
+              trigger_kind: 'topic_subscribed',
+              status: 'draft',
+              graph: JSON.stringify({
+                version: 1,
+                entryNodeId: 'trigger_1',
+                nodes: [
+                  { id: 'trigger_1', type: 'trigger', label: 'Start', triggerKind: 'topic_subscribed' },
+                  { id: 'exit_1', type: 'exit', label: 'End' },
+                ],
+                edges: [{ from: 'trigger_1', to: 'exit_1', branch: 'next' }],
+              }),
+              content_hash: hex64(),
+              created_by: o.owner,
+            },
+          },
+          { table: 'ludy_kernel.contact_point', values: { org_id: o.id, id: contactPoint, party_id: o.party, kind: 'email', value_norm: `jsl-${tag()}@rls.test`, source_trust: 'user' } },
+          {
+            table: 'ludy_email.journey_enrollment',
+            values: {
+              org_id: o.id,
+              id: enrollment,
+              journey_id: journey,
+              contact_point_id: contactPoint,
+              current_node_id: 'trigger_1',
+              status: 'active',
+              next_run_at: '2027-01-01T00:00:00Z',
+              step_count: 0,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          journey_id: journey,
+          enrollment_id: enrollment,
+          node_id: 'trigger_1',
+          node_type: 'trigger',
+          step_index: 1,
+          outcome: 'entered',
+          next_node_id: 'exit_1',
+        },
       };
     },
   },

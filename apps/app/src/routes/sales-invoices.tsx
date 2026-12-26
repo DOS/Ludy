@@ -25,7 +25,6 @@ import { DateInput } from '../components/date-input.tsx';
 import { DecimalInput } from '../components/decimal-input.tsx';
 import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
 import { InvoiceCollectionPanel, isPaymentCollectionConfigured } from '../components/finance/virtual-account-panel.tsx';
-import { RecurringInvoicesPanel } from '../components/finance/recurring-invoices-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldHintId, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { normalizeOrgCurrency, useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
@@ -1717,7 +1716,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
     onSuccess: async () => {
       await Promise.all([
         refresh(),
-        queryClient.invalidateQueries({ queryKey: orpc.financeRecurringInvoices.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.einvoice.recurringSales.key() }),
       ]);
     },
   });
@@ -1980,19 +1979,6 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             setEditingMode('standard');
             if (activePrefillKey) setPrefillDismissedKey(activePrefillKey);
           }}
-        />
-      )}
-      {activeForm === null && (
-        <RecurringInvoicesPanel
-          slug={slug}
-          legalEntityId={entity.legalEntityId}
-          orgMatchesSlug={orgMatchesSlug}
-          canManage={canApprove}
-          canGenerate={canWrite}
-          defaultCurrency={defaultCurrency}
-          isGlobalOrg={isGlobalOrg}
-          onDraftsGenerated={refresh}
-          onOpenDraft={(draftId) => void open(draftId)}
         />
       )}
       {drafts.isPending ? (

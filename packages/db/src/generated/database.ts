@@ -99,6 +99,7 @@ export interface LudyCrmSchema {
   'ludy_crm.referral_conversion': CrmReferralConversionTable;
   'ludy_crm.referral_program': CrmReferralProgramTable;
   'ludy_crm.rep_style_profile': CrmRepStyleProfileTable;
+  'ludy_crm.restock_waitlist': CrmRestockWaitlistTable;
   'ludy_crm.retainer': CrmRetainerTable;
   'ludy_crm.retainer_cycle': CrmRetainerCycleTable;
   'ludy_crm.sales_order': CrmSalesOrderTable;
@@ -2427,6 +2428,22 @@ export interface CrmRepStyleProfileTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_crm.restock_waitlist */
+export interface CrmRestockWaitlistTable {
+  org_id: string;
+  id: Generated<string>;
+  page_id: string;
+  catalog_item_id: string;
+  party_id: string;
+  status: Generated<string>;
+  consent_version: string;
+  consented_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  notified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  notified_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.retainer_cycle */
 export interface CrmRetainerCycleTable {
   org_id: string;
@@ -2509,6 +2526,7 @@ export interface CrmSalesOrderLineTable {
   stock_item_id: ColumnType<string | null, string | null, NotGranted>;
   warranty_months: ColumnType<number | null, number | null, NotGranted>;
   quote_preset_id: ColumnType<string | null, string | null, NotGranted>;
+  catalog_item_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.sales_order_link */
@@ -4834,6 +4852,7 @@ export interface FinanceRecurringSalesInvoiceRunTable {
   error_code: string | null;
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  payment_collection_intent_id: string | null;
 }
 
 /** ludy_finance.recurring_sales_invoice */
@@ -4862,6 +4881,7 @@ export interface FinanceRecurringSalesInvoiceTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  attach_payment_link: Generated<boolean>;
 }
 
 /** ludy_finance.stock_alias */
@@ -12707,7 +12727,7 @@ export interface SocialLandingPageCatalogItemTable {
   org_id: string;
   id: Generated<string>;
   page_id: string;
-  sort_order: Generated<number>;
+  sort_order: number | null;
   source_kind: string;
   source_id: string | null;
   display_title: string;
@@ -12723,6 +12743,13 @@ export interface SocialLandingPageCatalogItemTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  flash_price_amount: string | null;
+  flash_starts_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  flash_ends_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  quantity_cap: number | null;
+  quantity_sold: Generated<number>;
+  out_of_stock: Generated<boolean>;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_social.landing_page_submission */

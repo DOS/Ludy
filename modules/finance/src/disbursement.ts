@@ -138,7 +138,7 @@ export async function dailyDisbursementSpent(
     FROM ludy_finance.disbursement_batch_item i
     WHERE i.org_id = ${orgId}::uuid
       AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
-      AND (i.cap_date = ${day}::date OR (i.cap_date IS NULL AND i.status = 'queued'))
+      AND (i.cap_date = ${day}::date OR i.status = 'queued')
   `.execute(trx);
   return money(rows[0]?.total ?? '0').toFixed(4);
 }
@@ -1067,27 +1067,18 @@ export const disbursementBatchMarkSubmitting = defineCommand({
       return { ready: false as const, reason: 'PRE_DISPATCH_GUARD' };
     }
 
-    // Dispatch-time Vietnam-day accounting: re-verify daily cap for today's Vietnam date.
-    // Count today's in-flight/settled items plus ONLY earlier queued batches by (created_at, id)
-    // so two carried-over queued batches never deadlock each other when the daily cap is tightened.
+    // Dispatch-time Vietnam-day accounting: re-verify daily cap for today's Vietnam date (prevents midnight rollover bypass).
+    // Count only already-dispatched items for today (exclude other queued batches) under lockOrgDisbursementCap
+    // so two queued batches never mutually deadlock each other while still strictly enforcing the Vietnam-day cap.
     const today = await vietnamToday(ctx.trx);
     const policy = await getOrgDisbursementPolicy(ctx.trx, ctx.orgId);
     const { rows: otherRows } = await sql<{ total: string }>`
       SELECT COALESCE(SUM(i.amount), 0)::text AS total
       FROM ludy_finance.disbursement_batch_item i
-      INNER JOIN ludy_finance.disbursement_batch ob
-        ON ob.org_id = i.org_id AND ob.id = i.batch_id
       WHERE i.org_id = ${ctx.orgId}::uuid
         AND i.batch_id <> ${batch.id}::uuid
-        AND (
-          (i.status IN ('submitting', 'submitted', 'succeeded', 'ambiguous') AND i.cap_date = ${today}::date)
-          OR (
-            i.status = 'queued'
-            AND ob.total_amount <= ${policy.maxBatchAmountVnd}::numeric
-            AND ob.total_amount <= ${policy.maxDailyAmountVnd}::numeric
-            AND (ob.created_at < ${batch.created_at}::timestamptz OR (ob.created_at = ${batch.created_at}::timestamptz AND ob.id < ${batch.id}::uuid))
-          )
-        )
+        AND i.status IN ('submitting', 'submitted', 'succeeded', 'ambiguous')
+        AND i.cap_date = ${today}::date
     `.execute(ctx.trx);
     const batchTotal = items.reduce((acc, i) => acc.plus(money(i.amount)), money('0'));
     if (batchTotal.gt(money(policy.maxBatchAmountVnd))) {
@@ -1198,49 +1189,6 @@ export const disbursementItemClaimForSubmit = defineCommand({
         AND status = 'submitting'
     `.execute(ctx.trx);
     return { claimed: true };
-  },
-});
-
-export const disbursementBatchRequeueDue = defineCommand({
-  name: 'finance.disbursement_batch.requeue_due',
-  input: z.strictObject({ batchId: zUuid }),
-  risk: 'R2',
-  sideEffect: 'external',
-  access: SYSTEM_ONLY,
-  handler: async (ctx, input) => {
-    const { rows } = await sql<{ id: string; provider: DisbursementProviderDb; ready: boolean }>`
-      SELECT b.id,
-             b.provider,
-             (
-               b.status = 'queued'
-               AND (b.hold_until IS NULL OR b.hold_until <= pg_catalog.now())
-               AND EXISTS (
-                 SELECT 1 FROM ludy_finance.disbursement_batch_item i
-                 WHERE i.org_id = b.org_id AND i.batch_id = b.id AND i.status = 'queued'
-               )
-               AND NOT EXISTS (
-                 SELECT 1
-                 FROM ludy_finance.disbursement_batch_item i
-                 JOIN ludy_finance.supplier_payment p
-                   ON p.org_id = i.org_id AND p.id = i.supplier_payment_id
-                 WHERE i.org_id = b.org_id
-                   AND i.batch_id = b.id
-                   AND i.status = 'queued'
-                   AND p.payable_after IS NOT NULL
-                   AND p.payable_after > pg_catalog.now()
-               )
-             ) AS ready
-      FROM ludy_finance.disbursement_batch b
-      WHERE b.org_id = ${ctx.orgId}::uuid AND b.id = ${input.batchId}::uuid
-    `.execute(ctx.trx);
-    const batch = rows[0];
-    if (!batch || !batch.ready) return { requeued: false as const };
-    await ctx.emit(DISBURSEMENT_EVENT_QUEUED, {
-      batchId: batch.id,
-      provider: batch.provider,
-      carryOver: true,
-    });
-    return { requeued: true as const };
   },
 });
 
@@ -2343,7 +2291,6 @@ export const disbursementCommands = [
   disbursementBatchApproveDispatch,
   disbursementBatchCancel,
   disbursementBatchMarkSubmitting,
-  disbursementBatchRequeueDue,
   disbursementItemClaimForSubmit,
   disbursementSweepStaleSubmitting,
   disbursementReconcileStatus,
