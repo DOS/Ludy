@@ -40,6 +40,7 @@ const FORMULA_TOTAL_KEY_RE = /\b(?:grand\s*total|contract\s*value|total\s*amount
 const MST_FIELD_RE = /(?:^|[\s.])(?:mst|tax\s*code|ma\s*so\s*thue|taxcode)(?:$|[\s.])/i;
 const ACCEPTANCE_TITLE_RE = /\b(?:bien ban (?:nghiem thu|thanh ly|ban giao)|acceptance (?:certificate|minutes|report|protocol)|liquidation (?:minutes|agreement|report)|handover (?:minutes|certificate|report)|final settlement)\b/i;
 const ACCEPTANCE_TITLE_EXCLUDE_RE = /\b(?:gia han|dieu chinh|sua doi|extension|amendment)\b/i;
+const PROJECT_CHANGE_ORDER_TITLE_RE = /\b(?:phu luc|change order|addendum)\b/i;
 
 function isAcceptanceEnvelopeTitle(title: string | null | undefined): boolean {
   const norm = normalizeLabelText(title);
@@ -47,7 +48,7 @@ function isAcceptanceEnvelopeTitle(title: string | null | undefined): boolean {
 }
 const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|bill|vat invoice|hoa don vat)\b/i;
 const INVOICE_DIACRITIC_VAT_RE = /(?:^|[\s._/-])vat(?:$|[\s._/-])/i;
-const INVOICE_NON_TAX_VAT_RE = /\bvat\s+(?:tu|lieu|dung|pham|chat|the)\b/i;
+const INVOICE_NON_TAX_VAT_RE = /\bvat[\s./_-]+(?:tu|lieu|dung|pham|chat|the)\b/i;
 const INVOICE_WEAK_RECEIPT_RE = /\breceipt\b/i;
 const BANK_PROOF_ATTACHMENT_RE = /\b(?:unc|uy nhiem chi|chung tu ngan hang|chuyen khoan|sao ke|bank proof|bank receipt|transfer proof|payment proof|wire receipt|giay bao no|giay bao co)\b/i;
 
@@ -62,7 +63,9 @@ export function classifyTaxAttachmentEvidence(
   const isBankProof = BANK_PROOF_ATTACHMENT_RE.test(desc);
   // Require diacritic-preserving "vat" (so Vietnamese "vật tư"/"vật liệu" never match) and reject ASCII "vat tu/lieu/...".
   const hasExplicitVat =
-    INVOICE_DIACRITIC_VAT_RE.test(nfcLower) && !INVOICE_NON_TAX_VAT_RE.test(desc);
+    INVOICE_DIACRITIC_VAT_RE.test(nfcLower) &&
+    !INVOICE_NON_TAX_VAT_RE.test(nfcLower) &&
+    !INVOICE_NON_TAX_VAT_RE.test(desc);
   const isInvoice =
     INVOICE_STRONG_ATTACHMENT_RE.test(desc) ||
     hasExplicitVat ||
@@ -434,8 +437,12 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
     input.restrictedCoreFiles !== true &&
     (input.sourceKind === 'external_archived' || input.sealStatus === 'sealed');
 
+  const isProjectAcceptanceDoc =
+    input.sourceKind === 'project_acceptance' &&
+    !PROJECT_CHANGE_ORDER_TITLE_RE.test(normalizeLabelText(input.title));
+
   let contract: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
-  if (isSignedContract) {
+  if (isSignedContract && (!isProjectAcceptanceDoc || Boolean(input.parentEnvelopeId))) {
     contract =
       input.sourceKind === 'external_archived'
         ? { status: 'present', source: 'external_archived' }
@@ -448,7 +455,7 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
       (input.relationshipKind === 'addendum' && isAcceptanceEnvelopeTitle(input.title)));
 
   let acceptance: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
-  if (isSignedContract && input.sourceKind === 'project_acceptance') {
+  if (isSignedContract && isProjectAcceptanceDoc) {
     acceptance = { status: 'present', source: 'project_acceptance' };
   } else if (isSignedContract && isSelfAcceptanceParent) {
     acceptance = { status: 'present', source: 'parent_envelope' };

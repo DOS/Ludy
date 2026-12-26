@@ -179,6 +179,7 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
   it('recognizes external_archived, project_acceptance, post_seal expense bill, and bank-proof attachment', () => {
     const matrix = computeTaxAuditMatrix({
       sourceKind: 'project_acceptance',
+      title: 'Project Handover Acceptance: Website Redesign',
       status: 'completed',
       sealStatus: 'sealed',
       parentEnvelopeId: null,
@@ -193,15 +194,38 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       hasReadableBankProofAttachment: true,
     });
 
-    expect(matrix.completeCount).toBe(3);
+    // Standalone project_acceptance does not double-credit contract when no parent contract is linked.
+    expect(matrix.completeCount).toBe(2);
     expect(matrix.isComplete).toBe(false);
+    expect(matrix.contract).toEqual({ status: 'missing', source: 'none' });
     expect(matrix.acceptance).toEqual({ status: 'present', source: 'project_acceptance' });
     expect(matrix.invoice).toEqual({
       status: 'missing',
       source: 'post_seal_expense_bill_unverified',
     });
     expect(matrix.bankProof).toEqual({ status: 'present', source: 'attachment_bank_proof' });
-    expect(matrix.missingPieces).toEqual(['invoice']);
+    expect(matrix.missingPieces).toEqual(['contract', 'invoice']);
+
+    for (const changeOrderTitle of [
+      'Phụ lục phát sinh CO-01: Bổ sung hạng mục',
+      'Change Order Addendum CO-02: Scope change',
+    ]) {
+      const changeOrder = computeTaxAuditMatrix({
+        sourceKind: 'project_acceptance',
+        title: changeOrderTitle,
+        status: 'completed',
+        sealStatus: 'sealed',
+        parentEnvelopeId: null,
+        hasChildAcceptance: false,
+        postSealState: null,
+        hasReadableInvoiceAttachment: false,
+        hasReadableDepositProof: false,
+        hasPaidInstallment: false,
+        hasReadableBankProofAttachment: false,
+      });
+      expect(changeOrder.contract).toEqual({ status: 'present', source: 'sealed_envelope' });
+      expect(changeOrder.acceptance).toEqual({ status: 'missing', source: 'none' });
+    }
 
     const paperOnly = computeTaxAuditMatrix({
       sourceKind: 'external_archived',
@@ -297,6 +321,10 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       isBankProof: true,
     });
     expect(classifyTaxAttachmentEvidence('Danh mục vật tư', 'danh-muc-vat-tu.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'danh.muc.vat.tu.pdf')).toEqual({
       isInvoice: false,
       isBankProof: false,
     });
