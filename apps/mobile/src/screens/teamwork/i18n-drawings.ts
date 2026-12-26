@@ -200,7 +200,7 @@ export const DRAWINGS_MESSAGES_VI = {
   'teamwork.drawings.cache.partialNotice':
     'Bộ nhớ ngoại tuyến chỉ lưu tạm {shown}/{total} bản vẽ gần nhất để đảm bảo an toàn dung lượng. Kết nối mạng để xem đầy đủ.',
   'teamwork.drawings.list.truncatedOnline':
-    'Đang hiển thị {shown}/{total} bản vẽ gần nhất. Dùng ô tìm kiếm bên dưới để tra cứu toàn bộ sổ bản vẽ trên máy chủ.',
+    'Đang hiện {shown}/{total} bản vẽ gần nhất (lọc IFC chỉ xét nhóm đã tải). Dùng tìm kiếm, phạm vi, bộ môn hoặc Cổng khách để tra cứu máy chủ.',
 
   // Approve IFC & Supersede Confirmation
   'teamwork.drawings.approveIfc.title': 'Xác nhận phê duyệt bản thi công chính thức (IFC)',
@@ -536,7 +536,7 @@ export const DRAWINGS_MESSAGES_EN: Record<DrawingsMessageKey, string> = {
   'teamwork.drawings.cache.partialNotice':
     'Offline storage kept the most recent {shown}/{total} drawings within encrypted storage limits. Connect online to view the full register.',
   'teamwork.drawings.list.truncatedOnline':
-    'Showing {shown}/{total} most recent drawings. Use the search box below to search all drawings on the server.',
+    'Showing {shown}/{total} recent drawings (IFC filters apply to loaded rows). Use search, scope, discipline, or Portal to query server.',
 
   // Approve IFC & Supersede Confirmation
   'teamwork.drawings.approveIfc.title': 'Confirm Issued-for-Construction (IFC) Approval',

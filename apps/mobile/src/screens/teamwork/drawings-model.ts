@@ -443,9 +443,64 @@ export function validateDrawingRevisionAsset(
 
 export function suggestNextDrawingRevisionCode(
   revisions: ReadonlyArray<Pick<DrawingRevisionItem, 'revisionCode' | 'createdAt' | 'id'>>,
+  options?: {
+    fallbackRevisions?: ReadonlyArray<
+      Pick<DrawingRevisionItem, 'revisionCode' | 'createdAt' | 'id'> | null | undefined
+    >;
+    queuedRevisionCodes?: ReadonlyArray<string>;
+  },
 ): string {
-  if (revisions.length === 0) return 'REV-A';
-  const sorted = [...revisions].sort((a, b) => {
+  const effectiveRevisions: Array<Pick<DrawingRevisionItem, 'revisionCode' | 'createdAt' | 'id'>> =
+    revisions.length > 0
+      ? [...revisions]
+      : (options?.fallbackRevisions ?? []).filter(
+          (r): r is Pick<DrawingRevisionItem, 'revisionCode' | 'createdAt' | 'id'> => Boolean(r),
+        );
+  const taken = new Set<string>();
+  for (const r of effectiveRevisions) {
+    const trimmed = r.revisionCode.trim();
+    if (trimmed.length > 0) taken.add(trimmed.toUpperCase());
+  }
+  for (const code of options?.queuedRevisionCodes ?? []) {
+    const trimmed = code.trim();
+    if (trimmed.length > 0) taken.add(trimmed.toUpperCase());
+  }
+
+  const pickUnused = (seed: string): string => {
+    let candidate = seed;
+    for (let step = 0; step < 26; step += 1) {
+      if (
+        isValidProjectDrawingCode(candidate, MAX_DRAWING_REVISION_CODE_LEN) &&
+        !taken.has(candidate.toUpperCase())
+      ) {
+        return candidate;
+      }
+      const letterMatch = /^(.*?)([A-Z])$/.exec(candidate);
+      if (letterMatch && (letterMatch[2] ?? 'Z') < 'Z') {
+        const prefix = letterMatch[1] ?? '';
+        const ch = letterMatch[2] ?? 'A';
+        candidate = `${prefix}${String.fromCharCode(ch.charCodeAt(0) + 1)}`;
+        continue;
+      }
+      const numMatch = /^(.*?)(\d+)$/.exec(candidate);
+      if (numMatch) {
+        const prefix = numMatch[1] ?? '';
+        const digits = numMatch[2] ?? '0';
+        const nextNum = String(Number.parseInt(digits, 10) + 1).padStart(digits.length, '0');
+        candidate = `${prefix}${nextNum}`;
+        continue;
+      }
+      break;
+    }
+    let idx = Math.max(effectiveRevisions.length, taken.size) + 1;
+    while (taken.has(`REV-${idx}`)) idx += 1;
+    return `REV-${idx}`;
+  };
+
+  if (effectiveRevisions.length === 0) {
+    return pickUnused('REV-A');
+  }
+  const sorted = [...effectiveRevisions].sort((a, b) => {
     const dt = Date.parse(b.createdAt) - Date.parse(a.createdAt);
     return dt !== 0 ? dt : b.id.localeCompare(a.id);
   });
@@ -455,8 +510,7 @@ export function suggestNextDrawingRevisionCode(
     const prefix = letterMatch[1] ?? '';
     const ch = letterMatch[2] ?? 'A';
     if (ch < 'Z') {
-      const next = `${prefix}${String.fromCharCode(ch.charCodeAt(0) + 1)}`;
-      if (isValidProjectDrawingCode(next, MAX_DRAWING_REVISION_CODE_LEN)) return next;
+      return pickUnused(`${prefix}${String.fromCharCode(ch.charCodeAt(0) + 1)}`);
     }
   }
   const numMatch = /^(.*?)(\d+)$/.exec(latest);
@@ -464,10 +518,9 @@ export function suggestNextDrawingRevisionCode(
     const prefix = numMatch[1] ?? '';
     const digits = numMatch[2] ?? '0';
     const nextNum = String(Number.parseInt(digits, 10) + 1).padStart(digits.length, '0');
-    const next = `${prefix}${nextNum}`;
-    if (isValidProjectDrawingCode(next, MAX_DRAWING_REVISION_CODE_LEN)) return next;
+    return pickUnused(`${prefix}${nextNum}`);
   }
-  return `REV-${revisions.length + 1}`;
+  return pickUnused(`REV-${effectiveRevisions.length + 1}`);
 }
 
 export function isDrawingIfcReady(
@@ -2516,6 +2569,7 @@ export type DrawingIfcPrecheckOutcome =
       action: 'reconciled';
       targetStatus: 'approved_ifc' | 'superseded';
       currentRevisionId: string | null;
+      approvedBy: string | null;
     }
   | {
       ok: false;
@@ -2555,6 +2609,7 @@ export async function verifyDrawingIfcBeforeApprove(
       action: 'reconciled',
       targetStatus: targetRev.status,
       currentRevisionId: serverCurrentId,
+      approvedBy: targetRev.approvedBy ?? null,
     };
   }
   if (serverCurrentId !== input.expectedCurrentRevisionId) {
@@ -3521,7 +3576,13 @@ export async function flushDrawingsQueue(deps: {
               stoppedReason = precheck.kind;
               break;
             }
-            if (precheck.kind === 'offline') {
+            // Only abort the whole flush on genuine connectivity loss (no HTTP 5xx response);
+            // a 5xx response on one drawing's precheck records attempts/backoff and continues so
+            // it cannot spin-block other queued actions indefinitely.
+            if (
+              precheck.kind === 'offline' &&
+              (precheck.status === undefined || precheck.status === null || precheck.status < 500)
+            ) {
               stoppedReason = 'offline';
               break;
             }
@@ -3551,6 +3612,33 @@ export async function flushDrawingsQueue(deps: {
           }
 
           if (precheck.action === 'reconciled') {
+            const supersededWasAppliedByThisUser =
+              precheck.targetStatus === 'superseded' &&
+              Boolean(item.outcomeUnknown) &&
+              precheck.approvedBy === scope.userId;
+
+            if (precheck.targetStatus === 'superseded' && !supersededWasAppliedByThisUser) {
+              failedCount += 1;
+              const ok = await commitUpdate((fresh) => ({
+                ...fresh,
+                actions: fresh.actions.map((a) =>
+                  a.localId === item.localId
+                    ? {
+                        ...a,
+                        status: 'failed' as const,
+                        attempts: a.attempts + 1,
+                        nextRetryAt: null,
+                        lastErrorCode: 'PROJECT_DRAWING_REVISION_ALREADY_SUPERSEDED',
+                        lastError: null,
+                        retryable: false,
+                      }
+                    : a,
+                ),
+              }));
+              if (!ok) break;
+              continue;
+            }
+
             syncedCount += 1;
             const reconciledCurrentId = precheck.currentRevisionId;
             const prevExpectedId = item.expectedCurrentRevisionId ?? null;

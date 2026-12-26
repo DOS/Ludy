@@ -1759,6 +1759,190 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
     expect(createOkSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('distinguishes superseded approval targets that never took effect from user-approved ones, backs off on precheck 5xx, and suggests unused offline revision codes', async () => {
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+    const approveSpy = vi.fn(async () => ({
+      drawing: makeDrawing(),
+      revision: makeRevision({ id: REV_ID_2 }),
+      summary: makeSummary(),
+    }));
+
+    // 1a. Offline approval queued for REV-B; office supersedes REV-B without approving -> fails permanently (NOT synced)
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_2,
+        revisionCode: 'REV-B',
+        kind: 'approve_ifc',
+        reviewNote: '',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        expectedCurrentRevisionId: null,
+      },
+      crypto,
+      1000,
+    );
+    const supersededNeverApprovedClient = makeClient({
+      get: vi.fn(async () => ({
+        drawing: makeDrawing({ currentRevision: null }),
+        revisions: [
+          makeRevision({
+            id: REV_ID_2,
+            revisionCode: 'REV-B',
+            status: 'superseded',
+            isCurrent: false,
+            approvedBy: null,
+          }),
+        ],
+        canManage: true,
+      })),
+      approveIfc: approveSpy,
+    });
+    const failedSuperseded = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: supersededNeverApprovedClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 2000,
+    });
+    expect(failedSuperseded.syncedCount).toBe(0);
+    expect(failedSuperseded.failedCount).toBe(1);
+    expect(failedSuperseded.state.actions[0]?.status).toBe('failed');
+    expect(failedSuperseded.state.actions[0]?.retryable).toBe(false);
+    expect(failedSuperseded.state.actions[0]?.lastErrorCode).toBe(
+      'PROJECT_DRAWING_REVISION_ALREADY_SUPERSEDED',
+    );
+    expect(approveSpy).not.toHaveBeenCalled();
+
+    // 1b. outcomeUnknown approval where server confirms USER_A approved REV-B and it was later superseded -> reconciled
+    await queue.wipe();
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_2,
+        revisionCode: 'REV-B',
+        kind: 'approve_ifc',
+        reviewNote: '',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        expectedCurrentRevisionId: null,
+        outcomeUnknown: true,
+      },
+      crypto,
+      3000,
+    );
+    const supersededAfterOwnApprovalClient = makeClient({
+      get: vi.fn(async () => ({
+        drawing: makeDrawing({ currentRevision: null }),
+        revisions: [
+          makeRevision({
+            id: REV_ID_2,
+            revisionCode: 'REV-B',
+            status: 'superseded',
+            isCurrent: false,
+            approvedBy: USER_A,
+          }),
+        ],
+        canManage: true,
+      })),
+      approveIfc: approveSpy,
+    });
+    const reconciledSuperseded = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: supersededAfterOwnApprovalClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 4000,
+    });
+    expect(reconciledSuperseded.syncedCount).toBe(1);
+    expect(reconciledSuperseded.remainingCount).toBe(0);
+    expect(approveSpy).not.toHaveBeenCalled();
+
+    // 2. HTTP 503 on precheck for drawing 1 records attempts/backoff and continues to flush drawing 2's action
+    await queue.wipe();
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_1,
+        revisionCode: 'REV-A',
+        kind: 'approve_ifc',
+        reviewNote: '',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        expectedCurrentRevisionId: null,
+      },
+      crypto,
+      5000,
+    );
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_2,
+        drawingNumber: 'A-102',
+        revisionId: REV_ID_2,
+        revisionCode: 'REV-A',
+        kind: 'supersede',
+        reviewNote: '',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+      },
+      crypto,
+      5001,
+    );
+    const supersedeOkSpy = vi.fn(async () => ({
+      drawing: makeDrawing({ id: DRAWING_ID_2, currentRevision: null }),
+      revision: makeRevision({ id: REV_ID_2, status: 'superseded', isCurrent: false }),
+      summary: makeSummary(),
+    }));
+    const precheck503Client = makeClient({
+      get: vi.fn(async () => {
+        const err = new Error('Service Unavailable') as Error & { status: number };
+        err.status = 503;
+        throw err;
+      }),
+      supersede: supersedeOkSpy,
+    });
+    const res503 = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: precheck503Client,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 6000,
+    });
+    expect(res503.stoppedReason).toBe('done');
+    expect(res503.syncedCount).toBe(1);
+    expect(res503.failedCount).toBe(1);
+    expect(res503.state.actions).toHaveLength(1);
+    expect(res503.state.actions[0]?.attempts).toBe(1);
+    expect(res503.state.actions[0]?.nextRetryAt).toBeGreaterThan(6000);
+    expect(supersedeOkSpy).toHaveBeenCalledTimes(1);
+
+    // 3. Offline revision code suggestion falls back to latestRevision and skips queued codes
+    expect(
+      suggestNextDrawingRevisionCode([], {
+        fallbackRevisions: [makeRevision({ revisionCode: 'REV-A' })],
+        queuedRevisionCodes: ['REV-B'],
+      }),
+    ).toBe('REV-C');
+    expect(
+      suggestNextDrawingRevisionCode([], {
+        fallbackRevisions: [null],
+        queuedRevisionCodes: ['REV-A'],
+      }),
+    ).toBe('REV-B');
+  });
+
   it('rejects stale-epoch enqueueRevision after mid-flight org wipe', async () => {
     const kv = createMemoryKv();
     const queue = createTeamworkDrawingsQueue(kv);
@@ -2065,6 +2249,9 @@ describe('Click-only @Vy (gm) IFC Readiness Advisor & DESIGN.md 1.1 compliance',
     expect(sheetSrc).toContain('shouldApplyCachedDrawingDetail');
     expect(sheetSrc).toContain('shouldApplyCachedProjectList');
     expect(sheetSrc).toContain('approveDrawingIfcWithPrecheckOnServer');
+    expect(sheetSrc).toContain('reloadCurrentList');
+    expect(sheetSrc).toContain('fallbackRevisions');
+    expect(sheetSrc).toContain('summary?.totalDrawings ?? snapshot?.items.length');
     expect(sheetSrc).toContain('DRAWINGS_LIST_LIMIT');
     expect(sheetSrc).toContain('onKernelErrorRef');
     expect(sheetSrc).toContain('expectedCurrentRevisionId');
