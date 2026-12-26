@@ -259,15 +259,15 @@ export function HrRecruitingLyStrip({
 
   return (
     <section
-      className="min-w-0 space-y-3 rounded-lg border border-dashed border-proposal/60 bg-proposal/5 p-3"
+      className="min-w-0 space-y-3 rounded-lg border border-dashed border-proposal/60 bg-card p-3"
       data-testid="hr-pipeline-ly-strip"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-medium text-foreground">{t('title')}</h3>
+            <h2 className="text-sm font-medium text-foreground">{t('title')}</h2>
             <Badge variant="outline">{t('checksOnlyBadge')}</Badge>
-            <Badge variant="proposal">{t('privacyBadge')}</Badge>
+            <Badge variant="secondary">{t('privacyBadge')}</Badge>
           </div>
           <p className="text-xs text-muted-foreground">{t('humanNotice')}</p>
         </div>

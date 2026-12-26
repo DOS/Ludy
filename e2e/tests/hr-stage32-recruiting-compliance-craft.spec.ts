@@ -79,7 +79,7 @@ async function dismissAllToasts(page: Page): Promise<void> {
   for (let i = 0; i < 6 && (await liveToasts.count()) > 0; i += 1) {
     await liveToasts
       .first()
-      .getByRole('button', { name: 'Đóng' })
+      .locator('button[aria-label="Đóng"]')
       .click({ timeout: 2_000 })
       .catch(() => undefined);
   }
@@ -755,6 +755,8 @@ test('Stage 32 (#9452): /hr/recruiting, /hr/declarations and /hr/bank-templates 
       await holdMove.dispose();
     }
     await expectSingleToastAndDismiss(page, 'Đã chuyển giai đoạn ứng viên.');
+    await detail.locator('[data-slot="sheet-close"]').click();
+    await expect(detail).toHaveCount(0);
 
     await page.reload();
     await expect(

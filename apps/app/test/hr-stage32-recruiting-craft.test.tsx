@@ -200,6 +200,53 @@ vi.mock('../src/lib/api.ts', async () => {
               if (joined === 'hr.recruiting.followUpQueue') {
                 return { queryKey, queryFn: async () => makeFollowUpQueue() };
               }
+              if (joined === 'hr.recruiting.pipeline.aiStatus') {
+                return {
+                  queryKey,
+                  queryFn: async () => ({
+                    orgContext: {
+                      localizationPack: 'vn',
+                      isGlobalPack: false,
+                      orgTimezone: 'Asia/Ho_Chi_Minh',
+                      baseCurrency: 'VND',
+                      localToday: '2026-07-01',
+                    },
+                    aiStopped: true,
+                    aiBudgetSpent: false,
+                    llmCost: 0,
+                    checks: [],
+                  }),
+                };
+              }
+              if (joined === 'hr.recruiting.pipeline.board') {
+                return {
+                  queryKey,
+                  queryFn: async () => ({
+                    orgContext: {
+                      localizationPack: 'vn',
+                      isGlobalPack: false,
+                      orgTimezone: 'Asia/Ho_Chi_Minh',
+                      baseCurrency: 'VND',
+                      localToday: '2026-07-01',
+                    },
+                    focus: 'all',
+                    summary: {
+                      totalActive: 0,
+                      bottleneckCount: 0,
+                      offerReadyCount: 0,
+                      missingOnboardingCount: 0,
+                      truncated: false,
+                    },
+                    columns: [],
+                  }),
+                };
+              }
+              if (joined === 'hr.recruiting.candidates.detail360') {
+                return {
+                  queryKey,
+                  queryFn: async () => null,
+                };
+              }
               if (joined === 'hr.recruiting.interviewers.list') {
                 return { queryKey, queryFn: async () => INTERVIEWERS };
               }

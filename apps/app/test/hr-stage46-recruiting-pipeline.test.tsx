@@ -283,6 +283,15 @@ const { HireCandidatePanel, HrRecruitingContent, OpeningForm, buildHireDefaults 
   '../src/routes/hr-recruiting.tsx'
 );
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
+// Bootstrap React 19 with `document.oninput` and `document.onchange` defined before loading `react-dom/client`
+// so React attaches `input`/`change` listeners on FakeDomNode (same pattern as sales-invoice-mtt-ui.test.tsx).
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 
 const LE_ID = '00000000-0000-7000-8000-000000004601';
@@ -904,6 +913,8 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
     const dom = createScopedDomHarness();
     try {
       const body = dom.installScopedDom();
+      (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+      (globalThis.document as unknown as Record<string, unknown>).onchange = null;
       const container = new FakeDomNode(1, 'div');
       body.appendChild(container);
       const { createRoot } = await import('react-dom/client');
@@ -957,6 +968,8 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
 
         await act(async () => {
           await vi.advanceTimersByTimeAsync(350);
+          await Promise.resolve();
+          await Promise.resolve();
         });
         expect(testState.boardFetchSpy).toHaveBeenCalledTimes(1);
         expect(testState.boardFetchSpy).toHaveBeenCalledWith({

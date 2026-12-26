@@ -130,7 +130,7 @@ export function Toaster() {
       aria-atomic="false"
       aria-relevant="additions"
       aria-label={t('toasts')}
-      className="pointer-events-none fixed right-0 bottom-0 z-50 flex w-full max-w-sm flex-col gap-2 pr-[max(1rem,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-4"
+      className="pointer-events-none fixed right-0 bottom-0 z-[60] flex w-full max-w-sm flex-col gap-2 pr-[max(1rem,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-4"
     >
       {entries.map(({ item, closing }) => (
         <div
