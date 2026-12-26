@@ -1132,17 +1132,63 @@ export const disbursementItemClaimForSubmit = defineCommand({
   sideEffect: 'internal',
   access: SYSTEM_ONLY,
   handler: async (ctx, input) => {
-    const { rows } = await sql<{ id: string; batch_id: string }>`
-      UPDATE ludy_finance.disbursement_batch_item
-      SET submitting_at = pg_catalog.now(), updated_at = pg_catalog.now()
-      WHERE org_id = ${ctx.orgId}::uuid
-        AND idempotency_key = ${input.idempotencyKey}
-        AND status = 'submitting'
-      RETURNING id, batch_id
+    const { rows } = await sql<{
+      id: string;
+      batch_id: string;
+      supplier_payment_id: string;
+      purchase_document_id: string;
+    }>`
+      SELECT i.id, i.batch_id, i.supplier_payment_id, i.purchase_document_id
+      FROM ludy_finance.disbursement_batch_item i
+      WHERE i.org_id = ${ctx.orgId}::uuid
+        AND i.idempotency_key = ${input.idempotencyKey}
+        AND i.status = 'submitting'
+      FOR UPDATE OF i
     `.execute(ctx.trx);
     const claimedRow = rows[0];
     if (!claimedRow) return { claimed: false };
-    // Heartbeat submitting_at on sibling submitting items in the same active batch so a slow
+
+    // P0 guard: if a late success/mismatch webhook arrived for an earlier failed attempt on this
+    // same payment or invoice while this batch was submitting, supersede this item instead of double-paying.
+    const { rows: lateDupRows } = await sql<{ id: string }>`
+      SELECT i.id
+      FROM ludy_finance.disbursement_batch_item i
+      WHERE i.org_id = ${ctx.orgId}::uuid
+        AND i.id <> ${claimedRow.id}::uuid
+        AND i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+        AND (
+          i.supplier_payment_id = ${claimedRow.supplier_payment_id}::uuid
+          OR i.purchase_document_id = ${claimedRow.purchase_document_id}::uuid
+        )
+      LIMIT 1
+    `.execute(ctx.trx);
+    if (lateDupRows.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_finance.disbursement_batch_item')
+        .set({
+          status: 'failed',
+          provider_code: 'SUPERSEDED_BY_LATE_SUCCESS',
+          updated_at: sql`pg_catalog.now()`,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', claimedRow.id)
+        .execute();
+      const allItems = await ctx.trx
+        .selectFrom('ludy_finance.disbursement_batch_item')
+        .select('status')
+        .where('org_id', '=', ctx.orgId)
+        .where('batch_id', '=', claimedRow.batch_id)
+        .execute();
+      await ctx.trx
+        .updateTable('ludy_finance.disbursement_batch')
+        .set({ status: computeBatchStatus(allItems.map((r) => r.status)), updated_at: sql`pg_catalog.now()` })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', claimedRow.batch_id)
+        .execute();
+      return { claimed: false };
+    }
+
+    // Heartbeat submitting_at on this item and sibling submitting items in the same active batch so a slow
     // multi-item batch never has its unsent tail swept to ambiguous mid-dispatch.
     await sql`
       UPDATE ludy_finance.disbursement_batch_item
@@ -1150,7 +1196,6 @@ export const disbursementItemClaimForSubmit = defineCommand({
       WHERE org_id = ${ctx.orgId}::uuid
         AND batch_id = ${claimedRow.batch_id}::uuid
         AND status = 'submitting'
-        AND id <> ${claimedRow.id}::uuid
     `.execute(ctx.trx);
     return { claimed: true };
   },
@@ -1377,6 +1422,26 @@ export const disbursementReconcileStatus = defineCommand({
     //   payout is NEVER sent, then let this original item proceed through normal reconciliation + voucher proposal.
     // - If any conflicting item was already sent, preserve durable LATE_*_DUPLICATE evidence without throwing.
     if (item.status === 'failed' && effectiveStatus !== 'failed') {
+      // Lock conflicting batches in ascending id order BEFORE locking their items to match mark_submitting lock order.
+      const { rows: conflictBatchRows } = await sql<{ batch_id: string }>`
+        SELECT DISTINCT i.batch_id
+        FROM ludy_finance.disbursement_batch_item i
+        WHERE i.org_id = ${ctx.orgId}::uuid
+          AND i.id <> ${item.id}::uuid
+          AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+          AND (i.supplier_payment_id = ${item.supplier_payment_id}::uuid OR i.purchase_document_id = ${item.purchase_document_id}::uuid)
+        ORDER BY i.batch_id ASC
+      `.execute(ctx.trx);
+      const conflictBatchIds = conflictBatchRows.map((r) => r.batch_id).filter((id) => id !== item.batch_id);
+      if (conflictBatchIds.length > 0) {
+        await sql`
+          SELECT b.id
+          FROM ludy_finance.disbursement_batch b
+          WHERE b.org_id = ${ctx.orgId}::uuid AND b.id = ANY(${conflictBatchIds}::uuid[])
+          ORDER BY b.id ASC
+          FOR UPDATE OF b
+        `.execute(ctx.trx);
+      }
       const { rows: conflictRows } = await sql<{ id: string; batch_id: string; status: DisbursementItemStatus }>`
         SELECT i.id, i.batch_id, i.status
         FROM ludy_finance.disbursement_batch_item i
@@ -1384,6 +1449,7 @@ export const disbursementReconcileStatus = defineCommand({
           AND i.id <> ${item.id}::uuid
           AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
           AND (i.supplier_payment_id = ${item.supplier_payment_id}::uuid OR i.purchase_document_id = ${item.purchase_document_id}::uuid)
+        ORDER BY i.id ASC
         FOR UPDATE OF i
       `.execute(ctx.trx);
       if (conflictRows.length > 0) {
@@ -2268,12 +2334,18 @@ export const disbursementSuggestBatch = defineQuery({
              EXISTS (
                SELECT 1 FROM ludy_finance.disbursement_batch_item i
                WHERE i.org_id = p.org_id AND i.supplier_payment_id = p.id
-                 AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                 AND (
+                   i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                   OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+                 )
              ) AS in_disbursement,
              EXISTS (
                SELECT 1 FROM ludy_finance.disbursement_batch_item i
                WHERE i.org_id = p.org_id AND i.purchase_document_id = p.purchase_document_id
-                 AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                 AND (
+                   i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                   OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+                 )
              ) AS doc_in_disbursement
       FROM ludy_finance.supplier_payment p
       JOIN ludy_finance.purchase_document d

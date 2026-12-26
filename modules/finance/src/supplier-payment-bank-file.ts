@@ -178,7 +178,7 @@ export const supplierPaymentBankFileGet = defineQuery({
              a.number_sealed, a.account_holder_sealed AS holder_sealed, a.bank_name, d.invoice_number, p.export_count, p.exported_at,
              EXISTS (
                SELECT 1 FROM ludy_finance.disbursement_batch_item i
-               WHERE i.org_id = p.org_id AND i.supplier_payment_id = p.id
+               WHERE i.org_id = p.org_id AND (i.supplier_payment_id = p.id OR i.purchase_document_id = p.purchase_document_id)
                  AND (
                    i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
                    OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
@@ -253,7 +253,7 @@ export const supplierPaymentBankFileExport = defineCommand({
            AND (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now())
            AND EXISTS (SELECT 1 FROM ludy_finance.supplier_bank_account a WHERE a.org_id = p.org_id AND a.id = p.bank_account_id AND a.party_id = p.party_id AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id)
            AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id)
-           AND NOT EXISTS (SELECT 1 FROM ludy_finance.disbursement_batch_item i WHERE i.org_id = p.org_id AND i.supplier_payment_id = p.id AND (i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous') OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')))
+           AND NOT EXISTS (SELECT 1 FROM ludy_finance.disbursement_batch_item i WHERE i.org_id = p.org_id AND (i.supplier_payment_id = p.id OR i.purchase_document_id = p.purchase_document_id) AND (i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous') OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')))
          ORDER BY p.id FOR UPDATE OF p)
       UPDATE ludy_finance.supplier_payment p SET exported_by = ${ctx.actor.userId}::uuid, export_count = p.export_count + 1
         FROM picked WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = picked.id
@@ -274,7 +274,7 @@ export const supplierPaymentBankFileExport = defineCommand({
                      (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS ready,
                      EXISTS (SELECT 1 FROM ludy_finance.supplier_bank_account a WHERE a.org_id = p.org_id AND a.id = p.bank_account_id AND a.party_id = p.party_id AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id) AS account_ok,
                      EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id) AS voided,
-                     EXISTS (SELECT 1 FROM ludy_finance.disbursement_batch_item i WHERE i.org_id = p.org_id AND i.supplier_payment_id = p.id AND (i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous') OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE'))) AS in_disbursement
+                     EXISTS (SELECT 1 FROM ludy_finance.disbursement_batch_item i WHERE i.org_id = p.org_id AND (i.supplier_payment_id = p.id OR i.purchase_document_id = p.purchase_document_id) AND (i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous') OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE'))) AS in_disbursement
                 FROM ludy_finance.supplier_payment p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${missing}::uuid`.execute(ctx.trx)
           ).rows[0]
         : undefined;
