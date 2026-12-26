@@ -91,6 +91,9 @@ export const QUEUES = {
   // Created by the Dy action bundle migration (#9313): zero-egress deterministic event evaluator and AI bundle generator.
   crmDyBundleEval: 'crm-dy-bundle-eval',
   crmDyBundleGenerate: 'crm-dy-bundle-generate',
+  // Created by the 2-way sales rep mailbox sync migration (20270610110000, #13111): Gmail/Microsoft 365 delta sync & reply delivery, and metered Dy next-step/commitment extraction.
+  crmRepMailboxSync: 'crm-rep-mailbox-sync',
+  crmRepMailboxExtract: 'crm-rep-mailbox-extract',
   // Created by the batch company enrichment migration (20270530130000, #9546).
   crmEnrichmentBatchSweep: 'crm-enrichment-batch-sweep',
   crmEnrichmentBatchScan: 'crm-enrichment-batch-scan',
@@ -348,6 +351,10 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmDyBundleEval]: 'none',
   // Event-driven Dy bundle generator (#9313): reads verified facts and calls DyBundleWriter (provider:ai) or deterministic fallback.
   [QUEUES.crmDyBundleGenerate]: ['provider:ai'],
+  // 2-way sales rep mailbox sync & reply send (#13111): calls host-allowlisted Gmail/Microsoft Graph endpoints through guardedRequest (['tenant_url']); local sandbox makes zero outbound calls.
+  [QUEUES.crmRepMailboxSync]: ['tenant_url'],
+  // Dy next-step/commitment/stage proposal extractor for synced sales rep emails (#13111): calls DyBundleWriter.extractMailboxNextStep (['provider:ai']) or deterministic AI-off fallback.
+  [QUEUES.crmRepMailboxExtract]: ['provider:ai'],
   // Scheduled enrichment sweep & stale recovery read/write Postgres only ('none'); batch scan executes HTTPS website & MST probes via guarded egress.
   [QUEUES.crmEnrichmentBatchSweep]: 'none',
   [QUEUES.crmEnrichmentBatchScan]: ['tenant_url'],
@@ -529,6 +536,8 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.messengerHookDeliver]: 'stately',
   [QUEUES.mcpWake]: 'stately',
   [QUEUES.crmDyBundleGenerate]: 'stately',
+  [QUEUES.crmRepMailboxSync]: 'stately',
+  [QUEUES.crmRepMailboxExtract]: 'stately',
   [QUEUES.meetingHook]: 'stately',
   [QUEUES.meetingChat]: 'stately',
   [QUEUES.meetingsImport]: 'stately',

@@ -237,11 +237,7 @@ const PENDING_TABLES = new Set<string>([
   // #12846 (Wave I2, graduated from Step 0 #12856): ludy_crm.lifecycle_reminder graduated to active RLS checks.
   // #12849 (Wave I5, graduated from Step 0 #12884): ludy_crm.restock_waitlist graduated to active RLS checks.
   // #13109 (Wave J2, graduated from Step 0 #13115): ludy_crm.lead_score_rule and ludy_crm.lead_score_snapshot graduated to active RLS checks.
-  // #13111 (Wave J4, Step 0): 2-way sales rep mailbox sync connections, definer-only sealed credentials (MACHINERY), synced messages, and Dy follow-up proposals. Land before their tables.
-  'ludy_crm.rep_mailbox_connection',
-  'ludy_crm.rep_mailbox_credential',
-  'ludy_crm.rep_mailbox_message',
-  'ludy_crm.rep_mailbox_proposal',
+  // #13111 (Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, definer-only ludy_crm.rep_mailbox_credential (MACHINERY), ludy_crm.rep_mailbox_message, and ludy_crm.rep_mailbox_proposal graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   // #13110 (Wave J3 Step 0): multi-branch customer journey builder definitions, enrollments, and NO_UPDATE step logs. Lands before its migration.

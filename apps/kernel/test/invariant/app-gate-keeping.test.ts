@@ -67,6 +67,8 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'crm.import.expire',
       'crm.order.shipment_pii_redact',
       'crm.quote.revoke_link',
+      'crm.rep_mailbox.disconnect',
+      'crm.rep_mailbox.finish_disconnect',
       'finance.marketplace_retention.apply',
       // Empties a list of catalogue item names a person asked for within 10 minutes (#4153), so it runs while Finance is off.
       'finance.misa_amis_item_lookup.expire',
@@ -98,11 +100,8 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), notes.notebook_share_link.revoke (#10619), projects.intake_form.revoke (#8342), projects.calendar_feed.revoke (#9409), sign.anchor.record (#9180 -> #9230), email.hook.record (#10370), and messenger.hook.record (#11757) graduated.
-    // Step 0b of 2 (Refs #13111, Wave J4): crm.rep_mailbox.disconnect and crm.rep_mailbox.finish_disconnect revoke OAuth tokens and drop rep mailbox credentials even while CRM is off or the org is offboarding.
+    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), notes.notebook_share_link.revoke (#10619), projects.intake_form.revoke (#8342), projects.calendar_feed.revoke (#9409), sign.anchor.record (#9180 -> #9230), email.hook.record (#10370), messenger.hook.record (#11757), and crm.rep_mailbox.{disconnect,finish_disconnect} (#13111, Step 0b #13158) graduated.
     const pending = new Set([
-      'crm.rep_mailbox.disconnect',
-      'crm.rep_mailbox.finish_disconnect',
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',
     ]);
@@ -110,14 +109,13 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
   });
 
   it('are exactly these queries', () => {
-    // Step 0b of 2 (Refs #13111, Wave J4): crm.rep_mailbox.worker_context lets the worker read rep mailbox disconnect state to revoke provider tokens while CRM is off.
-    const pending = new Set(['crm.rep_mailbox.worker_context']);
-    expect(named(queries).filter((name) => !pending.has(name))).toEqual(
+    expect(named(queries)).toEqual(
       [
         'ads.account.live',
         'ads.launch.live',
         'ads.pause.pending',
         'crm.quote.live_links',
+        'crm.rep_mailbox.worker_context',
         'finance.marketplace_retention.key',
         'hr.chat.target',
         'meetings.chat.target',

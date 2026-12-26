@@ -294,8 +294,8 @@ export interface KernelAdapters {
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
   // the next free slots only.
   scheduler?: Pick<SchedulingReader, 'read'> | null;
-  // Dy's event-driven pre-staged action bundle writer (#9313); null uses deterministic fallback bundles with zero model calls.
-  dyBundleWriter?: Pick<DyBundleWriter, 'generate'> | null;
+  // Dy's event-driven pre-staged action bundle writer (#9313) and 2-way rep mailbox extractor (#13111); null uses deterministic fallbacks with zero model calls.
+  dyBundleWriter?: (Pick<DyBundleWriter, 'generate'> & Partial<Pick<DyBundleWriter, 'extractMailboxNextStep'>>) | null;
   // Uy's campaign reply opt-out classifier (#9834); null uses deterministic keyword detection only.
   emailReplyOptOutWriter?: Pick<EmailReplyOptOutWriter, 'classify'> | null;
   // Vy's reply drafts for the conversation core (CV8, #2310) and Dy's attachment summaries (#9833) through the same endpoint; null runs without AI.

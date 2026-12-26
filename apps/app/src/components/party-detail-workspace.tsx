@@ -17,6 +17,7 @@ import { DealActivityTimeline } from './deal-activity-timeline.tsx';
 import { LinkedMeetings, meetingsInstalled } from './linked-meetings.tsx';
 import { RecordNotesPanel, notesInstalled } from './notes-panel.tsx';
 import { ContactProjectsStrip } from './projects/contact-projects-strip.tsx';
+import { RepMailboxTimeline } from './rep-mailbox-timeline.tsx';
 import { Empty, LoadError, MoneyText, RowsSkeleton } from './ui.tsx';
 import { normalizeOrgCurrency, useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
@@ -351,27 +352,38 @@ export function PartyDetailWorkspace({
 
         <TabsContent value="email" keepMounted className="space-y-4 pt-4">
           {isTabMounted('email') && (
-            <Card className="space-y-3 p-4">
-              {contact.email && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-                  <span className="break-all text-sm text-muted-foreground">{contact.email}</span>
-                  <a
-                    href={`mailto:${contact.email}`}
-                    className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
-                    data-testid="party-email-compose-link"
-                  >
-                    {t('composeEmail')}
-                  </a>
-                </div>
-              )}
-              <ContactConversations
-                partyId={contact.id}
-                filter="email"
-                title={t('emailThreadsTitle')}
-                emptyText={t('emailEmpty')}
-                testId="contact-email-conversations"
-              />
-            </Card>
+            <>
+              <Card className="p-4">
+                <RepMailboxTimeline
+                  key={`rep-mailbox-contact-${contact.id}`}
+                  mode="contact"
+                  contactId={contact.id}
+                  contactEmail={contact.email ?? null}
+                  canEdit={canEdit}
+                />
+              </Card>
+              <Card className="space-y-3 p-4">
+                {contact.email && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+                    <span className="break-all text-sm text-muted-foreground">{contact.email}</span>
+                    <a
+                      href={`mailto:${contact.email}`}
+                      className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
+                      data-testid="party-email-compose-link"
+                    >
+                      {t('composeEmail')}
+                    </a>
+                  </div>
+                )}
+                <ContactConversations
+                  partyId={contact.id}
+                  filter="email"
+                  title={t('emailThreadsTitle')}
+                  emptyText={t('emailEmpty')}
+                  testId="contact-email-conversations"
+                />
+              </Card>
+            </>
           )}
         </TabsContent>
 

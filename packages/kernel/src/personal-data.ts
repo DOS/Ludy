@@ -558,6 +558,52 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Optional per-rep default sign-off text in Dy writing style preferences that may hold a person name, phone, or email (#9314)',
   },
+  // 2-Way Sales Rep Mailbox Sync (#13111, Wave J4): own-rep connection email/name and synced Contact/Deal email & proposal text.
+  'ludy_crm.rep_mailbox_connection.mailbox_email': {
+    kind: 'email',
+    handling: 'keep_record',
+    reason: "The sales rep's own connected Gmail or Microsoft 365 address (#13111): its own-member row policy hides it from other members, so generic erasure leaves active connections intact and reports the owner's own matching connection in kept; the member removes it via crm.rep_mailbox.disconnect, and member removal or org offboarding revokes and deletes it",
+  },
+  'ludy_crm.rep_mailbox_connection.display_name': {
+    kind: 'name',
+    handling: 'keep_record',
+    reason: "The sales rep's own connected mailbox display name (#13111): its own-member row policy hides it from other members, so generic erasure leaves active connections intact and reports the owner's own matching connection in kept; the member removes it via crm.rep_mailbox.disconnect, and member removal or org offboarding revokes and deletes it",
+  },
+  'ludy_crm.rep_mailbox_message.from_email': {
+    kind: 'email',
+    handling: 'erase',
+    reason: 'Sender email address on a synced sales rep CRM email thread; redacted on PDPL erasure for shared rows and own rows (#13111)',
+  },
+  'ludy_crm.rep_mailbox_message.to_emails': {
+    kind: 'email_list',
+    handling: 'erase',
+    reason: 'Recipient email addresses on a synced sales rep CRM email thread; matching addresses are scrubbed on PDPL erasure (#13111)',
+  },
+  'ludy_crm.rep_mailbox_message.subject': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Email subject line on a synced sales rep CRM email thread; redacted on PDPL erasure (#13111)',
+  },
+  'ludy_crm.rep_mailbox_message.snippet': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Email snippet on a synced sales rep CRM email thread; redacted on PDPL erasure (#13111)',
+  },
+  'ludy_crm.rep_mailbox_message.body_text': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Sanitized plain-text body on a synced sales rep CRM email thread; redacted on PDPL erasure (#13111)',
+  },
+  'ludy_crm.rep_mailbox_proposal.summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Dy extracted next-step or commitment summary from a synced sales email; redacted on PDPL erasure (#13111)',
+  },
+  'ludy_crm.rep_mailbox_proposal.proposed_task_title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Dy proposed follow-up task title from a synced sales email; redacted on PDPL erasure (#13111)',
+  },
   // Org Uy ad-draft style optional brand-voice tagline (#2474): user-typed short tagline (<= 120 chars) that may hold a person's name, phone, or email.
   'ludy_ads.ad_style_profile.brand_tagline': {
     kind: 'free_text',
@@ -6862,6 +6908,11 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.pre_meeting_brief.points',
   'ludy_crm.pre_meeting_brief.facts',
   'ludy_crm.rep_style_profile.default_sign_off',
+  'ludy_crm.rep_mailbox_message.subject',
+  'ludy_crm.rep_mailbox_message.snippet',
+  'ludy_crm.rep_mailbox_message.body_text',
+  'ludy_crm.rep_mailbox_proposal.summary',
+  'ludy_crm.rep_mailbox_proposal.proposed_task_title',
   'ludy_ads.ad_style_profile.brand_tagline',
   'ludy_email.subscription.operator_note',
 ]);
@@ -13985,6 +14036,41 @@ export const personalDataErase = defineCommand({
            AND ${repSignOffPred}
          RETURNING rsp.id`.execute(ctx.trx);
       add('ludy_crm.rep_style_profile.default_sign_off', clearedRepSignOffs.length);
+    }
+
+    // 2-Way Sales Rep Mailbox Sync (#13111, Wave J4): invoke the owner-only SECURITY DEFINER helper
+    // `ludy_crm.rep_mailbox_private_erase` so BOTH shared_with_crm and other reps' private_to_rep messages
+    // and Dy proposals (including merged-duplicate rows filed under a keeper, contact-point matches, and
+    // Cc-only / free-text mentions) are redacted atomically without leaking private text to the owner.
+    {
+      const mailboxPartyIds = parties.map((p) => p.id);
+      const { rows: mailboxEraseRows } = await sql<{
+        from_count: string | number;
+        to_count: string | number;
+        subject_count: string | number;
+        snippet_count: string | number;
+        body_count: string | number;
+        proposal_summary_count: string | number;
+        proposal_title_count: string | number;
+      }>`
+        SELECT from_count, to_count, subject_count, snippet_count, body_count,
+               proposal_summary_count, proposal_title_count
+          FROM ludy_crm.rep_mailbox_private_erase(
+            ${probe.kind},
+            ${probeValue(probe)},
+            ${mailboxPartyIds}::uuid[],
+            ${shortNumber}
+          )`.execute(ctx.trx);
+      const counts = mailboxEraseRows[0];
+      if (counts) {
+        add('ludy_crm.rep_mailbox_message.from_email', Number(counts.from_count));
+        add('ludy_crm.rep_mailbox_message.to_emails', Number(counts.to_count));
+        add('ludy_crm.rep_mailbox_message.subject', Number(counts.subject_count));
+        add('ludy_crm.rep_mailbox_message.snippet', Number(counts.snippet_count));
+        add('ludy_crm.rep_mailbox_message.body_text', Number(counts.body_count));
+        add('ludy_crm.rep_mailbox_proposal.summary', Number(counts.proposal_summary_count));
+        add('ludy_crm.rep_mailbox_proposal.proposed_task_title', Number(counts.proposal_title_count));
+      }
     }
 
     // Recurring sales invoice schedules (#10100, Wave 5C-A1; Refs #10099): runs outside if (!shortNumber) so structured
