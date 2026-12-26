@@ -47,11 +47,12 @@ function isAcceptanceEnvelopeTitle(title: string | null | undefined): boolean {
   return Boolean(norm && ACCEPTANCE_TITLE_RE.test(norm) && !ACCEPTANCE_TITLE_EXCLUDE_RE.test(norm));
 }
 const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|vat invoice|hoa don vat)\b/i;
+const INVOICE_REQUEST_EXCLUDE_RE = /\b(?:(?:thong tin|de nghi|yeu cau)\s+(?:xuat\s+)?(?:hoa don|hoadon|gtgt|e ?invoice)|(?:invoice|vat)\s+(?:request|info|information))\b/i;
 const INVOICE_DIACRITIC_VAT_RE = /(?:^|[\s._/-])vat(?:$|[\s._/-])/i;
 const INVOICE_NON_TAX_VAT_RE = /\bvat[\s./_-]+(?:tu|lieu|dung|pham|chat|the)\b/i;
 const INVOICE_WEAK_RECEIPT_RE = /\b(?:receipt|bill)\b/i;
-const BANK_INVOICE_REF_STRIP_RE = /\b(?:thanh toan|chuyen khoan|ck|payment|pay)\s+(?:tien\s+)?(?:cho\s+|for\s+)?(?:(?:vat|gtgt)\s+)?(?:hoa don|hoadon|invoice|bill)(?:\s+(?:vat|gtgt))?\b/gi;
 const BANK_PROOF_ATTACHMENT_RE = /\b(?:unc|uy nhiem chi|chung tu ngan hang|chuyen khoan|sao ke|bank proof|bank receipt|transfer proof|payment proof|wire receipt|giay bao no|giay bao co)\b/i;
+const COMBINED_CONJUNCTION_RE = /(?:&|\+|\b(?:va|and|kem)\b)/i;
 
 export function classifyTaxAttachmentEvidence(
   label: string | null | undefined,
@@ -64,19 +65,34 @@ export function classifyTaxAttachmentEvidence(
   if (!desc) return { isInvoice: false, isBankProof: false };
   const nfcLower = rawCombined.normalize('NFC').toLowerCase();
   const isBankProof = BANK_PROOF_ATTACHMENT_RE.test(desc);
-  const descForInvoice = isBankProof ? desc.replace(BANK_INVOICE_REF_STRIP_RE, ' ') : desc;
-  // Require diacritic-preserving "vat" (so Vietnamese "vật tư"/"vật liệu" never match), reject ASCII "vat tu/lieu/...",
-  // and require "vat" to remain after stripping bank-transfer invoice references when isBankProof is true.
+  if (INVOICE_REQUEST_EXCLUDE_RE.test(desc)) {
+    return { isInvoice: false, isBankProof };
+  }
+  // Require diacritic-preserving "vat" (so Vietnamese "vật tư"/"vật liệu" never match) and reject ASCII "vat tu/lieu/...".
   const hasExplicitVat =
     INVOICE_DIACRITIC_VAT_RE.test(nfcLower) &&
     !INVOICE_NON_TAX_VAT_RE.test(nfcLower) &&
-    !INVOICE_NON_TAX_VAT_RE.test(desc) &&
-    (!isBankProof || INVOICE_DIACRITIC_VAT_RE.test(descForInvoice));
+    !INVOICE_NON_TAX_VAT_RE.test(desc);
+  const strongInvoiceMatch = INVOICE_STRONG_ATTACHMENT_RE.exec(desc);
+  if (!isBankProof) {
+    const isInvoice =
+      Boolean(strongInvoiceMatch) ||
+      hasExplicitVat ||
+      INVOICE_WEAK_RECEIPT_RE.test(desc);
+    return { isInvoice, isBankProof: false };
+  }
+  // When bank proof is matched, treat any invoice token as a payment reference by default.
+  // Credit both only when the invoice token precedes the bank term or is joined by an explicit conjunction (va/and/kem/+/&).
+  const bankMatch = BANK_PROOF_ATTACHMENT_RE.exec(desc);
+  const bankIdx = bankMatch?.index ?? -1;
+  const invoiceIdx = strongInvoiceMatch?.index ?? -1;
+  const hasExplicitInvoice = Boolean(strongInvoiceMatch) || hasExplicitVat;
   const isInvoice =
-    INVOICE_STRONG_ATTACHMENT_RE.test(descForInvoice) ||
-    hasExplicitVat ||
-    (!isBankProof && INVOICE_WEAK_RECEIPT_RE.test(desc));
-  return { isInvoice, isBankProof };
+    hasExplicitInvoice &&
+    ((invoiceIdx >= 0 && bankIdx >= 0 && invoiceIdx < bankIdx) ||
+      COMBINED_CONJUNCTION_RE.test(desc) ||
+      /[&+]/.test(rawCombined));
+  return { isInvoice, isBankProof: true };
 }
 
 function normalizeLabelText(value: string | null | undefined): string {
@@ -447,9 +463,15 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
     input.sourceKind === 'project_acceptance' &&
     (isAcceptanceEnvelopeTitle(input.title) ||
       !PROJECT_CHANGE_ORDER_TITLE_RE.test(normalizeLabelText(input.title)));
+  const isStandaloneAcceptanceDoc =
+    !input.parentEnvelopeId && !isProjectAcceptanceDoc && isAcceptanceEnvelopeTitle(input.title);
 
   let contract: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
-  if (isSignedContract && (!isProjectAcceptanceDoc || Boolean(input.parentEnvelopeId))) {
+  if (
+    isSignedContract &&
+    !isStandaloneAcceptanceDoc &&
+    (!isProjectAcceptanceDoc || Boolean(input.parentEnvelopeId))
+  ) {
     contract =
       input.sourceKind === 'external_archived'
         ? { status: 'present', source: 'external_archived' }
@@ -464,6 +486,8 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
   let acceptance: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
   if (isSignedContract && isProjectAcceptanceDoc) {
     acceptance = { status: 'present', source: 'project_acceptance' };
+  } else if (isSignedContract && isStandaloneAcceptanceDoc) {
+    acceptance = { status: 'present', source: 'standalone_acceptance' };
   } else if (isSignedContract && isSelfAcceptanceParent) {
     acceptance = { status: 'present', source: 'parent_envelope' };
   } else if (input.hasChildAcceptance) {

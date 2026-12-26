@@ -246,6 +246,25 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       source: 'project_acceptance',
     });
 
+    const standaloneAcceptance = computeTaxAuditMatrix({
+      sourceKind: 'standalone',
+      title: 'Biên bản nghiệm thu đợt 1',
+      status: 'completed',
+      sealStatus: 'sealed',
+      parentEnvelopeId: null,
+      hasChildAcceptance: false,
+      postSealState: null,
+      hasReadableInvoiceAttachment: false,
+      hasReadableDepositProof: false,
+      hasPaidInstallment: false,
+      hasReadableBankProofAttachment: false,
+    });
+    expect(standaloneAcceptance.contract).toEqual({ status: 'missing', source: 'none' });
+    expect(standaloneAcceptance.acceptance).toEqual({
+      status: 'present',
+      source: 'standalone_acceptance',
+    });
+
     const paperOnly = computeTaxAuditMatrix({
       sourceKind: 'external_archived',
       status: 'completed',
@@ -394,6 +413,30 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
     expect(classifyTaxAttachmentEvidence(null, 'Chuyển khoản hóa đơn 001.pdf')).toEqual({
       isInvoice: false,
       isBankProof: true,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'UNC hóa đơn 001.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: true,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'UNC thanh toán theo hóa đơn 001.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: true,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'Ủy nhiệm chi HĐ 12 - hóa đơn GTGT 001.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: true,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'payment proof invoice 001.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: true,
+    });
+    expect(classifyTaxAttachmentEvidence('Thông tin xuất hóa đơn', 'info.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence('Giấy đề nghị xuất hóa đơn', 'req.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: false,
     });
     expect(classifyTaxAttachmentEvidence(null, 'hoa.don.001.pdf')).toEqual({
       isInvoice: true,

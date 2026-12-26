@@ -7273,6 +7273,7 @@ export const SIGN_DOSSIER_TAX_AUDIT_EVIDENCE_SOURCES = [
   'sealed_envelope',
   'external_archived',
   'project_acceptance',
+  'standalone_acceptance',
   'parent_envelope',
   'child_acceptance',
   'post_seal_sales_invoice',
