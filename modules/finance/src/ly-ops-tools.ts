@@ -7,6 +7,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { createPiiShield, type PiiShield } from '@ludy/agent';
 import {
+  zBudgetRollupPeriod,
   zCloseMonth,
   zExpenseVarianceMonth,
   zId,
@@ -24,6 +25,7 @@ export const LY_FINANCE_TOOL_NAMES = [
   'ly_vat_position',
   'ly_month_close',
   'ly_expense_variance',
+  'ly_budget_variance',
   'ly_unusual_entries',
 ] as const;
 
@@ -33,6 +35,7 @@ export const zLyFinanceToolName = z.enum(LY_FINANCE_TOOL_NAMES);
 export const LY_AGING_LIMIT_MAX = 25;
 export const LY_CASH_FORECAST_ITEMS_MAX = 10;
 export const LY_EXPENSE_VARIANCE_LIMIT_MAX = 8;
+export const LY_BUDGET_VARIANCE_LIMIT_MAX = 10;
 export const LY_UNUSUAL_ENTRIES_LIMIT_MAX = 12;
 
 export const zLyFinanceOverviewInput = z.strictObject({
@@ -73,6 +76,12 @@ export const zLyExpenseVarianceInput = z.strictObject({
   month: zExpenseVarianceMonth,
   legalEntityId: zId.optional(),
   limit: z.number().int().min(1).max(LY_EXPENSE_VARIANCE_LIMIT_MAX).default(LY_EXPENSE_VARIANCE_LIMIT_MAX),
+});
+
+export const zLyBudgetVarianceInput = z.strictObject({
+  period: zBudgetRollupPeriod,
+  legalEntityId: zId.optional(),
+  limit: z.number().int().min(1).max(LY_BUDGET_VARIANCE_LIMIT_MAX).default(LY_BUDGET_VARIANCE_LIMIT_MAX),
 });
 
 export const zLyUnusualEntriesInput = z.strictObject({
@@ -143,6 +152,13 @@ export const LY_FINANCE_TOOLS: Readonly<Record<LyFinanceToolName, LyFinanceToolD
     queries: ['finance.expense_variance'],
     traceLabel: { vi: 'Kiểm tra biến động chi phí', en: 'Check expense variance' },
     inputSchema: zLyExpenseVarianceInput,
+  }),
+  ly_budget_variance: Object.freeze({
+    name: 'ly_budget_variance',
+    description: 'Read Monthly, Quarterly, or YTD Budget vs Actual summary (Revenue, COGS, OpEx, Net Profit) and deterministic alerts.',
+    queries: ['finance.expense_budgets.rollup'],
+    traceLabel: { vi: 'Kiểm tra chênh lệch ngân sách', en: 'Check budget variance' },
+    inputSchema: zLyBudgetVarianceInput,
   }),
   ly_unusual_entries: Object.freeze({
     name: 'ly_unusual_entries',
@@ -527,6 +543,47 @@ async function runExpenseVariance(
   };
 }
 
+async function runBudgetVariance(
+  runner: LyFinanceQueryRunner,
+  input: z.infer<typeof zLyBudgetVarianceInput>,
+  opts: { actor: UserActor; orgId: string },
+  defaultEntityId: string | undefined,
+): Promise<RawToolOutput> {
+  const legalEntityId = input.legalEntityId ?? defaultEntityId;
+  const raw = await runner.query<unknown>(
+    'finance.expense_budgets.rollup',
+    {
+      period: input.period,
+      ...optionalField('legalEntityId', legalEntityId),
+    },
+    opts,
+  );
+  const rec = asRecord(raw);
+  const allAlerts = asArray(rec['alerts']);
+  const slicedAlerts = allAlerts.slice(0, input.limit);
+
+  const payload = {
+    legalEntityId: rec['legalEntityId'] ?? legalEntityId ?? null,
+    period: rec['period'] ?? input.period,
+    granularity: rec['granularity'] ?? null,
+    periodState: rec['periodState'] ?? null,
+    fromDate: rec['fromDate'] ?? null,
+    toDate: rec['toDate'] ?? null,
+    regime: rec['regime'] ?? null,
+    currency: rec['currency'] ?? null,
+    summary: rec['summary'] ?? null,
+    alerts: slicedAlerts,
+    totalAlerts: allAlerts.length,
+  };
+
+  return {
+    payload,
+    rawFactsCount: slicedAlerts.length,
+    truncated: allAlerts.length > input.limit,
+    periodLabel: input.period,
+  };
+}
+
 async function runUnusualEntries(
   runner: LyFinanceQueryRunner,
   input: z.infer<typeof zLyUnusualEntriesInput>,
@@ -625,6 +682,9 @@ export async function executeLyFinanceTool(
         break;
       case 'ly_expense_variance':
         rawOutput = await runExpenseVariance(runner, parsed.data as z.infer<typeof zLyExpenseVarianceInput>, queryOpts, actorCtx.legalEntityId);
+        break;
+      case 'ly_budget_variance':
+        rawOutput = await runBudgetVariance(runner, parsed.data as z.infer<typeof zLyBudgetVarianceInput>, queryOpts, actorCtx.legalEntityId);
         break;
       case 'ly_unusual_entries':
         rawOutput = await runUnusualEntries(runner, parsed.data as z.infer<typeof zLyUnusualEntriesInput>, queryOpts, actorCtx.legalEntityId);

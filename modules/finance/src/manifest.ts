@@ -65,7 +65,7 @@ export const financeManifest = defineModule({
         { purpose: 'pii' },
       ),
       entry_review_mark: columns(['org_id', 'id', 'legal_entity_id', 'entry_id', 'rule', 'marked_by', 'created_at']),
-      expense_budget: columns(['org_id', 'id', 'legal_entity_id', 'period_ym', 'category', 'budget_amount', 'created_by', 'created_at', 'updated_at']),
+      expense_budget: columns(['org_id', 'id', 'legal_entity_id', 'period_ym', 'category', 'budget_amount', 'warning_pct', 'created_by', 'created_at', 'updated_at']),
       expense_claim: columns(
         ['org_id', 'id', 'legal_entity_id', 'party_id', 'kind', 'advance_id', 'claim_date', 'total_net', 'total_vat', 'total_amount', 'delta_amount', 'delta_mode', 'payout_account', 'has_vat_non_cash_risk', 'has_missing_invoice', 'ly_flags', 'status', 'proposal_id', 'settlement_journal_entry_id', 'delta_voucher_id', 'created_by', 'created_at', 'updated_at'],
         { title: 'pii' },

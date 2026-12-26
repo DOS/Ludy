@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type {
   ExpenseBudgetCategoryRow,
   ExpenseBudgetKpis,
+  FinanceExpenseBudgetsRollup,
   FinanceRecurringExpenseGenerateDraftsResult,
   RecurringExpenseTemplateView,
 } from '@ludy/kernel-contract';
@@ -21,9 +22,12 @@ import {
   BUDGET_CSV_UTF8_BOM,
   DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY,
   blankRecurringTemplateDraft,
+  budgetRollupCsvFilename,
   budgetStatusToCsvCode,
   budgetVsActualCsvFilename,
+  buildBudgetRollupCsv,
   buildBudgetVsActualCsv,
+  buildBudgetVyPrompt,
   canGenerateRecurringDrafts,
   clampProgressPercent,
   countBudgetRowsByFilter,
@@ -37,8 +41,11 @@ import {
   isNegativeDecimal,
   isValidBudgetAmount,
   isValidPositiveAmount,
+  isValidWarningPct,
   neutralizeBudgetCsvText,
   normalizeBudgetAmount,
+  recentBudgetQuarters,
+  recentBudgetYears,
   sumDecimalStrings,
   validateRecurringTemplateDraft,
 } from '../src/lib/finance-budgets.ts';
@@ -68,8 +75,8 @@ vi.mock('../src/components/entity-switcher.tsx', () => ({
   useChosenEntity: () => ({ ready: true, legalEntityId: '0190a000-0000-7000-8000-000000000001' }),
 }));
 
-const { BudgetKpiStrip, BudgetVarianceFilterPills, BudgetVsActualTable } = await import('../src/routes/finance-budgets.tsx');
-const { LyBudgetAlertView, RecurringExpensesPanel } = await import('../src/components/finance-budgets-panels.tsx');
+const { BudgetKpiStrip, BudgetRollupOpexTable, BudgetVarianceFilterPills, BudgetVsActualTable } = await import('../src/routes/finance-budgets.tsx');
+const { BudgetRollupSummaryPanel, LyBudgetAlertView, RecurringExpensesPanel } = await import('../src/components/finance-budgets-panels.tsx');
 const { catalog } = await import('../src/i18n/runtime.ts');
 const { vi: viMessages } = await import('../src/i18n/messages/vi.ts');
 const { en: enMessages } = await import('../src/i18n/messages/en.ts');
@@ -688,5 +695,180 @@ describe('financeBudgets i18n parity', () => {
       if (key.endsWith('Info')) continue;
       expect(value.length, `vi financeBudgets.${key}`).toBeLessThanOrEqual(140);
     }
+  });
+});
+
+describe('Wave 29-4 Quarterly/YTD rollup, warningPct, CSV, and Vy handoff (#13189)', () => {
+  const SAMPLE_ROLLUP: FinanceExpenseBudgetsRollup = {
+    legalEntityId: '0190a000-0000-7000-8000-000000000001',
+    period: '2026-Q2',
+    granularity: 'quarter',
+    months: ['2026-04', '2026-05', '2026-06'],
+    fromDate: '2026-04-01',
+    toDate: '2026-06-30',
+    periodState: 'closed',
+    elapsedDays: null,
+    totalDays: 91,
+    regime: 'tt133',
+    chartVersion: '2026.1',
+    currency: 'VND',
+    summary: {
+      revenue: {
+        category: 'revenue_target',
+        kind: 'revenue',
+        budget: '300000000',
+        actual: '210000000',
+        variance: '-90000000',
+        percentUsed: '70.0',
+        warningPct: 85,
+        status: 'over',
+        source: 'manual',
+        monthsWithManual: 3,
+        monthsInPeriod: 3,
+        accountPrefixes: ['511'],
+      },
+      cogs: {
+        category: 'cogs_target',
+        kind: 'cogs',
+        budget: '120000000',
+        actual: '100000000',
+        variance: '20000000',
+        percentUsed: '83.3',
+        warningPct: 75,
+        status: 'warning',
+        source: 'manual',
+        monthsWithManual: 3,
+        monthsInPeriod: 3,
+        accountPrefixes: ['632'],
+      },
+      opexTotal: {
+        budget: '60000000',
+        actual: '50000000',
+        variance: '10000000',
+        percentUsed: '83.3',
+        status: 'warning',
+      },
+      grossProfit: {
+        budget: '180000000',
+        actual: '110000000',
+        variance: '-70000000',
+        marginPct: '52.4',
+      },
+      netProfit: {
+        budget: '120000000',
+        actual: '60000000',
+        variance: '-60000000',
+        marginPct: '28.6',
+      },
+      flaggedCount: 2,
+      warningCount: 1,
+      overCount: 1,
+    },
+    opexCategories: [
+      {
+        category: 'ads',
+        kind: 'opex',
+        budget: '60000000',
+        actual: '50000000',
+        variance: '10000000',
+        percentUsed: '83.3',
+        warningPct: 75,
+        status: 'warning',
+        source: 'manual',
+        monthsWithManual: 3,
+        monthsInPeriod: 3,
+        accountPrefixes: ['6421'],
+      },
+    ],
+    alerts: [
+      {
+        category: 'revenue_target',
+        kind: 'revenue_shortfall',
+        severity: 'critical',
+        budget: '300000000',
+        actual: '210000000',
+        variance: '-90000000',
+        percentUsed: '70.0',
+        projectedPercent: null,
+        warningPct: 85,
+      },
+    ],
+  };
+
+  it('builds quarter/year pickers, validates warningPct (50..99), and creates grounded Vy prompts', () => {
+    expect(recentBudgetQuarters('2026-05-15', 4)).toEqual(['2026-Q2', '2026-Q1', '2025-Q4', '2025-Q3']);
+    expect(recentBudgetYears('2026-05-15', 3)).toEqual(['2026', '2025', '2024']);
+
+    expect(isValidWarningPct('50')).toBe(true);
+    expect(isValidWarningPct('80')).toBe(true);
+    expect(isValidWarningPct('99')).toBe(true);
+    expect(isValidWarningPct('49')).toBe(false);
+    expect(isValidWarningPct('100')).toBe(false);
+    expect(isValidWarningPct('80.5')).toBe(false);
+    expect(isValidWarningPct('')).toBe(false);
+
+    const promptVi = buildBudgetVyPrompt({ period: '2026-Q2', granularity: 'quarter', lang: 'vi', alertsCount: 2, criticalCount: 1 });
+    expect(promptVi).toContain('quý 2026-Q2');
+    expect(promptVi).toContain('2 cảnh báo');
+    const promptEn = buildBudgetVyPrompt({ period: '2026', granularity: 'year', lang: 'en', alertsCount: 0, criticalCount: 0 });
+    expect(promptEn).toContain('YTD 2026');
+  });
+
+  it('builds formula-safe UTF-8 BOM CSV for rollup with sanitized filenames', () => {
+    const csv = buildBudgetRollupCsv({
+      rollup: SAMPLE_ROLLUP,
+      headers: {
+        period: 'Period',
+        lineType: 'Type',
+        categoryCode: 'Code',
+        accountCodes: 'Accounts',
+        lineName: '=SUM(A1:A2)',
+        currency: 'Currency',
+        budget: 'Budget',
+        actual: 'Actual',
+        variance: 'Variance',
+        utilizationPct: 'Pct',
+        warningPct: 'Warn%',
+        status: 'Status',
+      },
+      categoryNames: { revenue_target: 'Revenue target', cogs_target: 'COGS', ads: 'Ads' },
+      summaryNames: { grossProfit: 'Gross profit', opexTotal: 'OpEx total', netProfit: 'Net profit' },
+      kindNames: { revenue: 'Revenue', cogs: 'COGS', opex: 'OpEx', summary: 'Summary' },
+    });
+
+    expect(csv.startsWith(BUDGET_CSV_UTF8_BOM)).toBe(true);
+    expect(csv).toContain("'=SUM(A1:A2)");
+    expect(csv).toContain('revenue_target');
+    expect(csv).toContain('gross_profit');
+    expect(csv).toContain('net_profit');
+    expect(csv).toContain('\r\n');
+    expect(budgetRollupCsvFilename('2026-Q2', 'Demo Org')).toBe('demo-org-budget-rollup-2026-Q2.csv');
+    expect(budgetRollupCsvFilename('invalid', 'Demo')).toBe('demo-budget-rollup-export.csv');
+  });
+
+  it('renders BudgetRollupSummaryPanel and BudgetRollupOpexTable with deterministic alerts and no coworker chat buttons', async () => {
+    const htmlVi = await renderHtml(
+      <>
+        <BudgetRollupSummaryPanel rollup={SAMPLE_ROLLUP} canEditTargets={true} onEditLine={() => {}} />
+        <BudgetRollupOpexTable rows={SAMPLE_ROLLUP.opexCategories} currency="VND" />
+      </>,
+      'vi',
+    );
+    expect(htmlVi).toContain('data-testid="budgets-rollup-panel"');
+    expect(htmlVi).toContain('data-testid="rollup-row-revenue_target"');
+    expect(htmlVi).toContain('data-testid="rollup-row-gross-profit"');
+    expect(htmlVi).toContain('data-testid="rollup-row-net-profit"');
+    expect(htmlVi).toContain('data-testid="rollup-alert-revenue_target"');
+    expect(htmlVi).toContain('Hụt doanh thu');
+    expect(htmlVi).toContain('>= 85%');
+    expect(htmlVi).not.toContain('Hỏi Ly');
+
+    const htmlEn = await renderHtml(
+      <BudgetRollupSummaryPanel rollup={SAMPLE_ROLLUP} canEditTargets={false} onEditLine={() => {}} />,
+      'en',
+    );
+    expect(htmlEn).toContain('Revenue shortfall');
+    expect(htmlEn).toContain('Net profit');
+    expect(htmlEn).not.toContain('rollup-edit-revenue_target');
   });
 });

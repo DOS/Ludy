@@ -8,14 +8,18 @@
 // - finance.expense_budget.reset_defaults (R1 internal command, owner/admin, user actors only): deletes manual caps for
 //   a month (or one category) under the entity advisory lock so the read query falls back to trailing 3-month averages.
 import { sql } from 'kysely';
-import type { ExpenseBudgetCategory, MemberRole } from '@ludy/db';
+import type { BudgetLineCategory, ExpenseBudgetCategory, MemberRole } from '@ludy/db';
 import {
+  EXPENSE_BUDGET_CATEGORIES,
+  EXPENSE_BUDGET_WARNING_PCT_DEFAULT,
   zFinanceExpenseBudgetResetDefaultsInput,
   zFinanceExpenseBudgetResetDefaultsResult,
   zFinanceExpenseBudgetSaved,
   zFinanceExpenseBudgetSetInput,
   zFinanceExpenseBudgets,
   zFinanceExpenseBudgetsGetInput,
+  zFinanceExpenseBudgetsRollup,
+  zFinanceExpenseBudgetsRollupInput,
   type ExpenseBudgetRegime,
   type FinanceExpenseBudgetResetDefaultsInput,
   type FinanceExpenseBudgetResetDefaultsResult,
@@ -23,12 +27,25 @@ import {
   type FinanceExpenseBudgetSetInput,
   type FinanceExpenseBudgets,
   type FinanceExpenseBudgetsGetInput,
+  type FinanceExpenseBudgetsRollup,
+  type FinanceExpenseBudgetsRollupInput,
 } from '@ludy/kernel-contract';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
-import { buildExpenseBudgets, operatingExpensePrefixes, usableDefaultMonths } from './domain/expense-budgets.ts';
-import { monthBounds, type MonthAmounts } from './domain/expense-variance.ts';
+import {
+  budgetRollupAccountPrefixes,
+  buildBudgetRollup,
+  buildExpenseBudgets,
+  isCogsAccount,
+  isOperatingExpenseAccount,
+  isRevenueAccount,
+  operatingExpensePrefixes,
+  resolveBudgetRollupPeriod,
+  usableDefaultMonths,
+  type RollupMonthLedgerAmounts,
+} from './domain/expense-budgets.ts';
+import { accountingBooksOnDate, monthBounds, type BooksRow, type MonthAmounts } from './domain/expense-variance.ts';
 import { booksRows } from './expense-variance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
@@ -74,6 +91,70 @@ async function operatingMonthlyAmounts(
   }));
 }
 
+const OPEX_CATEGORY_SET: ReadonlySet<string> = new Set(EXPENSE_BUDGET_CATEGORIES);
+
+function isOpexCategory(cat: BudgetLineCategory): cat is ExpenseBudgetCategory {
+  return OPEX_CATEGORY_SET.has(cat);
+}
+
+// Single UNION ALL query reading Revenue, COGS, and OpEx net amounts per month using each month's active regime.
+async function rollupMonthlyLedgerAmounts(
+  ctx: QueryContext,
+  entity: string,
+  months: readonly string[],
+  books: readonly BooksRow[],
+): Promise<RollupMonthLedgerAmounts[]> {
+  if (months.length === 0) return [];
+  const monthRegimes = new Map<string, ExpenseBudgetRegime>();
+  const parts = months.map((month) => {
+    const { from, to } = monthBounds(month);
+    const regime = accountingBooksOnDate(books, to).regime;
+    monthRegimes.set(month, regime);
+    const prefixes = budgetRollupAccountPrefixes(regime);
+    return balances(ctx, entity, from, to, true, prefixes, undefined, regime).select(sql.lit(month).as('part'));
+  });
+  const [first, ...rest] = parts;
+  if (!first) return [];
+  let query = first;
+  for (const part of rest) query = query.unionAll(part);
+  const rows = await query.orderBy('part').orderBy('account_code').execute();
+
+  const revByMonth = new Map<string, DecimalValue>(months.map((m) => [m, new Decimal(0)]));
+  const cogsByMonth = new Map<string, DecimalValue>(months.map((m) => [m, new Decimal(0)]));
+  const opexByMonth = new Map<string, Map<string, DecimalValue>>(months.map((m) => [m, new Map()]));
+
+  for (const row of rows) {
+    const m = row.part as string;
+    const regime = monthRegimes.get(m);
+    if (!regime) continue;
+    const debit = new Decimal(row.debit ?? '0');
+    const credit = new Decimal(row.credit ?? '0');
+    if (isRevenueAccount(row.account_code, regime)) {
+      // Credit minus Debit automatically subtracts sales deductions (521 / 4100).
+      revByMonth.set(m, (revByMonth.get(m) ?? new Decimal(0)).plus(credit).minus(debit));
+    }
+    if (isCogsAccount(row.account_code, regime)) {
+      cogsByMonth.set(m, (cogsByMonth.get(m) ?? new Decimal(0)).plus(debit).minus(credit));
+    }
+    if (isOperatingExpenseAccount(row.account_code, regime)) {
+      const sums = opexByMonth.get(m);
+      if (sums) {
+        sums.set(row.account_code, (sums.get(row.account_code) ?? new Decimal(0)).plus(debit).minus(credit));
+      }
+    }
+  }
+
+  return months.map((month) => ({
+    month,
+    revenue: text(revByMonth.get(month) ?? new Decimal(0)),
+    cogs: text(cogsByMonth.get(month) ?? new Decimal(0)),
+    opexRows: [...(opexByMonth.get(month) ?? new Map<string, DecimalValue>())].map(([accountCode, net]) => ({
+      accountCode,
+      net: net.toFixed(),
+    })),
+  }));
+}
+
 export async function financeExpenseBudgetsGet(ctx: QueryContext, input: FinanceExpenseBudgetsGetInput): Promise<FinanceExpenseBudgets> {
   const [entity, bookCurrency] = await Promise.all([
     resolveLegalEntity(ctx, input.legalEntityId),
@@ -89,10 +170,11 @@ export async function financeExpenseBudgetsGet(ctx: QueryContext, input: Finance
     .executeTakeFirst();
   const savedRows = await ctx.trx
     .selectFrom('ludy_finance.expense_budget')
-    .select(['category', 'budget_amount'])
+    .select(['category', 'budget_amount', 'warning_pct'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', entity)
     .where('period_ym', '=', input.month)
+    .where('category', 'in', [...EXPENSE_BUDGET_CATEGORIES])
     .execute();
 
   const booksStart = first?.first ? String(first.first).slice(0, 10) : null;
@@ -101,8 +183,11 @@ export async function financeExpenseBudgetsGet(ctx: QueryContext, input: Finance
   const monthlyAmounts = await operatingMonthlyAmounts(ctx, entity, monthsToRead, regime);
 
   const manualBudgets = new Map<ExpenseBudgetCategory, string>();
+  const manualWarningPcts = new Map<ExpenseBudgetCategory, number>();
   for (const row of savedRows) {
+    if (!isOpexCategory(row.category)) continue;
     manualBudgets.set(row.category, text(new Decimal(row.budget_amount)));
+    manualWarningPcts.set(row.category, row.warning_pct);
   }
 
   const built = buildExpenseBudgets({
@@ -112,6 +197,7 @@ export async function financeExpenseBudgetsGet(ctx: QueryContext, input: Finance
     booksStart,
     monthlyAmounts,
     manualBudgets,
+    manualWarningPcts,
     bookCurrency,
   });
 
@@ -126,11 +212,77 @@ export async function financeExpenseBudgetsGet(ctx: QueryContext, input: Finance
   });
 }
 
+export async function financeExpenseBudgetsRollup(
+  ctx: QueryContext,
+  input: FinanceExpenseBudgetsRollupInput,
+): Promise<FinanceExpenseBudgetsRollup> {
+  const [entity, bookCurrency] = await Promise.all([
+    resolveLegalEntity(ctx, input.legalEntityId),
+    orgBookCurrency(ctx),
+  ]);
+  const today = input.asOf ?? (await databaseToday(ctx.trx));
+  const books = await booksRows(ctx, entity);
+  const first = await ctx.trx
+    .selectFrom('ludy_finance.journal_entry')
+    .select((eb) => eb.fn.min<string | null>('entry_date').as('first'))
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .executeTakeFirst();
+
+  const booksStart = first?.first ? String(first.first).slice(0, 10) : null;
+  const resolved = resolveBudgetRollupPeriod(input.period, today);
+
+  const savedRows = await ctx.trx
+    .selectFrom('ludy_finance.expense_budget')
+    .select(['period_ym', 'category', 'budget_amount', 'warning_pct'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where('period_ym', 'in', resolved.months)
+    .execute();
+
+  // Union target months and all eligible trailing 3-month defaults into ONE UNION ALL SQL read.
+  const monthSet = new Set<string>(resolved.months);
+  for (const m of resolved.months) {
+    for (const dm of usableDefaultMonths(m, today, books, booksStart).months) {
+      monthSet.add(dm);
+    }
+  }
+  const allMonths = [...monthSet].sort();
+  const monthlyLedger = await rollupMonthlyLedgerAmounts(ctx, entity, allMonths, books);
+
+  const built = buildBudgetRollup({
+    period: input.period,
+    today,
+    books,
+    booksStart,
+    monthlyLedger,
+    manualEntries: savedRows.map((r) => ({
+      periodYm: r.period_ym,
+      category: r.category,
+      budgetAmount: text(new Decimal(r.budget_amount)),
+      warningPct: r.warning_pct,
+    })),
+    bookCurrency,
+  });
+
+  return zFinanceExpenseBudgetsRollup.parse({
+    legalEntityId: entity,
+    ...built,
+  });
+}
+
 export const financeExpenseBudgetsGetQuery = defineQuery({
   name: 'finance.expense_budgets.get',
   input: zFinanceExpenseBudgetsGetInput,
   access: ALL,
   handler: (ctx, input): Promise<FinanceExpenseBudgets> => financeExpenseBudgetsGet(ctx, input),
+});
+
+export const financeExpenseBudgetsRollupQuery = defineQuery({
+  name: 'finance.expense_budgets.rollup',
+  input: zFinanceExpenseBudgetsRollupInput,
+  access: ALL,
+  handler: (ctx, input): Promise<FinanceExpenseBudgetsRollup> => financeExpenseBudgetsRollup(ctx, input),
 });
 
 export const financeExpenseBudgetSetCommand = defineCommand({
@@ -149,7 +301,7 @@ export const financeExpenseBudgetSetCommand = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_finance.expense_budget')
-      .select(['id', 'budget_amount'])
+      .select(['id', 'budget_amount', 'warning_pct'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', entity)
       .where('period_ym', '=', input.month)
@@ -157,11 +309,12 @@ export const financeExpenseBudgetSetCommand = defineCommand({
       .executeTakeFirst();
 
     const canonicalAmount = assertBookAmount(input.budgetAmount, bookCurrency);
+    const savedWarningPct = input.warningPct ?? existing?.warning_pct ?? EXPENSE_BUDGET_WARNING_PCT_DEFAULT;
     let savedId: string;
     if (existing) {
       const updated = await ctx.trx
         .updateTable('ludy_finance.expense_budget')
-        .set({ budget_amount: canonicalAmount, updated_at: ctx.now })
+        .set({ budget_amount: canonicalAmount, warning_pct: savedWarningPct, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .returning(['id'])
@@ -176,6 +329,7 @@ export const financeExpenseBudgetSetCommand = defineCommand({
           period_ym: input.month,
           category: input.category,
           budget_amount: canonicalAmount,
+          warning_pct: savedWarningPct,
           created_by: ctx.actor.userId,
         })
         .returning(['id'])
@@ -190,6 +344,8 @@ export const financeExpenseBudgetSetCommand = defineCommand({
       category: input.category,
       budget_amount: canonicalAmount,
       previous_budget_amount: existing ? text(new Decimal(existing.budget_amount)) : null,
+      warning_pct: savedWarningPct,
+      previous_warning_pct: existing ? existing.warning_pct : null,
     });
 
     return zFinanceExpenseBudgetSaved.parse({
@@ -198,6 +354,7 @@ export const financeExpenseBudgetSetCommand = defineCommand({
       month: input.month,
       category: input.category,
       budgetAmount: canonicalAmount,
+      warningPct: savedWarningPct,
     });
   },
 });
@@ -241,4 +398,4 @@ export const financeExpenseBudgetResetDefaultsCommand = defineCommand({
 });
 
 export const expenseBudgetCommands = [financeExpenseBudgetSetCommand, financeExpenseBudgetResetDefaultsCommand];
-export const expenseBudgetQueries = [financeExpenseBudgetsGetQuery];
+export const expenseBudgetQueries = [financeExpenseBudgetsGetQuery, financeExpenseBudgetsRollupQuery];

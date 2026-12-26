@@ -731,15 +731,17 @@ export type ExpenseClaimLineTable = Refine<
   }
 >;
 
-// Monthly operating expense budgets and recurring fixed-expense voucher templates (#7929, Wave 65a; Refs #7892).
+// Monthly operating expense budgets and recurring fixed-expense voucher templates (#7929, Wave 65a; Refs #7892, #13189).
 export const EXPENSE_BUDGET_CATEGORIES = ['rent', 'payroll_bhxh', 'ads', 'saas_software', 'utilities', 'logistics', 'office_other'] as const;
 export type ExpenseBudgetCategory = (typeof EXPENSE_BUDGET_CATEGORIES)[number];
+export const BUDGET_LINE_CATEGORIES = ['revenue_target', 'cogs_target', 'rent', 'payroll_bhxh', 'ads', 'saas_software', 'utilities', 'logistics', 'office_other'] as const;
+export type BudgetLineCategory = (typeof BUDGET_LINE_CATEGORIES)[number];
 export const RECURRING_EXPENSE_VOUCHER_TYPES = ['cash_payment', 'bank_debit'] as const;
 export type RecurringExpenseVoucherType = (typeof RECURRING_EXPENSE_VOUCHER_TYPES)[number];
 export type ExpenseBudgetTable = Refine<
   G.FinanceExpenseBudgetTable,
   {
-    category: ColumnType<ExpenseBudgetCategory, ExpenseBudgetCategory, never>;
+    category: ColumnType<BudgetLineCategory, BudgetLineCategory, never>;
   }
 >;
 export type RecurringExpenseTemplateTable = Refine<

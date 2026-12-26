@@ -6,11 +6,35 @@
 // All monetary values are canonical decimal strings; JS numbers are never used for money or threshold checks.
 import { z } from 'zod';
 import { ACCOUNTING_REGIMES, zAccountingRegime } from './accounting-standards.ts';
-import { zId, zMoney } from './schemas.ts';
+import { zId, zLocalDate, zMoney } from './schemas.ts';
 
 export const EXPENSE_BUDGET_CATEGORIES = ['rent', 'payroll_bhxh', 'ads', 'saas_software', 'utilities', 'logistics', 'office_other'] as const;
 export const zExpenseBudgetCategory = z.enum(EXPENSE_BUDGET_CATEGORIES);
 export type ExpenseBudgetCategory = z.infer<typeof zExpenseBudgetCategory>;
+
+export const BUDGET_TARGET_CATEGORIES = ['revenue_target', 'cogs_target'] as const;
+export const zBudgetTargetCategory = z.enum(BUDGET_TARGET_CATEGORIES);
+export type BudgetTargetCategory = z.infer<typeof zBudgetTargetCategory>;
+
+export const BUDGET_LINE_CATEGORIES = [...BUDGET_TARGET_CATEGORIES, ...EXPENSE_BUDGET_CATEGORIES] as const;
+export const zBudgetLineCategory = z.enum(BUDGET_LINE_CATEGORIES);
+export type BudgetLineCategory = z.infer<typeof zBudgetLineCategory>;
+
+export const EXPENSE_BUDGET_WARNING_PCT_MIN = 50;
+export const EXPENSE_BUDGET_WARNING_PCT_MAX = 99;
+export const EXPENSE_BUDGET_WARNING_PCT_DEFAULT = 80;
+
+export const zBudgetWarningPct = z.number().int().min(EXPENSE_BUDGET_WARNING_PCT_MIN).max(EXPENSE_BUDGET_WARNING_PCT_MAX);
+export type BudgetWarningPct = z.infer<typeof zBudgetWarningPct>;
+
+export const BUDGET_ROLLUP_GRANULARITIES = ['month', 'quarter', 'year'] as const;
+export const zBudgetRollupGranularity = z.enum(BUDGET_ROLLUP_GRANULARITIES);
+export type BudgetRollupGranularity = z.infer<typeof zBudgetRollupGranularity>;
+
+export const zBudgetRollupPeriod = z
+  .string()
+  .regex(/^20\d{2}(?:-(?:0[1-9]|1[0-2])|-Q[1-4])?$/, 'YYYY, YYYY-Q1..Q4, or YYYY-MM period');
+export type BudgetRollupPeriod = z.infer<typeof zBudgetRollupPeriod>;
 
 export const EXPENSE_BUDGET_STATUSES = ['ok', 'warning', 'over'] as const;
 export const zExpenseBudgetStatus = z.enum(EXPENSE_BUDGET_STATUSES);
@@ -54,6 +78,7 @@ export const zExpenseBudgetCategoryRow = z.object({
   source: zExpenseBudgetSource,
   defaultBudget: zMoney,
   accountPrefixes: z.array(z.string()),
+  warningPct: zBudgetWarningPct.optional(),
 });
 export type ExpenseBudgetCategoryRow = z.infer<typeof zExpenseBudgetCategoryRow>;
 
@@ -84,8 +109,9 @@ export type FinanceExpenseBudgets = z.infer<typeof zFinanceExpenseBudgets>;
 export const zFinanceExpenseBudgetSetInput = z.object({
   legalEntityId: zId.optional(),
   month: zExpenseBudgetMonth,
-  category: zExpenseBudgetCategory,
+  category: zBudgetLineCategory,
   budgetAmount: zBudgetAmount,
+  warningPct: zBudgetWarningPct.optional(),
 });
 export type FinanceExpenseBudgetSetInput = z.infer<typeof zFinanceExpenseBudgetSetInput>;
 
@@ -93,24 +119,131 @@ export const zFinanceExpenseBudgetSaved = z.object({
   id: zId,
   legalEntityId: zId,
   month: zExpenseBudgetMonth,
-  category: zExpenseBudgetCategory,
+  category: zBudgetLineCategory,
   budgetAmount: zMoney,
+  warningPct: zBudgetWarningPct,
 });
 export type FinanceExpenseBudgetSaved = z.infer<typeof zFinanceExpenseBudgetSaved>;
 
 export const zFinanceExpenseBudgetResetDefaultsInput = z.object({
   legalEntityId: zId.optional(),
   month: zExpenseBudgetMonth,
-  category: zExpenseBudgetCategory.optional(),
+  category: zBudgetLineCategory.optional(),
 });
 export type FinanceExpenseBudgetResetDefaultsInput = z.infer<typeof zFinanceExpenseBudgetResetDefaultsInput>;
 
 export const zFinanceExpenseBudgetResetDefaultsResult = z.object({
   legalEntityId: zId,
   month: zExpenseBudgetMonth,
-  categoriesReset: z.array(zExpenseBudgetCategory),
+  categoriesReset: z.array(zBudgetLineCategory),
 });
 export type FinanceExpenseBudgetResetDefaultsResult = z.infer<typeof zFinanceExpenseBudgetResetDefaultsResult>;
+
+// ---------------------------------------------------------------------------
+// Wave 29-4 (#13189): Quarterly / YTD Budget vs Actual rollup (Revenue + COGS + OpEx + Net Profit)
+// ---------------------------------------------------------------------------
+
+export const BUDGET_ROLLUP_LINE_KINDS = ['revenue', 'cogs', 'opex'] as const;
+export const zBudgetRollupLineKind = z.enum(BUDGET_ROLLUP_LINE_KINDS);
+export type BudgetRollupLineKind = z.infer<typeof zBudgetRollupLineKind>;
+
+export const BUDGET_ROLLUP_ALERT_KINDS = [
+  'over_budget',
+  'pacing_at_risk',
+  'revenue_shortfall',
+  'revenue_below_pace',
+] as const;
+export const zBudgetRollupAlertKind = z.enum(BUDGET_ROLLUP_ALERT_KINDS);
+export type BudgetRollupAlertKind = z.infer<typeof zBudgetRollupAlertKind>;
+
+export const BUDGET_ROLLUP_PERIOD_STATES = ['active', 'closed', 'future'] as const;
+export const zBudgetRollupPeriodState = z.enum(BUDGET_ROLLUP_PERIOD_STATES);
+export type BudgetRollupPeriodState = z.infer<typeof zBudgetRollupPeriodState>;
+
+// Rolled-up totals across up to 12 months can exceed single-item zMoney's 16 integer digit limit.
+const zRollupMoney = z.string().regex(/^-?\d{1,20}(\.\d{1,8})?$/, 'rollup decimal string');
+
+export const zFinanceExpenseBudgetsRollupInput = z.object({
+  period: zBudgetRollupPeriod,
+  legalEntityId: zId.optional(),
+  asOf: zLocalDate.optional(),
+});
+export type FinanceExpenseBudgetsRollupInput = z.infer<typeof zFinanceExpenseBudgetsRollupInput>;
+
+export const zBudgetRollupLine = z.object({
+  category: zBudgetLineCategory,
+  kind: zBudgetRollupLineKind,
+  budget: zRollupMoney,
+  actual: zRollupMoney,
+  // Favorable-positive variance: revenue = actual - budget; cogs/opex = budget - actual.
+  variance: zRollupMoney,
+  percentUsed: z.string().nullable(),
+  warningPct: zBudgetWarningPct,
+  status: zExpenseBudgetStatus,
+  source: zExpenseBudgetSource,
+  monthsWithManual: z.number().int().nonnegative(),
+  monthsInPeriod: z.number().int().positive(),
+  accountPrefixes: z.array(z.string()),
+});
+export type BudgetRollupLine = z.infer<typeof zBudgetRollupLine>;
+
+export const zBudgetRollupAlert = z.object({
+  category: zBudgetLineCategory,
+  kind: zBudgetRollupAlertKind,
+  severity: z.enum(['warning', 'critical']),
+  budget: zRollupMoney,
+  actual: zRollupMoney,
+  variance: zRollupMoney,
+  percentUsed: z.string().nullable(),
+  projectedPercent: z.string().nullable(),
+  warningPct: zBudgetWarningPct,
+});
+export type BudgetRollupAlert = z.infer<typeof zBudgetRollupAlert>;
+
+export const zBudgetRollupProfitBlock = z.object({
+  budget: zRollupMoney,
+  actual: zRollupMoney,
+  variance: zRollupMoney,
+  marginPct: z.string().nullable(),
+});
+export type BudgetRollupProfitBlock = z.infer<typeof zBudgetRollupProfitBlock>;
+
+export const zBudgetRollupSummary = z.object({
+  revenue: zBudgetRollupLine,
+  cogs: zBudgetRollupLine,
+  opexTotal: z.object({
+    budget: zRollupMoney,
+    actual: zRollupMoney,
+    variance: zRollupMoney,
+    percentUsed: z.string().nullable(),
+    status: zExpenseBudgetStatus,
+  }),
+  grossProfit: zBudgetRollupProfitBlock,
+  netProfit: zBudgetRollupProfitBlock,
+  flaggedCount: z.number().int().nonnegative(),
+  warningCount: z.number().int().nonnegative(),
+  overCount: z.number().int().nonnegative(),
+});
+export type BudgetRollupSummary = z.infer<typeof zBudgetRollupSummary>;
+
+export const zFinanceExpenseBudgetsRollup = z.object({
+  legalEntityId: zId,
+  period: zBudgetRollupPeriod,
+  granularity: zBudgetRollupGranularity,
+  months: z.array(zExpenseBudgetMonth),
+  fromDate: zLocalDate,
+  toDate: zLocalDate,
+  periodState: zBudgetRollupPeriodState,
+  elapsedDays: z.number().int().nonnegative().nullable(),
+  totalDays: z.number().int().positive(),
+  regime: zExpenseBudgetRegime,
+  chartVersion: z.string(),
+  currency: z.string(),
+  summary: zBudgetRollupSummary,
+  opexCategories: z.array(zBudgetRollupLine),
+  alerts: z.array(zBudgetRollupAlert),
+});
+export type FinanceExpenseBudgetsRollup = z.infer<typeof zFinanceExpenseBudgetsRollup>;
 
 // ---------------------------------------------------------------------------
 // Wave 65b: Recurring fixed-expense voucher templates & draft generator + Ly finance.budget_alert

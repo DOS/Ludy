@@ -553,6 +553,8 @@ import {
   zFinanceExpenseBudgets,
   zFinanceExpenseBudgetsExplainAsk,
   zFinanceExpenseBudgetsGetInput,
+  zFinanceExpenseBudgetsRollup,
+  zFinanceExpenseBudgetsRollupInput,
   zFinanceRecurringExpenseGenerateDraftsInput,
   zFinanceRecurringExpenseGenerateDraftsResult,
   zFinanceRecurringExpenseTemplateRemoveInput,
@@ -1819,6 +1821,7 @@ export const financeContractParts = {
   // idempotently per (template_id, period_ym) requiring human approval; explain runs Ly outside any transaction with deterministic fallback.
   financeExpenseBudgets: {
     get: oc.input(zFinanceExpenseBudgetsGetInput).output(zFinanceExpenseBudgets),
+    rollup: oc.input(zFinanceExpenseBudgetsRollupInput).output(zFinanceExpenseBudgetsRollup),
     explain: oc.input(zFinanceExpenseBudgetsExplainAsk).output(zBudgetAlertExplanation),
     set: oc.input(zFinanceExpenseBudgetSetInput).output(zFinanceExpenseBudgetSaved),
     resetDefaults: oc.input(zFinanceExpenseBudgetResetDefaultsInput).output(zFinanceExpenseBudgetResetDefaultsResult),

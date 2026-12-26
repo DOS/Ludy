@@ -10,11 +10,19 @@ import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   EXPENSE_BUDGET_CATEGORIES,
+  EXPENSE_BUDGET_WARNING_PCT_DEFAULT,
+  EXPENSE_BUDGET_WARNING_PCT_MAX,
+  EXPENSE_BUDGET_WARNING_PCT_MIN,
   RECURRING_EXPENSE_VOUCHER_TYPES,
   type BudgetAlertExplanation,
+  type BudgetLineCategory,
+  type BudgetRollupLine,
   type ExpenseBudgetCategory,
   type ExpenseBudgetCategoryRow,
   type ExpenseBudgetRegime,
+  type ExpenseBudgetSource,
+  type ExpenseBudgetStatus,
+  type FinanceExpenseBudgetsRollup,
   type FinanceRecurringExpenseGenerateDraftsResult,
   type RecurringExpenseTemplateView,
   type RecurringExpenseVoucherType,
@@ -42,8 +50,11 @@ import {
   defaultCashAccountForVoucherType,
   draftFromRecurringTemplate,
   eligibleTemplatesForDraftGeneration,
+  isNegativeDecimal,
   isValidBudgetAmount,
+  isValidWarningPct,
   normalizeBudgetAmount,
+  parseWarningPctOrDefault,
   sumDecimalStrings,
   validateRecurringTemplateDraft,
   type RecurringTemplateDraft,
@@ -155,41 +166,57 @@ export function LyBudgetAlertCard({
 // 2. Category Budget Cap Edit Dialog (MANAGERS only)
 // ---------------------------------------------------------------------------
 
+export interface BudgetEditTarget {
+  category: BudgetLineCategory;
+  budget: string;
+  defaultBudget: string;
+  source: ExpenseBudgetSource;
+  warningPct?: number | undefined;
+}
+
 export function BudgetEditDialog({
   open,
   onOpenChange,
   legalEntityId,
   month,
   row,
+  currency,
 }: {
   open: boolean;
   onOpenChange: (next: boolean) => void;
   legalEntityId: string;
   month: string;
-  row: ExpenseBudgetCategoryRow | null;
+  row: BudgetEditTarget | null;
+  currency?: string | undefined;
 }) {
   const t = useTranslations('financeBudgets');
   const common = useTranslations('common');
   const f = useFormat();
+  const orgCurrency = useOrgCurrency();
+  const resolvedCurrency = normalizeOrgCurrency(currency ?? orgCurrency);
   const fieldId = useId();
+  const thresholdId = useId();
   const [amount, setAmount] = useState('');
+  const [warningPctText, setWarningPctText] = useState(String(EXPENSE_BUDGET_WARNING_PCT_DEFAULT));
   const [tried, setTried] = useState(false);
 
   useEffect(() => {
     if (open && row) {
       setAmount(row.budget);
+      setWarningPctText(String(row.warningPct ?? EXPENSE_BUDGET_WARNING_PCT_DEFAULT));
       setTried(false);
     }
   }, [open, row]);
 
   const save = useMutation({
-    mutationFn: async (budgetAmount: string) => {
+    mutationFn: async (payload: { budgetAmount: string; warningPct: number }) => {
       if (!row) return;
       await orpc.financeExpenseBudgets.set.call({
         legalEntityId,
         month,
         category: row.category,
-        budgetAmount,
+        budgetAmount: payload.budgetAmount,
+        warningPct: payload.warningPct,
       });
     },
     onSuccess: async () => {
@@ -217,16 +244,21 @@ export function BudgetEditDialog({
 
   if (!row) return null;
   const categoryName = t(`categories.${row.category}`);
+  const isTargetLine = row.category === 'revenue_target' || row.category === 'cogs_target';
   const invalid = tried && !isValidBudgetAmount(amount);
+  const invalidThreshold = tried && !isValidWarningPct(warningPctText);
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setTried(true);
-    if (!isValidBudgetAmount(amount)) {
+    if (!isValidBudgetAmount(amount) || !isValidWarningPct(warningPctText)) {
       focusFirstInvalid(event.currentTarget);
       return;
     }
-    save.mutate(normalizeBudgetAmount(amount));
+    save.mutate({
+      budgetAmount: normalizeBudgetAmount(amount),
+      warningPct: parseWarningPctOrDefault(warningPctText),
+    });
   };
 
   return (
@@ -239,18 +271,39 @@ export function BudgetEditDialog({
         <form onSubmit={onSubmit} noValidate className="space-y-4">
           <Field
             id={fieldId}
-            label={t('editDialog.amountLabel')}
-            hint={t('editDialog.defaultHint', { amount: f.money(row.defaultBudget) })}
+            label={t('editDialog.amountLabel', { currency: resolvedCurrency })}
+            hint={!isTargetLine ? t('editDialog.defaultHint', { amount: f.money(row.defaultBudget, resolvedCurrency) }) : undefined}
             error={invalid ? t('editDialog.amountInvalid') : null}
           >
             {(control) => (
               <Input
                 {...control}
                 inputMode="decimal"
-                className="font-mono tabular-nums"
+                className="font-mono tabular-nums max-md:min-h-11"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
                 data-testid="budget-edit-amount"
+              />
+            )}
+          </Field>
+          <Field
+            id={thresholdId}
+            label={t('editDialog.warningPctLabel')}
+            hint={t('editDialog.warningPctHint')}
+            error={invalidThreshold ? t('editDialog.warningPctInvalid') : null}
+          >
+            {(control) => (
+              <Input
+                {...control}
+                type="number"
+                min={EXPENSE_BUDGET_WARNING_PCT_MIN}
+                max={EXPENSE_BUDGET_WARNING_PCT_MAX}
+                step={1}
+                inputMode="numeric"
+                className="font-mono tabular-nums max-md:min-h-11"
+                value={warningPctText}
+                onChange={(e) => setWarningPctText(e.target.value)}
+                data-testid="budget-edit-warning-pct"
               />
             )}
           </Field>
@@ -291,6 +344,224 @@ export function BudgetEditDialog({
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 2b. Monthly / Quarterly / YTD Budget vs Actual Summary Panel (Wave 29-4)
+// ---------------------------------------------------------------------------
+
+function rollupStatusVariant(status: ExpenseBudgetStatus): 'success' | 'warning' | 'destructive' {
+  if (status === 'over') return 'destructive';
+  if (status === 'warning') return 'warning';
+  return 'success';
+}
+
+export function BudgetRollupSummaryPanel({
+  rollup,
+  canEditTargets,
+  onEditLine,
+}: {
+  rollup: FinanceExpenseBudgetsRollup;
+  canEditTargets: boolean;
+  onEditLine: (line: BudgetRollupLine) => void;
+}) {
+  const t = useTranslations('financeBudgets');
+  const f = useFormat();
+  const currency = normalizeOrgCurrency(rollup.currency);
+
+  const head = [
+    t('rollup.line'),
+    t('rollup.budget'),
+    t('rollup.actual'),
+    t('rollup.variance'),
+    t('rollup.marginOrPct'),
+    t('rollup.warningPctCol'),
+    t('rollup.statusCol'),
+    ...(canEditTargets ? [t('table.actions')] : []),
+  ];
+
+  const renderTargetRow = (line: BudgetRollupLine) => {
+    const isRev = line.kind === 'revenue';
+    const varianceNeg = isNegativeDecimal(line.variance);
+    return (
+      <TableRow key={line.category} data-testid={`rollup-row-${line.category}`}>
+        <TableCell className="min-w-0 [overflow-wrap:anywhere]">
+          <span className="font-medium text-foreground">{t(`categories.${line.category}`)}</span>
+          {line.accountPrefixes.length > 0 ? (
+            <span className="block font-mono text-xs text-muted-foreground">
+              {line.accountPrefixes.join(', ')}
+            </span>
+          ) : null}
+        </TableCell>
+        <TableCell className="text-right">
+          <div className="flex flex-col items-end gap-0.5">
+            <MoneyText>{f.money(line.budget, currency)}</MoneyText>
+            {rollup.granularity !== 'month' && line.monthsInPeriod > 1 ? (
+              <span className="text-xs text-muted-foreground">
+                {t('rollup.manualMonthsHint', {
+                  manual: String(line.monthsWithManual),
+                  total: String(line.monthsInPeriod),
+                })}
+              </span>
+            ) : null}
+          </div>
+        </TableCell>
+        <TableCell className="text-right">
+          <MoneyText>{f.money(line.actual, currency)}</MoneyText>
+        </TableCell>
+        <TableCell className="text-right">
+          <MoneyText className={varianceNeg ? 'text-destructive' : undefined}>
+            {f.money(line.variance, currency)}
+          </MoneyText>
+        </TableCell>
+        <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+          {line.percentUsed === null ? '-' : `${line.percentUsed}%`}
+        </TableCell>
+        <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+          {`>= ${String(line.warningPct)}%`}
+        </TableCell>
+        <TableCell>
+          <Badge variant={rollupStatusVariant(line.status)} data-testid={`rollup-status-${line.category}`}>
+            {isRev ? t(`rollup.statusRevenue.${line.status}`) : t(`status.${line.status}`)}
+          </Badge>
+        </TableCell>
+        {canEditTargets ? (
+          <TableCell>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="max-md:min-h-11"
+              onClick={() => onEditLine(line)}
+              data-testid={`rollup-edit-${line.category}`}
+            >
+              {t('rollup.editTarget')}
+            </Button>
+          </TableCell>
+        ) : null}
+      </TableRow>
+    );
+  };
+
+  const grossVarNeg = isNegativeDecimal(rollup.summary.grossProfit.variance);
+  const netVarNeg = isNegativeDecimal(rollup.summary.netProfit.variance);
+  const opexVarNeg = isNegativeDecimal(rollup.summary.opexTotal.variance);
+
+  return (
+    <section
+      aria-label={t('rollup.title', { period: rollup.period })}
+      className="mb-6 space-y-3 rounded-lg border border-border bg-card p-4"
+      data-testid="budgets-rollup-panel"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]">
+          <h2 className="text-sm font-semibold text-foreground">
+            {t('rollup.title', { period: rollup.period })}
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            {t('rollup.subtitle', { currency })}
+          </p>
+        </div>
+        {rollup.alerts.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5" data-testid="budgets-rollup-alerts">
+            <Badge variant="destructive" className="tabular-nums">
+              {t('rollup.alertsTitle', { count: String(rollup.alerts.length) })}
+            </Badge>
+            {rollup.alerts.slice(0, 4).map((alert) => (
+              <Badge
+                key={`${alert.kind}-${alert.category}`}
+                variant={alert.severity === 'critical' ? 'destructive' : 'warning'}
+                data-testid={`rollup-alert-${alert.category}`}
+              >
+                {`${t(`categories.${alert.category}`)}: ${t(`rollup.alertKind.${alert.kind}`)}`}
+              </Badge>
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="accounting-table-region">
+        <DataTable head={head} numeric={[1, 2, 3, 4, 5]} stickyFirstCol>
+          {renderTargetRow(rollup.summary.revenue)}
+          {renderTargetRow(rollup.summary.cogs)}
+          <TableRow className="bg-muted/25 font-medium" data-testid="rollup-row-gross-profit">
+            <TableCell className="min-w-0 font-semibold text-foreground [overflow-wrap:anywhere]">
+              {t('rollup.grossProfit')}
+            </TableCell>
+            <TableCell className="text-right">
+              <MoneyText>{f.money(rollup.summary.grossProfit.budget, currency)}</MoneyText>
+            </TableCell>
+            <TableCell className="text-right">
+              <MoneyText>{f.money(rollup.summary.grossProfit.actual, currency)}</MoneyText>
+            </TableCell>
+            <TableCell className="text-right">
+              <MoneyText className={grossVarNeg ? 'text-destructive' : undefined}>
+                {f.money(rollup.summary.grossProfit.variance, currency)}
+              </MoneyText>
+            </TableCell>
+            <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+              {rollup.summary.grossProfit.marginPct === null
+                ? '-'
+                : t('rollup.marginLabel', { percent: rollup.summary.grossProfit.marginPct })}
+            </TableCell>
+            <TableCell className="text-right text-xs text-muted-foreground">-</TableCell>
+            <TableCell className="text-xs text-muted-foreground">-</TableCell>
+            {canEditTargets ? <TableCell /> : null}
+          </TableRow>
+          <TableRow data-testid="rollup-row-opex-total">
+            <TableCell className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
+              {t('rollup.opexTotal')}
+            </TableCell>
+            <TableCell className="text-right">
+              <MoneyText>{f.money(rollup.summary.opexTotal.budget, currency)}</MoneyText>
+            </TableCell>
+            <TableCell className="text-right">
+              <MoneyText>{f.money(rollup.summary.opexTotal.actual, currency)}</MoneyText>
+            </TableCell>
+            <TableCell className="text-right">
+              <MoneyText className={opexVarNeg ? 'text-destructive' : undefined}>
+                {f.money(rollup.summary.opexTotal.variance, currency)}
+              </MoneyText>
+            </TableCell>
+            <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+              {rollup.summary.opexTotal.percentUsed === null ? '-' : `${rollup.summary.opexTotal.percentUsed}%`}
+            </TableCell>
+            <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">{'>= 80%'}</TableCell>
+            <TableCell>
+              <Badge variant={rollupStatusVariant(rollup.summary.opexTotal.status)}>
+                {t(`status.${rollup.summary.opexTotal.status}`)}
+              </Badge>
+            </TableCell>
+            {canEditTargets ? <TableCell /> : null}
+          </TableRow>
+          <TableRow className="bg-muted/40 font-semibold" data-testid="rollup-row-net-profit">
+            <TableCell className="min-w-0 font-semibold text-foreground [overflow-wrap:anywhere]">
+              {t('rollup.netProfit')}
+            </TableCell>
+            <TableCell className="text-right">
+              <MoneyText>{f.money(rollup.summary.netProfit.budget, currency)}</MoneyText>
+            </TableCell>
+            <TableCell className="text-right">
+              <MoneyText>{f.money(rollup.summary.netProfit.actual, currency)}</MoneyText>
+            </TableCell>
+            <TableCell className="text-right">
+              <MoneyText className={netVarNeg ? 'text-destructive' : undefined}>
+                {f.money(rollup.summary.netProfit.variance, currency)}
+              </MoneyText>
+            </TableCell>
+            <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+              {rollup.summary.netProfit.marginPct === null
+                ? '-'
+                : t('rollup.marginLabel', { percent: rollup.summary.netProfit.marginPct })}
+            </TableCell>
+            <TableCell className="text-right text-xs text-muted-foreground">-</TableCell>
+            <TableCell className="text-xs text-muted-foreground">-</TableCell>
+            {canEditTargets ? <TableCell /> : null}
+          </TableRow>
+        </DataTable>
+      </div>
+    </section>
   );
 }
 

@@ -6,10 +6,19 @@
 // Budget vs Actual status with exact decimal.js arithmetic (never JS numbers for money).
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import {
+  BUDGET_LINE_CATEGORIES,
   EXPENSE_BUDGET_CATEGORIES,
   EXPENSE_BUDGET_DEFAULT_MONTHS,
   EXPENSE_BUDGET_OVER_PERCENT,
+  EXPENSE_BUDGET_WARNING_PCT_DEFAULT,
   EXPENSE_BUDGET_WARNING_PERCENT,
+  type BudgetLineCategory,
+  type BudgetRollupAlert,
+  type BudgetRollupGranularity,
+  type BudgetRollupLine,
+  type BudgetRollupPeriodState,
+  type BudgetRollupProfitBlock,
+  type BudgetRollupSummary,
   type ExpenseBudgetCategory,
   type ExpenseBudgetCategoryRow,
   type ExpenseBudgetKpis,
@@ -46,6 +55,36 @@ export function operatingExpensePrefixes(regime: ExpenseBudgetRegime = 'tt133'):
 /** Whether an account code is an operating expense account tracked by monthly budgets (641/642/154 for VN; 6100/6200/6300/1220 for Global). */
 export function isOperatingExpenseAccount(code: string, regime: ExpenseBudgetRegime = 'tt133'): boolean {
   return operatingExpensePrefixes(regime).some((prefix) => code.startsWith(prefix));
+}
+
+/** Revenue account prefixes for Net Revenue rollup (511 for TT133; 511/521 for TT99; 4000/4100 for Global). */
+export function revenueAccountPrefixes(regime: ExpenseBudgetRegime = 'tt133'): readonly string[] {
+  if (isInternationalRegime(regime)) {
+    return [accountFor(regime, 'operating_revenue'), accountFor(regime, 'sales_deductions')];
+  }
+  if (regime === 'tt99') return ['511', '521'];
+  return ['511'];
+}
+
+/** COGS account prefixes for Cost of Goods Sold rollup (632 for VN; 5000 for Global). */
+export function cogsAccountPrefixes(regime: ExpenseBudgetRegime = 'tt133'): readonly string[] {
+  if (isInternationalRegime(regime)) {
+    return [accountFor(regime, 'cost_of_goods_sold')];
+  }
+  return ['632'];
+}
+
+/** Deduplicated union of Revenue, COGS, and OpEx prefixes for one-pass SQL rollup reads. */
+export function budgetRollupAccountPrefixes(regime: ExpenseBudgetRegime = 'tt133'): readonly string[] {
+  return [...new Set([...revenueAccountPrefixes(regime), ...cogsAccountPrefixes(regime), ...operatingExpensePrefixes(regime)])];
+}
+
+export function isRevenueAccount(code: string, regime: ExpenseBudgetRegime = 'tt133'): boolean {
+  return revenueAccountPrefixes(regime).some((prefix) => code.startsWith(prefix));
+}
+
+export function isCogsAccount(code: string, regime: ExpenseBudgetRegime = 'tt133'): boolean {
+  return cogsAccountPrefixes(regime).some((prefix) => code.startsWith(prefix));
 }
 
 export interface OrgAccountCategoryRule {
@@ -209,8 +248,10 @@ export function usableDefaultMonths(
 export function evaluateBudgetStatus(
   actual: DecimalValue,
   budget: DecimalValue,
+  warningPct: number = EXPENSE_BUDGET_WARNING_PCT_DEFAULT,
 ): { remaining: string; percentUsed: string | null; status: ExpenseBudgetStatus } {
   const remaining = budget.minus(actual);
+  const warnThreshold = warningPct === EXPENSE_BUDGET_WARNING_PCT_DEFAULT ? WARNING_THRESHOLD : new Decimal(warningPct);
   let percentUsed: string | null = null;
   if (!budget.isZero()) {
     if (actual.lessThan(ZERO)) {
@@ -225,7 +266,7 @@ export function evaluateBudgetStatus(
     status = 'over';
   } else if (
     budget.greaterThan(ZERO) &&
-    actual.times(HUNDRED).greaterThanOrEqualTo(budget.times(WARNING_THRESHOLD)) &&
+    actual.times(HUNDRED).greaterThanOrEqualTo(budget.times(warnThreshold)) &&
     actual.times(HUNDRED).lessThan(budget.times(OVER_THRESHOLD))
   ) {
     status = 'warning';
@@ -241,6 +282,7 @@ export interface BuildExpenseBudgetsInput {
   booksStart: string | null;
   monthlyAmounts: readonly MonthAmounts[];
   manualBudgets: ReadonlyMap<ExpenseBudgetCategory, string>;
+  manualWarningPcts?: ReadonlyMap<ExpenseBudgetCategory, number> | undefined;
   orgRules?: readonly OrgAccountCategoryRule[] | undefined;
   bookCurrency?: string | undefined;
 }
@@ -305,7 +347,8 @@ export function buildExpenseBudgets(input: BuildExpenseBudgetsInput): BuildExpen
       source = 'none';
     }
 
-    const { remaining, percentUsed, status } = evaluateBudgetStatus(actual, budget);
+    const warningPct = input.manualWarningPcts?.get(category) ?? EXPENSE_BUDGET_WARNING_PCT_DEFAULT;
+    const { remaining, percentUsed, status } = evaluateBudgetStatus(actual, budget, warningPct);
     if (status === 'warning') warningCount += 1;
     if (status === 'over') overCount += 1;
     totalBudget = totalBudget.plus(budget);
@@ -321,6 +364,7 @@ export function buildExpenseBudgets(input: BuildExpenseBudgetsInput): BuildExpen
       source,
       defaultBudget: text(defaultBudget),
       accountPrefixes: categoryAccountPrefixes(category, regime),
+      warningPct,
     };
   });
 
@@ -342,5 +386,570 @@ export function buildExpenseBudgets(input: BuildExpenseBudgetsInput): BuildExpen
       defaultCount,
     },
     categories,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Wave 29-4 (#13189): Monthly / Quarterly / YTD Budget vs Actual rollup
+// ---------------------------------------------------------------------------
+
+function utcDayNumber(isoDate: string): number {
+  const [y, m, d] = isoDate.split('-').map(Number) as [number, number, number];
+  return Math.floor(Date.UTC(y, m - 1, d) / 86_400_000);
+}
+
+function inclusiveDaysBetween(fromDate: string, toDate: string): number {
+  return Math.max(1, utcDayNumber(toDate) - utcDayNumber(fromDate) + 1);
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+export interface ResolvedBudgetRollupPeriod {
+  period: string;
+  granularity: BudgetRollupGranularity;
+  months: string[];
+  fromDate: string;
+  toDate: string;
+  periodEndDate: string;
+  periodState: BudgetRollupPeriodState;
+  elapsedDays: number | null;
+  totalDays: number;
+}
+
+/**
+ * Resolves YYYY-MM, YYYY-Q1..Q4, or YYYY (YTD when current year) into exact month list and day bounds.
+ * For active YTD year, totalDays matches the elapsed months summed in the budget (Jan 1 .. end of current month)
+ * so pace ratios never mix full-year days with partial-year budgets.
+ */
+export function resolveBudgetRollupPeriod(period: string, todayIso: string): ResolvedBudgetRollupPeriod {
+  const today = todayIso.slice(0, 10);
+  const currentYm = today.slice(0, 7);
+  const currentYear = today.slice(0, 4);
+
+  const monthMatch = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(period);
+  if (monthMatch) {
+    const bounds = monthBounds(period);
+    let periodState: BudgetRollupPeriodState = 'closed';
+    let elapsedDays: number | null = null;
+    if (period === currentYm) {
+      periodState = 'active';
+      elapsedDays = inclusiveDaysBetween(bounds.from, today);
+    } else if (period > currentYm) {
+      periodState = 'future';
+    }
+    return {
+      period,
+      granularity: 'month',
+      months: [period],
+      fromDate: bounds.from,
+      toDate: periodState === 'active' ? today : bounds.to,
+      periodEndDate: bounds.to,
+      periodState,
+      elapsedDays,
+      totalDays: inclusiveDaysBetween(bounds.from, bounds.to),
+    };
+  }
+
+  const quarterMatch = /^(\d{4})-Q([1-4])$/.exec(period);
+  if (quarterMatch) {
+    const year = quarterMatch[1]!;
+    const q = Number(quarterMatch[2]);
+    const startMonth = (q - 1) * 3 + 1;
+    const months = [0, 1, 2].map((offset) => `${year}-${pad2(startMonth + offset)}`);
+    const fromDate = monthBounds(months[0]!).from;
+    const periodEndDate = monthBounds(months[2]!).to;
+    let periodState: BudgetRollupPeriodState = 'closed';
+    let elapsedDays: number | null = null;
+    if (today >= fromDate && today <= periodEndDate) {
+      periodState = 'active';
+      elapsedDays = inclusiveDaysBetween(fromDate, today);
+    } else if (today < fromDate) {
+      periodState = 'future';
+    }
+    return {
+      period,
+      granularity: 'quarter',
+      months,
+      fromDate,
+      toDate: periodState === 'active' ? today : periodEndDate,
+      periodEndDate,
+      periodState,
+      elapsedDays,
+      totalDays: inclusiveDaysBetween(fromDate, periodEndDate),
+    };
+  }
+
+  const yearMatch = /^(\d{4})$/.exec(period);
+  if (!yearMatch) {
+    throw new Error(`Invalid budget rollup period: ${period}`);
+  }
+  const year = yearMatch[1]!;
+  const fromDate = `${year}-01-01`;
+  if (year === currentYear) {
+    const currentMonthNum = Number(today.slice(5, 7));
+    const months = Array.from({ length: currentMonthNum }, (_, i) => `${year}-${pad2(i + 1)}`);
+    const lastMonthEnd = monthBounds(months[months.length - 1]!).to;
+    return {
+      period,
+      granularity: 'year',
+      months,
+      fromDate,
+      toDate: today,
+      periodEndDate: lastMonthEnd,
+      periodState: 'active',
+      elapsedDays: inclusiveDaysBetween(fromDate, today),
+      totalDays: inclusiveDaysBetween(fromDate, lastMonthEnd),
+    };
+  }
+
+  const months = Array.from({ length: 12 }, (_, i) => `${year}-${pad2(i + 1)}`);
+  const periodEndDate = `${year}-12-31`;
+  return {
+    period,
+    granularity: 'year',
+    months,
+    fromDate,
+    toDate: periodEndDate,
+    periodEndDate,
+    periodState: year > currentYear ? 'future' : 'closed',
+    elapsedDays: null,
+    totalDays: inclusiveDaysBetween(fromDate, periodEndDate),
+  };
+}
+
+/**
+ * Exact decimal evaluation of a revenue target (favorable >= 0: variance = actual - budget).
+ * - Closed period: below warningPct% -> 'over' (critical shortfall); below 100% -> 'warning' (below target).
+ * - Active period: compares actual vs elapsed linear pace (actual * totalDays vs budget * elapsedDays).
+ */
+export function evaluateRevenueStatus(
+  actual: DecimalValue,
+  budget: DecimalValue,
+  warningPct: number,
+  periodState: BudgetRollupPeriodState,
+  elapsedDays: number | null,
+  totalDays: number,
+): { variance: string; percentUsed: string | null; status: ExpenseBudgetStatus } {
+  const variance = actual.minus(budget);
+  let percentUsed: string | null = null;
+  if (budget.greaterThan(ZERO)) {
+    percentUsed = actual.lessThan(ZERO)
+      ? '0.0'
+      : actual.dividedBy(budget).times(HUNDRED).toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1);
+  }
+
+  if (budget.lessThanOrEqualTo(ZERO) || periodState === 'future') {
+    return { variance: text(variance), percentUsed, status: 'ok' };
+  }
+
+  const warn = new Decimal(warningPct);
+  let status: ExpenseBudgetStatus = 'ok';
+  if (periodState === 'active' && elapsedDays !== null && elapsedDays > 0) {
+    const lhs = actual.times(totalDays);
+    const pace = budget.times(elapsedDays);
+    if (lhs.times(HUNDRED).lessThan(pace.times(warn))) {
+      status = 'over';
+    } else if (lhs.lessThan(pace)) {
+      status = 'warning';
+    }
+  } else {
+    if (actual.times(HUNDRED).lessThan(budget.times(warn))) {
+      status = 'over';
+    } else if (actual.times(HUNDRED).lessThan(budget.times(OVER_THRESHOLD))) {
+      status = 'warning';
+    }
+  }
+
+  return { variance: text(variance), percentUsed, status };
+}
+
+function profitBlock(
+  budget: DecimalValue,
+  actual: DecimalValue,
+  actualRevenue: DecimalValue,
+): BudgetRollupProfitBlock {
+  const variance = actual.minus(budget);
+  const marginPct = actualRevenue.greaterThan(ZERO)
+    ? actual.dividedBy(actualRevenue).times(HUNDRED).toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1)
+    : null;
+  return {
+    budget: text(budget),
+    actual: text(actual),
+    variance: text(variance),
+    marginPct,
+  };
+}
+
+export interface ManualBudgetEntry {
+  periodYm: string;
+  category: BudgetLineCategory;
+  budgetAmount: string;
+  warningPct: number;
+}
+
+export interface RollupMonthLedgerAmounts {
+  month: string;
+  /** Net revenue (credit - debit) across revenueAccountPrefixes(monthRegime). */
+  revenue: string;
+  /** Net COGS (debit - credit) across cogsAccountPrefixes(monthRegime). */
+  cogs: string;
+  /** Net operating expense rows (debit - credit) for operatingExpensePrefixes(monthRegime). */
+  opexRows: ReadonlyArray<{ accountCode: string; net: string }>;
+}
+
+export interface BuildBudgetRollupInput {
+  period: string;
+  today: string;
+  books: readonly BooksRow[];
+  booksStart: string | null;
+  monthlyLedger: readonly RollupMonthLedgerAmounts[];
+  manualEntries: readonly ManualBudgetEntry[];
+  orgRules?: readonly OrgAccountCategoryRule[] | undefined;
+  bookCurrency?: string | undefined;
+}
+
+export interface BuildBudgetRollupOutput {
+  period: string;
+  granularity: BudgetRollupGranularity;
+  months: string[];
+  fromDate: string;
+  toDate: string;
+  periodState: BudgetRollupPeriodState;
+  elapsedDays: number | null;
+  totalDays: number;
+  regime: ExpenseBudgetRegime;
+  chartVersion: string;
+  currency: string;
+  summary: BudgetRollupSummary;
+  opexCategories: BudgetRollupLine[];
+  alerts: BudgetRollupAlert[];
+}
+
+const ALERT_KIND_ORDER: Record<BudgetRollupAlert['kind'], number> = {
+  revenue_shortfall: 0,
+  over_budget: 1,
+  pacing_at_risk: 2,
+  revenue_below_pace: 3,
+};
+
+function categoryOrderIndex(cat: BudgetLineCategory): number {
+  return BUDGET_LINE_CATEGORIES.indexOf(cat);
+}
+
+/**
+ * Pure Monthly / Quarterly / YTD Budget vs Actual rollup across Revenue, COGS, 7 OpEx categories,
+ * Gross Profit, and Net Profit with exact decimal.js math and per-category warning_pct thresholds.
+ */
+export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRollupOutput {
+  const currency = (input.bookCurrency ?? 'VND').trim().toUpperCase() || 'VND';
+  const scale = minorUnits(currency);
+  const resolved = resolveBudgetRollupPeriod(input.period, input.today);
+  const endBooks = accountingBooksOnDate(input.books, resolved.periodEndDate);
+  const regime = endBooks.regime;
+  const chartVersion = endBooks.version;
+
+  // Index manual entries by `${periodYm}:${category}`.
+  const manualByKey = new Map<string, ManualBudgetEntry>();
+  for (const entry of input.manualEntries) {
+    manualByKey.set(`${entry.periodYm}:${entry.category}`, entry);
+  }
+
+  // Index ledger amounts by month (using each month's own regime for OpEx classification).
+  const ledgerByMonth = new Map<string, RollupMonthLedgerAmounts>();
+  const opexByMonth = new Map<string, Map<ExpenseBudgetCategory, DecimalValue>>();
+  for (const row of input.monthlyLedger) {
+    ledgerByMonth.set(row.month, row);
+    const mBooks = accountingBooksOnDate(input.books, monthBounds(row.month).to);
+    const sums = new Map<ExpenseBudgetCategory, DecimalValue>();
+    for (const op of row.opexRows) {
+      if (!isOperatingExpenseAccount(op.accountCode, mBooks.regime)) continue;
+      const cat = classifyExpenseAccount(op.accountCode, mBooks.regime, { orgRules: input.orgRules });
+      sums.set(cat, (sums.get(cat) ?? ZERO).plus(op.net));
+    }
+    opexByMonth.set(row.month, sums);
+  }
+
+  const latestWarningPct = (category: BudgetLineCategory): number => {
+    for (let i = resolved.months.length - 1; i >= 0; i -= 1) {
+      const hit = manualByKey.get(`${resolved.months[i]}:${category}`);
+      if (hit) return hit.warningPct;
+    }
+    return EXPENSE_BUDGET_WARNING_PCT_DEFAULT;
+  };
+
+  const resolveSource = (monthsWithManual: number, hasDefault: boolean): ExpenseBudgetSource => {
+    if (monthsWithManual > 0) return 'manual';
+    if (hasDefault) return 'default_3m_avg';
+    return 'none';
+  };
+
+  const alerts: BudgetRollupAlert[] = [];
+
+  const projectedPercentFor = (actual: DecimalValue, budget: DecimalValue): string | null => {
+    if (
+      resolved.periodState !== 'active' ||
+      resolved.elapsedDays === null ||
+      resolved.elapsedDays <= 0 ||
+      budget.lessThanOrEqualTo(ZERO)
+    ) {
+      return null;
+    }
+    if (actual.lessThanOrEqualTo(ZERO)) return '0.0';
+    return actual
+      .times(resolved.totalDays)
+      .dividedBy(resolved.elapsedDays)
+      .dividedBy(budget)
+      .times(HUNDRED)
+      .toDecimalPlaces(1, Decimal.ROUND_HALF_UP)
+      .toFixed(1);
+  };
+
+  const maybePushExpenseAlert = (line: BudgetRollupLine, actualDec: DecimalValue, budgetDec: DecimalValue) => {
+    const projectedPercent = projectedPercentFor(actualDec, budgetDec);
+    if (line.status === 'over') {
+      alerts.push({
+        category: line.category,
+        kind: 'over_budget',
+        severity: 'critical',
+        budget: line.budget,
+        actual: line.actual,
+        variance: line.variance,
+        percentUsed: line.percentUsed,
+        projectedPercent,
+        warningPct: line.warningPct,
+      });
+      return;
+    }
+    if (
+      resolved.periodState === 'active' &&
+      resolved.elapsedDays !== null &&
+      resolved.elapsedDays > 0 &&
+      budgetDec.greaterThan(ZERO) &&
+      actualDec.times(resolved.totalDays).greaterThan(budgetDec.times(resolved.elapsedDays))
+    ) {
+      alerts.push({
+        category: line.category,
+        kind: 'pacing_at_risk',
+        severity: 'warning',
+        budget: line.budget,
+        actual: line.actual,
+        variance: line.variance,
+        percentUsed: line.percentUsed,
+        projectedPercent,
+        warningPct: line.warningPct,
+      });
+    }
+  };
+
+  // 1. Revenue line
+  let revBudget = ZERO;
+  let revActual = ZERO;
+  let revManualMonths = 0;
+  for (const m of resolved.months) {
+    const manual = manualByKey.get(`${m}:revenue_target`);
+    if (manual) {
+      revBudget = revBudget.plus(manual.budgetAmount);
+      revManualMonths += 1;
+    }
+    const ledger = ledgerByMonth.get(m);
+    if (ledger) revActual = revActual.plus(ledger.revenue);
+  }
+  const revWarningPct = latestWarningPct('revenue_target');
+  const revEval = evaluateRevenueStatus(
+    revActual,
+    revBudget,
+    revWarningPct,
+    resolved.periodState,
+    resolved.elapsedDays,
+    resolved.totalDays,
+  );
+  const revenueLine: BudgetRollupLine = {
+    category: 'revenue_target',
+    kind: 'revenue',
+    budget: text(revBudget),
+    actual: text(revActual),
+    variance: revEval.variance,
+    percentUsed: revEval.percentUsed,
+    warningPct: revWarningPct,
+    status: revEval.status,
+    source: resolveSource(revManualMonths, false),
+    monthsWithManual: revManualMonths,
+    monthsInPeriod: resolved.months.length,
+    accountPrefixes: [...revenueAccountPrefixes(regime)],
+  };
+  if (revenueLine.status === 'over') {
+    alerts.push({
+      category: 'revenue_target',
+      kind: 'revenue_shortfall',
+      severity: 'critical',
+      budget: revenueLine.budget,
+      actual: revenueLine.actual,
+      variance: revenueLine.variance,
+      percentUsed: revenueLine.percentUsed,
+      projectedPercent: projectedPercentFor(revActual, revBudget),
+      warningPct: revWarningPct,
+    });
+  } else if (revenueLine.status === 'warning') {
+    alerts.push({
+      category: 'revenue_target',
+      kind: 'revenue_below_pace',
+      severity: 'warning',
+      budget: revenueLine.budget,
+      actual: revenueLine.actual,
+      variance: revenueLine.variance,
+      percentUsed: revenueLine.percentUsed,
+      projectedPercent: projectedPercentFor(revActual, revBudget),
+      warningPct: revWarningPct,
+    });
+  }
+
+  // 2. COGS line
+  let cogsBudget = ZERO;
+  let cogsActual = ZERO;
+  let cogsManualMonths = 0;
+  for (const m of resolved.months) {
+    const manual = manualByKey.get(`${m}:cogs_target`);
+    if (manual) {
+      cogsBudget = cogsBudget.plus(manual.budgetAmount);
+      cogsManualMonths += 1;
+    }
+    const ledger = ledgerByMonth.get(m);
+    if (ledger) cogsActual = cogsActual.plus(ledger.cogs);
+  }
+  const cogsWarningPct = latestWarningPct('cogs_target');
+  const cogsEval = evaluateBudgetStatus(cogsActual, cogsBudget, cogsWarningPct);
+  const cogsLine: BudgetRollupLine = {
+    category: 'cogs_target',
+    kind: 'cogs',
+    budget: text(cogsBudget),
+    actual: text(cogsActual),
+    variance: cogsEval.remaining,
+    percentUsed: cogsEval.percentUsed,
+    warningPct: cogsWarningPct,
+    status: cogsEval.status,
+    source: resolveSource(cogsManualMonths, false),
+    monthsWithManual: cogsManualMonths,
+    monthsInPeriod: resolved.months.length,
+    accountPrefixes: [...cogsAccountPrefixes(regime)],
+  };
+  maybePushExpenseAlert(cogsLine, cogsActual, cogsBudget);
+
+  // 3. 7 OpEx categories (with trailing 3-month zero-setup fallback per month when no manual row)
+  const defaultMonthsCache = new Map<string, string[]>();
+  const defaultsFor = (m: string): string[] => {
+    const hit = defaultMonthsCache.get(m);
+    if (hit) return hit;
+    const computed = usableDefaultMonths(m, input.today, input.books, input.booksStart).months;
+    defaultMonthsCache.set(m, computed);
+    return computed;
+  };
+
+  let opexBudgetTotal = ZERO;
+  let opexActualTotal = ZERO;
+
+  const opexCategories: BudgetRollupLine[] = EXPENSE_BUDGET_CATEGORIES.map((category) => {
+    let catBudget = ZERO;
+    let catActual = ZERO;
+    let manualMonths = 0;
+    let usedDefault = false;
+
+    for (const m of resolved.months) {
+      const actualM = opexByMonth.get(m)?.get(category) ?? ZERO;
+      catActual = catActual.plus(actualM);
+
+      const manual = manualByKey.get(`${m}:${category}`);
+      if (manual) {
+        catBudget = catBudget.plus(manual.budgetAmount);
+        manualMonths += 1;
+      } else {
+        const dMonths = defaultsFor(m);
+        if (dMonths.length > 0) {
+          const sum = dMonths.reduce((acc, dm) => acc.plus(opexByMonth.get(dm)?.get(category) ?? ZERO), ZERO);
+          const avg = sum.dividedBy(dMonths.length).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
+          if (avg.greaterThan(ZERO)) catBudget = catBudget.plus(avg);
+          usedDefault = true;
+        }
+      }
+    }
+
+    const warningPct = latestWarningPct(category);
+    const ev = evaluateBudgetStatus(catActual, catBudget, warningPct);
+    opexBudgetTotal = opexBudgetTotal.plus(catBudget);
+    opexActualTotal = opexActualTotal.plus(catActual);
+
+    const line: BudgetRollupLine = {
+      category,
+      kind: 'opex',
+      budget: text(catBudget),
+      actual: text(catActual),
+      variance: ev.remaining,
+      percentUsed: ev.percentUsed,
+      warningPct,
+      status: ev.status,
+      source: resolveSource(manualMonths, usedDefault),
+      monthsWithManual: manualMonths,
+      monthsInPeriod: resolved.months.length,
+      accountPrefixes: categoryAccountPrefixes(category, regime),
+    };
+    maybePushExpenseAlert(line, catActual, catBudget);
+    return line;
+  });
+
+  const opexTotalEval = evaluateBudgetStatus(opexActualTotal, opexBudgetTotal, EXPENSE_BUDGET_WARNING_PCT_DEFAULT);
+  const grossProfit = profitBlock(revBudget.minus(cogsBudget), revActual.minus(cogsActual), revActual);
+  const netProfit = profitBlock(
+    revBudget.minus(cogsBudget).minus(opexBudgetTotal),
+    revActual.minus(cogsActual).minus(opexActualTotal),
+    revActual,
+  );
+
+  const allLines: BudgetRollupLine[] = [revenueLine, cogsLine, ...opexCategories];
+  let warningCount = 0;
+  let overCount = 0;
+  for (const line of allLines) {
+    if (line.status === 'warning') warningCount += 1;
+    if (line.status === 'over') overCount += 1;
+  }
+
+  alerts.sort((a, b) => {
+    const sevDiff = (a.severity === 'critical' ? 0 : 1) - (b.severity === 'critical' ? 0 : 1);
+    if (sevDiff !== 0) return sevDiff;
+    const kindDiff = ALERT_KIND_ORDER[a.kind] - ALERT_KIND_ORDER[b.kind];
+    if (kindDiff !== 0) return kindDiff;
+    return categoryOrderIndex(a.category) - categoryOrderIndex(b.category);
+  });
+
+  return {
+    period: resolved.period,
+    granularity: resolved.granularity,
+    months: resolved.months,
+    fromDate: resolved.fromDate,
+    toDate: resolved.toDate,
+    periodState: resolved.periodState,
+    elapsedDays: resolved.elapsedDays,
+    totalDays: resolved.totalDays,
+    regime,
+    chartVersion,
+    currency,
+    summary: {
+      revenue: revenueLine,
+      cogs: cogsLine,
+      opexTotal: {
+        budget: text(opexBudgetTotal),
+        actual: text(opexActualTotal),
+        variance: opexTotalEval.remaining,
+        percentUsed: opexTotalEval.percentUsed,
+        status: opexTotalEval.status,
+      },
+      grossProfit,
+      netProfit,
+      flaggedCount: warningCount + overCount,
+      warningCount,
+      overCount,
+    },
+    opexCategories,
+    alerts,
   };
 }

@@ -3984,6 +3984,7 @@ export interface FinanceExpenseBudgetTable {
   period_ym: ColumnType<string, string, NotGranted>;
   category: ColumnType<string, string, NotGranted>;
   budget_amount: string;
+  warning_pct: ColumnType<number, number | undefined, number>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

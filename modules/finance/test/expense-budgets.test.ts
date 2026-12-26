@@ -3,10 +3,13 @@
 import { describe, expect, it } from 'vitest';
 import { Decimal } from '@ludy/l10n-vn';
 import {
+  buildBudgetRollup,
   buildExpenseBudgets,
   classifyExpenseAccount,
   evaluateBudgetStatus,
+  evaluateRevenueStatus,
   isOperatingExpenseAccount,
+  resolveBudgetRollupPeriod,
   usableDefaultMonths,
 } from '../src/domain/expense-budgets.ts';
 
@@ -174,5 +177,118 @@ describe('expense-budgets domain engine', () => {
     expect(out.kpis.flaggedCount).toBe(2);
     expect(out.kpis.manualCount).toBe(1);
     expect(out.kpis.defaultCount).toBe(6);
+  });
+
+  it('supports custom per-category warningPct threshold with exact cross-multiplication', () => {
+    const justUnderCustom = evaluateBudgetStatus(new Decimal('5999'), new Decimal('10000'), 60);
+    expect(justUnderCustom.percentUsed).toBe('60.0');
+    expect(justUnderCustom.status).toBe('ok');
+
+    const exactCustom = evaluateBudgetStatus(new Decimal('6000'), new Decimal('10000'), 60);
+    expect(exactCustom.status).toBe('warning');
+
+    const highThreshold = evaluateBudgetStatus(new Decimal('8500'), new Decimal('10000'), 90);
+    expect(highThreshold.status).toBe('ok');
+  });
+
+  it('resolves month, quarter, active YTD, and closed year periods accurately', () => {
+    const m = resolveBudgetRollupPeriod('2026-05', '2026-05-15');
+    expect(m.granularity).toBe('month');
+    expect(m.months).toEqual(['2026-05']);
+    expect(m.periodState).toBe('active');
+    expect(m.elapsedDays).toBe(15);
+    expect(m.totalDays).toBe(31);
+
+    const q = resolveBudgetRollupPeriod('2026-Q2', '2026-05-15');
+    expect(q.granularity).toBe('quarter');
+    expect(q.months).toEqual(['2026-04', '2026-05', '2026-06']);
+    expect(q.periodState).toBe('active');
+    expect(q.elapsedDays).toBe(45); // 30 (Apr) + 15 (May)
+    expect(q.totalDays).toBe(91); // 30 + 31 + 30
+
+    // Active YTD matches elapsed months (Jan..Jun) so pace denominator aligns with summed budget
+    const ytd = resolveBudgetRollupPeriod('2026', '2026-06-15');
+    expect(ytd.granularity).toBe('year');
+    expect(ytd.months).toEqual(['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06']);
+    expect(ytd.periodState).toBe('active');
+    expect(ytd.elapsedDays).toBe(166);
+    expect(ytd.totalDays).toBe(181);
+
+    const closedYear = resolveBudgetRollupPeriod('2025', '2026-06-15');
+    expect(closedYear.months).toHaveLength(12);
+    expect(closedYear.periodState).toBe('closed');
+    expect(closedYear.elapsedDays).toBeNull();
+    expect(closedYear.totalDays).toBe(365);
+  });
+
+  it('evaluates revenue targets with exact pacing in active periods and shortfall in closed periods', () => {
+    // Closed: 80% of 100M with warningPct 85 -> critical shortfall ('over')
+    const closedShort = evaluateRevenueStatus(new Decimal('80000000'), new Decimal('100000000'), 85, 'closed', null, 30);
+    expect(closedShort.status).toBe('over');
+    expect(closedShort.variance).toBe('-20000000');
+    expect(closedShort.percentUsed).toBe('80.0');
+
+    // Closed: 90% of 100M with warningPct 85 -> 'warning' (below target)
+    const closedBelow = evaluateRevenueStatus(new Decimal('90000000'), new Decimal('100000000'), 85, 'closed', null, 30);
+    expect(closedBelow.status).toBe('warning');
+
+    // Closed: 110% of 100M -> 'ok' with positive variance
+    const closedBeat = evaluateRevenueStatus(new Decimal('110000000'), new Decimal('100000000'), 80, 'closed', null, 30);
+    expect(closedBeat.status).toBe('ok');
+    expect(closedBeat.variance).toBe('10000000');
+
+    // Active: day 15 of 30 (50% pace), target 100M -> actual 50M is on pace ('ok'), actual 35M (< 80% of 50M pace = 40M) is 'over'
+    expect(evaluateRevenueStatus(new Decimal('50000000'), new Decimal('100000000'), 80, 'active', 15, 30).status).toBe('ok');
+    expect(evaluateRevenueStatus(new Decimal('45000000'), new Decimal('100000000'), 80, 'active', 15, 30).status).toBe('warning');
+    expect(evaluateRevenueStatus(new Decimal('35000000'), new Decimal('100000000'), 80, 'active', 15, 30).status).toBe('over');
+  });
+
+  it('builds quarterly rollup across Revenue, COGS, OpEx, Gross Profit, Net Profit, and alerts for VN & Global', () => {
+    const books = [{ regime: 'us_gaap', chartVersion: '2026.1', effectiveFrom: '2025-01-01' }];
+    const out = buildBudgetRollup({
+      period: '2026-Q1',
+      today: '2026-04-15',
+      books,
+      booksStart: '2026-01-01',
+      bookCurrency: 'USD',
+      manualEntries: [
+        { periodYm: '2026-01', category: 'revenue_target', budgetAmount: '10000.00', warningPct: 85 },
+        { periodYm: '2026-02', category: 'revenue_target', budgetAmount: '10000.00', warningPct: 85 },
+        { periodYm: '2026-03', category: 'revenue_target', budgetAmount: '10000.00', warningPct: 85 },
+        { periodYm: '2026-01', category: 'cogs_target', budgetAmount: '4000.00', warningPct: 80 },
+        { periodYm: '2026-02', category: 'cogs_target', budgetAmount: '4000.00', warningPct: 80 },
+        { periodYm: '2026-03', category: 'cogs_target', budgetAmount: '4000.00', warningPct: 80 },
+        { periodYm: '2026-01', category: 'ads', budgetAmount: '1000.00', warningPct: 75 },
+        { periodYm: '2026-02', category: 'ads', budgetAmount: '1000.00', warningPct: 75 },
+        { periodYm: '2026-03', category: 'ads', budgetAmount: '1000.00', warningPct: 75 },
+      ],
+      monthlyLedger: [
+        { month: '2026-01', revenue: '7000.00', cogs: '3000.00', opexRows: [{ accountCode: '6100', net: '1200.00' }] },
+        { month: '2026-02', revenue: '7000.00', cogs: '3000.00', opexRows: [{ accountCode: '6100', net: '1200.00' }] },
+        { month: '2026-03', revenue: '7000.00', cogs: '3000.00', opexRows: [{ accountCode: '6100', net: '1200.00' }] },
+      ],
+    });
+
+    expect(out.currency).toBe('USD');
+    expect(out.regime).toBe('us_gaap');
+    expect(out.summary.revenue.budget).toBe('30000');
+    expect(out.summary.revenue.actual).toBe('21000');
+    expect(out.summary.revenue.variance).toBe('-9000');
+    expect(out.summary.revenue.status).toBe('over'); // 70% < 85%
+    expect(out.summary.cogs.budget).toBe('12000');
+    expect(out.summary.cogs.actual).toBe('9000');
+    expect(out.summary.cogs.variance).toBe('3000');
+    expect(out.summary.grossProfit.budget).toBe('18000');
+    expect(out.summary.grossProfit.actual).toBe('12000');
+    expect(out.summary.grossProfit.marginPct).toBe('57.1');
+    expect(out.summary.opexTotal.budget).toBe('3000');
+    expect(out.summary.opexTotal.actual).toBe('3600');
+    expect(out.summary.netProfit.budget).toBe('15000');
+    expect(out.summary.netProfit.actual).toBe('8400');
+    expect(out.summary.netProfit.marginPct).toBe('40.0');
+    expect(out.alerts.map((a) => `${a.category}:${a.kind}`)).toEqual([
+      'revenue_target:revenue_shortfall',
+      'ads:over_budget',
+    ]);
   });
 });

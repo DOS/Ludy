@@ -18,6 +18,7 @@ export const LY_OPS_TOOL_NAMES = [
   'ly_vat_position',
   'ly_month_close',
   'ly_expense_variance',
+  'ly_budget_variance',
   'ly_unusual_entries',
 ] as const;
 
