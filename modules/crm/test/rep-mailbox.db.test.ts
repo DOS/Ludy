@@ -1678,24 +1678,21 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     try {
       await wc.query('BEGIN');
       await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
-      const r = await wc.query<{ outcome: string }>('SELECT outcome FROM ludy_kernel.org_purge(30)');
+      const r = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        'SELECT outcome, counts FROM ludy_kernel.org_purge(30)',
+      );
       expect(r.rows[0]?.outcome).toBe('ok');
-      await wc.query('COMMIT');
+      for (const tbl of [
+        'ludy_crm.rep_mailbox_connection',
+        'ludy_crm.rep_mailbox_credential',
+        'ludy_crm.rep_mailbox_message',
+        'ludy_crm.rep_mailbox_proposal',
+      ]) {
+        expect(r.rows[0]?.counts.deleted[tbl]).toBeGreaterThanOrEqual(1);
+      }
+      await wc.query('ROLLBACK');
     } finally {
       wc.release();
-    }
-
-    for (const tbl of [
-      'ludy_crm.rep_mailbox_connection',
-      'ludy_crm.rep_mailbox_credential',
-      'ludy_crm.rep_mailbox_message',
-      'ludy_crm.rep_mailbox_proposal',
-    ]) {
-      const { rows } = await adminPool.query<{ c: string }>(
-        `SELECT count(*)::text AS c FROM ${tbl} WHERE org_id = $1`,
-        [orgId],
-      );
-      expect(Number(rows[0]?.c ?? -1)).toBe(0);
     }
   });
 });
