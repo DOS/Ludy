@@ -1089,7 +1089,7 @@ export const leadScoreQueueList = defineQuery({
     const signalsByParty =
       unsnapshottedIds.length > 0
         ? await collectLeadSignalsForParties(ctx, unsnapshottedIds)
-        : new Map<string, LeadScoreSignalEvent[]>();
+        : new Map<string, LeadScoreRawSignal[]>();
 
     const computedAtIso = now.toISOString();
     const computedAll = liveParties.map((p) => {
@@ -1452,8 +1452,8 @@ export const leadScoreRecompute = defineCommand({
   access: STAFF,
   handler: async (ctx, input): Promise<LeadScoreRecomputeResult> => {
     const result = await recomputeLeadScoresInTx(ctx, {
-      partyId: input.partyId,
-      limit: input.limit,
+      ...(input.partyId !== undefined ? { partyId: input.partyId } : {}),
+      ...(input.limit !== undefined ? { limit: input.limit } : {}),
     });
     ctx.audit({
       targetType: 'crm.lead_score_snapshot',
