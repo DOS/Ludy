@@ -499,9 +499,11 @@ async function loadReadyCollectionSnippetsByParty(
   entity: string,
   customers: readonly { partyId: string; stageInvoices: readonly OpenInvoice[] }[],
   localizationPack: 'vn' | 'global',
+  bookCurrency: string,
 ): Promise<Map<string, ReminderCollectionSnippet>> {
   const out = new Map<string, ReminderCollectionSnippet>();
   if (isGlobalPack({ localizationPack }) || customers.length === 0) return out;
+  const book = bookCurrency.trim().toUpperCase();
   const partyIds = customers.map((c) => c.partyId);
   const allIds = await partyGroupIds(ctx, partyIds);
   const keptParty = sql<string>`coalesce(p.duplicate_of, p.id)`;
@@ -541,6 +543,8 @@ async function loadReadyCollectionSnippetsByParty(
         'pci.provider',
         'pci.reference_kind',
         'pci.reference_id',
+        'pci.amount',
+        'pci.currency',
         'pci.status',
         'pci.dispatch_status',
         'pci.payment_url',
@@ -577,7 +581,10 @@ async function loadReadyCollectionSnippetsByParty(
     else vasByParty.set(row.kept_id, [entry]);
   }
 
-  const intentsByParty = new Map<string, Array<{ referenceKind: string; referenceId: string; candidate: ReminderCollectionIntentCandidate }>>();
+  const intentsByParty = new Map<
+    string,
+    Array<{ referenceKind: string; referenceId: string; amount: string; currency: string; candidate: ReminderCollectionIntentCandidate }>
+  >();
   for (const row of intentRows) {
     const candidate: ReminderCollectionIntentCandidate = {
       id: row.id,
@@ -590,13 +597,20 @@ async function loadReadyCollectionSnippetsByParty(
     };
     if (!isReadyTingeeCollectionIntent(candidate)) continue;
     const list = intentsByParty.get(row.kept_id);
-    const entry = { referenceKind: row.reference_kind, referenceId: row.reference_id, candidate };
+    const entry = {
+      referenceKind: row.reference_kind,
+      referenceId: row.reference_id,
+      amount: row.amount,
+      currency: row.currency,
+      candidate,
+    };
     if (list) list.push(entry);
     else intentsByParty.set(row.kept_id, [entry]);
   }
 
   for (const customer of customers) {
     const invoiceIds = new Set(customer.stageInvoices.map((i) => i.id));
+    const stageTotal = money(totalOf(customer.stageInvoices));
     const partyVas = vasByParty.get(customer.partyId) ?? [];
     const partnerVa = partyVas.find((v) => v.scopeKind === 'partner')?.candidate ?? null;
     const singleInvoiceVa =
@@ -608,13 +622,16 @@ async function loadReadyCollectionSnippetsByParty(
     const va = singleInvoiceVa ?? partnerVa;
 
     const partyIntents = intentsByParty.get(customer.partyId) ?? [];
+    const matchesReminderAmount = (intent: { amount: string; currency: string }): boolean =>
+      intent.currency.trim().toUpperCase() === book && money(intent.amount).eq(stageTotal);
     const invoiceIntent =
       customer.stageInvoices.length === 1
-        ? (partyIntents.find((i) => i.referenceKind === 'invoice' && invoiceIds.has(i.referenceId))?.candidate ?? null)
+        ? (partyIntents.find((i) => i.referenceKind === 'invoice' && invoiceIds.has(i.referenceId) && matchesReminderAmount(i))?.candidate ?? null)
         : null;
-    const manualIntent = partyIntents.find((i) => i.referenceKind === 'manual')?.candidate ?? null;
-    // Only attach an exact single-invoice open intent when reminding 1 invoice, else fall back to a customer-level manual intent
-    // (never attach a single-invoice link to a multi-invoice combined reminder total, or an unrelated quote/sales_order/deposit intent).
+    const manualIntent =
+      partyIntents.find((i) => i.referenceKind === 'manual' && matchesReminderAmount(i))?.candidate ?? null;
+    // Only attach an open intent whose currency and decimal amount match this reminder's exact total
+    // (single-invoice intent for 1-invoice reminders, or a matching customer-level manual intent; never mismatched amounts or unrelated scopes).
     const matchedIntent = invoiceIntent ?? manualIntent;
 
     const lang = reminderLang(customer.stageInvoices, localizationPack);
@@ -718,7 +735,7 @@ export const paymentRemindersList = defineQuery({
       lastReminders(ctx, entity, shownIds),
       isGlobal ? Promise.resolve(noZalo()) : zaloAvailability(ctx, shownIds),
       loadRecurringTemplatesByParty(ctx, entity, shownIds),
-      loadReadyCollectionSnippetsByParty(ctx, entity, shown, localizationPack),
+      loadReadyCollectionSnippetsByParty(ctx, entity, shown, localizationPack, currency),
     ]);
     const customerSummaries = shown.map((c) =>
       summary(c, c.stage as ReminderStage, c.stageInvoices, currency, last.get(c.partyId), zalo, localizationPack, {
@@ -844,7 +861,7 @@ export const paymentReminderDraft = defineQuery({
       isGlobal ? Promise.resolve(noZalo()) : zaloAvailability(ctx, [customer.partyId]),
       payToOptions(ctx, entity, today),
       loadRecurringTemplatesByParty(ctx, entity, [customer.partyId]),
-      loadReadyCollectionSnippetsByParty(ctx, entity, [{ partyId: customer.partyId, stageInvoices }], locale.localizationPack),
+      loadReadyCollectionSnippetsByParty(ctx, entity, [{ partyId: customer.partyId, stageInvoices }], locale.localizationPack, locale.baseCurrency),
     ]);
     const currency = locale.baseCurrency;
     const row = summary(customer, stage, stageInvoices, currency, lastMap.get(customer.partyId), zalo, locale.localizationPack, {

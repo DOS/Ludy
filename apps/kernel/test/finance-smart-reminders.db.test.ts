@@ -516,8 +516,9 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
            ($1, $2, $3, 'tingee', 'manual', $4, $4, 2500000, 'VND', 'pending', 'queued', 'https://pay.tingee.vn/i/queued202', 'MB', NULL, 'Queued', $5),
            ($1, $6, $3, 'sandbox', 'manual', $4, $4, 2500000, 'VND', 'pending', 'ready', 'https://sandbox.tingee.ludy.local/pay/sbx', 'MB', NULL, 'Sandbox', $5),
            ($1, $7, $3, 'tingee', 'manual', $4, $4, 2500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/expired202', 'MB', now() - interval '1 hour', 'Expired', $5),
-           ($1, $8, $3, 'tingee', 'quote', $9, $4, 2500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/quote202', 'MB', NULL, 'Unrelated quote', $5)`,
-        [o.orgId, randomUUID(), o.entity, cOver7, o.owner, randomUUID(), randomUUID(), randomUUID(), unrelatedRefId],
+           ($1, $8, $3, 'tingee', 'quote', $9, $4, 2500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/quote202', 'MB', NULL, 'Unrelated quote', $5),
+           ($1, $10, $3, 'tingee', 'manual', $4, $4, 999000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/wrongamount202', 'MB', NULL, 'Mismatched amount', $5)`,
+        [o.orgId, randomUUID(), o.entity, cOver7, o.owner, randomUUID(), randomUUID(), randomUUID(), unrelatedRefId, randomUUID()],
       );
 
       // Ready Tingee VA on branchId for cOver30 (different legal_entity_id -> must NOT leak into o.entity).
