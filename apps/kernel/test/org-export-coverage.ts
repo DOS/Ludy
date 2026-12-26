@@ -181,6 +181,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.inbound_drop': 'drop counts of an inbound address: machinery',
   'ludy_kernel.meeting_platform_recording': "a meeting platform's recording list and staging keys: an import queue; the meeting it became is in meetings.meeting",
   'ludy_kernel.org_usage': 'the raw AI and usage metering rows the budget is computed from: machinery, not tenant records',
+  'ludy_kernel.org_storage_reservation': 'short-TTL upload byte reservations in flight: runtime machinery, no personal data (#12738)',
   'ludy_kernel.coworker_agent_end': 'the worker hand-off queue of gateway agent ids still to be ended after a purge (#7291): an id and retry state, no personal data, machinery',
   'ludy_kernel.coworker_provision_retry': "the org provisioning sweep's retry state (a try count and the next try time per org, #7659): no personal data, machinery",
   'ludy_kernel.org_coworker_entitlement': 'external coworker provisioning and gateway entitlement state (external_agent_id, external_grant_id): runtime machinery, ended when the org closes (#5681)',

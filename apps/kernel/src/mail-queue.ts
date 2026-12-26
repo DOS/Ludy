@@ -422,19 +422,21 @@ export async function runMailJob(deps: MailQueueDeps, job: MailJob): Promise<Mai
           await deps.runtime
             .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: 'suppressed' }, ctx)
             .catch((error: unknown) => console.error(`[mail] campaign suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
-        } else if (begun.reason === 'NO_ADDRESS') {
+        } else if (begun.reason === 'NO_ADDRESS' || begun.reason === 'QUOTA_EXCEEDED') {
           await deps.runtime
             .execute('email.campaign.mail_settled', { mailMessageId: job.messageId, outcome: 'failed' }, ctx)
-            .catch((error: unknown) => console.error(`[mail] campaign no_address ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+            .catch((error: unknown) => console.error(`[mail] campaign ${begun.reason.toLowerCase()} ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
         }
       }
-      if (deps.runtime.installed('hr') && begun.action === 'suppressed') {
+      if (deps.runtime.installed('hr') && (begun.action === 'suppressed' || begun.reason === 'QUOTA_EXCEEDED')) {
+        const hrOutcome = begun.action === 'suppressed' ? 'suppressed' : 'failed';
+        const hrCode = begun.action === 'suppressed' ? 'MAIL_SUPPRESSED' : 'QUOTA_EXCEEDED';
         await deps.runtime
-          .execute('hr.payslip.email_settle', { mailId: job.messageId, outcome: 'suppressed', errorCode: 'MAIL_SUPPRESSED' }, ctx)
-          .catch((error: unknown) => console.error(`[mail] hr payslip suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+          .execute('hr.payslip.email_settle', { mailId: job.messageId, outcome: hrOutcome, errorCode: hrCode }, ctx)
+          .catch((error: unknown) => console.error(`[mail] hr payslip ${hrOutcome} ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
         await deps.runtime
-          .execute('hr.recruiting.email_settle', { mailId: job.messageId, outcome: 'suppressed', failureReason: 'MAIL_SUPPRESSED' }, ctx)
-          .catch((error: unknown) => console.error(`[mail] hr candidate email suppressed ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
+          .execute('hr.recruiting.email_settle', { mailId: job.messageId, outcome: hrOutcome, failureReason: hrCode }, ctx)
+          .catch((error: unknown) => console.error(`[mail] hr candidate email ${hrOutcome} ${job.messageId.slice(0, 8)} not settled: ${mailErrorCode(error)}`));
       }
       return begun;
     }

@@ -8,6 +8,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   batchCreateMailMessages,
+  countMonthlyBillableOutboundEmails,
   kernelManifest,
   mailAddressHash,
   resolvePartyZnsConsents,
@@ -60,6 +61,7 @@ import {
 } from '@ludy/kernel-runtime';
 import {
   enforceMarketingGuardInTx,
+  getContextEmailQuota,
   readMarketingSetting,
   resolveOrgMarketingFrom,
   type CampaignRenderContextResult,
@@ -2096,7 +2098,14 @@ export const emailJourneyDispatchEnrollment = defineCommand({
             .execute();
           return { action: 'deferred', stepsProcessed };
         }
+        const commercialJourneyQuota = getContextEmailQuota(ctx);
+        const commercialJourneyOver =
+          commercialJourneyQuota && commercialJourneyQuota.hard !== null
+            ? (await countMonthlyBillableOutboundEmails(ctx.trx, ctx.orgId, ctx.now, { includeQueued: true })) >=
+              commercialJourneyQuota.hard
+            : false;
         if (
+          commercialJourneyOver ||
           guard.status.metrics.sentToday >= guard.status.metrics.effectiveDailyCap ||
           guard.status.metrics.sentThisMonth >= guard.status.metrics.effectiveMonthlyCap
         ) {

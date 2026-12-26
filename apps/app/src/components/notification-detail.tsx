@@ -235,6 +235,38 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         const name = key && Object.hasOwn(COWORKER_ROSTER, key) ? COWORKER_ROSTER[key as CoworkerKey] : COWORKER_ROSTER.gm;
         return t(n.detail.action === 'remove' ? 'text.coworker_provision_stuck_remove' : 'text.coworker_provision_stuck_provision', { name });
       }
+      case 'kernel.quota_warning': {
+        const resource = n.detail.resource;
+        const formatQuotaBytes = (raw: string | undefined): string => {
+          const bytes = Number(raw ?? '0');
+          if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+          const gib = 1024 * 1024 * 1024;
+          const mib = 1024 * 1024;
+          if (bytes >= gib) {
+            const val = bytes / gib;
+            return `${Number.isInteger(val) ? val : val.toFixed(1)} GB`;
+          }
+          if (bytes >= mib) {
+            const val = bytes / mib;
+            return `${Number.isInteger(val) ? val : val.toFixed(1)} MB`;
+          }
+          if (bytes >= 1024) return `${Math.ceil(bytes / 1024)} KB`;
+          return `${bytes} B`;
+        };
+        const key =
+          resource === 'esign_envelopes'
+            ? 'text.quota_warning_esign_envelopes'
+            : resource === 'outbound_emails'
+              ? 'text.quota_warning_outbound_emails'
+              : resource === 'storage_bytes'
+                ? 'text.quota_warning_storage_bytes'
+                : 'text.quota_warning_other';
+        return t(key, {
+          period: n.detail.period ?? '',
+          current: resource === 'storage_bytes' ? formatQuotaBytes(n.detail.current) : (n.detail.current ?? '0'),
+          limit: resource === 'storage_bytes' ? formatQuotaBytes(n.detail.limit) : (n.detail.limit ?? '0'),
+        });
+      }
       case 'kernel.mcp_engage_reads':
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
       case 'email.guard_paused':
@@ -326,6 +358,8 @@ export function useNotificationTitle() {
         const name = key && Object.hasOwn(COWORKER_ROSTER, key) ? COWORKER_ROSTER[key as CoworkerKey] : COWORKER_ROSTER.gm;
         return titles('kernel_coworker_provision_stuck', { name });
       }
+      case 'kernel.quota_warning':
+        return titles('kernel_quota_warning');
       case 'kernel.mcp_engage_reads':
         return titles('kernel_mcp_engage_reads');
       case 'email.guard_paused':

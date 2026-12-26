@@ -29,7 +29,7 @@ const WEB_AFFECTING = [
   /^patches(?:\/|$)/, // apps/web/Dockerfile copies patches/ for pnpm patchedDependencies
   /^tools\/install-git-hooks\.mjs$/, // apps/web/Dockerfile copies the root prepare script
   /^\.github\/workflows\/ci\.yml$/,
-  /^tools\/ci\/(?:docker-hub-mirror\.sh|path-fast-paths\.mjs|docs-only\.mjs)$/,
+  /^tools\/ci\/(?:docker-hub-mirror\.sh|path-fast-paths\.mjs|docs-only\.mjs|ci-scope\.mjs)$/,
 ];
 
 // A path with no control characters, whitespace, backslashes, leading/trailing slashes, or dot-segments.
@@ -82,7 +82,7 @@ export function decide(eventName, headRef, list = changedPaths) {
     const reason = `event ${eventName || '<none>'} always runs the full matrix`;
     return { skipWeb: false, invariantOnly: false, webReason: reason, invariantReason: reason };
   }
-  if (typeof headRef !== 'string' || headRef === '' || PROTECTED_HEADS.has(headRef)) {
+  if (typeof headRef !== 'string' || headRef === '' || PROTECTED_HEADS.has(headRef) || headRef.startsWith('release/')) {
     const reason = 'a pull request from a protected branch (or with no head branch) always runs the full matrix';
     return { skipWeb: false, invariantOnly: false, webReason: reason, invariantReason: reason };
   }

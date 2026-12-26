@@ -13,6 +13,8 @@ import {
   handlePostLogoutPageShow,
   hasOauthSignedOutHold,
   hasRecentOauthLoginAttempt,
+  isForcedAutoOauthSearch,
+  isOauthSignupSearch,
   isPostLogoutRedirectPending,
   markOauthLoginAttempt,
   markOauthMfaAttempt,
@@ -20,6 +22,7 @@ import {
   maybeRedirectOauthLoginBeforeLoad,
   setPostLogoutRedirectPending,
   shouldAutoRedirectOauthLogin,
+  stripAutoQueryParam,
   type OauthSignInConfig,
 } from '../src/lib/oauth-login.ts';
 
@@ -138,6 +141,36 @@ describe('OAuth /login auto-redirect guards (#6961)', () => {
     markOauthLoginAttempt({ storage, now: () => start });
     expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: false, storage, now: () => start + 1_000 })).toBe(false);
     expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: false, storage, now: () => start + OAUTH_LOGIN_ATTEMPT_TTL_MS })).toBe(true);
+
+    // Explicit ?auto=1 click overrides stale sign-out and recent-attempt holds unless a callback notice is present.
+    markOauthSignedOut(storage);
+    markOauthLoginAttempt({ storage, now: () => start });
+    expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: false, search: '?auto=1', storage, now: () => start + 1_000 })).toBe(true);
+    expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: true, search: '?auto=1', storage, now: () => start + 1_000 })).toBe(false);
+
+    // mode=signup never auto-redirects so the Ludy sign-up card and LegalConsent are shown first (#13150).
+    clearOauthSignedOut(storage);
+    clearOauthLoginAttempt(storage);
+    expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: false, search: '?mode=signup', storage, now: () => start })).toBe(false);
+    expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: false, search: '?mode=signup&auto=1', storage, now: () => start })).toBe(false);
+  });
+
+  it('parses signup/auto search flags and strips only the one-shot auto param (#13150)', () => {
+    expect(isOauthSignupSearch('?mode=signup')).toBe(true);
+    expect(isOauthSignupSearch('?utm_source=landing&mode=signup')).toBe(true);
+    expect(isOauthSignupSearch('?mode=login')).toBe(false);
+    expect(isOauthSignupSearch('')).toBe(false);
+
+    expect(isForcedAutoOauthSearch('?auto=1')).toBe(true);
+    expect(isForcedAutoOauthSearch('?mode=login&auto=1')).toBe(true);
+    expect(isForcedAutoOauthSearch('?mode=signup&auto=1')).toBe(false);
+    expect(isForcedAutoOauthSearch('?auto=0')).toBe(false);
+    expect(isForcedAutoOauthSearch('')).toBe(false);
+
+    expect(stripAutoQueryParam('/login', '?auto=1')).toBe('/login');
+    expect(stripAutoQueryParam('/login', '?auto=1&utm_source=landing', '#top')).toBe('/login?utm_source=landing#top');
+    expect(stripAutoQueryParam('/login', '?mode=login')).toBeNull();
+    expect(stripAutoQueryParam('/login', '')).toBeNull();
   });
 });
 
@@ -366,5 +399,106 @@ describe('maybeRedirectOauthLoginBeforeLoad (#7064)', () => {
     expect(isPostLogoutRedirectPending()).toBe(false);
     expect(hasOauthSignedOutHold(storage)).toBe(true);
     expect(replaced).toEqual(['/login']);
+  });
+
+  it('clears stale sign-out and attempt holds on ?auto=1, strips auto before navigating, and preserves the Back-button loop guard', async () => {
+    const storage = createMemoryStorage();
+    const start = 1_700_000_000_000;
+    markOauthSignedOut(storage);
+    markOauthLoginAttempt({ storage, now: () => start });
+
+    const events: string[] = [];
+    const replacedUrls: string[] = [];
+    const assignedUrls: string[] = [];
+
+    const outcome = await maybeRedirectOauthLoginBeforeLoad({
+      oauth: OAUTH_CONFIG,
+      hasCallback: false,
+      hasSession: async () => false,
+      origin: 'https://app.example.test',
+      pathname: '/login',
+      search: '?auto=1&utm_source=landing',
+      hash: '#top',
+      replaceUrl: (nextUrl) => {
+        events.push('replace');
+        replacedUrls.push(nextUrl);
+      },
+      storage,
+      now: () => start + 5_000,
+      assign: (url) => {
+        events.push('assign');
+        assignedUrls.push(url);
+      },
+      waitForNavigation: async () => {},
+    });
+
+    expect(outcome).toBe('redirected');
+    expect(events).toEqual(['replace', 'assign']);
+    expect(replacedUrls).toEqual(['/login?utm_source=landing#top']);
+    expect(assignedUrls).toHaveLength(1);
+    expect(hasOauthSignedOutHold(storage)).toBe(false);
+    expect(storage.data.get(OAUTH_LOGIN_ATTEMPT_KEY)).toBe(String(start + 5_000));
+
+    // Pressing browser Back lands on the stripped URL (without auto=1): the fresh attempt guard stops any loop.
+    const backOutcome = await maybeRedirectOauthLoginBeforeLoad({
+      oauth: OAUTH_CONFIG,
+      hasCallback: false,
+      hasSession: async () => false,
+      origin: 'https://app.example.test',
+      pathname: '/login',
+      search: '?utm_source=landing',
+      storage,
+      now: () => start + 6_000,
+      assign: (url) => assignedUrls.push(url),
+      waitForNavigation: async () => {},
+    });
+    expect(backOutcome).toBe('skipped');
+    expect(assignedUrls).toHaveLength(1);
+  });
+
+  it('skips auto-redirect on ?mode=signup (even with auto=1) so the Ludy sign-up card is shown first (#13150)', async () => {
+    const storage = createMemoryStorage();
+    const assign = vi.fn();
+    const replaceUrl = vi.fn();
+
+    for (const search of ['?mode=signup', '?mode=signup&auto=1']) {
+      expect(
+        await maybeRedirectOauthLoginBeforeLoad({
+          oauth: OAUTH_CONFIG,
+          hasCallback: false,
+          hasSession: async () => false,
+          origin: 'https://app.example.test',
+          pathname: '/login',
+          search,
+          replaceUrl,
+          storage,
+          assign,
+          waitForNavigation: async () => {},
+        }),
+      ).toBe('skipped');
+    }
+    expect(assign).not.toHaveBeenCalled();
+    expect(replaceUrl).not.toHaveBeenCalled();
+  });
+
+  it('still completes ?auto=1 redirect when replaceUrl throws in restricted browsing modes', async () => {
+    const storage = createMemoryStorage();
+    const assigned: string[] = [];
+    const outcome = await maybeRedirectOauthLoginBeforeLoad({
+      oauth: OAUTH_CONFIG,
+      hasCallback: false,
+      hasSession: async () => false,
+      origin: 'https://app.example.test',
+      pathname: '/login',
+      search: '?auto=1',
+      replaceUrl: () => {
+        throw new Error('history blocked');
+      },
+      storage,
+      assign: (url) => assigned.push(url),
+      waitForNavigation: async () => {},
+    });
+    expect(outcome).toBe('redirected');
+    expect(assigned).toHaveLength(1);
   });
 });

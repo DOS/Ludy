@@ -42,6 +42,7 @@ import {
   zSignSignerCorrectRecipientInput,
   type SignEnvelopeDuplicateResult,
 } from '@ludy/kernel-contract';
+import { resolveSoftHardQuota, type ResourceQuotaSnapshotReader } from '@ludy/kernel';
 import {
   DomainError,
   defineCommand,
@@ -97,10 +98,13 @@ import { ENVELOPE_VERSION_WRITE,
   SIGN_MAX_LINK_HOURS,
   WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   assertSignSourceFileConfidentiality,
+  assertEsignQuotaForCreate,
   assertEnvelopeDraftUnlocked,
   assertValidEnvelopeExpiry,
   expireEnvelopeInTrx,
+  getContextEsignQuota,
   isDirectLinkEnvelopeInTrx,
+  setContextEsignQuota,
   parseFieldCondition,
   parseFieldFormula,
   parseFieldOptions,
@@ -291,6 +295,7 @@ export const envelopeCreate = defineCommand({
   ],
   handler: async (ctx, input) => {
     const userId = userOf(ctx);
+    await assertEsignQuotaForCreate(ctx, getContextEsignQuota(ctx));
     const sourceId = input.sourceId ?? null;
     if (input.sourceKind === 'external_archived') {
       throw new DomainError(
@@ -635,6 +640,7 @@ const envelopeCreateFollowup = defineCommand({
   ],
   handler: async (ctx, input) => {
     const userId = userOf(ctx);
+    await assertEsignQuotaForCreate(ctx, getContextEsignQuota(ctx));
     const parent = await ctx.trx
       .selectFrom('ludy_sign.envelope')
       .select([
@@ -3401,6 +3407,7 @@ const envelopeDuplicate = defineCommand({
   ],
   handler: async (ctx, input): Promise<SignEnvelopeDuplicateResult> => {
     const userId = userOf(ctx);
+    await assertEsignQuotaForCreate(ctx, getContextEsignQuota(ctx));
     const source = await ctx.trx
       .selectFrom('ludy_sign.envelope')
       .selectAll()
@@ -4285,7 +4292,7 @@ const envelopePrepPagesRequest = defineCommand({
   },
 });
 
-export const signCommands: SignCommandList = [
+const baseSignCommands: SignCommandList = [
   envelopePrepPages,
   envelopePrepPagesRequest,
   envelopeCreate,
@@ -4345,3 +4352,39 @@ export const signCommands: SignCommandList = [
   ...signScheduledSendCommands,
   ...signNotificationCommands,
 ];
+
+const ESIGN_QUOTA_COMMANDS: ReadonlySet<string> = new Set([
+  'sign.envelope.create',
+  'sign.envelope.create_followup',
+  'sign.envelope.duplicate',
+  'sign.envelope.create_revision',
+  'sign.envelope.send',
+  'sign.template.instantiate',
+  'sign.docx_merge.complete',
+  'sign.envelope.scheduled_send_run',
+  'sign.bulk.process_recipient',
+  'sign.bulk.send_merged_recipient',
+]);
+
+export interface SignBillingOptions {
+  readonly billingSnapshot?: ResourceQuotaSnapshotReader | undefined;
+}
+
+export function buildSignCommands(options?: SignBillingOptions): SignCommandList {
+  const snapshotReader = options?.billingSnapshot;
+  if (!snapshotReader) return baseSignCommands;
+  return baseSignCommands.map((cmd) => {
+    if (!ESIGN_QUOTA_COMMANDS.has(cmd.name)) return cmd;
+    return {
+      ...cmd,
+      handler: async (ctx, input) => {
+        // Resolve commercial eSign quota before any DB query or row/advisory lock (Section 3.5 / 4.4).
+        const quota = await resolveSoftHardQuota(snapshotReader, ctx.orgId, 'esignEnvelopesPerMonth');
+        setContextEsignQuota(ctx, quota);
+        return cmd.handler(ctx, input);
+      },
+    };
+  });
+}
+
+export const signCommands: SignCommandList = buildSignCommands();
