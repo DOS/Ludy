@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Wave F-I Dy & Uy Engage proposal approval parity on mobile: full kind coverage, typed VI/EN cards, UUID redaction, decimal money formatting, and blocking safety gates (issue #13112, Wave J5).
+
+import {
+  CRM_RETAINER_RENEWAL_KIND,
+  EMAIL_REPLY_SUPPRESS_KIND,
+  ENGAGE_PROPOSALS,
+} from '@ludy/kernel-contract';
+import { describe, expect, it } from 'vitest';
+import { createTranslator } from '../src/i18n.ts';
+import {
+  buildEngageProposalCardView,
+  formatEngageKindLabel,
+  isEngageBlockingWarning,
+} from '../src/screens/approvals/engage-format.ts';
+import {
+  ENGAGE_APPROVAL_MESSAGES_EN,
+  ENGAGE_APPROVAL_MESSAGES_VI,
+} from '../src/screens/approvals/i18n-engage.ts';
+import {
+  ENGAGE_PROPOSAL_KINDS,
+  inferCoworkerKeyFromKind,
+  isEngageProposalKind,
+  isSupportedMobileInboxKind,
+  type InboxDetail,
+} from '../src/screens/approvals/model.ts';
+import { resolveInboxActionGuards } from '../src/screens/approvals/view-state.ts';
+
+const SAMPLE_UUID = '44444444-4444-4444-8444-444444444401';
+const SAMPLE_UUID_2 = '44444444-4444-4444-8444-444444444402';
+
+function makeEngageDetail(
+  kind: string,
+  about: Array<{ label: string; value: string }>,
+  fields: Array<{ key: string; value: string; long?: boolean }>,
+  overrides: Partial<InboxDetail> = {},
+): InboxDetail {
+  return {
+    id: SAMPLE_UUID,
+    kind,
+    status: 'pending',
+    title: 'Proposal',
+    revision: 1,
+    canApprove: true,
+    canEdit: false,
+    canReject: true,
+    approveReason: null,
+    failedChecks: 0,
+    warnChecks: 0,
+    unclassifiedLines: 0,
+    signatureStatus: null,
+    extraction: null,
+    payload: null,
+    voucher: null,
+    journalVoucher: null,
+    reversal: null,
+    supplierPayment: null,
+    engage: {
+      command: `${kind}_approved`,
+      about,
+      fields: fields.map((f) => ({ key: f.key, value: f.value, long: Boolean(f.long) })),
+    },
+    ...overrides,
+  } as unknown as InboxDetail;
+}
+
+describe('Wave A-I Dy & Uy Engage proposal coverage and coworker attribution', () => {
+  it('supports every kernel-contract ENGAGE_PROPOSALS kind plus worker-raised Engage kinds on mobile', () => {
+    const tVi = createTranslator('vi');
+    const tEn = createTranslator('en');
+    const allContractKinds = [
+      ...ENGAGE_PROPOSALS.map((p) => p.kind),
+      EMAIL_REPLY_SUPPRESS_KIND,
+      CRM_RETAINER_RENEWAL_KIND,
+    ];
+
+    for (const kind of allContractKinds) {
+      expect(ENGAGE_PROPOSAL_KINDS.has(kind), `ENGAGE_PROPOSAL_KINDS missing ${kind}`).toBe(true);
+      expect(isEngageProposalKind(kind), `isEngageProposalKind(${kind})`).toBe(true);
+      expect(isSupportedMobileInboxKind(kind), `isSupportedMobileInboxKind(${kind})`).toBe(true);
+
+      const viLabel = formatEngageKindLabel(kind, tVi);
+      const enLabel = formatEngageKindLabel(kind, tEn);
+      expect(viLabel.includes('.'), `raw dotted kind in VI for ${kind}: ${viLabel}`).toBe(false);
+      expect(enLabel.includes('.'), `raw dotted kind in EN for ${kind}: ${enLabel}`).toBe(false);
+    }
+  });
+
+  it('attributes Dy (sales) and Uy (marketing) accurately including Wave F-I CRM and Zalo broadcast kinds', () => {
+    expect(inferCoworkerKeyFromKind('crm.booking_deposit_reminder_send')).toBe('sales');
+    expect(inferCoworkerKeyFromKind('crm.service_pack_renewal_send')).toBe('sales');
+    expect(inferCoworkerKeyFromKind('crm.group_session_waitlist_offer_send')).toBe('sales');
+    expect(inferCoworkerKeyFromKind('crm.gift_card_expiry_reminder_send')).toBe('sales');
+    expect(inferCoworkerKeyFromKind('crm.affiliate_settlement_notice_send')).toBe('sales');
+    expect(inferCoworkerKeyFromKind('crm.lifecycle_reminder_send')).toBe('sales');
+    expect(inferCoworkerKeyFromKind('crm.restock_waitlist_notice_send')).toBe('sales');
+    expect(inferCoworkerKeyFromKind('kernel.party_fill_contact')).toBe('sales');
+
+    expect(inferCoworkerKeyFromKind('kernel.zalo_broadcast_send')).toBe('marketing');
+    expect(inferCoworkerKeyFromKind('social.occasion_pack_apply')).toBe('marketing');
+    expect(inferCoworkerKeyFromKind('email.campaign_schedule')).toBe('marketing');
+  });
+});
+
+describe('Typed VI/EN Engage proposal detail cards & blocking safety gates', () => {
+  it('formats Wave F-I CRM proposals with decimal money, localized enums, and hides redundant UUIDs', () => {
+    const tVi = createTranslator('vi');
+    const tEn = createTranslator('en');
+
+    // Wave G2: Gift card expiry reminder
+    const giftCardDetail = makeEngageDetail(
+      'crm.gift_card_expiry_reminder_send',
+      [
+        { label: 'party', value: 'Nguyễn Lan Anh' },
+        { label: 'giftCard', value: 'GC-2026-8899' },
+        { label: 'giftCardBalance', value: '1500000 VND' },
+        { label: 'giftCardExpiresAt', value: '2026-12-31' },
+      ],
+      [
+        { key: 'giftCardId', value: SAMPLE_UUID },
+        { key: 'message', value: 'Chị Lan Anh ơi, thẻ quà tặng sắp hết hạn cuối tháng này ạ.', long: true },
+      ],
+    );
+
+    const gcVi = buildEngageProposalCardView(giftCardDetail, { locale: 'vi', t: tVi });
+    expect(gcVi).not.toBeNull();
+    expect(gcVi!.kindLabel).toBe('Gửi nhắc thẻ quà tặng sắp hết hạn');
+    expect(gcVi!.aboutRows.find((r) => r.key === 'giftCardBalance')?.value).toBe('1.500.000 ₫');
+    expect(gcVi!.aboutRows.find((r) => r.key === 'giftCardExpiresAt')?.value).toBe('31/12/2026');
+    // Redundant giftCardId UUID hidden because `about` already names `giftCard`
+    expect(gcVi!.fieldRows.some((r) => r.key === 'giftCardId')).toBe(false);
+    expect(gcVi!.fieldRows.find((r) => r.key === 'message')?.long).toBe(true);
+
+    // Wave H: Affiliate settlement notice with VND expected payout
+    const affiliateDetail = makeEngageDetail(
+      'crm.affiliate_settlement_notice_send',
+      [
+        { label: 'affiliatePartner', value: 'Minh Khôi (CTV-01)' },
+        { label: 'statementMonth', value: '2026-12' },
+      ],
+      [
+        { key: 'affiliatePartnerId', value: SAMPLE_UUID },
+        { key: 'expectedNetPayableVnd', value: '3250000' },
+        { key: 'statementMonth', value: '2026-12' },
+      ],
+    );
+    const affEn = buildEngageProposalCardView(affiliateDetail, { locale: 'en', t: tEn });
+    expect(affEn!.kindLabel).toBe('Send affiliate commission statement notice');
+    expect(affEn!.fieldRows.find((r) => r.key === 'expectedNetPayableVnd')?.value).toBe('3,250,000 ₫');
+    expect(affEn!.fieldRows.some((r) => r.key === 'affiliatePartnerId')).toBe(false);
+
+    // Wave I2/I3: Lifecycle reminder & Restock waitlist notice
+    const lifecycleDetail = makeEngageDetail(
+      'crm.lifecycle_reminder_send',
+      [
+        { label: 'party', value: 'Trần Bảo' },
+        { label: 'lifecycleKind', value: 'birthday' },
+        { label: 'dueOn', value: '2026-12-28' },
+        { label: 'promoCode', value: 'HPBD20' },
+      ],
+      [
+        { key: 'partyId', value: SAMPLE_UUID },
+        { key: 'promoCodeId', value: SAMPLE_UUID_2 },
+      ],
+    );
+    const lcVi = buildEngageProposalCardView(lifecycleDetail, { locale: 'vi', t: tVi });
+    expect(lcVi!.aboutRows.find((r) => r.key === 'lifecycleKind')?.value).toBe('Ưu đãi sinh nhật');
+    expect(lcVi!.fieldRows).toHaveLength(0);
+
+    const restockDetail = makeEngageDetail(
+      'crm.restock_waitlist_notice_send',
+      [
+        { label: 'restockItem', value: 'Cà phê Arabica 1kg' },
+        { label: 'restockWaitlistStatus', value: 'waiting' },
+      ],
+      [{ key: 'waitlistId', value: SAMPLE_UUID }],
+    );
+    const rsEn = buildEngageProposalCardView(restockDetail, { locale: 'en', t: tEn });
+    expect(rsEn!.aboutRows.find((r) => r.key === 'restockWaitlistStatus')?.value).toBe('Waiting');
+    expect(rsEn!.fieldRows).toHaveLength(0);
+  });
+
+  it('formats direct sales order lines without raw JSON blobs and flags stock link mismatches', () => {
+    const tVi = createTranslator('vi');
+    const detail = makeEngageDetail(
+      'crm.sales_order_create_direct',
+      [
+        { label: 'contact', value: 'Thu Hà' },
+        { label: 'orderTotal', value: '540000 VND' },
+        {
+          label: 'orderStockLinks',
+          value: JSON.stringify([
+            { line: 1, status: 'unit_mismatch', code: 'CF-01', name: 'Cà phê', unit: 'kg', lineUnit: 'gói' },
+          ]),
+        },
+      ],
+      [
+        { key: 'currency', value: 'VND' },
+        {
+          key: 'lines',
+          value: JSON.stringify([
+            {
+              kind: 'item',
+              description: 'Cà phê Arabica',
+              unit: 'gói',
+              quantity: '2',
+              unitPrice: '250000',
+              vatRate: '8%',
+              stockItemId: SAMPLE_UUID,
+            },
+          ]),
+        },
+      ],
+    );
+
+    const view = buildEngageProposalCardView(detail, { locale: 'vi', t: tVi });
+    expect(view).not.toBeNull();
+    // Raw orderStockLinks JSON never leaked into aboutRows
+    expect(view!.aboutRows.some((r) => r.key === 'orderStockLinks')).toBe(false);
+    const linesRow = view!.fieldRows.find((r) => r.key === 'lines');
+    expect(linesRow?.value).toContain('2 gói x Cà phê Arabica');
+    expect(linesRow?.value).toContain('250.000 ₫');
+    expect(linesRow?.value).toContain('[CF-01: kg != gói]');
+    expect(view!.warnings.some((w) => w.id === 'stock-link-issue' && w.severity === 'danger')).toBe(true);
+  });
+
+  it('blocks one-tap mobile approval when conversationMoved, itemFiguresCheck mismatch, or stockPromiseFlag is present', () => {
+    const tVi = createTranslator('vi');
+
+    const movedDetail = makeEngageDetail(
+      'kernel.conversation_reply',
+      [
+        { label: 'contact', value: 'Anh Nam' },
+        { label: 'conversationMoved', value: 'true' },
+      ],
+      [{ key: 'body', value: 'Dạ em gửi báo giá ạ', long: true }],
+    );
+
+    expect(isEngageBlockingWarning(movedDetail)).toBe(true);
+    const movedGuards = resolveInboxActionGuards(movedDetail, {
+      isOffline: false,
+      editingAccounts: false,
+      acceptFailedChecks: false,
+      acceptUnverifiedSig: false,
+    });
+    expect(movedGuards.hasEngageBlockingFlag).toBe(true);
+    expect(movedGuards.canApproveNow).toBe(false);
+    expect(movedGuards.showWebPrimary).toBe(true);
+
+    const mismatchDetail = makeEngageDetail(
+      'kernel.conversation_reply',
+      [{ label: 'itemFiguresCheck', value: 'mismatch: 200k' }],
+      [{ key: 'body', value: 'Giá 200k ạ', long: true }],
+    );
+    expect(isEngageBlockingWarning(mismatchDetail)).toBe(true);
+    const mismatchView = buildEngageProposalCardView(mismatchDetail, { locale: 'vi', t: tVi });
+    expect(mismatchView!.blocksApprove).toBe(true);
+    expect(mismatchView!.warnings.some((w) => w.id === 'item-figures-mismatch')).toBe(true);
+
+    const promiseDetail = makeEngageDetail(
+      'kernel.conversation_reply',
+      [{ label: 'stockPromiseFlag', value: 'còn 50 cái' }],
+      [{ key: 'body', value: 'Bên em còn 50 cái nhé', long: true }],
+    );
+    expect(isEngageBlockingWarning(promiseDetail)).toBe(true);
+
+    // Clean pending proposal allows approve
+    const cleanDetail = makeEngageDetail(
+      'crm.service_pack_renewal_send',
+      [
+        { label: 'party', value: 'Chị Mai' },
+        { label: 'servicePack', value: 'Gói Spa 10 buổi' },
+        { label: 'servicePackRemaining', value: '1' },
+      ],
+      [{ key: 'message', value: 'Chị Mai ơi, gói Spa còn 1 buổi ạ.', long: true }],
+    );
+    expect(isEngageBlockingWarning(cleanDetail)).toBe(false);
+    const cleanGuards = resolveInboxActionGuards(cleanDetail, {
+      isOffline: false,
+      editingAccounts: false,
+      acceptFailedChecks: false,
+      acceptUnverifiedSig: false,
+    });
+    expect(cleanGuards.canApproveNow).toBe(true);
+  });
+
+  it('maintains VI/EN i18n parity and zero em/en dashes in engage approval strings', () => {
+    expect(Object.keys(ENGAGE_APPROVAL_MESSAGES_EN).sort()).toEqual(
+      Object.keys(ENGAGE_APPROVAL_MESSAGES_VI).sort(),
+    );
+    for (const value of [
+      ...Object.values(ENGAGE_APPROVAL_MESSAGES_VI),
+      ...Object.values(ENGAGE_APPROVAL_MESSAGES_EN),
+    ]) {
+      expect(value).not.toMatch(/[\u2014\u2013]/);
+    }
+  });
+});
