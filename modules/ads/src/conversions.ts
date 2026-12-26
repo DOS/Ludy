@@ -1042,7 +1042,10 @@ export const adsConversionDeliveryRecord = defineCommand({
       .updateTable('ludy_ads.conversion_event_log')
       .set({
         status: nextStatus,
-        transport_mode: input.transportMode,
+        // Only record the attempt's transport_mode on a completed send; retries/failures/skips
+        // preserve the queued transport_mode so toggling testMode temporarily to debug never
+        // permanently demotes a live-queued order into test_event/stub mode.
+        ...(input.outcome === 'sent' ? { transport_mode: input.transportMode } : {}),
         attempt_count: nextAttempts,
         next_attempt_at: nextAttemptAt,
         sent_at: input.outcome === 'sent' ? ctx.now : null,
@@ -1079,7 +1082,17 @@ export const adsConversionDeliveryRecord = defineCommand({
       .where('id', '=', row.id)
       .execute();
 
-    if (input.outcome === 'sent') {
+    const dest = await ctx.trx
+      .selectFrom('ludy_ads.conversion_destination')
+      .select(['test_mode'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.destination_id)
+      .executeTakeFirst();
+    // Do not let leftover non-live ('stub' or 'test_event') rows reset or inflate health counters
+    // after a destination has been switched to live mode.
+    const updateDestHealth = !(input.transportMode !== 'live' && dest && !dest.test_mode);
+
+    if (updateDestHealth && input.outcome === 'sent') {
       await ctx.trx
         .updateTable('ludy_ads.conversion_destination')
         .set({
@@ -1091,7 +1104,7 @@ export const adsConversionDeliveryRecord = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', row.destination_id)
         .execute();
-    } else if (input.outcome !== 'skipped_no_consent') {
+    } else if (updateDestHealth && input.outcome !== 'skipped_no_consent') {
       await ctx.trx
         .updateTable('ludy_ads.conversion_destination')
         .set({
