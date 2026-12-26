@@ -81,7 +81,6 @@ import {
   inviteCreateCommand,
   revokeInvite,
   type InviteLimits,
-  type SeatCeilingSnapshot,
   type SeatCeilingSnapshotReader,
   type SeatCeilingSnapshotResult,
 } from './invites.ts';
@@ -1538,7 +1537,7 @@ type KernelBillingSnapshotResult =
   | {
       readonly kind: 'fresh';
       readonly snapshot: {
-        readonly quotas?: (Partial<SeatCeilingSnapshot['quotas']> & ResourceQuotasSnapshot['quotas']) | undefined;
+        readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined;
         readonly aiBudget?: CommercialAiBudget | undefined;
         readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
       };
@@ -1547,7 +1546,7 @@ type KernelBillingSnapshotResult =
   | {
       readonly kind: 'stale';
       readonly snapshot: {
-        readonly quotas?: (Partial<SeatCeilingSnapshot['quotas']> & ResourceQuotasSnapshot['quotas']) | undefined;
+        readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined;
         readonly aiBudget?: CommercialAiBudget | undefined;
         readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
       };

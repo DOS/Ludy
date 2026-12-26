@@ -128,31 +128,8 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     db = createDb(pool);
 
-    const kernelBillingSnapshot = async (orgId: string) => {
-      const res = await billingSnapshot(orgId);
-      if (res.kind === 'fresh') {
-        return {
-          kind: 'fresh' as const,
-          snapshot: {
-            ...res.snapshot,
-            quotas: { seats: { hard: null }, ...res.snapshot.quotas },
-          },
-        };
-      }
-      if (res.kind === 'stale') {
-        return {
-          kind: 'stale' as const,
-          snapshot: {
-            ...res.snapshot,
-            quotas: { seats: { hard: null }, ...res.snapshot.quotas },
-          },
-        };
-      }
-      return res;
-    };
-
     const commands = [
-      ...buildKernelCommands({ billingSnapshot: kernelBillingSnapshot }),
+      ...buildKernelCommands({ billingSnapshot }),
       ...buildEmailCommands({ billingSnapshot }),
       ...buildSignCommands({ billingSnapshot }),
     ];
