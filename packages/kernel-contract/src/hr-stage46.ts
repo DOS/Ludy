@@ -284,3 +284,128 @@ export const zHrRecruitingCandidateDetail360Result = z.strictObject({
 export type HrRecruitingCandidateDetail360Result = z.infer<
   typeof zHrRecruitingCandidateDetail360Result
 >;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 3. Stage 46 S46-2 (#13064): AI Ly 4 Deterministic Recruiting Checks, Metered Brief & AI Status
+// ---------------------------------------------------------------------------------------------------------------------
+
+export const HR_RECRUITING_PIPELINE_CHECK_CODES = [
+  'recruiting_stage_sla_bottleneck',
+  'recruiting_scorecard_overdue',
+  'recruiting_offer_expiring_or_ready_to_hire',
+  'recruiting_hired_missing_onboarding',
+] as const;
+export type HrRecruitingPipelineCheckCode = (typeof HR_RECRUITING_PIPELINE_CHECK_CODES)[number];
+
+export const HR_RECRUITING_PIPELINE_CHECK_SEVERITIES = ['info', 'warn', 'block'] as const;
+export type HrRecruitingPipelineCheckSeverity =
+  (typeof HR_RECRUITING_PIPELINE_CHECK_SEVERITIES)[number];
+
+export const HR_RECRUITING_PIPELINE_AI_MODES = [
+  'used',
+  'off',
+  'over_budget',
+  'rate_limited',
+  'refused',
+  'unavailable',
+  'not_requested',
+] as const;
+export type HrRecruitingPipelineAiMode = (typeof HR_RECRUITING_PIPELINE_AI_MODES)[number];
+
+export const HR_RECRUITING_PIPELINE_BRIEF_AI_REASONS = [
+  'ok',
+  'off',
+  'budget',
+  'rate_limited',
+  'refused',
+  'unavailable',
+  'not_requested',
+] as const;
+export type HrRecruitingPipelineBriefAiReason =
+  (typeof HR_RECRUITING_PIPELINE_BRIEF_AI_REASONS)[number];
+
+export const zHrRecruitingPipelineCheck = z.strictObject({
+  code: z.enum(HR_RECRUITING_PIPELINE_CHECK_CODES),
+  severity: z.enum(HR_RECRUITING_PIPELINE_CHECK_SEVERITIES),
+  count: z.number().int().nonnegative(),
+  llmCost: z.literal(0),
+  aliases: z.array(z.string()),
+  summaryVi: z.string(),
+  summaryEn: z.string(),
+});
+export type HrRecruitingPipelineCheck = z.infer<typeof zHrRecruitingPipelineCheck>;
+
+export const zHrRecruitingPipelineAiStatusInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  openingId: zId.optional(),
+});
+export type HrRecruitingPipelineAiStatusInput = z.input<
+  typeof zHrRecruitingPipelineAiStatusInput
+>;
+
+export const zHrRecruitingPipelineAiStatusCheckInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  openingId: zId.optional(),
+  requiredLegalEntityIds: z.array(zId).max(200).optional(),
+});
+export type HrRecruitingPipelineAiStatusCheckInput = z.input<
+  typeof zHrRecruitingPipelineAiStatusCheckInput
+>;
+
+export const zHrRecruitingPipelineAiStatusResult = z.strictObject({
+  orgContext: zHrRecruitingOrgContext,
+  aiStopped: z.boolean(),
+  aiBudgetSpent: z.boolean(),
+  checks: z.array(zHrRecruitingPipelineCheck),
+  llmCost: z.literal(0),
+});
+export type HrRecruitingPipelineAiStatusResult = z.infer<
+  typeof zHrRecruitingPipelineAiStatusResult
+>;
+
+export const zHrRecruitingPipelineBriefInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  openingId: zId.optional(),
+  lang: z.enum(['vi', 'en']).default('vi'),
+  checksOnly: z.boolean().optional(),
+  withAi: z.boolean().optional(),
+});
+export type HrRecruitingPipelineBriefInput = z.input<typeof zHrRecruitingPipelineBriefInput>;
+
+export const zHrRecruitingPipelineBriefResult = z.strictObject({
+  orgContext: zHrRecruitingOrgContext,
+  openingId: zId.nullable(),
+  checks: z.array(zHrRecruitingPipelineCheck),
+  narrative: z.string(),
+  priorities: z.array(z.string()),
+  highlights: z.array(z.string()),
+  nextActions: z.array(z.string()),
+  deterministicNarrative: z.string(),
+  aiUsed: z.boolean(),
+  llmCost: z.number().int().nonnegative(),
+  aiMode: z.enum(HR_RECRUITING_PIPELINE_AI_MODES),
+  fallbackReason: z.enum(HR_RECRUITING_PIPELINE_BRIEF_AI_REASONS).nullable(),
+  ai: z.strictObject({
+    ok: z.boolean(),
+    reason: z.enum(HR_RECRUITING_PIPELINE_BRIEF_AI_REASONS),
+  }),
+  generatedAt: z.string(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type HrRecruitingPipelineBriefResult = z.infer<typeof zHrRecruitingPipelineBriefResult>;
+
+export const zHrRecruitingPipelineBriefAuditInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  openingId: zId.optional(),
+  lang: z.enum(['vi', 'en']),
+  aiOk: z.boolean(),
+  aiMode: z.enum(HR_RECRUITING_PIPELINE_AI_MODES),
+  checkCount: z.number().int().nonnegative(),
+  flaggedCheckCount: z.number().int().nonnegative(),
+  blockingCheckCount: z.number().int().nonnegative(),
+  requiredLegalEntityIds: z.array(zId).max(200).optional(),
+});
+export type HrRecruitingPipelineBriefAuditInput = z.infer<
+  typeof zHrRecruitingPipelineBriefAuditInput
+>;
