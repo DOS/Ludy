@@ -868,5 +868,50 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
       <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
     );
     expect(secondMount.container.querySelector('[data-testid="meeting-memory-kpi-pricing"]')?.textContent).toContain('Giá: 1');
+    await domHarness.teardownScopedDom();
+
+    // 7. Truncated open commitments (hasMore: true) displays openActionsTruncatedNotice under all/open filters.
+    state.queryClient.clear();
+    resetMeetingMemorySignatureCache();
+    seedDealFixtures();
+    state.openListImpl = async () => ({
+      hasMore: true,
+      totalOpen: 45,
+      overdueCount: 2,
+      partyOptions: [],
+      dealOptions: [],
+      projectOptions: [],
+      rows: [
+        {
+          id: ACT_OVERDUE,
+          meetingId: MEETING_1,
+          meetingTitle: 'Họp đàm phán hợp đồng Q4',
+          heldAt: '2026-12-20T03:00:00.000Z',
+          seriesId: null,
+          title: 'Gửi hợp đồng chỉnh sửa',
+          who: 'Nguyễn Lan',
+          whoUserId: USER_1,
+          assigneeSeat: null,
+          when: '2026-12-22',
+          whenDate: '2026-12-22',
+          assigned: true,
+          overdue: true,
+          taskId: null,
+          taskStatus: null,
+          taskHidden: false,
+          partyIds: [],
+          dealId: DEAL_1,
+          projectId: null,
+        },
+      ],
+    });
+    const openTruncMount = await mount(
+      <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
+    );
+    expect(openTruncMount.container.querySelector('[data-testid="meeting-memory-open-truncated-notice"]')).not.toBeNull();
+    await click(openTruncMount.container.querySelector('[data-testid="meeting-memory-filter-pricing"]'));
+    expect(openTruncMount.container.querySelector('[data-testid="meeting-memory-open-truncated-notice"]')).toBeNull();
+    await click(openTruncMount.container.querySelector('[data-testid="meeting-memory-filter-open"]'));
+    expect(openTruncMount.container.querySelector('[data-testid="meeting-memory-open-truncated-notice"]')).not.toBeNull();
   });
 });

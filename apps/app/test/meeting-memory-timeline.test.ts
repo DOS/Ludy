@@ -150,9 +150,27 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     expect(matchHighlightSignals('Đang chờ phê duyệt ngân sách từ ban giám đốc')).toEqual(['pricing']);
     expect(matchHighlightSignals('Cần phê duyệt tài liệu trước khi ký')).toEqual([]);
     expect(matchHighlightSignals('Dang cho phe duyet tu khach hang')).toEqual([]);
+    expect(matchHighlightSignals('Dang doi phe duyet tu khach hang')).toEqual([]);
     expect(matchHighlightSignals('Awaiting approved budget from leadership')).toEqual(['pricing']);
     expect(matchHighlightSignals('Pending decision from security team')).toEqual([]);
     expect(matchHighlightSignals('Needs approved quote before kickoff')).toEqual(['pricing']);
+
+    // Yes/no questions (punctuated or unpunctuated VI) must NOT be misclassified as decisions.
+    expect(classifyHighlightSignal('Anh có đồng ý phương án này không?')).toBeNull();
+    expect(classifyHighlightSignal('Anh có đồng ý phương án này không')).toBeNull();
+    expect(classifyHighlightSignal('Đã chốt hợp đồng chưa?')).toBeNull();
+    expect(classifyHighlightSignal('Da chot hop dong chua')).toBeNull();
+    expect(classifyHighlightSignal('Do you agree with this scope?')).toBeNull();
+    expect(matchHighlightSignals('Have we agreed on the quote?')).toEqual(['pricing']);
+    expect(classifyHighlightSignal('Đồng ý, không vấn đề gì')).toBe('decision');
+
+    // Accented Vietnamese words ("nó", "nợ") must NOT fold into English negator "no".
+    expect(classifyHighlightSignal('Dự án nó bị delay hai tuần')).toBe('risk');
+    expect(classifyHighlightSignal('Phần nợ kỹ thuật đã approved')).toBe('decision');
+
+    // Unaccented "doi" ("đối tác") must NOT suppress real decisions, and "nhung" ("những") must NOT break negation.
+    expect(classifyHighlightSignal('Doi tac dong y phuong an')).toBe('decision');
+    expect(classifyHighlightSignal('Khong co nhung rui ro lon')).toBeNull();
 
     // Clause boundaries preserve positive decisions after an earlier negated clause.
     expect(classifyHighlightSignal('Không vấn đề gì, đồng ý triển khai')).toBe('decision');

@@ -192,9 +192,12 @@ const UNACCENTED_VI_DECISION_BLOCKERS: ReadonlySet<string> = new Set([
   'chua',
   'chang',
   'vuong',
-  'doi',
   'can',
 ]);
+
+const ACCENTED_VI_QUESTION_ENDINGS: ReadonlySet<string> = new Set(['không', 'chưa']);
+
+const UNACCENTED_VI_QUESTION_ENDINGS: ReadonlySet<string> = new Set(['khong', 'chua']);
 
 const EN_NEGATORS: ReadonlySet<string> = new Set([
   'not',
@@ -225,7 +228,6 @@ const EN_DECISION_BLOCKERS: ReadonlySet<string> = new Set([
 
 const CLAUSE_BREAK_TOKENS: ReadonlySet<string> = new Set([
   'nhưng',
-  'nhung',
   'but',
   'however',
 ]);
@@ -326,6 +328,7 @@ export interface MeetingMemoryTimelineModel {
   readonly latestMeetings: readonly MeetingMemoryLatestMeeting[];
   readonly highlightReelTruncated: boolean;
   readonly decisionsHasMore: boolean;
+  readonly openActionsHasMore: boolean;
   readonly todayVietnam: string;
 }
 
@@ -363,6 +366,7 @@ export interface MeetingMemoryCopy {
   readonly linkedDecisionsPointer: (count: number) => string;
   readonly truncatedNotice: string;
   readonly decisionsTruncatedNotice: string;
+  readonly openActionsTruncatedNotice: string;
   readonly errorLinks: string;
   readonly retryLabel: string;
   readonly errorFull: string;
@@ -419,6 +423,7 @@ export const MEETING_MEMORY_COPY: Readonly<Record<MeetingMemoryLocale, MeetingMe
       `Có ${count} quyết định đã công bố trong các cuộc họp bên dưới (chưa có đoạn nổi bật đánh dấu). Mở từng cuộc họp để xem chi tiết.`,
     truncatedNotice: 'Chỉ phân tích các đoạn nổi bật gần nhất; mở Tuyển tập nổi bật để xem đầy đủ.',
     decisionsTruncatedNotice: 'Hiển thị các quyết định gần nhất; mở từng cuộc họp bên dưới để xem thêm.',
+    openActionsTruncatedNotice: 'Hiển thị các cam kết mở gần nhất; mở từng cuộc họp bên dưới để xem thêm.',
     errorLinks: 'Không thể tải danh sách cuộc họp liên kết lúc này. Vui lòng thử lại.',
     retryLabel: 'Thử lại',
     errorFull: 'Không thể tải ký ức cuộc họp lúc này. Vui lòng thử lại sau hoặc mở trực tiếp cuộc họp bên dưới.',
@@ -473,6 +478,7 @@ export const MEETING_MEMORY_COPY: Readonly<Record<MeetingMemoryLocale, MeetingMe
       `${count} published decision(s) exist in the linked meetings below (none marked as highlights). Open a meeting below to inspect.`,
     truncatedNotice: 'Showing signals from the latest highlights only; open Highlight reel to view all.',
     decisionsTruncatedNotice: 'Showing the latest decisions; open individual meetings below for more.',
+    openActionsTruncatedNotice: 'Showing the latest open commitments; open individual meetings below for more.',
     errorLinks: 'Unable to load linked meetings right now. Please try again.',
     retryLabel: 'Retry',
     errorFull: 'Unable to load meeting memory right now. Try again later or open a linked meeting below.',
@@ -650,13 +656,19 @@ function isClauseBoundaryChar(code: number): boolean {
   );
 }
 
+interface ParsedClause {
+  readonly tokens: readonly string[];
+  readonly isQuestion: boolean;
+}
+
 /**
  * Splits a string into clause token arrays in linear O(n) time, respecting punctuation
- * boundaries and contrastive conjunctions (`nhưng`, `but`, `however`).
+ * boundaries (recording whether a clause ended with `?`) and unambiguous contrastive
+ * conjunctions (`nhưng`, `but`, `however`).
  */
-function splitClausesIntoTokens(raw: string, foldAscii: boolean): string[][] {
+function splitClausesIntoTokens(raw: string, foldAscii: boolean): ParsedClause[] {
   const source = foldAscii ? raw.normalize('NFD') : raw.normalize('NFC').toLowerCase();
-  const clauses: string[][] = [];
+  const clauses: ParsedClause[] = [];
   let currentClause: string[] = [];
   let token = '';
 
@@ -664,7 +676,7 @@ function splitClausesIntoTokens(raw: string, foldAscii: boolean): string[][] {
     if (token === '') return;
     if (CLAUSE_BREAK_TOKENS.has(token)) {
       if (currentClause.length > 0) {
-        clauses.push(currentClause);
+        clauses.push({ tokens: currentClause, isQuestion: false });
         currentClause = [];
       }
     } else {
@@ -673,10 +685,10 @@ function splitClausesIntoTokens(raw: string, foldAscii: boolean): string[][] {
     token = '';
   };
 
-  const flushClause = () => {
+  const flushClause = (isQuestion: boolean) => {
     flushToken();
     if (currentClause.length > 0) {
-      clauses.push(currentClause);
+      clauses.push({ tokens: currentClause, isQuestion });
       currentClause = [];
     }
   };
@@ -696,7 +708,7 @@ function splitClausesIntoTokens(raw: string, foldAscii: boolean): string[][] {
       if (isAsciiAlnum) {
         token += String.fromCharCode(chCode);
       } else if (isClauseBoundaryChar(code)) {
-        flushClause();
+        flushClause(code === 0x3f);
       } else {
         flushToken();
       }
@@ -709,13 +721,13 @@ function splitClausesIntoTokens(raw: string, foldAscii: boolean): string[][] {
       if (isWordChar) {
         token += source[i]!;
       } else if (isClauseBoundaryChar(code)) {
-        flushClause();
+        flushClause(code === 0x3f);
       } else {
         flushToken();
       }
     }
   }
-  flushClause();
+  flushClause(false);
   return clauses;
 }
 
@@ -743,17 +755,30 @@ function isNegatedInWindow(
 }
 
 function hasPositivePhraseInClauses(
-  clauses: readonly (readonly string[])[],
+  clauses: readonly ParsedClause[],
   phrases: readonly (readonly string[])[],
   negators: ReadonlySet<string>,
   options: {
     readonly allowContractionT: boolean;
     readonly ignoreWhenFollowedByNhat?: boolean | undefined;
-    readonly blockChoBeforePheDuyet?: boolean | undefined;
+    readonly blockPendingBeforePheDuyet?: boolean | undefined;
+    readonly skipQuestions?: boolean | undefined;
+    readonly viQuestionEndings?: ReadonlySet<string> | undefined;
   },
 ): boolean {
   for (let c = 0; c < clauses.length; c += 1) {
-    const tokens = clauses[c]!;
+    const clause = clauses[c]!;
+    const tokens = clause.tokens;
+    if (options.skipQuestions) {
+      if (clause.isQuestion) continue;
+      if (
+        options.viQuestionEndings &&
+        tokens.length > 0 &&
+        options.viQuestionEndings.has(tokens[tokens.length - 1]!)
+      ) {
+        continue;
+      }
+    }
     for (let i = 0; i < tokens.length; i += 1) {
       for (let p = 0; p < phrases.length; p += 1) {
         const phrase = phrases[p]!;
@@ -775,14 +800,14 @@ function hasPositivePhraseInClauses(
         ) {
           continue;
         }
-        // Skip unaccented "cho phe duyet" (waiting for approval).
+        // Skip unaccented "cho phe duyet" / "doi phe duyet" (waiting for approval).
         if (
-          options.blockChoBeforePheDuyet &&
+          options.blockPendingBeforePheDuyet &&
           phrase.length === 2 &&
           phrase[0] === 'phe' &&
           phrase[1] === 'duyet' &&
           i > 0 &&
-          tokens[i - 1] === 'cho'
+          (tokens[i - 1] === 'cho' || tokens[i - 1] === 'doi')
         ) {
           continue;
         }
@@ -809,11 +834,17 @@ export function matchHighlightSignals(quote: string | null | undefined): readonl
 
   const asciiClauses = splitClausesIntoTokens(quote, true);
   const accentedClauses = accentedMode ? splitClausesIntoTokens(quote, false) : [];
+  // Run English matchers on NFC clauses in accented mode so Vietnamese words like "nó"/"nợ"
+  // do not fold into English negator "no".
+  const enClauses = accentedMode ? accentedClauses : asciiClauses;
+  const questionEndings = accentedMode
+    ? ACCENTED_VI_QUESTION_ENDINGS
+    : UNACCENTED_VI_QUESTION_ENDINGS;
 
   const out: MeetingMemorySignalKind[] = [];
 
   const matchesRiskEn = hasPositivePhraseInClauses(
-    asciiClauses,
+    enClauses,
     RISK_EN_TOKEN_PHRASES,
     EN_NEGATORS,
     { allowContractionT: true },
@@ -834,30 +865,35 @@ export function matchHighlightSignals(quote: string | null | undefined): readonl
   if (matchesRiskEn || matchesRiskVi) out.push('risk');
 
   const matchesPricing =
-    hasAnyKeyword(folded, PRICING_EN_KEYWORDS) ||
+    hasAnyKeyword(accentedMode ? accented : folded, PRICING_EN_KEYWORDS) ||
     (accentedMode
       ? hasAnyKeyword(pricingAccented, PRICING_ACCENTED_PHRASES)
       : hasAnyKeyword(folded, PRICING_UNACCENTED_VI_PHRASES));
   if (matchesPricing) out.push('pricing');
 
   const matchesDecisionEn = hasPositivePhraseInClauses(
-    asciiClauses,
+    enClauses,
     DECISION_EN_TOKEN_PHRASES,
     EN_DECISION_BLOCKERS,
-    { allowContractionT: true },
+    { allowContractionT: true, skipQuestions: true, viQuestionEndings: questionEndings },
   );
   const matchesDecisionVi = accentedMode
     ? hasPositivePhraseInClauses(
         accentedClauses,
         DECISION_ACCENTED_TOKEN_PHRASES,
         ACCENTED_VI_DECISION_BLOCKERS,
-        { allowContractionT: false },
+        { allowContractionT: false, skipQuestions: true, viQuestionEndings: ACCENTED_VI_QUESTION_ENDINGS },
       )
     : hasPositivePhraseInClauses(
         asciiClauses,
         DECISION_UNACCENTED_VI_TOKEN_PHRASES,
         UNACCENTED_VI_DECISION_BLOCKERS,
-        { allowContractionT: false, blockChoBeforePheDuyet: true },
+        {
+          allowContractionT: false,
+          blockPendingBeforePheDuyet: true,
+          skipQuestions: true,
+          viQuestionEndings: UNACCENTED_VI_QUESTION_ENDINGS,
+        },
       );
   if (matchesDecisionEn || matchesDecisionVi) out.push('decision');
 
@@ -1209,6 +1245,8 @@ export function buildMeetingMemoryTimeline(
     isPlainRecord(input.highlightReel) && input.highlightReel.truncated === true;
   const decisionsHasMore =
     isPlainRecord(input.decisionsRegister) && input.decisionsRegister.hasMore === true;
+  const openActionsHasMore =
+    isPlainRecord(input.openActions) && input.openActions.hasMore === true;
 
   return {
     counts: {
@@ -1226,6 +1264,7 @@ export function buildMeetingMemoryTimeline(
     latestMeetings,
     highlightReelTruncated,
     decisionsHasMore,
+    openActionsHasMore,
     todayVietnam,
   };
 }

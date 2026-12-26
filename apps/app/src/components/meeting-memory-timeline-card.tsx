@@ -516,6 +516,13 @@ export function MeetingMemoryTimelineCard({
           </p>
         )}
 
+      {model.openActionsHasMore &&
+        (activeFilter === 'all' || activeFilter === 'open') && (
+          <p className="text-xs text-muted-foreground" data-testid="meeting-memory-open-truncated-notice">
+            {copy.openActionsTruncatedNotice}
+          </p>
+        )}
+
       {partialSecondaryError && (
         <Alert variant="default" role="status" data-testid="meeting-memory-partial-error">
           <AlertDescription className="text-xs text-muted-foreground">{copy.errorPartial}</AlertDescription>
