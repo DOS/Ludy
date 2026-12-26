@@ -840,4 +840,19 @@ describe('HR Stage 5C Attendance UI (#4447)', () => {
     expect(capEn.replaceAll('&gt;', '>')).toContain(enMessages.hrAttendance.annualOvertimeCap.statusNearCap);
     expect(viMessages.hrAttendance.holidayCalendar.title).toContain('Lịch nghỉ lễ');
   });
+
+  it('disambiguates DST fall-back repeated-hour check-out on the same day in legacy resolveAdjustmentTimestamps (#12939)', () => {
+    // 2026-11-01 in America/New_York falls back at 02:00 EDT -> 01:00 EST.
+    // Check-in 01:50 EDT (05:50Z) -> check-out 01:10 EST (06:10Z, +20 min same day, NOT next day).
+    const resolved = resolveAdjustmentTimestamps({
+      editingRow: null,
+      employeeId: '00000000-0000-7000-8000-000000000010',
+      workDate: '2026-11-01',
+      checkedInTime: '01:50',
+      checkedOutTime: '01:10',
+      timeZone: 'America/New_York',
+    });
+    expect(resolved.checkedInAt).toBe('2026-11-01T05:50:00.000Z');
+    expect(resolved.checkedOutAt).toBe('2026-11-01T06:10:00.000Z');
+  });
 });
