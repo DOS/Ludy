@@ -489,21 +489,28 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const effectiveSavingsVnd = localRec.savingsVnd;
 
   const orderDetail = orderDetailQuery.data;
-  // Any goods line whose active (non-reversed) delivered quantity is still below its ordered quantity can receive delivery (#11937).
-  const activeDeliveredByLine = new Map<number, ReturnType<typeof money>>();
-  for (const d of orderDetail?.deliveries ?? []) {
-    if (d.reversed) continue;
-    const prev = activeDeliveredByLine.get(d.lineNo);
-    const qty = money(d.quantity);
-    activeDeliveredByLine.set(d.lineNo, prev ? prev.plus(qty) : qty);
-  }
-  const undeliveredLineNos = (orderDetail?.lines ?? [])
-    .filter((l) => {
-      if (l.kind !== 'item' || l.quantity === null) return false;
-      const delivered = activeDeliveredByLine.get(l.lineNo) ?? money('0');
-      return delivered.lessThan(money(l.quantity));
-    })
-    .map((l) => l.lineNo);
+  // Any goods line whose active (non-reversed) delivered quantity is still below its ordered quantity can receive delivery (#11937, #12061).
+  // Fall back to summing listed deliveries only during a brief rolling-deploy window where an older kernel omits `deliveryTotals`.
+  const undeliveredLineNos = (() => {
+    if (!orderDetail) return [];
+    if (Array.isArray(orderDetail.deliveryTotals)) {
+      return orderDetail.deliveryTotals.filter((d) => money(d.remainingQuantity).greaterThan(0)).map((d) => d.lineNo);
+    }
+    const activeDeliveredByLine = new Map<number, ReturnType<typeof money>>();
+    for (const d of orderDetail.deliveries ?? []) {
+      if (d.reversed) continue;
+      const prev = activeDeliveredByLine.get(d.lineNo);
+      const qty = money(d.quantity);
+      activeDeliveredByLine.set(d.lineNo, prev ? prev.plus(qty) : qty);
+    }
+    return (orderDetail.lines ?? [])
+      .filter((l) => {
+        if (l.kind !== 'item' || l.quantity === null) return false;
+        const delivered = activeDeliveredByLine.get(l.lineNo) ?? money('0');
+        return delivered.lessThan(money(l.quantity));
+      })
+      .map((l) => l.lineNo);
+  })();
   const prefilledDeliveryDay = deliveredShipment && orderDetail ? clampDeliveryDay(deliveredShipment.statusAt, orderDetail.orderDate) : null;
 
   const buildBasePayload = () => {
