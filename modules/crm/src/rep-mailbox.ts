@@ -58,7 +58,6 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
 
-const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 export const REP_MAILBOX_OAUTH_ATTEMPT_SECONDS = 600;
 export const REP_MAILBOX_OAUTH_PROVIDERS = ['rep_mailbox_gmail', 'rep_mailbox_outlook'] as const;
@@ -1481,7 +1480,7 @@ export const repMailboxProposalDismiss = defineCommand({
 export const repMailboxList = defineQuery({
   name: 'crm.rep_mailbox.list',
   input: z.strictObject({}),
-  access: ALL_ROLES,
+  access: EDITORS,
   handler: async (ctx): Promise<RepMailboxConnectionView[]> => {
     const userId = requireHumanUser(ctx);
     const { rows } = await sql<ConnectionRow>`
@@ -1585,7 +1584,7 @@ async function loadTimeline(
 export const repMailboxContactEmails = defineQuery({
   name: 'crm.rep_mailbox.contact_emails',
   input: zRepMailboxContactEmailsInput,
-  access: ALL_ROLES,
+  access: EDITORS,
   handler: async (ctx, input): Promise<RepMailboxTimelineResult> => {
     return loadTimeline(ctx, { contactId: input.contactId }, input.limit ?? 50);
   },
@@ -1594,7 +1593,7 @@ export const repMailboxContactEmails = defineQuery({
 export const repMailboxDealEmails = defineQuery({
   name: 'crm.rep_mailbox.deal_emails',
   input: zRepMailboxDealEmailsInput,
-  access: ALL_ROLES,
+  access: EDITORS,
   handler: async (ctx, input): Promise<RepMailboxTimelineResult> => {
     return loadTimeline(ctx, { dealId: input.dealId }, input.limit ?? 50);
   },

@@ -39,6 +39,8 @@ const SEALED_STORES = [
   'ludy_ads.ad_token_seal.envelope',
   // #9548 (graduated from Step 0 #9557): CredentialBroker-sealed CRM BYO enrichment connector API keys (definer-only table; pinned in enrichment-connectors.db.test.ts).
   'ludy_crm.enrichment_connector_secret.envelope',
+  // #13111 (Wave J4, graduated from Step 0 #13118): CredentialBroker-sealed Gmail and Microsoft 365 OAuth tokens per sales rep mailbox connection (definer-only MACHINERY table; pinned in rep-mailbox-oauth.db.test.ts).
+  'ludy_crm.rep_mailbox_credential.envelope',
   'ludy_email.dkim_key.envelope',
   // #11940 (graduated from Step 0 #11996): CredentialBroker-sealed per-org BYO email provider outbound & webhook secrets (definer-only MACHINERY table; pinned in email-provider-account.db.test.ts).
   'ludy_email.provider_account_secret.envelope',
@@ -60,11 +62,6 @@ const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: strin
     issue: '#13108',
     expires: '2027-07-31',
     reason: 'Wave J1 Step 0: CredentialBroker-sealed API access token envelope per outbound Ad Conversions API destination (Meta CAPI, Google Offline, TikTok Events), definer-only MACHINERY table; Step 1 graduates to SEALED_STORES with pinned invariant tests.',
-  },
-  'ludy_crm.rep_mailbox_credential.envelope': {
-    issue: '#13111',
-    expires: '2027-06-30',
-    reason: 'Wave J4 Step 0: definer-only CredentialBroker-sealed Gmail and Microsoft 365 OAuth tokens per sales rep mailbox connection; graduated to SEALED_STORES with invariant/rep-mailbox-oauth.db.test.ts in Step 1',
   },
 };
 

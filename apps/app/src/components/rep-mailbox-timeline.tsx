@@ -237,14 +237,14 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
     ...orpc.crm.repMailbox.contactEmails.queryOptions({
       input: { contactId: props.contactId ?? '00000000-0000-0000-0000-000000000000', limit: 40 },
     }),
-    enabled: props.mode === 'contact' && Boolean(props.contactId),
+    enabled: props.canEdit && props.mode === 'contact' && Boolean(props.contactId),
   });
 
   const dealQuery = useQuery({
     ...orpc.crm.repMailbox.dealEmails.queryOptions({
       input: { dealId: props.mode === 'deal' ? props.dealId : '00000000-0000-0000-0000-000000000000', limit: 40 },
     }),
-    enabled: props.mode === 'deal',
+    enabled: props.canEdit && props.mode === 'deal',
   });
 
   const activeQuery = props.mode === 'contact' ? contactQuery : dealQuery;
@@ -483,7 +483,9 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
         </form>
       )}
 
-      {activeQuery.isLoading ? (
+      {!props.canEdit ? (
+        <p className="text-xs text-muted-foreground">{t('viewerReadOnly')}</p>
+      ) : activeQuery.isLoading ? (
         <RowsSkeleton rows={2} />
       ) : activeQuery.error ? (
         <LoadError

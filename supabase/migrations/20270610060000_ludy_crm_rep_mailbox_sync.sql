@@ -75,13 +75,30 @@ CREATE POLICY member_vy_sealed_closed ON ludy_crm.rep_mailbox_connection AS REST
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 
 DROP POLICY IF EXISTS own_rep_mailbox_connection ON ludy_crm.rep_mailbox_connection;
+-- migration-lint: cross-module #13111 own_rep_mailbox_connection requires active editor role in ludy_kernel.tenant_member
 CREATE POLICY own_rep_mailbox_connection ON ludy_crm.rep_mailbox_connection AS RESTRICTIVE FOR ALL TO ludy_tenant
   USING (
-    member_id = (SELECT ludy_kernel.ctx_user_id())
+    (
+      member_id = (SELECT ludy_kernel.ctx_user_id())
+      AND EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = rep_mailbox_connection.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin', 'member')
+      )
+    )
     OR ((SELECT ludy_kernel.ctx_user_id()) IS NULL AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL)
   )
   WITH CHECK (
-    member_id = (SELECT ludy_kernel.ctx_user_id())
+    (
+      member_id = (SELECT ludy_kernel.ctx_user_id())
+      AND EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = rep_mailbox_connection.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin', 'member')
+      )
+    )
     OR ((SELECT ludy_kernel.ctx_user_id()) IS NULL AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL)
   );
 
@@ -170,11 +187,18 @@ CREATE POLICY member_vy_sealed_closed ON ludy_crm.rep_mailbox_message AS RESTRIC
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 
 DROP POLICY IF EXISTS rep_mailbox_message_visibility ON ludy_crm.rep_mailbox_message;
--- migration-lint: cross-module #13111 rep_mailbox_message_visibility allows org owners/admins to erase shared_with_crm rows via ludy_kernel.tenant_member
+-- migration-lint: cross-module #13111 rep_mailbox_message_visibility blocks viewers and requires editor/owner role in ludy_kernel.tenant_member
 CREATE POLICY rep_mailbox_message_visibility ON ludy_crm.rep_mailbox_message AS RESTRICTIVE FOR ALL TO ludy_tenant
   USING (
-    (visibility = 'shared_with_crm' AND (SELECT ludy_kernel.ctx_user_id()) IS NOT NULL)
-    OR member_id = (SELECT ludy_kernel.ctx_user_id())
+    (
+      (visibility = 'shared_with_crm' OR member_id = (SELECT ludy_kernel.ctx_user_id()))
+      AND EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = rep_mailbox_message.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin', 'member')
+      )
+    )
     OR ((SELECT ludy_kernel.ctx_user_id()) IS NULL AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL)
   )
   WITH CHECK (
@@ -187,7 +211,15 @@ CREATE POLICY rep_mailbox_message_visibility ON ludy_crm.rep_mailbox_message AS 
           AND m.role IN ('owner', 'admin')
       )
     )
-    OR member_id = (SELECT ludy_kernel.ctx_user_id())
+    OR (
+      member_id = (SELECT ludy_kernel.ctx_user_id())
+      AND EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = rep_mailbox_message.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin', 'member')
+      )
+    )
     OR ((SELECT ludy_kernel.ctx_user_id()) IS NULL AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL)
   );
 
@@ -254,16 +286,11 @@ CREATE POLICY member_vy_sealed_closed ON ludy_crm.rep_mailbox_proposal AS RESTRI
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 
 DROP POLICY IF EXISTS rep_mailbox_proposal_visibility ON ludy_crm.rep_mailbox_proposal;
--- migration-lint: cross-module #13111 rep_mailbox_proposal_visibility verifies editor role in ludy_kernel.tenant_member for shared_with_crm writes
+-- migration-lint: cross-module #13111 rep_mailbox_proposal_visibility blocks viewers and verifies editor role in ludy_kernel.tenant_member
 CREATE POLICY rep_mailbox_proposal_visibility ON ludy_crm.rep_mailbox_proposal AS RESTRICTIVE FOR ALL TO ludy_tenant
   USING (
-    (visibility = 'shared_with_crm' AND (SELECT ludy_kernel.ctx_user_id()) IS NOT NULL)
-    OR member_id = (SELECT ludy_kernel.ctx_user_id())
-    OR ((SELECT ludy_kernel.ctx_user_id()) IS NULL AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL)
-  )
-  WITH CHECK (
     (
-      visibility = 'shared_with_crm'
+      (visibility = 'shared_with_crm' OR member_id = (SELECT ludy_kernel.ctx_user_id()))
       AND EXISTS (
         SELECT 1 FROM ludy_kernel.tenant_member m
         WHERE m.org_id = rep_mailbox_proposal.org_id
@@ -271,7 +298,18 @@ CREATE POLICY rep_mailbox_proposal_visibility ON ludy_crm.rep_mailbox_proposal A
           AND m.role IN ('owner', 'admin', 'member')
       )
     )
-    OR member_id = (SELECT ludy_kernel.ctx_user_id())
+    OR ((SELECT ludy_kernel.ctx_user_id()) IS NULL AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL)
+  )
+  WITH CHECK (
+    (
+      (visibility = 'shared_with_crm' OR member_id = (SELECT ludy_kernel.ctx_user_id()))
+      AND EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = rep_mailbox_proposal.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin', 'member')
+      )
+    )
     OR ((SELECT ludy_kernel.ctx_user_id()) IS NULL AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL)
   );
 
@@ -280,7 +318,7 @@ CREATE POLICY rep_mailbox_proposal_visibility ON ludy_crm.rep_mailbox_proposal A
 -- ============================================================================
 
 -- Starts a PKCE-mandatory sales rep mailbox OAuth connect attempt in ludy_kernel.oauth_state.
--- migration-lint: cross-module #13111 rep_mailbox_oauth_begin inserts into definer-only ludy_kernel.oauth_state after checking ludy_kernel.tenant_member
+-- migration-lint: cross-module #13111 rep_mailbox_oauth_begin inserts into definer-only ludy_kernel.oauth_state after checking ludy_kernel.tenant, tenant_member, and user_account
 CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_oauth_begin(
   p_provider text,
   p_state_hash text,
@@ -301,8 +339,16 @@ BEGIN
     RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
   END IF;
   IF NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.tenant t
+    WHERE t.org_id = v_org AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'crm')
+  ) THEN
+    RAISE EXCEPTION 'OAUTH_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF NOT EXISTS (
     SELECT 1 FROM ludy_kernel.tenant_member m
-    WHERE m.org_id = v_org AND m.user_id = v_user AND m.role IN ('owner', 'admin', 'member')
+    JOIN ludy_kernel.user_account u ON u.id = m.user_id
+    WHERE m.org_id = v_org AND m.user_id = v_user
+      AND m.role IN ('owner', 'admin', 'member') AND u.disabled_at IS NULL
   ) THEN
     RAISE EXCEPTION 'OAUTH_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
@@ -326,7 +372,7 @@ BEGIN
 END $$;
 
 -- Consumes a sales rep mailbox OAuth attempt exactly once, bound to (org, user, provider), and wipes code_verifier.
--- migration-lint: cross-module #13111 rep_mailbox_oauth_consume updates definer-only ludy_kernel.oauth_state after checking ludy_kernel.tenant_member
+-- migration-lint: cross-module #13111 rep_mailbox_oauth_consume updates definer-only ludy_kernel.oauth_state after checking ludy_kernel.tenant, tenant_member, and user_account
 CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_oauth_consume(
   p_provider text,
   p_state_hash text
@@ -345,8 +391,16 @@ BEGIN
     RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
   END IF;
   IF NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.tenant t
+    WHERE t.org_id = v_org AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'crm')
+  ) THEN
+    RAISE EXCEPTION 'OAUTH_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF NOT EXISTS (
     SELECT 1 FROM ludy_kernel.tenant_member m
-    WHERE m.org_id = v_org AND m.user_id = v_user AND m.role IN ('owner', 'admin', 'member')
+    JOIN ludy_kernel.user_account u ON u.id = m.user_id
+    WHERE m.org_id = v_org AND m.user_id = v_user
+      AND m.role IN ('owner', 'admin', 'member') AND u.disabled_at IS NULL
   ) THEN
     RAISE EXCEPTION 'OAUTH_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
@@ -371,8 +425,8 @@ BEGIN
   RETURN QUERY SELECT v_row.code_verifier;
 END $$;
 
--- Seals or replaces a rep mailbox credential envelope; allowed only for the connection's active editor owner or system context.
--- migration-lint: cross-module #13111 rep_mailbox_credential_put verifies editor role in ludy_kernel.tenant_member
+-- Seals or replaces a rep mailbox credential envelope; allowed only for the connection's active editor owner (with CRM enabled) or system context.
+-- migration-lint: cross-module #13111 rep_mailbox_credential_put verifies active tenant, CRM app, and active editor role in ludy_kernel.tenant, tenant_member, and user_account
 CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_credential_put(
   p_connection_id uuid,
   p_key_id text,
@@ -400,9 +454,17 @@ BEGIN
     RAISE EXCEPTION 'REP_MAILBOX_NOT_FOUND' USING ERRCODE = 'P0002';
   END IF;
   IF v_actor_type IS DISTINCT FROM 'system' AND NOT (
-    v_actor_type = 'user' AND v_user = v_owner AND EXISTS (
+    v_actor_type = 'user'
+    AND v_user = v_owner
+    AND EXISTS (
+      SELECT 1 FROM ludy_kernel.tenant t
+      WHERE t.org_id = v_org AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'crm')
+    )
+    AND EXISTS (
       SELECT 1 FROM ludy_kernel.tenant_member m
-      WHERE m.org_id = v_org AND m.user_id = v_user AND m.role IN ('owner', 'admin', 'member')
+      JOIN ludy_kernel.user_account u ON u.id = m.user_id
+      WHERE m.org_id = v_org AND m.user_id = v_user
+        AND m.role IN ('owner', 'admin', 'member') AND u.disabled_at IS NULL
     )
   ) THEN
     RAISE EXCEPTION 'REP_MAILBOX_FORBIDDEN' USING ERRCODE = '42501';
@@ -413,7 +475,8 @@ BEGIN
     SET key_id = EXCLUDED.key_id, envelope = EXCLUDED.envelope, sealed_at = pg_catalog.now();
 END $$;
 
--- Deletes a rep mailbox credential envelope; allowed only for the connection's owner or system context.
+-- Deletes a rep mailbox credential envelope; allowed only for the connection's active editor owner (with CRM enabled) or system context.
+-- migration-lint: cross-module #13111 rep_mailbox_credential_drop verifies active tenant, CRM app, and active editor role in ludy_kernel.tenant, tenant_member, and user_account
 CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_credential_drop(p_connection_id uuid)
 RETURNS void
 LANGUAGE plpgsql
@@ -429,7 +492,18 @@ BEGIN
     RAISE EXCEPTION 'NO_CONTEXT' USING ERRCODE = '42501';
   END IF;
   IF v_actor_type IS DISTINCT FROM 'system' AND NOT (
-    v_actor_type = 'user' AND EXISTS (
+    v_actor_type = 'user'
+    AND EXISTS (
+      SELECT 1 FROM ludy_kernel.tenant t
+      WHERE t.org_id = v_org AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'crm')
+    )
+    AND EXISTS (
+      SELECT 1 FROM ludy_kernel.tenant_member m
+      JOIN ludy_kernel.user_account u ON u.id = m.user_id
+      WHERE m.org_id = v_org AND m.user_id = v_user
+        AND m.role IN ('owner', 'admin', 'member') AND u.disabled_at IS NULL
+    )
+    AND EXISTS (
       SELECT 1 FROM ludy_crm.rep_mailbox_connection c
       WHERE c.org_id = v_org AND c.id = p_connection_id AND c.member_id = v_user
     )
@@ -441,7 +515,7 @@ BEGIN
 END $$;
 
 -- Reads a sealed rep mailbox credential for worker sync, outbound reply, or disconnect revocation. Worker-only.
--- migration-lint: cross-module #13111 rep_mailbox_credential_get verifies active editor membership in ludy_kernel.tenant_member and ludy_kernel.user_account
+-- migration-lint: cross-module #13111 rep_mailbox_credential_get verifies active tenant, CRM app, and active editor membership in ludy_kernel.tenant, tenant_member, and user_account
 CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_credential_get(p_connection_id uuid)
 RETURNS TABLE (
   key_id text,
@@ -470,6 +544,12 @@ BEGIN
   END IF;
   IF v_conn.status NOT IN ('active', 'disconnecting') THEN
     RAISE EXCEPTION 'REP_MAILBOX_NOT_ACTIVE' USING ERRCODE = '55000';
+  END IF;
+  IF v_conn.status = 'active' AND NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.tenant t
+    WHERE t.org_id = v_org AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'crm')
+  ) THEN
+    RAISE EXCEPTION 'REP_MAILBOX_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF v_conn.status = 'active' AND NOT EXISTS (
     SELECT 1 FROM ludy_kernel.tenant_member m

@@ -233,7 +233,10 @@ export function RepMailboxSettingsCard({
   canEdit: boolean;
 }) {
   const t = useTranslations('repMailbox');
-  const listQuery = useQuery(orpc.crm.repMailbox.list.queryOptions({ input: {} }));
+  const listQuery = useQuery({
+    ...orpc.crm.repMailbox.list.queryOptions({ input: {} }),
+    enabled: canEdit,
+  });
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.repMailbox.list.key() });
@@ -263,9 +266,9 @@ export function RepMailboxSettingsCard({
         <p className="text-sm text-muted-foreground">{t('cardDescription')}</p>
       </div>
 
-      {!canEdit && <p className="text-xs text-muted-foreground">{t('viewerReadOnly')}</p>}
-
-      {listQuery.isLoading ? (
+      {!canEdit ? (
+        <p className="text-xs text-muted-foreground">{t('viewerReadOnly')}</p>
+      ) : listQuery.isLoading ? (
         <RowsSkeleton rows={2} />
       ) : listQuery.error ? (
         <LoadError

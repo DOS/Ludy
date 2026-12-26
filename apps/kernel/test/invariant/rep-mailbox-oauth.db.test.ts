@@ -19,7 +19,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { CredentialVault, DomainError, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { contextToken } from './fixtures/context-token.ts';
@@ -161,7 +161,7 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
     workerPool = createDbPool({ connectionString: urlFor('ludy_worker', 'test-worker-pw'), max: 4 }, dbIds);
     appDb = createDb(appPool);
     const defs = {
-      commands: [...kernelCommands, ...crmCommands],
+      commands: [...buildKernelCommands({ shippedModules: ['kernel', 'crm'] }), ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
     };
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
@@ -455,5 +455,171 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
     expect(r1Rows.rows).toHaveLength(1);
     expect(ownerRows.rows).toHaveLength(0);
     expect(r2Rows.rows).toHaveLength(0);
+  });
+
+  it('excludes viewers from shared_with_crm emails/proposals in SQL & Runtime, and fails closed in SQL when CRM app is off', async () => {
+    const { orgId, owner, others } = await orgWith(['member', 'viewer']);
+    const rep1 = others[0]!;
+    const viewer = others[1]!;
+    const mailboxEmail = `rep-fence-${randomUUID().slice(0, 6)}@sales.example`;
+    const sealed = vault.seal(SECRET, {
+      orgId,
+      provider: 'rep_mailbox_gmail',
+      externalAccountId: mailboxEmail,
+    });
+
+    const conn = await api.execute<{ id: string }>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail,
+        displayName: 'Rep Fence Gmail',
+        scopes: ['openid', 'email'],
+        expiresAt: null,
+        sandboxMode: false,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      },
+      { actor: asUser(rep1), orgId },
+    );
+
+    const { partyId: contactId } = await api.execute<{ partyId: string }>(
+      'kernel.party.create',
+      {
+        kind: 'person',
+        name: 'Shared Contact',
+        email: 'shared-client@external.example',
+      },
+      { actor: asUser(owner), orgId },
+    );
+
+    const ingested = await worker.execute<{ insertedIds: string[] }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: conn.id,
+        nextSyncCursor: 'c-shared',
+        messages: [
+          {
+            providerMessageId: 'shared-1',
+            threadId: 'th-shared-1',
+            direction: 'inbound',
+            fromEmail: 'shared-client@external.example',
+            toEmails: [mailboxEmail],
+            subject: 'Shared customer quote',
+            bodyHtml: null,
+            bodyText: 'Please send revised quote tomorrow.',
+            sentAt: '2026-12-26T10:00:00.000Z',
+          },
+        ],
+      },
+      { actor: system, orgId },
+    );
+    const msgId = ingested.insertedIds[0]!;
+
+    await worker.execute(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: msgId,
+        proposals: [
+          {
+            kind: 'follow_up_task',
+            summary: 'Send revised quote tomorrow',
+            proposedTaskTitle: 'Send revised quote',
+            proposedDueDate: '2026-12-27',
+            proposedStageId: null,
+            confidence: 'high',
+            actorOrigin: 'ai',
+          },
+        ],
+      },
+      { actor: system, orgId },
+    );
+
+    // Owner sees shared_with_crm message & proposal; viewer sees 0 rows even directly via SQL RLS.
+    const ownerMsgs = await asMemberSql<{ id: string }>(
+      owner,
+      orgId,
+      'SELECT id FROM ludy_crm.rep_mailbox_message WHERE contact_id = $1::uuid',
+      [contactId],
+    );
+    const ownerProps = await asMemberSql<{ id: string }>(
+      owner,
+      orgId,
+      'SELECT id FROM ludy_crm.rep_mailbox_proposal WHERE contact_id = $1::uuid',
+      [contactId],
+    );
+    const viewerMsgs = await asMemberSql<{ id: string }>(
+      viewer,
+      orgId,
+      'SELECT id FROM ludy_crm.rep_mailbox_message WHERE contact_id = $1::uuid',
+      [contactId],
+    );
+    const viewerProps = await asMemberSql<{ id: string }>(
+      viewer,
+      orgId,
+      'SELECT id FROM ludy_crm.rep_mailbox_proposal WHERE contact_id = $1::uuid',
+      [contactId],
+    );
+    expect(ownerMsgs.rows).toHaveLength(1);
+    expect(ownerProps.rows).toHaveLength(1);
+    expect(viewerMsgs.rows).toHaveLength(0);
+    expect(viewerProps.rows).toHaveLength(0);
+
+    // Runtime queries reject viewer with DomainError (403).
+    await expect(
+      api.query('crm.rep_mailbox.list', {}, { actor: asUser(viewer), orgId }),
+    ).rejects.toBeInstanceOf(DomainError);
+    await expect(
+      api.query('crm.rep_mailbox.contact_emails', { contactId }, { actor: asUser(viewer), orgId }),
+    ).rejects.toBeInstanceOf(DomainError);
+
+    // Prepare a live OAuth state before switching off the CRM org app.
+    const stateHash = sha256StateHash('state-crm-off-check');
+    const verifier = 'pkce-verifier-crm-off-1234567890abcdefghijklmnop';
+    await asMemberSql(
+      rep1,
+      orgId,
+      'SELECT ludy_crm.rep_mailbox_oauth_begin($1::text, $2::text, $3::text, $4::integer)',
+      ['rep_mailbox_gmail', stateHash, verifier, 300],
+    );
+
+    // Disable CRM org app via audited command and prove all 4 ludy_app definers fail closed in SQL.
+    await api.execute(
+      'kernel.org.set_app',
+      { module: 'crm', enabled: false },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    await expect(
+      asMemberSql(
+        rep1,
+        orgId,
+        'SELECT ludy_crm.rep_mailbox_oauth_begin($1::text, $2::text, $3::text, $4::integer)',
+        ['rep_mailbox_gmail', sha256StateHash('state-crm-off-new'), verifier, 300],
+      ),
+    ).rejects.toThrow(/OAUTH_FORBIDDEN/);
+    await expect(
+      asMemberSql(
+        rep1,
+        orgId,
+        'SELECT * FROM ludy_crm.rep_mailbox_oauth_consume($1::text, $2::text)',
+        ['rep_mailbox_gmail', stateHash],
+      ),
+    ).rejects.toThrow(/OAUTH_FORBIDDEN/);
+    await expect(
+      asMemberSql(
+        rep1,
+        orgId,
+        'SELECT ludy_crm.rep_mailbox_credential_put($1::uuid, $2::text, $3::bytea)',
+        [conn.id, sealed.keyId, sealed.envelope],
+      ),
+    ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
+    await expect(
+      asMemberSql(
+        rep1,
+        orgId,
+        'SELECT ludy_crm.rep_mailbox_credential_drop($1::uuid)',
+        [conn.id],
+      ),
+    ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
   });
 });
