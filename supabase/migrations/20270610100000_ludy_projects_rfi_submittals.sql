@@ -631,7 +631,7 @@ DECLARE
   v_email_hash text := NULL;
   v_entry_id uuid;
   v_entry_created_at timestamptz;
-  v_expected_updated_at text := pg_catalog.nullif(
+  v_expected_updated_at text := NULLIF(
     pg_catalog.btrim(COALESCE(pg_catalog.current_setting('ludy.portal_rfi_expected_updated_at', true), '')),
     ''
   );

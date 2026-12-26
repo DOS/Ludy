@@ -503,14 +503,28 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
       403,
     );
 
-    // 7. Optimistic concurrency on update + decision status forbidden on update
+    // 7. Pull rfi1 back to internal before editing cost fields (portal-visible item with client is locked),
+    // then test optimistic concurrency on update + decision status forbidden on update, and hand back to client
+    const pulledBackRfi1 = (
+      await rt.execute<ProjectRfiSubmittalEntryMutateResult>(
+        'projects.rfi_submittal.handoff',
+        {
+          projectId,
+          rfiSubmittalId: rfi1.id,
+          toBallInCourt: 'internal',
+          note: 'Thu hoi ve noi bo de cap nhat chi phi du kien.',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      )
+    ).item;
+
     const updatedRfi1 = (
       await rt.execute<ProjectRfiSubmittalMutateResult>(
         'projects.rfi_submittal.update',
         {
           projectId,
           rfiSubmittalId: rfi1.id,
-          expectedUpdatedAt: rfi1.updatedAt,
+          expectedUpdatedAt: pulledBackRfi1.updatedAt,
           priority: 'urgent',
           costImpactAmount: '2000000',
         },
@@ -526,7 +540,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
         {
           projectId,
           rfiSubmittalId: rfi1.id,
-          expectedUpdatedAt: rfi1.updatedAt,
+          expectedUpdatedAt: pulledBackRfi1.updatedAt,
           priority: 'low',
         },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
@@ -551,6 +565,18 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     expect(clearedCostRfi1.costImpact).toBe(false);
     expect(clearedCostRfi1.costImpactAmount).toBeNull();
     expect(clearedCostRfi1.costImpactCurrency).toBeNull();
+
+    // Hand rfi1 back to client so downstream summary/filter checks see awaitingClient = 1
+    await rt.execute<ProjectRfiSubmittalEntryMutateResult>(
+      'projects.rfi_submittal.handoff',
+      {
+        projectId,
+        rfiSubmittalId: rfi1.id,
+        toBallInCourt: 'client',
+        note: 'Gui lai chu dau tu sau khi cap nhat chi phi.',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
 
     // Update cannot directly forge decision status ('approved')
     await expectErrorCode(
@@ -1167,7 +1193,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING`,
         [orgId, namelessMember.id],
       );
-      await c.query(`UPDATE ludy_kernel.users SET display_name = NULL WHERE id = $1`, [namelessMember.id]);
+      await c.query(`UPDATE ludy_kernel.user_account SET display_name = NULL WHERE id = $1`, [namelessMember.id]);
     });
     const staffDecided = (
       await rt.execute<ProjectRfiSubmittalEntryMutateResult>(
