@@ -23,7 +23,7 @@ import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 import { addDays, daysBetween } from './payment-reminder.ts';
 import { clampDayToMonth, isDueInPeriod } from './recurring-invoices.ts';
-import { billingPeriodForDate, billingPeriodsOverlap } from './recurring-sales.ts';
+import { billingPeriodForDate, runWindowsOverlap } from './recurring-sales.ts';
 
 const ZERO = new Decimal(0);
 const LOW_CASH_BUFFER_RATIO = new Decimal('0.2');
@@ -49,9 +49,17 @@ export interface RecurringInvoiceScheduleInput {
   total: string;
 }
 
+export interface RecurringInvoiceDedupRun {
+  templateId: string;
+  billingPeriod: string;
+  runDate: string;
+}
+
 export interface RecurringInvoiceDedupInput {
   /** Set of `${scheduleId}:${billingPeriod}` (or `${scheduleId}:${periodYm}`) keys already recorded in recurring_sales_invoice_run with a draft/invoice. */
   generatedTemplatePeriods: ReadonlySet<string>;
+  /** Optional run records with runDate for start_date-anchored cross-cadence coverage window overlap checks. */
+  generatedRuns?: readonly RecurringInvoiceDedupRun[];
 }
 
 const EMPTY_RECURRING_AR_DEDUP: RecurringInvoiceDedupInput = {
@@ -120,15 +128,11 @@ export function projectRecurringInvoiceInflows(
   let otherCurrenciesCount = 0;
   const items: CashForecastRecurringArItem[] = [];
 
-  const generatedByTemplate = new Map<string, string[]>();
-  for (const key of dedup.generatedTemplatePeriods) {
-    const sep = key.indexOf(':');
-    if (sep <= 0) continue;
-    const tplId = key.slice(0, sep);
-    const gp = key.slice(sep + 1);
-    const list = generatedByTemplate.get(tplId);
-    if (list) list.push(gp);
-    else generatedByTemplate.set(tplId, [gp]);
+  const runsByTemplate = new Map<string, RecurringInvoiceDedupRun[]>();
+  for (const run of dedup.generatedRuns ?? []) {
+    const list = runsByTemplate.get(run.templateId);
+    if (list) list.push(run);
+    else runsByTemplate.set(run.templateId, [run]);
   }
 
   const ordered = [...templates].sort((a, b) => a.dayOfMonth - b.dayOfMonth || a.id.localeCompare(b.id));
@@ -161,11 +165,11 @@ export function projectRecurringInvoiceInflows(
       if (tpl.endDate && dueDate > tpl.endDate) continue;
 
       const canonicalPeriod = billingPeriodForDate(dueDate, tpl.frequency);
-      const existingPeriods = generatedByTemplate.get(tpl.id);
+      const existingRuns = runsByTemplate.get(tpl.id);
       if (
         dedup.generatedTemplatePeriods.has(`${tpl.id}:${period}`) ||
         dedup.generatedTemplatePeriods.has(`${tpl.id}:${canonicalPeriod}`) ||
-        (existingPeriods?.some((gp) => billingPeriodsOverlap(gp, canonicalPeriod)) ?? false)
+        (existingRuns?.some((r) => runWindowsOverlap(r.runDate, r.billingPeriod, dueDate, tpl.frequency)) ?? false)
       ) {
         excludedGeneratedCount += 1;
         continue;

@@ -60,6 +60,7 @@ import {
 import {
   projectRecurringInvoiceInflows,
   projectScheduledDisbursements,
+  type RecurringInvoiceDedupRun,
   type RecurringInvoiceScheduleInput,
   type ScheduledDisbursementRowInput,
 } from './domain/cash-forecast-sources.ts';
@@ -289,20 +290,23 @@ async function loadRecurringInvoiceGenerations(
   entity: string,
   templates: readonly RecurringInvoiceScheduleInput[],
   months: readonly string[],
-): Promise<{ generatedTemplatePeriods: Set<string>; truncated: boolean }> {
+): Promise<{ generatedTemplatePeriods: Set<string>; generatedRuns: RecurringInvoiceDedupRun[]; truncated: boolean }> {
   if (templates.length === 0 || months.length === 0) {
-    return { generatedTemplatePeriods: new Set<string>(), truncated: false };
+    return { generatedTemplatePeriods: new Set<string>(), generatedRuns: [], truncated: false };
   }
   const templateIds = templates.map((t) => t.id);
   const years = new Set<string>(months.map((ym) => ym.slice(0, 4)));
+  const minYear = Math.min(...[...years].map(Number));
+  // Include the prior year as well so a yearly/quarterly run anchored late in the prior year still overlaps early-year months.
+  years.add(String(minYear - 1));
   const periods = new Set<string>(months);
   for (const yyyy of years) {
     periods.add(yyyy);
     for (let q = 1; q <= 4; q += 1) periods.add(`${yyyy}-Q${q}`);
     for (let m = 1; m <= 12; m += 1) periods.add(`${yyyy}-${String(m).padStart(2, '0')}`);
   }
-  const { rows } = await sql<{ schedule_id: string; billing_period: string }>`
-    SELECT r.schedule_id, r.billing_period
+  const { rows } = await sql<{ schedule_id: string; billing_period: string; run_date: string }>`
+    SELECT r.schedule_id, r.billing_period, r.run_date::text AS run_date
     FROM ludy_finance.recurring_sales_invoice_run r
     LEFT JOIN ludy_finance.payment_collection_intent pi
       ON pi.org_id = r.org_id AND pi.id = r.payment_collection_intent_id
@@ -317,10 +321,16 @@ async function loadRecurringInvoiceGenerations(
   `.execute(ctx.trx);
   const hitLimit = rows.length > DEDUP_ROWS_MAX;
   const generatedTemplatePeriods = new Set<string>();
+  const generatedRuns: RecurringInvoiceDedupRun[] = [];
   for (const row of rows.slice(0, DEDUP_ROWS_MAX)) {
     generatedTemplatePeriods.add(`${row.schedule_id}:${row.billing_period}`);
+    generatedRuns.push({
+      templateId: row.schedule_id,
+      billingPeriod: row.billing_period,
+      runDate: row.run_date,
+    });
   }
-  return { generatedTemplatePeriods, truncated: hitLimit };
+  return { generatedTemplatePeriods, generatedRuns, truncated: hitLimit };
 }
 
 // Queued / approved / in-flight supplier disbursement batch items of this entity (#13049), in the book currency.
@@ -995,7 +1005,10 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     recurringArResult.templates,
     today,
     currency,
-    { generatedTemplatePeriods: recurringArDedupResult.generatedTemplatePeriods },
+    {
+      generatedTemplatePeriods: recurringArDedupResult.generatedTemplatePeriods,
+      generatedRuns: recurringArDedupResult.generatedRuns,
+    },
     CASH_FORECAST_DAYS,
     recurringArResult.truncated || recurringArDedupResult.truncated,
   );

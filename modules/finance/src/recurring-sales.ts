@@ -63,13 +63,13 @@ import {
   advanceRunDate,
   billingPeriodForDate,
   billingPeriodMatchesCadence,
-  billingPeriodsOverlap,
   cadenceMonths,
   clampDate,
   computeRecurringSalesLines,
   nextRunOnOrAfter,
   parseLocalDate,
   parseStoredRecurringSalesLines,
+  runWindowsOverlap,
 } from './domain/recurring-sales.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
@@ -579,7 +579,7 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
       let anchorFloor = floor;
       if (!cadenceOrStartChanged && before.next_run_on !== null && before.next_run_on >= floor) {
         const nextMonthStart = `${before.next_run_on.slice(0, 7)}-01`;
-        anchorFloor = nextMonthStart >= floor ? nextMonthStart : floor;
+        anchorFloor = nextMonthStart >= input.startDate ? nextMonthStart : input.startDate;
       } else if (
         cadenceOrStartChanged &&
         before.last_run_on !== null &&
@@ -593,7 +593,7 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
       if (cadenceOrStartChanged && nextRunOn !== null) {
         const generatedRuns = await ctx.trx
           .selectFrom('ludy_finance.recurring_sales_invoice_run')
-          .select(['billing_period'])
+          .select(['billing_period', 'run_date'])
           .where('org_id', '=', ctx.orgId)
           .where('schedule_id', '=', before.id)
           .where('status', '=', 'generated')
@@ -601,7 +601,7 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
           .execute();
         while (
           nextRunOn !== null &&
-          generatedRuns.some((r) => billingPeriodsOverlap(r.billing_period, billingPeriodForDate(nextRunOn as string, input.cadence)))
+          generatedRuns.some((r) => runWindowsOverlap(r.run_date, r.billing_period, nextRunOn as string, input.cadence))
         ) {
           nextRunOn = advanceRunDate(nextRunOn, input.dayOfMonth, input.cadence, endDate);
         }
@@ -929,7 +929,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
         (r) =>
           r.id !== exactRun?.id &&
           !billingPeriodMatchesCadence(r.billing_period, schedule.cadence) &&
-          billingPeriodsOverlap(r.billing_period, billingPeriod),
+          runWindowsOverlap(r.run_date, r.billing_period, runDate, schedule.cadence),
       );
     }
 

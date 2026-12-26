@@ -1452,6 +1452,7 @@ export const en = {
       frequency: {
         monthly: 'Monthly',
         quarterly: 'Quarterly',
+        yearly: 'Yearly',
       },
       dedupNote: 'Excluded {count, plural, one {# already-generated invoice draft} other {# already-generated invoice drafts}} to avoid double-counting with open AR.',
       otherCurrenciesNote: '{count, plural, one {# template in another currency is} other {# templates in other currencies are}} excluded from this forecast.',

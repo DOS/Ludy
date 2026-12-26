@@ -1482,6 +1482,7 @@ export const vi = {
       frequency: {
         monthly: 'Hằng tháng',
         quarterly: 'Hằng quý',
+        yearly: 'Hằng năm',
       },
       dedupNote: 'Đã loại trừ {count, plural, other {# kỳ đã tạo hóa đơn nháp}} để tránh tính trùng với công nợ phải thu mở.',
       otherCurrenciesNote: 'Có {count, plural, other {# mẫu bằng ngoại tệ khác}} không được cộng vào dự báo này.',

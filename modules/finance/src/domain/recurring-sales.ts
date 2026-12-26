@@ -82,29 +82,30 @@ export function billingPeriodMatchesCadence(period: string, cadence: RecurringSa
   return /^\d{4}$/.test(period);
 }
 
-function billingPeriodMonthRange(period: string): { year: number; startMonth: number; endMonth: number } | null {
-  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
-    const year = Number(period.slice(0, 4));
-    const m = Number(period.slice(5, 7));
-    return { year, startMonth: m, endMonth: m };
-  }
-  if (/^\d{4}-Q[1-4]$/.test(period)) {
-    const year = Number(period.slice(0, 4));
-    const q = Number(period.slice(6, 7));
-    return { year, startMonth: (q - 1) * 3 + 1, endMonth: q * 3 };
-  }
-  if (/^\d{4}$/.test(period)) {
-    return { year: Number(period), startMonth: 1, endMonth: 12 };
-  }
-  return null;
+function billingPeriodLengthMonths(period: string): number {
+  if (/^\d{4}-Q[1-4]$/.test(period)) return 3;
+  if (/^\d{4}$/.test(period)) return 12;
+  return 1;
 }
 
-/** True when two billing period keys (YYYY-MM, YYYY-Qn, or YYYY) overlap in calendar months. */
-export function billingPeriodsOverlap(a: string, b: string): boolean {
-  const ra = billingPeriodMonthRange(a);
-  const rb = billingPeriodMonthRange(b);
-  if (!ra || !rb || ra.year !== rb.year) return false;
-  return ra.startMonth <= rb.endMonth && rb.startMonth <= ra.endMonth;
+/**
+ * True when an existing run's actual coverage window [runDateA month, +lenA-1] overlaps a candidate
+ * run's coverage window [runDateB month, +cadenceMonths(cadenceB)-1]. Preserves start_date-anchored
+ * phases so e.g. a monthly 2026-01 draft does not block a yearly schedule starting 2026-02-01.
+ */
+export function runWindowsOverlap(
+  runDateA: string,
+  periodKeyA: string,
+  runDateB: string,
+  cadenceB: RecurringSalesInvoiceCadence,
+): boolean {
+  const a = parseLocalDate(runDateA);
+  const b = parseLocalDate(runDateB);
+  const aStart = a.year * 12 + (a.month - 1);
+  const aEnd = aStart + billingPeriodLengthMonths(periodKeyA) - 1;
+  const bStart = b.year * 12 + (b.month - 1);
+  const bEnd = bStart + cadenceMonths(cadenceB) - 1;
+  return aStart <= bEnd && bStart <= aEnd;
 }
 
 /**
