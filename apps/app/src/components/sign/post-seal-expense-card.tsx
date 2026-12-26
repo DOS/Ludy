@@ -115,10 +115,17 @@ export function PostSealExpenseCard({
     [envelope, obligation, kycItems, vendorName, vendorTaxCode, contractAmount, contractCurrency, depositDueDays, locale],
   );
 
-  // Only adopt the Vy AI draft description when proposedByAi is true so a sales-oriented
-  // deterministic fallback (when AI is busy/over-budget) never overrides the AP voucher memo.
-  const aiProposedMemo = aiDraft?.proposedByAi ? aiDraft.invoiceDescription.trim() || null : null;
-  const activeVoucherMemo = aiProposedMemo ?? prefill.deterministicVoucherMemo;
+  // Keep the deterministic AP voucher memo (with Circular 111 PIT note) authoritative in the card,
+  // reminder task, and clipboard. Only surface Vy's ProposalSurface as an auxiliary suggestion when
+  // Vy explicitly produced an expense-aligned AI proposal (never silently overwriting AP memo with
+  // sales-invoice text or deterministic sales fallback).
+  const aiExpenseSuggestion =
+    aiDraft?.proposedByAi &&
+    aiDraft.contractDirection === 'expense' &&
+    aiDraft.invoiceDescription.trim().length > 0 &&
+    !/^Thanh toan theo hop dong:/i.test(aiDraft.invoiceDescription.trim())
+      ? aiDraft.invoiceDescription.trim()
+      : null;
 
   const reminderTaskMutation = useMutation({
     mutationFn: async () => {
@@ -130,7 +137,6 @@ export function PostSealExpenseCard({
         slug,
         timeZone: browserTimeZone(),
         locale,
-        voucherMemoOverride: aiProposedMemo,
       });
       const existing = await client.tasks.list({ status: [...OPEN_TASK_STATUSES] });
       const duplicateMatch = findExistingExpenseReminderTask(existing, envelope.id, envelope.certificateCode);
@@ -169,7 +175,7 @@ export function PostSealExpenseCard({
   });
 
   const handleCopyPrefill = async () => {
-    const text = formatExpensePrefillClipboardText(prefill, locale, aiProposedMemo);
+    const text = formatExpensePrefillClipboardText(prefill, locale);
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
@@ -354,7 +360,11 @@ export function PostSealExpenseCard({
           </AiActionButton>
         </div>
 
-        {aiDraft?.proposedByAi && aiProposedMemo ? (
+        <p className="text-foreground [overflow-wrap:anywhere]" data-testid="post-seal-expense-memo-text">
+          {prefill.deterministicVoucherMemo}
+        </p>
+
+        {aiExpenseSuggestion ? (
           <ProposalSurface
             proposed={true}
             className="min-w-0 space-y-1 p-2.5"
@@ -367,15 +377,11 @@ export function PostSealExpenseCard({
               badgeTestId="post-seal-expense-vy-badge"
               tag="ai"
             />
-            <p className="font-medium text-foreground [overflow-wrap:anywhere]" data-testid="post-seal-expense-memo-text">
-              {activeVoucherMemo}
+            <p className="font-medium text-foreground [overflow-wrap:anywhere]" data-testid="post-seal-expense-vy-memo-text">
+              {aiExpenseSuggestion}
             </p>
           </ProposalSurface>
-        ) : (
-          <p className="text-foreground [overflow-wrap:anywhere]" data-testid="post-seal-expense-memo-text">
-            {prefill.deterministicVoucherMemo}
-          </p>
-        )}
+        ) : null}
 
         {aiAvailability.status === 'off' ? (
           <p className="text-muted-foreground [overflow-wrap:anywhere]">{t('pricingAiOffDeterministicNote')}</p>
@@ -424,6 +430,7 @@ export function PostSealExpenseCard({
           size="sm"
           variant="outline"
           className="min-h-11"
+          disabled={disabled}
           onClick={() => void handleCopyPrefill()}
           data-testid="post-seal-expense-copy-btn"
         >

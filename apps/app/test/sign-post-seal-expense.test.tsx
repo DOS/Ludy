@@ -799,6 +799,7 @@ describe('Wave 54B PostSealBridgeCard & PostSealExpenseCard SSR rendering (#1304
       ai: 'ok',
       invoiceDescription: 'Chi phí dịch vụ lập trình cộng tác viên Trần Quốc Bảo (khấu trừ 10% TNCN)',
       summaryNote: 'Kiểm tra CCCD và chứng từ khấu trừ thuế TNCN trước khi chuyển khoản.',
+      contractDirection: 'expense',
       proposedByAi: true,
     };
     const aiOnHtml = renderWithIntl(

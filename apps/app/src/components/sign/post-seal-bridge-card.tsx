@@ -63,6 +63,7 @@ import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { isDraftSignEnvelopeStale } from '../quote-sign-handoff.tsx';
 import { ErrorText } from '../ui.tsx';
 import { AcceptanceLiquidationDialog } from './acceptance-liquidation-dialog.tsx';
+import { isPostSealExpenseEligible } from '../../features/sign/post-seal-expense.ts';
 import {
   PostSealProjectKickoffDialog,
   type PostSealProjectKickoffCreated,
@@ -766,8 +767,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
 
   const postSealState = postSealStateQuery.data?.state ?? null;
   const contractDirection = postSealState?.contractDirection ?? 'revenue';
-  const contractDirectionRef = useRef(contractDirection);
-  contractDirectionRef.current = contractDirection;
+  const vyDraftEpochRef = useRef(0);
   const persistedInvoiceDraftId = postSealState?.salesInvoiceDraftId ?? null;
   const persistedExpenseBillRefId = postSealState?.expenseBillRefId ?? null;
   const persistedProjectId = postSealState?.projectId ?? null;
@@ -855,10 +855,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const prefillPricing = resolveSalesInvoicePrefillPricing({ quote });
 
   const vyDraftMutation = useMutation({
-    mutationFn: (requestedDirection: 'revenue' | 'expense' | 'internal') =>
-      signApi.draftPostSealSummary(envelope.id, locale).then((res) => ({ res, requestedDirection })),
-    onSuccess: ({ res, requestedDirection }) => {
-      if (contractDirectionRef.current !== requestedDirection) {
+    mutationFn: (epoch: number) =>
+      signApi.draftPostSealSummary(envelope.id, locale).then((res) => ({ res, epoch })),
+    onSuccess: ({ res, epoch }) => {
+      if (vyDraftEpochRef.current !== epoch) {
         return;
       }
       setAiDraft(res);
@@ -871,6 +871,11 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', envelope.id] });
     },
   });
+
+  const invalidateVyDraft = () => {
+    vyDraftEpochRef.current += 1;
+    setAiDraft(null);
+  };
 
   const orderInvoiceMutation = useMutation({
     mutationFn: async (orderId: string) => {
@@ -1134,7 +1139,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const protocolCurrencyUnsupported = contractCurrency !== 'VND';
   const protocolCurrencyNoteId = `${idPrefix}-protocol-currency-unsupported-note`;
   const postSealStateUnavailable = postSealStateQuery.isPending || postSealStateQuery.isError;
-  const isExpenseContract = isStandalone && contractDirection === 'expense';
+  const isExpenseContract = isPostSealExpenseEligible(envelope, contractDirection);
   const isInternalContract = isStandalone && contractDirection === 'internal';
   const isNonRevenueContract = isExpenseContract || isInternalContract;
   const invoiceAlreadyCreated = Boolean(persistedInvoiceDraftId);
@@ -1219,7 +1224,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 aria-pressed={!postSealStateUnavailable && contractDirection === 'revenue'}
                 onClick={() => {
                   if (contractDirection !== 'revenue') {
-                    setAiDraft(null);
+                    invalidateVyDraft();
                     recordPostSealMutation.mutate(
                       { contractDirection: 'revenue' },
                       { onSuccess: () => toast(t('directionUpdatedToast')) },
@@ -1239,7 +1244,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 aria-pressed={!postSealStateUnavailable && contractDirection === 'expense'}
                 onClick={() => {
                   if (contractDirection !== 'expense') {
-                    setAiDraft(null);
+                    invalidateVyDraft();
                     recordPostSealMutation.mutate(
                       { contractDirection: 'expense' },
                       { onSuccess: () => toast(t('directionUpdatedToast')) },
@@ -1259,7 +1264,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 aria-pressed={!postSealStateUnavailable && contractDirection === 'internal'}
                 onClick={() => {
                   if (contractDirection !== 'internal') {
-                    setAiDraft(null);
+                    invalidateVyDraft();
                     recordPostSealMutation.mutate(
                       { contractDirection: 'internal' },
                       { onSuccess: () => toast(t('directionUpdatedToast')) },
@@ -1318,12 +1323,14 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 disabled={
                   postSealStateUnavailable ||
                   obligationQuery.isPending ||
+                  obligationQuery.isError ||
                   kycQuery.isPending ||
+                  kycQuery.isError ||
                   recordPostSealMutation.isPending
                 }
                 aiDraft={aiDraft}
                 vyPending={vyDraftMutation.isPending}
-                onRequestVyDraft={() => vyDraftMutation.mutate(contractDirection)}
+                onRequestVyDraft={() => vyDraftMutation.mutate(vyDraftEpochRef.current)}
                 onResetExpenseBillRef={
                   persistedExpenseBillRefId && canEdit
                     ? () => recordPostSealMutation.mutate({ expenseBillRefId: null })
@@ -1397,7 +1404,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                       disabled={recordPostSealMutation.isPending}
                       onClick={() => {
                         if (aiDraft.contractDirection) {
-                          setAiDraft(null);
+                          invalidateVyDraft();
                           recordPostSealMutation.mutate(
                             { contractDirection: aiDraft.contractDirection },
                             { onSuccess: () => toast(t('directionUpdatedToast')) },
@@ -1433,7 +1440,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                   variant="outline"
                   className="min-h-11"
                   loading={vyDraftMutation.isPending}
-                  onClick={() => vyDraftMutation.mutate(contractDirection)}
+                  onClick={() => vyDraftMutation.mutate(vyDraftEpochRef.current)}
                   data-testid="post-seal-vy-draft-btn"
                 >
                   {t('vySuggestButton')}
@@ -1569,7 +1576,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                           disabled={recordPostSealMutation.isPending}
                           onClick={() => {
                             if (aiDraft.contractDirection) {
-                              setAiDraft(null);
+                              invalidateVyDraft();
                               recordPostSealMutation.mutate(
                                 { contractDirection: aiDraft.contractDirection },
                                 { onSuccess: () => toast(t('directionUpdatedToast')) },
@@ -1600,7 +1607,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                   canEdit={canEdit}
                   aiDraft={aiDraft}
                   vyPending={vyDraftMutation.isPending}
-                  onRequestVyDraft={() => vyDraftMutation.mutate(contractDirection)}
+                  onRequestVyDraft={() => vyDraftMutation.mutate(vyDraftEpochRef.current)}
                   onBeforeSave={async () => {
                     const latest = await postSealStateQuery.refetch({ throwOnError: true });
                     if (!latest.data) return 'unavailable';
@@ -1695,7 +1702,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               aiDraft={aiDraft}
               vyPending={vyDraftMutation.isPending}
               idempotencyEpoch={postSealState?.updatedAt ?? 'initial'}
-              onRequestVyDraft={() => vyDraftMutation.mutate(contractDirection)}
+              onRequestVyDraft={() => vyDraftMutation.mutate(vyDraftEpochRef.current)}
               onBeforeCreateProject={async () => {
                 const latest = await postSealStateQuery.refetch({ throwOnError: true });
                 return Boolean(latest.data && !latest.data.state.projectId);
