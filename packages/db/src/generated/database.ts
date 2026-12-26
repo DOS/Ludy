@@ -588,6 +588,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_punch_item_photos': ProjectsProjectPunchItemPhotosTable;
   'ludy_projects.project_punch_items': ProjectsProjectPunchItemsTable;
+  'ludy_projects.project_rfi_submittal': ProjectsProjectRfiSubmittalTable;
+  'ludy_projects.project_rfi_submittal_entry': ProjectsProjectRfiSubmittalEntryTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_site_log': ProjectsProjectSiteLogTable;
   'ludy_projects.project_site_log_photo': ProjectsProjectSiteLogPhotoTable;
@@ -11089,6 +11091,64 @@ export interface ProjectsProjectPunchItemsTable {
   verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   resolution_note: Generated<string>;
   tainted: Generated<boolean>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_rfi_submittal_entry */
+export interface ProjectsProjectRfiSubmittalEntryTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  rfi_submittal_id: ColumnType<string, string, NotGranted>;
+  entry_kind: ColumnType<string, string, NotGranted>;
+  body: ColumnType<string, string, NotGranted>;
+  from_ball_in_court: ColumnType<string | null, string | null, NotGranted>;
+  to_ball_in_court: ColumnType<string | null, string | null, NotGranted>;
+  decision: ColumnType<string | null, string | null, NotGranted>;
+  portal_visible: ColumnType<boolean, boolean | undefined, NotGranted>;
+  tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  actor_user_id: ColumnType<string | null, string | null, NotGranted>;
+  external_actor_name: ColumnType<string | null, string | null, NotGranted>;
+  external_actor_email_hash: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_projects.project_rfi_submittal */
+export interface ProjectsProjectRfiSubmittalTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  seq_no: number;
+  code: string;
+  kind: string;
+  title: string;
+  description: Generated<string>;
+  discipline: Generated<string>;
+  ball_in_court: Generated<string>;
+  status: Generated<string>;
+  priority: Generated<string>;
+  due_on: string | null;
+  cost_impact: Generated<boolean>;
+  cost_impact_amount: string | null;
+  cost_impact_currency: string | null;
+  schedule_impact_days: number | null;
+  spec_section: Generated<string>;
+  location: Generated<string>;
+  assignee_user_id: string | null;
+  drawing_id: string | null;
+  milestone_id: string | null;
+  task_id: string | null;
+  portal_visible: Generated<boolean>;
+  portal_decision_allowed: Generated<boolean>;
+  decided_by_name: string | null;
+  decided_by_user_id: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  closed_by: string | null;
+  closed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  voided_by: string | null;
+  voided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

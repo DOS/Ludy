@@ -526,6 +526,8 @@ import {
   PORTAL_PUBLIC_PROOF_TOKEN_DECIDES_PER_MINUTE,
   PORTAL_PUBLIC_PROOF_TOKEN_FILES_PER_MINUTE,
   PORTAL_PUBLIC_PROOF_TOKEN_PINS_PER_MINUTE,
+  PORTAL_PUBLIC_RFI_SUBMITTAL_DECIDES_PER_MINUTE,
+  PORTAL_PUBLIC_RFI_SUBMITTAL_TOKEN_DECIDES_PER_MINUTE,
   PORTAL_PUBLIC_SITE_LOG_PHOTO_MAX_CONCURRENT,
   PORTAL_PUBLIC_SITE_LOG_PHOTO_PER_IP_CONCURRENT,
   PORTAL_PUBLIC_SITE_LOG_PHOTOS_PER_MINUTE,
@@ -557,6 +559,7 @@ import {
   portalProofDecide,
   portalProofFile,
   portalProofPinCreate,
+  portalRfiSubmittalDecide,
   portalSiteLogPhoto,
   portalView,
   verifyPortalSessionForBody,
@@ -1205,6 +1208,8 @@ export interface HttpDeps {
     docRequestUploadSlots: ConcurrencyLimiter;
     changeOrderDecides: RateLimiter;
     changeOrderTokenDecides: RateLimiter;
+    rfiSubmittalDecides: RateLimiter;
+    rfiSubmittalTokenDecides: RateLimiter;
     csatSubmit: RateLimiter;
     csatTokenSubmit: RateLimiter;
     defectSubmit: RateLimiter;
@@ -6420,6 +6425,12 @@ export function createHttpApp(deps: HttpDeps) {
     const portalChangeOrderTokenDecideLimit =
       deps.portalLimits?.changeOrderTokenDecides ??
       new RateLimiter({ perMinute: PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE });
+    const portalRfiSubmittalDecideLimit =
+      deps.portalLimits?.rfiSubmittalDecides ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_RFI_SUBMITTAL_DECIDES_PER_MINUTE });
+    const portalRfiSubmittalTokenDecideLimit =
+      deps.portalLimits?.rfiSubmittalTokenDecides ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_RFI_SUBMITTAL_TOKEN_DECIDES_PER_MINUTE });
     const portalCsatSubmitLimit =
       deps.portalLimits?.csatSubmit ??
       new RateLimiter({ perMinute: PORTAL_PUBLIC_CSAT_SUBMITS_PER_MINUTE });
@@ -6914,6 +6925,61 @@ export function createHttpApp(deps: HttpDeps) {
           }
           if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
           if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 200);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal RFI & Submittal sign-off decision (#13145, Wave 45B Slice 1):
+    // 256-bit capability token strictly in x-portal-token header (never URL query), per-IP +
+    // per-token-hash rate limits BEFORE bodyLimit(16384), optional OTP session, tainted = true only.
+    const portalRfiSubmittalPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+        return portalOpaqueInvalid(c);
+      }
+      const decision = portalRfiSubmittalTokenDecideLimit.take(sha256Hex(headerToken));
+      if (!decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      await next();
+    };
+
+    app.post(
+      '/api/projects/portal/rfi-submittal/decide',
+      portalEdgeGuard(portalRfiSubmittalDecideLimit),
+      portalRfiSubmittalPreBodyTokenGuard,
+      portalBodyLimit(16384),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await portalRfiSubmittalDecide(
+            runtime,
+            headerToken,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'validation_error') return c.json({ code: res.code, message: res.message }, 422);
           return c.json(res.result, 200);
         } catch (error) {
           return problem(c, error);
