@@ -673,4 +673,89 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(capturedRaw).toContain('In-Reply-To: <parent-001@client.example>');
     expect(capturedRaw).toContain('References: <root-000@client.example> <parent-001@client.example>');
   });
+
+  it('merges Outlook ccRecipients into toEmails and distinguishes OAuth invalid_grant (401) from invalid_client (502)', async () => {
+    // 1. Outlook syncDelta selects and merges ccRecipients into toEmails.
+    let seenUrl = '';
+    const ccReq: RepMailboxRequestFn = async (url) => {
+      seenUrl = url;
+      return {
+        url,
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(
+          JSON.stringify({
+            value: [
+              {
+                id: 'ms-cc-1',
+                conversationId: 'ms-conv-cc',
+                isDraft: false,
+                subject: 'Quote with CC',
+                lastModifiedDateTime: '2026-12-26T13:00:00Z',
+                from: { emailAddress: { address: 'rep@company.example' } },
+                toRecipients: [{ emailAddress: { address: 'buyer@client.example' } }],
+                ccRecipients: [{ emailAddress: { address: 'secret@blocked.example' } }],
+                body: { contentType: 'text', content: 'Hello' },
+              },
+            ],
+          }),
+        ),
+        truncated: false,
+      };
+    };
+    const outlook = new OutlookMailboxAdapter({
+      clientId: 'ms-cid',
+      clientSecret: 'ms-secret',
+      tenant: 'common',
+      requestFn: ccReq,
+    });
+    const ccSynced = await outlook.syncDelta({
+      accessToken: 'ms-token',
+      mailboxEmail: 'rep@company.example',
+      cursor: null,
+    });
+    expect(seenUrl).toContain('ccRecipients');
+    expect(ccSynced.messages[0]?.toEmails).toEqual(['buyer@client.example', 'secret@blocked.example']);
+
+    // 2. Refresh error classification: invalid_client -> retryable 502 (does NOT expire mailboxes); invalid_grant -> 401.
+    const makeErrReq = (oauthError: string): RepMailboxRequestFn => async (url) => ({
+      url,
+      status: 400,
+      contentType: 'application/json',
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from(JSON.stringify({ error: oauthError })),
+      truncated: false,
+    });
+
+    const gmailInvalidClient = new GmailMailboxAdapter({
+      clientId: 'c',
+      clientSecret: 's',
+      requestFn: makeErrReq('invalid_client'),
+    });
+    await expect(gmailInvalidClient.refreshToken('rt')).rejects.toMatchObject({ status: 502 });
+
+    const gmailInvalidGrant = new GmailMailboxAdapter({
+      clientId: 'c',
+      clientSecret: 's',
+      requestFn: makeErrReq('invalid_grant'),
+    });
+    await expect(gmailInvalidGrant.refreshToken('rt')).rejects.toMatchObject({ status: 401 });
+
+    const outlookInvalidClient = new OutlookMailboxAdapter({
+      clientId: 'c',
+      clientSecret: 's',
+      tenant: 'common',
+      requestFn: makeErrReq('invalid_client'),
+    });
+    await expect(outlookInvalidClient.refreshToken('rt')).rejects.toMatchObject({ status: 502 });
+
+    const outlookInteractionRequired = new OutlookMailboxAdapter({
+      clientId: 'c',
+      clientSecret: 's',
+      tenant: 'common',
+      requestFn: makeErrReq('interaction_required'),
+    });
+    await expect(outlookInteractionRequired.refreshToken('rt')).rejects.toMatchObject({ status: 401 });
+  });
 });

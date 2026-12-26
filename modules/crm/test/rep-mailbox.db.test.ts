@@ -291,27 +291,61 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
             bodyText: 'Email bi chan',
             sentAt: '2026-12-26T08:20:00.000Z',
           },
+          {
+            providerMessageId: 'msg-inbound-cc-blocked-6',
+            threadId: 'thread-cc-blocked',
+            direction: 'inbound',
+            fromEmail: consumerEmail('huong.buyer'),
+            toEmails: [consumerEmail('repa.sales'), 'secret@blocked.example'],
+            subject: 'CC excluded',
+            bodyHtml: null,
+            bodyText: 'Should be dropped because Cc matches explicit blocklist',
+            sentAt: '2026-12-26T08:21:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-outbound-cc-internal-7',
+            threadId: 'thread-huong-1',
+            direction: 'outbound',
+            fromEmail: consumerEmail('repa.sales'),
+            toEmails: [consumerEmail('huong.buyer'), 'hr@acme.example'],
+            subject: 'Outbound with internal CC',
+            bodyHtml: null,
+            bodyText: 'Customer reply Cc internal manager must still sync',
+            sentAt: '2026-12-26T08:22:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-outbound-only-internal-8',
+            threadId: 'thread-internal-out',
+            direction: 'outbound',
+            fromEmail: consumerEmail('repa.sales'),
+            toEmails: ['hr@acme.example'],
+            subject: 'Internal memo',
+            bodyHtml: null,
+            bodyText: 'Purely internal outbound email must drop',
+            sentAt: '2026-12-26T08:23:00.000Z',
+          },
         ],
       },
       { actor: systemActor, orgId },
     );
 
-    expect(ingest.ingested).toBe(1);
-    expect(ingest.dropped).toBe(4);
+    expect(ingest.ingested).toBe(2);
+    expect(ingest.dropped).toBe(6);
     expect(ingest.queuedExtract).toBe(1);
 
-    // Rep A sees the sanitized message in Contact and Deal timelines; Rep B sees 0 (private_to_rep).
+    // Rep A sees the 2 sanitized messages in Contact and Deal timelines; Rep B sees 0 (private_to_rep).
     const repATimeline = await api.query<RepMailboxTimelineResult>(
       'crm.rep_mailbox.deal_emails',
       { dealId: deal.id },
       { actor: asUser(repA), orgId },
     );
-    expect(repATimeline.messages).toHaveLength(1);
-    const msgId = repATimeline.messages[0]!.id;
-    expect(repATimeline.messages[0]?.bodyText).toContain('Vui long gui bao gia trong tuan nay');
-    expect(repATimeline.messages[0]?.bodyText).not.toContain('alert("xss")');
-    expect(repATimeline.messages[0]?.bodyText).not.toContain('javascript:');
-    expect(repATimeline.messages[0]?.visibility).toBe('private_to_rep');
+    expect(repATimeline.messages).toHaveLength(2);
+    const inboundMsg = repATimeline.messages.find((m) => m.providerMessageId === 'msg-customer-1')!;
+    const msgId = inboundMsg.id;
+    expect(inboundMsg.bodyText).toContain('Vui long gui bao gia trong tuan nay');
+    expect(inboundMsg.bodyText).not.toContain('alert("xss")');
+    expect(inboundMsg.bodyText).not.toContain('javascript:');
+    expect(inboundMsg.visibility).toBe('private_to_rep');
 
     const repBPrivate = await api.query<RepMailboxTimelineResult>(
       'crm.rep_mailbox.deal_emails',
@@ -452,6 +486,36 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     expect(approvedStage.movedDealId).toBe(deal.id);
 
+    // Approving a private_to_rep proposal creates a neutral task WITHOUT leaking the private email summary to org-wide tasks.
+    const privatePropMsg = repATimeline.messages.find((m) => m.providerMessageId === 'msg-outbound-cc-internal-7')!;
+    const privateProp = await worker.execute<{ proposalId: string | null }>(
+      'crm.rep_mailbox.proposal_stage',
+      {
+        messageId: privatePropMsg.id,
+        kind: 'commitment',
+        summary: 'SECRET_PRIVATE_DISCOUNT_99_CONFIDENTIAL',
+        proposedTaskTitle: 'SECRET_PRIVATE_DISCOUNT_99_TITLE',
+        proposedDueDate: '2026-12-29',
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(privateProp.proposalId).toBeTruthy();
+    const approvedPrivate = await api.execute<RepMailboxProposalDecisionResult>(
+      'crm.rep_mailbox.proposal_approve',
+      { proposalId: privateProp.proposalId! },
+      { actor: asUser(repA), orgId },
+    );
+    expect(approvedPrivate.appliedTaskId).toBeTruthy();
+    const orgTaskRows = await adminPool.query<{ title: string; description: string | null }>(
+      'SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2',
+      [orgId, approvedPrivate.appliedTaskId],
+    );
+    expect(orgTaskRows.rows[0]?.title).not.toContain('SECRET_PRIVATE_DISCOUNT_99');
+    expect(orgTaskRows.rows[0]?.description ?? '').not.toContain('SECRET_PRIVATE_DISCOUNT_99');
+
     // Flip msgId back to private_to_rep so we prove owner PDPL erasure synchronously redacts ANOTHER rep's
     // private_to_rep messages AND proposals via z_rep_mailbox_party_erased without exposing them to the owner.
     await api.execute(
@@ -499,7 +563,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     expect(staleMark.updated).toBe(false);
 
-    // Pause and disconnect sandbox mailbox (sandbox disconnects immediately).
+    // Pause and disconnect sandbox mailbox (sandbox disconnects immediately and fails queued pending_send replies).
     const paused = await api.execute<RepMailboxConnectionView>(
       'crm.rep_mailbox.set_paused',
       { connectionId: conn.id, paused: true },
@@ -622,6 +686,79 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(keeperTimeline.messages.map((m) => m.providerMessageId)).toEqual(['msg-post-merge', 'msg-pre-merge']);
     expect(keeperTimeline.messages.find((m) => m.providerMessageId === 'msg-post-merge')?.contactId).toBe(
       keeperContactId,
+    );
+
+    // 1. Stale 'sending' reply (>15 min) is recovered to 'send_failed' without auto-resending via rep_mailbox_fail_stale_sending.
+    const stuckReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: mergeConn.id,
+        contactId: keeperContactId,
+        toEmail: consumerEmail('minh.keeper'),
+        subject: 'Stuck sending test',
+        bodyText: 'Body for stale sending recovery test',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.reply_claim',
+      { messageId: stuckReply.id },
+      { actor: systemActor, orgId },
+    );
+    await adminPool.query(
+      "UPDATE ludy_crm.rep_mailbox_message SET updated_at = now() - interval '20 minutes' WHERE org_id = $1 AND id = $2",
+      [orgId, stuckReply.id],
+    );
+    const staleRes = await workerPool.query<{ failed: number }>(
+      'SELECT ludy_crm.rep_mailbox_fail_stale_sending(15, 200) AS failed',
+    );
+    expect(Number(staleRes.rows[0]?.failed ?? 0)).toBeGreaterThanOrEqual(1);
+    const stuckRow = await adminPool.query<{ delivery_status: string; send_error: string | null }>(
+      'SELECT delivery_status, send_error FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = $2',
+      [orgId, stuckReply.id],
+    );
+    expect(stuckRow.rows[0]?.delivery_status).toBe('send_failed');
+    expect(stuckRow.rows[0]?.send_error).toContain('Sent folder');
+
+    // 2. Disconnecting a mailbox immediately marks queued pending_send replies as send_failed so they never strand.
+    const queuedBeforeDisc = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: mergeConn.id,
+        contactId: keeperContactId,
+        toEmail: consumerEmail('minh.keeper'),
+        subject: 'Queued before disconnect',
+        bodyText: 'Should fail cleanly when mailbox disconnects',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    expect(queuedBeforeDisc.deliveryStatus).toBe('pending_send');
+    await api.execute(
+      'crm.rep_mailbox.disconnect',
+      { connectionId: mergeConn.id },
+      { actor: asUser(repA), orgId },
+    );
+    const failedOnDisc = await adminPool.query<{ delivery_status: string; send_error: string | null; connection_id: string | null }>(
+      'SELECT delivery_status, send_error, connection_id FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = $2',
+      [orgId, queuedBeforeDisc.id],
+    );
+    expect(failedOnDisc.rows[0]?.delivery_status).toBe('send_failed');
+    expect(failedOnDisc.rows[0]?.send_error).toContain('disconnected');
+    expect(failedOnDisc.rows[0]?.connection_id).toBeNull();
+
+    // Re-create a connection so org_purge exercises all 4 rep_mailbox tables.
+    await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'outlook',
+        mailboxEmail: consumerEmail('repa.outlook'),
+        displayName: 'Rep A Outlook',
+        scopes: ['sandbox'],
+        expiresAt: null,
+        sandboxMode: true,
+        credential: null,
+      },
+      { actor: asUser(repA), orgId },
     );
 
     await adminPool.query(

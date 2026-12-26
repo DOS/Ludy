@@ -378,6 +378,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       refresh_token?: string;
       expires_in?: number;
       scope?: string;
+      error?: string;
     }>(
       'gmail',
       'https://oauth2.googleapis.com/token',
@@ -390,7 +391,10 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       this.egressOverrides,
     );
     if (res.status < 200 || res.status >= 300 || !res.data?.access_token) {
-      throw new DomainError('OAUTH_REFRESH_FAILED', res.status === 400 || res.status === 401 ? 401 : 502, 'Gmail token refresh failed');
+      // Only expire the user's mailbox on invalid_grant (revoked/expired user grant); treat invalid_client
+      // or server errors as retryable 502 so an operator secret rotation never expires every rep's mailbox.
+      const isUserGrantRevoked = res.data?.error === 'invalid_grant';
+      throw new DomainError('OAUTH_REFRESH_FAILED', isUserGrantRevoked ? 401 : 502, 'Gmail token refresh failed');
     }
     const expiresAt = res.data.expires_in
       ? new Date(Date.now() + Math.max(60, res.data.expires_in) * 1000).toISOString()
@@ -817,6 +821,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       refresh_token?: string;
       expires_in?: number;
       scope?: string;
+      error?: string;
     }>(
       'outlook',
       `https://login.microsoftonline.com/${encodeURIComponent(this.tenant)}/oauth2/v2.0/token`,
@@ -829,7 +834,15 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       this.egressOverrides,
     );
     if (res.status < 200 || res.status >= 300 || !res.data?.access_token) {
-      throw new DomainError('OAUTH_REFRESH_FAILED', res.status === 400 || res.status === 401 ? 401 : 502, 'Microsoft 365 token refresh failed');
+      // Only expire the user's mailbox on invalid_grant / interaction_required; treat invalid_client
+      // or server errors as retryable 502 so an operator secret rotation never expires every rep's mailbox.
+      const errCode = res.data?.error;
+      const isUserGrantRevoked = errCode === 'invalid_grant' || errCode === 'interaction_required';
+      throw new DomainError(
+        'OAUTH_REFRESH_FAILED',
+        isUserGrantRevoked ? 401 : 502,
+        'Microsoft 365 token refresh failed',
+      );
     }
     const expiresAt = res.data.expires_in
       ? new Date(Date.now() + Math.max(60, res.data.expires_in) * 1000).toISOString()
@@ -892,6 +905,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       isDraft?: boolean;
       from?: { emailAddress?: { address?: string } };
       toRecipients?: Array<{ emailAddress?: { address?: string } }>;
+      ccRecipients?: Array<{ emailAddress?: { address?: string } }>;
       subject?: string;
       body?: { contentType?: string; content?: string };
       bodyPreview?: string;
@@ -907,8 +921,8 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
 
     const buildQueryUrl = (top: number, includeBody: boolean): string => {
       const fields = includeBody
-        ? 'id,conversationId,isDraft,from,toRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime'
-        : 'id,conversationId,isDraft,from,toRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime';
+        ? 'id,conversationId,isDraft,from,toRecipients,ccRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime'
+        : 'id,conversationId,isDraft,from,toRecipients,ccRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime';
       const params = new URLSearchParams({
         $top: String(top),
         $select: fields,
@@ -926,8 +940,8 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       parsed.searchParams.set(
         '$select',
         includeBody
-          ? 'id,conversationId,isDraft,from,toRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime'
-          : 'id,conversationId,isDraft,from,toRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime',
+          ? 'id,conversationId,isDraft,from,toRecipients,ccRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime'
+          : 'id,conversationId,isDraft,from,toRecipients,ccRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime',
       );
       return parsed.toString();
     };
@@ -1036,7 +1050,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       const fromEmail = extractBareEmail(m.from?.emailAddress?.address);
       const toEmails = [
         ...new Set(
-          (m.toRecipients ?? [])
+          [...(m.toRecipients ?? []), ...(m.ccRecipients ?? [])]
             .map((r) => extractBareEmail(r.emailAddress?.address))
             .filter((e): e is string => e !== null),
         ),

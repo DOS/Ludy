@@ -24,6 +24,10 @@ import {
 const SYSTEM: Actor = { type: 'system' };
 const REFRESH_MARGIN_MS = 5 * 60_000;
 const PENDING_REPLY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const STALE_SENDING_MINUTES = 15;
+
+// Persists keyset sweep position across periodic ticks so fleets > 1,000 mailboxes wrap cleanly with zero starvation.
+let sweepCursor: { orgId: string; connectionId: string } | null = null;
 
 export interface RepMailboxSyncJob {
   orgId: string;
@@ -400,13 +404,22 @@ export async function runRepMailboxExtractJob(
   return { staged: true, origin: actorOrigin };
 }
 
-/** Periodic sweep: cleans up orphaned connections of removed members and syncs due active/disconnecting mailboxes. */
-export async function syncDueRepMailboxes(deps: {
-  runtime: Runtime;
-  broker: CredentialBroker | null;
-  workerDb: Db;
-  adapters?: Partial<Record<RepMailboxProvider, RepMailboxAdapter>>;
-}): Promise<{ orphansDropped: number; synced: number; disconnected: number; failed: number }> {
+/** Periodic sweep: fails stale sending rows, cleans up orphaned connections, and keyset-sweeps due mailboxes across ticks. */
+export async function syncDueRepMailboxes(
+  deps: {
+    runtime: Runtime;
+    broker: CredentialBroker | null;
+    workerDb: Db;
+    adapters?: Partial<Record<RepMailboxProvider, RepMailboxAdapter>>;
+  },
+  options?: { resetCursor?: boolean },
+): Promise<{ orphansDropped: number; staleSendingFailed: number; synced: number; disconnected: number; failed: number }> {
+  if (options?.resetCursor) sweepCursor = null;
+
+  const { rows: staleRows } = await sql<{ failed: number }>`
+    SELECT ludy_crm.rep_mailbox_fail_stale_sending(${STALE_SENDING_MINUTES}, 200) AS failed`.execute(deps.workerDb);
+  const staleSendingFailed = Number(staleRows[0]?.failed ?? 0);
+
   const { rows: orphanRows } = await sql<{ dropped: number }>`
     SELECT ludy_crm.rep_mailbox_drop_orphans(200) AS dropped`.execute(deps.workerDb);
   const orphansDropped = Number(orphanRows[0]?.dropped ?? 0);
@@ -414,17 +427,22 @@ export async function syncDueRepMailboxes(deps: {
   let synced = 0;
   let disconnected = 0;
   let failed = 0;
-  let afterOrg: string | null = null;
-  let afterId: string | null = null;
+  let afterOrg: string | null = sweepCursor?.orgId ?? null;
+  let afterId: string | null = sweepCursor?.connectionId ?? null;
   const PAGE_SIZE = 50;
   const MAX_PAGES = 20;
+  let reachedEnd = false;
 
-  // Keyset-paginate by (org_id, id) so failing or adapter-less connections never starve healthy mailboxes.
+  // Keyset-paginate by (org_id, id) and remember the cursor across sweeps so failing connections
+  // never starve healthy mailboxes and fleets > 1,000 connections rotate evenly across ticks.
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const { rows: dueRows } = await sql<{ org_id: string; connection_id: string }>`
       SELECT org_id, connection_id
         FROM ludy_crm.rep_mailbox_sync_due(${afterOrg}::uuid, ${afterId}::uuid, ${PAGE_SIZE})`.execute(deps.workerDb);
-    if (dueRows.length === 0) break;
+    if (dueRows.length === 0) {
+      reachedEnd = true;
+      break;
+    }
     for (const row of dueRows) {
       try {
         const res = await runRepMailboxSyncJob(
@@ -438,9 +456,14 @@ export async function syncDueRepMailboxes(deps: {
       }
     }
     const last = dueRows.at(-1);
-    if (!last || dueRows.length < PAGE_SIZE) break;
+    if (!last || dueRows.length < PAGE_SIZE) {
+      reachedEnd = true;
+      break;
+    }
     afterOrg = last.org_id;
     afterId = last.connection_id;
   }
-  return { orphansDropped, synced, disconnected, failed };
+
+  sweepCursor = reachedEnd || !afterOrg || !afterId ? null : { orgId: afterOrg, connectionId: afterId };
+  return { orphansDropped, staleSendingFailed, synced, disconnected, failed };
 }

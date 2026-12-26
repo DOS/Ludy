@@ -142,6 +142,25 @@ export function normalizeExcludedList(entries: readonly string[]): string[] {
   return out;
 }
 
+/** Checks ONLY explicit user-configured excluded emails/domains (without internal org member sets). */
+export function isEmailExplicitlyExcluded(rawEmail: string, excludedEntries: readonly string[]): boolean {
+  const email = normalizeEmailAddress(rawEmail);
+  if (!email) return true;
+  const domain = extractEmailDomain(email);
+  if (!domain) return true;
+
+  for (const rawRule of excludedEntries) {
+    const rule = normalizeExcludedEntry(rawRule);
+    if (!rule) continue;
+    if (rule.includes('@')) {
+      if (email === rule) return true;
+    } else if (domain === rule || domain.endsWith(`.${rule}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Privacy fence check: returns true if an email must be dropped before storage because it matches
  * an explicit excluded email/domain (or subdomain), an exact internal org member email, or a custom
@@ -164,16 +183,7 @@ export function isEmailExcludedByPrivacyFence(
     if (domain.endsWith(`.${internalDomain}`)) return true;
   }
 
-  for (const rawRule of excludedEntries) {
-    const rule = normalizeExcludedEntry(rawRule);
-    if (!rule) continue;
-    if (rule.includes('@')) {
-      if (email === rule) return true;
-    } else if (domain === rule || domain.endsWith(`.${rule}`)) {
-      return true;
-    }
-  }
-  return false;
+  return isEmailExplicitlyExcluded(email, excludedEntries);
 }
 
 const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
@@ -907,6 +917,20 @@ export const repMailboxDisconnect = defineCommand({
       throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy kết nối hộp thư của bạn');
     }
 
+    // Fail any queued outbound replies on this connection immediately so they never strand in 'pending_send'
+    // after connection_id becomes NULL on delete.
+    await ctx.trx
+      .updateTable('ludy_crm.rep_mailbox_message')
+      .set({
+        delivery_status: 'send_failed',
+        send_error: 'Mailbox disconnected before reply was sent',
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('connection_id', '=', conn.id)
+      .where('delivery_status', '=', 'pending_send')
+      .execute();
+
     if (conn.sandbox_mode) {
       await sql`SELECT ludy_crm.rep_mailbox_credential_drop(${conn.id}::uuid)`.execute(ctx.trx).catch(mapOAuthDbError);
       await ctx.trx
@@ -949,6 +973,18 @@ export const repMailboxFinishDisconnect = defineCommand({
       ctx.audit({ connectionId: input.connectionId, deleted: false, skippedStatus: current?.status ?? 'missing' });
       return { connectionId: input.connectionId, deleted: false };
     }
+    // Fail any pending_send replies (for example queued before orphan removal) before deleting the connection row.
+    await ctx.trx
+      .updateTable('ludy_crm.rep_mailbox_message')
+      .set({
+        delivery_status: 'send_failed',
+        send_error: 'Mailbox disconnected before reply was sent',
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('connection_id', '=', input.connectionId)
+      .where('delivery_status', '=', 'pending_send')
+      .execute();
     await sql`SELECT ludy_crm.rep_mailbox_credential_drop(${input.connectionId}::uuid)`.execute(ctx.trx);
     const deleted = await ctx.trx
       .deleteFrom('ludy_crm.rep_mailbox_connection')
@@ -1105,14 +1141,31 @@ export const repMailboxIngestBatch = defineCommand({
         dropped += 1;
         continue;
       }
-      const counterparties = msg.direction === 'inbound' ? [fromEmail] : toEmails;
-      if (
-        counterparties.some((addr) =>
-          isEmailExcludedByPrivacyFence(addr, internalFence.emails, internalFence.customDomains, excludedEntries),
-        )
-      ) {
-        dropped += 1;
-        continue;
+      let counterparties: string[];
+      if (msg.direction === 'inbound') {
+        // Inbound: drop if sender is internal/excluded OR if any To/Cc recipient matches the explicit blocklist.
+        if (
+          isEmailExcludedByPrivacyFence(fromEmail, internalFence.emails, internalFence.customDomains, excludedEntries) ||
+          toEmails.some((addr) => isEmailExplicitlyExcluded(addr, excludedEntries))
+        ) {
+          dropped += 1;
+          continue;
+        }
+        counterparties = [fromEmail];
+      } else {
+        // Outbound: drop if any recipient matches the explicit blocklist; ignore internal colleagues in To/Cc
+        // so customer replies Cc'ing a manager still sync, and drop purely internal emails with no external recipient.
+        if (toEmails.some((addr) => isEmailExplicitlyExcluded(addr, excludedEntries))) {
+          dropped += 1;
+          continue;
+        }
+        counterparties = toEmails.filter(
+          (addr) => !isEmailExcludedByPrivacyFence(addr, internalFence.emails, internalFence.customDomains, excludedEntries),
+        );
+        if (counterparties.length === 0) {
+          dropped += 1;
+          continue;
+        }
       }
       for (const addr of counterparties) candidateEmailSet.add(addr);
       preparedMessages.push({ msg, fromEmail, toEmails, counterparties });
@@ -1701,7 +1754,12 @@ export const repMailboxProposalApprove = defineCommand({
     let movedDealId: string | null = null;
 
     if (row.kind === 'follow_up_task' || row.kind === 'commitment') {
-      const title = plainLine(input.taskTitle ?? row.proposed_task_title ?? row.summary, 240);
+      const isPrivate = row.visibility === 'private_to_rep';
+      // kernel.task rows are org-visible (including to viewers), so approving a private_to_rep proposal
+      // must never leak the private email summary or AI-extracted title unless the rep explicitly typed one.
+      const title = isPrivate
+        ? plainLine(input.taskTitle ?? 'Theo dõi email khách hàng (riêng tư)', 240)
+        : plainLine(input.taskTitle ?? row.proposed_task_title ?? row.summary, 240);
       if (!title) {
         throw new DomainError('TASK_TITLE_REQUIRED', 422, 'Cần tiêu đề công việc để phê duyệt đề xuất');
       }
@@ -1709,7 +1767,7 @@ export const repMailboxProposalApprove = defineCommand({
       const dueIso = toTaskDueIso(dueDate);
       const created = await ctx.run<{ taskId: string }>('kernel.task.create', {
         title,
-        description: row.summary,
+        ...(isPrivate ? {} : { description: row.summary }),
         assigneePositionId: null,
         ...(dueIso ? { due: dueIso } : {}),
       });

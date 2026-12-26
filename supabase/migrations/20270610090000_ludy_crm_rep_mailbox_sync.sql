@@ -643,6 +643,42 @@ BEGIN
   RETURN v_count;
 END $$;
 
+-- Recovers outbound replies stuck in 'sending' after a worker crash or post-send DB failure (> stale minutes).
+-- Marks them send_failed with a warning to check Sent folder instead of auto-resending. Worker-only.
+CREATE OR REPLACE FUNCTION ludy_crm.rep_mailbox_fail_stale_sending(
+  p_stale_minutes integer,
+  p_limit integer
+)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_count integer := 0;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'REP_MAILBOX_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  WITH stale AS (
+    SELECT m.org_id, m.id
+    FROM ludy_crm.rep_mailbox_message m
+    WHERE m.delivery_status = 'sending'
+      AND m.updated_at < pg_catalog.now() - pg_catalog.make_interval(mins => LEAST(GREATEST(p_stale_minutes, 1), 1440))
+    ORDER BY m.org_id, m.id
+    LIMIT LEAST(GREATEST(p_limit, 1), 500)
+    FOR UPDATE SKIP LOCKED
+  )
+  UPDATE ludy_crm.rep_mailbox_message m
+     SET delivery_status = 'send_failed',
+         send_error = 'Delivery status unknown after worker interruption; check Sent folder before resending',
+         updated_at = pg_catalog.now()
+    FROM stale s
+   WHERE m.org_id = s.org_id AND m.id = s.id;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END $$;
+
 -- Worker-only credential-reseal helpers for CREDENTIAL_KEY rotation (#776, #13111).
 -- Never granted to ludy_app or tenant roles; callable solely by ludy_worker inside worker reseal passes.
 -- migration-lint: cross-module #13111 rep_mailbox_credential_reseal_due joins ludy_kernel.tenant
@@ -793,7 +829,8 @@ REVOKE ALL ON FUNCTION
   ludy_crm.rep_mailbox_credential_reseal_due(text, integer, timestamptz, uuid),
   ludy_crm.rep_mailbox_credential_key_counts(),
   ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid),
-  ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea)
+  ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea),
+  ludy_crm.rep_mailbox_fail_stale_sending(integer, integer)
 FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 DO $$
@@ -810,7 +847,8 @@ BEGIN
       'ludy_crm.rep_mailbox_credential_reseal_due(text, integer, timestamptz, uuid), '
       'ludy_crm.rep_mailbox_credential_key_counts(), '
       'ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid), '
-      'ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea) FROM %I',
+      'ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea), '
+      'ludy_crm.rep_mailbox_fail_stale_sending(integer, integer) FROM %I',
       v_role
     );
   END LOOP;
@@ -820,7 +858,8 @@ GRANT EXECUTE ON FUNCTION
   ludy_crm.rep_mailbox_credential_reseal_due(text, integer, timestamptz, uuid),
   ludy_crm.rep_mailbox_credential_key_counts(),
   ludy_crm.rep_mailbox_credential_reseal_get(uuid, uuid),
-  ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea)
+  ludy_crm.rep_mailbox_credential_reseal(uuid, uuid, text, text, text, bytea),
+  ludy_crm.rep_mailbox_fail_stale_sending(integer, integer)
 TO ludy_worker;
 
 -- Synchronous PDPL erasure trigger: when a contact is erased (party.erased_at transitions NULL -> NOT NULL),
