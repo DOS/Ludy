@@ -60,17 +60,19 @@ const POSITIVE_DECIMAL_RE = /^\d+(?:\.\d+)?$/;
 const TASK_TITLE_MAX = 300;
 const TASK_DESCRIPTION_MAX = 10_000;
 
-const FREELANCER_TITLE_PATTERNS = [
+// Explicit individual-service keywords (valid even with a 10-digit personal MST when vendor is not an org).
+const EXPLICIT_INDIVIDUAL_PATTERNS = [
   /\bfreelance(?:r)?\b/,
   /\bcong tac vien\b/,
   /\bctv\b/,
-  /\bkhoan viec\b/,
-  /\bthue ngoai\b/,
   /\bdich vu ca nhan\b/,
   /\bindividual contractor\b/,
-  /\bcontractor\b/,
   /\bchuyen gia doc lap\b/,
 ];
+
+// Ambiguous contractor/outsourcing keywords that can apply to corporate IT/construction vendors;
+// when a 10-digit MST is present, require a name-matched CCCD to classify as an individual freelancer.
+const AMBIGUOUS_CONTRACTOR_PATTERNS = [/\bthue ngoai\b/, /\bcontractor\b/, /\bkhoan viec\b/];
 
 // Direction is already 'expense' here, so both "Hợp đồng thuê văn phòng" and
 // "Hợp đồng cho thuê văn phòng" represent a lease the org is paying for.
@@ -168,14 +170,44 @@ export function isOrganizationVendorName(vendorName: string | null | undefined):
   return ORGANIZATION_NAME_PATTERNS.some((re) => re.test(folded));
 }
 
+function normalizeComparableName(value: string | null | undefined): string {
+  if (typeof value !== 'string') return '';
+  return foldText(value).replace(/\s+/g, ' ').trim();
+}
+
 function isKycEntityCompatible(
   vendorName: string | null | undefined,
   kycExpectedEntityName: string | null | undefined,
 ): boolean {
-  const cleanVendor = vendorName?.trim() ?? '';
-  const cleanKyc = kycExpectedEntityName?.trim() ?? '';
+  const cleanVendor = normalizeComparableName(vendorName);
+  const cleanKyc = normalizeComparableName(kycExpectedEntityName);
   if (!cleanVendor || !cleanKyc) return true;
-  return cleanVendor.toLowerCase() === cleanKyc.toLowerCase();
+  return cleanVendor === cleanKyc;
+}
+
+/**
+ * For CCCD attachments, the kernel intentionally leaves expectedEntityName null unless explicitly set.
+ * Require a positive diacritic-folded name match against vendorName (using expectedEntityName or, when null,
+ * extractedSignerName / expectedSignerName / slot signerName) so our own director's or a corporate rep's
+ * CCCD is never misattributed as the vendor's personal national ID.
+ */
+function isCccdKycOwnerMatch(
+  vendorName: string | null | undefined,
+  item: SignKycAttachmentSlotContract,
+): boolean {
+  if (item.check?.status !== 'matched') return false;
+  if (item.check.findings.documentKind !== 'cccd') return false;
+  const cleanVendor = normalizeComparableName(vendorName);
+  if (!cleanVendor) return false;
+  const candidate =
+    item.check.findings.expectedEntityName?.trim() ||
+    item.check.findings.extractedSignerName?.trim() ||
+    item.check.findings.expectedSignerName?.trim() ||
+    item.signerName?.trim() ||
+    '';
+  const cleanCandidate = normalizeComparableName(candidate);
+  if (!cleanCandidate) return false;
+  return cleanVendor === cleanCandidate;
 }
 
 /**
@@ -224,12 +256,13 @@ export function resolveVendorTaxCode(input: {
   ];
   for (const item of input.kycItems ?? []) {
     if (item.check?.status !== 'matched') continue;
-    if (!isKycEntityCompatible(input.vendorName, item.check.findings.expectedEntityName)) continue;
-    candidates.push(item.check.findings.expectedTaxCode);
-    for (const extracted of item.check.findings.extractedTaxCodes) {
-      candidates.push(extracted);
+    if (isKycEntityCompatible(input.vendorName, item.check.findings.expectedEntityName)) {
+      candidates.push(item.check.findings.expectedTaxCode);
+      for (const extracted of item.check.findings.extractedTaxCodes) {
+        candidates.push(extracted);
+      }
     }
-    if (!isOrgVendor && item.check.findings.documentKind === 'cccd') {
+    if (!isOrgVendor && isCccdKycOwnerMatch(input.vendorName, item)) {
       for (const nationalId of item.check.findings.extractedNationalIds) {
         candidates.push(nationalId);
       }
@@ -274,19 +307,18 @@ export function detectPostSealExpenseKind(input: {
   const parsedTax = input.vendorTaxCode ? parseTaxCode(input.vendorTaxCode) : null;
   const isOrgOrBranch = parsedTax?.kind === 'branch' || isOrganizationVendorName(input.vendorName);
 
-  const titleMatchesFreelancer = FREELANCER_TITLE_PATTERNS.some((re) => re.test(foldedTitle));
+  const titleMatchesExplicitIndividual = EXPLICIT_INDIVIDUAL_PATTERNS.some((re) => re.test(foldedTitle));
+  const titleMatchesAmbiguousContractor = AMBIGUOUS_CONTRACTOR_PATTERNS.some((re) => re.test(foldedTitle));
   const titleMatchesLease = OFFICE_LEASE_TITLE_PATTERNS.some((re) => re.test(foldedTitle));
   const titleMatchesRecurring = RECURRING_PAYMENT_PATTERNS.some((re) => re.test(foldedTitle));
 
   let detectedCccd = !isOrgOrBranch && parsedTax?.kind === 'individual';
   const hasEnterpriseMst = parsedTax?.kind === 'enterprise';
-  if (!detectedCccd && !isOrgOrBranch && !hasEnterpriseMst && input.kycItems && input.kycItems.length > 0) {
+  if (!detectedCccd && !isOrgOrBranch && input.kycItems && input.kycItems.length > 0) {
     for (const item of input.kycItems) {
-      if (item.check?.status !== 'matched') continue;
-      if (item.check.findings.documentKind !== 'cccd') continue;
-      if (!isKycEntityCompatible(input.vendorName, item.check.findings.expectedEntityName)) continue;
-      const nationalIds = item.check.findings.extractedNationalIds ?? [];
-      const extractedTaxCodes = item.check.findings.extractedTaxCodes ?? [];
+      if (!isCccdKycOwnerMatch(input.vendorName, item)) continue;
+      const nationalIds = item.check?.findings.extractedNationalIds ?? [];
+      const extractedTaxCodes = item.check?.findings.extractedTaxCodes ?? [];
       if (
         nationalIds.some((id) => parseTaxCode(id)?.kind === 'individual') ||
         extractedTaxCodes.some((code) => parseTaxCode(code)?.kind === 'individual')
@@ -313,7 +345,7 @@ export function detectPostSealExpenseKind(input: {
       isRecurringRentOrRetainer: titleMatchesRecurring,
     };
   }
-  if (titleMatchesFreelancer) {
+  if (titleMatchesExplicitIndividual) {
     return {
       kind: 'freelancer_contract',
       isIndividualContractor: true,
@@ -321,7 +353,15 @@ export function detectPostSealExpenseKind(input: {
       isRecurringRentOrRetainer: titleMatchesRecurring,
     };
   }
-  if (detectedCccd) {
+  if (titleMatchesAmbiguousContractor && (!hasEnterpriseMst || detectedCccd)) {
+    return {
+      kind: 'freelancer_contract',
+      isIndividualContractor: true,
+      detectedCccd,
+      isRecurringRentOrRetainer: titleMatchesRecurring,
+    };
+  }
+  if (detectedCccd && !hasEnterpriseMst) {
     return {
       kind: 'freelancer_contract',
       isIndividualContractor: true,

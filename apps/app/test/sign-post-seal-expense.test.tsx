@@ -145,7 +145,9 @@ function makeObligation(
 
 function makeMatchedKycSlot(input: {
   documentKind?: 'cccd' | 'dkkd' | 'poa' | 'other';
+  signerName?: string;
   expectedEntityName?: string | null;
+  expectedSignerName?: string | null;
   expectedTaxCode?: string | null;
   extractedTaxCodes?: string[];
   extractedNationalIds?: string[];
@@ -156,7 +158,7 @@ function makeMatchedKycSlot(input: {
   return {
     fieldId: '01900000-0000-7000-8000-000000000401',
     signerId: '01900000-0000-7000-8000-000000000402',
-    signerName: input.expectedEntityName ?? 'Bên B',
+    signerName: input.signerName ?? input.expectedEntityName ?? 'Bên B',
     signerEmail: null,
     signerRoleLabel: 'Đối tác',
     fieldLabel: input.fieldLabel ?? 'CCCD / GPKD',
@@ -182,7 +184,7 @@ function makeMatchedKycSlot(input: {
         pageCount: 1,
         inspectState: 'inspected',
         inspectError: null,
-        expectedSignerName: null,
+        expectedSignerName: input.expectedSignerName ?? null,
         expectedEntityName: input.expectedEntityName ?? null,
         expectedTaxCode: input.expectedTaxCode ?? null,
         extractedTaxCodes: input.extractedTaxCodes ?? [],
@@ -320,6 +322,71 @@ describe('Wave 54B post-seal expense eligibility & subtype detection (#13040)', 
       kind: 'vendor_contract',
       isIndividualContractor: false,
       detectedCccd: false,
+    });
+
+    // Company without keyword in name ("FPT Software") + 10-digit MST + "thuê ngoài" title stays vendor_contract (NO 10% PIT)
+    expect(
+      detectPostSealExpenseKind({
+        title: 'Hợp đồng thuê ngoài IT',
+        vendorName: 'FPT Software',
+        vendorTaxCode: '0101234567',
+      }),
+    ).toMatchObject({
+      kind: 'vendor_contract',
+      isIndividualContractor: false,
+      detectedCccd: false,
+    });
+
+    // CCCD slot with expectedEntityName: null belonging to our own director or a company rep does NOT match vendor "FPT Software"
+    const repCccdKyc = [
+      makeMatchedKycSlot({
+        documentKind: 'cccd',
+        expectedEntityName: null,
+        signerName: 'Nguyễn Giám Đốc',
+        extractedNationalIds: ['079095001234'],
+      }),
+    ];
+    expect(
+      detectPostSealExpenseKind({
+        title: 'Hợp đồng dịch vụ tư vấn',
+        vendorName: 'FPT Software',
+        vendorTaxCode: null,
+        kycItems: repCccdKyc,
+      }),
+    ).toMatchObject({
+      kind: 'vendor_contract',
+      isIndividualContractor: false,
+      detectedCccd: false,
+    });
+    expect(
+      resolveVendorTaxCode({
+        buyerTaxCode: null,
+        vendorName: 'FPT Software',
+        obligation: makeObligation({ counterpartyTaxCode: null }),
+        kycItems: repCccdKyc,
+      }),
+    ).toEqual({ taxCode: null, kind: null });
+
+    // CCCD slot with expectedEntityName: null matches individual contractor when signerName === vendorName
+    const matchedIndividualNullEntityKyc = [
+      makeMatchedKycSlot({
+        documentKind: 'cccd',
+        expectedEntityName: null,
+        signerName: 'Lê Hoàng Nam',
+        extractedNationalIds: ['079095001234'],
+      }),
+    ];
+    expect(
+      detectPostSealExpenseKind({
+        title: 'Hợp đồng dịch vụ tư vấn',
+        vendorName: 'Lê Hoàng Nam',
+        vendorTaxCode: null,
+        kycItems: matchedIndividualNullEntityKyc,
+      }),
+    ).toMatchObject({
+      kind: 'freelancer_contract',
+      isIndividualContractor: true,
+      detectedCccd: true,
     });
 
     // Household business (HKD) must never trigger individual 10% PIT
