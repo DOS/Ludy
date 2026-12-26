@@ -9573,22 +9573,23 @@ export function createRpcHandler(
       disconnect: os.channels.disconnect.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
-          // Route disbursement_tingee disconnects through the atomic owner-only, fresh-MFA, in-flight-checked command.
-          if (runtime.installed('finance')) {
-            const disbConn = await runtime
-              .query<{ connectionId: string } | null>(
-                'finance.disbursement.connection_get',
-                { connectionId: rest.connectionId },
-                { actor, orgId },
-              )
-              .catch(() => null);
-            if (disbConn) {
-              return runtime.execute<{ connectionId: string; status: 'revoked' }>(
-                'finance.disbursement.disconnect_tingee',
-                { connectionId: rest.connectionId },
-                { actor, orgId, idempotencyKey },
-              );
+          // Fail-closed: inspect via kernel.channel.list (never depends on finance app / MODULE_OFF)
+          // and route disbursement_tingee disconnects through the atomic owner-only, fresh-MFA, in-flight-checked command.
+          const connections = await runtime.query<Array<{ id: string; provider: string }>>(
+            'kernel.channel.list',
+            {},
+            { actor, orgId },
+          );
+          const target = connections.find((c) => c.id.toLowerCase() === rest.connectionId.toLowerCase());
+          if (target?.provider === 'disbursement_tingee') {
+            if (!runtime.installed('finance')) {
+              throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Tài chính chưa được bật trên hệ thống');
             }
+            return runtime.execute<{ connectionId: string; status: 'revoked' }>(
+              'finance.disbursement.disconnect_tingee',
+              { connectionId: rest.connectionId },
+              { actor, orgId, idempotencyKey },
+            );
           }
           const done = await runtime.execute<{ connectionId: string; status: 'revoked' }>('kernel.channel.disconnect', rest, { actor, orgId, idempotencyKey });
           await pruneBankFeedListedBestEffort(runtime, { actor, orgId }, done.connectionId);

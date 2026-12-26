@@ -235,7 +235,10 @@ export const supplierPaymentVietQrGet = defineQuery({
                SELECT 1 FROM ludy_finance.disbursement_batch_item i
                WHERE i.org_id = p.org_id
                  AND (i.supplier_payment_id = p.id OR i.purchase_document_id = p.purchase_document_id)
-                 AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                 AND (
+                   i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                   OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+                 )
              ) AS in_disbursement,
              (q.payload ->> 'amount') AS frozen,
              p.export_count, p.exported_at,
@@ -329,7 +332,10 @@ export const supplierPaymentVietQrConfirmHandover = defineCommand({
                SELECT 1 FROM ludy_finance.disbursement_batch_item i
                WHERE i.org_id = p.org_id
                  AND (i.supplier_payment_id = p.id OR i.purchase_document_id = p.purchase_document_id)
-                 AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                 AND (
+                   i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                   OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+                 )
              ) AS in_disbursement,
              (q.payload ->> 'amount') AS frozen,
              p.export_count, p.exported_at,

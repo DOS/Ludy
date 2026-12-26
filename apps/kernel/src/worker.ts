@@ -1267,7 +1267,7 @@ export async function runDisbursementDispatch(
   // Transition items queued -> submitting via Runtime.execute() under dispatch-time daily cap lock BEFORE any outbound HTTP call.
   const mark = await deps.runtime.execute<{ ready: boolean; reason?: string }>(
     'finance.disbursement_batch.mark_submitting',
-    { batchId },
+    { batchId, ...(ctxData.connectionId ? { connectionId: ctxData.connectionId } : {}) },
     { actor: DISBURSEMENT_SYSTEM, orgId },
   );
   if (!mark.ready) return;

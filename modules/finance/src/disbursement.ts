@@ -876,7 +876,7 @@ export const disbursementBatchCancel = defineCommand({
       .forUpdate()
       .execute();
 
-    if (batch.status !== 'queued' || items.some((i) => i.status !== 'queued')) {
+    if (batch.status !== 'queued' || items.some((i) => i.status !== 'queued' && i.status !== 'failed')) {
       throw new DomainError(
         'DISBURSEMENT_ALREADY_SUBMITTED',
         409,
@@ -889,6 +889,7 @@ export const disbursementBatchCancel = defineCommand({
       .set({ status: 'cancelled', updated_at: sql`pg_catalog.now()` })
       .where('org_id', '=', ctx.orgId)
       .where('batch_id', '=', batch.id)
+      .where('status', '=', 'queued')
       .execute();
 
     await ctx.trx
@@ -911,6 +912,7 @@ export const disbursementBatchCancel = defineCommand({
 
 const zDisbursementMarkSubmitting = z.strictObject({
   batchId: zUuid,
+  connectionId: zUuid.optional(),
 });
 
 export const disbursementBatchMarkSubmitting = defineCommand({
@@ -937,15 +939,19 @@ export const disbursementBatchMarkSubmitting = defineCommand({
     if (!batch || batch.status !== 'queued') return { ready: false as const, reason: 'NOT_QUEUED' };
     if (!batch.hold_ready) return { ready: false as const, reason: 'HELD' };
 
-    // Re-verify active Tingee connection under lockOrgDisbursementCap so disconnect_tingee cannot race mark_submitting.
+    // Re-verify active Tingee connection (and exact connectionId when supplied) under lockOrgDisbursementCap
+    // so disconnect_tingee / credential rotation cannot race mark_submitting.
     if (batch.provider === 'disbursement_tingee') {
-      const activeConn = await ctx.trx
+      let connQuery = ctx.trx
         .selectFrom('ludy_kernel.channel_connection')
         .select('id')
         .where('org_id', '=', ctx.orgId)
         .where('provider', '=', 'disbursement_tingee')
-        .where('status', '=', 'active')
-        .executeTakeFirst();
+        .where('status', '=', 'active');
+      if (input.connectionId) {
+        connQuery = connQuery.where('id', '=', input.connectionId.toLowerCase());
+      }
+      const activeConn = await connQuery.executeTakeFirst();
       if (!activeConn) {
         await ctx.trx
           .updateTable('ludy_finance.disbursement_batch_item')
@@ -1077,6 +1083,7 @@ export const disbursementBatchMarkSubmitting = defineCommand({
           (i.status IN ('submitting', 'submitted', 'succeeded', 'ambiguous') AND i.cap_date = ${today}::date)
           OR (
             i.status = 'queued'
+            AND ob.total_amount <= ${policy.maxBatchAmountVnd}::numeric
             AND ob.total_amount <= ${policy.maxDailyAmountVnd}::numeric
             AND (ob.created_at < ${batch.created_at}::timestamptz OR (ob.created_at = ${batch.created_at}::timestamptz AND ob.id < ${batch.id}::uuid))
           )
@@ -1614,7 +1621,10 @@ export const disbursementItemResolveAmbiguous = defineCommand({
     if (!item) {
       throw new DomainError('DISBURSEMENT_ITEM_NOT_FOUND', 404, 'Không tìm thấy khoản chi hộ cần xử lý');
     }
-    if (item.status !== 'ambiguous') {
+    const LATE_DUP_CODES = new Set(['LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE']);
+    const isResolvable =
+      item.status === 'ambiguous' || (item.status === 'failed' && item.provider_code !== null && LATE_DUP_CODES.has(item.provider_code));
+    if (!isResolvable) {
       throw new DomainError(
         'DISBURSEMENT_ITEM_NOT_AMBIGUOUS',
         409,
