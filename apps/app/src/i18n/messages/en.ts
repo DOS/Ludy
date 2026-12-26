@@ -78424,6 +78424,7 @@ export const en = {
       vendorNameOptional: 'Vendor name (optional)',
       purchaseDocumentOptional: 'Link posted purchase bill (optional)',
       costObjectOptional: 'Project / Contract / Department tag (optional)',
+      costObjectLinkedBillHint: 'Cost tag comes from the linked purchase bill when posted.',
       receiptAttachmentOptional: 'Source invoice file from linked bill',
       totalNet: 'Net total',
       totalVat: 'VAT total',

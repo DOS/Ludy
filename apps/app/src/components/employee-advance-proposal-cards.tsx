@@ -387,10 +387,12 @@ export function ExpenseClaimProposalCard({
                       )}
                       {!isIntl && line.vatNonCashRisk && <Badge variant="warning">{ta('flags.nonCashVatRiskShort')}</Badge>}
                       {line.missingVatInvoice && <Badge variant="warning">{ta('flags.missingVatInvoiceShort')}</Badge>}
-                      <CostObjectTagBadge
-                        tag={line.costObject}
-                        testId={`expense-claim-line-cost-object-${line.lineNo}`}
-                      />
+                      {!line.purchaseDocumentId && (
+                        <CostObjectTagBadge
+                          tag={line.costObject}
+                          testId={`expense-claim-line-cost-object-${line.lineNo}`}
+                        />
+                      )}
                     </div>
                   </TableCell>
                   <TableCell className="px-2 py-2 text-foreground">

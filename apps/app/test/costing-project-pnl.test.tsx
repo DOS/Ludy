@@ -700,6 +700,24 @@ describe('Finance Inbox review cards display effective costObject tags (#13188)'
     );
     expect(html).toContain('data-testid="expense-claim-line-cost-object-1"');
     expect(html).toContain('PRJ-FLY');
+
+    // Linked purchase bill line settles payable without costObject: never show misleading tag badge
+    const linkedHtml = renderCard(
+      <ExpenseClaimProposalCard
+        claim={{ ...claim, lineCount: 1 }}
+        slug="hoa-mai-vn"
+        accountName={(c) => c}
+        linesOverride={[
+          {
+            ...lines[0]!,
+            purchaseDocumentId: '0190a000-0000-7000-8000-000000000555',
+            costObject: { kind: 'project', code: 'PRJ-SHOULD-HIDE', id: null },
+          },
+        ]}
+      />,
+    );
+    expect(linkedHtml).not.toContain('PRJ-SHOULD-HIDE');
+    expect(linkedHtml).not.toContain('data-testid="expense-claim-line-cost-object-1"');
   });
 });
 

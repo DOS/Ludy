@@ -231,6 +231,9 @@ export function FinanceCostingPage() {
     if (isProjectsTab) {
       if (!projectReport || projectPnlQuery.isError) return;
       const includeSummaryRows = !search.trim() && statusFilter === 'all' && projectKindFilter === 'all';
+      const includeOtherAssigned = Boolean(
+        includeSummaryRows || (projectReport.truncated && !search.trim() && statusFilter === 'all'),
+      );
       const csv = buildProjectPnlCsv(
         projectReport,
         filteredProjectRows,
@@ -263,7 +266,7 @@ export function FinanceCostingPage() {
             no_revenue: t('status.no_revenue'),
           },
         },
-        { includeSummaryRows },
+        { includeSummaryRows, includeOtherAssigned },
       );
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
       const url = URL.createObjectURL(blob);

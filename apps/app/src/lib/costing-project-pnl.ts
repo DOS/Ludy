@@ -175,7 +175,10 @@ export function buildProjectPnlCsv(
   report: CostingProjectPnlReportOut,
   rows: readonly CostingProjectPnlBucketOut[],
   labels: ProjectPnlCsvLabels,
-  options?: { includeSummaryRows?: boolean | undefined },
+  options?: {
+    includeSummaryRows?: boolean | undefined;
+    includeOtherAssigned?: boolean | undefined;
+  },
 ): string {
   const headerCells = [
     labels.period,
@@ -222,10 +225,12 @@ export function buildProjectPnlCsv(
     pushBucket(row, kindLabel);
   }
 
-  if (options?.includeSummaryRows !== false) {
-    if (report.otherAssigned) {
-      pushBucket(report.otherAssigned, labels.kindNames.other_assigned);
-    }
+  const includeSummaryRows = options?.includeSummaryRows !== false;
+  const includeOtherAssigned = options?.includeOtherAssigned ?? includeSummaryRows;
+  if (includeOtherAssigned && report.otherAssigned) {
+    pushBucket(report.otherAssigned, labels.kindNames.other_assigned);
+  }
+  if (includeSummaryRows) {
     pushBucket(report.unassigned, labels.kindNames.unassigned);
     lines.push(
       [

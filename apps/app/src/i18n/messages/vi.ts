@@ -78430,6 +78430,7 @@ export const vi = {
       vendorNameOptional: 'Nhà cung cấp (tùy chọn)',
       purchaseDocumentOptional: 'Liên kết chứng từ mua vào đã ghi sổ (tùy chọn)',
       costObjectOptional: 'Gắn mã dự án / hợp đồng / phòng ban (tùy chọn)',
+      costObjectLinkedBillHint: 'Mã dự án/hợp đồng lấy theo hóa đơn mua vào đã liên kết.',
       receiptAttachmentOptional: 'Tệp hóa đơn gốc từ chứng từ liên kết',
       totalNet: 'Tiền hàng',
       totalVat: 'Thuế GTGT',

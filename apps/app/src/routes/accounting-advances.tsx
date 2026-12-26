@@ -916,6 +916,19 @@ export function NewExpenseClaimSheet({
       return;
     }
     const invLabel = [doc.series, doc.number].filter(Boolean).join('-');
+    // Posted purchase bills settle supplier payable without line costObject; clear any draft tag on link.
+    setLineCostObjects((prev) => {
+      if (!(localId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[localId];
+      return copy;
+    });
+    setCostObjectErrors((prev) => {
+      if (!(localId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[localId];
+      return copy;
+    });
     updateLine(localId, {
       purchaseDocumentId: doc.id,
       vendorName: doc.partyName,
@@ -982,10 +995,12 @@ export function NewExpenseClaimSheet({
       if (!isNonNegativeBookAmount(line.vatAmount, bookCurrency, line.vatAmountLocale ?? locale)) {
         errors[`line-${idx}-vat`] = nonNegError;
       }
-      const coCheck = validateCostObjectDraft(lineCostObjects[line.localId]);
-      if (!coCheck.ok) {
-        nextCoErrors[line.localId] = coCheck.error;
-        errors[`line-${idx}-cost-object`] = coCheck.error;
+      if (!line.purchaseDocumentId) {
+        const coCheck = validateCostObjectDraft(lineCostObjects[line.localId]);
+        if (!coCheck.ok) {
+          nextCoErrors[line.localId] = coCheck.error;
+          errors[`line-${idx}-cost-object`] = coCheck.error;
+        }
       }
     });
     setCostObjectErrors(nextCoErrors);
@@ -1020,8 +1035,9 @@ export function NewExpenseClaimSheet({
         deltaMode,
         payoutAccount: needsPayoutAccount ? payoutAccount : null,
         lines: lines.map((line) => {
-          const coCheck = validateCostObjectDraft(lineCostObjects[line.localId]);
-          const costObject = coCheck.ok && coCheck.value ? coCheck.value : null;
+          const isLinkedBill = Boolean(line.purchaseDocumentId?.trim());
+          const coCheck = isLinkedBill ? null : validateCostObjectDraft(lineCostObjects[line.localId]);
+          const costObject = coCheck && coCheck.ok && coCheck.value ? coCheck.value : null;
           return {
             expenseDate: line.expenseDate || claimDate,
             description: line.description.trim(),
@@ -1466,9 +1482,10 @@ export function NewExpenseClaimSheet({
                       idPrefix={`${fieldPrefix}-l${idx}-co`}
                       testIdPrefix={`claim-line-${lineNumber}-cost-object`}
                       label={t('fields.costObjectOptional')}
-                      value={lineCostObjects[line.localId] ?? EMPTY_COST_OBJECT_DRAFT}
+                      value={line.purchaseDocumentId ? EMPTY_COST_OBJECT_DRAFT : (lineCostObjects[line.localId] ?? EMPTY_COST_OBJECT_DRAFT)}
+                      disabled={Boolean(line.purchaseDocumentId)}
                       projects={activeProjects}
-                      error={costObjectErrors[line.localId] ?? null}
+                      error={line.purchaseDocumentId ? null : (costObjectErrors[line.localId] ?? null)}
                       onChange={(next) => {
                         setLineCostObjects((prev) => ({ ...prev, [line.localId]: next }));
                         setCostObjectErrors((prev) => {
@@ -1479,6 +1496,14 @@ export function NewExpenseClaimSheet({
                         });
                       }}
                     />
+                    {line.purchaseDocumentId && (
+                      <p
+                        className="text-xs text-muted-foreground"
+                        data-testid={`claim-line-${lineNumber}-cost-object-linked-hint`}
+                      >
+                        {t('fields.costObjectLinkedBillHint')}
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-1">
