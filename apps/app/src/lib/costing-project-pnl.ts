@@ -82,8 +82,11 @@ export function validateCostObjectDraft(draft: CostObjectDraft | undefined): Cos
   };
 }
 
-// Derives a safe uppercase costing code from an active Project's display name and ID.
+// Derives a unique uppercase ASCII costing code from an active Project's display name and ID.
+// Always appends an ID suffix so same-name or shared-prefix projects never collide into one P&L bucket.
 export function deriveProjectCostCode(name: string, id: string): string {
+  const shortId = id.replaceAll('-', '').slice(0, 8).toUpperCase() || 'ITEM';
+  const maxSlugLen = Math.max(1, COST_OBJECT_CODE_MAX - shortId.length - 1);
   const slug = name
     .normalize('NFD')
     .replaceAll(/[\u0300-\u036f]/g, '')
@@ -92,11 +95,10 @@ export function deriveProjectCostCode(name: string, id: string): string {
     .toUpperCase()
     .replaceAll(/[^A-Z0-9]+/g, '-')
     .replaceAll(/^-+|-+$/g, '')
-    .slice(0, 32);
+    .slice(0, Math.min(32, maxSlugLen));
   if (slug && !RESERVED_COST_OBJECT_CODES.includes(slug)) {
-    return slug;
+    return `${slug}-${shortId}`;
   }
-  const shortId = id.replaceAll('-', '').slice(0, 8).toUpperCase() || 'ITEM';
   return `PRJ-${shortId}`;
 }
 
@@ -149,9 +151,13 @@ export function ledgerDrilldownPeriod(
   return period;
 }
 
+const PLAIN_NUMBER = /^-?\d+(?:\.\d+)?$/;
+
 export function escapeCostingCsvCell(value: string | null | undefined): string {
   const raw = value ?? '';
-  const safe = FORMULA_PREFIX.test(raw) ? `'${raw}` : raw;
+  // Preserve plain numeric decimals (including negative profit/loss) so spreadsheet SUM works,
+  // while neutralizing all formula injection prefixes (=, +, -, @, tab, CR) on text cells.
+  const safe = !PLAIN_NUMBER.test(raw) && FORMULA_PREFIX.test(raw) ? `'${raw}` : raw;
   if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
     return `"${safe.replaceAll('"', '""')}"`;
   }

@@ -317,10 +317,24 @@ describe('costing-project-pnl pure helpers (#13188)', () => {
     });
   });
 
-  it('derives uppercase ASCII project cost codes safely', () => {
-    expect(deriveProjectCostCode('Dự án Thiết kế Website', PRJ_ID)).toBe('DU-AN-THIET-KE-WEBSITE');
-    expect(deriveProjectCostCode('!!!', PRJ_ID)).toBe(`PRJ-${PRJ_ID.replaceAll('-', '').slice(0, 8).toUpperCase()}`);
-    expect(deriveProjectCostCode('UNASSIGNED', PRJ_ID)).toBe(`PRJ-${PRJ_ID.replaceAll('-', '').slice(0, 8).toUpperCase()}`);
+  it('derives unique uppercase ASCII project cost codes safely without collisions', () => {
+    const shortId = PRJ_ID.replaceAll('-', '').slice(0, 8).toUpperCase();
+    const otherId = '0190a000-0000-7000-8000-000000000202';
+    const otherShortId = otherId.replaceAll('-', '').slice(0, 8).toUpperCase();
+    expect(deriveProjectCostCode('Dự án Thiết kế Website', PRJ_ID)).toBe(`DU-AN-THIET-KE-WEBSITE-${shortId}`);
+    // Same name with different project IDs must never collide
+    expect(deriveProjectCostCode('Website Redesign', PRJ_ID)).not.toBe(
+      deriveProjectCostCode('Website Redesign', otherId),
+    );
+    // Names sharing the same 32-char prefix must produce distinct codes <= 64 chars
+    const codeA = deriveProjectCostCode('Thiet ke website cho cong ty TNHH ABC', PRJ_ID);
+    const codeB = deriveProjectCostCode('Thiet ke website cho cong ty TNHH XYZ', otherId);
+    expect(codeA).not.toBe(codeB);
+    expect(codeA.endsWith(`-${shortId}`)).toBe(true);
+    expect(codeB.endsWith(`-${otherShortId}`)).toBe(true);
+    expect(codeA.length).toBeLessThanOrEqual(64);
+    expect(deriveProjectCostCode('!!!', PRJ_ID)).toBe(`PRJ-${shortId}`);
+    expect(deriveProjectCostCode('UNASSIGNED', PRJ_ID)).toBe(`PRJ-${shortId}`);
   });
 
   it('mirrors voucher line costObject inheritance and explicit null opt-out', () => {
@@ -344,10 +358,12 @@ describe('costing-project-pnl pure helpers (#13188)', () => {
     expect(ledgerDrilldownPeriod('ytd', '2026-10')).toBe('2026-10');
   });
 
-  it('builds formula-safe UTF-8 BOM CSV output neutralizing =, +, -, @, tab, CR', () => {
+  it('builds formula-safe UTF-8 BOM CSV output neutralizing formulas while keeping numeric losses summable', () => {
     expect(escapeCostingCsvCell('=CMD|calc')).toBe("'=CMD|calc");
     expect(escapeCostingCsvCell('+100')).toBe("'+100");
-    expect(escapeCostingCsvCell('-200')).toBe("'-200");
+    expect(escapeCostingCsvCell('-cmd')).toBe("'-cmd");
+    expect(escapeCostingCsvCell('-50')).toBe('-50');
+    expect(escapeCostingCsvCell('-125.50')).toBe('-125.50');
     expect(escapeCostingCsvCell('@SUM(A1)')).toBe("'@SUM(A1)");
     expect(escapeCostingCsvCell('\tfoo')).toBe("'\tfoo");
     expect(escapeCostingCsvCell('\rbar')).toBe('"\'\rbar"');
@@ -396,14 +412,14 @@ describe('costing-project-pnl pure helpers (#13188)', () => {
     });
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain('"\'=HYPERLINK(""http://evil"",""x"")"');
-    expect(csv).toContain("'-50");
+    expect(csv).toContain(',-50,');
     expect(csv).toContain('Unassigned');
     expect(csv).toContain('Total');
   });
 });
 
 describe('previewVoucherJournal costObject propagation (#13188)', () => {
-  it('propagates effective costObject to counter lines only (never cash, FX diff, or fee lines)', () => {
+  it('propagates effective costObject to counter and fee lines (matching backend cash-voucher.ts), never cash lines', () => {
     const header = { kind: 'project' as const, code: 'PRJ-HDR', id: null };
     const override = { kind: 'contract' as const, code: 'HD-9', id: null };
     const journal = previewVoucherJournal({
@@ -421,6 +437,25 @@ describe('previewVoucherJournal costObject propagation (#13188)', () => {
     expect(journal[2]?.costObject).toBeUndefined();
     expect(journal[3]?.accountCode).toBe('1111');
     expect(journal[3]?.costObject).toBeUndefined();
+
+    const feeJournal = previewVoucherJournal({
+      type: 'bank_credit',
+      cashAccount: '1121',
+      costObject: header,
+      lines: [{ account: '131', amount: '990000' }],
+      feeSettlement: {
+        documentId: PRJ_ID,
+        feeAccount: '6422',
+        feeAmount: '10000',
+        invoiceOpenAmount: '1000000',
+      },
+    });
+    expect(feeJournal[0]?.accountCode).toBe('1121');
+    expect(feeJournal[0]?.costObject).toBeUndefined();
+    expect(feeJournal[1]?.accountCode).toBe('6422');
+    expect(feeJournal[1]?.costObject).toEqual(header);
+    expect(feeJournal[2]?.accountCode).toBe('131');
+    expect(feeJournal[2]?.costObject).toEqual(header);
   });
 });
 

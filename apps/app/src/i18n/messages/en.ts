@@ -76073,6 +76073,7 @@ export const en = {
       drillLedger: 'Open ledger',
       emptyFilteredTitle: 'No matching projects or contracts',
       emptyFilteredHint: 'Try another type, status filter, or search term.',
+      emptyFilteredTruncatedHint: 'Only top 200 items by revenue are shown. Try filtering by type or clearing search.',
       emptyNoTaggedHint: 'No tagged journal lines in this period yet. All period P&L balances appear under Unassigned below.',
       stats: {
         revenue: 'Net revenue',
@@ -76081,6 +76082,7 @@ export const en = {
         netProfit: 'Net profit',
         netMarginPct: 'Net margin %',
         lossCountBadge: '{count} loss',
+        lossCountBadgePartial: '{count}+ loss',
       },
       columns: {
         object: 'Project / Contract / Department',

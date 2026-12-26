@@ -76106,6 +76106,7 @@ export const vi = {
       drillLedger: 'Xem sổ cái',
       emptyFilteredTitle: 'Không có dự án hoặc hợp đồng phù hợp',
       emptyFilteredHint: 'Thử đổi loại, trạng thái lãi lỗ hoặc xóa từ khóa tìm kiếm.',
+      emptyFilteredTruncatedHint: 'Đang hiển thị 200 mục doanh thu cao nhất. Thử lọc theo loại hoặc xóa từ khóa.',
       emptyNoTaggedHint: 'Chưa có bút toán nào gắn mã dự án/hợp đồng trong kỳ này. Toàn bộ phát sinh nằm ở dòng Chưa gắn mã bên dưới.',
       stats: {
         revenue: 'Doanh thu thuần',
@@ -76114,6 +76115,7 @@ export const vi = {
         netProfit: 'Lợi nhuận thuần',
         netMarginPct: 'Biên lãi ròng %',
         lossCountBadge: '{count} mục lỗ',
+        lossCountBadgePartial: '{count}+ mục lỗ',
       },
       columns: {
         object: 'Dự án / Hợp đồng / Phòng ban',

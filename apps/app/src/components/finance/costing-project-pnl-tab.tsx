@@ -386,7 +386,7 @@ export function CostingProjectPnlTab({
         <div className="accounting-panel-reveal">
           <Empty
             title={t('projects.emptyFilteredTitle')}
-            hint={t('projects.emptyFilteredHint')}
+            hint={report.truncated ? t('projects.emptyFilteredTruncatedHint') : t('projects.emptyFilteredHint')}
             action={
               <Button
                 type="button"

@@ -522,6 +522,8 @@ export function previewVoucherJournal(
       debit: feeAmount,
       credit: '0',
       memo: feeMemo,
+      // Mirrors modules/finance/src/cash-voucher.ts: feeLine carries voucherLineNo: 1 and is tagged on posting.
+      ...(effectiveTag ? { costObject: effectiveTag } : {}),
     };
     const controlLine: VoucherJournalLine = {
       accountCode: only.account,

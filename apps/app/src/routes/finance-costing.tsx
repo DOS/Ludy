@@ -144,9 +144,11 @@ export function FinanceCostingPage() {
     () => ({
       periodKind: projectPeriodKind,
       period: activeProjectPeriod,
+      limit: 200,
+      ...(projectKindFilter !== 'all' ? { kind: projectKindFilter } : {}),
       ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
     }),
-    [projectPeriodKind, activeProjectPeriod, entity.legalEntityId],
+    [projectPeriodKind, activeProjectPeriod, projectKindFilter, entity.legalEntityId],
   );
 
   const costingQuery = useQuery({
@@ -533,7 +535,9 @@ export function FinanceCostingPage() {
                         className="accounting-status-badge"
                         data-testid="stat-project-pnl-loss-badge"
                       >
-                        {t('projects.stats.lossCountBadge', { count: String(projectLossCount) })}
+                        {projectReport.truncated
+                          ? t('projects.stats.lossCountBadgePartial', { count: String(projectLossCount) })
+                          : t('projects.stats.lossCountBadge', { count: String(projectLossCount) })}
                       </Badge>
                     )}
                   </span>
