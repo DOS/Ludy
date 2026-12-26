@@ -1271,16 +1271,19 @@ export function mountCoworkerChatRoutes(
           });
           const sha256 = sha256Hex(bytes);
 
-          // Check daily org upload cap before writing bytes to BlobStore.
+          // Extract in sandbox BEFORE admitting quota or writing to BlobStore so corrupt/encrypted files
+          // or extractor outages never leave orphaned blobs behind.
+          const extracted = await extractCoworkerAttachment(deps.extract, validated, bytes);
+
+          // Check daily org upload cap before writing bytes to BlobStore (no sha256: coworker/ is separate from ludy_kernel.file).
           await runtime.execute<{ counted: boolean }>(
             'kernel.file.upload.admit',
-            { sizeBytes: bytes.byteLength, sha256 },
+            { sizeBytes: bytes.byteLength },
             { actor, orgId },
           );
 
           const storageKey = coworkerAttachmentKey(orgId, sha256);
           const generation = await putFile(deps.store, storageKey, bytes, validated.contentType, sha256);
-          const extracted = await extractCoworkerAttachment(deps.extract, validated, bytes);
 
           const attachment = await runtime.execute<CoworkerAttachmentView>(
             'kernel.coworker.attachment.create',

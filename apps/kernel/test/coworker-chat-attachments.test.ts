@@ -56,7 +56,7 @@ describe('validateCoworkerAttachmentUpload (#13114)', () => {
         declaredMime: 'text/csv',
         bytes: new TextEncoder().encode('date,amount\n2026-12-01,100000\n'),
       }),
-    ).toMatchObject({ contentType: 'text/csv', extractKind: 'xlsx_text' });
+    ).toMatchObject({ contentType: 'text/csv', extractKind: 'csv_text' });
 
     expect(
       validateCoworkerAttachmentUpload({ filename: 'receipt.png', declaredMime: 'image/png', bytes: PNG_BYTES }),

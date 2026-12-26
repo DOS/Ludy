@@ -384,13 +384,16 @@ export type MemberCoworkerThreadTable = Refine<
   }
 >;
 
+export const COWORKER_ATTACHMENT_KEYS = ['gm'] as const;
+export type CoworkerAttachmentKey = (typeof COWORKER_ATTACHMENT_KEYS)[number];
+
 export const COWORKER_ATTACHMENT_EXTRACTION_STATUSES = ['ready', 'image_no_text', 'failed'] as const;
 export type CoworkerAttachmentExtractionStatus = (typeof COWORKER_ATTACHMENT_EXTRACTION_STATUSES)[number];
 
 export type MemberCoworkerAttachmentTable = Refine<
   G.KernelMemberCoworkerAttachmentTable,
   {
-    coworker_key: 'gm';
+    coworker_key: CoworkerAttachmentKey;
     extraction_status: CoworkerAttachmentExtractionStatus;
   }
 >;

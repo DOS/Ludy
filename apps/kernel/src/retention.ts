@@ -334,10 +334,16 @@ export async function sweepExpiredCoworkerAttachments(
     const keys = rows[0]?.blob_keys ?? [];
     deletedRows += batchDeleted;
 
+    const cutoff = new Date(Date.now() - 3_600_000);
     for (const key of keys) {
       try {
-        await store.delete(key, { retention: 'expire' });
-        deletedBlobs += 1;
+        if (store.deleteIfUnmodifiedBefore) {
+          const removed = await store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' });
+          if (removed) deletedBlobs += 1;
+        } else {
+          await store.delete(key, { retention: 'expire' });
+          deletedBlobs += 1;
+        }
       } catch (error) {
         failedBlobs += 1;
         log.error(`[retention] failed to delete coworker attachment blob ${key}:`, error);

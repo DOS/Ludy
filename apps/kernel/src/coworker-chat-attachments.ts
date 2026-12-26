@@ -234,7 +234,7 @@ export function validateCoworkerAttachmentUpload(input: {
       filename: sanitizedFilename,
       contentType: 'text/csv',
       extension: ext,
-      extractKind: 'xlsx_text',
+      extractKind: 'csv_text',
       maxBytes: 5 * MiB,
     };
   }
@@ -435,10 +435,10 @@ export async function extractCoworkerAttachment(
     };
   }
 
-  if (res.kind === 'xlsx_text') {
+  if (res.kind === 'xlsx_text' || res.kind === 'csv_text') {
     const finalized = finalizeExtractedText(res.text, { sheets: res.sheets });
     return {
-      extractionKind: 'xlsx_text',
+      extractionKind: res.kind,
       extractionStatus: 'ready',
       extractedText: finalized.text,
       extractedMeta: finalized.meta,

@@ -24,7 +24,7 @@ function formatCell(cell: SheetCell, date1904: boolean): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-function readCsvText(bytes: Uint8Array): { text: string; sheets: number } {
+export function readCsvText(bytes: Uint8Array): { text: string; sheets: number } {
   const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe;
   if (!utf16 && bytes.includes(0)) {
     throw new XlsxError('Tệp CSV chứa ký tự rỗng (NUL), bị từ chối');
@@ -61,10 +61,6 @@ function readCsvText(bytes: Uint8Array): { text: string; sheets: number } {
 }
 
 export function readXlsxText(bytes: Uint8Array): { text: string; sheets: number } {
-  const isZip = bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
-  if (!isZip) {
-    return readCsvText(bytes);
-  }
   const sections: string[] = [];
   let totalChars = 0;
   let sheets = 0;
