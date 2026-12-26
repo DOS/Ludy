@@ -8,7 +8,7 @@
 // purchase invoices (newest first) and CASH_FORECAST_PAYMENTS_MAX approved payments; the sales invoices are all those of the customers read (loadCustomers has no row limit on them, so they are bounded by the customer bound).
 // Beyond a bound the forecast is partial and says so (`truncated`). An invoice dated after day 0 is not laid under the balance of day 0.
 import { sql } from 'kysely';
-import type { ExpenseBudgetCategory, MemberRole } from '@ludy/db';
+import type { ExpenseBudgetCategory, MemberRole, RecurringInvoiceFrequency } from '@ludy/db';
 import {
   CASH_FORECAST_DAYS,
   CASH_FORECAST_DOCUMENTS_MAX,
@@ -17,6 +17,7 @@ import {
   CASH_FORECAST_PAYMENTS_MAX,
   CIT_RATE_FIRST_YEAR,
   RECURRING_EXPENSE_TEMPLATES_MAX,
+  RECURRING_INVOICE_TEMPLATES_MAX,
   VIETNAM_TIME_ZONE,
   isGlobalPack,
   isInternationalRegime,
@@ -56,9 +57,16 @@ import {
   type RecurringExpenseDedupSignals,
   type RecurringExpenseSchedule,
 } from './domain/cash-forecast.ts';
+import {
+  projectRecurringInvoiceInflows,
+  projectScheduledDisbursements,
+  type RecurringInvoiceScheduleInput,
+  type ScheduledDisbursementRowInput,
+} from './domain/cash-forecast-sources.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { addDays } from './domain/payment-reminder.ts';
 import { canonical } from './domain/money.ts';
+import { computeRecurringInvoiceLines, parseStoredRecurringInvoiceLines } from './domain/recurring-invoices.ts';
 import { HtkkAmountError, form01XmlValues } from './domain/vat-01gtgt-xml.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -208,13 +216,19 @@ async function openingCash(
 
 // The approved supplier payments of the entity (#3113), in the book currency (a payment in another currency cannot be added to the books' cash, and its invoice stays in the 331 pool), by the
 // supplier they are made to, with the first day their bank file may go: the end of the 24-hour hold of a new account, else today.
-async function approvedPayments(ctx: QueryContext, entity: string, today: string, currency: string, limit: number): Promise<Array<ApprovedPayment & { partyId: string }>> {
+async function approvedPayments(
+  ctx: QueryContext,
+  entity: string,
+  today: string,
+  currency: string,
+  limit: number,
+): Promise<Array<ApprovedPayment & { id: string; partyId: string }>> {
   const kept = sql<string>`coalesce(x.duplicate_of, x.id)`;
   const rows = await ctx.trx
     .selectFrom('ludy_finance.supplier_payment as p')
     .innerJoin('ludy_kernel.party as x', (join) => join.onRef('x.org_id', '=', 'p.org_id').onRef('x.id', '=', 'p.party_id'))
     .select(kept.as('party_id'))
-    .select(['p.purchase_document_id', 'p.amount'])
+    .select(['p.id', 'p.purchase_document_id', 'p.amount'])
     .select(sql<string | null>`pg_catalog.to_char(p.payable_after AT TIME ZONE ${VIETNAM_TIME_ZONE}::text, 'YYYY-MM-DD')`.as('payable_on'))
     .where('p.org_id', '=', ctx.orgId)
     .where('p.legal_entity_id', '=', entity)
@@ -224,7 +238,147 @@ async function approvedPayments(ctx: QueryContext, entity: string, today: string
     .orderBy('p.id')
     .limit(limit)
     .execute();
-  return rows.map((r) => ({ partyId: r.party_id, documentId: r.purchase_document_id, amount: r.amount, payableOn: r.payable_on !== null && r.payable_on > today ? r.payable_on : today }));
+  return rows.map((r) => ({
+    id: r.id,
+    partyId: r.party_id,
+    documentId: r.purchase_document_id,
+    amount: r.amount,
+    payableOn: r.payable_on !== null && r.payable_on > today ? r.payable_on : today,
+  }));
+}
+
+// Active recurring customer invoice templates of this entity (#13049), without their label or party name (PII-free, #5333).
+async function loadActiveRecurringInvoiceTemplates(
+  ctx: QueryContext,
+  entity: string,
+  international: boolean,
+): Promise<{ templates: RecurringInvoiceScheduleInput[]; truncated: boolean }> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_finance.recurring_invoice_template')
+    .select(['id', 'frequency', 'day_of_month', 'currency', 'lines_json'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where('active', '=', true)
+    .orderBy('day_of_month', 'asc')
+    .orderBy('id', 'asc')
+    .limit(RECURRING_INVOICE_TEMPLATES_MAX + 1)
+    .execute();
+  const isTruncated = rows.length > RECURRING_INVOICE_TEMPLATES_MAX;
+  const templates: RecurringInvoiceScheduleInput[] = [];
+  for (const row of rows.slice(0, RECURRING_INVOICE_TEMPLATES_MAX)) {
+    const storedLines = parseStoredRecurringInvoiceLines(row.lines_json);
+    const calc = computeRecurringInvoiceLines(storedLines, row.currency, { international });
+    if (calc.error !== null) continue;
+    templates.push({
+      id: row.id,
+      frequency: row.frequency as RecurringInvoiceFrequency,
+      dayOfMonth: Number(row.day_of_month),
+      currency: row.currency,
+      total: calc.computed.total,
+    });
+  }
+  return { templates, truncated: isTruncated };
+}
+
+// Existing recurring_invoice_generation rows for the entity and horizon months (#13049) so already-billed/drafted
+// months are strictly excluded from recurring AR projections (zero double-counting with AR 131).
+async function loadRecurringInvoiceGenerations(
+  ctx: QueryContext,
+  entity: string,
+  templates: readonly RecurringInvoiceScheduleInput[],
+  months: readonly string[],
+): Promise<{ generatedTemplatePeriods: Set<string>; truncated: boolean }> {
+  if (templates.length === 0 || months.length === 0) {
+    return { generatedTemplatePeriods: new Set<string>(), truncated: false };
+  }
+  const templateIds = templates.map((t) => t.id);
+  const { rows } = await sql<{ template_id: string; period_ym: string }>`
+    SELECT g.template_id, g.period_ym
+    FROM ludy_finance.recurring_invoice_generation g
+    WHERE g.org_id = ${ctx.orgId}::uuid
+      AND g.legal_entity_id = ${entity}::uuid
+      AND g.template_id = ANY(${templateIds}::uuid[])
+      AND g.period_ym = ANY(${[...months]}::text[])
+      AND g.einvoice_draft_id IS NOT NULL
+    ORDER BY g.period_ym ASC, g.template_id ASC
+    LIMIT ${DEDUP_ROWS_MAX + 1}
+  `.execute(ctx.trx);
+  const hitLimit = rows.length > DEDUP_ROWS_MAX;
+  const generatedTemplatePeriods = new Set<string>();
+  for (const row of rows.slice(0, DEDUP_ROWS_MAX)) {
+    generatedTemplatePeriods.add(`${row.template_id}:${row.period_ym}`);
+  }
+  return { generatedTemplatePeriods, truncated: hitLimit };
+}
+
+// Queued / approved / in-flight supplier disbursement batch items of this entity (#13049), in the book currency.
+// Strictly scoped by (org_id, legal_entity_id) and PII-free (no supplier names or bank accounts).
+async function loadScheduledDisbursements(
+  ctx: QueryContext,
+  entity: string,
+  currency: string,
+  limit: number,
+): Promise<{ rows: ScheduledDisbursementRowInput[]; truncated: boolean }> {
+  const { rows } = await sql<{
+    batch_id: string;
+    item_id: string;
+    supplier_payment_id: string;
+    purchase_document_id: string;
+    party_id: string;
+    amount: string;
+    currency: string;
+    status: string;
+    provider: 'disbursement_tingee' | 'disbursement_sandbox';
+    cap_date: string | null;
+    hold_until_date: string | null;
+    payable_after_date: string | null;
+  }>`
+    SELECT
+      i.batch_id,
+      i.id AS item_id,
+      i.supplier_payment_id,
+      i.purchase_document_id,
+      coalesce(x.duplicate_of, x.id) AS party_id,
+      i.amount::text AS amount,
+      b.currency,
+      i.status,
+      b.provider,
+      pg_catalog.to_char(i.cap_date, 'YYYY-MM-DD') AS cap_date,
+      pg_catalog.to_char(b.hold_until AT TIME ZONE ${VIETNAM_TIME_ZONE}::text, 'YYYY-MM-DD') AS hold_until_date,
+      pg_catalog.to_char(p.payable_after AT TIME ZONE ${VIETNAM_TIME_ZONE}::text, 'YYYY-MM-DD') AS payable_after_date
+    FROM ludy_finance.disbursement_batch_item i
+    INNER JOIN ludy_finance.disbursement_batch b
+      ON b.org_id = i.org_id AND b.id = i.batch_id AND b.legal_entity_id = i.legal_entity_id
+    INNER JOIN ludy_finance.supplier_payment p
+      ON p.org_id = i.org_id AND p.id = i.supplier_payment_id AND p.legal_entity_id = i.legal_entity_id
+    INNER JOIN ludy_kernel.party x
+      ON x.org_id = p.org_id AND x.id = p.party_id
+    WHERE i.org_id = ${ctx.orgId}::uuid
+      AND i.legal_entity_id = ${entity}::uuid
+      AND i.status IN ('queued', 'submitting', 'submitted', 'ambiguous')
+      AND b.status IN ('queued', 'submitting', 'submitted', 'ambiguous')
+      AND b.currency = ${currency}
+    ORDER BY i.created_at ASC, i.id ASC
+    LIMIT ${limit + 1}
+  `.execute(ctx.trx);
+  const isTruncated = rows.length > limit;
+  return {
+    truncated: isTruncated,
+    rows: rows.slice(0, limit).map((r) => ({
+      batchId: r.batch_id,
+      itemId: r.item_id,
+      supplierPaymentId: r.supplier_payment_id,
+      purchaseDocumentId: r.purchase_document_id,
+      partyId: r.party_id,
+      amount: new Decimal(r.amount).toFixed(),
+      currency: r.currency,
+      status: r.status,
+      provider: r.provider,
+      capDate: r.cap_date,
+      holdUntilDate: r.hold_until_date,
+      payableAfterDate: r.payable_after_date,
+    })),
+  };
 }
 
 // The items the owner entered for this entity (#5326), without their label: the figures never need the owner's words. At most CASH_FORECAST_ITEMS_MAX rows (the table's own cap), read by the entity index.
@@ -724,20 +878,39 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     return { partyId: supplier.partyId, balance: new Decimal(supplier.balance).minus(take).toFixed() };
   });
   const supplierIds = suppliers.map((s) => s.partyId);
-  const probed = await purchaseDocuments(ctx, entity, today, supplierIds, CASH_FORECAST_DOCUMENTS_MAX + 1, prefixes.payable);
+  const [probed, approved, scheduledDisbResult] = await Promise.all([
+    purchaseDocuments(ctx, entity, today, supplierIds, CASH_FORECAST_DOCUMENTS_MAX + 1, prefixes.payable),
+    approvedPayments(ctx, entity, today, currency, CASH_FORECAST_PAYMENTS_MAX + 1),
+    loadScheduledDisbursements(ctx, entity, currency, CASH_FORECAST_PAYMENTS_MAX),
+  ]);
   if (probed.length > CASH_FORECAST_DOCUMENTS_MAX) truncated = true;
   const documents = probed.slice(0, CASH_FORECAST_DOCUMENTS_MAX);
-  const approved = await approvedPayments(ctx, entity, today, currency, CASH_FORECAST_PAYMENTS_MAX + 1);
   if (approved.length > CASH_FORECAST_PAYMENTS_MAX) truncated = true;
-  const approvedWindow = approved.slice(0, CASH_FORECAST_PAYMENTS_MAX);
+  if (scheduledDisbResult.truncated) truncated = true;
+
+  // Deduplicate queued/in-flight Tingee disbursement batch items against approvedPayments and AP 331 bills
+  // so a supplier payment in a scheduled disbursement batch is counted once as `scheduled_disbursement` (#13049).
+  const disbursementPaymentIds = new Set(scheduledDisbResult.rows.map((r) => r.supplierPaymentId));
+  const disbursementAmountByParty = new Map<string, DecimalValue>();
+  const disbursementAmountByDoc = new Map<string, DecimalValue>();
+  for (const row of scheduledDisbResult.rows) {
+    const amt = new Decimal(row.amount);
+    if (amt.lessThanOrEqualTo(0)) continue;
+    disbursementAmountByParty.set(row.partyId, (disbursementAmountByParty.get(row.partyId) ?? new Decimal(0)).plus(amt));
+    disbursementAmountByDoc.set(row.purchaseDocumentId, (disbursementAmountByDoc.get(row.purchaseDocumentId) ?? new Decimal(0)).plus(amt));
+  }
+  const approvedWindow = approved.slice(0, CASH_FORECAST_PAYMENTS_MAX).filter((p) => !disbursementPaymentIds.has(p.id));
   const documentsByParty = new Map<string, Array<(typeof documents)[number]>>();
   for (const doc of documents) {
+    const coveredByDisb = disbursementAmountByDoc.get(doc.id);
+    const adjustedTotal = coveredByDisb ? new Decimal(doc.total).minus(coveredByDisb) : new Decimal(doc.total);
+    if (adjustedTotal.lessThanOrEqualTo(0)) continue;
     let list = documentsByParty.get(doc.partyId);
     if (!list) {
       list = [];
       documentsByParty.set(doc.partyId, list);
     }
-    list.push(doc);
+    list.push(coveredByDisb ? { ...doc, total: adjustedTotal.toFixed() } : doc);
   }
   const approvedByParty = new Map<string, Array<(typeof approvedWindow)[number]>>();
   for (const pay of approvedWindow) {
@@ -752,12 +925,21 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
   const counted: ApprovedPayment[] = [];
   let unlinkedPayables = partyless.greaterThan(0) ? partyless : new Decimal(0);
   for (const supplier of suppliers) {
+    const disbForParty = disbursementAmountByParty.get(supplier.partyId) ?? new Decimal(0);
+    const remainingBalance = Decimal.max(new Decimal(supplier.balance).minus(disbForParty), 0);
     const mine = documentsByParty.get(supplier.partyId) ?? [];
-    const pool = allocatePayable(mine, supplier.balance, approvedByParty.get(supplier.partyId) ?? [], today);
+    const pool = allocatePayable(mine, remainingBalance.toFixed(), approvedByParty.get(supplier.partyId) ?? [], today);
     payables.push(...pool.open.map((i) => ({ dueDate: i.dueDate, amountDue: i.amountDue, estimated: i.dueDateEstimated })));
     unlinkedPayables = unlinkedPayables.plus(pool.unlinked);
     counted.push(...pool.approved);
   }
+  const scheduledDisbursements = projectScheduledDisbursements(
+    scheduledDisbResult.rows,
+    today,
+    currency,
+    CASH_FORECAST_DAYS,
+    scheduledDisbResult.truncated,
+  );
 
   // Vietnam-only tax schedules (VAT 01/GTGT, CIT provisional, FCT 01/NTNN, VN statutory tax calendar) are gated off for Global pack orgs (#12342).
   const includeTaxEstimates = input.includeTaxEstimates ?? true;
@@ -783,20 +965,37 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
   }
 
   const months = horizonMonths(today, CASH_FORECAST_DAYS);
-  const [entered, recurringResult, payrollResult, markers] = await Promise.all([
+  const [entered, recurringResult, recurringArResult, payrollResult, markers] = await Promise.all([
     enteredItems(ctx, entity),
     loadActiveRecurringTemplates(ctx, entity),
+    loadActiveRecurringInvoiceTemplates(ctx, entity, isGlobal),
     loadPayrollLedgerRows(ctx, entity, today),
     isGlobal ? Promise.resolve<CashForecastTaxMarker[]>([]) : taxMarkers(ctx, entity, today, vatKind, fctMarkers),
   ]);
-  if (recurringResult.truncated || payrollResult.truncated) truncated = true;
+  if (recurringResult.truncated || recurringArResult.truncated || payrollResult.truncated) truncated = true;
   const recurringTemplates = recurringResult.templates;
-  const recurringDedupResult = await loadRecurringDedupSignals(ctx, entity, today, recurringTemplates, months, prefixes.payable);
-  if (recurringDedupResult.truncated) truncated = true;
+  const [recurringDedupResult, recurringArDedupResult] = await Promise.all([
+    loadRecurringDedupSignals(ctx, entity, today, recurringTemplates, months, prefixes.payable),
+    loadRecurringInvoiceGenerations(ctx, entity, recurringArResult.templates, months),
+  ]);
+  if (recurringDedupResult.truncated || recurringArDedupResult.truncated) truncated = true;
+  const recurringAr = projectRecurringInvoiceInflows(
+    recurringArResult.templates,
+    today,
+    currency,
+    { generatedTemplatePeriods: recurringArDedupResult.generatedTemplatePeriods },
+    CASH_FORECAST_DAYS,
+    recurringArResult.truncated || recurringArDedupResult.truncated,
+  );
 
   const includeProjectInflows = input.includeProjectInflows === true;
   const projectInflows = includeProjectInflows ? await loadProjectCashInflows(ctx, today, currency) : undefined;
   if (projectInflows?.truncated) truncated = true;
+
+  const includeOpenArAp = input.includeOpenArAp ?? true;
+  const includeRecurringAr = input.includeRecurringAr ?? true;
+  const includeScheduledDisbursements = input.includeScheduledDisbursements ?? true;
+  const includeManualItems = input.includeManualItems ?? true;
 
   return buildCashForecast({
     legalEntityId: entity,
@@ -817,6 +1016,12 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     payrollRows: payrollResult.rows,
     includeProjectInflows,
     projectInflows,
+    includeOpenArAp,
+    includeRecurringAr,
+    includeScheduledDisbursements,
+    includeManualItems,
+    recurringAr,
+    scheduledDisbursements,
     truncated,
   });
 }
