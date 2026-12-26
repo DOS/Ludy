@@ -31,6 +31,7 @@ const ENGAGE: Record<string, string> = {
   ludy_ads_launches: 'ads.mcp.launches',
   ludy_ads_drafts_list: 'ads.mcp.drafts',
   ludy_ads_attribution: 'ads.mcp.attribution',
+  ludy_ads_conversions_health: 'ads.mcp.conversions_health',
   ludy_bookings_list: 'crm.mcp.bookings',
   ludy_booking_slots: 'crm.mcp.booking_slots',
   ludy_zns_status: 'crm.mcp.zns_status',
@@ -155,6 +156,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(rows('ludy_ads_launches', { launches: some(3), truncated: false })).toBe(3);
     expect(rows('ludy_ads_drafts_list', { drafts: some(4), truncated: false })).toBe(4);
     expect(rows('ludy_ads_attribution', { campaigns: some(3), unlinkedAds: some(2) })).toBe(5);
+    expect(rows('ludy_ads_conversions_health', { destinations: some(2) })).toBe(2);
     // The accounts listed, and for a chosen account its total, months, campaigns and days.
     expect(rows('ludy_ads_spend', { accounts: some(2), accountsTruncated: false, summary: null })).toBe(2);
     expect(rows('ludy_ads_spend', { accounts: some(2), accountsTruncated: false, summary: { months: some(1), campaigns: some(3), days: some(30) } })).toBe(2 + 1 + 1 + 3 + 30);

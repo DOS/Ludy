@@ -878,10 +878,16 @@ export function renderWebChatWidgetScript(): string {
         var uMed = qs.get('utm_medium');
         var uCam = qs.get('utm_campaign');
         var uCon = qs.get('utm_content');
+        var fbClid = qs.get('fbclid');
+        var gClid = qs.get('gclid');
+        var ttClid = qs.get('ttclid');
         if (uSrc) payload.utm_source = uSrc.slice(0, 120);
         if (uMed) payload.utm_medium = uMed.slice(0, 120);
         if (uCam) payload.utm_campaign = uCam.slice(0, 120);
         if (uCon) payload.utm_content = uCon.slice(0, 120);
+        if (fbClid) payload.fbclid = fbClid.slice(0, 256);
+        else if (gClid) payload.gclid = gClid.slice(0, 256);
+        else if (ttClid) payload.ttclid = ttClid.slice(0, 256);
         if (document.referrer) {
           try {
             var refHost = new URL(document.referrer).hostname;

@@ -74,6 +74,8 @@ export const AI_FEATURES = {
   'kernel.external_mcp_tool': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
+  // Uy operational coworker outbound Conversions API signal-health & EMQ advisor (#13108, Wave J1): strictly zero-PII aggregates, deterministic AI-off fallback, zero DB writes.
+  'ads.conversion_signal_health': 'ads',
   // The Inbox's suggestions (CV3, #2306): the intent of a conversation, and which contact a customer most likely is.
   'conversation.intent': 'conversation',
   'conversation.contact_rank': 'conversation',

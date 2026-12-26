@@ -36,6 +36,23 @@
       "outputSchemaSha256": "5cb17e9d60965714ae930a291e725797dcc1e941570c3e2fed2754fc81f5411b"
     },
     {
+      "name": "ludy_ads_conversions_health",
+      "module": "ads",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "days"
+      ],
+      "required": [],
+      "inputSchemaSha256": "8306512cd8962e57ad2c2915b0df45a070b72399278a6df711b924cfd002ad18",
+      "outputSchemaSha256": "f2a4b1f953e266387b1e94e6131805c1e4f2ac04c1c91191eb647dc432e1b3d8"
+    },
+    {
       "name": "ludy_ads_drafts_list",
       "module": "ads",
       "writeScope": null,
@@ -1465,6 +1482,48 @@
       ],
       "inputSchemaSha256": "ecec370a8153513e9c3ff434fb063a1f2022f34917c8988c66fdd4856eaa5b17",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
+      "name": "ludy_ads_conversion_destination_action",
+      "module": "ads",
+      "writeScope": "ludy.ads.draft",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "action",
+        "destinationId",
+        "reason",
+        "triggerBookingScheduled",
+        "triggerDealWon",
+        "triggerSalesOrderPaid"
+      ],
+      "required": [
+        "action",
+        "destinationId"
+      ],
+      "inputSchemaSha256": "3995e26a470c788468108f34690f63ae08a6a08395f164ee45eea257143f4ed4",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
+      "name": "ludy_ads_conversions_health",
+      "module": "ads",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "days"
+      ],
+      "required": [],
+      "inputSchemaSha256": "8306512cd8962e57ad2c2915b0df45a070b72399278a6df711b924cfd002ad18",
+      "outputSchemaSha256": "f2a4b1f953e266387b1e94e6131805c1e4f2ac04c1c91191eb647dc432e1b3d8"
     },
     {
       "name": "ludy_ads_drafts_list",

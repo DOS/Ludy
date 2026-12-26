@@ -141,7 +141,7 @@ import { createBitbucketTransport, createGitlabTransport, githubTransport } from
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { analyticsCommands, analyticsManifest, analyticsQueries } from '@ludy/mod-analytics';
 import { messengerCommands, messengerManifest, messengerQueries, setMessengerWebhookBrokerAvailable } from '@ludy/mod-messenger';
-import { configureEmail, emailCommands, emailManifest, emailQueries, setEmailWebhookBrokerAvailable } from '@ludy/mod-email';
+import { buildEmailCommands, configureEmail, emailManifest, emailQueries, setEmailWebhookBrokerAvailable } from '@ludy/mod-email';
 import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setBotRtmsEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
   setSignCaBrokerAvailable,
@@ -149,7 +149,7 @@ import {
   setSignWebhookBrokerAvailable,
   signAiCommands,
   signAiQueries,
-  signCommands,
+  buildSignCommands,
   signManifest,
   signQueries,
 } from '@ludy/mod-sign';
@@ -288,7 +288,7 @@ export interface KernelAdapters {
   // The AI invoice reader; null runs without AI (e-invoice XML still works, PDF and images do not).
   ai: InvoiceReader | null;
   // Drafts Social posts (Social plan S7) through the same endpoint; null runs without AI drafting.
-  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions' | 'draftLandingPage' | 'draftLandingCatalogCopy' | 'draftLandingFlashCopy' | 'draftCampaignQrCopy' | 'draftMarketingCampaignKit' | 'summarizeMarketingCampaignRoi' | 'draftPromoCopy' | 'draftTestimonialQuote' | 'suggestLandingTestimonials' | 'draftWorkshopPromo'>>) | null;
+  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions' | 'draftLandingPage' | 'draftLandingCatalogCopy' | 'draftLandingFlashCopy' | 'draftCampaignQrCopy' | 'draftMarketingCampaignKit' | 'summarizeMarketingCampaignRoi' | 'analyzeAdsConversionHealth' | 'draftPromoCopy' | 'draftTestimonialQuote' | 'suggestLandingTestimonials' | 'draftWorkshopPromo'>>) | null;
   // Drafts and rewrites Email campaigns, drip sequences, signup form copy, dynamic segment filters, and sequence funnel summaries (Email plan E9, #546, #8770, #8944, #8946, #10762); null runs without AI drafting.
   emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel' | 'recommendJourneys' | 'draftJourneyStepCopy'>>) | null;
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
@@ -552,14 +552,15 @@ export function moduleDefinitions(
     ),
     slug: config.GITHUB_APP_SLUG ?? null,
   });
+  const billingSnapshotReader = billing.snapshot
+    ? (orgId: string) => billing.snapshot!(orgId)
+    : undefined;
+  const billingSnapshot = billingSnapshotReader ?? SELF_HOST_BILLING_SNAPSHOT;
   const all: Record<ModuleId, () => ModuleDefinitions> = {
     kernel: () => {
       // Share one 60s ADR-0053 entitlement reader cache between homeLayoutGetQuery and homeLayoutSaveCommand.
       const homeLayoutEntitlementsReader =
         homeLayoutReader ?? createEntitlementsReader((orgId) => billing.entitlements(orgId));
-      const billingSnapshot = billing.snapshot
-        ? (orgId: string) => billing.snapshot!(orgId)
-        : SELF_HOST_BILLING_SNAPSHOT;
       return {
         commands: buildKernelCommands({
           orgCreateLimits: { perDay: config.ORG_CREATE_LIMIT_PER_DAY, total: config.ORG_CREATE_LIMIT_TOTAL },
@@ -597,12 +598,12 @@ export function moduleDefinitions(
     finance: () => ({ commands: financeCommands, queries: financeQueries }),
     social: () => ({ commands: socialCommands, queries: socialQueries }),
     ads: () => ({ commands: adsCommands, queries: adsQueries }),
-    email: () => ({ commands: emailCommands, queries: emailQueries }),
+    email: () => ({ commands: buildEmailCommands({ billingSnapshot: billingSnapshotReader }), queries: emailQueries }),
     crm: () => ({ commands: crmCommands, queries: crmQueries }),
     notes: () => ({ commands: notesCommands, queries: notesQueries }),
     meetings: () => ({ commands: meetingsCommands, queries: meetingsQueries }),
     projects: () => ({ commands: projectsCommands, queries: projectsQueries }),
-    sign: () => ({ commands: [...signCommands, ...signAiCommands], queries: [...signQueries, ...signAiQueries] }),
+    sign: () => ({ commands: [...buildSignCommands({ billingSnapshot: billingSnapshotReader }), ...signAiCommands], queries: [...signQueries, ...signAiQueries] }),
     hr: () => ({ commands: hrCommands, queries: hrQueries }),
     analytics: () => ({ commands: analyticsCommands, queries: [...analyticsQueries] }),
     messenger: () => ({ commands: messengerCommands, queries: [...messengerQueries] }),
@@ -2239,6 +2240,7 @@ export function socialDrafter(writer: NonNullable<KernelAdapters['writer']>, sto
     ...(writer.draftCampaignQrCopy ? { draftCampaignQrCopy: writer.draftCampaignQrCopy.bind(writer) } : {}),
     ...(writer.draftMarketingCampaignKit ? { draftMarketingCampaignKit: writer.draftMarketingCampaignKit.bind(writer) } : {}),
     ...(writer.summarizeMarketingCampaignRoi ? { summarizeMarketingCampaignRoi: writer.summarizeMarketingCampaignRoi.bind(writer) } : {}),
+    ...(writer.analyzeAdsConversionHealth ? { analyzeAdsConversionHealth: writer.analyzeAdsConversionHealth.bind(writer) } : {}),
     ...(writer.draftPromoCopy ? { draftPromoCopy: writer.draftPromoCopy.bind(writer) } : {}),
     ...(writer.draftTestimonialQuote ? { draftTestimonialQuote: writer.draftTestimonialQuote.bind(writer) } : {}),
     ...(writer.suggestLandingTestimonials ? { suggestLandingTestimonials: writer.suggestLandingTestimonials.bind(writer) } : {}),

@@ -16,8 +16,10 @@ export const signQueries: SignQueryList = [
 export {
   DEFAULT_OTP_RETENTION_HOURS,
   DEFAULT_RETENTION_DAYS,
+  buildSignCommands,
   signCommands,
   type IssuedSigningLink,
+  type SignBillingOptions,
 } from './commands.ts';
 export { parseFieldCondition, parseFieldFormula } from './shared.ts';
 export {

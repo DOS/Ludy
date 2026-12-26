@@ -37,6 +37,15 @@ import {
 } from '@ludy/kernel-runtime';
 import { acquireChannelLocksForStoredRow } from './advisory-lock.ts';
 import { buildAgentCommands } from './agents.ts';
+import {
+  countActiveOrgStorageBytes,
+  quotaWarnCommand,
+  resolveSoftHardQuota,
+  storageQuotaExceededError,
+  type ResourceQuotaSnapshotReader,
+  type ResourceQuotaSnapshotResult,
+  type ResourceQuotasSnapshot,
+} from './billing-quotas.ts';
 import { channelCommands } from './channels.ts';
 import { extensionCommands } from './extension.ts';
 import { mcpCommands } from './mcp.ts';
@@ -72,11 +81,10 @@ import {
   inviteCreateCommand,
   revokeInvite,
   type InviteLimits,
-  type SeatCeilingSnapshot,
   type SeatCeilingSnapshotReader,
   type SeatCeilingSnapshotResult,
 } from './invites.ts';
-import { mailCommands, queueContactMail, queueMemberMail } from './mail.ts';
+import { buildMailCommands, queueContactMail, queueMemberMail } from './mail.ts';
 import { mailReplyStopCommands } from './mail-reply-stop.ts';
 import { auditLogCommands } from './audit-log.ts';
 import { personalDataCommands } from './personal-data.ts';
@@ -478,11 +486,16 @@ export interface UploadBeginLimits {
 
 export const DEFAULT_UPLOAD_BEGIN_LIMITS: UploadBeginLimits = { perMinute: 20 };
 
+export interface BeginUploadOptions {
+  readonly billingSnapshot?: ResourceQuotaSnapshotReader | undefined;
+}
+
 // Opens a single-use grant for one presigned upload to a random staging key. The database sets the 5-minute expiry
 // and the creator (the user in the sealed context). The API signs the upload form for the returned key.
 export function beginUploadCommand(
   limits: UploadBeginLimits = DEFAULT_UPLOAD_BEGIN_LIMITS,
   limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY,
+  options?: BeginUploadOptions,
 ) {
   if (!Number.isInteger(limits.perMinute) || limits.perMinute < 1 || limits.perMinute > 1000) {
     throw new Error('perMinute must be an integer from 1 to 1000');
@@ -505,6 +518,8 @@ export function beginUploadCommand(
       if (ctx.actor.extension && input.purpose !== 'meeting_audio' && input.purpose !== 'meeting_video') {
         throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy chỉ tải lên được âm thanh và hình của cuộc họp', { rule: 'extension_scope' });
       }
+      // Resolve commercial storage quota before acquiring the per-user upload lock (Section 3.5 / 4.4).
+      const storageQuota = await resolveSoftHardQuota(options?.billingSnapshot, ctx.orgId, 'storageBytes');
       // import: a spreadsheet for a module's import (#465), at most 10 MB.
       const maxBytes = input.purpose === 'meeting_audio'
         ? MAX_MEETING_AUDIO_BYTES
@@ -538,6 +553,13 @@ export function beginUploadCommand(
       }
       // Read-only "already over" check (#7263): do not issue a presigned staging grant when the org is already at or over its 24h cap.
       await assertUploadCapNotReached(ctx.trx, ctx.orgId, limitBytes);
+      // Commercial active storage hard ceiling (Issue #12738 Slice 1E, Section 4.4).
+      if (storageQuota && storageQuota.hard !== null) {
+        const currentBytes = await countActiveOrgStorageBytes(ctx.trx, ctx.orgId);
+        if (currentBytes >= BigInt(storageQuota.hard)) {
+          throw storageQuotaExceededError(storageQuota.hard, Number(currentBytes));
+        }
+      }
       const row = await ctx.trx
         .insertInto('ludy_kernel.file_upload')
         .values({ org_id: ctx.orgId, staging_key: newStagingKey(), created_by: userId, max_bytes: String(maxBytes), purpose: input.purpose })
@@ -1487,12 +1509,12 @@ const otherKernelCommands = [
   queueContactMail,
   queueMemberMail,
   ...partyCommands,
-  ...mailCommands,
   ...mailReplyStopCommands,
   ...proposalReminderCommands,
   ...taxCalendarCommands,
   ...auditLogCommands,
   ...usageCommands,
+  quotaWarnCommand,
   ...userStatusCommands,
   ...personalDataCommands,
   ...subjectKeyCommands,
@@ -1515,7 +1537,7 @@ type KernelBillingSnapshotResult =
   | {
       readonly kind: 'fresh';
       readonly snapshot: {
-        readonly quotas?: SeatCeilingSnapshot['quotas'] | undefined;
+        readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined;
         readonly aiBudget?: CommercialAiBudget | undefined;
         readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
       };
@@ -1524,7 +1546,7 @@ type KernelBillingSnapshotResult =
   | {
       readonly kind: 'stale';
       readonly snapshot: {
-        readonly quotas?: SeatCeilingSnapshot['quotas'] | undefined;
+        readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined;
         readonly aiBudget?: CommercialAiBudget | undefined;
         readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
       };
@@ -1540,6 +1562,17 @@ function toSeatSnapshotReader(port: KernelBillingSnapshotPort | undefined): Seat
     const res = await port(orgId);
     if (res.kind === 'self_host') return { kind: 'self_host' };
     if (res.kind === 'unavailable') return { kind: 'unavailable' };
+    if (!res.snapshot.quotas?.seats) return { kind: 'unavailable' };
+    return { kind: res.kind, snapshot: { quotas: { seats: res.snapshot.quotas.seats } } };
+  };
+}
+
+function toQuotaSnapshotReader(port: KernelBillingSnapshotPort | undefined): ResourceQuotaSnapshotReader | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<ResourceQuotaSnapshotResult> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return res.reason !== undefined ? { kind: 'unavailable', reason: res.reason } : { kind: 'unavailable' };
     if (!res.snapshot.quotas) return { kind: 'unavailable' };
     return { kind: res.kind, snapshot: { quotas: res.snapshot.quotas } };
   };
@@ -1600,6 +1633,7 @@ export function buildKernelCommands(
   } = {},
 ): CommandDef<any, any>[] {
   const seatBillingSnapshot = toSeatSnapshotReader(options.billingSnapshot);
+  const quotaBillingSnapshot = toQuotaSnapshotReader(options.billingSnapshot);
   const aiBillingSnapshot = toAiSnapshotPort(options.billingSnapshot);
   const coworkerBillingSnapshot = toCoworkerSnapshotPort(options.billingSnapshot);
   return [
@@ -1614,6 +1648,7 @@ export function buildKernelCommands(
       : createInvite,
     seatBillingSnapshot ? inviteAcceptCommand({ billingSnapshot: seatBillingSnapshot }) : acceptInvite,
     ...otherKernelCommands,
+    ...buildMailCommands({ billingSnapshot: quotaBillingSnapshot }),
     ...buildCoworkerChatCommands({
       billingSnapshot: coworkerBillingSnapshot,
       billingCommercial: options.billingCommercial,
@@ -1632,10 +1667,12 @@ export function buildKernelCommands(
     ...homeLayoutCommands(options.apps ? { apps: options.apps } : {}),
     ...memberNavPrefsCommands,
     setAppCommand({ ...(options.shippedModules ? { shipped: options.shippedModules } : {}), ...(options.appBusy ? { busy: options.appBusy } : {}) }),
-    options.uploadBeginLimits || options.uploadBytesPerDay
-      ? beginUploadCommand(options.uploadBeginLimits, options.uploadBytesPerDay)
+    options.uploadBeginLimits || options.uploadBytesPerDay || quotaBillingSnapshot
+      ? beginUploadCommand(options.uploadBeginLimits, options.uploadBytesPerDay, { billingSnapshot: quotaBillingSnapshot })
       : beginUpload,
-    options.uploadBytesPerDay ? admitUploadCommand(options.uploadBytesPerDay) : admitUpload,
+    options.uploadBytesPerDay || quotaBillingSnapshot
+      ? admitUploadCommand(options.uploadBytesPerDay, { billingSnapshot: quotaBillingSnapshot })
+      : admitUpload,
     options.inboundRotateLimits ? inboundRotateCommand(options.inboundRotateLimits) : rotateInbound,
     options.inboundRotateLimits ? conversationAddressRotateCommand(options.inboundRotateLimits) : rotateConversationAddress,
   ];

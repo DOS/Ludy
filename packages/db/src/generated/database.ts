@@ -29,6 +29,9 @@ export interface LudyAdsSchema {
   'ludy_ads.ad_style_profile': AdsAdStyleProfileTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
+  'ludy_ads.conversion_destination': AdsConversionDestinationTable;
+  'ludy_ads.conversion_event_log': AdsConversionEventLogTable;
+  'ludy_ads.party_conversion_consent': AdsPartyConversionConsentTable;
 }
 
 export interface LudyAnalyticsSchema {
@@ -433,6 +436,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.number_void': KernelNumberVoidTable;
   'ludy_kernel.org_coworker_entitlement': KernelOrgCoworkerEntitlementTable;
   'ludy_kernel.org_external_link': KernelOrgExternalLinkTable;
+  'ludy_kernel.org_storage_reservation': KernelOrgStorageReservationTable;
   'ludy_kernel.org_usage': KernelOrgUsageTable;
   'ludy_kernel.outbox_event': KernelOutboxEventTable;
   'ludy_kernel.partner_grant': KernelPartnerGrantTable;
@@ -1051,6 +1055,78 @@ export interface AdsAdTokenRevokeTable {
   settled_at: ColumnType<Date | null, NotGranted, NotGranted>;
 }
 
+/** ludy_ads.conversion_destination */
+export interface AdsConversionDestinationTable {
+  org_id: string;
+  id: Generated<string>;
+  ad_account_id: string | null;
+  platform: string;
+  label: string;
+  pixel_or_dataset_id: string;
+  conversion_action_id: string | null;
+  test_mode: Generated<boolean>;
+  test_event_code: string | null;
+  enabled: Generated<boolean>;
+  trigger_sales_order_paid: Generated<boolean>;
+  trigger_deal_won: Generated<boolean>;
+  trigger_booking_scheduled: Generated<boolean>;
+  has_secret: Generated<boolean>;
+  masked_token_suffix: string | null;
+  consecutive_failures: Generated<number>;
+  last_sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_error_code: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_ads.conversion_event_log */
+export interface AdsConversionEventLogTable {
+  org_id: string;
+  id: Generated<string>;
+  destination_id: string;
+  source_type: string;
+  source_id: string;
+  party_id: string | null;
+  event_id: string;
+  event_name: string;
+  event_time: ColumnType<Date, Date | string, Date | string>;
+  value_amount: Generated<string>;
+  currency: Generated<string>;
+  email_sha256: string | null;
+  phone_sha256: string | null;
+  click_id: string | null;
+  click_id_kind: string | null;
+  has_email_hash: Generated<boolean>;
+  has_phone_hash: Generated<boolean>;
+  has_click_id: Generated<boolean>;
+  status: Generated<string>;
+  transport_mode: Generated<string>;
+  attempt_count: Generated<number>;
+  next_attempt_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  response_status: number | null;
+  response_summary: string | null;
+  last_error_code: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_ads.party_conversion_consent */
+export interface AdsPartyConversionConsentTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  consent_status: string;
+  consent_source: string;
+  recorded_by: string | null;
+  granted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_analytics.anomaly_alert */
 export interface AnalyticsAnomalyAlertTable {
   org_id: string;
@@ -1227,6 +1303,9 @@ export interface CrmAttributionTouchTable {
   touched_at: ColumnType<Date, Date | string | undefined, Date | string>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  click_id: string | null;
+  click_id_kind: string | null;
+  click_touched_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.booking_feed */
@@ -8615,6 +8694,16 @@ export interface KernelOrgExternalLinkTable {
   last_synced_at: ColumnType<Date, Date | string | undefined, Date | string>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.org_storage_reservation */
+export interface KernelOrgStorageReservationTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  size_bytes: ColumnType<string, string, NotGranted>;
+  sha256: ColumnType<string | null, string | null, NotGranted>;
+  expires_at: ColumnType<Date, Date | string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_kernel.org_usage */

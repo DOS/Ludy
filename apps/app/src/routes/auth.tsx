@@ -15,6 +15,7 @@ import {
   clearOauthLoginAttempt,
   clearOauthMfaAttempt,
   clearOauthSignedOut,
+  markOauthLoginAttempt,
   startOauthLogin,
 } from '../lib/oauth-login.ts';
 import { LegalConsent } from '../components/legal-consent.tsx';
@@ -129,10 +130,11 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
     setCallback(null);
     try {
       clearOauthSignedOut();
-      clearOauthLoginAttempt();
       clearOauthMfaAttempt();
+      markOauthLoginAttempt();
       window.location.assign(await startOauthLogin(oauthOnly, { origin: window.location.origin, returnPath: '/', storage: window.sessionStorage }));
     } catch {
+      clearOauthLoginAttempt();
       setCallback({ error: true, code: 'oauth_login_failed' });
       setBusy(false);
     }
@@ -157,6 +159,13 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
   }
 
   if (oauthOnly) {
+    const isSignup = mode === 'signup';
+    const heading = isSignup ? titles.signup : titles.login;
+    const providerNote = isSignup
+      ? oauthOnly.name
+        ? t('oauthSignupNote', { provider: oauthOnly.name })
+        : t('oauthSignupNoteGeneric')
+      : null;
     return (
       <main className="flex min-h-full flex-col items-center justify-center bg-background px-4 py-16">
         <Card className="relative block w-full max-w-sm p-6">
@@ -164,15 +173,17 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
             <Logo />
             <LocaleSwitcher />
           </div>
-          <ScreenTitle name={titles.login} />
-          <h1 className="mt-6 text-lg font-semibold text-foreground">{titles.login}</h1>
+          <ScreenTitle name={heading} />
+          <h1 className="mt-6 text-lg font-semibold text-foreground">{heading}</h1>
           <p className="mt-1 text-sm text-muted-foreground">{t('tagline')}</p>
+          {providerNote && <p className="mt-3 text-sm text-foreground">{providerNote}</p>}
           <div className="mt-6 space-y-3">
             {callback?.error && <ErrorText>{callbackNoticeText(callback, root)}</ErrorText>}
             {callback && !callback.error && <Notice>{callbackNoticeText(callback, root)}</Notice>}
             <Button type="button" size="lg" className="min-h-11 w-full" disabled={busy} onClick={() => void continueOauth()}>
               {busy ? root('common.processing') : oauthOnly.name ? t('continueWith', { provider: oauthOnly.name }) : t('continueHosted')}
             </Button>
+            {isSignup && <LegalConsent />}
           </div>
         </Card>
         {/* Help in the same place as on every screen of the app (DESIGN.md §7, 3.2.6; #1516). */}

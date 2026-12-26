@@ -826,6 +826,7 @@ function Book({ path, zone }: { path: string; zone: string }) {
       ...(utm?.utmCampaign ? { utm_campaign: utm.utmCampaign } : {}),
       ...(utm?.utmContent ? { utm_content: utm.utmContent } : {}),
       ...(utm?.referrerHost ? { referrer_host: utm.referrerHost } : {}),
+      ...(utm?.clickId && utm?.clickIdKind ? { clickId: utm.clickId, clickIdKind: utm.clickIdKind } : {}),
       ...(isPublicBookingZnsConsentVisible(page.data, form.phone) && form.znsConsent
         ? { znsConsent: true, znsConsentVersion: BOOKING_ZNS_CONSENT_VERSION }
         : {}),

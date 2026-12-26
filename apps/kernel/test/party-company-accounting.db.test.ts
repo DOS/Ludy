@@ -363,6 +363,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.lead_score_snapshot.party_id',
       // Visual multi-branch customer journey enrollments (#13110, Wave J3) optionally link to a canonical customer party (ON DELETE SET NULL) without reading party.kind in SQL.
       'ludy_email.journey_enrollment.party_id',
+      // Outbound Ad Conversions API per-party VN PDPL consent state (#13108, Wave J1) links to a canonical party without reading party.kind in SQL.
+      'ludy_ads.party_conversion_consent.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

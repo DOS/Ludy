@@ -590,6 +590,8 @@ export const bookingConfirm = defineCommand({
         utmCampaign: bookingUtm.utmCampaign,
         utmContent: bookingUtm.utmContent,
         referrerHost: bookingUtm.referrerHost,
+        clickId: bookingUtm.clickId ?? null,
+        clickIdKind: bookingUtm.clickIdKind ?? null,
         touchedAt: ctx.now,
       });
     }
@@ -1370,6 +1372,8 @@ export const bookingConfirmContact = defineCommand({
       utmCampaign: bookingUtm.utmCampaign,
       utmContent: bookingUtm.utmContent,
       referrerHost: bookingUtm.referrerHost,
+      clickId: bookingUtm.clickId ?? null,
+      clickIdKind: bookingUtm.clickIdKind ?? null,
       touchedAt: booking.created_at ?? ctx.now,
     });
     ctx.audit({ bookingId: booking.id, partyId: party.id, verifiedBy: userId, contactVerified: true });

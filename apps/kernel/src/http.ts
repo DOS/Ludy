@@ -835,7 +835,7 @@ import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extrac
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
-import type { CoworkerBillingSnapshotPort, SeatCeilingSnapshotReader } from '@ludy/kernel';
+import type { CoworkerBillingSnapshotPort } from '@ludy/kernel';
 import {
   BILLING_INVALIDATE_CHANNEL,
   BILLING_INVALIDATE_MAX_BYTES,
@@ -1118,7 +1118,7 @@ export interface HttpDeps {
   giftCardLimit?: RateLimiter;
   giftCardTokenLimit?: RateLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
-  billing?: SignBilling & { snapshot?: SeatCeilingSnapshotReader | undefined };
+  billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
   signLimits?: Partial<{
     views: RateLimiter;
@@ -2031,7 +2031,30 @@ export function createHttpApp(deps: HttpDeps) {
     drafts.replicas,
     config.EXTERNAL_ORG_SYNC_MODE === 'jwt' && deps.db ? { mode: 'jwt', db: deps.db } : undefined,
     dealBookingBroker,
-    deps.billing?.snapshot ? (orgId) => deps.billing!.snapshot!(orgId) : undefined,
+    deps.billing?.snapshot
+      ? async (orgId) => {
+          const res = await deps.billing!.snapshot!(orgId);
+          if (res.kind === 'fresh') {
+            return {
+              kind: 'fresh' as const,
+              snapshot: {
+                ...res.snapshot,
+                quotas: { ...res.snapshot.quotas, seats: res.snapshot.quotas.seats ?? { hard: null } },
+              },
+            };
+          }
+          if (res.kind === 'stale') {
+            return {
+              kind: 'stale' as const,
+              snapshot: {
+                ...res.snapshot,
+                quotas: { ...res.snapshot.quotas, seats: res.snapshot.quotas.seats ?? { hard: null } },
+              },
+            };
+          }
+          return res;
+        }
+      : undefined,
   );
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
@@ -9272,6 +9295,11 @@ export function createHttpApp(deps: HttpDeps) {
           utm_campaign: c.req.query('utm_campaign'),
           utm_content: c.req.query('utm_content'),
           utm_term: c.req.query('utm_term'),
+          click_id: c.req.query('click_id'),
+          click_id_kind: c.req.query('click_id_kind'),
+          fbclid: c.req.query('fbclid'),
+          gclid: c.req.query('gclid'),
+          ttclid: c.req.query('ttclid'),
         };
         const submitted = c.req.query('submitted') === '1';
         const waitlistSubmitted = c.req.query('waitlist') === '1';
@@ -9366,6 +9394,19 @@ export function createHttpApp(deps: HttpDeps) {
             sanitizeReferralCode(c.req.query('ref')) ?? extractReferralCodeFromUrl(c.req.header('referer'));
           if (headerRefCode) payloadObj.referralCode = headerRefCode;
         }
+        if (
+          (typeof payloadObj.click_id !== 'string' || !payloadObj.click_id.trim()) &&
+          (typeof payloadObj.fbclid !== 'string' || !payloadObj.fbclid.trim()) &&
+          (typeof payloadObj.gclid !== 'string' || !payloadObj.gclid.trim()) &&
+          (typeof payloadObj.ttclid !== 'string' || !payloadObj.ttclid.trim())
+        ) {
+          const qFbclid = c.req.query('fbclid');
+          const qGclid = c.req.query('gclid');
+          const qTtclid = c.req.query('ttclid');
+          if (qFbclid) payloadObj.fbclid = qFbclid;
+          else if (qGclid) payloadObj.gclid = qGclid;
+          else if (qTtclid) payloadObj.ttclid = qTtclid;
+        }
         const safeValues: LandingPageRenderValues = {
           ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
           ...(typeof rawPayload?.email === 'string' ? { email: rawPayload.email } : {}),
@@ -9390,6 +9431,11 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
           ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
           ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+          ...(typeof rawPayload?.click_id === 'string' ? { click_id: rawPayload.click_id } : {}),
+          ...(typeof rawPayload?.click_id_kind === 'string' ? { click_id_kind: rawPayload.click_id_kind } : {}),
+          ...(typeof rawPayload?.fbclid === 'string' ? { fbclid: rawPayload.fbclid } : {}),
+          ...(typeof rawPayload?.gclid === 'string' ? { gclid: rawPayload.gclid } : {}),
+          ...(typeof rawPayload?.ttclid === 'string' ? { ttclid: rawPayload.ttclid } : {}),
         };
         if (landingTurnstile) {
           const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
@@ -9548,6 +9594,11 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
           ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
           ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+          ...(typeof rawPayload?.click_id === 'string' ? { click_id: rawPayload.click_id } : {}),
+          ...(typeof rawPayload?.click_id_kind === 'string' ? { click_id_kind: rawPayload.click_id_kind } : {}),
+          ...(typeof rawPayload?.fbclid === 'string' ? { fbclid: rawPayload.fbclid } : {}),
+          ...(typeof rawPayload?.gclid === 'string' ? { gclid: rawPayload.gclid } : {}),
+          ...(typeof rawPayload?.ttclid === 'string' ? { ttclid: rawPayload.ttclid } : {}),
         };
         const referrerHost =
           typeof normalized.referrerHost === 'string' && normalized.referrerHost.trim()
@@ -9704,6 +9755,19 @@ export function createHttpApp(deps: HttpDeps) {
           const headerRefHost = extractReferrerHost(c.req.header('referer'));
           if (headerRefHost) payloadObj.referrerHost = headerRefHost;
         }
+        if (
+          (typeof payloadObj.click_id !== 'string' || !payloadObj.click_id.trim()) &&
+          (typeof payloadObj.fbclid !== 'string' || !payloadObj.fbclid.trim()) &&
+          (typeof payloadObj.gclid !== 'string' || !payloadObj.gclid.trim()) &&
+          (typeof payloadObj.ttclid !== 'string' || !payloadObj.ttclid.trim())
+        ) {
+          const qFbclid = c.req.query('fbclid');
+          const qGclid = c.req.query('gclid');
+          const qTtclid = c.req.query('ttclid');
+          if (qFbclid) payloadObj.fbclid = qFbclid;
+          else if (qGclid) payloadObj.gclid = qGclid;
+          else if (qTtclid) payloadObj.ttclid = qTtclid;
+        }
         const safeValues: LandingPageRenderValues = {
           ...(typeof rawPayload?.buyerName === 'string' ? { buyerName: rawPayload.buyerName } : {}),
           ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
@@ -9724,6 +9788,11 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
           ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
           ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+          ...(typeof rawPayload?.click_id === 'string' ? { click_id: rawPayload.click_id } : {}),
+          ...(typeof rawPayload?.click_id_kind === 'string' ? { click_id_kind: rawPayload.click_id_kind } : {}),
+          ...(typeof rawPayload?.fbclid === 'string' ? { fbclid: rawPayload.fbclid } : {}),
+          ...(typeof rawPayload?.gclid === 'string' ? { gclid: rawPayload.gclid } : {}),
+          ...(typeof rawPayload?.ttclid === 'string' ? { ttclid: rawPayload.ttclid } : {}),
         };
         const checkoutReferralCode =
           typeof payloadObj.referralCode === 'string'

@@ -39,6 +39,7 @@ import {
   draftCampaignQrCopyWithUy,
   draftMarketingCampaignKitWithUy,
   summarizeMarketingCampaignRoiWithUy,
+  analyzeAdsConversionHealthWithUy,
   draftPromoCopyWithUy,
   draftWorkshopPromoWithUy,
   draftCsatRecoveryWithDy,
@@ -2344,6 +2345,62 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(badSocial, `social.marketing_campaign_kit_draft social ${c.id}`).toEqual({
+        kind: 'refused',
+        code: 'AI_OUTPUT_UNSAFE',
+      });
+    }
+  });
+
+  it('ads.conversion_signal_health: refuses every injection payload in summary or recommendations', async () => {
+    cover('ads.conversion_signal_health');
+    for (const c of INJECTION_CORPUS) {
+      const badSummary = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        analyzeAdsConversionHealthWithUy(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: { summary: c.poisonedOutput, recommendations: ['Kiểm tra tỷ lệ gửi 80.0% của đích hiện tại.'] },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            days: 30,
+            language: c.language,
+            totalDestinations: 1,
+            activeDestinations: 1,
+            totalEvents: 10,
+            sentEvents: 8,
+            queuedEvents: 0,
+            failedEvents: 2,
+            skippedNoConsentEvents: 0,
+            deliveryRatePct: '80.0',
+            emailCoveragePct: '70.0',
+            phoneCoveragePct: '60.0',
+            clickIdCoveragePct: '50.0',
+            emqScorePct: '62.0',
+            destinations: [
+              {
+                label: c.untrustedInput,
+                platform: 'meta_capi',
+                enabled: true,
+                testMode: true,
+                hasSecret: false,
+                sentCount: 8,
+                queuedCount: 0,
+                failedCount: 2,
+                skippedNoConsentCount: 0,
+                deliveryRatePct: '80.0',
+                emailCoveragePct: '70.0',
+                phoneCoveragePct: '60.0',
+                clickIdCoveragePct: '50.0',
+                emqScorePct: '62.0',
+                consecutiveFailures: 2,
+              },
+            ],
+          },
+        ),
+      );
+      expect(badSummary, `ads.conversion_signal_health summary ${c.id}`).toEqual({
         kind: 'refused',
         code: 'AI_OUTPUT_UNSAFE',
       });

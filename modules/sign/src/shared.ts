@@ -5,7 +5,16 @@ import { z } from 'zod';
 import { Decimal } from '@ludy/l10n-vn';
 import type { MemberRole, SignInspectStatus } from '@ludy/db';
 import { EXTRACT_LIMITS } from '@ludy/extract-contract';
-import { kernelManifest } from '@ludy/kernel';
+import {
+  SIGN_QUOTA_SOFT_REACHED_EVENT,
+  acquireAdvisoryXactLock,
+  advisoryLockKey,
+  emitQuotaSoftWarning,
+  esignQuotaExceededError,
+  kernelManifest,
+  vietnamMonthBounds,
+  type SoftHardQuota,
+} from '@ludy/kernel';
 import {
   SIGN_MAX_DETECTED_TAGS,
   SIGN_MAX_PACKET_DOCS,
@@ -1251,6 +1260,7 @@ export async function sendDraftEnvelope(
     actorId?: string | null;
     skipLinkTokenMint?: boolean;
     extraEventPayload?: Record<string, unknown>;
+    esignQuota?: SoftHardQuota | null | undefined;
   },
 ): Promise<{
   envelopeId: string;
@@ -1512,6 +1522,11 @@ export async function sendDraftEnvelope(
     );
   }
 
+  // Commercial monthly eSign envelope hard/soft quota (Issue #12738 Slice 1E, Section 4.4).
+  // Serialized per org under an advisory transaction lock so concurrent sends cannot race past the hard limit.
+  const effectiveQuota = input.esignQuota ?? getContextEsignQuota(ctx);
+  const quotaCheck = effectiveQuota ? await enforceEsignQuotaForSend(ctx, effectiveQuota) : null;
+
   const nextVersion = row.version + 1;
   await ctx.trx
     .updateTable('ludy_sign.envelope')
@@ -1524,6 +1539,17 @@ export async function sendDraftEnvelope(
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', row.id)
     .execute();
+
+  if (quotaCheck && quotaCheck.soft !== null && quotaCheck.sentBefore + 1 >= quotaCheck.soft) {
+    await emitQuotaSoftWarning(ctx, {
+      resource: 'esign_envelopes',
+      period: quotaCheck.period,
+      limit: quotaCheck.soft,
+      current: quotaCheck.sentBefore + 1,
+      before: quotaCheck.sentBefore,
+      eventName: SIGN_QUOTA_SOFT_REACHED_EVENT,
+    });
+  }
 
   const depositFreeze = await freezeEnvelopeDepositSnapshot(ctx, {
     envelopeId: row.id,
@@ -1728,4 +1754,59 @@ export async function expireEnvelopeInTrx(
     status: 'expired',
     occurredAt: ctx.now,
   });
+}
+
+// Per-invocation WeakMap carrying pre-resolved commercial eSign quota into command handlers without holding
+// DB locks during network fetches, avoiding global mutable state and AsyncLocalStorage.
+const contextEsignQuotas = new WeakMap<CommandContext, SoftHardQuota | null>();
+
+export function setContextEsignQuota(ctx: CommandContext, quota: SoftHardQuota | null): void {
+  contextEsignQuotas.set(ctx, quota);
+}
+
+export function getContextEsignQuota(ctx: CommandContext): SoftHardQuota | null {
+  return contextEsignQuotas.get(ctx) ?? null;
+}
+
+// Counts eSign envelopes sent in the current Vietnam calendar month (Asia/Ho_Chi_Minh), plus non-failed preparing
+// direct-link envelopes accepted this month via sealed-context STABLE SECURITY DEFINER function
+// ludy_sign.org_monthly_sent_envelopes(start, nextStart) so plain members cannot bypass caps via hidden hr_contract
+// or meeting_minutes rows.
+export async function countMonthlySentEnvelopes(
+  trx: CommandContext['trx'],
+  _orgId: string,
+  now: Date,
+): Promise<number> {
+  const { start, nextStart } = vietnamMonthBounds(now);
+  const { rows } = await sql<{ cnt: number }>`
+    SELECT COALESCE(ludy_sign.org_monthly_sent_envelopes(${start}::timestamptz, ${nextStart}::timestamptz), 0)::int AS cnt
+  `.execute(trx);
+  return Number(rows[0]?.cnt ?? 0);
+}
+
+// Upfront hard-limit refusal on envelope creation (draft/followup/duplicate/revision/template instantiate) once
+// the org has already reached its monthly sent envelope hard ceiling.
+export async function assertEsignQuotaForCreate(
+  ctx: CommandContext,
+  quota: SoftHardQuota | null,
+): Promise<void> {
+  if (!quota || quota.hard === null) return;
+  const sentCount = await countMonthlySentEnvelopes(ctx.trx, ctx.orgId, ctx.now);
+  if (sentCount >= quota.hard) {
+    throw esignQuotaExceededError(quota.hard, sentCount);
+  }
+}
+
+// Lock-serialized monthly eSign envelope quota check on send transitions.
+export async function enforceEsignQuotaForSend(
+  ctx: CommandContext,
+  quota: SoftHardQuota,
+): Promise<{ readonly period: string; readonly sentBefore: number; readonly soft: number | null }> {
+  await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('ludy.esign_quota', ctx.orgId.toLowerCase()));
+  const { period } = vietnamMonthBounds(ctx.now);
+  const sentBefore = await countMonthlySentEnvelopes(ctx.trx, ctx.orgId, ctx.now);
+  if (quota.hard !== null && sentBefore >= quota.hard) {
+    throw esignQuotaExceededError(quota.hard, sentBefore);
+  }
+  return { period, sentBefore, soft: quota.soft };
 }

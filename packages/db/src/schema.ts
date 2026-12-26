@@ -1914,6 +1914,7 @@ export type CrmAttributionTouchTable = Refine<
   {
     touch_role: CrmAttributionTouchRole;
     source_kind: CrmAttributionSourceKind;
+    click_id_kind: AdsConversionClickIdKind | null;
   }
 >;
 // A quote of a deal (#2693): a draft until a person sends it (crm.quote.send, #2694); the status, the number and the sent columns change only through the guard trigger's transitions.
@@ -3225,6 +3226,47 @@ export type AdsAdStyleProfileTable = Refine<
     tone: Generated<(typeof AD_STYLE_TONES)[number]>;
     headline_length: Generated<(typeof AD_STYLE_HEADLINE_LENGTHS)[number]>;
     cta_style: Generated<(typeof AD_STYLE_CTA_STYLES)[number]>;
+  }
+>;
+
+// Outbound Ad Conversions API Feedback Loop (#13108, Wave J1): Meta CAPI, Google Offline Conversions, and TikTok Events API.
+export const ADS_CONVERSION_PLATFORMS = ['meta_capi', 'google_offline', 'tiktok_events'] as const;
+export type AdsConversionPlatform = (typeof ADS_CONVERSION_PLATFORMS)[number];
+export const ADS_CONVERSION_SOURCE_TYPES = ['sales_order', 'deal', 'booking', 'test_event'] as const;
+export type AdsConversionSourceType = (typeof ADS_CONVERSION_SOURCE_TYPES)[number];
+export const ADS_CONVERSION_EVENT_NAMES = ['Purchase', 'Lead', 'Schedule', 'CompleteRegistration'] as const;
+export type AdsConversionEventName = (typeof ADS_CONVERSION_EVENT_NAMES)[number];
+export const ADS_CONVERSION_CLICK_ID_KINDS = ['fbclid', 'gclid', 'ttclid'] as const;
+export type AdsConversionClickIdKind = (typeof ADS_CONVERSION_CLICK_ID_KINDS)[number];
+export const ADS_CONVERSION_STATUSES = ['queued', 'sent', 'skipped_no_consent', 'failed'] as const;
+export type AdsConversionStatus = (typeof ADS_CONVERSION_STATUSES)[number];
+export const ADS_CONVERSION_TRANSPORT_MODES = ['stub', 'test_event', 'live'] as const;
+export type AdsConversionTransportMode = (typeof ADS_CONVERSION_TRANSPORT_MODES)[number];
+export const ADS_CONVERSION_CONSENT_STATUSES = ['granted', 'revoked'] as const;
+export type AdsConversionConsentStatus = (typeof ADS_CONVERSION_CONSENT_STATUSES)[number];
+export const ADS_CONVERSION_CONSENT_SOURCES = ['crm_manual', 'landing_form', 'checkout', 'booking_form', 'pdpl_erasure'] as const;
+export type AdsConversionConsentSource = (typeof ADS_CONVERSION_CONSENT_SOURCES)[number];
+export type AdsConversionDestinationTable = Refine<
+  G.AdsConversionDestinationTable,
+  {
+    platform: AdsConversionPlatform;
+  }
+>;
+export type AdsConversionEventLogTable = Refine<
+  G.AdsConversionEventLogTable,
+  {
+    source_type: AdsConversionSourceType;
+    event_name: AdsConversionEventName;
+    click_id_kind: AdsConversionClickIdKind | null;
+    status: Generated<AdsConversionStatus>;
+    transport_mode: Generated<AdsConversionTransportMode>;
+  }
+>;
+export type AdsPartyConversionConsentTable = Refine<
+  G.AdsPartyConversionConsentTable,
+  {
+    consent_status: AdsConversionConsentStatus;
+    consent_source: AdsConversionConsentSource;
   }
 >;
 
@@ -6160,6 +6202,9 @@ type Refined = Tables<{
   'ludy_ads.ad_style_profile': AdsAdStyleProfileTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
+  'ludy_ads.conversion_destination': AdsConversionDestinationTable;
+  'ludy_ads.conversion_event_log': AdsConversionEventLogTable;
+  'ludy_ads.party_conversion_consent': AdsPartyConversionConsentTable;
   'ludy_crm.activity_log': CrmActivityLogTable;
   'ludy_crm.affiliate_commission_ledger': CrmAffiliateCommissionLedgerTable;
   'ludy_crm.affiliate_partner': CrmAffiliatePartnerTable;
