@@ -426,16 +426,28 @@ describe('Wave 54C (#13041): Planning, VAT math & loading/error gating', () => {
     expect(stalePlan.createFinanceDraft).toMatchObject({ available: false, reason: 'missing_amount_or_series' });
   });
 
-  it('computes exact BigInt VAT-inclusive and VAT-exclusive standalone invoice payloads', () => {
-    const inclusive = computeStandaloneVatBreakdown({
+  it('computes exact whole-VND VAT-inclusive and VAT-exclusive standalone invoice payloads matching Finance rounding', () => {
+    const inclusiveEven = computeStandaloneVatBreakdown({
       amount: '110000000',
       vatRate: '10%',
       amountIncludesVat: true,
     });
-    expect(inclusive).toEqual({
+    expect(inclusiveEven).toEqual({
       unitPrice: '100000000',
       vatAmount: '10000000',
       grandTotal: '110000000',
+    });
+
+    // 60,000,000 at 10% inclusive rounds pre-VAT to 54,545,455 and VAT to 5,454,546 -> 60,000,001 (exact Finance scale-0 parity).
+    const inclusiveRounded = computeStandaloneVatBreakdown({
+      amount: '60000000',
+      vatRate: '10%',
+      amountIncludesVat: true,
+    });
+    expect(inclusiveRounded).toEqual({
+      unitPrice: '54545455',
+      vatAmount: '5454546',
+      grandTotal: '60000001',
     });
 
     const payload = buildStandalonePostSealEInvoicePayload({
@@ -733,6 +745,73 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     const res = await executePostSealBundle(racedObl);
     expect(res.completedAll).toBe(false);
     expect(res.reports[0]).toMatchObject({ key: 'confirmObligations', status: 'failed' });
+  });
+
+  it('rebuilds project kickoff tasks from confirmed obligation milestones when both steps run in 1 click', async () => {
+    const combined = makeBaseExecDeps({
+      obligation: {
+        id: 'obl-1',
+        orgId: 'org-1',
+        envelopeId: '01900000-0000-7000-8000-000000000101',
+        counterpartyName: null,
+        counterpartyTaxCode: null,
+        effectiveDate: null,
+        expiryDate: null,
+        renewalNoticeDays: null,
+        autoRenew: false,
+        contractValue: null,
+        currency: 'VND',
+        obligations: [],
+        proposal: {
+          counterpartyName: 'Công ty ABC',
+          counterpartyTaxCode: '0101234567',
+          effectiveDate: '2026-12-25',
+          expiryDate: '2027-12-25',
+          renewalNoticeDays: 30,
+          autoRenew: false,
+          contractValue: '50000000',
+          currency: 'VND',
+          obligations: [
+            { title: 'Bàn giao thiết kế UI/UX', dueDate: '2027-01-15', pageNumber: 2, quoteExcerpt: 'Mốc 1' },
+          ],
+          citations: [],
+          proposedByAi: true,
+        },
+        status: 'proposed',
+        confirmedBy: null,
+        confirmedAt: null,
+        updatedAt: '2026-12-25T09:00:00Z',
+      },
+      bundlePlan: {
+        confirmObligations: { available: true, completed: false, defaultChecked: false, reason: 'ready' },
+        syncCrmDeal: { available: false, completed: false, defaultChecked: false, reason: 'not_applicable' },
+        createFinanceDraft: { available: false, completed: false, defaultChecked: false, reason: 'missing_amount_or_series' },
+        createProjectKickoff: { available: true, completed: false, defaultChecked: true, reason: 'ready' },
+      },
+      checked: {
+        confirmObligations: true,
+        syncCrmDeal: false,
+        createFinanceDraft: false,
+        createProjectKickoff: true,
+      },
+      rebuildProjectDraftForConfirmedObligation: (confirmedObl) => ({
+        projectName: `Triển khai ${confirmedObl.counterpartyName ?? ''}`.trim(),
+        projectDescription: 'Từ nghĩa vụ đã xác nhận',
+        tasks: confirmedObl.obligations.map((o) => ({
+          id: o.id,
+          selected: true,
+          title: o.title,
+          description: '',
+          dueDate: o.dueDate ?? '',
+        })),
+      }),
+    });
+
+    const res = await executePostSealBundle(combined);
+    expect(res.completedAll).toBe(true);
+    expect(combined.api.createProjectTask).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Bàn giao thiết kế UI/UX' }),
+    );
   });
 
   it('re-records projectId on retry if recordPostSealAction failed right after createProject, and skips tasks on cross-tab race', async () => {

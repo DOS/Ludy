@@ -41,7 +41,7 @@ import {
 import { useFormat } from '../../i18n/provider.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
-import { fromUnits, toUnits } from '../../lib/decimal.ts';
+import { toUnits } from '../../lib/decimal.ts';
 import { ApiError } from '../../lib/errors.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
 import { invoiceInput } from '../../lib/order-handoff.ts';
@@ -241,8 +241,8 @@ export function filterPendingPostSealItems(
 }
 
 /**
- * Exact BigInt VAT breakdown for standalone VND contracts when no signed pricing table exists.
- * Never uses JS floating-point arithmetic.
+ * Exact BigInt whole-VND VAT breakdown matching Finance line-totals.ts (scale 0: round pre-VAT line
+ * amount to whole VND first, then round VAT on the rounded pre-VAT amount so preview === saved draft).
  */
 export function computeStandaloneVatBreakdown(input: {
   amount: string;
@@ -257,26 +257,58 @@ export function computeStandaloneVatBreakdown(input: {
         : input.vatRate === '5%'
           ? 5n
           : 0n;
+  const SCALE = 10_000n;
+  const divRound = (n: bigint, d: bigint): bigint => (n * 2n + d) / (2n * d);
   const amountUnits = toUnits(input.amount.trim());
+  const amountVnd = divRound(amountUnits, SCALE);
   if (pct === 0n) {
-    const formatted = fromUnits(amountUnits);
+    const formatted = amountVnd.toString();
     return { unitPrice: formatted, vatAmount: '0', grandTotal: formatted };
   }
-  if (input.amountIncludesVat) {
-    const divisor = 100n + pct;
-    const preVatUnits = (amountUnits * 100n * 2n + divisor) / (2n * divisor);
-    const vatUnits = amountUnits - preVatUnits;
-    return {
-      unitPrice: fromUnits(preVatUnits),
-      vatAmount: fromUnits(vatUnits),
-      grandTotal: fromUnits(amountUnits),
-    };
-  }
-  const vatUnits = (amountUnits * pct * 2n + 100n) / (2n * 100n);
+  const preVatVnd = input.amountIncludesVat
+    ? divRound(amountVnd * 100n, 100n + pct)
+    : amountVnd;
+  const vatVnd = divRound(preVatVnd * pct, 100n);
+  const grandTotalVnd = preVatVnd + vatVnd;
   return {
-    unitPrice: fromUnits(amountUnits),
-    vatAmount: fromUnits(vatUnits),
-    grandTotal: fromUnits(amountUnits + vatUnits),
+    unitPrice: preVatVnd.toString(),
+    vatAmount: vatVnd.toString(),
+    grandTotal: grandTotalVnd.toString(),
+  };
+}
+
+/**
+ * Projects a proposed obligation into a synthetic confirmed record for deterministic
+ * project kickoff task generation when the user confirms obligations in the same click.
+ */
+export function projectConfirmedObligationFromProposal(
+  obligation: SignEnvelopeObligationRecordContract | null,
+): SignEnvelopeObligationRecordContract | null {
+  if (!obligation || obligation.status !== 'proposed' || !obligation.proposal) {
+    return obligation;
+  }
+  const prop = obligation.proposal;
+  return {
+    ...obligation,
+    status: 'confirmed',
+    counterpartyName: prop.counterpartyName ?? obligation.counterpartyName,
+    counterpartyTaxCode: prop.counterpartyTaxCode ?? obligation.counterpartyTaxCode,
+    effectiveDate: prop.effectiveDate ?? obligation.effectiveDate,
+    expiryDate: prop.expiryDate ?? obligation.expiryDate,
+    renewalNoticeDays: prop.renewalNoticeDays ?? obligation.renewalNoticeDays,
+    autoRenew: Boolean(prop.autoRenew),
+    contractValue: prop.contractValue ?? obligation.contractValue,
+    currency: prop.currency || obligation.currency || 'VND',
+    obligations: prop.obligations.map((o, idx) => ({
+      id: `confirmed-${idx + 1}`,
+      title: o.title,
+      dueDate: o.dueDate ?? null,
+      status: 'pending' as const,
+      completedAt: null,
+      pageNumber: o.pageNumber ?? null,
+      quoteExcerpt: o.quoteExcerpt ?? null,
+      proposedByAi: true,
+    })),
   };
 }
 
@@ -591,6 +623,9 @@ export interface ExecutePostSealBundleDeps {
   buyerTaxCode: string | null;
   aiInvoiceDescription: string | null;
   projectDraft: SignProjectKickoffDraft | null;
+  rebuildProjectDraftForConfirmedObligation?:
+    | ((confirmedObligation: SignEnvelopeObligationRecordContract, buyerName: string | null) => SignProjectKickoffDraft)
+    | undefined;
   errors: {
     quoteStale: string;
     missingAmountOrSeries: string;
@@ -671,6 +706,7 @@ export async function executePostSealBundle(
   let effectiveStandaloneAmount = deps.contractAmount;
   let effectiveBuyerName = deps.buyerName;
   let effectiveBuyerTaxCode = deps.buyerTaxCode;
+  let confirmedObligationThisRun: SignEnvelopeObligationRecordContract | null = null;
 
   if (checked.confirmObligations && bundlePlan.confirmObligations.available && deps.obligation?.proposal) {
     try {
@@ -700,6 +736,7 @@ export async function executePostSealBundle(
           },
         ],
       });
+      confirmedObligationThisRun = projectConfirmedObligationFromProposal(deps.obligation);
       if (
         !effectiveStandaloneAmount &&
         (prop.currency || 'VND').toUpperCase() === 'VND' &&
@@ -874,7 +911,11 @@ export async function executePostSealBundle(
     } else {
       try {
         const nonce = deps.attemptEpoch || `drawer:${item.envelopeId}`;
-        const activeProjectDraft = execState.frozenProjectDraft ?? deps.projectDraft!;
+        const rebuiltFromConfirmed =
+          confirmedObligationThisRun && deps.rebuildProjectDraftForConfirmedObligation
+            ? deps.rebuildProjectDraftForConfirmedObligation(confirmedObligationThisRun, effectiveBuyerName)
+            : null;
+        const activeProjectDraft = execState.frozenProjectDraft ?? rebuiltFromConfirmed ?? deps.projectDraft!;
         if (!execState.frozenProjectDraft) {
           execState.frozenProjectDraft = activeProjectDraft;
         }
@@ -1302,6 +1343,11 @@ export function PostSealApprovalDrawer({
     }));
   }, [eligible, bundlePlan, userTouchedKeys]);
 
+  const obligationForKickoffPreview = useMemo(
+    () => (willConfirmObligations ? projectConfirmedObligationFromProposal(obligation) : obligation),
+    [willConfirmObligations, obligation],
+  );
+
   const projectDraftPreview = useMemo(() => {
     if (!item) return null;
     const base = buildDeterministicProjectKickoffDraft({
@@ -1312,14 +1358,24 @@ export function PostSealApprovalDrawer({
         completedAt: item.completedAt,
         createdAt: envelopeDetail?.createdAt ?? item.completedAt ?? new Date().toISOString(),
       },
-      buyerName,
-      obligation,
+      buyerName: buyerName ?? (willConfirmObligations ? obligation?.proposal?.counterpartyName ?? null : null),
+      obligation: obligationForKickoffPreview,
       pricingTable: signedPricingTable,
       depositDueDays: null,
       locale,
     });
     return aiDraft?.projectKickoff ? applyVyProjectKickoffSuggestion(base, aiDraft.projectKickoff) : base;
-  }, [item, envelopeDetail?.createdAt, buyerName, obligation, signedPricingTable, locale, aiDraft]);
+  }, [
+    item,
+    envelopeDetail?.createdAt,
+    buyerName,
+    willConfirmObligations,
+    obligation?.proposal?.counterpartyName,
+    obligationForKickoffPreview,
+    signedPricingTable,
+    locale,
+    aiDraft,
+  ]);
 
   const standaloneAmountForPreview =
     contractAmount ??
@@ -1399,6 +1455,23 @@ export function PostSealApprovalDrawer({
         buyerTaxCode,
         aiInvoiceDescription: aiDraft?.invoiceDescription ?? null,
         projectDraft: projectDraftPreview,
+        rebuildProjectDraftForConfirmedObligation: aiDraft?.projectKickoff
+          ? undefined
+          : (confirmedObl, resolvedBuyer) =>
+              buildDeterministicProjectKickoffDraft({
+                envelope: {
+                  id: submittedItem.envelopeId,
+                  title: submittedItem.title,
+                  certificateCode: submittedItem.certificateCode,
+                  completedAt: submittedItem.completedAt,
+                  createdAt: envelopeDetail?.createdAt ?? submittedItem.completedAt ?? new Date().toISOString(),
+                },
+                buyerName: resolvedBuyer,
+                obligation: confirmedObl,
+                pricingTable: signedPricingTable,
+                depositDueDays: null,
+                locale,
+              }),
         errors: {
           quoteStale: t('reasons.quoteStale'),
           missingAmountOrSeries: t('reasons.missingAmountOrSeries'),
