@@ -1,0 +1,1199 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Comprehensive unit & static-contract tests for Wave 45A Slice 1 (#13132):
+// Mobile Project Drawing Revision Viewer, Offline Field Upload Queue & Click-Only @Vy IFC Advisor.
+
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import type { SessionState } from '../src/auth/session.ts';
+import type { KeyValue } from '../src/auth/vault.ts';
+import { wipeLocalMobileData } from '../src/screens/account/model.ts';
+import {
+  approveDrawingIfcOnServer,
+  bindDrawingsSessionWipe,
+  buildProjectDrawingWebUrl,
+  canApproveIfcRevision,
+  canDeleteDrawing,
+  canDeleteDrawingRevision,
+  canMutateDrawing,
+  canShareDrawingPortalLink,
+  canSupersedeDrawingRevision,
+  canUploadDrawingRevision,
+  computeDrawingsRetryDelayMs,
+  countDrawingsQueueItems,
+  createTeamworkDrawingsCache,
+  createTeamworkDrawingsQueue,
+  DRAWINGS_IDEMPOTENCY_WINDOW_MS,
+  DRAWINGS_QUEUE_MAX_ATTEMPTS,
+  effectiveCanManageDrawings,
+  fetchDrawingRevisionFileOnServer,
+  filterDrawings,
+  flushDrawingsQueue,
+  isQueuedDrawingOpAutoRetryEligible,
+  isValidProjectDrawingCode,
+  MAX_DRAWING_REVISION_BYTES,
+  PROJECT_DRAWING_CODE_PATTERN,
+  PROJECT_DRAWING_DISCIPLINES,
+  runDrawingAdvisorOnServer,
+  sortDrawingRevisionsNewestFirst,
+  suggestNextDrawingRevisionCode,
+  uploadSingleDrawingRevisionOnServer,
+  validateDrawingFormInput,
+  validateDrawingRevisionAsset,
+  validateDrawingRevisionFormInput,
+  watchDrawingsQueuePendingCount,
+  type DrawingAdvisorApiResult,
+  type DrawingRevisionItem,
+  type DrawingsClient,
+  type DrawingsSessionSource,
+  type DrawingSummary,
+  type DrawingView,
+} from '../src/screens/teamwork/drawings-model.ts';
+import {
+  DRAWINGS_MESSAGES_EN,
+  DRAWINGS_MESSAGES_VI,
+} from '../src/screens/teamwork/i18n-drawings.ts';
+import type { TeamworkQueueScope } from '../src/screens/teamwork/offline-queue.ts';
+
+const PROJECT_ID = '11111111-1111-4111-8111-111111111111';
+const DRAWING_ID_1 = '22222222-2222-4222-8222-222222222222';
+const DRAWING_ID_2 = '33333333-3333-4333-8333-333333333333';
+const REV_ID_1 = '44444444-4444-4444-8444-444444444444';
+const REV_ID_2 = '55555555-5555-4555-8555-555555555555';
+const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const ORG_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const USER_A = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const USER_B = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+
+const SCOPE_A: TeamworkQueueScope = {
+  serverUrl: 'https://api.ludy.vn',
+  orgId: ORG_A,
+  orgSlug: 'acme-vn',
+  userId: USER_A,
+};
+
+const SCOPE_B: TeamworkQueueScope = {
+  serverUrl: 'https://api.ludy.vn',
+  orgId: ORG_B,
+  orgSlug: 'beta-vn',
+  userId: USER_A,
+};
+
+const SCOPE_USER_B: TeamworkQueueScope = {
+  serverUrl: 'https://api.ludy.vn',
+  orgId: ORG_A,
+  orgSlug: 'acme-vn',
+  userId: USER_B,
+};
+
+function createMemoryKv(): KeyValue & { dump: () => Map<string, string> } {
+  const store = new Map<string, string>();
+  return {
+    async get(key) {
+      return store.get(key) ?? null;
+    },
+    async set(key, value) {
+      store.set(key, value);
+    },
+    async remove(key) {
+      store.delete(key);
+    },
+    dump: () => new Map(store),
+  };
+}
+
+function createFakeCrypto() {
+  let seed = 1;
+  return {
+    randomBytes(len: number): Uint8Array {
+      const out = new Uint8Array(len);
+      for (let i = 0; i < len; i += 1) {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        out[i] = seed & 0xff;
+      }
+      return out;
+    },
+  };
+}
+
+function makePngBytes(): Uint8Array {
+  return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+}
+
+function makePdfBytes(): Uint8Array {
+  return new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a]);
+}
+
+function makeSummary(overrides: Partial<DrawingSummary> = {}): DrawingSummary {
+  return {
+    totalDrawings: 2,
+    activeDrawings: 2,
+    archivedDrawings: 0,
+    withCurrentIfc: 1,
+    missingIfc: 1,
+    portalVisibleCount: 1,
+    totalRevisions: 3,
+    pendingReviewRevisions: 1,
+    ...overrides,
+  };
+}
+
+function makeRevision(overrides: Partial<DrawingRevisionItem> = {}): DrawingRevisionItem {
+  return {
+    id: REV_ID_1,
+    projectId: PROJECT_ID,
+    drawingId: DRAWING_ID_1,
+    revisionCode: 'REV-A',
+    status: 'approved_ifc',
+    isCurrent: true,
+    filename: 'a-101-rev-a.pdf',
+    mimeType: 'application/pdf',
+    byteSize: 2048,
+    sha256: 'a'.repeat(64),
+    changeSummary: 'Initial IFC release',
+    reviewNote: 'Checked with structural',
+    approvedBy: USER_A,
+    approvedByName: 'Tran Minh',
+    approvedAt: '2026-12-20T09:00:00.000Z',
+    supersededAt: null,
+    createdBy: USER_A,
+    createdByName: 'Tran Minh',
+    createdAt: '2026-12-19T08:00:00.000Z',
+    updatedAt: '2026-12-20T09:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeDrawing(overrides: Partial<DrawingView> = {}): DrawingView {
+  const defaultRev = makeRevision();
+  return {
+    id: DRAWING_ID_1,
+    projectId: PROJECT_ID,
+    drawingNumber: 'A-101',
+    title: 'Level 1 Architectural Floor Plan',
+    discipline: 'architectural',
+    sheetSize: 'A1',
+    scaleLabel: '1:100',
+    description: 'Main ground floor layout',
+    status: 'active',
+    portalVisible: true,
+    revisionCount: 1,
+    currentRevision: defaultRev,
+    latestRevision: defaultRev,
+    createdBy: USER_A,
+    createdByName: 'Tran Minh',
+    createdAt: '2026-12-19T08:00:00.000Z',
+    updatedAt: '2026-12-20T09:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeClient(
+  overrides?: Partial<DrawingsClient['projects']['drawings']>,
+  analyzeFn?: DrawingsClient['projects']['drawingAdvisor']['analyze'],
+): DrawingsClient {
+  return {
+    projects: {
+      drawings: {
+        list: vi.fn(async () => ({ items: [makeDrawing()], summary: makeSummary(), canManage: true })),
+        get: vi.fn(async () => ({ drawing: makeDrawing(), revisions: [makeRevision()], canManage: true })),
+        create: vi.fn(async () => ({ drawing: makeDrawing(), summary: makeSummary() })),
+        update: vi.fn(async () => ({ drawing: makeDrawing(), summary: makeSummary() })),
+        archive: vi.fn(async () => ({ drawing: makeDrawing({ status: 'archived' }), summary: makeSummary() })),
+        delete: vi.fn(async () => ({ projectId: PROJECT_ID, drawingId: DRAWING_ID_1, deleted: true as const, summary: makeSummary() })),
+        listRevisions: vi.fn(async () => ({ items: [makeRevision()] })),
+        approveIfc: vi.fn(async () => ({ drawing: makeDrawing(), revision: makeRevision(), summary: makeSummary() })),
+        supersede: vi.fn(async () => ({ drawing: makeDrawing(), revision: makeRevision({ status: 'superseded', isCurrent: false }), summary: makeSummary() })),
+        deleteRevision: vi.fn(async () => ({ projectId: PROJECT_ID, drawingId: DRAWING_ID_1, revisionId: REV_ID_2, deleted: true as const, summary: makeSummary() })),
+        ...overrides,
+      },
+      drawingAdvisor: {
+        analyze:
+          analyzeFn ??
+          vi.fn(async (): Promise<DrawingAdvisorApiResult> => ({
+            projectId: PROJECT_ID,
+            projectName: 'Office Fitout Q1',
+            drawingId: null,
+            asOfDate: '2026-12-26',
+            locale: 'vi',
+            mode: 'ai',
+            aiState: 'used',
+            agent: 'gm',
+            operation: 'projects.drawing_advisor',
+            verdict: 'attention',
+            summary: '1 sheet is missing an Approved IFC revision.',
+            highlights: ['A-101 has Approved IFC REV-A.'],
+            findings: [
+              {
+                id: 'f-1',
+                category: 'missing_ifc',
+                severity: 'critical',
+                drawingId: DRAWING_ID_2,
+                drawingNumber: 'S-201',
+                revisionId: REV_ID_2,
+                revisionCode: 'REV-A',
+                discipline: 'structural',
+                title: 'Structural framing lacks IFC',
+                detail: 'Sheet S-201 only has a draft revision.',
+              },
+            ],
+            checklistDraft: '1. Confirm S-201 structural load review before IFC approval.\n2. Verify MEP clashes.',
+            recommendations: [
+              {
+                id: 'r-1',
+                priority: 'high',
+                drawingId: DRAWING_ID_2,
+                drawingNumber: 'S-201',
+                discipline: 'structural',
+                title: 'Review and approve IFC for S-201',
+                actionHint: 'Open S-201 REV-A and confirm IFC sign-off after structural review.',
+                rationale: 'Needed before concrete pour.',
+                categories: ['missing_ifc'],
+                tainted: true,
+                humanApprovalRequired: true,
+              },
+            ],
+            verifiedCategories: ['missing_ifc'],
+            stats: {
+              totalDrawings: 2,
+              activeDrawings: 2,
+              archivedDrawings: 0,
+              withCurrentIfc: 1,
+              missingIfc: 1,
+              portalVisibleCount: 1,
+              portalVisibleMissingIfc: 0,
+              pendingDraftRevisions: 0,
+              pendingInReviewRevisions: 1,
+              stalePendingRevisions: 0,
+              highChurnDrawings: 0,
+              disciplinesTotal: 2,
+              disciplinesFullyReady: 1,
+              criticalCount: 1,
+              warnCount: 0,
+              infoCount: 0,
+            },
+            disciplineCoverage: [
+              {
+                discipline: 'architectural',
+                activeDrawings: 1,
+                withCurrentIfc: 1,
+                missingIfc: 0,
+                pendingRevisions: 0,
+                portalVisibleMissingIfc: 0,
+              },
+              {
+                discipline: 'structural',
+                activeDrawings: 1,
+                withCurrentIfc: 0,
+                missingIfc: 1,
+                pendingRevisions: 1,
+                portalVisibleMissingIfc: 0,
+              },
+            ],
+            notice: null,
+            tainted: true,
+            humanApprovalRequired: true,
+          })),
+      },
+    },
+  };
+}
+
+describe('PROJECT_DRAWING_CODE_PATTERN and form validation', () => {
+  it('accepts valid ASCII drawing and revision codes and rejects spaces/Unicode/empty/overlong', () => {
+    expect(PROJECT_DRAWING_CODE_PATTERN.test('A-101')).toBe(true);
+    expect(isValidProjectDrawingCode('S-201.1/A+01')).toBe(true);
+    expect(isValidProjectDrawingCode('+MEP_01:2,3=4')).toBe(true);
+    expect(isValidProjectDrawingCode('')).toBe(false);
+    expect(isValidProjectDrawingCode('   ')).toBe(false);
+    expect(isValidProjectDrawingCode('A 101')).toBe(false);
+    expect(isValidProjectDrawingCode('Bản-101')).toBe(false);
+    expect(isValidProjectDrawingCode('_A-101')).toBe(false);
+    expect(isValidProjectDrawingCode('A'.repeat(65))).toBe(false);
+    expect(isValidProjectDrawingCode('R'.repeat(33), 32)).toBe(false);
+  });
+
+  it('validates drawing and revision forms cleanly', () => {
+    expect(
+      validateDrawingFormInput({
+        drawingNumber: 'A-101',
+        title: 'Ground Floor Plan',
+        discipline: 'architectural',
+        sheetSize: 'A1',
+        scaleLabel: '1:100',
+        description: 'North wing',
+        portalVisible: true,
+      }).ok,
+    ).toBe(true);
+
+    const badCode = validateDrawingFormInput({
+      drawingNumber: 'Mặt bằng 1',
+      title: 'Ground Floor Plan',
+      discipline: 'architectural',
+      portalVisible: false,
+    });
+    expect(badCode.ok).toBe(false);
+    if (!badCode.ok) expect(badCode.field).toBe('drawingNumber');
+
+    const badRev = validateDrawingRevisionFormInput({
+      revisionCode: 'REV A',
+      status: 'draft',
+    });
+    expect(badRev.ok).toBe(false);
+  });
+
+  it('suggests next revision code sequentially and sorts revisions newest-first by createdAt', () => {
+    expect(suggestNextDrawingRevisionCode([])).toBe('REV-A');
+    expect(
+      suggestNextDrawingRevisionCode([
+        { id: REV_ID_1, revisionCode: 'REV-A', createdAt: '2026-12-19T08:00:00.000Z' },
+      ]),
+    ).toBe('REV-B');
+    expect(
+      suggestNextDrawingRevisionCode([
+        { id: REV_ID_1, revisionCode: 'REV-01', createdAt: '2026-12-19T08:00:00.000Z' },
+      ]),
+    ).toBe('REV-02');
+    const sorted = sortDrawingRevisionsNewestFirst([
+      makeRevision({ id: REV_ID_1, revisionCode: 'REV-A', createdAt: '2026-12-19T08:00:00.000Z' }),
+      makeRevision({ id: REV_ID_2, revisionCode: 'REV-B', createdAt: '2026-12-21T08:00:00.000Z' }),
+    ]);
+    expect(sorted.map((r) => r.id)).toEqual([REV_ID_2, REV_ID_1]);
+  });
+});
+
+describe('Revision file validation (4-MIME allowlist, magic bytes, 25 MiB cap)', () => {
+  it('accepts valid PDF and PNG files and rejects SVG/HTML/oversized/mismatched files', () => {
+    const okPng = validateDrawingRevisionAsset({
+      uri: 'file:///var/mobile/photo.png',
+      bytes: makePngBytes(),
+      filename: 'plan.png',
+      mimeType: 'image/png',
+      sizeBytes: 12,
+    });
+    expect(okPng.ok).toBe(true);
+
+    const okPdf = validateDrawingRevisionAsset({
+      uri: 'file:///var/mobile/sheet.pdf',
+      bytes: makePdfBytes(),
+      filename: 'a-101.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 9,
+    });
+    expect(okPdf.ok).toBe(true);
+
+    const svgRejected = validateDrawingRevisionAsset({
+      uri: 'file:///var/mobile/evil.svg',
+      filename: 'evil.svg',
+      mimeType: 'image/svg+xml',
+      sizeBytes: 128,
+    });
+    expect(svgRejected.ok).toBe(false);
+
+    const htmlRejected = validateDrawingRevisionAsset({
+      uri: 'file:///var/mobile/evil.html',
+      filename: 'evil.html',
+      mimeType: 'text/html',
+      sizeBytes: 128,
+    });
+    expect(htmlRejected.ok).toBe(false);
+
+    const tooLarge = validateDrawingRevisionAsset({
+      uri: 'file:///var/mobile/big.pdf',
+      filename: 'big.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: MAX_DRAWING_REVISION_BYTES + 1,
+    });
+    expect(tooLarge.ok).toBe(false);
+    if (!tooLarge.ok) expect(tooLarge.reason).toBe('too_large');
+
+    const mismatch = validateDrawingRevisionAsset({
+      uri: 'file:///var/mobile/fake.pdf',
+      bytes: makePngBytes(),
+      filename: 'fake.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 12,
+    });
+    expect(mismatch.ok).toBe(false);
+    if (!mismatch.ok) expect(mismatch.reason).toBe('mime_mismatch');
+
+    const unsafeUri = validateDrawingRevisionAsset({
+      uri: 'https://evil.example/a.pdf',
+      filename: 'a.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 100,
+    });
+    expect(unsafeUri.ok).toBe(false);
+  });
+});
+
+describe('Filtering, RBAC, and IFC safety lifecycle guards', () => {
+  it('filters by discipline, IFC readiness, status, and search query', () => {
+    const inReviewRev = makeRevision({
+      id: REV_ID_2,
+      drawingId: DRAWING_ID_2,
+      revisionCode: 'REV-B',
+      status: 'in_review',
+      isCurrent: false,
+      approvedBy: null,
+      approvedByName: null,
+      approvedAt: null,
+    });
+    const items = [
+      makeDrawing({
+        id: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        discipline: 'architectural',
+        currentRevision: makeRevision(),
+        latestRevision: makeRevision(),
+        portalVisible: true,
+      }),
+      makeDrawing({
+        id: DRAWING_ID_2,
+        drawingNumber: 'S-201',
+        title: 'Structural Beam Plan',
+        discipline: 'structural',
+        currentRevision: null,
+        latestRevision: inReviewRev,
+        portalVisible: false,
+      }),
+    ];
+    expect(PROJECT_DRAWING_DISCIPLINES).toContain('shop_drawing');
+    expect(
+      filterDrawings(items, { statusFilter: 'active', disciplineFilter: 'structural', readinessFilter: 'all', search: '' }).map((d) => d.id),
+    ).toEqual([DRAWING_ID_2]);
+    expect(
+      filterDrawings(items, { statusFilter: 'active', disciplineFilter: 'all', readinessFilter: 'approved_ifc', search: '' }).map((d) => d.id),
+    ).toEqual([DRAWING_ID_1]);
+    expect(
+      filterDrawings(items, { statusFilter: 'active', disciplineFilter: 'all', readinessFilter: 'needs_ifc', search: '' }).map((d) => d.id),
+    ).toEqual([DRAWING_ID_2]);
+    expect(
+      filterDrawings(items, { statusFilter: 'active', disciplineFilter: 'all', readinessFilter: 'in_review', search: '' }).map((d) => d.id),
+    ).toEqual([DRAWING_ID_2]);
+    expect(
+      filterDrawings(items, { statusFilter: 'active', disciplineFilter: 'all', readinessFilter: 'portal_visible', search: '' }).map((d) => d.id),
+    ).toEqual([DRAWING_ID_1]);
+  });
+
+  it('enforces viewer read-only, archived/template locks, immutable revisions, and portal sharing rules', () => {
+    expect(effectiveCanManageDrawings({ serverCanManage: false, fallbackCanManage: true })).toBe(false);
+    expect(effectiveCanManageDrawings({ serverCanManage: true, fallbackCanManage: true, projectStatus: 'archived' })).toBe(false);
+    expect(effectiveCanManageDrawings({ serverCanManage: true, fallbackCanManage: true, isTemplate: true })).toBe(false);
+    expect(effectiveCanManageDrawings({ serverCanManage: true, fallbackCanManage: false, projectStatus: 'active' })).toBe(true);
+
+    const active = makeDrawing();
+    const draftRev = makeRevision({ status: 'draft', isCurrent: false, approvedAt: null, approvedBy: null });
+    const inReviewRev = makeRevision({ status: 'in_review', isCurrent: false, approvedAt: null, approvedBy: null });
+    const ifcRev = makeRevision({ status: 'approved_ifc', isCurrent: true });
+    const supersededRev = makeRevision({ status: 'superseded', isCurrent: false });
+
+    // Viewer cannot mutate anything
+    expect(canMutateDrawing(active, false)).toBe(false);
+    expect(canUploadDrawingRevision(active, 1, false)).toBe(false);
+    expect(canApproveIfcRevision(active, draftRev, false)).toBe(false);
+    expect(canSupersedeDrawingRevision(active, ifcRev, false)).toBe(false);
+    expect(canDeleteDrawingRevision(active, draftRev, false)).toBe(false);
+
+    // Manager can approve draft/in_review, cannot re-approve IFC/superseded, cannot delete immutable revisions
+    expect(canApproveIfcRevision(active, draftRev, true)).toBe(true);
+    expect(canApproveIfcRevision(active, inReviewRev, true)).toBe(true);
+    expect(canApproveIfcRevision(active, ifcRev, true)).toBe(false);
+    expect(canApproveIfcRevision(active, supersededRev, true)).toBe(false);
+    expect(canDeleteDrawingRevision(active, draftRev, true)).toBe(true);
+    expect(canDeleteDrawingRevision(active, ifcRev, true)).toBe(false);
+    expect(canDeleteDrawingRevision(active, supersededRev, true)).toBe(false);
+    expect(canDeleteDrawing(active, [ifcRev], true)).toBe(false);
+    expect(canDeleteDrawing(makeDrawing({ currentRevision: null }), [supersededRev], true)).toBe(false);
+    expect(canDeleteDrawing(makeDrawing({ currentRevision: null }), [draftRev], true)).toBe(true);
+
+    // Portal link sharing strictly requires portalVisible + active + currentRevision + online
+    expect(canShareDrawingPortalLink(active, { isOfflineOrReadOnly: false })).toBe(true);
+    expect(canShareDrawingPortalLink(active, { isOfflineOrReadOnly: true })).toBe(false);
+    expect(canShareDrawingPortalLink(makeDrawing({ currentRevision: null }), { isOfflineOrReadOnly: false })).toBe(false);
+    expect(canShareDrawingPortalLink(makeDrawing({ portalVisible: false }), { isOfflineOrReadOnly: false })).toBe(false);
+  });
+
+  it('requires explicit human confirmation before approveDrawingIfcOnServer calls kernel', async () => {
+    const client = makeClient();
+    const denied = await approveDrawingIfcOnServer(client, {
+      projectId: PROJECT_ID,
+      drawingId: DRAWING_ID_1,
+      revisionId: REV_ID_1,
+      confirmed: false,
+      idempotencyKey: '66666666-6666-4666-8666-666666666666',
+    });
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) expect(denied.code).toBe('HUMAN_CONFIRMATION_REQUIRED');
+    expect(client.projects.drawings.approveIfc).not.toHaveBeenCalled();
+  });
+});
+
+describe('Encrypted per-(orgId, projectId) offline cache and strict org-switch wipe', () => {
+  it('isolates cached drawings by orgId and userId and wipes on org switch and sign-out', async () => {
+    const kv = createMemoryKv();
+    const cache = createTeamworkDrawingsCache(kv);
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+
+    await cache.saveProject(SCOPE_A, {
+      projectId: PROJECT_ID,
+      items: [makeDrawing()],
+      summary: makeSummary(),
+      canManage: true,
+      savedAt: 1000,
+    });
+    await cache.saveDetail(SCOPE_A, {
+      projectId: PROJECT_ID,
+      drawing: makeDrawing(),
+      revisions: [makeRevision()],
+      canManage: true,
+      savedAt: 1000,
+    });
+    await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'M-101',
+        title: 'HVAC Layout',
+        discipline: 'mep',
+        sheetSize: 'A1',
+        scaleLabel: '1:100',
+        description: '',
+        portalVisible: false,
+      },
+      crypto,
+    );
+
+    // Same scope reads back; different org or different user gets null / empty
+    expect((await cache.loadProject(SCOPE_A, PROJECT_ID))?.items[0]?.drawingNumber).toBe('A-101');
+    expect((await cache.loadDetail(SCOPE_A, PROJECT_ID, DRAWING_ID_1))?.revisions).toHaveLength(1);
+    expect(await cache.loadProject(SCOPE_B, PROJECT_ID)).toBeNull();
+    expect(await cache.loadProject(SCOPE_USER_B, PROJECT_ID)).toBeNull();
+    expect(countDrawingsQueueItems(await queue.load(SCOPE_B))).toBe(0);
+
+    // Session wipe on org switch & sign-out (zero-arg subscribe; null -> userId must NOT spuriously wipe)
+    let state: SessionState = {
+      status: 'active',
+      serverUrl: 'https://api.ludy.vn',
+      orgSlug: 'acme-vn',
+    };
+    let boundUser: string | null = null;
+    const listeners = new Set<() => void>();
+    const fakeSession: DrawingsSessionSource = {
+      state: () => state,
+      boundUserId: () => boundUser,
+      subscribe: (fn: () => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+    };
+
+    bindDrawingsSessionWipe(fakeSession, cache, queue);
+
+    // Binding userId from null -> USER_A must NOT wipe existing org cache/queue
+    boundUser = USER_A;
+    for (const fn of listeners) fn();
+    await new Promise((r) => setTimeout(r, 10));
+    expect((await cache.loadProject(SCOPE_A, PROJECT_ID))?.items[0]?.drawingNumber).toBe('A-101');
+
+    // Switching org MUST wipe BOTH cache and queue
+    state = { status: 'active', serverUrl: 'https://api.ludy.vn', orgSlug: 'beta-vn' };
+    for (const fn of listeners) fn();
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(await cache.loadProject(SCOPE_A, PROJECT_ID)).toBeNull();
+    expect(countDrawingsQueueItems(await queue.load(SCOPE_A))).toBe(0);
+
+    // Also verify wipeLocalMobileData invokes clearTeamworkDrawingsCache & clearTeamworkDrawingsQueue
+    const clearCacheSpy = vi.fn(async () => undefined);
+    const clearQueueSpy = vi.fn(async () => undefined);
+    await wipeLocalMobileData({
+      clearQueryCache: () => undefined,
+      clearApprovalsCache: async () => undefined,
+      clearContactsCache: async () => undefined,
+      clearConversationsCache: async () => undefined,
+      clearMeetingsCache: async () => undefined,
+      clearCaptureQueue: async () => undefined,
+      clearTeamworkDrawingsCache: clearCacheSpy,
+      clearTeamworkDrawingsQueue: clearQueueSpy,
+      clearDeploymentAi: () => undefined,
+    });
+    expect(clearCacheSpy).toHaveBeenCalledTimes(1);
+    expect(clearQueueSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('caches 120 drawings with current+latest revisions and Vietnamese text safely under UTF-8 limits', async () => {
+    const kv = createMemoryKv();
+    const cache = createTeamworkDrawingsCache(kv);
+
+    const manyItems: DrawingView[] = [];
+    for (let i = 0; i < 120; i += 1) {
+      const hex = i.toString(16).padStart(12, '0');
+      const dId = `22222222-2222-4222-8222-${hex}`;
+      const rId1 = `44444444-4444-4444-8444-${hex}`;
+      const rId2 = `55555555-5555-4555-8555-${hex}`;
+      const curRev = makeRevision({
+        id: rId1,
+        drawingId: dId,
+        revisionCode: 'REV-A',
+        changeSummary: 'Bản vẽ thi công mặt bằng tầng điển hình khu vực sảnh chính và hành lang kỹ thuật',
+        reviewNote: 'Đã rà soát khớp kết cấu dầm sàn và hệ thống cơ điện MEP',
+      });
+      const latestRev = makeRevision({
+        id: rId2,
+        drawingId: dId,
+        revisionCode: 'REV-B',
+        status: 'in_review',
+        isCurrent: false,
+        changeSummary: 'Cập nhật chi tiết trục cột và cao độ trần thạch cao theo yêu cầu chủ đầu tư',
+        reviewNote: 'Chờ kỹ sư trưởng kiểm duyệt lần cuối trước khi phát hành IFC',
+      });
+      manyItems.push(
+        makeDrawing({
+          id: dId,
+          drawingNumber: `A-${String(i + 1).padStart(3, '0')}`,
+          title: `Mặt bằng kiến trúc tầng ${i + 1} - Khu vực thi công hoàn thiện nội thất`,
+          description: 'Ghi chú phạm vi thi công chi tiết có dấu tiếng Việt đầy đủ cho đội công trường',
+          revisionCount: 2,
+          currentRevision: curRev,
+          latestRevision: latestRev,
+        }),
+      );
+    }
+
+    await cache.saveProject(SCOPE_A, {
+      projectId: PROJECT_ID,
+      items: manyItems,
+      summary: makeSummary({ totalDrawings: 120, activeDrawings: 120, withCurrentIfc: 120 }),
+      canManage: true,
+      savedAt: 5000,
+    });
+
+    const loaded = await cache.loadProject(SCOPE_A, PROJECT_ID);
+    expect(loaded).not.toBeNull();
+    expect(loaded!.items.length).toBeGreaterThan(0);
+    expect(loaded!.summary.totalDrawings).toBe(120);
+  });
+});
+
+describe('Offline field upload & action queue with FIFO flush, retry/backoff, and conflict surfacing', () => {
+  it('enqueues, deduplicates, flushes FIFO, watches pending count, and enforces retry/backoff + 6-day replay window', async () => {
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+
+    const observedCounts: number[] = [];
+    const unsub = watchDrawingsQueuePendingCount(
+      queue,
+      { serverUrl: SCOPE_A.serverUrl, orgSlug: SCOPE_A.orgSlug, userId: SCOPE_A.userId },
+      (c) => observedCounts.push(c),
+    );
+
+    const d1 = await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'E-101',
+        title: 'Electrical Riser',
+        discipline: 'mep',
+        sheetSize: 'A1',
+        scaleLabel: '1:50',
+        description: '',
+        portalVisible: false,
+      },
+      crypto,
+      1000,
+    );
+    expect(d1.ok).toBe(true);
+
+    // Duplicate drawing number rejected
+    const dDup = await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'e-101',
+        title: 'Duplicate',
+        discipline: 'mep',
+        sheetSize: '',
+        scaleLabel: '',
+        description: '',
+        portalVisible: false,
+      },
+      crypto,
+      1001,
+    );
+    expect(dDup.ok).toBe(false);
+
+    const r1 = await queue.enqueueRevision(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionCode: 'REV-B',
+        revisionStatus: 'in_review',
+        changeSummary: 'Field markup update',
+        reviewNote: '',
+        localUri: 'file:///var/mobile/rev-b.png',
+        filename: 'rev-b.png',
+        mimeType: 'image/png',
+        sizeBytes: 12,
+        sha256: 'b'.repeat(64),
+      },
+      crypto,
+      1002,
+    );
+    expect(r1.ok).toBe(true);
+
+    const a1 = await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_2,
+        revisionCode: 'REV-B',
+        kind: 'approve_ifc',
+        reviewNote: 'Approved on site',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+      },
+      crypto,
+      1003,
+    );
+    expect(a1.ok).toBe(true);
+
+    const order: string[] = [];
+    const client = makeClient({
+      create: vi.fn(async () => {
+        order.push('create');
+        return { drawing: makeDrawing({ drawingNumber: 'E-101' }), summary: makeSummary() };
+      }),
+      approveIfc: vi.fn(async () => {
+        order.push('approveIfc');
+        return { drawing: makeDrawing(), revision: makeRevision({ id: REV_ID_2 }), summary: makeSummary() };
+      }),
+    });
+
+    const fetchFn = vi.fn(async () => {
+      order.push('uploadRevision');
+      return new Response(
+        JSON.stringify({
+          drawing: makeDrawing(),
+          revision: makeRevision({ id: REV_ID_2, revisionCode: 'REV-B', status: 'in_review' }),
+          summary: makeSummary(),
+        }),
+        { status: 201, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const flushRes = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client,
+      getAccessToken: async () => 'token-123',
+      blobPort: { readBytes: async () => makePngBytes() },
+      fetchFn,
+      forceRetry: false,
+      nowMs: () => 2000,
+    });
+
+    expect(flushRes.syncedCount).toBe(3);
+    expect(flushRes.remainingCount).toBe(0);
+    expect(order).toEqual(['create', 'uploadRevision', 'approveIfc']);
+
+    // Exponential backoff check
+    expect(computeDrawingsRetryDelayMs(1)).toBe(5_000);
+    expect(computeDrawingsRetryDelayMs(2)).toBe(15_000);
+    expect(computeDrawingsRetryDelayMs(3)).toBe(45_000);
+    expect(computeDrawingsRetryDelayMs(DRAWINGS_QUEUE_MAX_ATTEMPTS)).toBe(300_000);
+
+    // 6-day outcomeUnknown replay guard
+    expect(
+      isQueuedDrawingOpAutoRetryEligible(
+        {
+          status: 'pending',
+          retryable: true,
+          attempts: 1,
+          outcomeUnknown: true,
+          createdAt: 1000,
+        },
+        1000 + DRAWINGS_IDEMPOTENCY_WINDOW_MS + 1,
+      ),
+    ).toBe(false);
+
+    unsub();
+    expect(observedCounts.length).toBeGreaterThan(0);
+  });
+
+  it('surfaces 409 conflicts as non-retryable failed items', async () => {
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+
+    await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'A-101',
+        title: 'Conflicting number',
+        discipline: 'architectural',
+        sheetSize: '',
+        scaleLabel: '',
+        description: '',
+        portalVisible: false,
+      },
+      crypto,
+      1000,
+    );
+
+    const client = makeClient({
+      create: vi.fn(async () => {
+        const err = new Error('Drawing number taken') as Error & { status: number; code: string };
+        err.status = 409;
+        err.code = 'PROJECT_DRAWING_NUMBER_TAKEN';
+        throw err;
+      }),
+    });
+
+    const res = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client,
+      getAccessToken: async () => 'token-123',
+      forceRetry: true,
+      nowMs: () => 2000,
+    });
+
+    expect(res.syncedCount).toBe(0);
+    expect(res.failedCount).toBe(1);
+    expect(res.state.drawings[0]?.status).toBe('failed');
+    expect(res.state.drawings[0]?.retryable).toBe(false);
+    expect(res.state.drawings[0]?.lastErrorCode).toBe('PROJECT_DRAWING_NUMBER_TAKEN');
+  });
+
+  it('preserves mid-flush enqueues, skips mid-flush discards, and never revives items after mid-flush wipe', async () => {
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+
+    const first = await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'A-201',
+        title: 'First queued drawing',
+        discipline: 'architectural',
+        sheetSize: 'A1',
+        scaleLabel: '1:100',
+        description: '',
+        portalVisible: false,
+      },
+      crypto,
+      1000,
+    );
+    expect(first.ok).toBe(true);
+
+    const secondAction = await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_2,
+        revisionCode: 'REV-B',
+        kind: 'approve_ifc',
+        reviewNote: 'Will be discarded mid-flush',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+      },
+      crypto,
+      1001,
+    );
+    expect(secondAction.ok).toBe(true);
+    const discardedActionId = secondAction.ok ? secondAction.item.localId : '';
+
+    const approveSpy = vi.fn(async () => ({
+      drawing: makeDrawing(),
+      revision: makeRevision({ id: REV_ID_2 }),
+      summary: makeSummary(),
+    }));
+
+    const client = makeClient({
+      create: vi.fn(async () => {
+        // While A-201 is in flight: user enqueues A-202 AND discards the pending approve_ifc action!
+        await queue.enqueueDrawing(
+          SCOPE_A,
+          {
+            projectId: PROJECT_ID,
+            drawingNumber: 'A-202',
+            title: 'Enqueued mid-flush',
+            discipline: 'structural',
+            sheetSize: 'A1',
+            scaleLabel: '1:50',
+            description: '',
+            portalVisible: false,
+          },
+          crypto,
+          1002,
+        );
+        await queue.removeItem(SCOPE_A, 'actions', discardedActionId);
+        return { drawing: makeDrawing({ drawingNumber: 'A-201' }), summary: makeSummary() };
+      }),
+      approveIfc: approveSpy,
+    });
+
+    const res = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 2000,
+    });
+    expect(res.syncedCount).toBe(1);
+    // Discarded approve_ifc MUST NOT be called!
+    expect(approveSpy).not.toHaveBeenCalled();
+    // Mid-flush enqueued A-202 MUST still be in the queue (not overwritten)!
+    const after = await queue.load(SCOPE_A);
+    expect(after.drawings.map((d) => d.drawingNumber)).toEqual(['A-202']);
+
+    // Now test mid-flush wipe (org switch / sign-out): must NOT write old org state back!
+    const wipeClient = makeClient({
+      create: vi.fn(async () => {
+        await queue.wipe();
+        return { drawing: makeDrawing({ drawingNumber: 'A-202' }), summary: makeSummary() };
+      }),
+    });
+    const wipeRes = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: wipeClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 3000,
+    });
+    expect(wipeRes.stoppedReason).toBe('scope_changed');
+    expect(countDrawingsQueueItems(await queue.load(SCOPE_A))).toBe(0);
+  });
+});
+
+describe('Authenticated HTTP revision upload and header-only preview fetch', () => {
+  it('uploads via multipart FormData with Bearer + x-org-slug and zero URL tokens', async () => {
+    let seenUrl = '';
+    let seenHeaders: HeadersInit | undefined;
+    let seenFileField: FormDataEntryValue | null = null;
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seenUrl = String(input);
+      seenHeaders = init?.headers;
+      if (init?.body instanceof FormData) {
+        seenFileField = init.body.get('file');
+      }
+      return new Response(
+        JSON.stringify({
+          drawing: makeDrawing(),
+          revision: makeRevision({ revisionCode: 'REV-B', status: 'in_review', isCurrent: false }),
+          summary: makeSummary(),
+        }),
+        { status: 201, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const outcome = await uploadSingleDrawingRevisionOnServer(
+      {
+        serverUrl: 'https://api.ludy.vn',
+        orgSlug: 'acme-vn',
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        revisionCode: 'REV-B',
+        status: 'in_review',
+        changeSummary: 'Added wall detail',
+        asset: {
+          uri: null,
+          bytes: makePngBytes(),
+          filename: 'rev-b.png',
+          mimeType: 'image/png',
+          sizeBytes: 12,
+        },
+      },
+      { fetchFn, getAccessToken: async () => 'secret-token' },
+    );
+
+    expect(outcome.ok).toBe(true);
+    expect(seenFileField instanceof Blob).toBe(true);
+    expect(seenUrl).toBe(
+      `https://api.ludy.vn/api/projects/${PROJECT_ID}/drawings/${DRAWING_ID_1}/revisions`,
+    );
+    expect(seenUrl).not.toContain('secret-token');
+    const hdr = seenHeaders as Record<string, string>;
+    expect(hdr['authorization'] ?? hdr['Authorization']).toContain('secret-token');
+  });
+
+  it('fetches authenticated image/PDF preview with zero query tokens and rejects SVG', async () => {
+    const pngFetch = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe(`https://api.ludy.vn/api/projects/drawings/revisions/${REV_ID_1}`);
+      return new Response(makePngBytes(), {
+        status: 200,
+        headers: { 'content-type': 'image/png', 'content-length': '12' },
+      });
+    }) as unknown as typeof fetch;
+
+    const imgOutcome = await fetchDrawingRevisionFileOnServer(
+      { serverUrl: 'https://api.ludy.vn', orgSlug: 'acme-vn', revisionId: REV_ID_1 },
+      { fetchFn: pngFetch, getAccessToken: async () => 'tok' },
+    );
+    expect(imgOutcome.ok).toBe(true);
+    if (imgOutcome.ok && imgOutcome.value.kind === 'image') {
+      expect(imgOutcome.value.dataUri.startsWith('data:image/png;base64,')).toBe(true);
+    }
+
+    const pdfFetch = vi.fn(async () => {
+      return new Response(makePdfBytes(), {
+        status: 200,
+        headers: { 'content-type': 'application/pdf', 'content-length': '9' },
+      });
+    }) as unknown as typeof fetch;
+
+    const pdfOutcome = await fetchDrawingRevisionFileOnServer(
+      { serverUrl: 'https://api.ludy.vn', orgSlug: 'acme-vn', revisionId: REV_ID_1 },
+      { fetchFn: pdfFetch, getAccessToken: async () => 'tok' },
+    );
+    expect(pdfOutcome.ok).toBe(true);
+    if (pdfOutcome.ok) expect(pdfOutcome.value.kind).toBe('pdf');
+
+    const svgFetch = vi.fn(async () => {
+      return new Response('<svg/>', {
+        status: 200,
+        headers: { 'content-type': 'image/svg+xml' },
+      });
+    }) as unknown as typeof fetch;
+
+    const svgOutcome = await fetchDrawingRevisionFileOnServer(
+      { serverUrl: 'https://api.ludy.vn', orgSlug: 'acme-vn', revisionId: REV_ID_1 },
+      { fetchFn: svgFetch, getAccessToken: async () => 'tok' },
+    );
+    expect(svgOutcome.ok).toBe(false);
+
+    const webTarget = buildProjectDrawingWebUrl('https://api.ludy.vn', 'acme-vn', PROJECT_ID);
+    expect(webTarget?.url).toContain(`/acme-vn/projects/${PROJECT_ID}`);
+  });
+});
+
+describe('Click-only @Vy (gm) IFC Readiness Advisor & DESIGN.md 1.1 compliance', () => {
+  it('handles 402 budget_exhausted, 429 busy, and ai_off/ai_paused deterministic fallbacks cleanly', async () => {
+    const budgetClient = makeClient(undefined, vi.fn(async () => {
+      const err = new Error('Budget exhausted') as Error & { status: number; code: string };
+      err.status = 402;
+      err.code = 'AI_BUDGET_EXHAUSTED';
+      throw err;
+    }));
+    const r402 = await runDrawingAdvisorOnServer(budgetClient, { projectId: PROJECT_ID, locale: 'vi' });
+    expect(r402.ok).toBe(false);
+    if (!r402.ok) expect(r402.kind).toBe('budget_exhausted');
+
+    const busyClient = makeClient(undefined, vi.fn(async () => {
+      const err = new Error('Busy') as Error & { status: number; code: string };
+      err.status = 429;
+      err.code = 'AI_BUSY';
+      throw err;
+    }));
+    const rBusy = await runDrawingAdvisorOnServer(busyClient, { projectId: PROJECT_ID, locale: 'vi' });
+    expect(rBusy.ok).toBe(false);
+    if (!rBusy.ok) expect(rBusy.kind).toBe('busy');
+
+    const aiOffClient = makeClient(
+      undefined,
+      vi.fn(async () => ({
+        ...(await makeClient().projects.drawingAdvisor.analyze({ projectId: PROJECT_ID, locale: 'vi' })),
+        mode: 'deterministic_fallback' as const,
+        aiState: 'ai_off' as const,
+      })),
+    );
+    const rOff = await runDrawingAdvisorOnServer(aiOffClient, { projectId: PROJECT_ID, locale: 'vi' });
+    expect(rOff.ok).toBe(true);
+    if (rOff.ok) {
+      expect(rOff.value.aiState).toBe('ai_off');
+      expect(rOff.value.mode).toBe('deterministic_fallback');
+    }
+  });
+
+  it('guarantees zero auto-run on mount/filter/project change and zero coworker chat buttons (DESIGN.md 1.1)', () => {
+    const advisorSrc = readFileSync(
+      resolve(__dirname, '../src/screens/teamwork/DrawingsAdvisorCard.tsx'),
+      'utf8',
+    );
+    const sheetSrc = readFileSync(
+      resolve(__dirname, '../src/screens/teamwork/ProjectDrawingsSheet.tsx'),
+      'utf8',
+    );
+
+    // Every useEffect in DrawingsAdvisorCard must NOT call runDrawingAdvisorOnServer or handleRunAdvisor
+    const effects = advisorSrc.match(/useEffect\s*\([\s\S]*?\}\s*,/g) ?? [];
+    for (const eff of effects) {
+      expect(eff).not.toContain('runDrawingAdvisorOnServer');
+      expect(eff).not.toContain('handleRunAdvisor');
+      expect(eff).not.toContain('drawingAdvisor');
+    }
+
+    // Must wire tap-to-focus drawing from advisor
+    expect(advisorSrc).toContain('onSelectDrawing');
+    expect(sheetSrc).toContain('handleFocusDrawingFromAdvisor');
+
+    // DESIGN.md 1.1: no "Hỏi <coworker>" buttons or separate coworker chat drawers
+    for (const src of [advisorSrc, sheetSrc]) {
+      expect(src).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/i);
+      expect(src).not.toContain('CoworkerChatDrawer');
+    }
+  });
+});
+
+describe('Bilingual i18n parity and app wiring checks', () => {
+  it('maintains 1:1 VI/EN keys, identical placeholders, zero em dashes, and full Vietnamese diacritics', () => {
+    const viKeys = Object.keys(DRAWINGS_MESSAGES_VI).sort();
+    const enKeys = Object.keys(DRAWINGS_MESSAGES_EN).sort();
+    expect(viKeys).toEqual(enKeys);
+
+    const placeholderRe = /\{[a-zA-Z0-9_]+\}/g;
+    for (const key of viKeys) {
+      const viVal = DRAWINGS_MESSAGES_VI[key as keyof typeof DRAWINGS_MESSAGES_VI];
+      const enVal = DRAWINGS_MESSAGES_EN[key as keyof typeof DRAWINGS_MESSAGES_EN];
+      expect(viVal.length).toBeGreaterThan(0);
+      expect(enVal.length).toBeGreaterThan(0);
+      // Zero em dashes
+      expect(viVal).not.toContain('\u2014');
+      expect(enVal).not.toContain('\u2014');
+      // Identical placeholder sets
+      const viPh = [...(viVal.match(placeholderRe) ?? [])].sort();
+      const enPh = [...(enVal.match(placeholderRe) ?? [])].sort();
+      expect(viPh).toEqual(enPh);
+    }
+
+    // Verify Vietnamese diacritics are present across VI strings
+    const allVi = Object.values(DRAWINGS_MESSAGES_VI).join(' ');
+    expect(allVi).toMatch(/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i);
+  });
+
+  it('wires drawings cache, queue, session wipe, privacy disconnect, Pulse triggers, and workspace sheet', () => {
+    const runtimeSrc = readFileSync(resolve(__dirname, '../src/runtime.ts'), 'utf8');
+    const appSrc = readFileSync(resolve(__dirname, '../src/App.tsx'), 'utf8');
+    const privacySrc = readFileSync(resolve(__dirname, '../src/screens/account/AccountPrivacyScreen.tsx'), 'utf8');
+    const pulseSrc = readFileSync(resolve(__dirname, '../src/screens/teamwork/ProjectsPulseView.tsx'), 'utf8');
+    const workspaceSrc = readFileSync(resolve(__dirname, '../src/screens/teamwork/TeamworkWorkspaceScreen.tsx'), 'utf8');
+
+    expect(runtimeSrc).toContain('teamworkDrawingsCache');
+    expect(runtimeSrc).toContain('teamworkDrawingsQueue');
+    expect(runtimeSrc).toContain('bindDrawingsSessionWipe');
+
+    expect(appSrc).toContain('teamworkDrawingsCache.clear()');
+    expect(appSrc).toContain('teamworkDrawingsQueue.clear()');
+    expect(appSrc).toContain('clearTeamworkDrawingsCache');
+    expect(appSrc).toContain('clearTeamworkDrawingsQueue');
+
+    expect(privacySrc).toContain('watchDrawingsQueuePendingCount');
+    expect(privacySrc).toContain('clearTeamworkDrawingsCache');
+    expect(privacySrc).toContain('clearTeamworkDrawingsQueue');
+
+    expect(pulseSrc).toContain('onOpenDrawings');
+    expect(workspaceSrc).toContain('ProjectDrawingsSheet');
+    expect(workspaceSrc).toContain('flushDrawingsQueue');
+  });
+});

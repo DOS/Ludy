@@ -26,6 +26,8 @@ import {
   teamworkMaterialsQueue,
   teamworkPunchHandoverQueue,
   teamworkEquipmentQueue,
+  teamworkDrawingsCache,
+  teamworkDrawingsQueue,
   teamworkEodCache,
   teamworkFieldOpsCache,
   teamworkProofsCache,
@@ -64,6 +66,10 @@ import {
   sharedEquipmentIdempotencyStore,
   watchEquipmentQueuePendingCount,
 } from '../teamwork/equipment-model.ts';
+import {
+  sharedDrawingsIdempotencyStore,
+  watchDrawingsQueuePendingCount,
+} from '../teamwork/drawings-model.ts';
 import { watchSiteLogPhotoQueuePendingCount } from '../teamwork/site-log-photo-queue.ts';
 import {
   buildAccountWebUrl,
@@ -91,6 +97,7 @@ export interface AccountPrivacyScreenProps {
   pendingMaterialReceiptsCount?: number;
   pendingPunchHandoverCount?: number;
   pendingEquipmentCount?: number;
+  pendingDrawingsCount?: number;
   appVersion?: string;
   canSwitchOrg?: boolean;
   onSwitchOrg?: () => void;
@@ -126,6 +133,7 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
   const [loadedPendingMaterialReceiptsCount, setLoadedPendingMaterialReceiptsCount] = useState(0);
   const [loadedPendingPunchHandoverCount, setLoadedPendingPunchHandoverCount] = useState(0);
   const [loadedPendingEquipmentCount, setLoadedPendingEquipmentCount] = useState(0);
+  const [loadedPendingDrawingsCount, setLoadedPendingDrawingsCount] = useState(0);
 
   useEffect(() => {
     if (props.pendingSiteLogPhotoCount !== undefined) {
@@ -191,6 +199,22 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
     );
   }, [props.pendingEquipmentCount, serverUrl, orgSlug, userId]);
 
+  useEffect(() => {
+    if (props.pendingDrawingsCount !== undefined) {
+      setLoadedPendingDrawingsCount(props.pendingDrawingsCount);
+      return;
+    }
+    if (!orgSlug || !userId) {
+      setLoadedPendingDrawingsCount(0);
+      return;
+    }
+    return watchDrawingsQueuePendingCount(
+      teamworkDrawingsQueue,
+      { serverUrl, orgSlug, userId },
+      setLoadedPendingDrawingsCount,
+    );
+  }, [props.pendingDrawingsCount, serverUrl, orgSlug, userId]);
+
   const effectivePendingSiteLogPhotoCount =
     props.pendingSiteLogPhotoCount ?? loadedPendingSiteLogPhotoCount;
   const effectivePendingMaterialReceiptsCount =
@@ -199,6 +223,8 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
     props.pendingPunchHandoverCount ?? loadedPendingPunchHandoverCount;
   const effectivePendingEquipmentCount =
     props.pendingEquipmentCount ?? loadedPendingEquipmentCount;
+  const effectivePendingDrawingsCount =
+    props.pendingDrawingsCount ?? loadedPendingDrawingsCount;
 
   const safeServerOrigin = formatSafeServerHost(serverUrl);
   const webOrigin = resolveWebAppOrigin(serverUrl);
@@ -278,6 +304,11 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
           clearTeamworkEquipmentQueue: async () => {
             sharedEquipmentIdempotencyStore.clearAll();
             await teamworkEquipmentQueue.clear();
+          },
+          clearTeamworkDrawingsCache: () => teamworkDrawingsCache.clear(),
+          clearTeamworkDrawingsQueue: async () => {
+            sharedDrawingsIdempotencyStore.clearAll();
+            await teamworkDrawingsQueue.clear();
           },
           clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
           clearTeamworkSiteLogPhotoQueue: () => teamworkSiteLogPhotoController.clearAll(),
@@ -401,6 +432,15 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
             <Body tone="warning">
               {t('teamwork.equipment.queue.disconnectWarning', {
                 count: String(effectivePendingEquipmentCount),
+              })}
+            </Body>
+          </Banner>
+        ) : null}
+        {effectivePendingDrawingsCount > 0 ? (
+          <Banner tone="warn">
+            <Body tone="warning">
+              {t('teamwork.drawings.account.disconnectWarn', {
+                count: String(effectivePendingDrawingsCount),
               })}
             </Body>
           </Banner>
