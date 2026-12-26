@@ -2200,6 +2200,7 @@ export interface CrmQuoteSettingTable {
   email: string | null;
   bank_note: string | null;
   logo_file_id: string | null;
+  discount_approval_threshold_pct: string | null;
 }
 
 /** ludy_crm.quote */
@@ -2276,6 +2277,14 @@ export interface CrmQuoteTable {
   gift_card_id: string | null;
   gift_card_code: string | null;
   gift_card_applied_amount: Generated<string>;
+  discount_requested_version: number | null;
+  discount_requested_by: string | null;
+  discount_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  discount_approved_version: number | null;
+  discount_approved_by: string | null;
+  discount_approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  discount_approved_pct: string | null;
+  discount_approved_digest: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.referral_conversion */
