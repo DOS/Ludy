@@ -143,6 +143,7 @@ import { SmartShareAudienceCard } from './SmartShareAudienceCard.tsx';
 import { SpeakerRenameModal } from './SpeakerRenameModal.tsx';
 import { SpeakingStyleCard } from './SpeakingStyleCard.tsx';
 import { MobileCallScorecardCard } from './MobileCallScorecardCard.tsx';
+import { buildScorecardTranscriptSignature } from './sme-templates-scorecard-model.ts';
 import { filterCounts, LINE_FILTERS, type LineFilter } from './transcript-filters.ts';
 import {
   aggregateSpeakers,
@@ -1738,6 +1739,30 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     () => buildTranscriptContentSignature(transcript),
     [transcript],
   );
+  const scorecardTranscriptSignature = useMemo(
+    () => buildScorecardTranscriptSignature(transcript),
+    [transcript],
+  );
+  const [scorecardLinksTick, setScorecardLinksTick] = useState(0);
+  useEffect(() => {
+    if (typeof qc?.getQueryCache !== 'function') return;
+    const cache = qc.getQueryCache();
+    if (!cache || typeof cache.subscribe !== 'function') return;
+    return cache.subscribe((event) => {
+      const key = event?.query?.queryKey;
+      if (
+        Array.isArray(key) &&
+        key[0] === 'meetings' &&
+        key[1] === 'links' &&
+        key[2] === serverUrl &&
+        key[3] === orgSlug &&
+        key[4] === (userId ?? '') &&
+        key[5] === meetingId
+      ) {
+        setScorecardLinksTick((n) => n + 1);
+      }
+    });
+  }, [qc, serverUrl, orgSlug, userId, meetingId]);
   const scorecardLinks = useMemo(() => {
     const liveLinks =
       typeof qc?.getQueryData === 'function'
@@ -1754,7 +1779,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
       return liveLinks;
     }
     return initialMeeting?.links ?? cachedListLinks ?? null;
-  }, [qc, serverUrl, orgSlug, userId, meetingId, initialMeeting?.links, cachedListLinks]);
+  }, [qc, serverUrl, orgSlug, userId, meetingId, initialMeeting?.links, cachedListLinks, scorecardLinksTick]);
   const effectiveIsRecorder = transcript?.isRecorder ?? isRecorder;
   const distinctSpeakerLabels = useMemo(
     () => collectDistinctSpeakerLabels(transcriptSegments, { stage: 'draft' }),
@@ -6391,7 +6416,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               userId={userId}
               role={role}
               hasTranscript={Boolean(meeting.hasTranscript || transcriptSegments.length > 0)}
-              transcriptSignature={transcriptSignature}
+              transcriptSignature={scorecardTranscriptSignature}
+              transcriptLoading={shouldLoadTranscript && transcriptQuery.isPending}
               isReadOnly={effectiveReadOnly}
               hasLiveDetail={Boolean(liveData?.meeting)}
               accessRevoked={accessRevoked}
@@ -6436,7 +6462,8 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               transcriptSegments={transcriptSegments}
               results={results}
               links={scorecardLinks}
-              transcriptSignature={transcriptSignature}
+              transcriptSignature={scorecardTranscriptSignature}
+              transcriptLoading={shouldLoadTranscript && transcriptQuery.isPending}
               isReadOnly={effectiveReadOnly}
               resultsRestricted={resultsRestricted}
               accessRevoked={accessRevoked}

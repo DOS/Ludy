@@ -837,12 +837,19 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
         if (!entry) return null;
 
         // Transcript not yet loaded online or unavailable offline ('none'): never evict
-        // previously persisted overrides/notes; return them only when offline read is requested.
+        // previously persisted overrides/notes; return them when unloaded/no-transcript read is allowed.
         if (expectedSig === '' || expectedSig === 'none') {
           return params.allowUnloadedTranscript === true ? entry : null;
         }
 
-        if (entry.transcriptSignature !== expectedSig) {
+        // If the entry was created before a transcript existed ('none'), preserve it rather than
+        // misclassifying initial transcript arrival as a redaction; genuine redaction changes a
+        // non-'none' content signature to a different signature and evicts immediately.
+        if (
+          entry.transcriptSignature !== '' &&
+          entry.transcriptSignature !== 'none' &&
+          entry.transcriptSignature !== expectedSig
+        ) {
           const nextMeetings = { ...existing.meetings };
           delete nextMeetings[meetingId];
           await saveUnlocked(

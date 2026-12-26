@@ -1070,6 +1070,7 @@ interface RubricCriterionSpec {
   readonly hintVi: string;
   readonly hintEn: string;
   readonly keywords: readonly string[];
+  readonly accentedKeywords?: readonly string[];
   readonly fallbackKind:
     | 'none'
     | 'decisions'
@@ -1079,6 +1080,71 @@ interface RubricCriterionSpec {
     | 'balanced_speakers'
     | 'deal_or_party_link'
     | 'question_or_risk';
+}
+
+function isWordBoundaryCharCode(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x00c0 && code <= 0x024f) ||
+    (code >= 0x1e00 && code <= 0x1eff)
+  );
+}
+
+/**
+ * Hermes-safe whole-word/phrase boundary matcher (zero ES2018 escapes, zero lookbehinds).
+ * Prevents substring false positives like `'hen'` matching `'when'` or `'roi'` matching `'rồi'`.
+ */
+export function containsWholePhrase(haystack: string, rawPhrase: string): boolean {
+  const phrase = rawPhrase.trim();
+  if (!haystack || !phrase) return false;
+  let pos = 0;
+  while (pos <= haystack.length - phrase.length) {
+    const idx = haystack.indexOf(phrase, pos);
+    if (idx === -1) return false;
+    const beforeOk = idx === 0 || !isWordBoundaryCharCode(haystack.charCodeAt(idx - 1));
+    const endIdx = idx + phrase.length;
+    const afterOk = endIdx === haystack.length || !isWordBoundaryCharCode(haystack.charCodeAt(endIdx));
+    if (beforeOk && afterOk) return true;
+    pos = idx + 1;
+  }
+  return false;
+}
+
+function normalizeAccentedMatchText(raw: unknown): string {
+  return sanitizeHermesDisplayLine(raw).normalize('NFC').toLowerCase();
+}
+
+/**
+ * Computes a scorecard-specific content signature from transcript segment text & timestamps only,
+ * intentionally excluding `speakerLabel` and `stage` so speaker renames or draft->published
+ * transitions never wipe private coaching notes or overrides, while text redaction invalidates them.
+ */
+export function buildScorecardTranscriptSignature(
+  transcript: { readonly segments?: readonly MeetingTranscriptSegment[] } | null | undefined,
+): string {
+  if (!transcript || !Array.isArray(transcript.segments)) return 'none';
+  const segs = transcript.segments;
+  if (segs.length === 0) return 'text:0:0';
+  let hash = 2166136261;
+  const mix = (text: string) => {
+    for (let i = 0; i < text.length; i += 1) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+  };
+  const limit = Math.min(segs.length, 2000);
+  for (let i = 0; i < limit; i += 1) {
+    const seg = segs[i];
+    if (!seg) continue;
+    const sec = segmentStartSeconds(seg);
+    mix(sec !== null ? String(sec) : '');
+    mix('\u001f');
+    mix(sanitizeHermesDisplayLine(seg.text));
+    mix('\u001e');
+  }
+  return `text:${segs.length}:${(hash >>> 0).toString(16)}`;
 }
 
 interface ScorecardRubricDefinition {
@@ -1175,15 +1241,26 @@ const SCORECARD_RUBRICS: Readonly<Record<ScorecardRubricId, ScorecardRubricDefin
         keywords: [
           'khi nao',
           'thoi han',
+          'tuan nay',
           'tuan sau',
           'thang nay',
           'thang sau',
-          'quy ',
+          'quy 1',
+          'quy 2',
+          'quy 3',
+          'quy 4',
+          'dau quy',
+          'cuoi quy',
           'trien khai',
           'deadline',
           'timeline',
           'go live',
-          'ngay ',
+          'ngay mai',
+          'thu 2',
+          'thu 3',
+          'thu 4',
+          'thu 5',
+          'thu 6',
         ],
         fallbackKind: 'actions_with_due',
       },
@@ -1243,8 +1320,7 @@ const SCORECARD_RUBRICS: Readonly<Record<ScorecardRubricId, ScorecardRubricDefin
         keywords: [
           'vuong mac',
           'khieu nai',
-          'loi ',
-          'cham',
+          'cham tre',
           'rui ro',
           'ho tro',
           'huy goi',
@@ -1254,6 +1330,7 @@ const SCORECARD_RUBRICS: Readonly<Record<ScorecardRubricId, ScorecardRubricDefin
           'churn',
           'support',
         ],
+        accentedKeywords: ['lỗi', 'chậm', 'trễ'],
         fallbackKind: 'question_or_risk',
       },
       {
@@ -1271,10 +1348,10 @@ const SCORECARD_RUBRICS: Readonly<Record<ScorecardRubricId, ScorecardRubricDefin
           'loi ich',
           'hieu suat',
           'tang truong',
-          'roi',
           'value',
           'outcome',
         ],
+        accentedKeywords: ['roi'],
         fallbackKind: 'decisions',
       },
       {
@@ -1309,7 +1386,10 @@ const SCORECARD_RUBRICS: Readonly<Record<ScorecardRubricId, ScorecardRubricDefin
           'dau moi',
           'cap nhat lai',
           'cam ket',
-          'hen ',
+          'hen gap',
+          'hen goi',
+          'hen lai',
+          'dat lich',
           'follow up',
           'ticket',
           'phu trach',
@@ -1360,7 +1440,7 @@ const SCORECARD_RUBRICS: Readonly<Record<ScorecardRubricId, ScorecardRubricDefin
         hintVi: 'Chốt các điểm thống nhất để cả nhóm bám theo sau họp.',
         hintEn: 'Capture explicit decisions everyone aligns on.',
         keywords: [
-          'chot ',
+          'chot',
           'thong nhat',
           'quyet dinh',
           'dong y',
@@ -1576,6 +1656,7 @@ export function computeCallScorecard(input: {
   const foldedSegments = segments.map((seg) => ({
     seg,
     folded: foldVietnameseAscii(seg.text),
+    accented: normalizeAccentedMatchText(seg.text),
     seconds: segmentStartSeconds(seg),
   }));
 
@@ -1599,6 +1680,7 @@ export function computeCallScorecard(input: {
   const decisions = decisionsFromResults(results);
   const summaryText = summaryFromResults(results);
   const foldedSummary = foldVietnameseAscii(summaryText);
+  const accentedSummary = normalizeAccentedMatchText(summaryText);
   const hasDealOrPartyLink = links.some((l) => l?.kind === 'deal' || l?.kind === 'party');
 
   let score = 0;
@@ -1612,7 +1694,10 @@ export function computeCallScorecard(input: {
 
     for (const entry of foldedSegments) {
       if (entry.folded.length === 0) continue;
-      const hit = spec.keywords.some((kw) => entry.folded.includes(kw));
+      const hit =
+        spec.keywords.some((kw) => containsWholePhrase(entry.folded, kw)) ||
+        (spec.accentedKeywords !== undefined &&
+          spec.accentedKeywords.some((kw) => containsWholePhrase(entry.accented, kw)));
       if (hit) {
         autoPass = true;
         matchedSeconds = entry.seconds;
@@ -1679,7 +1764,9 @@ export function computeCallScorecard(input: {
     if (!autoPass && spec.fallbackKind === 'summary' && summaryText.length >= 20) {
       const summaryHit =
         spec.id === 'agenda_objective' ||
-        spec.keywords.some((kw) => foldedSummary.includes(kw));
+        spec.keywords.some((kw) => containsWholePhrase(foldedSummary, kw)) ||
+        (spec.accentedKeywords !== undefined &&
+          spec.accentedKeywords.some((kw) => containsWholePhrase(accentedSummary, kw)));
       if (summaryHit) {
         autoPass = true;
         evidenceSnippet = scrubExecutiveShareLine(summaryText, 140) || null;

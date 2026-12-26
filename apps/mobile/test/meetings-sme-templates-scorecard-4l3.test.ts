@@ -33,9 +33,11 @@ import {
   SCORECARD_CACHE_TTL_MS,
 } from '../src/screens/meetings/scorecard-offline-cache.ts';
 import {
+  buildScorecardTranscriptSignature,
   buildSmeTemplateNoteScaffold,
   computeCallScorecard,
   computeWeeklyExecutiveSummary,
+  containsWholePhrase,
   countCodePoints,
   foldVietnameseAscii,
   formatCallScorecardShareText,
@@ -497,6 +499,64 @@ describe('Deterministic 0-100 Call Quality Scorecard (#13009)', () => {
     expect(shareText).not.toContain('sep@acme.example.com');
     expect(shareText).not.toContain('123e4567-e89b-12d3-a456-426614174000');
     expect(shareText).not.toContain('\u2014');
+  });
+
+  it('prevents substring false positives on ordinary Vietnamese & English speech (rồi, quý khách, chăm sóc, when/then)', () => {
+    const ordinarySegments: MeetingTranscriptSegment[] = [
+      {
+        id: '00000000-0000-4000-8000-000000000611',
+        speakerLabel: 'Nhân viên',
+        text: 'Chào quý khách, bên em làm theo quy trình chăm sóc xong rồi, when ready then let us know.',
+        startSeconds: 5,
+        endSeconds: 12,
+        stage: 'published',
+        corrected: false,
+        source: 'ludy',
+      },
+    ];
+
+    const salesCard = computeCallScorecard({
+      rubricId: 'sales_bant_vn',
+      transcriptSegments: ordinarySegments,
+      results: null,
+      locale: 'vi',
+    });
+    expect(salesCard.criteria.find((c) => c.id === 'timeline_urgency')?.autoStatus).toBe(
+      'needs_work',
+    );
+
+    const csCard = computeCallScorecard({
+      rubricId: 'cs_renewal',
+      transcriptSegments: ordinarySegments,
+      results: null,
+      locale: 'vi',
+    });
+    expect(csCard.criteria.find((c) => c.id === 'issue_risk')?.autoStatus).toBe('needs_work');
+    expect(csCard.criteria.find((c) => c.id === 'value_roi')?.autoStatus).toBe('needs_work');
+    expect(csCard.criteria.find((c) => c.id === 'followup_owner')?.autoStatus).toBe('needs_work');
+
+    // Genuine whole-word matches still pass cleanly
+    expect(containsWholePhrase('we achieved strong roi this year', 'roi')).toBe(true);
+    expect(containsWholePhrase('đã xong rồi anh nhé', 'roi')).toBe(false);
+    expect(containsWholePhrase('when ready then call', 'hen')).toBe(false);
+  });
+
+  it('keeps buildScorecardTranscriptSignature invariant across speaker renames & stage changes, but changes on redaction', () => {
+    const draftSig = buildScorecardTranscriptSignature({
+      segments: sampleSegments.map((s) => ({ ...s, stage: 'draft' as const, speakerLabel: 'Speaker 1' })),
+    });
+    const renamedPublishedSig = buildScorecardTranscriptSignature({
+      segments: sampleSegments.map((s) => ({ ...s, stage: 'published' as const, speakerLabel: 'Anh Minh' })),
+    });
+    const redactedSig = buildScorecardTranscriptSignature({
+      segments: sampleSegments.map((s, idx) =>
+        idx === 0 ? { ...s, text: '[đã ẩn]' } : s,
+      ),
+    });
+
+    expect(draftSig).toBe(renamedPublishedSig);
+    expect(redactedSig).not.toBe(draftSig);
+    expect(buildScorecardTranscriptSignature(null)).toBe('none');
   });
 });
 
@@ -1064,6 +1124,11 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
         el.props.testID.startsWith('sme-template-chip-'),
     );
     expect(chips).toHaveLength(8);
+    // When selectedTemplateId is null, the recommended chip must NOT appear selected
+    const recChip = chips.find(
+      (el) => el.props.testID === 'sme-template-chip-quote_contract_close',
+    );
+    expect((recChip?.props.accessibilityState as { selected?: boolean })?.selected).toBe(false);
 
     const supplierChip = chips.find(
       (el) => el.props.testID === 'sme-template-chip-supplier_negotiation',
@@ -1189,5 +1254,86 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
     expect(sharedText).not.toContain('an@khach.example.com');
     expect(sharedText).not.toContain(['090', '912', '3456'].join(''));
     expect(sharedText).toContain('[00:42]');
+  });
+
+  it('disables editing/sharing while transcriptLoading or without transcript data, and reloads no-transcript saved notes', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const cache = createScorecardOfflineCache(kv);
+    const sharePort: SharePort = {
+      copyText: vi.fn(async () => true),
+      shareText: vi.fn(async () => 'shared' as const),
+    };
+
+    // Pre-save a note for a meeting with no transcript ('none')
+    await cache.saveMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_2,
+      transcriptSignature: 'none',
+      rubricId: 'general',
+      overrides: {},
+      coachingNote: 'Ghi chú thủ công không cần bản chép lời',
+      savedAt: Date.now(),
+    });
+
+    // While transcriptLoading=true, editing & sharing are disabled
+    const loadingTree = renderWithDriver(MobileCallScorecardCard, {
+      meetingId: MEETING_2,
+      meetingTitle: 'Họp nhanh',
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      role: 'owner',
+      locale: 'vi',
+      transcriptSegments: [],
+      results: null,
+      transcriptSignature: 'none',
+      transcriptLoading: true,
+      isReadOnly: false,
+      accessRevoked: false,
+      sharePort,
+      scorecardCache: cache,
+    });
+    const [loadingShareBtn] = findElements(
+      loadingTree,
+      (el) => el.type === uiStubs.SecondaryButton && el.props.label === 'Chia sẻ chấm điểm',
+    );
+    expect(loadingShareBtn?.props.disabled).toBe(true);
+
+    // Once settled (transcriptLoading=false) with no transcript: reloads saved note & keeps share disabled until scored
+    resetHookDriver();
+    const settledProps = {
+      meetingId: MEETING_2,
+      meetingTitle: 'Họp nhanh',
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      role: 'owner' as const,
+      locale: 'vi' as const,
+      transcriptSegments: [] as MeetingTranscriptSegment[],
+      results: null,
+      transcriptSignature: 'none',
+      transcriptLoading: false,
+      isReadOnly: false,
+      accessRevoked: false,
+      sharePort,
+      scorecardCache: cache,
+    };
+    let tree = renderWithDriver(MobileCallScorecardCard, settledProps);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    tree = renderWithDriver(MobileCallScorecardCard, settledProps);
+
+    const [noteInput] = findElements(
+      tree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(noteInput?.props.value).toBe('Ghi chú thủ công không cần bản chép lời');
+
+    const [shareBtn] = findElements(
+      tree,
+      (el) => el.type === uiStubs.SecondaryButton && el.props.label === 'Chia sẻ chấm điểm',
+    );
+    expect(shareBtn?.props.disabled).toBe(true);
   });
 });

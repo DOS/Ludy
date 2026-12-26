@@ -58,6 +58,7 @@ export interface MobileCallScorecardCardProps {
   results: MeetingResults | null;
   links?: readonly ScorecardLinkInput[] | null;
   transcriptSignature: string;
+  transcriptLoading?: boolean;
   isReadOnly: boolean;
   resultsRestricted?: boolean;
   accessRevoked: boolean;
@@ -104,6 +105,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     results,
     links = null,
     transcriptSignature,
+    transcriptLoading = false,
     isReadOnly,
     resultsRestricted = false,
     accessRevoked,
@@ -174,8 +176,10 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     };
   }, []);
 
-  // Reset state and rehydrate offline overrides/notes whenever scope or transcriptSignature changes
-  // (transcript redaction alters transcriptSignature, invalidating stale overrides & coaching note).
+  // Reset state and rehydrate offline overrides/notes whenever scope or a settled transcript
+  // signature changes (redaction alters transcriptSignature, invalidating stale overrides & note).
+  // Never reset on an `isReadOnly` flip alone, and wait while `transcriptLoading` is true so
+  // transient online loading never discards edits or triggers premature eviction.
   useEffect(() => {
     const meetingChanged = tenantMeetingKeyRef.current !== tenantMeetingKey;
     tenantMeetingKeyRef.current = tenantMeetingKey;
@@ -189,14 +193,21 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     shareInFlightRef.current = false;
     observedEpochRef.current = readMeetingsEpoch();
 
-    setSelectedRubricId(null);
-    setOverrides({});
-    setCoachingNote('');
-    setSaveFeedback(null);
-    setShareBusy(false);
-    setShareFeedback(null);
+    if (meetingChanged || (transcriptSignature !== 'none' && !transcriptLoading)) {
+      setSelectedRubricId(null);
+      setOverrides({});
+      setCoachingNote('');
+      setSaveFeedback(null);
+      setShareBusy(false);
+      setShareFeedback(null);
+    }
 
-    if (!eligible || !activeCache || !isSessionMatchingScope(serverUrl, orgSlug, userId)) {
+    if (
+      !eligible ||
+      !activeCache ||
+      transcriptLoading ||
+      !isSessionMatchingScope(serverUrl, orgSlug, userId)
+    ) {
       return;
     }
 
@@ -211,7 +222,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
         userId: normalizedUserId,
         meetingId,
         transcriptSignature,
-        allowUnloadedTranscript: isReadOnly,
+        allowUnloadedTranscript: true,
       })
       .then((entry) => {
         if (
@@ -244,7 +255,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     normalizedUserId,
     meetingId,
     transcriptSignature,
-    isReadOnly,
+    transcriptLoading,
   ]);
 
   // Immediately clear local state on sign-out, org switch, user switch, or epoch bump.
@@ -376,6 +387,8 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   }
 
   function handleSelectRubric(rubricId: ScorecardRubricId) {
+    if (transcriptLoading) return;
+    loadSeqRef.current += 1;
     setSelectedRubricId(rubricId);
     setSaveFeedback(null);
     setShareFeedback(null);
@@ -383,6 +396,8 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   }
 
   function handleToggleOverride(criterionId: string, nextValue: ScorecardManualOverride) {
+    if (transcriptLoading) return;
+    loadSeqRef.current += 1;
     const nextOverrides: Record<string, ScorecardManualOverride> = { ...overrides };
     if (nextOverrides[criterionId] === nextValue) {
       delete nextOverrides[criterionId];
@@ -395,6 +410,8 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   }
 
   function handleNoteChange(raw: string) {
+    if (transcriptLoading) return;
+    loadSeqRef.current += 1;
     const capped =
       countCodePoints(raw) > SCORECARD_CACHE_MAX_NOTE_LEN
         ? truncateCodePointsSafe(raw, SCORECARD_CACHE_MAX_NOTE_LEN)
@@ -404,13 +421,19 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   }
 
   function handleSaveNote() {
+    if (transcriptLoading) return;
+    loadSeqRef.current += 1;
     setShareFeedback(null);
     persistState(selectedRubricId, overrides, coachingNote, true);
   }
 
+  const canScoreOrShare =
+    !transcriptLoading && (scorecard.hasTranscriptData || scorecard.hasAnyOverrides);
+
   async function handleShareScorecard() {
     if (
       !mountedRef.current ||
+      !canScoreOrShare ||
       shareInFlightRef.current ||
       shareBusy ||
       !isSessionMatchingScope(serverUrl, orgSlug, userId)
@@ -508,21 +531,48 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           {isEn ? 'Call Quality Scorecard' : 'Chấm điểm chất lượng cuộc gọi'}
         </SectionHeading>
         <View style={styles.actionsRow}>
-          <Badge
-            label={`${scorecard.score}/100 · ${scorecard.grade}`}
-            tone={scoreTone}
-          />
+          {transcriptLoading ? (
+            <Badge label={isEn ? 'Loading...' : 'Đang tải...'} tone="info" />
+          ) : canScoreOrShare ? (
+            <Badge
+              label={`${scorecard.score}/100 · ${scorecard.grade}`}
+              tone={scoreTone}
+            />
+          ) : (
+            <Badge
+              label={isEn ? 'Manual checklist' : 'Chấm thủ công'}
+              tone="info"
+            />
+          )}
           {isReadOnly ? (
             <Badge label={isEn ? 'Offline' : 'Ngoại tuyến'} tone="warn" />
           ) : null}
         </View>
       </View>
 
-      <Body tone="muted">
-        {isEn
-          ? `${scorecard.rubricLabel}: ${scorecard.passedCount}/${scorecard.totalCriteria} criteria met (${scorecard.gradeLabel}). Deterministic from loaded transcript & minutes.`
-          : `${scorecard.rubricLabel}: đạt ${scorecard.passedCount}/${scorecard.totalCriteria} tiêu chí (${scorecard.gradeLabel}). Tự chấm từ bản ghi đã tải, hoạt động cả khi tắt AI.`}
-      </Body>
+      {transcriptLoading ? (
+        <Banner tone="info" accessibilityRole="alert" accessibilityLiveRegion="polite">
+          <Body tone="muted">
+            {isEn
+              ? 'Loading transcript before computing automatic call scorecard...'
+              : 'Đang tải bản chép lời để tự động chấm điểm cuộc gọi...'}
+          </Body>
+        </Banner>
+      ) : !scorecard.hasTranscriptData ? (
+        <Banner tone="info">
+          <Body tone="muted">
+            {isEn
+              ? 'Transcript is not loaded on this device yet. You can score criteria manually or add a private coaching note below.'
+              : 'Chưa có bản chép lời trên máy (ngoại tuyến hoặc cuộc họp chưa có bản chép lời). Bạn có thể tự đánh dấu tiêu chí hoặc ghi chú bên dưới.'}
+          </Body>
+        </Banner>
+      ) : (
+        <Body tone="muted">
+          {isEn
+            ? `${scorecard.rubricLabel}: ${scorecard.passedCount}/${scorecard.totalCriteria} criteria met (${scorecard.gradeLabel}). Deterministic from loaded transcript & minutes.`
+            : `${scorecard.rubricLabel}: đạt ${scorecard.passedCount}/${scorecard.totalCriteria} tiêu chí (${scorecard.gradeLabel}). Tự chấm từ bản ghi đã tải, hoạt động cả khi tắt AI.`}
+        </Body>
+      )}
 
       <View
         accessibilityRole="radiogroup"
@@ -539,6 +589,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
                 isEn ? `Select rubric ${rLabel}` : `Chọn bộ tiêu chí ${rLabel}`
               }
               selected={effectiveRubricId === rId}
+              disabled={transcriptLoading}
               onPress={() => handleSelectRubric(rId)}
             />
           );
@@ -643,7 +694,8 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
                       ? `Mark ${criterion.label} as Pass`
                       : `Đánh dấu Đạt cho ${criterion.label}`
                   }
-                  accessibilityState={{ selected: isManualPass }}
+                  accessibilityState={{ selected: isManualPass, disabled: transcriptLoading }}
+                  disabled={transcriptLoading}
                   onPress={() => handleToggleOverride(criterion.id, 'pass')}
                   style={{
                     minHeight: 48,
@@ -676,7 +728,8 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
                       ? `Mark ${criterion.label} as Needs work`
                       : `Đánh dấu Cần bổ sung cho ${criterion.label}`
                   }
-                  accessibilityState={{ selected: isManualNeedsWork }}
+                  accessibilityState={{ selected: isManualNeedsWork, disabled: transcriptLoading }}
+                  disabled={transcriptLoading}
                   onPress={() => handleToggleOverride(criterion.id, 'needs_work')}
                   style={{
                     minHeight: 48,
@@ -721,6 +774,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           accessibilityLabel={
             isEn ? 'Private coaching note' : 'Nhập ghi chú huấn luyện riêng cho cuộc họp'
           }
+          editable={!transcriptLoading}
           value={coachingNote}
           onChangeText={handleNoteChange}
           onBlur={handleSaveNote}
@@ -752,6 +806,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
                 ? 'Save private coaching note offline'
                 : 'Lưu ghi chú huấn luyện ngoại tuyến trên máy'
             }
+            disabled={transcriptLoading}
             onPress={handleSaveNote}
           />
           <SecondaryButton
@@ -762,7 +817,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
                 : 'Sao chép hoặc chia sẻ tóm tắt chấm điểm đã ẩn dữ liệu nhạy cảm'
             }
             busy={shareBusy}
-            disabled={shareBusy}
+            disabled={shareBusy || !canScoreOrShare}
             onPress={() => void handleShareScorecard()}
           />
         </View>

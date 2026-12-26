@@ -155,7 +155,7 @@ export function MobileSmeTemplatePickerCard(props: MobileSmeTemplatePickerCardPr
             : `Áp dụng mẫu gợi ý ${recommendedLabel}`
         }
         accessibilityState={{
-          selected: activeTemplateId === recommendedTemplate.id,
+          selected: selectedTemplateId === recommendedTemplate.id,
           disabled,
         }}
         disabled={disabled}
@@ -192,7 +192,7 @@ export function MobileSmeTemplatePickerCard(props: MobileSmeTemplatePickerCardPr
       >
         {SME_QUICK_TEMPLATES.map((tpl) => {
           const label = smeQuickTemplateLabel(tpl, locale);
-          const selected = activeTemplateId === tpl.id;
+          const selected = selectedTemplateId === tpl.id;
           return (
             <Pressable
               key={tpl.id}
