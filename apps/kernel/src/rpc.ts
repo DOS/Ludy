@@ -5631,6 +5631,9 @@ export function createRpcHandler(
         ),
       },
       recruiting: {
+        pipeline: {
+          board: os.hr.recruiting.pipeline.board.handler(hrQuery('hr.recruiting.pipeline.board')),
+        },
         openings: {
           list: os.hr.recruiting.openings.list.handler(hrQuery('hr.recruiting.opening.list')),
           add: os.hr.recruiting.openings.add.handler(hrCommand('hr.recruiting.opening.add')),
@@ -5640,6 +5643,7 @@ export function createRpcHandler(
         candidates: {
           list: os.hr.recruiting.candidates.list.handler(hrQuery('hr.recruiting.candidate.list')),
           get: os.hr.recruiting.candidates.get.handler(hrQuery('hr.recruiting.candidate.get')),
+          detail360: os.hr.recruiting.candidates.detail360.handler(hrQuery('hr.recruiting.candidate.detail360')),
           add: os.hr.recruiting.candidates.add.handler(hrCommand('hr.recruiting.candidate.add')),
           edit: os.hr.recruiting.candidates.edit.handler(hrCommand('hr.recruiting.candidate.edit')),
           moveStage: os.hr.recruiting.candidates.moveStage.handler(hrCommand('hr.recruiting.candidate.move_stage')),
