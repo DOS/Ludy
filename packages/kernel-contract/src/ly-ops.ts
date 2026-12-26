@@ -20,6 +20,7 @@ export const LY_OPS_TOOL_NAMES = [
   'ly_expense_variance',
   'ly_budget_variance',
   'ly_unusual_entries',
+  'ly_employee_advances',
 ] as const;
 
 export type LyOpsToolName = (typeof LY_OPS_TOOL_NAMES)[number];

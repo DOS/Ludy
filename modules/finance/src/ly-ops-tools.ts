@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Tenant-scoped, read-only Ly Finance tool registry (Wave 67a, #7913).
-// Exposes a closed catalog of 9 read-only Finance queries executed strictly through
+// Exposes a closed catalog of 10 read-only Finance queries executed strictly through
 // Runtime.query() as the caller's UserActor + orgId (never Runtime.execute(), zero write tools).
 // Every tool output is bounded and passed through PiiShield before leaving this boundary.
 import { sql } from 'kysely';
@@ -15,6 +15,7 @@ import {
   zOverviewRange,
   zVatPeriod,
 } from '@ludy/kernel-contract';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext, type UserActor } from '@ludy/kernel-runtime';
 
 export const LY_FINANCE_TOOL_NAMES = [
@@ -27,6 +28,7 @@ export const LY_FINANCE_TOOL_NAMES = [
   'ly_expense_variance',
   'ly_budget_variance',
   'ly_unusual_entries',
+  'ly_employee_advances',
 ] as const;
 
 export type LyFinanceToolName = (typeof LY_FINANCE_TOOL_NAMES)[number];
@@ -37,6 +39,7 @@ export const LY_CASH_FORECAST_ITEMS_MAX = 10;
 export const LY_EXPENSE_VARIANCE_LIMIT_MAX = 8;
 export const LY_BUDGET_VARIANCE_LIMIT_MAX = 10;
 export const LY_UNUSUAL_ENTRIES_LIMIT_MAX = 12;
+export const LY_EMPLOYEE_ADVANCES_LIMIT_MAX = 25;
 
 export const zLyFinanceOverviewInput = z.strictObject({
   range: zOverviewRange.default('last_30_days'),
@@ -88,6 +91,11 @@ export const zLyUnusualEntriesInput = z.strictObject({
   month: zExpenseVarianceMonth,
   legalEntityId: zId.optional(),
   limit: z.number().int().min(1).max(LY_UNUSUAL_ENTRIES_LIMIT_MAX).default(LY_UNUSUAL_ENTRIES_LIMIT_MAX),
+});
+
+export const zLyEmployeeAdvancesInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  limit: z.number().int().min(1).max(LY_EMPLOYEE_ADVANCES_LIMIT_MAX).default(LY_EMPLOYEE_ADVANCES_LIMIT_MAX),
 });
 
 export interface LyFinanceToolLabel {
@@ -166,6 +174,13 @@ export const LY_FINANCE_TOOLS: Readonly<Record<LyFinanceToolName, LyFinanceToolD
     queries: ['finance.unusual_entries.list'],
     traceLabel: { vi: 'Rà soát bút toán bất thường', en: 'Review unusual entries' },
     inputSchema: zLyUnusualEntriesInput,
+  }),
+  ly_employee_advances: Object.freeze({
+    name: 'ly_employee_advances',
+    description: 'Read PII-safe open and overdue employee advances (TK 141 / 1130) and flagged pending expense claims.',
+    queries: ['finance.advance_request.list', 'finance.expense_claim.list'],
+    traceLabel: { vi: 'Đọc tạm ứng 141 & quyết toán', en: 'Read advances (141) & claims' },
+    inputSchema: zLyEmployeeAdvancesInput,
   }),
 });
 
@@ -647,6 +662,181 @@ async function runUnusualEntries(
   };
 }
 
+function canonicalDecimal(value: InstanceType<typeof Decimal>): string {
+  if (value.isZero()) return '0';
+  const fixed = value.toFixed();
+  return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
+}
+
+function safeMoney(raw: unknown): InstanceType<typeof Decimal> {
+  if (typeof raw !== 'string') return new Decimal(0);
+  try {
+    return money(raw);
+  } catch {
+    return new Decimal(0);
+  }
+}
+
+async function runEmployeeAdvances(
+  runner: LyFinanceQueryRunner,
+  input: z.infer<typeof zLyEmployeeAdvancesInput>,
+  opts: { actor: UserActor; orgId: string },
+  defaultEntityId: string | undefined,
+): Promise<RawToolOutput> {
+  const legalEntityId = input.legalEntityId ?? defaultEntityId;
+  const listInput = {
+    ...optionalField('legalEntityId', legalEntityId),
+    limit: 200,
+  };
+  const [advancesRaw, claimsRaw] = await Promise.all([
+    runner.query<unknown>('finance.advance_request.list', listInput, opts),
+    runner.query<unknown>('finance.expense_claim.list', { ...listInput, status: 'pending_approval' }, opts),
+  ]);
+
+  const advancesRec = asRecord(advancesRaw);
+  const claimsRec = asRecord(claimsRaw);
+  const primaryAdvances = asArray(advancesRec['items']).map(asRecord);
+  const allClaims = asArray(claimsRec['items']).map(asRecord);
+
+  let allAdvances = primaryAdvances;
+  let openSupplementTruncated = false;
+  if (primaryAdvances.length >= 200) {
+    const [disbursedRaw, partialRaw] = await Promise.all([
+      runner.query<unknown>('finance.advance_request.list', { ...listInput, status: 'disbursed' }, opts),
+      runner.query<unknown>('finance.advance_request.list', { ...listInput, status: 'partially_settled' }, opts),
+    ]);
+    const disbursedItems = asArray(asRecord(disbursedRaw)['items']).map(asRecord);
+    const partialItems = asArray(asRecord(partialRaw)['items']).map(asRecord);
+    openSupplementTruncated = disbursedItems.length >= 200 || partialItems.length >= 200;
+    const byId = new Map<string, Record<string, unknown>>();
+    for (const row of [...primaryAdvances, ...disbursedItems, ...partialItems]) {
+      const id = typeof row['id'] === 'string' ? row['id'] : '';
+      if (id) byId.set(id, row);
+    }
+    allAdvances = [...byId.values()];
+  }
+
+  // Strictly PII-safe projection: omits bank/payout accounts, raw free-text purpose/title, createdBy, and raw voucher/proposal links.
+  const openTotalByCurrency = new Map<string, InstanceType<typeof Decimal>>();
+  const openAdvancesProjected: Array<Record<string, unknown>> = [];
+  let overdueAdvanceCount = 0;
+  let maxDaysOverdue = 0;
+
+  for (const adv of allAdvances) {
+    const status = typeof adv['status'] === 'string' ? adv['status'] : '';
+    if (status !== 'disbursed' && status !== 'partially_settled') continue;
+    const currency = normalizeToolCurrency(typeof adv['currency'] === 'string' ? adv['currency'] : undefined);
+    const remaining = safeMoney(adv['remainingAmount']);
+    const prevTotal = openTotalByCurrency.get(currency) ?? new Decimal(0);
+    openTotalByCurrency.set(currency, prevTotal.plus(remaining));
+
+    const flags = asArray(adv['lyFlags']).map(asRecord);
+    const overdueFlag = flags.find((f) => f['code'] === 'overdue_advance_141');
+    const isOverdue = adv['isOverdue'] === true || overdueFlag !== undefined;
+    const rawDaysOverdue = overdueFlag && typeof overdueFlag['daysOverdue'] === 'number' ? overdueFlag['daysOverdue'] : 0;
+    const daysOverdue = Number.isFinite(rawDaysOverdue) && rawDaysOverdue > 0 ? Math.floor(rawDaysOverdue) : 0;
+    if (isOverdue) {
+      overdueAdvanceCount += 1;
+      if (daysOverdue > maxDaysOverdue) maxDaysOverdue = daysOverdue;
+    }
+
+    openAdvancesProjected.push({
+      id: adv['id'] ?? null,
+      partyId: adv['partyId'] ?? null,
+      partyName: typeof adv['partyName'] === 'string' ? adv['partyName'] : '',
+      advanceDate: adv['advanceDate'] ?? null,
+      dueDate: adv['dueDate'] ?? null,
+      amount: canonicalDecimal(safeMoney(adv['amount'])),
+      settledAmount: canonicalDecimal(safeMoney(adv['settledAmount'])),
+      remainingAmount: canonicalDecimal(remaining),
+      currency,
+      status,
+      isOverdue,
+      daysOverdue,
+    });
+  }
+
+  // Sort overdue advances first, then oldest advanceDate first so bounded slices surface urgent items first.
+  openAdvancesProjected.sort((a, b) => {
+    const aOver = a['isOverdue'] === true ? 1 : 0;
+    const bOver = b['isOverdue'] === true ? 1 : 0;
+    if (aOver !== bOver) return bOver - aOver;
+    const aDays = typeof a['daysOverdue'] === 'number' ? a['daysOverdue'] : 0;
+    const bDays = typeof b['daysOverdue'] === 'number' ? b['daysOverdue'] : 0;
+    if (aDays !== bDays) return bDays - aDays;
+    return String(a['advanceDate'] ?? '').localeCompare(String(b['advanceDate'] ?? ''));
+  });
+
+  const flaggedPendingClaimsProjected: Array<Record<string, unknown>> = [];
+  let pendingClaimCount = 0;
+  let nonCashVatRiskCount = 0;
+  let missingInvoiceCount = 0;
+
+  for (const claim of allClaims) {
+    const status = typeof claim['status'] === 'string' ? claim['status'] : '';
+    if (status !== 'pending_approval') continue;
+    pendingClaimCount += 1;
+    const hasVatNonCashRisk = claim['hasVatNonCashRisk'] === true;
+    const hasMissingInvoice = claim['hasMissingInvoice'] === true;
+    const flagCodes = asArray(claim['lyFlags'])
+      .map((f) => asRecord(f)['code'])
+      .filter((code): code is string => typeof code === 'string');
+    if (hasVatNonCashRisk) nonCashVatRiskCount += 1;
+    if (hasMissingInvoice) missingInvoiceCount += 1;
+    if (!hasVatNonCashRisk && !hasMissingInvoice && flagCodes.length === 0) continue;
+
+    flaggedPendingClaimsProjected.push({
+      id: claim['id'] ?? null,
+      partyId: claim['partyId'] ?? null,
+      partyName: typeof claim['partyName'] === 'string' ? claim['partyName'] : '',
+      kind: claim['kind'] ?? null,
+      claimDate: claim['claimDate'] ?? null,
+      totalNet: canonicalDecimal(safeMoney(claim['totalNet'])),
+      totalVat: canonicalDecimal(safeMoney(claim['totalVat'])),
+      totalAmount: canonicalDecimal(safeMoney(claim['totalAmount'])),
+      deltaAmount: canonicalDecimal(safeMoney(claim['deltaAmount'])),
+      deltaMode: claim['deltaMode'] ?? null,
+      status,
+      hasVatNonCashRisk,
+      hasMissingInvoice,
+      flagCodes: [...new Set(flagCodes)],
+    });
+  }
+
+  const slicedAdvances = openAdvancesProjected.slice(0, input.limit);
+  const slicedFlaggedClaims = flaggedPendingClaimsProjected.slice(0, input.limit);
+  const truncated =
+    openSupplementTruncated ||
+    allClaims.length >= 200 ||
+    openAdvancesProjected.length > input.limit ||
+    flaggedPendingClaimsProjected.length > input.limit;
+
+  const totalsRecord: Record<string, string> = {};
+  for (const [currency, total] of openTotalByCurrency.entries()) {
+    totalsRecord[currency] = canonicalDecimal(total);
+  }
+
+  return {
+    payload: {
+      legalEntityId: advancesRec['legalEntityId'] ?? claimsRec['legalEntityId'] ?? legalEntityId ?? null,
+      openAdvanceCount: openAdvancesProjected.length,
+      overdueAdvanceCount,
+      maxDaysOverdue,
+      openTotalByCurrency: totalsRecord,
+      openAdvances: slicedAdvances,
+      pendingClaimCount,
+      flaggedPendingClaimCount: flaggedPendingClaimsProjected.length,
+      nonCashVatRiskCount,
+      missingInvoiceCount,
+      flaggedPendingClaims: slicedFlaggedClaims,
+      truncated,
+    },
+    rawFactsCount: slicedAdvances.length + slicedFlaggedClaims.length,
+    truncated,
+    periodLabel: 'open',
+  };
+}
+
 /**
  * Pure dispatcher for the closed read-only Ly Finance tool catalog.
  * Validates tool name and Zod inputs, enforces a tenant-scoped UserActor,
@@ -706,6 +896,9 @@ export async function executeLyFinanceTool(
         break;
       case 'ly_unusual_entries':
         rawOutput = await runUnusualEntries(runner, parsed.data as z.infer<typeof zLyUnusualEntriesInput>, queryOpts, actorCtx.legalEntityId);
+        break;
+      case 'ly_employee_advances':
+        rawOutput = await runEmployeeAdvances(runner, parsed.data as z.infer<typeof zLyEmployeeAdvancesInput>, queryOpts, actorCtx.legalEntityId);
         break;
     }
 
