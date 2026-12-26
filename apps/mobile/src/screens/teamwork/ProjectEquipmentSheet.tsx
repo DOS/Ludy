@@ -143,6 +143,7 @@ import {
   loadEquipmentProjectContextOnServer,
   parseEquipmentRentalDaysInput,
   removeDeletedAssetFromList,
+  resolveEffectiveEquipmentCanManage,
   returnEquipmentCheckoutOnServer,
   sharedEquipmentIdempotencyStore,
   shouldRetainEquipmentIdempotencyKeyAfterError,
@@ -297,7 +298,11 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
   const isArchived = projectStatus === 'archived';
   const [serverCanManage, setServerCanManage] = useState<boolean | null>(null);
   const [serverCanManageCatalog, setServerCanManageCatalog] = useState<boolean | null>(null);
-  const effectiveCanManage = serverCanManage ?? canManage;
+  const effectiveCanManage = resolveEffectiveEquipmentCanManage({
+    isArchived,
+    propCanManage: canManage,
+    serverCanManage,
+  });
   const effectiveCanWrite = canWrite || effectiveCanManage;
   const effectiveCanManageCatalog = serverCanManageCatalog ?? canManageCatalog;
   const isViewer = !effectiveCanWrite && !effectiveCanManage;
@@ -933,6 +938,12 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
           setFeedback({ tone: 'warn', text: t('stepUp.kernel') });
         } else if (res.stoppedReason === 'auth') {
           setQueueAutoPaused(true);
+        } else if (res.stoppedReason === 'storage_error') {
+          setQueueAutoPaused(true);
+          setFeedback({
+            tone: 'danger',
+            text: t('teamwork.equipment.queue.tooLarge'),
+          });
         } else if (res.stoppedReason === 'offline') {
           queueCooldownUntilRef.current = Date.now() + 10_000;
           if (forceRetry) {
@@ -1083,7 +1094,18 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
           onKernelError: (err) => onKernelErrorRef.current?.(err),
         },
       );
-      if (!canStillApply() || signal?.aborted) return;
+      if (signal?.aborted) {
+        if (mountedRef.current) {
+          setPhotoPreviews((prev) => {
+            if (prev[photo.id]?.status !== 'loading') return prev;
+            const next = { ...prev };
+            delete next[photo.id];
+            return next;
+          });
+        }
+        return;
+      }
+      if (!canStillApply()) return;
 
       if (!outcome.ok) {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
@@ -1306,17 +1328,20 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
         return;
       }
 
-      // Network/transient failure -> fall back automatically into offline photo queue
+      // Network/transient failure -> fall back automatically into offline photo queue,
+      // preserving tempItem.id and ambiguousUpload so reconnect flush reconciles duplicates.
       if (uploaded.kind === 'transient' && queueScope) {
         const queued = await equipmentQueue.enqueuePhoto(
           queueScope,
           {
+            id: tempItem.id,
             projectId,
             checkoutId: checkout.id,
             kind: uploadPhotoKind,
             caption: uploadPhotoCaption,
             asset: picked.asset,
             sha256: picked.sha256,
+            ambiguousUpload: uploaded.ambiguous,
             existingServerPhotoCount: serverPhotoCount,
           },
           { crypto },
@@ -2006,13 +2031,15 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
       if (!canStillApply()) return;
       if (!queued.ok) {
         setReturnModalError(
-          queued.reason === 'queue_full'
-            ? t('teamwork.equipment.queue.queueFull', {
-                max: String(MAX_OFFLINE_EQUIPMENT_RETURNS),
-              })
-            : queued.reason === 'too_large'
-              ? t('teamwork.equipment.queue.tooLarge')
-              : t('teamwork.equipment.error.generic'),
+          queued.reason === 'duplicate_checkout'
+            ? t('teamwork.equipment.queue.duplicateReturn')
+            : queued.reason === 'queue_full'
+              ? t('teamwork.equipment.queue.queueFull', {
+                  max: String(MAX_OFFLINE_EQUIPMENT_RETURNS),
+                })
+              : queued.reason === 'too_large'
+                ? t('teamwork.equipment.queue.tooLarge')
+                : t('teamwork.equipment.error.generic'),
         );
         return;
       }
@@ -3303,16 +3330,23 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
                                         return next;
                                       });
                                       setPreviewRetryNonce((n) => n + 1);
+                                      void loadPhotoPreview(photo);
                                     }}
                                   />
                                 </View>
-                              ) : (
+                              ) : preview?.status === 'loading' ? (
                                 <View style={styles.row}>
                                   <ActivityIndicator color={palette.primary} />
                                   <Text style={[styles.meta, { color: palette.muted }]}>
                                     {t('teamwork.equipment.photos.loadingPreview')}
                                   </Text>
                                 </View>
+                              ) : (
+                                <SecondaryButton
+                                  label={t('teamwork.equipment.photos.loadPreviewBtn')}
+                                  disabled={isOfflineOrReadOnly}
+                                  onPress={() => void loadPhotoPreview(photo)}
+                                />
                               )}
 
                               {canDeletePhotoHere ? (

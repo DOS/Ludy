@@ -92,7 +92,6 @@ export type EquipmentApplyProposalApiResult = Awaited<
 >;
 
 export type EquipmentAssetView = EquipmentAssetListApiResult['items'][number];
-export type EquipmentActiveCheckoutBrief = NonNullable<EquipmentAssetView['activeCheckout']>;
 export type EquipmentAssetCategory = EquipmentAssetView['category'];
 export type EquipmentAssetOwnershipKind = EquipmentAssetView['ownershipKind'];
 export type EquipmentAssetStatus = EquipmentAssetView['status'];
@@ -103,7 +102,6 @@ export type EquipmentAssetOwnershipFilter = 'all' | EquipmentAssetOwnershipKind;
 
 export type EquipmentCheckoutView = EquipmentCheckoutListApiResult['items'][number];
 export type EquipmentCheckoutSummary = EquipmentCheckoutListApiResult['summary'];
-export type EquipmentCurrencyTotal = EquipmentCheckoutSummary['rentalTotalsByCurrency'][number];
 export type EquipmentCheckoutStatus = EquipmentCheckoutView['status'];
 export type EquipmentCheckoutStatusFilter = 'all' | EquipmentCheckoutStatus;
 export type EquipmentCheckoutReturnOutcome = 'returned' | 'lost_damaged';
@@ -114,7 +112,6 @@ export type EquipmentPhotoKind = EquipmentPhotoItem['kind'];
 export type EquipmentPhotoAllowedMime = EquipmentPhotoItem['mimeType'];
 
 export type EquipmentAdvisorVerdict = EquipmentAdvisorApiResult['verdict'];
-export type EquipmentAdvisorMode = EquipmentAdvisorApiResult['mode'];
 export type EquipmentAdvisorAiState = EquipmentAdvisorApiResult['aiState'];
 export type EquipmentAdvisorFinding = EquipmentAdvisorApiResult['findings'][number];
 export type EquipmentAdvisorProposal = EquipmentAdvisorApiResult['proposals'][number];
@@ -664,6 +661,22 @@ export interface EquipmentProjectGateOpts {
   canManage: boolean;
   projectStatus: CachedProjectStatus | string;
   isTemplate?: boolean | undefined;
+}
+
+/**
+ * Resolves effective manager permission across active and archived projects.
+ * On archived projects, backend checkout queries return `canManage: false` because new
+ * check-outs/edits are locked, while managers still retain Return/Cancel release actions
+ * and rental spend visibility (parity with web `project-equipment-panel.tsx`).
+ */
+export function resolveEffectiveEquipmentCanManage(opts: {
+  isArchived: boolean;
+  propCanManage: boolean;
+  serverCanManage: boolean | null;
+}): boolean {
+  return opts.isArchived
+    ? opts.propCanManage || opts.serverCanManage === true
+    : (opts.serverCanManage ?? opts.propCanManage);
 }
 
 export function canCreateEquipmentCheckout(opts: EquipmentProjectGateOpts): boolean {
@@ -1397,7 +1410,7 @@ export interface QueuedEquipmentReturnUpdate {
   assetName: string;
   expectedUpdatedAt: string;
   outcome: EquipmentCheckoutReturnOutcome;
-  returnedAt: string;
+  returnedAt: string | null;
   returnCondition: EquipmentCondition;
   rentalDays: number;
   nextAssetStatus: EquipmentAssetUpdatableStatus;
@@ -1489,7 +1502,7 @@ export interface EnqueueEquipmentReturnInput {
   assetName: string;
   expectedUpdatedAt: string;
   outcome: EquipmentCheckoutReturnOutcome;
-  returnedAt?: string;
+  returnedAt?: string | null;
   returnCondition: EquipmentCondition;
   rentalDays: number;
   nextAssetStatus: EquipmentAssetUpdatableStatus;
@@ -1507,12 +1520,14 @@ export interface EnqueueEquipmentReturnInput {
 }
 
 export interface EnqueueEquipmentPhotoInput {
+  id?: string | undefined;
   projectId: string;
   checkoutId: string;
   kind: EquipmentPhotoKind;
   caption?: string;
   asset: CapturedReceiptAsset;
   sha256?: string | null;
+  ambiguousUpload?: boolean | undefined;
   existingServerPhotoCount?: number;
 }
 
@@ -1992,9 +2007,7 @@ function parseQueuedReturn(
     assetName: clipText(r.assetName as string | undefined, EQUIPMENT_ASSET_NAME_MAX),
     expectedUpdatedAt: r.expectedUpdatedAt.trim().slice(0, 64),
     outcome: r.outcome as EquipmentCheckoutReturnOutcome,
-    returnedAt: isNonEmptyString(r.returnedAt)
-      ? r.returnedAt.trim().slice(0, 64)
-      : new Date(r.createdAt).toISOString(),
+    returnedAt: isNonEmptyString(r.returnedAt) ? r.returnedAt.trim().slice(0, 64) : null,
     returnCondition: r.returnCondition as EquipmentCondition,
     rentalDays: r.rentalDays,
     nextAssetStatus: r.nextAssetStatus as EquipmentAssetUpdatableStatus,
@@ -2809,7 +2822,12 @@ export function createTeamworkEquipmentQueue(kv: KeyValue): TeamworkEquipmentQue
           assetName: clipText(input.assetName, EQUIPMENT_ASSET_NAME_MAX),
           expectedUpdatedAt: input.expectedUpdatedAt.trim().slice(0, 64),
           outcome: input.outcome,
-          returnedAt: input.returnedAt?.trim() || new Date(nowMs).toISOString(),
+          returnedAt:
+            typeof input.returnedAt === 'string' && input.returnedAt.trim().length > 0
+              ? input.returnedAt.trim().slice(0, 64)
+              : input.outcomeUnknown === true
+                ? null
+                : new Date(nowMs).toISOString(),
           returnCondition: input.returnCondition,
           rentalDays: input.rentalDays,
           nextAssetStatus: input.nextAssetStatus,
@@ -2941,8 +2959,11 @@ export function createTeamworkEquipmentQueue(kv: KeyValue): TeamworkEquipmentQue
         }
 
         const nowMs = (deps.now ?? Date.now)();
+        const rawPhotoId = input.id?.trim();
+        const photoId =
+          rawPhotoId && UUID_RE.test(rawPhotoId) ? rawPhotoId : createIdempotencyKey(deps.crypto);
         const photo: QueuedEquipmentPhotoUpload = {
-          id: createIdempotencyKey(deps.crypto),
+          id: photoId,
           projectId: cleanProjectId,
           checkoutId: cleanCheckoutId,
           kind: input.kind,
@@ -2952,7 +2973,7 @@ export function createTeamworkEquipmentQueue(kv: KeyValue): TeamworkEquipmentQue
           sizeBytes: checked.value.sizeBytes,
           uri: checked.value.uri,
           sha256: cleanSha,
-          ambiguousUpload: false,
+          ambiguousUpload: input.ambiguousUpload === true,
           syncStatus: 'pending',
           attempts: 0,
           serverAttempts: 0,
@@ -3113,13 +3134,18 @@ export function buildEquipmentPhotoUploadHeaderFilename(
   const canonicalExt = CANONICAL_MIME_EXT[mimeType] ?? 'jpg';
   const ascii = sanitizeHeaderFilename(rawFilename);
   const dot = ascii.lastIndexOf('.');
-  const strippedBase = (dot > 0 ? ascii.slice(0, dot) : ascii).replace(/\.+$/g, '').trim();
+  const strippedBase = (dot > 0 ? ascii.slice(0, dot) : ascii)
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '');
   const token = itemId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toLowerCase() || 'item';
   const suffix = `-${token}`;
   const maxBaseLen = 100 - suffix.length - canonicalExt.length - 1;
   let base = (strippedBase || 'anh-thiet-bi')
     .slice(0, Math.max(1, maxBaseLen))
-    .replace(/\.+$/g, '');
+    .replace(/[-.]+$/g, '');
   if (!base) base = 'anh-thiet-bi';
   if (!base.toLowerCase().endsWith(suffix)) {
     base = `${base}${suffix}`;
@@ -3857,9 +3883,14 @@ export async function flushEquipmentQueue(
       }
       if (queue.isEditing(draftId)) continue;
 
-      const claimBox: { draft: QueuedEquipmentCheckoutDraft | null; syncingUpdatedAt: number } = {
+      const claimBox: {
+        draft: QueuedEquipmentCheckoutDraft | null;
+        syncingUpdatedAt: number;
+        attemptedWrite: boolean;
+      } = {
         draft: null,
         syncingUpdatedAt: 0,
+        attemptedWrite: false,
       };
       const claimRes = await queue.update(
         scope,
@@ -3870,6 +3901,7 @@ export async function flushEquipmentQueue(
           }
           const claimNow = now();
           if (isEquipmentQueueIdempotencyExpired(target, claimNow)) {
+            claimBox.attemptedWrite = true;
             return {
               state: {
                 ...curr,
@@ -3897,6 +3929,7 @@ export async function flushEquipmentQueue(
             updatedAt: claimNow,
           };
           claimBox.draft = claimed;
+          claimBox.attemptedWrite = true;
           return {
             state: {
               ...curr,
@@ -3910,7 +3943,14 @@ export async function flushEquipmentQueue(
       state = claimRes.state;
       const draft = claimBox.draft;
       const syncingUpdatedAt = claimBox.syncingUpdatedAt;
-      if (!claimRes.saved || !draft) continue;
+      if (!claimRes.saved) {
+        if (claimBox.attemptedWrite) {
+          stoppedReason = 'storage_error';
+          break;
+        }
+        continue;
+      }
+      if (!draft) continue;
 
       try {
         const res = await client.projects.equipmentCheckouts.create({
@@ -4084,7 +4124,8 @@ export async function flushEquipmentQueue(
         const claimBox: {
           item: QueuedEquipmentReturnUpdate | null;
           syncingUpdatedAt: number;
-        } = { item: null, syncingUpdatedAt: 0 };
+          attemptedWrite: boolean;
+        } = { item: null, syncingUpdatedAt: 0, attemptedWrite: false };
 
         const claimRes = await queue.update(
           scope,
@@ -4095,6 +4136,7 @@ export async function flushEquipmentQueue(
             }
             const claimNow = now();
             if (isEquipmentQueueIdempotencyExpired(target, claimNow)) {
+              claimBox.attemptedWrite = true;
               return {
                 state: {
                   ...curr,
@@ -4122,6 +4164,7 @@ export async function flushEquipmentQueue(
               updatedAt: claimNow,
             };
             claimBox.item = claimed;
+            claimBox.attemptedWrite = true;
             return {
               state: {
                 ...curr,
@@ -4135,7 +4178,14 @@ export async function flushEquipmentQueue(
         state = claimRes.state;
         const item = claimBox.item;
         const syncingUpdatedAt = claimBox.syncingUpdatedAt;
-        if (!claimRes.saved || !item) continue;
+        if (!claimRes.saved) {
+          if (claimBox.attemptedWrite) {
+            stoppedReason = 'storage_error';
+            break;
+          }
+          continue;
+        }
+        if (!item) continue;
 
         try {
           const res = await client.projects.equipmentCheckouts.returnCheckout({
@@ -4143,7 +4193,7 @@ export async function flushEquipmentQueue(
             checkoutId: item.checkoutId,
             expectedUpdatedAt: item.expectedUpdatedAt,
             outcome: item.outcome,
-            returnedAt: item.returnedAt,
+            ...(item.returnedAt ? { returnedAt: item.returnedAt } : {}),
             returnCondition: item.returnCondition,
             rentalDays: item.rentalDays,
             nextAssetStatus: item.nextAssetStatus,
@@ -4302,7 +4352,8 @@ export async function flushEquipmentQueue(
         const claimPhotoBox: {
           photo: QueuedEquipmentPhotoUpload | null;
           syncingUpdatedAt: number;
-        } = { photo: null, syncingUpdatedAt: 0 };
+          attemptedWrite: boolean;
+        } = { photo: null, syncingUpdatedAt: 0, attemptedWrite: false };
 
         const claimRes = await queue.update(
           scope,
@@ -4319,6 +4370,7 @@ export async function flushEquipmentQueue(
               updatedAt: claimNow,
             };
             claimPhotoBox.photo = claimed;
+            claimPhotoBox.attemptedWrite = true;
             return {
               state: {
                 ...curr,
@@ -4332,7 +4384,14 @@ export async function flushEquipmentQueue(
         state = claimRes.state;
         const photoItem = claimPhotoBox.photo;
         const syncingUpdatedAt = claimPhotoBox.syncingUpdatedAt;
-        if (!claimRes.saved || !photoItem) continue;
+        if (!claimRes.saved) {
+          if (claimPhotoBox.attemptedWrite) {
+            stoppedReason = 'storage_error';
+            break;
+          }
+          continue;
+        }
+        if (!photoItem) continue;
 
         try {
           const uploadOutcome = await uploadSingleEquipmentPhoto(

@@ -112,6 +112,7 @@ import {
   normalizeEquipmentMoney,
   parseEquipmentRentalDaysInput,
   removeDeletedAssetFromList,
+  resolveEffectiveEquipmentCanManage,
   returnEquipmentCheckoutOnServer,
   runEquipmentAdvisorOnServer,
   sharedEquipmentIdempotencyStore,
@@ -644,6 +645,45 @@ describe('equipment RBAC, lifecycle, recordExpense opt-in gate, and post-return 
     expect(canReturnEquipmentCheckout(activeCheckout, templateManager)).toBe(false);
     expect(canReturnEquipmentCheckout(activeCheckout, activeMember)).toBe(false);
     expect(canReturnEquipmentCheckout(returnedCheckout, activeManager)).toBe(false);
+
+    // Archived-project manager parity: backend returns canManage=false on archived projects,
+    // so effectiveCanManage preserves manager capability for Return/Cancel and rental totals
+    // while new check-outs remain blocked.
+    const archivedEffectiveManage = resolveEffectiveEquipmentCanManage({
+      isArchived: true,
+      propCanManage: true,
+      serverCanManage: false,
+    });
+    expect(archivedEffectiveManage).toBe(true);
+    const archivedManagerFromServer = {
+      canManage: archivedEffectiveManage,
+      projectStatus: 'archived',
+      isTemplate: false,
+    };
+    expect(canReturnEquipmentCheckout(activeCheckout, archivedManagerFromServer)).toBe(true);
+    expect(canCancelEquipmentCheckout(activeCheckout, archivedManagerFromServer)).toBe(true);
+    expect(canCreateEquipmentCheckout(archivedManagerFromServer)).toBe(false);
+    expect(
+      resolveEffectiveEquipmentCanManage({
+        isArchived: true,
+        propCanManage: false,
+        serverCanManage: false,
+      }),
+    ).toBe(false);
+    expect(
+      resolveEffectiveEquipmentCanManage({
+        isArchived: false,
+        propCanManage: true,
+        serverCanManage: false,
+      }),
+    ).toBe(false);
+    expect(
+      resolveEffectiveEquipmentCanManage({
+        isArchived: false,
+        propCanManage: true,
+        serverCanManage: null,
+      }),
+    ).toBe(true);
 
     // Cancel allowed on checked_out (including archived), forbidden if expenseId already linked
     expect(canCancelEquipmentCheckout(activeCheckout, activeManager)).toBe(true);
@@ -1534,27 +1574,27 @@ describe('persistent offline equipment queue, single-flight FIFO flush, and priv
     expect(counts[counts.length - 1]).toBe(1);
 
     // bindEquipmentQueueSessionWipe clears queue & idempotency store on sign-out
-    let listener: (() => void) | null = null;
+    const listeners: Array<() => void> = [];
     let currentState: SessionState = {
       status: 'active',
       serverUrl: SCOPE_A.serverUrl,
       orgSlug: SCOPE_A.orgSlug,
-      expiresAt: Date.now() + 60_000,
     };
     const sessionSource: EquipmentSessionSource = {
       state: () => currentState,
       boundUserId: () => (currentState.status === 'active' ? SCOPE_A.userId : null),
       subscribe(fn) {
-        listener = fn;
+        listeners.push(fn);
         return () => {
-          listener = null;
+          const idx = listeners.indexOf(fn);
+          if (idx >= 0) listeners.splice(idx, 1);
         };
       },
     };
     const onWipe = vi.fn();
     const unbind = bindEquipmentQueueSessionWipe(sessionSource, queue, onWipe);
-    currentState = { status: 'signed-out' };
-    listener?.();
+    currentState = { status: 'signed-out', notice: null };
+    for (const fn of listeners.slice()) fn();
     await new Promise((r) => setTimeout(r, 15));
     expect(onWipe).toHaveBeenCalledTimes(1);
     expect(countEquipmentQueueItems(await queue.load(SCOPE_A))).toBe(0);
@@ -1574,6 +1614,133 @@ describe('persistent offline equipment queue, single-flight FIFO flush, and priv
       clearTeamworkEquipmentQueue,
     });
     expect(clearTeamworkEquipmentQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves photo id/ambiguousUpload, omits returnedAt on online return fallback, and surfaces storage_error on failed claim', async () => {
+    const kv = makeMemoryKv();
+    const queue = createTeamworkEquipmentQueue(kv);
+    const crypto = fakeCrypto(99);
+
+    // Online photo upload fallback preserves original tempItem.id and ambiguousUpload=true
+    const preservedPhotoId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const photoEnq = await queue.enqueuePhoto(
+      SCOPE_A,
+      {
+        id: preservedPhotoId,
+        projectId: TEST_PROJECT_ID,
+        checkoutId: TEST_CHECKOUT_ID,
+        kind: 'checkout',
+        caption: 'Ambiguous upload',
+        asset: {
+          uri: 'file:///tmp/ambiguous.jpg',
+          filename: 'site.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: JPEG_BYTES.byteLength,
+          bytes: JPEG_BYTES,
+        },
+        sha256: await computeBytesSha256Hex(JPEG_BYTES, crypto),
+        ambiguousUpload: true,
+      },
+      { crypto, now: () => 1_700_000_000_000 },
+    );
+    expect(photoEnq.ok).toBe(true);
+    if (photoEnq.ok) {
+      expect(photoEnq.photo.id).toBe(preservedPhotoId);
+      expect(photoEnq.photo.ambiguousUpload).toBe(true);
+    }
+
+    // Online return fallback (outcomeUnknown=true, no explicit returnedAt) keeps returnedAt=null
+    // and omits returnedAt from the replayed RPC payload so idempotency hash matches.
+    const preservedReturnKey = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+    const retEnq = await queue.enqueueReturn(
+      SCOPE_A,
+      {
+        projectId: TEST_PROJECT_ID,
+        checkoutId: TEST_CHECKOUT_ID,
+        checkoutNumber: 'EQ-001',
+        assetName: 'May xuc mini',
+        expectedUpdatedAt: '2026-12-20T08:00:00Z',
+        outcome: 'returned',
+        returnCondition: 'good',
+        rentalDays: 2,
+        nextAssetStatus: 'available',
+        returnNote: 'Tra dung han',
+        recordExpense: false,
+        idempotencyKey: preservedReturnKey,
+        outcomeUnknown: true,
+      },
+      { crypto, now: () => 1_700_000_001_000 },
+    );
+    expect(retEnq.ok).toBe(true);
+    if (retEnq.ok) {
+      expect(retEnq.item.returnedAt).toBeNull();
+    }
+
+    const returnCheckoutSpy = vi.fn(async () => ({
+      checkout: makeCheckout({ status: 'returned' }),
+      asset: makeAsset({ status: 'available' }),
+      summary: makeSummary(),
+      expenseId: null,
+    }));
+    const client = makeMockClient({
+      equipmentCheckouts: {
+        ...makeMockClient().projects.equipmentCheckouts,
+        returnCheckout: returnCheckoutSpy,
+      },
+    });
+
+    const flushRes = await flushEquipmentQueue({
+      queue,
+      scope: SCOPE_A,
+      client,
+      now: () => 1_700_000_010_000,
+    });
+    expect(flushRes.syncedReturnCount).toBe(1);
+    expect(returnCheckoutSpy).toHaveBeenCalledTimes(1);
+    const sentPayload = (returnCheckoutSpy.mock.calls[0] as unknown[])[0] as Record<
+      string,
+      unknown
+    >;
+    expect('returnedAt' in sentPayload).toBe(false);
+
+    // Storage write failure during claim stops flush with stoppedReason='storage_error'
+    let failWrites = false;
+    const baseKv = makeMemoryKv();
+    const flakyKv: KeyValue = {
+      get: (k) => baseKv.get(k),
+      set: async (k, v) => {
+        if (failWrites) throw new Error('Disk full');
+        return baseKv.set(k, v);
+      },
+      remove: (k) => baseKv.remove(k),
+    };
+    const flakyQueue = createTeamworkEquipmentQueue(flakyKv);
+    const ckEnq = await flakyQueue.enqueueCheckout(
+      SCOPE_A,
+      {
+        projectId: TEST_PROJECT_ID,
+        projectName: 'Du an A',
+        assetId: TEST_ASSET_ID,
+        assetCode: 'EXC-01',
+        assetName: 'May xuc mini',
+        custodianName: 'Nguyen Van A',
+        expectedReturnDate: null,
+        checkoutCondition: 'good',
+        checkoutNote: '',
+        dailyRentalRate: null,
+        currency: 'VND',
+      },
+      { crypto, now: () => 1_700_000_000_000 },
+    );
+    expect(ckEnq.ok).toBe(true);
+    failWrites = true;
+    const errRes = await flushEquipmentQueue({
+      queue: flakyQueue,
+      scope: SCOPE_A,
+      client: makeMockClient(),
+      now: () => 1_700_000_020_000,
+    });
+    expect(errRes.stoppedReason).toBe('storage_error');
   });
 });
 
@@ -1596,6 +1763,8 @@ describe('equipment RPC wrappers, list/fence/lock helpers, and label coverage', 
           name: asset.name,
           category: asset.category,
           ownershipKind: asset.ownershipKind,
+          currency: asset.currency,
+          status: asset.status,
         })
       ).ok,
     ).toBe(true);
@@ -1637,6 +1806,7 @@ describe('equipment RPC wrappers, list/fence/lock helpers, and label coverage', 
           projectId: TEST_PROJECT_ID,
           assetId: asset.id,
           custodianName: 'Nguyen Van A',
+          checkoutCondition: 'good',
         })
       ).ok,
     ).toBe(true);
@@ -1812,7 +1982,8 @@ describe('equipment RPC wrappers, list/fence/lock helpers, and label coverage', 
       const k = equipmentCheckoutStatusLabelKey(s);
       expect(MESSAGES.vi[k]).toBeTruthy();
       expect(MESSAGES.en[k]).toBeTruthy();
-      expect(equipmentCheckoutStatusTone(s)).toBeTruthy();
+      expect(equipmentCheckoutStatusTone(s, false)).toBeTruthy();
+      expect(equipmentCheckoutStatusTone(s, true)).toBeTruthy();
     }
     for (const c of EQUIPMENT_CONDITIONS) {
       const k = equipmentConditionLabelKey(c);
@@ -2003,7 +2174,7 @@ describe('click-only @Vy compliance, hooks/media safety, privacy wipe, and mobil
       expect(src).not.toContain('@ludy/kernel-contract');
       expect(src).not.toMatch(/\bconsole\.(log|warn|error|info|debug)\s*\(/);
       expect(src).not.toMatch(uuidRegex);
-      expect(src).not.toMatch(/[—–]/);
+      expect(src).not.toMatch(/[\u2014\u2013]/);
     }
   });
 
@@ -2021,8 +2192,8 @@ describe('click-only @Vy compliance, hooks/media safety, privacy wipe, and mobil
       expect(enText.trim().length).toBeGreaterThan(0);
       expect(viText.length).toBeLessThanOrEqual(140);
       expect(enText.length).toBeLessThanOrEqual(140);
-      expect(viText).not.toMatch(/[—–]/);
-      expect(enText).not.toMatch(/[—–]/);
+      expect(viText).not.toMatch(/[\u2014\u2013]/);
+      expect(enText).not.toMatch(/[\u2014\u2013]/);
 
       const viVars = Array.from(viText.matchAll(placeholderRegex), (m) => m[1]).sort();
       const enVars = Array.from(enText.matchAll(placeholderRegex), (m) => m[1]).sort();

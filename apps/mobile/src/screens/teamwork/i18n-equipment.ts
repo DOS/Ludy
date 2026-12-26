@@ -228,6 +228,7 @@ const vi = {
   'teamwork.equipment.photos.libraryBtn': 'Chọn từ thư viện',
   'teamwork.equipment.photos.uploading': 'Đang xử lý ảnh...',
   'teamwork.equipment.photos.loadingPreview': 'Đang tải ảnh...',
+  'teamwork.equipment.photos.loadPreviewBtn': 'Tải ảnh xem trước',
   'teamwork.equipment.photos.previewFailed': 'Không tải được ảnh xem trước.',
   'teamwork.equipment.photos.retryPreview': 'Tải lại ảnh',
   'teamwork.equipment.photos.openFullscreenA11y': 'Xem toàn màn hình ảnh {name}',
@@ -289,6 +290,8 @@ const vi = {
     'Vẫn chưa kết nối được máy chủ. Dữ liệu được giữ nguyên trong hàng đợi ngoại tuyến.',
   'teamwork.equipment.queue.queueFull':
     'Hàng đợi ngoại tuyến đã đầy (tối đa {max} mục). Hãy đồng bộ hoặc xóa bớt trước.',
+  'teamwork.equipment.queue.duplicateReturn':
+    'Phiếu mượn này đã có yêu cầu trả đang chờ đồng bộ trong hàng đợi.',
   'teamwork.equipment.queue.tooLarge':
     'Dữ liệu hàng đợi vượt giới hạn lưu trữ an toàn trên máy. Hãy rút gọn ghi chú hoặc đồng bộ bớt.',
   'teamwork.equipment.queue.disconnectWarning':
@@ -637,6 +640,7 @@ const en: Record<keyof typeof vi, string> = {
   'teamwork.equipment.photos.libraryBtn': 'Choose from library',
   'teamwork.equipment.photos.uploading': 'Processing photo...',
   'teamwork.equipment.photos.loadingPreview': 'Loading preview...',
+  'teamwork.equipment.photos.loadPreviewBtn': 'Load preview',
   'teamwork.equipment.photos.previewFailed': 'Could not load photo preview.',
   'teamwork.equipment.photos.retryPreview': 'Retry preview',
   'teamwork.equipment.photos.openFullscreenA11y': 'Open full screen photo {name}',
@@ -698,6 +702,8 @@ const en: Record<keyof typeof vi, string> = {
     'Still unable to reach the server. Queued items remain safely stored.',
   'teamwork.equipment.queue.queueFull':
     'Offline queue is full (max {max} items). Sync or discard items first.',
+  'teamwork.equipment.queue.duplicateReturn':
+    'A return for this check-out is already waiting in the offline queue.',
   'teamwork.equipment.queue.tooLarge':
     'Queue data exceeded secure storage limit. Shorten notes or sync queued items.',
   'teamwork.equipment.queue.disconnectWarning':
