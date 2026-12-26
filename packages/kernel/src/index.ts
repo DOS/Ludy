@@ -44,6 +44,7 @@ export * from './proposal-reminders.ts';
 export * from './tax-calendar.ts';
 export * from './audit-log.ts';
 export * from './ai-budget.ts';
+export * from './billing-quotas.ts';
 export * from './usage-limits.ts';
 export * from './user-status.ts';
 export { WAITING_FOR_AI_BUDGET, WAITING_FOR_BUDGET } from './file-status.ts';

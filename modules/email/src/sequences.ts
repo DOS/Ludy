@@ -7,7 +7,13 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { batchCreateMailMessages, kernelManifest, mailAddressHash, mailAddressHashes } from '@ludy/kernel';
+import {
+  batchCreateMailMessages,
+  countMonthlyBillableOutboundEmails,
+  kernelManifest,
+  mailAddressHash,
+  mailAddressHashes,
+} from '@ludy/kernel';
 import {
   EMAIL_MAX_24H_MARKETING_PER_ADDRESS,
   lintEmailCampaignContent,
@@ -53,6 +59,7 @@ import {
 } from '@ludy/kernel-runtime';
 import {
   enforceMarketingGuardInTx,
+  getContextEmailQuota,
   readMarketingSetting,
   resolveOrgMarketingFrom,
   type CampaignRenderContextResult,
@@ -1651,7 +1658,13 @@ export const emailSequenceDispatchEnrollment = defineCommand({
       ctx.audit({ enrollmentId: enrollment.id, sequenceId: sequence.id, outcome: 'deferred', deferCode: 'daily_cap' });
       return { action: 'deferred', reason: 'daily_cap' };
     }
-    if (guard.status.metrics.sentThisMonth >= guard.status.metrics.effectiveMonthlyCap) {
+    const commercialSeqQuota = getContextEmailQuota(ctx);
+    const commercialSeqOver =
+      commercialSeqQuota && commercialSeqQuota.hard !== null
+        ? (await countMonthlyBillableOutboundEmails(ctx.trx, ctx.orgId, ctx.now, { includeQueued: true })) >=
+          commercialSeqQuota.hard
+        : false;
+    if (commercialSeqOver || guard.status.metrics.sentThisMonth >= guard.status.metrics.effectiveMonthlyCap) {
       await ctx.trx
         .updateTable('ludy_email.sequence_enrollment')
         .set({ next_send_at: new Date(ctx.now.getTime() + DEFER_CAP_MS), updated_at: ctx.now })

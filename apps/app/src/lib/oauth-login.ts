@@ -302,15 +302,41 @@ export function resolvePostLogoutUrl(
   }
 }
 
+export function isOauthSignupSearch(search: string | null | undefined): boolean {
+  if (!search) return false;
+  return new URLSearchParams(search).get('mode') === 'signup';
+}
+
+export function isForcedAutoOauthSearch(search: string | null | undefined): boolean {
+  if (!search) return false;
+  const params = new URLSearchParams(search);
+  return params.get('mode') !== 'signup' && params.get('auto') === '1';
+}
+
+// Removes the one-shot `auto` intent marker before navigating away to the IdP so browser Back lands on /login
+// without `auto=1` and the tab-scoped loop guard stops any bounce-back.
+export function stripAutoQueryParam(pathname: string, search: string, hash = ''): string | null {
+  if (!search) return null;
+  const params = new URLSearchParams(search);
+  if (!params.has('auto')) return null;
+  params.delete('auto');
+  const qs = params.toString();
+  return `${pathname}${qs ? `?${qs}` : ''}${hash}`;
+}
+
 export function shouldAutoRedirectOauthLogin(opts: {
   hasOauth: boolean;
   hasCallback: boolean;
+  search?: string;
   storage?: HostedStorage | null;
   now?: () => number;
 }): boolean {
+  if (!opts.hasOauth || opts.hasCallback) return false;
+  // On mode=signup (#13150), show the Ludy sign-up card with provider context and LegalConsent first.
+  if (isOauthSignupSearch(opts.search)) return false;
+  // An explicit ?auto=1 click from ludy.vn / ludy.so overrides stale sign-out and recent-attempt holds.
+  if (isForcedAutoOauthSearch(opts.search)) return true;
   return (
-    opts.hasOauth &&
-    !opts.hasCallback &&
     !hasOauthSignedOutHold(opts.storage) &&
     !hasRecentOauthLoginAttempt({
       ...(opts.storage !== undefined ? { storage: opts.storage } : {}),
@@ -326,6 +352,10 @@ export async function maybeRedirectOauthLoginBeforeLoad(deps: {
   hasCallback: boolean;
   hasSession: () => Promise<boolean>;
   origin: string;
+  pathname?: string;
+  search?: string;
+  hash?: string;
+  replaceUrl?: (url: string) => void;
   returnPath?: string;
   storage?: HostedStorage | null;
   now?: () => number;
@@ -340,6 +370,7 @@ export async function maybeRedirectOauthLoginBeforeLoad(deps: {
     !shouldAutoRedirectOauthLogin({
       hasOauth: true,
       hasCallback: deps.hasCallback,
+      ...(deps.search !== undefined ? { search: deps.search } : {}),
       ...(deps.storage !== undefined ? { storage: deps.storage } : {}),
       ...(deps.now ? { now: deps.now } : {}),
     })
@@ -350,6 +381,18 @@ export async function maybeRedirectOauthLoginBeforeLoad(deps: {
   if (!storage) {
     deps.onFailure?.();
     return 'failed';
+  }
+  if (isForcedAutoOauthSearch(deps.search)) {
+    clearOauthSignedOut(storage);
+    clearOauthLoginAttempt(storage);
+    const stripped = stripAutoQueryParam(deps.pathname ?? '/login', deps.search ?? '', deps.hash ?? '');
+    if (stripped !== null) {
+      try {
+        deps.replaceUrl?.(stripped);
+      } catch {
+        // Ignore history.replaceState failures in restricted browsing modes.
+      }
+    }
   }
   markOauthLoginAttempt({ storage, ...(deps.now ? { now: deps.now } : {}) });
   clearOauthMfaAttempt(storage);

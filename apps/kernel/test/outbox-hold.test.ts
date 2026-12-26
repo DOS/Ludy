@@ -28,6 +28,7 @@ const KERNEL_OWN = new Set([
   'kernel.personal_data.notified',
   'kernel.proposal.original_flagged',
   'kernel.conversation.note_mentioned',
+  'kernel.quota.soft_reached',
   'kernel.agent.proposal_requested',
   'kernel.agent.proposal_approved',
   // Projects events the kernel's notification dispatch consumes (in KERNEL_NOTIFYING_EVENTS).

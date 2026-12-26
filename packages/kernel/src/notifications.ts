@@ -63,6 +63,9 @@ export const ORIGINAL_FLAGGED = 'kernel.original_flagged';
 // The org's default coworker (Vy) could not be made at, or ended by, the agent gateway after several tries (#7660): the org's owners and admins are told once, with what failed ('provision' or 'remove') and
 // nothing the gateway said. Not one a member can turn off: it is about spend and about the coworker not working. It goes when the sweep succeeds for the org (kernel.coworker.provision.notify).
 export const COWORKER_PROVISION_STUCK = 'kernel.coworker_provision_stuck';
+// Commercial monthly/storage soft quota ceiling crossed (#12738 Slice 1E, Section 4.4): told once per month per resource
+// to the org's owners and admins, never muted.
+export const QUOTA_WARNING = 'kernel.quota_warning';
 
 export interface NotifyInput {
   // '<module>.<kind>', for example 'finance.bank_attention'.
@@ -190,6 +193,8 @@ export const KERNEL_NOTIFYING_EVENTS = [
   'kernel.channel.expired',
   'kernel.proposal.original_flagged',
   'kernel.conversation.note_mentioned',
+  'kernel.quota.soft_reached',
+  'sign.quota.soft_reached',
   'projects.weekly_status.sent',
   'projects.recurring.advanced',
   'projects.comms.message.posted',
@@ -378,6 +383,32 @@ export const notificationDispatch = defineCommand({
           // The platform's id only: the account's name is read where the notice opens (the Ads screen).
           detail: { provider: e.data.provider },
           eventId: event.id,
+        });
+        return { sent };
+      }
+      case 'kernel.quota.soft_reached':
+      case 'sign.quota.soft_reached': {
+        const e = z
+          .object({
+            resource: z.enum(['esign_envelopes', 'outbound_emails', 'storage_bytes']),
+            period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+            limit: z.string().regex(/^\d{1,16}$/),
+            current: z.string().regex(/^\d{1,16}$/),
+          })
+          .safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+        const sent = await notifyMembers(ctx, {
+          kind: QUOTA_WARNING,
+          users: await ownersAndAdmins(ctx),
+          key: `quota_warning:${e.data.resource}:${e.data.period}`,
+          detail: {
+            resource: e.data.resource,
+            period: e.data.period,
+            limit: e.data.limit,
+            current: e.data.current,
+          },
+          eventId: event.id,
+          required: true,
         });
         return { sent };
       }

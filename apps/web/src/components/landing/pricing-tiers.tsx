@@ -25,7 +25,7 @@ export function PricingTiers({
 
   return (
     <div>
-      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div
           role="group"
           aria-label={billing.groupLabel}
@@ -63,6 +63,10 @@ export function PricingTiers({
           {cycle === 'annual' ? billing.annualHint : billing.monthlyHint}
         </p>
       </div>
+
+      <p className="mb-6 rounded-lg border border-line bg-surface px-4 py-3 text-sm text-fg">
+        {billing.pilotNotice}
+      </p>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {tiers.map((tier) => {

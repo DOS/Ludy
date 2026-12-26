@@ -18,6 +18,7 @@ export const KEPT: Readonly<Record<string, string>> = {
   'ludy_kernel.outbox_event': 'archived, then deleted by the daily retention job 30 days after each event (#997)',
   'ludy_kernel.outbox_archive': 'the list of archived outbox days (#997); no personal data',
   'ludy_kernel.org_usage': 'usage counts; no personal data',
+  'ludy_kernel.org_storage_reservation': 'short-TTL upload byte reservations; no personal data, pruned automatically on expiry (#12738)',
   'ludy_kernel.external_call': 'the ledger of calls to social platforms; no personal data',
   'ludy_kernel.inbound_address': 'inbound addresses are permanent tombstones (#37)',
   'ludy_kernel.number_series': 'gapless voucher numbering (#1401), kept with the ledger',

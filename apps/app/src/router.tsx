@@ -444,15 +444,27 @@ const clientsRoute = createRoute({
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
-  beforeLoad: async () => {
+  beforeLoad: async ({ location }) => {
+    const hasCallback = peekCallbackNotice() !== null;
+    const signedIn = !isPostLogoutRedirectPending() && !hasCallback ? Boolean(await accessToken()) : false;
+    if (signedIn) throw redirect({ to: '/', replace: true });
     const cfg = getConfig();
     const oauth = cfg.signIn === 'oauth' ? (cfg.oauthSignIn ?? null) : null;
     if (!oauth) return;
+    const hash = location.hash ? (location.hash.startsWith('#') ? location.hash : `#${location.hash}`) : '';
     await maybeRedirectOauthLoginBeforeLoad({
       oauth,
-      hasCallback: peekCallbackNotice() !== null,
-      hasSession: async () => Boolean(await accessToken()),
+      hasCallback,
+      hasSession: async () => signedIn,
       origin: window.location.origin,
+      pathname: location.pathname,
+      search: location.searchStr,
+      hash,
+      replaceUrl: (nextUrl) => {
+        if (typeof window.history?.replaceState === 'function') {
+          window.history.replaceState(window.history.state, '', nextUrl);
+        }
+      },
       returnPath: '/',
       assign: (url) => window.location.assign(url),
       onFailure: () => setCallbackNotice({ error: true, code: 'oauth_login_failed' }),
