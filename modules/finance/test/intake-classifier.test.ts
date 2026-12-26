@@ -161,6 +161,7 @@ describe('Intake security domain helpers (#8276)', () => {
       'email',
       'social',
       'agreement',
+      'expense_receipt',
       'import',
       'meeting_audio',
       'meeting_video',
