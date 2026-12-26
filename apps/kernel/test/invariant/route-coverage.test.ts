@@ -346,6 +346,8 @@ const PUBLIC: Record<string, string> = {
 const PENDING: Record<string, string> = {
   '/p/:slug/restock-waitlist':
     'public landing page "tell me when it is back" waitlist form for a sold-out mini-catalog item (#12849, Wave I5, Step 0): POST only, validates slug before per-IP/per-slug rate limits and body cap, checks honeypot, optional Turnstile when configured, required PDPL consent, and dual-module publicPageAllowed + landingPageCheckoutAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement for both) -> uniform opaque 404, stores one waitlist row via ludy_social.landing_page_restock_waitlist_join, and answers the same body for a new and an already waiting contact (no PII, UUID or membership disclosure) with Cache-Control: no-store and Referrer-Policy: no-referrer',
+  '/api/internal/billing/invalidate':
+    'optional signed internal billing cache-invalidation route (#12738, Slice 1D Step 0): returns opaque 404 when BILLING_ENTITLEMENTS_URL is unset (default self-host); when enabled, enforces per-IP rate limit, 4 KB body cap, active/previous kid HMAC-SHA256 signature verification, +-300s replay window, and canonical UUID orgId before emitting PG NOTIFY ludy_billing_invalidate',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
