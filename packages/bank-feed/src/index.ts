@@ -100,6 +100,8 @@ export interface BankFeedTransaction {
 // waiting beyond this page.
 export interface BankFeedPull {
   transactions: BankFeedTransaction[];
+  // Bank transaction references the provider reported as removed in this sync page (e.g. Plaid /transactions/sync `removed`, #13072).
+  removedReferences?: readonly string[];
   cursor: string;
   more: boolean;
 }
