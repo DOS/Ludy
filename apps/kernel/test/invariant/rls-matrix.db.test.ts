@@ -200,8 +200,6 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
-  // #12738 (Slice 1E, Step 0): short-TTL per-admit upload storage reservation table for concurrent storage quota serialization.
-  'ludy_kernel.org_storage_reservation',
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
   // #2474 Step 0 (#9752) -> Step 1: ludy_ads.ad_style_profile graduated to active RLS checks.
   // #13108 (Wave J1, Step 0): outbound Ad Conversions API destinations, MACHINERY sealed token store, hashed delivery logs, and per-party PDPL marketing/analytics conversion consent.
@@ -314,6 +312,8 @@ const PENDING_TABLES = new Set<string>([
   // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #12738 (Slice 1E, Step 0): short-TTL per-admit upload storage reservation table for concurrent storage quota serialization.
+  'ludy_kernel.org_storage_reservation',
   // #13114 (Vy chat attachments, graduated from Step 0 #13124 -> Slice 1b): ludy_kernel.member_coworker_attachment graduated to active RLS checks (own_member_coworker_attachment).
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
   // #12845 (Wave I1, Step 0 #12857 -> Step 1): ludy_kernel.conversation_comment_log, conversation_comment_opt_out, conversation_comment_rule, and conversation_comment_suggestion graduated to active RLS checks.
@@ -10414,7 +10414,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         org_id: o.id,
         id: randomUUID(),
         size_bytes: '1024',
-        sha256: null,
         expires_at: '2027-07-01T00:00:00Z',
       },
     }),
