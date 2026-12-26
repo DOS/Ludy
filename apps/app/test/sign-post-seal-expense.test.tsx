@@ -324,6 +324,50 @@ describe('Wave 54B post-seal expense eligibility & subtype detection (#13040)', 
       detectedCccd: false,
     });
 
+    // Company without keyword in name ("FPT Software") + "thuê ngoài" title stays vendor_contract even when MST is missing
+    expect(
+      detectPostSealExpenseKind({
+        title: 'Hợp đồng thuê ngoài IT',
+        vendorName: 'FPT Software',
+        vendorTaxCode: null,
+      }),
+    ).toMatchObject({
+      kind: 'vendor_contract',
+      isIndividualContractor: false,
+      detectedCccd: false,
+    });
+
+    // "thuê nhà thiết kế freelance" and "thuê phóng viên" must NOT misclassify as office_lease
+    expect(
+      detectPostSealExpenseKind({
+        title: 'Hợp đồng thuê nhà thiết kế freelance',
+        vendorName: 'Phạm Quốc Huy',
+        vendorTaxCode: null,
+      }),
+    ).toMatchObject({
+      kind: 'freelancer_contract',
+      isIndividualContractor: true,
+    });
+    expect(
+      detectPostSealExpenseKind({
+        title: 'Hợp đồng thuê phóng viên cộng tác',
+        vendorName: 'Đặng Minh Thư',
+        vendorTaxCode: null,
+        kycItems: [
+          makeMatchedKycSlot({
+            documentKind: 'cccd',
+            expectedEntityName: null,
+            signerName: 'Đặng Minh Thư',
+            extractedNationalIds: ['079095001234'],
+          }),
+        ],
+      }),
+    ).toMatchObject({
+      kind: 'freelancer_contract',
+      isIndividualContractor: true,
+      detectedCccd: true,
+    });
+
     // Company without keyword in name ("FPT Software") + 10-digit MST + "thuê ngoài" title stays vendor_contract (NO 10% PIT)
     expect(
       detectPostSealExpenseKind({

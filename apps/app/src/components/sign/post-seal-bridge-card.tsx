@@ -1369,11 +1369,17 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                   </div>
                 </div>
               ) : null}
-              {aiDraft && aiDraft.contractDirection && aiDraft.contractDirection !== contractDirection ? (
+              {aiDraft?.proposedByAi && aiDraft.contractDirection && aiDraft.contractDirection !== contractDirection ? (
                 <div
                   className="space-y-1 rounded-md border border-border bg-muted/10 p-2.5"
                   data-testid="post-seal-vy-direction-box"
                 >
+                  <CoworkerAttribution
+                    coworker="gm"
+                    badgeLabel={t('proposedBadge')}
+                    badgeVariant="proposal"
+                    tag="ai"
+                  />
                   <p className="font-medium text-foreground">
                     {t('vyDirectionLabel', {
                       direction:

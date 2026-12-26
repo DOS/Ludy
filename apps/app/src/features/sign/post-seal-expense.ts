@@ -76,16 +76,21 @@ const AMBIGUOUS_CONTRACTOR_PATTERNS = [/\bthue ngoai\b/, /\bcontractor\b/, /\bkh
 
 // Direction is already 'expense' here, so both "Hợp đồng thuê văn phòng" and
 // "Hợp đồng cho thuê văn phòng" represent a lease the org is paying for.
-// Exclude "thuê nhà thầu" / "thuê nhà cung cấp" from matching "thue nha".
-const OFFICE_LEASE_TITLE_PATTERNS = [
+// Unambiguous premises lease phrases take precedence over freelancer keywords.
+const UNAMBIGUOUS_LEASE_PATTERNS = [
   /\bthue van phong\b/,
   /\bthue mat bang\b/,
   /\bthue kho\b/,
-  /\bthue nha\b(?! (?:thau|cung cap)\b)/,
-  /\bthue phong\b/,
   /\boffice lease\b/,
   /\blease\b/,
   /\brent(?:al)?\b/,
+];
+
+// Shorter Vietnamese premises phrases checked AFTER explicit individual keywords, excluding
+// person/role nouns ("thuê nhà thầu/thiết kế/tư vấn/báo...", "thuê phóng viên").
+const AMBIGUOUS_LEASE_PATTERNS = [
+  /\bthue nha\b(?! (?:thau|cung cap|thiet ke|tu van|phat trien|bao|van|tho|san xuat|phan phoi|dau tu)\b)/,
+  /\bthue phong\b(?! vien\b)/,
 ];
 
 const RECURRING_PAYMENT_PATTERNS = [
@@ -309,7 +314,8 @@ export function detectPostSealExpenseKind(input: {
 
   const titleMatchesExplicitIndividual = EXPLICIT_INDIVIDUAL_PATTERNS.some((re) => re.test(foldedTitle));
   const titleMatchesAmbiguousContractor = AMBIGUOUS_CONTRACTOR_PATTERNS.some((re) => re.test(foldedTitle));
-  const titleMatchesLease = OFFICE_LEASE_TITLE_PATTERNS.some((re) => re.test(foldedTitle));
+  const titleMatchesUnambiguousLease = UNAMBIGUOUS_LEASE_PATTERNS.some((re) => re.test(foldedTitle));
+  const titleMatchesAmbiguousLease = AMBIGUOUS_LEASE_PATTERNS.some((re) => re.test(foldedTitle));
   const titleMatchesRecurring = RECURRING_PAYMENT_PATTERNS.some((re) => re.test(foldedTitle));
 
   let detectedCccd = !isOrgOrBranch && parsedTax?.kind === 'individual';
@@ -329,7 +335,7 @@ export function detectPostSealExpenseKind(input: {
     }
   }
 
-  if (titleMatchesLease) {
+  if (titleMatchesUnambiguousLease) {
     return {
       kind: 'office_lease',
       isIndividualContractor: false,
@@ -338,6 +344,14 @@ export function detectPostSealExpenseKind(input: {
     };
   }
   if (isOrgOrBranch) {
+    if (titleMatchesAmbiguousLease) {
+      return {
+        kind: 'office_lease',
+        isIndividualContractor: false,
+        detectedCccd: false,
+        isRecurringRentOrRetainer: true,
+      };
+    }
     return {
       kind: 'vendor_contract',
       isIndividualContractor: false,
@@ -353,11 +367,19 @@ export function detectPostSealExpenseKind(input: {
       isRecurringRentOrRetainer: titleMatchesRecurring,
     };
   }
-  if (titleMatchesAmbiguousContractor && (!hasEnterpriseMst || detectedCccd)) {
+  if (titleMatchesAmbiguousLease) {
+    return {
+      kind: 'office_lease',
+      isIndividualContractor: false,
+      detectedCccd,
+      isRecurringRentOrRetainer: true,
+    };
+  }
+  if (titleMatchesAmbiguousContractor && detectedCccd) {
     return {
       kind: 'freelancer_contract',
       isIndividualContractor: true,
-      detectedCccd,
+      detectedCccd: true,
       isRecurringRentOrRetainer: titleMatchesRecurring,
     };
   }
@@ -718,8 +740,13 @@ export function buildExpenseReminderTaskInput(params: {
     lines.push(locale === 'en' ? `Vendor: ${prefill.vendorName}` : `Nhà cung cấp: ${prefill.vendorName}`);
   }
   if (prefill.vendorTaxCode) {
-    const idLabel = prefill.vendorTaxCodeKind === 'individual' ? 'CCCD' : locale === 'en' ? 'Tax code' : 'MST';
-    lines.push(`${idLabel}: ${prefill.vendorTaxCode}`);
+    if (prefill.vendorTaxCodeKind === 'individual') {
+      const digits = prefill.vendorTaxCode.replace(/\D/g, '');
+      const masked = digits.length >= 4 ? `${'*'.repeat(Math.max(0, digits.length - 4))}${digits.slice(-4)}` : '****';
+      lines.push(`CCCD: ${masked}`);
+    } else {
+      lines.push(`${locale === 'en' ? 'Tax code' : 'MST'}: ${prefill.vendorTaxCode}`);
+    }
   }
   if (prefill.amount) {
     lines.push(
