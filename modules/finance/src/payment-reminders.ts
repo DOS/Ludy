@@ -609,10 +609,12 @@ async function loadReadyCollectionSnippetsByParty(
 
     const partyIntents = intentsByParty.get(customer.partyId) ?? [];
     const invoiceIntent =
-      partyIntents.find((i) => i.referenceKind === 'invoice' && invoiceIds.has(i.referenceId))?.candidate ?? null;
+      customer.stageInvoices.length === 1
+        ? (partyIntents.find((i) => i.referenceKind === 'invoice' && invoiceIds.has(i.referenceId))?.candidate ?? null)
+        : null;
     const manualIntent = partyIntents.find((i) => i.referenceKind === 'manual')?.candidate ?? null;
-    // Only attach an open intent tied to an invoice in this reminder or a customer-level manual intent
-    // (never an unrelated invoice, quote, sales_order, or deposit intent).
+    // Only attach an exact single-invoice open intent when reminding 1 invoice, else fall back to a customer-level manual intent
+    // (never attach a single-invoice link to a multi-invoice combined reminder total, or an unrelated quote/sales_order/deposit intent).
     const matchedIntent = invoiceIntent ?? manualIntent;
 
     const lang = reminderLang(customer.stageInvoices, localizationPack);

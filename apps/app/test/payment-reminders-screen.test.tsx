@@ -1182,8 +1182,8 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
     expect(Object.keys(viMessages.paymentReminders.cadence).sort()).toEqual(Object.keys(en.paymentReminders.cadence).sort());
     expect(Object.keys(viMessages.paymentReminders.cadence.stages).sort()).toEqual(Object.keys(en.paymentReminders.cadence.stages).sort());
     const flatValues = [
-      ...Object.values(viMessages.paymentReminders.cadence).filter((v): v is string => typeof v === 'string'),
-      ...Object.values(en.paymentReminders.cadence).filter((v): v is string => typeof v === 'string'),
+      ...Object.values(viMessages.paymentReminders.cadence).flatMap((v) => (typeof v === 'string' ? [v] : [])),
+      ...Object.values(en.paymentReminders.cadence).flatMap((v) => (typeof v === 'string' ? [v] : [])),
       ...Object.values(viMessages.paymentReminders.cadence.stages).flatMap((s) => Object.values(s)),
       ...Object.values(en.paymentReminders.cadence.stages).flatMap((s) => Object.values(s)),
     ];

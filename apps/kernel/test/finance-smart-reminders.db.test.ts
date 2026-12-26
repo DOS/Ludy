@@ -591,6 +591,28 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
     expect(draftUpcoming.recurringTemplate?.id).toBe(readyTemplateId);
     expect(draftUpcoming.collectionSnippet?.vaAccountNumber).toBe('888877776666');
 
+    // Multi-invoice combined reminder must NOT attach a single-invoice Tingee payment intent (amount mismatch).
+    await sale(o, cOver30, '204', dated(40), '1500000');
+    const cOver30DocId = await admin(async (c) =>
+      (await c.query<{ id: string }>(
+        "SELECT id FROM ludy_finance.purchase_document WHERE org_id = $1 AND legal_entity_id = $2 AND party_id = $3 AND invoice_number = '204'",
+        [o.orgId, o.entity, cOver30],
+      )).rows[0]!.id,
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+         (org_id, id, legal_entity_id, provider, reference_kind, reference_id, party_id, amount, currency, status, dispatch_status, payment_url, bank_code, description, created_by)
+         VALUES ($1, $2, $3, 'tingee', 'invoice', $4, $5, 1500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/single204', 'MB', 'Single invoice 204', $6)`,
+        [o.orgId, randomUUID(), o.entity, cOver30DocId, cOver30, o.owner],
+      ),
+    );
+    const listedMulti = await query<PaymentReminderList>(o, 'finance.payment_reminders.list', { legalEntityId: o.entity });
+    const multiOver30 = listedMulti.customers.find((c) => c.partyId === cOver30);
+    expect(multiOver30?.invoiceCount).toBe(2);
+    expect(multiOver30?.total).toBe('5500000');
+    expect(multiOver30?.collectionSnippet).toBeNull();
+
     // Cross-org isolation: other org sees empty cadenceSummary and zero customers.
     const otherListed = await query<PaymentReminderList>(other, 'finance.payment_reminders.list', {});
     expect(otherListed.customers).toEqual([]);
