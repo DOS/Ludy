@@ -27,7 +27,6 @@ import { lockFxPartyBalance } from './fx-settlement.ts';
 import { validateVoucherInvoiceAllocations } from './invoice-allocations.ts';
 import { namedPaymentsByDocument } from './named-receipts.ts';
 const VOUCHER_COMMAND = 'finance.voucher.record';
-import { HOLDER_PLACE, NUMBER_PLACE, supplierSubject } from './supplier-bank-account.ts';
 import {
   suggestDisbursementBatch,
   type DisbursementBatchSuggestion,
@@ -1530,16 +1529,6 @@ export const disbursementDispatchContext = defineQuery({
       ORDER BY i.created_at ASC
     `.execute(ctx.trx);
 
-    const opened =
-      rows.length > 0
-        ? await ctx.openMany(
-            rows.flatMap((r) => [
-              { sealed: r.account_holder_sealed, place: HOLDER_PLACE, ref: supplierSubject(r.party_id) },
-              { sealed: r.number_sealed, place: NUMBER_PLACE, ref: supplierSubject(r.party_id) },
-            ]),
-          )
-        : [];
-
     return {
       batch: {
         id: batch.id,
@@ -1548,25 +1537,41 @@ export const disbursementDispatchContext = defineQuery({
         holdReady: batch.hold_ready,
       },
       connectionId: conn?.id ?? null,
-      items: rows.map((r, idx) => {
-        const holderVal = opened[2 * idx];
-        const numVal = opened[2 * idx + 1];
-        return {
-          id: r.id,
-          idempotencyKey: r.idempotency_key,
-          amount: money(r.amount).toFixed(4),
-          paymentStatus: r.payment_status,
-          payableReady: r.payable_ready,
-          accountStatus: r.account_status,
-          bankName: r.bank_name,
-          hashMatches: r.hash_matches,
-          voided: r.voided,
-          frozenMatches: r.frozen_amount === null || money(r.frozen_amount).eq(money(r.amount)),
-          accountHolder: typeof holderVal === 'string' ? holderVal.trim() : null,
-          accountNumber: typeof numVal === 'string' ? numVal.replace(/\s+/g, '') : null,
-        };
-      }),
+      items: rows.map((r) => ({
+        id: r.id,
+        partyId: r.party_id,
+        idempotencyKey: r.idempotency_key,
+        amount: money(r.amount).toFixed(4),
+        paymentStatus: r.payment_status,
+        payableReady: r.payable_ready,
+        accountStatus: r.account_status,
+        bankName: r.bank_name,
+        hashMatches: r.hash_matches,
+        voided: r.voided,
+        frozenMatches: r.frozen_amount === null || money(r.frozen_amount).eq(money(r.amount)),
+        accountHolderSealed: r.account_holder_sealed,
+        numberSealed: r.number_sealed,
+      })),
     };
+  },
+});
+
+export const disbursementTouchPolled = defineCommand({
+  name: 'finance.disbursement.touch_polled',
+  input: z.strictObject({
+    idempotencyKey: z.string().regex(/^LUDY-[0-9a-f]{24}$/),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: SYSTEM_ONLY,
+  handler: async (ctx, input) => {
+    await ctx.trx
+      .updateTable('ludy_finance.disbursement_batch_item')
+      .set({ last_polled_at: sql`pg_catalog.now()` })
+      .where('org_id', '=', ctx.orgId)
+      .where('idempotency_key', '=', input.idempotencyKey)
+      .execute();
+    return { touched: true as const };
   },
 });
 
@@ -1578,6 +1583,7 @@ export const disbursementCommands = [
   disbursementBatchMarkSubmitting,
   disbursementSweepStaleSubmitting,
   disbursementReconcileStatus,
+  disbursementTouchPolled,
   disbursementHookSet,
 ];
 

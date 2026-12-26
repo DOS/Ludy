@@ -60266,6 +60266,7 @@ export const vi = {
       disbursement: {
         sweep_stale_submitting: 'Quét các khoản chi hộ quá thời gian gửi',
         reconcile_status: 'Đối soát trạng thái chi hộ',
+        touch_polled: 'Cập nhật thời điểm kiểm tra trạng thái chi hộ',
         hook_set: 'Tạo hoặc xoay khóa webhook chi hộ',
         hook: 'Xem trạng thái webhook chi hộ',
         active_connection: 'Kiểm tra kết nối chi hộ đang hoạt động',

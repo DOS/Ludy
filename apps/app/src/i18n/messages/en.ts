@@ -60233,6 +60233,7 @@ export const en = {
       disbursement: {
         sweep_stale_submitting: 'Sweep stale submitting disbursement items',
         reconcile_status: 'Reconcile disbursement item status',
+        touch_polled: 'Record disbursement polling timestamp',
         hook_set: 'Set or rotate disbursement webhook key',
         hook: 'View disbursement webhook status',
         active_connection: 'Read active disbursement connection',

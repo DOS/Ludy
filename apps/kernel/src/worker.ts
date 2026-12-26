@@ -5,7 +5,7 @@ import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
 import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
-import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
@@ -1093,15 +1093,29 @@ export function resolveCanonicalTingeeBankCode(rawBankName: string): string | nu
   return null;
 }
 
+const SUPPLIER_BANK_HOLDER_PLACE = 'crove_finance.supplier_bank_account.account_holder_sealed';
+const SUPPLIER_BANK_NUMBER_PLACE = 'crove_finance.supplier_bank_account.number_sealed';
+
 export interface DisbursementWorkerDeps {
   workerDb: Db;
   runtime: Runtime;
   broker: CredentialBroker;
   providers: Readonly<Record<string, PaymentDisbursementProvider>>;
+  subjectVault?: SubjectVault | null;
+}
+
+function disbursementSubjectVaultOf(deps: Pick<DisbursementWorkerDeps, 'broker' | 'subjectVault'>): SubjectVault | null {
+  if (deps.subjectVault !== undefined) return deps.subjectVault;
+  const keys = deps.broker.deriveKeys?.(SUBJECT_WRAP_INFO) ?? [];
+  if (keys.length === 0) return null;
+  const vault = new SubjectVault(keys);
+  // The vault keeps its own copies: wipe the derived key buffers immediately.
+  for (const k of keys) k.key.fill(0);
+  return vault;
 }
 
 export async function runDisbursementDispatch(
-  deps: Pick<DisbursementWorkerDeps, 'runtime' | 'broker' | 'providers'>,
+  deps: DisbursementWorkerDeps,
   jobData: { orgId: string; batchId: string },
 ): Promise<void> {
   const { orgId, batchId } = jobData;
@@ -1115,6 +1129,7 @@ export async function runDisbursementDispatch(
     connectionId: string | null;
     items: Array<{
       id: string;
+      partyId: string;
       idempotencyKey: string;
       amount: string;
       paymentStatus: string;
@@ -1124,8 +1139,8 @@ export async function runDisbursementDispatch(
       hashMatches: boolean;
       voided: boolean;
       frozenMatches: boolean;
-      accountHolder: string | null;
-      accountNumber: string | null;
+      accountHolderSealed: string;
+      numberSealed: string;
     }>;
   } | null>('finance.disbursement.dispatch_context', { batchId }, { actor: DISBURSEMENT_SYSTEM, orgId });
 
@@ -1171,21 +1186,80 @@ export async function runDisbursementDispatch(
     );
   }
 
+  // Open sealed supplier bank account values using a tightly scoped worker-only definer
+  // bound strictly to this R3-approved queued batch, zeroing every unwrapped dataKey in finally.
+  const subjectVault = disbursementSubjectVaultOf(deps);
+  const openedByItem = new Map<string, { accountHolder: string | null; accountNumber: string | null }>();
+  if (subjectVault) {
+    const { rows: keyRows } = await sql<{
+      id: string;
+      key_id: string;
+      wrapped_key: Buffer;
+      ref: string;
+    }>`
+      SELECT id, key_id, wrapped_key, ref
+      FROM ludy_finance.disbursement_batch_subject_keys(${orgId}::uuid, ${batchId}::uuid)
+    `.execute(deps.workerDb);
+    const unwrappedKeys = new Map<string, { dataKey: Buffer; ref: string }>();
+    try {
+      for (const row of keyRows) {
+        try {
+          unwrappedKeys.set(row.id, {
+            dataKey: subjectVault.unwrap(orgId, row.id, row.key_id, row.wrapped_key),
+            ref: row.ref,
+          });
+        } catch {
+          // Leave missing so fail-closed SUBJECT_KEY_SHREDDED guard triggers below.
+        }
+      }
+      for (const item of ctxData.items) {
+        const expectedRef = `supplier:${item.partyId}`;
+        let accountHolder: string | null = null;
+        let accountNumber: string | null = null;
+        try {
+          const parsedHolder = parseSealed(item.accountHolderSealed);
+          const parsedNumber = parseSealed(item.numberSealed);
+          if (parsedHolder && parsedNumber) {
+            const holderKey = unwrappedKeys.get(parsedHolder.subjectId);
+            const numberKey = unwrappedKeys.get(parsedNumber.subjectId);
+            if (holderKey && numberKey && holderKey.ref === expectedRef && numberKey.ref === expectedRef) {
+              accountHolder = subjectVault
+                .open(holderKey.dataKey, orgId, parsedHolder.subjectId, SUPPLIER_BANK_HOLDER_PLACE, parsedHolder.packed)
+                .trim();
+              accountNumber = subjectVault
+                .open(numberKey.dataKey, orgId, parsedNumber.subjectId, SUPPLIER_BANK_NUMBER_PLACE, parsedNumber.packed)
+                .replace(/\s+/g, '');
+            }
+          }
+        } catch {
+          accountHolder = null;
+          accountNumber = null;
+        }
+        openedByItem.set(item.id, { accountHolder, accountNumber });
+      }
+    } finally {
+      for (const entry of unwrappedKeys.values()) entry.dataKey.fill(0);
+    }
+  }
+
   // Pre-dispatch fail-closed check across every item: if any item fails, fail ALL queued items cleanly
   // so no sibling item is ever stranded in `queued` locking its invoice or daily cap.
-  const failingItem = ctxData.items.find(
-    (item) =>
+  const failingItem = ctxData.items.find((item) => {
+    const opened = openedByItem.get(item.id);
+    return (
       item.paymentStatus !== 'approved' ||
       item.accountStatus !== 'active' ||
       !item.hashMatches ||
       item.voided ||
       !item.frozenMatches ||
-      !item.accountHolder ||
-      !item.accountNumber,
-  );
+      !opened?.accountHolder ||
+      !opened?.accountNumber
+    );
+  });
   if (failingItem) {
+    const opened = openedByItem.get(failingItem.id);
     const reason =
-      !failingItem.accountHolder || !failingItem.accountNumber
+      !opened?.accountHolder || !opened?.accountNumber
         ? 'SUBJECT_KEY_SHREDDED'
         : 'PRE_DISPATCH_GUARD';
     await failAllQueued(reason);
@@ -1212,15 +1286,18 @@ export async function runDisbursementDispatch(
 
   const results = await provider.submitBatch(secret, {
     batchId,
-    items: ctxData.items.map((item) => ({
-      idempotencyKey: item.idempotencyKey,
-      amount: item.amount,
-      currency: 'VND' as const,
-      beneficiaryBankCode: resolvedBankCodes.get(item.id)!,
-      beneficiaryAccountNumber: item.accountNumber!,
-      beneficiaryAccountName: item.accountHolder!,
-      description: `Ludy supplier payout ${item.idempotencyKey}`,
-    })),
+    items: ctxData.items.map((item) => {
+      const opened = openedByItem.get(item.id)!;
+      return {
+        idempotencyKey: item.idempotencyKey,
+        amount: item.amount,
+        currency: 'VND' as const,
+        beneficiaryBankCode: resolvedBankCodes.get(item.id)!,
+        beneficiaryAccountNumber: opened.accountNumber!,
+        beneficiaryAccountName: opened.accountHolder!,
+        description: `Ludy supplier payout ${item.idempotencyKey}`,
+      };
+    }),
   });
 
   for (const res of results) {
@@ -1344,8 +1421,10 @@ export async function pollDisbursementInFlightItems(
   `.execute(deps.workerDb);
 
   const touchPolled = async (orgId: string, idempotencyKey: string): Promise<void> => {
-    await sql`SELECT ludy_finance.disbursement_item_touch_polled(${orgId}::uuid, ${idempotencyKey})`.execute(
-      deps.workerDb,
+    await deps.runtime.execute(
+      'finance.disbursement.touch_polled',
+      { idempotencyKey },
+      { actor: DISBURSEMENT_SYSTEM, orgId },
     );
   };
 

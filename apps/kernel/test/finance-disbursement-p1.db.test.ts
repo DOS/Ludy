@@ -552,7 +552,7 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       },
     };
     await runDisbursementDispatch(
-      { runtime: workerRt, broker: vault, providers: { disbursement_sandbox: spyProvider } },
+      { workerDb, runtime: workerRt, broker: vault, providers: { disbursement_sandbox: spyProvider } },
       { orgId: org.orgId, batchId: badBankBatchId },
     );
     expect(submitCalled).toBe(false);
@@ -566,6 +566,79 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
     });
     expect(badBankState).toEqual({ status: 'failed', provider_code: 'INVALID_BENEFICIARY_BANK_CODE' });
 
+    // Happy path with real sealed supplier bank account: worker opens sealed account via disbursement_batch_subject_keys
+    // and passes canonical bank code ('VCB') + decrypted account number/holder to submitBatch.
+    const { paymentId: okPayId, supplierId: okSupplierId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '600000',
+    });
+    const { batchId: okBatchId } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [okPayId]);
+    let capturedItem: { beneficiaryBankCode: string; beneficiaryAccountNumber: string; beneficiaryAccountName: string } | null = null;
+    const captureProvider: PaymentDisbursementProvider = {
+      ...createSandboxDisbursementProvider(),
+      async submitBatch(_secret, req) {
+        const first = req.items[0]!;
+        capturedItem = {
+          beneficiaryBankCode: first.beneficiaryBankCode,
+          beneficiaryAccountNumber: first.beneficiaryAccountNumber,
+          beneficiaryAccountName: first.beneficiaryAccountName,
+        };
+        return req.items.map((i) => ({ idempotencyKey: i.idempotencyKey, status: 'submitted', providerTxId: 'SBX-OK-1' }));
+      },
+    };
+    await runDisbursementDispatch(
+      { workerDb, runtime: workerRt, broker: vault, providers: { disbursement_sandbox: captureProvider } },
+      { orgId: org.orgId, batchId: okBatchId },
+    );
+    expect(capturedItem).toEqual({
+      beneficiaryBankCode: 'VCB',
+      beneficiaryAccountNumber: '012345678901',
+      beneficiaryAccountName: 'NCC TEST LTD',
+    });
+
+    // PDPL shredded subject key path: fails closed with SUBJECT_KEY_SHREDDED and never calls submitBatch.
+    const { paymentId: shreddedPayId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '400000',
+      supplierId: okSupplierId,
+    });
+    const { batchId: shreddedBatchId } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [
+      shreddedPayId,
+    ]);
+    await admin((c) =>
+      c.query(`DELETE FROM ludy_kernel.subject_key WHERE org_id = $1 AND ref = $2`, [
+        org.orgId,
+        `supplier:${okSupplierId}`,
+      ]),
+    );
+    let shreddedSubmitCalled = false;
+    await runDisbursementDispatch(
+      {
+        workerDb,
+        runtime: workerRt,
+        broker: vault,
+        providers: {
+          disbursement_sandbox: {
+            ...createSandboxDisbursementProvider(),
+            async submitBatch() {
+              shreddedSubmitCalled = true;
+              return [];
+            },
+          },
+        },
+      },
+      { orgId: org.orgId, batchId: shreddedBatchId },
+    );
+    expect(shreddedSubmitCalled).toBe(false);
+    const shreddedState = await admin(async (c) => {
+      const r = await c.query<{ status: string; provider_code: string | null }>(
+        'SELECT status, provider_code FROM ludy_finance.disbursement_batch_item WHERE org_id = $1 AND batch_id = $2',
+        [org.orgId, shreddedBatchId],
+      );
+      return r.rows[0];
+    });
+    expect(shreddedState).toEqual({ status: 'failed', provider_code: 'SUBJECT_KEY_SHREDDED' });
+
     // Fix 5: disbursement_tingee batch with no active connection fails cleanly with NO_ACTIVE_CONNECTION.
     const { paymentId: noConnPayId } = await seedSupplierAndDoc(org.orgId, owner, {
       bankName: 'Vietcombank',
@@ -576,6 +649,7 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
     ]);
     await runDisbursementDispatch(
       {
+        workerDb,
         runtime: workerRt,
         broker: vault,
         providers: { disbursement_tingee: { ...spyProvider, id: 'disbursement_tingee' } },
