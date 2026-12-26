@@ -234,7 +234,7 @@ export function OrgLayout() {
   const isVyWorkspaceRef = useRef(isVyWorkspace);
   isVyWorkspaceRef.current = isVyWorkspace;
   const inboxSplitUp = useMediaQuery(INBOX_SPLIT_UP);
-  const hasSecondary = hasSecondaryNav(appOfPath(contentPathname), apps, contentPathname, inboxSplitUp);
+  const hasSecondary = hasSecondaryNav(screenApp, apps, pathname, inboxSplitUp);
   const sidebarCollapsed = !hasSecondary || userCollapsed;
   const sidebarPresence = useAnimatedPresence(!sidebarCollapsed, desktopSidebarRef);
   useEffect(() => {
