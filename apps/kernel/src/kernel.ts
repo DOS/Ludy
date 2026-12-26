@@ -110,7 +110,6 @@ import {
   offTaxLookupProvider,
   setMeetingPlatformVideoImport,
   setMessageIdDomain,
-  type BillingSnapshotPort,
   type OverviewContribution,
   type PartyTaxLookupOptions,
   type TaxLookupProvider,
@@ -573,7 +572,6 @@ export function moduleDefinitions(
           },
           billingSnapshot,
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
-          billingSnapshot,
         }),
         queries: kernelQueries({
           inboundDomain: config.INBOUND_DOMAIN ?? null,

@@ -1511,20 +1511,20 @@ type KernelBillingSnapshotResult =
   | {
       readonly kind: 'fresh';
       readonly snapshot: {
-        readonly quotas?: SeatCeilingSnapshot['quotas'];
-        readonly aiBudget?: CommercialAiBudget;
+        readonly quotas?: SeatCeilingSnapshot['quotas'] | undefined;
+        readonly aiBudget?: CommercialAiBudget | undefined;
       };
-      readonly fetchedAt?: number;
+      readonly fetchedAt?: number | undefined;
     }
   | {
       readonly kind: 'stale';
       readonly snapshot: {
-        readonly quotas?: SeatCeilingSnapshot['quotas'];
-        readonly aiBudget?: CommercialAiBudget;
+        readonly quotas?: SeatCeilingSnapshot['quotas'] | undefined;
+        readonly aiBudget?: CommercialAiBudget | undefined;
       };
-      readonly fetchedAt?: number;
+      readonly fetchedAt?: number | undefined;
     }
-  | { readonly kind: 'unavailable'; readonly reason?: string };
+  | { readonly kind: 'unavailable'; readonly reason?: string | undefined };
 
 type KernelBillingSnapshotPort = (orgId: string) => Promise<KernelBillingSnapshotResult>;
 
