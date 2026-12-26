@@ -1871,6 +1871,7 @@ export function SignCeremonyPage() {
                 }
               : {}),
             ...(wasInPerson ? { inPerson: true } : {}),
+            ...(!wasInPerson && viewState.sellerContact ? { sellerContact: viewState.sellerContact } : {}),
             ...(keepPortalToken && submitRes.deposit ? { deposit: submitRes.deposit } : {}),
             ...(hasInstallments && viewState.installments ? { installments: viewState.installments } : {}),
             ...(hasInstallments && viewState.installmentBank ? { installmentBank: viewState.installmentBank } : {}),

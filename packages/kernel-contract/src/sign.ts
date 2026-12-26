@@ -373,7 +373,7 @@ function cleanSellerContactText(raw: unknown, maxLen: number): string | null {
 /** Validates a phone number for `tel:` links (digits, leading +, spaces, dots, dashes, parens only). */
 export function safeSignTelHref(phone: string | null | undefined): string | null {
   const cleaned = cleanSellerContactText(phone, 32);
-  if (!cleaned || !/^\+?[\d\s.()-]+$/.test(cleaned)) return null;
+  if (!cleaned || !/^\+?[\d .()-]+$/.test(cleaned)) return null;
   const digits = cleaned.replace(/[^\d+]/g, '');
   if (!/^\+?\d{6,15}$/.test(digits)) return null;
   return `tel:${digits}`;

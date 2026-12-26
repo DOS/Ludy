@@ -252,6 +252,8 @@ describe('Seller contact strip & URL sanitizers (#13136)', () => {
     expect(safeZaloHref('https://zalo.me@example.com/hoamaishop')).toBeNull();
     expect(safeZaloHref('https://zalo.me/hoamaishop?redirect=evil')).toBeNull();
     expect(safeZaloHref('https://zalo.me/../admin')).toBeNull();
+    expect(safeZaloHref('https://zalo.me/%2e%2e/admin')).toBeNull();
+    expect(safeTelHref('090\u00a0123\u00a04567')).toBeNull();
     expect(safeZaloHref('javascript:alert(1)')).toBeNull();
     expect(safeZaloHref('02838291234')).toBeNull();
   });
