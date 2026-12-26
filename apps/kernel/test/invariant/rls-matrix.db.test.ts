@@ -295,11 +295,7 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
-  // #12845 (Wave I1, Step 0): org-scoped Facebook/Instagram comment anti-sniping auto-hide and keyword comment-to-DM funnel tables (user, system, or whole-org mcp_company read; owner/admin or system write). Land before their migration.
-  'ludy_kernel.conversation_comment_log',
-  'ludy_kernel.conversation_comment_opt_out',
-  'ludy_kernel.conversation_comment_rule',
-  'ludy_kernel.conversation_comment_suggestion',
+  // #12845 (Wave I1, Step 0 #12857 -> Step 1): ludy_kernel.conversation_comment_log, conversation_comment_opt_out, conversation_comment_rule, and conversation_comment_suggestion graduated to active RLS checks.
   // #12306 (Wave E4, Step 0 #12319 -> Step 1): ludy_kernel.conversation_faq_hit, ludy_kernel.conversation_faq_rule, and ludy_kernel.conversation_faq_suggestion graduated to active RLS checks.
   // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_session (MACHINERY) and ludy_kernel.web_chat_widget graduated to active RLS checks.
   // #12196 (Phase A2, Step 0 #12197 -> Step 1): ludy_kernel.member_nav_prefs graduated to active RLS checks.
@@ -9230,7 +9226,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12845 (Wave I1, Step 0): idempotent per-(org_id, action_kind, comment_external_id) log for FB/IG comment phone auto-hide and keyword private-reply actions plus hidden-phone lead follow-up queue (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12845 (Wave I1, graduated from Step 0 #12857): idempotent per-(org_id, action_kind, comment_external_id) log for FB/IG comment phone auto-hide and keyword private-reply actions plus hidden-phone lead follow-up queue (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_kernel.conversation_comment_log': {
     make: (o) => {
       const connection = channelConnectionRow(o);
@@ -9252,7 +9248,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12845 (Wave I1, Step 0): keyed-hash opt-out ledger for FB/IG comment-to-DM automation (no raw external user IDs; user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12845 (Wave I1, graduated from Step 0 #12857): keyed-hash opt-out ledger for FB/IG comment-to-DM automation (no raw external user IDs; user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_kernel.conversation_comment_opt_out': {
     make: (o) => {
       const connection = channelConnectionRow(o);
@@ -9268,7 +9264,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12845 (Wave I1, Step 0): org-scoped deterministic owner-approved fixed keyword comment-to-DM rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12845 (Wave I1, graduated from Step 0 #12857): org-scoped deterministic owner-approved fixed keyword comment-to-DM rules (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_kernel.conversation_comment_rule': {
     make: (o) => ({
       row: {
@@ -9285,7 +9281,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #12845 (Wave I1, Step 0): org-scoped tainted Dy weekly uncaptured high-intent comment rule suggestions awaiting owner/admin approval (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12845 (Wave I1, graduated from Step 0 #12857): org-scoped tainted Dy weekly uncaptured high-intent comment rule suggestions awaiting owner/admin approval (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_kernel.conversation_comment_suggestion': {
     make: (o) => ({
       row: {
@@ -16281,8 +16277,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('server_url' in baseRow ? { server_url: `https://mcp-${tag()}.example.com/v1` } : {}),
               ...('run_key' in baseRow ? { run_key: `rls-run-${tag()}` } : {}),
               ...('cluster_key' in baseRow ? { cluster_key: `cluster-${tag()}` } : {}),
-              ...('comment_external_id' in baseRow ? { comment_external_id: `cmt-${tag()}` } : {}),
-              ...('external_user_id_hash' in baseRow ? { external_user_id_hash: hex64() } : {}),
               ...('seq_no' in baseRow
                 ? (() => {
                     const nextSeq = ++freshSeqNo;

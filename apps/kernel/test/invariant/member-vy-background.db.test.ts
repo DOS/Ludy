@@ -125,6 +125,10 @@ type PendingCompanyReadPolicyEntry = CompanyReadPolicyEntry & {
 };
 const COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
   { t: "ludy_kernel.conversation", n: "conversation_scope_read", allowRoleList: false },
+  { t: "ludy_kernel.conversation_comment_log", n: "conversation_comment_log_select", allowRoleList: false },
+  { t: "ludy_kernel.conversation_comment_opt_out", n: "conversation_comment_opt_out_select", allowRoleList: false },
+  { t: "ludy_kernel.conversation_comment_rule", n: "conversation_comment_rule_select", allowRoleList: false },
+  { t: "ludy_kernel.conversation_comment_suggestion", n: "conversation_comment_suggestion_select", allowRoleList: false },
   { t: "ludy_kernel.conversation_message", n: "conversation_message_scope_read", allowRoleList: false },
   { t: "ludy_meetings.action_item", n: "action_item_read", allowRoleList: false },
   { t: "ludy_meetings.meeting", n: "meeting_read", allowRoleList: true },
@@ -132,12 +136,7 @@ const COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
 ];
 // Two-step pending company-read policies for tables whose Step 0 registration precedes their migration:
 // skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (graduated into COMPANY_READ_POLICIES in Step 1).
-const PENDING_COMPANY_READ_POLICIES: readonly PendingCompanyReadPolicyEntry[] = [
-  { t: "ludy_kernel.conversation_comment_log", n: "conversation_comment_log_select", allowRoleList: false, expires: "2027-07-31" },
-  { t: "ludy_kernel.conversation_comment_opt_out", n: "conversation_comment_opt_out_select", allowRoleList: false, expires: "2027-07-31" },
-  { t: "ludy_kernel.conversation_comment_rule", n: "conversation_comment_rule_select", allowRoleList: false, expires: "2027-07-31" },
-  { t: "ludy_kernel.conversation_comment_suggestion", n: "conversation_comment_suggestion_select", allowRoleList: false, expires: "2027-07-31" },
-];
+const PENDING_COMPANY_READ_POLICIES: readonly PendingCompanyReadPolicyEntry[] = [];
 const ALL_COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
   ...COMPANY_READ_POLICIES,
   ...PENDING_COMPANY_READ_POLICIES,

@@ -35,6 +35,7 @@ import {
   isSalesWeekWakeDue,
   vietnamDayOf,
   zEngageWakeChannels,
+  zEngageWakeCommentLeads,
   zEngageWakeContactShares,
   zEngageWakeConversations,
   zEngageWakeCrm,
@@ -64,6 +65,7 @@ import {
   type AdsFlag,
   type EngageWakeAdsAutoboostRefusals,
   type EngageWakeChannels,
+  type EngageWakeCommentLeads,
   type EngageWakeContactShares,
   type EngageWakeConversations,
   type EngageWakeCrm,
@@ -556,6 +558,19 @@ export function contactShareItems(read: EngageWakeContactShares): LineWakeItem[]
   });
 }
 
+// A customer phone comment auto-hidden for anti-sniping follow-up (kernel.wake.comment_leads, #12845),
+// once per log record and Vietnam detection day (ids and day only; zero phone numbers, names, or comment text).
+export function commentLeadItems(read: EngageWakeCommentLeads): LineWakeItem[] {
+  return read.leads.map((l) => {
+    const detectedOn = vietnamDayOf(l.detectedAt);
+    return item('engage.comment_phone_lead', l.logId, detectedOn, {
+      log_id: l.logId,
+      conversation_id: l.conversationId,
+      on: detectedOn,
+    });
+  });
+}
+
 // The Email campaigns' read as events: a campaign that finished sending (status `sent`) in the last ENGAGE_WAKE_LOOKBACK_DAYS days, and the guard's pause (the org's marketing is stopped until a person resumes it). Neither
 // carries a name, a subject or a number: the coworker reads the detail back through `ludy_email_campaigns` and `ludy_email_campaign_results`. The guard's subject is the org's own id; a pause that a person resumed and
 // the guard raised again on another day is a new window. `now` is the sweep's clock.
@@ -755,7 +770,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.order_milestone_due', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.session_waitlist_opening', 'engage.customer_lifecycle_due', 'engage.csat_low_received', 'engage.order_return_claim_received', 'engage.referral_won', 'engage.referral_reward_earned', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.quote_paid', 'engage.quote_overdue', 'engage.order_unpaid', 'engage.order_milestone_due', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.booking_deposit_pending', 'engage.booking_deposit_confirmed', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.comment_phone_lead', 'engage.customer_due_back', 'engage.customer_tier_upgraded', 'engage.customer_near_tier', 'engage.pack_low_or_expiring', 'engage.session_waitlist_opening', 'engage.customer_lifecycle_due', 'engage.csat_low_received', 'engage.order_return_claim_received', 'engage.referral_won', 'engage.referral_reward_earned', 'engage.zns_send_unknown', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over', 'ads.autoboost_refused'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const tracker: PassFaultTracker = { failed: new Map(), succeeded: new Set() };
@@ -1402,6 +1417,19 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           tracker,
         );
         if (contactShares) out.push(...contactShareItems(contactShares));
+        // Auto-hidden phone comment leads (#12845, Wave I1): ids-only wake for pending hidden-phone comment leads in the last 7 days.
+        const commentLeads = await readPages<EngageWakeCommentLeads>(
+          runtime,
+          'kernel.wake.comment_leads',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('kernel.wake.comment_leads', grant, zEngageWakeCommentLeads, raw, tracker),
+          (pages) => ({ leads: pages.flatMap((p) => p.leads) }),
+          (p) => p.leads.length >= ENGAGE_WAKE_ROWS_MAX,
+          tracker,
+        );
+        if (commentLeads) out.push(...commentLeadItems(commentLeads));
       }
       if (social && inboxOn) {
         const facts = await readPages<EngageWakeSocial>(

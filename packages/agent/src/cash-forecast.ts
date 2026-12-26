@@ -30,7 +30,9 @@ export type CashForecastFactItemKind =
   | 'derived_tax'
   | 'recurring_expense'
   | 'payroll_estimate'
-  | 'project_inflow';
+  | 'project_inflow'
+  | 'recurring_ar'
+  | 'scheduled_disbursement';
 export type CashForecastNotIncluded = 'payroll' | 'insurance' | 'tax' | 'rent' | 'loans' | 'recurring';
 
 // What the note is written from: the opening cash, the lowest balance and its day, the three checkpoints and the largest items up to the low day, as decimal strings and ISO dates.
@@ -78,6 +80,8 @@ const KIND_LABEL = {
     recurring_expense: 'chi phí định kỳ từ mẫu hoạt động',
     payroll_estimate: 'ước tính chi lương và bảo hiểm từ kỳ lương gần nhất',
     project_inflow: 'khoản thu dự kiến từ cột mốc và gói dự án chưa xuất hóa đơn',
+    recurring_ar: 'khoản thu dự kiến từ mẫu hóa đơn khách hàng định kỳ',
+    scheduled_disbursement: 'khoản chi nhà cung cấp trong lô chi hộ đang chờ thực hiện',
   },
   en: {
     receipt: 'receipt from a sales invoice falling due',
@@ -90,6 +94,8 @@ const KIND_LABEL = {
     recurring_expense: 'recurring fixed expense from an active template',
     payroll_estimate: 'estimated payroll and statutory insurance from the latest posted payroll',
     project_inflow: 'expected inflow from an unbilled project milestone or retainer cycle',
+    recurring_ar: 'expected inflow from an active recurring customer invoice template',
+    scheduled_disbursement: 'scheduled supplier disbursement batch payment',
   },
 } as const;
 const PAYABLE_CONCRETE_LABEL = {

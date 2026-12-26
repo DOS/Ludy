@@ -214,7 +214,7 @@ suite('invariant (#13028): Client Portal drawing revision download authorization
     u.pathname = `/${dbName}`;
     adminUrl = u.toString();
 
-    await migrate(adminUrl, MIGRATIONS);
+    await migrate({ adminUrl, dir: MIGRATIONS });
     await setRolePasswords(adminUrl, { ludy_app: 'inv-app-pw', ludy_worker: 'inv-worker-pw' });
 
     const appU = new URL(adminUrl);
@@ -282,13 +282,17 @@ suite('invariant (#13028): Client Portal drawing revision download authorization
     owner = await createPerson('owner');
     otherOrgOwner = await createPerson('other-owner');
 
-    const orgA = await createOrg(rt, { name: 'Inv Drawing Portal Org A' }, owner.id);
-    orgId = orgA.orgId;
-    orgSlug = orgA.slug;
+    orgId = (await createOrg(rt, asUser(owner), 'Inv Drawing Portal Org A')).orgId;
+    orgSlug = await admin(async (c) => {
+      const r = await c.query<{ slug: string }>('SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1', [orgId]);
+      return r.rows[0]!.slug;
+    });
 
-    const orgB = await createOrg(rt, { name: 'Inv Drawing Portal Org B' }, otherOrgOwner.id);
-    otherOrgId = orgB.orgId;
-    otherOrgSlug = orgB.slug;
+    otherOrgId = (await createOrg(rt, asUser(otherOrgOwner), 'Inv Drawing Portal Org B')).orgId;
+    otherOrgSlug = await admin(async (c) => {
+      const r = await c.query<{ slug: string }>('SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1', [otherOrgId]);
+      return r.rows[0]!.slug;
+    });
 
     projectId = (await exec<{ projectId: string }>(owner, 'projects.project.create', {
       name: 'Main Project',
