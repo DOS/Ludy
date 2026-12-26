@@ -9,6 +9,7 @@ import {
   isAmountGroundedInQuote,
   isCurrencyGroundedInText,
   isDateGroundedInQuote,
+  isDepositPercentGroundedInQuote,
   isNoticeDaysGroundedInQuote,
   signObligationExtractInstructions,
   signObligationExtractPrompt,
@@ -2194,5 +2195,111 @@ describe('SignAiReader.extractObligations scanned PDF Vision fallback & red-team
     expect(result.proposal?.obligations).toHaveLength(1);
     expect(result.proposal?.obligations[0]?.title).toBe('Thanh toan dot 1');
     expect(result.droppedCount).toBe(2);
+  });
+});
+
+describe('isDepositPercentGroundedInQuote and Vy depositPercent extraction (#13135)', () => {
+  it('grounds only exact integer percentages (1..100) printed with % in a deposit clause', () => {
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30% giá trị hợp đồng (tương đương 6.000.000 VND)')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(30, 'Deposit: 30 % within 5 days')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(30, '30% deposit within 5 days')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30% và thanh toán 70% còn lại')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(70, 'Đặt cọc 30% và thanh toán 70% còn lại')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30% chưa VAT')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(8, 'Đặt cọc 6.000.000 VND, phạt vi phạm 8%')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(8, 'Đặt cọc 6.000.000 VND và phạt vi phạm 8%')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(10, 'Đặt cọc 30% giá trị (VAT 10%)')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(10, 'Đặt cọc 30% trên giá đã gồm 10% VAT')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(10, 'Đặt cọc 30% (giảm giá 10%)')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30% (VAT 10%)')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 130% giá trị hợp đồng')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(12, 'Đặt cọc 12.5% giá trị hợp đồng')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(5, 'Đặt cọc 12.5% giá trị hợp đồng')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30,5% giá trị hợp đồng')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc trong 30 ngày')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(0, 'Đặt cọc 0%')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(101, 'Đặt cọc 101%')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(12.5, 'Đặt cọc 12.5%')).toBe(false);
+  });
+
+  it('keeps grounded depositPercent on depositProposal and drops ungrounded values safely', () => {
+    const req: SignObligationExtractRequest = {
+      envelopeTitle: 'Hợp đồng thiết kế web',
+      pageCount: 1,
+      pages: [
+        {
+          page: 1,
+          text: 'Điều 4. Đặt cọc: Bên B đặt cọc 30% (tương đương 6.000.000 VND) trong vòng 3 ngày kể từ ngày ký.',
+        },
+      ],
+    };
+
+    const grounded = checkSignObligationExtract(req, {
+      counterpartyName: null,
+      effectiveDate: null,
+      expiryDate: null,
+      renewalNoticeDays: null,
+      autoRenew: false,
+      contractValue: null,
+      currency: 'VND',
+      citations: [],
+      obligations: [],
+      depositProposal: {
+        amount: '6000000',
+        dueDays: 3,
+        depositPercent: 30,
+        pageNumber: 1,
+        quoteExcerpt: 'Bên B đặt cọc 30% (tương đương 6.000.000 VND) trong vòng 3 ngày kể từ ngày ký.',
+      },
+    });
+    expect(grounded.kind).toBe('proposal');
+    expect(grounded.proposal?.depositProposal?.amount).toBe('6000000');
+    expect(grounded.proposal?.depositProposal?.depositPercent).toBe(30);
+    expect(grounded.droppedCount).toBe(0);
+
+    const hallucinated = checkSignObligationExtract(req, {
+      counterpartyName: null,
+      effectiveDate: null,
+      expiryDate: null,
+      renewalNoticeDays: null,
+      autoRenew: false,
+      contractValue: null,
+      currency: 'VND',
+      citations: [],
+      obligations: [],
+      depositProposal: {
+        amount: '6000000',
+        dueDays: 3,
+        depositPercent: 50,
+        pageNumber: 1,
+        quoteExcerpt: 'Bên B đặt cọc 30% (tương đương 6.000.000 VND) trong vòng 3 ngày kể từ ngày ký.',
+      },
+    });
+    expect(hallucinated.kind).toBe('proposal');
+    expect(hallucinated.proposal?.depositProposal?.amount).toBe('6000000');
+    expect(hallucinated.proposal?.depositProposal?.depositPercent).toBeUndefined();
+    expect(hallucinated.droppedCount).toBe(1);
+
+    // Rejected depositProposal with ungrounded depositPercent increments droppedCount only once.
+    const rejectedBoth = checkSignObligationExtract(req, {
+      counterpartyName: null,
+      effectiveDate: null,
+      expiryDate: null,
+      renewalNoticeDays: null,
+      autoRenew: false,
+      contractValue: null,
+      currency: 'VND',
+      citations: [],
+      obligations: [],
+      depositProposal: {
+        amount: '9999999',
+        dueDays: 3,
+        depositPercent: 50,
+        pageNumber: 1,
+        quoteExcerpt: 'Bên B đặt cọc 30% (tương đương 6.000.000 VND) trong vòng 3 ngày kể từ ngày ký.',
+      },
+    });
+    expect(rejectedBoth.kind).toBe('none');
+    expect(rejectedBoth.droppedCount).toBe(1);
   });
 });

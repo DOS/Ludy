@@ -7,6 +7,7 @@
 // - `hr.contract.conversion_ai_audit` (`risk: 'R0'`) records aggregate bucket counts only (zero PII/UUIDs).
 import { sql } from 'kysely';
 import {
+  isGlobalPack,
   tableWrite,
   vietnamToday,
   zHrContractConversionAiAuditCommandInput,
@@ -33,6 +34,7 @@ import {
   type HrProbationDecision,
   type HrProbationRoleTier,
   type HrRegion,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import {
   addCalendarDaysIso,
@@ -155,6 +157,19 @@ function isProbationReviewStillActive(
 const entityTargetOf = (input: { legalEntityId?: string | undefined }) =>
   input.legalEntityId ? { type: 'kernel.legal_entity', id: input.legalEntityId } : null;
 
+async function loadOrgGlobalPack(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+): Promise<boolean> {
+  const tenantLocale = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['localization_pack'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const localizationPack: LocalizationPack =
+    tenantLocale?.localization_pack === 'global' ? 'global' : 'vn';
+  return isGlobalPack(localizationPack);
+}
+
 async function ensureLegalEntityScope(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   legalEntityId: string | undefined,
@@ -228,11 +243,12 @@ export async function loadContractConversionHub(
   const empIds = employees.map((e) => e.id);
   const deptIds = [...new Set(employees.map((e) => e.department_id).filter((id): id is string => id !== null))];
 
-  const [departments, employments, reviews, addendums]: [
+  const [departments, employments, reviews, addendums, globalPack]: [
     DepartmentRow[],
     EmploymentRow[],
     ProbationReviewRow[],
     AddendumRow[],
+    boolean,
   ] = await Promise.all([
     deptIds.length > 0
       ? ctx.trx
@@ -307,6 +323,7 @@ export async function loadContractConversionHub(
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
       .execute(),
+    loadOrgGlobalPack(ctx),
   ]);
 
   const deptNameById = new Map(departments.map((d) => [d.id, d.name]));
@@ -432,7 +449,6 @@ export async function loadContractConversionHub(
           : rawProbationEndOn
         : null;
     const probationRoleTier = (latestTerm.probation_role_tier as HrProbationRoleTier | null) ?? null;
-    const effectiveRoleTier: HrProbationRoleTier = probationRoleTier ?? 'other';
 
     let probationCapDays: number | null = null;
     let probationUsedDays: number | null = null;
@@ -440,7 +456,8 @@ export async function loadContractConversionHub(
     let maxProbationExtendedUntil: string | null = null;
     let probationExceedsCap = false;
 
-    if (effectiveProbationEndOn !== null) {
+    if (effectiveProbationEndOn !== null && !globalPack) {
+      const effectiveRoleTier: HrProbationRoleTier = probationRoleTier ?? 'other';
       const boundedStartFrom =
         effectiveProbationEndOn >= probationStartFrom ? probationStartFrom : effectiveProbationEndOn;
       const capEval = evaluateProbationExtensionCap({
@@ -475,22 +492,34 @@ export async function loadContractConversionHub(
           if (probationExceedsCap) {
             recommendedAction = 'convert_to_official';
             statutoryReason = `Thử việc đã dùng ${probationUsedDays ?? 0}/${probationCapDays ?? 0} ngày, vượt trần Điều 25 BLLĐ 2019; cần chuyển chính thức hoặc chấm dứt ngay.`;
-          } else if (activeReview?.decision === 'pass' || activeReview?.decision === 'extend' || (probationRemainingCapDays ?? 0) === 0) {
+          } else if (
+            activeReview?.decision === 'pass' ||
+            activeReview?.decision === 'extend' ||
+            (!globalPack && (probationRemainingCapDays ?? 0) === 0)
+          ) {
             recommendedAction = 'convert_to_official';
-            statutoryReason = `Đã quá hạn kết thúc thử việc ${Math.abs(probDaysRemaining)} ngày (${effectiveProbationEndOn}) theo Điều 27 BLLĐ 2019; cần chuyển hợp đồng chính thức.`;
+            statutoryReason = globalPack
+              ? `Probation ended ${Math.abs(probDaysRemaining)} day(s) ago (${effectiveProbationEndOn}); convert to official employment.`
+              : `Đã quá hạn kết thúc thử việc ${Math.abs(probDaysRemaining)} ngày (${effectiveProbationEndOn}) theo Điều 27 BLLĐ 2019; cần chuyển hợp đồng chính thức.`;
           } else {
             recommendedAction = 'review_probation';
-            statutoryReason = `Đã quá hạn kết thúc thử việc ${Math.abs(probDaysRemaining)} ngày (${effectiveProbationEndOn}) theo Điều 27 BLLĐ 2019; còn tối đa ${probationRemainingCapDays ?? 0} ngày trong trần Điều 25.`;
+            statutoryReason = globalPack
+              ? `Probation ended ${Math.abs(probDaysRemaining)} day(s) ago (${effectiveProbationEndOn}); review probation outcome or extend probation.`
+              : `Đã quá hạn kết thúc thử việc ${Math.abs(probDaysRemaining)} ngày (${effectiveProbationEndOn}) theo Điều 27 BLLĐ 2019; còn tối đa ${probationRemainingCapDays ?? 0} ngày trong trần Điều 25.`;
           }
         } else if (probDaysRemaining <= parsed.horizonDays) {
           bucket = 'probation_ending';
           daysDelta = probDaysRemaining;
           if (activeReview?.decision === 'pass') {
             recommendedAction = 'convert_to_official';
-            statutoryReason = `Đã đạt đánh giá thử việc; còn ${probDaysRemaining} ngày để ký hợp đồng chính thức (hạn ${effectiveProbationEndOn}).`;
+            statutoryReason = globalPack
+              ? `Probation review passed; ${probDaysRemaining} day(s) left to finalize official employment (due ${effectiveProbationEndOn}).`
+              : `Đã đạt đánh giá thử việc; còn ${probDaysRemaining} ngày để ký hợp đồng chính thức (hạn ${effectiveProbationEndOn}).`;
           } else {
             recommendedAction = 'review_probation';
-            statutoryReason = `Thử việc kết thúc sau ${probDaysRemaining} ngày (${effectiveProbationEndOn}); thông báo kết quả theo Điều 27 BLLĐ 2019.`;
+            statutoryReason = globalPack
+              ? `Probation ends in ${probDaysRemaining} day(s) (${effectiveProbationEndOn}); record probation review outcome.`
+              : `Thử việc kết thúc sau ${probDaysRemaining} ngày (${effectiveProbationEndOn}); thông báo kết quả theo Điều 27 BLLĐ 2019.`;
           }
         }
       }
@@ -850,40 +879,42 @@ export const contractOneClickConvertCommand = defineCommand({
       await assertLegalEntityAllowed(ctx, emp.legal_entity_id);
     }
 
-    const [allEmployments, allReviews]: [FullEmploymentRow[], ProbationReviewRow[]] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_hr.payroll_employment')
-        .select(['created_at', ...TERMS_SELECT_COLUMNS])
-        .where('org_id', '=', ctx.orgId)
-        .where('employee_id', 'in', sortedEmployeeIds)
-        .where(legalEntityScopeSql('legal_entity_id'))
-        .orderBy('employee_id', 'asc')
-        .orderBy('effective_from', 'asc')
-        .orderBy('created_at', 'asc')
-        .orderBy('id', 'asc')
-        .execute() as Promise<FullEmploymentRow[]>,
-      ctx.trx
-        .selectFrom('ludy_hr.probation_review')
-        .select([
-          'id',
-          'employee_id',
-          'decision',
-          'period_start',
-          'period_end',
-          'probation_end_on',
-          'extended_until',
-          'decided_at',
-          'created_at',
-        ])
-        .where('org_id', '=', ctx.orgId)
-        .where('employee_id', 'in', sortedEmployeeIds)
-        .where(legalEntityScopeSql('legal_entity_id'))
-        .orderBy('employee_id', 'asc')
-        .orderBy('decided_at', 'desc')
-        .orderBy('created_at', 'desc')
-        .orderBy('id', 'desc')
-        .execute(),
-    ]);
+    const [allEmployments, allReviews, globalPack]: [FullEmploymentRow[], ProbationReviewRow[], boolean] =
+      await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_hr.payroll_employment')
+          .select(['created_at', ...TERMS_SELECT_COLUMNS])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', 'in', sortedEmployeeIds)
+          .where(legalEntityScopeSql('legal_entity_id'))
+          .orderBy('employee_id', 'asc')
+          .orderBy('effective_from', 'asc')
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .execute() as Promise<FullEmploymentRow[]>,
+        ctx.trx
+          .selectFrom('ludy_hr.probation_review')
+          .select([
+            'id',
+            'employee_id',
+            'decision',
+            'period_start',
+            'period_end',
+            'probation_end_on',
+            'extended_until',
+            'decided_at',
+            'created_at',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', 'in', sortedEmployeeIds)
+          .where(legalEntityScopeSql('legal_entity_id'))
+          .orderBy('employee_id', 'asc')
+          .orderBy('decided_at', 'desc')
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .execute(),
+        loadOrgGlobalPack(ctx),
+      ]);
 
     const termsByEmp = new Map<string, FullEmploymentRow[]>();
     for (const row of allEmployments) {
@@ -1007,27 +1038,31 @@ export const contractOneClickConvertCommand = defineCommand({
           );
         }
 
-        const effectiveRoleTier: HrProbationRoleTier = newest.probationRoleTier ?? 'other';
         const boundedStart = probationStartFrom <= currentProbationEndOn ? probationStartFrom : currentProbationEndOn;
-        const capEval = evaluateProbationExtensionCap({
-          probationRoleTier: effectiveRoleTier,
-          probationStartOn: boundedStart,
-          currentProbationEndOn,
-          proposedExtendedUntil: extendedUntil,
-        });
-        if (capEval.exceedsCap) {
-          throw new DomainError(
-            'HR_PROBATION_CAP_EXCEEDED',
-            422,
-            `Gia hạn thử việc đến ${extendedUntil} vượt trần ${capEval.capDays} ngày theo ${capEval.cite} (tối đa đến ${capEval.maxExtendedUntil})`,
-            {
-              probationRoleTier: effectiveRoleTier,
-              capDays: capEval.capDays,
-              usedDays: capEval.usedDays,
-              proposedTotalDays: capEval.proposedTotalDays,
-              maxExtendedUntil: capEval.maxExtendedUntil,
-            },
-          );
+        let nextProbationRoleTier: HrProbationRoleTier | null = newest.probationRoleTier;
+        if (!globalPack) {
+          const effectiveRoleTier: HrProbationRoleTier = newest.probationRoleTier ?? 'other';
+          nextProbationRoleTier = effectiveRoleTier;
+          const capEval = evaluateProbationExtensionCap({
+            probationRoleTier: effectiveRoleTier,
+            probationStartOn: boundedStart,
+            currentProbationEndOn,
+            proposedExtendedUntil: extendedUntil,
+          });
+          if (capEval.exceedsCap) {
+            throw new DomainError(
+              'HR_PROBATION_CAP_EXCEEDED',
+              422,
+              `Gia hạn thử việc đến ${extendedUntil} vượt trần ${capEval.capDays} ngày theo ${capEval.cite} (tối đa đến ${capEval.maxExtendedUntil})`,
+              {
+                probationRoleTier: effectiveRoleTier,
+                capDays: capEval.capDays,
+                usedDays: capEval.usedDays,
+                proposedTotalDays: capEval.proposedTotalDays,
+                maxExtendedUntil: capEval.maxExtendedUntil,
+              },
+            );
+          }
         }
 
         const preferredEffective =
@@ -1076,14 +1111,17 @@ export const contractOneClickConvertCommand = defineCommand({
             ...(newest.termMonths !== null ? { termMonths: newest.termMonths } : {}),
             ...(newest.contractEndOn !== null ? { contractEndOn: newest.contractEndOn } : {}),
             fixedTermSequence: newest.fixedTermSequence,
-            probationRoleTier: effectiveRoleTier,
+            probationRoleTier: nextProbationRoleTier,
             probationEndOn: extendedUntil,
             probationWage: newest.probationWage,
           },
           newest.payFunction,
-          newest.contractType === 'fixed_term'
-            ? { contractAnchorStart: art20.activeContractStartDate ?? newest.effectiveFrom }
-            : undefined,
+          {
+            ...(newest.contractType === 'fixed_term'
+              ? { contractAnchorStart: art20.activeContractStartDate ?? newest.effectiveFrom }
+              : {}),
+            isGlobalPack: globalPack,
+          },
         );
 
         const insertedEmployment = await ctx.trx
@@ -1132,11 +1170,11 @@ export const contractOneClickConvertCommand = defineCommand({
         const compactDate = effectiveFrom.replace(/-/g, '');
         const addendumNumber = `GH-TV-${compactDate}-${addendumId.slice(-6).toUpperCase()}`;
         const noteSuffix = item.note ? ` (${item.note.trim()})` : '';
-        const changeSummary =
-          `Gia hạn thời gian thử việc đến hết ngày ${extendedUntil} theo Điều 25 BLLĐ 2019.${noteSuffix}`.slice(
-            0,
-            2000,
-          );
+        const changeSummary = (
+          globalPack
+            ? `Extended probation period through ${extendedUntil}.${noteSuffix}`
+            : `Gia hạn thời gian thử việc đến hết ngày ${extendedUntil} theo Điều 25 BLLĐ 2019.${noteSuffix}`
+        ).slice(0, 2000);
 
         await ctx.trx
           .insertInto('ludy_hr.contract_addendum')
@@ -1374,9 +1412,12 @@ export const contractOneClickConvertCommand = defineCommand({
             probationWage: null,
           },
           nextPayFunction,
-          isMidTermProbationConversion && art20.activeContractStartDate
-            ? { contractAnchorStart: art20.activeContractStartDate }
-            : undefined,
+          {
+            ...(isMidTermProbationConversion && art20.activeContractStartDate
+              ? { contractAnchorStart: art20.activeContractStartDate }
+              : {}),
+            isGlobalPack: globalPack,
+          },
         );
 
         let probationReviewId: string | null = activeReview?.id ?? null;
@@ -1441,14 +1482,20 @@ export const contractOneClickConvertCommand = defineCommand({
             : prepared.contract_type === 'fixed_term'
               ? 'xác định thời hạn'
               : 'dưới 01 tháng';
+        const globalContractLabel =
+          prepared.contract_type === 'indefinite'
+            ? 'indefinite-term'
+            : prepared.contract_type === 'fixed_term'
+              ? 'fixed-term'
+              : 'under-1-month';
         const noteSuffix = item.note ? ` (${item.note.trim()})` : '';
         const changeSummary =
           isArt20Override && item.art20ExceptionCode && item.art20ExceptionNote
             ? `[Ngoại lệ Điều 20(2): ${item.art20ExceptionCode}] ${item.art20ExceptionNote.trim()}`.slice(0, 2000)
-            : `Chuyển sang hợp đồng lao động chính thức (${contractLabel}) kể từ ngày ${effectiveFrom}.${noteSuffix}`.slice(
-                0,
-                2000,
-              );
+            : (globalPack
+                ? `Converted to official employment (${globalContractLabel}) effective ${effectiveFrom}.${noteSuffix}`
+                : `Chuyển sang hợp đồng lao động chính thức (${contractLabel}) kể từ ngày ${effectiveFrom}.${noteSuffix}`
+              ).slice(0, 2000);
         const previousPayRate = newest.probationWage ?? payRateOfTerms(newest);
         const newPayRate = payRateOfTerms({
           payBasis: prepared.pay_basis,
@@ -1669,6 +1716,7 @@ export const contractOneClickConvertCommand = defineCommand({
           probationWage: null,
         },
         nextPayFunction,
+        { isGlobalPack: globalPack },
       );
 
       const insertedEmployment = await ctx.trx
@@ -1696,14 +1744,14 @@ export const contractOneClickConvertCommand = defineCommand({
       const changeSummary = isArt20Override && item.art20ExceptionCode && item.art20ExceptionNote
         ? `[Ngoại lệ Điều 20(2): ${item.art20ExceptionCode}] ${item.art20ExceptionNote.trim()}`.slice(0, 2000)
         : prepared.contract_type === 'indefinite'
-          ? `Chuyển đổi sang hợp đồng lao động không xác định thời hạn theo Điều 20 BLLĐ 2019 từ ngày ${effectiveFrom}.${noteSuffix}`.slice(
-              0,
-              2000,
-            )
-          : `Gia hạn hợp đồng lao động xác định thời hạn (lần ${prepared.fixed_term_sequence ?? 1}) từ ngày ${effectiveFrom} đến ${prepared.contract_end_on ?? ''}.${noteSuffix}`.slice(
-              0,
-              2000,
-            );
+          ? (globalPack
+              ? `Converted to indefinite-term contract effective ${effectiveFrom}.${noteSuffix}`
+              : `Chuyển đổi sang hợp đồng lao động không xác định thời hạn theo Điều 20 BLLĐ 2019 từ ngày ${effectiveFrom}.${noteSuffix}`
+            ).slice(0, 2000)
+          : (globalPack
+              ? `Renewed fixed-term contract (term ${prepared.fixed_term_sequence ?? 1}) from ${effectiveFrom} to ${prepared.contract_end_on ?? ''}.${noteSuffix}`
+              : `Gia hạn hợp đồng lao động xác định thời hạn (lần ${prepared.fixed_term_sequence ?? 1}) từ ngày ${effectiveFrom} đến ${prepared.contract_end_on ?? ''}.${noteSuffix}`
+            ).slice(0, 2000);
 
       const previousPayRate = payRateOfTerms(newest);
       const newPayRate = payRateOfTerms({

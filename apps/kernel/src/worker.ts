@@ -85,6 +85,7 @@ import { processInboundEmail, type InboundJob } from './inbound.ts';
 import { mailEventJob, processMailEvent, type MailEventJob, type MailEventRow, type OrgMailEventRow } from './mail-events.ts';
 import { EMAIL_CAMPAIGN_SWEEP_MS, sweepEmailCampaigns } from './email-campaigns.ts';
 import { runEmailCampaignReplyAi, runEmailCampaignReplyEval, type EmailCampaignReplyAiJob, type EmailCampaignReplyEvalJob } from './email-reply-worker.ts';
+import { EMAIL_JOURNEY_SWEEP_MS, sweepEmailJourneys } from './email-journeys.ts';
 import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.ts';
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
@@ -2351,6 +2352,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
   const emailSequenceTimer = mail && deps.runtime.installed('email') ? setInterval(() => void emailSequenceSweep(), EMAIL_SEQUENCE_SWEEP_MS) : null;
   void emailSequenceSweep();
+
+  let emailJourneySweeping = false;
+  const emailJourneySweep = async () => {
+    if (emailJourneySweeping || !mail || !deps.runtime.installed('email')) return;
+    emailJourneySweeping = true;
+    try {
+      await sweepEmailJourneys(deps.workerDb, deps.runtime);
+    } catch (error) {
+      console.error(`[email.journey] sweep: ${mailErrorCode(error)}`);
+    } finally {
+      emailJourneySweeping = false;
+    }
+  };
+  const emailJourneyTimer = mail && deps.runtime.installed('email') ? setInterval(() => void emailJourneySweep(), EMAIL_JOURNEY_SWEEP_MS) : null;
+  void emailJourneySweep();
 
   await boss.work<SignOutJob>(QUEUES.signOut, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
@@ -8548,6 +8564,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (mailTimer) clearInterval(mailTimer);
     if (emailCampaignTimer) clearInterval(emailCampaignTimer);
     if (emailSequenceTimer) clearInterval(emailSequenceTimer);
+    if (emailJourneyTimer) clearInterval(emailJourneyTimer);
     if (evergreenTimer) clearInterval(evergreenTimer);
     if (recurringTimer) clearInterval(recurringTimer);
     if (projectsRecurringTimer) clearInterval(projectsRecurringTimer);
