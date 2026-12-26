@@ -1982,7 +1982,7 @@ export const emailJourneyDispatchEnrollment = defineCommand({
             journeyId: journey.id,
             enrollmentId: enrollment.id,
             outcome: 'failed',
-            reason: 'trigger_unsupported',
+            haltReason: 'trigger_unsupported',
             nodeId: node.id,
             triggerKind: node.triggerKind,
           });
@@ -2044,7 +2044,7 @@ export const emailJourneyDispatchEnrollment = defineCommand({
             journeyId: journey.id,
             enrollmentId: enrollment.id,
             outcome: 'failed',
-            reason: 'condition_not_backed',
+            haltReason: 'condition_not_backed',
             nodeId: node.id,
             field: node.field,
           });
@@ -2302,7 +2302,7 @@ export const emailJourneyDispatchEnrollment = defineCommand({
           journeyId: journey.id,
           enrollmentId: enrollment.id,
           outcome: 'failed',
-          reason: 'zns_not_enabled',
+          haltReason: 'zns_not_enabled',
           nodeId: node.id,
         });
         return { action: 'failed', stepsProcessed };
