@@ -2993,6 +2993,7 @@ export async function draftEnvelopePostSealSummary(
     obligations: source.obligations,
     pricingTable: source.pricingTable,
     parties: source.parties,
+    pages: source.pages,
   };
   const fallback = buildDeterministicPostSealDraft(request);
 
@@ -3041,6 +3042,11 @@ export async function draftEnvelopePostSealSummary(
       };
     }
 
+    const resolvedDirection = aiRes.contractDirection ?? fallback.contractDirection;
+    const resolvedRationale =
+      aiRes.directionRationale ??
+      (resolvedDirection === fallback.contractDirection ? fallback.directionRationale : null);
+
     return {
       ai: 'used',
       invoiceDescription: aiRes.invoiceDescription ?? fallback.invoiceDescription,
@@ -3048,6 +3054,10 @@ export async function draftEnvelopePostSealSummary(
       paymentMemo: aiRes.paymentMemo ?? fallback.paymentMemo,
       suggestedDueDate: aiRes.suggestedDueDate ?? fallback.suggestedDueDate,
       projectKickoff: aiRes.projectKickoff ?? fallback.projectKickoff,
+      contractDirection: resolvedDirection,
+      directionRationale: resolvedRationale,
+      directionQuoteExcerpt: aiRes.directionQuoteExcerpt ?? fallback.directionQuoteExcerpt,
+      directionPageNumber: aiRes.directionPageNumber ?? fallback.directionPageNumber,
       proposedByAi: true,
     };
   } catch (error: unknown) {

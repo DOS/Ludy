@@ -102,7 +102,35 @@ const {
 } = await import('../src/components/sign/post-seal-bridge-card.tsx');
 const { OrderSignHandoff } = await import('../src/components/order-sign-handoff.tsx');
 
-function renderWithIntl(node: React.ReactElement, locale: 'vi' | 'en' = 'vi') {
+function seedDefaultPostSealStateIfUnset(node: React.ReactElement) {
+  const props = node.props as { envelope?: { id?: string } } | null;
+  const envId = props?.envelope?.id;
+  if (envId && testState.qc.getQueryData(['sign', 'post-seal-state', envId]) === undefined) {
+    testState.qc.setQueryData(['sign', 'post-seal-state', envId], {
+      state: {
+        envelopeId: envId,
+        contractDirection: 'revenue',
+        salesInvoiceDraftId: null,
+        expenseBillRefId: null,
+        projectId: null,
+        crmSyncedAt: null,
+        opsStatus: 'pending',
+        updatedBy: null,
+        updatedAt: null,
+        persisted: false,
+      },
+    });
+  }
+}
+
+function renderWithIntl(
+  node: React.ReactElement,
+  locale: 'vi' | 'en' = 'vi',
+  opts?: { skipPostSealSeed?: boolean },
+) {
+  if (!opts?.skipPostSealSeed) {
+    seedDefaultPostSealStateIfUnset(node);
+  }
   const prev = activeLocale();
   setActiveLocale(locale);
   try {
@@ -157,6 +185,7 @@ describe('SalesInvoiceHandoffSearch & prefill helpers (#5964)', () => {
       buyerName: 'Cong ty TNHH An Phat',
       buyerTaxCode: '0312345678',
       sourceKind: 'crm_quote',
+      envelopeId: '01900000-0000-7000-8000-000000000012',
     });
     expect(built.reference).toContain('CK-7C1ABC');
 
@@ -165,11 +194,13 @@ describe('SalesInvoiceHandoffSearch & prefill helpers (#5964)', () => {
       unitPrice: 'not-a-number',
       buyerTaxCode: 'abc!@#',
       vatRate: '99%',
+      envelopeId: 'not-a-uuid',
     });
     expect(invalid.description).toBe('HD');
     expect(invalid.unitPrice).toBeUndefined();
     expect(invalid.buyerTaxCode).toBeUndefined();
     expect(invalid.vatRate).toBeUndefined();
+    expect(invalid.envelopeId).toBeUndefined();
   });
 
   it('normalizes and validates custom KHAC:x% VAT rates while rejecting invalid KHAC inputs (#6128)', () => {
@@ -1027,6 +1058,80 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
       expect(enBridge[key], `en.${key}`).toBeTruthy();
       expect(viBridge[key]).not.toMatch(/[\u2013\u2014]/);
       expect(enBridge[key]).not.toMatch(/[\u2013\u2014]/);
+    }
+  });
+
+  it('guards PostSealBridgeCard against duplicates when state is pending, persisted, expense, or internal (#13039)', () => {
+    const tagByTestId = (html: string, tag: string, testId: string) =>
+      html.match(new RegExp(`<${tag}[^>]*data-testid="${testId}"[^>]*>`))?.[0] ?? '';
+    testState.modules = ['sign', 'finance', 'projects'];
+    const standaloneEnv = {
+      id: 'env-wave54a',
+      title: 'Hợp đồng dịch vụ',
+      status: 'completed',
+      sealStatus: 'sealed',
+      sourceKind: 'standalone',
+      sourceId: null,
+      createdAt: '2026-12-26T00:00:00.000Z',
+    };
+
+    // 1. Fail-closed while post-seal state query is pending (no cached state)
+    const pendingHtml = renderWithIntl(
+      <PostSealBridgeCard slug="acme" envelope={standaloneEnv} deposit={null} canEdit />,
+      'vi',
+      { skipPostSealSeed: true },
+    );
+    expect(tagByTestId(pendingHtml, 'button', 'post-seal-create-invoice-btn')).toMatch(/\sdisabled(=""|\s|>)/);
+    expect(tagByTestId(pendingHtml, 'button', 'post-seal-create-project-btn')).toMatch(/\sdisabled(=""|\s|>)/);
+
+    // 2. Persisted salesInvoiceDraftId and projectId disable duplicate creation and render links + reset actions
+    testState.qc.setQueryData(['sign', 'post-seal-state', standaloneEnv.id], {
+      state: {
+        envelopeId: standaloneEnv.id,
+        contractDirection: 'revenue',
+        salesInvoiceDraftId: 'draft-123',
+        expenseBillRefId: null,
+        projectId: 'proj-456',
+        crmSyncedAt: null,
+        opsStatus: 'pending',
+        updatedBy: 'user-1',
+        updatedAt: '2026-12-26T01:00:00.000Z',
+        persisted: true,
+      },
+    });
+    const persistedHtml = renderWithIntl(
+      <PostSealBridgeCard slug="acme" envelope={standaloneEnv} deposit={null} canEdit />,
+      'vi',
+    );
+    expect(tagByTestId(persistedHtml, 'button', 'post-seal-create-invoice-btn')).toMatch(/\sdisabled(=""|\s|>)/);
+    expect(tagByTestId(persistedHtml, 'button', 'post-seal-create-project-btn')).toMatch(/\sdisabled(=""|\s|>)/);
+    expect(persistedHtml).toContain('post-seal-invoice-link-box');
+    expect(persistedHtml).toContain('post-seal-reset-invoice-btn');
+    expect(persistedHtml).toContain('post-seal-project-link-box');
+    expect(persistedHtml).toContain('post-seal-reset-project-btn');
+
+    // 3. Expense and internal directions disable sales e-invoice button with hint
+    for (const dir of ['expense', 'internal'] as const) {
+      testState.qc.setQueryData(['sign', 'post-seal-state', standaloneEnv.id], {
+        state: {
+          envelopeId: standaloneEnv.id,
+          contractDirection: dir,
+          salesInvoiceDraftId: null,
+          expenseBillRefId: null,
+          projectId: null,
+          crmSyncedAt: null,
+          opsStatus: 'pending',
+          updatedBy: 'user-1',
+          updatedAt: '2026-12-26T01:00:00.000Z',
+          persisted: true,
+        },
+      });
+      const dirHtml = renderWithIntl(
+        <PostSealBridgeCard slug="acme" envelope={standaloneEnv} deposit={null} canEdit />,
+        'vi',
+      );
+      expect(tagByTestId(dirHtml, 'button', 'post-seal-create-invoice-btn')).toMatch(/\sdisabled(=""|\s|>)/);
+      expect(dirHtml).toContain('post-seal-expense-finance-hint');
     }
   });
 });
