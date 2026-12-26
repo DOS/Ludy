@@ -500,7 +500,7 @@ describe('WorkingCapitalWorkbench (#10961)', () => {
     expect(html).toContain('34,2 ngày');
     expect(html).toContain('26,3 ngày');
     expect(html).toContain('+17,9 ngày');
-    expect(html).toContain('Gồm tồn kho DIO 10,0 ngày (DIO + DSO - DPO)');
+    expect(html).toContain('Gồm tồn kho DIO 10 ngày (DIO + DSO - DPO)');
 
     // All 5 AR/AP aging buckets + undated/advances disclosures on AR
     expect(html).toContain('Chưa quá hạn');
