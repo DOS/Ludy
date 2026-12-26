@@ -23,6 +23,7 @@ import { prefixConditionSql } from './account-prefix-sql.ts';
 import { booksOn, regimeOf } from './books.ts';
 import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { lockFxPartyBalance } from './fx-settlement.ts';
+import { validateVoucherInvoiceAllocations } from './invoice-allocations.ts';
 import { namedPaymentsByDocument } from './named-receipts.ts';
 const VOUCHER_COMMAND = 'finance.voucher.record';
 import { HOLDER_PLACE, NUMBER_PLACE, supplierSubject } from './supplier-bank-account.ts';
@@ -211,7 +212,15 @@ async function hasSufficientOpenApBalance(
   }
 
   const batchByDoc = new Map<string, DecimalValue>();
-  const batchByParty = new Map<string, { legalEntityId: string; keptPartyId: string; total: DecimalValue }>();
+  const batchByParty = new Map<
+    string,
+    {
+      legalEntityId: string;
+      keptPartyId: string;
+      total: DecimalValue;
+      docTotals: Map<string, DecimalValue>;
+    }
+  >();
 
   for (const item of items) {
     const docId = item.purchaseDocumentId.toLowerCase();
@@ -230,11 +239,13 @@ async function hasSufficientOpenApBalance(
     const existingParty = batchByParty.get(partyKey);
     if (existingParty) {
       existingParty.total = existingParty.total.plus(itemAmt);
+      existingParty.docTotals.set(docId, (existingParty.docTotals.get(docId) ?? money('0')).plus(itemAmt));
     } else {
       batchByParty.set(partyKey, {
         legalEntityId: doc.legal_entity_id,
         keptPartyId: doc.kept_party_id,
         total: itemAmt,
+        docTotals: new Map([[docId, itemAmt]]),
       });
     }
   }
@@ -289,6 +300,31 @@ async function hasSufficientOpenApBalance(
     }
     const availableBalance = money(balRows[0]?.balance ?? '0').minus(otherUnposted);
     if (availableBalance.lt(group.total)) return false;
+
+    // Also run the exact FIFO voucher invoice allocation validator that reconcile_status will use
+    // so plain unallocated manual 331 vouchers on multi-invoice suppliers fail closed before wiring funds.
+    const allocations = [...group.docTotals.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([documentId, amt]) => ({ documentId, amount: amt.toDecimalPlaces(0).toFixed(0) }));
+    const allocLineTotal = allocations.reduce((sum, a) => sum.plus(money(a.amount)), money('0'));
+    try {
+      await validateVoucherInvoiceAllocations(ctx, {
+        type: 'bank_debit',
+        date: today,
+        legalEntityId: group.legalEntityId,
+        partyGroupId: group.keptPartyId,
+        lines: [{ account: apPrefix, amount: allocLineTotal.toFixed(0) }],
+        invoiceAllocations: allocations,
+      });
+    } catch (err) {
+      if (
+        err instanceof DomainError &&
+        (err.code.startsWith('INVOICE_ALLOCATION_') || err.code === 'INVOICE_FEE_SETTLEMENT_PENDING')
+      ) {
+        return false;
+      }
+      throw err;
+    }
   }
 
   return true;
@@ -1145,8 +1181,7 @@ export const disbursementReconcileStatus = defineCommand({
           voucherProposalId = attempt.value.proposalId;
         } else if (
           attempt.refusal.code === 'INVOICE_ALLOCATION_OVERSETTLED' ||
-          attempt.refusal.code === 'INVOICE_ALLOCATION_INVALID' ||
-          attempt.refusal.code === 'INVOICE_FEE_SETTLEMENT_PENDING'
+          attempt.refusal.code === 'INVOICE_ALLOCATION_INVALID'
         ) {
           effectiveProviderCode = 'MANUAL_RECONCILE_REQUIRED';
         }

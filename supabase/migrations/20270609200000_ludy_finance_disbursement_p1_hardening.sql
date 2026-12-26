@@ -12,7 +12,7 @@ ALTER TABLE ludy_finance.disbursement_batch_item
 CREATE INDEX IF NOT EXISTS disbursement_batch_item_in_flight_poll_idx
   ON ludy_finance.disbursement_batch_item (org_id, COALESCE(last_polled_at, updated_at) ASC)
   WHERE (status IN ('submitted', 'ambiguous') AND provider_code IS DISTINCT FROM 'AMOUNT_MISMATCH')
-     OR (status = 'succeeded' AND voucher_proposal_id IS NULL);
+     OR (status = 'succeeded' AND voucher_proposal_id IS NULL AND provider_code IS DISTINCT FROM 'MANUAL_RECONCILE_REQUIRED');
 
 -- ============================================================================
 -- 2. Fair cross-org in-flight polling definer (excludes AMOUNT_MISMATCH,
@@ -39,7 +39,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     JOIN ludy_kernel.tenant t ON t.org_id = i.org_id AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'finance')
     WHERE (
       (i.status IN ('submitted', 'ambiguous') AND i.provider_code IS DISTINCT FROM 'AMOUNT_MISMATCH')
-      OR (i.status = 'succeeded' AND i.voucher_proposal_id IS NULL)
+      OR (i.status = 'succeeded' AND i.voucher_proposal_id IS NULL AND i.provider_code IS DISTINCT FROM 'MANUAL_RECONCILE_REQUIRED')
     )
   )
   SELECT e.org_id, e.batch_id, e.idempotency_key, e.provider, e.item_status
