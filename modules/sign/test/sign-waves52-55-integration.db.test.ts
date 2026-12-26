@@ -698,7 +698,14 @@ suite('eSign Waves 52-55 end-to-end PostgreSQL 17 integration suite (#13137)', (
       externalLookupAttempted: false,
     });
 
-    // HR contract MST stays invisible to non-privileged member and Org B
+    // HR contract MST is visible to privileged ownerA, invisible to non-privileged memberA and Org B
+    const hrLookupOwner = await runtime.query<SignCounterpartyMstLookupResult>(
+      'sign.counterparty.lookup_mst',
+      { taxCode: '0317776665' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(hrLookupOwner).toMatchObject({ found: true, source: 'sign_history' });
+
     const hrLookupMember = await runtime.query<SignCounterpartyMstLookupResult>(
       'sign.counterparty.lookup_mst',
       { taxCode: '0317776665' },
@@ -1186,25 +1193,26 @@ suite('eSign Waves 52-55 end-to-end PostgreSQL 17 integration suite (#13137)', (
     const quoteAcceptedToken = `Q${'a'.repeat(42)}`;
     const quoteSentToken = `Q${'s'.repeat(42)}`;
 
-    await adminReplica(
+    // Seed CRM fixture rows via normal admin connection (triggers populate pipeline_id on pipeline_stage)
+    await adminPool!.query(
       `INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1::uuid, $2::uuid, 'organization', 'Khách W55C')`,
       [orgA, partyId],
     );
-    await adminReplica(
+    await adminPool!.query(
       `INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position) VALUES ($1::uuid, $2::uuid, 'Open', 'open', 50)`,
       [orgA, stageId],
     );
-    await adminReplica(
+    await adminPool!.query(
       `INSERT INTO ludy_crm.deal (org_id, id, party_id, title, stage_id, sort_key, created_by)
        VALUES ($1::uuid, $2::uuid, $3::uuid, 'Deal W55C', $4::uuid, 'A', $5::uuid)`,
       [orgA, dealId, partyId, stageId, ownerA],
     );
-    await adminReplica(
+    await adminPool!.query(
       `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
        VALUES ($1::uuid, $2::uuid, 'Org A Entity', 'branch', $3::uuid)`,
       [orgA, entityId, ownerA],
     );
-    await adminReplica(
+    await adminPool!.query(
       `INSERT INTO ludy_crm.quote (
          org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via,
          issuer_entity_id, subtotal, vat_amount, total
@@ -1213,7 +1221,7 @@ suite('eSign Waves 52-55 end-to-end PostgreSQL 17 integration suite (#13137)', (
          ($1::uuid, $7::uuid, $3::uuid, $4::uuid, '2031-01-31', $5::uuid, 'sent', 'BG-W55C-2', now(), 'link', $6::uuid, 1000000, 100000, 1100000)`,
       [orgA, quoteAcceptedId, dealId, partyId, ownerA, entityId, quoteSentId],
     );
-    await adminReplica(
+    await adminPool!.query(
       `INSERT INTO ludy_crm.quote_link (org_id, quote_id, token_sha256, expires_at, created_by)
        VALUES
          ($1::uuid, $2::uuid, $3, now() + interval '7 days', $4::uuid),
