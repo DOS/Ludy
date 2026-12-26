@@ -132,6 +132,7 @@ export interface ScorecardOfflineCache {
       serverUrl: string;
       orgSlug: string;
       userId: string | null;
+      now?: number;
     } & ScorecardCacheWriteOptions,
   ): Promise<void>;
   loadMeetingScorecard(
@@ -146,6 +147,7 @@ export interface ScorecardOfflineCache {
       orgSlug: string;
       userId: string | null;
       meetingId: string;
+      now?: number;
     } & ScorecardCacheWriteOptions,
   ): Promise<void>;
   clearScope(params: { serverUrl: string; orgSlug: string; userId?: string | null }): Promise<void>;
@@ -834,10 +836,12 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
       }
       if (isWriteFencedOut(params)) return Promise.resolve();
       const userId = params.userId;
+      const nowMs =
+        typeof params.now === 'number' && Number.isFinite(params.now) ? params.now : Date.now();
 
       return serialize(async () => {
         if (isWriteFencedOut(params)) return;
-        const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId, Date.now());
+        const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId, nowMs);
         if (!existing || existing.weeklySummary === null) return;
         await saveUnlocked(
           {
@@ -1010,7 +1014,8 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
       return serialize(async () => {
         if (params.signal?.aborted) return;
         if (params.isSessionStillActive && !params.isSessionStillActive()) return;
-        const nowMs = Date.now();
+        const nowMs =
+          typeof params.now === 'number' && Number.isFinite(params.now) ? params.now : Date.now();
         const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId, nowMs);
         if (!existing) return;
         const hasMeeting = Object.prototype.hasOwnProperty.call(existing.meetings, meetingId);

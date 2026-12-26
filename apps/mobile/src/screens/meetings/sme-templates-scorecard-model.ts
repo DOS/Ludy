@@ -619,10 +619,6 @@ const SME_TEMPLATE_MAP: ReadonlyMap<SmeQuickTemplateId, SmeQuickTemplate> = new 
   SME_QUICK_TEMPLATES.map((tpl) => [tpl.id, tpl]),
 );
 
-export function isSmeQuickTemplateId(raw: unknown): raw is SmeQuickTemplateId {
-  return typeof raw === 'string' && SME_TEMPLATE_MAP.has(raw as SmeQuickTemplateId);
-}
-
 export function getSmeQuickTemplate(id: SmeQuickTemplateId): SmeQuickTemplate {
   return SME_TEMPLATE_MAP.get(id) ?? SME_QUICK_TEMPLATES[0]!;
 }

@@ -836,6 +836,7 @@ describe('Tenant-scoped scorecardOfflineCache (#13009)', () => {
       orgSlug: ORG_A,
       userId: USER_A,
       meetingId: MEETING_2,
+      now: baseNow + 500,
     });
     expect(
       await cache.loadWeeklySummary(SERVER_A, ORG_A, USER_A, { now: baseNow + 1000 }),
@@ -879,6 +880,7 @@ describe('Tenant-scoped scorecardOfflineCache (#13009)', () => {
       serverUrl: SERVER_A,
       orgSlug: ORG_A,
       userId: USER_A,
+      now: baseNow + 2500,
     });
     expect(
       await cache.loadWeeklySummary(SERVER_A, ORG_A, USER_A, { now: baseNow + 3000 }),
@@ -1091,7 +1093,10 @@ function depsChanged(
 }
 
 const uiStubs = vi.hoisted(() => {
-  const mk = () => (props: Record<string, unknown>) => props;
+  const mk =
+    (): ((props: Record<string, unknown>) => ReactElement | null) =>
+    (props: Record<string, unknown>) =>
+      props as unknown as ReactElement;
   return {
     Pressable: mk(),
     ScrollView: mk(),
@@ -1414,9 +1419,9 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
           text: `Nhu cầu khách là đồng bộ báo giá ${['090', '912', '3456'].join('')}`,
           startSeconds: 42,
           endSeconds: 50,
-          stage: 'published',
+          stage: 'published' as const,
           corrected: false,
-          source: 'ludy',
+          source: 'ludy' as const,
         },
       ],
       results: null as MeetingResults | null,
@@ -1476,7 +1481,9 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       (el) => el.type === uiStubs.SecondaryButton && el.props.label === 'Chia sẻ chấm điểm',
     );
     expect(shareBtnDefault).toBeDefined();
-    await (shareBtnDefault!.props.onPress as () => Promise<void>)();
+    (shareBtnDefault!.props.onPress as () => void)();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    tree = renderWithDriver(MobileCallScorecardCard, props);
     expect(sharePort.copyText).toHaveBeenCalledTimes(1);
     const defaultSharedText = (sharePort.copyText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as string;
     expect(defaultSharedText).not.toContain('Ghi chú riêng nội bộ');
@@ -1497,7 +1504,9 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       tree,
       (el) => el.type === uiStubs.SecondaryButton && el.props.label === 'Chia sẻ chấm điểm',
     );
-    await (shareBtnWithNote!.props.onPress as () => Promise<void>)();
+    (shareBtnWithNote!.props.onPress as () => void)();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    tree = renderWithDriver(MobileCallScorecardCard, props);
     expect(sharePort.copyText).toHaveBeenCalledTimes(2);
     const optedInSharedText = (sharePort.copyText as ReturnType<typeof vi.fn>).mock.calls[1]?.[0] as string;
     expect(optedInSharedText).toContain('Ghi chú riêng nội bộ');
@@ -2001,7 +2010,7 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       results: null,
       locale: 'vi',
     });
-    const nextStepsCriterion = longCard.criteria.find((c) => c.id === 'next_steps');
+    const nextStepsCriterion = longCard.criteria.find((c) => c.id === 'next_step_commitment');
     expect(nextStepsCriterion?.effectiveStatus).toBe('pass');
     expect(nextStepsCriterion?.jumpSeconds).toBe(1602 * 3);
 
@@ -2142,7 +2151,7 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
     expect(recordScreenSrc).toContain('setRehydratedFromOffline(carriedNotes.length > 0 || recoveredDraft.length > 0)');
 
     // 2. selectDefaultScorecardRubric uses whole-phrase matching: "Kiểm kê kho trống" must NOT match "ho tro"
-    expect(selectDefaultScorecardRubric({ title: 'Kiểm kê kho trống' }).rubricId).toBe('general');
+    expect(selectDefaultScorecardRubric({ meetingTitle: 'Kiểm kê kho trống' }).rubricId).toBe('general');
 
     // 3. All 15 unique criterion IDs across the 3 rubrics round-trip cleanly through offline cache
     expect(SCORECARD_ALL_CRITERION_IDS.length).toBe(15);
