@@ -46,10 +46,11 @@ function isAcceptanceEnvelopeTitle(title: string | null | undefined): boolean {
   const norm = normalizeLabelText(title);
   return Boolean(norm && ACCEPTANCE_TITLE_RE.test(norm) && !ACCEPTANCE_TITLE_EXCLUDE_RE.test(norm));
 }
-const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|bill|vat invoice|hoa don vat)\b/i;
+const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|vat invoice|hoa don vat)\b/i;
 const INVOICE_DIACRITIC_VAT_RE = /(?:^|[\s._/-])vat(?:$|[\s._/-])/i;
 const INVOICE_NON_TAX_VAT_RE = /\bvat[\s./_-]+(?:tu|lieu|dung|pham|chat|the)\b/i;
-const INVOICE_WEAK_RECEIPT_RE = /\breceipt\b/i;
+const INVOICE_WEAK_RECEIPT_RE = /\b(?:receipt|bill)\b/i;
+const BANK_INVOICE_REF_STRIP_RE = /\b(?:thanh toan|payment|pay)\s+(?:cho\s+|for\s+)?(?:hoa don|hoadon|invoice|bill)\b/gi;
 const BANK_PROOF_ATTACHMENT_RE = /\b(?:unc|uy nhiem chi|chung tu ngan hang|chuyen khoan|sao ke|bank proof|bank receipt|transfer proof|payment proof|wire receipt|giay bao no|giay bao co)\b/i;
 
 export function classifyTaxAttachmentEvidence(
@@ -57,17 +58,20 @@ export function classifyTaxAttachmentEvidence(
   filename: string | null | undefined,
 ): { readonly isInvoice: boolean; readonly isBankProof: boolean } {
   const rawCombined = `${label ?? ''} ${filename ?? ''}`;
-  const desc = normalizeLabelText(rawCombined);
+  // Treat dots as separators here (without changing shared normalizeLabelText used by MST parsing)
+  // so dot-delimited filenames like hoa.don.001.pdf and uy.nhiem.chi.pdf match multi-word tokens.
+  const desc = normalizeLabelText(rawCombined.replace(/\./g, ' '));
   if (!desc) return { isInvoice: false, isBankProof: false };
   const nfcLower = rawCombined.normalize('NFC').toLowerCase();
   const isBankProof = BANK_PROOF_ATTACHMENT_RE.test(desc);
+  const descForInvoice = isBankProof ? desc.replace(BANK_INVOICE_REF_STRIP_RE, ' ') : desc;
   // Require diacritic-preserving "vat" (so Vietnamese "vật tư"/"vật liệu" never match) and reject ASCII "vat tu/lieu/...".
   const hasExplicitVat =
     INVOICE_DIACRITIC_VAT_RE.test(nfcLower) &&
     !INVOICE_NON_TAX_VAT_RE.test(nfcLower) &&
     !INVOICE_NON_TAX_VAT_RE.test(desc);
   const isInvoice =
-    INVOICE_STRONG_ATTACHMENT_RE.test(desc) ||
+    INVOICE_STRONG_ATTACHMENT_RE.test(descForInvoice) ||
     hasExplicitVat ||
     (!isBankProof && INVOICE_WEAK_RECEIPT_RE.test(desc));
   return { isInvoice, isBankProof };
@@ -439,7 +443,8 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
 
   const isProjectAcceptanceDoc =
     input.sourceKind === 'project_acceptance' &&
-    !PROJECT_CHANGE_ORDER_TITLE_RE.test(normalizeLabelText(input.title));
+    (isAcceptanceEnvelopeTitle(input.title) ||
+      !PROJECT_CHANGE_ORDER_TITLE_RE.test(normalizeLabelText(input.title)));
 
   let contract: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
   if (isSignedContract && (!isProjectAcceptanceDoc || Boolean(input.parentEnvelopeId))) {

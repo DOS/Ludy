@@ -227,6 +227,25 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       expect(changeOrder.acceptance).toEqual({ status: 'missing', source: 'none' });
     }
 
+    const acceptanceReferencingAddendum = computeTaxAuditMatrix({
+      sourceKind: 'project_acceptance',
+      title: 'Biên bản nghiệm thu theo Phụ lục 01',
+      status: 'completed',
+      sealStatus: 'sealed',
+      parentEnvelopeId: null,
+      hasChildAcceptance: false,
+      postSealState: null,
+      hasReadableInvoiceAttachment: false,
+      hasReadableDepositProof: false,
+      hasPaidInstallment: false,
+      hasReadableBankProofAttachment: false,
+    });
+    expect(acceptanceReferencingAddendum.contract).toEqual({ status: 'missing', source: 'none' });
+    expect(acceptanceReferencingAddendum.acceptance).toEqual({
+      status: 'present',
+      source: 'project_acceptance',
+    });
+
     const paperOnly = computeTaxAuditMatrix({
       sourceKind: 'external_archived',
       status: 'completed',
@@ -350,6 +369,22 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
     });
     expect(classifyTaxAttachmentEvidence('Hóa đơn VAT và UNC', 'combo.pdf')).toEqual({
       isInvoice: true,
+      isBankProof: true,
+    });
+    expect(classifyTaxAttachmentEvidence('Bill chuyển khoản', 'ck.jpg')).toEqual({
+      isInvoice: false,
+      isBankProof: true,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'UNC thanh toán hóa đơn 001.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: true,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'hoa.don.001.pdf')).toEqual({
+      isInvoice: true,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'uy.nhiem.chi.pdf')).toEqual({
+      isInvoice: false,
       isBankProof: true,
     });
   });
