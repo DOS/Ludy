@@ -5,7 +5,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
-import { ORG_COWORKER_ENTITLEMENT_GRANT_MODES, ORG_COWORKER_KEYS, type MemberRole } from '@ludy/db';
+import { ORG_COWORKER_ENTITLEMENT_GRANT_MODES, ORG_COWORKER_KEYS, type MemberRole, type OrgCoworkerKey } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import {
   DEPLOYMENT_DEFAULT_SETTER,
@@ -19,10 +19,66 @@ import { COWORKER_PROVISION_STUCK, notifyMembers, ownersAndAdmins } from './noti
 
 const COWORKER_TABLES = {
   ludy_kernel: {
-    org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by']),
+    org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'billing_entitled', 'billing_disabled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by']),
     member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at'], { title: 'pii' }),
   },
 } as const;
+
+export const PAID_COWORKER_KEYS: ReadonlySet<OrgCoworkerKey> = new Set<OrgCoworkerKey>(['finance', 'sales', 'marketing']);
+
+export interface CoworkerBillingEntitlementItem {
+  readonly key: string;
+  readonly active: boolean;
+}
+
+export type CoworkerBillingSnapshotResult =
+  | { readonly kind: 'self_host' }
+  | { readonly kind: 'fresh'; readonly snapshot: { readonly coworkers: readonly CoworkerBillingEntitlementItem[] } }
+  | { readonly kind: 'stale'; readonly snapshot: { readonly coworkers: readonly CoworkerBillingEntitlementItem[] } }
+  | { readonly kind: 'unavailable'; readonly reason?: string | undefined };
+
+export type CoworkerBillingSnapshotPort = (orgId: string) => Promise<CoworkerBillingSnapshotResult>;
+
+export async function resolveCoworkerBillingSnapshot(
+  port: CoworkerBillingSnapshotPort | undefined,
+  orgId: string,
+): Promise<CoworkerBillingSnapshotResult> {
+  if (!port) return { kind: 'self_host' };
+  try {
+    return await port(orgId);
+  } catch {
+    return { kind: 'unavailable', reason: 'port_error' };
+  }
+}
+
+export function assertPaidCoworkerBillingEntitled(
+  snapshot: CoworkerBillingSnapshotResult,
+  coworkerKey: OrgCoworkerKey,
+  options: { alreadyActiveAndEntitled: boolean },
+): void {
+  if (!PAID_COWORKER_KEYS.has(coworkerKey)) return;
+  if (snapshot.kind === 'self_host') return;
+  if (snapshot.kind === 'fresh') {
+    const entry = snapshot.snapshot.coworkers.find((item) => item.key === coworkerKey);
+    if (!entry || entry.active !== true) {
+      throw new DomainError(
+        'ENTITLEMENT_REQUIRED',
+        403,
+        'Tổ chức chưa đăng ký gói đồng nghiệp AI này',
+        { coworkerKey },
+      );
+    }
+    return;
+  }
+  // stale or unavailable: existing active coworkers continue unaffected, but new paid activations fail closed (503).
+  if (options.alreadyActiveAndEntitled) return;
+  throw new DomainError(
+    'BILLING_UNAVAILABLE',
+    503,
+    'Dịch vụ kiểm tra gói cước tạm thời không phản hồi; không thể bật đồng nghiệp AI trả phí lúc này',
+    { coworkerKey },
+  );
+}
 
 export const COWORKER_ENTITLEMENT_STATUSES = ['active', 'disabled', 'suspended'] as const;
 export type CoworkerEntitlementStatus = (typeof COWORKER_ENTITLEMENT_STATUSES)[number];
@@ -59,6 +115,7 @@ export interface CoworkerEntitlementView {
   id: string;
   coworkerKey: CoworkerKey;
   status: CoworkerEntitlementStatus;
+  billingEntitled: boolean;
   externalAgentId: string | null;
   externalGrantId: string | null;
   externalGrantMode: CoworkerExternalGrantMode;
@@ -107,6 +164,7 @@ function toEntitlementView(row: {
   id: string;
   coworker_key: string;
   status: string;
+  billing_entitled: boolean;
   external_agent_id: string | null;
   external_grant_id: string | null;
   external_grant_mode: string;
@@ -117,6 +175,7 @@ function toEntitlementView(row: {
     id: row.id,
     coworkerKey: row.coworker_key as CoworkerKey,
     status: row.status as CoworkerEntitlementStatus,
+    billingEntitled: row.billing_entitled,
     externalAgentId: row.external_agent_id,
     externalGrantId: row.external_grant_id,
     externalGrantMode: row.external_grant_mode as CoworkerExternalGrantMode,
@@ -251,7 +310,7 @@ export const coworkerEntitlementList = defineQuery({
   handler: async (ctx, input): Promise<{ entitlements: CoworkerEntitlementView[] }> => {
     let query = ctx.trx
       .selectFrom('ludy_kernel.org_coworker_entitlement')
-      .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
+      .select(['id', 'coworker_key', 'status', 'billing_entitled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
       .where('org_id', '=', ctx.orgId);
     if (input.coworkerKey !== undefined) {
       query = query.where('coworker_key', '=', input.coworkerKey);
@@ -265,19 +324,29 @@ export const coworkerEntitlementManageCheck = defineQuery({
   name: 'kernel.coworker.entitlement.manage_check',
   input: z.object({ coworkerKey: zCoworkerKey }),
   access: ADMIN_ROLES,
-  handler: async (ctx, input): Promise<{ entitlement: CoworkerEntitlementView | null; removalPending: boolean }> => {
+  handler: async (ctx, input): Promise<{ entitlement: CoworkerEntitlementView | null; removalPending: boolean; billingDisabled: boolean }> => {
     requireUser(ctx);
     const row = await ctx.trx
       .selectFrom('ludy_kernel.org_coworker_entitlement')
-      .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by'])
+      .select(['id', 'coworker_key', 'status', 'billing_entitled', 'billing_disabled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by'])
       .where('org_id', '=', ctx.orgId)
       .where('coworker_key', '=', input.coworkerKey)
       .executeTakeFirst();
-    return { entitlement: row ? toEntitlementView(row) : null, removalPending: row?.removal_pending === true };
+    return {
+      entitlement: row ? toEntitlementView(row) : null,
+      removalPending: row?.removal_pending === true,
+      billingDisabled: row?.billing_disabled === true,
+    };
   },
 });
 
-export const coworkerEntitlementSet = defineCommand({
+const buildCoworkerEntitlementSet = (options?: {
+  billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
+  billingCommercial?: boolean | undefined;
+}) => {
+  const billingSnapshot = options?.billingSnapshot;
+  const billingCommercial = options?.billingCommercial === true;
+  return defineCommand({
   name: 'kernel.coworker.entitlement.set',
   input: z
     .object({
@@ -293,6 +362,7 @@ export const coworkerEntitlementSet = defineCommand({
       expectedUpdatedAt: z.iso.datetime({ offset: true }).optional(),
       deletedAgentId: zBoundedExternalId.nullable().optional(),
       markRemovalIfDisabled: z.boolean().optional(),
+      billingDisabled: z.boolean().optional(),
       externalGrantMode: zCoworkerExternalGrantMode.optional(),
     })
     .superRefine((val, issueCtx) => {
@@ -321,6 +391,8 @@ export const coworkerEntitlementSet = defineCommand({
       'org_id',
       'coworker_key',
       'status',
+      'billing_entitled',
+      'billing_disabled',
       'external_agent_id',
       'external_grant_id',
       'external_grant_mode',
@@ -339,11 +411,40 @@ export const coworkerEntitlementSet = defineCommand({
     const nowMsSql = sql<Date>`pg_catalog.date_trunc('millisecond', pg_catalog.clock_timestamp())`;
     const nextUpdatedAtSql = sql<Date>`GREATEST(pg_catalog.date_trunc('millisecond', pg_catalog.clock_timestamp()), pg_catalog.date_trunc('millisecond', ludy_kernel.org_coworker_entitlement.updated_at) + interval '1 millisecond')`;
 
+    // Cloud manual-enable gate (#12738 Slice 1D, Section 4.5): resolve billing snapshot server-side BEFORE DB locks.
+    // Note: when onlyIfStatus === 'active' (post-gateway reconciliation after a gateway POST), a concurrent revoke
+    // or disable may have already turned the row disabled; we still defer the billing refusal until after the
+    // onlyIfStatus cleanup branch below can record the newly created agent_id with removal_pending = true so no
+    // external agent is ever orphaned.
+    let paidSnap: CoworkerBillingSnapshotResult | null = null;
+    const needsPaidBillingCheck =
+      input.status === 'active' &&
+      input.markRemovalIfDisabled !== true &&
+      PAID_COWORKER_KEYS.has(input.coworkerKey);
+    if (needsPaidBillingCheck) {
+      paidSnap = await resolveCoworkerBillingSnapshot(billingSnapshot, ctx.orgId);
+      if (input.onlyIfStatus !== 'active') {
+        if (paidSnap.kind === 'fresh') {
+          assertPaidCoworkerBillingEntitled(paidSnap, input.coworkerKey, { alreadyActiveAndEntitled: false });
+        } else if (paidSnap.kind === 'stale' || paidSnap.kind === 'unavailable') {
+          const existingState = await ctx.trx
+            .selectFrom('ludy_kernel.org_coworker_entitlement')
+            .select(['status', 'billing_entitled'])
+            .where('org_id', '=', ctx.orgId)
+            .where('coworker_key', '=', input.coworkerKey)
+            .executeTakeFirst();
+          assertPaidCoworkerBillingEntitled(paidSnap, input.coworkerKey, {
+            alreadyActiveAndEntitled: existingState?.status === 'active' && existingState?.billing_entitled === true,
+          });
+        }
+      }
+    }
+
     // Ambiguous provision reconciliation: if a concurrent disable switched the row to disabled while an enable POST was in flight, ensure removal_pending = true so the sweep cleans up any agent the gateway may have created.
     if (input.markRemovalIfDisabled === true) {
       const current = await ctx.trx
         .selectFrom('ludy_kernel.org_coworker_entitlement')
-        .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by'])
+        .select(['id', 'coworker_key', 'status', 'billing_entitled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by'])
         .where('org_id', '=', ctx.orgId)
         .where('coworker_key', '=', input.coworkerKey)
         .forUpdate()
@@ -354,7 +455,7 @@ export const coworkerEntitlementSet = defineCommand({
           .set({ removal_pending: true, updated_at: nextUpdatedAtSql, updated_by: userId })
           .where('org_id', '=', ctx.orgId)
           .where('coworker_key', '=', input.coworkerKey)
-          .returning(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
+          .returning(['id', 'coworker_key', 'status', 'billing_entitled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
           .executeTakeFirstOrThrow();
         ctx.audit({ entitlement_id: updated.id, coworker_key: updated.coworker_key, status: updated.status, ambiguous_enable_marked_removal: true });
         return toEntitlementView(updated);
@@ -366,7 +467,7 @@ export const coworkerEntitlementSet = defineCommand({
     if (input.onlyIfStatus !== undefined) {
       const current = await ctx.trx
         .selectFrom('ludy_kernel.org_coworker_entitlement')
-        .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
+        .select(['id', 'coworker_key', 'status', 'billing_entitled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
         .where('org_id', '=', ctx.orgId)
         .where('coworker_key', '=', input.coworkerKey)
         .forUpdate()
@@ -420,7 +521,7 @@ export const coworkerEntitlementSet = defineCommand({
             })
             .where('org_id', '=', ctx.orgId)
             .where('coworker_key', '=', input.coworkerKey)
-            .returning(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
+            .returning(['id', 'coworker_key', 'status', 'billing_entitled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
             .executeTakeFirstOrThrow();
           ctx.audit({ entitlement_id: updated.id, coworker_key: updated.coworker_key, status: updated.status, concurrent_disable_kept: true });
           return toEntitlementView(updated);
@@ -443,21 +544,36 @@ export const coworkerEntitlementSet = defineCommand({
             })
             .where('org_id', '=', ctx.orgId)
             .where('coworker_key', '=', input.coworkerKey)
-            .returning(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
+            .returning(['id', 'coworker_key', 'status', 'billing_entitled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
             .executeTakeFirstOrThrow();
           ctx.audit({ entitlement_id: reset.id, coworker_key: reset.coworker_key, status: reset.status, deleted_agent_reset: true });
           return toEntitlementView(reset);
         }
         return toEntitlementView(current);
       }
+      // Row is still active (or absent): now enforce the deferred billing check for onlyIfStatus === 'active'.
+      if (needsPaidBillingCheck && paidSnap !== null && input.onlyIfStatus === 'active') {
+        assertPaidCoworkerBillingEntitled(paidSnap, input.coworkerKey, {
+          alreadyActiveAndEntitled: current?.status === 'active' && current?.billing_entitled === true,
+        });
+      }
     }
 
+    const markBillingEntitled =
+      paidSnap?.kind === 'fresh' ||
+      paidSnap?.kind === 'self_host' ||
+      (input.status === 'active' && !PAID_COWORKER_KEYS.has(input.coworkerKey));
+    const nextBillingDisabled = input.status === 'disabled' ? (input.billingDisabled ?? false) : false;
+    const initialBillingEntitled =
+      input.status === 'active' || !PAID_COWORKER_KEYS.has(input.coworkerKey) || !billingCommercial;
     const row = await ctx.trx
       .insertInto('ludy_kernel.org_coworker_entitlement')
       .values({
         org_id: ctx.orgId,
         coworker_key: input.coworkerKey,
         status: input.status,
+        billing_entitled: initialBillingEntitled,
+        billing_disabled: nextBillingDisabled,
         external_agent_id: externalAgentId,
         external_grant_id: externalGrantId,
         external_grant_mode: input.externalGrantMode ?? 'member',
@@ -468,6 +584,8 @@ export const coworkerEntitlementSet = defineCommand({
       .onConflict((oc) =>
         oc.columns(['org_id', 'coworker_key']).doUpdateSet({
           status: input.status,
+          ...(markBillingEntitled ? { billing_entitled: true } : {}),
+          billing_disabled: nextBillingDisabled,
           external_agent_id: externalAgentId,
           external_grant_id: externalGrantId,
           external_grant_mode:
@@ -479,17 +597,180 @@ export const coworkerEntitlementSet = defineCommand({
           updated_by: userId,
         }),
       )
-      .returning(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
+      .returning(['id', 'coworker_key', 'status', 'billing_entitled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
       .executeTakeFirstOrThrow();
     ctx.audit({
       entitlement_id: row.id,
       coworker_key: row.coworker_key,
       status: row.status,
+      billing_entitled: row.billing_entitled,
       external_grant_mode: row.external_grant_mode,
       ...(row.external_agent_id ? { external_agent_id: row.external_agent_id } : {}),
       ...(row.external_grant_id ? { external_grant_id: row.external_grant_id } : {}),
     });
     return toEntitlementView(row);
+  },
+  });
+};
+export const coworkerEntitlementSet = buildCoworkerEntitlementSet();
+
+// System-only billing coworker reconciler (#12738 Slice 1D, docs/plan/ludy-cloud-billing-entitlements.md Section 4.5).
+// Called by the worker sweep strictly on fresh snapshots (when BILLING_ENTITLEMENTS_URL is configured):
+// - active === true: sets billing_entitled = true; if newly created (never manually disabled by an admin), sets
+//   status = 'active' and external_grant_mode = 'company' (so the #7289 sweep provisions it). If an admin previously
+//   disabled the row, updates billing_entitled = true only and respects the admin's disabled choice.
+// - active === false: sets billing_entitled = false, status = 'disabled', and removal_pending = true whenever
+//   external_agent_id IS NOT NULL so the #7289 sweep tears down the external agent cleanly.
+export const coworkerEntitlementReconcile = defineCommand({
+  name: 'kernel.coworker.entitlement.reconcile',
+  input: z.strictObject({
+    coworkers: z
+      .array(
+        z.strictObject({
+          coworkerKey: zCoworkerKey,
+          active: z.boolean(),
+        }),
+      )
+      .min(1)
+      .max(16),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [
+    tableWrite(COWORKER_TABLES, 'ludy_kernel', 'org_coworker_entitlement', [
+      'org_id',
+      'coworker_key',
+      'status',
+      'billing_entitled',
+      'billing_disabled',
+      'external_agent_id',
+      'external_grant_id',
+      'external_grant_mode',
+      'removal_pending',
+      'updated_at',
+    ]),
+  ],
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{ activated: number; entitled: number; revoked: number; unchanged: number }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    }
+    const nowMsSql = sql<Date>`pg_catalog.date_trunc('millisecond', pg_catalog.clock_timestamp())`;
+    const nextUpdatedAtSql = sql<Date>`GREATEST(pg_catalog.date_trunc('millisecond', pg_catalog.clock_timestamp()), pg_catalog.date_trunc('millisecond', ludy_kernel.org_coworker_entitlement.updated_at) + interval '1 millisecond')`;
+
+    let activated = 0;
+    let entitled = 0;
+    let revoked = 0;
+    let unchanged = 0;
+
+    // Deduplicate by coworkerKey preserving the last entry.
+    const byKey = new Map<OrgCoworkerKey, boolean>();
+    for (const item of input.coworkers) {
+      byKey.set(item.coworkerKey, item.active);
+    }
+
+    for (const [coworkerKey, active] of byKey) {
+      const existing = await ctx.trx
+        .selectFrom('ludy_kernel.org_coworker_entitlement')
+        .select(['id', 'status', 'billing_entitled', 'billing_disabled', 'external_agent_id', 'removal_pending'])
+        .where('org_id', '=', ctx.orgId)
+        .where('coworker_key', '=', coworkerKey)
+        .forUpdate()
+        .executeTakeFirst();
+
+      if (active) {
+        if (!existing) {
+          await ctx.trx
+            .insertInto('ludy_kernel.org_coworker_entitlement')
+            .values({
+              org_id: ctx.orgId,
+              coworker_key: coworkerKey,
+              status: 'active',
+              billing_entitled: true,
+              billing_disabled: false,
+              external_grant_mode: 'company',
+              removal_pending: false,
+              updated_at: nowMsSql,
+            })
+            .execute();
+          activated += 1;
+        } else if (existing.status === 'disabled' && existing.billing_disabled) {
+          // Previously disabled by billing (lapse -> renewal or founding-trial conversion): restore active and clear
+          // possibly-deleted external ids so the idempotent #7289 provisioning sweep rebinds a live company-grant agent.
+          await ctx.trx
+            .updateTable('ludy_kernel.org_coworker_entitlement')
+            .set({
+              status: 'active',
+              billing_entitled: true,
+              billing_disabled: false,
+              external_agent_id: null,
+              external_grant_id: null,
+              external_grant_mode: 'company',
+              removal_pending: false,
+              updated_at: nextUpdatedAtSql,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('coworker_key', '=', coworkerKey)
+            .execute();
+          activated += 1;
+        } else if (!existing.billing_entitled || existing.billing_disabled) {
+          // Admin previously disabled the row (billing_disabled = false): update billing_entitled = true ONLY
+          // and respect the admin's disabled choice.
+          await ctx.trx
+            .updateTable('ludy_kernel.org_coworker_entitlement')
+            .set({
+              billing_entitled: true,
+              billing_disabled: false,
+              updated_at: nextUpdatedAtSql,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('coworker_key', '=', coworkerKey)
+            .execute();
+          entitled += 1;
+        } else {
+          unchanged += 1;
+        }
+      } else {
+        if (!existing) {
+          unchanged += 1;
+        } else {
+          // Mark removal_pending = true whenever an external_agent_id is stored OR the row was active
+          // (so an in-flight enable whose gateway POST finishes concurrently cannot orphan an unpaid agent).
+          const wasActive = existing.status === 'active';
+          const nextRemovalPending =
+            existing.external_agent_id !== null || wasActive ? true : existing.removal_pending;
+          const nextBillingDisabled = wasActive ? true : existing.billing_disabled;
+          if (
+            existing.billing_entitled === false &&
+            existing.status === 'disabled' &&
+            existing.billing_disabled === nextBillingDisabled &&
+            existing.removal_pending === nextRemovalPending
+          ) {
+            unchanged += 1;
+          } else {
+            await ctx.trx
+              .updateTable('ludy_kernel.org_coworker_entitlement')
+              .set({
+                billing_entitled: false,
+                billing_disabled: nextBillingDisabled,
+                status: 'disabled',
+                removal_pending: nextRemovalPending,
+                updated_at: nextUpdatedAtSql,
+              })
+              .where('org_id', '=', ctx.orgId)
+              .where('coworker_key', '=', coworkerKey)
+              .execute();
+            revoked += 1;
+          }
+        }
+      }
+    }
+
+    ctx.audit({ activated, entitled, revoked, unchanged });
+    return { activated, entitled, revoked, unchanged };
   },
 });
 
@@ -967,7 +1248,7 @@ const buildCoworkerChatPreflight = (billingSnapshot?: BillingSnapshotPort) =>
 
       const entitlementRow = await ctx.trx
       .selectFrom('ludy_kernel.org_coworker_entitlement')
-      .select(['id', 'coworker_key', 'status', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
+      .select(['id', 'coworker_key', 'status', 'billing_entitled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'updated_at', 'updated_by'])
       .where('org_id', '=', ctx.orgId)
       .where('coworker_key', '=', input.coworkerKey)
       .executeTakeFirst();
@@ -1022,7 +1303,7 @@ const buildCoworkerChatPreflight = (billingSnapshot?: BillingSnapshotPort) =>
       if (!entitlementRow || !entitlementRow.external_agent_id || !entitlementRow.external_grant_id) {
         throw new DomainError('COWORKER_NOT_ACTIVE', 403, 'Đồng nghiệp AI này chưa được kích hoạt cho tổ chức');
       }
-      if (input.mode !== 'interrupt' && entitlementRow.status !== 'active') {
+      if (input.mode !== 'interrupt' && (entitlementRow.status !== 'active' || !entitlementRow.billing_entitled)) {
         throw new DomainError('COWORKER_NOT_ACTIVE', 403, 'Đồng nghiệp AI này hiện đang bị tắt hoặc tạm ngưng');
       }
       if (input.mode === 'interrupt' && entitlementRow.status === 'suspended') {
@@ -1102,19 +1383,67 @@ export const coworkerProvisionReconcileDue = defineQuery({
   },
 });
 
-export const coworkerChatCommands = [
-  coworkerEntitlementSet,
-  coworkerProvisionRecord,
-  coworkerProvisionNotify,
-  coworkerThreadCreate,
-  coworkerThreadUpdate,
-  coworkerThreadArchive,
-] as const;
+export function buildCoworkerChatCommands(options?: {
+  billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
+  billingCommercial?: boolean | undefined;
+}) {
+  return [
+    buildCoworkerEntitlementSet(options),
+    coworkerEntitlementReconcile,
+    coworkerProvisionRecord,
+    coworkerProvisionNotify,
+    coworkerThreadCreate,
+    coworkerThreadUpdate,
+    coworkerThreadArchive,
+  ] as const;
+}
+
+export const coworkerChatCommands = buildCoworkerChatCommands();
+
+// Read-only system pre-check for the billing coworker reconciliation sweep (#12738 Slice 1D) so unchanged orgs
+// skip kernel.coworker.entitlement.reconcile and avoid writing no-op rows to the hot audit_event table.
+export const coworkerEntitlementReconcileState = defineQuery({
+  name: 'kernel.coworker.entitlement.reconcile_state',
+  input: z.object({}),
+  access: 'system',
+  handler: async (
+    ctx,
+  ): Promise<{
+    rows: Array<{
+      coworkerKey: CoworkerKey;
+      status: CoworkerEntitlementStatus;
+      billingEntitled: boolean;
+      billingDisabled: boolean;
+      hasExternalAgent: boolean;
+      removalPending: boolean;
+    }>;
+  }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    }
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.org_coworker_entitlement')
+      .select(['coworker_key', 'status', 'billing_entitled', 'billing_disabled', 'external_agent_id', 'removal_pending'])
+      .where('org_id', '=', ctx.orgId)
+      .execute();
+    return {
+      rows: rows.map((row) => ({
+        coworkerKey: row.coworker_key as CoworkerKey,
+        status: row.status as CoworkerEntitlementStatus,
+        billingEntitled: row.billing_entitled,
+        billingDisabled: row.billing_disabled,
+        hasExternalAgent: row.external_agent_id !== null,
+        removalPending: row.removal_pending,
+      })),
+    };
+  },
+});
 
 export function buildCoworkerChatQueries(options?: { billingSnapshot?: BillingSnapshotPort | undefined }) {
   return [
     coworkerEntitlementList,
     coworkerEntitlementManageCheck,
+    coworkerEntitlementReconcileState,
     coworkerProvisionRemovalDue,
     coworkerProvisionReconcileDue,
     coworkerThreadList,

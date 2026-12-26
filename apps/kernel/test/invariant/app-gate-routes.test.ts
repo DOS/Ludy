@@ -267,8 +267,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/payment-collection/:provider/webhook/:orgId': { app: 'finance', gate: 'dropped', why: '#12908 (Wave 25-1: sandbox-only payment collection webhook route, dev/tests only; drops with 404 when sandbox hooks are off or finance module is off)' },
   // #12946 (Wave 26-1, graduated from Step 0 #12945, docs/plan/tingee-disbursement.md): Tingee supplier batch payout signed webhook (:hookKey).
   '/api/payment-disbursement/:provider/webhook/:hookKey': { app: 'finance', gate: 'sql', why: '#12946 (graduated from #12945: ludy_finance.disbursement_hook_lookup + disbursement_hook_put_notice gate org_app_on(finance) -> opaque 404)' },
-  // #12738 (Slice 1D Step 0): optional signed internal billing cache-invalidation route; Step 1 moves this route from 'pending' to app: 'kernel', gate: 'kernel'.
-  '/api/internal/billing/invalidate': { app: 'pending', gate: 'pending', why: '#12738 (Slice 1D Step 0 pre-registration for optional signed internal billing cache-invalidation route; Step 1 moves to app kernel / gate kernel)' },
+  // #12738 (Slice 1D, graduated from Step 0 #13029): optional signed internal billing cache-invalidation route (kernel-level, 404 when unset).
+  '/api/internal/billing/invalidate': { app: 'kernel', gate: 'kernel', why: '#12738 (Slice 1D, graduated from Step 0 #13029: optional signed internal billing cache-invalidation route; returns opaque 404 when BILLING_ENTITLEMENTS_URL is unset; enforces rate limit, 4 KB cap, active/previous kid HMAC-SHA256, +-300s replay window, and canonical UUID orgId before PG NOTIFY ludy_billing_invalidate)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

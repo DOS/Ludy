@@ -32,8 +32,9 @@ import {
   readPartyHygieneResult,
 } from '../components/crm-hygiene-badge.tsx';
 import { CreateDealDialog } from '../components/deal-create-dialog.tsx';
-import { PartyLoyaltyCard, LoyaltyTierBadge } from '../components/loyalty-badge.tsx';
 import { PartyConversionConsentCard } from '../components/ads-conversions.tsx';
+import { LoyaltyTierBadge, PartyLoyaltyCard } from '../components/loyalty-badge.tsx';
+import { MeetingMemoryTimelineCard } from '../components/meeting-memory-timeline-card.tsx';
 import { PartyServicePacksCard } from '../components/party-service-packs-card.tsx';
 import { PartyPriceListCard } from '../components/party-price-list-card.tsx';
 import { EditParty } from '../components/party-edit.tsx';
@@ -530,6 +531,16 @@ export function ContactDetailPage() {
               />
             )}
           </Card>
+
+          <MeetingMemoryTimelineCard
+            key={`contact-memory-${contact.id}`}
+            slug={slug}
+            orgId={org.data?.orgId}
+            orgRole={org.data?.role}
+            orgMembers={org.data?.members}
+            kind="party"
+            targetId={contact.id}
+          />
 
           <PartyLoyaltyCard
             key={`loyalty-${contact.id}`}

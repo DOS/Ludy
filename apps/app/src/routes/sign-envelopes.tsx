@@ -4,7 +4,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { COWORKER_ROSTER } from '@ludy/kernel-contract';
+import { COWORKER_ROSTER, type SignPostSealPendingItem } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -64,6 +64,10 @@ import {
   buildRenewalFollowupTarget,
 } from '../components/sign/renewal-quick-actions.tsx';
 import { PendingObligationsBanner } from '../components/sign/pending-obligations-banner.tsx';
+import {
+  PostSealApprovalDrawer,
+  filterPendingPostSealItems,
+} from '../components/sign/post-seal-approval-drawer.tsx';
 import {
   SignSignerProgressPanel,
   WaitingViewToggle,
@@ -2752,6 +2756,8 @@ export function SignEnvelopesPage() {
     initialFilters.quickView === 'deposit_pending' && !renewalsSupported ? 'all' : initialFilters.quickView,
   );
   const [smartView, setSmartView] = useState<EnvelopeSmartView>(initialFilters.smartView);
+  const [postSealApprovalItem, setPostSealApprovalItem] = useState<SignPostSealPendingItem | null>(null);
+  const mountPostSealApprovalDrawer = useEverOpened(postSealApprovalItem !== null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFolderId, setActiveFolderId] = useState<string | null>(initialFilters.folderId);
   const [starredOnly, setStarredOnly] = useState<boolean>(initialFilters.starredOnly);
@@ -2893,6 +2899,7 @@ export function SignEnvelopesPage() {
     setArchiveFiling('all');
     setArchiveOrigin('all');
     setVoidTarget(null);
+    setPostSealApprovalItem(null);
     setSelectedEnvelopeIds(new Set());
     setBulkActionPending(null);
     setPendingRowAction(null);
@@ -3671,10 +3678,31 @@ export function SignEnvelopesPage() {
     () => filterEnvelopesByQuickView(baseEnvelopes, quickView, quickViewOptions),
     [baseEnvelopes, quickView, quickViewOptions],
   );
-  const smartViewOptions = useMemo(() => ({ nowMs: dashboardNowMs }), [dashboardNowMs]);
+  const pendingPostSealQuery = useQuery({
+    queryKey: ['sign', 'post-seal-pending-list', slug],
+    queryFn: () => signApi.listPendingPostSeal({ limit: 100 }),
+    enabled: Boolean(slug && typeof signApi.listPendingPostSeal === 'function'),
+    retry: false,
+  });
+  const pendingPostSealItems: readonly SignPostSealPendingItem[] = pendingPostSealQuery.data?.items ?? [];
+  const filteredPendingPostSealItems = useMemo(
+    () => filterPendingPostSealItems(pendingPostSealItems, searchQuery),
+    [pendingPostSealItems, searchQuery],
+  );
+  const pendingPostSealEnvelopeIds = useMemo(
+    () => new Set(pendingPostSealItems.map((item) => item.envelopeId)),
+    [pendingPostSealItems],
+  );
+  const smartViewOptions = useMemo(
+    () => ({ nowMs: dashboardNowMs, pendingPostSealEnvelopeIds }),
+    [dashboardNowMs, pendingPostSealEnvelopeIds],
+  );
   const smartViewCounts = useMemo(
-    () => computeEnvelopeSmartViewCounts(quickViewFiltered, smartViewOptions),
-    [quickViewFiltered, smartViewOptions],
+    () => ({
+      ...computeEnvelopeSmartViewCounts(quickViewFiltered, smartViewOptions),
+      pending_post_seal: pendingPostSealItems.length,
+    }),
+    [quickViewFiltered, smartViewOptions, pendingPostSealItems.length],
   );
   const smartViewFiltered = useMemo(
     () => filterEnvelopesBySmartView(quickViewFiltered, smartView, smartViewOptions),
@@ -4995,8 +5023,8 @@ export function SignEnvelopesPage() {
           <EnvelopeMstSearchBar
             query={searchQuery}
             onQueryChange={setSearchQuery}
-            matchCount={displayedEnvelopes.length}
-            totalCount={smartViewFiltered.length}
+            matchCount={smartView === 'pending_post_seal' ? filteredPendingPostSealItems.length : displayedEnvelopes.length}
+            totalCount={smartView === 'pending_post_seal' ? pendingPostSealItems.length : smartViewFiltered.length}
             onClear={() => {
               setSearchQuery('');
               setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
@@ -5222,15 +5250,155 @@ export function SignEnvelopesPage() {
               />
             </Suspense>
           ) : null}
-          {envelopesQuery.isLoading || (quickView === 'deposit_pending' && renewalsQuery.isLoading) ? (
+          {smartView === 'pending_post_seal' ? (
+            <div className="space-y-4" data-testid="sign-pending-post-seal-queue">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="text-sm font-semibold text-foreground [overflow-wrap:anywhere]">
+                    {t('postSealApprovalDrawer.queueHeading', {
+                      count: String(filteredPendingPostSealItems.length),
+                    })}
+                  </h2>
+                  <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                    {t('postSealApprovalDrawer.queueSubtitle')}
+                  </p>
+                </div>
+              </div>
+              {pendingPostSealQuery.isLoading ? (
+                <TableSkeleton columns={5} rows={4} />
+              ) : pendingPostSealQuery.isError ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3">
+                  <ErrorText>{errorMessage(pendingPostSealQuery.error)}</ErrorText>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={() => void pendingPostSealQuery.refetch()}
+                  >
+                    {t('postSealApprovalDrawer.queueRetryButton')}
+                  </Button>
+                </div>
+              ) : filteredPendingPostSealItems.length === 0 ? (
+                hasSearchQuery && pendingPostSealItems.length > 0 ? (
+                  <EnvelopeMstSearchEmptyCard
+                    query={searchQuery}
+                    onReset={() => {
+                      setSearchQuery('');
+                      setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
+                    }}
+                  />
+                ) : (
+                  <Empty
+                    title={t('postSealApprovalDrawer.queueEmptyTitle')}
+                    hint={t('postSealApprovalDrawer.queueEmptyHint')}
+                  />
+                )
+              ) : (
+                <DataTable
+                  stacked
+                  head={[
+                    t('postSealApprovalDrawer.queueColContract'),
+                    t('postSealApprovalDrawer.queueColDirection'),
+                    t('postSealApprovalDrawer.queueColSealedAt'),
+                    t('postSealApprovalDrawer.queueColStatus'),
+                    t('postSealApprovalDrawer.queueColActions'),
+                  ]}
+                >
+                  {filteredPendingPostSealItems.map((entry) => {
+                    const hasPartialProgress = Boolean(
+                      entry.state.salesInvoiceDraftId ||
+                        entry.state.expenseBillRefId ||
+                        entry.state.projectId ||
+                        entry.state.crmSyncedAt,
+                    );
+                    return (
+                      <TableRow
+                        key={entry.envelopeId}
+                        data-testid={`sign-pending-post-seal-row-${entry.envelopeId}`}
+                        onClick={() => setPostSealApprovalItem(entry)}
+                        className="cursor-pointer hover:bg-muted/40"
+                      >
+                        <TableCell data-label={t('postSealApprovalDrawer.queueColContract')}>
+                          <div className="min-w-0 space-y-1">
+                            <p className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
+                              {entry.title}
+                            </p>
+                            {entry.certificateCode ? (
+                              <Badge variant="outline" className="font-mono text-xs">
+                                {entry.certificateCode}
+                              </Badge>
+                            ) : null}
+                          </div>
+                        </TableCell>
+                        <TableCell data-label={t('postSealApprovalDrawer.queueColDirection')}>
+                          <Badge variant="secondary">
+                            {t(`postSealApprovalDrawer.direction.${entry.state.contractDirection}`)}
+                          </Badge>
+                        </TableCell>
+                        <TableCell
+                          data-label={t('postSealApprovalDrawer.queueColSealedAt')}
+                          className="text-xs text-muted-foreground tabular-nums"
+                        >
+                          {entry.completedAt ? f.dateTime(entry.completedAt) : '-'}
+                        </TableCell>
+                        <TableCell data-label={t('postSealApprovalDrawer.queueColStatus')}>
+                          <Badge variant={hasPartialProgress ? 'secondary' : 'warning'}>
+                            {hasPartialProgress
+                              ? t('postSealApprovalDrawer.queueStatusPartial')
+                              : t('postSealApprovalDrawer.queueStatusPending')}
+                          </Badge>
+                        </TableCell>
+                        <TableCell
+                          data-label={t('postSealApprovalDrawer.queueColActions')}
+                          className="text-right"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 max-sm:justify-start">
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="min-h-11"
+                              onClick={() => setPostSealApprovalItem(entry)}
+                              data-testid={`sign-pending-post-seal-open-${entry.envelopeId}`}
+                            >
+                              {t('postSealApprovalDrawer.queueReviewButton')}
+                            </Button>
+                            {slug ? (
+                              <Link
+                                to="/$slug/sign/envelopes/$id"
+                                params={{ slug, id: entry.envelopeId }}
+                                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                              >
+                                {t('postSealApprovalDrawer.queueOpenEnvelope')}
+                              </Link>
+                            ) : null}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </DataTable>
+              )}
+            </div>
+          ) : null}
+
+          {smartView !== 'pending_post_seal' &&
+          (envelopesQuery.isLoading || (quickView === 'deposit_pending' && renewalsQuery.isLoading)) ? (
             <TableSkeleton columns={5} rows={4} />
           ) : null}
-          {envelopesQuery.isError ? <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText> : null}
-          {!envelopesQuery.isError && quickView === 'deposit_pending' && renewalsQuery.isError ? (
+          {smartView !== 'pending_post_seal' && envelopesQuery.isError ? (
+            <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText>
+          ) : null}
+          {smartView !== 'pending_post_seal' &&
+          !envelopesQuery.isError &&
+          quickView === 'deposit_pending' &&
+          renewalsQuery.isError ? (
             <ErrorText>{errorMessage(renewalsQuery.error)}</ErrorText>
           ) : null}
 
-          {!envelopesQuery.isLoading &&
+          {smartView !== 'pending_post_seal' &&
+          !envelopesQuery.isLoading &&
           !(quickView === 'deposit_pending' && renewalsQuery.isLoading) &&
           !envelopesQuery.isError &&
           !(quickView === 'deposit_pending' && renewalsQuery.isError) &&
@@ -5290,7 +5458,7 @@ export function SignEnvelopesPage() {
             )
           ) : null}
 
-          {displayedEnvelopes.length > 0 ? (
+          {smartView !== 'pending_post_seal' && displayedEnvelopes.length > 0 ? (
             <div className="space-y-4" data-testid="sign-envelope-list">
               <DataTable
                 stacked
@@ -6326,6 +6494,20 @@ export function SignEnvelopesPage() {
             email: meQuery.data?.email ?? null,
           }}
           teamMembers={orgQuery.data?.slug === slug ? orgQuery.data.members : undefined}
+        />
+      ) : null}
+      {slug && mountPostSealApprovalDrawer ? (
+        <PostSealApprovalDrawer
+          open={postSealApprovalItem !== null}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setPostSealApprovalItem(null);
+          }}
+          slug={slug}
+          item={postSealApprovalItem}
+          canEdit={canWriteSign}
+          onCompleted={() => {
+            setPostSealApprovalItem(null);
+          }}
         />
       ) : null}
       <SignShortcutsDialog

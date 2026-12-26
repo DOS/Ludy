@@ -165,6 +165,26 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_{set,status} graduated to EXEMPT below.
   // #12738 (Slice 1C, graduated from Step 0 #12989): ludy_kernel.invite_org_id(uuid,text,boolean) graduated to EXEMPT below.
   // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination_secret_{put,drop} graduated to EXEMPT below.
+  [
+    'ludy_crm.rep_mailbox_oauth_begin(text,text,text,integer)',
+    'sealed-context definer storing a single-use short-TTL OAuth CSRF state and PKCE verifier in ludy_kernel.oauth_state for ctx_org_id and ctx_user_id (active org + editor member + CRM enabled checked inside Runtime command crm.rep_mailbox.oauth_begin) (#13111)',
+    { reason: '#13111 (Wave J4 sales rep mailbox OAuth state begin definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_crm.rep_mailbox_oauth_consume(text,text)',
+    'sealed-context definer atomically consuming a single-use unexpired OAuth CSRF state bound strictly to (ctx_org_id, ctx_user_id, provider) inside Runtime command crm.rep_mailbox.oauth_consume (#13111)',
+    { reason: '#13111 (Wave J4 sales rep mailbox OAuth state consume definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_crm.rep_mailbox_credential_put(uuid,text,bytea)',
+    'sealed-context definer storing a CredentialBroker-sealed OAuth token envelope in definer-only ludy_crm.rep_mailbox_credential; requires ctx_org_id and either system context or the active editor member owning the connection (#13111)',
+    { reason: '#13111 (Wave J4 sales rep mailbox sealed credential put definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_crm.rep_mailbox_credential_drop(uuid)',
+    'sealed-context definer wiping a connection row in definer-only ludy_crm.rep_mailbox_credential on disconnect or cleanup; requires ctx_org_id and either system context or the active editor member owning the connection (#13111)',
+    { reason: '#13111 (Wave J4 sales rep mailbox sealed credential drop definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [

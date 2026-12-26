@@ -2599,7 +2599,12 @@ const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  */
 export function signObligationsTodayItemsOf(
   rows: readonly SignObligationTodayRow[],
-  options: { role: MemberRole | null; now: Date; totalCount?: number | undefined },
+  options: {
+    role: MemberRole | null;
+    now: Date;
+    totalCount?: number | undefined;
+    pendingPostSealCount?: number | undefined;
+  },
 ): TodayItem[] {
   if (options.role === null || options.role === 'viewer') return [];
   const todayVn = vietnamToday(options.now);
@@ -2613,6 +2618,29 @@ export function signObligationsTodayItemsOf(
   }
 
   const prioritized: PrioritizedSignItem[] = [];
+  const pendingPostSealCount =
+    typeof options.pendingPostSealCount === 'number' &&
+    Number.isInteger(options.pendingPostSealCount) &&
+    options.pendingPostSealCount > 0
+      ? options.pendingPostSealCount
+      : 0;
+
+  if (pendingPostSealCount > 0) {
+    prioritized.push({
+      priority: 2,
+      dayEpoch: todayEpoch,
+      envelopeId: '00000000-0000-0000-0000-000000000000',
+      item: {
+        kind: 'proposal',
+        app: 'sign',
+        id: 'post-seal:pending',
+        title: { key: 'sign.postSealPendingCount', params: { count: pendingPostSealCount } },
+        count: pendingPostSealCount,
+        severity: 'info',
+        href: '/sign/envelopes?smartView=pending_post_seal',
+      },
+    });
+  }
 
   for (const row of rows) {
     const href = `/sign/envelopes/${row.envelopeId}`;
@@ -2817,7 +2845,26 @@ const signObligationsToday = defineQuery({
       .limit(OBLIGATION_TODAY_ROW_LIMIT)
       .execute();
 
-    if (rows.length === 0) return [];
+    // Content-free count of sealed commercial contracts still awaiting post-seal ops (Wave 54C, #13041).
+    // Strictly excludes hr_contract and meeting_minutes so confidential records never surface in Vy Home Today.
+    const pendingPostSealRow = await ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .leftJoin('ludy_sign.envelope_post_seal_state as s', (join) =>
+        join.onRef('s.org_id', '=', 'e.org_id').onRef('s.envelope_id', '=', 'e.id'),
+      )
+      .select(sql<string>`pg_catalog.count(*)::text`.as('total'))
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '=', 'completed')
+      .where('e.seal_status', '=', 'sealed')
+      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .where((eb) =>
+        eb.or([eb('s.ops_status', 'is', null), eb('s.ops_status', '=', 'pending')]),
+      )
+      .executeTakeFirst();
+    const pendingPostSealCount = Math.max(0, Number.parseInt(pendingPostSealRow?.total ?? '0', 10) || 0);
+
+    if (rows.length === 0 && pendingPostSealCount === 0) return [];
 
     let totalCount: number | undefined;
     if (rows.length === OBLIGATION_TODAY_ROW_LIMIT) {
@@ -2862,7 +2909,7 @@ const signObligationsToday = defineQuery({
           ), 0)::text`.as('total'),
         )
         .executeTakeFirst();
-      totalCount = Number(countRow?.total ?? 0);
+      totalCount = Number(countRow?.total ?? 0) + (pendingPostSealCount > 0 ? 1 : 0);
     }
 
     const todayRows: SignObligationTodayRow[] = [];
@@ -2887,6 +2934,7 @@ const signObligationsToday = defineQuery({
     return signObligationsTodayItemsOf(todayRows, {
       role: ctx.role,
       now,
+      pendingPostSealCount,
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },

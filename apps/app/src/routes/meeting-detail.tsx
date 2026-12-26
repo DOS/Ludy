@@ -20,6 +20,7 @@ import { ImportAutoClaim } from '../components/meeting-import-claim.tsx';
 import { MeetingLinks } from '../components/meeting-links.tsx';
 import { MeetingContextBridge } from '../components/meeting-context-bridge.tsx';
 import { MeetingPostCockpit } from '../components/meeting-post-cockpit.tsx';
+import { MeetingHandoffDrafts } from '../components/meeting-handoff-drafts.tsx';
 import { MeetingEcosystemHub } from '../components/meeting-ecosystem-hub.tsx';
 import { MeetingSmartShareCard } from '../components/meeting-smart-share-card.tsx';
 import { SendToTriageDialog } from '../components/send-to-triage-dialog.tsx';
@@ -2266,6 +2267,18 @@ export function MeetingDetailPage() {
                   {...(canQuickShare ? { onOpenQuickShare: handleOpenQuickShare } : {})}
                 />
               )}
+              <MeetingHandoffDrafts
+                key={`handoff-drafts-${slug}-${id}`}
+                slug={slug}
+                meetingId={meeting.id}
+                meetingTitle={meeting.title}
+                visibility={meeting.visibility}
+                isRecorder={meeting.isRecorder}
+                orgRole={orgQuery.data?.role}
+                orgId={orgQuery.data?.orgId ?? ''}
+                orgName={orgQuery.data?.name ?? ''}
+                results={resultsData}
+              />
             </>
           )}
 

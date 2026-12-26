@@ -1049,6 +1049,51 @@ export const financeContractParts = {
     batchCancel: oc
       .input(z.strictObject({ batchId: zId, reason: z.string().trim().min(1).max(300) }))
       .output(z.object({ batchId: zId, status: z.literal('cancelled') })),
+    itemResolveAmbiguous: oc
+      .input(
+        z.strictObject({
+          itemId: zId,
+          resolution: z.enum(['failed', 'succeeded']),
+          reason: z.string().trim().min(1).max(300),
+          confirmedAmountVnd: z.string().trim().min(1).max(32).optional(),
+          providerTxId: z.string().trim().min(1).max(128).optional(),
+          settledAt: z.string().trim().min(1).max(64).optional(),
+        }),
+      )
+      .output(
+        z.object({
+          itemId: zId,
+          batchId: zId,
+          status: z.enum(['failed', 'succeeded']),
+          batchStatus: z.enum(['queued', 'submitting', 'submitted', 'partial', 'succeeded', 'failed', 'ambiguous', 'cancelled']),
+          voucherProposalId: zId.nullable(),
+        }),
+      ),
+    connectionGet: oc
+      .input(z.strictObject({}))
+      .output(
+        z
+          .object({
+            connectionId: zId,
+            displayName: z.string(),
+            externalAccountId: z.string(),
+            connectedAt: z.string(),
+            inFlightCount: z.number().int().nonnegative(),
+          })
+          .nullable(),
+      ),
+    connectTingee: oc
+      .input(
+        z.strictObject({
+          clientId: z.string().trim().min(1).max(200),
+          secretToken: z.string().trim().min(1).max(200),
+          displayName: z.string().trim().min(1).max(200).optional(),
+        }),
+      )
+      .output(z.object({ connectionId: zId })),
+    disconnectTingee: oc
+      .input(z.strictObject({ connectionId: zId }))
+      .output(z.object({ connectionId: zId, status: z.literal('revoked') })),
     suggestBatch: oc
       .input(z.strictObject({ legalEntityId: zId.optional() }).optional())
       .output(
