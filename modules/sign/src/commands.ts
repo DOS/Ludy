@@ -3543,7 +3543,7 @@ const envelopeDuplicate = defineCommand({
               storageKey: primaryFile.storage_key,
               generation: primaryFile.generation,
               sourceSha256: primaryFile.sha256,
-              packetRole: 'contract',
+              packetRole: 'contract' as const,
             },
           ];
 

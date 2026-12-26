@@ -100,8 +100,8 @@ suite('eSign Wave 55C closing hub polish (#13136)', () => {
       ] as const) {
         await c.query(
           `INSERT INTO ludy_kernel.file (org_id, id, source, filename, storage_key, generation, sha256, content_type, size_bytes, created_by)
-           VALUES ($1, $2, 'sign_document', 'doc.pdf', $3, 'gen-1', $4, 'application/pdf', 1024, $5)`,
-          [orgA, fid, `org/${orgA}/${fid}.pdf`, sha, userA],
+           VALUES ($1, $2, 'sign_document', 'doc.pdf', $3, $4, $5, 'application/pdf', 1024, $6)`,
+          [orgA, fid, `org/${orgA}/${sha}`, `content:${sha}`, sha, userA],
         );
       }
 
@@ -113,12 +113,13 @@ suite('eSign Wave 55C closing hub polish (#13136)', () => {
         `INSERT INTO ludy_sign.envelope (
            org_id, id, title, status, routing_mode, source_kind, source_file_id, source_storage_key, source_generation,
            source_sha256, inspect_status, page_count, page_dimensions_json, seller_contact_json, created_by
-         ) VALUES ($1, $2, 'Hop dong 2026', 'sent', 'parallel', 'standalone', $3, $4, 'gen-1', $5, 'passed', 5, '[]'::jsonb, $6::jsonb, $7)`,
+         ) VALUES ($1, $2, 'Hop dong 2026', 'sent', 'parallel', 'standalone', $3, $4, $5, $6, 'passed', 5, '[]'::jsonb, $7::jsonb, $8)`,
         [
           orgA,
           envPacketId,
           fileA1,
-          `org/${orgA}/${fileA1}.pdf`,
+          `org/${orgA}/${shaA}`,
+          `content:${shaA}`,
           shaA,
           JSON.stringify({
             name: 'Le Hoang',
@@ -134,9 +135,22 @@ suite('eSign Wave 55C closing hub polish (#13136)', () => {
            org_id, id, envelope_id, doc_index, title, file_id, storage_key, generation, source_sha256,
            inspect_status, page_count, page_dimensions_json, packet_role
          ) VALUES
-           ($1, $2, $3, 1, 'Hop dong gioi thieu khach hang', $4, $5, 'gen-1', $6, 'passed', 3, '[]'::jsonb, 'contract'),
-           ($1, $7, $3, 2, 'Ho so nang luc', $8, $9, 'gen-1', $10, 'passed', 2, '[]'::jsonb, 'intro_deck')`,
-        [orgA, docContractId, envPacketId, fileA1, `org/${orgA}/${fileA1}.pdf`, shaA, docIntroId, fileA2, `org/${orgA}/${fileA2}.pdf`, shaB],
+           ($1, $2, $3, 1, 'Hop dong gioi thieu khach hang', $4, $5, $6, $7, 'passed', 3, '[]'::jsonb, 'contract'),
+           ($1, $8, $3, 2, 'Ho so nang luc', $9, $10, $11, $12, 'passed', 2, '[]'::jsonb, 'intro_deck')`,
+        [
+          orgA,
+          docContractId,
+          envPacketId,
+          fileA1,
+          `org/${orgA}/${shaA}`,
+          `content:${shaA}`,
+          shaA,
+          docIntroId,
+          fileA2,
+          `org/${orgA}/${shaB}`,
+          `content:${shaB}`,
+          shaB,
+        ],
       );
       await c.query(
         `INSERT INTO ludy_sign.signer (org_id, id, envelope_id, routing_order, signer_role, role_label, name, email, delivery_mode, status)
@@ -193,17 +207,30 @@ suite('eSign Wave 55C closing hub polish (#13136)', () => {
         `INSERT INTO ludy_sign.envelope (
            org_id, id, title, status, routing_mode, source_kind, source_file_id, source_storage_key, source_generation,
            source_sha256, inspect_status, page_count, created_by
-         ) VALUES ($1, $2, 'Draft Packet', 'draft', 'parallel', 'standalone', $3, $4, 'gen-1', $5, 'passed', 2, $6)`,
-        [orgA, draftEnvId, fileA1, `org/${orgA}/${fileA1}.pdf`, shaA, userA],
+         ) VALUES ($1, $2, 'Draft Packet', 'draft', 'parallel', 'standalone', $3, $4, $5, $6, 'passed', 2, $7)`,
+        [orgA, draftEnvId, fileA1, `org/${orgA}/${shaA}`, `content:${shaA}`, shaA, userA],
       );
       await c.query(
         `INSERT INTO ludy_sign.envelope_document (
            org_id, id, envelope_id, doc_index, title, file_id, storage_key, generation, source_sha256,
            inspect_status, page_count, packet_role
          ) VALUES
-           ($1, $2, $3, 1, 'Contract', $4, $5, 'gen-1', $6, 'passed', 2, 'contract'),
-           ($1, $7, $3, 2, 'Intro Deck', $8, $9, 'gen-1', $10, 'passed', 2, 'intro_deck')`,
-        [orgA, draftDoc1Id, draftEnvId, fileA1, `org/${orgA}/${fileA1}.pdf`, shaA, draftDoc2Id, fileA2, `org/${orgA}/${fileA2}.pdf`, shaB],
+           ($1, $2, $3, 1, 'Contract', $4, $5, $6, $7, 'passed', 2, 'contract'),
+           ($1, $8, $3, 2, 'Intro Deck', $9, $10, $11, $12, 'passed', 2, 'intro_deck')`,
+        [
+          orgA,
+          draftDoc1Id,
+          draftEnvId,
+          fileA1,
+          `org/${orgA}/${shaA}`,
+          `content:${shaA}`,
+          shaA,
+          draftDoc2Id,
+          fileA2,
+          `org/${orgA}/${shaB}`,
+          `content:${shaB}`,
+          shaB,
+        ],
       );
       await c.query(
         `INSERT INTO ludy_sign.signer (org_id, id, envelope_id, routing_order, signer_role, role_label, name, delivery_mode, status)

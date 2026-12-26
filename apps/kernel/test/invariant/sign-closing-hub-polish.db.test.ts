@@ -119,8 +119,8 @@ suite('eSign Wave 55C closing hub security invariants (#13136)', () => {
       ] as const) {
         await c.query(
           `INSERT INTO ludy_kernel.file (org_id, id, source, filename, storage_key, generation, sha256, content_type, size_bytes, created_by)
-           VALUES ($1, $2, 'sign_document', 'doc.pdf', $3, 'gen-1', $4, 'application/pdf', 1024, $5)`,
-          [orgA, fid, `org/${orgA}/${fid}.pdf`, sha, userA],
+           VALUES ($1, $2, 'sign_document', 'doc.pdf', $3, $4, $5, 'application/pdf', 1024, $6)`,
+          [orgA, fid, `org/${orgA}/${sha}`, `content:${sha}`, sha, userA],
         );
       }
 
@@ -131,12 +131,13 @@ suite('eSign Wave 55C closing hub security invariants (#13136)', () => {
         `INSERT INTO ludy_sign.envelope (
            org_id, id, title, status, routing_mode, source_kind, source_file_id, source_storage_key, source_generation,
            source_sha256, inspect_status, page_count, page_dimensions_json, seller_contact_json, created_by
-         ) VALUES ($1, $2, 'Hop dong 2026', 'sent', 'parallel', 'standalone', $3, $4, 'gen-1', $5, 'passed', 3, '[]'::jsonb, $6::jsonb, $7)`,
+         ) VALUES ($1, $2, 'Hop dong 2026', 'sent', 'parallel', 'standalone', $3, $4, $5, $6, 'passed', 3, '[]'::jsonb, $7::jsonb, $8)`,
         [
           orgA,
           envPacketId,
           fileA1,
-          `org/${orgA}/${fileA1}.pdf`,
+          `org/${orgA}/${shaA}`,
+          `content:${shaA}`,
           shaA,
           JSON.stringify({
             name: 'Le Hoang',
@@ -172,12 +173,13 @@ suite('eSign Wave 55C closing hub security invariants (#13136)', () => {
         `INSERT INTO ludy_sign.envelope (
            org_id, id, title, status, routing_mode, source_kind, source_file_id, source_storage_key, source_generation,
            source_sha256, inspect_status, page_count, page_dimensions_json, seller_contact_json, created_by
-         ) VALUES ($1, $2, 'HDLD', 'sent', 'parallel', 'hr_contract', $3, $4, 'gen-1', $5, 'passed', 2, '[]'::jsonb, $6::jsonb, $7)`,
+         ) VALUES ($1, $2, 'HDLD', 'sent', 'parallel', 'hr_contract', $3, $4, $5, $6, 'passed', 2, '[]'::jsonb, $7::jsonb, $8)`,
         [
           orgA,
           envHrId,
           fileHr,
-          `org/${orgA}/${fileHr}.pdf`,
+          `org/${orgA}/${shaC}`,
+          `content:${shaC}`,
           shaC,
           JSON.stringify({ name: 'HR', phone: '0912345678' }),
           userA,
@@ -232,17 +234,17 @@ suite('eSign Wave 55C closing hub security invariants (#13136)', () => {
         `INSERT INTO ludy_sign.envelope (
            org_id, id, title, status, routing_mode, source_kind, source_id,
            source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, page_count, created_by
-         ) VALUES ($1, $2, 'HD tu BG-101', 'sent', 'parallel', 'crm_quote', $3, $4, $5, 'gen-1', $6, 'passed', 2, $7)`,
-        [orgA, randomUUID(), quoteAcceptedId, fileA1, `org/${orgA}/${fileA1}.pdf`, shaA, userA],
+         ) VALUES ($1, $2, 'HD tu BG-101', 'sent', 'parallel', 'crm_quote', $3, $4, $5, $6, $7, 'passed', 2, $8)`,
+        [orgA, randomUUID(), quoteAcceptedId, fileA1, `org/${orgA}/${shaA}`, `content:${shaA}`, shaA, userA],
       );
       await c.query(
         `INSERT INTO ludy_sign.envelope (
            org_id, id, title, status, routing_mode, source_kind, source_id,
            source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, page_count,
            expires_at, completed_at, created_by
-         ) VALUES ($1, $2, 'HD da ky BG-102', 'completed', 'parallel', 'crm_quote', $3, $4, $5, 'gen-1', $6, 'passed', 2,
-           now() - interval '30 days', now() - interval '31 days', $7)`,
-        [orgA, randomUUID(), quoteCompletedExpiredId, fileA1, `org/${orgA}/${fileA1}.pdf`, shaA, userA],
+         ) VALUES ($1, $2, 'HD da ky BG-102', 'completed', 'parallel', 'crm_quote', $3, $4, $5, $6, $7, 'passed', 2,
+           now() - interval '30 days', now() - interval '31 days', $8)`,
+        [orgA, randomUUID(), quoteCompletedExpiredId, fileA1, `org/${orgA}/${shaA}`, `content:${shaA}`, shaA, userA],
       );
     });
   });
