@@ -458,7 +458,7 @@ export async function receivableAccountPrefix(ctx: QueryContext, entity: string,
   return isInternationalRegime(regime) ? accountFor(regime, 'accounts_receivable') : RECEIVABLE_ACCOUNT;
 }
 
-// Active recurring customer invoice templates scoped strictly by org_id + legal_entity_id (#13047, Wave 28-1).
+// Active recurring sales invoice schedules scoped strictly by org_id + legal_entity_id (#13047, Wave 28-1; unified #13038).
 async function loadRecurringTemplatesByParty(
   ctx: QueryContext,
   entity: string,
@@ -469,23 +469,24 @@ async function loadRecurringTemplatesByParty(
   const allIds = await partyGroupIds(ctx, partyIds);
   const keptParty = sql<string>`coalesce(p.duplicate_of, p.id)`;
   const rows = await ctx.trx
-    .selectFrom('ludy_finance.recurring_invoice_template as t')
-    .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 't.org_id').onRef('p.id', '=', 't.party_id'))
-    .select([keptParty.as('kept_id'), 't.id', 't.label', 't.frequency', 't.day_of_month'])
+    .selectFrom('ludy_finance.recurring_sales_invoice as s')
+    .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 's.org_id').onRef('p.id', '=', 's.buyer_party_id'))
+    .select([keptParty.as('kept_id'), 's.id', 's.name', 's.cadence', 's.day_of_month'])
     .distinctOn(keptParty)
-    .where('t.org_id', '=', ctx.orgId)
-    .where('t.legal_entity_id', '=', entity)
-    .where('t.active', '=', true)
-    .where(sql<boolean>`t.party_id = ANY(${sql.val(allIds)}::uuid[])`)
+    .where('s.org_id', '=', ctx.orgId)
+    .where('s.legal_entity_id', '=', entity)
+    .where('s.status', '=', 'active')
+    .where('s.buyer_party_id', 'is not', null)
+    .where(sql<boolean>`s.buyer_party_id = ANY(${sql.val(allIds)}::uuid[])`)
     .orderBy(keptParty)
-    .orderBy('t.updated_at', 'desc')
-    .orderBy('t.id', 'desc')
+    .orderBy('s.updated_at', 'desc')
+    .orderBy('s.id', 'desc')
     .execute();
   for (const row of rows) {
     out.set(row.kept_id, {
       id: row.id,
-      label: oneLine(row.label, 120),
-      frequency: row.frequency,
+      label: oneLine(row.name, 120),
+      frequency: row.cadence,
       dayOfMonth: Number(row.day_of_month),
     });
   }

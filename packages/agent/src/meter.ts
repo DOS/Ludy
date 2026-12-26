@@ -36,6 +36,8 @@ export const AI_FEATURES = {
   'social.landing_page_draft': 'social',
   // Uy operational coworker grounded offer & FAQ copy draft for landing page mini-catalog (#12504, Wave G1): grounded strictly on attached catalog items, zero DB writes, always tainted=true.
   'social.landing_catalog_copy_draft': 'social',
+  // Uy operational coworker grounded pre-drop teaser and last-call copy draft for flash sales & limited drops (#12849, Wave I5): grounded strictly on catalog prices/window/cap, zero DB writes, always tainted=true.
+  'social.landing_flash_copy_draft': 'social',
   // Uy operational coworker promo & voucher campaign copy draft (#12387, Wave F1): margin-safe headline/post/chat/CTA tainted draft, zero DB writes or auto-sends.
   'social.promo_copy_draft': 'social',
   // Uy operational coworker workshop / group class invite & promo copy draft (#12628, Wave H2): tainted social/email draft, zero DB writes or auto-sends, deterministic AI-off fallback.
@@ -51,6 +53,8 @@ export const AI_FEATURES = {
   // Uy operational coworker post-campaign combined ROI brief (#12848, Wave I4): strictly zero-PII aggregates grouped by currency, grounded figures only, 100% deterministic AI-off fallback.
   'social.marketing_campaign_roi_brief': 'social',
   'crm.booking_schedule': 'crm',
+  // Dy operational coworker grounded "Hàng đã về" restock notice draft (#12849, Wave I5): zero customer PII in prompt, grounded strictly on catalog price & org name, zero DB writes, always tainted=true.
+  'crm.restock_waitlist_notice_draft': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
   // Uy/Dy weekly repeated-question FAQ mining & suggestion drafting (#12306, Wave E4): PII-scrubbed cluster samples only, zero DB writes, tainted proposals require explicit owner/admin approval.
@@ -393,6 +397,8 @@ export const AI_FEATURES = {
   'projects.punch_handover_advisor': 'projects',
   // Vy's on-demand Equipment Overdue, Utilization & Idle Rental Cost Advisor (#12977, Wave 43B Slice 3): read-only, writer/manager-gated with non-manager rental-burn redaction, PII/serial/note-stripped equipment inputs, <<< >>> fenced untrusted text, deterministic decimal.js accrued rental burn & verdict, strict safe allowlist (create_followup_task | create_equipment_audit_note only, tainted=true, humanApprovalRequired=true), server-side target-category binding verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.equipment_advisor': 'projects',
+  // Vy's on-demand Drawing Revision Checklist & Outdated/Unapproved IFC Advisor (#13100, Wave 44B Slice 3): strictly read-only, writer/manager-gated (archived projects deterministic-only), PII/storage-key/sha256/review-note-stripped drawing metadata, <<< >>> fenced untrusted text, deterministic server-computed IFC readiness verdict & discipline coverage, strict human-in-the-loop read-only recommendations (tainted=true, humanApprovalRequired=true), server-side drawingId allowlist & target-category binding verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.drawing_advisor': 'projects',
   // Vy's on-demand Import Cleanup & Smart Column/Status Mapping Assistant (#11628, Wave 36D Slice 3): read-only, <= 30 headers + <= 5 PII-redacted sample rows (zero emails/phones sent to model) + <= 30 raw statuses, <<< >>> fenced untrusted text, closed-enum fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.import_assist': 'projects',
   // Vy's on-demand Mobile Voice-to-Task Structuring (#11627, Wave 36D Slice 2): read-only, <<< >>> fenced spoken transcript and caller-scoped writable project/list names, strict allowlist UUID intersection, viewer zero-spend, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.

@@ -80,21 +80,10 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12628 (Wave H2, graduated from Step 0 #12646): ludy_crm.group_session_public_{register,status,cancel} graduated to CHECKED below.
   // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr_resolve(text,boolean,boolean) graduated to CHECKED below.
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim_submit and customer_portal_return_claim_submit graduated to CHECKED below.
+  // #12849 (Wave I5, graduated from Step 0 #12884): ludy_social.landing_page_restock_waitlist_join(text,jsonb) graduated to CHECKED below.
   // #12629 (Wave H3, graduated from Step 0 #12638): ludy_crm.gift_card_link_view graduated to CHECKED below.
   // #12908 (Wave 25-1, graduated from Step 0b #12942): ludy_finance.payment_collection_hook_lookup and payment_collection_hook_put_notice graduated to CHECKED below.
   // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_lookup and disbursement_hook_put_notice graduated to CHECKED below.
-  // #12849 (Wave I5, Step 0): the body must ask org_app_on for both social (checked here) and crm (the table is a CRM table), as landing_page_checkout does.
-  {
-    fn: 'ludy_social.landing_page_restock_waitlist_join(text,jsonb)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'landing-page-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#12849 (Wave I5 Step 0: public restock waitlist join definer for a sold-out mini-catalog item; Step 1 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -175,6 +164,16 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_sessions_erase_for_conversations(uuid[]) graduated to EXEMPT below.
   // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_{set,status} graduated to EXEMPT below.
   // #12738 (Slice 1C, graduated from Step 0 #12989): ludy_kernel.invite_org_id(uuid,text,boolean) graduated to EXEMPT below.
+  [
+    'ludy_ads.conversion_destination_secret_put(uuid,text,bytea)',
+    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_agent_id IS NULL, owner/admin role, active tenant, and destination belonging to ctx_org_id); stores CredentialBroker-sealed API token envelope for outbound Ad Conversions API destinations (#13108)',
+    { reason: '#13108 (Wave J1 outbound Ad Conversions API sealed secret write definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_ads.conversion_destination_secret_drop(uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_agent_id IS NULL, owner/admin role, and active tenant); deletes CredentialBroker-sealed API token envelope for an outbound Ad Conversions API destination (#13108)',
+    { reason: '#13108 (Wave J1 outbound Ad Conversions API sealed secret drop definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -190,6 +189,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_social.landing_page_submit(text,jsonb)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.landing_page_promo_preview(text,jsonb)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.landing_page_checkout(text,jsonb,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.landing_page_restock_waitlist_join(text,jsonb)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'landing-page-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.campaign_qr_resolve(text,boolean,boolean)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'campaign-qr-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.calendar_feed_events(text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'calendar-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_social.public_page_org(text,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },

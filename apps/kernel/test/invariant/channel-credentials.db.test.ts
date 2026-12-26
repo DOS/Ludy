@@ -55,7 +55,13 @@ const SEALED_STORES = [
 ];
 // Stores that are allowed until a date, each with the issue and the reason. The test accepts the store being absent (the table lands in a later change) or
 // present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then.
-const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {};
+const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
+  'ludy_ads.conversion_destination_secret.envelope': {
+    issue: '#13108',
+    expires: '2027-07-31',
+    reason: 'Wave J1 Step 0: CredentialBroker-sealed API access token envelope per outbound Ad Conversions API destination (Meta CAPI, Google Offline, TikTok Events), definer-only MACHINERY table; Step 1 graduates to SEALED_STORES with pinned invariant tests.',
+  },
+};
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   const dbName = `ludy_test_channels_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;

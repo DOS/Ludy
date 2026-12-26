@@ -265,6 +265,9 @@ const REACHABLE = [
   // Facebook/Instagram Comment Anti-Sniping Auto-Hide and Keyword Comment-to-DM Funnel (#12845, Wave I1, graduated from Step 0 #12857): zero-PII org comment automation status/rules/suggestions/pending-lead read (`kernel.mcp.comment_automation`, `tainted: true`) and zero-PII hidden-phone lead wake read (`kernel.wake.comment_leads`: logId, conversationId, on only; never raw phone numbers, commenter names, or comment bodies), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/conversation-comment-automation.db.test.ts.
   'kernel.mcp.comment_automation:ludy.read',
   'kernel.wake.comment_leads:ludy.read',
+  // Time-boxed flash sales, limited-quantity drops, and restock waitlist alerts (#12849, Wave I5, graduated from Step 0 #12884): zero-PII restock waitlist MCP read (`crm.mcp.restock_waitlist`) and zero-PII restocked-item wake read (`crm.wake.restock_waitlist`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/flash-sales-restock-waitlist.db.test.ts.
+  'crm.mcp.restock_waitlist:ludy.read',
+  'crm.wake.restock_waitlist:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -323,7 +326,10 @@ const SOCIAL_READS: readonly string[] = [
 const EMAIL_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6825 step 1 (pinned in test/invariant/mcp-ads-attribution.db.test.ts) and #8427 step 1 (`ads.wake.autoboost_refusals:ludy.read`, step 0 was #8664; pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts).
-const ADS_READS: readonly string[] = [];
+// #13108 (Wave J1, Step 0): zero-PII outbound Ad Conversions API health, EMQ, and delivery status read for Uy (`ads.mcp.conversions_health:ludy.read`, owner/admin company grants only).
+const ADS_READS: readonly string[] = [
+  'ads.mcp.conversions_health:ludy.read',
+];
 
 // Graduated into REACHABLE in #6625 step 1.
 
@@ -360,9 +366,7 @@ const CRM_READS: readonly string[] = [
   // #12629 (Wave H3, graduated from Step 0 #12638): crm.mcp.gift_cards and crm.wake.gift_cards moved to REACHABLE.
   // #12847 (Wave I3, graduated from Step 0 #12853): crm.mcp.affiliates and crm.wake.affiliates moved to REACHABLE.
   // #12846 (Wave I2, graduated from Step 0 #12856): crm.mcp.lifecycle_due and crm.wake.lifecycle_due moved to REACHABLE.
-  // #12849 (Wave I5, Step 0): zero-PII restock waitlist counts per catalog item (`crm.mcp.restock_waitlist`) and zero-PII restocked-item wake read (`crm.wake.restock_waitlist`): ids, counts and dates only, gated to owner/admin company grants holding `ludy.read`.
-  'crm.mcp.restock_waitlist:ludy.read',
-  'crm.wake.restock_waitlist:ludy.read',
+  // #12849 (Wave I5, graduated from Step 0 #12884): crm.mcp.restock_waitlist and crm.wake.restock_waitlist moved to REACHABLE.
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2), `kernel.wake.contact_shares:ludy.read` (#8183), and `kernel.wake.comment_leads:ludy.read` (#12845, Step 0 #12857) graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
@@ -539,8 +543,10 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.affiliate.send_settlement_notice_approved': 'ludy.engage.write',
     // #12846 (Wave I2, graduated from Step 0 #12856): proposal-only twin for Dy to propose sending a grounded 1-to-1 birthday perk or consumable reorder reminder with optional single-use voucher and /p/<slug> checkout link; runs only from an approved proposal, as the approver.
     'crm.lifecycle.send_reminder_approved': 'ludy.engage.write',
-    // #12849 (Wave I5, Step 0): proposal-only twin for Dy to propose sending a back-in-stock notice to one opted-in restock waitlist contact (R2: runs only from an approved proposal, as the approver).
+    // #12849 (Wave I5, graduated from Step 0 #12884): proposal-only twin for Dy to propose sending a back-in-stock notice to one opted-in restock waitlist contact (R2: runs only from an approved proposal, as the approver).
     'crm.restock_waitlist.send_notice_approved': 'ludy.engage.write',
+    // #13108 (Wave J1, Step 0): proposal-only twin for Uy to propose pausing/resuming a degraded outbound Ad Conversions API destination or updating its conversion milestone triggers (R2: runs only from an approved proposal, as the approver).
+    'ads.conversion.destination_action_approved': 'ludy.ads.draft',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
@@ -573,7 +579,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.affiliates' || q.name === 'crm.mcp.custom_fields' || q.name === 'crm.mcp.deal_context' || q.name === 'crm.mcp.dossier_get' || q.name === 'crm.mcp.feedback_list' || q.name === 'crm.mcp.gift_cards' || q.name === 'crm.mcp.group_sessions' || q.name === 'crm.mcp.items_list' || q.name === 'crm.mcp.lifecycle_due' || q.name === 'crm.mcp.loyalty_status' || q.name === 'crm.mcp.order_milestones' || q.name === 'crm.mcp.order_return_claims' || q.name === 'crm.mcp.referral_status' || q.name === 'crm.mcp.rep_style_get' || q.name === 'crm.mcp.restock_waitlist' || q.name === 'crm.mcp.service_packs' || q.name === 'crm.mcp.whatsapp_template_status' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.affiliates' || q.name === 'crm.wake.csat_low' || q.name === 'crm.wake.gift_cards' || q.name === 'crm.wake.group_sessions' || q.name === 'crm.wake.lifecycle_due' || q.name === 'crm.wake.loyalty' || q.name === 'crm.wake.order_milestones' || q.name === 'crm.wake.order_return_claims' || q.name === 'crm.wake.referral_rewards' || q.name === 'crm.wake.self_service_orders' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.restock_waitlist' || q.name === 'crm.wake.service_packs' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.comment_automation' || q.name === 'kernel.mcp.conversation_context' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.signals_unanswered' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'kernel.wake.comment_leads' || q.name === 'finance.mcp.marketplace_order' || q.name === 'finance.mcp.stock_items' || q.name === 'social.mcp.campaigns' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts' || q.name === 'email.mcp.sequences' || q.name === 'email.mcp.api_messages') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'ads.mcp.conversions_health' || q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.affiliates' || q.name === 'crm.mcp.custom_fields' || q.name === 'crm.mcp.deal_context' || q.name === 'crm.mcp.dossier_get' || q.name === 'crm.mcp.feedback_list' || q.name === 'crm.mcp.gift_cards' || q.name === 'crm.mcp.group_sessions' || q.name === 'crm.mcp.items_list' || q.name === 'crm.mcp.lifecycle_due' || q.name === 'crm.mcp.loyalty_status' || q.name === 'crm.mcp.order_milestones' || q.name === 'crm.mcp.order_return_claims' || q.name === 'crm.mcp.referral_status' || q.name === 'crm.mcp.rep_style_get' || q.name === 'crm.mcp.restock_waitlist' || q.name === 'crm.mcp.service_packs' || q.name === 'crm.mcp.whatsapp_template_status' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.affiliates' || q.name === 'crm.wake.csat_low' || q.name === 'crm.wake.gift_cards' || q.name === 'crm.wake.group_sessions' || q.name === 'crm.wake.lifecycle_due' || q.name === 'crm.wake.loyalty' || q.name === 'crm.wake.order_milestones' || q.name === 'crm.wake.order_return_claims' || q.name === 'crm.wake.referral_rewards' || q.name === 'crm.wake.self_service_orders' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.restock_waitlist' || q.name === 'crm.wake.service_packs' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.comment_automation' || q.name === 'kernel.mcp.conversation_context' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.signals_unanswered' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'kernel.wake.comment_leads' || q.name === 'finance.mcp.marketplace_order' || q.name === 'finance.mcp.stock_items' || q.name === 'social.mcp.campaigns' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts' || q.name === 'email.mcp.sequences' || q.name === 'email.mcp.api_messages') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 

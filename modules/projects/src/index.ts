@@ -517,6 +517,20 @@ export {
   type ProjectEquipmentAdvisorCheckoutSource,
   type ProjectEquipmentAdvisorSource,
 };
+import {
+  projectDrawingAdvisorQueries,
+  projectDrawingAdvisorSource,
+  stripDrawingAdvisorPii,
+  type ProjectDrawingAdvisorDrawingSource,
+  type ProjectDrawingAdvisorSource,
+} from './drawing-advisor.ts';
+export {
+  projectDrawingAdvisorQueries,
+  projectDrawingAdvisorSource,
+  stripDrawingAdvisorPii,
+  type ProjectDrawingAdvisorDrawingSource,
+  type ProjectDrawingAdvisorSource,
+};
 export {
   projectProofAdvisorCommands,
   projectProofAdvisorQueries,
@@ -1911,6 +1925,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectEquipmentQueries,
   ...projectEquipmentAdvisorQueries,
   ...projectDrawingQueries,
+  ...projectDrawingAdvisorQueries,
   ...projectWarrantyAdvisorQueries,
   ...projectBudgetLineAdvisorQueries,
   ...projectCostControlAuditQueries,

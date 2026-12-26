@@ -255,6 +255,16 @@ const LazyProjectEquipmentAdvisorCard = lazy(() =>
     default: m.ProjectEquipmentAdvisorCard,
   })),
 );
+const LazyProjectDrawingsPanel = lazy(() =>
+  import('../components/projects/project-drawings-panel.tsx').then((m) => ({
+    default: m.ProjectDrawingsPanel,
+  })),
+);
+const LazyProjectDrawingsVyAdvisor = lazy(() =>
+  import('../components/projects/project-drawings-vy-advisor.tsx').then((m) => ({
+    default: m.ProjectDrawingsVyAdvisor,
+  })),
+);
 const LazyProjectSubcontractsPanel = lazy(() =>
   import('../components/projects/project-subcontracts-panel.tsx').then((m) => ({
     default: m.ProjectSubcontractsPanel,
@@ -3399,7 +3409,9 @@ export function ProjectDetailView({
                       ? t('detail.viewPunchHandover')
                       : effectiveView === 'equipment'
                         ? t('detail.viewEquipment')
-                        : effectiveView === 'subcontracts'
+                        : effectiveView === 'drawings'
+                          ? t('detail.viewDrawings')
+                          : effectiveView === 'subcontracts'
                       ? t('detail.viewSubcontracts')
                       : effectiveView === 'material-receipts'
                         ? t('detail.viewMaterialReceipts')
@@ -3671,6 +3683,7 @@ export function ProjectDetailView({
     effectiveView === 'snags_warranty' ||
     effectiveView === 'punch_handover' ||
     effectiveView === 'equipment' ||
+    effectiveView === 'drawings' ||
     (effectiveView === 'subcontracts' && project.canManage) ||
     (effectiveView === 'material-receipts' && project.canManage) ||
     effectiveView === 'automations';
@@ -4032,6 +4045,18 @@ export function ProjectDetailView({
                   >
                     <span>{t('detail.viewEquipment')}</span>
                     {view === 'equipment' && <ProjectIcon name="check" className="size-3.5" />}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => handleViewChange('drawings')}
+                    data-testid="view-toggle-drawings"
+                    aria-current={view === 'drawings' ? 'page' : undefined}
+                    className={cn(
+                      'justify-between max-md:min-h-11',
+                      view === 'drawings' && 'bg-primary/10 font-medium text-primary',
+                    )}
+                  >
+                    <span>{t('detail.viewDrawings')}</span>
+                    {view === 'drawings' && <ProjectIcon name="check" className="size-3.5" />}
                   </DropdownMenuItem>
                   {project.canManage && (
                     <DropdownMenuItem
@@ -5323,6 +5348,31 @@ export function ProjectDetailView({
                       handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
                     }}
                     onReload={onReload}
+                  />
+                </Suspense>
+              ) : null
+            }
+          />
+        </Suspense>
+      ) : view === 'drawings' ? (
+        <Suspense fallback={<ListSkeleton rows={4} />}>
+          <LazyProjectDrawingsPanel
+            key={project.id}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectStatus={project.status}
+            canManage={project.canManage}
+            onOpenPortalTab={() => handleViewChange('portal')}
+            advisorSlot={({ projectId: activeProjectId, selectedDrawingId, onSelectDrawing }) =>
+              project.canWrite || project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectDrawingsVyAdvisor
+                    projectId={activeProjectId}
+                    selectedDrawingId={selectedDrawingId}
+                    canUse={project.canWrite || project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onSelectDrawing={onSelectDrawing}
                   />
                 </Suspense>
               ) : null

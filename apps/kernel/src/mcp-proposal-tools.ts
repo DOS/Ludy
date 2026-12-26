@@ -212,6 +212,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.restock_waitlist.send_notice_approved',
+    tool: 'ludy_crm_restock_waitlist_send_notice',
+    title: 'Propose sending a back-in-stock restock waitlist email notice',
+    description:
+      'Proposes sending a grounded back-in-stock email notice to one opted-in contact waiting on a restocked mini-catalog item (waitlistId from `ludy_crm_restock_waitlist`; omit subject/bodyText to use Ludy\'s deterministic grounded template, or pass custom subject/bodyText). When a person approves, Ludy verifies the item is back in stock, the waitlist entry is still waiting, the contact is not PDPL-erased and has a valid non-suppressed email, then queues the transactional notice email (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.zns_remind_approved',
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',

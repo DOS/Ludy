@@ -269,6 +269,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_finance.einvoice_draft.buyer_party_id',
       // Recurring sales invoice schedules (#10100) keep their own buyer_kind column and only link party_id without reading party.kind.
       'ludy_finance.recurring_sales_invoice.buyer_party_id',
+      // Retired legacy table (#13038): rows are carried over to recurring_sales_invoice and no command reads party.kind from it.
+      'ludy_finance.recurring_invoice_template.party_id',
       // A meeting's link to a contact (L1, #2587) only names the party: a person or a company both link.
       'ludy_meetings.meeting_link.party_id',
       // A supplier's bank account and its change history (#3113 S1) only name the supplier: no command reads the party's kind, and the sealed number and holder are shredded by the supplier's subject key, not by its kind.
@@ -355,6 +357,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.affiliate_partner.party_id',
       // Customer birthday perks and consumable product reorder reminder dedupe rows (#12846, Wave I2) reference the canonical customer party (ON DELETE RESTRICT) without reading party.kind in SQL.
       'ludy_crm.lifecycle_reminder.party_id',
+      // Restock waitlist entries (#12849, Wave I5) link to the canonical customer party without reading party.kind in SQL.
+      'ludy_crm.restock_waitlist.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

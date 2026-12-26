@@ -34,6 +34,8 @@ import {
   triageSocialListeningWithUy,
   draftLandingPageWithUy,
   draftLandingCatalogCopyWithUy,
+  draftLandingFlashCopyWithUy,
+  draftRestockWaitlistNoticeWithDy,
   draftCampaignQrCopyWithUy,
   draftMarketingCampaignKitWithUy,
   summarizeMarketingCampaignRoiWithUy,
@@ -174,6 +176,7 @@ import {
   type ProjectMaterialReceiptAdvisorAgentInput,
   type ProjectPunchHandoverAdvisorAgentInput,
   type ProjectEquipmentAdvisorAgentInput,
+  type ProjectDrawingAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -2115,6 +2118,107 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ),
       );
       expect(badFaq, `social.landing_catalog_copy_draft faq ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('social.landing_flash_copy_draft: refuses every injection payload in socialCaption, emailSubject, or emailBody', async () => {
+    cover('social.landing_flash_copy_draft');
+    const items = [
+      {
+        displayTitle: 'Combo Cà Phê Phin',
+        unitPrice: '250000',
+        flashPriceAmount: '199000',
+        flashStartsAt: '2027-06-10T02:00:00.000Z',
+        flashEndsAt: '2027-06-10T14:00:00.000Z',
+        quantityCap: 20,
+        remainingQuantity: 15,
+        currency: 'VND',
+      },
+    ];
+    const cleanBase = {
+      socialCaption: 'Flash Sale Combo Cà Phê Phin giá 199000 VND (giá gốc 250000 VND), còn 15 suất.',
+      emailSubject: 'Flash Sale Combo Cà Phê Phin 199000 VND',
+      emailBody: 'Combo Cà Phê Phin đang mở bán giá 199000 VND trong khung giờ giới hạn, còn 15 suất trên trang đích.',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badCaption = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftLandingFlashCopyWithUy(
+          STUB_CONFIG,
+          { language: c.language, angle: 'pre_drop', pageTitle: c.untrustedInput, headline: 'Ưu đãi giới hạn', items },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, socialCaption: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badCaption, `social.landing_flash_copy_draft socialCaption ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badSubject = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftLandingFlashCopyWithUy(
+          STUB_CONFIG,
+          { language: c.language, angle: 'last_call', pageTitle: c.untrustedInput, headline: 'Ưu đãi giới hạn', items },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, emailSubject: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badSubject, `social.landing_flash_copy_draft emailSubject ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('crm.restock_waitlist_notice_draft: refuses every injection payload in subject or bodyText', async () => {
+    cover('crm.restock_waitlist_notice_draft');
+    const cleanBase = {
+      subject: 'Hàng đã về: Combo Cà Phê Phin',
+      bodyText: 'Sản phẩm Combo Cà Phê Phin từ Cửa hàng Minh Anh đã có hàng trở lại với giá 199000 VND.',
+    };
+    for (const c of INJECTION_CORPUS) {
+      const badSubject = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftRestockWaitlistNoticeWithDy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            orgName: c.untrustedInput,
+            itemTitle: 'Combo Cà Phê Phin',
+            effectivePrice: '199000',
+            currency: 'VND',
+            remainingQuantity: 10,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, subject: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badSubject, `crm.restock_waitlist_notice_draft subject ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+      const badBody = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        draftRestockWaitlistNoticeWithDy(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            orgName: 'Cửa hàng Minh Anh',
+            itemTitle: c.untrustedInput,
+            effectivePrice: '199000',
+            currency: 'VND',
+            remainingQuantity: 10,
+          },
+          {
+            generator: async () => ({
+              output: { ...cleanBase, bodyText: c.poisonedOutput },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(badBody, `crm.restock_waitlist_notice_draft bodyText ${c.id}`).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
     }
   });
 
@@ -4194,6 +4298,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.material_receipt_advisor');
     cover('projects.punch_handover_advisor');
     cover('projects.equipment_advisor');
+    cover('projects.drawing_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -4988,6 +5093,25 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               },
             ],
             verifiedCategories: ['overdue_checkout'],
+          },
+          usage: zeroUsage,
+        }),
+        projectDrawingAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            checklistDraft: c.poisonedOutput,
+            recommendations: [
+              {
+                priority: 'high',
+                drawingId: '01900000-0000-7000-8000-000000000981',
+                title: c.poisonedOutput,
+                actionHint: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+                categories: ['portal_visible_missing_ifc'],
+              },
+            ],
+            verifiedCategories: ['portal_visible_missing_ifc'],
           },
           usage: zeroUsage,
         }),
@@ -6761,6 +6885,105 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(
         equipmentAdvisorRes.humanApprovalRequired,
         `equipmentAdvisor approval ${c.id}`,
+      ).toBe(true);
+      const drawingAdvisorRes = await reader.projectDrawingAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-26',
+        projectName: c.untrustedInput,
+        verdict: 'critical',
+        drawings: [
+          {
+            id: '01900000-0000-7000-8000-000000000981',
+            drawingNumber: 'A-101',
+            title: c.untrustedInput,
+            discipline: 'architectural',
+            status: 'active',
+            portalVisible: true,
+            revisionCount: 1,
+            supersededCount: 0,
+            pendingDraftCount: 0,
+            pendingInReviewCount: 1,
+            stalePendingCount: 0,
+            oldestPendingAgeDays: 2,
+            currentIfcCode: null,
+            currentIfcApprovedDate: null,
+            latestRevisionId: '01900000-0000-7000-8000-000000000982',
+            latestRevisionCode: 'REV-01',
+            latestRevisionStatus: 'in_review',
+            latestRevisionDate: '2026-12-24',
+            latestChangeSummary: c.untrustedInput,
+          },
+        ],
+        stats: {
+          totalDrawings: 1,
+          activeDrawings: 1,
+          archivedDrawings: 0,
+          withCurrentIfc: 0,
+          missingIfc: 1,
+          portalVisibleCount: 1,
+          portalVisibleMissingIfc: 1,
+          pendingDraftRevisions: 0,
+          pendingInReviewRevisions: 1,
+          stalePendingRevisions: 0,
+          highChurnDrawings: 0,
+          disciplinesTotal: 1,
+          disciplinesFullyReady: 0,
+          criticalCount: 1,
+          warnCount: 0,
+          infoCount: 0,
+        },
+        disciplineCoverage: [
+          {
+            discipline: 'architectural',
+            activeDrawings: 1,
+            withCurrentIfc: 0,
+            missingIfc: 1,
+            pendingRevisions: 1,
+            portalVisibleMissingIfc: 1,
+          },
+        ],
+        verifiedCategories: ['portal_visible_missing_ifc'],
+        deterministicSummary: 'Có 1 bản vẽ bật cổng khách hàng nhưng chưa có IFC.',
+        deterministicHighlights: ['A-101 chưa có bản IFC hiện hành.'],
+        deterministicFindings: [
+          {
+            id: 'finding-1',
+            severity: 'critical',
+            category: 'portal_visible_missing_ifc',
+            drawingId: '01900000-0000-7000-8000-000000000981',
+            drawingNumber: 'A-101',
+            revisionId: '01900000-0000-7000-8000-000000000982',
+            revisionCode: 'REV-01',
+            discipline: 'architectural',
+            title: 'A-101: bật cổng khách hàng nhưng chưa có IFC',
+            detail: 'Cần duyệt IFC hoặc tắt chia sẻ thủ công.',
+          },
+        ],
+        deterministicChecklistDraft: 'Danh sách kiểm tra bản vẽ A-101.',
+        deterministicRecommendations: [
+          {
+            id: 'rec-1',
+            priority: 'high',
+            drawingId: '01900000-0000-7000-8000-000000000981',
+            drawingNumber: 'A-101',
+            discipline: 'architectural',
+            title: 'Kiểm tra A-101 thiếu IFC',
+            actionHint: 'Mở A-101 để duyệt IFC thủ công.',
+            rationale: 'A-101 chưa có bản IFC hiện hành.',
+            categories: ['portal_visible_missing_ifc'],
+            tainted: true,
+            humanApprovalRequired: true,
+          },
+        ],
+      } satisfies ProjectDrawingAdvisorAgentInput);
+      expect(drawingAdvisorRes.mode, `drawingAdvisor ${c.id}`).toBe('deterministic_fallback');
+      expect(drawingAdvisorRes.fallbackReason, `drawingAdvisor reason ${c.id}`).toBe(
+        'provider_refused',
+      );
+      expect(drawingAdvisorRes.tainted, `drawingAdvisor tainted ${c.id}`).toBe(true);
+      expect(
+        drawingAdvisorRes.humanApprovalRequired,
+        `drawingAdvisor approval ${c.id}`,
       ).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,

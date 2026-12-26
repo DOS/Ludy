@@ -25,6 +25,7 @@ import {
   type LandingPageFieldMode,
   type LandingPageFormFields,
   type LandingPageStatus,
+  type RestockWaitlistItem,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -70,11 +71,32 @@ interface CatalogItemDraft {
   description: string;
   unit: string;
   unitPrice: string;
+  flashPriceAmount: string;
+  flashStartsAt: string;
+  flashEndsAt: string;
+  quantityCap: string;
+  quantitySold: number;
+  outOfStock: boolean;
   currency: string;
   vatRate: LandingPageCatalogVatRate;
   maxQty: number;
   media: MediaItem[];
   active: boolean;
+}
+
+function isoToLocalInput(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function localInputToIso(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const d = new Date(trimmed);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
 }
 
 interface FormDraft {
@@ -145,6 +167,12 @@ function draftFromDetail(page: LandingPageDetail): FormDraft {
       description: item.description ?? '',
       unit: item.unit ?? '',
       unitPrice: item.unitPrice,
+      flashPriceAmount: item.flashPriceAmount ?? '',
+      flashStartsAt: isoToLocalInput(item.flashStartsAt),
+      flashEndsAt: isoToLocalInput(item.flashEndsAt),
+      quantityCap: item.quantityCap === null ? '' : String(item.quantityCap),
+      quantitySold: item.quantitySold,
+      outOfStock: item.outOfStock,
       currency: item.currency,
       vatRate: item.vatRate,
       maxQty: item.maxQty,
@@ -240,11 +268,32 @@ function LivePreview({ draft }: { draft: FormDraft }) {
                     <Thumb fileId={item.media[0].fileId} alt="" className="size-10 shrink-0 rounded object-cover" />
                   )}
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-foreground">{item.displayTitle.trim()}</p>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <p className="truncate font-medium text-foreground">{item.displayTitle.trim()}</p>
+                      {item.flashPriceAmount.trim() && (
+                        <Badge variant="brand">Flash Sale</Badge>
+                      )}
+                      {(item.outOfStock || (item.quantityCap.trim() !== '' && Number(item.quantityCap) <= item.quantitySold)) && (
+                        <Badge variant="outline">{t('dropSoldOutBadge', { sold: String(item.quantitySold) })}</Badge>
+                      )}
+                    </div>
                     <p className="text-muted-foreground tabular-nums">
-                      {/^\d+(?:\.\d+)?$/.test(item.unitPrice.trim())
-                        ? f.money(item.unitPrice.trim(), item.currency || 'VND')
-                        : item.unitPrice}
+                      {item.flashPriceAmount.trim() && /^\d+(?:\.\d+)?$/.test(item.flashPriceAmount.trim()) ? (
+                        <>
+                          <span className="font-semibold text-primary">
+                            {f.money(item.flashPriceAmount.trim(), item.currency || 'VND')}
+                          </span>{' '}
+                          <span className="line-through">
+                            {/^\d+(?:\.\d+)?$/.test(item.unitPrice.trim())
+                              ? f.money(item.unitPrice.trim(), item.currency || 'VND')
+                              : item.unitPrice}
+                          </span>
+                        </>
+                      ) : /^\d+(?:\.\d+)?$/.test(item.unitPrice.trim()) ? (
+                        f.money(item.unitPrice.trim(), item.currency || 'VND')
+                      ) : (
+                        item.unitPrice
+                      )}
                       {item.unit.trim() ? ` / ${item.unit.trim()}` : ''}
                     </p>
                   </div>
@@ -327,6 +376,7 @@ function LandingPageEditor({
   const t = useTranslations('social.landingPages');
   const f = useFormat();
   const coworker = COWORKER_ROSTER.marketing;
+  const salesCoworker = COWORKER_ROSTER.sales;
   const [tab, setTab] = useState<EditorTab>('content');
   const [draft, setDraft] = useState<FormDraft>(() => (page ? draftFromDetail(page) : emptyDraft(orgName)));
   const [slugTouched, setSlugTouched] = useState<boolean>(Boolean(page));
@@ -341,10 +391,26 @@ function LandingPageEditor({
   const [aiMessage, setAiMessage] = useState<string | null>(null);
   const [testimonialSuggestNote, setTestimonialSuggestNote] = useState<string | null>(null);
 
-  // Uy catalog copy draft state
+  // Uy catalog & flash copy draft state
   const [catalogAiMessage, setCatalogAiMessage] = useState<string | null>(null);
+  const [flashDraftAngle, setFlashDraftAngle] = useState<'pre_drop' | 'last_call'>('pre_drop');
+  const [flashDraftResult, setFlashDraftResult] = useState<{
+    socialCaption: string;
+    emailSubject: string;
+    emailBody: string;
+  } | null>(null);
+  const [flashAiMessage, setFlashAiMessage] = useState<string | null>(null);
+  const [restockAddByItem, setRestockAddByItem] = useState<Record<string, string>>({});
+  const [restockNotice, setRestockNotice] = useState<string | null>(null);
   const [selectedPresetId, setSelectedPresetId] = useState('');
   const [selectedStockId, setSelectedStockId] = useState('');
+
+  // Restock waitlist notice dialog state
+  const [waitlistSendTarget, setWaitlistSendTarget] = useState<RestockWaitlistItem | null>(null);
+  const [waitlistSubject, setWaitlistSubject] = useState('');
+  const [waitlistBody, setWaitlistBody] = useState('');
+  const [waitlistDraftTainted, setWaitlistDraftTainted] = useState(false);
+  const [waitlistDraftStatus, setWaitlistDraftStatus] = useState<string | null>(null);
 
   // UTM builder state
   const [utmSource, setUtmSource] = useState('');
@@ -376,6 +442,11 @@ function LandingPageEditor({
     ...orpc.social.landingPages.submissions.queryOptions({ input: { pageId: page?.id ?? '', limit: 25 } }),
     enabled: Boolean(page?.id),
   });
+  const restockWaitlistQuery = useQuery({
+    ...orpc.crm.restockWaitlist.list.queryOptions({ input: { pageId: page?.id ?? '', limit: 50 } }),
+    enabled: Boolean(page?.id),
+    retry: false,
+  });
   const approvedTestimonialsQuery = useQuery({
     ...orpc.crm.feedback.testimonialsList.queryOptions({
       input: {
@@ -398,7 +469,10 @@ function LandingPageEditor({
   );
   const activeSequences = sequencesQuery.data?.sequences ?? [];
 
-  const invalidateAll = () => void queryClient.invalidateQueries({ queryKey: orpc.social.landingPages.key() });
+  const invalidateAll = () => {
+    void queryClient.invalidateQueries({ queryKey: orpc.social.landingPages.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.crm.restockWaitlist.key() });
+  };
 
   const buildPayload = () => ({
     slug: draft.slug.trim().toLowerCase(),
@@ -433,30 +507,67 @@ function LandingPageEditor({
 
   const buildCatalogItemsPayload = () =>
     draft.catalogItems
-      .map((item) => ({
-        ...(item.id ? { id: item.id } : {}),
-        sourceKind: item.sourceKind,
-        sourceId: item.sourceKind === 'custom' ? null : item.sourceId,
-        displayTitle: item.displayTitle.trim(),
-        description: item.description.trim() || null,
-        unit: item.unit.trim() || null,
-        unitPrice: item.unitPrice.trim(),
-        currency: item.currency.trim().toUpperCase() || 'VND',
-        vatRate: item.vatRate,
-        maxQty: Math.min(LANDING_PAGE_CATALOG_MAX_QTY_MAX, Math.max(1, Math.trunc(item.maxQty || 10))),
-        mediaFileId: item.media[0]?.fileId ?? null,
-        active: item.active,
-      }))
+      .map((item) => {
+        const capRaw = item.quantityCap.trim();
+        const parsedCap = capRaw !== '' ? Math.trunc(Number(capRaw)) : null;
+        return {
+          ...(item.id ? { id: item.id } : {}),
+          sourceKind: item.sourceKind,
+          sourceId: item.sourceKind === 'custom' ? null : item.sourceId,
+          displayTitle: item.displayTitle.trim(),
+          description: item.description.trim() || null,
+          unit: item.unit.trim() || null,
+          unitPrice: item.unitPrice.trim(),
+          flashPriceAmount: item.flashPriceAmount.trim() || null,
+          flashStartsAt: localInputToIso(item.flashStartsAt),
+          flashEndsAt: localInputToIso(item.flashEndsAt),
+          quantityCap: parsedCap !== null && Number.isFinite(parsedCap) ? parsedCap : null,
+          outOfStock: item.outOfStock,
+          currency: item.currency.trim().toUpperCase() || 'VND',
+          vatRate: item.vatRate,
+          maxQty: Math.min(LANDING_PAGE_CATALOG_MAX_QTY_MAX, Math.max(1, Math.trunc(item.maxQty || 10))),
+          mediaFileId: item.media[0]?.fileId ?? null,
+          active: item.active,
+        };
+      })
       .filter((item) => item.displayTitle.length > 0);
+
+  const parseDecimalScale4 = (raw: string): bigint | null => {
+    const m = /^(\d{1,16})(?:\.(\d{1,4}))?$/.exec(raw.trim());
+    if (!m) return null;
+    const intPart = BigInt(m[1]!);
+    const fracPart = BigInt((m[2] ?? '').padEnd(4, '0'));
+    return intPart * 10000n + fracPart;
+  };
 
   const catalogValid = draft.catalogItems.every((item) => {
     const price = item.unitPrice.trim();
-    return (
-      item.displayTitle.trim().length > 0 &&
-      /^\d{1,16}(?:\.\d{1,4})?$/.test(price) &&
-      /^(?:0*[1-9]\d*(?:\.\d+)?|0+\.0*[1-9]\d*)$/.test(price)
-    );
+    const unitScaled = parseDecimalScale4(price);
+    const baseOk = item.displayTitle.trim().length > 0 && unitScaled !== null && unitScaled > 0n;
+    if (!baseOk) return false;
+    const fp = item.flashPriceAmount.trim();
+    const fs = item.flashStartsAt.trim();
+    const fe = item.flashEndsAt.trim();
+    const anyFlash = Boolean(fp || fs || fe);
+    if (anyFlash) {
+      if (!fp || !fs || !fe) return false;
+      const flashScaled = parseDecimalScale4(fp);
+      if (flashScaled === null || flashScaled <= 0n || flashScaled >= unitScaled) return false;
+      const startIso = localInputToIso(fs);
+      const endIso = localInputToIso(fe);
+      if (!startIso || !endIso || Date.parse(endIso) <= Date.parse(startIso)) return false;
+    }
+    const cap = item.quantityCap.trim();
+    if (cap !== '') {
+      if (!/^\d+$/.test(cap)) return false;
+      const n = Number(cap);
+      if (!Number.isInteger(n) || n < item.quantitySold || n > 1_000_000) return false;
+    }
+    return true;
   });
+
+  const normalizeSavedIso = (iso: string | null | undefined): string | null =>
+    iso ? localInputToIso(isoToLocalInput(iso)) : null;
 
   const catalogDirty = useMemo(() => {
     const saved = page?.catalogItems ?? [];
@@ -472,6 +583,11 @@ function LandingPageEditor({
         (s.description ?? null) !== item.description ||
         (s.unit ?? null) !== item.unit ||
         s.unitPrice !== item.unitPrice ||
+        (s.flashPriceAmount ?? null) !== item.flashPriceAmount ||
+        normalizeSavedIso(s.flashStartsAt) !== item.flashStartsAt ||
+        normalizeSavedIso(s.flashEndsAt) !== item.flashEndsAt ||
+        (s.quantityCap ?? null) !== item.quantityCap ||
+        s.outOfStock !== item.outOfStock ||
         s.currency !== item.currency ||
         s.vatRate !== item.vatRate ||
         s.maxQty !== item.maxQty ||
@@ -552,6 +668,101 @@ function LandingPageEditor({
     },
   });
 
+  const flashCopyDraftMutation = useMutation({
+    mutationFn: async () => {
+      const targetId = page?.id ?? createdDraftIdRef.current;
+      if (!targetId) throw new Error('Save page first');
+      return client.social.landingPages.flashCopyDraft({
+        pageId: targetId,
+        angle: flashDraftAngle,
+        language: 'vi',
+      });
+    },
+    onSuccess: (res) => {
+      if (res.state === 'ok' && res.draft) {
+        setFlashDraftResult({
+          socialCaption: res.draft.socialCaption,
+          emailSubject: res.draft.emailSubject,
+          emailBody: res.draft.emailBody,
+        });
+        setFlashAiMessage(t('aiState.ok', { coworker }));
+      } else {
+        setFlashAiMessage(t(`aiState.${res.state}`, { coworker }));
+      }
+    },
+  });
+
+  const catalogRestockMutation = useMutation({
+    mutationFn: async (params: { catalogItemId: string; addQuantity?: number }) => {
+      if (!page?.id) throw new Error('Save page first');
+      return client.social.landingPages.catalogRestock({
+        pageId: page.id,
+        catalogItemId: params.catalogItemId,
+        ...(params.addQuantity && params.addQuantity > 0 ? { addQuantity: params.addQuantity } : {}),
+        clearOutOfStock: true,
+      });
+    },
+    onSuccess: (res) => {
+      setDraft((prev) => ({
+        ...prev,
+        catalogItems: prev.catalogItems.map((row) =>
+          row.id === res.item.id
+            ? {
+                ...row,
+                quantityCap: res.item.quantityCap != null ? String(res.item.quantityCap) : '',
+                quantitySold: res.item.quantitySold,
+                outOfStock: res.item.outOfStock,
+              }
+            : row,
+        ),
+      }));
+      setRestockNotice(
+        res.nowSoldOut
+          ? t('restockStillSoldOut')
+          : res.restockedEventEmitted
+            ? t('restockDone')
+            : t('restockDoneNoNotice'),
+      );
+      invalidateAll();
+    },
+  });
+
+  const waitlistDraftNoticeMutation = useMutation({
+    mutationFn: (waitlistId: string) =>
+      client.crm.restockWaitlist.draftNotice({ waitlistId }),
+    onSuccess: (res) => {
+      if (res.state === 'ok' && res.draft) {
+        setWaitlistSubject(res.draft.subject);
+        setWaitlistBody(res.draft.bodyText);
+        setWaitlistDraftTainted(true);
+        setWaitlistDraftStatus(t('waitlistDraftTainted', { coworker: salesCoworker }));
+      } else {
+        setWaitlistSubject(res.fallbackSubject);
+        setWaitlistBody(res.fallbackBodyText);
+        setWaitlistDraftTainted(false);
+        setWaitlistDraftStatus(t(`aiState.${res.state}`, { coworker: salesCoworker }));
+      }
+    },
+  });
+
+  const waitlistSendNoticeMutation = useMutation({
+    mutationFn: (params: { waitlistId: string; subject?: string; bodyText?: string }) =>
+      client.crm.restockWaitlist.sendNotice(params),
+    onSuccess: () => {
+      setWaitlistSendTarget(null);
+      setWaitlistSubject('');
+      setWaitlistBody('');
+      setWaitlistDraftTainted(false);
+      setWaitlistDraftStatus(null);
+      invalidateAll();
+    },
+  });
+
+  const waitlistCancelMutation = useMutation({
+    mutationFn: (waitlistId: string) => client.crm.restockWaitlist.cancel({ waitlistId }),
+    onSuccess: invalidateAll,
+  });
+
   const archiveMutation = useMutation({
     mutationFn: () => client.social.landingPages.archive({ id: page!.id }),
     onSuccess: invalidateAll,
@@ -622,7 +833,8 @@ function LandingPageEditor({
     publishMutation.isPending ||
     archiveMutation.isPending ||
     deleteMutation.isPending ||
-    catalogSaveMutation.isPending;
+    catalogSaveMutation.isPending ||
+    catalogRestockMutation.isPending;
   const disabled = !canManage || busy;
   const slugValid = LANDING_PAGE_SLUG.test(draft.slug.trim().toLowerCase());
   const canSave = !disabled && slugValid && catalogValid && draft.title.trim().length > 0 && draft.headline.trim().length > 0 && draft.ctaLabel.trim().length > 0;
@@ -634,6 +846,9 @@ function LandingPageEditor({
     aiDraftMutation.error ??
     catalogSaveMutation.error ??
     catalogCopyDraftMutation.error ??
+    flashCopyDraftMutation.error ??
+    catalogRestockMutation.error ??
+    waitlistCancelMutation.error ??
     suggestTestimonialsMutation.error;
   const publicUrl = landingPageUrl(draft.slug.trim().toLowerCase());
   const utmUrl = buildUtmUrl(publicUrl, { utmSource, utmMedium, utmCampaign, utmContent, utmTerm });
@@ -1106,6 +1321,12 @@ function LandingPageEditor({
                                 description: p.description ?? '',
                                 unit: p.unit ?? '',
                                 unitPrice: p.unitPrice ?? '',
+                                flashPriceAmount: '',
+                                flashStartsAt: '',
+                                flashEndsAt: '',
+                                quantityCap: '',
+                                quantitySold: 0,
+                                outOfStock: false,
                                 currency: p.currency,
                                 vatRate: p.vatRate,
                                 maxQty: 10,
@@ -1159,6 +1380,12 @@ function LandingPageEditor({
                                 description: s.description ?? '',
                                 unit: s.unit ?? '',
                                 unitPrice: s.unitPrice ?? '',
+                                flashPriceAmount: '',
+                                flashStartsAt: '',
+                                flashEndsAt: '',
+                                quantityCap: '',
+                                quantitySold: 0,
+                                outOfStock: false,
                                 currency: s.currency,
                                 vatRate: s.vatRate,
                                 maxQty: 10,
@@ -1194,6 +1421,12 @@ function LandingPageEditor({
                             description: '',
                             unit: '',
                             unitPrice: '',
+                            flashPriceAmount: '',
+                            flashStartsAt: '',
+                            flashEndsAt: '',
+                            quantityCap: '',
+                            quantitySold: 0,
+                            outOfStock: false,
                             currency: 'VND',
                             vatRate: '0%' as const,
                             maxQty: 10,
@@ -1401,6 +1634,156 @@ function LandingPageEditor({
                         />
                       </div>
                     </div>
+                    <div className="space-y-2 rounded-md border border-border/70 bg-muted/20 p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {item.quantityCap.trim() !== '' && /^\d+$/.test(item.quantityCap.trim()) && (
+                            <Badge variant="outline" className="tabular-nums">
+                              {t('dropSoldBadge', {
+                                sold: String(item.quantitySold),
+                                cap: item.quantityCap.trim(),
+                                remaining: String(Math.max(0, Number(item.quantityCap.trim()) - item.quantitySold)),
+                              })}
+                            </Badge>
+                          )}
+                          {(item.outOfStock || (item.quantityCap.trim() !== '' && Number(item.quantityCap.trim()) <= item.quantitySold)) && (
+                            <Badge variant="destructive" className="tabular-nums">
+                              {t('dropSoldOutBadge', { sold: String(item.quantitySold) })}
+                            </Badge>
+                          )}
+                        </div>
+                        <label className="flex min-h-11 items-center gap-1.5 text-xs text-foreground">
+                          <Checkbox
+                            checked={item.outOfStock}
+                            disabled={disabled}
+                            onCheckedChange={(checked) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                catalogItems: prev.catalogItems.map((row, j) =>
+                                  j === idx ? { ...row, outOfStock: checked === true } : row,
+                                ),
+                              }))
+                            }
+                          />
+                          <span>{t('outOfStockLabel')}</span>
+                        </label>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <Label htmlFor={`cat-flash-price-${idx}`}>{t('flashPriceLabel')}</Label>
+                          <Input
+                            id={`cat-flash-price-${idx}`}
+                            inputMode="decimal"
+                            disabled={disabled}
+                            value={item.flashPriceAmount}
+                            onChange={(e) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                catalogItems: prev.catalogItems.map((row, j) =>
+                                  j === idx ? { ...row, flashPriceAmount: e.target.value } : row,
+                                ),
+                              }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor={`cat-qty-cap-${idx}`}>{t('quantityCapLabel')}</Label>
+                          <Input
+                            id={`cat-qty-cap-${idx}`}
+                            type="number"
+                            min={Math.max(1, item.quantitySold)}
+                            max={1_000_000}
+                            disabled={disabled}
+                            placeholder={t('quantityCapPlaceholder')}
+                            value={item.quantityCap}
+                            onChange={(e) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                catalogItems: prev.catalogItems.map((row, j) =>
+                                  j === idx ? { ...row, quantityCap: e.target.value } : row,
+                                ),
+                              }))
+                            }
+                          />
+                        </div>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <Label htmlFor={`cat-flash-start-${idx}`}>{t('flashStartsAtLabel')}</Label>
+                          <Input
+                            id={`cat-flash-start-${idx}`}
+                            type="datetime-local"
+                            disabled={disabled}
+                            value={item.flashStartsAt}
+                            onChange={(e) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                catalogItems: prev.catalogItems.map((row, j) =>
+                                  j === idx ? { ...row, flashStartsAt: e.target.value } : row,
+                                ),
+                              }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor={`cat-flash-end-${idx}`}>{t('flashEndsAtLabel')}</Label>
+                          <Input
+                            id={`cat-flash-end-${idx}`}
+                            type="datetime-local"
+                            disabled={disabled}
+                            value={item.flashEndsAt}
+                            onChange={(e) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                catalogItems: prev.catalogItems.map((row, j) =>
+                                  j === idx ? { ...row, flashEndsAt: e.target.value } : row,
+                                ),
+                              }))
+                            }
+                          />
+                        </div>
+                      </div>
+                      {canManage && page && item.id && (item.outOfStock || (item.quantityCap.trim() !== '' && Number(item.quantityCap.trim()) <= item.quantitySold)) && (
+                        <div className="flex flex-wrap items-end gap-2 border-t border-border/60 pt-2">
+                          <div className="space-y-1">
+                            <Label htmlFor={`cat-restock-add-${idx}`}>{t('restockAddLabel')}</Label>
+                            <Input
+                              id={`cat-restock-add-${idx}`}
+                              type="number"
+                              min={1}
+                              max={1_000_000}
+                              className="w-32"
+                              disabled={disabled}
+                              value={restockAddByItem[item.id] ?? (item.quantityCap.trim() !== '' ? '10' : '')}
+                              onChange={(e) =>
+                                setRestockAddByItem((prev) => ({ ...prev, [item.id!]: e.target.value }))
+                              }
+                            />
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            className="max-md:min-h-11"
+                            loading={catalogRestockMutation.isPending}
+                            disabled={disabled}
+                            data-testid={`catalog-restock-btn-${idx}`}
+                            onClick={() => {
+                              setRestockNotice(null);
+                              const fallbackAdd = item.quantityCap.trim() !== '' ? '10' : '';
+                              const rawAdd = (restockAddByItem[item.id!] ?? fallbackAdd).trim();
+                              const addQty = /^\d+$/.test(rawAdd) && Number(rawAdd) > 0 ? Number(rawAdd) : undefined;
+                              catalogRestockMutation.mutate({
+                                catalogItemId: item.id!,
+                                ...(addQty ? { addQuantity: addQty } : {}),
+                              });
+                            }}
+                          >
+                            {t('restockButton')}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
                     <div className="space-y-1">
                       <p className="text-xs font-medium text-muted-foreground">{t('catalogItemImage')}</p>
                       <MediaField
@@ -1474,6 +1857,154 @@ function LandingPageEditor({
                       {errorMessage(catalogSaveMutation.error ?? catalogCopyDraftMutation.error)}
                     </AlertDescription>
                   </Alert>
+                )}
+              </div>
+            )}
+
+            {restockNotice && (
+              <Alert>
+                <AlertDescription>{restockNotice}</AlertDescription>
+              </Alert>
+            )}
+
+            {canManage && page && page.catalogItems.some((ci) => ci.active) && (
+              <div className="space-y-2.5 rounded-xl border border-border bg-muted/30 p-3.5" data-testid="uy-flash-copy-panel">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold text-foreground">{t('flashAiTitle', { coworker })}</p>
+                    <p className="text-xs text-muted-foreground">{t('flashAiHint')}</p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <NativeSelect
+                    size="sm"
+                    aria-label={t('flashAiTitle', { coworker })}
+                    className="max-md:min-h-11"
+                    disabled={disabled || flashCopyDraftMutation.isPending}
+                    value={flashDraftAngle}
+                    onChange={(e) => setFlashDraftAngle(e.target.value as 'pre_drop' | 'last_call')}
+                  >
+                    <NativeSelectOption value="pre_drop">{t('flashAnglePreDrop')}</NativeSelectOption>
+                    <NativeSelectOption value="last_call">{t('flashAngleLastCall')}</NativeSelectOption>
+                  </NativeSelect>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="max-md:min-h-11"
+                    loading={flashCopyDraftMutation.isPending}
+                    disabled={disabled || flashCopyDraftMutation.isPending}
+                    data-testid="uy-flash-copy-btn"
+                    onClick={() => {
+                      setFlashAiMessage(null);
+                      flashCopyDraftMutation.mutate();
+                    }}
+                  >
+                    {t('flashAiButton', { coworker })}
+                  </Button>
+                  {flashAiMessage && (
+                    <span className="text-xs text-muted-foreground" role="status">
+                      {flashAiMessage}
+                    </span>
+                  )}
+                </div>
+                {flashDraftResult && (
+                  <div className="space-y-2 rounded-lg border border-border bg-background p-3 text-xs">
+                    <div>
+                      <p className="font-medium text-foreground">{t('flashAiCaptionLabel')}</p>
+                      <p className="mt-0.5 whitespace-pre-line text-muted-foreground">{flashDraftResult.socialCaption}</p>
+                    </div>
+                    <div>
+                      <p className="font-medium text-foreground">{t('flashAiEmailSubjectLabel')}</p>
+                      <p className="mt-0.5 text-muted-foreground">{flashDraftResult.emailSubject}</p>
+                    </div>
+                    <div>
+                      <p className="font-medium text-foreground">{t('flashAiEmailBodyLabel')}</p>
+                      <p className="mt-0.5 whitespace-pre-line text-muted-foreground">{flashDraftResult.emailBody}</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {page && (
+              <div className="space-y-2 rounded-xl border border-border p-3.5" data-testid="landing-page-restock-waitlist">
+                <p className="text-sm font-semibold text-foreground">
+                  {t('waitlistTitle', { count: String(restockWaitlistQuery.data?.waitingCount ?? 0) })}
+                </p>
+                {restockWaitlistQuery.isLoading ? (
+                  <Spinner />
+                ) : (restockWaitlistQuery.data?.items.length ?? 0) === 0 ? (
+                  <p className="text-xs text-muted-foreground">{t('waitlistEmpty')}</p>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>{t('waitlistColContact')}</TableHead>
+                        <TableHead>{t('waitlistColItem')}</TableHead>
+                        <TableHead>{t('waitlistColStatus')}</TableHead>
+                        <TableHead>{t('waitlistColTime')}</TableHead>
+                        <TableHead>{t('waitlistColActions')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {(restockWaitlistQuery.data?.items ?? []).map((entry) => (
+                        <TableRow key={entry.id}>
+                          <TableCell className="text-xs">
+                            <p className="font-medium text-foreground">{entry.partyName}</p>
+                            <p className="text-muted-foreground">{entry.partyEmail ?? entry.partyPhone ?? '-'}</p>
+                          </TableCell>
+                          <TableCell className="text-xs text-foreground">{entry.itemTitle ?? '-'}</TableCell>
+                          <TableCell>
+                            <Badge variant={entry.status === 'waiting' ? 'brand' : entry.status === 'notified' ? 'success' : 'secondary'}>
+                              {t(`waitlistStatus.${entry.status}`)}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground tabular-nums">
+                            {f.dateTime(entry.createdAt)}
+                          </TableCell>
+                          <TableCell>
+                            {canManage && entry.status === 'waiting' ? (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {entry.partyEmail && !entry.partyErased ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="max-md:min-h-11"
+                                    disabled={entry.soldOut === true}
+                                    onClick={() => {
+                                      setWaitlistSendTarget(entry);
+                                      setWaitlistSubject('');
+                                      setWaitlistBody('');
+                                      setWaitlistDraftTainted(false);
+                                      setWaitlistDraftStatus(null);
+                                    }}
+                                  >
+                                    {t('waitlistOpenSend')}
+                                  </Button>
+                                ) : (
+                                  <span className="text-xs text-muted-foreground">{t('waitlistNoEmail')}</span>
+                                )}
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  className="max-md:min-h-11"
+                                  loading={waitlistCancelMutation.isPending}
+                                  onClick={() => waitlistCancelMutation.mutate(entry.id)}
+                                >
+                                  {t('waitlistCancel')}
+                                </Button>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">-</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
                 )}
               </div>
             )}
@@ -1939,6 +2470,105 @@ function LandingPageEditor({
                   onClick={() => deleteMutation.mutate()}
                 >
                   {t('deleteConfirmAction')}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        )}
+        {waitlistSendTarget && (
+          <Dialog
+            open={Boolean(waitlistSendTarget)}
+            onOpenChange={(open) => {
+              if (!open) setWaitlistSendTarget(null);
+            }}
+          >
+            <DialogContent closeLabel={t('waitlistCancelDialog')}>
+              <DialogHeader>
+                <DialogTitle>{t('waitlistDialogTitle')}</DialogTitle>
+                <DialogDescription>{t('waitlistDialogDesc')}</DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3">
+                <div className="rounded-md border border-border bg-muted/30 p-2.5 text-xs">
+                  <p className="font-medium text-foreground">
+                    {waitlistSendTarget.partyName} ({waitlistSendTarget.partyEmail ?? '-'})
+                  </p>
+                  <p className="text-muted-foreground">{waitlistSendTarget.itemTitle ?? '-'}</p>
+                </div>
+                {waitlistDraftTainted && (
+                  <Alert>
+                    <AlertDescription>{t('waitlistDraftTainted', { coworker: salesCoworker })}</AlertDescription>
+                  </Alert>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="max-md:min-h-11"
+                    loading={waitlistDraftNoticeMutation.isPending}
+                    disabled={waitlistDraftNoticeMutation.isPending || waitlistSendNoticeMutation.isPending}
+                    onClick={() => {
+                      setWaitlistDraftStatus(null);
+                      waitlistDraftNoticeMutation.mutate(waitlistSendTarget.id);
+                    }}
+                  >
+                    {t('waitlistDraftButton', { coworker: salesCoworker })}
+                  </Button>
+                  {waitlistDraftStatus && (
+                    <span className="text-xs text-muted-foreground" role="status">
+                      {waitlistDraftStatus}
+                    </span>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="wl-subject">{t('waitlistSubjectLabel')}</Label>
+                  <Input
+                    id="wl-subject"
+                    maxLength={160}
+                    disabled={waitlistSendNoticeMutation.isPending}
+                    value={waitlistSubject}
+                    onChange={(e) => setWaitlistSubject(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="wl-body">{t('waitlistBodyLabel')}</Label>
+                  <Textarea
+                    id="wl-body"
+                    rows={4}
+                    maxLength={1200}
+                    disabled={waitlistSendNoticeMutation.isPending}
+                    value={waitlistBody}
+                    onChange={(e) => setWaitlistBody(e.target.value)}
+                  />
+                </div>
+                {waitlistSendNoticeMutation.error && (
+                  <ErrorText>{errorMessage(waitlistSendNoticeMutation.error)}</ErrorText>
+                )}
+              </div>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={waitlistSendNoticeMutation.isPending}
+                  onClick={() => setWaitlistSendTarget(null)}
+                >
+                  {t('waitlistCancelDialog')}
+                </Button>
+                <Button
+                  type="button"
+                  className="max-md:min-h-11"
+                  loading={waitlistSendNoticeMutation.isPending}
+                  disabled={waitlistSendNoticeMutation.isPending}
+                  onClick={() =>
+                    waitlistSendNoticeMutation.mutate({
+                      waitlistId: waitlistSendTarget.id,
+                      ...(waitlistSubject.trim() ? { subject: waitlistSubject.trim() } : {}),
+                      ...(waitlistBody.trim() ? { bodyText: waitlistBody.trim() } : {}),
+                    })
+                  }
+                >
+                  {t('waitlistSendConfirm')}
                 </Button>
               </DialogFooter>
             </DialogContent>

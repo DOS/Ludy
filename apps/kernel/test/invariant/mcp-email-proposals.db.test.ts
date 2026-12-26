@@ -436,7 +436,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 
-    // Approval audit records APPROVAL_POLICY_VERSION = 52 (#12946 disbursement batch + #12847 Wave I3 + #12846 Wave I2 graduated from Step 0 #12856; additive +1 for #12849 Wave I5 Step 0).
+    // Approval audit records APPROVAL_POLICY_VERSION = 53 (#12946 disbursement batch + #12847 Wave I3 + #12846 Wave I2 + #12849 Wave I5 graduated from Step 0 #12884).
     const approveAudit = (
       await sqlAdmin<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
@@ -457,8 +457,9 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(registeredPolicies.some((p) => p.command === 'finance.disbursement_batch.approve_dispatch')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved')).toBe(true);
-    const hasRestockNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved');
-    expect(approveAudit[0]?.detail.policy_version).toBe(52 + Number(hasRestockNoticeProposal));
+    expect(registeredPolicies.some((p) => p.command === 'crm.restock_waitlist.send_notice_approved')).toBe(true);
+    const hasAdsConversionActionProposal = registeredPolicies.some((p) => p.command === 'ads.conversion.destination_action_approved');
+    expect(approveAudit[0]?.detail.policy_version).toBe(53 + Number(hasAdsConversionActionProposal));
 
     // Second approval is refused and never runs again.
     await refusal(approve(draftAsk.proposalId, 'owner'));

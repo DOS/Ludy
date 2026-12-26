@@ -325,6 +325,10 @@ import {
   zProjectEquipmentApplyProposalResult,
 } from './projects-equipment-advisor.ts';
 import {
+  zProjectDrawingAdvisorAnalyzeInput,
+  zProjectDrawingAdvisorResult,
+} from './projects-drawing-advisor.ts';
+import {
   zProjectSubcontractAdvisorInput,
   zProjectSubcontractAdvisorResult,
   zProjectSubcontractApplyProposalInput,
@@ -2886,6 +2890,11 @@ export const projectsContract = {
     deleteRevision: oc
       .input(zProjectDrawingRevisionDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectDrawingRevisionDeleteResult),
+  },
+  drawingAdvisor: {
+    analyze: oc
+      .input(zProjectDrawingAdvisorAnalyzeInput)
+      .output(zProjectDrawingAdvisorResult),
   },
   costControl: {
     summary: oc
