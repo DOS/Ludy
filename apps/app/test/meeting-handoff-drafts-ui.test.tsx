@@ -518,6 +518,8 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
           enabled: app.effective,
           effective: app.effective,
         })),
+        version: 1,
+        canChange: true,
       });
     }
   }
