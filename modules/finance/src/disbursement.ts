@@ -598,6 +598,8 @@ export const disbursementBatchPrepare = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới tạo được đề xuất chi hộ');
     }
     assertDisbursementProviderEnabled(input.provider);
+    // Lock org disbursement cap BEFORE party AP and supplier_payment locks to match mark_submitting lock order.
+    await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
     const { payments, legalEntityId, totalAmount } = await lockAndVerifyPaymentsForDisbursement(
       ctx,
       input.supplierPaymentIds,
@@ -673,6 +675,8 @@ export const disbursementBatchApproveDispatch = defineCommand({
       );
     }
 
+    // Lock org disbursement cap BEFORE party AP and supplier_payment locks to match mark_submitting lock order.
+    await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
     const { payments, legalEntityId, totalAmount } = await lockAndVerifyPaymentsForDisbursement(
       ctx,
       input.supplierPaymentIds,
@@ -988,6 +992,7 @@ const zDisbursementReconcileStatus = z.strictObject({
   settledAt: z.string().optional(),
   externalTxId: z.string().min(1).max(128).optional(),
   signatureSha512: z.string().regex(/^[0-9a-f]{128}$/).optional(),
+  onlyIfQueued: z.boolean().optional(),
 });
 
 const RECOVERABLE_VOUCHER_PROPOSAL_ERRORS = new Set([
@@ -995,6 +1000,10 @@ const RECOVERABLE_VOUCHER_PROPOSAL_ERRORS = new Set([
   'BOOKS_NOT_CONFIGURED',
   'ACCOUNT_NOT_FOUND',
   'VALIDATION',
+  'INVOICE_ALLOCATION_OVERSETTLED',
+  'INVOICE_ALLOCATION_INVALID',
+  'INVOICE_FEE_SETTLEMENT_PENDING',
+  'VOUCHER_INVALID',
 ]);
 
 export const disbursementReconcileStatus = defineCommand({
@@ -1058,6 +1067,10 @@ export const disbursementReconcileStatus = defineCommand({
       return { duplicate: false, found: true, status: item.status, voucherProposalId: item.voucher_proposal_id };
     }
 
+    if (input.onlyIfQueued && item.status !== 'queued') {
+      return { duplicate: false, found: true, status: item.status, voucherProposalId: item.voucher_proposal_id };
+    }
+
     // P1 guard: evaluate AMOUNT_MISMATCH BEFORE the succeeded early return so a signed webhook reporting
     // a mismatched amount on an already-succeeded item (even with voucher_proposal_id !== null) flags
     // ambiguous + AMOUNT_MISMATCH while preserving voucher_proposal_id for audit trail.
@@ -1081,7 +1094,7 @@ export const disbursementReconcileStatus = defineCommand({
       : item.status === 'succeeded'
         ? 'succeeded'
         : input.status;
-    const effectiveProviderCode = amountMismatch ? 'AMOUNT_MISMATCH' : (input.providerCode ?? item.provider_code ?? null);
+    let effectiveProviderCode = amountMismatch ? 'AMOUNT_MISMATCH' : (input.providerCode ?? item.provider_code ?? null);
 
     let voucherProposalId = item.voucher_proposal_id;
     const existingSettledAt = item.settled_at ? new Date(item.settled_at) : null;
@@ -1130,6 +1143,12 @@ export const disbursementReconcileStatus = defineCommand({
         );
         if (attempt.status === 'ok') {
           voucherProposalId = attempt.value.proposalId;
+        } else if (
+          attempt.refusal.code === 'INVOICE_ALLOCATION_OVERSETTLED' ||
+          attempt.refusal.code === 'INVOICE_ALLOCATION_INVALID' ||
+          attempt.refusal.code === 'INVOICE_FEE_SETTLEMENT_PENDING'
+        ) {
+          effectiveProviderCode = 'MANUAL_RECONCILE_REQUIRED';
         }
       }
     }

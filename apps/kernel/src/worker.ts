@@ -1147,6 +1147,7 @@ export async function runDisbursementDispatch(
           idempotencyKey: item.idempotencyKey,
           status: 'failed',
           providerCode,
+          onlyIfQueued: true,
         },
         { actor: DISBURSEMENT_SYSTEM, orgId },
       );
@@ -1245,7 +1246,7 @@ export async function relayDisbursementHookNotices(
   let processed = 0;
   let hadError = false;
   for (let i = 0; i < limit; i++) {
-    let failedNotice: { orgId: string; hookId: string; requestId: string } | null = null;
+    const failed: { notice: { orgId: string; hookId: string; requestId: string } | null } = { notice: null };
     try {
       const claimed = await deps.workerDb.transaction().execute(async (trx) => {
         const { rows } = await sql<DisbursementHookClaimedNotice>`
@@ -1254,7 +1255,7 @@ export async function relayDisbursementHookNotices(
         `.execute(trx);
         const notice = rows[0];
         if (!notice) return false;
-        failedNotice = { orgId: notice.org_id, hookId: notice.hook_id, requestId: notice.request_id };
+        failed.notice = { orgId: notice.org_id, hookId: notice.hook_id, requestId: notice.request_id };
 
         const provider = deps.providers[notice.provider];
         if (!provider) return true;
@@ -1312,8 +1313,8 @@ export async function relayDisbursementHookNotices(
       hadError = true;
       console.error('[payment-disbursement-reconcile] notice failed:', error instanceof Error ? error.name : 'error');
       // Defer the rolled-back notice by 30s so a single failing org/notice never head-of-line blocks other orgs.
-      if (failedNotice) {
-        const { orgId, hookId, requestId } = failedNotice;
+      if (failed.notice) {
+        const { orgId, hookId, requestId } = failed.notice;
         await sql`SELECT ludy_finance.disbursement_hook_defer(${orgId}::uuid, ${hookId}::uuid, ${requestId})`.execute(
           deps.workerDb,
         ).catch(() => undefined);
