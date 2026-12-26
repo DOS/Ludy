@@ -6,11 +6,21 @@ import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
 import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
+import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type CoworkerBillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
+import {
+  ADS_CONVERSION_DELIVER_EXPIRE_SECONDS,
+  ADS_CONVERSION_SWEEP_CRON,
+  ADS_CONVERSION_SWEEP_EXPIRE_SECONDS,
+  runAdsConversionDeliver,
+  runAdsConversionEnqueue,
+  runAdsConversionSweep,
+  type AdsConversionDeliverJob,
+  type AdsConversionEnqueueJob,
+} from './ads-conversions.ts';
 import { HUB_REVOKE_SWEEP_MS, REFRESH_SWEEP_MS, refreshChannels, sweepChannelHubRevokes } from './channel-refresh.ts';
 import { RESEAL_SWEEP_MS, resealCredentials, unopenableKeysLog } from './credential-reseal.ts';
 import { runHrChatRemindersSweep, runHrChatSweep } from './hr-chat-sweep.ts';
@@ -18,8 +28,8 @@ import { HR_NOTIFICATION_REMINDERS_SWEEP_MS, runHrNotificationRemindersSweep } f
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { DOCUMENT_REQUEST_REMINDER_SWEEP_MS, EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isLiveTingeeDisbursementEnabled, isMisaChannelProvider, isSandboxDisbursementEnabled, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepFinanceDocumentRequestReminders, sweepPeriodClosing } from '@ludy/mod-finance';
-import { VN_BANKS, VN_BANK_BINS, bankByCode } from '@ludy/l10n-vn';
-import type { PaymentDisbursementProvider } from '@ludy/payment-disbursement';
+import { resolveCanonicalVnBankCode } from '@ludy/l10n-vn';
+import { assertDisbursementItem, type PaymentDisbursementProvider } from '@ludy/payment-disbursement';
 import { DISBURSEMENT_HOOK_CLAIM_LIMIT, type DisbursementHookClaimedNotice } from './payment-disbursement-webhook.ts';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { ACCOUNT_SWEEP_MS, CHANNEL_AVATAR_SYNC_BATCH_MAX, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, LISTENING_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
@@ -85,6 +95,7 @@ import { processInboundEmail, type InboundJob } from './inbound.ts';
 import { mailEventJob, processMailEvent, type MailEventJob, type MailEventRow, type OrgMailEventRow } from './mail-events.ts';
 import { EMAIL_CAMPAIGN_SWEEP_MS, sweepEmailCampaigns } from './email-campaigns.ts';
 import { runEmailCampaignReplyAi, runEmailCampaignReplyEval, type EmailCampaignReplyAiJob, type EmailCampaignReplyEvalJob } from './email-reply-worker.ts';
+import { EMAIL_JOURNEY_SWEEP_MS, sweepEmailJourneys } from './email-journeys.ts';
 import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.ts';
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
@@ -97,13 +108,20 @@ import {
   sweepBillingOverageReports,
   type BillingOverageReportConfig,
 } from './billing-overage-worker.ts';
+import {
+  BILLING_COWORKER_RECONCILE_SWEEP_MS,
+  reconcileOrgCoworkers,
+  sweepBillingCoworkerReconciliation,
+  type BillingCoworkerReconcileCursor,
+} from './billing-coworker-worker.ts';
+import { startBillingInvalidateListener, type BillingInvalidateListener } from './billing-invalidate.ts';
 import { jobGroup, jobKey, systemJobKey } from './job-keys.ts';
 import { runLinkPreviewJob } from './link-preview.ts';
 import { runPushJob, type PushSender } from './web-push.ts';
 import { NATIVE_PUSH_SWEEP_MS, enqueueNativePushes, runNativePushJob, type NativePushJob, type NativePushSender } from './native-push.ts';
 import { DEFAULT_EXPORT_RETENTION_DAYS, runOrgExport } from './org-export.ts';
 import { archiveOutbox } from './outbox-retention.ts';
-import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
+import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepCoworkerOrphanBlobs, sweepExpiredCoworkerAttachments, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
 import {
   FINANCE_RECURRING_SALES_CRON,
   FINANCE_RECURRING_SALES_TZ,
@@ -115,7 +133,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_DEPOSIT_EXPIRE_CRON, CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_RETAINER_RENEWAL_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingDepositExpiry, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmRetainerRenewals, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_DEPOSIT_EXPIRE_CRON, CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_RETAINER_RENEWAL_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingDepositExpiry, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmLeadScoreDecay, sweepCrmRetainerRenewals, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
 import { runDyBundleEval, runDyBundleGenerate, type DyBundleEvalJob, type DyBundleGenerateJob } from './dy-bundle-worker.ts';
 import { runCrmEnrichmentBatchJob } from './crm-enrichment-batch.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
@@ -152,6 +170,7 @@ import { MEETING_CHAT_SWEEP_CRON, MEETING_CHAT_SWEEP_EXPIRE_SECONDS, runMeetingC
 import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, queueNotesTodoFeedRevoke, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, runNotesTodoFeedRevoke, sweepNoteAttachmentBlobs, sweepNoteShareOtpCleanup, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob, type NotesTodoFeedRevokeJob } from './notes-worker.ts';
 import { sweepProjectTaskAttachmentBlobs } from './projects-attachments-worker.ts';
 import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-cv-worker.ts';
+import { runCoworkerAttachmentExtractJob, type CoworkerAttachmentExtractJob } from './coworker-chat-attachments.ts';
 import { MEETINGS_TRANSCRIPT_EXTRACT_RETRY_LIMIT, runMeetingsTranscriptExtractJob, type MeetingsTranscriptExtractJob } from './meeting-transcript-extract-worker.ts';
 import {
   SIGN_DOCX_RETRY_LIMIT,
@@ -1052,48 +1071,12 @@ export interface PaymentCollectionHookRelayDeps {
 
 const DISBURSEMENT_SYSTEM = { type: 'system' as const, component: 'finance.disbursement.worker' };
 
-const BIN_TO_BANK_CODE: ReadonlyMap<string, string> = new Map(
-  Object.entries(VN_BANK_BINS).map(([code, bin]) => [bin, code]),
-);
-
-const foldBankText = (text: string): string =>
-  text
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
-
 /**
  * Deterministically resolves a stored supplier bank name, code, or 6-digit NAPAS BIN
  * to a verified canonical bank code in VN_BANKS + VN_BANK_BINS.
  * Returns null when unmapped, ambiguous, or not transfer-supported (fail closed).
  */
-export function resolveCanonicalTingeeBankCode(rawBankName: string): string | null {
-  const trimmed = rawBankName.trim();
-  if (!trimmed) return null;
-
-  const upper = trimmed.toUpperCase();
-  const byCode = bankByCode(upper);
-  if (byCode) {
-    return Object.hasOwn(VN_BANK_BINS, byCode.code) ? byCode.code : null;
-  }
-
-  if (/^\d{6}$/.test(trimmed)) {
-    return BIN_TO_BANK_CODE.get(trimmed) ?? null;
-  }
-
-  const folded = foldBankText(trimmed);
-  for (const bank of VN_BANKS) {
-    if (foldBankText(bank.shortName) === folded || foldBankText(bank.name) === folded) {
-      return Object.hasOwn(VN_BANK_BINS, bank.code) ? bank.code : null;
-    }
-  }
-
-  return null;
-}
+export const resolveCanonicalTingeeBankCode = resolveCanonicalVnBankCode;
 
 const SUPPLIER_BANK_HOLDER_PLACE = 'crove_finance.supplier_bank_account.account_holder_sealed';
 const SUPPLIER_BANK_NUMBER_PLACE = 'crove_finance.supplier_bank_account.number_sealed';
@@ -1278,31 +1261,57 @@ export async function runDisbursementDispatch(
     resolvedBankCodes.set(item.id, bankCode);
   }
 
+  const dispatchItems = ctxData.items.map((item) => {
+    const opened = openedByItem.get(item.id)!;
+    return {
+      idempotencyKey: item.idempotencyKey,
+      amount: item.amount,
+      currency: 'VND' as const,
+      beneficiaryBankCode: resolvedBankCodes.get(item.id)!,
+      beneficiaryAccountNumber: opened.accountNumber!,
+      beneficiaryAccountName: opened.accountHolder!,
+      description: `Ludy supplier payout ${item.idempotencyKey}`,
+    };
+  });
+
+  // Validate every item shape BEFORE mark_submitting so a single invalid item never causes partial dispatch.
+  try {
+    for (const item of dispatchItems) {
+      assertDisbursementItem(item);
+    }
+  } catch {
+    await failAllQueued('PRE_DISPATCH_GUARD');
+    return;
+  }
+
   // Transition items queued -> submitting via Runtime.execute() under dispatch-time daily cap lock BEFORE any outbound HTTP call.
   const mark = await deps.runtime.execute<{ ready: boolean; reason?: string }>(
     'finance.disbursement_batch.mark_submitting',
-    { batchId },
+    { batchId, ...(ctxData.connectionId ? { connectionId: ctxData.connectionId } : {}) },
     { actor: DISBURSEMENT_SYSTEM, orgId },
   );
   if (!mark.ready) return;
 
-  const results = await provider.submitBatch(secret, {
-    batchId,
-    items: ctxData.items.map((item) => {
-      const opened = openedByItem.get(item.id)!;
-      return {
-        idempotencyKey: item.idempotencyKey,
-        amount: item.amount,
-        currency: 'VND' as const,
-        beneficiaryBankCode: resolvedBankCodes.get(item.id)!,
-        beneficiaryAccountNumber: opened.accountNumber!,
-        beneficiaryAccountName: opened.accountHolder!,
-        description: `Ludy supplier payout ${item.idempotencyKey}`,
-      };
-    }),
-  });
+  // Dispatch items one by one and reconcile each item immediately after its HTTP call so a slow
+  // multi-item batch can never outlive the 2-minute submitting sweep while unsent items remain unpersisted.
+  const FATAL_BATCH_CODES = new Set(['90', '91', '92', '97']);
+  for (let idx = 0; idx < dispatchItems.length; idx++) {
+    const single = dispatchItems[idx]!;
+    // Re-claim under row lock immediately before each outbound HTTP call and refresh submitting_at
+    // so an item swept to ambiguous or manually resolved to failed mid-batch can NEVER be double-paid.
+    const claim = await deps.runtime.execute<{ claimed: boolean }>(
+      'finance.disbursement_item.claim_for_submit',
+      { idempotencyKey: single.idempotencyKey },
+      { actor: DISBURSEMENT_SYSTEM, orgId },
+    );
+    if (!claim.claimed) continue;
 
-  for (const res of results) {
+    const results = await provider.submitBatch(secret, { batchId, items: [single] });
+    const res = results[0] ?? {
+      idempotencyKey: single.idempotencyKey,
+      status: 'ambiguous' as const,
+      providerCode: 'EMPTY_PROVIDER_RESULT',
+    };
     await deps.runtime.execute(
       'finance.disbursement.reconcile_status',
       {
@@ -1315,6 +1324,21 @@ export async function runDisbursementDispatch(
       },
       { actor: DISBURSEMENT_SYSTEM, orgId },
     );
+    if (res.status === 'failed' && res.providerCode && FATAL_BATCH_CODES.has(res.providerCode)) {
+      for (let rest = idx + 1; rest < dispatchItems.length; rest++) {
+        await deps.runtime.execute(
+          'finance.disbursement.reconcile_status',
+          {
+            provider: ctxData.batch.provider,
+            idempotencyKey: dispatchItems[rest]!.idempotencyKey,
+            status: 'failed',
+            providerCode: res.providerCode,
+          },
+          { actor: DISBURSEMENT_SYSTEM, orgId },
+        );
+      }
+      break;
+    }
   }
 }
 
@@ -1769,6 +1793,10 @@ export interface WorkerDeps {
     defaultMonthlyBudget?: string | null;
     // Server-side Billing snapshot port for AiMeter commercial cap and overage recording (#12738 Slice 1B).
     billingSnapshot?: BillingSnapshotPort | undefined;
+    // Server-side Billing snapshot port for coworker entitlement reconciliation (#12738 Slice 1D).
+    billingCoworkerSnapshot?: CoworkerBillingSnapshotPort | undefined;
+    // Cross-process cache invalidation callback clearing all 4 worker billing caches on PG NOTIFY (#12738 Slice 1D).
+    billingInvalidate?: ((orgId: string) => void) | undefined;
     // True when BILLING_ENTITLEMENTS_URL is configured (hosted commercial mode); skips deployment-default seeding sweep.
     billingCommercial?: boolean | undefined;
     // Optional signed HTTP overage batch reporter config (active ONLY when BILLING_USAGE_REPORT_URL is set).
@@ -2335,6 +2363,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const emailSequenceTimer = mail && deps.runtime.installed('email') ? setInterval(() => void emailSequenceSweep(), EMAIL_SEQUENCE_SWEEP_MS) : null;
   void emailSequenceSweep();
 
+  let emailJourneySweeping = false;
+  const emailJourneySweep = async () => {
+    if (emailJourneySweeping || !mail || !deps.runtime.installed('email')) return;
+    emailJourneySweeping = true;
+    try {
+      await sweepEmailJourneys(deps.workerDb, deps.runtime);
+    } catch (error) {
+      console.error(`[email.journey] sweep: ${mailErrorCode(error)}`);
+    } finally {
+      emailJourneySweeping = false;
+    }
+  };
+  const emailJourneyTimer = mail && deps.runtime.installed('email') ? setInterval(() => void emailJourneySweep(), EMAIL_JOURNEY_SWEEP_MS) : null;
+  void emailJourneySweep();
+
   await boss.work<SignOutJob>(QUEUES.signOut, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
     const { sessionId, scope } = job.data;
@@ -2488,6 +2531,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await sweepStaging(deps.store);
       await sweepInboundBlobs(deps.store, deps.workerDb);
       await sweepTmpBlobs(deps.store);
+      await sweepExpiredCoworkerAttachments(deps.store, deps.workerDb).catch((error: unknown) => {
+        opsAlert('[retention] ALERT coworker attachment expiry sweep failed; the error is in the worker log', error);
+      });
+      await sweepCoworkerOrphanBlobs(deps.store, deps.workerDb);
       await sweepOrgOrphanBlobs(deps.store, deps.workerDb);
       await expireExports(deps.store, deps.runtime, exportRetentionDays);
       // Outbox events past their keep period (#997): archived to the WORM store, then deleted. Needs the archive.
@@ -3073,6 +3120,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (raised > 0) console.log(`[crm-deal-stale] raised ${raised} next steps in ${orgs} orgs`);
       const expired = await sweepExpiredDyBundles({ runtime: deps.runtime, workerDb: deps.workerDb });
       if (expired.expired > 0) console.log(`[crm-dy-bundle-expire] expired ${expired.expired} bundles in ${expired.orgs} orgs`);
+      const decayed = await sweepCrmLeadScoreDecay({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (decayed.recomputed > 0) console.log(`[crm-lead-score-decay] recomputed ${decayed.recomputed} leads in ${decayed.orgs} orgs`);
     });
     await boss.schedule(QUEUES.crmDealStale, CRM_DEAL_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
     // Dy's brief before a customer booking (#6512): every 15 minutes, the confirmed bookings with a known contact that start within 18 hours, in the orgs that turned it on. A missed tick needs
@@ -3287,6 +3336,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   }
 
   // HR (#4446 Stage 5D): sandboxed CV PDF/DOCX extraction through crove-extract in the worker process (T12).
+  const coworkerAttachmentExtractConcurrency = extractWorkers(deps.extract);
+  await boss.work<CoworkerAttachmentExtractJob>(
+    QUEUES.coworkerAttachmentExtract,
+    { batchSize: 1, localConcurrency: coworkerAttachmentExtractConcurrency, pollingIntervalSeconds: EXTRACT_POLL_SECONDS },
+    async ([job]) => {
+      if (!job) return;
+      await runCoworkerAttachmentExtractJob({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        store: deps.store,
+        extract: deps.extract,
+        orgId: job.data.orgId,
+        attachmentId: job.data.attachmentId,
+      });
+    },
+  );
+
   if (hr) {
     const hrCvConcurrency = extractWorkers(deps.extract);
     await boss.work<HrCvExtractJob>(
@@ -3843,6 +3909,41 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.signHookSweep, SIGN_HOOK_SWEEP_CRON, null, { tz: MEMBER_VY_SWEEP_TZ, missed: 'once', expireInSeconds: SIGN_HOOK_SWEEP_EXPIRE_SECONDS });
   } else {
     await dropCron(QUEUES.signHookSweep);
+  }
+  if (deps.runtime.installed('ads')) {
+    await boss.work<AdsConversionEnqueueJob>(QUEUES.adsConversionEnqueue, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runAdsConversionEnqueue({ runtime: deps.runtime }, job.data);
+    });
+    await boss.work<AdsConversionDeliverJob>(QUEUES.adsConversionDeliver, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runAdsConversionDeliver(
+        { runtime: deps.runtime, workerDb: deps.workerDb, broker: wakeBroker ?? null },
+        job.data,
+      );
+    });
+    await boss.work(QUEUES.adsConversionSweep, { batchSize: 1 }, async () => {
+      const done = await runAdsConversionSweep({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        send: (job: AdsConversionDeliverJob) =>
+          boss.send(QUEUES.adsConversionDeliver, job, {
+            singletonKey: jobKey(job.orgId, QUEUES.adsConversionDeliver, job.eventLogId),
+            retryLimit: 0,
+            expireInSeconds: ADS_CONVERSION_DELIVER_EXPIRE_SECONDS,
+          }),
+      });
+      if (done.handedOver + done.failures > 0) {
+        console.log(`[ads-conversion-sweep] handed over ${done.handedOver}, failures ${done.failures}`);
+      }
+    });
+    await boss.schedule(QUEUES.adsConversionSweep, ADS_CONVERSION_SWEEP_CRON, null, {
+      tz: MEMBER_VY_SWEEP_TZ,
+      missed: 'once',
+      expireInSeconds: ADS_CONVERSION_SWEEP_EXPIRE_SECONDS,
+    });
+  } else {
+    await dropCron(QUEUES.adsConversionSweep);
   }
   // Outbound External Email API v1.1 delivery webhooks (#10370): a sweep every minute hands queued deliveries to email-hook-deliver, and one job per delivery posts signed PII-minimal metadata
   // to the endpoint an owner or admin configured through email.webhook.create (email-hook.ts, using postSigned of mcp-wake.ts). Without a credential key no secret can be opened, so neither runs.
@@ -5755,6 +5856,84 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     : null;
   if (billingOverageTimer) void billingOverageSweep();
 
+  // Commercial coworker entitlement reconciliation sweep + immediate NOTIFY trigger (#12738 Slice 1D, Section 4.5):
+  // active ONLY when BILLING_ENTITLEMENTS_URL is set (billingCommercial === true); mutates strictly on fresh snapshots.
+  // Both the periodic sweep and PG NOTIFY reconcile serialize per orgId so an older sweep snapshot can never race
+  // and overwrite a newer NOTIFY-triggered reconciliation for the same org.
+  const billingCoworkerSnapshot = deps.aiPrice?.billingCoworkerSnapshot;
+  const billingInvalidate = deps.aiPrice?.billingInvalidate;
+  const orgReconcileTail = new Map<string, Promise<unknown>>();
+  const serializedOrgReconcile = <T>(orgId: string, fn: () => Promise<T>): Promise<T> => {
+    const prev = orgReconcileTail.get(orgId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    const tail = next
+      .then(() => undefined, () => undefined)
+      .finally(() => {
+        if (orgReconcileTail.get(orgId) === tail) orgReconcileTail.delete(orgId);
+      });
+    orgReconcileTail.set(orgId, tail);
+    return next;
+  };
+  let reconcilingCoworkers = false;
+  const billingCoworkerCursor: BillingCoworkerReconcileCursor = { afterOrg: null };
+  const billingCoworkerSweep = async () => {
+    if (!billingCommercial || !billingCoworkerSnapshot || reconcilingCoworkers || stopped) return;
+    reconcilingCoworkers = true;
+    try {
+      const done = await sweepBillingCoworkerReconciliation({
+        workerDb: deps.workerDb,
+        runtime: deps.runtime,
+        billingSnapshot: billingCoworkerSnapshot,
+        cursor: billingCoworkerCursor,
+        serializeOrg: serializedOrgReconcile,
+      });
+      if (done.activated > 0 || done.entitled > 0 || done.revoked > 0) {
+        console.log(
+          `[billing-coworker-reconcile] checked ${done.orgsChecked}, activated ${done.activated}, entitled ${done.entitled}, revoked ${done.revoked}, failed ${done.failed}`,
+        );
+      }
+    } catch (error) {
+      console.error('[billing-coworker-reconcile] sweep error', error instanceof Error ? error.name : 'unknown');
+    } finally {
+      reconcilingCoworkers = false;
+    }
+  };
+  const billingCoworkerTimer =
+    billingCommercial && billingCoworkerSnapshot
+      ? setInterval(() => void billingCoworkerSweep(), BILLING_COWORKER_RECONCILE_SWEEP_MS)
+      : null;
+
+  // Immediate per-org coworker reconciliation queue driven by PG NOTIFY ludy_billing_invalidate.
+  const pendingReconcileOrgs = new Set<string>();
+  const inflightReconcileOrgs = new Set<string>();
+  const enqueueOrgCoworkerReconcile = (orgId: string) => {
+    if (!billingCommercial || !billingCoworkerSnapshot || stopped) return;
+    if (inflightReconcileOrgs.has(orgId)) {
+      pendingReconcileOrgs.add(orgId);
+      return;
+    }
+    inflightReconcileOrgs.add(orgId);
+    void serializedOrgReconcile(orgId, async () => {
+      try {
+        await reconcileOrgCoworkers({
+          orgId,
+          runtime: deps.runtime,
+          billingSnapshot: billingCoworkerSnapshot,
+        });
+      } catch (error) {
+        console.warn(
+          `[billing-coworker-reconcile] notify reconcile org ${orgId.slice(0, 8)} failed`,
+          error instanceof Error ? error.name : 'unknown',
+        );
+      } finally {
+        inflightReconcileOrgs.delete(orgId);
+        if (pendingReconcileOrgs.delete(orgId) && !stopped) {
+          enqueueOrgCoworkerReconcile(orgId);
+        }
+      }
+    });
+  };
+
   // Missing-invoice reminders (#669): every 15 minutes, the orgs whose monthly reminder is due.
   let remindingInvoices = false;
   const missingInvoiceSweep = async () => {
@@ -6540,6 +6719,19 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 await queueNotesMemberPurge(boss, row);
                 await queueNotesTodoFeedRevoke(boss, row);
               }
+              if (row.type === 'kernel.coworker.attachment.extract_queued') {
+                const attachmentId = String(row.payload.attachmentId);
+                await boss.send(
+                  QUEUES.coworkerAttachmentExtract,
+                  { orgId: row.org_id, attachmentId },
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.coworkerAttachmentExtract, attachmentId),
+                    retryLimit: 3,
+                    retryDelay: 5,
+                    retryBackoff: true,
+                  },
+                );
+              }
               if (notes && row.type === 'notes.attachment.extract_queued') {
                 await queueNoteAttachmentExtract(boss, row);
               }
@@ -7267,10 +7459,95 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
+              // Outbound Ad Conversions API feedback loop (#13108, Wave J1): enqueue deduplicated, consent-gated events for paid orders, won deals, and confirmed bookings.
+              if (ads && row.type === 'crm.sales_order.paid') {
+                const orderId = String(row.payload.order_id ?? '');
+                if (orderId) {
+                  await boss.send(
+                    QUEUES.adsConversionEnqueue,
+                    {
+                      orgId: row.org_id,
+                      sourceType: 'sales_order',
+                      sourceId: orderId,
+                      partyId: typeof row.payload.party_id === 'string' ? row.payload.party_id : null,
+                      valueAmount: typeof row.payload.value_amount === 'string' ? row.payload.value_amount : '0',
+                      currency: typeof row.payload.currency === 'string' ? row.payload.currency : 'VND',
+                      ...(typeof row.payload.paid_at === 'string' ? { eventTime: row.payload.paid_at } : {}),
+                    } satisfies AdsConversionEnqueueJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.adsConversionEnqueue, `sales_order:${orderId}`),
+                      retryLimit: 3,
+                      retryDelay: 15,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+                return null;
+              }
+              if (ads && row.type === 'crm.deal.won') {
+                const dealId = String(row.payload.deal_id ?? '');
+                if (dealId) {
+                  await boss.send(
+                    QUEUES.adsConversionEnqueue,
+                    {
+                      orgId: row.org_id,
+                      sourceType: 'deal',
+                      sourceId: dealId,
+                      partyId: typeof row.payload.party_id === 'string' ? row.payload.party_id : null,
+                      valueAmount: typeof row.payload.value_amount === 'string' ? row.payload.value_amount : '0',
+                      currency: typeof row.payload.currency === 'string' ? row.payload.currency : 'VND',
+                      ...(typeof row.payload.won_at === 'string' ? { eventTime: row.payload.won_at } : {}),
+                    } satisfies AdsConversionEnqueueJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.adsConversionEnqueue, `deal:${dealId}`),
+                      retryLimit: 3,
+                      retryDelay: 15,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+                return null;
+              }
+              if (ads && row.type === 'ads.conversion.delivery_requested') {
+                const eventLogId = String(row.payload.event_log_id ?? '');
+                const destinationId = String(row.payload.destination_id ?? '');
+                if (eventLogId && destinationId) {
+                  return boss.send(
+                    QUEUES.adsConversionDeliver,
+                    { orgId: row.org_id, eventLogId, destinationId } satisfies AdsConversionDeliverJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.adsConversionDeliver, eventLogId),
+                      retryLimit: 0,
+                      expireInSeconds: ADS_CONVERSION_DELIVER_EXPIRE_SECONDS,
+                    },
+                  );
+                }
+                return null;
+              }
               // A booking confirmed or moved (#1319): its reminders, each due at its lead before the start (none in the past).
               if (crm && row.type === 'crm.booking.scheduled') {
                 const bookingId = String(row.payload.booking_id);
                 const startsAt = String(row.payload.starts_at);
+                if (ads && bookingId) {
+                  // Use booking confirmation time (ctx.now on enqueue), never future `startsAt` which Meta/Google reject.
+                  await boss.send(
+                    QUEUES.adsConversionEnqueue,
+                    {
+                      orgId: row.org_id,
+                      sourceType: 'booking',
+                      sourceId: bookingId,
+                      partyId: null,
+                      valueAmount: '0',
+                      currency: 'VND',
+                    } satisfies AdsConversionEnqueueJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.adsConversionEnqueue, `booking:${bookingId}`),
+                      retryLimit: 3,
+                      retryDelay: 15,
+                      retryBackoff: true,
+                    },
+                  );
+                }
                 const start = Date.parse(startsAt);
                 if (Number.isNaN(start)) return null;
                 return Promise.all(
@@ -8131,6 +8408,27 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       } catch (error) {
         console.log(`[payment-collection-hook] relay failed (${error instanceof Error ? error.name : 'unknown'})`);
       }
+      // Signed supplier disbursement webhooks (Wave 26-1, #12946, #13037): drain parked notices promptly
+      // when disbursement_hook_put_notice notifies ludy_outbox so 100-item batches never wait 5 minutes.
+      const relayDisbProviders: Record<string, PaymentDisbursementProvider> = {
+        ...(deps.channels?.paymentDisbursementSandbox ? { [deps.channels.paymentDisbursementSandbox.id]: deps.channels.paymentDisbursementSandbox } : {}),
+        ...(deps.channels?.paymentDisbursement ? { [deps.channels.paymentDisbursement.id]: deps.channels.paymentDisbursement } : {}),
+      };
+      try {
+        if (finance && deps.channels?.broker && Object.keys(relayDisbProviders).length > 0) {
+          const { processed } = await relayDisbursementHookNotices({
+            workerDb: deps.workerDb,
+            runtime: deps.runtime,
+            broker: deps.channels.broker,
+            providers: relayDisbProviders,
+          });
+          if (processed > 0) {
+            console.log(`[payment-disbursement-hook] ${processed} notice(s) relayed`);
+          }
+        }
+      } catch (error) {
+        console.log(`[payment-disbursement-hook] relay failed (${error instanceof Error ? error.name : 'unknown'})`);
+      }
       // A signed push of a marketplace (TikTok Shop, Shopee, Lazada; #4327, S3a of #4315): the route stored the raw push under the hook key of one connection; here the connection's sealed secret is opened, the HMAC is checked
       // (constant-time) and the push must name the connection's own shop or seller, and each connection with a good push gets ONE coalesced poll (ids only: the body is never in a job). A refused one is counted on its hook after the batch
       // commits (ten in an hour stop it). The claim deletes the pushes as it takes them, and the claim and the sends share one transaction, so a failure leaves them waiting (the sweep deletes any older than ten minutes).
@@ -8299,6 +8597,27 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   await listener.connect();
   await listener.query('LISTEN ludy_outbox');
   listener.on('notification', () => void relay());
+  let billingInvalidateListener: BillingInvalidateListener | null = null;
+  if (billingCommercial) {
+    billingInvalidateListener = await startBillingInvalidateListener({
+      createClient: () =>
+        new pg.Client({
+          connectionString: deps.connectionString,
+          application_name: 'ludy-billing-invalidate-listen',
+          keepAlive: true,
+          keepAliveInitialDelayMillis: 10_000,
+          connectionTimeoutMillis: 10_000,
+        }),
+      onInvalidate: (orgId) => {
+        try {
+          billingInvalidate?.(orgId);
+        } catch (error) {
+          console.warn('[billing-invalidate] worker cache clear failed', error instanceof Error ? error.name : 'unknown');
+        }
+        enqueueOrgCoworkerReconcile(orgId);
+      },
+    });
+  }
   const timer = setInterval(() => void relay(), 1000);
   void relay();
   const instance = deps.instance ?? hostname();
@@ -8375,6 +8694,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (mailTimer) clearInterval(mailTimer);
     if (emailCampaignTimer) clearInterval(emailCampaignTimer);
     if (emailSequenceTimer) clearInterval(emailSequenceTimer);
+    if (emailJourneyTimer) clearInterval(emailJourneyTimer);
     if (evergreenTimer) clearInterval(evergreenTimer);
     if (recurringTimer) clearInterval(recurringTimer);
     if (projectsRecurringTimer) clearInterval(projectsRecurringTimer);
@@ -8392,6 +8712,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     clearInterval(mcpEngageReadsNoticeTimer);
     clearInterval(securityTimer);
     if (billingOverageTimer) clearInterval(billingOverageTimer);
+    if (billingCoworkerTimer) clearInterval(billingCoworkerTimer);
+    if (billingInvalidateListener) await billingInvalidateListener.close();
     if (closingTimer) clearInterval(closingTimer);
     if (documentRequestReminderTimer) clearInterval(documentRequestReminderTimer);
     if (reportTimer) clearInterval(reportTimer);

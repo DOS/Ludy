@@ -422,6 +422,14 @@ const SPECS: readonly ToolSpec[] = [
       'Proposes cancelling ONE change of a running ad that a person asked for and that is still waiting, and that would start or raise spend: starting a paused part again, a higher daily budget or a later last day (changeId from `queuedRaises` of the launch in ludy_ads_launches). Cancelling only reduces what is pending; a change that was already sent to the ad platform cannot be cancelled. It cannot cancel a waiting pause, archive, lower budget or earlier end (that would keep an ad running that a person wanted stopped).' + HOW,
     module: 'ads',
   },
+  {
+    command: 'ads.conversion.destination_action_approved',
+    tool: 'ludy_ads_conversion_destination_action',
+    title: 'Propose pausing, resuming, or updating triggers on a Conversions API destination',
+    description:
+      'Proposes pausing, resuming, or adjusting milestone triggers (triggerSalesOrderPaid, triggerDealWon, triggerBookingScheduled) on ONE configured outbound Ad Conversions API destination (destinationId from ludy_ads_conversions_health; action: "pause", "resume", or "update_triggers"; optional reason). Never touches API tokens or customer data; a person must approve this proposal in Ludy before the destination changes.' + HOW,
+    module: 'ads',
+  },
 ];
 
 const TWINS = new Map<string, { input: unknown }>([...conversationProposalCommands, ...crmEngageProposalCommands, postSubmitApproved, variantScheduleApproved, occasionPackApplyApproved, ...emailEngageProposalCommands, ...adsEngageProposalCommands].map((c) => [c.name, c]));

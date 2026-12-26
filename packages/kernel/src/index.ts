@@ -44,6 +44,7 @@ export * from './proposal-reminders.ts';
 export * from './tax-calendar.ts';
 export * from './audit-log.ts';
 export * from './ai-budget.ts';
+export * from './billing-quotas.ts';
 export * from './usage-limits.ts';
 export * from './user-status.ts';
 export { WAITING_FOR_AI_BUDGET, WAITING_FOR_BUDGET } from './file-status.ts';
@@ -114,15 +115,36 @@ export {
 } from './reply-item-check.ts';
 export { memberProfiles, type MemberProfile } from './profiles.ts';
 export {
+  COWORKER_ATTACHMENT_LIST_LIMIT,
+  COWORKER_ATTACHMENT_MAX_BYTES,
+  COWORKER_ATTACHMENT_MAX_EXTRACTED_BYTES,
+  COWORKER_ATTACHMENT_MAX_PENDING_PER_THREAD,
+  COWORKER_ATTACHMENT_MAX_PER_MEMBER_24H,
+  COWORKER_ATTACHMENT_MAX_PER_TURN,
+  COWORKER_ATTACHMENT_PREVIEW_MAX_CHARS,
+  COWORKER_ATTACHMENT_RETENTION_DAYS,
+  COWORKER_ATTACHMENT_WORKFLOW_TARGETS,
   COWORKER_ENTITLEMENT_STATUSES,
   COWORKER_EXTERNAL_GRANT_MODES,
   COWORKER_EXTERNAL_ID_MAX_LEN,
   COWORKER_THREAD_TITLE_MAX_LEN,
+  PAID_COWORKER_KEYS,
+  assertPaidCoworkerBillingEntitled,
+  buildCoworkerChatCommands,
   buildCoworkerChatQueries,
+  coworkerAttachmentCreate,
+  coworkerAttachmentDelete,
+  coworkerAttachmentExtractComplete,
+  coworkerAttachmentGet,
+  coworkerAttachmentGetForDispatch,
+  coworkerAttachmentLink,
+  coworkerAttachmentList,
+  coworkerAttachmentResolveForTurn,
   coworkerChatCommands,
   coworkerChatPreflight,
   coworkerChatQueries,
   coworkerEntitlementList,
+  coworkerEntitlementReconcile,
   coworkerEntitlementSet,
   coworkerKillSwitchCheck,
   coworkerProvisionNotify,
@@ -132,11 +154,22 @@ export {
   coworkerThreadGet,
   coworkerThreadList,
   coworkerThreadUpdate,
+  resolveCoworkerBillingSnapshot,
   sanitizeCoworkerThreadTitle,
+  suggestedWorkflowsForMime,
   zBoundedExternalId,
+  zCoworkerAttachmentExtractionStatus,
+  zCoworkerAttachmentWorkflowTarget,
   zCoworkerEntitlementStatus,
   zCoworkerExternalGrantMode,
   zCoworkerKey,
+  type CoworkerAttachmentForDispatch,
+  type CoworkerAttachmentForTurn,
+  type CoworkerAttachmentView,
+  type CoworkerAttachmentWorkflowTarget,
+  type CoworkerBillingEntitlementItem,
+  type CoworkerBillingSnapshotPort,
+  type CoworkerBillingSnapshotResult,
   type CoworkerChatPreflightResult,
   type CoworkerEntitlementStatus,
   type CoworkerEntitlementView,

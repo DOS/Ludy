@@ -63,6 +63,8 @@ const MACHINERY = new Set([
   'ludy_ads.conversion_destination_secret',
   // #9548: definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants.
   'ludy_crm.enrichment_connector_secret',
+  // #13111 (Wave J4, Step 0): definer-only CredentialBroker-sealed Gmail and Microsoft 365 OAuth token envelope per sales rep mailbox connection: reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_crm.rep_mailbox_credential',
   // #10368 (External Email API v1 Slice 1, Step 0): atomic per-org per-UTC-day transactional API send counter (definer-only, RLS enabled, zero login role grants). Lands before its table (PENDING_TABLES).
   'ludy_email.api_daily_usage',
   // #540 (Email E3): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant.
@@ -200,11 +202,7 @@ const MACHINERY = new Set([
 const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
   // #2474 Step 0 (#9752) -> Step 1: ludy_ads.ad_style_profile graduated to active RLS checks.
-  // #13108 (Wave J1, Step 0): outbound Ad Conversions API destinations, definer-only sealed token secrets (MACHINERY), hashed delivery logs, and per-party VN PDPL conversion consent. Land before their tables.
-  'ludy_ads.conversion_destination',
-  'ludy_ads.conversion_destination_secret',
-  'ludy_ads.conversion_event_log',
-  'ludy_ads.party_conversion_consent',
+  // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination, ludy_ads.conversion_destination_secret (MACHINERY), ludy_ads.conversion_event_log, and ludy_ads.party_conversion_consent graduated to active RLS checks.
   // #9060 Step 0 (#9062) -> Step 1 (Analytics V1 Wave 1 Slice 1): ludy_analytics.anomaly_alert, cohort_retention_daily, data_source, metric_daily, query_usage_daily, and saved_view graduated to active RLS checks.
   // #9084 Step 0 -> Step 1: ludy_crm.quote_preset graduated to active RLS checks.
   // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
@@ -238,15 +236,16 @@ const PENDING_TABLES = new Set<string>([
   // #12847 (Wave I3, graduated from Step 0 #12853): ludy_crm.affiliate_partner and append-only ludy_crm.affiliate_commission_ledger graduated to active RLS checks.
   // #12846 (Wave I2, graduated from Step 0 #12856): ludy_crm.lifecycle_reminder graduated to active RLS checks.
   // #12849 (Wave I5, graduated from Step 0 #12884): ludy_crm.restock_waitlist graduated to active RLS checks.
-  // #13109 (Wave J2, Step 0): configurable CRM lead scoring rules and per-party score snapshots. Land before their tables.
-  'ludy_crm.lead_score_rule',
-  'ludy_crm.lead_score_snapshot',
+  // #13109 (Wave J2, graduated from Step 0 #13115): ludy_crm.lead_score_rule and ludy_crm.lead_score_snapshot graduated to active RLS checks.
+  // #13111 (Wave J4, Step 0): 2-way sales rep mailbox sync connections, definer-only sealed credentials (MACHINERY), synced messages, and Dy follow-up proposals. Land before their tables.
+  'ludy_crm.rep_mailbox_connection',
+  'ludy_crm.rep_mailbox_credential',
+  'ludy_crm.rep_mailbox_message',
+  'ludy_crm.rep_mailbox_proposal',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
-  // #13110 (Wave J3 Step 0): multi-branch customer journey builder definitions, enrollments, and NO_UPDATE step logs. Land before their tables.
-  'ludy_email.journey',
-  'ludy_email.journey_enrollment',
-  'ludy_email.journey_step_log',
+  // #13110 (Wave J3 Step 0): multi-branch customer journey builder definitions, enrollments, and NO_UPDATE step logs. Lands before its migration.
+  // #13110 Step 0: graduated in Step 1 feature PR (20270610110000_ludy_email_customer_journeys.sql).
   'ludy_email.opt_in_token',
   // #11940 (Wave C5b, graduated from Step 0 #11996): ludy_email.provider_account, ludy_email.provider_account_secret (MACHINERY), and ludy_email.provider_event_pending (MACHINERY) graduated to active RLS checks.
   'ludy_email.signup_form',
@@ -307,10 +306,8 @@ const PENDING_TABLES = new Set<string>([
   // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #13114 (Vy chat attachments, Slice 1a Step 0): per-member Vy chat file and image attachments sealed by own_member_coworker_attachment. Lands before its table.
-  'ludy_kernel.member_coworker_attachment',
-  // #12738 (Slice 1E, Step 0): short-TTL per-admit upload storage reservation table for concurrent commercial storage quota serialization. Lands before its table.
-  'ludy_kernel.org_storage_reservation',
+  // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_storage_reservation graduated to active RLS checks.
+  // #13114 (Vy chat attachments, graduated from Step 0 #13124 -> Slice 1b): ludy_kernel.member_coworker_attachment graduated to active RLS checks (own_member_coworker_attachment).
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
   // #12845 (Wave I1, Step 0 #12857 -> Step 1): ludy_kernel.conversation_comment_log, conversation_comment_opt_out, conversation_comment_rule, and conversation_comment_suggestion graduated to active RLS checks.
   // #12306 (Wave E4, Step 0 #12319 -> Step 1): ludy_kernel.conversation_faq_hit, ludy_kernel.conversation_faq_rule, and ludy_kernel.conversation_faq_suggestion graduated to active RLS checks.
@@ -357,9 +354,7 @@ const PENDING_TABLES = new Set<string>([
   // #12670 Step 0 (#12626) -> Slice 1 (Wave 42B): ludy_projects.project_punch_items, project_punch_item_photos, and project_handovers graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_handovers).
   // #12912 Step 0 (#12883) -> Slice 1 (Wave 43B): ludy_projects.project_equipment_assets, project_equipment_checkouts, and project_equipment_photos graduated to active RLS checks under user/system read + briefing_sealed_closed (plus #2604 project_visibility on checkouts and photos).
   // #13028 Step 0 (#13006) -> Slice 1 (Wave 44B): ludy_projects.project_drawings and project_drawing_revisions graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
-  // #13133 (Projects Wave 45B Step 0): per-project RFI & submittal register and append-only entry log under #2604 project_visibility + user/system read + briefing_sealed_closed. Land before their tables.
-  'ludy_projects.project_rfi_submittal',
-  'ludy_projects.project_rfi_submittal_entry',
+  // #13145 Step 0 (#13133) -> Slice 1 (Wave 45B): ludy_projects.project_rfi_submittal and project_rfi_submittal_entry graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (entry table is APPEND_ONLY).
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -435,6 +430,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_crm.enrichment_external_proposal', () => 'false'], // CRM external enrichment proposals (#9548); closed to member_vy via member_vy_sealed_closed and user/system-only SELECT.
   ['ludy_crm.party_attention_seen', () => 'false'], // A member's own attention acknowledgements (#4993); read in user context alone, an agent context reads none.
   ['ludy_crm.pre_meeting_brief', () => 'false'], // Wake-driven Dy pre-meeting brief drafts (#9751): closed to member_vy via member_vy_sealed_closed; read in user and system contexts only.
+  ['ludy_crm.rep_mailbox_connection', () => 'false'], // Sales rep Gmail/Microsoft 365 mailbox connection (#13111): closed to member_vy via member_vy_sealed_closed; own rep in user context or system worker only.
+  ['ludy_crm.rep_mailbox_message', () => 'false'], // Synced sales rep email messages (#13111): closed to member_vy via member_vy_sealed_closed; user (shared_with_crm or own rep) and system contexts only.
+  ['ludy_crm.rep_mailbox_proposal', () => 'false'], // Dy next-step proposals extracted from synced sales emails (#13111): closed to member_vy via member_vy_sealed_closed; user (shared_with_crm or own rep) and system contexts only.
   ['ludy_crm.rep_style_profile', () => 'false'], // Per-rep Dy writing style profile (#9314): closed to member_vy via member_vy_sealed_closed; read by own rep, owner/admin, system, and company MCP grant only.
   ['ludy_email.campaign_approval', () => 'false'], // Human-only R2 campaign review decisions (#544); read and written in user context alone, an agent context reads none.
   ['ludy_email.provider_account', () => 'false'], // Per-org opt-in BYO email provider configuration (#11940); read by owner/admin in user context or system context only, agent contexts read none.
@@ -2755,11 +2753,11 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #13108 (Wave J1, Step 0): org-scoped outbound Ad Conversions API destinations (user, system, or whole-org mcp_company read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #13108 (Wave J1, graduated from Step 0 #13117): org-scoped outbound Ad Conversions API destinations (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_ads.conversion_destination': {
     make: (o) => ({ row: adsConversionDestinationRow(o) }),
   },
-  // #13108 (Wave J1, Step 0): definer-only CredentialBroker-sealed API token envelope per outbound Ad Conversions API destination (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its migration.
+  // #13108 (Wave J1, graduated from Step 0 #13117): definer-only CredentialBroker-sealed API token envelope per outbound Ad Conversions API destination (MACHINERY, zero grants to login/tenant roles).
   'ludy_ads.conversion_destination_secret': {
     make: (o) => {
       const destination = adsConversionDestinationRow(o);
@@ -2769,7 +2767,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #13108 (Wave J1, Step 0): hashed outbound Ad Conversions API delivery ledger (user, system, or whole-org mcp_company read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #13108 (Wave J1, graduated from Step 0 #13117): hashed outbound Ad Conversions API delivery ledger (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_ads.conversion_event_log': {
     make: (o) => {
       const destination = adsConversionDestinationRow(o);
@@ -2792,7 +2790,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #13108 (Wave J1, Step 0): explicit per-party VN PDPL ad-conversion marketing/analytics consent state, keyed by (org_id, party_id). Lands in PENDING_TABLES before its migration.
+  // #13108 (Wave J1, graduated from Step 0 #13117): explicit per-party VN PDPL ad-conversion marketing/analytics consent state, keyed by (org_id, party_id).
   'ludy_ads.party_conversion_consent': {
     make: (o) => {
       const partyId = randomUUID();
@@ -3642,7 +3640,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     },
     update: { set: 'description = description' },
   },
-  // #13109 (Wave J2, Step 0): configurable per-org CRM lead scoring rules (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, signal_type), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #13109 (Wave J2, graduated from Step 0 #13115): configurable per-org CRM lead scoring rules (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, signal_type), apply_tenant_rls).
   'ludy_crm.lead_score_rule': {
     noInsertControl: 'at most nine rules per org (UNIQUE (org_id, signal_type)); owners and admins write rules through crm.lead_scoring.rules.save (crm-lead-scoring.db.test.ts tests it)',
     make: (o) => ({
@@ -3659,7 +3657,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
     update: { set: 'updated_at = updated_at' },
   },
-  // #13109 (Wave J2, Step 0): per-party deterministic 0..100 lead score snapshot and top factors (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, party_id), apply_tenant_rls). Lands in PENDING_TABLES before its migration.
+  // #13109 (Wave J2, graduated from Step 0 #13115): per-party deterministic 0..100 lead score snapshot and top factors (org_id, PRIMARY KEY (org_id, id), UNIQUE (org_id, party_id), apply_tenant_rls).
   'ludy_crm.lead_score_snapshot': {
     make: (o) => {
       const partyId = randomUUID();
@@ -4240,6 +4238,140 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'updated_at = updated_at' },
+  },
+  // #13111 (Wave J4, Step 0): per-rep 2-way Gmail and Microsoft 365 mailbox connection (PRIMARY KEY (org_id, id), own-member + system RESTRICTIVE policy, member_vy_sealed_closed, column-level GRANT UPDATE). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.rep_mailbox_connection': {
+    update: { set: 'display_name = display_name' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        member_id: o.owner,
+        provider: 'gmail',
+        mailbox_email: `rls-${tag()}@rep-mailbox.test`,
+        display_name: 'RLS matrix mailbox',
+      },
+    }),
+  },
+  // #13111 (Wave J4, Step 0): definer-only CredentialBroker-sealed OAuth token envelope per sales rep mailbox connection (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.rep_mailbox_credential': {
+    make: (o) => {
+      const connectionId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.rep_mailbox_connection',
+            values: {
+              org_id: o.id,
+              id: connectionId,
+              member_id: o.owner,
+              provider: 'gmail',
+              mailbox_email: `rls-${tag()}@rep-mailbox.test`,
+              display_name: 'RLS matrix mailbox',
+            },
+          },
+        ],
+        row: { org_id: o.id, id: connectionId, key_id: 'rls-matrix', envelope: '\\x00' },
+      };
+    },
+  },
+  // #13111 (Wave J4, Step 0): synced sales rep email messages matched to an existing CRM contact (PRIMARY KEY (org_id, id), shared_with_crm vs private_to_rep RLS, member_vy_sealed_closed). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.rep_mailbox_message': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const connectionId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.rep_mailbox_connection',
+            values: {
+              org_id: o.id,
+              id: connectionId,
+              member_id: o.owner,
+              provider: 'gmail',
+              mailbox_email: `rls-${tag()}@rep-mailbox.test`,
+              display_name: 'RLS matrix mailbox',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          connection_id: connectionId,
+          member_id: o.owner,
+          provider_message_id: `msg-${tag()}`,
+          thread_id: `thr-${tag()}`,
+          contact_id: o.party,
+          direction: 'inbound',
+          from_email: 'client@example.com',
+          to_emails: '{rep@example.com}',
+          subject: 'RLS matrix synced email',
+          snippet: 'Follow-up note',
+          body_text: 'Follow-up note',
+          sent_at: '2026-12-26T00:00:00Z',
+          visibility: 'shared_with_crm',
+          delivery_status: 'synced',
+        },
+      };
+    },
+  },
+  // #13111 (Wave J4, Step 0): Dy follow-up task and deal-stage change proposals extracted from synced sales emails (PRIMARY KEY (org_id, id), shared_with_crm vs private_to_rep RLS, member_vy_sealed_closed). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.rep_mailbox_proposal': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const connectionId = randomUUID();
+      const messageId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_crm.rep_mailbox_connection',
+            values: {
+              org_id: o.id,
+              id: connectionId,
+              member_id: o.owner,
+              provider: 'gmail',
+              mailbox_email: `rls-${tag()}@rep-mailbox.test`,
+              display_name: 'RLS matrix mailbox',
+            },
+          },
+          {
+            table: 'ludy_crm.rep_mailbox_message',
+            values: {
+              org_id: o.id,
+              id: messageId,
+              connection_id: connectionId,
+              member_id: o.owner,
+              provider_message_id: `msg-${tag()}`,
+              thread_id: `thr-${tag()}`,
+              contact_id: o.party,
+              direction: 'inbound',
+              from_email: 'client@example.com',
+              to_emails: '{rep@example.com}',
+              subject: 'RLS matrix proposal email',
+              snippet: 'Send proposal Friday',
+              body_text: 'Send proposal Friday',
+              sent_at: '2026-12-26T00:00:00Z',
+              visibility: 'shared_with_crm',
+              delivery_status: 'synced',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          message_id: messageId,
+          contact_id: o.party,
+          member_id: o.owner,
+          visibility: 'shared_with_crm',
+          kind: 'follow_up_task',
+          summary: 'Send updated proposal by Friday',
+          confidence: 'medium',
+          tainted: 'true',
+          actor_origin: 'ai',
+          status: 'pending',
+        },
+      };
+    },
   },
   // #9314 (Step 1, graduated from Step 0 #9697): lightweight PDPL-safe per-rep writing style memory (PRIMARY KEY (org_id, id), UNIQUE (org_id, user_id), apply_tenant_rls,
   // RESTRICTIVE member_vy_sealed_closed, column-level GRANT UPDATE on style fields).

@@ -2,8 +2,22 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import {
-  zId,
-} from './schemas.ts';
+  zAdsConversionAdvisorInput,
+  zAdsConversionAdvisorResult,
+  zAdsConversionConsentSetInput,
+  zAdsConversionConsentView,
+  zAdsConversionDestinationApplyActionInput,
+  zAdsConversionDestinationDeleteInput,
+  zAdsConversionDestinationSaveRpcInput,
+  zAdsConversionDestinationView,
+  zAdsConversionEventLogListInput,
+  zAdsConversionEventLogView,
+  zAdsConversionHealthInput,
+  zAdsConversionHealthSummary,
+  zAdsConversionRetryInput,
+  zAdsConversionSendTestInput,
+} from './ads-conversions.ts';
+import { zId } from './schemas.ts';
 import {
   zProjectProofArchiveInput,
   zProjectProofArchiveResult,
@@ -143,6 +157,20 @@ import {
   zProjectDrawingRevisionSupersedeInput,
   zProjectDrawingUpdateInput,
 } from './projects-drawings.ts';
+import {
+  zProjectRfiSubmittalCloseInput,
+  zProjectRfiSubmittalCreateRpcInput,
+  zProjectRfiSubmittalDetail,
+  zProjectRfiSubmittalEntryAddRpcInput,
+  zProjectRfiSubmittalEntryMutateResult,
+  zProjectRfiSubmittalGetInput,
+  zProjectRfiSubmittalHandoffInput,
+  zProjectRfiSubmittalListInput,
+  zProjectRfiSubmittalListResult,
+  zProjectRfiSubmittalMutateResult,
+  zProjectRfiSubmittalUpdateInput,
+  zProjectRfiSubmittalVoidInput,
+} from './projects-rfi-submittals.ts';
 import {
   zProjectMessengerCardPreviewInput,
   zProjectMessengerCardPreviewResult,
@@ -324,6 +352,10 @@ import {
   zProjectEquipmentApplyProposalInput,
   zProjectEquipmentApplyProposalResult,
 } from './projects-equipment-advisor.ts';
+import {
+  zProjectDrawingAdvisorAnalyzeInput,
+  zProjectDrawingAdvisorResult,
+} from './projects-drawing-advisor.ts';
 import {
   zProjectSubcontractAdvisorInput,
   zProjectSubcontractAdvisorResult,
@@ -1287,6 +1319,28 @@ import {
   zEmailWebhookUpdateInput,
   zEmailWebhookWithSecretResult,
 } from './email.ts';
+import {
+  zEmailJourneyAiDraftCopyCall,
+  zEmailJourneyAiDraftCopyResult,
+  zEmailJourneyAiRecommendCall,
+  zEmailJourneyAiRecommendResult,
+  zEmailJourneyCreateCall,
+  zEmailJourneyDecideCall,
+  zEmailJourneyDetail,
+  zEmailJourneyDryRunInput,
+  zEmailJourneyDryRunResult,
+  zEmailJourneyEnrollCall,
+  zEmailJourneyEnrollResult,
+  zEmailJourneyEnrollmentView,
+  zEmailJourneyGetInput,
+  zEmailJourneyList,
+  zEmailJourneyListInput,
+  zEmailJourneyRefCall,
+  zEmailJourneyStopEnrollmentCall,
+  zEmailJourneyTemplatesInput,
+  zEmailJourneyTemplatesResult,
+  zEmailJourneyUpdateCall,
+} from './email-journeys.ts';
 
   // Email (#540, email plan section 3.4): the sender domains an org sends from. Owners and admins read, add, recheck and remove them; every member
   // reads the From a mail of a stream may carry.
@@ -1378,6 +1432,21 @@ export const emailContract = {
   draftSequenceWithAi: oc.input(zEmailSequenceAiDraftCall).output(zEmailSequenceAiDraftResult),
   sequenceFunnel: oc.input(zEmailSequenceFunnelInput).output(zEmailSequenceFunnel),
   summarizeSequenceFunnelWithAi: oc.input(zEmailSequenceFunnelAiSummaryCall).output(zEmailSequenceFunnelAiSummaryResult),
+  journeys: oc.input(zEmailJourneyListInput).output(zEmailJourneyList),
+  journey: oc.input(zEmailJourneyGetInput).output(zEmailJourneyDetail),
+  journeyTemplates: oc.input(zEmailJourneyTemplatesInput).output(zEmailJourneyTemplatesResult),
+  createJourney: oc.input(zEmailJourneyCreateCall).output(zEmailJourneyDetail),
+  updateJourney: oc.input(zEmailJourneyUpdateCall).output(zEmailJourneyDetail),
+  submitJourney: oc.input(zEmailJourneyRefCall).output(zEmailJourneyDetail),
+  decideJourney: oc.input(zEmailJourneyDecideCall).output(zEmailJourneyDetail),
+  pauseJourney: oc.input(zEmailJourneyRefCall).output(zEmailJourneyDetail),
+  resumeJourney: oc.input(zEmailJourneyRefCall).output(zEmailJourneyDetail),
+  archiveJourney: oc.input(zEmailJourneyRefCall).output(zEmailJourneyDetail),
+  enrollJourney: oc.input(zEmailJourneyEnrollCall).output(zEmailJourneyEnrollResult),
+  stopJourneyEnrollment: oc.input(zEmailJourneyStopEnrollmentCall).output(zEmailJourneyEnrollmentView),
+  dryRunJourney: oc.input(zEmailJourneyDryRunInput).output(zEmailJourneyDryRunResult),
+  recommendJourneysWithAi: oc.input(zEmailJourneyAiRecommendCall).output(zEmailJourneyAiRecommendResult),
+  draftJourneyStepCopyWithAi: oc.input(zEmailJourneyAiDraftCopyCall).output(zEmailJourneyAiDraftCopyResult),
   webhooks: {
     list: oc.input(zEmailWebhookListInput).output(zEmailWebhookListResult),
     deliveries: oc.input(zEmailWebhookDeliveriesInput).output(zEmailWebhookDeliveriesResult),
@@ -1477,6 +1546,38 @@ export const adsContract = {
   invoices: oc.input(zAdsInvoicesListInput).output(z.array(zAdInvoiceView)),
   // What Accounting reads to propose one stored platform invoice's expense voucher (owners, admins and members; #9129).
   invoicePostingSource: oc.input(zAdsInvoicePostingSourceInput).output(zAdInvoicePostingSource),
+  // Wave J1 (#13108): Outbound Ad Conversions API Feedback Loop (Meta CAPI, Google Offline, TikTok Events).
+  conversionsDestinations: oc.output(z.array(zAdsConversionDestinationView)),
+  conversionsSaveDestination: oc
+    .input(zAdsConversionDestinationSaveRpcInput)
+    .output(zAdsConversionDestinationView),
+  conversionsDeleteDestination: oc
+    .input(zAdsConversionDestinationDeleteInput.extend({ idempotencyKey: zId }))
+    .output(z.object({ destinationId: zId, deleted: z.literal(true) })),
+  conversionsApplyDestinationAction: oc
+    .input(zAdsConversionDestinationApplyActionInput.extend({ idempotencyKey: zId }))
+    .output(zAdsConversionDestinationView),
+  conversionsSendTest: oc
+    .input(zAdsConversionSendTestInput.extend({ idempotencyKey: zId }))
+    .output(z.object({ eventLogId: zId, eventId: z.string(), status: z.string() })),
+  conversionsRetryEvent: oc
+    .input(zAdsConversionRetryInput.extend({ idempotencyKey: zId }))
+    .output(z.object({ eventLogId: zId, status: z.string() })),
+  conversionsEvents: oc
+    .input(zAdsConversionEventLogListInput)
+    .output(z.array(zAdsConversionEventLogView)),
+  conversionsHealth: oc
+    .input(zAdsConversionHealthInput)
+    .output(zAdsConversionHealthSummary),
+  conversionsAdvisor: oc
+    .input(zAdsConversionAdvisorInput)
+    .output(zAdsConversionAdvisorResult),
+  conversionsPartyConsentGet: oc
+    .input(z.strictObject({ partyId: zId }))
+    .output(zAdsConversionConsentView),
+  conversionsPartyConsentSet: oc
+    .input(zAdsConversionConsentSetInput.extend({ idempotencyKey: zId }))
+    .output(zAdsConversionConsentView),
 };
 
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.
@@ -2886,6 +2987,33 @@ export const projectsContract = {
     deleteRevision: oc
       .input(zProjectDrawingRevisionDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectDrawingRevisionDeleteResult),
+  },
+  drawingAdvisor: {
+    analyze: oc
+      .input(zProjectDrawingAdvisorAnalyzeInput)
+      .output(zProjectDrawingAdvisorResult),
+  },
+  rfiSubmittals: {
+    list: oc.input(zProjectRfiSubmittalListInput).output(zProjectRfiSubmittalListResult),
+    get: oc.input(zProjectRfiSubmittalGetInput).output(zProjectRfiSubmittalDetail),
+    create: oc
+      .input(zProjectRfiSubmittalCreateRpcInput)
+      .output(zProjectRfiSubmittalMutateResult),
+    update: oc
+      .input(zProjectRfiSubmittalUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRfiSubmittalMutateResult),
+    handoff: oc
+      .input(zProjectRfiSubmittalHandoffInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRfiSubmittalEntryMutateResult),
+    entryAdd: oc
+      .input(zProjectRfiSubmittalEntryAddRpcInput)
+      .output(zProjectRfiSubmittalEntryMutateResult),
+    close: oc
+      .input(zProjectRfiSubmittalCloseInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRfiSubmittalEntryMutateResult),
+    void: oc
+      .input(zProjectRfiSubmittalVoidInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRfiSubmittalEntryMutateResult),
   },
   costControl: {
     summary: oc

@@ -996,4 +996,96 @@ suite('eSign Slice 4e post-signature obligations, renewals, and Vy Home alerts (
     expect(hrVisionOutcome.ai).toBe('off');
     expect(modelCalls).toBe(1);
   });
+
+  it('persists grounded depositPercent in obligation proposal and strips competing payment percentages (#13135)', async () => {
+    const depEnvId = await createEnvelopeFor(member, {
+      title: 'Deposit Percent Grounded Contract',
+      completed: true,
+    });
+    const quoteText = 'Đặt cọc 30% (6.000.000 VND) và thanh toán 70% còn lại sau bàn giao.';
+
+    const proposedGrounded = await runtime.execute<{
+      proposal: { depositProposal?: { amount: string; depositPercent?: number | null } } | null;
+    }>(
+      'sign.obligation.propose',
+      {
+        envelopeId: depEnvId,
+        promptVersion: 'v1',
+        extractedPages: [{ page: 1, text: quoteText }],
+        proposal: {
+          counterpartyName: null,
+          effectiveDate: null,
+          expiryDate: null,
+          renewalNoticeDays: null,
+          autoRenew: false,
+          contractValue: null,
+          currency: 'VND',
+          citations: [],
+          obligations: [],
+          depositProposal: {
+            amount: '6000000',
+            currency: 'VND',
+            dueDays: null,
+            depositPercent: 30,
+            pageNumber: 1,
+            quoteExcerpt: quoteText,
+            proposedByAi: true,
+          },
+          proposedByAi: true,
+        },
+      },
+      { actor: asUser(member), orgId: org.orgId },
+    );
+    expect(proposedGrounded.proposal?.depositProposal?.amount).toBe('6000000');
+    expect(proposedGrounded.proposal?.depositProposal?.depositPercent).toBe(30);
+
+    const fetchedGrounded = await rpc('sign/obligation/get', member, { envelopeId: depEnvId });
+    expect(fetchedGrounded.status).toBe(200);
+    const fetchedDeposit = (
+      fetchedGrounded.body as {
+        obligation?: { proposal?: { depositProposal?: { amount: string; depositPercent?: number | null } } | null } | null;
+      }
+    ).obligation?.proposal?.depositProposal;
+    expect(fetchedDeposit?.amount).toBe('6000000');
+    expect(fetchedDeposit?.depositPercent).toBe(30);
+
+    const competingEnvId = await createEnvelopeFor(member, {
+      title: 'Deposit Percent Competing Balance Contract',
+      completed: true,
+    });
+    const proposedCompeting = await runtime.execute<{
+      proposal: { depositProposal?: { amount: string; depositPercent?: number | null } } | null;
+    }>(
+      'sign.obligation.propose',
+      {
+        envelopeId: competingEnvId,
+        promptVersion: 'v1',
+        extractedPages: [{ page: 1, text: quoteText }],
+        proposal: {
+          counterpartyName: null,
+          effectiveDate: null,
+          expiryDate: null,
+          renewalNoticeDays: null,
+          autoRenew: false,
+          contractValue: null,
+          currency: 'VND',
+          citations: [],
+          obligations: [],
+          depositProposal: {
+            amount: '6000000',
+            currency: 'VND',
+            dueDays: null,
+            depositPercent: 70,
+            pageNumber: 1,
+            quoteExcerpt: quoteText,
+            proposedByAi: true,
+          },
+          proposedByAi: true,
+        },
+      },
+      { actor: asUser(member), orgId: org.orgId },
+    );
+    expect(proposedCompeting.proposal?.depositProposal?.amount).toBe('6000000');
+    expect(proposedCompeting.proposal?.depositProposal?.depositPercent).toBeUndefined();
+  });
 });

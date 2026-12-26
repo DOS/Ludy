@@ -74,6 +74,8 @@ export const AI_FEATURES = {
   'kernel.external_mcp_tool': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
+  // Uy operational coworker outbound Conversions API signal-health & EMQ advisor (#13108, Wave J1): strictly zero-PII aggregates, deterministic AI-off fallback, zero DB writes.
+  'ads.conversion_signal_health': 'ads',
   // The Inbox's suggestions (CV3, #2306): the intent of a conversation, and which contact a customer most likely is.
   'conversation.intent': 'conversation',
   'conversation.contact_rank': 'conversation',
@@ -252,6 +254,8 @@ export const AI_FEATURES = {
   'crm.lifecycle_message_suggest': 'crm',
   // Uy's monthly "Sinh nhat thang N" Email / Zalo OA draft campaign wording (#12846, Wave I2): subject, preview, lead-in, CTA, and closing only, told zero PII, voucher codes, figures, or links; 100% deterministic AI-off fallback.
   'crm.lifecycle_birthday_campaign_suggest': 'crm',
+  // Dy's hot-lead "why hot" brief and approval-gated follow-up draft wording (#13109, Wave J2): told only closed signal/tier enums and booleans (zero PII, scores, titles, or links); 100% deterministic AI-off fallback.
+  'crm.lead_score_followup': 'crm',
   // The sales coworker's brief before a booking linked to a deal (#3115): a short summary and 2 to 3 points to raise, written from the deal, its latest sent quote and the customer's latest words that the member may read. Every figure, date and name in it must be one of the facts' own, or the brief is refused and the person reads the facts list alone; nothing is stored or sent.
   'crm.meeting_brief': 'crm',
   // Dy's pre-meeting brief from PM1 contact facts and optionally the company's public homepage (#4992, PM2): a short summary, 2 to 3 points to raise, and up to 2 verbatim website quotes. Refused whole when ungrounded or carrying links, handles or invented names/figures; nothing from the page is stored beyond what the draft quotes.
@@ -397,6 +401,8 @@ export const AI_FEATURES = {
   'projects.punch_handover_advisor': 'projects',
   // Vy's on-demand Equipment Overdue, Utilization & Idle Rental Cost Advisor (#12977, Wave 43B Slice 3): read-only, writer/manager-gated with non-manager rental-burn redaction, PII/serial/note-stripped equipment inputs, <<< >>> fenced untrusted text, deterministic decimal.js accrued rental burn & verdict, strict safe allowlist (create_followup_task | create_equipment_audit_note only, tainted=true, humanApprovalRequired=true), server-side target-category binding verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.equipment_advisor': 'projects',
+  // Vy's on-demand Drawing Revision Checklist & Outdated/Unapproved IFC Advisor (#13100, Wave 44B Slice 3): strictly read-only, writer/manager-gated (archived projects deterministic-only), PII/storage-key/sha256/review-note-stripped drawing metadata, <<< >>> fenced untrusted text, deterministic server-computed IFC readiness verdict & discipline coverage, strict human-in-the-loop read-only recommendations (tainted=true, humanApprovalRequired=true), server-side drawingId allowlist & target-category binding verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.drawing_advisor': 'projects',
   // Vy's on-demand Import Cleanup & Smart Column/Status Mapping Assistant (#11628, Wave 36D Slice 3): read-only, <= 30 headers + <= 5 PII-redacted sample rows (zero emails/phones sent to model) + <= 30 raw statuses, <<< >>> fenced untrusted text, closed-enum fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.import_assist': 'projects',
   // Vy's on-demand Mobile Voice-to-Task Structuring (#11627, Wave 36D Slice 2): read-only, <<< >>> fenced spoken transcript and caller-scoped writable project/list names, strict allowlist UUID intersection, viewer zero-spend, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
@@ -643,6 +649,9 @@ export const AI_FEATURES = {
   'email.send_time_explain': 'email',
   // Uy optional step-level sequence funnel optimization summary (#10762): aggregate counts/rates and step orders/delays only, zero PII, grounded by summaryNumbersOutside.
   'email.sequence_funnel_summary': 'email',
+  // Uy multi-branch customer journey template recommendations & step-copy drafts (#13110): zero PII aggregate funnel counts for recommendations, fenced goal/label for step copy, tainted drafts only, deterministic AI-off fallback.
+  'email.journey_recommend': 'email',
+  'email.journey_step_copy': 'email',
   // Ludy Messenger Phase 2A (#9580, Refs #9274): @Vy mention replies in channels/DMs/threads, metered through the org AI budget.
   'messenger.vy_mention': 'messenger',
   // Vy's metered Client Portal payment-nudge, CSAT recovery & testimonial drafter (#10913, Wave 35A Slice 3): zero tools, <<< >>> fenced untrusted text, decimal.js money/bank/memo grounding, 100% deterministic VI/EN fallback; zero DB writes or auto-sends.

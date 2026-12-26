@@ -84,19 +84,8 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #12629 (Wave H3, graduated from Step 0 #12638): ludy_crm.gift_card_link_view graduated to CHECKED below.
   // #12908 (Wave 25-1, graduated from Step 0b #12942): ludy_finance.payment_collection_hook_lookup and payment_collection_hook_put_notice graduated to CHECKED below.
   // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_lookup and disbursement_hook_put_notice graduated to CHECKED below.
-  // #13133 (Projects Wave 45B Step 0): Client Portal RFI & Submittal sign-off decision RPC; Batch 101 graduates into CHECKED below.
-  {
-    fn: 'ludy_projects.portal_rfi_submittal_decide(text,uuid,text,text,text,text,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13133 (Projects Wave 45B Step 0: Client Portal RFI & Submittal sign-off decision RPC; Batch 101 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
-  // #13136 (eSign Wave 55C Step 0): read-only quote-to-sign bridge definer and its internal helper; Batch 101 graduates into CHECKED below.
+  // #13145 (Projects Wave 45B Slice 1, graduated from Step 0 #13133): ludy_projects.portal_rfi_submittal_decide graduated to CHECKED below.
+  // #13136 (eSign Wave 55C Step 0): read-only quote-to-sign bridge definer and its internal helper; Step 1 graduates into CHECKED below.
   {
     fn: 'ludy_sign.public_quote_sign_bridge(uuid,uuid)',
     app: 'sign',
@@ -104,7 +93,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     entitlement: 'sql_helper',
     secdef: true,
     appExecutable: false,
-    reason: '#13136 (eSign Wave 55C Step 0: internal quote-to-sign bridge helper, revoked from ludy_app; Batch 101 graduates to CHECKED)',
+    reason: '#13136 (eSign Wave 55C Step 0: internal quote-to-sign bridge helper, revoked from ludy_app; Step 1 graduates to CHECKED)',
     expires: '2027-07-31',
   },
   {
@@ -116,7 +105,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     callerFile: 'quote-link.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#13136 (eSign Wave 55C Step 0: read-only quote-to-sign bridge token wrapper for accepted quotes, ZERO bearer tokens; Batch 101 graduates to CHECKED)',
+    reason: '#13136 (eSign Wave 55C Step 0: read-only quote-to-sign bridge token wrapper for accepted quotes, ZERO bearer tokens; Step 1 graduates to CHECKED)',
     expires: '2027-07-31',
   },
 ];
@@ -199,25 +188,32 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_sessions_erase_for_conversations(uuid[]) graduated to EXEMPT below.
   // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_{set,status} graduated to EXEMPT below.
   // #12738 (Slice 1C, graduated from Step 0 #12989): ludy_kernel.invite_org_id(uuid,text,boolean) graduated to EXEMPT below.
+  // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_active_storage_bytes() and ludy_sign.org_monthly_sent_envelopes(timestamp with time zone,timestamp with time zone) graduated to EXEMPT below.
+  // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination_secret_{put,drop} graduated to EXEMPT below.
   [
-    'ludy_kernel.org_active_storage_bytes()',
-    'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053); sealed-context STABLE read-only sum of active tenant blob bytes via ctx_org_id() for RLS-independent commercial storage quota checks (#12738)',
-    { reason: '#12738 (Slice 1E RLS-independent org_active_storage_bytes definer, Batch 101 promotion pending)', expires: '2027-07-31' },
+    'ludy_crm.rep_mailbox_oauth_begin(text,text,text,integer)',
+    'sealed-context definer storing a single-use short-TTL OAuth CSRF state and PKCE verifier in ludy_kernel.oauth_state for ctx_org_id and ctx_user_id (active org + editor member + CRM enabled checked inside Runtime command crm.rep_mailbox.oauth_begin) (#13111)',
+    { reason: '#13111 (Wave J4 sales rep mailbox OAuth state begin definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
   [
-    'ludy_sign.org_monthly_sent_envelopes(timestamp with time zone,timestamp with time zone)',
-    'sealed-context STABLE read-only count of monthly sent and preparing direct-link eSign envelopes via ctx_org_id() only; never returns rows or PII and only runs inside Runtime-entitled sign.* commands for RLS-independent commercial eSign quota checks (#12738)',
-    { reason: '#12738 (Slice 1E RLS-independent org_monthly_sent_envelopes definer, Batch 101 promotion pending)', expires: '2027-07-31' },
+    'ludy_crm.rep_mailbox_oauth_consume(text,text)',
+    'sealed-context definer atomically consuming a single-use unexpired OAuth CSRF state bound strictly to (ctx_org_id, ctx_user_id, provider) inside Runtime command crm.rep_mailbox.oauth_consume (#13111)',
+    { reason: '#13111 (Wave J4 sales rep mailbox OAuth state consume definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
   [
-    'ludy_ads.conversion_destination_secret_put(uuid,text,bytea)',
-    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_agent_id IS NULL, owner/admin role, active tenant, and destination belonging to ctx_org_id); stores CredentialBroker-sealed API token envelope for outbound Ad Conversions API destinations (#13108)',
-    { reason: '#13108 (Wave J1 outbound Ad Conversions API sealed secret write definer, Batch 101 promotion pending)', expires: '2027-07-31' },
+    'ludy_crm.rep_mailbox_credential_put(uuid,text,bytea)',
+    'sealed-context definer storing a CredentialBroker-sealed OAuth token envelope in definer-only ludy_crm.rep_mailbox_credential; requires ctx_org_id and either system context or the active editor member owning the connection (#13111)',
+    { reason: '#13111 (Wave J4 sales rep mailbox sealed credential put definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
   [
-    'ludy_ads.conversion_destination_secret_drop(uuid)',
-    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_agent_id IS NULL, owner/admin role, and active tenant); deletes CredentialBroker-sealed API token envelope for an outbound Ad Conversions API destination (#13108)',
-    { reason: '#13108 (Wave J1 outbound Ad Conversions API sealed secret drop definer, Batch 101 promotion pending)', expires: '2027-07-31' },
+    'ludy_crm.rep_mailbox_credential_drop(uuid)',
+    'sealed-context definer wiping a connection row in definer-only ludy_crm.rep_mailbox_credential on disconnect or cleanup; requires ctx_org_id and either system context or the active editor member owning the connection (#13111)',
+    { reason: '#13111 (Wave J4 sales rep mailbox sealed credential drop definer, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_crm.rep_mailbox_private_erase(text,text,uuid[],boolean)',
+    'ADR-0053 keeping duty (owner-only PDPL erasure helper redacting rep_mailbox_message and rep_mailbox_proposal rows across all reps, including private_to_rep rows, returning aggregate redaction counts only; enforces ctx_org_id, active/offboarding tenant, non-MCP/non-member-Vy human user actor, and active non-disabled owner role in SQL) (#13111)',
+    { reason: '#13111 (Wave J4 Step 0b: sales rep mailbox owner-only PDPL private_erase definer, Step 1 PR #13156 pending)', expires: '2027-06-30' },
   ],
 ];
 
@@ -363,6 +359,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.portal_document_request_preflight(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_document_request_record_upload(text,uuid,text,text,text,text,bigint,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_change_order_decide(text,uuid,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_rfi_submittal_decide(text,uuid,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_csat_submit(text,text,uuid,smallint,text,text,boolean,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_view(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_view_v2(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
@@ -463,6 +460,8 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_ads.autoboost_release_posts_detail(uuid)', 'sealed-context release of one automated Boost rule\'s inert post rows (refused, or launched with a launch a switch-off cancelled) returning the total count and up to 50 released post ids for audit: needs ctx_org_id, a user actor who approved the rule in this very transaction (approved_at is not before the transaction start) and the caller\'s legal-entity scope; reached only inside the Runtime-gated ads.autoboost.enable execution'],
   ['ludy_ads.autoboost_standing_now(uuid)', 'sealed-context helper answering whether a rule still has its standing approval (requires ctx_org_id; reached only inside Runtime-gated ads autoboost commands and queries)'],
   ['ludy_ads.autoboost_within_cap(uuid,numeric,date,date)', 'sealed-context helper judging one boost against the monthly cap under the org lock (requires ctx_org_id; reached only inside the Runtime-gated ads.autoboost.run_one)'],
+  ['ludy_ads.conversion_destination_secret_drop(uuid)', 'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_agent_id IS NULL, owner/admin role, and active tenant); deletes CredentialBroker-sealed API token envelope for an outbound Ad Conversions API destination (#13108)'],
+  ['ludy_ads.conversion_destination_secret_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_agent_id IS NULL, owner/admin role, active tenant, and destination belonging to ctx_org_id); stores CredentialBroker-sealed API token envelope for outbound Ad Conversions API destinations (#13108)'],
   ['ludy_ads.deletion_request_enqueue(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_ads.deletion_request_enqueue(text,text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_ads.deletion_request_family(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
@@ -676,6 +675,8 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.invite_mail_lock(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.invite_mail_precheck(text,integer,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.invite_org_id(uuid,text,boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053); read-only invite org lookup for pre-lock billing seat ceiling resolution (#12738)'],
+  ['ludy_kernel.org_active_storage_bytes()', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053); sealed-context STABLE read-only sum of active tenant blob bytes via ctx_org_id() for RLS-independent commercial storage quota checks (#12738)'],
+  ['ludy_sign.org_monthly_sent_envelopes(timestamp with time zone,timestamp with time zone)', 'sealed-context STABLE read-only count of monthly sent and preparing direct-link eSign envelopes via ctx_org_id() only; never returns rows or PII and only runs inside Runtime-entitled sign.* commands for RLS-independent commercial eSign quota checks (#12738)'],
   ['ludy_kernel.invite_peek(uuid,text,boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.invite_role_key(uuid,text,boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.issue_extension_auth_code(bytea,text,text,text[],text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],

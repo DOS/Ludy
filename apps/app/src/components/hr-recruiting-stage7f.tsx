@@ -148,7 +148,13 @@ export function PublicCareersLinkBar({ orgSlug }: { orgSlug?: string | null | un
   );
 }
 
-export function CandidateCvAndConsentSummary({ candidate }: { candidate: HrCandidateView }) {
+export function CandidateCvAndConsentSummary({
+  candidate,
+  isGlobalOrg = false,
+}: {
+  candidate: HrCandidateView;
+  isGlobalOrg?: boolean;
+}) {
   const t = useTranslations('hrRecruiting.stage7f');
   const tRecruit = useTranslations('hrRecruiting');
   const f = useFormat();
@@ -189,7 +195,9 @@ export function CandidateCvAndConsentSummary({ candidate }: { candidate: HrCandi
         )}
         {candidate.pdplConsentedAt && (
           <span className="text-muted-foreground">
-            {t('pdplConsentedLabel', { at: f.dateTime(candidate.pdplConsentedAt) })}
+            {t(isGlobalOrg ? 'privacyConsentedLabelGlobal' : 'pdplConsentedLabel', {
+              at: f.dateTime(candidate.pdplConsentedAt),
+            })}
           </span>
         )}
       </div>
@@ -671,9 +679,13 @@ export function InterviewScorecardsPanel({
 export function JobOffersPanel({
   candidate,
   opening,
+  localToday,
+  isGlobalOrg = false,
 }: {
   candidate: HrCandidateView;
   opening: HrOpeningView | null;
+  localToday?: string | undefined;
+  isGlobalOrg?: boolean;
 }) {
   const t = useTranslations('hrRecruiting.stage7f.offers');
   const tCommon = useTranslations('hrRecruiting');
@@ -713,7 +725,7 @@ export function JobOffersPanel({
     setAllowancesWage('0');
     setProbationWage('');
     setProbationMonths('2');
-    setStartOn(candidate.plannedStartOn ?? vietnamToday());
+    setStartOn(candidate.plannedStartOn ?? localToday ?? vietnamToday());
     setExpiresOn('');
     setNotes('');
     setFormOpen(true);
@@ -869,7 +881,7 @@ export function JobOffersPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-medium text-foreground">{t('title')}</h3>
-          <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
+          <p className="text-xs text-muted-foreground">{t(isGlobalOrg ? 'subtitleGlobal' : 'subtitle')}</p>
         </div>
         {!formOpen && candidate.stage !== 'rejected' && (
           <Button

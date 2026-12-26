@@ -65,15 +65,16 @@ const TOOLS: Record<string, string> = {
   ludy_ads_budget_lower: 'ads.budget.lower_approved',
   ludy_ads_schedule_shorten: 'ads.schedule.shorten_approved',
   ludy_ads_change_cancel: 'ads.manage.cancel_approved',
+  ludy_ads_conversion_destination_action: 'ads.conversion.destination_action_approved',
 };
 const ENGAGE_TOOLS = Object.entries(TOOLS).filter(([, c]) => !c.startsWith('ads.')).map(([t]) => t);
 const ADS_TOOLS = Object.entries(TOOLS).filter(([, c]) => c.startsWith('ads.')).map(([t]) => t);
 const names = (actor: UserActor) => listed(actor).map((t) => t.name).filter((n) => n in TOOLS);
 
 describe('the Engage proposal tools (#3863)', () => {
-  it('has one tool for each of the 46 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
+  it('has one tool for each of the 47 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
     expect(Object.values(TOOLS).sort()).toEqual(ENGAGE_PROPOSALS.map((p) => p.command).sort());
-    expect(Object.values(TOOLS)).toHaveLength(46);
+    expect(Object.values(TOOLS)).toHaveLength(47);
     for (const raised of ['ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend']) expect(Object.values(TOOLS).join(' ')).not.toContain(raised);
   });
 
@@ -88,7 +89,7 @@ describe('the Engage proposal tools (#3863)', () => {
 
   it('makes each a write descriptor under its twin\'s scope, with a strict argument schema, a module where the app can be switched off, and a description that says it only asks', () => {
     const all = listed(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((t) => t.name in TOOLS);
-    expect(all.length).toBe(46);
+    expect(all.length).toBe(47);
     for (const tool of all) {
       const twin = ENGAGE_PROPOSALS.find((p) => p.command === TOOLS[tool.name]);
       expect(tool.writeScope, tool.name).toBe(twin?.scope);
@@ -685,6 +686,47 @@ describe('the Restock Waitlist notice proposal tool (#12849)', () => {
   it('is offered only to company grants with ludy.engage.write', () => {
     for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
       expect(listed(actor).some((t) => t.name === 'ludy_crm_restock_waitlist_send_notice')).toBe(false);
+    }
+  });
+});
+
+describe('the Outbound Ad Conversions API destination action proposal tool (#13108)', () => {
+  const destinationId = '00000000-0000-4000-8000-000000000108';
+  const validArgs = {
+    destinationId,
+    action: 'pause' as const,
+    reason: 'Three consecutive delivery failures on Meta CAPI destination.',
+  };
+  const tool = () => listed(grant(['ludy.read', 'ludy.ads.draft'])).find((t) => t.name === 'ludy_ads_conversion_destination_action');
+
+  it('requires destinationId and action, enforces strict schema, and hands ads.conversion.destination_action_approved the payload', async () => {
+    expect(tool()).toBeDefined();
+    expect(tool()?.module).toBe('ads');
+    expect(tool()?.argsSchema.safeParse(validArgs).success).toBe(true);
+    expect(
+      tool()?.argsSchema.safeParse({
+        destinationId,
+        action: 'update_triggers',
+        triggerSalesOrderPaid: true,
+        triggerDealWon: false,
+      }).success,
+    ).toBe(true);
+    for (const bad of [
+      {},
+      { destinationId: 'not-a-uuid', action: 'pause' },
+      { destinationId, action: 'delete' },
+      { destinationId, action: 'pause', extra: 'smuggled' },
+    ]) {
+      expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    calls.length = 0;
+    expect(await tool()?.read(validArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'ads.conversion.destination_action_approved', input: { payload: validArgs } }]);
+  });
+
+  it('is offered only to company grants with ludy.ads.draft', () => {
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.ads.draft'], 'member'), grant(['ludy.read', 'ludy.engage.write'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_ads_conversion_destination_action')).toBe(false);
     }
   });
 });

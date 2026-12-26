@@ -30,6 +30,11 @@ vi.mock('@tanstack/react-router', () => ({
     </a>
   ),
   useParams: () => ({ slug: 'acme' }),
+  useLocation: () => ({
+    searchStr: typeof window !== 'undefined' ? (window.location?.search ?? '') : '',
+    href: typeof window !== 'undefined' ? (window.location?.search ?? '') : '',
+    state: {},
+  }),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {

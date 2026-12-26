@@ -22,6 +22,9 @@ import { HR_SHIFTS_MESSAGES } from './screens/hr/i18n-shifts.ts';
 import { HR_STAFF_EXPENSES_MESSAGES } from './screens/hr/i18n-staff-expenses.ts';
 import { HR_TEAM_MESSAGES } from './screens/hr/i18n-team.ts';
 import { HR_TRIPS_ADVANCE_MESSAGES } from './screens/hr/i18n-trips-advance.ts';
+import { ENGAGE_APPROVAL_MESSAGES_EN, ENGAGE_APPROVAL_MESSAGES_VI } from './screens/approvals/i18n-engage.ts';
+import { QUICK_ORDER_MESSAGES_EN, QUICK_ORDER_MESSAGES_VI } from './screens/conversations/i18n-quick-order.ts';
+import { DEALS_MESSAGES_EN, DEALS_MESSAGES_VI } from './screens/deals/i18n-deals.ts';
 import { MESSENGER_MESSAGES_EN, MESSENGER_MESSAGES_VI } from './screens/messenger/i18n-messenger.ts';
 import { TEAMWORK_BOQ_MESSAGES } from './screens/teamwork/i18n-boq.ts';
 import { TEAMWORK_MESSAGES_EN, TEAMWORK_MESSAGES_VI } from './screens/teamwork/i18n-teamwork.ts';
@@ -53,6 +56,10 @@ import {
   EQUIPMENT_MESSAGES_EN,
   EQUIPMENT_MESSAGES_VI,
 } from './screens/teamwork/i18n-equipment.ts';
+import {
+  DRAWINGS_MESSAGES_EN,
+  DRAWINGS_MESSAGES_VI,
+} from './screens/teamwork/i18n-drawings.ts';
 import { VY_MESSAGES_EN, VY_MESSAGES_VI } from './screens/vy/i18n-vy.ts';
 
 export const LOCALES = ['vi', 'en'] as const;
@@ -2957,9 +2964,13 @@ const vi = {
   ...MATERIALS_MESSAGES_VI,
   ...PUNCH_HANDOVER_MESSAGES_VI,
   ...EQUIPMENT_MESSAGES_VI,
+  ...DRAWINGS_MESSAGES_VI,
   ...TEAMWORK_BOQ_MESSAGES.vi,
   ...VY_MESSAGES_VI,
   ...MESSENGER_MESSAGES_VI,
+  ...DEALS_MESSAGES_VI,
+  ...QUICK_ORDER_MESSAGES_VI,
+  ...ENGAGE_APPROVAL_MESSAGES_VI,
 } as const;
 
 export type MessageKey = keyof typeof vi;
@@ -5862,9 +5873,13 @@ const en: Record<MessageKey, string> = {
   ...MATERIALS_MESSAGES_EN,
   ...PUNCH_HANDOVER_MESSAGES_EN,
   ...EQUIPMENT_MESSAGES_EN,
+  ...DRAWINGS_MESSAGES_EN,
   ...TEAMWORK_BOQ_MESSAGES.en,
   ...VY_MESSAGES_EN,
   ...MESSENGER_MESSAGES_EN,
+  ...DEALS_MESSAGES_EN,
+  ...QUICK_ORDER_MESSAGES_EN,
+  ...ENGAGE_APPROVAL_MESSAGES_EN,
 };
 
 export const MESSAGES: Record<Locale, Record<MessageKey, string>> = { vi, en };

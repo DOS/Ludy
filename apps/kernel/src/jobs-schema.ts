@@ -198,6 +198,13 @@ export const QUEUES = {
   // Created by the manage migration (crove_ads_manage): one change of a live launch's objects (a pause, a resume, an archive, a budget or a schedule), ids only (the org and the change),
   // run by the relay's event ads.manage.queued and by the sweep's re-queue; it makes the one platform call the change stands for (#3835, W4).
   adsManage: 'ads-manage',
+  // Created by the outbound Ad Conversions API migration (20270610070000, #13108, Wave J1):
+  // - adsConversionEnqueue ('none'): turns CRM milestone events into consent-gated, deduplicated conversion_event_log rows.
+  // - adsConversionDeliver (['tenant_url'], policy 'stately'): delivers one hashed conversion event to a pinned vendor host (or local stub).
+  // - adsConversionSweep ('none'): minute sweep handing due retryable queued conversion rows to ads-conversion-deliver.
+  adsConversionEnqueue: 'ads-conversion-enqueue',
+  adsConversionDeliver: 'ads-conversion-deliver',
+  adsConversionSweep: 'ads-conversion-sweep',
   // Created by the calendar write-back queue migration (20261112090000): a booking's event made to match the member's connected calendar (#2124).
   calendarWriteback: 'kernel-calendar-writeback',
   // Created by the eSign core migration (20270104060000): PDF inspection, sealing, overdue expiration, and OTP/token cleanup (#3323).
@@ -209,6 +216,8 @@ export const QUEUES = {
   signExpireSweep: 'sign-expire-sweep',
   signCleanup: 'sign-cleanup',
   signBulkDispatch: 'sign-bulk-dispatch',
+  // Worker-side sandboxed Vy chat attachment extraction via crove-extract (#13114).
+  coworkerAttachmentExtract: 'kernel-coworker-attachment-extract',
   // Worker-side sandboxed PDF/DOCX CV text extraction via crove-extract (#4446 Stage 5D, T12).
   hrCvExtract: 'hr-cv-extract',
   // Created by the eSign webhooks migration (20270316100000): signed HMAC outbound webhook delivery and its minute sweep (#4440).
@@ -449,6 +458,11 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The change of a live launch's objects (a status, the ad set's budget and end time, a read of the object), through the narrowed `channels.adManagers`: nothing that creates, finds by a
   // tag, verifies or revokes is reachable (#3835, W4).
   [QUEUES.adsManage]: ['provider:ad_platform'],
+  // Outbound Ad Conversions API feedback loop (#13108, Wave J1): enqueue & minute sweep touch Postgres only ('none');
+  // deliver posts hashed conversion events via egressFetch strictly to pinned HTTPS vendor hosts (Meta/Google/TikTok) or local stub (['tenant_url']).
+  [QUEUES.adsConversionEnqueue]: 'none',
+  [QUEUES.adsConversionDeliver]: ['tenant_url'],
+  [QUEUES.adsConversionSweep]: 'none',
   // The calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV): the provider's events are written through them.
   [QUEUES.calendarWriteback]: ['provider:channel', 'tenant_url'],
   // eSign jobs talk only to internal crove-extract/DB or pinned CA adapters in @ludy/sign (#3323, #11286).
@@ -461,6 +475,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.signExpireSweep]: 'none',
   [QUEUES.signCleanup]: 'none',
   [QUEUES.signBulkDispatch]: 'none',
+  // Vy chat attachment extraction talks only to the internal crove-extract sandbox and shared BlobStore (#13114).
+  [QUEUES.coworkerAttachmentExtract]: 'none',
   // HR CV extraction talks only to the internal crove-extract sandbox and shared BlobStore (#4446).
   [QUEUES.hrCvExtract]: 'none',
   // eSign outbound webhooks (#4440): one signed HTTPS POST per delivery to an owner/admin-configured receiver URL through postSigned (egressFetch), and a sweep that reads and updates the database only.
@@ -506,6 +522,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.agentWake]: 'stately',
   [QUEUES.adsSync]: 'stately',
   [QUEUES.adsAutoboost]: 'stately',
+  [QUEUES.adsConversionDeliver]: 'stately',
   [QUEUES.emailDomainCheck]: 'stately',
   [QUEUES.emailCampaignReplyAi]: 'stately',
   [QUEUES.emailHookDeliver]: 'stately',

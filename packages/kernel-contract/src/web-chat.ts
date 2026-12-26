@@ -3,6 +3,7 @@
 // strict allowed-origin normalization, and Zod schemas for widget configuration and
 // visitor message ingestion into Hop thu (Inbox).
 import { z } from 'zod';
+import { ATTRIBUTION_CLICK_ID_KINDS } from './crm-attribution.ts';
 import { zId } from './schemas.ts';
 
 export const WEB_CHAT_PROVIDER = 'web_chat';
@@ -128,5 +129,7 @@ export const zConversationWebChatIngest = z.strictObject({
   utmCampaign: z.string().trim().min(1).max(120).nullable().optional(),
   utmContent: z.string().trim().min(1).max(120).nullable().optional(),
   referrerHost: z.string().trim().min(1).max(253).nullable().optional(),
+  clickId: z.string().trim().min(1).max(256).nullable().optional(),
+  clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
 });
 export type ConversationWebChatIngest = z.infer<typeof zConversationWebChatIngest>;

@@ -19,6 +19,7 @@ import { Badge, Banner, Body, LinkButton, PrimaryButton, SectionHeading, Title }
 import { styles, usePalette } from '../../ui/theme.ts';
 import { ApprovalDetailScreen } from './ApprovalDetailScreen.tsx';
 import type { CachedApprovalsSnapshot, CachedTodayNotice } from './cache.ts';
+import { formatEngageKindLabel } from './engage-format.ts';
 import {
   buildWebUrl,
   formatDateShort,
@@ -27,6 +28,7 @@ import {
   type Locale,
 } from './format.ts';
 import {
+  isEngageProposalKind,
   isLikelyNetworkError,
   loadApprovalsSnapshot,
   type LiveApprovalsSnapshot,
@@ -440,7 +442,15 @@ export function ApprovalsQueueScreen(props: ApprovalsQueueScreenProps) {
                     </View>
 
                     {item.counterparty ? (
-                      <Text style={[styles.meta, { color: palette.text }]}>{item.counterparty}</Text>
+                      <Text style={[styles.meta, { color: palette.text }]}>
+                        {item.source === 'inbox' && isEngageProposalKind(item.subtype)
+                          ? `${formatEngageKindLabel(item.subtype, t)} | ${item.counterparty}`
+                          : item.counterparty}
+                      </Text>
+                    ) : item.source === 'inbox' && isEngageProposalKind(item.subtype) ? (
+                      <Text style={[styles.meta, { color: palette.muted }]}>
+                        {formatEngageKindLabel(item.subtype, t)}
+                      </Text>
                     ) : item.subtitle ? (
                       <Text style={[styles.meta, { color: palette.muted }]}>{item.subtitle}</Text>
                     ) : null}

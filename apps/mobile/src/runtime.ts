@@ -21,6 +21,7 @@ import { createCaptureQueueStore, type CaptureQueueStore } from './screens/captu
 import { createCaptureQueueController, type CaptureQueueController } from './screens/capture/uploader.ts';
 import { createContactsCache, type ContactsCache } from './screens/contacts/cache.ts';
 import { createConversationsCache, type ConversationsCache } from './screens/conversations/cache.ts';
+import { createDealsCache, type DealsCache } from './screens/deals/cache.ts';
 import {
   createActiveRecordingStore,
   createHeldRecordingStore,
@@ -89,6 +90,13 @@ import {
   type TeamworkEquipmentQueue,
 } from './screens/teamwork/equipment-model.ts';
 import {
+  bindDrawingsSessionWipe,
+  createTeamworkDrawingsCache,
+  createTeamworkDrawingsQueue,
+  type TeamworkDrawingsCache,
+  type TeamworkDrawingsQueue,
+} from './screens/teamwork/drawings-model.ts';
+import {
   bindFieldOpsCacheSessionWipe,
   createTeamworkFieldOpsCache,
   type TeamworkFieldOpsCache,
@@ -144,6 +152,7 @@ export const t = createTranslator(locale);
 export const approvalsCache: ApprovalsCache = createApprovalsCache(secureKeyValue);
 export const contactsCache: ContactsCache = createContactsCache(secureKeyValue);
 export const conversationsCache: ConversationsCache = createConversationsCache(secureKeyValue);
+export const dealsCache: DealsCache = createDealsCache(secureKeyValue);
 const rawMeetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
 export const todayChecklistCache: TodayChecklistCache = createTodayChecklistCache(secureKeyValue);
 registerTodayChecklistCache(todayChecklistCache);
@@ -211,6 +220,10 @@ export const teamworkPunchHandoverQueue: TeamworkPunchHandoverQueue =
   createTeamworkPunchHandoverQueue(secureKeyValue);
 export const teamworkEquipmentQueue: TeamworkEquipmentQueue =
   createTeamworkEquipmentQueue(secureKeyValue);
+export const teamworkDrawingsCache: TeamworkDrawingsCache =
+  createTeamworkDrawingsCache(secureKeyValue);
+export const teamworkDrawingsQueue: TeamworkDrawingsQueue =
+  createTeamworkDrawingsQueue(secureKeyValue);
 export const teamworkPhotoQueue: TeamworkPhotoQueue = createTeamworkPhotoQueue(secureKeyValue);
 export const teamworkTimeQueue: TeamworkTimeQueue = createTeamworkTimeQueue(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
@@ -415,6 +428,8 @@ bindPunchHandoverQueueSessionWipe(session, teamworkPunchHandoverQueue, () => {
 bindEquipmentQueueSessionWipe(session, teamworkEquipmentQueue, () => {
   sharedEquipmentIdempotencyStore.clearAll();
 });
+
+bindDrawingsSessionWipe(session, teamworkDrawingsCache, teamworkDrawingsQueue);
 
 // What the phone keeps of a recording once the queue is done with it: failed entries expire after 7 days, and a file no entry names goes after a grace period (#5867).
 export const meetingRecordingSweeper: RecordingSweeper = createRecordingSweeper({

@@ -39,6 +39,7 @@ import {
   type zSignTemplateDirectLinkDetail,
   type zSignTemplateDirectLinkSummary,
 } from '@ludy/kernel-contract';
+import { SIGN_QUOTA_SOFT_REACHED_EVENT, emitQuotaSoftWarning, vietnamMonthBounds } from '@ludy/kernel';
 import { tableWrite, validateSignFieldLogicGraph } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -77,13 +78,17 @@ import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   SIGN_WRITERS,
   WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   actorLabelOfCtx,
+  assertEsignQuotaForCreate,
   assertSystemCommand,
   assertSystemQuery,
   assertQuoteDiscountApproved,
   assertUserQuery,
   assertValidEnvelopeExpiry,
+  countMonthlySentEnvelopes,
+  enforceEsignQuotaForSend,
   expireEnvelopeInTrx,
   formatSignMicroNorm,
+  getContextEsignQuota,
   normalizeNormalizedFieldBoxes,
   parseDetectedTags,
   parseFieldCondition,
@@ -4034,6 +4039,7 @@ export const templateInstantiate = defineCommand({
   ],
   handler: async (ctx, input) => {
     const userId = userIdOf(ctx);
+    await assertEsignQuotaForCreate(ctx, getContextEsignQuota(ctx));
     const sourceKind = input.sourceKind ?? 'standalone';
     const sourceId = input.sourceId ?? null;
     if (sourceKind === 'standalone' && sourceId !== null) {
@@ -5685,6 +5691,11 @@ export const docxMergeComplete = defineCommand({
               .where('id', 'in', dueIds)
               .execute();
           }
+          // Direct-link DOCX intakes (row.direct_link_id !== null) already reserved quota as preparing drafts at
+          // intake time; never destroy an already-accepted signer intake here, only emit soft warning if crossed.
+          const mergeQuota = getContextEsignQuota(ctx);
+          const mergeQuotaCheck =
+            mergeQuota && row.direct_link_id === null ? await enforceEsignQuotaForSend(ctx, mergeQuota) : null;
           await ctx.trx
             .updateTable('ludy_sign.envelope')
             .set({
@@ -5696,6 +5707,28 @@ export const docxMergeComplete = defineCommand({
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', row.id)
             .execute();
+          if (mergeQuotaCheck && mergeQuotaCheck.soft !== null && mergeQuotaCheck.sentBefore + 1 >= mergeQuotaCheck.soft) {
+            await emitQuotaSoftWarning(ctx, {
+              resource: 'esign_envelopes',
+              period: mergeQuotaCheck.period,
+              limit: mergeQuotaCheck.soft,
+              current: mergeQuotaCheck.sentBefore + 1,
+              before: mergeQuotaCheck.sentBefore,
+              eventName: SIGN_QUOTA_SOFT_REACHED_EVENT,
+            });
+          } else if (mergeQuota && row.direct_link_id !== null && mergeQuota.soft !== null) {
+            const currentCount = await countMonthlySentEnvelopes(ctx.trx, ctx.orgId, ctx.now);
+            if (currentCount >= mergeQuota.soft) {
+              await emitQuotaSoftWarning(ctx, {
+                resource: 'esign_envelopes',
+                period: vietnamMonthBounds(ctx.now).period,
+                limit: mergeQuota.soft,
+                current: currentCount,
+                before: Math.max(0, currentCount - 1),
+                eventName: SIGN_QUOTA_SOFT_REACHED_EVENT,
+              });
+            }
+          }
           await freezeEnvelopeDepositSnapshot(ctx, {
             envelopeId: row.id,
             sourceKind: row.source_kind,

@@ -19,6 +19,15 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { ROADMAP_SHIPPED_MAIL_SOURCE, suppressionScopesForSource, ROADMAP_SHIPPED_MAIL_TEMPLATE, isMailAddress, zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
+import {
+  countMonthlyBillableOutboundEmails,
+  isCommercialEmailQuotaExempt,
+  notifyQuotaSoftWarning,
+  resolveSoftHardQuota,
+  vietnamMonthBounds,
+  type ResourceQuotaSnapshotReader,
+} from './billing-quotas.ts';
 import { recordReviewAskSentIfNeeded } from './review-ask-activity.ts';
 
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
@@ -1022,11 +1031,16 @@ function mailAccountHash(provider: string, providerAccountId: string | null, cre
 
 const BYO_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 
+export interface BeginQueuedMailOptions {
+  readonly billingSnapshot?: ResourceQuotaSnapshotReader | undefined;
+}
+
 // The worker starts one send of a queued mail (or of a transactional one whose last send is unknown, when the mailer
 // dedupes): the suppression list is read again, since an address may have bounced or been stopped since the mail was
 // queued, then the mail becomes 'sending' and the call 'started', in this transaction, before the worker calls the
 // mailer. Anything else (sent, being sent, marketing after an unknown outcome) is left as it is.
-export const beginQueuedMail = defineCommand({
+export function buildBeginQueuedMail(options?: BeginQueuedMailOptions) {
+  return defineCommand({
   name: 'kernel.mail.queue.begin',
   input: z.object({
     messageId: zId,
@@ -1040,6 +1054,8 @@ export const beginQueuedMail = defineCommand({
   access: 'system',
   handler: async (ctx, input): Promise<QueuedMailBegin> => {
     requireSystem(ctx);
+    // Resolve commercial outbound email quota before acquiring FOR UPDATE or advisory locks (Section 3.5 / 4.4).
+    const emailQuota = await resolveSoftHardQuota(options?.billingSnapshot, ctx.orgId, 'outboundEmailsPerMonth');
     const mail = await ctx.trx
       .selectFrom('ludy_kernel.mail_message')
       .select(['id', 'stream', 'status', 'scheduled_at', 'attempts', 'source', 'source_id', 'template_key', 'template_version', 'to_address', 'to_hash', 'subject', 'payload', 'message_id_header'])
@@ -1193,6 +1209,26 @@ export const beginQueuedMail = defineCommand({
       });
       return { action: 'suppressed' };
     }
+    // Enforce commercial monthly outbound email quota (Issue #12738 Slice 1E, Section 4.4) for non-exempt streams/templates.
+    // Security-critical system emails (stream = 'system', OTP, verification, abuse deferral) bypass commercial caps.
+    if (emailQuota !== null && !again && !isCommercialEmailQuotaExempt(mail.stream, mail.template_key, mail.source)) {
+      await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('ludy.email_quota', ctx.orgId.toLowerCase()));
+      const usedThisMonth = await countMonthlyBillableOutboundEmails(ctx.trx, ctx.orgId, ctx.now, {
+        includeQueued: false,
+        excludeMessageId: mail.id,
+      });
+      if (emailQuota.hard !== null && usedThisMonth >= emailQuota.hard) {
+        return stop(ctx, mail.id, false, 'QUOTA_EXCEEDED');
+      }
+      if (emailQuota.soft !== null && usedThisMonth + 1 >= emailQuota.soft) {
+        await notifyQuotaSoftWarning(ctx, {
+          resource: 'outbound_emails',
+          period: vietnamMonthBounds(ctx.now).period,
+          limit: emailQuota.soft,
+          current: usedThisMonth + 1,
+        });
+      }
+    }
     const attempt = mail.attempts + 1;
     const inserted = await ctx.trx
       .insertInto('ludy_kernel.external_call')
@@ -1236,7 +1272,10 @@ export const beginQueuedMail = defineCommand({
       conversationToken: tenant.conversation_token,
     };
   },
-});
+  });
+}
+
+export const beginQueuedMail = buildBeginQueuedMail();
 
 // What a refusal from the mailer means for external_call.error_kind.
 const CALL_ERROR_KIND = {
@@ -1606,5 +1645,17 @@ export const mailSuppressedParties = defineQuery({
   },
 });
 
-export const mailCommands = [recordDirectMail, addMailSuppression, liftMailSuppression, recordMailEvent, beginQueuedMail, recordQueuedMail, queueRoadmapShippedMail];
+export function buildMailCommands(options?: BeginQueuedMailOptions) {
+  return [
+    recordDirectMail,
+    addMailSuppression,
+    liftMailSuppression,
+    recordMailEvent,
+    options?.billingSnapshot ? buildBeginQueuedMail(options) : beginQueuedMail,
+    recordQueuedMail,
+    queueRoadmapShippedMail,
+  ];
+}
+
+export const mailCommands = buildMailCommands();
 export const mailQueries = [directMailGet, mailSuppressedParties];

@@ -288,6 +288,9 @@ export function renderBioPage(
         state.utm.utmCampaign ? `<input type="hidden" name="utm_campaign" value="${escapeHtml(state.utm.utmCampaign)}">` : '',
         state.utm.utmContent ? `<input type="hidden" name="utm_content" value="${escapeHtml(state.utm.utmContent)}">` : '',
         state.utm.referrerHost ? `<input type="hidden" name="referrer_host" value="${escapeHtml(state.utm.referrerHost)}">` : '',
+        state.utm.clickId && state.utm.clickIdKind
+          ? `<input type="hidden" name="click_id" value="${escapeHtml(state.utm.clickId)}">\n<input type="hidden" name="click_id_kind" value="${escapeHtml(state.utm.clickIdKind)}">`
+          : '',
       ]
         .filter(Boolean)
         .join('\n')

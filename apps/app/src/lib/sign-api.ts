@@ -23,7 +23,13 @@ import {
   SIGN_MAX_PAGES,
   SIGN_APPROVAL_MODES,
   SIGN_WEBHOOK_EVENT_TYPES,
+  safeSignMailtoHref,
+  safeSignTelHref,
+  safeSignZaloHref,
   sanitizeSignPublicBranding,
+  sanitizeSignSellerContact,
+  type SignPacketRole,
+  type SignSellerContact,
   zSignDirectIntakeSchema,
   zSignFieldValidation,
   zSignPricingTableConfig,
@@ -734,6 +740,20 @@ export interface PublicSignField {
   attachment?: PublicSignFieldAttachment | null | undefined;
 }
 
+export {
+  safeSignMailtoHref as safeMailtoHref,
+  safeSignTelHref as safeTelHref,
+  safeSignZaloHref as safeZaloHref,
+  sanitizeSignSellerContact as sanitizePublicSellerContact,
+  type SignPacketRole,
+  type SignSellerContact as PublicSellerContact,
+};
+
+export interface PublicSignPacketDocument extends SignPublicDocument {
+  packetRole?: SignPacketRole | undefined;
+  isReadOnly?: boolean | undefined;
+}
+
 export type { SignPublicBranding };
 
 export interface SignPublicSignerProgress {
@@ -758,7 +778,8 @@ export type PublicSignViewState =
       expiresAt: string;
       pageCount: number;
       pageDimensions?: Array<{ pageNumber: number; widthPt: number; heightPt: number }>;
-      documents?: readonly SignPublicDocument[] | undefined;
+      documents?: readonly PublicSignPacketDocument[] | undefined;
+      sellerContact?: SignSellerContact | null | undefined;
       requireEmailOtp?: boolean;
       otpVerified?: boolean;
       allowDelegation?: boolean | undefined;
@@ -833,6 +854,7 @@ export type PublicSignViewState =
       deposit?: SignPublicDepositSummary | null;
       installments?: readonly SignPublicInstallmentItem[];
       installmentBank?: SignPublicInstallmentBank | null;
+      sellerContact?: SignSellerContact | null | undefined;
     }
   | {
       state: 'preparing' | 'prepare_failed';
@@ -1376,6 +1398,7 @@ export const signApi = {
     allowDelegation?: boolean;
     expiresAt?: string | null;
     autoRemindBeforeExpiry?: boolean;
+    sellerContact?: SignSellerContact | null;
   }) => client.sign.envelope.update({ ...input, idempotencyKey: crypto.randomUUID() }),
   setEnvelopeSharedSummary: (input: {
     envelopeId: string;
@@ -1451,6 +1474,7 @@ export const signApi = {
       sourceFileId: string;
       title?: string;
       sourceDocxSha256?: string;
+      packetRole?: SignPacketRole;
     },
     orgSlug?: string | null,
     expectedSessionId?: string | null,
@@ -3126,13 +3150,22 @@ export const publicSignApi = {
       const rawFields = Array.isArray(raw.fields) ? (raw.fields as Array<Record<string, unknown>>) : [];
       const rawDocs = Array.isArray(raw.documents) ? (raw.documents as Array<Record<string, unknown>>) : null;
       const documents = rawDocs
-        ? rawDocs.flatMap((d): SignPublicDocument[] => {
+        ? rawDocs.flatMap((d): PublicSignPacketDocument[] => {
             const docIndex = Number(d.docIndex ?? 0);
             const rawPageCount = Number(d.pageCount ?? 1);
             if (!Number.isInteger(docIndex) || docIndex < 1) return [];
             const pageDimensions = Array.isArray(d.pageDimensions)
               ? (d.pageDimensions as Array<{ pageNumber: number; widthPt: number; heightPt: number }>)
               : [];
+            const packetRole: SignPacketRole | undefined =
+              d.packetRole === 'intro_deck'
+                ? 'intro_deck'
+                : d.packetRole === 'appendix'
+                  ? 'appendix'
+                  : d.packetRole === 'contract'
+                    ? 'contract'
+                    : undefined;
+            const isReadOnly = packetRole === 'intro_deck' || d.isReadOnly === true ? true : undefined;
             return [
               {
                 id: typeof d.id === 'string' ? d.id : null,
@@ -3141,16 +3174,21 @@ export const publicSignApi = {
                 pageCount: Number.isInteger(rawPageCount) && rawPageCount >= 1 ? rawPageCount : 1,
                 pageDimensions,
                 sourceSha256: typeof d.sourceSha256 === 'string' ? d.sourceSha256 : '',
+                ...(packetRole !== undefined ? { packetRole } : {}),
+                ...(isReadOnly !== undefined ? { isReadOnly } : {}),
               },
             ];
           })
         : undefined;
       const sharedSummary = normalizePublicSharedSummary(raw.sharedSummary);
       const branding = raw.branding !== undefined ? sanitizeSignPublicBranding(raw.branding) : undefined;
+      const orgName = typeof raw.orgName === 'string' ? raw.orgName : '';
+      const sellerContact = sanitizeSignSellerContact(raw.sellerContact, branding?.displayName || orgName);
       return {
         state: 'ready',
-        orgName: typeof raw.orgName === 'string' ? raw.orgName : '',
+        orgName,
         ...(branding !== undefined ? { branding } : {}),
+        ...(sellerContact ? { sellerContact } : {}),
         title: String(raw.title ?? ''),
         message: typeof raw.message === 'string' ? raw.message : null,
         signerName: typeof raw.signerName === 'string' ? raw.signerName : String(legacySigner?.name ?? ''),
@@ -3215,10 +3253,16 @@ export const publicSignApi = {
               signedAt: typeof entry.signedAt === 'string' ? entry.signedAt : null,
             }))
         : undefined;
+      const orgName = typeof raw.orgName === 'string' ? raw.orgName : undefined;
+      const sellerContact = sanitizeSignSellerContact(
+        raw.sellerContact,
+        branding?.displayName || orgName || null,
+      );
       return {
         state: 'already_completed',
-        ...(typeof raw.orgName === 'string' ? { orgName: raw.orgName } : {}),
+        ...(orgName !== undefined ? { orgName } : {}),
         ...(branding !== undefined ? { branding } : {}),
+        ...(sellerContact ? { sellerContact } : {}),
         title: String(raw.title ?? ''),
         status: String(raw.status ?? 'completed'),
         ...(raw.signerRole === 'approver' || raw.signerRole === 'signer' ? { signerRole: raw.signerRole } : {}),

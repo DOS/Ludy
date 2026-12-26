@@ -108,6 +108,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'sign.obligationDueToday', params: {} },
   { key: 'sign.obligationDueSoon', params: { days: 5 } },
   { key: 'sign.obligationMore', params: { count: 3 } },
+  { key: 'sign.postSealPendingCount', params: { count: 2 } },
 ];
 
 type Say = (key: string, values?: Record<string, string | number>) => string;

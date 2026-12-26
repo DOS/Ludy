@@ -453,6 +453,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    leadScoreFollowup: async () => ({
+      output: {
+        whyHotNote: 'Khách hàng đang có mức độ tương tác mua hàng nổi bật gần đây, nên ưu tiên liên hệ sớm.',
+        draftLead: 'Dạ em thấy anh/chị vừa quan tâm và xem báo giá nên em nhắn hỗ trợ thêm thông tin ạ.',
+        draftClosing: 'Anh/chị cần tư vấn hoặc báo giá cập nhật cứ nhắn trực tiếp cho bên em nhé.',
+      },
+      usage: zeroUsage,
+    }),
     customerPortalSuggest: async () => ({
       output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
@@ -1255,6 +1263,34 @@ function createStubRuntime() {
           },
         ],
         verifiedCategories: ['overdue_checkout', 'idle_rental_burn'],
+      },
+      usage: zeroUsage,
+    }),
+    projectDrawingAdvisor: async () => ({
+      output: {
+        summary:
+          'Rủi ro bản vẽ IFC ở mức cao: có 1 bản vẽ bật cổng khách hàng nhưng chưa có bản IFC hiện hành cần quản lý kiểm tra.',
+        highlights: [
+          'Bản vẽ A-101 đang bật chia sẻ cổng khách hàng nhưng chưa có phiên bản IFC đã duyệt và có 1 phiên bản chờ duyệt.',
+        ],
+        checklistDraft:
+          'Danh sách kiểm tra bản vẽ IFC (2026-12-26): 1. Mở A-101 để rà soát phiên bản REV-01 chờ duyệt và xác nhận thủ công trước khi phát hành.',
+        recommendations: [
+          {
+            priority: 'high',
+            drawingId: '01900000-0000-7000-8000-000000000981',
+            title: 'Kiểm tra A-101 bật cổng khách hàng nhưng thiếu IFC',
+            actionHint:
+              'Mở bản vẽ A-101, xem phiên bản REV-01 đang chờ duyệt rồi duyệt IFC thủ công hoặc tắt chia sẻ cổng khách hàng.',
+            rationale: 'A-101 đang bật cổng khách hàng nhưng chưa có bản IFC hiện hành.',
+            categories: ['portal_visible_missing_ifc', 'missing_ifc', 'pending_review_revision'],
+          },
+        ],
+        verifiedCategories: [
+          'portal_visible_missing_ifc',
+          'missing_ifc',
+          'pending_review_revision',
+        ],
       },
       usage: zeroUsage,
     }),
@@ -2282,6 +2318,29 @@ function createStubRuntime() {
           takeaways: [
             'Bước 1 tạo 3 phản hồi tích cực (15%); nên giữ nguyên cấu trúc câu hỏi mở ở bước này.',
           ],
+        },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: {
+          recommendations: [
+            {
+              templateKey: 'abandoned_quote_48h',
+              priority: 'high',
+              reason: 'Nên bật mẫu nhắc báo giá sau 48 giờ để theo sát khách hàng đang cân nhắc.',
+              metricHint: 'Nhắc lại sau 48 giờ giúp giữ mạch trao đổi với khách hàng mới.',
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: {
+          subject: 'Chào mừng {{recipient_name}} đến với {{brand_name}}',
+          preheader: 'Cảm ơn anh chị đã đồng hành cùng {{brand_name}}',
+          heading: 'Chào mừng anh chị',
+          body: 'Cảm ơn anh chị đã quan tâm sản phẩm của {{brand_name}}. Anh chị có thể xem thêm các lựa chọn nổi bật phù hợp nhu cầu.',
+          znsPreviewText: null,
         },
         usage: zeroUsage,
       }),

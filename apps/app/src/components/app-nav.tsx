@@ -101,6 +101,7 @@ import { StatusLink } from './status-link.tsx';
 import { SupportLink } from './support-link.tsx';
 import { EntitySwitcher } from './entity-switcher.tsx';
 import { QuickCreateMenu } from './quick-create-menu.tsx';
+import { isVyWorkspacePath } from '../lib/vy.ts';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { ThemeSwitcher } from './theme-switcher.tsx';
 import { Logo } from './ui.tsx';
@@ -1592,7 +1593,7 @@ export function ShellNav({
       })
     : [];
 
-  if (mode === 'sidebar' && secondaryCollapsed) return null;
+  if (mode === 'sidebar' && (secondaryCollapsed || app === 'messenger' || isVyWorkspacePath(pathname))) return null;
 
   return (
     // One landmark for the whole menu, the App Switcher included, so "the menu" is one place for a screen reader.

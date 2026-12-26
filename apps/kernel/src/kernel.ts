@@ -2,6 +2,7 @@
 // and starts the server roles; it builds no adapter itself. main.ts wires the open-source defaults from
 // configuration (defaultAdapters); a Ludy Cloud entrypoint wires its own adapters into the same factory.
 import { hostname } from 'node:os';
+import pg from 'pg';
 import { serve } from '@hono/node-server';
 import type { Server } from 'node:http';
 import { configureUploadTimeouts } from './upload-timeouts.ts';
@@ -110,6 +111,7 @@ import {
   offTaxLookupProvider,
   setMeetingPlatformVideoImport,
   setMessageIdDomain,
+  type EntitlementsReader,
   type OverviewContribution,
   type PartyTaxLookupOptions,
   type TaxLookupProvider,
@@ -139,7 +141,7 @@ import { createBitbucketTransport, createGitlabTransport, githubTransport } from
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { analyticsCommands, analyticsManifest, analyticsQueries } from '@ludy/mod-analytics';
 import { messengerCommands, messengerManifest, messengerQueries, setMessengerWebhookBrokerAvailable } from '@ludy/mod-messenger';
-import { configureEmail, emailCommands, emailManifest, emailQueries, setEmailWebhookBrokerAvailable } from '@ludy/mod-email';
+import { buildEmailCommands, configureEmail, emailManifest, emailQueries, setEmailWebhookBrokerAvailable } from '@ludy/mod-email';
 import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setBotRtmsEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
   setSignCaBrokerAvailable,
@@ -147,7 +149,7 @@ import {
   setSignWebhookBrokerAvailable,
   signAiCommands,
   signAiQueries,
-  signCommands,
+  buildSignCommands,
   signManifest,
   signQueries,
 } from '@ludy/mod-sign';
@@ -171,6 +173,7 @@ import {
   type BillingSnapshot,
   type BillingSnapshotResult,
 } from './billing-http.ts';
+import { startBillingInvalidateListener } from './billing-invalidate.ts';
 import { AVAILABLE_MODULES, appUrl, assertExportKey, assertSplitRoles, extractConcurrency, isLocalUrl, usageLimits, zaloMediaHostsOf, type Config, type ModuleId } from './config.ts';
 import { resolveContextTokenKey } from './context-token-key.ts';
 import { registerRuntimeExtractClient } from './hr-id-ocr.ts';
@@ -285,9 +288,9 @@ export interface KernelAdapters {
   // The AI invoice reader; null runs without AI (e-invoice XML still works, PDF and images do not).
   ai: InvoiceReader | null;
   // Drafts Social posts (Social plan S7) through the same endpoint; null runs without AI drafting.
-  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions' | 'draftLandingPage' | 'draftLandingCatalogCopy' | 'draftLandingFlashCopy' | 'draftCampaignQrCopy' | 'draftMarketingCampaignKit' | 'summarizeMarketingCampaignRoi' | 'draftPromoCopy' | 'draftTestimonialQuote' | 'suggestLandingTestimonials' | 'draftWorkshopPromo'>>) | null;
+  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions' | 'draftLandingPage' | 'draftLandingCatalogCopy' | 'draftLandingFlashCopy' | 'draftCampaignQrCopy' | 'draftMarketingCampaignKit' | 'summarizeMarketingCampaignRoi' | 'analyzeAdsConversionHealth' | 'draftPromoCopy' | 'draftTestimonialQuote' | 'suggestLandingTestimonials' | 'draftWorkshopPromo'>>) | null;
   // Drafts and rewrites Email campaigns, drip sequences, signup form copy, dynamic segment filters, and sequence funnel summaries (Email plan E9, #546, #8770, #8944, #8946, #10762); null runs without AI drafting.
-  emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel'>>) | null;
+  emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel' | 'recommendJourneys' | 'draftJourneyStepCopy'>>) | null;
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
   // the next free slots only.
   scheduler?: Pick<SchedulingReader, 'read'> | null;
@@ -322,7 +325,7 @@ export interface KernelAdapters {
           >
         >)
     | null;
-  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'monthEndSummary' | 'taxCalendarBrief' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'classifyIntakeDocument' | 'suggestExportTemplate' | 'draftLyAction' | 'cashForecastSentence' | 'budgetAlertSentence' | 'recurringSalesBrief' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'marketplaceStockAnomaly' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'chatOrderDraft' | 'crmFollowupWords' | 'retainerRenewalWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'projectPortalFeedbackDigest' | 'projectPortalReplyDraft' | 'projectPortalDocReminderDraft' | 'projectEsignHandoffDraft' | 'projectClientDeliveryBrief' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'projectPortfolioExecutiveBrief' | 'projectOkrRiskBrief' | 'projectCashGapBrief' | 'projectRetainerAdvisor' | 'projectMarginAudit' | 'projectRetainerMonthEndBrief' | 'notesWikiSopAudit' | 'teamworkMobileDailyBrief' | 'projectHandoverClientSummary' | 'projectHandoverRetroDraft' | 'projectBulkTriageSuggest' | 'projectSopAdvisor' | 'projectExpenseCostAudit' | 'projectTimeBillingAudit' | 'projectChangeOrderDraft' | 'projectCrmKickoffPlan' | 'projectMessengerThreadActions' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'hrContractorPayoutCheck' | 'hrPreboardingReadiness' | 'hrShiftScheduleCheck' | 'hrTimesheetFreezeCheck' | 'hrPayrollVarianceDigest' | 'hrPayrollGlReconcileExplain' | 'hrPayrollPitAnnualExplain' | 'hrPayrollBhxhReconcileExplain' | 'hrOffboardingExplain' | 'hrContractConversionAudit' | 'hrSelfPayslipVarianceExplain' | 'hrPayrollCloseAudit' | 'hrTeamManagerCoverageAdvise' | 'hrStaffExpenseBrief' | 'hrCommissionBrief' | 'hrBudgetBrief' | 'hrGlobalPayrollBrief' | 'hrGuidedPayrollBrief' | 'hrJobPayChangeBrief' | 'hrLeaveCalendarBrief' | 'hrAttendanceWorkbenchBrief' | 'hrRecruitingPipelineBrief' | 'signAcceptanceDraft' | 'projectPortalCashCsatDraft' | 'projectPortalNotificationDraft' | 'projectWorkOrderBriefDraft' | 'projectWorkOrderSubmissionAudit' | 'projectCostControlAudit' | 'projectBoqAdvisor' | 'projectWarrantyAdvisor' | 'projectProofAdvisor' | 'projectSiteLogAdvisor' | 'projectSubcontractAdvisor' | 'projectMaterialReceiptAdvisor' | 'projectPunchHandoverAdvisor' | 'projectEquipmentAdvisor' | 'projectImportAssist' | 'projectVoiceCapture'>>) | null;
+  inboxReader?: (Pick<InboxReader, 'intents' | 'rank' | 'rankCompanies'> & Partial<Pick<InboxReader, 'reminderWords' | 'followupWords' | 'meetingReminderWords' | 'overviewSentence' | 'monthCloseNote' | 'monthEndSummary' | 'taxCalendarBrief' | 'yearEndNote' | 'householdQttNote' | 'expenseVarianceNotes' | 'unusualEntriesNotes' | 'quarterSummaryNotes' | 'citEstimateNote' | 'openingInvoiceDraft' | 'advanceSettleProposal' | 'classifyIntakeDocument' | 'suggestExportTemplate' | 'draftLyAction' | 'cashForecastSentence' | 'budgetAlertSentence' | 'recurringSalesBrief' | 'vatLateSentence' | 'vatWorkingNote' | 'payrollMatchSentence' | 'signDepositMatchSentence' | 'marketplaceLineSentence' | 'marketplaceFeeNotes' | 'marketplaceProposalNote' | 'originalDifferenceNote' | 'marketplaceColumns' | 'supplierPayableLineSentence' | 'bankCandidatesLineSentence' | 'bankLineAccount' | 'misaCheckLineSentence' | 'misaAmisBlockerNotes' | 'stockSurplusNote' | 'stockCostingExplain' | 'stockTransferSuggest' | 'stockExpiryAlert' | 'marketplaceStockAnomaly' | 'einvoiceRateExplanation' | 'einvoiceReasonSuggestion' | 'stockMatch' | 'reorderText' | 'einvoiceDraft' | 'quoteLines' | 'chatOrderDraft' | 'crmFollowupWords' | 'retainerRenewalWords' | 'meetingBrief' | 'meetingResearch' | 'extractContactProfile' | 'projectWeeklyStatus' | 'projectCycleSummary' | 'roadmapDedupe' | 'roadmapChangelogDraft' | 'portalStatusDraft' | 'projectPortalFeedbackDigest' | 'projectPortalReplyDraft' | 'projectPortalDocReminderDraft' | 'projectEsignHandoffDraft' | 'projectClientDeliveryBrief' | 'meetingPortalUpdateDraft' | 'roadmapSignalMatch' | 'projectTriageAssist' | 'projectIssueTriageSuggest' | 'projectAutomationRuleDraft' | 'projectAutomationVySuggest' | 'projectWorkloadRebalanceAssist' | 'projectDeliveryInsights' | 'projectPortfolioExecutiveBrief' | 'projectOkrRiskBrief' | 'projectCashGapBrief' | 'projectRetainerAdvisor' | 'projectMarginAudit' | 'projectRetainerMonthEndBrief' | 'notesWikiSopAudit' | 'teamworkMobileDailyBrief' | 'projectHandoverClientSummary' | 'projectHandoverRetroDraft' | 'projectBulkTriageSuggest' | 'projectSopAdvisor' | 'projectExpenseCostAudit' | 'projectTimeBillingAudit' | 'projectChangeOrderDraft' | 'projectCrmKickoffPlan' | 'projectMessengerThreadActions' | 'payrollPrepare' | 'payrollFlag' | 'payrollExplain' | 'payrollDiffExplain' | 'laborCheck' | 'recruitingBrief' | 'attendanceAnomalies' | 'cvExtract' | 'hrProbationSummary' | 'hrRequestDraft' | 'hrPolicyQa' | 'hrAddendumCheck' | 'hrContractRenewalCheck' | 'hrOkrCheckinDraft' | 'shiftCoverageSuggest' | 'hrExecutiveDigest' | 'hrRaiseImpactSummary' | 'absenceCoverageSummary' | 'hrPayslipDeliverySummary' | 'hrSalaryAdvanceSummary' | 'hrCertificateComplianceSummary' | 'hrEmployeeDocumentChecklistSummary' | 'hrRecognitionDisciplineSummary' | 'hrApprovalTriage' | 'hrCandidateEmailDraft' | 'hrReviewDraft' | 'hrPitFinalizationSummary' | 'hrContractorPayoutCheck' | 'hrPreboardingReadiness' | 'hrShiftScheduleCheck' | 'hrTimesheetFreezeCheck' | 'hrPayrollVarianceDigest' | 'hrPayrollGlReconcileExplain' | 'hrPayrollPitAnnualExplain' | 'hrPayrollBhxhReconcileExplain' | 'hrOffboardingExplain' | 'hrContractConversionAudit' | 'hrSelfPayslipVarianceExplain' | 'hrPayrollCloseAudit' | 'hrTeamManagerCoverageAdvise' | 'hrStaffExpenseBrief' | 'hrCommissionBrief' | 'hrBudgetBrief' | 'hrGlobalPayrollBrief' | 'hrGuidedPayrollBrief' | 'hrJobPayChangeBrief' | 'hrLeaveCalendarBrief' | 'hrAttendanceWorkbenchBrief' | 'hrRecruitingPipelineBrief' | 'signAcceptanceDraft' | 'projectPortalCashCsatDraft' | 'projectPortalNotificationDraft' | 'projectWorkOrderBriefDraft' | 'projectWorkOrderSubmissionAudit' | 'projectCostControlAudit' | 'projectBoqAdvisor' | 'projectWarrantyAdvisor' | 'projectProofAdvisor' | 'projectSiteLogAdvisor' | 'projectSubcontractAdvisor' | 'projectMaterialReceiptAdvisor' | 'projectPunchHandoverAdvisor' | 'projectEquipmentAdvisor' | 'projectDrawingAdvisor' | 'projectImportAssist' | 'projectVoiceCapture'>>) | null;
   storage: BlobStore;
   // Outbound mail (member invites, issue #129); the default logs that nothing was sent.
   mail?: MailProvider;
@@ -407,7 +410,7 @@ export function failOpenHttpBilling(billing: Billing): Billing {
         }
       },
       invalidate: (orgId: string) => {
-        lastKnown.delete(keyOf(orgId));
+        // Keep lastKnown as outage fallback (never widen a restricted org to ['full'] on post-invalidate outage).
         billing.invalidate?.(orgId);
       },
     };
@@ -428,7 +431,7 @@ export function failOpenHttpBilling(billing: Billing): Billing {
     },
     snapshot: snapshotPort,
     invalidate: (orgId: string) => {
-      lastKnown.delete(keyOf(orgId));
+      // Keep lastKnown as outage fallback (never widen a restricted org to ['full'] on post-invalidate outage).
       billing.invalidate?.(orgId);
     },
   };
@@ -497,6 +500,7 @@ export function defaultPartyTaxLookupProvider(
 export function moduleDefinitions(
   config: Config,
   billing: Billing = selfHostBilling,
+  homeLayoutReader?: EntitlementsReader,
 ): ModuleDefinitions {
   // Mail a module queues (the scheduled report, #704) gets the deployment's Message-ID domain too.
   setMessageIdDomain(messageIdDomain(config));
@@ -548,13 +552,15 @@ export function moduleDefinitions(
     ),
     slug: config.GITHUB_APP_SLUG ?? null,
   });
+  const billingSnapshotReader = billing.snapshot
+    ? (orgId: string) => billing.snapshot!(orgId)
+    : undefined;
+  const billingSnapshot = billingSnapshotReader ?? SELF_HOST_BILLING_SNAPSHOT;
   const all: Record<ModuleId, () => ModuleDefinitions> = {
     kernel: () => {
       // Share one 60s ADR-0053 entitlement reader cache between homeLayoutGetQuery and homeLayoutSaveCommand.
-      const homeLayoutEntitlementsReader = createEntitlementsReader((orgId) => billing.entitlements(orgId));
-      const billingSnapshot = billing.snapshot
-        ? (orgId: string) => billing.snapshot!(orgId)
-        : SELF_HOST_BILLING_SNAPSHOT;
+      const homeLayoutEntitlementsReader =
+        homeLayoutReader ?? createEntitlementsReader((orgId) => billing.entitlements(orgId));
       return {
         commands: buildKernelCommands({
           orgCreateLimits: { perDay: config.ORG_CREATE_LIMIT_PER_DAY, total: config.ORG_CREATE_LIMIT_TOTAL },
@@ -571,6 +577,7 @@ export function moduleDefinitions(
             entitlementsReader: homeLayoutEntitlementsReader,
           },
           billingSnapshot,
+          billingCommercial: Boolean(config.BILLING_ENTITLEMENTS_URL),
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
           publicOrigin: config.PUBLIC_URL,
         }),
@@ -591,12 +598,12 @@ export function moduleDefinitions(
     finance: () => ({ commands: financeCommands, queries: financeQueries }),
     social: () => ({ commands: socialCommands, queries: socialQueries }),
     ads: () => ({ commands: adsCommands, queries: adsQueries }),
-    email: () => ({ commands: emailCommands, queries: emailQueries }),
+    email: () => ({ commands: buildEmailCommands({ billingSnapshot: billingSnapshotReader }), queries: emailQueries }),
     crm: () => ({ commands: crmCommands, queries: crmQueries }),
     notes: () => ({ commands: notesCommands, queries: notesQueries }),
     meetings: () => ({ commands: meetingsCommands, queries: meetingsQueries }),
     projects: () => ({ commands: projectsCommands, queries: projectsQueries }),
-    sign: () => ({ commands: [...signCommands, ...signAiCommands], queries: [...signQueries, ...signAiQueries] }),
+    sign: () => ({ commands: [...buildSignCommands({ billingSnapshot: billingSnapshotReader }), ...signAiCommands], queries: [...signQueries, ...signAiQueries] }),
     hr: () => ({ commands: hrCommands, queries: hrQueries }),
     analytics: () => ({ commands: analyticsCommands, queries: [...analyticsQueries] }),
     messenger: () => ({ commands: messengerCommands, queries: [...messengerQueries] }),
@@ -670,10 +677,11 @@ export function serverRuntime(
   config: Config,
   options: Omit<RuntimeOptions, 'absentModules' | 'manifests' | 'entitlements'> & {
     billing?: Billing;
+    homeLayoutEntitlementsReader?: EntitlementsReader;
     partyTaxLookup?: PartyTaxLookupOptions | null;
   },
 ): Runtime {
-  const { billing, partyTaxLookup, ...runtimeOptions } = options;
+  const { billing, homeLayoutEntitlementsReader, partyTaxLookup, ...runtimeOptions } = options;
   // Modules this build ships that LUDY_MODULES leaves out (ADR-0031).
   const absentModules = AVAILABLE_MODULES.filter((module) => !config.LUDY_MODULES.includes(module));
   const runtime = new Runtime(cells, {
@@ -691,7 +699,7 @@ export function serverRuntime(
     subjectVault: subjectVaultOf(config),
     // Every declared write must name a manifest table with that manifest's column classes (P04, #1710).
     manifests: moduleManifests(config).map((manifest) => manifest.tables),
-  }).register(moduleDefinitions(config, billing));
+  }).register(moduleDefinitions(config, billing, homeLayoutEntitlementsReader));
   // A command registry that does not fit together (a reviser naming no proposal command, two revisers for one
   // command) fails the boot (#216). Revisers of commands in modules this deployment leaves out are not checked.
   runtime.validate({ absentModules });
@@ -1611,10 +1619,12 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
   ) {
     const pool = createPool({ connectionString, applicationName, max, resetOnRelease: config.DB_RESET_ON_RELEASE === 'true', discardTemp: config.LUDY_SHARED_DATABASE === 'true' });
     const db = createDb(pool);
+    const homeLayoutEntitlementsReader = createEntitlementsReader((orgId) => resolved.billing.entitlements(orgId));
     // One database is the control plane and the only cell (Decision 14, plan §3.6).
     const runtime = serverRuntime(singleCell(db), config, {
       // The org's entitlements, for kernel.org.apps (ADR-0053).
       billing: resolved.billing,
+      homeLayoutEntitlementsReader,
       ...(partyTaxLookup ? { partyTaxLookup } : {}),
       // Approval audit rows name the build their policy ran under (plan §4.7, #1402).
       build: config.LUDY_BUILD ?? 'dev',
@@ -1637,7 +1647,12 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         windowSeconds: config.REFUSAL_AUDIT_WINDOW_SECONDS,
       },
     });
-    return { pool, db, runtime };
+    const invalidateBillingOrg = (orgId: string): void => {
+      resolved.billing.invalidate?.(orgId);
+      runtime.invalidateEntitlements(orgId);
+      homeLayoutEntitlementsReader.invalidate(orgId);
+    };
+    return { pool, db, runtime, invalidateBillingOrg };
   }
 
   async function start(role: ServerRole): Promise<() => Promise<void>> {
@@ -1681,7 +1696,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
 
     try {
       if (api) {
-        const { pool, db, runtime } = buildRuntime(
+        const { pool, db, runtime, invalidateBillingOrg } = buildRuntime(
           config.DATABASE_URL,
           'crove-api',
           config.DATABASE_POOL_MAX,
@@ -1733,6 +1748,26 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         const whatsappCutover = mergeAppPreviousCutover(undefined, undefined, undefined, undefined, metaPreviousPolicies.whatsapp);
         // The MCP endpoint's authorization server (ADR-0051 decision 2, #2975), only when the deployment turned it on (OAUTH_SERVER=on, keys and cookie secrets checked at load).
         const oauth = config.OAUTH_SERVER === 'on' ? await createOauthServer(config, (fn) => runtime.orgless(fn)) : null;
+        const httpBilling = failOpenHttpBilling(resolved.billing);
+        const invalidateApiBillingOrg = (orgId: string): void => {
+          httpBilling.invalidate?.(orgId);
+          invalidateBillingOrg(orgId);
+        };
+        if (config.BILLING_ENTITLEMENTS_URL) {
+          const listenUrl = config.DATABASE_LISTEN_URL ?? config.DATABASE_URL;
+          const billingListener = await startBillingInvalidateListener({
+            createClient: () =>
+              new pg.Client({
+                connectionString: listenUrl,
+                application_name: 'ludy-billing-invalidate-listen',
+                keepAlive: true,
+                keepAliveInitialDelayMillis: 10_000,
+                connectionTimeoutMillis: 10_000,
+              }),
+            onInvalidate: invalidateApiBillingOrg,
+          });
+          stops.push(() => billingListener.close());
+        }
         const app = createHttpApp({
           config,
           ...(oauth ? { oauth } : {}),
@@ -1741,7 +1776,29 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           authenticate,
           pool,
           db,
-          billing: failOpenHttpBilling(resolved.billing),
+          billing: httpBilling,
+          billingSnapshot: resolved.billing.snapshot
+            ? (orgId) => resolved.billing.snapshot!(orgId)
+            : async () => ({ kind: 'self_host' as const }),
+          ...(config.BILLING_ENTITLEMENTS_URL &&
+          config.BILLING_ENTITLEMENTS_KEY_ID &&
+          config.BILLING_ENTITLEMENTS_SECRET
+            ? {
+                billingInvalidate: {
+                  keys: {
+                    keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+                    secret: config.BILLING_ENTITLEMENTS_SECRET,
+                    ...(config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID && config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET
+                      ? {
+                          previousKeyId: config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID,
+                          previousSecret: config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET,
+                        }
+                      : {}),
+                  },
+                  onInvalidate: invalidateApiBillingOrg,
+                },
+              }
+            : {}),
           // The meetings media route seals and opens with the same broker as the worker's reseal pass. The 'none' broker
           // is left out so the route keeps its own fallback (createCredentialBroker(config)).
           ...(resolved.broker.id !== 'none' ? { broker: resolved.broker } : {}),
@@ -1934,7 +1991,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
         // The instance the heartbeat names is in every system audit row this worker writes (#1951), cut to what fits in
         // the connections' application_name, so both name it alike.
         const instance = hostname().slice(0, 50);
-        const { pool, db, runtime } = buildRuntime(workerUrl, workerApplicationName(instance), config.WORKER_DATABASE_POOL_MAX, 'worker', resolved.partyTaxLookup);
+        const { pool, db, runtime, invalidateBillingOrg: invalidateWorkerBillingOrg } = buildRuntime(workerUrl, workerApplicationName(instance), config.WORKER_DATABASE_POOL_MAX, 'worker', resolved.partyTaxLookup);
         stops.push(() => pool.end());
         await assertRlsEnforced(pool);
         await assertSystemContextAccess(pool, 'granted');
@@ -1990,6 +2047,10 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
               billingSnapshot: resolved.billing.snapshot
                 ? (orgId) => resolved.billing.snapshot!(orgId)
                 : SELF_HOST_BILLING_SNAPSHOT,
+              billingCoworkerSnapshot: resolved.billing.snapshot
+                ? (orgId) => resolved.billing.snapshot!(orgId)
+                : async () => ({ kind: 'self_host' as const }),
+              ...(config.BILLING_ENTITLEMENTS_URL ? { billingInvalidate: invalidateWorkerBillingOrg } : {}),
               billingCommercial: Boolean(config.BILLING_ENTITLEMENTS_URL),
               ...(config.BILLING_USAGE_REPORT_URL && config.BILLING_ENTITLEMENTS_KEY_ID && config.BILLING_ENTITLEMENTS_SECRET
                 ? {
@@ -2178,6 +2239,7 @@ export function socialDrafter(writer: NonNullable<KernelAdapters['writer']>, sto
     ...(writer.draftCampaignQrCopy ? { draftCampaignQrCopy: writer.draftCampaignQrCopy.bind(writer) } : {}),
     ...(writer.draftMarketingCampaignKit ? { draftMarketingCampaignKit: writer.draftMarketingCampaignKit.bind(writer) } : {}),
     ...(writer.summarizeMarketingCampaignRoi ? { summarizeMarketingCampaignRoi: writer.summarizeMarketingCampaignRoi.bind(writer) } : {}),
+    ...(writer.analyzeAdsConversionHealth ? { analyzeAdsConversionHealth: writer.analyzeAdsConversionHealth.bind(writer) } : {}),
     ...(writer.draftPromoCopy ? { draftPromoCopy: writer.draftPromoCopy.bind(writer) } : {}),
     ...(writer.draftTestimonialQuote ? { draftTestimonialQuote: writer.draftTestimonialQuote.bind(writer) } : {}),
     ...(writer.suggestLandingTestimonials ? { suggestLandingTestimonials: writer.suggestLandingTestimonials.bind(writer) } : {}),

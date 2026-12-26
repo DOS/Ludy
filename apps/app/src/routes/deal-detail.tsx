@@ -37,6 +37,7 @@ import { DealPropertyRail, safeMailtoHref } from '../components/deal-property-ra
 import { DealQuotes } from '../components/deal-quotes.tsx';
 import { DyActionBundleSection } from '../components/dy-action-bundle-card.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
+import { MeetingMemoryTimelineCard } from '../components/meeting-memory-timeline-card.tsx';
 import { PreMeetingBriefSection } from '../components/pre-meeting-brief-card.tsx';
 import { RetainerCard } from '../components/retainer-drawer.tsx';
 import { Empty, ErrorText, LoadError, MoneyText, ScreenTitle } from '../components/ui.tsx';
@@ -583,6 +584,16 @@ export function DealDetailPage() {
             </TabsList>
 
             <TabsContent value="overview" className="space-y-4 pt-4">
+              <MeetingMemoryTimelineCard
+                key={`deal-memory-${deal.id}`}
+                slug={slug ?? ''}
+                orgId={org.data?.orgId}
+                orgRole={org.data?.role}
+                orgMembers={org.data?.members}
+                kind="deal"
+                targetId={deal.id}
+              />
+
               <Card className="p-4">
                 <h2 className="mb-3 text-sm font-semibold text-foreground">{t('detail.recentActivityTitle')}</h2>
                 <DealActivityTimeline

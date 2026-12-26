@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Database integration tests for 90-day cash flow forecast integration with recurring customer invoices
 // and scheduled Tingee disbursement batches (Wave 28-3; Refs #13049):
-// - Active recurring_invoice_template projects 90-day inflows and strictly deduplicates against
-//   recurring_invoice_generation so already-billed months are never double-counted;
+// - Active recurring_sales_invoice schedules project 90-day inflows and strictly deduplicate against
+//   recurring_sales_invoice_run so already-billed periods are never double-counted;
 // - Queued disbursement_batch_item rows project as scheduled_disbursement outflows without
 //   double-counting the underlying supplier_payment or open AP 331 purchase_document;
 // - Optional source toggles (includeRecurringAr, includeScheduledDisbursements, includeManualItems,
@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { CashForecast, FinanceRecurringInvoiceGenerateDraftsResult } from '@ludy/kernel-contract';
+import type { CashForecast, RecurringSalesInvoiceGenerateForMonthResult } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -245,25 +245,26 @@ suite('cash-flow forecast recurring AR & scheduled disbursement sources (#13049)
     const org = await setupOrg();
     await seedOpeningCash(org, org.entity, '2026-01-01', '50000000');
 
-    // Create a monthly recurring customer invoice template (10M + 10% VAT = 11M, day 31 -> Jan 31, Feb 28, Mar 31)
+    // Create a monthly recurring sales invoice schedule (10M + 10% VAT = 11M, day 31 -> Jan 31, Feb 28, Mar 31)
     const { id: tplId } = await rt.execute<{ id: string }>(
-      'finance.recurring_invoice_template.set',
+      'finance.recurring_sales_invoice.create',
       {
         legalEntityId: org.entity,
-        partyId: org.customerId,
-        label: 'Goi dich vu hang thang',
-        frequency: 'monthly',
+        name: 'Goi dich vu hang thang',
+        cadence: 'monthly',
         dayOfMonth: 31,
+        startDate: '2026-01-01',
         currency: 'VND',
+        buyer: { kind: 'business', partyId: org.customerId, name: 'Khach hang A' },
         lines: [{ description: 'Dich vu tu van', quantity: '1', unitPrice: '10000000', vatRate: '10%' }],
       },
       { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
 
     // Generate draft for 2026-01 so 2026-01 MUST be deduplicated and never double-counted
-    const gen = await rt.execute<FinanceRecurringInvoiceGenerateDraftsResult>(
-      'finance.recurring_invoice.generate_drafts',
-      { legalEntityId: org.entity, month: '2026-01', templateIds: [tplId] },
+    const gen = await rt.execute<RecurringSalesInvoiceGenerateForMonthResult>(
+      'finance.recurring_sales_invoice.generate_for_month',
+      { legalEntityId: org.entity, month: '2026-01', scheduleIds: [tplId] },
       { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
     expect(gen.created).toHaveLength(1);
@@ -342,14 +343,15 @@ suite('cash-flow forecast recurring AR & scheduled disbursement sources (#13049)
     await seedOpeningCash(orgB, orgB.entity, '2026-01-01', '40000000');
 
     await rt.execute(
-      'finance.recurring_invoice_template.set',
+      'finance.recurring_sales_invoice.create',
       {
         legalEntityId: orgA.entity,
-        partyId: orgA.customerId,
-        label: 'Entity 1 Retainer',
-        frequency: 'monthly',
+        name: 'Entity 1 Retainer',
+        cadence: 'monthly',
         dayOfMonth: 20,
+        startDate: '2026-01-01',
         currency: 'VND',
+        buyer: { kind: 'business', partyId: orgA.customerId, name: 'Entity 1 Customer' },
         lines: [{ description: 'Retainer', quantity: '1', unitPrice: '15000000', vatRate: '0%' }],
       },
       { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },

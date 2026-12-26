@@ -35,7 +35,7 @@ export const DEFAULT_COWORKERS: Required<CachedCoworkerDirectory> = {
   marketing: 'Uy',
 };
 
-const ENGAGE_PROPOSAL_KINDS = new Set([
+export const ENGAGE_PROPOSAL_KINDS: ReadonlySet<string> = new Set([
   'kernel.conversation_reply',
   'kernel.conversation_reply_privately',
   'kernel.conversation_hide',
@@ -45,10 +45,12 @@ const ENGAGE_PROPOSAL_KINDS = new Set([
   'kernel.zalo_broadcast_send',
   'crm.quote_send',
   'crm.quote_accept',
+  'crm.event_type_create',
   'crm.booking_create',
   'crm.booking_move',
   'crm.booking_cancel',
   'crm.booking_rebook_invite',
+  'crm.booking_deposit_reminder_send',
   'crm.booking_zns_remind',
   'crm.order_zns_notify',
   'crm.whatsapp_template_send',
@@ -60,6 +62,12 @@ const ENGAGE_PROPOSAL_KINDS = new Set([
   'crm.sales_order_confirm',
   'crm.custom_field_fill',
   'crm.retainer_renewal',
+  'crm.service_pack_renewal_send',
+  'crm.group_session_waitlist_offer_send',
+  'crm.gift_card_expiry_reminder_send',
+  'crm.affiliate_settlement_notice_send',
+  'crm.lifecycle_reminder_send',
+  'crm.restock_waitlist_notice_send',
   'social.post_submit',
   'social.variant_schedule',
   'social.occasion_pack_apply',
@@ -145,8 +153,17 @@ export interface LiveApprovalsSnapshot {
 
 export function inferCoworkerKeyFromKind(kind: string): AiCoworkerId {
   if (kind.startsWith('finance.') || kind.startsWith('hr.')) return 'finance';
-  if (kind.startsWith('crm.') || kind.startsWith('kernel.conversation_')) return 'sales';
-  if (kind.startsWith('social.') || kind.startsWith('ads.') || kind.startsWith('email.')) return 'marketing';
+  if (kind.startsWith('crm.') || kind.startsWith('kernel.conversation_') || kind === 'kernel.party_fill_contact') {
+    return 'sales';
+  }
+  if (
+    kind.startsWith('social.') ||
+    kind.startsWith('ads.') ||
+    kind.startsWith('email.') ||
+    kind === 'kernel.zalo_broadcast_send'
+  ) {
+    return 'marketing';
+  }
   return 'gm';
 }
 
