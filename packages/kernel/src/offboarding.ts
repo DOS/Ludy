@@ -82,6 +82,11 @@ export const EXPORT_TABLES = {
   'kernel.conversation_routing_rule': { from: 'ludy_kernel.conversation_routing_rule', omit: [] },
   'kernel.conversation_faq_rule': { from: 'ludy_kernel.conversation_faq_rule', omit: [] },
   'kernel.conversation_faq_suggestion': { from: 'ludy_kernel.conversation_faq_suggestion', omit: [] },
+  // Comment anti-sniping & keyword comment-to-DM automation (#12845): rules, action ledger, Dy suggestions, and keyed-hash opt-outs (omitting deployment-keyed external_user_id_hash).
+  'kernel.conversation_comment_rule': { from: 'ludy_kernel.conversation_comment_rule', omit: [] },
+  'kernel.conversation_comment_log': { from: 'ludy_kernel.conversation_comment_log', omit: [] },
+  'kernel.conversation_comment_opt_out': { from: 'ludy_kernel.conversation_comment_opt_out', omit: ['external_user_id_hash'] },
+  'kernel.conversation_comment_suggestion': { from: 'ludy_kernel.conversation_comment_suggestion', omit: [] },
   // Cached platform avatar thumbnails (avatar_data_url, #11991) are omitted from org offboarding exports.
   'kernel.conversation_identity': { from: 'ludy_kernel.conversation_identity', omit: ['avatar_data_url'] },
   'kernel.conversation': { from: 'ludy_kernel.conversation', omit: [] },

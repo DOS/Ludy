@@ -32,6 +32,7 @@ import { listeningHookKeyHash } from './social-listening-webhook.ts';
 import { runSocialListeningAiTriage } from './social-listening-ai.ts';
 import { runInboxWorkloadDigestAi } from './inbox-routing-ai.ts';
 import { runConversationFaqMiningForOrg } from './inbox-faq-mining.ts';
+import { runConversationCommentMiningForOrg } from './inbox-comment-mining.ts';
 import { getRuntimeExtractClient, runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill, runHrStaffExpenseOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
@@ -170,6 +171,8 @@ import {
   type InboxBottleneckDigestInput,
   type InboxFaqMiningCheckResult,
   type InboxFaqMiningInput,
+  type InboxCommentMiningCheckResult,
+  type InboxCommentMiningInput,
   type SocialWriter,
   type WriterChannel,
 } from '@ludy/agent';
@@ -1045,6 +1048,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     analyzeInboxBottlenecks?: (input: InboxBottleneckDigestInput) => Promise<InboxBottleneckDigestCheckResult>;
     // Uy/Dy weekly repeated-question FAQ mining refiner (#12306, Wave E4).
     mineFaqSuggestions?: (input: InboxFaqMiningInput) => Promise<InboxFaqMiningCheckResult>;
+    // Dy weekly uncaptured comment-to-DM rule suggestion refiner (#12845, Wave I1).
+    mineCommentRuleSuggestions?: (input: InboxCommentMiningInput) => Promise<InboxCommentMiningCheckResult>;
     // Uy's campaign landing page copy draft (#12123), through the same endpoint and budget meter.
     draftLandingPage?: (input: LandingPageAiDraftInput) => Promise<LandingPageAiDraftCheckResult>;
     // Uy's grounded offer & FAQ copy draft for landing page mini-catalog (#12504, Wave G1).
@@ -10828,6 +10833,34 @@ export function createRpcHandler(
       ),
       approveFaqSuggestion: os.conversations.approveFaqSuggestion.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.faq_suggestion_approve', input, { actor, orgId }))),
       dismissFaqSuggestion: os.conversations.dismissFaqSuggestion.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.faq_suggestion_dismiss', input, { actor, orgId }))),
+      commentSettings: os.conversations.commentSettings.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_settings', {}, { actor, orgId }))),
+      setCommentSettings: os.conversations.setCommentSettings.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_settings_set', input, { actor, orgId }))),
+      commentRules: os.conversations.commentRules.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_rules', {}, { actor, orgId }))),
+      createCommentRule: os.conversations.createCommentRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_rule_create', input, { actor, orgId }))),
+      updateCommentRule: os.conversations.updateCommentRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_rule_update', input, { actor, orgId }))),
+      approveCommentRule: os.conversations.approveCommentRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_rule_approve', input, { actor, orgId }))),
+      deleteCommentRule: os.conversations.deleteCommentRule.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_rule_delete', input, { actor, orgId }))),
+      commentLinkTargets: os.conversations.commentLinkTargets.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_link_targets', {}, { actor, orgId }))),
+      testCommentMatch: os.conversations.testCommentMatch.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_test_match', input, { actor, orgId }))),
+      commentLogs: os.conversations.commentLogs.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_logs', input, { actor, orgId }))),
+      decideCommentLead: os.conversations.decideCommentLead.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_lead_decide', input, { actor, orgId }))),
+      commentOptOuts: os.conversations.commentOptOuts.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_opt_outs', {}, { actor, orgId }))),
+      removeCommentOptOut: os.conversations.removeCommentOptOut.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_opt_out_remove', input, { actor, orgId }))),
+      commentSuggestions: os.conversations.commentSuggestions.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.comment_suggestions', {}, { actor, orgId }))),
+      mineCommentSuggestions: os.conversations.mineCommentSuggestions.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          runConversationCommentMiningForOrg({
+            runtime,
+            orgId,
+            actor,
+            days: input.days ?? 14,
+            miner: socialWriter?.mineCommentRuleSuggestions ?? null,
+            budget: drafts,
+          }),
+        ),
+      ),
+      approveCommentSuggestion: os.conversations.approveCommentSuggestion.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_suggestion_approve', input, { actor, orgId }))),
+      dismissCommentSuggestion: os.conversations.dismissCommentSuggestion.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.comment_suggestion_dismiss', input, { actor, orgId }))),
       sandboxComment: os.conversations.sandboxComment.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           if (!channels?.sandbox) throw new DomainError('CHANNEL_PROVIDER_DISABLED', 404, 'Kênh thử nghiệm (sandbox) chưa được bật');
