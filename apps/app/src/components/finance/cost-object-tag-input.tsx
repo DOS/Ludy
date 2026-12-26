@@ -18,7 +18,7 @@ import {
 } from '../../lib/costing-project-pnl.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
 
-export interface ActiveProjectOption {
+interface ActiveProjectOption {
   readonly id: string;
   readonly name: string;
 }

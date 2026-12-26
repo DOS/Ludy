@@ -11,8 +11,8 @@ import type {
 } from '@ludy/kernel-contract';
 
 export const COST_OBJECT_CODE_MAX = 64;
-export const RESERVED_COST_OBJECT_CODES: readonly string[] = ['UNASSIGNED', 'OTHER_ASSIGNED'];
-export const PROJECT_PNL_CSV_UTF8_BOM = '\uFEFF';
+const RESERVED_COST_OBJECT_CODES: readonly string[] = ['UNASSIGNED', 'OTHER_ASSIGNED'];
+const PROJECT_PNL_CSV_UTF8_BOM = '\uFEFF';
 const FORMULA_PREFIX = /^[=+\-@\t\r]/;
 
 export interface CostObjectDraft {
@@ -27,16 +27,7 @@ export const EMPTY_COST_OBJECT_DRAFT: CostObjectDraft = {
   id: null,
 };
 
-export function draftFromCostObjectTag(tag: CostObjectTag | null | undefined): CostObjectDraft {
-  if (!tag) return { ...EMPTY_COST_OBJECT_DRAFT };
-  return {
-    kind: tag.kind,
-    code: tag.code,
-    id: tag.id ?? null,
-  };
-}
-
-export function hasControlChars(value: string): boolean {
+function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
     if (code <= 0x1f || code === 0x7f) return true;
@@ -50,7 +41,7 @@ export type CostObjectValidationError =
   | 'control_chars'
   | 'reserved_code';
 
-export type CostObjectValidationResult =
+type CostObjectValidationResult =
   | { ok: true; value: CostObjectTag | null }
   | { ok: false; error: CostObjectValidationError };
 
@@ -153,7 +144,7 @@ export function escapeCostingCsvCell(value: string | null | undefined): string {
   return safe;
 }
 
-export interface ProjectPnlCsvLabels {
+interface ProjectPnlCsvLabels {
   period: string;
   range: string;
   kind: string;

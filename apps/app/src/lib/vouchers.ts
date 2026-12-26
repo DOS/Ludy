@@ -24,6 +24,7 @@ import {
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { z } from 'zod';
 import type { ChartAccount } from './accounts.ts';
+import { resolveEffectiveVoucherLineCostObject } from './costing-project-pnl.ts';
 import { isZeroAmount, toUnits } from './decimal.ts';
 import { parseExchangeRate } from './exchange-rate.ts';
 import { readSearch, type Defined } from './search.ts';
@@ -512,7 +513,7 @@ export function previewVoucherJournal(
   if (voucher.feeSettlement && voucher.lines.length === 1) {
     const fee = voucher.feeSettlement;
     const only = voucher.lines[0]!;
-    const effectiveTag = only.costObject !== undefined ? only.costObject : (voucher.costObject ?? null);
+    const effectiveTag = resolveEffectiveVoucherLineCostObject(only.costObject, voucher.costObject);
     const feeAmount = normalizeAmount(fee.feeAmount, currency);
     const invoiceOpenAmount = normalizeAmount(fee.invoiceOpenAmount, currency);
     const feeMemo = options?.feeMemo?.trim() || 'Phí ngân hàng / cổng thanh toán';
@@ -537,7 +538,7 @@ export function previewVoucherJournal(
   const lines: VoucherJournalLine[] = [];
   for (const l of voucher.lines) {
     const fx = l.fxSettlement;
-    const effectiveTag = l.costObject !== undefined ? l.costObject : (voucher.costObject ?? null);
+    const effectiveTag = resolveEffectiveVoucherLineCostObject(l.costObject, voucher.costObject);
     if (!fx) {
       const amount = normalizeAmount(l.amount, currency, l.amountLocale ?? locale);
       lines.push({
