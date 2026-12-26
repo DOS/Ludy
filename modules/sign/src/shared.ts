@@ -1326,7 +1326,12 @@ export async function sendDraftEnvelope(
     const introDocIds = new Set(docRows.filter((d) => d.packet_role === 'intro_deck').map((d) => d.id));
     if (introDocIds.size > 0) {
       const doc1IsIntro = docRows[0]?.packet_role === 'intro_deck';
-      if (fields.some((f) => (f.document_id !== null ? introDocIds.has(f.document_id) : doc1IsIntro))) {
+      if (
+        fields.some((f) => {
+          const docId = f.document_id ?? null;
+          return docId !== null ? introDocIds.has(docId) : doc1IsIntro;
+        })
+      ) {
         throw new DomainError(
           'SIGN_INVALID_FIELD',
           422,

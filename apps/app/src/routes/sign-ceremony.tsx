@@ -6015,6 +6015,7 @@ export function SignCustomerStatusPortalCard({
         downloadDisabled={downloading !== null}
         downloadError={downloadError?.source === 'receipt' ? downloadError.message : null}
       />
+      {!view.inPerson && view.sellerContact ? <SellerContactStrip contact={view.sellerContact} /> : null}
     </div>
   );
 }

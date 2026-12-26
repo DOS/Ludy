@@ -1249,6 +1249,23 @@ const envelopeUpdate = defineCommand({
         : input.sellerContact === null
           ? null
           : sanitizeSignSellerContact(input.sellerContact);
+    if (input.sellerContact !== undefined && input.sellerContact !== null) {
+      const rawPhone = typeof input.sellerContact.phone === 'string' ? input.sellerContact.phone.trim() : '';
+      const rawZalo = typeof input.sellerContact.zaloUrl === 'string' ? input.sellerContact.zaloUrl.trim() : '';
+      const rawEmail = typeof input.sellerContact.email === 'string' ? input.sellerContact.email.trim() : '';
+      if (
+        sanitizedSellerContact === null ||
+        (rawPhone && !sanitizedSellerContact.phone) ||
+        (rawZalo && !sanitizedSellerContact.zaloUrl) ||
+        (rawEmail && !sanitizedSellerContact.email)
+      ) {
+        throw new DomainError(
+          'SIGN_INVALID_SELLER_CONTACT',
+          422,
+          'Invalid seller contact details: provide a valid role, phone, email, or https://zalo.me/ URL',
+        );
+      }
+    }
     const nextSellerContactJson =
       sanitizedSellerContact === undefined
         ? undefined

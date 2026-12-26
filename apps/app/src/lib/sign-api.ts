@@ -1398,6 +1398,7 @@ export const signApi = {
     allowDelegation?: boolean;
     expiresAt?: string | null;
     autoRemindBeforeExpiry?: boolean;
+    sellerContact?: SignSellerContact | null;
   }) => client.sign.envelope.update({ ...input, idempotencyKey: crypto.randomUUID() }),
   setEnvelopeSharedSummary: (input: {
     envelopeId: string;
@@ -1473,6 +1474,7 @@ export const signApi = {
       sourceFileId: string;
       title?: string;
       sourceDocxSha256?: string;
+      packetRole?: SignPacketRole;
     },
     orgSlug?: string | null,
     expectedSessionId?: string | null,
