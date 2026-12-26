@@ -55989,6 +55989,8 @@ export const en = {
       INVITE_RATE_LIMITED: 'Too many invites were sent. Try again later.',
       TOO_MANY_INVITES: 'The organization has too many pending invites. Revoke some first.',
       QUOTA_EXCEEDED: 'This organization has reached its current plan quota limit. Upgrade the plan or free up capacity.',
+      ENTITLEMENT_REQUIRED: 'This organization does not have an active plan entitlement for this AI coworker. Upgrade the plan to enable it.',
+      BILLING_UNAVAILABLE: 'The billing entitlement service is temporarily unavailable; new paid AI coworker activations cannot be started right now.',
       NOT_SUPPRESSED: 'Mail to this address is not stopped.',
       SUPPRESSION_NOT_FOUND: 'No active suppression entry was found.',
       MAIL_COMPLAINT_LIFT: 'The recipient reported this mail as spam. Only their own new sign-up can resume it.',
@@ -63400,6 +63402,8 @@ export const en = {
         entitlement: {
           list: "List the organization's AI coworker entitlements",
           manage_check: "Check admin permission and current state of an organization's AI coworker entitlement before provisioning",
+          reconcile: "Reconcile an organization's commercial AI coworker entitlements",
+          reconcile_state: "Read an organization's AI coworker entitlement state for billing reconciliation",
           set: "Update an organization's AI coworker entitlement",
         },
         kill_switch: {

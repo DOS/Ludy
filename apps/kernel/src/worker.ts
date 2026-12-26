@@ -6,7 +6,7 @@ import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
 import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
+import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type CoworkerBillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
@@ -97,6 +97,13 @@ import {
   sweepBillingOverageReports,
   type BillingOverageReportConfig,
 } from './billing-overage-worker.ts';
+import {
+  BILLING_COWORKER_RECONCILE_SWEEP_MS,
+  reconcileOrgCoworkers,
+  sweepBillingCoworkerReconciliation,
+  type BillingCoworkerReconcileCursor,
+} from './billing-coworker-worker.ts';
+import { startBillingInvalidateListener, type BillingInvalidateListener } from './billing-invalidate.ts';
 import { jobGroup, jobKey, systemJobKey } from './job-keys.ts';
 import { runLinkPreviewJob } from './link-preview.ts';
 import { runPushJob, type PushSender } from './web-push.ts';
@@ -1769,6 +1776,10 @@ export interface WorkerDeps {
     defaultMonthlyBudget?: string | null;
     // Server-side Billing snapshot port for AiMeter commercial cap and overage recording (#12738 Slice 1B).
     billingSnapshot?: BillingSnapshotPort | undefined;
+    // Server-side Billing snapshot port for coworker entitlement reconciliation (#12738 Slice 1D).
+    billingCoworkerSnapshot?: CoworkerBillingSnapshotPort | undefined;
+    // Cross-process cache invalidation callback clearing all 4 worker billing caches on PG NOTIFY (#12738 Slice 1D).
+    billingInvalidate?: ((orgId: string) => void) | undefined;
     // True when BILLING_ENTITLEMENTS_URL is configured (hosted commercial mode); skips deployment-default seeding sweep.
     billingCommercial?: boolean | undefined;
     // Optional signed HTTP overage batch reporter config (active ONLY when BILLING_USAGE_REPORT_URL is set).
@@ -5755,6 +5766,84 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     : null;
   if (billingOverageTimer) void billingOverageSweep();
 
+  // Commercial coworker entitlement reconciliation sweep + immediate NOTIFY trigger (#12738 Slice 1D, Section 4.5):
+  // active ONLY when BILLING_ENTITLEMENTS_URL is set (billingCommercial === true); mutates strictly on fresh snapshots.
+  // Both the periodic sweep and PG NOTIFY reconcile serialize per orgId so an older sweep snapshot can never race
+  // and overwrite a newer NOTIFY-triggered reconciliation for the same org.
+  const billingCoworkerSnapshot = deps.aiPrice?.billingCoworkerSnapshot;
+  const billingInvalidate = deps.aiPrice?.billingInvalidate;
+  const orgReconcileTail = new Map<string, Promise<unknown>>();
+  const serializedOrgReconcile = <T>(orgId: string, fn: () => Promise<T>): Promise<T> => {
+    const prev = orgReconcileTail.get(orgId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    const tail = next
+      .then(() => undefined, () => undefined)
+      .finally(() => {
+        if (orgReconcileTail.get(orgId) === tail) orgReconcileTail.delete(orgId);
+      });
+    orgReconcileTail.set(orgId, tail);
+    return next;
+  };
+  let reconcilingCoworkers = false;
+  const billingCoworkerCursor: BillingCoworkerReconcileCursor = { afterOrg: null };
+  const billingCoworkerSweep = async () => {
+    if (!billingCommercial || !billingCoworkerSnapshot || reconcilingCoworkers || stopped) return;
+    reconcilingCoworkers = true;
+    try {
+      const done = await sweepBillingCoworkerReconciliation({
+        workerDb: deps.workerDb,
+        runtime: deps.runtime,
+        billingSnapshot: billingCoworkerSnapshot,
+        cursor: billingCoworkerCursor,
+        serializeOrg: serializedOrgReconcile,
+      });
+      if (done.activated > 0 || done.entitled > 0 || done.revoked > 0) {
+        console.log(
+          `[billing-coworker-reconcile] checked ${done.orgsChecked}, activated ${done.activated}, entitled ${done.entitled}, revoked ${done.revoked}, failed ${done.failed}`,
+        );
+      }
+    } catch (error) {
+      console.error('[billing-coworker-reconcile] sweep error', error instanceof Error ? error.name : 'unknown');
+    } finally {
+      reconcilingCoworkers = false;
+    }
+  };
+  const billingCoworkerTimer =
+    billingCommercial && billingCoworkerSnapshot
+      ? setInterval(() => void billingCoworkerSweep(), BILLING_COWORKER_RECONCILE_SWEEP_MS)
+      : null;
+
+  // Immediate per-org coworker reconciliation queue driven by PG NOTIFY ludy_billing_invalidate.
+  const pendingReconcileOrgs = new Set<string>();
+  const inflightReconcileOrgs = new Set<string>();
+  const enqueueOrgCoworkerReconcile = (orgId: string) => {
+    if (!billingCommercial || !billingCoworkerSnapshot || stopped) return;
+    if (inflightReconcileOrgs.has(orgId)) {
+      pendingReconcileOrgs.add(orgId);
+      return;
+    }
+    inflightReconcileOrgs.add(orgId);
+    void serializedOrgReconcile(orgId, async () => {
+      try {
+        await reconcileOrgCoworkers({
+          orgId,
+          runtime: deps.runtime,
+          billingSnapshot: billingCoworkerSnapshot,
+        });
+      } catch (error) {
+        console.warn(
+          `[billing-coworker-reconcile] notify reconcile org ${orgId.slice(0, 8)} failed`,
+          error instanceof Error ? error.name : 'unknown',
+        );
+      } finally {
+        inflightReconcileOrgs.delete(orgId);
+        if (pendingReconcileOrgs.delete(orgId) && !stopped) {
+          enqueueOrgCoworkerReconcile(orgId);
+        }
+      }
+    });
+  };
+
   // Missing-invoice reminders (#669): every 15 minutes, the orgs whose monthly reminder is due.
   let remindingInvoices = false;
   const missingInvoiceSweep = async () => {
@@ -8299,6 +8388,27 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   await listener.connect();
   await listener.query('LISTEN ludy_outbox');
   listener.on('notification', () => void relay());
+  let billingInvalidateListener: BillingInvalidateListener | null = null;
+  if (billingCommercial) {
+    billingInvalidateListener = await startBillingInvalidateListener({
+      createClient: () =>
+        new pg.Client({
+          connectionString: deps.connectionString,
+          application_name: 'ludy-billing-invalidate-listen',
+          keepAlive: true,
+          keepAliveInitialDelayMillis: 10_000,
+          connectionTimeoutMillis: 10_000,
+        }),
+      onInvalidate: (orgId) => {
+        try {
+          billingInvalidate?.(orgId);
+        } catch (error) {
+          console.warn('[billing-invalidate] worker cache clear failed', error instanceof Error ? error.name : 'unknown');
+        }
+        enqueueOrgCoworkerReconcile(orgId);
+      },
+    });
+  }
   const timer = setInterval(() => void relay(), 1000);
   void relay();
   const instance = deps.instance ?? hostname();
@@ -8392,6 +8502,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     clearInterval(mcpEngageReadsNoticeTimer);
     clearInterval(securityTimer);
     if (billingOverageTimer) clearInterval(billingOverageTimer);
+    if (billingCoworkerTimer) clearInterval(billingCoworkerTimer);
+    if (billingInvalidateListener) await billingInvalidateListener.close();
     if (closingTimer) clearInterval(closingTimer);
     if (documentRequestReminderTimer) clearInterval(documentRequestReminderTimer);
     if (reportTimer) clearInterval(reportTimer);

@@ -832,7 +832,15 @@ import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extrac
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
-import type { SeatCeilingSnapshotReader } from '@ludy/kernel';
+import type { CoworkerBillingSnapshotPort, SeatCeilingSnapshotReader } from '@ludy/kernel';
+import {
+  BILLING_INVALIDATE_CHANNEL,
+  BILLING_INVALIDATE_MAX_BYTES,
+  BILLING_INVALIDATE_PATH,
+  BILLING_INVALIDATE_PER_MINUTE,
+  verifyBillingInvalidateRequest,
+  type BillingInvalidateKeyConfig,
+} from './billing-invalidate.ts';
 import { createRpcHandler, resolveMembership, resolveOrg, type BookingReader, type RpcChannels, type SocialDrafter } from './rpc.ts';
 import {
   EXTERNAL_ORG_WEBHOOK_MAX_BYTES,
@@ -992,6 +1000,16 @@ export interface HttpDeps {
   zoomWebhookLimit?: RateLimiter;
   // The notices that route has answered lately (replay guard); unset: its own, one per process.
   zoomReplays?: ZoomReplayCache;
+  // Vendor-neutral optional signed internal billing cache-invalidation route (#12738 Slice 1D, Section 4.5).
+  // Unset (default self-host when BILLING_ENTITLEMENTS_URL is unset): POST /api/internal/billing/invalidate returns 404.
+  billingInvalidate?: {
+    keys: BillingInvalidateKeyConfig;
+    onInvalidate?: ((orgId: string) => void) | undefined;
+    limit?: RateLimiter | undefined;
+    now?: (() => number) | undefined;
+  };
+  // Server-side billing snapshot reader for Cloud paid coworker manual-enable gating (#12738 Slice 1D).
+  billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
   // Vendor-neutral optional signed webhook port for external OIDC org lifecycle events (ADR-0068 Step 2, #8037).
   // Unset (default self-host) or EXTERNAL_ORG_SYNC_MODE=off: POST /api/internal/external-org/webhook returns 404.
   externalOrgWebhook?: {
@@ -3407,6 +3425,76 @@ export function createHttpApp(deps: HttpDeps) {
           { headers, rawBody },
         );
         return c.json(outcome.body, outcome.status);
+      } catch (error) {
+        return problem(c, error);
+      }
+    },
+  );
+
+  // Vendor-neutral optional signed internal billing cache-invalidation route (#12738 Slice 1D, Section 4.5).
+  // Mounted unconditionally (POST only) so route-coverage invariants verify it; returns opaque 404 whenever
+  // BILLING_ENTITLEMENTS_URL is unset and no billingInvalidate config is injected (default standalone self-host).
+  const billingInvalidateKeys: BillingInvalidateKeyConfig | null =
+    deps.billingInvalidate?.keys ??
+    (config.BILLING_ENTITLEMENTS_URL &&
+    config.BILLING_ENTITLEMENTS_KEY_ID &&
+    config.BILLING_ENTITLEMENTS_SECRET
+      ? {
+          keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+          secret: config.BILLING_ENTITLEMENTS_SECRET,
+          ...(config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID && config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET
+            ? {
+                previousKeyId: config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID,
+                previousSecret: config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET,
+              }
+            : {}),
+        }
+      : null);
+  const billingInvalidateLimit =
+    deps.billingInvalidate?.limit ?? new RateLimiter({ perMinute: BILLING_INVALIDATE_PER_MINUTE });
+  const billingInvalidateNow = deps.billingInvalidate?.now ?? Date.now;
+  app.post(
+    BILLING_INVALIDATE_PATH,
+    async (c, next) => {
+      c.header('cache-control', 'no-store');
+      if (!billingInvalidateKeys) {
+        return c.json({ code: 'NOT_FOUND' }, 404);
+      }
+      const decision = billingInvalidateLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        c.header('connection', 'close');
+        return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      await next();
+    },
+    bodyLimit({ maxSize: BILLING_INVALIDATE_MAX_BYTES }),
+    async (c) => {
+      c.header('cache-control', 'no-store');
+      if (!billingInvalidateKeys) {
+        return c.json({ code: 'NOT_FOUND' }, 404);
+      }
+      try {
+        const headers: Record<string, string | undefined> = {};
+        c.req.raw.headers.forEach((value, key) => {
+          headers[key.toLowerCase()] = value;
+        });
+        const rawBody = new Uint8Array(await c.req.arrayBuffer());
+        const verified = verifyBillingInvalidateRequest(
+          billingInvalidateKeys,
+          { headers, rawBody },
+          billingInvalidateNow(),
+        );
+        if (!verified.ok) {
+          return c.json({ code: verified.code }, verified.status);
+        }
+        await deps.pool.query('SELECT pg_catalog.pg_notify($1, $2)', [
+          BILLING_INVALIDATE_CHANNEL,
+          verified.orgId,
+        ]);
+        deps.billingInvalidate?.onInvalidate?.(verified.orgId);
+        return c.json({ ok: true, orgId: verified.orgId }, 200);
       } catch (error) {
         return problem(c, error);
       }
@@ -11005,6 +11093,7 @@ export function createHttpApp(deps: HttpDeps) {
     runtime,
     externalAgentChat,
     agentProvisioning,
+    billingSnapshot: deps.billingSnapshot,
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
     problem,
