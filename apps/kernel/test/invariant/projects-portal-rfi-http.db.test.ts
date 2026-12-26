@@ -319,6 +319,7 @@ suite('invariant (#13145): Client Portal RFI & Submittal decision HTTP edge secu
         projectId,
         kind: 'rfi',
         title: 'RFI duyet tren portal',
+        ballInCourt: 'client',
         portalVisible: true,
         portalDecisionAllowed: true,
       })
@@ -360,6 +361,7 @@ suite('invariant (#13145): Client Portal RFI & Submittal decision HTTP edge secu
         projectId: siblingProjectId,
         kind: 'rfi',
         title: 'RFI du an anh em',
+        ballInCourt: 'client',
         portalVisible: true,
         portalDecisionAllowed: true,
       })
@@ -373,6 +375,7 @@ suite('invariant (#13145): Client Portal RFI & Submittal decision HTTP edge secu
           projectId: otherOrgProjectId,
           kind: 'rfi',
           title: 'RFI org khac',
+          ballInCourt: 'client',
           portalVisible: true,
           portalDecisionAllowed: true,
         },
@@ -506,6 +509,7 @@ suite('invariant (#13145): Client Portal RFI & Submittal decision HTTP edge secu
         projectId,
         kind: 'rfi',
         title: 'RFI yeu cau xac thuc OTP',
+        ballInCourt: 'client',
         portalVisible: true,
         portalDecisionAllowed: true,
       })

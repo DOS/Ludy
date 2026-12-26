@@ -68165,6 +68165,8 @@ export const vi = {
       vatLabel: 'Thuế VAT ({rate}%)',
       grandTotalLabel: 'Tổng thanh toán',
       estimatedDepositLabel: 'Ước tính cọc VietQR ({percent}%)',
+      remainingBalanceLabel: 'Còn lại sau đặt cọc',
+      depositServerVerifiedNote: 'Số tiền cọc VietQR / Tingee cập nhật trực tiếp và được máy chủ xác minh lại khi ký.',
       selectPackagePrompt: 'Chọn một gói dịch vụ ở trên để xem Tạm tính, VAT và Tổng thanh toán.',
       selectItemPromptMulti: 'Chọn ít nhất một hạng mục ở trên để xem Tạm tính, Chiết khấu, VAT và Tổng thanh toán.',
     },

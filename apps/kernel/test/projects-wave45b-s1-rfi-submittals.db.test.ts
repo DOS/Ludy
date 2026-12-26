@@ -32,7 +32,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import {
   PORTAL_SESSION_HEADER,
   PORTAL_TOKEN_HEADER,
-  type ProjectDrawingCreateResult,
+  type ProjectDrawingMutateResult,
   type ProjectPortalLinkMutateResult,
   type ProjectPortalRfiSubmittalDecideResult,
   type ProjectRfiSubmittalDetail,
@@ -312,7 +312,7 @@ suite('Wave 45B Slice 1: Project RFI & Submittal Register, Ball-in-Court Trackin
     ).projectId;
 
     drawingId = (
-      await rt.execute<ProjectDrawingCreateResult>(
+      await rt.execute<ProjectDrawingMutateResult>(
         'projects.drawing.create',
         {
           projectId,
