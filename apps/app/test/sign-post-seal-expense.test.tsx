@@ -573,7 +573,7 @@ describe('Wave 54B exact decimal.js 10% PIT withholding preview (#13040)', () =>
       applicable: true,
       grossVnd: '2000005',
       pitWithholdingVnd: '200001',
-      netTransferVnd: '1799999',
+      netTransferVnd: '1800004',
     });
     expect(new Decimal(halfUp.pitWithholdingVnd!).plus(halfUp.netTransferVnd!).toFixed(0)).toBe(halfUp.grossVnd);
 
