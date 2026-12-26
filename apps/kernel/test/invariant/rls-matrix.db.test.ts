@@ -200,6 +200,8 @@ const MACHINERY = new Set([
 // until the table exists, neither its factory nor its MACHINERY entry is stale. Remove an entry once its table is on
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
+  // #12738 (Slice 1E, Step 0): short-TTL per-admit upload storage reservation table for concurrent storage quota serialization.
+  'ludy_kernel.org_storage_reservation',
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
   // #2474 Step 0 (#9752) -> Step 1: ludy_ads.ad_style_profile graduated to active RLS checks.
   // #13108 (Wave J1, Step 0): outbound Ad Conversions API destinations, MACHINERY sealed token store, hashed delivery logs, and per-party PDPL marketing/analytics conversion consent.
@@ -10402,6 +10404,18 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         external_slug: `ext-slug-${tag()}`,
         status: 'active',
         last_synced_at: '2026-12-11T00:00:00Z',
+      },
+    }),
+  },
+  // Short-TTL per-admit upload byte reservation for concurrent commercial storage quota enforcement (#12738 Slice 1E).
+  'ludy_kernel.org_storage_reservation': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        size_bytes: '1024',
+        sha256: null,
+        expires_at: '2027-07-01T00:00:00Z',
       },
     }),
   },

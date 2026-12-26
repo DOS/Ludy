@@ -177,6 +177,16 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #12946 (Wave 26-1, graduated from Step 0 #12945): ludy_finance.disbursement_hook_{set,status} graduated to EXEMPT below.
   // #12738 (Slice 1C, graduated from Step 0 #12989): ludy_kernel.invite_org_id(uuid,text,boolean) graduated to EXEMPT below.
   [
+    'ludy_kernel.org_active_storage_bytes()',
+    'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053); sealed-context STABLE read-only sum of active tenant blob bytes via ctx_org_id() for RLS-independent commercial storage quota checks (#12738)',
+    { reason: '#12738 (Slice 1E RLS-independent org_active_storage_bytes definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_sign.org_monthly_sent_envelopes(timestamp with time zone,timestamp with time zone)',
+    'sealed-context STABLE read-only count of monthly sent and preparing direct-link eSign envelopes via ctx_org_id() only; never returns rows or PII and only runs inside Runtime-entitled sign.* commands for RLS-independent commercial eSign quota checks (#12738)',
+    { reason: '#12738 (Slice 1E RLS-independent org_monthly_sent_envelopes definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
     'ludy_ads.conversion_destination_secret_put(uuid,text,bytea)',
     'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_agent_id IS NULL, owner/admin role, active tenant, and destination belonging to ctx_org_id); stores CredentialBroker-sealed API token envelope for outbound Ad Conversions API destinations (#13108)',
     { reason: '#13108 (Wave J1 outbound Ad Conversions API sealed secret write definer, Step 1 PR pending)', expires: '2027-07-31' },
