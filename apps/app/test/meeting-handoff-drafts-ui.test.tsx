@@ -394,7 +394,7 @@ function makeTranscript(meetingId = MEETING_ID_A): Transcript {
         text: 'Khách hàng xác nhận ngân sách quý 1 và ký NDA.',
         stage: 'published',
         corrected: false,
-        source: 'manual',
+        source: 'ludy',
       },
       {
         id: 'seg-redacted',
@@ -404,7 +404,7 @@ function makeTranscript(meetingId = MEETING_ID_A): Transcript {
         text: 'Liên hệ qua [đã ẩn: số điện thoại] và [đã ẩn: email].',
         stage: 'published',
         corrected: false,
-        source: 'manual',
+        source: 'ludy',
       },
     ],
   };
@@ -428,6 +428,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     container = new FakeDomNode(1, 'div');
     (globalThis.document as unknown as { body: FakeDomNode }).body.appendChild(container);
     root = createRoot(container as unknown as HTMLElement);
+    dom.setMountedRoot(root);
     state.client.clear();
     state.modules = ['kernel', 'meetings', 'crm', 'sign', 'projects'];
     state.queriesCalled = [];
@@ -449,15 +450,21 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
   });
 
   afterEach(async () => {
-    if (root) {
-      const current = root;
-      root = null;
-      await act(async () => {
-        current.unmount();
-      });
-    }
+    root = null;
     await dom.teardownScopedDom();
   });
+
+  async function flushAsync(turns = 6): Promise<void> {
+    await act(async () => {
+      for (let i = 0; i < turns; i += 1) {
+        await Promise.resolve();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      for (let i = 0; i < turns; i += 1) {
+        await Promise.resolve();
+      }
+    });
+  }
 
   async function renderComponent(node: ReactNode, locale: 'vi' | 'en' = 'vi'): Promise<void> {
     await act(async () => {
@@ -569,6 +576,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     await act(async () => {
       clickNode(openQuoteBtn);
     });
+    await flushAsync();
 
     const dialog = findByTestId(container, 'meeting-handoff-dialog');
     expect(dialog).not.toBeNull();
@@ -598,6 +606,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     await act(async () => {
       submitForm(form);
     });
+    await flushAsync();
 
     expect(state.mutationsCalled).toHaveLength(1);
     expect(state.mutationsCalled[0]?.route).toBe('crm.quotes.save');
@@ -633,6 +642,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     await act(async () => {
       clickNode(findByTestId(container, 'meeting-handoff-open-quote')!);
     });
+    await flushAsync();
 
     expect(findByTestId(container, 'handoff-quote-save')).toBeNull();
     expect(findByTestId(container, 'handoff-quote-open-customer')?.getAttribute('href')).toBe(
@@ -643,6 +653,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     await act(async () => {
       clickNode(findByTestId(container, 'handoff-quote-copy-open')!);
     });
+    await flushAsync();
 
     // Zero write mutations; clipboard received notes; navigated cleanly to customer page.
     expect(state.mutationsCalled).toHaveLength(0);
@@ -677,6 +688,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     await act(async () => {
       clickNode(findByTestId(container, 'meeting-handoff-open-esign')!);
     });
+    await flushAsync();
 
     // Lazy CRM party search fired only after opening eSign dialog.
     expect(state.queriesCalled.some((q) => q.route === 'crm.parties.search')).toBe(true);
@@ -688,12 +700,14 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     await act(async () => {
       clickNode(findByTestId(container, 'handoff-esign-copy-brief')!);
     });
+    await flushAsync();
     expect(state.copiedTexts[0]).toContain('[01:05]');
 
     // Explicit click opens lazy ContractDrafterDialog with CRM contacts and initialKind.
     await act(async () => {
       clickNode(findByTestId(container, 'handoff-esign-open-drafter')!);
     });
+    await flushAsync();
 
     expect(findByTestId(container, 'mock-contract-drafter-dialog')).not.toBeNull();
     expect(state.drafterProps?.initialKind).toBe('nda_mutual');
@@ -733,6 +747,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     await act(async () => {
       clickNode(findByTestId(container, 'meeting-handoff-open-project_task')!);
     });
+    await flushAsync();
 
     // Lazy projects.list fired because no project was linked.
     expect(state.queriesCalled.some((q) => q.route === 'projects.list')).toBe(true);
@@ -746,6 +761,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     await act(async () => {
       submitForm(form);
     });
+    await flushAsync();
 
     expect(state.mutationsCalled.map((m) => m.route)).toEqual(['tasks.create', 'projects.addTask']);
     const createCall = state.mutationsCalled[0]!;
@@ -760,6 +776,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     await act(async () => {
       submitForm(findByTestId(container, 'meeting-handoff-project-task-form')!);
     });
+    await flushAsync();
 
     expect(state.mutationsCalled.map((m) => m.route)).toEqual(['tasks.create', 'projects.addTask', 'projects.addTask']);
     const retryAttachCall = state.mutationsCalled[2]!;
@@ -822,6 +839,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     await act(async () => {
       resolveQuote({ id: QUOTE_ID, dealId: DEAL_ID });
     });
+    await flushAsync();
 
     expect(state.navigateCalls).toHaveLength(0);
     expect(state.toasts).toHaveLength(0);

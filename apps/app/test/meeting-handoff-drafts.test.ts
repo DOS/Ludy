@@ -75,7 +75,7 @@ function makeSegment(over: Partial<TranscriptSegment> = {}): TranscriptSegment {
     text: 'Khách hàng chốt phạm vi triển khai trong tháng 1.',
     stage: 'published',
     corrected: false,
-    source: 'manual',
+    source: 'ludy',
     ...over,
   };
 }

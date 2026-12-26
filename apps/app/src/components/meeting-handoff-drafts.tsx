@@ -6,7 +6,19 @@
 // scope fencing, 100% AI-off deterministic prefill, and 100% human-approved writes.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import {
+  Suspense,
+  lazy,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type Dispatch,
+  type FormEvent,
+  type SetStateAction,
+} from 'react';
 import { useLocale } from 'use-intl';
 import {
   QUOTE_TEXT_MAX,
@@ -358,8 +370,9 @@ function MeetingHandoffDraftsInner({
     [linked.parties, mergedSearchedParties, linkedDealQuery.data, copy.unnamedRecord],
   );
 
-  // Lazy projects.list ONLY when opening Project Task dialog WITHOUT a linked project.
-  const needsProjectsList = openKind === 'project_task' && modules.projects && linked.project === null;
+  // Lazy projects.list ONLY when opening Project Task dialog WITHOUT a linked project (wait for linksQuery first).
+  const needsProjectsList =
+    openKind === 'project_task' && modules.projects && !linksQuery.isPending && linked.project === null;
   const projectsListQuery = useQuery({
     ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'] } }),
     enabled: needsProjectsList,
@@ -672,7 +685,7 @@ function MeetingHandoffDraftsInner({
   };
 
   const toggleSelection = (
-    setter: React.Dispatch<React.SetStateAction<ReadonlySet<string>>>,
+    setter: Dispatch<SetStateAction<ReadonlySet<string>>>,
     id: string,
     checked: boolean,
   ) => {
@@ -887,6 +900,7 @@ function MeetingHandoffDraftsInner({
                               <li key={decision.id} className="flex items-start gap-2">
                                 <Checkbox
                                   id={checkboxId}
+                                  className="mt-0.5"
                                   checked={isChecked}
                                   disabled={createdTaskId !== null}
                                   onCheckedChange={(next) =>
@@ -896,7 +910,7 @@ function MeetingHandoffDraftsInner({
                                 />
                                 <Label
                                   htmlFor={checkboxId}
-                                  className="min-w-0 flex-1 cursor-pointer text-xs leading-snug font-normal text-foreground"
+                                  className="block min-w-0 flex-1 cursor-pointer break-words text-xs leading-snug font-normal text-foreground"
                                 >
                                   {decision.text}
                                 </Label>
@@ -918,6 +932,7 @@ function MeetingHandoffDraftsInner({
                               <li key={item.id} className="flex items-start gap-2">
                                 <Checkbox
                                   id={checkboxId}
+                                  className="mt-0.5"
                                   checked={isChecked}
                                   disabled={createdTaskId !== null}
                                   onCheckedChange={(next) =>
@@ -959,6 +974,7 @@ function MeetingHandoffDraftsInner({
                               <li key={hl.id} className="flex items-start gap-2">
                                 <Checkbox
                                   id={checkboxId}
+                                  className="mt-0.5"
                                   checked={isChecked}
                                   disabled={createdTaskId !== null}
                                   onCheckedChange={(next) =>
@@ -968,7 +984,7 @@ function MeetingHandoffDraftsInner({
                                 />
                                 <Label
                                   htmlFor={checkboxId}
-                                  className="min-w-0 flex-1 cursor-pointer text-xs leading-snug font-normal text-foreground"
+                                  className="block min-w-0 flex-1 cursor-pointer break-words text-xs leading-snug font-normal text-foreground"
                                 >
                                   <span className="mr-1.5 font-mono text-xs text-muted-foreground">
                                     [{hl.timestampLabel}]
@@ -991,19 +1007,27 @@ function MeetingHandoffDraftsInner({
                 <form className="space-y-3" onSubmit={handleSaveQuoteDraft} data-testid="meeting-handoff-quote-form">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     {linked.deal && (
-                      <Badge variant="secondary" className="text-xs" data-testid="handoff-quote-deal-badge">
+                      <Badge
+                        variant="secondary"
+                        className="max-w-full truncate text-xs"
+                        data-testid="handoff-quote-deal-badge"
+                      >
                         {copy.quote.linkedDealLabel}: {sanitizeHandoffLine(linked.deal.label, 80) || copy.unnamedRecord}
                       </Badge>
                     )}
                     {linked.parties[0] && (
-                      <Badge variant="outline" className="text-xs" data-testid="handoff-quote-party-badge">
+                      <Badge
+                        variant="outline"
+                        className="max-w-full truncate text-xs"
+                        data-testid="handoff-quote-party-badge"
+                      >
                         {copy.quote.linkedCustomerLabel}:{' '}
                         {sanitizeHandoffLine(linked.parties[0].label, 80) || copy.unnamedRecord}
                       </Badge>
                     )}
                   </div>
 
-                  {!linked.deal && (
+                  {!linksQuery.isPending && !linked.deal && (
                     <Alert className="p-3 text-xs" data-testid="handoff-quote-no-deal-alert">
                       <AlertDescription className="space-y-2 text-xs text-foreground">
                         <p>{linked.parties[0] ? copy.quote.noDealNotice : copy.quote.noCrmLinkNotice}</p>
@@ -1069,12 +1093,16 @@ function MeetingHandoffDraftsInner({
                         setQuoteNotesEdited(true);
                         setQuoteNotes(e.target.value.slice(0, QUOTE_TEXT_MAX));
                       }}
-                      className="text-xs"
+                      className="max-md:text-base md:text-xs"
                       data-testid="handoff-quote-notes"
                     />
                   </div>
 
-                  {quoteError && <ErrorText data-testid="handoff-quote-error">{quoteError}</ErrorText>}
+                  {quoteError && (
+                    <div data-testid="handoff-quote-error">
+                      <ErrorText>{quoteError}</ErrorText>
+                    </div>
+                  )}
 
                   <DialogFooter>
                     <Button
@@ -1185,7 +1213,7 @@ function MeetingHandoffDraftsInner({
                         setEsignBriefEdited(true);
                         setEsignBrief(e.target.value);
                       }}
-                      className="text-xs"
+                      className="max-md:text-base md:text-xs"
                       data-testid="handoff-esign-brief"
                     />
                     <p className="text-xs text-muted-foreground">{copy.esign.neverAutoSendHint}</p>
@@ -1283,7 +1311,7 @@ function MeetingHandoffDraftsInner({
                         <Label htmlFor={`${idPrefix}-project-select`} className="text-xs font-medium">
                           {copy.projectTask.projectLabel}
                         </Label>
-                        {needsProjectsList && projectsListQuery.isPending ? (
+                        {linksQuery.isPending || (needsProjectsList && projectsListQuery.isPending) ? (
                           <p className="text-xs text-muted-foreground" data-testid="handoff-projects-loading">
                             {copy.projectTask.projectsLoading}
                           </p>
@@ -1349,7 +1377,7 @@ function MeetingHandoffDraftsInner({
                             setTaskTitleEdited(true);
                             setTaskTitle(e.target.value);
                           }}
-                          className="text-xs max-md:min-h-11"
+                          className="max-md:min-h-11 max-md:text-base md:text-xs"
                           data-testid="handoff-task-title"
                         />
                       </div>
@@ -1367,6 +1395,7 @@ function MeetingHandoffDraftsInner({
                                 variant="ghost"
                                 className="text-xs max-md:min-h-11"
                                 onClick={() => {
+                                  if (createdTaskId === null) createKeyRef.current = null;
                                   setTaskTitleEdited(false);
                                   setTaskDescriptionEdited(false);
                                   setTaskDueDateEdited(false);
@@ -1394,7 +1423,7 @@ function MeetingHandoffDraftsInner({
                             setTaskDescriptionEdited(true);
                             setTaskDescription(e.target.value);
                           }}
-                          className="text-xs"
+                          className="max-md:text-base md:text-xs"
                           data-testid="handoff-task-description"
                         />
                       </div>
@@ -1414,7 +1443,7 @@ function MeetingHandoffDraftsInner({
                               setTaskDueDateEdited(true);
                               setTaskDueDate(next);
                             }}
-                            inputClassName="text-xs max-md:min-h-11"
+                            inputClassName="max-md:min-h-11 max-md:text-base md:text-xs"
                             data-testid="handoff-task-due"
                           />
                         </div>
@@ -1434,14 +1463,18 @@ function MeetingHandoffDraftsInner({
                               setTaskChecklistEdited(true);
                               setTaskChecklistText(e.target.value);
                             }}
-                            className="text-xs"
+                            className="max-md:text-base md:text-xs"
                             data-testid="handoff-task-checklist"
                           />
                           <p className="text-xs text-muted-foreground">{copy.projectTask.checklistHint}</p>
                         </div>
                       </div>
 
-                      {taskError && <ErrorText data-testid="handoff-task-error">{taskError}</ErrorText>}
+                      {taskError && (
+                        <div data-testid="handoff-task-error">
+                          <ErrorText>{taskError}</ErrorText>
+                        </div>
+                      )}
                     </>
                   )}
 
@@ -1502,7 +1535,11 @@ function MeetingHandoffDraftsInner({
             }}
             onTemplateCreated={(templateId) => {
               const origin = drafterScopeRef.current;
-              if (!origin || !isSameScope(origin)) return;
+              if (!origin) return;
+              if (getCacheEpoch(queryClient) === origin.cacheEpoch) {
+                void queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
+              }
+              if (!isSameScope(origin)) return;
               void navigate({
                 to: '/$slug/sign/templates',
                 params: { slug: origin.slug },
