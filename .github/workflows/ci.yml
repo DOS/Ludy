@@ -843,15 +843,29 @@ jobs:
           done
           case "$SCOPE" in
             web_only)
-              test "$RUN_WEB" = true && test "$SKIP_WEB" = false
-              test "$RUN_DB" = false && test "$RUN_BACKEND" = false && test "$RUN_APP" = false && test "$RUN_E2E" = false && test "$RUN_DOCKER" = false
+              test "$RUN_WEB" = true
+              test "$SKIP_WEB" = false
+              test "$RUN_DB" = false
+              test "$RUN_BACKEND" = false
+              test "$RUN_APP" = false
+              test "$RUN_E2E" = false
+              test "$RUN_DOCKER" = false
               ;;
             app_ui_only)
-              test "$RUN_APP" = true && test "$RUN_E2E" = true
-              test "$RUN_DB" = false && test "$RUN_BACKEND" = false && test "$RUN_WEB" = false && test "$RUN_DOCKER" = false
+              test "$RUN_APP" = true
+              test "$RUN_E2E" = true
+              test "$RUN_DB" = false
+              test "$RUN_BACKEND" = false
+              test "$RUN_WEB" = false
+              test "$RUN_DOCKER" = false
               ;;
             full)
-              test "$RUN_DB" = true && test "$RUN_BACKEND" = true && test "$RUN_APP" = true && test "$RUN_WEB" = true && test "$RUN_E2E" = true && test "$RUN_DOCKER" = true
+              test "$RUN_DB" = true
+              test "$RUN_BACKEND" = true
+              test "$RUN_APP" = true
+              test "$RUN_WEB" = true
+              test "$RUN_E2E" = true
+              test "$RUN_DOCKER" = true
               ;;
             *)
               echo "::error::Unexpected CI scope for non-docs pull request: ${SCOPE:-<unset>}"

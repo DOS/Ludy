@@ -4,7 +4,7 @@
 // files, DB-test-imported app/e2e files, T12-sensitive app public/build files, symlinks/submodules, and
 // empty/malformed/unknown/mixed file lists always fail closed to full CI, and that ci.yml and e2e.yml run
 // HEAD^1's copy of ci-scope.mjs and preserve their required status check contracts.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -208,6 +208,7 @@ describe('classifyCiScope fail-closed rules (#13169)', () => {
       ['DB test dep: xlsx.ts', ['apps/app/src/lib/xlsx.ts'], undefined],
       ['DB test dep: e2e/fake-tax-portal', ['e2e/fake-tax-portal/server.ts'], undefined],
       ['T12 kernel-image: apps/app/public binary', ['apps/app/public/engine.bin'], undefined],
+      ['T12 kernel-image: apps/app/src binary (?url)', ['apps/app/src/engine.bin'], undefined],
       ['T12 kernel-image: apps/app/public/test', ['apps/app/public/test/x.js'], undefined],
       ['T12 kernel-image: apps/app/vite.config.ts', ['apps/app/vite.config.ts'], undefined],
       ['T12 kernel-image: apps/app/vite-csp.ts', ['apps/app/vite-csp.ts'], undefined],
@@ -508,10 +509,153 @@ describe('workflow wiring for ci-scope (#13169)', () => {
     expect(check).toContain('RUN_E2E: ${{ needs.changes.outputs.run_e2e }}');
     expect(check).toContain('RUN_DOCKER: ${{ needs.changes.outputs.run_docker }}');
     expect(check).toContain('test "$DOCS_ONLY" = false || test "$SCOPE" = docs_only');
-    expect(check).toContain('test "$RUN_WEB" = true && test "$SKIP_WEB" = false');
+    expect(check).toContain('test "$RUN_WEB" = true\n              test "$SKIP_WEB" = false');
     expect(check).toContain('for result in "$STATIC" "$TYPECHECK" "$UNIT" "$KNIP"; do');
     expect(check).toContain('require_if "$RUN_DB" "$DB"');
     expect(check).toContain('require_if "$RUN_DOCKER" "$KERNEL"');
+  });
+
+  it('ci.yml and e2e.yml: executing the extracted required gate scripts under bash rejects inconsistent flags', () => {
+    const extractRunScript = (jobText: string): string => {
+      const idx = jobText.indexOf('run: |\n');
+      expect(idx).toBeGreaterThan(-1);
+      return jobText
+        .slice(idx + 'run: |\n'.length)
+        .split('\n')
+        .map((line) => line.replace(/^ {10}/, ''))
+        .join('\n');
+    };
+
+    const ciScript = extractRunScript(jobBlock(read('ci.yml'), 'check'));
+    const baseCiEnv: Record<string, string> = {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      CHANGES: 'success',
+      DOCS_ONLY: 'false',
+      SKIP_WEB: 'false',
+      SCOPE: 'full',
+      RUN_DB: 'true',
+      RUN_BACKEND: 'true',
+      RUN_APP: 'true',
+      RUN_WEB: 'true',
+      RUN_E2E: 'true',
+      RUN_DOCKER: 'true',
+      STATIC: 'success',
+      TYPECHECK: 'success',
+      UNIT: 'success',
+      KNIP: 'success',
+      WEB: 'success',
+      DB: 'success',
+      MEDIA: 'success',
+      BOT: 'success',
+      EXTENSION: 'success',
+      SHARED: 'success',
+      SUPABASE: 'success',
+      KERNEL: 'success',
+      EXTRACT: 'success',
+      SPLIT: 'success',
+      BACKUP: 'success',
+      MCP: 'success',
+    };
+
+    const runGate = (script: string, env: Record<string, string>): number | null =>
+      spawnSync('bash', ['-c', script], { env, encoding: 'utf8' }).status;
+
+    // Valid profiles pass.
+    expect(runGate(ciScript, baseCiEnv)).toBe(0);
+    expect(
+      runGate(ciScript, {
+        ...baseCiEnv,
+        SCOPE: 'web_only',
+        RUN_DB: 'false',
+        RUN_BACKEND: 'false',
+        RUN_APP: 'false',
+        RUN_E2E: 'false',
+        RUN_DOCKER: 'false',
+        DB: 'skipped',
+        SHARED: 'skipped',
+        SUPABASE: 'skipped',
+        EXTENSION: 'skipped',
+        KERNEL: 'skipped',
+        EXTRACT: 'skipped',
+        MEDIA: 'skipped',
+        BOT: 'skipped',
+        SPLIT: 'skipped',
+        BACKUP: 'skipped',
+        MCP: 'skipped',
+      }),
+    ).toBe(0);
+    expect(
+      runGate(ciScript, {
+        ...baseCiEnv,
+        SCOPE: 'app_ui_only',
+        SKIP_WEB: 'true',
+        RUN_DB: 'false',
+        RUN_BACKEND: 'false',
+        RUN_WEB: 'false',
+        RUN_DOCKER: 'false',
+        WEB: 'skipped',
+        DB: 'skipped',
+        SHARED: 'skipped',
+        SUPABASE: 'skipped',
+        EXTENSION: 'skipped',
+        KERNEL: 'skipped',
+        EXTRACT: 'skipped',
+        MEDIA: 'skipped',
+        BOT: 'skipped',
+        SPLIT: 'skipped',
+        BACKUP: 'skipped',
+        MCP: 'skipped',
+      }),
+    ).toBe(0);
+
+    // Inconsistent flags MUST fail non-zero under bash set -euo pipefail (guards against `&&` under set -e).
+    expect(runGate(ciScript, { ...baseCiEnv, SCOPE: 'full', RUN_DB: 'false', DB: 'skipped' })).not.toBe(0);
+    expect(runGate(ciScript, { ...baseCiEnv, SCOPE: 'full', RUN_BACKEND: 'false', EXTENSION: 'skipped' })).not.toBe(0);
+    expect(runGate(ciScript, { ...baseCiEnv, SCOPE: 'full', RUN_WEB: 'false', WEB: 'skipped' })).not.toBe(0);
+    expect(
+      runGate(ciScript, {
+        ...baseCiEnv,
+        SCOPE: 'web_only',
+        RUN_WEB: 'false',
+        RUN_DB: 'false',
+        RUN_BACKEND: 'false',
+        RUN_APP: 'false',
+        RUN_E2E: 'false',
+        RUN_DOCKER: 'false',
+        WEB: 'skipped',
+      }),
+    ).not.toBe(0);
+    expect(
+      runGate(ciScript, {
+        ...baseCiEnv,
+        SCOPE: 'web_only',
+        SKIP_WEB: 'true',
+        RUN_DB: 'false',
+        RUN_BACKEND: 'false',
+        RUN_APP: 'false',
+        RUN_E2E: 'false',
+        RUN_DOCKER: 'false',
+        WEB: 'skipped',
+      }),
+    ).not.toBe(0);
+    expect(runGate(ciScript, { ...baseCiEnv, DOCS_ONLY: 'true', SCOPE: 'full' })).not.toBe(0);
+
+    const e2eScript = extractRunScript(jobBlock(read('e2e.yml'), 'inbox'));
+    const baseE2eEnv: Record<string, string> = {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      CHANGES: 'success',
+      DOCS_ONLY: 'false',
+      INVARIANT_ONLY: 'false',
+      SCOPE: 'full',
+      RUN_E2E: 'true',
+      SHARDS: 'success',
+      AI: 'success',
+    };
+    expect(runGate(e2eScript, baseE2eEnv)).toBe(0);
+    expect(runGate(e2eScript, { ...baseE2eEnv, SCOPE: 'web_only', RUN_E2E: 'false', SHARDS: 'skipped', AI: 'skipped' })).toBe(0);
+    expect(runGate(e2eScript, { ...baseE2eEnv, SCOPE: 'full', RUN_E2E: 'false', SHARDS: 'skipped', AI: 'skipped' })).not.toBe(0);
+    expect(runGate(e2eScript, { ...baseE2eEnv, SCOPE: 'app_ui_only', RUN_E2E: 'false', SHARDS: 'skipped', AI: 'skipped' })).not.toBe(0);
+    expect(runGate(e2eScript, { ...baseE2eEnv, DOCS_ONLY: 'true', SCOPE: 'full' })).not.toBe(0);
   });
 
   it('e2e.yml: allows Playwright skip only for docs_only, invariant_only, or web_only scope after changes succeeds', () => {

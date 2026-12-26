@@ -91,13 +91,33 @@ export function markdownReadsByCode(root) {
 
 // A protected branch as a pull request's head: its commits are the ones deploy.yml checks the required gates on.
 const PROTECTED_HEADS = new Set(['dev', 'main', 'release']);
+const DISALLOWED_GIT_MODES = new Set(['120000', '160000']);
 
-// The paths a pull request changes: its merge commit against the first parent (the base it merges into). --no-renames lists
-// both sides of a rename, so moving a source file into docs/ is not docs-only.
+// The paths a pull request changes: its merge commit against the first parent (the base it merges into). --raw --no-renames
+// lists both sides of a rename and rejects symlinks (120000) and submodules (160000), staying in parity with ci-scope.mjs.
 export function changedPaths() {
   const parents = git(['rev-list', '--parents', '-n', '1', 'HEAD']).trim().split(/\s+/);
   if (parents.length !== 3) throw new Error(`HEAD is not a two-parent merge commit (${parents.length - 1} parents)`);
-  return git(['diff', '--name-only', '--no-renames', '-z', 'HEAD^1', 'HEAD']).split('\0').filter((p) => p !== '');
+  const raw = git(['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--raw', '--no-renames', '-z', 'HEAD^1', 'HEAD']);
+  if (raw === '') return [];
+  const fields = raw.split('\0');
+  if (fields[fields.length - 1] !== '') throw new Error('unterminated raw diff output');
+  fields.pop();
+  if (fields.length % 2 !== 0) throw new Error('odd field count in raw diff output');
+  const paths = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const meta = fields[i] ?? '';
+    const filePath = fields[i + 1] ?? '';
+    const match = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/.exec(meta);
+    if (!match) throw new Error('unexpected raw diff metadata record');
+    if (match[3] === 'R' || match[3] === 'C') throw new Error('unexpected rename/copy in --no-renames diff');
+    if (DISALLOWED_GIT_MODES.has(match[1] ?? '') || DISALLOWED_GIT_MODES.has(match[2] ?? '')) {
+      throw new Error('symlink or gitlink change requires full CI');
+    }
+    if (!filePath) throw new Error('empty path in raw diff output');
+    paths.push(filePath);
+  }
+  return paths;
 }
 
 // `reads` is a function giving the path prefixes the checkout's code reads (markdownReadsByCode): a file under one is not docs,

@@ -30,6 +30,7 @@ const PROTECTED_HEADS = new Set(['dev', 'main', 'release']);
 // Control chars, whitespace, quotes, backslashes, colons, empty segments, `.`, `..`, and `node_modules` fail closed.
 const SAFE_PATH_RE = /^[\w./()$[\]-]+$/;
 const DISALLOWED_SCOPED_FILE_RE = /(?:^|\/)Dockerfile(?:\.|$)|\.dockerfile$|\.(?:wasm|node|so|dylib|dll|exe)$/i;
+const APP_UI_ALLOWED_EXT_RE = /\.(?:ts|tsx|css)$/i;
 const DISALLOWED_GIT_MODES = new Set(['120000', '160000']);
 
 // Runtime/helper files under apps/app/ or e2e/ imported (directly or transitively) by *.db.test.ts suites.
@@ -134,10 +135,12 @@ function isWebScopedPath(path) {
 /** @param {string} path @returns {boolean} */
 function isAppUiScopedPath(path) {
   if (!isSafeScopedPath(path) || DISALLOWED_SCOPED_FILE_RE.test(path)) return false;
+  if (!APP_UI_ALLOWED_EXT_RE.test(path)) return false;
   if (DB_TEST_SCOPED_DEPS.some((re) => re.test(path))) return false;
-  // Restrict apps/app/ to src/ and test/ so apps/app/public/** and Vite/build configs (bundled into the kernel
-  // container image and checked by kernel-image T12) always run full CI; restrict e2e/ to test specs and helpers
-  // so e2e/fake-tax-portal/**, e2e/fake-model/**, and compose files always run full CI.
+  // Restrict apps/app/ to src/ and test/ (and source extensions .ts/.tsx/.css) so apps/app/public/**, binary
+  // assets (e.g. ?url imports), and Vite/build configs (bundled into the kernel container image and checked by
+  // kernel-image T12) always run full CI; restrict e2e/ to test specs and helpers so e2e/fake-tax-portal/**,
+  // e2e/fake-model/**, and compose files always run full CI.
   return (
     path.startsWith('apps/app/src/') ||
     path.startsWith('apps/app/test/') ||
