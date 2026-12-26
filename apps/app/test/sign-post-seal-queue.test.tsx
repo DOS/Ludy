@@ -812,6 +812,52 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     expect(combined.api.createProjectTask).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Bàn giao thiết kế UI/UX' }),
     );
+
+    // If confirmObligations fails, kickoff MUST NOT run from unconfirmed AI proposal terms.
+    const blockedKickoff = makeBaseExecDeps({
+      obligation: combined.obligation,
+      bundlePlan: combined.bundlePlan,
+      checked: {
+        confirmObligations: true,
+        syncCrmDeal: false,
+        createFinanceDraft: false,
+        createProjectKickoff: true,
+      },
+    });
+    blockedKickoff.api.batchConfirmObligations = vi.fn(async () => {
+      throw new Error('409 already confirmed');
+    });
+    const blockedRes = await executePostSealBundle(blockedKickoff);
+    expect(blockedRes.completedAll).toBe(false);
+    expect(blockedKickoff.api.createProject).not.toHaveBeenCalled();
+    expect(blockedKickoff.execState.frozenProjectDraft).toBeNull();
+
+    // Leftover createdInvoiceDraftId reconciles cleanly when freshState already has salesInvoiceDraftId.
+    const reconcileDeps = makeBaseExecDeps({
+      bundlePlan: {
+        confirmObligations: { available: false, completed: false, defaultChecked: false, reason: 'no_proposal' },
+        syncCrmDeal: { available: false, completed: false, defaultChecked: false, reason: 'not_applicable' },
+        createFinanceDraft: { available: false, completed: true, defaultChecked: false, reason: 'already_done' },
+        createProjectKickoff: { available: false, completed: false, defaultChecked: false, reason: 'module_disabled' },
+      },
+      checked: {
+        confirmObligations: false,
+        syncCrmDeal: false,
+        createFinanceDraft: false,
+        createProjectKickoff: false,
+      },
+    });
+    reconcileDeps.execState.createdInvoiceDraftId = '01900000-0000-7000-8000-000000000602';
+    reconcileDeps.api.getPostSealState = vi.fn(async () => ({
+      state: {
+        ...reconcileDeps.item.state,
+        salesInvoiceDraftId: '01900000-0000-7000-8000-000000000602',
+        persisted: true,
+      },
+    }));
+    const reconciled = await executePostSealBundle(reconcileDeps);
+    expect(reconciled.completedAll).toBe(true);
+    expect(reconcileDeps.execState.createdInvoiceDraftId).toBeNull();
   });
 
   it('re-records projectId on retry if recordPostSealAction failed right after createProject, and skips tasks on cross-tab race', async () => {

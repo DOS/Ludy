@@ -699,6 +699,15 @@ export async function executePostSealBundle(
 
   const freshStateRes = await api.getPostSealState(item.envelopeId);
   const freshState = freshStateRes.state;
+  if (freshState.salesInvoiceDraftId) {
+    execState.createdInvoiceDraftId = null;
+    execState.orderInvoiceAttempt = null;
+  }
+  if (freshState.projectId && execState.partialProjectId !== freshState.projectId) {
+    execState.partialProjectId = null;
+    execState.frozenProjectDraft = null;
+    execState.createdTaskKeys.clear();
+  }
 
   const isCrmLinked = item.sourceKind === 'crm_quote' || item.sourceKind === 'crm_order';
   const reports: StepRunReport[] = [];
@@ -707,6 +716,7 @@ export async function executePostSealBundle(
   let effectiveBuyerName = deps.buyerName;
   let effectiveBuyerTaxCode = deps.buyerTaxCode;
   let confirmedObligationThisRun: SignEnvelopeObligationRecordContract | null = null;
+  let confirmObligationsFailedMessage: string | null = null;
 
   if (checked.confirmObligations && bundlePlan.confirmObligations.available && deps.obligation?.proposal) {
     try {
@@ -757,7 +767,8 @@ export async function executePostSealBundle(
       }
       reports.push({ key: 'confirmObligations', status: 'succeeded' });
     } catch (err) {
-      reports.push({ key: 'confirmObligations', status: 'failed', message: errorMessage(err) });
+      confirmObligationsFailedMessage = errorMessage(err);
+      reports.push({ key: 'confirmObligations', status: 'failed', message: confirmObligationsFailedMessage });
     }
   }
 
@@ -902,7 +913,14 @@ export async function executePostSealBundle(
   }
 
   if (checked.createProjectKickoff && bundlePlan.createProjectKickoff.available && (execState.frozenProjectDraft ?? deps.projectDraft)) {
-    if (freshState.projectId && execState.partialProjectId !== freshState.projectId) {
+    if (confirmObligationsFailedMessage !== null) {
+      // Never create a project from unconfirmed AI obligation proposals when confirmation failed.
+      reports.push({
+        key: 'createProjectKickoff',
+        status: 'failed',
+        message: confirmObligationsFailedMessage,
+      });
+    } else if (freshState.projectId && execState.partialProjectId !== freshState.projectId) {
       // Another tab or user already created and recorded a project for this envelope; never add duplicate tasks.
       execState.partialProjectId = null;
       execState.frozenProjectDraft = null;
@@ -963,7 +981,8 @@ export async function executePostSealBundle(
 
   const failed = reports.filter((r) => r.status === 'failed');
   const hasUnfinishedPartialWork =
-    execState.partialProjectId !== null || execState.createdInvoiceDraftId !== null;
+    execState.partialProjectId !== null ||
+    (execState.createdInvoiceDraftId !== null && checked.createFinanceDraft && bundlePlan.createFinanceDraft.available);
   if (failed.length === 0 && !hasUnfinishedPartialWork) {
     await api.recordPostSealAction({
       envelopeId: item.envelopeId,
