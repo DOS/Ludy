@@ -435,7 +435,11 @@ export async function extractCoworkerAttachment(
       .map((p) => (p.text.trim() ? `[Trang ${p.page}]\n${p.text.trim()}` : ''))
       .filter(Boolean)
       .join('\n\n');
-    const finalized = finalizeExtractedText(joined, { totalPages: res.totalPages });
+    const finalized = finalizeExtractedText(
+      joined,
+      { totalPages: res.totalPages },
+      { alreadyTruncated: res.totalPages > res.pages.length },
+    );
     return {
       extractionKind: 'pdf_pages_text',
       extractionStatus: finalized.text ? 'ready' : 'image_no_text',

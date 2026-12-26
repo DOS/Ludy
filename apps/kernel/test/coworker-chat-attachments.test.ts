@@ -220,7 +220,7 @@ describe('buildFramedTurnMessage (#13114)', () => {
 
     const failingExtract: ExtractClient = {
       async extract() {
-        throw new ExtractServiceError('busy', 'sandbox overloaded');
+        throw new ExtractServiceError('unavailable', 'sandbox overloaded');
       },
     };
     await expect(extractCoworkerAttachment(failingExtract, validated, PDF_BYTES)).rejects.toMatchObject({
