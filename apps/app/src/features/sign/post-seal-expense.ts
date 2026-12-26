@@ -591,7 +591,7 @@ function freelancerPitLines(preview: FreelancerPitPreview, locale: 'vi' | 'en'):
 
 /**
  * Resolves the payment due date (YYYY-MM-DD) for an expense contract from payment-related
- * obligation milestones first, then deposit prefill.paymentDueDates, then effective date.
+ * obligation milestones first, then deposit dueDays, then effective date.
  */
 export function resolveExpensePaymentDueDate(input: {
   obligation: SignEnvelopeObligationRecordContract | null;
