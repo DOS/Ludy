@@ -434,8 +434,14 @@ export const recruitingPipelineBoard = defineQuery({
     if (!parsed.includeArchived) {
       candQuery = candQuery.where('c.erased_at', 'is', null);
       if (parsed.openingId === undefined) {
+        // Closing a filled opening must keep active pipeline candidates and hires visible
+        // (e.g. newly hired employees still missing onboarding); only hide rejected rows on closed openings.
         candQuery = candQuery.where((eb) =>
-          eb.or([eb('c.opening_id', 'is', null), eb('o.status', '=', 'open')]),
+          eb.or([
+            eb('c.opening_id', 'is', null),
+            eb('o.status', '=', 'open'),
+            eb('c.stage', '!=', 'rejected'),
+          ]),
         );
       }
     }
@@ -456,6 +462,10 @@ export const recruitingPipelineBoard = defineQuery({
       loadRecruitingOrgContext(ctx, now),
       openingsQuery.orderBy('o.updated_at', 'desc').orderBy('o.id', 'desc').limit(200).execute(),
       candQuery
+        .orderBy(
+          sql`CASE WHEN c.stage IN ('applied', 'screening', 'interview', 'offer') THEN 0 WHEN c.stage = 'hired' THEN 1 ELSE 2 END`,
+          'asc',
+        )
         .orderBy('c.updated_at', 'desc')
         .orderBy('c.id', 'desc')
         .limit(RECRUITING_PIPELINE_BOARD_MAX_CANDIDATES + 1)

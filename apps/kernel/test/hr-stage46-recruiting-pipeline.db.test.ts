@@ -475,9 +475,10 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
     expect(submitRes.status).toBe(200);
     expect(((await submitRes.json()) as HrPublicPreboardingSubmitResult).status).toBe('submitted');
 
-    // 5. Hired candidate WITHOUT any preboarding or self-onboarding invite -> missingOnboarding = true.
+    // 5. Hired candidate on a role that is then closed (fill role -> close role) WITHOUT preboarding/self-onboarding
+    //    -> MUST stay visible on default board (`includeArchived: false`) with missingOnboarding = true.
     const cHiredMissing = await o.exec<HrCandidateWritten>(o.admin, 'hr.recruiting.candidate.add', {
-      openingId: openRole.openingId,
+      openingId: closedRole.openingId,
       displayName: 'Hoang Hired Missing Onboarding',
       email: 'hired.missing@hr46.test',
       source: 'direct',
@@ -508,6 +509,17 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
     });
     await o.exec(o.admin, 'hr.recruiting.candidate.move_stage', {
       candidateId: cRejected.candidateId,
+      toStage: 'rejected',
+    });
+
+    const cClosedRejected = await o.exec<HrCandidateWritten>(o.admin, 'hr.recruiting.candidate.add', {
+      openingId: closedRole.openingId,
+      displayName: 'Do Closed Opening Rejected',
+      email: 'closed.rejected@hr46.test',
+      source: 'direct',
+    });
+    await o.exec(o.admin, 'hr.recruiting.candidate.move_stage', {
+      candidateId: cClosedRejected.candidateId,
       toStage: 'rejected',
     });
 
@@ -622,13 +634,18 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
       cScreening.candidateId,
     ]);
 
-    // includeArchived = true exposes closed opening & erased candidate with HR_ERASED_NAME and zero PII.
+    // includeArchived = true exposes closed opening, rejected on closed opening, and erased candidate with HR_ERASED_NAME.
     const archivedBoard = await o.query<HrRecruitingPipelineBoardResult>(
       o.admin,
       'hr.recruiting.pipeline.board',
       { includeArchived: true },
     );
     expect(archivedBoard.openings.map((op) => op.id)).toContain(closedRole.openingId);
+    const archivedRejectedIds = archivedBoard.columns
+      .find((col) => col.stage === 'rejected')!
+      .cards.map((c) => c.candidateId);
+    expect(archivedRejectedIds).toContain(cClosedRejected.candidateId);
+    expect(archivedRejectedIds).toContain(cErased.candidateId);
     const erasedCard = archivedBoard.columns
       .find((col) => col.stage === 'rejected')!
       .cards.find((c) => c.candidateId === cErased.candidateId);
