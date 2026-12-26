@@ -1383,7 +1383,9 @@ export async function handleProjectDrawingRevisionUpload(deps: {
   if (
     rawRevisionCode.length === 0 ||
     rawRevisionCode.length > PROJECT_DRAWING_REVISION_CODE_MAX ||
-    /[\u0000\r\n]/.test(rawRevisionCode)
+    rawRevisionCode.includes('\u0000') ||
+    rawRevisionCode.includes('\r') ||
+    rawRevisionCode.includes('\n')
   ) {
     throw new DomainError('VALIDATION', 422, 'Mã phiên bản bản vẽ không hợp lệ');
   }

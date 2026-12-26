@@ -248,8 +248,6 @@ function hydrateRevision(
   row: RawRevisionRow,
   profiles: Map<string, MemberProfile>,
 ): ProjectDrawingRevisionItem {
-  const createdByProfile = profiles.get(row.created_by) ?? null;
-  const approvedByProfile = row.approved_by ? (profiles.get(row.approved_by) ?? null) : null;
   return {
     id: row.id,
     projectId: row.project_id,
@@ -264,11 +262,11 @@ function hydrateRevision(
     changeSummary: row.change_summary,
     reviewNote: row.review_note,
     approvedBy: row.approved_by,
-    approvedByName: approvedByProfile ? ownerDisplayName(approvedByProfile) : null,
+    approvedByName: ownerDisplayName(profiles, row.approved_by),
     approvedAt: row.approved_at ? toIso(row.approved_at) : null,
     supersededAt: row.superseded_at ? toIso(row.superseded_at) : null,
     createdBy: row.created_by,
-    createdByName: createdByProfile ? ownerDisplayName(createdByProfile) : null,
+    createdByName: ownerDisplayName(profiles, row.created_by),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   };
@@ -338,7 +336,6 @@ async function hydrateDrawingsBatch(
   return rows.map((row) => {
     const currentRow = currentByDrawing.get(row.id) ?? null;
     const latestRow = latestByDrawing.get(row.id) ?? null;
-    const createdByProfile = profiles.get(row.created_by) ?? null;
     return {
       id: row.id,
       projectId: row.project_id,
@@ -354,7 +351,7 @@ async function hydrateDrawingsBatch(
       currentRevision: currentRow ? hydrateRevision(currentRow, profiles) : null,
       latestRevision: latestRow ? hydrateRevision(latestRow, profiles) : null,
       createdBy: row.created_by,
-      createdByName: createdByProfile ? ownerDisplayName(createdByProfile) : null,
+      createdByName: ownerDisplayName(profiles, row.created_by),
       createdAt: toIso(row.created_at),
       updatedAt: toIso(row.updated_at),
     };
@@ -517,7 +514,6 @@ export const projectDrawingGet = defineQuery({
     const currentRevision =
       revisions.find((r) => r.isCurrent && r.status === 'approved_ifc') ?? null;
     const latestRevision = revisions[0] ?? null;
-    const createdByProfile = profiles.get(row.created_by) ?? null;
 
     return {
       drawing: {
@@ -535,7 +531,7 @@ export const projectDrawingGet = defineQuery({
         currentRevision,
         latestRevision,
         createdBy: row.created_by,
-        createdByName: createdByProfile ? ownerDisplayName(createdByProfile) : null,
+        createdByName: ownerDisplayName(profiles, row.created_by),
         createdAt: toIso(row.created_at),
         updatedAt: toIso(row.updated_at),
       },

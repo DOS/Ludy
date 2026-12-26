@@ -17,9 +17,10 @@
 --      approved_ifc -> superseded transition and worker org_purge DELETE),
 --      and blob cleanup trigger into ludy_projects.task_attachment_blob_cleanup.
 -- Also extends ludy_projects.portal_link_open_v2 with latest-only active
--- portal_visible drawings carrying a current approved_ifc revision, adds
--- ludy_projects.portal_drawing_revision_file for safe latest-only IFC file
--- downloads, and restates ludy_kernel.org_purge(integer) from
+-- portal_visible drawings carrying a current approved_ifc revision, extends
+-- ludy_projects.portal_deliverable_download for safe latest-only IFC file
+-- downloads (with kind tagging and zero new SECURITY DEFINER functions), and
+-- restates ludy_kernel.org_purge(integer) from
 -- 20270609120000_ludy_kernel_billing_ai_overage.sql to delete both tables in
 -- FK-safe order and collect revision storage_keys for blob cleanup.
 SET LOCAL lock_timeout = '2s';
@@ -487,17 +488,20 @@ CREATE TRIGGER project_drawing_revisions_enqueue_blob_cleanup
   FOR EACH ROW EXECUTE FUNCTION ludy_projects.project_drawing_revisions_enqueue_blob_cleanup();
 
 -- ---------------------------------------------------------------------------
--- 3. SECURITY DEFINER: ludy_projects.portal_drawing_revision_file(text, uuid, text)
---    Returns server-side blob metadata ONLY for the current approved_ifc
---    revision of an active, portal_visible drawing belonging to the portal
---    link's exact org and project. Strictly rejects draft, in_review,
+-- 3. SECURITY DEFINER: ludy_projects.portal_deliverable_download(text, uuid, text)
+--    Preserves curated task deliverable downloads (from
+--    20270523040000_ludy_projects_portal_intake_deliverables.sql) and extends
+--    the same already-registered SECURITY DEFINER function to resolve current
+--    approved_ifc drawing revisions of active, portal_visible drawings for the
+--    portal link's exact org and project. Strictly rejects draft, in_review,
 --    superseded, non-current, hidden, archived, sibling-project, and
---    cross-org revisions.
+--    cross-org revisions, and tags kind ('attachment' | 'drawing_revision') so
+--    callers enforce strict resource-type separation.
 -- ---------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION ludy_projects.portal_drawing_revision_file(
+CREATE OR REPLACE FUNCTION ludy_projects.portal_deliverable_download(
   p_token_hash text,
-  p_revision_id uuid,
-  p_verified_email_hash text DEFAULT NULL
+  p_attachment_id uuid,
+  p_email_hash text DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
@@ -509,10 +513,12 @@ DECLARE
   v_project_visibility text;
   v_project_owner uuid;
   v_creator_role text;
+  v_creator_whole_org boolean;
   v_verified boolean := false;
+  v_att record;
   v_rev record;
 BEGIN
-  IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' OR p_revision_id IS NULL THEN
+  IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' OR p_attachment_id IS NULL THEN
     RETURN NULL;
   END IF;
 
@@ -554,6 +560,23 @@ BEGIN
     RETURN NULL;
   END IF;
 
+  v_creator_whole_org := (
+    v_creator_role IN ('owner', 'admin')
+    OR NOT EXISTS (
+      SELECT 1
+      FROM ludy_kernel.role_assignment ra
+      WHERE ra.org_id = v_link.org_id
+        AND ra.user_id = v_link.created_by
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM ludy_kernel.role_assignment ra
+      WHERE ra.org_id = v_link.org_id
+        AND ra.user_id = v_link.created_by
+        AND ra.legal_entity_id IS NULL
+    )
+  );
+
   IF v_project_visibility <> 'org'
      AND v_creator_role NOT IN ('owner', 'admin')
      AND v_project_owner IS DISTINCT FROM v_link.created_by
@@ -568,27 +591,97 @@ BEGIN
   END IF;
 
   IF v_link.allowed_emails IS NOT NULL AND pg_catalog.cardinality(v_link.allowed_emails) > 0 THEN
-    IF p_verified_email_hash IS NOT NULL AND p_verified_email_hash ~ '^[0-9a-f]{64}$' THEN
+    IF p_email_hash IS NOT NULL AND p_email_hash ~ '^[0-9a-f]{64}$' THEN
       SELECT EXISTS (
         SELECT 1
         FROM pg_catalog.unnest(v_link.allowed_emails) AS ae
-        WHERE ludy_projects.portal_email_sha256(ae) = p_verified_email_hash
+        WHERE ludy_projects.portal_email_sha256(ae) = p_email_hash
       )
       INTO v_verified;
     END IF;
     IF NOT v_verified THEN
       RETURN pg_catalog.jsonb_build_object(
-        'orgId', v_link.org_id,
         'status', 'error',
         'code', 'PORTAL_OTP_REQUIRED',
-        'httpStatus', 403,
-        'message', 'Cần xác thực email trước khi tải bản vẽ thi công'
+        'httpStatus', 401,
+        'message', 'Cần xác thực mã OTP qua email trước khi tải tệp bàn giao'
       );
     END IF;
   END IF;
 
   SELECT
-    r.id,
+    ta.storage_key,
+    ta.filename,
+    ta.content_type,
+    ta.size_bytes,
+    ta.sha256
+  INTO v_att
+  FROM ludy_projects.task_attachment ta
+  JOIN ludy_projects.portal_task pt
+    ON pt.org_id = ta.org_id
+   AND pt.portal_link_id = v_link.id
+   AND pt.project_id = ta.project_id
+   AND pt.task_id = ta.task_id
+  JOIN ludy_projects.project_task pjt
+    ON pjt.org_id = ta.org_id
+   AND pjt.project_id = ta.project_id
+   AND pjt.id = ta.project_task_id
+   AND pjt.task_id = ta.task_id
+  JOIN ludy_kernel.task t
+    ON t.org_id = ta.org_id
+   AND t.id = ta.task_id
+  CROSS JOIN LATERAL (
+    SELECT COALESCE((
+      pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+      AND (
+        pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+        OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+        OR (
+          t.source_ref ->> 'type' = 'projects.roadmap_item'
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_projects.roadmap_signal rs
+            WHERE rs.org_id = t.org_id
+              AND rs.roadmap_item_id = CASE
+                WHEN t.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (t.source_ref ->> 'id')::uuid
+              END
+              AND rs.source_type = 'meetings.meeting'
+          )
+        )
+      )
+    ), false) AS from_meeting
+  ) m
+  WHERE ta.org_id = v_link.org_id
+    AND ta.project_id = v_link.project_id
+    AND ta.id = p_attachment_id
+    AND ta.portal_curated = true
+    AND (pt.client_title IS NOT NULL OR NOT m.from_meeting)
+    AND (
+      t.legal_entity_id IS NULL
+      OR v_creator_whole_org
+      OR EXISTS (
+        SELECT 1
+        FROM ludy_kernel.role_assignment ra
+        WHERE ra.org_id = v_link.org_id
+          AND ra.user_id = v_link.created_by
+          AND ra.legal_entity_id = t.legal_entity_id
+      )
+    );
+
+  IF FOUND THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'orgId', v_link.org_id,
+      'kind', 'attachment',
+      'status', 'ok',
+      'storageKey', v_att.storage_key,
+      'filename', v_att.filename,
+      'contentType', v_att.content_type,
+      'sizeBytes', v_att.size_bytes,
+      'sha256', v_att.sha256
+    );
+  END IF;
+
+  SELECT
     r.storage_key,
     r.filename,
     r.mime_type,
@@ -602,17 +695,19 @@ BEGIN
    AND d.id = r.drawing_id
   WHERE r.org_id = v_link.org_id
     AND r.project_id = v_link.project_id
-    AND r.id = p_revision_id
+    AND r.id = p_attachment_id
     AND d.status = 'active'
     AND d.portal_visible = true
     AND r.status = 'approved_ifc'
     AND r.is_current = true;
+
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
 
   RETURN pg_catalog.jsonb_build_object(
     'orgId', v_link.org_id,
+    'kind', 'drawing_revision',
     'status', 'ok',
     'storageKey', v_rev.storage_key,
     'filename', v_rev.filename,
@@ -622,7 +717,7 @@ BEGIN
   );
 END $$;
 
-REVOKE ALL ON FUNCTION ludy_projects.portal_drawing_revision_file(text, uuid, text)
+REVOKE ALL ON FUNCTION ludy_projects.portal_deliverable_download(text, uuid, text)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 DO $$
 DECLARE
@@ -634,10 +729,10 @@ BEGIN
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\')
       AND rolname <> current_user
   LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_projects.portal_drawing_revision_file(text, uuid, text) FROM %I', r.rolname);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_projects.portal_deliverable_download(text, uuid, text) FROM %I', r.rolname);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_projects.portal_drawing_revision_file(text, uuid, text) TO ludy_app;
+GRANT EXECUTE ON FUNCTION ludy_projects.portal_deliverable_download(text, uuid, text) TO ludy_app;
 
 -- ---------------------------------------------------------------------------
 -- 4. SECURITY DEFINER: ludy_projects.portal_link_open_v2(text, text)

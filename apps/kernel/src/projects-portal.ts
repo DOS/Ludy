@@ -871,6 +871,7 @@ export async function portalFeedbackSubmit(
 type SqlDeliverableDownloadRow =
   | {
       orgId?: string;
+      kind?: 'attachment' | 'drawing_revision';
       status: 'ok';
       storageKey: string;
       filename: string;
@@ -916,21 +917,14 @@ export async function portalDeliverableDownload(
 
   const data = input.data;
   const isDrawingRevision = 'drawingRevisionId' in data;
+  const targetId = 'drawingRevisionId' in data ? data.drawingRevisionId : data.attachmentId;
   const res = await runtime.orgless(async (db) => {
-    const { rows } =
-      'drawingRevisionId' in data
-        ? await sql<{ result: SqlDeliverableDownloadRow }>`
-            SELECT ludy_projects.portal_drawing_revision_file(
-              ${tokenHash},
-              ${data.drawingRevisionId}::uuid,
-              ${verified?.emailHash ?? null}
-            ) AS result`.execute(db)
-        : await sql<{ result: SqlDeliverableDownloadRow }>`
-            SELECT ludy_projects.portal_deliverable_download(
-              ${tokenHash},
-              ${data.attachmentId}::uuid,
-              ${verified?.emailHash ?? null}
-            ) AS result`.execute(db);
+    const { rows } = await sql<{ result: SqlDeliverableDownloadRow }>`
+      SELECT ludy_projects.portal_deliverable_download(
+        ${tokenHash},
+        ${targetId}::uuid,
+        ${verified?.emailHash ?? null}
+      ) AS result`.execute(db);
     return rows[0]?.result ?? null;
   });
 
@@ -941,7 +935,15 @@ export async function portalDeliverableDownload(
     return { status: 'validation_error', message: msg };
   }
 
-  if (isDrawingRevision && (!res.orgId || !res.storageKey.startsWith(`projects/${res.orgId}/`))) {
+  if (isDrawingRevision) {
+    if (
+      res.kind !== 'drawing_revision' ||
+      !res.orgId ||
+      !res.storageKey.startsWith(`projects/${res.orgId}/`)
+    ) {
+      return { status: 'not_found' };
+    }
+  } else if (res.kind === 'drawing_revision') {
     return { status: 'not_found' };
   }
 
