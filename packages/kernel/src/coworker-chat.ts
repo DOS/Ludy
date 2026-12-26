@@ -53,7 +53,7 @@ export async function resolveCoworkerBillingSnapshot(
 
 export function assertPaidCoworkerBillingEntitled(
   snapshot: CoworkerBillingSnapshotResult,
-  coworkerKey: CoworkerKey,
+  coworkerKey: OrgCoworkerKey,
   options: { alreadyActiveAndEntitled: boolean },
 ): void {
   if (!PAID_COWORKER_KEYS.has(coworkerKey)) return;
