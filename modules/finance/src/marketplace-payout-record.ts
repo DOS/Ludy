@@ -100,6 +100,9 @@ async function buildPayout(ctx: QueryContext, maps: Maps, settlementId: string, 
   if (lock) {
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`channel_settlement:${ctx.orgId}:${settlement.legal_entity_id}:${settlement.platform}`}, 0))`.execute(ctx.trx);
     await lockBankLine(ctx, line.id);
+    if (!(await findBankLine(ctx, bankLineId))) {
+      throw new DomainError('BANK_LINE_NOT_FOUND', 422, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
+    }
   }
   if (settlement.reversal_of !== null) throw notPostable('Đây là bản đảo của một kỳ đối soát khác nên không ghi khoản sàn trả', { reason: 'REVERSAL' });
   const reversed = await ctx.trx.selectFrom('ludy_finance.channel_settlement').select('id').where('org_id', '=', ctx.orgId).where('reversal_of', '=', settlement.id).executeTakeFirst();
