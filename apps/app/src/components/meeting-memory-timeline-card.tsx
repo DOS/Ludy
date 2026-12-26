@@ -38,6 +38,24 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 const EMPTY_MEETINGS: readonly CrossMeetingLinkedSummary[] = [];
+const SCOPE_SIGNATURE_CACHE_MAX = 200;
+
+// Bounded per-scope signature memory so unmounting Overview -> linking in Meetings tab -> returning
+// within 60s staleTime still detects the new linked meeting list and refreshes secondary queries.
+const lastSeenSignatureByScope = new Map<string, string>();
+
+function recordScopeSignature(scopeKey: string, signature: string): void {
+  if (!lastSeenSignatureByScope.has(scopeKey) && lastSeenSignatureByScope.size >= SCOPE_SIGNATURE_CACHE_MAX) {
+    const oldestKey = lastSeenSignatureByScope.keys().next().value;
+    if (oldestKey !== undefined) lastSeenSignatureByScope.delete(oldestKey);
+  }
+  lastSeenSignatureByScope.set(scopeKey, signature);
+}
+
+/** Clears cached per-scope linked-meeting signatures (for isolated unit tests). */
+export function resetMeetingMemorySignatureCache(): void {
+  lastSeenSignatureByScope.clear();
+}
 
 function subscribeSafeOrgModules(listener: () => void): () => void {
   try {
@@ -182,7 +200,9 @@ export function MeetingMemoryTimelineCard({
     enabled: decisionsEnabled,
   });
 
-  // Immediately refresh secondary queries if meetings are linked/unlinked while mounted.
+  // Immediately refresh secondary queries if linked meetings change while mounted OR across
+  // tab unmount/remount (e.g. Overview -> Meetings tab link -> back to Overview within 60s).
+  const linksResolved = meetings !== undefined || byTargetQuery.isSuccess;
   const meetingsSignature = useMemo(
     () =>
       linkedMeetings
@@ -190,10 +210,6 @@ export function MeetingMemoryTimelineCard({
         .join('|'),
     [linkedMeetings],
   );
-  const prevRefreshRef = useRef<{ scopeKey: string; signature: string }>({
-    scopeKey,
-    signature: meetingsSignature,
-  });
   const refetchRefs = useRef({
     highlightReel: highlightReelQuery.refetch,
     openActions: openActionsQuery.refetch,
@@ -206,16 +222,17 @@ export function MeetingMemoryTimelineCard({
   };
 
   useEffect(() => {
-    const prev = prevRefreshRef.current;
-    prevRefreshRef.current = { scopeKey, signature: meetingsSignature };
+    if (!baseAllowed || !linksResolved) return;
+    const prevSignature = lastSeenSignatureByScope.get(scopeKey);
+    recordScopeSignature(scopeKey, meetingsSignature);
     if (!secondaryEnabled) return;
-    if (prev.scopeKey !== scopeKey || prev.signature === '' || prev.signature === meetingsSignature) return;
+    if (prevSignature === undefined || prevSignature === meetingsSignature) return;
     void refetchRefs.current.highlightReel();
     void refetchRefs.current.openActions();
     if (decisionsEnabled) {
       void refetchRefs.current.decisions();
     }
-  }, [secondaryEnabled, scopeKey, meetingsSignature, decisionsEnabled]);
+  }, [baseAllowed, linksResolved, secondaryEnabled, scopeKey, meetingsSignature, decisionsEnabled]);
 
   const model = useMemo(
     () =>
@@ -243,11 +260,25 @@ export function MeetingMemoryTimelineCard({
 
   if (!baseAllowed || cleanSlug === null) return null;
 
-  // Fail-closed error alert when the primary link lookup fails on deal/party.
+  // Fail-closed error alert with retry when the primary link lookup fails on deal/party.
   if (shouldFetchLinks && byTargetQuery.isError) {
     const errorNode = (
       <Alert variant="destructive" role="alert" data-testid="meeting-memory-error">
-        <AlertDescription className="text-xs">{copy.errorFull}</AlertDescription>
+        <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span>{copy.errorLinks}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={PHONE_TARGET}
+            onClick={() => {
+              void byTargetQuery.refetch();
+            }}
+            data-testid="meeting-memory-retry"
+          >
+            {copy.retryLabel}
+          </Button>
+        </AlertDescription>
       </Alert>
     );
     if (embedded) {

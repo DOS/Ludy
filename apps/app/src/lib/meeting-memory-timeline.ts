@@ -96,26 +96,115 @@ const RISK_ACCENTED_PHRASES: readonly string[] = [
   ' phát sinh ',
 ];
 
-const DECISION_ACCENTED_PHRASES: readonly string[] = [
-  ' chốt ',
-  ' thống nhất ',
-  ' đồng ý ',
-  ' phê duyệt ',
-  ' quyết định ',
+const RISK_ACCENTED_EXCLUSIONS: readonly string[] = [
+  ' chậm nhất ',
+  ' trễ nhất ',
+  ' không có rủi ro ',
+  ' không rủi ro ',
+  ' chưa có rủi ro ',
+  ' không phát sinh ',
+  ' chưa phát sinh ',
+  ' không bị chậm ',
+  ' không chậm ',
+  ' không bị trễ ',
+  ' không trễ ',
+  ' không vướng ',
 ];
 
-const DECISION_ACCENTED_NEGATIONS: readonly string[] = [
-  ' không đồng ý ',
-  ' chưa đồng ý ',
-  ' không thống nhất ',
-  ' chưa thống nhất ',
-  ' không phê duyệt ',
-  ' chưa phê duyệt ',
-  ' không quyết định ',
-  ' chưa quyết định ',
-  ' chưa chốt ',
-  ' không chốt ',
+const RISK_UNACCENTED_VI_EXCLUSIONS: readonly string[] = [
+  ' cham nhat ',
+  ' tre nhat ',
+  ' khong co rui ro ',
+  ' khong rui ro ',
+  ' chua co rui ro ',
+  ' khong phat sinh ',
+  ' chua phat sinh ',
 ];
+
+const RISK_EN_EXCLUSIONS: readonly string[] = [
+  ' no risk ',
+  ' no risks ',
+  ' without risk ',
+  ' no delay ',
+  ' no delays ',
+  ' without delay ',
+  ' no blocker ',
+  ' no blockers ',
+  ' no objection ',
+  ' no objections ',
+];
+
+// Tokenized decision phrases (1 or 2 tokens) paired with clause-scoped negation lookback windows
+// (up to 3 tokens prior within the same clause), preventing passive/adverbial negations such as
+// "chưa được phê duyệt", "không hoàn toàn đồng ý", or "has not been approved" from matching.
+const DECISION_ACCENTED_TOKEN_PHRASES: readonly (readonly string[])[] = [
+  ['chốt'],
+  ['thống', 'nhất'],
+  ['đồng', 'ý'],
+  ['phê', 'duyệt'],
+  ['quyết', 'định'],
+];
+
+const DECISION_UNACCENTED_VI_TOKEN_PHRASES: readonly (readonly string[])[] = [
+  ['thong', 'nhat'],
+  ['dong', 'y'],
+  ['phe', 'duyet'],
+  ['quyet', 'dinh'],
+  ['chot', 'hop', 'dong'],
+  ['chot', 'phuong', 'an'],
+  ['chot', 'lo', 'trinh'],
+  ['chot', 'gia'],
+];
+
+const DECISION_EN_TOKEN_PHRASES: readonly (readonly string[])[] = [
+  ['agreed'],
+  ['agree'],
+  ['approved'],
+  ['approve'],
+  ['decided'],
+  ['decide'],
+  ['decision'],
+  ['decisions'],
+];
+
+const DECISION_NEGATION_WINDOW = 3;
+
+const ACCENTED_VI_NEGATORS: ReadonlySet<string> = new Set([
+  'không',
+  'chưa',
+  'chẳng',
+  'đừng',
+]);
+
+const UNACCENTED_VI_NEGATORS: ReadonlySet<string> = new Set([
+  'khong',
+  'chua',
+  'chang',
+  'dung',
+]);
+
+const EN_NEGATORS: ReadonlySet<string> = new Set([
+  'not',
+  'never',
+  'no',
+  'cannot',
+  'cant',
+  'wont',
+  'dont',
+  'didnt',
+  'hasnt',
+  'havent',
+  'wasnt',
+  'isnt',
+  'arent',
+]);
+
+const CLAUSE_BREAK_TOKENS: ReadonlySet<string> = new Set([
+  'nhưng',
+  'nhung',
+  'but',
+  'however',
+]);
 
 // Unaccented Vietnamese multi-word phrases (used ONLY when the quote has no Vietnamese diacritics).
 const PRICING_UNACCENTED_VI_PHRASES: readonly string[] = [
@@ -150,30 +239,6 @@ const RISK_UNACCENTED_VI_PHRASES: readonly string[] = [
   ' phat sinh ',
 ];
 
-const DECISION_UNACCENTED_VI_PHRASES: readonly string[] = [
-  ' thong nhat ',
-  ' dong y ',
-  ' phe duyet ',
-  ' quyet dinh ',
-  ' chot hop dong ',
-  ' chot phuong an ',
-  ' chot lo trinh ',
-  ' chot gia ',
-];
-
-const DECISION_UNACCENTED_VI_NEGATIONS: readonly string[] = [
-  ' khong dong y ',
-  ' chua dong y ',
-  ' khong thong nhat ',
-  ' chua thong nhat ',
-  ' khong phe duyet ',
-  ' chua phe duyet ',
-  ' khong quyet dinh ',
-  ' chua quyet dinh ',
-  ' chua chot ',
-  ' khong chot ',
-];
-
 // English keywords (always matched on ASCII-folded tokens).
 const PRICING_EN_KEYWORDS: readonly string[] = [
   ' price ',
@@ -206,47 +271,6 @@ const RISK_EN_KEYWORDS: readonly string[] = [
   ' objections ',
   ' competitor ',
   ' competitors ',
-];
-
-const DECISION_EN_KEYWORDS: readonly string[] = [
-  ' agreed ',
-  ' agree ',
-  ' approved ',
-  ' approve ',
-  ' decided ',
-  ' decide ',
-  ' decision ',
-  ' decisions ',
-];
-
-const DECISION_EN_NEGATIONS: readonly string[] = [
-  ' not agreed ',
-  ' not agree ',
-  ' never agreed ',
-  ' did not agree ',
-  ' didn t agree ',
-  ' don t agree ',
-  ' do not agree ',
-  ' havent agreed ',
-  ' haven t agreed ',
-  ' hasn t agreed ',
-  ' not approved ',
-  ' not approve ',
-  ' never approved ',
-  ' haven t approved ',
-  ' havent approved ',
-  ' hasn t approved ',
-  ' wasn t approved ',
-  ' won t approve ',
-  ' cannot approve ',
-  ' can t approve ',
-  ' not decided ',
-  ' not decide ',
-  ' never decided ',
-  ' haven t decided ',
-  ' havent decided ',
-  ' hasn t decided ',
-  ' no decision ',
 ];
 
 export interface MeetingMemoryMomentEntry {
@@ -344,6 +368,8 @@ export interface MeetingMemoryCopy {
   readonly emptyFilter: Readonly<Record<Exclude<MeetingMemoryFilter, 'all'>, string>>;
   readonly linkedDecisionsPointer: (count: number) => string;
   readonly truncatedNotice: string;
+  readonly errorLinks: string;
+  readonly retryLabel: string;
   readonly errorFull: string;
   readonly errorPartial: string;
   readonly showMore: (remaining: number) => string;
@@ -397,6 +423,8 @@ export const MEETING_MEMORY_COPY: Readonly<Record<MeetingMemoryLocale, MeetingMe
     linkedDecisionsPointer: (count) =>
       `Có ${count} quyết định đã công bố trong các cuộc họp bên dưới (chưa có đoạn nổi bật đánh dấu). Mở từng cuộc họp để xem chi tiết.`,
     truncatedNotice: 'Chỉ phân tích các đoạn nổi bật gần nhất; mở Tuyển tập nổi bật để xem đầy đủ.',
+    errorLinks: 'Không thể tải danh sách cuộc họp liên kết lúc này. Vui lòng thử lại.',
+    retryLabel: 'Thử lại',
     errorFull: 'Không thể tải ký ức cuộc họp lúc này. Vui lòng thử lại sau hoặc mở trực tiếp cuộc họp bên dưới.',
     errorPartial: 'Một phần dữ liệu ký ức cuộc họp tạm thời chưa tải được.',
     showMore: (remaining) => `Xem thêm (${remaining})`,
@@ -448,6 +476,8 @@ export const MEETING_MEMORY_COPY: Readonly<Record<MeetingMemoryLocale, MeetingMe
     linkedDecisionsPointer: (count) =>
       `${count} published decision(s) exist in the linked meetings below (none marked as highlights). Open a meeting below to inspect.`,
     truncatedNotice: 'Showing signals from the latest highlights only; open Highlight reel to view all.',
+    errorLinks: 'Unable to load linked meetings right now. Please try again.',
+    retryLabel: 'Retry',
     errorFull: 'Unable to load meeting memory right now. Try again later or open a linked meeting below.',
     errorPartial: 'Some meeting memory data could not be loaded right now.',
     showMore: (remaining) => `Show more (${remaining})`,
@@ -607,6 +637,142 @@ function hasVietnameseDiacritics(raw: string): boolean {
   return false;
 }
 
+function isClauseBoundaryChar(code: number): boolean {
+  return (
+    code === 0x2c || // ,
+    code === 0x2e || // .
+    code === 0x3b || // ;
+    code === 0x3a || // :
+    code === 0x21 || // !
+    code === 0x3f || // ?
+    code === 0x28 || // (
+    code === 0x29 || // )
+    code === 0x2f || // /
+    code === 0x0a || // \n
+    code === 0x0d    // \r
+  );
+}
+
+/**
+ * Splits a string into clause token arrays in linear O(n) time, respecting punctuation
+ * boundaries and contrastive conjunctions (`nhưng`, `but`, `however`).
+ */
+function splitClausesIntoTokens(raw: string, foldAscii: boolean): string[][] {
+  const source = foldAscii ? raw.normalize('NFD') : raw.normalize('NFC').toLowerCase();
+  const clauses: string[][] = [];
+  let currentClause: string[] = [];
+  let token = '';
+
+  const flushToken = () => {
+    if (token === '') return;
+    if (CLAUSE_BREAK_TOKENS.has(token)) {
+      if (currentClause.length > 0) {
+        clauses.push(currentClause);
+        currentClause = [];
+      }
+    } else {
+      currentClause.push(token);
+    }
+    token = '';
+  };
+
+  const flushClause = () => {
+    flushToken();
+    if (currentClause.length > 0) {
+      clauses.push(currentClause);
+      currentClause = [];
+    }
+  };
+
+  for (let i = 0; i < source.length; i += 1) {
+    const code = source.charCodeAt(i);
+    if (foldAscii) {
+      if (code >= 0x0300 && code <= 0x036f) continue;
+      if (code === 0x0111 || code === 0x0110) {
+        token += 'd';
+        continue;
+      }
+      const chCode = code >= 0x41 && code <= 0x5a ? code + 32 : code;
+      const isAsciiAlnum =
+        (chCode >= 0x61 && chCode <= 0x7a) ||
+        (chCode >= 0x30 && chCode <= 0x39);
+      if (isAsciiAlnum) {
+        token += String.fromCharCode(chCode);
+      } else if (isClauseBoundaryChar(code)) {
+        flushClause();
+      } else {
+        flushToken();
+      }
+    } else {
+      const isWordChar =
+        (code >= 0x61 && code <= 0x7a) ||
+        (code >= 0x30 && code <= 0x39) ||
+        (code >= 0x00c0 && code <= 0x024f) ||
+        (code >= 0x1e00 && code <= 0x1eff);
+      if (isWordChar) {
+        token += source[i]!;
+      } else if (isClauseBoundaryChar(code)) {
+        flushClause();
+      } else {
+        flushToken();
+      }
+    }
+  }
+  flushClause();
+  return clauses;
+}
+
+function isNegatedInWindow(
+  tokens: readonly string[],
+  matchStart: number,
+  negators: ReadonlySet<string>,
+  allowContractionT: boolean,
+): boolean {
+  const windowStart = Math.max(0, matchStart - DECISION_NEGATION_WINDOW);
+  for (let idx = windowStart; idx < matchStart; idx += 1) {
+    const tok = tokens[idx]!;
+    if (negators.has(tok)) return true;
+    // Matches English contractions split at apostrophe (e.g. "haven't" -> ["haven", "t"], "can't" -> ["can", "t"]).
+    if (
+      allowContractionT &&
+      tok === 't' &&
+      idx > 0 &&
+      tokens[idx - 1]!.endsWith('n')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasPositiveDecisionInClauses(
+  clauses: readonly (readonly string[])[],
+  phrases: readonly (readonly string[])[],
+  negators: ReadonlySet<string>,
+  allowContractionT: boolean,
+): boolean {
+  for (let c = 0; c < clauses.length; c += 1) {
+    const tokens = clauses[c]!;
+    for (let i = 0; i < tokens.length; i += 1) {
+      for (let p = 0; p < phrases.length; p += 1) {
+        const phrase = phrases[p]!;
+        if (i + phrase.length > tokens.length) continue;
+        let matched = true;
+        for (let k = 0; k < phrase.length; k += 1) {
+          if (tokens[i + k] !== phrase[k]) {
+            matched = false;
+            break;
+          }
+        }
+        if (matched && !isNegatedInWindow(tokens, i, negators, allowContractionT)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 /** Returns all matched signals for a quote in priority order (`risk`, `pricing`, `decision`). */
 export function matchHighlightSignals(quote: string | null | undefined): readonly MeetingMemorySignalKind[] {
   if (typeof quote !== 'string' || quote === '') return [];
@@ -619,21 +785,21 @@ export function matchHighlightSignals(quote: string | null | undefined): readonl
   const pricingAccented = accentedMode
     ? stripExcludedPhrases(accented, PRICING_ACCENTED_EXCLUSIONS)
     : '';
-  const decisionAccented = accentedMode
-    ? stripExcludedPhrases(accented, DECISION_ACCENTED_NEGATIONS)
+  const riskAccented = accentedMode
+    ? stripExcludedPhrases(accented, RISK_ACCENTED_EXCLUSIONS)
     : '';
-  const decisionFoldedVi = !accentedMode
-    ? stripExcludedPhrases(folded, DECISION_UNACCENTED_VI_NEGATIONS)
+  const riskFoldedVi = !accentedMode
+    ? stripExcludedPhrases(folded, RISK_UNACCENTED_VI_EXCLUSIONS)
     : '';
-  const decisionFoldedEn = stripExcludedPhrases(folded, DECISION_EN_NEGATIONS);
+  const riskFoldedEn = stripExcludedPhrases(folded, RISK_EN_EXCLUSIONS);
 
   const out: MeetingMemorySignalKind[] = [];
 
   const matchesRisk =
-    hasAnyKeyword(folded, RISK_EN_KEYWORDS) ||
+    hasAnyKeyword(riskFoldedEn, RISK_EN_KEYWORDS) ||
     (accentedMode
-      ? hasAnyKeyword(accented, RISK_ACCENTED_PHRASES)
-      : hasAnyKeyword(folded, RISK_UNACCENTED_VI_PHRASES));
+      ? hasAnyKeyword(riskAccented, RISK_ACCENTED_PHRASES)
+      : hasAnyKeyword(riskFoldedVi, RISK_UNACCENTED_VI_PHRASES));
   if (matchesRisk) out.push('risk');
 
   const matchesPricing =
@@ -643,12 +809,27 @@ export function matchHighlightSignals(quote: string | null | undefined): readonl
       : hasAnyKeyword(folded, PRICING_UNACCENTED_VI_PHRASES));
   if (matchesPricing) out.push('pricing');
 
-  const matchesDecision =
-    hasAnyKeyword(decisionFoldedEn, DECISION_EN_KEYWORDS) ||
-    (accentedMode
-      ? hasAnyKeyword(decisionAccented, DECISION_ACCENTED_PHRASES)
-      : hasAnyKeyword(decisionFoldedVi, DECISION_UNACCENTED_VI_PHRASES));
-  if (matchesDecision) out.push('decision');
+  const asciiClauses = splitClausesIntoTokens(quote, true);
+  const matchesDecisionEn = hasPositiveDecisionInClauses(
+    asciiClauses,
+    DECISION_EN_TOKEN_PHRASES,
+    EN_NEGATORS,
+    true,
+  );
+  const matchesDecisionVi = accentedMode
+    ? hasPositiveDecisionInClauses(
+        splitClausesIntoTokens(quote, false),
+        DECISION_ACCENTED_TOKEN_PHRASES,
+        ACCENTED_VI_NEGATORS,
+        false,
+      )
+    : hasPositiveDecisionInClauses(
+        asciiClauses,
+        DECISION_UNACCENTED_VI_TOKEN_PHRASES,
+        UNACCENTED_VI_NEGATORS,
+        false,
+      );
+  if (matchesDecisionEn || matchesDecisionVi) out.push('decision');
 
   return out;
 }

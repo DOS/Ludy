@@ -131,13 +131,29 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     expect(classifyHighlightSignal('Anh Huy sẽ phát huy tinh thần hỗ trợ nhóm')).toBeNull();
     expect(classifyHighlightSignal('Khách chốt giá 50 triệu')).toBe('pricing');
 
-    // Negated agreements must NEVER be classified as decisions.
+    // Negated agreements (direct, passive, adverbial, VI & EN) must NEVER be classified as decisions.
     expect(classifyHighlightSignal('Khách không đồng ý phương án này')).toBeNull();
     expect(classifyHighlightSignal('Hai bên chưa thống nhất lịch bàn giao')).toBeNull();
     expect(classifyHighlightSignal('Ban giám đốc chưa phê duyệt hồ sơ')).toBeNull();
+    expect(classifyHighlightSignal('Hồ sơ chưa được phê duyệt')).toBeNull();
+    expect(classifyHighlightSignal('Phương án không được thống nhất')).toBeNull();
+    expect(classifyHighlightSignal('Khách chưa hoàn toàn đồng ý')).toBeNull();
+    expect(classifyHighlightSignal('Ho so chua duoc phe duyet')).toBeNull();
     expect(classifyHighlightSignal('Khach khong dong y va chua chot hop dong')).toBeNull();
     expect(classifyHighlightSignal('Proposal was not approved by finance yet')).toBeNull();
+    expect(classifyHighlightSignal('The proposal has not been approved')).toBeNull();
+    expect(classifyHighlightSignal('not yet approved')).toBeNull();
     expect(classifyHighlightSignal('Team has not agreed on final scope')).toBeNull();
+
+    // Clause boundaries preserve positive decisions after an earlier negated clause.
+    expect(classifyHighlightSignal('Không vấn đề gì, đồng ý triển khai')).toBe('decision');
+    expect(classifyHighlightSignal('Chưa thống nhất lịch cũ, nhưng đã chốt phương án mới')).toBe('decision');
+
+    // Ordinary deadline wording ("chậm nhất") and negated risk must NOT be misclassified as risk.
+    expect(classifyHighlightSignal('Gửi báo giá chậm nhất thứ Sáu')).toBe('pricing');
+    expect(classifyHighlightSignal('Hoàn thành trễ nhất ngày mai')).toBeNull();
+    expect(classifyHighlightSignal('Không có rủi ro nào được ghi nhận')).toBeNull();
+    expect(classifyHighlightSignal('No risk found for this milestone')).toBeNull();
   });
 
   it('returns all matched signals and prioritizes risk > pricing > decision deterministically', () => {
@@ -348,8 +364,11 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
         ...Object.values(copy.signalBadge),
         copy.commitmentBadge,
         copy.overdueBadge,
+        copy.errorLinks,
+        copy.retryLabel,
         copy.errorFull,
         copy.errorPartial,
+        copy.truncatedNotice,
         copy.emptyAll,
         ...Object.values(copy.emptyFilter),
         copy.footerMeetingsLabel,

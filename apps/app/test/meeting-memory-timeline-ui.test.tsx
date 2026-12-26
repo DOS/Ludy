@@ -193,7 +193,10 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { MeetingMemoryTimelineCard } = await import('../src/components/meeting-memory-timeline-card.tsx');
+const {
+  MeetingMemoryTimelineCard,
+  resetMeetingMemorySignatureCache,
+} = await import('../src/components/meeting-memory-timeline-card.tsx');
 const { ProjectMeetingsCard } = await import('../src/components/project-meetings-card.tsx');
 
 const domHarness = createScopedDomHarness();
@@ -369,6 +372,7 @@ function seedDealFixtures(): void {
 describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () => {
   beforeEach(() => {
     state.queryClient.clear();
+    resetMeetingMemorySignatureCache();
     state.modules = ['kernel', 'crm', 'meetings', 'projects'];
     state.params = { slug: 'acme' };
     state.orgRole = 'member';
@@ -588,10 +592,12 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
     expect(state.rpcCalls.some((c) => c.route === 'meetings.links.projectCard')).toBe(true);
   });
 
-  it('renders fail-closed destructive Alert when byTarget or all secondary queries fail, handles partial error cleanly, avoids premature empty while pending, and avoids false-zero party decisions', async () => {
-    // 1. Primary byTarget failure -> fail-closed alert + 0 secondary RPCs
+  it('renders fail-closed destructive Alert with retry when byTarget fails, handles partial/full secondary failures, avoids premature empty while pending, avoids false-zero party decisions, and refreshes across unmount/link/remount', async () => {
+    // 1. Primary byTarget failure -> fail-closed alert (no misleading "below" link text) + Retry button + 0 secondary RPCs
+    let failByTarget = true;
     state.byTargetImpl = async () => {
-      throw new Error('backend unavailable');
+      if (failByTarget) throw new Error('backend unavailable');
+      return [makeTargetMeeting(MEETING_1, 'Họp phục hồi sau retry', '2026-12-20T03:00:00.000Z')];
     };
     const errMount = await mount(
       <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
@@ -600,12 +606,18 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
     const alert = errMount.container.querySelector('[data-testid="meeting-memory-error"]');
     expect(alert).not.toBeNull();
     expect(alert?.getAttribute('role')).toBe('alert');
-    expect(alert?.textContent).toContain('Unable to load meeting memory');
+    expect(alert?.textContent).toContain('Unable to load linked meetings');
+    expect(alert?.textContent).not.toContain('below');
     expect(state.rpcCalls.map((c) => c.route)).toEqual(['meetings.links.byTarget']);
+    failByTarget = false;
+    await click(errMount.container.querySelector('[data-testid="meeting-memory-retry"]'));
+    expect(errMount.container.querySelector('[data-testid="meeting-memory-error"]')).toBeNull();
+    expect(errMount.container.querySelector('[data-testid="meeting-memory-kpi-meetings"]')?.textContent).toContain('1 meeting');
     await domHarness.teardownScopedDom();
 
     // 2. All secondary queries fail -> fail-closed alert, KPI hides unloaded 0s, footer links remain
     state.queryClient.clear();
+    resetMeetingMemorySignatureCache();
     state.rpcCalls = [];
     state.byTargetImpl = async () => [
       makeTargetMeeting(MEETING_1, 'Họp chốt điều khoản', '2026-12-20T03:00:00.000Z'),
@@ -689,6 +701,7 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
     // 5. Party target with published decisions in linkedMeetings[].decisions (0 decision highlights)
     // must NOT show false "Quyết định: 0" or "Chưa có quyết định nào được ghi nhận."
     state.queryClient.clear();
+    resetMeetingMemorySignatureCache();
     state.rpcCalls = [];
     state.byTargetImpl = async () => [
       { ...makeTargetMeeting(MEETING_1, 'Họp khách hàng', '2026-12-20T03:00:00.000Z'), decisions: 2, openItems: 0 },
@@ -713,5 +726,59 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
     expect(partyDecisionsMount.container.querySelector('[data-testid="meeting-memory-empty"]')?.textContent).toContain(
       'Có 2 quyết định đã công bố',
     );
+    await domHarness.teardownScopedDom();
+
+    // 6. Unmount Overview -> link new meeting (invalidating byTarget) -> remount within staleTime refreshes secondary queries.
+    state.queryClient.clear();
+    resetMeetingMemorySignatureCache();
+    state.rpcCalls = [];
+    let phase = 1;
+    state.byTargetImpl = async () =>
+      phase === 1
+        ? [makeTargetMeeting(MEETING_1, 'Họp 1', '2026-12-20T03:00:00.000Z')]
+        : [
+            makeTargetMeeting(MEETING_1, 'Họp 1', '2026-12-20T03:00:00.000Z'),
+            makeTargetMeeting(MEETING_2, 'Họp 2 mới liên kết', '2026-12-21T03:00:00.000Z'),
+          ];
+    state.listReelImpl = async () => ({
+      truncated: false,
+      items:
+        phase === 1
+          ? []
+          : [
+              {
+                highlightId: HL_PRICING,
+                meetingId: MEETING_2,
+                meetingTitle: 'Họp 2 mới liên kết',
+                meetingStartedAt: '2026-12-21T03:00:00.000Z',
+                startSeconds: 60,
+                endSeconds: 70,
+                clipEndSeconds: 75,
+                quote: 'Báo giá gói nâng cao 120 triệu',
+                speakerLabel: 'Anh Bình',
+                captionSegments: [],
+                mine: true,
+                markedBy: null,
+                hasAudio: true,
+                hasVideo: false,
+                durationSeconds: 900,
+              },
+            ],
+    });
+    const firstMount = await mount(
+      <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
+    );
+    expect(firstMount.container.querySelector('[data-testid="meeting-memory-kpi-pricing"]')?.textContent).toContain('Giá: 0');
+    await domHarness.teardownScopedDom();
+
+    // Simulate linking in Meetings tab (invalidates only meetings.links.byTarget).
+    phase = 2;
+    await state.queryClient.invalidateQueries({
+      queryKey: operationKey(['meetings', 'links', 'byTarget'], { kind: 'deal', targetId: DEAL_1 }),
+    });
+    const secondMount = await mount(
+      <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
+    );
+    expect(secondMount.container.querySelector('[data-testid="meeting-memory-kpi-pricing"]')?.textContent).toContain('Giá: 1');
   });
 });
