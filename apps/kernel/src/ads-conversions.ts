@@ -223,6 +223,7 @@ export async function runAdsConversionDeliver(
           sourceType: loaded.sourceType,
           sourceId: loaded.sourceId,
           partyId: loaded.partyId,
+          clickIdKind: loaded.clickIdKind,
         },
         ctx,
       );

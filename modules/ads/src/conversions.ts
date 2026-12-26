@@ -173,6 +173,10 @@ export const adsConversionDestinationSave = defineCommand({
           .executeTakeFirst()
       : undefined;
 
+    if (input.requireExisting && !existing) {
+      throw new DomainError('CONVERSION_DESTINATION_NOT_FOUND', 404, 'Không tìm thấy đích Conversion API này');
+    }
+
     if (existing && existing.platform !== input.platform) {
       throw new DomainError(
         'PLATFORM_IMMUTABLE',
@@ -643,6 +647,18 @@ interface CrmConversionContextPayload {
   partyId: string | null;
   clickId: string | null;
   clickIdKind: AdsConversionClickIdKind | null;
+  clicksByKind?: Partial<Record<AdsConversionClickIdKind, { clickId: string; touchedAtIso: string | null }>>;
+}
+
+function clickIdKindForPlatform(platform: AdsConversionPlatform): AdsConversionClickIdKind {
+  switch (platform) {
+    case 'meta_capi':
+      return 'fbclid';
+    case 'google_offline':
+      return 'gclid';
+    case 'tiktok_events':
+      return 'ttclid';
+  }
 }
 
 function eventNameForSource(sourceType: 'sales_order' | 'deal' | 'booking'): AdsConversionEventName {
@@ -689,8 +705,9 @@ export const adsConversionEnqueueFromEvent = defineCommand({
     }
 
     let resolvedPartyId: string | null = input.partyId;
-    let clickId: string | null = null;
-    let clickIdKind: AdsConversionClickIdKind | null = null;
+    let fallbackClickId: string | null = null;
+    let fallbackClickIdKind: AdsConversionClickIdKind | null = null;
+    let clicksByKind: Partial<Record<AdsConversionClickIdKind, { clickId: string; touchedAtIso: string | null }>> = {};
 
     if (ctx.installed('crm')) {
       try {
@@ -701,8 +718,9 @@ export const adsConversionEnqueueFromEvent = defineCommand({
         });
         if (crmCtx.status === 'ok') {
           resolvedPartyId = crmCtx.value.partyId ?? resolvedPartyId;
-          clickId = crmCtx.value.clickId;
-          clickIdKind = crmCtx.value.clickIdKind;
+          fallbackClickId = crmCtx.value.clickId;
+          fallbackClickIdKind = crmCtx.value.clickIdKind;
+          clicksByKind = crmCtx.value.clicksByKind ?? {};
         }
       } catch (error) {
         if (!(error instanceof DomainError && (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED'))) {
@@ -745,6 +763,11 @@ export const adsConversionEnqueueFromEvent = defineCommand({
 
     for (const dest of destinations) {
       const platform = dest.platform as AdsConversionPlatform;
+      const expectedClickKind = clickIdKindForPlatform(platform);
+      const matchedClickId =
+        clicksByKind[expectedClickKind]?.clickId ??
+        (fallbackClickIdKind === expectedClickKind ? fallbackClickId : null);
+      const matchedClickKind: AdsConversionClickIdKind | null = matchedClickId ? expectedClickKind : null;
       const phoneSha256 = consentGranted ? hashPhoneForCapi(partyPhoneRaw, platform) : null;
       const eventId = computeConversionEventId(ctx.orgId, dest.id, input.sourceType, input.sourceId);
       const transportMode: AdsConversionTransportMode =
@@ -766,11 +789,11 @@ export const adsConversionEnqueueFromEvent = defineCommand({
           currency: input.currency,
           email_sha256: consentGranted ? emailSha256 : null,
           phone_sha256: consentGranted ? phoneSha256 : null,
-          click_id: consentGranted ? clickId : null,
-          click_id_kind: consentGranted ? clickIdKind : null,
+          click_id: consentGranted ? matchedClickId : null,
+          click_id_kind: consentGranted ? matchedClickKind : null,
           has_email_hash: consentGranted && emailSha256 !== null,
           has_phone_hash: consentGranted && phoneSha256 !== null,
-          has_click_id: consentGranted && clickId !== null,
+          has_click_id: consentGranted && matchedClickId !== null,
           status,
           transport_mode: transportMode,
           attempt_count: 0,

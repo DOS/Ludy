@@ -22,6 +22,7 @@ import {
   loadOrderMilestoneSummariesMap,
 } from './payment-milestones.ts';
 import {
+  ATTRIBUTION_CLICK_ID_KINDS,
   CRM_QUOTE_PUBLIC_DECLINED_EVENT,
   CRM_QUOTE_SELF_ACCEPTED_EVENT,
   CRM_SALES_ORDER_COMMISSION_FACTS_MAX,
@@ -2093,6 +2094,8 @@ const zSalesOrderFinalizeSelfService = z.strictObject({
   utmContent: z.string().max(120).nullable().optional(),
   utmTerm: z.string().max(120).nullable().optional(),
   referrerHost: z.string().max(253).nullable().optional(),
+  clickId: z.string().max(256).nullable().optional(),
+  clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
 });
 
 // System worker command triggered after public landing-page checkout (#12504, Wave G1):
@@ -2126,6 +2129,8 @@ export const salesOrderFinalizeSelfService = defineCommand({
       utmCampaign: input.utmCampaign ?? null,
       utmContent: input.utmContent ?? null,
       referrerHost: input.referrerHost ?? null,
+      clickId: input.clickId ?? null,
+      clickIdKind: input.clickIdKind ?? null,
     });
     await recordPartyAttributionTouch(ctx, {
       partyId: order.party_id,
@@ -2136,6 +2141,8 @@ export const salesOrderFinalizeSelfService = defineCommand({
       utmCampaign: utm.utmCampaign,
       utmContent: utm.utmContent,
       referrerHost: utm.referrerHost,
+      clickId: utm.clickId ?? null,
+      clickIdKind: utm.clickIdKind ?? null,
       touchedAt: new Date(order.created_at),
     });
 

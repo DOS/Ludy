@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { isMailAddress } from './mail-address.ts';
 import { phoneKey } from './phone.ts';
 import { zId, zTaskStatus } from './schemas.ts';
+import { ATTRIBUTION_CLICK_ID_KINDS } from './crm-attribution.ts';
 import { zConversationCommentAutoCandidate } from './conversation-comment-automation.ts';
 
 export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email', 'lead'] as const;
@@ -347,6 +348,8 @@ export const zConversationBioInquiryIngest = z.strictObject({
   utmCampaign: zText(120).nullable().optional(),
   utmContent: zText(120).nullable().optional(),
   referrerHost: zText(253).nullable().optional(),
+  clickId: zText(256).nullable().optional(),
+  clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
 });
 export type ConversationBioInquiryIngestInput = z.infer<typeof zConversationBioInquiryIngest>;
 // What the conversations worker hands the core for one public campaign landing page lead submission (#12123): the org was resolved
@@ -371,6 +374,8 @@ export const zConversationLandingPageLeadIngest = z.strictObject({
   utmContent: zText(120).nullable().optional(),
   utmTerm: zText(120).nullable().optional(),
   referrerHost: zText(253).nullable().optional(),
+  clickId: zText(256).nullable().optional(),
+  clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
   promoCode: zText(32).nullable().optional(),
   promoCodeId: zId.nullable().optional(),
 });

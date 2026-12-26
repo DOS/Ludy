@@ -121,6 +121,8 @@ export interface PublicUtmFields {
   utmCampaign: string | null;
   utmContent: string | null;
   referrerHost: string | null;
+  clickId?: string | null;
+  clickIdKind?: AttributionClickIdKind | null;
 }
 
 export function sanitizePublicUtmPayload(input?: {
@@ -135,6 +137,13 @@ export function sanitizePublicUtmPayload(input?: {
   utm_content?: unknown;
   referrer_host?: unknown;
   referrer?: unknown;
+  clickId?: unknown;
+  clickIdKind?: unknown;
+  click_id?: unknown;
+  click_id_kind?: unknown;
+  fbclid?: unknown;
+  gclid?: unknown;
+  ttclid?: unknown;
 } | null): PublicUtmFields {
   if (!input || typeof input !== 'object') {
     return {
@@ -145,23 +154,32 @@ export function sanitizePublicUtmPayload(input?: {
       referrerHost: null,
     };
   }
+  const click = sanitizeClickIdPair(input);
   return {
     utmSource: sanitizeUtmValue(input.utmSource ?? input.utm_source),
     utmMedium: sanitizeUtmValue(input.utmMedium ?? input.utm_medium),
     utmCampaign: sanitizeUtmValue(input.utmCampaign ?? input.utm_campaign),
     utmContent: sanitizeUtmValue(input.utmContent ?? input.utm_content),
     referrerHost: sanitizeReferrerHost(input.referrerHost ?? input.referrer_host ?? input.referrer),
+    ...(click.clickId && click.clickIdKind ? { clickId: click.clickId, clickIdKind: click.clickIdKind } : {}),
   };
 }
 
 export function hasAnyPublicUtm(utm: PublicUtmFields): boolean {
-  return Boolean(utm.utmSource || utm.utmMedium || utm.utmCampaign || utm.utmContent || utm.referrerHost);
+  return Boolean(
+    utm.utmSource ||
+      utm.utmMedium ||
+      utm.utmCampaign ||
+      utm.utmContent ||
+      utm.referrerHost ||
+      (utm.clickId && utm.clickIdKind),
+  );
 }
 
 /**
- * Extracts sanitized UTM parameters from a URL's query string and an optional Referer header.
- * Ignores same-origin Referer headers (matching `ownHost` or the request URL's hostname) so form POSTs
- * never overwrite external referral attribution with the app's own host.
+ * Extracts sanitized UTM parameters and ad click IDs (`fbclid`, `gclid`, `ttclid`) from a URL's query string
+ * and an optional Referer header. Ignores same-origin Referer headers (matching `ownHost` or the request URL's
+ * hostname) so form POSTs never overwrite external referral attribution with the app's own host.
  */
 export function extractUtmFromUrl(
   url: string | null | undefined,
@@ -193,25 +211,37 @@ export function extractUtmFromUrl(
     utmCampaign: params?.get('utm_campaign'),
     utmContent: params?.get('utm_content'),
     referrerHost: effectiveRef ?? params?.get('referrer'),
+    clickId: params?.get('click_id'),
+    clickIdKind: params?.get('click_id_kind'),
+    fbclid: params?.get('fbclid'),
+    gclid: params?.get('gclid'),
+    ttclid: params?.get('ttclid'),
   });
 }
 
 /**
- * Merges primary UTM fields (e.g. body/hidden form inputs) with fallback fields (e.g. URL query / Referer header).
+ * Merges primary UTM/click-ID fields (e.g. body/hidden form inputs) with fallback fields (e.g. URL query / Referer header).
  */
 export function mergePublicUtm(primary: PublicUtmFields, fallback: PublicUtmFields): PublicUtmFields {
+  const click =
+    primary.clickId && primary.clickIdKind
+      ? { clickId: primary.clickId, clickIdKind: primary.clickIdKind }
+      : fallback.clickId && fallback.clickIdKind
+        ? { clickId: fallback.clickId, clickIdKind: fallback.clickIdKind }
+        : null;
   return {
     utmSource: primary.utmSource ?? fallback.utmSource,
     utmMedium: primary.utmMedium ?? fallback.utmMedium,
     utmCampaign: primary.utmCampaign ?? fallback.utmCampaign,
     utmContent: primary.utmContent ?? fallback.utmContent,
     referrerHost: primary.referrerHost ?? fallback.referrerHost,
+    ...(click ? click : {}),
   };
 }
 
 /**
- * Serializes sanitized UTM fields (and optional validated referral code) for the transaction-local `ludy.public_utm` SQL GUC.
- * Returns an empty string when no UTM, referrer host, or referral code is present.
+ * Serializes sanitized UTM/click-ID fields (and optional validated referral code) for the transaction-local `ludy.public_utm` SQL GUC.
+ * Returns an empty string when no UTM, click ID, referrer host, or referral code is present.
  */
 export function serializePublicUtmGuc(utm: PublicUtmFields, referralCode?: string | null): string {
   const safeRef = sanitizeReferralCode(referralCode);
@@ -222,6 +252,7 @@ export function serializePublicUtmGuc(utm: PublicUtmFields, referralCode?: strin
     utm_campaign: utm.utmCampaign,
     utm_content: utm.utmContent,
     referrer_host: utm.referrerHost,
+    ...(utm.clickId && utm.clickIdKind ? { click_id: utm.clickId, click_id_kind: utm.clickIdKind } : {}),
     ...(safeRef ? { referral_code: safeRef } : {}),
   });
 }
@@ -294,6 +325,8 @@ export const zPublicUtmInputShape = {
   referrer_host: z.string().max(512).nullable().optional(),
   clickId: z.string().max(256).nullable().optional(),
   clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
+  click_id: z.string().max(256).nullable().optional(),
+  click_id_kind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
   fbclid: z.string().max(256).nullable().optional(),
   gclid: z.string().max(256).nullable().optional(),
   ttclid: z.string().max(256).nullable().optional(),

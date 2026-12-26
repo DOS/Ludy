@@ -1296,6 +1296,7 @@ export interface CrmAttributionTouchTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   click_id: string | null;
   click_id_kind: string | null;
+  click_touched_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.booking_feed */

@@ -125,7 +125,9 @@ export function parseStoredAttributionPair(raw: unknown): {
       last.utmMedium !== first.utmMedium ||
       last.utmCampaign !== first.utmCampaign ||
       last.utmContent !== first.utmContent ||
-      last.referrerHost !== first.referrerHost;
+      last.referrerHost !== first.referrerHost ||
+      (last.clickId ?? null) !== (first.clickId ?? null) ||
+      (last.clickIdKind ?? null) !== (first.clickIdKind ?? null);
     if (hasAnyPublicUtm(last) && differs) {
       return { first, last };
     }
@@ -248,19 +250,20 @@ export async function recordPartyAttributionTouch(
   });
   const sourceRefId = sanitizeSourceRefId(params.sourceRefId);
   const touchedAt = params.touchedAt ?? ctx.now;
+  const clickTouchedAt = click.clickId && click.clickIdKind ? touchedAt : null;
   const sourceKind = isAttributionSourceKind(params.sourceKind) ? params.sourceKind : 'direct';
 
   await sql`
     INSERT INTO ludy_crm.attribution_touch (
       org_id, party_id, deal_id, touch_role, source_kind, source_ref_id,
       utm_source, utm_medium, utm_campaign, utm_content, referrer_host,
-      click_id, click_id_kind,
+      click_id, click_id_kind, click_touched_at,
       touched_at, created_at, updated_at
     )
     VALUES (
       ${ctx.orgId}::uuid, ${params.partyId}::uuid, NULL, 'first', ${sourceKind}, ${sourceRefId},
       ${utm.utmSource}, ${utm.utmMedium}, ${utm.utmCampaign}, ${utm.utmContent}, ${utm.referrerHost},
-      ${click.clickId}, ${click.clickIdKind},
+      ${click.clickId}, ${click.clickIdKind}, ${clickTouchedAt},
       ${touchedAt}, ${ctx.now}, ${ctx.now}
     )
     ON CONFLICT (org_id, party_id, touch_role) WHERE deal_id IS NULL
@@ -271,13 +274,13 @@ export async function recordPartyAttributionTouch(
     INSERT INTO ludy_crm.attribution_touch (
       org_id, party_id, deal_id, touch_role, source_kind, source_ref_id,
       utm_source, utm_medium, utm_campaign, utm_content, referrer_host,
-      click_id, click_id_kind,
+      click_id, click_id_kind, click_touched_at,
       touched_at, created_at, updated_at
     )
     VALUES (
       ${ctx.orgId}::uuid, ${params.partyId}::uuid, NULL, 'last', ${sourceKind}, ${sourceRefId},
       ${utm.utmSource}, ${utm.utmMedium}, ${utm.utmCampaign}, ${utm.utmContent}, ${utm.referrerHost},
-      ${click.clickId}, ${click.clickIdKind},
+      ${click.clickId}, ${click.clickIdKind}, ${clickTouchedAt},
       ${touchedAt}, ${ctx.now}, ${ctx.now}
     )
     ON CONFLICT (org_id, party_id, touch_role) WHERE deal_id IS NULL
@@ -293,6 +296,10 @@ export async function recordPartyAttributionTouch(
       click_id_kind = CASE
         WHEN EXCLUDED.click_id IS NOT NULL THEN EXCLUDED.click_id_kind
         ELSE ludy_crm.attribution_touch.click_id_kind
+      END,
+      click_touched_at = CASE
+        WHEN EXCLUDED.click_id IS NOT NULL THEN EXCLUDED.click_touched_at
+        ELSE ludy_crm.attribution_touch.click_touched_at
       END,
       touched_at = EXCLUDED.touched_at,
       updated_at = EXCLUDED.updated_at
@@ -334,6 +341,8 @@ export async function snapshotDealAttribution(
       utmCampaign: params.fallback.utm?.utmCampaign ?? null,
       utmContent: params.fallback.utm?.utmContent ?? null,
       referrerHost: params.fallback.utm?.referrerHost ?? null,
+      clickId: params.fallback.utm?.clickId ?? null,
+      clickIdKind: params.fallback.utm?.clickIdKind ?? null,
       touchedAt: params.fallback.touchedAt ?? ctx.now,
     });
   }
@@ -351,6 +360,7 @@ export async function snapshotDealAttribution(
       'referrer_host',
       'click_id',
       'click_id_kind',
+      'click_touched_at',
       'touched_at',
     ])
     .where('org_id', '=', ctx.orgId)
@@ -407,6 +417,8 @@ export async function snapshotDealAttribution(
         utmCampaign: pair.first.utmCampaign,
         utmContent: pair.first.utmContent,
         referrerHost: pair.first.referrerHost,
+        clickId: pair.first.clickId ?? null,
+        clickIdKind: pair.first.clickIdKind ?? null,
         touchedAt: firstAt,
       });
       if (pair.last) {
@@ -423,6 +435,8 @@ export async function snapshotDealAttribution(
           utmCampaign: pair.last.utmCampaign,
           utmContent: pair.last.utmContent,
           referrerHost: pair.last.referrerHost,
+          clickId: pair.last.clickId ?? null,
+          clickIdKind: pair.last.clickIdKind ?? null,
           touchedAt: lastAt,
         });
       }
@@ -447,6 +461,7 @@ export async function snapshotDealAttribution(
         'referrer_host',
         'click_id',
         'click_id_kind',
+        'click_touched_at',
         'touched_at',
       ])
       .where('org_id', '=', ctx.orgId)
@@ -460,7 +475,7 @@ export async function snapshotDealAttribution(
       INSERT INTO ludy_crm.attribution_touch (
         org_id, party_id, deal_id, touch_role, source_kind, source_ref_id,
         utm_source, utm_medium, utm_campaign, utm_content, referrer_host,
-        click_id, click_id_kind,
+        click_id, click_id_kind, click_touched_at,
         touched_at, created_at, updated_at
       )
       VALUES (
@@ -468,7 +483,7 @@ export async function snapshotDealAttribution(
         ${touch.touch_role}, ${touch.source_kind}, ${touch.source_ref_id},
         ${touch.utm_source}, ${touch.utm_medium}, ${touch.utm_campaign},
         ${touch.utm_content}, ${touch.referrer_host},
-        ${touch.click_id}, ${touch.click_id_kind},
+        ${touch.click_id}, ${touch.click_id_kind}, ${touch.click_touched_at},
         ${touch.touched_at}, ${ctx.now}, ${ctx.now}
       )
       ON CONFLICT (org_id, deal_id, touch_role) WHERE deal_id IS NOT NULL
@@ -587,6 +602,8 @@ export const crmAttributionRecordFromConversation = defineCommand({
       utmCampaign: pair.first.utmCampaign,
       utmContent: pair.first.utmContent,
       referrerHost: pair.first.referrerHost,
+      clickId: pair.first.clickId ?? null,
+      clickIdKind: pair.first.clickIdKind ?? null,
       touchedAt: firstAt,
     });
     if (pair.last) {
@@ -603,6 +620,8 @@ export const crmAttributionRecordFromConversation = defineCommand({
         utmCampaign: pair.last.utmCampaign,
         utmContent: pair.last.utmContent,
         referrerHost: pair.last.referrerHost,
+        clickId: pair.last.clickId ?? null,
+        clickIdKind: pair.last.clickIdKind ?? null,
         touchedAt: lastAt,
       });
     }
@@ -2439,22 +2458,29 @@ export const crmCampaignWorkspaceRoi = defineQuery({
   },
 });
 
+export interface CrmConversionClickEntry {
+  clickId: string;
+  touchedAtIso: string | null;
+}
+
 export interface CrmConversionContextResult {
   partyId: string | null;
   clickId: string | null;
   clickIdKind: AttributionClickIdKind | null;
   clickTouchedAtIso: string | null;
+  clicksByKind: Partial<Record<AttributionClickIdKind, CrmConversionClickEntry>>;
 }
 
 // System-only cross-module lookup for Ads Conversions API (#13108): resolves the CRM party_id
-// (when omitted by an event such as crm.booking.scheduled) and the latest click_id/click_id_kind
-// from ludy_crm.attribution_touch without cross-module SQL in modules/ads.
+// (when omitted by an event such as crm.booking.scheduled) and per-kind click IDs (fbclid/gclid/ttclid)
+// with accurate click_touched_at timestamps from ludy_crm.attribution_touch without cross-module SQL in modules/ads.
 export const crmAttributionConversionContext = defineQuery({
   name: 'crm.attribution.conversion_context',
   input: z.strictObject({
     sourceType: z.enum(['sales_order', 'deal', 'booking']),
     sourceId: zId,
     partyId: zId.nullable().optional(),
+    clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
   }),
   access: 'system',
   handler: async (ctx, input): Promise<CrmConversionContextResult> => {
@@ -2487,55 +2513,77 @@ export const crmAttributionConversionContext = defineQuery({
       }
     }
 
-    let clickId: string | null = null;
-    let clickIdKind: AttributionClickIdKind | null = null;
-    let clickTouchedAtIso: string | null = null;
+    const toIso = (val: Date | string | null | undefined): string | null =>
+      val instanceof Date ? val.toISOString() : typeof val === 'string' ? val : null;
+
+    const clicksByKind: Partial<Record<AttributionClickIdKind, CrmConversionClickEntry>> = {};
+    let newestClick: { clickId: string; clickIdKind: AttributionClickIdKind; touchedAtIso: string | null } | null = null;
+
+    const collectTouches = (
+      rows: ReadonlyArray<{
+        click_id: string | null;
+        click_id_kind: AttributionClickIdKind | null;
+        click_touched_at: Date | string | null;
+        touched_at: Date | string | null;
+      }>,
+    ) => {
+      for (const row of rows) {
+        if (!row.click_id || !row.click_id_kind) continue;
+        const touchedAtIso = toIso(row.click_touched_at) ?? toIso(row.touched_at);
+        if (!clicksByKind[row.click_id_kind]) {
+          clicksByKind[row.click_id_kind] = { clickId: row.click_id, touchedAtIso };
+        }
+        if (!newestClick) {
+          newestClick = { clickId: row.click_id, clickIdKind: row.click_id_kind, touchedAtIso };
+        }
+      }
+    };
+
     if (input.sourceType === 'deal') {
-      const dealTouch = await ctx.trx
+      const dealTouches = await ctx.trx
         .selectFrom('ludy_crm.attribution_touch')
-        .select(['click_id', 'click_id_kind', 'touched_at'])
+        .select(['click_id', 'click_id_kind', 'click_touched_at', 'touched_at'])
         .where('org_id', '=', ctx.orgId)
         .where('deal_id', '=', input.sourceId)
         .where('click_id', 'is not', null)
         .orderBy(sql`CASE WHEN touch_role = 'last' THEN 0 ELSE 1 END`)
-        .orderBy('touched_at', 'desc')
-        .limit(1)
-        .executeTakeFirst();
-      if (dealTouch?.click_id && dealTouch.click_id_kind) {
-        clickId = dealTouch.click_id;
-        clickIdKind = dealTouch.click_id_kind;
-        clickTouchedAtIso =
-          dealTouch.touched_at instanceof Date
-            ? dealTouch.touched_at.toISOString()
-            : typeof dealTouch.touched_at === 'string'
-              ? dealTouch.touched_at
-              : null;
-      }
+        .orderBy(sql`COALESCE(click_touched_at, touched_at) DESC`)
+        .limit(10)
+        .execute();
+      collectTouches(dealTouches);
     }
-    if (!clickId && partyId) {
-      const partyTouch = await ctx.trx
+    if (partyId) {
+      const partyTouches = await ctx.trx
         .selectFrom('ludy_crm.attribution_touch')
-        .select(['click_id', 'click_id_kind', 'touched_at'])
+        .select(['click_id', 'click_id_kind', 'click_touched_at', 'touched_at'])
         .where('org_id', '=', ctx.orgId)
         .where('party_id', '=', partyId)
         .where('deal_id', 'is', null)
         .where('click_id', 'is not', null)
         .orderBy(sql`CASE WHEN touch_role = 'last' THEN 0 ELSE 1 END`)
-        .orderBy('touched_at', 'desc')
-        .limit(1)
-        .executeTakeFirst();
-      if (partyTouch?.click_id && partyTouch.click_id_kind) {
-        clickId = partyTouch.click_id;
-        clickIdKind = partyTouch.click_id_kind;
-        clickTouchedAtIso =
-          partyTouch.touched_at instanceof Date
-            ? partyTouch.touched_at.toISOString()
-            : typeof partyTouch.touched_at === 'string'
-              ? partyTouch.touched_at
-              : null;
-      }
+        .orderBy(sql`COALESCE(click_touched_at, touched_at) DESC`)
+        .limit(10)
+        .execute();
+      collectTouches(partyTouches);
     }
-    return { partyId, clickId, clickIdKind, clickTouchedAtIso };
+
+    const selected = input.clickIdKind
+      ? clicksByKind[input.clickIdKind]
+        ? {
+            clickId: clicksByKind[input.clickIdKind]!.clickId,
+            clickIdKind: input.clickIdKind,
+            touchedAtIso: clicksByKind[input.clickIdKind]!.touchedAtIso,
+          }
+        : null
+      : newestClick;
+
+    return {
+      partyId,
+      clickId: selected?.clickId ?? null,
+      clickIdKind: selected?.clickIdKind ?? null,
+      clickTouchedAtIso: selected?.touchedAtIso ?? null,
+      clicksByKind,
+    };
   },
 });
 

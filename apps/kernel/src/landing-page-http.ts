@@ -8,6 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  ATTRIBUTION_CLICK_ID_KINDS,
   LANDING_PAGE_CATALOG_ITEMS_MAX,
   LANDING_PAGE_CATALOG_MAX_QTY_MAX,
   LANDING_PAGE_CONSENT_LINE_VI,
@@ -17,6 +18,7 @@ import {
   LANDING_PAGE_SLUG,
   WEB_CHAT_WIDGET_KEY,
   sanitizeAffiliateCode,
+  sanitizeClickIdPair,
   sanitizeReferralCode,
   zPublicVerifiedTestimonial,
   type LandingPageAccent,
@@ -105,6 +107,13 @@ const zLandingSubmitBody = z.strictObject({
   utmContent: zOptionalClean(120),
   utmTerm: zOptionalClean(120),
   referrerHost: zOptionalClean(253),
+  clickId: zOptionalClean(256),
+  clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).optional(),
+  click_id: zOptionalClean(256),
+  click_id_kind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).optional(),
+  fbclid: zOptionalClean(256),
+  gclid: zOptionalClean(256),
+  ttclid: zOptionalClean(256),
   website: z.string().max(200).optional(),
 });
 
@@ -143,6 +152,13 @@ const zLandingCheckoutBody = z.strictObject({
   utmContent: zOptionalClean(120),
   utmTerm: zOptionalClean(120),
   referrerHost: zOptionalClean(253),
+  clickId: zOptionalClean(256),
+  clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).optional(),
+  click_id: zOptionalClean(256),
+  click_id_kind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).optional(),
+  fbclid: zOptionalClean(256),
+  gclid: zOptionalClean(256),
+  ttclid: zOptionalClean(256),
   website: z.string().max(200).optional(),
 });
 
@@ -247,6 +263,11 @@ export interface LandingPageUtms {
   readonly utm_campaign?: string | undefined;
   readonly utm_content?: string | undefined;
   readonly utm_term?: string | undefined;
+  readonly click_id?: string | undefined;
+  readonly click_id_kind?: string | undefined;
+  readonly fbclid?: string | undefined;
+  readonly gclid?: string | undefined;
+  readonly ttclid?: string | undefined;
 }
 
 export interface LandingPageRenderValues {
@@ -545,6 +566,7 @@ export async function landingPageSubmit(
     throw new DomainError('PROMO_CODE_INVALID', 422, 'Mã ưu đãi không hợp lệ hoặc đã hết hiệu lực');
   }
 
+  const click = sanitizeClickIdPair(r);
   const payload = {
     pageId: r.pageId,
     pageUpdatedAt: r.pageUpdatedAt,
@@ -563,6 +585,8 @@ export async function landingPageSubmit(
     utmContent: sanitizeUtmToken(r.utmContent || r.utm_content),
     utmTerm: sanitizeUtmToken(r.utmTerm || r.utm_term),
     referrerHost: sanitizeReferrerHost(r.referrerHost),
+    clickId: click.clickId,
+    clickIdKind: click.clickIdKind,
   };
 
   const id = await runtime.orgless(async (db) => {
@@ -730,6 +754,7 @@ export async function landingPageCheckout(
   const token = randomBytes(32).toString('base64url');
   const tokenSha256 = createHash('sha256').update(token, 'utf8').digest('hex');
 
+  const click = sanitizeClickIdPair(r);
   const payload = {
     pageId: r.pageId,
     pageUpdatedAt: r.pageUpdatedAt ?? '',
@@ -750,6 +775,8 @@ export async function landingPageCheckout(
     utmContent: sanitizeUtmToken(r.utmContent || r.utm_content),
     utmTerm: sanitizeUtmToken(r.utmTerm || r.utm_term),
     referrerHost: sanitizeReferrerHost(r.referrerHost),
+    clickId: click.clickId,
+    clickIdKind: click.clickIdKind,
   };
 
   interface CheckoutSqlRow {
@@ -1088,11 +1115,16 @@ ${item.comment ? `<p class="testimonial-quote">${escapeHtml(item.comment)}</p>` 
     return `<div class="field">${labelHtml}<input id="lp-${key}" name="${key}" type="${type}" maxlength="${maxLength}" autocomplete="${autocomplete}"${req ? ' required' : ''} value="${escapeHtml(safeVal)}"></div>`;
   };
 
-  const hiddenUtms = (['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const)
-    .map((k) => {
+  const sanitizedClick = sanitizeClickIdPair(utms);
+  const hiddenUtms = [
+    ...(['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const).map((k) => {
       const v = utms[k];
       return v ? `<input type="hidden" name="${k}" value="${escapeHtml(v.slice(0, 120))}">` : '';
-    })
+    }),
+    sanitizedClick.clickId && sanitizedClick.clickIdKind
+      ? `<input type="hidden" name="click_id" value="${escapeHtml(sanitizedClick.clickId)}">\n<input type="hidden" name="click_id_kind" value="${escapeHtml(sanitizedClick.clickIdKind)}">`
+      : '',
+  ]
     .filter(Boolean)
     .join('\n');
 

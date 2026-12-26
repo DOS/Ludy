@@ -134,6 +134,7 @@ export const zAdsConversionDestinationSaveCommandInput = z.strictObject({
   secretEnvelopeBase64: z.string().min(1).max(16384).optional(),
   maskedTokenSuffix: z.string().min(1).max(12).optional(),
   clearSecret: z.boolean().optional(),
+  requireExisting: z.boolean().optional(),
 });
 export type AdsConversionDestinationSaveCommandInput = z.infer<typeof zAdsConversionDestinationSaveCommandInput>;
 

@@ -1649,14 +1649,20 @@ export const conversationWebChatIngest = defineCommand({
     const webChatUtm = sanitizePublicUtmPayload(input);
     const hasIncomingAnyUtm = hasAnyPublicUtm(webChatUtm);
     const hasExplicitIncomingUtm = Boolean(
-      webChatUtm.utmSource || webChatUtm.utmMedium || webChatUtm.utmCampaign || webChatUtm.utmContent,
+      webChatUtm.utmSource ||
+        webChatUtm.utmMedium ||
+        webChatUtm.utmCampaign ||
+        webChatUtm.utmContent ||
+        (webChatUtm.clickId && webChatUtm.clickIdKind),
     );
     const sameUtm = (a: ReturnType<typeof sanitizePublicUtmPayload>, b: ReturnType<typeof sanitizePublicUtmPayload>): boolean =>
       a.utmSource === b.utmSource &&
       a.utmMedium === b.utmMedium &&
       a.utmCampaign === b.utmCampaign &&
       a.utmContent === b.utmContent &&
-      a.referrerHost === b.referrerHost;
+      a.referrerHost === b.referrerHost &&
+      (a.clickId ?? null) === (b.clickId ?? null) &&
+      (a.clickIdKind ?? null) === (b.clickIdKind ?? null);
     if (conv && hasIncomingAnyUtm) {
       let existingObj: Record<string, unknown> | null = null;
       if (conv.attribution) {

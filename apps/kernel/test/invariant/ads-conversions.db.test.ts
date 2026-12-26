@@ -827,6 +827,291 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     expect(afterApprove[0]?.enabled).toBe(false);
   });
 
+  it('selects platform-matched click IDs with accurate click_touched_at, rejects 404 edits, and erases multi-hop duplicate_of clusters', async () => {
+    // 1. Editing a non-existent destinationId with requireExisting=true MUST throw 404 instead of creating a row.
+    const missingDestId = randomUUID();
+    const missingErr = await refusal(
+      runtime.execute(
+        'ads.conversion.destination_save',
+        {
+          destinationId: missingDestId,
+          requireExisting: true,
+          platform: 'meta_capi',
+          label: 'Should Not Upsert',
+          pixelOrDatasetId: '123456789012345',
+          testMode: true,
+          testEventCode: 'TEST404',
+          enabled: true,
+          triggerSalesOrderPaid: true,
+          triggerDealWon: false,
+          triggerBookingScheduled: false,
+        },
+        { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+      ),
+    );
+    expect(missingErr.code).toBe('CONVERSION_DESTINATION_NOT_FOUND');
+    expect(missingErr.status).toBe(404);
+    const missingRow = await sqlAdmin<{ c: string }>(
+      `SELECT count(*)::text AS c FROM ludy_ads.conversion_destination WHERE org_id = $1 AND id = $2`,
+      [orgA, missingDestId],
+    );
+    expect(missingRow.rows[0]?.c).toBe('0');
+
+    // 2. Platform-matched click ID selection + click_touched_at preservation across a later organic touch.
+    // Re-enable Meta destination and add Google + TikTok destinations so one order fans out to all 3 platforms.
+    const existingDests = await runtime.query<AdsConversionDestinationView[]>(
+      'ads.conversion.destinations',
+      {},
+      { actor: asUser('owner'), orgId: orgA },
+    );
+    const metaDest = existingDests.find((d) => d.platform === 'meta_capi')!;
+    await runtime.execute(
+      'ads.conversion.destination_save',
+      {
+        destinationId: metaDest.id,
+        requireExisting: true,
+        platform: 'meta_capi',
+        label: metaDest.label,
+        pixelOrDatasetId: metaDest.pixelOrDatasetId,
+        testMode: true,
+        testEventCode: 'TEST13108',
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: true,
+        triggerBookingScheduled: true,
+      },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const googleDest = await runtime.execute<{ id: string }>(
+      'ads.conversion.destination_save',
+      {
+        platform: 'google_offline',
+        label: 'Google Offline Match Test',
+        pixelOrDatasetId: '1112223334',
+        conversionActionId: '445566',
+        testMode: true,
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: false,
+        triggerBookingScheduled: false,
+      },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const tiktokDest = await runtime.execute<{ id: string }>(
+      'ads.conversion.destination_save',
+      {
+        platform: 'tiktok_events',
+        label: 'TikTok Match Test',
+        pixelOrDatasetId: 'TTPIXEL998877',
+        testMode: true,
+        testEventCode: 'TEST_TT_13108',
+        enabled: true,
+        triggerSalesOrderPaid: true,
+        triggerDealWon: false,
+        triggerBookingScheduled: false,
+      },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+
+    const partyMultiClick = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone, address)
+       VALUES ($1, $2, 'person', 'Multi Click Contact', 'multiclick@example.com', '0900000001', '12 Le Loi, Q1')`,
+      [orgA, partyMultiClick],
+    );
+    await runtime.execute(
+      'ads.conversion.consent_set',
+      { partyId: partyMultiClick, consentStatus: 'granted', consentSource: 'checkout' },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+
+    // Touch 1: Meta fbclid (first touch)
+    await workerRuntime.execute(
+      'crm.attribution.record',
+      {
+        partyId: partyMultiClick,
+        channel: 'meta_ads',
+        utmSource: 'facebook',
+        utmMedium: 'cpc',
+        clickId: 'fb_match_13108',
+        clickIdKind: 'fbclid',
+        sourceKind: 'landing_page',
+      },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const t1 = await sqlAdmin<{ click_touched_at: Date | null }>(
+      `SELECT click_touched_at FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2 AND touch_kind = 'first'`,
+      [orgA, partyMultiClick],
+    );
+    expect(t1.rows[0]?.click_touched_at).not.toBeNull();
+
+    // Touch 2: Google gclid (becomes last touch)
+    await workerRuntime.execute(
+      'crm.attribution.record',
+      {
+        partyId: partyMultiClick,
+        channel: 'google_ads',
+        utmSource: 'google',
+        utmMedium: 'cpc',
+        clickId: 'gclid_match_13108',
+        clickIdKind: 'gclid',
+        sourceKind: 'landing_page',
+      },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const t2 = await sqlAdmin<{ click_touched_at: Date | null }>(
+      `SELECT click_touched_at FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2 AND touch_kind = 'last'`,
+      [orgA, partyMultiClick],
+    );
+    expect(t2.rows[0]?.click_touched_at).not.toBeNull();
+
+    // Touch 3: later organic touch (no click ID) MUST preserve gclid and its click_touched_at on last touch.
+    await workerRuntime.execute(
+      'crm.attribution.record',
+      {
+        partyId: partyMultiClick,
+        channel: 'direct',
+        utmSource: 'organic',
+        sourceKind: 'web_chat',
+      },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const afterOrganic = await sqlAdmin<{ click_id: string | null; click_touched_at: Date | null }>(
+      `SELECT click_id, click_touched_at FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2 AND touch_kind = 'last'`,
+      [orgA, partyMultiClick],
+    );
+    expect(afterOrganic.rows[0]?.click_id).toBe('gclid_match_13108');
+    expect(afterOrganic.rows[0]?.click_touched_at?.toISOString()).toBe(t2.rows[0]?.click_touched_at?.toISOString());
+
+    const fbCtx = await workerRuntime.query<{
+      clickId: string | null;
+      clickIdKind: string | null;
+      touchedAt: string | null;
+      clicksByKind: Record<string, { clickId: string; touchedAt: string }>;
+    }>(
+      'crm.attribution.conversion_context',
+      { partyId: partyMultiClick, clickIdKind: 'fbclid' },
+      { actor: SYSTEM, orgId: orgA },
+    );
+    expect(fbCtx.clickId).toBe('fb_match_13108');
+    expect(fbCtx.clickIdKind).toBe('fbclid');
+    expect(fbCtx.touchedAt).toBe(t1.rows[0]?.click_touched_at?.toISOString());
+    expect(fbCtx.clicksByKind.gclid?.clickId).toBe('gclid_match_13108');
+
+    const multiOrderId = randomUUID();
+    const fanout = await workerRuntime.execute<{ enqueued: number }>(
+      'ads.conversion.enqueue_from_event',
+      { sourceType: 'sales_order', sourceId: multiOrderId, partyId: partyMultiClick, valueAmount: '750000', currency: 'VND' },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(fanout.enqueued).toBe(3);
+
+    const fanoutRows = await sqlAdmin<{
+      destination_id: string;
+      click_id: string | null;
+      click_id_kind: string | null;
+      has_click_id: boolean;
+    }>(
+      `SELECT destination_id, click_id, click_id_kind, has_click_id
+         FROM ludy_ads.conversion_event_log
+        WHERE org_id = $1 AND source_id = $2`,
+      [orgA, multiOrderId],
+    );
+    const byDest = new Map(fanoutRows.rows.map((r) => [r.destination_id, r]));
+    expect(byDest.get(metaDest.id)).toEqual({
+      destination_id: metaDest.id,
+      click_id: 'fb_match_13108',
+      click_id_kind: 'fbclid',
+      has_click_id: true,
+    });
+    expect(byDest.get(googleDest.id)).toEqual({
+      destination_id: googleDest.id,
+      click_id: 'gclid_match_13108',
+      click_id_kind: 'gclid',
+      has_click_id: true,
+    });
+    expect(byDest.get(tiktokDest.id)).toEqual({
+      destination_id: tiktokDest.id,
+      click_id: null,
+      click_id_kind: null,
+      has_click_id: false,
+    });
+
+    // 3. Multi-hop duplicate_of chain (partyC -> partyB -> partyA): erasing partyA MUST scrub
+    //    partyC's attribution click_id/click_touched_at, consent row, and conversion_event_log row.
+    const partyA = randomUUID();
+    const partyB = randomUUID();
+    const partyC = randomUUID();
+    const multiHopEmail = 'multihop.erasure.13108@example.com';
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone, address)
+       VALUES ($1, $2, 'person', 'Hop A', $5, '0900000001', '12 Le Loi, Q1'),
+              ($1, $3, 'person', 'Hop B', 'hopb@example.com', '0900000002', '12 Le Loi, Q1'),
+              ($1, $4, 'person', 'Hop C', 'hopc@example.com', '0900000001', '12 Le Loi, Q1')`,
+      [orgA, partyA, partyB, partyC, multiHopEmail],
+    );
+    await runtime.execute(
+      'ads.conversion.consent_set',
+      { partyId: partyC, consentStatus: 'granted', consentSource: 'checkout' },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await workerRuntime.execute(
+      'crm.attribution.record',
+      {
+        partyId: partyC,
+        channel: 'meta_ads',
+        utmSource: 'facebook',
+        clickId: 'fb_hop_c_13108',
+        clickIdKind: 'fbclid',
+        sourceKind: 'landing_page',
+      },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const hopOrderId = randomUUID();
+    await workerRuntime.execute(
+      'ads.conversion.enqueue_from_event',
+      { sourceType: 'sales_order', sourceId: hopOrderId, partyId: partyC, valueAmount: '420000', currency: 'VND' },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    // Link C -> B -> A (2 hops).
+    await sqlAdmin(
+      `UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2`,
+      [orgA, partyB, partyA],
+    );
+    await sqlAdmin(
+      `UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2`,
+      [orgA, partyC, partyB],
+    );
+
+    await runtime.execute(
+      'kernel.personal_data.erase',
+      { value: multiHopEmail },
+      { orgId: orgA, actor: asUser('owner', true), idempotencyKey: randomUUID() },
+    );
+
+    const hopTouch = await sqlAdmin<{ click_id: string | null; click_touched_at: Date | null }>(
+      `SELECT click_id, click_touched_at FROM ludy_crm.attribution_touch WHERE org_id = $1 AND party_id = $2`,
+      [orgA, partyC],
+    );
+    expect(hopTouch.rows.length).toBeGreaterThanOrEqual(1);
+    expect(hopTouch.rows.every((r) => r.click_id === null && r.click_touched_at === null)).toBe(true);
+
+    const hopConsent = await sqlAdmin<{ consent_status: string; consent_source: string }>(
+      `SELECT consent_status, consent_source FROM ludy_ads.party_conversion_consent WHERE org_id = $1 AND party_id = $2`,
+      [orgA, partyC],
+    );
+    expect(hopConsent.rows[0]).toEqual({ consent_status: 'revoked', consent_source: 'pdpl_erasure' });
+
+    const hopLogs = await sqlAdmin<{ status: string; email_sha256: string | null; click_id: string | null; has_click_id: boolean }>(
+      `SELECT status, email_sha256, click_id, has_click_id FROM ludy_ads.conversion_event_log WHERE org_id = $1 AND source_id = $2`,
+      [orgA, hopOrderId],
+    );
+    expect(hopLogs.rows.length).toBeGreaterThanOrEqual(1);
+    for (const r of hopLogs.rows) {
+      expect(r).toEqual({ status: 'skipped_no_consent', email_sha256: null, click_id: null, has_click_id: false });
+    }
+  });
+
   it('purges all 4 conversion tables in ludy_kernel.org_purge without touching Org B', async () => {
     // Seed a destination in Org B first.
     await runtime.execute(

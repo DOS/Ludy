@@ -1528,6 +1528,8 @@ export const bookingConfirmDeposit = defineCommand({
         utmCampaign: bookingUtm.utmCampaign,
         utmContent: bookingUtm.utmContent,
         referrerHost: bookingUtm.referrerHost,
+        clickId: bookingUtm.clickId ?? null,
+        clickIdKind: bookingUtm.clickIdKind ?? null,
         touchedAt: booking.created_at ? new Date(booking.created_at) : ctx.now,
       });
     }
@@ -1800,6 +1802,8 @@ export const bookingResolveLateDeposit = defineCommand({
         utmCampaign: bookingUtm.utmCampaign,
         utmContent: bookingUtm.utmContent,
         referrerHost: bookingUtm.referrerHost,
+        clickId: bookingUtm.clickId ?? null,
+        clickIdKind: bookingUtm.clickIdKind ?? null,
         touchedAt: booking.created_at ? new Date(booking.created_at) : ctx.now,
       });
     }

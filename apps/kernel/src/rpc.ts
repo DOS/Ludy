@@ -16197,6 +16197,7 @@ export function createRpcHandler(
             throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới cấu hình được đích Conversion API');
           }
           const { idempotencyKey, accessToken, ...rest } = input;
+          const isExplicitUpdate = rest.destinationId !== undefined;
           const destinationId =
             rest.destinationId ??
             (idempotencyKey ? deriveConversionDestinationId(orgId, idempotencyKey) : randomUUID());
@@ -16210,6 +16211,7 @@ export function createRpcHandler(
               {
                 ...rest,
                 destinationId,
+                ...(isExplicitUpdate ? { requireExisting: true } : {}),
                 ...sealed,
               },
               { actor, orgId, idempotencyKey },
