@@ -165,6 +165,12 @@ suite('cash-flow forecast recurring AR & scheduled disbursement sources (#13049)
         [o.orgId, bankAccountId, o.supplierId, numberHash, hashRoot.id, o.owner],
       );
       await c.query(
+        `INSERT INTO ludy_finance.supplier_bank_account_change
+          (org_id, id, party_id, account_id, kind, new_number_hash, changed_by, step_up_at)
+         VALUES ($1, $2, $3, $4, 'added', $5, $6, now())`,
+        [o.orgId, randomUUID(), o.supplierId, bankAccountId, numberHash, o.owner],
+      );
+      await c.query(
         `INSERT INTO ludy_finance.supplier_payment
           (org_id, id, legal_entity_id, party_id, purchase_document_id, bank_account_id, number_hash, hash_key_id, proposal_id, amount, currency, status, approved_by, approver_step_up_at, approved_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, 'VND', 'approved', $11, now(), now())`,
