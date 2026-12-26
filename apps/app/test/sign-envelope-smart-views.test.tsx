@@ -202,6 +202,7 @@ describe('Wave 45B (#12610): Envelope Smart View classifier and counts', () => {
 
     expect(counts).toEqual({
       all: 9,
+      pending_post_seal: 0,
       awaiting_customer: 3, // customerWaiting, expiringSoonHr, addendumByTitle
       awaiting_internal: 3, // internalWaitingMe, internalApprovalDraft, internalApproverPending
       expiring_soon: 2, // expiringSoonHr (28h), addendumByTitle (40h)
@@ -266,6 +267,7 @@ describe('Wave 45B (#12610): Envelope Smart View classifier and counts', () => {
 describe('Wave 45B (#12610): EnvelopeSmartViewsBar rendering, a11y, and VI/EN i18n parity', () => {
   const sampleCounts = {
     all: 9,
+    pending_post_seal: 2,
     awaiting_customer: 3,
     awaiting_internal: 2,
     expiring_soon: 1,
