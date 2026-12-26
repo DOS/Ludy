@@ -1366,15 +1366,64 @@ export function offerStatusTone(
   }
 }
 
-/** The candidate's own invite first, then a self-onboarding invite sent after hiring. */
+const OFFER_DISPLAY_PRIORITY: Record<HrRecruitingOfferStatus, number> = {
+  accepted: 1,
+  sent: 2,
+  approved: 3,
+  draft: 4,
+  declined: 5,
+  voided: 6,
+};
+
+function offerDecisionMs(offer: HrRecruitingOffer): number {
+  return Date.parse(offer.decidedAt ?? offer.sentAt ?? offer.approvedAt ?? offer.createdAt);
+}
+
+/**
+ * The server's active offer is only an approved, sent or accepted one. Without it, show the draft,
+ * declined or voided offer the board row shows, so the detail never claims there is no offer.
+ */
+export function resolveDisplayOffer(
+  detail: Pick<HrRecruitingCandidate360, 'activeOffer' | 'offers'>,
+): HrRecruitingOffer | null {
+  if (detail.activeOffer) return detail.activeOffer;
+  return (
+    [...detail.offers].sort(
+      (a, b) =>
+        OFFER_DISPLAY_PRIORITY[a.status] - OFFER_DISPLAY_PRIORITY[b.status] ||
+        offerDecisionMs(b) - offerDecisionMs(a),
+    )[0] ?? null
+  );
+}
+
+/**
+ * The offer-ready watch also counts new hires without onboarding details, whom the offer-ready
+ * filter leaves out. When they are all it counted, open their filter instead of an empty list.
+ */
+export function resolveWatchFocus(
+  focus: HrRecruitingPipelineFocus,
+  summary: Pick<HrRecruitingPipelineBoard['summary'], 'offerReadyCount' | 'missingOnboardingCount'>,
+): HrRecruitingPipelineFocus {
+  return focus === 'offer_ready' &&
+    summary.offerReadyCount === 0 &&
+    summary.missingOnboardingCount > 0
+    ? 'missing_onboarding'
+    : focus;
+}
+
+/** A finished record first, then a link that still works, the candidate's own before the later one. */
 export function resolveOnboardingRecord(
   detail: Pick<HrRecruitingCandidate360, 'preboarding' | 'selfOnboardingInvite'>,
+  nowMs: number,
 ): HrRecruitingPreboarding | null {
   const records = [detail.preboarding, detail.selfOnboardingInvite].filter(
     (record): record is HrRecruitingPreboarding => record !== null,
   );
   return (
     records.find((record) => record.status === 'approved' || record.status === 'submitted') ??
+    records.find(
+      (record) => record.status === 'pending' && !(Date.parse(record.expiresAt) <= nowMs),
+    ) ??
     records.find((record) => record.status === 'pending') ??
     records[0] ??
     null

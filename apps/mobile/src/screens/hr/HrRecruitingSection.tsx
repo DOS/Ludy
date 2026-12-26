@@ -112,7 +112,9 @@ import {
   readinessFlagMessageKey,
   recruitingFailureMessageKey,
   resolveFollowUpHoursDisplay,
+  resolveDisplayOffer,
   resolveOnboardingRecord,
+  resolveWatchFocus,
   scorecardConsensusBadgeTone,
   scorecardConsensusMessageKey,
   scorecardRecommendationBadgeTone,
@@ -213,12 +215,61 @@ const CandidateListRow = memo(function CandidateListRow(props: CandidateListRowP
     t(candidateSourceMessageKey(card.source)),
   ].filter((part): part is string => Boolean(part));
 
+  const statusBadges: { tone: 'info' | 'warn' | 'danger' | 'success'; label: string }[] = [];
+  if (showsStageDwell(card.stage)) {
+    statusBadges.push({
+      tone: card.slaBreached ? 'warn' : 'info',
+      label: t(
+        card.slaBreached ? 'hr.recruiting.card.slaBreached' : 'hr.recruiting.card.dwellDays',
+        { days: String(card.dwellDays) },
+      ),
+    });
+  }
+  if (card.scorecardOverdue) {
+    statusBadges.push({ tone: 'warn', label: t('hr.recruiting.card.scorecardOverdue') });
+  }
+  if (card.latestOffer) {
+    statusBadges.push({
+      tone: offerStatusTone(card.latestOffer.status),
+      label: `${t('hr.recruiting.offer.title')}: ${t(offerStatusMessageKey(card.latestOffer.status))}`,
+    });
+    if (card.latestOffer.isExpiringSoon) {
+      statusBadges.push({ tone: 'warn', label: t('hr.recruiting.card.offerExpiring') });
+    }
+  }
+  if (card.missingOnboarding) {
+    statusBadges.push({ tone: 'warn', label: t('hr.recruiting.card.missingOnboarding') });
+  }
+  if (card.avgScore) {
+    statusBadges.push({
+      tone: 'info',
+      label: t('hr.recruiting.card.avgScore', { avg: card.avgScore }),
+    });
+  }
+  if (wageText) {
+    statusBadges.push({
+      tone: 'info',
+      label: t('hr.recruiting.candidates.expectedWage', { wage: wageText }),
+    });
+  }
+  if (card.upcomingInterviewAt) {
+    statusBadges.push({
+      tone: 'info',
+      label: t('hr.recruiting.candidates.interviewAt', {
+        time: formatDateTimeShort(card.upcomingInterviewAt, locale),
+      }),
+    });
+  }
+
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={t('hr.recruiting.candidates.openDetailA11y', {
-        name: card.displayName,
-      })}
+      // The label replaces the row's text for screen readers, so it carries the statuses too.
+      accessibilityLabel={[
+        t('hr.recruiting.candidates.openDetailA11y', { name: card.displayName }),
+        t(candidateStageMessageKey(card.stage)),
+        ...statusBadges.map((badge) => badge.label),
+      ].join(', ')}
       onPress={() => onSelect(card.candidateId)}
       style={[
         styles.card,
@@ -241,49 +292,9 @@ const CandidateListRow = memo(function CandidateListRow(props: CandidateListRowP
       <Text style={[styles.meta, { color: palette.muted }]}>{metaParts.join(' · ')}</Text>
 
       <View style={styles.actionsRow}>
-        {showsStageDwell(card.stage) ? (
-          <Badge
-            tone={card.slaBreached ? 'warn' : 'info'}
-            label={t(
-              card.slaBreached
-                ? 'hr.recruiting.card.slaBreached'
-                : 'hr.recruiting.card.dwellDays',
-              { days: String(card.dwellDays) },
-            )}
-          />
-        ) : null}
-        {card.scorecardOverdue ? (
-          <Badge tone="warn" label={t('hr.recruiting.card.scorecardOverdue')} />
-        ) : null}
-        {card.latestOffer ? (
-          <Badge
-            tone={offerStatusTone(card.latestOffer.status)}
-            label={`${t('hr.recruiting.offer.title')}: ${t(offerStatusMessageKey(card.latestOffer.status))}`}
-          />
-        ) : null}
-        {card.latestOffer?.isExpiringSoon ? (
-          <Badge tone="warn" label={t('hr.recruiting.card.offerExpiring')} />
-        ) : null}
-        {card.missingOnboarding ? (
-          <Badge tone="warn" label={t('hr.recruiting.card.missingOnboarding')} />
-        ) : null}
-        {card.avgScore ? (
-          <Badge tone="info" label={t('hr.recruiting.card.avgScore', { avg: card.avgScore })} />
-        ) : null}
-        {wageText ? (
-          <Badge
-            tone="info"
-            label={t('hr.recruiting.candidates.expectedWage', { wage: wageText })}
-          />
-        ) : null}
-        {card.upcomingInterviewAt ? (
-          <Badge
-            tone="info"
-            label={t('hr.recruiting.candidates.interviewAt', {
-              time: formatDateTimeShort(card.upcomingInterviewAt, locale),
-            })}
-          />
-        ) : null}
+        {statusBadges.map((badge) => (
+          <Badge key={badge.label} tone={badge.tone} label={badge.label} />
+        ))}
       </View>
     </Pressable>
   );
@@ -338,7 +349,10 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
   const [openingStatus, setOpeningStatus] = useState<HrOpeningStatusFilter>('open');
   const [selectedOpeningId, setSelectedOpeningId] = useState<string | null>(null);
   const [stageFilter, setStageFilter] = useState<HrCandidateStage | 'all'>('all');
-  const [pipelineFocus, setPipelineFocus] = useState<HrRecruitingPipelineFocus>('all');
+  const [pipelineFocus, setPipelineFocus] = useState<HrRecruitingPipelineFocus>(
+    () => (recruitingFocusSignal > 0 ? recruitingFocus : null) ?? 'all',
+  );
+  const watchFocusPendingRef = useRef(false);
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
   const [accessRevoked, setAccessRevoked] = useState(false);
 
@@ -498,6 +512,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     setSelectedOpeningId(null);
     setStageFilter('all');
     setPipelineFocus(recruitingFocus);
+    watchFocusPendingRef.current = true;
   }, [recruitingFocusSignal, recruitingFocus]);
 
   // A brief describes one opening scope in one language.
@@ -680,6 +695,13 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     gcTime: HR_RECRUITING_PIPELINE_GC_TIME_MS,
   });
 
+  const loadedBoard = boardQuery.data;
+  useEffect(() => {
+    if (!watchFocusPendingRef.current || !loadedBoard || loadedBoard.focus !== pipelineFocus) return;
+    watchFocusPendingRef.current = false;
+    setPipelineFocus(resolveWatchFocus(pipelineFocus, loadedBoard.summary));
+  }, [loadedBoard, pipelineFocus]);
+
   const pipelineAiStatusQuery = useQuery<
     HrRecruitingPipelineAiStatus,
     Error & { reason?: RecruitingActionFailureReason }
@@ -844,9 +866,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
         },
       );
       if (!mountedRef.current || scopeRef.current !== callScope) return;
-      if (outcome.ok) {
-        void invalidateRecruiting();
-      }
+      const refreshed = outcome.ok ? invalidateRecruiting() : null;
       if (
         selectedCandidateIdRef.current !== targetCandidateId ||
         stageReqSeqRef.current !== reqId
@@ -871,6 +891,8 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
       setBriefResult(null);
       setBriefError(null);
       setStageFeedback({ tone: 'info', text: t('hr.recruiting.moveStage.success') });
+      // Keep the panel busy until the new stage is on screen, so a second tap cannot act on the old one.
+      await refreshed;
     } finally {
       if (stageActiveReqRef.current === reqId) {
         stageActiveReqRef.current = null;
@@ -1167,8 +1189,8 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
     const candidate = detail?.candidate ?? null;
     const scorecards = detail?.scorecards ?? [];
     const isGlobalPack = detail?.orgContext.isGlobalPack ?? localizationPack === 'global';
-    const activeOffer = detail?.activeOffer ?? null;
-    const onboardingRecord = detail ? resolveOnboardingRecord(detail) : null;
+    const displayOffer = detail ? resolveDisplayOffer(detail) : null;
+    const onboardingRecord = detail ? resolveOnboardingRecord(detail, Date.now()) : null;
     const oneTapStage = candidate ? getOneTapNextStage(candidate) : null;
     const detailErrorReason =
       detailQuery.isError && detailQuery.error.message !== 'stale-session'
@@ -1391,25 +1413,25 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                   <View style={{ flex: 1 }}>
                     <SectionHeading>{t('hr.recruiting.offer.title')}</SectionHeading>
                   </View>
-                  {activeOffer ? (
+                  {displayOffer ? (
                     <Badge
-                      tone={offerStatusTone(activeOffer.status)}
-                      label={t(offerStatusMessageKey(activeOffer.status))}
+                      tone={offerStatusTone(displayOffer.status)}
+                      label={t(offerStatusMessageKey(displayOffer.status))}
                     />
                   ) : null}
                 </View>
-                {activeOffer ? (
+                {displayOffer ? (
                   <View style={{ gap: 4 }}>
                     <Body>
                       {t('hr.recruiting.offer.number', {
-                        number: activeOffer.offerNumber,
-                        jobTitle: activeOffer.jobTitle,
+                        number: displayOffer.offerNumber,
+                        jobTitle: displayOffer.jobTitle,
                       })}
                     </Body>
                     <Body>
                       {t('hr.recruiting.offer.total', {
                         wage: formatRecruitingWage(
-                          activeOffer.totalMonthlyCompensation,
+                          displayOffer.totalMonthlyCompensation,
                           locale,
                           currency,
                         ),
@@ -1418,11 +1440,11 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
                     <Text style={[styles.meta, { color: palette.muted }]}>
                       {[
                         t('hr.recruiting.offer.startOn', {
-                          date: formatDateShort(activeOffer.startOn, locale),
+                          date: formatDateShort(displayOffer.startOn, locale),
                         }),
-                        activeOffer.expiresOn
+                        displayOffer.expiresOn
                           ? t('hr.recruiting.offer.expiresOn', {
-                              date: formatDateShort(activeOffer.expiresOn, locale),
+                              date: formatDateShort(displayOffer.expiresOn, locale),
                             })
                           : null,
                       ]
@@ -2513,6 +2535,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
               }
               selected={pipelineFocus === focus}
               onPress={() => {
+                watchFocusPendingRef.current = false;
                 setPipelineFocus(focus);
                 setStageFilter('all');
               }}

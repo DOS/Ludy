@@ -56,11 +56,13 @@ import {
   pipelineFocusCount,
   pipelineFocusMessageKey,
   preboardingStatusMessageKey,
+  resolveDisplayOffer,
   resolveOnboardingRecord,
+  resolveWatchFocus,
   selectPipelineCards,
   showsStageDwell,
   visiblePipelineFocusFilters,
-  type HrRecruitingCandidate360,
+  type HrRecruitingOffer,
   type HrRecruitingOfferStatus,
   type HrRecruitingPipelineAiMode,
   type HrRecruitingPipelineBoard,
@@ -247,22 +249,46 @@ describe('Stage 46 S46-4: board, stage and candidate detail helpers', () => {
     expect(tEn(pipelineCheckSeverityMessageKey('block'))).toBe('Act now');
   });
 
+  it('shows a draft or declined offer when the server has no active one', () => {
+    const offer = (status: HrRecruitingOfferStatus, createdAt: string) =>
+      ({ status, createdAt }) as HrRecruitingOffer;
+    const sent = offer('sent', '2026-06-01T00:00:00.000Z');
+    const older = offer('declined', '2026-06-02T00:00:00.000Z');
+    const newer = offer('declined', '2026-06-03T00:00:00.000Z');
+    const draft = offer('draft', '2026-05-01T00:00:00.000Z');
+    expect(resolveDisplayOffer({ activeOffer: null, offers: [] })).toBeNull();
+    expect(resolveDisplayOffer({ activeOffer: sent, offers: [draft, sent] })).toBe(sent);
+    expect(resolveDisplayOffer({ activeOffer: null, offers: [older, newer] })).toBe(newer);
+    expect(resolveDisplayOffer({ activeOffer: null, offers: [newer, draft] })).toBe(draft);
+  });
+
+  it('opens the missing onboarding filter when that is all the offer watch counted', () => {
+    const counts = (offerReadyCount: number, missingOnboardingCount: number) => ({
+      offerReadyCount,
+      missingOnboardingCount,
+    });
+    expect(resolveWatchFocus('offer_ready', counts(0, 2))).toBe('missing_onboarding');
+    expect(resolveWatchFocus('offer_ready', counts(1, 2))).toBe('offer_ready');
+    expect(resolveWatchFocus('offer_ready', counts(0, 0))).toBe('offer_ready');
+    expect(resolveWatchFocus('bottleneck', counts(0, 2))).toBe('bottleneck');
+  });
+
   it('picks the most advanced onboarding record and marks an expired link', () => {
     const pending = makePreboarding();
+    const expiry = Date.parse(pending.expiresAt);
     const submitted = makePreboarding({ inviteId: UUID_B, status: 'submitted' });
     const pick = (
       preboarding: HrRecruitingPreboarding | null,
       selfOnboardingInvite: HrRecruitingPreboarding | null,
     ) =>
-      resolveOnboardingRecord({ preboarding, selfOnboardingInvite } as Pick<
-        HrRecruitingCandidate360,
-        'preboarding' | 'selfOnboardingInvite'
-      >);
+      resolveOnboardingRecord({ preboarding, selfOnboardingInvite }, expiry - 1);
     expect(pick(null, null)).toBeNull();
     expect(pick(pending, submitted)).toBe(submitted);
     expect(pick(makePreboarding({ status: 'revoked' }), pending)).toBe(pending);
+    const expired = makePreboarding({ expiresAt: '2026-01-01T00:00:00.000Z' });
+    expect(pick(expired, pending)).toBe(pending);
+    expect(pick(expired, null)).toBe(expired);
 
-    const expiry = Date.parse(pending.expiresAt);
     expect(preboardingStatusMessageKey(pending, expiry - 1)).toBe(
       'hr.recruiting.preboarding.status.pending',
     );
@@ -483,7 +509,7 @@ describe('Stage 46 S46-4: source hygiene and vi/en parity', () => {
     // Every raw Pressable in the section sets the 48 px touch target itself.
     const pressables = section.split('<Pressable').slice(1);
     expect(pressables.length).toBeGreaterThan(0);
-    for (const block of pressables) expect(block.slice(0, 700)).toContain('minHeight: 48');
+    for (const block of pressables) expect(block.slice(0, 900)).toContain('minHeight: 48');
     // The metered brief runs from its button only.
     expect(section.match(/handleRunPipelineBrief\(\)/g)).toHaveLength(2);
     expect(section).toContain('onPress={() => void handleRunPipelineBrief()}');
