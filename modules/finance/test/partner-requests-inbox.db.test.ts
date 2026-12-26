@@ -111,15 +111,20 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
     return id;
   }
 
-  async function seedUploadedFile(org: OrgCtx, legalEntityId: string, filename: string): Promise<string> {
+  async function seedUploadedFile(
+    org: OrgCtx,
+    legalEntityId: string | null,
+    filename: string,
+    source: 'upload' | 'expense_receipt' = 'upload',
+  ): Promise<string> {
     const sha = sha256Hex(Buffer.from(`${org.orgId}:${filename}:${randomUUID()}`));
     const rows = await adminQuery<{ id: string }>(
       `INSERT INTO ludy_kernel.file
          (org_id, sha256, storage_key, generation, filename, content_type, size_bytes, source, upload_entity_id, created_by)
        VALUES
-         ($1::uuid, $2, $3, $4, $5, 'application/pdf', 1024, 'upload', $6::uuid, $7::uuid)
+         ($1::uuid, $2, $3, $4, $5, 'application/pdf', 1024, $6, $7::uuid, $8::uuid)
        RETURNING id`,
-      [org.orgId, sha, `org/${org.orgId}/${sha}`, `content:${sha}`, filename, legalEntityId, org.owner],
+      [org.orgId, sha, `org/${org.orgId}/${sha}`, `content:${sha}`, filename, source, legalEntityId, org.owner],
     );
     return rows[0]!.id;
   }
@@ -323,6 +328,26 @@ suite('Accounting Partner Connect Finance Inbox DB integration (#11953)', () => 
     expect(afterInboxA.documentRequests[0]?.status).toBe('partially_received');
     expect(afterInboxA.documentRequests[0]?.items[0]?.status).toBe('received');
     expect(afterInboxA.documentRequests[0]?.items[0]?.receivedFileCount).toBe(1);
+
+    // Member can also fulfill the partner document request with an existing expense_receipt file (#13193).
+    const receiptFileA = await seedUploadedFile(orgA, null, 'hotel-receipt.pdf', 'expense_receipt');
+    const fulfilledReceipt = await rt.execute<PartnerDocumentRequestFulfillResult>(
+      'finance.partner.document_request.fulfill',
+      {
+        requestId: partnerDocReq.request.id,
+        itemId,
+        fileId: receiptFileA,
+      },
+      { actor: asUser(orgA.member), orgId: orgA.orgId },
+    );
+    expect(zPartnerDocumentRequestFulfillResult.parse(fulfilledReceipt)).toEqual({
+      requestId: partnerDocReq.request.id,
+      itemId,
+      fileId: receiptFileA,
+      requestStatus: 'partially_received',
+      itemStatus: 'received',
+      alreadyAttached: false,
+    });
 
     // Tenant isolation: Org B sees zero grants/requests/proposals and cannot fulfill Org A's request or cross-attach files.
     const inboxB = await rt.query<PartnerInboxResponse>(

@@ -2,8 +2,11 @@
 -- Dedicated file source and staged upload purpose 'expense_receipt' for standalone TK 141 expense-claim receipts (#13193; Refs #13186).
 -- Stored on ludy_kernel.file without Finance extraction (never emits kernel.file.ingested, never appears in the Inbox)
 -- while allowing reuse of existing upload/email invoice files and preserving agreement/eSign isolation.
--- Also updates ludy_finance.document_request_public_record_upload from 20270601200000_ludy_finance_audit_r7_hardening.sql
--- so a partner uploading the same bytes via a public document-request link promotes an existing expense_receipt once.
+-- Also updates ludy_kernel.file_upload_entity() so a one-time promotion of a social or expense_receipt file into a
+-- Finance document may backfill upload_entity_id from NULL to a visible legal entity, and updates
+-- ludy_finance.document_request_public_record_upload from 20270601200000_ludy_finance_audit_r7_hardening.sql
+-- so a partner uploading the same bytes via a public document-request link promotes an existing expense_receipt once
+-- and persists the request's legal_entity_id on upload_entity_id.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
@@ -44,6 +47,46 @@ ALTER TABLE ludy_kernel.file_upload
     )
   ) NOT VALID;
 ALTER TABLE ludy_kernel.file_upload VALIDATE CONSTRAINT file_upload_purpose_check;
+
+-- Allow one-time NULL -> visible legal_entity backfill of upload_entity_id when promoting a social or expense_receipt
+-- file into a Finance document before its first extraction (#13193). Every other change remains immutable.
+CREATE OR REPLACE FUNCTION ludy_kernel.file_upload_entity() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.upload_entity_id IS DISTINCT FROM OLD.upload_entity_id THEN
+      IF OLD.upload_entity_id IS NULL
+         AND NEW.upload_entity_id IS NOT NULL
+         AND OLD.source IN ('social', 'expense_receipt')
+         AND pg_catalog.current_setting('ludy.file_promotion_entity_set', true) = '1'
+         AND NOT EXISTS (
+           SELECT 1
+           FROM ludy_kernel.extraction x
+           WHERE x.org_id = NEW.org_id
+             AND x.file_id = NEW.id
+         ) THEN
+        IF NOT EXISTS (
+          SELECT 1
+          FROM ludy_kernel.legal_entity e
+          WHERE e.org_id = NEW.org_id
+            AND e.id = NEW.upload_entity_id
+        ) THEN
+          RAISE EXCEPTION 'LEGAL_ENTITY_NOT_ALLOWED' USING ERRCODE = '42501';
+        END IF;
+        RETURN NEW;
+      END IF;
+      RAISE EXCEPTION 'LEGAL_ENTITY_IMMUTABLE' USING ERRCODE = '23514',
+        DETAIL = pg_catalog.json_build_object('table', 'ludy_kernel.file')::text;
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF NEW.upload_entity_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM ludy_kernel.legal_entity e WHERE e.org_id = NEW.org_id AND e.id = NEW.upload_entity_id) THEN
+    RAISE EXCEPTION 'LEGAL_ENTITY_NOT_ALLOWED' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION ludy_kernel.file_upload_entity() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 -- migration-lint: cross-module update ludy_finance.document_request_public_record_upload to allow promoting an existing expense_receipt file on public document-request upload (#13193).
 CREATE OR REPLACE FUNCTION ludy_finance.document_request_public_record_upload(
@@ -253,6 +296,15 @@ BEGIN
              AND a.record_id = v_file_id
              AND a.kind = 'file.received'
          ) THEN
+        IF v_existing_file.upload_entity_id IS NULL AND v_req.legal_entity_id IS NOT NULL THEN
+          PERFORM pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true);
+          UPDATE ludy_kernel.file
+          SET upload_entity_id = v_req.legal_entity_id
+          WHERE org_id = v_req.org_id
+            AND id = v_file_id
+            AND upload_entity_id IS NULL;
+          PERFORM pg_catalog.set_config('ludy.file_promotion_entity_set', '', true);
+        END IF;
         v_emit_ingested := true;
       ELSE
         v_duplicate := true;

@@ -433,7 +433,7 @@ export const financePartnerDocumentRequestFulfill = defineCommand({
     if (
       !file ||
       file.original_deleted_at !== null ||
-      !['upload', 'email', 'social'].includes(file.source) ||
+      !['upload', 'email', 'social', 'expense_receipt'].includes(file.source) ||
       (file.upload_entity_id !== null && file.upload_entity_id !== legalEntityId)
     ) {
       throw new DomainError('FILE_NOT_FOUND', 404, 'Không tìm thấy tệp chứng từ hợp lệ trong pháp nhân đang chọn');
