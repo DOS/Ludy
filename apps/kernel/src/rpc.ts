@@ -9573,11 +9573,11 @@ export function createRpcHandler(
       disconnect: os.channels.disconnect.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
-          // Fail-closed: inspect via kernel.channel.list (never depends on finance app / MODULE_OFF)
-          // and route disbursement_tingee disconnects through the atomic owner-only, fresh-MFA, in-flight-checked command.
+          // Fail-closed: exact primary-key + provider lookup via kernel.channel.list (never truncated by 500-row cap
+          // and never depends on finance MODULE_OFF) so disbursement_tingee always routes through owner-only + fresh-MFA + in-flight checks.
           const connections = await runtime.query<Array<{ id: string; provider: string }> | null>(
             'kernel.channel.list',
-            {},
+            { provider: 'disbursement_tingee', connectionId: rest.connectionId },
             { actor, orgId },
           );
           const target = Array.isArray(connections)

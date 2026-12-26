@@ -1203,6 +1203,25 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       { orgId: org.orgId, actor: { type: 'system', component: 'finance.disbursement.worker' } },
     )) as { status: string };
     expect(dupLate.status).toBe('failed');
+    // Out-of-order submitted/ambiguous notice MUST NOT downgrade LATE_SUCCESS_DUPLICATE to LATE_IN_FLIGHT_DUPLICATE.
+    await workerRt.execute(
+      'finance.disbursement.reconcile_status',
+      {
+        provider: 'disbursement_sandbox',
+        idempotencyKey: dupKey1,
+        status: 'submitted',
+        providerTxId: 'LATE-DUP-SUBMITTED-OLD',
+      },
+      { orgId: org.orgId, actor: { type: 'system', component: 'finance.disbursement.worker' } },
+    );
+    const preservedCode = await admin(async (c) => {
+      const r = await c.query<{ provider_code: string | null }>(
+        'SELECT provider_code FROM ludy_finance.disbursement_batch_item WHERE org_id = $1 AND id = $2',
+        [org.orgId, dupItem1Id],
+      );
+      return r.rows[0]?.provider_code;
+    });
+    expect(preservedCode).toBe('LATE_SUCCESS_DUPLICATE');
     await expect(
       rt.execute(
         'finance.disbursement_item.resolve_ambiguous',

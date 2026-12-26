@@ -1555,11 +1555,12 @@ export const disbursementReconcileStatus = defineCommand({
               .execute();
           }
         } else {
-          const dupCode = amountMismatch
-            ? 'LATE_MISMATCH_DUPLICATE'
-            : effectiveStatus === 'succeeded'
-              ? 'LATE_SUCCESS_DUPLICATE'
-              : 'LATE_IN_FLIGHT_DUPLICATE';
+          const dupCode =
+            amountMismatch || item.provider_code === 'LATE_MISMATCH_DUPLICATE'
+              ? 'LATE_MISMATCH_DUPLICATE'
+              : effectiveStatus === 'succeeded' || item.provider_code === 'LATE_SUCCESS_DUPLICATE'
+                ? 'LATE_SUCCESS_DUPLICATE'
+                : 'LATE_IN_FLIGHT_DUPLICATE';
           await ctx.trx
             .updateTable('ludy_finance.disbursement_batch_item')
             .set({
