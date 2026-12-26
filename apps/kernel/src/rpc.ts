@@ -58,6 +58,7 @@ import {
   assertSignCaProviderAllowed,
   buildDeterministicSealExplanation,
   buildDeterministicStarterVariables,
+  classifyVietnamTaxStatus,
   getVnSmeStarterTemplate,
   neutralizeContractInputText,
   normalizeCatalogBaseUrl,
@@ -67,7 +68,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignCounterpartyMstLookupResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -20873,6 +20874,137 @@ export function createRpcHandler(
               titleOverride: input.titleOverride,
               idempotencyKey: input.idempotencyKey,
             });
+          }),
+        ),
+      },
+      counterparty: {
+        lookup_mst: os.sign.counterparty.lookup_mst.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            const adapter = getPartyTaxLookupAdapter(runtime);
+            const provider = adapter?.provider ?? offTaxLookupProvider;
+            const limiter = adapter?.limiter ?? defaultTaxLookupLimiter;
+
+            // 1. Short read tx: enforces org_app_on('sign'), PDPL 12-digit CCCD guard,
+            // first-party crm.party + confirmed ludy_sign history, and fresh tax_lookup_cache.
+            const local = await runtime.query<SignCounterpartyMstLookupResult>(
+              'sign.counterparty.lookup_mst',
+              { taxCode: input.taxCode, deploymentExternalEnabled: provider.id !== 'off' },
+              { actor, orgId },
+            );
+
+            if (
+              local.found ||
+              local.source === 'tax_cache' ||
+              !local.externalLookupAvailable ||
+              local.externalLookupNote !== null
+            ) {
+              return local;
+            }
+
+            // 2. External HTTPS lookup outside any PostgreSQL transaction.
+            const backoff = limiter.isBackedOff();
+            if (backoff.backedOff) {
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: 'unavailable',
+              };
+            }
+
+            const acquired = limiter.tryAcquire(orgId, actor.userId);
+            if (!acquired.ok) {
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: acquired.scope === 'backoff' ? 'unavailable' : 'rate_limited',
+              };
+            }
+
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), TAX_LOOKUP_TIMEOUT_MS);
+            let answer: TaxLookupResult;
+            try {
+              answer = await provider.lookup(local.normalizedTaxCode, controller.signal);
+            } catch (error) {
+              if (error instanceof DomainError) throw error;
+              if (error instanceof TaxLookupUpstreamError && error.kind === 'rate_limited') {
+                limiter.triggerBackoff(
+                  error.retryAfterSeconds !== undefined ? error.retryAfterSeconds * 1000 : undefined,
+                );
+              }
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: 'unavailable',
+              };
+            } finally {
+              clearTimeout(timer);
+            }
+
+            const household = isHouseholdTaxLookupResult(answer);
+            const orgPercent = Math.round((acquired.orgDailyCount / acquired.orgDailyLimit) * 100);
+            const effectivePercent = Math.max(orgPercent, answer.quotaUsedPercent ?? 0);
+            const quotaWarning = effectivePercent >= TAX_LOOKUP_QUOTA_WARN_PERCENT;
+            if (quotaWarning && limiter.shouldEmitQuotaWarning(orgId)) {
+              adapter?.onQuotaWarning?.({ orgId, provider: provider.id, usedPercent: effectivePercent });
+            }
+
+            // 3. Short write + metadata-only audit tx via kernel.party.tax_lookup.
+            const recorded = await runtime.execute<PartyTaxLookupResult>(
+              'kernel.party.tax_lookup',
+              {
+                mode: 'miss',
+                taxCode: local.normalizedTaxCode,
+                provider: provider.id,
+                found: answer.found,
+                name: answer.name,
+                address: answer.address,
+                statusText: answer.statusText,
+                source: answer.source,
+                household,
+                quotaWarning,
+              },
+              { actor, orgId },
+            );
+
+            if (recorded.household) {
+              return {
+                ...local,
+                found: false,
+                source: 'none',
+                externalLookupAttempted: true,
+                externalLookupNote: 'household_skipped',
+              };
+            }
+
+            const fetchedAt = new Date().toISOString();
+            if (!recorded.found || !recorded.name) {
+              return {
+                ...local,
+                found: false,
+                source: 'tax_registry',
+                externalLookupAttempted: true,
+                externalLookupNote: null,
+                fetchedAt,
+              };
+            }
+
+            const classified = classifyVietnamTaxStatus(recorded.statusText);
+            return {
+              found: true,
+              normalizedTaxCode: local.normalizedTaxCode,
+              codeKind: local.codeKind,
+              source: 'tax_registry',
+              legalName: recorded.name,
+              address: recorded.address,
+              taxStatus: classified.taxStatus,
+              taxStatusText: recorded.statusText,
+              inactiveWarning: classified.inactiveWarning,
+              externalLookupAvailable: true,
+              externalLookupAttempted: true,
+              externalLookupNote: null,
+              fetchedAt,
+            };
           }),
         ),
       },
