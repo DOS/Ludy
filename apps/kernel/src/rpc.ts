@@ -24,7 +24,7 @@ import { ResponseHeadersPlugin } from '@orpc/server/plugins';
 import type { Db } from '@ludy/db';
 import { EXTRACT_LIMITS, encodePdfTransformInput, type ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView } from '@ludy/kernel-contract';
-import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFeed, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFeed, sandboxBankFeed, stripeBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
@@ -14095,6 +14095,12 @@ export function createRpcHandler(
           });
           const wiseProfileId = listed[0]?.externalAccountId.split(':')[0] ?? '';
           if (!wiseProfileId) throw new DomainError('BANK_FEED_WISE_NO_ACCOUNT', 422, 'Mã API Wise này chưa có số dư tiền tệ nào đang hoạt động');
+          // Probe one statement window at connect time so SCA-locked tokens fail fast (#12927).
+          if (provider.check) {
+            await provider.check(secret).catch((error: unknown) => {
+              throw globalBankFeedConnectError('Wise Business', error);
+            });
+          }
           const externalAccountId = `wise-${wiseProfileId}`;
           const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
           const command: ChannelConnectInput = {
@@ -14123,15 +14129,23 @@ export function createRpcHandler(
           const own = globalBankConnectsPerOrg.take(orgId);
           const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
           if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
-          const provider = hosted.bank_stripe as BankFeedProvider;
-          const secret = JSON.stringify({ apiToken: input.apiToken });
+          const provider = hosted.bank_stripe as ReturnType<typeof stripeBankFeed>;
+          const probeSecret = JSON.stringify({ apiToken: input.apiToken });
+          let stripeAccountId: string;
+          try {
+            stripeAccountId = await provider.accountId(probeSecret);
+          } catch (error) {
+            throw globalBankFeedConnectError('Stripe', error);
+          }
+          const secret = JSON.stringify({ apiToken: input.apiToken, accountId: stripeAccountId });
           try {
             await (provider.check ? provider.check(secret) : provider.accounts(secret));
           } catch (error) {
             throw globalBankFeedConnectError('Stripe', error);
           }
           const stripeMode = input.apiToken.startsWith('rk_live_') ? 'live' : 'test';
-          const externalAccountId = `stripe-${stripeMode}-${createHash('sha256').update(input.apiToken).digest('hex').slice(0, 16)}`;
+          // Key the connection by the Stripe account id (and live/test mode) rather than key hash (#12927).
+          const externalAccountId = `stripe-${stripeMode}-${stripeAccountId}`;
           const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
           const command: ChannelConnectInput = {
             provider: provider.id,

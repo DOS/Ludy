@@ -616,6 +616,7 @@ export * from './domain/bank-statement.ts';
 export * from './domain/pdf-bank-statement-parser.ts';
 export * from './domain/gnt-receipt-parser.ts';
 export * from './domain/bank-match.ts';
+export * from './domain/open-banking-match.ts';
 export * from './domain/tax-risk-audit.ts';
 export * from './domain/tax-filing-receipt.ts';
 export {
