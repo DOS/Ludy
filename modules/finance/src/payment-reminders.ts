@@ -34,6 +34,8 @@ import {
   type PaymentReminderSent,
   type PaymentReminderVietQr,
   type ReminderChannel,
+  type ReminderCollectionSnippet,
+  type ReminderRecurringTemplate,
   type ReminderStage,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -50,18 +52,25 @@ import {
   addDays,
   allForeignAmountsOf,
   allocateReceivable,
+  buildReadyCollectionSnippet,
+  classifyCadenceStage,
   foreignTotalsOf,
   invoicesForStage,
   isCollectionPaused,
+  isReadyTingeeCollectionIntent,
+  isReadyTingeeVirtualAccount,
   noticeLevel,
   overdueOf,
   reminderLang,
   stageOf,
+  summarizeCadenceBuckets,
   templateWords,
   totalOf,
   type NoticeLevel,
   type OpenInvoice,
   type Receivable,
+  type ReminderCollectionIntentCandidate,
+  type ReminderVirtualAccountCandidate,
   type SaleInvoice,
 } from './domain/payment-reminder.ts';
 import { buildInvoiceTransferTag, buildInvoiceVietQr, buildInvoiceWireTag } from './domain/vietqr-collection.ts';
@@ -449,6 +458,161 @@ export async function receivableAccountPrefix(ctx: QueryContext, entity: string,
   return isInternationalRegime(regime) ? accountFor(regime, 'accounts_receivable') : RECEIVABLE_ACCOUNT;
 }
 
+// Active recurring customer invoice templates scoped strictly by org_id + legal_entity_id (#13047, Wave 28-1).
+async function loadRecurringTemplatesByParty(
+  ctx: QueryContext,
+  entity: string,
+  partyIds: readonly string[],
+): Promise<Map<string, ReminderRecurringTemplate>> {
+  const out = new Map<string, ReminderRecurringTemplate>();
+  if (partyIds.length === 0) return out;
+  const allIds = await partyGroupIds(ctx, partyIds);
+  const keptParty = sql<string>`coalesce(p.duplicate_of, p.id)`;
+  const rows = await ctx.trx
+    .selectFrom('ludy_finance.recurring_invoice_template as t')
+    .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 't.org_id').onRef('p.id', '=', 't.party_id'))
+    .select([keptParty.as('kept_id'), 't.id', 't.label', 't.frequency', 't.day_of_month'])
+    .distinctOn(keptParty)
+    .where('t.org_id', '=', ctx.orgId)
+    .where('t.legal_entity_id', '=', entity)
+    .where('t.active', '=', true)
+    .where(sql<boolean>`t.party_id = ANY(${sql.val(allIds)}::uuid[])`)
+    .orderBy(keptParty)
+    .orderBy('t.updated_at', 'desc')
+    .orderBy('t.id', 'desc')
+    .execute();
+  for (const row of rows) {
+    out.set(row.kept_id, {
+      id: row.id,
+      label: oneLine(row.label, 120),
+      frequency: row.frequency,
+      dayOfMonth: Number(row.day_of_month),
+    });
+  }
+  return out;
+}
+
+// Ready Tingee VA and payment-collection link snippets scoped strictly by org_id + legal_entity_id (#13047, Wave 28-1).
+// Strictly excludes Global packs, sandbox rows, queued/failed dispatches, and PENDING-* virtual accounts.
+async function loadReadyCollectionSnippetsByParty(
+  ctx: QueryContext,
+  entity: string,
+  customers: readonly { partyId: string; stageInvoices: readonly OpenInvoice[] }[],
+  localizationPack: 'vn' | 'global',
+): Promise<Map<string, ReminderCollectionSnippet>> {
+  const out = new Map<string, ReminderCollectionSnippet>();
+  if (isGlobalPack({ localizationPack }) || customers.length === 0) return out;
+  const partyIds = customers.map((c) => c.partyId);
+  const allIds = await partyGroupIds(ctx, partyIds);
+  const keptParty = sql<string>`coalesce(p.duplicate_of, p.id)`;
+
+  const [vaRows, intentRows] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_finance.virtual_account_assignment as va')
+      .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'va.org_id').onRef('p.id', '=', 'va.party_id'))
+      .select([
+        keptParty.as('kept_id'),
+        'va.id',
+        'va.provider',
+        'va.bank_code',
+        'va.account_number',
+        'va.account_name',
+        'va.status',
+        'va.dispatch_status',
+      ])
+      .where('va.org_id', '=', ctx.orgId)
+      .where('va.legal_entity_id', '=', entity)
+      .where('va.provider', '=', 'tingee')
+      .where('va.status', '=', 'active')
+      .where('va.dispatch_status', '=', 'ready')
+      .where(sql<boolean>`va.party_id = ANY(${sql.val(allIds)}::uuid[])`)
+      .where(sql<boolean>`va.account_number NOT ILIKE 'PENDING-%'`)
+      .orderBy('va.created_at', 'desc')
+      .orderBy('va.id', 'desc')
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_finance.payment_collection_intent as pci')
+      .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'pci.org_id').onRef('p.id', '=', 'pci.party_id'))
+      .select([
+        keptParty.as('kept_id'),
+        'pci.id',
+        'pci.provider',
+        'pci.reference_kind',
+        'pci.reference_id',
+        'pci.status',
+        'pci.dispatch_status',
+        'pci.payment_url',
+        'pci.virtual_account_number',
+        'pci.bank_code',
+      ])
+      .where('pci.org_id', '=', ctx.orgId)
+      .where('pci.legal_entity_id', '=', entity)
+      .where('pci.provider', '=', 'tingee')
+      .where('pci.status', 'in', ['pending', 'partial'])
+      .where('pci.dispatch_status', '=', 'ready')
+      .where(sql<boolean>`pci.party_id = ANY(${sql.val(allIds)}::uuid[])`)
+      .orderBy('pci.created_at', 'desc')
+      .orderBy('pci.id', 'desc')
+      .execute(),
+  ]);
+
+  const vaByParty = new Map<string, ReminderVirtualAccountCandidate>();
+  for (const row of vaRows) {
+    if (vaByParty.has(row.kept_id)) continue;
+    const candidate: ReminderVirtualAccountCandidate = {
+      id: row.id,
+      provider: row.provider,
+      bankCode: row.bank_code,
+      accountNumber: row.account_number,
+      accountName: row.account_name,
+      status: row.status,
+      dispatchStatus: row.dispatch_status,
+    };
+    if (isReadyTingeeVirtualAccount(candidate)) {
+      vaByParty.set(row.kept_id, candidate);
+    }
+  }
+
+  const intentsByParty = new Map<string, Array<{ referenceKind: string; referenceId: string; candidate: ReminderCollectionIntentCandidate }>>();
+  for (const row of intentRows) {
+    const candidate: ReminderCollectionIntentCandidate = {
+      id: row.id,
+      provider: row.provider,
+      status: row.status,
+      dispatchStatus: row.dispatch_status,
+      paymentUrl: row.payment_url,
+      virtualAccountNumber: row.virtual_account_number,
+      bankCode: row.bank_code,
+    };
+    if (!isReadyTingeeCollectionIntent(candidate)) continue;
+    const list = intentsByParty.get(row.kept_id);
+    const entry = { referenceKind: row.reference_kind, referenceId: row.reference_id, candidate };
+    if (list) list.push(entry);
+    else intentsByParty.set(row.kept_id, [entry]);
+  }
+
+  for (const customer of customers) {
+    const va = vaByParty.get(customer.partyId) ?? null;
+    const partyIntents = intentsByParty.get(customer.partyId) ?? [];
+    const invoiceIds = new Set(customer.stageInvoices.map((i) => i.id));
+    const matchedIntent =
+      partyIntents.find((i) => i.referenceKind === 'invoice' && invoiceIds.has(i.referenceId))?.candidate ??
+      partyIntents[0]?.candidate ??
+      null;
+    const lang = reminderLang(customer.stageInvoices, localizationPack);
+    const snippet = buildReadyCollectionSnippet({
+      lang,
+      localizationPack,
+      intent: matchedIntent,
+      va,
+    });
+    if (snippet !== null) {
+      out.set(customer.partyId, snippet);
+    }
+  }
+  return out;
+}
+
 const STAGE_RANK: Record<ReminderStage, number> = { overdue: 0, due: 1, pre_due_3d: 2 };
 
 function summary(
@@ -459,6 +623,11 @@ function summary(
   last: LastReminderInfo | undefined,
   zalo: ZaloAvailability,
   localizationPack: 'vn' | 'global' = 'vn',
+  enrichment?: {
+    preDueDays?: number;
+    recurringTemplate?: ReminderRecurringTemplate | null;
+    collectionSnippet?: ReminderCollectionSnippet | null;
+  },
 ): PaymentReminderCustomer {
   const trueNoticeLevel: NoticeLevel | null = stage === 'overdue' ? (noticeLevel(invoices) as NoticeLevel) : null;
   const level: NoticeLevel = trueNoticeLevel ?? 1;
@@ -472,6 +641,7 @@ function summary(
       : zalo.orgConnected
         ? ZALO_CUSTOMER_UNLINKED_REASON
         : ZALO_ORG_UNCONNECTED_REASON;
+  const daysOverdue = Math.max(...invoices.map((i) => i.daysOverdue));
   return {
     partyId: customer.partyId,
     name: customer.name,
@@ -481,7 +651,7 @@ function summary(
     noticeLevel: trueNoticeLevel,
     lang: reminderLang(invoices, localizationPack),
     invoiceCount: invoices.length,
-    daysOverdue: Math.max(...invoices.map((i) => i.daysOverdue)),
+    daysOverdue,
     total: totalOf(invoices),
     foreignTotals: foreignTotalsOf(invoices, book),
     hasForeignCurrency: invoices.some((i) => i.currency.trim().toUpperCase() !== book),
@@ -490,6 +660,9 @@ function summary(
     lastReminder: last ? { at: last.at, level: last.level, stage: last.stage, channel: last.channel } : null,
     zaloAvailable: hasZalo,
     zaloUnavailableReason,
+    cadenceStage: classifyCadenceStage(daysOverdue, enrichment?.preDueDays),
+    recurringTemplate: enrichment?.recurringTemplate ?? null,
+    collectionSnippet: enrichment?.collectionSnippet ?? null,
   };
 }
 
@@ -523,13 +696,32 @@ export const paymentRemindersList = defineQuery({
     const isGlobal = isGlobalPack({ localizationPack });
     const book = currency.trim().toUpperCase();
     const shownIds = shown.map((c) => c.partyId);
-    const [last, zalo] = await Promise.all([
+    const [last, zalo, recurringTemplates, collectionSnippets] = await Promise.all([
       lastReminders(ctx, entity, shownIds),
       isGlobal ? Promise.resolve(noZalo()) : zaloAvailability(ctx, shownIds),
+      loadRecurringTemplatesByParty(ctx, entity, shownIds),
+      loadReadyCollectionSnippetsByParty(ctx, entity, shown, localizationPack),
     ]);
+    const customerSummaries = shown.map((c) =>
+      summary(c, c.stage as ReminderStage, c.stageInvoices, currency, last.get(c.partyId), zalo, localizationPack, {
+        preDueDays: orgSetting.preDueDays,
+        recurringTemplate: recurringTemplates.get(c.partyId) ?? null,
+        collectionSnippet: collectionSnippets.get(c.partyId) ?? null,
+      }),
+    );
+    const cadenceSummary = summarizeCadenceBuckets(
+      customerSummaries.map((c) => ({
+        partyId: c.partyId,
+        daysOverdue: c.daysOverdue,
+        total: c.total,
+        hasRecurringTemplate: c.recurringTemplate !== null && c.recurringTemplate !== undefined,
+        hasReadyCollectionSnippet: c.collectionSnippet !== null && c.collectionSnippet !== undefined,
+      })),
+      orgSetting.preDueDays,
+    );
     return zPaymentReminderList.parse({
       currency,
-      customers: shown.map((c) => summary(c, c.stage as ReminderStage, c.stageInvoices, currency, last.get(c.partyId), zalo, localizationPack)),
+      customers: customerSummaries,
       more: filtered.length > shown.length,
       termsDays: orgSetting.termsDays,
       preDueDays: orgSetting.preDueDays,
@@ -537,6 +729,7 @@ export const paymentRemindersList = defineQuery({
       enableDueDay: orgSetting.enableDueDay,
       defaultChannel: isGlobal ? 'email' : orgSetting.defaultChannel,
       stageCounts,
+      cadenceSummary,
       paused: paused
         .sort((a, b) => (a.pausedUntil ?? '').localeCompare(b.pausedUntil ?? '') || a.name.localeCompare(b.name, 'vi') || a.partyId.localeCompare(b.partyId))
         .slice(0, PAYMENT_REMINDER_CUSTOMERS_MAX)
@@ -627,14 +820,20 @@ export const paymentReminderDraft = defineQuery({
     if (customer.paused) throw customerPaused();
     const locale = await orgLocale(ctx);
     const isGlobal = isGlobalPack({ localizationPack: locale.localizationPack });
-    const [org, lastMap, zalo, payToList] = await Promise.all([
+    const [org, lastMap, zalo, payToList, recurringTemplates, collectionSnippets] = await Promise.all([
       orgName(ctx, entity),
       lastReminders(ctx, entity, [customer.partyId]),
       isGlobal ? Promise.resolve(noZalo()) : zaloAvailability(ctx, [customer.partyId]),
       payToOptions(ctx, entity, today),
+      loadRecurringTemplatesByParty(ctx, entity, [customer.partyId]),
+      loadReadyCollectionSnippetsByParty(ctx, entity, [{ partyId: customer.partyId, stageInvoices }], locale.localizationPack),
     ]);
     const currency = locale.baseCurrency;
-    const row = summary(customer, stage, stageInvoices, currency, lastMap.get(customer.partyId), zalo, locale.localizationPack);
+    const row = summary(customer, stage, stageInvoices, currency, lastMap.get(customer.partyId), zalo, locale.localizationPack, {
+      preDueDays: orgSetting.preDueDays,
+      recurringTemplate: recurringTemplates.get(customer.partyId) ?? null,
+      collectionSnippet: collectionSnippets.get(customer.partyId) ?? null,
+    });
     // The transfer note of the mail that would go out today, and the QR of each recorded account that can have one (#6709).
     const memo = reminderMemo({ orgId: ctx.orgId, legalEntityId: entity, partyId: customer.partyId, level: row.level, day: today });
     const inVnd = !isGlobal && currency.trim().toUpperCase() === 'VND' && !row.hasForeignCurrency;
@@ -656,6 +855,9 @@ export const paymentReminderDraft = defineQuery({
       defaultChannel: isGlobal ? 'email' : orgSetting.defaultChannel,
       zaloAvailable: row.zaloAvailable ?? false,
       zaloUnavailableReason: row.zaloUnavailableReason ?? null,
+      cadenceStage: row.cadenceStage ?? null,
+      recurringTemplate: row.recurringTemplate ?? null,
+      collectionSnippet: row.collectionSnippet ?? null,
       lang: row.lang,
       invoices: stageInvoices.map((i) => {
         const transferTag = buildInvoiceTransferTag(i.series, i.number);

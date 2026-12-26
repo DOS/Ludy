@@ -6,7 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CollectionSetting, CustomerCollectionList, PaymentReminderCustomer, PaymentReminderDraft } from '@ludy/kernel-contract';
+import type { CadenceSummary, CollectionSetting, CustomerCollectionList, PaymentReminderCustomer, PaymentReminderDraft } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
@@ -66,7 +66,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
-const { AgingBucketStrip, CustomerTermsSection, DraftCard, SettingsCard } = await import('../src/routes/payment-reminders.tsx');
+const { AgingBucketStrip, CadenceAdvisorCard, CustomerTermsSection, DraftCard, SettingsCard } = await import('../src/routes/payment-reminders.tsx');
 
 const KEY = ['paymentReminders', 'customer', 'list'] as const;
 
@@ -1095,5 +1095,100 @@ describe('Payment Reminders overdue aging buckets & formula-safe CSV export (#12
     expect(enHtml).toContain('90+ days');
     expect(enHtml).toContain('4 overdue customers');
     expect(enHtml).not.toContain('Ask Ly');
+  });
+
+  it('renders CadenceAdvisorCard with 3 stages, AI-off deterministic support, 44px touch targets, VN/Global parity, viewer read-only, and zero coworker chat buttons (#13047)', () => {
+    client.current.clear();
+    client.current.setQueryData(['ai', 'meter'], { aiOn: false, state: 'ok', resetAt: null, percent: null });
+    const summary: CadenceSummary = {
+      upcoming_3d: {
+        stage: 'upcoming_3d',
+        count: 1,
+        total: '1000000',
+        partyIds: ['0195a1b2-c3d4-7000-8000-000000000501'],
+        recurringCount: 1,
+        readySnippetCount: 1,
+      },
+      overdue_7d: {
+        stage: 'overdue_7d',
+        count: 2,
+        total: '3500000',
+        partyIds: ['0195a1b2-c3d4-7000-8000-000000000502', '0195a1b2-c3d4-7000-8000-000000000503'],
+        recurringCount: 0,
+        readySnippetCount: 1,
+      },
+      overdue_30d: {
+        stage: 'overdue_30d',
+        count: 1,
+        total: '5000000',
+        partyIds: ['0195a1b2-c3d4-7000-8000-000000000504'],
+        recurringCount: 1,
+        readySnippetCount: 0,
+      },
+      totalCount: 4,
+      totalAmount: '9500000',
+    };
+
+    const renderCadence = (opts: { locale: 'vi' | 'en'; canSend: boolean; isGlobal?: boolean }) => {
+      setActiveLocale(opts.locale);
+      try {
+        return renderToStaticMarkup(
+          <QueryClientProvider client={client.current}>
+            <I18nProvider>
+              <CadenceAdvisorCard
+                summary={summary}
+                currency={opts.isGlobal ? 'USD' : 'VND'}
+                canSend={opts.canSend}
+                isGlobal={opts.isGlobal}
+                onPrepareProposal={() => undefined}
+              />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      } finally {
+        setActiveLocale('vi');
+      }
+    };
+
+    const viHtml = renderCadence({ locale: 'vi', canSend: true });
+    expect(viHtml).toContain('data-testid="reminder-cadence-advisor"');
+    expect(viHtml).toContain('data-testid="reminder-cadence-stage-upcoming_3d"');
+    expect(viHtml).toContain('data-testid="reminder-cadence-stage-overdue_7d"');
+    expect(viHtml).toContain('data-testid="reminder-cadence-stage-overdue_30d"');
+    expect(viHtml).toContain('data-testid="reminder-cadence-prepare-upcoming_3d"');
+    expect(viHtml).toContain('data-testid="reminder-cadence-prepare-overdue_7d"');
+    expect(viHtml).toContain('data-testid="reminder-cadence-prepare-overdue_30d"');
+    expect(viHtml).toContain('data-testid="reminder-cadence-recurring-upcoming_3d"');
+    expect(viHtml).toContain('data-testid="reminder-cadence-snippet-upcoming_3d"');
+    expect(viHtml).toContain('Chuẩn bị đề xuất nhắc nợ');
+    expect(viHtml).toContain('min-h-11');
+    expect(viHtml).toContain('tabular-nums');
+    expect(viHtml).not.toContain('Hỏi Ly');
+
+    // Global orgs hide VN-only Tingee snippet badges while preserving recurring template badges and prepare buttons.
+    const globalHtml = renderCadence({ locale: 'en', canSend: true, isGlobal: true });
+    expect(globalHtml).toContain('Prepare reminder proposal');
+    expect(globalHtml).toContain('data-testid="reminder-cadence-recurring-upcoming_3d"');
+    expect(globalHtml).not.toContain('data-testid="reminder-cadence-snippet-upcoming_3d"');
+    expect(globalHtml).not.toContain('Ask Ly');
+
+    // Viewer mode renders stage metrics without any prepare/send button.
+    const viewerHtml = renderCadence({ locale: 'en', canSend: false });
+    expect(viewerHtml).toContain('data-testid="reminder-cadence-advisor"');
+    expect(viewerHtml).not.toContain('data-testid="reminder-cadence-prepare-upcoming_3d"');
+    expect(viewerHtml).not.toContain('<button');
+
+    // 1:1 EN/VI cadence key parity with zero em/en dashes.
+    expect(Object.keys(viMessages.paymentReminders.cadence).sort()).toEqual(Object.keys(en.paymentReminders.cadence).sort());
+    expect(Object.keys(viMessages.paymentReminders.cadence.stages).sort()).toEqual(Object.keys(en.paymentReminders.cadence.stages).sort());
+    const flatValues = [
+      ...Object.values(viMessages.paymentReminders.cadence).filter((v): v is string => typeof v === 'string'),
+      ...Object.values(en.paymentReminders.cadence).filter((v): v is string => typeof v === 'string'),
+      ...Object.values(viMessages.paymentReminders.cadence.stages).flatMap((s) => Object.values(s)),
+      ...Object.values(en.paymentReminders.cadence.stages).flatMap((s) => Object.values(s)),
+    ];
+    for (const text of flatValues) {
+      expect(text).not.toMatch(/[\u2013\u2014]/);
+    }
   });
 });
