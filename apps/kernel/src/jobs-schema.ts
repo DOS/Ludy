@@ -91,7 +91,7 @@ export const QUEUES = {
   // Created by the Dy action bundle migration (#9313): zero-egress deterministic event evaluator and AI bundle generator.
   crmDyBundleEval: 'crm-dy-bundle-eval',
   crmDyBundleGenerate: 'crm-dy-bundle-generate',
-  // Created by the 2-way sales rep mailbox sync migration (20270610090000, #13111): Gmail/Microsoft 365 delta sync & reply delivery, and metered Dy next-step/commitment extraction.
+  // Created by the 2-way sales rep mailbox sync migration (20270610100000, #13111): Gmail/Microsoft 365 delta sync & reply delivery, and metered Dy next-step/commitment extraction.
   crmRepMailboxSync: 'crm-rep-mailbox-sync',
   crmRepMailboxExtract: 'crm-rep-mailbox-extract',
   // Created by the batch company enrichment migration (20270530130000, #9546).
