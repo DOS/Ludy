@@ -82,6 +82,31 @@ export function billingPeriodMatchesCadence(period: string, cadence: RecurringSa
   return /^\d{4}$/.test(period);
 }
 
+function billingPeriodMonthRange(period: string): { year: number; startMonth: number; endMonth: number } | null {
+  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
+    const year = Number(period.slice(0, 4));
+    const m = Number(period.slice(5, 7));
+    return { year, startMonth: m, endMonth: m };
+  }
+  if (/^\d{4}-Q[1-4]$/.test(period)) {
+    const year = Number(period.slice(0, 4));
+    const q = Number(period.slice(6, 7));
+    return { year, startMonth: (q - 1) * 3 + 1, endMonth: q * 3 };
+  }
+  if (/^\d{4}$/.test(period)) {
+    return { year: Number(period), startMonth: 1, endMonth: 12 };
+  }
+  return null;
+}
+
+/** True when two billing period keys (YYYY-MM, YYYY-Qn, or YYYY) overlap in calendar months. */
+export function billingPeriodsOverlap(a: string, b: string): boolean {
+  const ra = billingPeriodMonthRange(a);
+  const rb = billingPeriodMonthRange(b);
+  if (!ra || !rb || ra.year !== rb.year) return false;
+  return ra.startMonth <= rb.endMonth && rb.startMonth <= ra.endMonth;
+}
+
 /**
  * Computes the first scheduled run date >= startDate for (dayOfMonth, cadence).
  * Returns null if endDate is set and the first candidate falls after endDate.

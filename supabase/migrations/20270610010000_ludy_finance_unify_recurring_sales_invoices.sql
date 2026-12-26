@@ -168,10 +168,17 @@ BEGIN
       )
     END,
     (
-      SELECT MAX(COALESCE(d.invoice_date, (g.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date))
+      SELECT MAX(
+        pg_catalog.make_date(
+          pg_catalog.left(g.period_ym, 4)::integer,
+          pg_catalog.substring(g.period_ym, 6, 2)::integer,
+          LEAST(
+            t.day_of_month::integer,
+            EXTRACT(DAY FROM (pg_catalog.to_date(g.period_ym || '-01', 'YYYY-MM-DD') + INTERVAL '1 month - 1 day'))::integer
+          )
+        )
+      )
         FROM ludy_finance.recurring_invoice_generation g
-        LEFT JOIN ludy_finance.einvoice_draft d
-          ON d.org_id = g.org_id AND d.id = g.einvoice_draft_id
        WHERE g.org_id = t.org_id
          AND g.template_id = t.id
          AND g.einvoice_draft_id IS NOT NULL
@@ -248,7 +255,14 @@ BEGIN
         THEN pg_catalog.left(g.period_ym, 4) || '-Q' || (((pg_catalog.substring(g.period_ym, 6, 2)::integer - 1) / 3) + 1)::text
       ELSE g.period_ym
     END,
-    COALESCE(d.invoice_date, (g.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date),
+    pg_catalog.make_date(
+      pg_catalog.left(g.period_ym, 4)::integer,
+      pg_catalog.substring(g.period_ym, 6, 2)::integer,
+      LEAST(
+        s.day_of_month,
+        EXTRACT(DAY FROM (pg_catalog.to_date(g.period_ym || '-01', 'YYYY-MM-DD') + INTERVAL '1 month - 1 day'))::integer
+      )
+    ),
     'manual',
     'generated',
     g.einvoice_draft_id,
@@ -261,8 +275,6 @@ BEGIN
     ON s.org_id = g.org_id
    AND s.legal_entity_id = g.legal_entity_id
    AND s.id = g.template_id
-  LEFT JOIN ludy_finance.einvoice_draft d
-    ON d.org_id = g.org_id AND d.id = g.einvoice_draft_id
   LEFT JOIN ludy_finance.payment_collection_intent pi
     ON pi.org_id = g.org_id AND pi.id = g.payment_collection_intent_id
   WHERE g.template_id IS NOT NULL

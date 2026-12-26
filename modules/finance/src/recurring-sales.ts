@@ -63,6 +63,7 @@ import {
   advanceRunDate,
   billingPeriodForDate,
   billingPeriodMatchesCadence,
+  billingPeriodsOverlap,
   cadenceMonths,
   clampDate,
   computeRecurringSalesLines,
@@ -589,20 +590,19 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
         if (afterLastPeriod > anchorFloor) anchorFloor = afterLastPeriod;
       }
       nextRunOn = nextRunOnOrAfter(input.startDate, input.dayOfMonth, input.cadence, anchorFloor, endDate);
-      if (before.cadence !== input.cadence && nextRunOn !== null) {
+      if (cadenceOrStartChanged && nextRunOn !== null) {
         const generatedRuns = await ctx.trx
           .selectFrom('ludy_finance.recurring_sales_invoice_run')
-          .select(['run_date'])
+          .select(['billing_period'])
           .where('org_id', '=', ctx.orgId)
           .where('schedule_id', '=', before.id)
           .where('status', '=', 'generated')
           .where('einvoice_draft_id', 'is not', null)
-          .where('run_date', '>=', anchorFloor)
           .execute();
-        const coveredPeriods = new Set(
-          generatedRuns.map((r) => billingPeriodForDate(r.run_date, input.cadence)),
-        );
-        while (nextRunOn !== null && coveredPeriods.has(billingPeriodForDate(nextRunOn, input.cadence))) {
+        while (
+          nextRunOn !== null &&
+          generatedRuns.some((r) => billingPeriodsOverlap(r.billing_period, billingPeriodForDate(nextRunOn as string, input.cadence)))
+        ) {
           nextRunOn = advanceRunDate(nextRunOn, input.dayOfMonth, input.cadence, endDate);
         }
       }
@@ -909,7 +909,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       .executeTakeFirst()) as unknown as RunRow | undefined;
 
     // Cross-cadence overlap guard: if the schedule's cadence was changed after an earlier run (e.g. monthly '2029-03'
-    // switched to quarterly '2029-Q1'), check generated runs whose run_date falls in the same new billingPeriod.
+    // <-> quarterly '2029-Q1'), check prior runs with a different cadence key whose month range overlaps billingPeriod.
     if (!existing) {
       const priorRuns = (await ctx.trx
         .selectFrom('ludy_finance.recurring_sales_invoice_run')
@@ -923,7 +923,9 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
         .orderBy('run_date', 'desc')
         .orderBy('id', 'desc')
         .execute()) as unknown as RunRow[];
-      const overlapping = priorRuns.find((r) => billingPeriodForDate(r.run_date, schedule.cadence) === billingPeriod);
+      const overlapping = priorRuns.find(
+        (r) => !billingPeriodMatchesCadence(r.billing_period, schedule.cadence) && billingPeriodsOverlap(r.billing_period, billingPeriod),
+      );
       if (overlapping) {
         existing = overlapping;
       }
