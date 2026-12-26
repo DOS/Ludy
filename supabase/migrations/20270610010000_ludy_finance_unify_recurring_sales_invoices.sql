@@ -230,6 +230,40 @@ BEGIN
 
   -- Carry over both live draft runs and deleted-draft orphaned payment-collection intents (preferring live drafts,
   -- then paid/partial intents, then pending intents) so double collection is strictly prevented.
+  -- Only collapse period_ym to YYYY-Q# when s.cadence = 'quarterly', period_ym is a quarter-start month (01/04/07/10),
+  -- and there is only 1 qualifying run in that quarter; otherwise preserve g.period_ym verbatim so legacy monthly-then-quarterly
+  -- templates never lose runs or mis-anchor run_date.
+  WITH qualifying_runs AS (
+    SELECT
+      g.org_id,
+      g.id,
+      g.legal_entity_id,
+      g.template_id,
+      g.period_ym,
+      g.einvoice_draft_id,
+      g.payment_collection_intent_id,
+      g.created_by,
+      g.created_at,
+      s.cadence,
+      s.day_of_month,
+      pi.status AS intent_status,
+      pg_catalog.left(g.period_ym, 4) || '-Q' || (((pg_catalog.substring(g.period_ym, 6, 2)::integer - 1) / 3) + 1)::text AS quarter_key,
+      pg_catalog.count(*) OVER (
+        PARTITION BY
+          g.org_id,
+          g.template_id,
+          pg_catalog.left(g.period_ym, 4) || '-Q' || (((pg_catalog.substring(g.period_ym, 6, 2)::integer - 1) / 3) + 1)::text
+      ) AS quarter_run_count
+    FROM ludy_finance.recurring_invoice_generation g
+    JOIN ludy_finance.recurring_sales_invoice s
+      ON s.org_id = g.org_id
+     AND s.legal_entity_id = g.legal_entity_id
+     AND s.id = g.template_id
+    LEFT JOIN ludy_finance.payment_collection_intent pi
+      ON pi.org_id = g.org_id AND pi.id = g.payment_collection_intent_id
+    WHERE g.template_id IS NOT NULL
+      AND (g.einvoice_draft_id IS NOT NULL OR g.payment_collection_intent_id IS NOT NULL)
+  )
   INSERT INTO ludy_finance.recurring_sales_invoice_run (
     org_id,
     id,
@@ -246,48 +280,42 @@ BEGIN
     created_at
   )
   SELECT
-    g.org_id,
-    g.id,
-    g.legal_entity_id,
-    g.template_id,
+    q.org_id,
+    q.id,
+    q.legal_entity_id,
+    q.template_id,
     CASE
-      WHEN s.cadence = 'quarterly'
-        THEN pg_catalog.left(g.period_ym, 4) || '-Q' || (((pg_catalog.substring(g.period_ym, 6, 2)::integer - 1) / 3) + 1)::text
-      ELSE g.period_ym
+      WHEN q.cadence = 'quarterly'
+        AND pg_catalog.substring(q.period_ym, 6, 2) IN ('01', '04', '07', '10')
+        AND q.quarter_run_count = 1
+        THEN q.quarter_key
+      ELSE q.period_ym
     END,
     pg_catalog.make_date(
-      pg_catalog.left(g.period_ym, 4)::integer,
-      pg_catalog.substring(g.period_ym, 6, 2)::integer,
+      pg_catalog.left(q.period_ym, 4)::integer,
+      pg_catalog.substring(q.period_ym, 6, 2)::integer,
       LEAST(
-        s.day_of_month,
-        EXTRACT(DAY FROM (pg_catalog.to_date(g.period_ym || '-01', 'YYYY-MM-DD') + INTERVAL '1 month - 1 day'))::integer
+        q.day_of_month,
+        EXTRACT(DAY FROM (pg_catalog.to_date(q.period_ym || '-01', 'YYYY-MM-DD') + INTERVAL '1 month - 1 day'))::integer
       )
     ),
     'manual',
     'generated',
-    g.einvoice_draft_id,
-    g.payment_collection_intent_id,
+    q.einvoice_draft_id,
+    q.payment_collection_intent_id,
     NULL,
-    g.created_by,
-    g.created_at
-  FROM ludy_finance.recurring_invoice_generation g
-  JOIN ludy_finance.recurring_sales_invoice s
-    ON s.org_id = g.org_id
-   AND s.legal_entity_id = g.legal_entity_id
-   AND s.id = g.template_id
-  LEFT JOIN ludy_finance.payment_collection_intent pi
-    ON pi.org_id = g.org_id AND pi.id = g.payment_collection_intent_id
-  WHERE g.template_id IS NOT NULL
-    AND (g.einvoice_draft_id IS NOT NULL OR g.payment_collection_intent_id IS NOT NULL)
+    q.created_by,
+    q.created_at
+  FROM qualifying_runs q
   ORDER BY
-    (g.einvoice_draft_id IS NOT NULL) DESC,
+    (q.einvoice_draft_id IS NOT NULL) DESC,
     CASE
-      WHEN pi.status IN ('paid', 'partial') THEN 0
-      WHEN pi.status = 'pending' THEN 1
+      WHEN q.intent_status IN ('paid', 'partial') THEN 0
+      WHEN q.intent_status = 'pending' THEN 1
       ELSE 2
     END ASC,
-    g.created_at DESC,
-    g.id DESC
+    q.created_at DESC,
+    q.id DESC
   ON CONFLICT DO NOTHING;
 
   -- Advance next_run_on by one cadence step for carried-over active schedules whose next_run_on period already has a generated run.
@@ -318,14 +346,17 @@ BEGIN
           AND r.schedule_id = s.id
           AND r.status = 'generated'
           AND r.einvoice_draft_id IS NOT NULL
-          AND r.billing_period = (
-            CASE
-              WHEN s.cadence = 'quarterly'
-                THEN pg_catalog.to_char(s.next_run_on, 'YYYY') || '-Q' || (((EXTRACT(MONTH FROM s.next_run_on)::integer - 1) / 3) + 1)::text
-              WHEN s.cadence = 'yearly'
-                THEN pg_catalog.to_char(s.next_run_on, 'YYYY')
-              ELSE pg_catalog.to_char(s.next_run_on, 'YYYY-MM')
-            END
+          AND (
+            r.billing_period = (
+              CASE
+                WHEN s.cadence = 'quarterly'
+                  THEN pg_catalog.to_char(s.next_run_on, 'YYYY') || '-Q' || (((EXTRACT(MONTH FROM s.next_run_on)::integer - 1) / 3) + 1)::text
+                WHEN s.cadence = 'yearly'
+                  THEN pg_catalog.to_char(s.next_run_on, 'YYYY')
+                ELSE pg_catalog.to_char(s.next_run_on, 'YYYY-MM')
+              END
+            )
+            OR r.billing_period = pg_catalog.to_char(s.next_run_on, 'YYYY-MM')
           )
      );
 END $$;

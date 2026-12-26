@@ -56421,7 +56421,6 @@ export const en = {
       HOUSEHOLD_CNKD_MONTH_OPEN: 'This month has not ended yet, so the 01/CNKD file cannot be made; it is available the day after the month ends',
       CASH_FORECAST_ITEM_LIMIT: 'An entity holds at most 100 expected items; remove one before adding another.',
       RECURRING_EXPENSE_TEMPLATE_LIMIT: 'An entity holds at most 100 recurring fixed-expense templates; remove one before adding another.',
-      RECURRING_INVOICE_TEMPLATE_LIMIT: 'An entity holds at most 100 recurring customer invoice templates; remove one before adding another.',
       PERIOD_ALREADY_COLLECTED: 'This billing period already has a recorded payment from an earlier draft and cannot generate a duplicate collection intent.',
       RECURRING_SALES_DATE_RANGE: 'The recurring sales invoice schedule date range is invalid.',
       RECURRING_SALES_ENDED: 'This recurring sales invoice schedule has ended and cannot generate new drafts.',
@@ -61177,22 +61176,13 @@ export const en = {
         set: 'Create or update a recurring fixed-expense voucher template',
         remove: 'Remove a recurring fixed-expense voucher template',
       },
-      recurring_invoice_templates: {
-        list: 'View recurring customer invoice templates and monthly draft status',
-      },
-      recurring_invoice_template: {
-        set: 'Create or update a recurring customer invoice template',
-        remove: 'Remove a recurring customer invoice template',
-      },
-      recurring_invoice: {
-        generate_drafts: 'Generate unissued recurring customer invoice drafts and optional pending payment-link drafts for a month',
-      },
       recurring_sales_invoice: {
         create: 'Create a recurring sales e-invoice draft schedule',
         update: 'Update a recurring sales e-invoice draft schedule',
         set_status: 'Change status of a recurring sales e-invoice schedule (active, paused, or ended)',
         delete: 'Delete a recurring sales e-invoice schedule',
         run_period: 'Generate an unissued sales e-invoice draft for one billing period',
+        generate_for_month: 'Batch-generate unissued sales e-invoice drafts (and optional pending payment-link drafts) for a chosen month',
         list: 'List recurring sales e-invoice schedules',
         get: 'View recurring sales e-invoice schedule details and run history',
         summary: 'View recurring sales e-invoice upcoming billing and unissued draft summary',

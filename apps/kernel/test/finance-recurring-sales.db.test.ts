@@ -583,7 +583,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email)
-         VALUES ($1, $2, 'organization', 'Công ty Kế Thừa', '0398765432', 'ketoan@example.com')`,
+         VALUES ($1, $2, 'organization', 'Công ty Kế Thừa', '0312345678', 'ketoan@example.com')`,
         [o.orgId, customerId],
       );
       await c.query(
@@ -643,7 +643,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     expect(summary.unissuedDraftTotal).toBe('4400000');
 
     const brief = await explainRecurringSalesBrief(
-      recurringSalesBriefAi({ budget: new DraftBudget(0) }),
+      recurringSalesBriefAi(null, new DraftBudget()),
       o.orgId,
       o.owner,
       summary,
@@ -675,7 +675,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email)
-         VALUES ($1, $2, 'organization', 'Global & Quarterly Co', '0399887766', 'ap@example.com')`,
+         VALUES ($1, $2, 'organization', 'Global & Quarterly Co', '0312345678', 'ap@example.com')`,
         [o.orgId, customerId],
       );
       // 1. Quarterly legacy template created in November (must anchor to quarter-start month Jan/Apr/Jul/Oct).
@@ -904,5 +904,72 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     );
     expect(overlapCheck.created).toBe(false);
     expect(overlapCheck.einvoiceDraftId).toBe(preGen.created[0]?.einvoiceDraftId);
+
+    // Legacy template switched from monthly (2026-01, 2026-02, 2026-03) to quarterly must preserve all 3 runs
+    // intact as YYYY-MM without dropping any run or blocking Q2 (2026-04).
+    const switchedTplId = randomUUID();
+    const dJan = randomUUID();
+    const dFeb = randomUUID();
+    const dMar = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_finance.recurring_invoice_template
+         (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by, created_at)
+         VALUES ($1, $2, $3, $4, 'Chuyển từ tháng sang quý', 'quarterly', 10, 'VND', $5::jsonb, false, true, $6, '2026-01-01T00:00:00Z')`,
+        [
+          o.orgId,
+          switchedTplId,
+          o.entity,
+          customerId,
+          JSON.stringify([{ description: 'Phí dịch vụ', quantity: '1', unitPrice: '3000000', vatRate: '10%' }]),
+          o.owner,
+        ],
+      );
+      for (const [draftId, date] of [
+        [dJan, '2026-01-10'],
+        [dFeb, '2026-02-10'],
+        [dMar, '2026-03-10'],
+      ] as const) {
+        await c.query(
+          `INSERT INTO ludy_finance.einvoice_draft
+           (org_id, id, legal_entity_id, invoice_date, currency, buyer_kind, buyer_party_id, buyer_name, subtotal, vat_amount, total, created_by)
+           VALUES ($1, $2, $3, $4::date, 'VND', 'business', $5, 'Global & Quarterly Co', 3000000, 300000, 3300000, $6)`,
+          [o.orgId, draftId, o.entity, date, customerId, o.owner],
+        );
+      }
+      for (const [ym, draftId] of [
+        ['2026-01', dJan],
+        ['2026-02', dFeb],
+        ['2026-03', dMar],
+      ] as const) {
+        await c.query(
+          `INSERT INTO ludy_finance.recurring_invoice_generation
+           (org_id, id, legal_entity_id, template_id, period_ym, einvoice_draft_id, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [o.orgId, randomUUID(), o.entity, switchedTplId, ym, draftId, o.owner],
+        );
+      }
+      const migrationSql = readFileSync(
+        fileURLToPath(new URL('../../../supabase/migrations/20270610010000_ludy_finance_unify_recurring_sales_invoices.sql', import.meta.url)),
+        'utf8',
+      );
+      await c.query(migrationSql);
+    });
+
+    const switchedDetail = await rt.query<RecurringSalesInvoiceDetail>(
+      'finance.recurring_sales_invoice.get',
+      { id: switchedTplId, legalEntityId: o.entity },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(switchedDetail.runs.map((r) => r.billingPeriod).sort()).toEqual(['2026-01', '2026-02', '2026-03']);
+
+    // Q2 (2026-04) is NOT blocked by Q1's 2026-01..2026-03 monthly runs.
+    const q2Gen = await rt.execute<RecurringSalesInvoiceGenerateForMonthResult>(
+      'finance.recurring_sales_invoice.generate_for_month',
+      { legalEntityId: o.entity, month: '2026-04', scheduleIds: [switchedTplId] },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(q2Gen.created).toHaveLength(1);
+    expect(q2Gen.created[0]?.billingPeriod).toBe('2026-Q2');
   });
 });

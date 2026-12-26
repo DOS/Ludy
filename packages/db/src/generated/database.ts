@@ -4830,10 +4830,10 @@ export interface FinanceRecurringSalesInvoiceRunTable {
   trigger_kind: string;
   status: string;
   einvoice_draft_id: string | null;
-  payment_collection_intent_id: string | null;
   error_code: string | null;
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  payment_collection_intent_id: string | null;
 }
 
 /** ludy_finance.recurring_sales_invoice */
@@ -4859,10 +4859,10 @@ export interface FinanceRecurringSalesInvoiceTable {
   buyer_email: string | null;
   lines: ColumnType<unknown, string | undefined, string>;
   note: string | null;
-  attach_payment_link: Generated<boolean>;
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  attach_payment_link: Generated<boolean>;
 }
 
 /** ludy_finance.stock_alias */
