@@ -918,6 +918,37 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
           .where('id', '=', existing.payment_collection_intent_id)
           .executeTakeFirst();
         if (orphanIntent && (orphanIntent.status === 'partial' || orphanIntent.status === 'paid')) {
+          if (triggerKind === 'scheduled') {
+            // Keep the existing run + paid/partial intent link and advance next_run_on so the 07:00 sweep never stalls.
+            const { nextRunOn, nextStatus, advanced } = computeNextScheduleState(schedule, billingPeriod);
+            if (advanced) {
+              await ctx.trx
+                .updateTable('ludy_finance.recurring_sales_invoice')
+                .set({ next_run_on: nextRunOn, status: nextStatus, updated_at: ctx.now })
+                .where('org_id', '=', ctx.orgId)
+                .where('id', '=', schedule.id)
+                .execute();
+            }
+            ctx.audit({
+              scheduleId: schedule.id,
+              runId: existing.id,
+              legalEntityId: schedule.legal_entity_id,
+              billingPeriod,
+              triggerKind,
+              skippedReason: 'PERIOD_ALREADY_COLLECTED',
+              paymentCollectionIntentId: orphanIntent.id,
+              nextRunOn,
+              scheduleStatus: nextStatus,
+            });
+            return zRecurringSalesInvoiceRunResult.parse({
+              run: toRunDto({ ...existing, einvoice_draft_state: null }),
+              created: false,
+              einvoiceDraftId: null,
+              paymentCollectionIntentId: orphanIntent.id,
+              nextRunOn,
+              scheduleStatus: nextStatus,
+            });
+          }
           throw new DomainError(
             'PERIOD_ALREADY_COLLECTED',
             409,

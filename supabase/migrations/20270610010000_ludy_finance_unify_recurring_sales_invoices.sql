@@ -42,6 +42,10 @@ DECLARE
   v_today_vn date := (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
   v_month_start date := pg_catalog.date_trunc('month', v_today_vn)::date;
   v_month_last_day integer := EXTRACT(DAY FROM (v_month_start + INTERVAL '1 month - 1 day'))::integer;
+  v_quarter_start date := pg_catalog.date_trunc('quarter', v_today_vn)::date;
+  v_quarter_month_last_day integer := EXTRACT(DAY FROM (v_quarter_start + INTERVAL '1 month - 1 day'))::integer;
+  v_next_quarter_start date := (v_quarter_start + INTERVAL '3 months')::date;
+  v_next_quarter_month_last_day integer := EXTRACT(DAY FROM (v_next_quarter_start + INTERVAL '1 month - 1 day'))::integer;
 BEGIN
   INSERT INTO ludy_finance.recurring_sales_invoice (
     org_id,
@@ -78,24 +82,65 @@ BEGIN
     CASE WHEN t.active THEN 'active' ELSE 'paused' END,
     t.frequency,
     t.day_of_month::integer,
-    LEAST(
-      (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
-      COALESCE(
-        (
-          SELECT MIN(COALESCE(d.invoice_date, (g.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date))
-            FROM ludy_finance.recurring_invoice_generation g
-            LEFT JOIN ludy_finance.einvoice_draft d
-              ON d.org_id = g.org_id AND d.id = g.einvoice_draft_id
-           WHERE g.org_id = t.org_id
-             AND g.template_id = t.id
-             AND g.einvoice_draft_id IS NOT NULL
-        ),
-        (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-      )
-    ),
+    CASE
+      WHEN t.frequency = 'quarterly' THEN
+        pg_catalog.date_trunc(
+          'quarter',
+          LEAST(
+            (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
+            COALESCE(
+              (
+                SELECT MIN(COALESCE(d.invoice_date, (g.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date))
+                  FROM ludy_finance.recurring_invoice_generation g
+                  LEFT JOIN ludy_finance.einvoice_draft d
+                    ON d.org_id = g.org_id AND d.id = g.einvoice_draft_id
+                 WHERE g.org_id = t.org_id
+                   AND g.template_id = t.id
+                   AND (g.einvoice_draft_id IS NOT NULL OR g.payment_collection_intent_id IS NOT NULL)
+              ),
+              (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+            )
+          )
+        )::date
+      ELSE
+        LEAST(
+          (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
+          COALESCE(
+            (
+              SELECT MIN(COALESCE(d.invoice_date, (g.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date))
+                FROM ludy_finance.recurring_invoice_generation g
+                LEFT JOIN ludy_finance.einvoice_draft d
+                  ON d.org_id = g.org_id AND d.id = g.einvoice_draft_id
+               WHERE g.org_id = t.org_id
+                 AND g.template_id = t.id
+                 AND (g.einvoice_draft_id IS NOT NULL OR g.payment_collection_intent_id IS NOT NULL)
+            ),
+            (t.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+          )
+        )
+    END,
     NULL,
     CASE
       WHEN NOT t.active THEN NULL
+      WHEN t.frequency = 'quarterly' THEN (
+        CASE
+          WHEN pg_catalog.make_date(
+            EXTRACT(YEAR FROM v_quarter_start)::integer,
+            EXTRACT(MONTH FROM v_quarter_start)::integer,
+            LEAST(t.day_of_month::integer, v_quarter_month_last_day)
+          ) >= v_today_vn
+          THEN pg_catalog.make_date(
+            EXTRACT(YEAR FROM v_quarter_start)::integer,
+            EXTRACT(MONTH FROM v_quarter_start)::integer,
+            LEAST(t.day_of_month::integer, v_quarter_month_last_day)
+          )
+          ELSE pg_catalog.make_date(
+            EXTRACT(YEAR FROM v_next_quarter_start)::integer,
+            EXTRACT(MONTH FROM v_next_quarter_start)::integer,
+            LEAST(t.day_of_month::integer, v_next_quarter_month_last_day)
+          )
+        END
+      )
       ELSE (
         CASE
           WHEN pg_catalog.make_date(
@@ -108,18 +153,12 @@ BEGIN
             EXTRACT(MONTH FROM v_today_vn)::integer,
             LEAST(t.day_of_month::integer, v_month_last_day)
           )
-          ELSE (
-            pg_catalog.make_date(
-              EXTRACT(YEAR FROM (v_month_start + ((CASE WHEN t.frequency = 'quarterly' THEN 3 ELSE 1 END) * INTERVAL '1 month')))::integer,
-              EXTRACT(MONTH FROM (v_month_start + ((CASE WHEN t.frequency = 'quarterly' THEN 3 ELSE 1 END) * INTERVAL '1 month')))::integer,
-              LEAST(
-                t.day_of_month::integer,
-                EXTRACT(DAY FROM (
-                  v_month_start
-                  + (((CASE WHEN t.frequency = 'quarterly' THEN 3 ELSE 1 END) + 1) * INTERVAL '1 month')
-                  - INTERVAL '1 day'
-                ))::integer
-              )
+          ELSE pg_catalog.make_date(
+            EXTRACT(YEAR FROM (v_month_start + INTERVAL '1 month'))::integer,
+            EXTRACT(MONTH FROM (v_month_start + INTERVAL '1 month'))::integer,
+            LEAST(
+              t.day_of_month::integer,
+              EXTRACT(DAY FROM (v_month_start + INTERVAL '2 months' - INTERVAL '1 day'))::integer
             )
           )
         END
@@ -146,7 +185,27 @@ BEGIN
       WHEN p.email IS NOT NULL AND pg_catalog.char_length(p.email) BETWEEN 3 AND 254 THEN p.email
       ELSE NULL
     END,
-    t.lines_json,
+    -- Canonicalize non-VN plain percentage VAT rates (e.g. '9%', '20%') to 'KHAC:<n>%' for computeRecurringSalesLines.
+    COALESCE(
+      (
+        SELECT pg_catalog.jsonb_agg(
+          CASE
+            WHEN elem ? 'vatRate'
+              AND (elem ->> 'vatRate') ~ '^\d+(?:\.\d+)?%$'
+              AND (elem ->> 'vatRate') NOT IN ('0%', '5%', '8%', '10%')
+            THEN pg_catalog.jsonb_set(elem, '{vatRate}', pg_catalog.to_jsonb('KHAC:' || (elem ->> 'vatRate')))
+            WHEN elem ? 'vat_rate'
+              AND (elem ->> 'vat_rate') ~ '^\d+(?:\.\d+)?%$'
+              AND (elem ->> 'vat_rate') NOT IN ('0%', '5%', '8%', '10%')
+            THEN pg_catalog.jsonb_set(elem, '{vat_rate}', pg_catalog.to_jsonb('KHAC:' || (elem ->> 'vat_rate')))
+            ELSE elem
+          END
+          ORDER BY ord
+        )
+        FROM pg_catalog.jsonb_array_elements(t.lines_json) WITH ORDINALITY AS arr(elem, ord)
+      ),
+      t.lines_json
+    ),
     NULL,
     t.auto_payment_link,
     t.created_by,
@@ -157,6 +216,8 @@ BEGIN
     ON p.org_id = t.org_id AND p.id = t.party_id
   ON CONFLICT (org_id, id) DO NOTHING;
 
+  -- Carry over both live draft runs and deleted-draft orphaned payment-collection intents (preferring live drafts,
+  -- then paid/partial intents, then pending intents) so double collection is strictly prevented.
   INSERT INTO ludy_finance.recurring_sales_invoice_run (
     org_id,
     id,
@@ -197,9 +258,19 @@ BEGIN
    AND s.id = g.template_id
   LEFT JOIN ludy_finance.einvoice_draft d
     ON d.org_id = g.org_id AND d.id = g.einvoice_draft_id
+  LEFT JOIN ludy_finance.payment_collection_intent pi
+    ON pi.org_id = g.org_id AND pi.id = g.payment_collection_intent_id
   WHERE g.template_id IS NOT NULL
-    AND g.einvoice_draft_id IS NOT NULL
-  ORDER BY g.created_at ASC, g.id ASC
+    AND (g.einvoice_draft_id IS NOT NULL OR g.payment_collection_intent_id IS NOT NULL)
+  ORDER BY
+    (g.einvoice_draft_id IS NOT NULL) DESC,
+    CASE
+      WHEN pi.status IN ('paid', 'partial') THEN 0
+      WHEN pi.status = 'pending' THEN 1
+      ELSE 2
+    END ASC,
+    g.created_at DESC,
+    g.id DESC
   ON CONFLICT DO NOTHING;
 
   -- Advance next_run_on by one cadence step for carried-over active schedules whose next_run_on period already has a generated run.

@@ -661,4 +661,137 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     expect(rerun.skipped[0]?.reason).toBe('already_generated');
     expect(rerun.skipped[0]?.einvoiceDraftId).toBe(legacyDraftId);
   });
+
+  it('carries over quarterly templates (Jan/Apr/Jul/Oct), global 9% VAT rates, and deleted-draft paid/pending intents safely (#13038)', async () => {
+    const o = await makeOrg();
+    const customerId = randomUUID();
+    const quarterlyId = randomUUID();
+    const usdId = randomUUID();
+    const paidOrphanTplId = randomUUID();
+    const pendingOrphanTplId = randomUUID();
+    const paidIntentId = randomUUID();
+    const pendingIntentId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email, created_by)
+         VALUES ($1, $2, 'company', 'Global & Quarterly Co', '0399887766', 'ap@example.com', $3)`,
+        [o.orgId, customerId, o.owner],
+      );
+      // 1. Quarterly legacy template created in November (must anchor to quarter-start month Jan/Apr/Jul/Oct).
+      await c.query(
+        `INSERT INTO ludy_finance.recurring_invoice_template
+         (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by, created_at)
+         VALUES ($1, $2, $3, $4, 'Gói quý Q1-Q4', 'quarterly', 31, 'VND', $5::jsonb, false, true, $6, '2026-11-15T00:00:00Z')`,
+        [
+          o.orgId,
+          quarterlyId,
+          o.entity,
+          customerId,
+          JSON.stringify([{ description: 'Phí quý', quantity: '1', unitPrice: '9000000', vatRate: '10%' }]),
+          o.owner,
+        ],
+      );
+      // 2. Global USD template with non-VN 9% VAT rate (must canonicalize to KHAC:9%).
+      await c.query(
+        `INSERT INTO ludy_finance.recurring_invoice_template
+         (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by)
+         VALUES ($1, $2, $3, $4, 'USD 9% Retainer', 'monthly', 10, 'USD', $5::jsonb, false, true, $6)`,
+        [
+          o.orgId,
+          usdId,
+          o.entity,
+          customerId,
+          JSON.stringify([{ description: 'Advisory USD', quantity: '1', unitPrice: '1000', vatRate: '9%' }]),
+          o.owner,
+        ],
+      );
+      // 3. Legacy templates with deleted drafts (einvoice_draft_id = NULL) and paid / pending intents.
+      await c.query(
+        `INSERT INTO ludy_finance.recurring_invoice_template
+         (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by, created_at)
+         VALUES
+           ($1, $2, $3, $4, 'Đã thu tiền nhưng xóa nháp', 'monthly', 10, 'VND', $5::jsonb, true, true, $6, '2026-01-01T00:00:00Z'),
+           ($1, $7, $3, $4, 'Đang chờ thu tiền nhưng xóa nháp', 'monthly', 10, 'VND', $5::jsonb, true, true, $6, '2026-01-01T00:00:00Z')`,
+        [
+          o.orgId,
+          paidOrphanTplId,
+          o.entity,
+          customerId,
+          JSON.stringify([{ description: 'Dịch vụ', quantity: '1', unitPrice: '2000000', vatRate: '0%' }]),
+          o.owner,
+          pendingOrphanTplId,
+        ],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent
+         (org_id, id, legal_entity_id, provider, reference_kind, reference_id, party_id, amount, paid_amount, currency, status, description, created_by)
+         VALUES
+           ($1, $2, $3, 'sandbox', 'invoice', $4::text, $5, 2000000, 2000000, 'VND', 'paid', 'Paid orphan', $6),
+           ($1, $7, $3, 'sandbox', 'invoice', $8::text, $5, 2000000, 0, 'VND', 'pending', 'Pending orphan', $6)`,
+        [o.orgId, paidIntentId, o.entity, randomUUID(), customerId, o.owner, pendingIntentId, randomUUID()],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.recurring_invoice_generation
+         (org_id, id, legal_entity_id, template_id, period_ym, einvoice_draft_id, payment_collection_intent_id, created_by)
+         VALUES
+           ($1, $2, $3, $4, '2026-09', NULL, $5, $6),
+           ($1, $7, $3, $8, '2026-09', NULL, $9, $6)`,
+        [o.orgId, randomUUID(), o.entity, paidOrphanTplId, paidIntentId, o.owner, randomUUID(), pendingOrphanTplId, pendingIntentId],
+      );
+
+      const migrationSql = readFileSync(
+        fileURLToPath(new URL('../../../supabase/migrations/20270610010000_ludy_finance_unify_recurring_sales_invoices.sql', import.meta.url)),
+        'utf8',
+      );
+      await c.query(migrationSql);
+    });
+
+    const list = await rt.query<RecurringSalesInvoiceList>(
+      'finance.recurring_sales_invoice.list',
+      { legalEntityId: o.entity },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+
+    // Quarterly template anchored on Jan/Apr/Jul/Oct.
+    const quarterly = list.items.find((item) => item.id === quarterlyId);
+    expect(quarterly).toBeDefined();
+    expect([1, 4, 7, 10]).toContain(Number(quarterly?.startDate.slice(5, 7)));
+    expect([1, 4, 7, 10]).toContain(Number(quarterly?.nextRunOn?.slice(5, 7)));
+
+    // USD 9% template canonicalized to KHAC:9% with non-zero lines & total (1000 + 90 = 1090).
+    const usd = list.items.find((item) => item.id === usdId);
+    expect(usd).toBeDefined();
+    expect(usd?.lines).toHaveLength(1);
+    expect(usd?.lines[0]?.vatRate).toBe('KHAC:9%');
+    expect(usd?.total).toBe('1090');
+
+    // Paid orphan intent blocks regeneration with PERIOD_ALREADY_COLLECTED (409).
+    await expect(
+      rt.execute(
+        'finance.recurring_sales_invoice.run_period',
+        { id: paidOrphanTplId, billingPeriod: '2026-09', runDate: '2026-09-10' },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'PERIOD_ALREADY_COLLECTED', status: 409 });
+
+    // Pending orphan intent is cancelled cleanly and replaced by a new draft + new intent.
+    const regenerated = await rt.execute<RecurringSalesInvoiceRunResult>(
+      'finance.recurring_sales_invoice.run_period',
+      { id: pendingOrphanTplId, billingPeriod: '2026-09', runDate: '2026-09-10' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(regenerated.created).toBe(true);
+    expect(regenerated.paymentCollectionIntentId).toBeTruthy();
+    expect(regenerated.paymentCollectionIntentId).not.toBe(pendingIntentId);
+
+    const oldPendingStatus = await admin(async (c) => {
+      const res = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_finance.payment_collection_intent WHERE org_id = $1 AND id = $2',
+        [o.orgId, pendingIntentId],
+      );
+      return res.rows[0]?.status;
+    });
+    expect(oldPendingStatus).toBe('cancelled');
+  });
 });
