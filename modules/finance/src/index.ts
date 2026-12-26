@@ -189,15 +189,29 @@ export {
   mapProposalStatusToGenerationStatus,
 } from './domain/recurring-expenses.ts';
 export {
+  budgetRollupAccountPrefixes,
+  buildBudgetRollup,
   buildExpenseBudgets,
   categoryAccountPrefixes,
   classifyExpenseAccount,
+  cogsAccountPrefixes,
   evaluateBudgetStatus,
+  evaluateRevenueStatus,
+  isCogsAccount,
   isOperatingExpenseAccount,
+  isPnlOperatingExpenseAccount,
+  isRevenueAccount,
+  resolveBudgetRollupPeriod,
+  revenueAccountPrefixes,
   usableDefaultMonths,
+  type BuildBudgetRollupInput,
+  type BuildBudgetRollupOutput,
   type BuildExpenseBudgetsInput,
   type BuildExpenseBudgetsOutput,
+  type ManualBudgetEntry,
   type OrgAccountCategoryRule,
+  type ResolvedBudgetRollupPeriod,
+  type RollupMonthLedgerAmounts,
 } from './domain/expense-budgets.ts';
 import { financeUnusualEntriesQuery, unusualEntriesReview } from './unusual-entries.ts';
 import { financeQuarterSummaryQuery } from './quarter-summary.ts';

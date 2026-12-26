@@ -3990,6 +3990,7 @@ export interface FinanceExpenseBudgetTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  warning_pct: Generated<number>;
 }
 
 /** ludy_finance.expense_claim_line */
