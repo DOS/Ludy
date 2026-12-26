@@ -177,7 +177,7 @@ export const QUEUES = {
   conversationsDraft: 'kernel-conversation-draft',
   // Created by the conversation FAQ auto-replies migration (20270606210000): Uy/Dy weekly repeated-question FAQ mining sweep (#12306, Wave E4).
   conversationFaqMine: 'kernel-conversation-faq-mine',
-  // Created by the comment anti-sniping & keyword comment-to-DM migration (20270608160000): Dy weekly uncaptured comment rule suggestion sweep (#12845, Wave I1).
+  // Created by the comment anti-sniping & keyword comment-to-DM migration (20270609200000): Dy weekly uncaptured comment rule suggestion sweep (#12845, Wave I1).
   conversationCommentMine: 'kernel-conversation-comment-mine',
   // Created by the Zalo OA follower broadcast migration (20270517220000): sends one approved Zalo OA follower broadcast via channels.publishers.zalo_oa (#8182).
   zaloBroadcastSend: 'kernel-zalo-broadcast-send',

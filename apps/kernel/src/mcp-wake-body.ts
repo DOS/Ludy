@@ -162,7 +162,7 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.review_ask_due': { scope: ENGAGE, fields: { party_id: 'id', conversation_id: 'id', source: REVIEW_ASK_SOURCES, source_id: 'id', on: 'date' } },
   // Zalo OA share-info submission (#8183; migration 20270521090000): conversation id, party id, and Vietnam calendar day only; zero phone, name, address, or purpose text.
   'engage.contact_shared': { scope: ENGAGE, fields: { conversation_id: 'id', party_id: 'id', on: 'date' } },
-  // Hidden customer phone comment lead (#12845, Wave I1; migration 20270608160000): log id, conversation id, and Vietnam calendar day only; zero phone number, commenter name, or comment text.
+  // Hidden customer phone comment lead (#12845, Wave I1; migration 20270609200000): log id, conversation id, and Vietnam calendar day only; zero phone number, commenter name, or comment text.
   'engage.comment_phone_lead': { scope: ENGAGE, fields: { log_id: 'id', conversation_id: 'id', on: 'date' } },
   // Customer due-back reminder per booking type (#8179; migration 20270522190000): ids and Vietnam due_on calendar day only; zero customer names, contact details, notes, or event type titles.
   'engage.customer_due_back': { scope: ENGAGE, fields: { party_id: 'id', event_type_id: 'id', last_booking_id: 'id', due_on: 'date' } },
