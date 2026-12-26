@@ -71175,6 +71175,7 @@ export const en = {
       directionExpenseOption: 'Expense (Purchase)',
       directionInternalOption: 'Internal',
       directionExpenseFinanceHint: 'Expense (purchase) contract: sales e-invoice is disabled. Record the supplier bill in Accounting.',
+      directionInternalFinanceHint: 'Internal document: sales e-invoice is disabled.',
       directionUpdatedToast: 'Saved contract direction.',
       vyDirectionLabel: 'Suggested classification: {direction}',
       vyDirectionQuote: 'Quote (Page {page}): "{quote}"',

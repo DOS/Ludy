@@ -440,7 +440,10 @@ function PricingInvoiceDraftDialog({
       onDraftCreated(draft.id);
       onOpenChange(false);
     },
-    onError: (err) => toast(errorMessage(err), 'error'),
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', envelope.id] });
+    },
   });
 
   return (
@@ -682,6 +685,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
 
   const [aiDraft, setAiDraft] = useState<SignPostSealDraftResult | null>(null);
   const [pricingDialogOpen, setPricingDialogOpen] = useState(false);
+  const [pricingDialogResetKey, setPricingDialogResetKey] = useState(0);
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
   const [protocolDialogOpen, setProtocolDialogOpen] = useState(false);
   const [createdProject, setCreatedProject] = useState<PostSealProjectKickoffCreated | null>(null);
@@ -731,7 +735,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       queryClient.setQueryData(['sign', 'post-seal-state', envelope.id], res);
       void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', envelope.id] });
     },
-    onError: (err) => toast(errorMessage(err), 'error'),
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', envelope.id] });
+    },
   });
 
   const postSealState = postSealStateQuery.data?.state ?? null;
@@ -829,7 +836,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
         toast(t('vyDraftReadyToast'));
       }
     },
-    onError: (err) => toast(errorMessage(err), 'error'),
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', envelope.id] });
+    },
   });
 
   const orderInvoiceMutation = useMutation({
@@ -911,7 +921,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       await queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
       await queryClient.invalidateQueries({ queryKey: orpc.crm.deals.key() });
     },
-    onError: (err) => toast(errorMessage(err), 'error'),
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', envelope.id] });
+    },
   });
 
   const dealSyncPlan = resolvePostSealDealAmountSync({
@@ -969,7 +982,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
         toast(t('dealWonToast'));
       }
     },
-    onError: (err) => toast(errorMessage(err), 'error'),
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', envelope.id] });
+    },
   });
 
   const syncDealAmountMutation = useMutation({
@@ -1007,7 +1023,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       toast(t('dealAmountSyncedToast'));
       await queryClient.invalidateQueries({ queryKey: orpc.crm.deals.key() });
     },
-    onError: (err) => toast(errorMessage(err), 'error'),
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', envelope.id] });
+    },
   });
 
   if (!eligible || (!hasFinance && !(hasCrm && isCrmLinked) && !canShowProjectKickoff)) {
@@ -1086,13 +1105,15 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const protocolCurrencyNoteId = `${idPrefix}-protocol-currency-unsupported-note`;
   const postSealStateUnavailable = postSealStateQuery.isPending || postSealStateQuery.isError;
   const isExpenseContract = isStandalone && contractDirection === 'expense';
+  const isInternalContract = isStandalone && contractDirection === 'internal';
+  const isNonRevenueContract = isExpenseContract || isInternalContract;
   const invoiceAlreadyCreated = Boolean(persistedInvoiceDraftId);
   const projectAlreadyCreated = Boolean(persistedProjectId || createdProject);
   const resolvedProjectId = persistedProjectId ?? createdProject?.projectId ?? null;
   const invoiceButtonDisabled =
     postSealStateUnavailable ||
     invoiceAlreadyCreated ||
-    isExpenseContract ||
+    isNonRevenueContract ||
     sourceStateLoadingOrMissing ||
     invoiceCurrencyUnsupported ||
     (requiresOrderHandoff && !linkedConfirmedOrderId);
@@ -1107,7 +1128,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   if (showCrmDisabledNote) invoiceDescribedByIds.push(crmDisabledNoteId);
   if (showOrderCancelledNote) invoiceDescribedByIds.push(orderCancelledNoteId);
   if (showCurrencyUnsupportedNote) invoiceDescribedByIds.push(currencyUnsupportedNoteId);
-  if (isExpenseContract) invoiceDescribedByIds.push(expenseHintNoteId);
+  if (isNonRevenueContract) invoiceDescribedByIds.push(expenseHintNoteId);
   const invoiceDescribedBy =
     invoiceButtonDisabled && invoiceDescribedByIds.length > 0 ? invoiceDescribedByIds.join(' ') : undefined;
 
@@ -1197,6 +1218,25 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               >
                 {t('directionExpenseOption')}
               </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={contractDirection === 'internal' ? 'default' : 'ghost'}
+                className="min-h-11 px-3 text-xs"
+                disabled={!canEdit || recordPostSealMutation.isPending}
+                aria-pressed={contractDirection === 'internal'}
+                onClick={() => {
+                  if (contractDirection !== 'internal') {
+                    recordPostSealMutation.mutate(
+                      { contractDirection: 'internal' },
+                      { onSuccess: () => toast(t('directionUpdatedToast')) },
+                    );
+                  }
+                }}
+                data-testid="post-seal-direction-internal-btn"
+              >
+                {t('directionInternalOption')}
+              </Button>
             </div>
           </div>
         ) : null}
@@ -1277,9 +1317,9 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               <ErrorText>{errorMessage(orderInvoiceMutation.error)}</ErrorText>
             ) : null}
 
-            {isExpenseContract ? (
+            {isNonRevenueContract ? (
               <p id={expenseHintNoteId} className="text-muted-foreground" data-testid="post-seal-expense-finance-hint">
-                {t('directionExpenseFinanceHint')}
+                {isInternalContract ? t('directionInternalFinanceHint') : t('directionExpenseFinanceHint')}
               </p>
             ) : null}
 
@@ -1319,6 +1359,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                       disabled={recordPostSealMutation.isPending}
                       onClick={() => {
                         setInvoiceNotice(null);
+                        setPricingDialogResetKey((k) => k + 1);
                         recordPostSealMutation.mutate({ salesInvoiceDraftId: null });
                       }}
                       data-testid="post-seal-reset-invoice-btn"
@@ -1401,6 +1442,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
 
             {hasPricingTableDirectDraft && signedPricingTable ? (
               <PricingInvoiceDraftDialog
+                key={pricingDialogResetKey}
                 open={pricingDialogOpen}
                 onOpenChange={setPricingDialogOpen}
                 slug={slug}

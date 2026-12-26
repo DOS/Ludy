@@ -71208,6 +71208,7 @@ export const vi = {
       directionExpenseOption: 'Chi (Mua vào)',
       directionInternalOption: 'Nội bộ',
       directionExpenseFinanceHint: 'Hợp đồng mua vào (Chi): không tạo hóa đơn bán hàng. Ghi nhận chứng từ mua hàng bên Kế toán.',
+      directionInternalFinanceHint: 'Văn bản nội bộ: không tạo hóa đơn bán hàng.',
       directionUpdatedToast: 'Đã lưu loại hợp đồng.',
       vyDirectionLabel: 'Phân loại đề xuất: {direction}',
       vyDirectionQuote: 'Trích dẫn (Trang {page}): "{quote}"',
