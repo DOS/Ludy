@@ -1502,7 +1502,7 @@ async function connectSocialEntries(
   connector: OAuthConnector,
   orgId: string,
   actor: UserActor,
-  entries: readonly { command: ChannelConnectInput; accountForSubscribe: () => ConnectedAccount; avatarUrl?: string }[],
+  entries: readonly { command: ChannelConnectInput; accountForSubscribe: () => ConnectedAccount; avatarUrl?: string; avatarDataUrl?: string }[],
   avatarSync?: { enabled: boolean; fetch: (url: string) => Promise<string | null> },
 ): Promise<{ connections: { connectionId: string; displayName: string; reconnected: boolean }[]; failed: { displayName: string; code: string }[] }> {
   const connections: { connectionId: string; displayName: string; reconnected: boolean }[] = [];
@@ -1519,9 +1519,10 @@ async function connectSocialEntries(
           console.warn('[channels] OAuth webhook subscribe failed', err instanceof Error ? err.name : typeof err);
         }
       }
-      if (avatarSync?.enabled && entry.avatarUrl && connections.length < 10) {
+      // A picture the account picker already loaded is stored as it is (#12694); only a missing one is downloaded, for the first ten.
+      if (avatarSync?.enabled && (entry.avatarDataUrl || (entry.avatarUrl && connections.length < 10))) {
         try {
-          const avatarDataUrl = await avatarSync.fetch(entry.avatarUrl);
+          const avatarDataUrl = entry.avatarDataUrl ?? (entry.avatarUrl ? await avatarSync.fetch(entry.avatarUrl) : null);
           if (avatarDataUrl) {
             await runtime.execute(
               'social.channel.set_avatar',
@@ -9813,6 +9814,7 @@ export function createRpcHandler(
                 alreadyConnected: existingIds.has(a.externalAccountId),
                 ...(a.hasPaymentMethod !== undefined ? { hasPaymentMethod: a.hasPaymentMethod } : {}),
                 ...(a.billingWarning ? { billingWarning: a.billingWarning } : {}),
+                ...(a.avatarUrl ? { hasAvatar: true } : {}),
               })),
               connections: [],
               failed: skippedNotReadReady,
@@ -9869,6 +9871,7 @@ export function createRpcHandler(
               ...(pending.placeId ? { placeId: pending.placeId } : {}),
             }),
             ...(pending.avatarUrl ? { avatarUrl: pending.avatarUrl } : {}),
+            ...(pending.avatarDataUrl ? { avatarDataUrl: pending.avatarDataUrl } : {}),
           }));
           const { connections, failed } = await connectSocialEntries(runtime, connector, orgId, actor, entries, {
             enabled: social,
@@ -12306,6 +12309,9 @@ export function createRpcHandler(
       ),
       batchCancel: os.disbursement.batchCancel.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_batch.cancel', input, { actor, orgId })),
+      ),
+      suggestBatch: os.disbursement.suggestBatch.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.disbursement.suggest_batch', input ?? {}, { actor, orgId })),
       ),
     },
     paymentCollection: {

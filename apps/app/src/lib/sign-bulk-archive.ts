@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure helpers and sequential execution runners for bulk legacy paper-signed PDF archive (Wave 5 Package P, #7854; Wave 52C, #12962).
-import type { SignObligationVisionPageInput } from '@ludy/kernel-contract';
+// Pure helpers and sequential execution runners for bulk legacy paper-signed PDF archive (Wave 5 Package P, #7854; Wave 52C, #12962; Wave 52B, #12961).
+import type { SignObligationCitationContract, SignObligationVisionPageInput } from '@ludy/kernel-contract';
 import type { SignInspectStatus } from './sign-fields.ts';
 import { isPhotoFilenameOrMimeCandidate } from './sign-photo-pdf.ts';
 
@@ -61,6 +61,8 @@ export interface BulkArchiveQueueItem {
   extractCount: number;
   extractedExpiryDate: string | null;
   extractNote: string | null;
+  extractedProposal?: BulkObligationProposalFields | null | undefined;
+  extractedPages?: ReadonlyArray<{ page: number; text: string }> | undefined;
   bundledPhotoCount?: number | undefined;
   isImageOnlyScan?: boolean | undefined;
   scanThumbnails?: readonly BulkArchiveScanThumbnail[] | undefined;
@@ -68,6 +70,7 @@ export interface BulkArchiveQueueItem {
   manualCounterparty?: string | undefined;
   manualExpiryDate?: string | undefined;
   manualSaved?: boolean | undefined;
+  confirmedOnServer?: boolean | undefined;
 }
 
 export interface BulkArchiveBatchDefaults {
@@ -89,14 +92,17 @@ interface BulkArchiveExternalResponse {
   inspectStatus: SignInspectStatus;
 }
 
-interface BulkObligationProposalFields {
+export interface BulkObligationProposalFields {
   counterpartyName?: string | null | undefined;
+  counterpartyTaxCode?: string | null | undefined;
   effectiveDate?: string | null | undefined;
   expiryDate: string | null;
   renewalNoticeDays?: number | null | undefined;
   autoRenew?: boolean | undefined;
   contractValue?: string | null | undefined;
+  currency?: string | undefined;
   depositProposal?: unknown | null | undefined;
+  citations?: readonly SignObligationCitationContract[] | undefined;
   obligations: ReadonlyArray<unknown>;
 }
 
@@ -562,34 +568,36 @@ export async function runBulkObligationExtraction(params: {
       ? [...item.scanThumbnails]
       : undefined;
 
-    if (!effectiveAiAvailable) {
-      if (isImageOnlyScan) {
-        if (rasterizeScanPages && item.file) {
-          try {
-            const rasterized = await rasterizeScanPages(item.file, { thumbnailOnly: true });
-            if (rasterized.thumbnails.length > 0) {
-              scanThumbnails = rasterized.thumbnails;
+      if (!effectiveAiAvailable) {
+        if (isImageOnlyScan) {
+          if (rasterizeScanPages && item.file) {
+            try {
+              const rasterized = await rasterizeScanPages(item.file, { thumbnailOnly: true });
+              if (rasterized.thumbnails.length > 0) {
+                scanThumbnails = rasterized.thumbnails;
+              }
+            } catch {
+              // Thumbnail generation is best-effort; manual entry remains usable even without canvas.
             }
-          } catch {
-            // Thumbnail generation is best-effort; manual entry remains usable even without canvas.
           }
+          scanManualFiles += 1;
+          onUpdate(item.id, {
+            isImageOnlyScan: true,
+            ...(scanThumbnails ? { scanThumbnails } : {}),
+            ...(pages ? { extractedPages: pages } : {}),
+            visionFallbackUsed: false,
+            extractStatus: 'scan_manual',
+            extractNote: blockedReason ?? 'ai_off_scan',
+          });
+        } else {
+          onUpdate(item.id, {
+            ...(pages ? { extractedPages: pages } : {}),
+            extractStatus: 'ai_blocked',
+            extractNote: blockedReason ?? 'off',
+          });
         }
-        scanManualFiles += 1;
-        onUpdate(item.id, {
-          isImageOnlyScan: true,
-          ...(scanThumbnails ? { scanThumbnails } : {}),
-          visionFallbackUsed: false,
-          extractStatus: 'scan_manual',
-          extractNote: blockedReason ?? 'ai_off_scan',
-        });
-      } else {
-        onUpdate(item.id, {
-          extractStatus: 'ai_blocked',
-          extractNote: blockedReason ?? 'off',
-        });
+        continue;
       }
-      continue;
-    }
 
     if (isImageOnlyScan && rasterizeScanPages && item.file) {
       try {
@@ -618,12 +626,14 @@ export async function runBulkObligationExtraction(params: {
           onUpdate(item.id, {
             isImageOnlyScan: true,
             ...(scanThumbnails ? { scanThumbnails } : {}),
+            ...(pages ? { extractedPages: pages } : {}),
             visionFallbackUsed: false,
             extractStatus: 'scan_manual',
             extractNote: res.ai,
           });
         } else {
           onUpdate(item.id, {
+            ...(pages ? { extractedPages: pages } : {}),
             extractStatus: 'ai_blocked',
             extractNote: res.ai,
           });
@@ -632,13 +642,15 @@ export async function runBulkObligationExtraction(params: {
       }
 
       if (res.status === 'proposed' || res.status === 'confirmed') {
-        const source = res.obligation?.proposal ?? res.obligation;
+        const isAlreadyConfirmed = res.status === 'confirmed';
+        const source = isAlreadyConfirmed ? res.obligation : (res.obligation?.proposal ?? res.obligation);
         const count = source?.obligations.length ?? 0;
         const expiryDate = source?.expiryDate ?? null;
         const hasAny =
           count > 0 ||
           expiryDate !== null ||
           Boolean(source?.counterpartyName?.trim()) ||
+          Boolean(source?.counterpartyTaxCode?.trim()) ||
           Boolean(source?.effectiveDate) ||
           (source?.renewalNoticeDays !== null && source?.renewalNoticeDays !== undefined) ||
           source?.autoRenew === true ||
@@ -647,6 +659,9 @@ export async function runBulkObligationExtraction(params: {
         onUpdate(item.id, {
           isImageOnlyScan,
           ...(scanThumbnails ? { scanThumbnails } : {}),
+          ...(pages ? { extractedPages: pages } : {}),
+          ...(source ? { extractedProposal: source } : {}),
+          ...(isAlreadyConfirmed ? { confirmedOnServer: true } : {}),
           visionFallbackUsed: Boolean(visionPages && visionPages.length > 0),
           extractStatus: hasAny ? 'extracted' : isImageOnlyScan ? 'scan_manual' : 'no_obligations',
           extractCount: count,
@@ -668,6 +683,7 @@ export async function runBulkObligationExtraction(params: {
           onUpdate(item.id, {
             isImageOnlyScan: true,
             ...(scanThumbnails ? { scanThumbnails } : {}),
+            ...(pages ? { extractedPages: pages } : {}),
             visionFallbackUsed: Boolean(visionPages && visionPages.length > 0),
             extractStatus: 'scan_manual',
             extractCount: 0,
@@ -676,6 +692,7 @@ export async function runBulkObligationExtraction(params: {
           });
         } else {
           onUpdate(item.id, {
+            ...(pages ? { extractedPages: pages } : {}),
             extractStatus: 'no_obligations',
             extractCount: 0,
             extractedExpiryDate: null,
@@ -709,6 +726,7 @@ export async function runBulkObligationExtraction(params: {
 export interface ManualScanExistingObligation {
   status: string;
   counterpartyName: string | null;
+  counterpartyTaxCode?: string | null | undefined;
   effectiveDate: string | null;
   expiryDate: string | null;
   renewalNoticeDays: number | null;
@@ -725,6 +743,17 @@ export interface ManualScanExistingObligation {
     proposedByAi: boolean;
   }>;
   proposal?: unknown | null;
+}
+
+export interface ManualScanSavedRecord {
+  counterpartyName: string | null;
+  counterpartyTaxCode: string | null;
+  effectiveDate: string | null;
+  expiryDate: string | null;
+  renewalNoticeDays: number | null;
+  autoRenew: boolean;
+  contractValue: string | null;
+  currency: string;
 }
 
 export async function saveManualScanObligation(params: {
@@ -751,8 +780,9 @@ export async function saveManualScanObligation(params: {
       proposedByAi?: boolean;
     }>;
   }) => Promise<unknown>;
+  onSaved?: ((saved: ManualScanSavedRecord) => void) | undefined;
 }): Promise<{ outcome: 'saved' | 'has_pending_proposal' }> {
-  const { envelopeId, counterpartyName, expiryDate, getObligation, upsertObligation } = params;
+  const { envelopeId, counterpartyName, expiryDate, getObligation, upsertObligation, onSaved } = params;
   // Never swallow read errors: failing closed avoids wiping confirmed terms on transient failures.
   const fetched = await getObligation(envelopeId);
   const existing = fetched.obligation;
@@ -763,8 +793,7 @@ export async function saveManualScanObligation(params: {
   }
 
   const confirmedBase = existing?.status === 'confirmed' ? existing : null;
-  await upsertObligation({
-    envelopeId,
+  const savedPayload = {
     counterpartyName: counterpartyName ?? confirmedBase?.counterpartyName ?? null,
     effectiveDate: confirmedBase?.effectiveDate ?? null,
     expiryDate: expiryDate ?? confirmedBase?.expiryDate ?? null,
@@ -772,6 +801,10 @@ export async function saveManualScanObligation(params: {
     autoRenew: confirmedBase?.autoRenew ?? false,
     contractValue: confirmedBase?.contractValue ?? null,
     currency: confirmedBase?.currency ?? 'VND',
+  };
+  const response = await upsertObligation({
+    envelopeId,
+    ...savedPayload,
     obligations: (confirmedBase?.obligations ?? []).map((o) => ({
       id: o.id,
       title: o.title,
@@ -781,6 +814,14 @@ export async function saveManualScanObligation(params: {
       quoteExcerpt: o.quoteExcerpt,
       proposedByAi: o.proposedByAi,
     })),
+  });
+  const serverTaxCode =
+    response && typeof response === 'object' && 'counterpartyTaxCode' in response
+      ? ((response as { counterpartyTaxCode?: string | null }).counterpartyTaxCode ?? null)
+      : (confirmedBase?.counterpartyTaxCode ?? null);
+  onSaved?.({
+    ...savedPayload,
+    counterpartyTaxCode: serverTaxCode,
   });
   return { outcome: 'saved' };
 }

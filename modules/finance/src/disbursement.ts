@@ -21,6 +21,11 @@ import {
 } from '@ludy/kernel-runtime';
 const VOUCHER_COMMAND = 'finance.voucher.record';
 import { HOLDER_PLACE, NUMBER_PLACE, supplierSubject } from './supplier-bank-account.ts';
+import {
+  suggestDisbursementBatch,
+  type DisbursementBatchSuggestion,
+  type DisbursementCandidate,
+} from './domain/disbursement-advisor.ts';
 const SUPPLIER_PAYMENT_COMMAND = 'finance.supplier_payment.record';
 
 const MANAGERS = ['owner', 'admin'] as const;
@@ -1301,9 +1306,134 @@ export const disbursementCommands = [
   disbursementHookSet,
 ];
 
+export const disbursementSuggestBatch = defineQuery({
+  name: 'finance.disbursement.suggest_batch',
+  input: z.strictObject({
+    legalEntityId: zUuid.optional(),
+  }),
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<DisbursementBatchSuggestion> => {
+    const policy = await getOrgDisbursementPolicy(ctx.trx, ctx.orgId);
+    const todayYmd = await vietnamToday(ctx.trx);
+    const dailySpentVnd = await dailyDisbursementSpent(ctx.trx, ctx.orgId, todayYmd);
+
+    const requestedLe = input.legalEntityId ? input.legalEntityId.toLowerCase() : null;
+    const { rows } = await sql<{
+      payment_id: string;
+      legal_entity_id: string;
+      party_id: string;
+      supplier_name: string;
+      purchase_document_id: string;
+      invoice_number: string;
+      invoice_date: string;
+      due_date: string | null;
+      amount: string;
+      currency: string;
+      approved_at: Date | string;
+      export_count: number;
+      payable_after: Date | string | null;
+      payable_ready: boolean;
+      account_ok: boolean;
+      bank_name: string | null;
+      last4: string | null;
+      voided: boolean;
+      frozen_amount: string | null;
+      in_disbursement: boolean;
+      doc_in_disbursement: boolean;
+    }>`
+      SELECT p.id AS payment_id,
+             p.legal_entity_id,
+             p.party_id,
+             pa.name AS supplier_name,
+             p.purchase_document_id,
+             d.invoice_number,
+             d.invoice_date::text AS invoice_date,
+             d.due_date::text AS due_date,
+             p.amount::text AS amount,
+             p.currency,
+             p.approved_at,
+             p.export_count,
+             p.payable_after,
+             (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS payable_ready,
+             (a.id IS NOT NULL AND a.status = 'active' AND a.number_hash = p.number_hash
+              AND a.hash_key_id = p.hash_key_id AND a.party_id = p.party_id) AS account_ok,
+             a.bank_name,
+             a.last4,
+             (v.document_id IS NOT NULL) AS voided,
+             (q.payload ->> 'amount') AS frozen_amount,
+             EXISTS (
+               SELECT 1 FROM ludy_finance.disbursement_batch_item i
+               WHERE i.org_id = p.org_id AND i.supplier_payment_id = p.id
+                 AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+             ) AS in_disbursement,
+             EXISTS (
+               SELECT 1 FROM ludy_finance.disbursement_batch_item i
+               WHERE i.org_id = p.org_id AND i.purchase_document_id = p.purchase_document_id
+                 AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+             ) AS doc_in_disbursement
+      FROM ludy_finance.supplier_payment p
+      JOIN ludy_finance.purchase_document d
+        ON d.org_id = p.org_id AND d.id = p.purchase_document_id
+      JOIN ludy_kernel.party pa
+        ON pa.org_id = p.org_id AND pa.id = p.party_id
+      LEFT JOIN ludy_finance.supplier_bank_account a
+        ON a.org_id = p.org_id AND a.id = p.bank_account_id
+      LEFT JOIN ludy_finance.purchase_document_void v
+        ON v.org_id = p.org_id AND v.document_id = p.purchase_document_id
+      LEFT JOIN ludy_kernel.proposal q
+        ON q.org_id = p.org_id AND q.id = p.proposal_id AND q.command = ${SUPPLIER_PAYMENT_COMMAND}
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.status = 'approved'
+        AND coalesce(
+          '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
+            OR p.legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]),
+          false
+        )
+        AND (${requestedLe}::uuid IS NULL OR p.legal_entity_id = ${requestedLe}::uuid)
+      ORDER BY d.due_date ASC NULLS LAST, d.invoice_date ASC, p.approved_at ASC, p.id ASC
+      LIMIT 500
+    `.execute(ctx.trx);
+
+    const candidates: DisbursementCandidate[] = rows.map((r) => ({
+      paymentId: r.payment_id,
+      legalEntityId: r.legal_entity_id,
+      partyId: r.party_id,
+      supplierName: r.supplier_name,
+      purchaseDocumentId: r.purchase_document_id,
+      invoiceNumber: r.invoice_number,
+      invoiceDate: r.invoice_date,
+      dueDate: r.due_date,
+      amount: money(r.amount).toFixed(4),
+      currency: r.currency,
+      approvedAt: new Date(r.approved_at).toISOString(),
+      exportCount: Number(r.export_count),
+      payableAfter: r.payable_after ? new Date(r.payable_after).toISOString() : null,
+      payableReady: r.payable_ready,
+      accountOk: r.account_ok,
+      bankName: r.bank_name,
+      last4: r.last4,
+      voided: r.voided,
+      amountMatchesProposal: r.frozen_amount === null || money(r.frozen_amount).eq(money(r.amount)),
+      inLiveDisbursement: r.in_disbursement,
+      docInLiveDisbursement: r.doc_in_disbursement,
+    }));
+
+    return suggestDisbursementBatch({
+      candidates,
+      legalEntityId: requestedLe,
+      maxBatchAmountVnd: policy.maxBatchAmountVnd,
+      maxDailyAmountVnd: policy.maxDailyAmountVnd,
+      dailySpentVnd,
+      todayYmd,
+      nowIso: new Date().toISOString(),
+    });
+  },
+});
+
 export const disbursementQueries = [
   disbursementLimitGet,
   disbursementBatchList,
+  disbursementSuggestBatch,
   disbursementHookStatus,
   disbursementActiveConnection,
   disbursementDispatchContext,

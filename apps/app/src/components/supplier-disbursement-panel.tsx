@@ -28,11 +28,15 @@ const STATUS_TONE: Record<string, 'default' | 'secondary' | 'destructive' | 'out
 };
 
 export function SupplierDisbursementPanel({
+  legalEntityId,
   selectedPayments,
   selectedIds,
+  onSelectPaymentIds,
 }: {
+  legalEntityId?: string | undefined;
   selectedPayments: readonly SupplierPayment[];
   selectedIds: readonly string[];
+  onSelectPaymentIds?: (ids: readonly string[]) => void;
 }) {
   const t = useTranslations('vendors.disbursement');
   const fmt = useFormat();
@@ -43,6 +47,11 @@ export function SupplierDisbursementPanel({
 
   const limitQuery = useQuery(orpc.disbursement.limitGet.queryOptions({ input: {} }));
   const batchesQuery = useQuery(orpc.disbursement.batchList.queryOptions({ input: { limit: 25 } }));
+  const advisorQuery = useQuery(
+    orpc.disbursement.suggestBatch.queryOptions({
+      input: legalEntityId ? { legalEntityId } : {},
+    }),
+  );
 
   const [editingCaps, setEditingCaps] = useState(false);
   const [batchCapInput, setBatchCapInput] = useState('');
@@ -103,6 +112,65 @@ export function SupplierDisbursementPanel({
     }),
   );
 
+  const advisor = advisorQuery.data;
+  const suggestedIds = useMemo(
+    () => (advisor ? advisor.suggested.map((item) => item.paymentId) : []),
+    [advisor],
+  );
+
+  const urgencyLabel = (urgency: 'overdue' | 'due_soon' | 'upcoming' | 'no_due_date'): string => {
+    switch (urgency) {
+      case 'overdue':
+        return t('advisor.urgency.overdue');
+      case 'due_soon':
+        return t('advisor.urgency.due_soon');
+      case 'upcoming':
+        return t('advisor.urgency.upcoming');
+      case 'no_due_date':
+        return t('advisor.urgency.no_due_date');
+    }
+  };
+
+  const anomalyLabel = (
+    reason:
+      | 'HOLD_24H'
+      | 'CAP_EXCEEDED_BATCH'
+      | 'CAP_EXCEEDED_DAILY'
+      | 'DUPLICATE_INVOICE_RISK'
+      | 'DUPLICATE_AMOUNT_RISK'
+      | 'BANK_ACCOUNT_INACTIVE'
+      | 'ALREADY_IN_DISBURSEMENT'
+      | 'ALREADY_EXPORTED'
+      | 'NON_VND_CURRENCY'
+      | 'VOIDED_DOCUMENT'
+      | 'AMOUNT_MISMATCH',
+  ): string => {
+    switch (reason) {
+      case 'HOLD_24H':
+        return t('advisor.anomaly.HOLD_24H');
+      case 'CAP_EXCEEDED_BATCH':
+        return t('advisor.anomaly.CAP_EXCEEDED_BATCH');
+      case 'CAP_EXCEEDED_DAILY':
+        return t('advisor.anomaly.CAP_EXCEEDED_DAILY');
+      case 'DUPLICATE_INVOICE_RISK':
+        return t('advisor.anomaly.DUPLICATE_INVOICE_RISK');
+      case 'DUPLICATE_AMOUNT_RISK':
+        return t('advisor.anomaly.DUPLICATE_AMOUNT_RISK');
+      case 'BANK_ACCOUNT_INACTIVE':
+        return t('advisor.anomaly.BANK_ACCOUNT_INACTIVE');
+      case 'ALREADY_IN_DISBURSEMENT':
+        return t('advisor.anomaly.ALREADY_IN_DISBURSEMENT');
+      case 'ALREADY_EXPORTED':
+        return t('advisor.anomaly.ALREADY_EXPORTED');
+      case 'NON_VND_CURRENCY':
+        return t('advisor.anomaly.NON_VND_CURRENCY');
+      case 'VOIDED_DOCUMENT':
+        return t('advisor.anomaly.VOIDED_DOCUMENT');
+      case 'AMOUNT_MISMATCH':
+        return t('advisor.anomaly.AMOUNT_MISMATCH');
+    }
+  };
+
   const canSubmitDraft =
     provider !== null &&
     selectedIds.length > 0 &&
@@ -116,9 +184,9 @@ export function SupplierDisbursementPanel({
       data-testid="supplier-disbursement-panel"
     >
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1">
+        <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-semibold text-foreground">{t('title')}</h3>
+            <h3 className="break-words text-base font-semibold text-foreground">{t('title')}</h3>
             {policy && (
               <Badge variant={provider ? 'secondary' : 'outline'}>
                 {policy.liveEnabled
@@ -151,21 +219,21 @@ export function SupplierDisbursementPanel({
 
       {policy && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="rounded-lg border border-border bg-muted/30 p-3">
+          <div className="min-w-0 rounded-lg border border-border bg-muted/30 p-3">
             <div className="text-xs text-muted-foreground">{t('batchCapLabel')}</div>
-            <div className="mt-1 text-sm font-semibold text-foreground">
+            <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
               {fmt.money(policy.maxBatchAmountVnd, 'VND')}
             </div>
           </div>
-          <div className="rounded-lg border border-border bg-muted/30 p-3">
+          <div className="min-w-0 rounded-lg border border-border bg-muted/30 p-3">
             <div className="text-xs text-muted-foreground">{t('dailyCapLabel')}</div>
-            <div className="mt-1 text-sm font-semibold text-foreground">
+            <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
               {fmt.money(policy.maxDailyAmountVnd, 'VND')}
             </div>
           </div>
-          <div className="rounded-lg border border-border bg-muted/30 p-3">
+          <div className="min-w-0 rounded-lg border border-border bg-muted/30 p-3">
             <div className="text-xs text-muted-foreground">{t('dailySpentLabel')}</div>
-            <div className="mt-1 text-sm font-semibold text-foreground">
+            <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
               {fmt.money(policy.dailySpentVnd, 'VND')}
             </div>
           </div>
@@ -190,6 +258,7 @@ export function SupplierDisbursementPanel({
               {(control) => (
                 <Input
                   {...control}
+                  className="min-h-11 tabular-nums"
                   inputMode="numeric"
                   required
                   value={batchCapInput}
@@ -201,6 +270,7 @@ export function SupplierDisbursementPanel({
               {(control) => (
                 <Input
                   {...control}
+                  className="min-h-11 tabular-nums"
                   inputMode="numeric"
                   required
                   value={dailyCapInput}
@@ -243,6 +313,168 @@ export function SupplierDisbursementPanel({
             updateCaps.reset();
           }}
         />
+      )}
+
+      {/* Ly deterministic pre-flight advisor card (works 100% with AI off; zero autonomous payouts) */}
+      {advisor && (
+        <div
+          className="rounded-lg border border-border bg-muted/20 p-3 sm:p-4 space-y-3"
+          data-testid="disbursement-ly-advisor"
+        >
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary">{t('advisor.badge')}</Badge>
+              <h4 className="text-sm font-semibold text-foreground">{t('advisor.title')}</h4>
+            </div>
+            <p className="text-xs text-muted-foreground">{t('advisor.subtitle')}</p>
+          </div>
+
+          {advisor.summary.totalCandidates === 0 ? (
+            <p className="text-sm text-muted-foreground">{t('advisor.empty')}</p>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="rounded-md border border-border bg-card p-2.5">
+                  <div className="text-xs text-muted-foreground">{t('advisor.readyLabel')}</div>
+                  <div className="mt-0.5 text-sm font-semibold text-foreground">
+                    {fmt.money(advisor.summary.suggestedTotalVnd, 'VND')}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {t('advisor.readyMeta', { count: advisor.summary.suggestedCount })}
+                  </div>
+                </div>
+                <div className="rounded-md border border-border bg-card p-2.5">
+                  <div className="text-xs text-muted-foreground">{t('advisor.remainingDailyLabel')}</div>
+                  <div className="mt-0.5 text-sm font-semibold text-foreground">
+                    {fmt.money(advisor.remainingDailyVnd, 'VND')}
+                  </div>
+                </div>
+                <div className="rounded-md border border-border bg-card p-2.5">
+                  <div className="text-xs text-muted-foreground">{t('advisor.flaggedLabel')}</div>
+                  <div className="mt-0.5 text-sm font-semibold text-foreground">
+                    {fmt.money(advisor.summary.flaggedTotalVnd, 'VND')}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {t('advisor.flaggedMeta', { count: advisor.summary.flaggedCount })}
+                  </div>
+                </div>
+              </div>
+
+              {suggestedIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {onSelectPaymentIds && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 min-w-11"
+                      onClick={() => onSelectPaymentIds(suggestedIds)}
+                      data-testid="disbursement-advisor-select"
+                    >
+                      {t('advisor.selectSuggested', { count: suggestedIds.length })}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="min-h-11 min-w-11"
+                    disabled={provider === null || prepareBatch.isPending}
+                    loading={prepareBatch.isPending}
+                    onClick={() => {
+                      if (!provider) return;
+                      onSelectPaymentIds?.(suggestedIds);
+                      setPreparedNotice(null);
+                      prepareBatch.mutate({ provider, supplierPaymentIds: suggestedIds });
+                    }}
+                    data-testid="disbursement-advisor-prepare"
+                  >
+                    {t('advisor.prepareSuggested', { count: suggestedIds.length })}
+                  </Button>
+                </div>
+              )}
+
+              {advisor.suggested.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-foreground">
+                    {t('advisor.suggestedTitle', { count: advisor.suggested.length })}
+                  </div>
+                  <ul className="space-y-1.5" data-testid="disbursement-advisor-suggested-list">
+                    {advisor.suggested.map((item) => (
+                      <li
+                        key={item.paymentId}
+                        className="flex flex-col gap-1 rounded-md border border-border bg-card p-2.5 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-medium text-foreground truncate">
+                              {item.supplierName}
+                            </span>
+                            <Badge variant={item.urgency === 'overdue' ? 'destructive' : 'secondary'}>
+                              {urgencyLabel(item.urgency)}
+                            </Badge>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                            <span>{t('advisor.invoiceMeta', { number: item.invoiceNumber })}</span>
+                            <span>
+                              {item.dueDate
+                                ? t('advisor.dueDateMeta', { date: item.dueDate })
+                                : t('advisor.noDueDate')}
+                            </span>
+                            {item.bankName && item.last4 && (
+                              <span>
+                                {t('advisor.bankLast4', { bank: item.bankName, last4: item.last4 })}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-sm font-semibold text-foreground shrink-0">
+                          {fmt.money(item.amount, item.currency)}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {advisor.flagged.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-foreground">
+                    {t('advisor.flaggedTitle', { count: advisor.flagged.length })}
+                  </div>
+                  <ul className="space-y-1.5" data-testid="disbursement-advisor-flagged-list">
+                    {advisor.flagged.map((item) => (
+                      <li
+                        key={item.paymentId}
+                        className="flex flex-col gap-1.5 rounded-md border border-border bg-card p-2.5"
+                      >
+                        <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                          <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="max-w-full text-sm font-medium text-foreground truncate">
+                              {item.supplierName}
+                            </span>
+                            <span className="text-xs text-muted-foreground shrink-0">
+                              {t('advisor.invoiceMeta', { number: item.invoiceNumber })}
+                            </span>
+                          </div>
+                          <div className="text-sm font-semibold text-foreground shrink-0">
+                            {fmt.money(item.amount, item.currency)}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {item.reasons.map((reason) => (
+                            <Badge key={reason} variant="outline">
+                              {anomalyLabel(reason)}
+                            </Badge>
+                          ))}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </>
+          )}
+        </div>
       )}
 
       {/* Preflight anomaly & hold flags (works 100% deterministically with AI off) */}
@@ -304,9 +536,9 @@ export function SupplierDisbursementPanel({
                 data-testid="disbursement-batch-row"
               >
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="space-y-0.5">
+                  <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-foreground">
+                      <span className="text-sm font-semibold tabular-nums text-foreground">
                         {fmt.money(batch.totalAmount, 'VND')}
                       </span>
                       <Badge variant={STATUS_TONE[batch.status] ?? 'outline'}>

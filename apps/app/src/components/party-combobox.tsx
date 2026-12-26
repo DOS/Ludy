@@ -22,6 +22,7 @@ export function PartyCombobox({
   noneLabel,
   inputProps,
   testId,
+  enabled = true,
 }: {
   // The chosen party id, '' for none.
   value: string;
@@ -31,6 +32,7 @@ export function PartyCombobox({
   // The id, aria-label and describedby of the field this sits in.
   inputProps?: InputProps | undefined;
   testId?: string | undefined;
+  enabled?: boolean | undefined;
 }) {
   const t = useTranslations('partyPicker');
   const listId = useId();
@@ -42,10 +44,10 @@ export function PartyCombobox({
   const debounced = useDebounced(term, 250);
   const settling = term !== debounced;
   // The first 500 parties (or the ones matching what was typed), and whether more matched than that.
-  const page = useQuery({ ...orpc.parties.pick.queryOptions({ input: { all: true, ...(debounced !== '' ? { q: debounced } : {}) } }), retry: false });
+  const page = useQuery({ ...orpc.parties.pick.queryOptions({ input: { all: true, ...(debounced !== '' ? { q: debounced } : {}) } }), enabled, retry: false });
   const known = page.data?.items.find((p) => p.id === value);
   // A chosen party outside the page the box shows: asked for by id, so its name stays on screen.
-  const needsName = value !== '' && !known && page.data !== undefined;
+  const needsName = enabled && value !== '' && !known && page.data !== undefined;
   const chosen = useQuery({ ...orpc.parties.pick.queryOptions({ input: { all: true, include: [value] } }), enabled: needsName, retry: false });
   const chosenParty = known ?? chosen.data?.items.find((p) => p.id === value);
   const options: Option[] = [
