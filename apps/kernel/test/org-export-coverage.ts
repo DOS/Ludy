@@ -163,6 +163,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.agent_wake_signal_seen': 'which wake-up signals were seen: runtime machinery',
   'ludy_kernel.agent_wakeup': 'agent wake-ups: runtime machinery (offboarding already says so)',
   'ludy_kernel.ai_budget_reservation': 'short-lived in-flight AI budget reservation holds: runtime machinery',
+  'ludy_kernel.ai_overage_event': 'lock-serialized AI overage usage reporting queue (#12738 Slice 1B): ids, billing period, currency and decimal amounts only, runtime machinery',
   'ludy_kernel.ai_run': 'agent run records with their cost and status: runtime machinery',
   'ludy_kernel.ai_step': 'the per-call AI metering ledger (#7279): ids, counts, cost and fixed codes only, kept 180 days; the budget report already shows the aggregates',
   'ludy_kernel.auth_session_org': "a member's session in the org: session record, not tenant data",

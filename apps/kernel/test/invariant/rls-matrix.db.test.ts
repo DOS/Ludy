@@ -292,8 +292,7 @@ const PENDING_TABLES = new Set<string>([
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
-  // #12738 (Slice 1B, Step 0): lock-serialized AI overage events awaiting idempotent batch reporting to the external billing service. Lands before its table.
-  'ludy_kernel.ai_overage_event',
+  // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
@@ -345,6 +344,9 @@ const PENDING_TABLES = new Set<string>([
   // #12551 Step 0 (#12510) -> Slice 1 (Wave 41B): ludy_projects.project_material_receipt graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12670 Step 0 (#12626) -> Slice 1 (Wave 42B): ludy_projects.project_punch_items, project_punch_item_photos, and project_handovers graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_handovers).
   // #12912 Step 0 (#12883) -> Slice 1 (Wave 43B): ludy_projects.project_equipment_assets, project_equipment_checkouts, and project_equipment_photos graduated to active RLS checks under user/system read + briefing_sealed_closed (plus #2604 project_visibility on checkouts and photos).
+  // #13006 (Projects Wave 44B Step 0): per-project drawing register and revision register under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed. Lands before their tables.
+  'ludy_projects.project_drawing_revisions',
+  'ludy_projects.project_drawings',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -635,6 +637,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_deliverable_proof', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-project visual deliverable proof headers, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_deliverable_proof_pin', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-revision visual proofing markup pins, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_deliverable_proof_revision', () => 'false'], // Projects Wave 38A Step 0 (#12051); per-proof file revisions, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_drawing_revisions', () => 'false'], // Projects Wave 44B Step 0 (#13006); per-drawing revision register, read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_drawings', () => 'false'], // Projects Wave 44B Step 0 (#13006); per-project drawing & document register, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_equipment_assets', () => 'false'], // Projects Wave 43B Step 0 (#12883); org-wide equipment, machinery & shared tool catalog, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_equipment_checkouts', () => 'false'], // Projects Wave 43B Step 0 (#12883); per-project equipment check-out and return log, read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_equipment_photos', () => 'false'], // Projects Wave 43B Step 0 (#12883); per-checkout condition verification photos, read in user and system contexts only, agent contexts read none.
@@ -1120,6 +1124,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_deliverable_proof',
   'ludy_projects.project_deliverable_proof_pin',
   'ludy_projects.project_deliverable_proof_revision',
+  'ludy_projects.project_drawing_revisions',
+  'ludy_projects.project_drawings',
   'ludy_projects.project_equipment_checkouts',
   'ludy_projects.project_equipment_photos',
   'ludy_projects.project_expense',
@@ -1163,6 +1169,8 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_cash_advance_settlement',
   'ludy_projects.project_change_order',
   'ludy_projects.project_custom_field',
+  'ludy_projects.project_drawing_revisions',
+  'ludy_projects.project_drawings',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
   'ludy_projects.project_handovers',
@@ -1228,6 +1236,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_deliverable_proof', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_deliverable_proof_pin', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_deliverable_proof_revision', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_drawing_revisions', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_drawings', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_equipment_checkouts', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_equipment_photos', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_expense', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -2029,6 +2039,44 @@ const projectsDeliverableProofRevisionRow = (
     storage_key: `projects/${o.id}/${id}`,
     page_count: 1,
     uploaded_by: o.owner,
+  };
+};
+const projectsDrawingRow = (o: { id: string; owner: string }, projectId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  drawing_number: `DWG-${tag().toUpperCase()}`,
+  title: `RLS matrix drawing ${tag()}`,
+  discipline: 'architectural',
+  sheet_size: 'A1',
+  scale_label: '1:100',
+  description: 'RLS matrix drawing sheet',
+  status: 'active',
+  portal_visible: 'false',
+  created_by: o.owner,
+});
+const projectsDrawingRevisionRow = (
+  o: { id: string; owner: string },
+  projectId: string,
+  drawingId: string,
+) => {
+  const id = randomUUID();
+  return {
+    org_id: o.id,
+    id,
+    project_id: projectId,
+    drawing_id: drawingId,
+    revision_code: `REV-${tag().toUpperCase()}`,
+    status: 'draft',
+    is_current: 'false',
+    storage_key: `projects/${o.id}/${id}`,
+    filename: 'drawing-rev-a.pdf',
+    mime_type: 'application/pdf',
+    byte_size: 2048,
+    sha256: hex64(),
+    change_summary: 'RLS matrix initial draft',
+    review_note: '',
+    created_by: o.owner,
   };
 };
 const projectsEquipmentAssetRow = (o: { id: string; owner: string }) => ({
@@ -11871,6 +11919,32 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 44B Step 0 (#13006): per-drawing revision register under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_drawing_revisions': {
+    update: { set: 'change_summary = change_summary', blindSet: "change_summary = 'RLS matrix revision updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const drawing = projectsDrawingRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_drawings', values: drawing },
+        ],
+        row: projectsDrawingRevisionRow(o, project.id, drawing.id),
+      };
+    },
+  },
+  // Projects Wave 44B Step 0 (#13006): per-project drawing & document register under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_drawings': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix drawing updated'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: projectsDrawingRow(o, project.id),
+      };
+    },
+  },
   // Projects Wave 43B Step 0 (#12883): org-wide equipment, machinery & shared tool catalog under user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
   'ludy_projects.project_equipment_assets': {
     update: { set: 'notes = notes', blindSet: "notes = 'RLS matrix equipment asset updated'" },
@@ -16236,6 +16310,12 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 : {}),
               ...(table === 'ludy_projects.project_equipment_checkouts' && 'checkout_number' in baseRow
                 ? { checkout_number: `EQC-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
+              ...(table === 'ludy_projects.project_drawings' && 'drawing_number' in baseRow
+                ? { drawing_number: `DWG-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
+              ...(table === 'ludy_projects.project_drawing_revisions' && 'revision_code' in baseRow
+                ? { revision_code: `REV-${String(++freshSeqNo).padStart(3, '0')}` }
                 : {}),
               ...(extra?.labelId ? { label_id: extra.labelId } : {}),
               ...(extra?.fieldId ? { field_id: extra.fieldId } : {}),

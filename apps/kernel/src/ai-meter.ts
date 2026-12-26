@@ -8,7 +8,7 @@
 // keeps the work for later (the worker). A failure to ask the database is the caller's to handle too: the call is not
 // made, since an unmetered call is worse than a retried one.
 import { AiBudgetExhaustedError, aiCost, projectedUsage, type AiCall, type AiMeter, type AiStep, type AiUsage } from '@ludy/agent';
-import type { AiBudgetReserve } from '@ludy/kernel';
+import type { AiBudgetReserve, BillingSnapshotPort } from '@ludy/kernel';
 import { DomainError, type MemberVyRuntime, type Runtime, type SystemActor, type UserActor } from '@ludy/kernel-runtime';
 import { RateLimiter } from './rate-limit.ts';
 
@@ -61,6 +61,8 @@ export interface MeterOptions {
   defaultMonthlyBudget?: string | null | undefined;
   // Optional per-org rate limiter for refused ai_step writes (#7302); defaults to a per-Runtime limiter.
   refusedStepLimiter?: RateLimiter | undefined;
+  // Server-side Billing snapshot port warmed before entering DB admission/record transactions (#12738 Slice 1B).
+  billingSnapshot?: BillingSnapshotPort | undefined;
 }
 
 type Authority = { kind: 'system' } | { kind: 'member'; actor: UserActor };
@@ -88,8 +90,14 @@ class RuntimeMeter implements AiMeter {
     return usage ? aiCost([usage], this.options.price) : '0';
   }
 
+  private async warmBillingSnapshot(orgId: string): Promise<void> {
+    if (!this.options.billingSnapshot) return;
+    await this.options.billingSnapshot(orgId).catch(() => undefined);
+  }
+
   private async reserveMemberVy(call: AiCall, projected: string): Promise<string> {
     if (this.authority.kind !== 'member') throw new Error('a member Vy call needs the member as the meter authority');
+    await this.warmBillingSnapshot(call.orgId);
     const answer = await this.runtime.execute<AiBudgetReserve>(
       'kernel.member_vy.meter.reserve',
       /^0+(?:\.0+)?$/.test(projected) ? { feature: call.feature } : { feature: call.feature, projectedCost: projected },
@@ -102,6 +110,7 @@ class RuntimeMeter implements AiMeter {
   async admit(call: AiCall): Promise<string> {
     const projected = this.projectedCost(call);
     if (call.memberRunId != null) return this.reserveMemberVy(call, projected);
+    await this.warmBillingSnapshot(call.orgId);
     const answer = await this.runtime.execute<AiBudgetReserve>(
       this.authority.kind === 'system' ? 'kernel.ai.budget.reserve' : 'kernel.ai.budget.reserve_member',
       {
@@ -120,6 +129,7 @@ class RuntimeMeter implements AiMeter {
   }
 
   async record(call: AiCall, usage: AiUsage, reservationId?: string): Promise<void> {
+    await this.warmBillingSnapshot(call.orgId);
     if (call.memberRunId != null) {
       await this.runtime.execute(
         'kernel.member_vy.meter.record',
@@ -183,10 +193,16 @@ export function memberVyRunMeter(params: {
   agentId: string;
   price?: AiPrice | undefined;
   refusedStepLimiter?: RateLimiter | undefined;
+  billingSnapshot?: BillingSnapshotPort | undefined;
 }): AiMeter {
   const refusedStepLimiter = params.refusedStepLimiter ?? refusedStepLimiterFor(params.runtime);
+  const warmSnapshot = async () => {
+    if (!params.billingSnapshot) return;
+    await params.billingSnapshot(params.orgId).catch(() => undefined);
+  };
   return {
     admit: async (call: AiCall): Promise<string> => {
+      await warmSnapshot();
       const usage = projectedUsage(call);
       const projected = usage ? aiCost([usage], params.price) : '0';
       try {
@@ -206,6 +222,7 @@ export function memberVyRunMeter(params: {
       return reserved.reservationId;
     },
     record: async (call: AiCall, usage: AiUsage, reservationId?: string): Promise<void> => {
+      await warmSnapshot();
       await params.runtime.execute(
         'kernel.ai.usage.record',
         {

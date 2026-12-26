@@ -389,6 +389,12 @@ export type PositionStatus = (typeof POSITION_STATUSES)[number];
 
 export type PositionTable = Refine<G.KernelPositionTable, { status: Generated<PositionStatus> }>;
 
+// Currencies accepted by ludy_kernel.ai_overage_event (#12738 Slice 1B).
+export const BILLING_AI_CURRENCIES = ['VND', 'USD'] as const;
+export type BillingAiCurrency = (typeof BILLING_AI_CURRENCIES)[number];
+
+export type AiOverageEventTable = Refine<G.KernelAiOverageEventTable, { currency: BillingAiCurrency }>;
+
 export const AI_RUN_STATUSES = ['running', 'succeeded', 'failed', 'expired', 'cancelled'] as const;
 export type AiRunStatus = (typeof AI_RUN_STATUSES)[number];
 
@@ -6102,6 +6108,7 @@ type Refined = Tables<{
   'ludy_kernel.agent_template': AgentTemplateTable;
   'ludy_kernel.agent': AgentTable;
   'ludy_kernel.position': PositionTable;
+  'ludy_kernel.ai_overage_event': AiOverageEventTable;
   'ludy_kernel.ai_run': AiRunTable;
   'ludy_kernel.ai_step': AiStepTable;
   'ludy_kernel.task': TaskTable;
