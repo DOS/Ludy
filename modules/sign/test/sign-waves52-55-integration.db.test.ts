@@ -14,8 +14,9 @@
 //   - Wave 55B: deposit_percent CHECK 1..100 on envelope_deposit, grounded vs competing
 //     depositPercent persistence in sign.obligation.propose / get, and AI-off manual upsert.
 //   - Wave 55C: intro_deck read-only enforcement (sign.field.set 422), sellerContact allowlist
-//     sanitization and hr_contract/in_person suppression, and public_quote_sign_bridge_for_token
-//     least-privilege, tenant isolation, and zero bearer signer token guarantees.
+//     sanitization and hr_contract/in_person suppression on public_record_view.
+//     Cross-module CRM quote-to-sign bridge checks (public_quote_sign_bridge_for_token) live in
+//     apps/kernel/test/invariant/sign-closing-hub-polish.db.test.ts (plan 5.4 / ADR-0031).
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1019,7 +1020,7 @@ suite('eSign Waves 52-55 end-to-end PostgreSQL 17 integration suite (#13137)', (
     ).rejects.toThrow(/envelope_deposit_deposit_percent_check/);
   });
 
-  it('enforces Wave 55C intro_deck read-only, sellerContact allowlist/suppression, and zero-token quote-to-sign bridge', async () => {
+  it('enforces Wave 55C intro_deck read-only and sellerContact allowlist/suppression on public_record_view', async () => {
     const file1 = await ingestPdf(ownerA, orgA, `pkt-contract-${randomUUID().slice(0, 8)}`);
     const file2 = await ingestPdf(ownerA, orgA, `pkt-intro-${randomUUID().slice(0, 8)}`);
 
@@ -1183,83 +1184,28 @@ suite('eSign Waves 52-55 end-to-end PostgreSQL 17 integration suite (#13137)', (
     );
     expect(hrViewRows[0]?.view?.sellerContact).toBeNull();
 
-    // Accepted quote -> sign bridge emits status with directSignPath: null (zero bearer tokens)
-    const partyId = randomUUID();
-    const stageId = randomUUID();
-    const dealId = randomUUID();
-    const entityId = randomUUID();
-    const quoteAcceptedId = randomUUID();
-    const quoteSentId = randomUUID();
-    const quoteAcceptedToken = `Q${'a'.repeat(42)}`;
-    const quoteSentToken = `Q${'s'.repeat(42)}`;
-
-    // Seed CRM fixture rows via normal admin connection (triggers populate pipeline_id on pipeline_stage)
-    await adminPool!.query(
-      `INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1::uuid, $2::uuid, 'organization', 'Khách W55C')`,
-      [orgA, partyId],
+    // Verify sanitize_seller_contact_json allowlist drops unknown secrets and derives Zalo link.
+    // Note: cross-module CRM quote-to-sign bridge SQL invariants (public_quote_sign_bridge_for_token)
+    // live in apps/kernel/test/invariant/sign-closing-hub-polish.db.test.ts so modules/sign stays
+    // strictly limited to ludy_sign and ludy_kernel schemas (tools/test/module-schemas.test.ts).
+    const { rows: sanitizedRows } = await adminPool!.query<{ cleaned: Record<string, unknown> | null }>(
+      `SELECT ludy_sign.sanitize_seller_contact_json($1::jsonb) AS cleaned`,
+      [
+        JSON.stringify({
+          name: 'Lê Hoàng',
+          role: 'Sales',
+          phone: '0987654321',
+          zaloUrl: '   ',
+          email: 'bad?bcc=attacker@example.com',
+          internalSecret: 'MUST_NOT_LEAK',
+        }),
+      ],
     );
-    await adminPool!.query(
-      `INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position) VALUES ($1::uuid, $2::uuid, 'Open', 'open', 50)`,
-      [orgA, stageId],
-    );
-    await adminPool!.query(
-      `INSERT INTO ludy_crm.deal (org_id, id, party_id, title, stage_id, sort_key, created_by)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 'Deal W55C', $4::uuid, 'A', $5::uuid)`,
-      [orgA, dealId, partyId, stageId, ownerA],
-    );
-    await adminPool!.query(
-      `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
-       VALUES ($1::uuid, $2::uuid, 'Org A Entity', 'branch', $3::uuid)`,
-      [orgA, entityId, ownerA],
-    );
-    await adminPool!.query(
-      `INSERT INTO ludy_crm.quote (
-         org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via,
-         issuer_entity_id, subtotal, vat_amount, total
-       ) VALUES
-         ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '2031-01-31', $5::uuid, 'accepted', 'BG-W55C-1', now(), 'link', $6::uuid, 1000000, 100000, 1100000),
-         ($1::uuid, $7::uuid, $3::uuid, $4::uuid, '2031-01-31', $5::uuid, 'sent', 'BG-W55C-2', now(), 'link', $6::uuid, 1000000, 100000, 1100000)`,
-      [orgA, quoteAcceptedId, dealId, partyId, ownerA, entityId, quoteSentId],
-    );
-    await adminPool!.query(
-      `INSERT INTO ludy_crm.quote_link (org_id, quote_id, token_sha256, expires_at, created_by)
-       VALUES
-         ($1::uuid, $2::uuid, $3, now() + interval '7 days', $4::uuid),
-         ($1::uuid, $5::uuid, $6, now() + interval '7 days', $4::uuid)`,
-      [orgA, quoteAcceptedId, sha256Hex(quoteAcceptedToken), ownerA, quoteSentId, sha256Hex(quoteSentToken)],
-    );
-    await adminReplica(
-      `UPDATE ludy_sign.envelope
-          SET source_kind = 'crm_quote', source_id = $3::uuid
-        WHERE org_id = $1::uuid AND id = $2::uuid`,
-      [orgA, draftEnvId, quoteAcceptedId],
-    );
-
-    await expect(
-      appPool!.query(`SELECT ludy_sign.public_quote_sign_bridge($1::uuid, $2::uuid)`, [orgA, quoteAcceptedId]),
-    ).rejects.toThrow(/permission denied/i);
-
-    const { rows: bridgeAccepted } = await appPool!.query<{ bridge: Record<string, unknown> | null }>(
-      `SELECT ludy_sign.public_quote_sign_bridge_for_token($1::uuid, $2) AS bridge`,
-      [orgA, quoteAcceptedToken],
-    );
-    expect(bridgeAccepted[0]?.bridge).toEqual({
-      envelopeTitle: 'Gói hợp đồng W55C',
-      status: 'sent',
-      directSignPath: null,
+    expect(sanitizedRows[0]?.cleaned).toEqual({
+      name: 'Lê Hoàng',
+      role: 'Sales',
+      phone: '0987654321',
+      zaloUrl: 'https://zalo.me/0987654321',
     });
-    expect(JSON.stringify(bridgeAccepted[0]?.bridge)).not.toContain('#');
-
-    const { rows: bridgeSent } = await appPool!.query<{ bridge: Record<string, unknown> | null }>(
-      `SELECT ludy_sign.public_quote_sign_bridge_for_token($1::uuid, $2) AS bridge`,
-      [orgA, quoteSentToken],
-    );
-    expect(bridgeSent[0]?.bridge).toBeNull();
-
-    const { rows: bridgeCrossOrg } = await appPool!.query<{ bridge: Record<string, unknown> | null }>(
-      `SELECT ludy_sign.public_quote_sign_bridge_for_token($1::uuid, $2) AS bridge`,
-      [orgB, quoteAcceptedToken],
-    );
-    expect(bridgeCrossOrg[0]?.bridge).toBeNull();
   });
 });
