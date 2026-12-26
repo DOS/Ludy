@@ -490,7 +490,7 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
             type="button"
             variant="secondary"
             size="sm"
-            className="h-auto min-h-11 whitespace-normal text-left [overflow-wrap:anywhere] sm:min-h-8"
+            className="h-auto min-h-11 max-w-full shrink whitespace-normal text-left [overflow-wrap:anywhere] sm:min-h-8"
             disabled={pending}
             onClick={() => addPresetGroup(VIETNAM_B2B_INTAKE_PRESETS)}
             data-testid="sign-tpl-intake-preset-all-btn"
@@ -501,7 +501,7 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
             type="button"
             variant="secondary"
             size="sm"
-            className="h-auto min-h-11 whitespace-normal text-left [overflow-wrap:anywhere] sm:min-h-8"
+            className="h-auto min-h-11 max-w-full shrink whitespace-normal text-left [overflow-wrap:anywhere] sm:min-h-8"
             disabled={pending}
             onClick={() => addPresetGroup(VIETNAM_INDIVIDUAL_CCCD_PRESETS)}
             data-testid="sign-tpl-intake-preset-individual-btn"
@@ -512,7 +512,7 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
             type="button"
             variant="secondary"
             size="sm"
-            className="h-auto min-h-11 whitespace-normal text-left [overflow-wrap:anywhere] sm:min-h-8"
+            className="h-auto min-h-11 max-w-full shrink whitespace-normal text-left [overflow-wrap:anywhere] sm:min-h-8"
             disabled={pending}
             onClick={() => addPresetGroup(VIETNAM_BANK_ACCOUNT_PRESETS)}
             data-testid="sign-tpl-intake-preset-bank-btn"
@@ -523,7 +523,7 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
             type="button"
             variant="outline"
             size="sm"
-            className="h-auto min-h-11 whitespace-normal text-left [overflow-wrap:anywhere] sm:min-h-8"
+            className="h-auto min-h-11 max-w-full shrink whitespace-normal text-left [overflow-wrap:anywhere] sm:min-h-8"
             disabled={pending}
             onClick={() => addPresetGroup(VIETNAM_PARTY_TYPE_TOGGLE_PRESETS, true)}
             data-testid="sign-tpl-intake-preset-party-toggle-btn"
@@ -540,7 +540,7 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-auto min-h-11 whitespace-normal text-left [overflow-wrap:anywhere] sm:min-h-8"
+                className="h-auto min-h-11 max-w-full shrink whitespace-normal text-left [overflow-wrap:anywhere] sm:min-h-8"
                 disabled={pending || added}
                 onClick={() => addPreset(preset)}
                 data-testid={`sign-tpl-intake-preset-${preset.key}`}
@@ -576,7 +576,7 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
                       {field.section ? (
                         <Badge
                           variant="secondary"
-                          className="max-w-full whitespace-normal [overflow-wrap:anywhere]"
+                          className="h-auto min-h-5 max-w-full whitespace-normal text-left [overflow-wrap:anywhere]"
                           data-testid={`sign-tpl-intake-section-badge-${field.key}`}
                         >
                           {field.section}
@@ -590,7 +590,7 @@ export function DirectIntakeEditor({ initialSchema, pending, onSave }: DirectInt
                       {field.showWhen ? (
                         <Badge
                           variant="outline"
-                          className="max-w-full whitespace-normal [overflow-wrap:anywhere]"
+                          className="h-auto min-h-5 max-w-full whitespace-normal text-left [overflow-wrap:anywhere]"
                           data-testid={`sign-tpl-intake-showwhen-badge-${field.key}`}
                         >
                           {t('showWhenBadge', {

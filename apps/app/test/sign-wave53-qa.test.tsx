@@ -136,11 +136,18 @@ const LONG_HOSTILE_LABEL = `SuperLongUnbrokenContractSectionTitle2026SuperLongUn
 // Compute checksum-valid synthetic MSTs and synthetic 12-digit CCCDs dynamically so no literal
 // PII-shaped numbers appear in source (satisfies tools/ci/pii-scan.mjs).
 function makeValidMst(prefix9: string): string {
-  return `${prefix9}${String(enterpriseCheckDigit(prefix9))}`;
+  const digit = enterpriseCheckDigit(prefix9);
+  if (digit === null) {
+    throw new Error(`Invalid synthetic MST prefix: ${prefix9}`);
+  }
+  return `${prefix9}${String(digit)}`;
 }
 
 function makeBadChecksumMst(prefix9: string): string {
   const validDigit = enterpriseCheckDigit(prefix9);
+  if (validDigit === null) {
+    throw new Error(`Invalid synthetic MST prefix: ${prefix9}`);
+  }
   const badDigit = (validDigit + 1) % 10;
   return `${prefix9}${String(badDigit)}`;
 }
@@ -1103,6 +1110,7 @@ describe('Wave 54F QA (6): 375px Mobile Polish (min-h-11, min-w-0, [overflow-wra
       for (const testId of wrappedButtons) {
         const tag = openingTag(html, testId);
         expect(tag, `${label} ${testId} must allow wrapping height (h-auto)`).toContain('h-auto');
+        expect(tag, `${label} ${testId} must stay bounded on 375px (max-w-full)`).toContain('max-w-full');
         expect(tag, `${label} ${testId} must wrap text (whitespace-normal)`).toContain('whitespace-normal');
         expect(tag, `${label} ${testId} must break long strings ([overflow-wrap:anywhere])`).toContain(
           '[overflow-wrap:anywhere]',
@@ -1115,6 +1123,20 @@ describe('Wave 54F QA (6): 375px Mobile Polish (min-h-11, min-w-0, [overflow-wra
           `${label} control ${testId} lacks >=44px mobile touch target (min-h-11): ${tag}`,
         ).toBe(true);
       }
+    }
+  });
+
+  it('keeps DirectIntakeEditor wrapped section and showWhen badges unclipped (h-auto + max-w-full)', () => {
+    const html = renderLocaleStrict(surfaces[1]!.element(), 'vi');
+    for (const badgeId of [
+      'sign-tpl-intake-section-badge-hostile_note',
+      'sign-tpl-intake-showwhen-badge-hostile_note',
+    ]) {
+      const tag = openingTag(html, badgeId);
+      expect(tag).toContain('h-auto');
+      expect(tag).toContain('max-w-full');
+      expect(tag).toContain('whitespace-normal');
+      expect(tag).toContain('[overflow-wrap:anywhere]');
     }
   });
 });
