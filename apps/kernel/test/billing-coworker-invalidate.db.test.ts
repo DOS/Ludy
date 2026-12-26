@@ -718,10 +718,12 @@ dbSuite('billing coworker gate, reconciler sweep, and PG NOTIFY 4-cache invalida
       status: string;
       billing_entitled: boolean;
       billing_disabled: boolean;
+      external_agent_id: string | null;
+      external_grant_id: string | null;
       external_grant_mode: string;
       removal_pending: boolean;
     }>(
-      `SELECT status, billing_entitled, billing_disabled, external_grant_mode, removal_pending
+      `SELECT status, billing_entitled, billing_disabled, external_agent_id, external_grant_id, external_grant_mode, removal_pending
        FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
       [orgId],
     );
@@ -729,7 +731,9 @@ dbSuite('billing coworker gate, reconciler sweep, and PG NOTIFY 4-cache invalida
       status: 'active',
       billing_entitled: true,
       billing_disabled: false,
-      external_grant_mode: 'member',
+      external_agent_id: null,
+      external_grant_id: null,
+      external_grant_mode: 'company',
       removal_pending: false,
     });
 

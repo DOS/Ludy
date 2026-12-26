@@ -542,7 +542,10 @@ export function mountCoworkerChatRoutes(
                 externalGrantId: existing?.externalGrantId ?? null,
                 ...(existing?.status === 'active' ? { allowPendingProvision: true } : {}),
                 removalPending: existingRemovalPending,
-                billingDisabled: existingBillingDisabled,
+                billingDisabled:
+                  existing !== null
+                    ? existingBillingDisabled
+                    : Boolean(deps.billingSnapshot && PAID_COWORKER_KEYS.has(coworkerKey)),
                 onlyIfStatus: 'active',
                 expectedAgentId: pendingRow.externalAgentId,
                 expectedUpdatedAt: pendingRow.updatedAt,

@@ -340,8 +340,13 @@ export const coworkerEntitlementManageCheck = defineQuery({
   },
 });
 
-const buildCoworkerEntitlementSet = (billingSnapshot?: CoworkerBillingSnapshotPort) =>
-  defineCommand({
+const buildCoworkerEntitlementSet = (options?: {
+  billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
+  billingCommercial?: boolean | undefined;
+}) => {
+  const billingSnapshot = options?.billingSnapshot;
+  const billingCommercial = options?.billingCommercial === true;
+  return defineCommand({
   name: 'kernel.coworker.entitlement.set',
   input: z
     .object({
@@ -556,11 +561,8 @@ const buildCoworkerEntitlementSet = (billingSnapshot?: CoworkerBillingSnapshotPo
 
     const markBillingEntitled = paidSnap?.kind === 'fresh' || paidSnap?.kind === 'self_host';
     const nextBillingDisabled = input.status === 'disabled' ? (input.billingDisabled ?? false) : false;
-    let initialBillingEntitled = true;
-    if (input.status !== 'active' && PAID_COWORKER_KEYS.has(input.coworkerKey) && billingSnapshot) {
-      const nonActiveSnap = await resolveCoworkerBillingSnapshot(billingSnapshot, ctx.orgId);
-      initialBillingEntitled = nonActiveSnap.kind === 'self_host';
-    }
+    const initialBillingEntitled =
+      input.status === 'active' || !PAID_COWORKER_KEYS.has(input.coworkerKey) || !billingCommercial;
     const row = await ctx.trx
       .insertInto('ludy_kernel.org_coworker_entitlement')
       .values({
@@ -605,7 +607,8 @@ const buildCoworkerEntitlementSet = (billingSnapshot?: CoworkerBillingSnapshotPo
     });
     return toEntitlementView(row);
   },
-});
+  });
+};
 export const coworkerEntitlementSet = buildCoworkerEntitlementSet();
 
 // System-only billing coworker reconciler (#12738 Slice 1D, docs/plan/ludy-cloud-billing-entitlements.md Section 4.5).
@@ -638,6 +641,8 @@ export const coworkerEntitlementReconcile = defineCommand({
       'status',
       'billing_entitled',
       'billing_disabled',
+      'external_agent_id',
+      'external_grant_id',
       'external_grant_mode',
       'removal_pending',
       'updated_at',
@@ -690,15 +695,17 @@ export const coworkerEntitlementReconcile = defineCommand({
             .execute();
           activated += 1;
         } else if (existing.status === 'disabled' && existing.billing_disabled) {
-          // Previously disabled by billing (lapse -> renewal or founding-trial conversion): restore active and preserve
-          // any existing non-null external_grant_id's grant mode (only defaulting to 'company' when external_grant_id IS NULL).
+          // Previously disabled by billing (lapse -> renewal or founding-trial conversion): restore active and clear
+          // possibly-deleted external ids so the idempotent #7289 provisioning sweep rebinds a live company-grant agent.
           await ctx.trx
             .updateTable('ludy_kernel.org_coworker_entitlement')
             .set({
               status: 'active',
               billing_entitled: true,
               billing_disabled: false,
-              external_grant_mode: sql<CoworkerExternalGrantMode>`CASE WHEN ludy_kernel.org_coworker_entitlement.external_grant_id IS NULL THEN 'company' ELSE ludy_kernel.org_coworker_entitlement.external_grant_mode END`,
+              external_agent_id: null,
+              external_grant_id: null,
+              external_grant_mode: 'company',
               removal_pending: false,
               updated_at: nextUpdatedAtSql,
             })
@@ -1373,9 +1380,12 @@ export const coworkerProvisionReconcileDue = defineQuery({
   },
 });
 
-export function buildCoworkerChatCommands(options?: { billingSnapshot?: CoworkerBillingSnapshotPort | undefined }) {
+export function buildCoworkerChatCommands(options?: {
+  billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
+  billingCommercial?: boolean | undefined;
+}) {
   return [
-    buildCoworkerEntitlementSet(options?.billingSnapshot),
+    buildCoworkerEntitlementSet(options),
     coworkerEntitlementReconcile,
     coworkerProvisionRecord,
     coworkerProvisionNotify,

@@ -1591,6 +1591,8 @@ export function buildKernelCommands(
     apps?: HomeLayoutAppsOptions;
     // Server-side billing snapshot reader for commercial quota hooks (seat ceiling in invites + AiMeter cap/overage, #12738).
     billingSnapshot?: KernelBillingSnapshotPort | undefined;
+    // True when BILLING_ENTITLEMENTS_URL is configured (hosted commercial mode); keeps disable writes free of network calls.
+    billingCommercial?: boolean | undefined;
     // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
     youtubeOrgDailyBudget?: number | undefined;
   } = {},
@@ -1610,7 +1612,10 @@ export function buildKernelCommands(
       : createInvite,
     seatBillingSnapshot ? inviteAcceptCommand({ billingSnapshot: seatBillingSnapshot }) : acceptInvite,
     ...otherKernelCommands,
-    ...buildCoworkerChatCommands({ billingSnapshot: coworkerBillingSnapshot }),
+    ...buildCoworkerChatCommands({
+      billingSnapshot: coworkerBillingSnapshot,
+      billingCommercial: options.billingCommercial,
+    }),
     ...buildAgentCommands({ billingSnapshot: aiBillingSnapshot }),
     ...buildMemberVyCommands({ billingSnapshot: aiBillingSnapshot }),
     ...buildAiBudgetCommands({ billingSnapshot: aiBillingSnapshot }),

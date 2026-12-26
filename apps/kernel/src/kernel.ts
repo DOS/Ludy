@@ -575,6 +575,7 @@ export function moduleDefinitions(
             entitlementsReader: homeLayoutEntitlementsReader,
           },
           billingSnapshot,
+          billingCommercial: Boolean(config.BILLING_ENTITLEMENTS_URL),
           youtubeOrgDailyBudget: config.CHANNEL_YOUTUBE_ORG_DAILY_BUDGET,
         }),
         queries: kernelQueries({
@@ -2039,7 +2040,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
               billingCoworkerSnapshot: resolved.billing.snapshot
                 ? (orgId) => resolved.billing.snapshot!(orgId)
                 : SELF_HOST_BILLING_SNAPSHOT,
-              billingInvalidate: invalidateWorkerBillingOrg,
+              ...(config.BILLING_ENTITLEMENTS_URL ? { billingInvalidate: invalidateWorkerBillingOrg } : {}),
               billingCommercial: Boolean(config.BILLING_ENTITLEMENTS_URL),
               ...(config.BILLING_USAGE_REPORT_URL && config.BILLING_ENTITLEMENTS_KEY_ID && config.BILLING_ENTITLEMENTS_SECRET
                 ? {

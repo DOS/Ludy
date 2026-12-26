@@ -8052,7 +8052,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   await listener.query('LISTEN ludy_outbox');
   listener.on('notification', () => void relay());
   let billingInvalidateListener: BillingInvalidateListener | null = null;
-  if (billingCommercial || billingInvalidate) {
+  if (billingCommercial) {
     billingInvalidateListener = await startBillingInvalidateListener({
       connectionString: deps.connectionString,
       onInvalidate: (orgId) => {

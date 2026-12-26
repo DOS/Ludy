@@ -141,6 +141,7 @@ export async function startBillingInvalidateListener(options: {
   connectionString: string;
   onInvalidate: (orgId: string) => void;
   warn?: (message: string) => void;
+  failFastOnInitialConnect?: boolean;
 }): Promise<BillingInvalidateListener> {
   const warn = options.warn ?? ((message: string) => console.warn(message));
   let closed = false;
@@ -168,6 +169,8 @@ export async function startBillingInvalidateListener(options: {
     const next = new pg.Client({
       connectionString: options.connectionString,
       application_name: 'ludy-billing-invalidate-listen',
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
     });
     next.on('error', (error) => {
       warn(`[billing-invalidate] listen connection error: ${error.name}`);
@@ -210,7 +213,15 @@ export async function startBillingInvalidateListener(options: {
     backoffMs = RECONNECT_INITIAL_MS;
   };
 
-  await connect();
+  try {
+    await connect();
+  } catch (error) {
+    if (options.failFastOnInitialConnect) throw error;
+    warn(
+      `[billing-invalidate] initial listen connect failed, retrying in background: ${error instanceof Error ? error.name : 'unknown'}`,
+    );
+    scheduleReconnect();
+  }
 
   return {
     async close(): Promise<void> {
