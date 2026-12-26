@@ -1266,9 +1266,13 @@ export const repMailboxIngestBatch = defineCommand({
       }
 
       const dealId = openDealByParty.get(matchedContactId) ?? null;
-      const subject = plainLine(sanitizeEmailHtmlToText(msg.subject, 500), 500);
-      const rawBody = msg.bodyHtml && msg.bodyHtml.trim() !== '' ? msg.bodyHtml : (msg.bodyText ?? '');
-      const bodyText = sanitizeEmailHtmlToText(rawBody, 20_000);
+      const subject = plainLine(sanitizePlainEmailText(msg.subject, 500), 500);
+      const hasHtml = Boolean(msg.bodyHtml && msg.bodyHtml.trim() !== '');
+      // Use HTML tokenizer ONLY for HTML bodies; preserve plain-text bodies (for example Outlook text bodies
+      // containing <name@example.com> or <https://...>) via sanitizePlainEmailText.
+      const bodyText = hasHtml
+        ? sanitizeEmailHtmlToText(msg.bodyHtml, 20_000)
+        : sanitizePlainEmailText(msg.bodyText ?? '', 20_000);
       const snippet = buildEmailSnippet(bodyText, subject);
       const sentAt = new Date(msg.sentAt);
 
@@ -1499,17 +1503,91 @@ export const repMailboxReplyClaim = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     requireSystem(ctx);
-    const { rows } = await sql<{ id: string }>`
+    // Lock order: party -> rep_mailbox_message (matches PDPL erasure trigger to prevent deadlocks).
+    const initial = await ctx.trx
+      .selectFrom('ludy_crm.rep_mailbox_message')
+      .select(['id', 'contact_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .where('delivery_status', '=', 'pending_send')
+      .executeTakeFirst();
+    if (!initial) {
+      ctx.audit({ messageId: input.messageId, claimed: false });
+      return { claimed: false, message: null };
+    }
+
+    const { rows: partyRows } = await sql<{ id: string; duplicate_of: string | null; erased_at: Date | string | null }>`
+      SELECT id, duplicate_of, erased_at
+        FROM ludy_kernel.party
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${initial.contact_id}::uuid
+       FOR SHARE`.execute(ctx.trx);
+    const party = partyRows[0];
+    let isErased = !party || party.erased_at !== null;
+    if (!isErased && party?.duplicate_of) {
+      const { rows: keeperRows } = await sql<{ erased_at: Date | string | null }>`
+        SELECT erased_at
+          FROM ludy_kernel.party
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND id = ${party.duplicate_of}::uuid
+         FOR SHARE`.execute(ctx.trx);
+      if (!keeperRows[0] || keeperRows[0].erased_at !== null) isErased = true;
+    }
+
+    if (isErased) {
+      // Abort delivery if the contact was erased after the reply was queued.
+      await ctx.trx
+        .updateTable('ludy_crm.rep_mailbox_message')
+        .set({
+          delivery_status: 'send_failed',
+          send_error: 'Contact was erased before reply could be sent',
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.messageId)
+        .where('delivery_status', '=', 'pending_send')
+        .execute();
+      ctx.audit({ messageId: input.messageId, claimed: false, abortedErased: true });
+      return { claimed: false, message: null };
+    }
+
+    const { rows } = await sql<{
+      id: string;
+      from_email: string;
+      to_emails: string[];
+      subject: string;
+      body_text: string;
+      thread_id: string;
+      reply_to_provider_message_id: string | null;
+      created_at: Date | string;
+    }>`
       UPDATE ludy_crm.rep_mailbox_message
          SET delivery_status = 'sending',
              updated_at = ${ctx.now}
        WHERE org_id = ${ctx.orgId}::uuid
          AND id = ${input.messageId}::uuid
          AND delivery_status = 'pending_send'
-      RETURNING id`.execute(ctx.trx);
-    const claimed = Boolean(rows[0]);
-    ctx.audit({ messageId: input.messageId, claimed });
-    return { claimed };
+      RETURNING id, from_email, to_emails, subject, body_text, thread_id, reply_to_provider_message_id, created_at`.execute(
+      ctx.trx,
+    );
+    const row = rows[0];
+    if (!row) {
+      ctx.audit({ messageId: input.messageId, claimed: false });
+      return { claimed: false, message: null };
+    }
+    ctx.audit({ messageId: input.messageId, claimed: true });
+    return {
+      claimed: true,
+      message: {
+        fromEmail: row.from_email,
+        toEmails: row.to_emails,
+        subject: row.subject,
+        bodyText: row.body_text,
+        threadId: row.thread_id,
+        replyToProviderMessageId: row.reply_to_provider_message_id,
+        createdAt: isoOf(row.created_at),
+      },
+    };
   },
 });
 
@@ -1625,8 +1703,44 @@ export const repMailboxProposalStage = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     requireSystem(ctx);
-    // Lock parent message FOR SHARE so visibility cannot diverge mid-transaction with visibility_set,
-    // and lock the contact FOR SHARE so PDPL erasure cannot race with staging a proposal.
+    // Lock order: party -> rep_mailbox_message (matches z_rep_mailbox_party_erased trigger to avoid deadlocks).
+    // Step 1: read contact_id unlocked.
+    const initialMsg = await ctx.trx
+      .selectFrom('ludy_crm.rep_mailbox_message')
+      .select(['id', 'contact_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+    if (!initialMsg) {
+      throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Email đồng bộ không còn tồn tại');
+    }
+
+    // Step 2: lock contact party (and canonical keeper if merged) FOR SHARE first.
+    const { rows: partyRows } = await sql<{ id: string; duplicate_of: string | null; erased_at: Date | string | null }>`
+      SELECT id, duplicate_of, erased_at
+        FROM ludy_kernel.party
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${initialMsg.contact_id}::uuid
+       FOR SHARE`.execute(ctx.trx);
+    const party = partyRows[0];
+    if (!party || party.erased_at !== null) {
+      ctx.audit({ messageId: initialMsg.id, proposalId: null, skippedErased: true });
+      return { proposalId: null };
+    }
+    if (party.duplicate_of) {
+      const { rows: keeperRows } = await sql<{ erased_at: Date | string | null }>`
+        SELECT erased_at
+          FROM ludy_kernel.party
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND id = ${party.duplicate_of}::uuid
+         FOR SHARE`.execute(ctx.trx);
+      if (!keeperRows[0] || keeperRows[0].erased_at !== null) {
+        ctx.audit({ messageId: initialMsg.id, proposalId: null, skippedErased: true });
+        return { proposalId: null };
+      }
+    }
+
+    // Step 3: lock and re-read rep_mailbox_message FOR SHARE so visibility stays synced with visibility_set.
     const { rows: msgRows } = await sql<{
       id: string;
       contact_id: string;
@@ -1642,30 +1756,6 @@ export const repMailboxProposalStage = defineCommand({
     const msg = msgRows[0];
     if (!msg) {
       throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Email đồng bộ không còn tồn tại');
-    }
-
-    const { rows: partyRows } = await sql<{ id: string; duplicate_of: string | null; erased_at: Date | string | null }>`
-      SELECT id, duplicate_of, erased_at
-        FROM ludy_kernel.party
-       WHERE org_id = ${ctx.orgId}::uuid
-         AND id = ${msg.contact_id}::uuid
-       FOR SHARE`.execute(ctx.trx);
-    const party = partyRows[0];
-    if (!party || party.erased_at !== null) {
-      ctx.audit({ messageId: msg.id, proposalId: null, skippedErased: true });
-      return { proposalId: null };
-    }
-    if (party.duplicate_of) {
-      const { rows: keeperRows } = await sql<{ erased_at: Date | string | null }>`
-        SELECT erased_at
-          FROM ludy_kernel.party
-         WHERE org_id = ${ctx.orgId}::uuid
-           AND id = ${party.duplicate_of}::uuid
-         FOR SHARE`.execute(ctx.trx);
-      if (!keeperRows[0] || keeperRows[0].erased_at !== null) {
-        ctx.audit({ messageId: msg.id, proposalId: null, skippedErased: true });
-        return { proposalId: null };
-      }
     }
 
     let validStageId: string | null = null;

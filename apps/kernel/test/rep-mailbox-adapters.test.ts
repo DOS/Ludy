@@ -257,6 +257,9 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     );
     expect(authUrl.origin).toBe('https://login.microsoftonline.com');
     expect(authUrl.searchParams.get('code_challenge_method')).toBe('S256');
+    const requestedScopes = (authUrl.searchParams.get('scope') ?? '').split(' ');
+    expect(requestedScopes).toContain('Mail.ReadWrite');
+    expect(requestedScopes).toContain('Mail.Send');
 
     const exchanged = await adapter.exchangeCode({
       code: 'ms-code',
@@ -757,5 +760,125 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
       requestFn: makeErrReq('interaction_required'),
     });
     await expect(outlookInteractionRequired.refreshToken('rt')).rejects.toMatchObject({ status: 401 });
+
+    // 3. Outlook capped run with advancing timestamps persists ISO latestCursor (not $skiptoken),
+    //    and a rejected saved nextLink (HTTP 410) restarts cleanly from resumeFallbackIso.
+    const advancingReq: RepMailboxRequestFn = async (url) => {
+      if (url.includes('$skiptoken=p2')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              value: Array.from({ length: 25 }, (_, i) => ({
+                id: `ms-adv-${25 + i}`,
+                conversationId: `ms-adv-c-${25 + i}`,
+                isDraft: false,
+                subject: `Adv ${25 + i}`,
+                lastModifiedDateTime: '2026-12-26T14:05:00.000Z',
+                from: { emailAddress: { address: 'buyer@client.example' } },
+                toRecipients: [{ emailAddress: { address: 'rep@company.example' } }],
+                body: { contentType: 'text', content: 'Advancing item' },
+              })),
+              '@odata.nextLink':
+                'https://graph.microsoft.com/v1.0/me/messages?$top=25&$filter=lastModifiedDateTime+ge+2026-12-26T14:00:00.000Z&$skiptoken=p3',
+            }),
+          ),
+          truncated: false,
+        };
+      }
+      return {
+        url,
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(
+          JSON.stringify({
+            value: Array.from({ length: 25 }, (_, i) => ({
+              id: `ms-adv-${i}`,
+              conversationId: `ms-adv-c-${i}`,
+              isDraft: false,
+              subject: `Adv ${i}`,
+              lastModifiedDateTime: '2026-12-26T14:01:00.000Z',
+              from: { emailAddress: { address: 'buyer@client.example' } },
+              toRecipients: [{ emailAddress: { address: 'rep@company.example' } }],
+              body: { contentType: 'text', content: 'Advancing item' },
+            })),
+            '@odata.nextLink':
+              'https://graph.microsoft.com/v1.0/me/messages?$top=25&$filter=lastModifiedDateTime+ge+2026-12-26T14:00:00.000Z&$skiptoken=p2',
+          }),
+        ),
+        truncated: false,
+      };
+    };
+    const outlookAdv = new OutlookMailboxAdapter({
+      clientId: 'ms-cid',
+      clientSecret: 'ms-secret',
+      tenant: 'common',
+      requestFn: advancingReq,
+    });
+    const advRes = await outlookAdv.syncDelta({
+      accessToken: 'ms-token',
+      mailboxEmail: 'rep@company.example',
+      cursor: '2026-12-26T14:00:00.000Z',
+    });
+    expect(advRes.messages).toHaveLength(50);
+    expect(advRes.nextCursor).toBe('2026-12-26T14:05:00.000Z');
+
+    const fallbackCalls: string[] = [];
+    const rejectedLinkReq: RepMailboxRequestFn = async (url) => {
+      fallbackCalls.push(url);
+      if (url.includes('$skiptoken=expired')) {
+        return {
+          url,
+          status: 410,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ error: { code: 'SyncStateNotFound' } })),
+          truncated: false,
+        };
+      }
+      return {
+        url,
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from(
+          JSON.stringify({
+            value: [
+              {
+                id: 'ms-recovered-1',
+                conversationId: 'ms-rec-c1',
+                isDraft: false,
+                subject: 'Recovered after 410',
+                lastModifiedDateTime: '2026-12-26T14:10:00.000Z',
+                from: { emailAddress: { address: 'buyer@client.example' } },
+                toRecipients: [{ emailAddress: { address: 'rep@company.example' } }],
+                body: { contentType: 'text', content: 'Recovered ok' },
+              },
+            ],
+          }),
+        ),
+        truncated: false,
+      };
+    };
+    const outlookRecover = new OutlookMailboxAdapter({
+      clientId: 'ms-cid',
+      clientSecret: 'ms-secret',
+      tenant: 'common',
+      requestFn: rejectedLinkReq,
+    });
+    const recovered = await outlookRecover.syncDelta({
+      accessToken: 'ms-token',
+      mailboxEmail: 'rep@company.example',
+      cursor:
+        'https://graph.microsoft.com/v1.0/me/messages?$top=25&$filter=lastModifiedDateTime+ge+2026-12-26T14:00:00.000Z&$skiptoken=expired',
+    });
+    expect(recovered.messages).toHaveLength(1);
+    expect(recovered.nextCursor).toBe('2026-12-26T14:10:00.000Z');
+    expect(fallbackCalls).toHaveLength(2);
+    expect(fallbackCalls[1]).toContain('lastModifiedDateTime+ge+2026-12-26T14%3A00%3A00.000Z');
   });
 });

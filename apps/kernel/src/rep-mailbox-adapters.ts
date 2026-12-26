@@ -27,7 +27,7 @@ export const OUTLOOK_OAUTH_SCOPES = [
   'profile',
   'email',
   'User.Read',
-  'Mail.Read',
+  'Mail.ReadWrite',
   'Mail.Send',
 ] as const;
 
@@ -919,17 +919,17 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       '@odata.nextLink'?: string;
     };
 
-    const buildQueryUrl = (top: number, includeBody: boolean): string => {
+    const buildQueryUrl = (top: number, includeBody: boolean, filterIso: string | null): string => {
       const fields = includeBody
         ? 'id,conversationId,isDraft,from,toRecipients,ccRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime'
         : 'id,conversationId,isDraft,from,toRecipients,ccRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime';
       const params = new URLSearchParams({
         $top: String(top),
         $select: fields,
-        $orderby: isoCursor ? 'lastModifiedDateTime asc' : 'lastModifiedDateTime desc',
+        $orderby: filterIso ? 'lastModifiedDateTime asc' : 'lastModifiedDateTime desc',
       });
-      if (isoCursor) {
-        params.set('$filter', `lastModifiedDateTime ge ${isoCursor}`);
+      if (filterIso) {
+        params.set('$filter', `lastModifiedDateTime ge ${filterIso}`);
       }
       return `https://graph.microsoft.com/v1.0/me/messages?${params.toString()}`;
     };
@@ -946,7 +946,11 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       return parsed.toString();
     };
 
-    const fetchPage = async (url: string, fallbackTop?: number): Promise<GraphMessagesBody> => {
+    const fetchPage = async (
+      url: string,
+      fallbackTop?: number,
+      allowLinkRejection = false,
+    ): Promise<{ rejectedLink: true; data: null } | { rejectedLink: false; data: GraphMessagesBody }> => {
       const reqHeaders = {
         authorization: `Bearer ${args.accessToken}`,
         Prefer: 'outlook.body-content-type="text", IdType="ImmutableId"',
@@ -984,19 +988,32 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
         }
       }
       if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft 365 access token expired');
+      if (allowLinkRejection && (res.status === 400 || res.status === 404 || res.status === 410)) {
+        return { rejectedLink: true, data: null };
+      }
       if (res.status < 200 || res.status >= 300 || !res.data) {
         throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Microsoft Graph sync failed (HTTP ${res.status})`);
       }
-      return res.data;
+      return { rejectedLink: false, data: res.data };
     };
 
     const collected: GraphMessageItem[] = [];
+    const startIso = isoCursor ?? resumeFallbackIso;
     const maxPages = isIncremental ? 4 : 1;
-    let pageUrl: string | null = resumeLinkCursor ?? buildQueryUrl(25, true);
+    let pageUrl: string | null = resumeLinkCursor ?? buildQueryUrl(25, true, isoCursor);
+    let usingSavedLink = Boolean(resumeLinkCursor);
     let continuationLink: string | null = null;
 
     for (let page = 0; page < maxPages && pageUrl && collected.length < MAX_SYNC_MESSAGES; page += 1) {
-      const data = await fetchPage(pageUrl, 5);
+      let pageRes = await fetchPage(pageUrl, 5, usingSavedLink);
+      if (pageRes.rejectedLink) {
+        // Saved @odata.nextLink expired or was rejected (400/404/410): restart cleanly from resumeFallbackIso.
+        usingSavedLink = false;
+        pageUrl = buildQueryUrl(25, true, resumeFallbackIso);
+        pageRes = await fetchPage(pageUrl, 5, false);
+      }
+      usingSavedLink = false;
+      const data = pageRes.data!;
       const items = data.value ?? [];
       let consumedAll = true;
       for (const item of items) {
@@ -1039,7 +1056,7 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
 
     const ownEmail = args.mailboxEmail.trim().toLowerCase();
     const out: RepMailboxNormalizedMessage[] = [];
-    let latestCursor = isoCursor ?? resumeFallbackIso;
+    let latestCursor = startIso;
     for (const m of collected) {
       const modRaw = m.lastModifiedDateTime ?? m.sentDateTime ?? m.receivedDateTime;
       if (modRaw && !Number.isNaN(Date.parse(modRaw))) {
@@ -1076,7 +1093,11 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       });
     }
 
-    return { messages: out, nextCursor: continuationLink ?? latestCursor };
+    // Prefer ISO timestamp whenever lastModifiedDateTime advanced (prevents $skip drift when earlier emails
+    // are read/flagged between runs); persist @odata.nextLink ONLY when the entire batch shares startIso.
+    const timestampAdvanced = Boolean(latestCursor && (!startIso || latestCursor > startIso));
+    const nextCursor = timestampAdvanced ? latestCursor : (continuationLink ?? latestCursor);
+    return { messages: out, nextCursor };
   }
 
   async sendReply(args: {

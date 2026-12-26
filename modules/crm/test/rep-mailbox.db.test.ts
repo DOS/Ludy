@@ -308,9 +308,9 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
             direction: 'outbound',
             fromEmail: consumerEmail('repa.sales'),
             toEmails: [consumerEmail('huong.buyer'), 'hr@acme.example'],
-            subject: 'Outbound with internal CC',
+            subject: 'Outbound with internal CC <quote@client.example>',
             bodyHtml: null,
-            bodyText: 'Customer reply Cc internal manager must still sync',
+            bodyText: 'Customer reply Cc internal manager must still sync: <https://ludy.vn> and a < b',
             sentAt: '2026-12-26T08:22:00.000Z',
           },
           {
@@ -346,6 +346,9 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(inboundMsg.bodyText).not.toContain('alert("xss")');
     expect(inboundMsg.bodyText).not.toContain('javascript:');
     expect(inboundMsg.visibility).toBe('private_to_rep');
+    const plainTextMsg = repATimeline.messages.find((m) => m.providerMessageId === 'msg-outbound-cc-internal-7')!;
+    expect(plainTextMsg.subject).toContain('<quote@client.example>');
+    expect(plainTextMsg.bodyText).toContain('<https://ludy.vn> and a < b');
 
     const repBPrivate = await api.query<RepMailboxTimelineResult>(
       'crm.rep_mailbox.deal_emails',

@@ -89,22 +89,41 @@ function adapterFor(
   return liveAdapters[provider] ?? null;
 }
 
+type OpenSecretResult =
+  | { kind: 'ok'; secret: RepMailboxSecret }
+  | { kind: 'operator_error'; reason: string }
+  | { kind: 'invalid_credential' };
+
 function openMailboxSecret(
   broker: CredentialBroker | null,
   orgId: string,
   provider: RepMailboxProvider,
   mailboxEmail: string,
   cred: { keyId: string; envelope: string } | null,
-): RepMailboxSecret | null {
-  if (!broker || broker.id === 'none' || !cred) return null;
+): OpenSecretResult {
+  if (!broker || broker.id === 'none') {
+    return { kind: 'operator_error', reason: 'Credential broker is not configured in worker' };
+  }
+  if (!cred) {
+    return { kind: 'invalid_credential' };
+  }
+  const knownIds = (broker as { keyIds?: unknown }).keyIds;
+  if (Array.isArray(knownIds) && knownIds.every((id) => typeof id === 'string') && !knownIds.includes(cred.keyId)) {
+    // Missing server CREDENTIAL_KEY / CREDENTIAL_KEY_PREVIOUS: retryable operator error, never expire user mailboxes.
+    return { kind: 'operator_error', reason: `Credential key ${cred.keyId} is not loaded in worker` };
+  }
   try {
     const plain = broker.open(
       { keyId: cred.keyId, envelope: Buffer.from(cred.envelope, 'base64') },
       repMailboxBinding(orgId, provider, mailboxEmail),
     );
-    return zRepMailboxSecret.parse(JSON.parse(plain));
-  } catch {
-    return null;
+    return { kind: 'ok', secret: zRepMailboxSecret.parse(JSON.parse(plain)) };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    if (msg.includes('unknown key') || msg.includes('key not found') || msg.includes('no key')) {
+      return { kind: 'operator_error', reason: 'Credential key unavailable in worker' };
+    }
+    return { kind: 'invalid_credential' };
   }
 }
 
@@ -131,8 +150,8 @@ export async function runRepMailboxSyncJob(
   // 1. Handle disconnecting connections: best-effort revoke at provider, then drop sealed credential & row.
   if (connection.status === 'disconnecting') {
     if (!connection.sandboxMode && adapter && credential) {
-      const secret = openMailboxSecret(deps.broker, job.orgId, connection.provider, connection.mailboxEmail, credential);
-      const tokenToRevoke = secret?.refreshToken ?? secret?.accessToken ?? null;
+      const opened = openMailboxSecret(deps.broker, job.orgId, connection.provider, connection.mailboxEmail, credential);
+      const tokenToRevoke = opened.kind === 'ok' ? (opened.secret.refreshToken ?? opened.secret.accessToken ?? null) : null;
       if (tokenToRevoke) {
         await adapter.revokeToken(tokenToRevoke).catch(() => undefined);
       }
@@ -152,8 +171,12 @@ export async function runRepMailboxSyncJob(
   // 2. Open and refresh access token if live connection.
   let accessToken = 'sandbox-token';
   if (!connection.sandboxMode) {
-    const secret = openMailboxSecret(deps.broker, job.orgId, connection.provider, connection.mailboxEmail, credential);
-    if (!secret) {
+    const opened = openMailboxSecret(deps.broker, job.orgId, connection.provider, connection.mailboxEmail, credential);
+    if (opened.kind === 'operator_error') {
+      // Server key misconfiguration or missing broker: fail the job as retryable without expiring every rep's mailbox.
+      throw new DomainError('CREDENTIAL_BROKER_UNAVAILABLE', 503, opened.reason);
+    }
+    if (opened.kind === 'invalid_credential') {
       await deps.runtime.execute(
         'crm.rep_mailbox.mark_connection',
         {
@@ -166,6 +189,7 @@ export async function runRepMailboxSyncJob(
       );
       return { synced: false, sent: 0, ingested: 0, disconnected: false };
     }
+    const secret = opened.secret;
     accessToken = secret.accessToken;
 
     const expMs = secret.expiresAt ? Date.parse(secret.expiresAt) : Number.NaN;
@@ -213,15 +237,27 @@ export async function runRepMailboxSyncJob(
   let sentCount = 0;
   if (!options?.skipOutboundReplies) {
     for (const reply of pendingReplies) {
-      const claim = await deps.runtime.execute<{ claimed: boolean }>(
+      const claim = await deps.runtime.execute<{
+        claimed: boolean;
+        message: {
+          fromEmail: string;
+          toEmails: string[];
+          subject: string;
+          bodyText: string;
+          threadId: string;
+          replyToProviderMessageId: string | null;
+          createdAt: string;
+        } | null;
+      }>(
         'crm.rep_mailbox.reply_claim',
         { messageId: reply.id },
         { actor: SYSTEM, orgId: job.orgId },
       );
-      if (!claim.claimed) continue;
+      if (!claim.claimed || !claim.message) continue;
+      const claimedMsg = claim.message;
 
       // Never fire stale queued replies days later after an outage or long pause; fail cleanly so rep can confirm & retry.
-      const queuedAtMs = Date.parse(reply.createdAt);
+      const queuedAtMs = Date.parse(claimedMsg.createdAt);
       if (!Number.isNaN(queuedAtMs) && Date.now() - queuedAtMs > PENDING_REPLY_MAX_AGE_MS) {
         await deps.runtime.execute(
           'crm.rep_mailbox.reply_mark',
@@ -235,7 +271,7 @@ export async function runRepMailboxSyncJob(
         continue;
       }
 
-      const toEmail = reply.toEmails[0];
+      const toEmail = claimedMsg.toEmails[0];
       if (!toEmail) {
         await deps.runtime.execute(
           'crm.rep_mailbox.reply_mark',
@@ -249,12 +285,12 @@ export async function runRepMailboxSyncJob(
       try {
         sent = await adapter.sendReply({
           accessToken,
-          fromEmail: reply.fromEmail,
+          fromEmail: claimedMsg.fromEmail,
           toEmail,
-          subject: reply.subject,
-          bodyText: reply.bodyText,
-          threadId: reply.threadId,
-          replyToProviderMessageId: reply.replyToProviderMessageId,
+          subject: claimedMsg.subject,
+          bodyText: claimedMsg.bodyText,
+          threadId: claimedMsg.threadId,
+          replyToProviderMessageId: claimedMsg.replyToProviderMessageId,
         });
       } catch (error) {
         const reason = error instanceof Error ? error.message.slice(0, 480) : 'Send failed';
