@@ -264,7 +264,7 @@ describe('recurring operating expense variance advisor strip (Wave 28-5, #13051)
     );
     expect(htmlVi).toContain('data-testid="recurring-variance-advisor"');
     expect(htmlVi).toContain('Thiếu hóa đơn');
-    expect(htmlVi).toMatch(/Tăng đột biến \(\+30[.,]0%\)/);
+    expect(htmlVi).toContain('Tăng đột biến (+30%)');
     expect(htmlVi).toContain('Tạo đề xuất chứng từ chi');
     expect(htmlVi).toContain('Xuất CSV định kỳ');
     expect(htmlVi).toContain('min-h-11');
@@ -286,7 +286,7 @@ describe('recurring operating expense variance advisor strip (Wave 28-5, #13051)
       </IntlProvider>,
     );
     expect(htmlEn).toContain('Missing bill');
-    expect(htmlEn).toMatch(/Spike \(\+30[.,]0%\)/);
+    expect(htmlEn).toContain('Spike (+30%)');
     expect(htmlEn).toContain('Export recurring CSV');
     expect(htmlEn).toContain('Read-only access');
     expect(htmlEn).not.toContain('data-testid="recurring-prepare-all-accruals"');
