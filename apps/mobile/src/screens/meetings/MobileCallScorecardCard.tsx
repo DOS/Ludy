@@ -61,6 +61,7 @@ export interface MobileCallScorecardCardProps {
   transcriptLoading?: boolean;
   preserveOnTranscriptEdit?: boolean;
   transcriptEditRevision?: number;
+  redactionRevision?: number;
   isReadOnly: boolean;
   resultsRestricted?: boolean;
   accessRevoked: boolean;
@@ -110,6 +111,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     transcriptLoading = false,
     preserveOnTranscriptEdit = false,
     transcriptEditRevision = 0,
+    redactionRevision = 0,
     isReadOnly,
     resultsRestricted = false,
     accessRevoked,
@@ -170,8 +172,12 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   const tenantMeetingKeyRef = useRef(tenantMeetingKey);
   const prevSignatureRef = useRef<string>(transcriptSignature);
   const loadedSignatureRef = useRef<string | null>(null);
+  const preserveOnTranscriptEditRef = useRef<boolean>(preserveOnTranscriptEdit);
+  preserveOnTranscriptEditRef.current = preserveOnTranscriptEdit;
   const prevTranscriptEditRevRef = useRef<number>(transcriptEditRevision);
+  const prevRedactionRevRef = useRef<number>(redactionRevision);
   const pendingEditRestampRef = useRef<boolean>(false);
+  const editStartSigRef = useRef<string | null>(null);
   const editPreserveSnapshotRef = useRef<{
     rubricId: ScorecardRubricId | null;
     overrides: Record<string, ScorecardManualOverride>;
@@ -349,28 +355,45 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   useEffect(() => {
     if (preserveOnTranscriptEdit && hydrated) {
       const snap = latestFlushRef.current;
+      const currentSig =
+        loadedSignatureRef.current && loadedSignatureRef.current !== 'none'
+          ? loadedSignatureRef.current
+          : snap.transcriptSignature;
+      if (editStartSigRef.current === null && currentSig !== '' && currentSig !== 'none') {
+        editStartSigRef.current = currentSig;
+      }
       const hasContent =
         snap.selectedRubricId !== null ||
         Object.keys(snap.overrides).length > 0 ||
         snap.coachingNote.trim().length > 0;
-      if (hasContent && editPreserveSnapshotRef.current === null) {
-        const fromSig =
-          loadedSignatureRef.current && loadedSignatureRef.current !== 'none'
-            ? loadedSignatureRef.current
-            : snap.transcriptSignature;
+      if (
+        hasContent &&
+        (editPreserveSnapshotRef.current === null ||
+          editPreserveSnapshotRef.current.fromSig === currentSig)
+      ) {
         editPreserveSnapshotRef.current = {
           rubricId: snap.selectedRubricId,
           overrides: { ...snap.overrides },
           coachingNote: snap.coachingNote,
-          fromSig,
+          fromSig: currentSig,
         };
       }
-    } else if (!preserveOnTranscriptEdit && !pendingEditRestampRef.current) {
-      if (prevTranscriptEditRevRef.current === transcriptEditRevision) {
-        editPreserveSnapshotRef.current = null;
-      }
+    } else if (
+      !preserveOnTranscriptEdit &&
+      !pendingEditRestampRef.current &&
+      prevTranscriptEditRevRef.current === transcriptEditRevision
+    ) {
+      editPreserveSnapshotRef.current = null;
+      editStartSigRef.current = null;
     }
-  }, [preserveOnTranscriptEdit, hydrated, transcriptEditRevision]);
+  }, [
+    preserveOnTranscriptEdit,
+    hydrated,
+    transcriptEditRevision,
+    selectedRubricId,
+    overrides,
+    coachingNote,
+  ]);
 
   // Reset state and rehydrate offline overrides/notes whenever scope or a settled transcript
   // signature changes (redaction alters transcriptSignature, invalidating stale overrides & note).
@@ -378,22 +401,19 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   // compare against `loadedSignatureRef.current ?? prevSig` so a pre-redaction S1 entry loaded
   // offline is always invalidated when S2 arrives, while genuine first-time offline notes (or
   // edits on unchanged S1) are preserved and saved under the settled signature.
-  // Ordinary draft typo edits (`transcriptEditRevision` bump) restamp instead of wiping.
+  // Ordinary draft typo edits (`transcriptEditRevision` bump) restamp instead of wiping;
+  // explicit `redactionRevision` bumps unconditionally wipe even when transcript text is unchanged.
   useEffect(() => {
     const meetingChanged = tenantMeetingKeyRef.current !== tenantMeetingKey;
     const prevSig = prevSignatureRef.current;
     const editRevisionChanged =
       !meetingChanged && transcriptEditRevision !== prevTranscriptEditRevRef.current;
+    const redactionRevisionChanged =
+      !meetingChanged && redactionRevision !== prevRedactionRevRef.current;
     tenantMeetingKeyRef.current = tenantMeetingKey;
     prevSignatureRef.current = transcriptSignature;
     prevTranscriptEditRevRef.current = transcriptEditRevision;
-    if (meetingChanged) {
-      loadedSignatureRef.current = null;
-      pendingEditRestampRef.current = false;
-      editPreserveSnapshotRef.current = null;
-    } else if (editRevisionChanged) {
-      pendingEditRestampRef.current = true;
-    }
+    prevRedactionRevRef.current = redactionRevision;
     scopeKeyRef.current = currentScopeKey;
     loadSeqRef.current += 1;
     saveSeqRef.current += 1;
@@ -415,16 +435,36 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       isNextReal &&
       baselineSig !== transcriptSignature;
 
+    const alreadySettledBeforeRevBump =
+      editRevisionChanged &&
+      !isRealSignatureChange &&
+      isNextReal &&
+      editStartSigRef.current !== null &&
+      editStartSigRef.current !== 'none' &&
+      editStartSigRef.current !== transcriptSignature;
+
+    if (meetingChanged || redactionRevisionChanged) {
+      loadedSignatureRef.current = null;
+      pendingEditRestampRef.current = false;
+      editPreserveSnapshotRef.current = null;
+      editStartSigRef.current = null;
+    } else if (editRevisionChanged) {
+      if (isRealSignatureChange || alreadySettledBeforeRevBump) {
+        pendingEditRestampRef.current = false;
+      } else {
+        pendingEditRestampRef.current = true;
+      }
+    }
+
     const preservedForWordReplace =
       eligible &&
       !meetingChanged &&
+      !redactionRevisionChanged &&
       !transcriptLoading &&
       isNextReal &&
       isSessionMatchingScope(serverUrl, orgSlug, userId) &&
-      ((isRealSignatureChange && pendingEditRestampRef.current) ||
-        (editRevisionChanged &&
-          editPreserveSnapshotRef.current !== null &&
-          editPreserveSnapshotRef.current.fromSig !== transcriptSignature));
+      ((isRealSignatureChange && (pendingEditRestampRef.current || editRevisionChanged)) ||
+        alreadySettledBeforeRevBump);
 
     if (preservedForWordReplace) {
       const snap = latestFlushRef.current;
@@ -434,8 +474,25 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
         coachingNote: snap.coachingNote,
         fromSig: baselineSig,
       };
+      const hasPreservedContent =
+        preserved.rubricId !== null ||
+        Object.keys(preserved.overrides).length > 0 ||
+        preserved.coachingNote.trim().length > 0;
       pendingEditRestampRef.current = false;
-      editPreserveSnapshotRef.current = null;
+      if (preserveOnTranscriptEditRef.current) {
+        editStartSigRef.current = transcriptSignature;
+        editPreserveSnapshotRef.current = hasPreservedContent
+          ? {
+              rubricId: preserved.rubricId,
+              overrides: { ...preserved.overrides },
+              coachingNote: preserved.coachingNote,
+              fromSig: transcriptSignature,
+            }
+          : null;
+      } else {
+        editStartSigRef.current = null;
+        editPreserveSnapshotRef.current = null;
+      }
       loadedSignatureRef.current = transcriptSignature;
       dirtyNoteRef.current = false;
       setLoadError(false);
@@ -443,10 +500,6 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       setOverrides({ ...preserved.overrides });
       setCoachingNote(preserved.coachingNote);
       setHydrated(true);
-      const hasPreservedContent =
-        preserved.rubricId !== null ||
-        Object.keys(preserved.overrides).length > 0 ||
-        preserved.coachingNote.trim().length > 0;
       if (hasPreservedContent && activeCache) {
         const restampMeetingsEpoch = observedEpochRef.current;
         const restampCacheEpoch = activeCache.epoch();
@@ -476,6 +529,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     const isUnchangedScopeWithDirtyEdit =
       eligible &&
       !meetingChanged &&
+      !redactionRevisionChanged &&
       !transcriptLoading &&
       !isRealSignatureRedactionChange &&
       dirtyNoteRef.current &&
@@ -519,7 +573,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       return;
     }
 
-    if (meetingChanged || isRealSignatureRedactionChange) {
+    if (meetingChanged || redactionRevisionChanged || isRealSignatureRedactionChange) {
       loadedSignatureRef.current = null;
       dirtyNoteRef.current = false;
       setLoadError(false);
@@ -617,6 +671,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     transcriptSignature,
     transcriptLoading,
     transcriptEditRevision,
+    redactionRevision,
     reloadToken,
   ]);
 
@@ -632,6 +687,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
         loadedSignatureRef.current = null;
         pendingEditRestampRef.current = false;
         editPreserveSnapshotRef.current = null;
+        editStartSigRef.current = null;
         loadSeqRef.current += 1;
         saveSeqRef.current += 1;
         shareSeqRef.current += 1;

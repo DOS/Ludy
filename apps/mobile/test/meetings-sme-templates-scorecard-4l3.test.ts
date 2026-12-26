@@ -2414,36 +2414,120 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
     );
     expect(retriedNoteInput?.props.value).toBe('Ghi chú trước khi chuyển app và khóa máy');
 
-    // 3. Draft word replace preserves & restamps overrides + private coaching note under new S2
-    // even though DraftWordReplaceModal calls meetingsCache.evictMeeting before S2 arrives.
+    // 3. Draft word replace preserves & restamps overrides + private coaching note across ALL
+    // real timing orders:
+    // (a) S2 arrives FIRST while modal stays open, THEN revision bump lands
+    // (b) Two consecutive replaces in the same open modal (S1 -> S2 -> S3)
+    // (c) Empty scorecard -> word replace (S1 -> S2 before bump) -> write note -> redaction (S2 -> S3)
+    //     MUST wipe UI and cache (stale pendingEditRestampRef must NEVER bypass redaction)
+    // (d) Non-transcript redaction (title/results redacted, signature unchanged) via redactionRevision
+    //     MUST unconditionally wipe UI state.
     await cache.saveMeetingScorecard({
       serverUrl: SERVER_A,
       orgSlug: ORG_A,
       userId: USER_A,
       meetingId: MEETING_1,
-      transcriptSignature: 'text:1:before-typo',
+      transcriptSignature: 'text:1:s1-typo',
       rubricId: 'sales_bant_vn',
       overrides: { budget_pricing: 'pass' },
-      coachingNote: 'Ghi chú cần giữ nguyên sau sửa lỗi chính tả',
+      coachingNote: 'Ghi chú cần giữ nguyên qua 2 lần sửa chính tả',
       savedAt: Date.now(),
     });
     resetHookDriver();
     const typoProps = {
       ...baseProps,
-      transcriptSignature: 'text:1:before-typo',
+      transcriptSignature: 'text:1:s1-typo',
       preserveOnTranscriptEdit: false,
       transcriptEditRevision: 0,
+      redactionRevision: 0,
     };
     let typoTree = renderWithDriver(MobileCallScorecardCard, typoProps);
     for (let i = 0; i < 15; i += 1) await Promise.resolve();
     typoTree = renderWithDriver(MobileCallScorecardCard, typoProps);
 
-    // User opens DraftWordReplaceModal -> preserveOnTranscriptEdit becomes true
+    // Open DraftWordReplaceModal -> snapshot S1
     typoTree = renderWithDriver(MobileCallScorecardCard, {
       ...typoProps,
       preserveOnTranscriptEdit: true,
     });
-    // Modal calls evictMeeting (wipes disk) + transcript refetches with S2 + onReplaced bumps revision
+
+    // Replace #1: evictMeeting + S2 arrives FIRST with modal still open, BEFORE revision bump
+    await cache.evictMeeting({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+    });
+    typoTree = renderWithDriver(MobileCallScorecardCard, {
+      ...typoProps,
+      preserveOnTranscriptEdit: true,
+      transcriptEditRevision: 0,
+      transcriptSignature: 'text:1:s2-typo',
+    });
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    // Revision bump #1 lands after S2 -> restores & restamps under S2, and re-arms snapshot for S2
+    typoTree = renderWithDriver(MobileCallScorecardCard, {
+      ...typoProps,
+      preserveOnTranscriptEdit: true,
+      transcriptEditRevision: 1,
+      transcriptSignature: 'text:1:s2-typo',
+    });
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    typoTree = renderWithDriver(MobileCallScorecardCard, {
+      ...typoProps,
+      preserveOnTranscriptEdit: true,
+      transcriptEditRevision: 1,
+      transcriptSignature: 'text:1:s2-typo',
+    });
+    const [noteAfterFirstTypo] = findElements(
+      typoTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(noteAfterFirstTypo?.props.value).toBe('Ghi chú cần giữ nguyên qua 2 lần sửa chính tả');
+
+    // Replace #2 in the SAME open modal: evictMeeting + S3 arrives FIRST, THEN revision bump #2
+    await cache.evictMeeting({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+    });
+    typoTree = renderWithDriver(MobileCallScorecardCard, {
+      ...typoProps,
+      preserveOnTranscriptEdit: true,
+      transcriptEditRevision: 1,
+      transcriptSignature: 'text:1:s3-typo',
+    });
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    typoTree = renderWithDriver(MobileCallScorecardCard, {
+      ...typoProps,
+      preserveOnTranscriptEdit: true,
+      transcriptEditRevision: 2,
+      transcriptSignature: 'text:1:s3-typo',
+    });
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    typoTree = renderWithDriver(MobileCallScorecardCard, {
+      ...typoProps,
+      preserveOnTranscriptEdit: false,
+      transcriptEditRevision: 2,
+      transcriptSignature: 'text:1:s3-typo',
+    });
+    const [noteAfterSecondTypo] = findElements(
+      typoTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(noteAfterSecondTypo?.props.value).toBe('Ghi chú cần giữ nguyên qua 2 lần sửa chính tả');
+    const restampedS3 = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'text:1:s3-typo',
+    });
+    expect(restampedS3?.coachingNote).toBe('Ghi chú cần giữ nguyên qua 2 lần sửa chính tả');
+    expect(restampedS3?.overrides.budget_pricing).toBe('pass');
+
+    // (d) Non-transcript redaction (title/results redacted, signature unchanged): redactionRevision wipes UI
     await cache.evictMeeting({
       serverUrl: SERVER_A,
       orgSlug: ORG_A,
@@ -2453,30 +2537,115 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
     typoTree = renderWithDriver(MobileCallScorecardCard, {
       ...typoProps,
       preserveOnTranscriptEdit: false,
-      transcriptEditRevision: 1,
-      transcriptSignature: 'text:1:after-typo',
+      transcriptEditRevision: 2,
+      redactionRevision: 1,
+      transcriptSignature: 'text:1:s3-typo',
     });
     for (let i = 0; i < 15; i += 1) await Promise.resolve();
     typoTree = renderWithDriver(MobileCallScorecardCard, {
       ...typoProps,
       preserveOnTranscriptEdit: false,
-      transcriptEditRevision: 1,
-      transcriptSignature: 'text:1:after-typo',
+      transcriptEditRevision: 2,
+      redactionRevision: 1,
+      transcriptSignature: 'text:1:s3-typo',
     });
-
-    const [noteAfterTypo] = findElements(
+    const [noteAfterTitleRedaction] = findElements(
       typoTree,
       (el) => el.props.testID === 'scorecard-coaching-note-input',
     );
-    expect(noteAfterTypo?.props.value).toBe('Ghi chú cần giữ nguyên sau sửa lỗi chính tả');
-    const restamped = await cache.loadMeetingScorecard({
+    expect(noteAfterTitleRedaction?.props.value).toBe('');
+
+    // (c) Empty scorecard -> word replace (S1 -> S2 before bump) -> write note -> redaction (S2 -> S3)
+    resetHookDriver();
+    const emptyTypoProps = {
+      ...baseProps,
+      meetingId: MEETING_2,
+      transcriptSignature: 'text:1:empty-s1',
+      preserveOnTranscriptEdit: false,
+      transcriptEditRevision: 0,
+      redactionRevision: 0,
+    };
+    let emptyTree = renderWithDriver(MobileCallScorecardCard, emptyTypoProps);
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    emptyTree = renderWithDriver(MobileCallScorecardCard, emptyTypoProps);
+
+    // Open modal on empty scorecard -> S2 arrives before rev bump -> rev bump lands -> modal closes
+    emptyTree = renderWithDriver(MobileCallScorecardCard, {
+      ...emptyTypoProps,
+      preserveOnTranscriptEdit: true,
+    });
+    emptyTree = renderWithDriver(MobileCallScorecardCard, {
+      ...emptyTypoProps,
+      preserveOnTranscriptEdit: true,
+      transcriptSignature: 'text:1:empty-s2',
+    });
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    emptyTree = renderWithDriver(MobileCallScorecardCard, {
+      ...emptyTypoProps,
+      preserveOnTranscriptEdit: true,
+      transcriptEditRevision: 1,
+      transcriptSignature: 'text:1:empty-s2',
+    });
+    emptyTree = renderWithDriver(MobileCallScorecardCard, {
+      ...emptyTypoProps,
+      preserveOnTranscriptEdit: false,
+      transcriptEditRevision: 1,
+      transcriptSignature: 'text:1:empty-s2',
+    });
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+    // User now writes & saves a note under S2
+    const [s2Input] = findElements(
+      emptyTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    (s2Input!.props.onChangeText as (v: string) => void)('Ghi chú viết sau khi sửa chính tả');
+    emptyTree = renderWithDriver(MobileCallScorecardCard, {
+      ...emptyTypoProps,
+      preserveOnTranscriptEdit: false,
+      transcriptEditRevision: 1,
+      transcriptSignature: 'text:1:empty-s2',
+    });
+    const [s2SaveBtn] = findElements(
+      emptyTree,
+      (el) => el.type === uiStubs.SecondaryButton && el.props.label === 'Lưu ghi chú',
+    );
+    (s2SaveBtn!.props.onPress as () => void)();
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+
+    // Remote redaction S2 -> S3 (NO redactionRevision bump on this device, NO edit bump) -> MUST wipe UI & cache!
+    await cache.evictMeeting({
       serverUrl: SERVER_A,
       orgSlug: ORG_A,
       userId: USER_A,
-      meetingId: MEETING_1,
-      transcriptSignature: 'text:1:after-typo',
+      meetingId: MEETING_2,
     });
-    expect(restamped?.coachingNote).toBe('Ghi chú cần giữ nguyên sau sửa lỗi chính tả');
-    expect(restamped?.overrides.budget_pricing).toBe('pass');
+    emptyTree = renderWithDriver(MobileCallScorecardCard, {
+      ...emptyTypoProps,
+      preserveOnTranscriptEdit: false,
+      transcriptEditRevision: 1,
+      transcriptSignature: 'text:1:empty-s3-redacted',
+    });
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    emptyTree = renderWithDriver(MobileCallScorecardCard, {
+      ...emptyTypoProps,
+      preserveOnTranscriptEdit: false,
+      transcriptEditRevision: 1,
+      transcriptSignature: 'text:1:empty-s3-redacted',
+    });
+    const [s3Input] = findElements(
+      emptyTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    expect(s3Input?.props.value).toBe('');
+    expect(
+      await cache.loadMeetingScorecard({
+        serverUrl: SERVER_A,
+        orgSlug: ORG_A,
+        userId: USER_A,
+        meetingId: MEETING_2,
+        transcriptSignature: 'text:1:empty-s3-redacted',
+      }),
+    ).toBeNull();
   });
 });

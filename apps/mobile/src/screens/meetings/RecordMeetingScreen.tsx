@@ -307,6 +307,14 @@ function LinkTargetPicker(props: {
   );
 }
 
+interface StoredActiveSmeScaffold {
+  readonly scopeKey: string;
+  readonly startedAtMs: number;
+  readonly draft: string;
+}
+
+const activeSmeScaffoldByStore = new WeakMap<ActiveRecordingStore, StoredActiveSmeScaffold>();
+
 export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const {
     serverUrl,
@@ -374,7 +382,19 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const [preStartScaffoldDraft, setPreStartScaffoldDraft] = useState('');
   const preStartScaffoldDraftRef = useRef(preStartScaffoldDraft);
   preStartScaffoldDraftRef.current = preStartScaffoldDraft;
-  const [activeSmeScaffoldDraft, setActiveSmeScaffoldDraft] = useState('');
+  const initialScopeKey = `${serverUrl}|${orgSlug}|${userId ?? ''}`;
+  const [activeSmeScaffoldDraft, setActiveSmeScaffoldDraft] = useState(() => {
+    if (!initialActiveHere) return '';
+    const stored = activeSmeScaffoldByStore.get(activeStore);
+    if (
+      stored &&
+      stored.scopeKey === initialScopeKey &&
+      stored.startedAtMs === (initialActiveHere.startedAtMs ?? 0)
+    ) {
+      return stored.draft;
+    }
+    return '';
+  });
   const activeSmeScaffoldSections = useMemo(
     () => parseSmeScaffoldSections(activeSmeScaffoldDraft),
     [activeSmeScaffoldDraft],
@@ -680,6 +700,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setMomentFeedback(null);
     preStartScaffoldDraftRef.current = '';
     setPreStartScaffoldDraft('');
+    activeSmeScaffoldByStore.delete(activeStore);
     setActiveSmeScaffoldDraft('');
     setSmeScaffoldFeedback(null);
     setSelectedSmeTemplateId(null);
@@ -1024,7 +1045,6 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
     setSelectedSmeTemplateId(null);
     setSmeScaffoldFeedback(null);
-    setActiveSmeScaffoldDraft('');
     setSelectedProjectId(null);
     setSelectedPartyId(null);
     noteDraftRef.current = '';
@@ -1421,6 +1441,15 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       };
       activeStore.set(nextActiveMeta);
       setConsentConfirmed(false);
+      if (preInsertedDraft.trim().length > 0) {
+        activeSmeScaffoldByStore.set(activeStore, {
+          scopeKey: `${targetScope.serverUrl}|${targetScope.orgSlug}|${targetScope.userId}`,
+          startedAtMs,
+          draft: preInsertedDraft,
+        });
+      } else {
+        activeSmeScaffoldByStore.delete(activeStore);
+      }
       setActiveSmeScaffoldDraft(preInsertedDraft);
       preStartScaffoldDraftRef.current = '';
       setPreStartScaffoldDraft('');
@@ -1540,6 +1569,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setMomentFeedback(null);
     preStartScaffoldDraftRef.current = '';
     setPreStartScaffoldDraft('');
+    activeSmeScaffoldByStore.delete(activeStore);
     setActiveSmeScaffoldDraft('');
     setSmeScaffoldFeedback(null);
     setSelectedSmeTemplateId(null);
@@ -1868,6 +1898,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     if (mountedRef.current) {
       discardConfirmRef.current = null;
       setConfirmingDiscard(false);
+      activeSmeScaffoldByStore.delete(activeStore);
       setActiveSmeScaffoldDraft('');
       noteDraftRef.current = '';
       setNoteDraft('');
@@ -2756,7 +2787,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
                       ? 'Dismiss SME note checklist'
                       : 'Ẩn khung ghi chú nhanh'
                   }
-                  onPress={() => setActiveSmeScaffoldDraft('')}
+                  onPress={() => {
+                    activeSmeScaffoldByStore.delete(activeStore);
+                    setActiveSmeScaffoldDraft('');
+                  }}
                   style={{
                     minHeight: 48,
                     minWidth: 48,

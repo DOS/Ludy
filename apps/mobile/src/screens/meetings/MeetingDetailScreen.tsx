@@ -925,6 +925,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
   } | null>(null);
   const [wordReplaceModalOpen, setWordReplaceModalOpen] = useState(false);
   const [transcriptEditRevision, setTranscriptEditRevision] = useState(0);
+  const [redactionRevision, setRedactionRevision] = useState(0);
   const [wordReplaceFeedback, setWordReplaceFeedback] = useState<{
     tone: 'info' | 'danger';
     text: string;
@@ -1143,6 +1144,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     setLineEditFeedback(null);
     setWordReplaceModalOpen(false);
     setTranscriptEditRevision(0);
+    setRedactionRevision(0);
     setWordReplaceFeedback(null);
     setRedactionModalOpen(false);
     setChatRecapModalOpen(false);
@@ -3595,6 +3597,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
     }
     setCachedDetail(null);
     setLastRedactedSummary(result);
+    setRedactionRevision((n) => n + 1);
     setEditingSegment(null);
     setWordReplaceModalOpen(false);
     setChatRecapModalOpen(false);
@@ -6457,6 +6460,7 @@ export function MeetingDetailScreen(props: MeetingDetailScreenProps) {
               transcriptLoading={shouldLoadTranscript && transcriptQuery.isPending}
               preserveOnTranscriptEdit={wordReplaceModalOpen || editingSegment !== null}
               transcriptEditRevision={transcriptEditRevision}
+              redactionRevision={redactionRevision}
               isReadOnly={effectiveReadOnly}
               resultsRestricted={resultsRestricted}
               accessRevoked={accessRevoked}
