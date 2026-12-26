@@ -25,7 +25,8 @@ export interface MstLookupChipProps {
   taxCode: string;
   currentName?: string | undefined;
   currentAddress?: string | undefined;
-  onApply: (fields: MstLookupApplyPayload) => void;
+  /** Omit in read-only verification contexts (e.g. CSV/XLSX bulk preview rows). */
+  onApply?: ((fields: MstLookupApplyPayload) => void) | undefined;
   disabled?: boolean | undefined;
   compact?: boolean | undefined;
   testIdPrefix?: string | undefined;
@@ -153,12 +154,12 @@ export function MstLookupChip({
           normalizeCompare(latestAddress) !== normalizeCompare(incomingAddress),
       );
 
-      // Auto-fill only empty fields on 1 tap; never overwrite non-empty user inputs silently.
-      const autoName = incomingName && isBlank(latestName) ? incomingName : undefined;
-      const autoAddress = incomingAddress && isBlank(latestAddress) ? incomingAddress : undefined;
-      const shouldNormalizeCode = result.normalizedTaxCode !== trimmedTaxCode;
+      // Auto-fill only empty fields on 1 tap when onApply is provided; never overwrite non-empty user inputs silently.
+      const autoName = onApply && incomingName && isBlank(latestName) ? incomingName : undefined;
+      const autoAddress = onApply && incomingAddress && isBlank(latestAddress) ? incomingAddress : undefined;
+      const shouldNormalizeCode = Boolean(onApply) && result.normalizedTaxCode !== trimmedTaxCode;
 
-      if (autoName !== undefined || autoAddress !== undefined || shouldNormalizeCode) {
+      if (onApply && (autoName !== undefined || autoAddress !== undefined || shouldNormalizeCode)) {
         onApply({
           normalizedTaxCode: result.normalizedTaxCode,
           ...(autoName !== undefined ? { legalName: autoName } : {}),
@@ -166,7 +167,7 @@ export function MstLookupChip({
         });
       }
 
-      if (nameConflict || addressConflict) {
+      if (onApply && (nameConflict || addressConflict)) {
         setPendingOverwrite({
           normalizedTaxCode: result.normalizedTaxCode,
           legalName: nameConflict ? incomingName : null,
@@ -201,7 +202,7 @@ export function MstLookupChip({
   };
 
   const handleConfirmOverwrite = () => {
-    if (!pendingOverwrite) return;
+    if (!pendingOverwrite || !onApply) return;
     onApply({
       normalizedTaxCode: pendingOverwrite.normalizedTaxCode,
       ...(pendingOverwrite.legalName ? { legalName: pendingOverwrite.legalName } : {}),

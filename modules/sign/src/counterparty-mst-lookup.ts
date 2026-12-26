@@ -28,7 +28,8 @@ const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
 const INACTIVE_TAX_STATUS_RE =
   /\b(?:khong con hoat dong|ngung hoat dong|tam ngung|nghi kinh doanh|giai the|cham dut|dong ma so thue|dong mst|khoa mst|khong hoat dong|inactive|closed|dissolved|suspended|ceased)\b/;
-const NEGATED_STATUS_RE = /\b(?:khong|chua|ngung|nghi|dung|dong|khoa|not|non|no longer)\b/;
+const NEGATED_STATUS_RE =
+  /\b(?:khong|chua|ngung|nghi|dung hoat|dong mst|dong ma so|khoa mst|not|non|no longer)\b/;
 const ACTIVE_TAX_STATUS_RE = /\b(?:dang hoat dong|hoat dong|active|operating)\b/;
 const HOUSEHOLD_STATUS_OR_NAME_RE =
   /(?:^|[\s,(/-])(?:ho kinh doanh|ho ca the|hkd|ho kd)(?:$|[\s,)/.-])/;
@@ -218,14 +219,16 @@ export const signCounterpartyMstLookup = defineQuery({
       }
     }
 
-    // 2. First-party confirmed ludy_sign counterparty history (indexed digits match + HR/meeting visibility).
+    // 2. First-party confirmed ludy_sign counterparty history (indexed match + HR/meeting visibility).
+    const obligationCodeCandidates =
+      digits === normalizedTaxCode ? [digits] : [digits, normalizedTaxCode];
     const obligationCandidates = await ctx.trx
       .selectFrom('ludy_sign.envelope_obligation')
       .select(['envelope_id', 'counterparty_name', 'confirmed_at', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('status', '=', 'confirmed')
       .where('counterparty_name', 'is not', null)
-      .where('counterparty_tax_code', '=', digits)
+      .where('counterparty_tax_code', 'in', obligationCodeCandidates)
       .orderBy('confirmed_at', 'desc')
       .orderBy('updated_at', 'desc')
       .limit(20)

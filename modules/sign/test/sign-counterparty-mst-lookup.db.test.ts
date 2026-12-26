@@ -53,7 +53,7 @@ describe('Wave 53D MST normalization, PDPL guard, and tax-status shield (pure)',
     } catch (error) {
       expect(error).toBeInstanceOf(DomainError);
       expect((error as DomainError).code).toBe('CITIZEN_ID_NOT_ALLOWED');
-      expect((error as DomainError).httpStatus).toBe(422);
+      expect((error as DomainError).status).toBe(422);
     }
   });
 
@@ -65,7 +65,7 @@ describe('Wave 53D MST normalization, PDPL guard, and tax-status shield (pure)',
       } catch (error) {
         expect(error).toBeInstanceOf(DomainError);
         expect((error as DomainError).code).toBe('INVALID_TAX_CODE');
-        expect((error as DomainError).httpStatus).toBe(422);
+        expect((error as DomainError).status).toBe(422);
       }
     }
   });
@@ -375,7 +375,7 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
         { taxCode: '079095001234', deploymentExternalEnabled: true },
         { actor: asUser(ownerA), orgId: orgA },
       ),
-    ).rejects.toMatchObject({ code: 'CITIZEN_ID_NOT_ALLOWED', httpStatus: 422 });
+    ).rejects.toMatchObject({ code: 'CITIZEN_ID_NOT_ALLOWED', status: 422 });
 
     await expect(
       runtime.query(
@@ -383,7 +383,7 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
         { taxCode: '0101234567' },
         { actor: asUser(viewerA), orgId: orgA },
       ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', httpStatus: 403 });
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     // Disable sign module on orgB and confirm MODULE_OFF (404).
     await adminPool!.query(
@@ -397,7 +397,7 @@ suite('eSign Wave 53D sign.counterparty.lookup_mst on PostgreSQL 17 (#12996)', (
           { taxCode: '0101234567' },
           { actor: asUser(ownerB), orgId: orgB },
         ),
-      ).rejects.toMatchObject({ code: 'MODULE_OFF', httpStatus: 404 });
+      ).rejects.toMatchObject({ code: 'MODULE_OFF', status: 404 });
     } finally {
       await adminPool!.query(
         `UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[] WHERE org_id = $1::uuid`,

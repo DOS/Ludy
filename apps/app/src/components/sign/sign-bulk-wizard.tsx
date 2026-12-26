@@ -1960,7 +1960,6 @@ export function SignBulkWizard({
                                     compact
                                     taxCode={cellVal}
                                     testIdPrefix={`bulk-file-mst-${row.rowIndex}-${v}`}
-                                    onApply={() => {}}
                                   />
                                 ) : null}
                               </div>

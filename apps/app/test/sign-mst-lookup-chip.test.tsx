@@ -10,6 +10,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SignCounterpartyMstLookupResult } from '@ludy/kernel-contract';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
+vi.mock('../src/lib/api.ts', () => ({
+  errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+}));
+
+vi.mock('../src/lib/sign-api.ts', () => ({
+  signApi: {
+    lookupCounterpartyMst: vi.fn(),
+  },
+}));
+
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
 (globalThis.document as unknown as Record<string, unknown>).oninput = null;
