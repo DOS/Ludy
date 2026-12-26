@@ -1033,6 +1033,30 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
     });
     expect(pendingPropStatus).toBe('rejected');
 
+    // If an ambiguous item is still linked to a rejected proposal and later resolved as succeeded with matching amount,
+    // resolve_ambiguous queues a fresh pending voucher proposal instead of keeping the dead proposal id.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_batch_item
+         SET status = 'ambiguous', provider_code = 'AMOUNT_MISMATCH', voucher_proposal_id = $3
+         WHERE org_id = $1 AND id = $2`,
+        [org.orgId, itemSucceededId, succeededRes.voucherProposalId],
+      ),
+    );
+    const recoveredSucceeded = (await rt.execute(
+      'finance.disbursement_item.resolve_ambiguous',
+      {
+        itemId: itemSucceededId,
+        resolution: 'succeeded',
+        reason: 'Bank confirmed exact 550000 debit after prior proposal was rejected',
+        confirmedAmountVnd: '550000',
+      },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { status: string; voucherProposalId: string | null };
+    expect(recoveredSucceeded.status).toBe('succeeded');
+    expect(recoveredSucceeded.voucherProposalId).not.toBeNull();
+    expect(recoveredSucceeded.voucherProposalId).not.toBe(succeededRes.voucherProposalId);
+
     // Per-item claim_for_submit prevents double payout: if item 2 is swept/resolved to failed while item 1 is submitting,
     // item 2 is NEVER sent to submitBatch.
     const { paymentId: racePay1 } = await seedSupplierAndDoc(org.orgId, owner, {

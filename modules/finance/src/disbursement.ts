@@ -1063,15 +1063,27 @@ export const disbursementItemClaimForSubmit = defineCommand({
   sideEffect: 'internal',
   access: SYSTEM_ONLY,
   handler: async (ctx, input) => {
-    const { rows } = await sql<{ id: string }>`
+    const { rows } = await sql<{ id: string; batch_id: string }>`
       UPDATE ludy_finance.disbursement_batch_item
       SET submitting_at = pg_catalog.now(), updated_at = pg_catalog.now()
       WHERE org_id = ${ctx.orgId}::uuid
         AND idempotency_key = ${input.idempotencyKey}
         AND status = 'submitting'
-      RETURNING id
+      RETURNING id, batch_id
     `.execute(ctx.trx);
-    return { claimed: rows.length > 0 };
+    const claimedRow = rows[0];
+    if (!claimedRow) return { claimed: false };
+    // Heartbeat submitting_at on sibling submitting items in the same active batch so a slow
+    // multi-item batch never has its unsent tail swept to ambiguous mid-dispatch.
+    await sql`
+      UPDATE ludy_finance.disbursement_batch_item
+      SET submitting_at = pg_catalog.now(), updated_at = pg_catalog.now()
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND batch_id = ${claimedRow.batch_id}::uuid
+        AND status = 'submitting'
+        AND id <> ${claimedRow.id}::uuid
+    `.execute(ctx.trx);
+    return { claimed: true };
   },
 });
 
@@ -1445,14 +1457,14 @@ export const disbursementItemResolveAmbiguous = defineCommand({
       }
     }
 
-    if (item.provider_code === 'AMOUNT_MISMATCH') {
-      if (input.confirmedAmountVnd === undefined) {
-        throw new DomainError(
-          'DISBURSEMENT_AMOUNT_MISMATCH_MANUAL_REQUIRED',
-          422,
-          'Khoản chi có sai lệch số tiền cần nhập số tiền ngân hàng thực chi đã xác minh',
-        );
-      }
+    if (item.provider_code === 'AMOUNT_MISMATCH' && input.confirmedAmountVnd === undefined) {
+      throw new DomainError(
+        'DISBURSEMENT_AMOUNT_MISMATCH_MANUAL_REQUIRED',
+        422,
+        'Khoản chi có sai lệch số tiền cần nhập số tiền ngân hàng thực chi đã xác minh',
+      );
+    }
+    if (input.confirmedAmountVnd !== undefined) {
       const confirmed = money(input.confirmedAmountVnd);
       if (input.resolution === 'succeeded' && !confirmed.eq(money(item.amount))) {
         throw new DomainError(
@@ -1509,6 +1521,18 @@ export const disbursementItemResolveAmbiguous = defineCommand({
     if (input.resolution === 'succeeded') {
       effectiveProviderTxId = input.providerTxId ?? item.provider_tx_id ?? null;
       settledAt = input.settledAt ? new Date(input.settledAt) : (settledAt ?? ctx.now);
+      if (voucherProposalId) {
+        const linkedProposal = await ctx.trx
+          .selectFrom('ludy_kernel.proposal')
+          .select(['id', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', voucherProposalId)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!linkedProposal || (linkedProposal.status !== 'pending' && linkedProposal.status !== 'approved')) {
+          voucherProposalId = null;
+        }
+      }
       if (!voucherProposalId) {
         const txRef = effectiveProviderTxId ?? item.idempotency_key;
         const result = await requestDisbursementVoucherProposal(ctx, item, txRef);
