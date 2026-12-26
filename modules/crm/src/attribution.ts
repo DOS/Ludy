@@ -2470,6 +2470,7 @@ export interface CrmConversionContextResult {
   clickIdKind: AttributionClickIdKind | null;
   clickTouchedAtIso: string | null;
   clicksByKind: Partial<Record<AttributionClickIdKind, CrmConversionClickEntry>>;
+  bookingPartyUnverified?: boolean;
 }
 
 // System-only cross-module lookup for Ads Conversions API (#13108): resolves the CRM party_id
@@ -2486,16 +2487,28 @@ export const crmAttributionConversionContext = defineQuery({
   access: 'system',
   handler: async (ctx, input): Promise<CrmConversionContextResult> => {
     let partyId = input.partyId ?? null;
-    if (!partyId) {
-      if (input.sourceType === 'booking') {
-        const row = await ctx.trx
-          .selectFrom('ludy_crm.booking')
-          .select(['party_id'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', input.sourceId)
-          .executeTakeFirst();
-        partyId = row?.party_id ?? null;
-      } else if (input.sourceType === 'sales_order') {
+    if (input.sourceType === 'booking') {
+      // Never associate an unverified public booking (matched by unauthenticated email) with an existing contact's
+      // conversion consent, hashed PII, or attribution click IDs (#13108).
+      const row = await ctx.trx
+        .selectFrom('ludy_crm.booking')
+        .select(['party_id', 'party_unverified'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.sourceId)
+        .executeTakeFirst();
+      if (row?.party_unverified) {
+        return {
+          partyId: null,
+          clickId: null,
+          clickIdKind: null,
+          clickTouchedAtIso: null,
+          clicksByKind: {},
+          bookingPartyUnverified: true,
+        };
+      }
+      if (!partyId) partyId = row?.party_id ?? null;
+    } else if (!partyId) {
+      if (input.sourceType === 'sales_order') {
         const row = await ctx.trx
           .selectFrom('ludy_crm.sales_order')
           .select(['party_id'])

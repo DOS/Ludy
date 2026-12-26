@@ -648,6 +648,7 @@ interface CrmConversionContextPayload {
   clickId: string | null;
   clickIdKind: AdsConversionClickIdKind | null;
   clicksByKind?: Partial<Record<AdsConversionClickIdKind, { clickId: string; touchedAtIso: string | null }>>;
+  bookingPartyUnverified?: boolean;
 }
 
 function clickIdKindForPlatform(platform: AdsConversionPlatform): AdsConversionClickIdKind {
@@ -717,6 +718,10 @@ export const adsConversionEnqueueFromEvent = defineCommand({
           partyId: input.partyId,
         });
         if (crmCtx.status === 'ok') {
+          // Reject unverified public bookings matched to an existing contact by unsigned email (#13108).
+          if (input.sourceType === 'booking' && crmCtx.value.bookingPartyUnverified) {
+            return { enqueued: 0, skippedNoConsent: 0, deduplicated: 0 };
+          }
           resolvedPartyId = crmCtx.value.partyId ?? resolvedPartyId;
           fallbackClickId = crmCtx.value.clickId;
           fallbackClickIdKind = crmCtx.value.clickIdKind;

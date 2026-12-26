@@ -707,7 +707,13 @@ export const dealMove = defineCommand({
       // Emit only for human browser or system actors: MCP/extension/memberVy contexts cannot write outbox_event.
       const canEmitWonEvent =
         ctx.actor.type === 'system' ||
-        (ctx.actor.type === 'user' && !ctx.actor.mcp && !ctx.actor.extension && !ctx.actor.memberVy);
+        (ctx.actor.type === 'user' &&
+          !ctx.actor.mcp &&
+          !ctx.actor.extension &&
+          !ctx.actor.bot &&
+          !ctx.agent &&
+          !ctx.memberVy &&
+          !ctx.memberBriefing);
       if (canEmitWonEvent) {
         await ctx.emit('crm.deal.won', {
           deal_id: input.dealId,

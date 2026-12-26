@@ -1038,7 +1038,8 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
       has_click_id: false,
     });
 
-    // 3. Multi-hop duplicate_of chain (partyC -> partyB -> partyA): erasing partyA MUST scrub
+    // 3. Multi-hop duplicate_of cluster (partyB -> partyA <- partyC, valid under party_duplicate_guard):
+    //    erasing partyB by email MUST traverse partyB -> partyA -> partyC (2 hops) and scrub
     //    partyC's attribution click_id/click_touched_at, consent row, and conversion_event_log row.
     const partyA = randomUUID();
     const partyB = randomUUID();
@@ -1046,8 +1047,8 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     const multiHopEmail = 'multihop.erasure.13108@example.com';
     await sqlAdmin(
       `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone, address)
-       VALUES ($1, $2, 'person', 'Hop A', $5, '0900000001', '12 Le Loi, Q1'),
-              ($1, $3, 'person', 'Hop B', 'hopb@example.com', '0900000001', '12 Le Loi, Q1'),
+       VALUES ($1, $2, 'person', 'Hop A', 'hopa@example.com', '0900000001', '12 Le Loi, Q1'),
+              ($1, $3, 'person', 'Hop B', $5, '0900000001', '12 Le Loi, Q1'),
               ($1, $4, 'person', 'Hop C', 'hopc@example.com', '0900000001', '12 Le Loi, Q1')`,
       [orgA, partyA, partyB, partyC, multiHopEmail],
     );
@@ -1073,14 +1074,14 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
       { sourceType: 'sales_order', sourceId: hopOrderId, partyId: partyC, valueAmount: '420000', currency: 'VND' },
       { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
     );
-    // Link C -> B -> A (2 hops).
+    // Link partyB -> partyA and partyC -> partyA (sibling cluster across canonical root partyA).
     await sqlAdmin(
       `UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2`,
       [orgA, partyB, partyA],
     );
     await sqlAdmin(
       `UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2`,
-      [orgA, partyC, partyB],
+      [orgA, partyC, partyA],
     );
 
     await runtime.execute(
