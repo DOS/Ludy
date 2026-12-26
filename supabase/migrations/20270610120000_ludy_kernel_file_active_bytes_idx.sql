@@ -40,6 +40,7 @@ AS $$
     ELSE (
       COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_kernel.file WHERE org_id = ludy_kernel.ctx_org_id() AND original_deleted_at IS NULL), 0)
       + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_kernel.conversation_attachment WHERE org_id = ludy_kernel.ctx_org_id()), 0)
+      + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_kernel.member_coworker_attachment WHERE org_id = ludy_kernel.ctx_org_id() AND deleted_at IS NULL), 0)
       + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_notes.attachment WHERE org_id = ludy_kernel.ctx_org_id()), 0)
       + COALESCE((SELECT pg_catalog.sum(cv_size_bytes) FROM ludy_hr.candidate WHERE org_id = ludy_kernel.ctx_org_id()), 0)
       + COALESCE((SELECT pg_catalog.sum(size_bytes) FROM ludy_projects.task_attachment WHERE org_id = ludy_kernel.ctx_org_id()), 0)

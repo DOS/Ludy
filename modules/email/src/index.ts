@@ -53,6 +53,7 @@ const EMAIL_QUOTA_COMMANDS: ReadonlySet<string> = new Set([
   'email.campaign.resume',
   'email.campaign.dispatch',
   'email.sequence.dispatch_enrollment',
+  'email.journey.dispatch_enrollment',
 ]);
 
 export interface EmailBillingOptions {
