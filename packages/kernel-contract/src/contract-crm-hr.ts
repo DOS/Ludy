@@ -68,8 +68,12 @@ import {
 import {
   zHrRecruitingCandidateDetail360Input,
   zHrRecruitingCandidateDetail360Result,
+  zHrRecruitingPipelineAiStatusInput,
+  zHrRecruitingPipelineAiStatusResult,
   zHrRecruitingPipelineBoardInput,
   zHrRecruitingPipelineBoardResult,
+  zHrRecruitingPipelineBriefInput,
+  zHrRecruitingPipelineBriefResult,
 } from './hr-stage46.ts';
 import {
   zHrAttendanceBonusPolicyActionResult,
@@ -3090,6 +3094,10 @@ export const hrContract = {
   recruiting: {
     pipeline: {
       board: oc.input(zHrRecruitingPipelineBoardInput).output(zHrRecruitingPipelineBoardResult),
+      aiStatus: oc
+        .input(zHrRecruitingPipelineAiStatusInput)
+        .output(zHrRecruitingPipelineAiStatusResult),
+      brief: oc.input(zHrRecruitingPipelineBriefInput).output(zHrRecruitingPipelineBriefResult),
     },
     openings: {
       list: oc.input(zHrOpeningList).output(z.array(zHrOpeningView)),
