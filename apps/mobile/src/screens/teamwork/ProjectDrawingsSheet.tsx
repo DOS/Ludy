@@ -2067,12 +2067,12 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
                   tone={item.status === 'failed' ? 'danger' : 'warn'}
                 />
               </View>
-              {item.outcomeUnknown ? (
-                <Body tone="warning">{t('teamwork.drawings.queue.statusOutcomeUnknown')}</Body>
-              ) : isIfcChanged ? (
+              {isIfcChanged ? (
                 <Body tone="danger">{t('teamwork.drawings.error.ifcChanged')}</Body>
               ) : isAlreadySuperseded ? (
                 <Body tone="danger">{t('teamwork.drawings.error.alreadySuperseded')}</Body>
+              ) : item.outcomeUnknown ? (
+                <Body tone="warning">{t('teamwork.drawings.queue.statusOutcomeUnknown')}</Body>
               ) : item.lastError ? (
                 <Body tone="danger">{item.lastError}</Body>
               ) : null}

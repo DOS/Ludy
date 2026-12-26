@@ -3642,20 +3642,27 @@ export async function flushDrawingsQueue(deps: {
             syncedCount += 1;
             const reconciledCurrentId = precheck.currentRevisionId;
             const prevExpectedId = item.expectedCurrentRevisionId ?? null;
-            const ok = await commitUpdate((fresh) => ({
-              ...fresh,
-              actions: fresh.actions
-                .filter((a) => a.localId !== item.localId)
-                .map((a) =>
-                  precheck.targetStatus === 'approved_ifc' &&
-                  a.kind === 'approve_ifc' &&
-                  a.projectId.toLowerCase() === item.projectId.toLowerCase() &&
-                  a.drawingId.toLowerCase() === item.drawingId.toLowerCase() &&
-                  (a.expectedCurrentRevisionId ?? null) === prevExpectedId
-                    ? { ...a, expectedCurrentRevisionId: reconciledCurrentId }
-                    : a,
-                ),
-            }));
+            const ok = await commitUpdate((fresh) => {
+              const itemIdx = fresh.actions.findIndex((a) => a.localId === item.localId);
+              return {
+                ...fresh,
+                actions: fresh.actions.flatMap((a, idx) => {
+                  if (a.localId === item.localId) return [];
+                  if (
+                    itemIdx >= 0 &&
+                    idx > itemIdx &&
+                    precheck.targetStatus === 'approved_ifc' &&
+                    a.kind === 'approve_ifc' &&
+                    a.projectId.toLowerCase() === item.projectId.toLowerCase() &&
+                    a.drawingId.toLowerCase() === item.drawingId.toLowerCase() &&
+                    (a.expectedCurrentRevisionId ?? null) === prevExpectedId
+                  ) {
+                    return [{ ...a, expectedCurrentRevisionId: reconciledCurrentId }];
+                  }
+                  return [a];
+                }),
+              };
+            });
             if (!ok) break;
             continue;
           }
@@ -3695,19 +3702,26 @@ export async function flushDrawingsQueue(deps: {
             item.kind === 'supersede'
               ? item.revisionId
               : (item.expectedCurrentRevisionId ?? null);
-          const ok = await commitUpdate((fresh) => ({
-            ...fresh,
-            actions: fresh.actions
-              .filter((a) => a.localId !== item.localId)
-              .map((a) =>
-                a.kind === 'approve_ifc' &&
-                a.projectId.toLowerCase() === item.projectId.toLowerCase() &&
-                a.drawingId.toLowerCase() === item.drawingId.toLowerCase() &&
-                (a.expectedCurrentRevisionId ?? null) === prevCurrentId
-                  ? { ...a, expectedCurrentRevisionId: nextCurrentId }
-                  : a,
-              ),
-          }));
+          const ok = await commitUpdate((fresh) => {
+            const itemIdx = fresh.actions.findIndex((a) => a.localId === item.localId);
+            return {
+              ...fresh,
+              actions: fresh.actions.flatMap((a, idx) => {
+                if (a.localId === item.localId) return [];
+                if (
+                  itemIdx >= 0 &&
+                  idx > itemIdx &&
+                  a.kind === 'approve_ifc' &&
+                  a.projectId.toLowerCase() === item.projectId.toLowerCase() &&
+                  a.drawingId.toLowerCase() === item.drawingId.toLowerCase() &&
+                  (a.expectedCurrentRevisionId ?? null) === prevCurrentId
+                ) {
+                  return [{ ...a, expectedCurrentRevisionId: nextCurrentId }];
+                }
+                return [a];
+              }),
+            };
+          });
           if (!ok) break;
           continue;
         }

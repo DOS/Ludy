@@ -1928,7 +1928,121 @@ describe('Offline field upload & action queue with FIFO flush, retry/backoff, an
     expect(res503.state.actions[0]?.nextRetryAt).toBeGreaterThan(6000);
     expect(supersedeOkSpy).toHaveBeenCalledTimes(1);
 
-    // 3. Offline revision code suggestion falls back to latestRevision and skips queued codes
+    // 3. Two queued approvals on the SAME drawing: REV-A gets transient 503 on precheck and backs off,
+    //    REV-B succeeds as current IFC -> REV-A MUST NOT have its expectedCurrentRevisionId rebased to REV-B,
+    //    so when REV-A retries it fails with PROJECT_DRAWING_IFC_CHANGED and never calls approveIfc for REV-A.
+    await queue.wipe();
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_1,
+        revisionCode: 'REV-A',
+        kind: 'approve_ifc',
+        reviewNote: 'Approve A',
+        expectedUpdatedAt: '2026-12-20T09:00:00.000Z',
+        expectedCurrentRevisionId: null,
+      },
+      crypto,
+      7000,
+    );
+    await queue.enqueueAction(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionId: REV_ID_2,
+        revisionCode: 'REV-B',
+        kind: 'approve_ifc',
+        reviewNote: 'Approve B',
+        expectedUpdatedAt: '2026-12-20T09:05:00.000Z',
+        expectedCurrentRevisionId: null,
+      },
+      crypto,
+      7001,
+    );
+    let getCalls = 0;
+    let sameDrawingCurrent: DrawingRevisionItem | null = null;
+    const approvedIds: string[] = [];
+    const sameDrawingApproveSpy = vi.fn(async (input: { revisionId: string }) => {
+      approvedIds.push(input.revisionId);
+      sameDrawingCurrent = makeRevision({
+        id: input.revisionId,
+        revisionCode: input.revisionId === REV_ID_2 ? 'REV-B' : 'REV-A',
+        status: 'approved_ifc',
+        isCurrent: true,
+      });
+      return {
+        drawing: makeDrawing({ currentRevision: sameDrawingCurrent }),
+        revision: sameDrawingCurrent,
+        summary: makeSummary(),
+      };
+    });
+    const sameDrawingClient = makeClient({
+      get: vi.fn(async () => {
+        getCalls += 1;
+        if (getCalls === 1) {
+          const err = new Error('Service Unavailable') as Error & { status: number };
+          err.status = 503;
+          throw err;
+        }
+        return {
+          drawing: makeDrawing({ currentRevision: sameDrawingCurrent }),
+          revisions: [
+            makeRevision({
+              id: REV_ID_1,
+              revisionCode: 'REV-A',
+              status: 'in_review',
+              isCurrent: false,
+            }),
+            makeRevision({
+              id: REV_ID_2,
+              revisionCode: 'REV-B',
+              status: sameDrawingCurrent?.id === REV_ID_2 ? 'approved_ifc' : 'in_review',
+              isCurrent: sameDrawingCurrent?.id === REV_ID_2,
+            }),
+          ],
+          canManage: true,
+        };
+      }),
+      approveIfc: sameDrawingApproveSpy,
+    });
+
+    // Pass 1: REV-A precheck fails with 503 (backs off), REV-B succeeds as current IFC
+    const pass1 = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: sameDrawingClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 8000,
+    });
+    expect(pass1.syncedCount).toBe(1);
+    expect(pass1.failedCount).toBe(1);
+    expect(approvedIds).toEqual([REV_ID_2]);
+    // Earlier REV-A MUST still expect null (never rebased backward to REV-B)
+    expect(pass1.state.actions[0]?.revisionId).toBe(REV_ID_1);
+    expect(pass1.state.actions[0]?.expectedCurrentRevisionId).toBe(null);
+
+    // Pass 2: REV-A retries -> sees REV-B as current IFC -> blocked permanently, never calls approveIfc for REV-A
+    const pass2 = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: sameDrawingClient,
+      getAccessToken: async () => 'tok',
+      forceRetry: true,
+      nowMs: () => 20_000,
+    });
+    expect(pass2.syncedCount).toBe(0);
+    expect(pass2.failedCount).toBe(1);
+    expect(pass2.state.actions[0]?.lastErrorCode).toBe('PROJECT_DRAWING_IFC_CHANGED');
+    expect(pass2.state.actions[0]?.retryable).toBe(false);
+    expect(approvedIds).toEqual([REV_ID_2]);
+
+    // 4. Offline revision code suggestion falls back to latestRevision and skips queued codes
     expect(
       suggestNextDrawingRevisionCode([], {
         fallbackRevisions: [makeRevision({ revisionCode: 'REV-A' })],
