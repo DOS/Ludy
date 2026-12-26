@@ -1102,6 +1102,59 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       { orgId: org.orgId, batchId: raceBatchId },
     );
     expect(sentKeys).toEqual([raceItems[0]!.idempotency_key]);
+
+    // Late succeeded webhook after manual failed + re-batch preserves LATE_SUCCESS_DUPLICATE instead of rolling back.
+    const { paymentId: latePayId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '320000',
+    });
+    const { batchId: lateBatch1, idempotencyKey: lateKey1 } = await approveDisbursementBatch(
+      org.orgId,
+      owner,
+      'disbursement_sandbox',
+      [latePayId],
+    );
+    const lateItem1Id = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `UPDATE ludy_finance.disbursement_batch_item SET status = 'ambiguous', provider_code = 'NETWORK_AMBIGUOUS'
+         WHERE org_id = $1 AND batch_id = $2 RETURNING id`,
+        [org.orgId, lateBatch1],
+      );
+      return r.rows[0]!.id;
+    });
+    await rt.execute(
+      'finance.disbursement_item.resolve_ambiguous',
+      { itemId: lateItem1Id, resolution: 'failed', reason: 'Verified no debit, re-batching' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+    // Re-batch the same supplier payment into a second live batch.
+    await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [latePayId]);
+    // Late succeeded webhook for lateKey1 must NOT throw on live partial unique index; records LATE_SUCCESS_DUPLICATE.
+    const lateRes = (await workerRt.execute(
+      'finance.disbursement.reconcile_status',
+      {
+        provider: 'disbursement_sandbox',
+        idempotencyKey: lateKey1,
+        status: 'succeeded',
+        providerTxId: 'LATE-DUP-TX-1',
+        externalTxId: 'LATE-DUP-TX-1',
+        signatureSha512: 'c'.repeat(128),
+      },
+      { orgId: org.orgId, actor: { type: 'system', component: 'finance.disbursement.worker' } },
+    )) as { status: string };
+    expect(lateRes.status).toBe('failed');
+    const lateState = await admin(async (c) => {
+      const r = await c.query<{ status: string; provider_code: string | null; provider_tx_id: string | null }>(
+        'SELECT status, provider_code, provider_tx_id FROM ludy_finance.disbursement_batch_item WHERE org_id = $1 AND id = $2',
+        [org.orgId, lateItem1Id],
+      );
+      return r.rows[0];
+    });
+    expect(lateState).toEqual({
+      status: 'failed',
+      provider_code: 'LATE_SUCCESS_DUPLICATE',
+      provider_tx_id: 'LATE-DUP-TX-1',
+    });
   });
 
   it('Gates 2, 3, & 4 (#13037): due queued batch re-enqueue, 120-notice webhook backlog capacity, and owner-only disbursement_limit_policy UPDATE RLS', async () => {

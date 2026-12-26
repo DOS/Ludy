@@ -1086,6 +1086,7 @@ export const financeContractParts = {
             displayName: z.string(),
             externalAccountId: z.string(),
             connectedAt: z.string(),
+            inFlightCount: z.number().int().nonnegative(),
           })
           .nullable(),
       ),

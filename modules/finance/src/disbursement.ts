@@ -1293,6 +1293,51 @@ export const disbursementReconcileStatus = defineCommand({
         : input.status;
     let effectiveProviderCode = amountMismatch ? 'AMOUNT_MISMATCH' : (input.providerCode ?? item.provider_code ?? null);
 
+    // P1 guard: if an item was manually resolved as failed and the invoice/payment was already placed
+    // in a new live batch, a late succeeded/in-flight webhook MUST NOT throw on the live partial unique
+    // indexes and lose the double-payout evidence when the notice sweep runs. Keep failed + durable code.
+    if (item.status === 'failed' && effectiveStatus !== 'failed') {
+      const { rows: conflictRows } = await sql<{ id: string }>`
+        SELECT i.id
+        FROM ludy_finance.disbursement_batch_item i
+        WHERE i.org_id = ${ctx.orgId}::uuid
+          AND i.id <> ${item.id}::uuid
+          AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+          AND (i.supplier_payment_id = ${item.supplier_payment_id}::uuid OR i.purchase_document_id = ${item.purchase_document_id}::uuid)
+        LIMIT 1
+      `.execute(ctx.trx);
+      if (conflictRows.length > 0) {
+        const dupCode = effectiveStatus === 'succeeded' ? 'LATE_SUCCESS_DUPLICATE' : 'LATE_IN_FLIGHT_DUPLICATE';
+        await ctx.trx
+          .updateTable('ludy_finance.disbursement_batch_item')
+          .set({
+            provider_tx_id: input.providerTxId ?? input.externalTxId ?? item.provider_tx_id ?? null,
+            provider_code: dupCode,
+            updated_at: sql`pg_catalog.now()`,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', item.id)
+          .execute();
+        if (input.externalTxId) {
+          await ctx.trx
+            .updateTable('ludy_finance.disbursement_webhook_event')
+            .set({ processing_status: 'failed', proposal_id: null })
+            .where('org_id', '=', ctx.orgId)
+            .where('provider', '=', input.provider)
+            .where('external_tx_id', '=', input.externalTxId)
+            .execute();
+        }
+        ctx.audit({
+          batchId: item.batch_id,
+          itemId: item.id,
+          status: 'failed',
+          lateDuplicateDetected: true,
+          providerCode: dupCode,
+        });
+        return { duplicate: false, found: true, status: 'failed' as const, voucherProposalId: null };
+      }
+    }
+
     let voucherProposalId = item.voucher_proposal_id;
     const existingSettledAt = item.settled_at ? new Date(item.settled_at) : null;
     const settledAt = amountMismatch
@@ -1389,6 +1434,46 @@ const zDisbursementItemResolveAmbiguous = z.strictObject({
     .refine((value) => !Number.isNaN(Date.parse(value)), 'Thời gian thanh toán không hợp lệ')
     .optional(),
 });
+
+async function voucherProposalState(
+  trx: CommandContext['trx'],
+  orgId: string,
+  proposalId: string,
+): Promise<{ status: string | null; hasUnreversedVoucher: boolean; hasAnyVoucher: boolean }> {
+  const proposal = await trx
+    .selectFrom('ludy_kernel.proposal')
+    .select(['id', 'status'])
+    .where('org_id', '=', orgId)
+    .where('id', '=', proposalId)
+    .forUpdate()
+    .executeTakeFirst();
+  const { rows } = await sql<{ any_v: boolean; unreversed_v: boolean }>`
+    SELECT
+      EXISTS (
+        SELECT 1 FROM ludy_finance.cash_voucher v
+        WHERE v.org_id = ${orgId}::uuid AND v.proposal_id = ${proposalId}::uuid
+      ) AS any_v,
+      EXISTS (
+        SELECT 1
+        FROM ludy_finance.cash_voucher v
+        JOIN ludy_finance.journal_entry j
+          ON j.org_id = v.org_id AND j.source_id = v.id
+         AND j.source_type = 'finance.cash_voucher'
+         AND j.reverses_entry_id IS NULL
+        WHERE v.org_id = ${orgId}::uuid
+          AND v.proposal_id = ${proposalId}::uuid
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_finance.journal_entry r
+            WHERE r.org_id = j.org_id AND r.reverses_entry_id = j.id
+          )
+      ) AS unreversed_v
+  `.execute(trx);
+  return {
+    status: proposal?.status ?? null,
+    hasAnyVoucher: rows[0]?.any_v === true,
+    hasUnreversedVoucher: rows[0]?.unreversed_v === true,
+  };
+}
 
 export const disbursementItemResolveAmbiguous = defineCommand({
   name: 'finance.disbursement_item.resolve_ambiguous',
@@ -1489,27 +1574,16 @@ export const disbursementItemResolveAmbiguous = defineCommand({
     let settledAt: Date | null = item.settled_at ? new Date(item.settled_at) : null;
 
     if (input.resolution === 'failed' && voucherProposalId) {
-      const existingVoucher = await ctx.trx
-        .selectFrom('ludy_finance.cash_voucher')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('proposal_id', '=', voucherProposalId)
-        .executeTakeFirst();
-      const proposal = await ctx.trx
-        .selectFrom('ludy_kernel.proposal')
-        .select(['id', 'status'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', voucherProposalId)
-        .forUpdate()
-        .executeTakeFirst();
-      if (existingVoucher || proposal?.status === 'approved') {
+      const state = await voucherProposalState(ctx.trx, ctx.orgId, voucherProposalId);
+      // Block only while an unreversed posted voucher exists (or an approved proposal has not yet been reversed).
+      if (state.hasUnreversedVoucher || (state.status === 'approved' && !state.hasAnyVoucher)) {
         throw new DomainError(
           'DISBURSEMENT_VOUCHER_ALREADY_POSTED',
           409,
           'Khoản chi này đã có phiếu chi được duyệt hoặc ghi sổ; hãy hạch toán đảo phiếu chi trước khi xác nhận thất bại',
         );
       }
-      if (proposal?.status === 'pending') {
+      if (state.status === 'pending') {
         await ctx.run('kernel.proposal.reject', {
           id: voucherProposalId,
           reason: `Hủy đề xuất phiếu chi do xác nhận chi hộ thất bại: ${input.reason}`.slice(0, 500),
@@ -1522,14 +1596,13 @@ export const disbursementItemResolveAmbiguous = defineCommand({
       effectiveProviderTxId = input.providerTxId ?? item.provider_tx_id ?? null;
       settledAt = input.settledAt ? new Date(input.settledAt) : (settledAt ?? ctx.now);
       if (voucherProposalId) {
-        const linkedProposal = await ctx.trx
-          .selectFrom('ludy_kernel.proposal')
-          .select(['id', 'status'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', voucherProposalId)
-          .forUpdate()
-          .executeTakeFirst();
-        if (!linkedProposal || (linkedProposal.status !== 'pending' && linkedProposal.status !== 'approved')) {
+        const state = await voucherProposalState(ctx.trx, ctx.orgId, voucherProposalId);
+        // Keep the existing proposal only if it is still pending or backed by an unreversed posted voucher.
+        const stillValid =
+          state.status === 'pending' ||
+          state.hasUnreversedVoucher ||
+          (state.status === 'approved' && !state.hasAnyVoucher);
+        if (!stillValid) {
           voucherProposalId = null;
         }
       }
@@ -1787,11 +1860,21 @@ export const disbursementConnectionGet = defineQuery({
     }
     const conn = await query.orderBy('connected_at', 'desc').executeTakeFirst();
     if (!conn) return null;
+    const { rows: inFlightRows } = await sql<{ n: string }>`
+      SELECT pg_catalog.count(*)::text AS n
+      FROM ludy_finance.disbursement_batch_item i
+      INNER JOIN ludy_finance.disbursement_batch b
+        ON b.org_id = i.org_id AND b.id = i.batch_id
+      WHERE i.org_id = ${ctx.orgId}::uuid
+        AND b.provider = 'disbursement_tingee'
+        AND i.status IN ('submitting', 'submitted', 'ambiguous')
+    `.execute(ctx.trx);
     return {
       connectionId: conn.id,
       displayName: conn.display_name,
       externalAccountId: conn.external_account_id,
       connectedAt: new Date(conn.connected_at).toISOString(),
+      inFlightCount: Number(inFlightRows[0]?.n ?? '0'),
     };
   },
 });

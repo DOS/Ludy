@@ -12509,13 +12509,20 @@ export function createRpcHandler(
           if (!hasFreshMfa(actor)) {
             throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để ngắt kết nối chi hộ Tingee');
           }
-          const existing = await runtime.query<{ connectionId: string } | null>(
+          const existing = await runtime.query<{ connectionId: string; inFlightCount: number } | null>(
             'finance.disbursement.connection_get',
             { connectionId: input.connectionId },
             { actor, orgId },
           );
           if (!existing) {
             throw new DomainError('DISBURSEMENT_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối chi hộ Tingee');
+          }
+          if (existing.inFlightCount > 0) {
+            throw new DomainError(
+              'DISBURSEMENT_IN_FLIGHT',
+              409,
+              'Đang có khoản chi hộ Tingee đang xử lý hoặc chờ đối soát; hãy hoàn tất hoặc xử lý đối soát trước khi ngắt kết nối',
+            );
           }
           await runtime.execute('kernel.channel.disconnect', { connectionId: existing.connectionId }, { actor, orgId });
           return { connectionId: existing.connectionId, status: 'revoked' as const };
