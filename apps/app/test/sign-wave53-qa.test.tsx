@@ -166,20 +166,16 @@ function renderLocaleStrict(node: ReactElement, locale: 'vi' | 'en'): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const errors: string[] = [];
   const html = renderToStaticMarkup(
-    h(
-      QueryClientProvider,
-      { client: qc },
-      h(
-        IntlProvider,
-        {
-          locale,
-          messages: catalog(locale),
-          timeZone: 'Asia/Ho_Chi_Minh',
-          onError: (err) => errors.push(String(err)),
-        },
-        node,
-      ),
-    ),
+    <QueryClientProvider client={qc}>
+      <IntlProvider
+        locale={locale}
+        messages={catalog(locale)}
+        timeZone="Asia/Ho_Chi_Minh"
+        onError={(err) => errors.push(String(err))}
+      >
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
   );
   expect(errors, `Unexpected i18n errors in locale=${locale}`).toEqual([]);
   return html;
@@ -255,11 +251,11 @@ async function mountWithProviders(node: ReactElement, locale: 'vi' | 'en' = 'vi'
   activeRoot = createRoot(container as unknown as Element);
   await act(async () => {
     activeRoot!.render(
-      h(
-        QueryClientProvider,
-        { client: qc },
-        h(IntlProvider, { locale, messages: catalog(locale), timeZone: 'Asia/Ho_Chi_Minh' }, node),
-      ),
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+          {node}
+        </IntlProvider>
+      </QueryClientProvider>,
     );
   });
   return { container };

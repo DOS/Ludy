@@ -164,7 +164,7 @@ export function CeremonyMobileStep2QuickBar({
                 type="button"
                 size="sm"
                 className={cn(
-                  'h-auto min-h-11 max-w-full flex-1 whitespace-normal [overflow-wrap:anywhere]',
+                  'h-auto min-h-11 max-w-full flex-auto whitespace-normal [overflow-wrap:anywhere]',
                   ctaBrandClassName,
                 )}
                 style={ctaBrandStyle}
@@ -179,7 +179,7 @@ export function CeremonyMobileStep2QuickBar({
                 type="button"
                 size="sm"
                 className={cn(
-                  'h-auto min-h-11 max-w-full flex-1 whitespace-normal [overflow-wrap:anywhere]',
+                  'h-auto min-h-11 max-w-full flex-auto whitespace-normal [overflow-wrap:anywhere]',
                   !hasSavedKit ? ctaBrandClassName : '',
                 )}
                 style={!hasSavedKit ? ctaBrandStyle : undefined}
@@ -195,7 +195,7 @@ export function CeremonyMobileStep2QuickBar({
                 type="button"
                 size="sm"
                 variant="secondary"
-                className="h-auto min-h-11 max-w-full flex-1 whitespace-normal [overflow-wrap:anywhere]"
+                className="h-auto min-h-11 max-w-full flex-auto whitespace-normal [overflow-wrap:anywhere]"
                 onClick={() => {
                   if (canApplyRemainingInitials) {
                     onApplyRemainingInitials();
@@ -213,7 +213,7 @@ export function CeremonyMobileStep2QuickBar({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="h-auto min-h-11 max-w-full flex-1 whitespace-normal [overflow-wrap:anywhere]"
+                className="h-auto min-h-11 max-w-full flex-auto whitespace-normal [overflow-wrap:anywhere]"
                 onClick={() => onOpenPad(unfilledStampFieldId)}
                 data-testid="ceremony-step2-stamp-btn"
               >
