@@ -48,6 +48,7 @@ const state = vi.hoisted(() => ({
     'tasks.create': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
     'projects.addTask': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
     'projects.list': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
+    'projects.get': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
     'crm.parties.search': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
     'crm.deals.get': null as null | ((input: Record<string, unknown>) => Promise<unknown>),
   },
@@ -99,6 +100,14 @@ vi.mock('../src/lib/api.ts', async () => {
                 opts?.input !== undefined && Object.keys(opts.input).length > 0 ? [...path, opts.input] : path,
               queryFn: async () => {
                 state.queriesCalled.push({ route, input });
+                if (route === 'projects.get') {
+                  if (state.handlers['projects.get']) return state.handlers['projects.get'](input);
+                  return {
+                    id: input.id,
+                    name: 'Triển khai ERP',
+                    status: 'active',
+                  };
+                }
                 if (route === 'projects.list') {
                   if (state.handlers['projects.list']) return state.handlers['projects.list'](input);
                   return {
@@ -322,7 +331,7 @@ function submitForm(form: FakeDomNode): void {
   form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
 }
 
-function makeLink(kind: MeetingLink['kind'], targetId: string, label: string): MeetingLink {
+function makeLink(kind: MeetingLink['kind'], targetId: string, label: string | null): MeetingLink {
   return {
     id: `link-${kind}-${targetId}`,
     meetingId: MEETING_ID_A,
@@ -444,6 +453,7 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
       'tasks.create': null,
       'projects.addTask': null,
       'projects.list': null,
+      'projects.get': null,
       'crm.parties.search': null,
       'crm.deals.get': null,
     };
@@ -482,8 +492,9 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     meetingId = MEETING_ID_A,
     links = [
       makeLink('party', PARTY_ID, 'Công ty TNHH Minh Châu'),
-      makeLink('deal', DEAL_ID, 'Gói ERP 2026'),
-      makeLink('project', PROJECT_ID, 'Triển khai ERP'),
+      // Server returns label: null for deal and project links; UI must lazily resolve real names.
+      makeLink('deal', DEAL_ID, null),
+      makeLink('project', PROJECT_ID, null),
     ],
     transcript = makeTranscript(meetingId),
     highlights = makeHighlights(),
@@ -580,6 +591,10 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
 
     const dialog = findByTestId(container, 'meeting-handoff-dialog');
     expect(dialog).not.toBeNull();
+
+    // Real Deal title resolved lazily via crm.deals.get even though meetings.links.list returned label: null.
+    expect(findByTestId(container, 'handoff-quote-deal-badge')?.textContent).toContain('Gói ERP 2026');
+    expect(findByTestId(container, 'handoff-quote-deal-badge')?.textContent).not.toContain('Bản ghi chưa đặt tên');
 
     // Redacted highlight is completely absent; clean highlight is present with [01:05].
     expect(findByTestId(container, 'handoff-evidence-highlight-hl-redacted')).toBeNull();
@@ -690,8 +705,9 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     });
     await flushAsync();
 
-    // Lazy CRM party search fired only after opening eSign dialog.
+    // Lazy CRM party search & deal lookup fired only after opening eSign dialog; brief includes real Deal title.
     expect(state.queriesCalled.some((q) => q.route === 'crm.parties.search')).toBe(true);
+    expect(String(findByTestId(container, 'handoff-esign-brief')?.value ?? '')).toContain('Gói ERP 2026');
     expect(findByTestId(container, 'handoff-esign-kind-select')?.value).toBe('nda_mutual');
     expect(findByTestId(container, 'handoff-esign-templates-link')?.getAttribute('href')).toBe('/acme/sign/templates');
     expect(findByTestId(container, 'handoff-esign-envelopes-link')?.getAttribute('href')).toBe('/acme/sign/envelopes');
@@ -791,6 +807,50 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     expect(findByTestId(container, 'handoff-task-open-task')?.getAttribute('href')).toBe(`/acme/tasks/${TASK_ID}`);
   });
 
+  it('drops an archived linked project, falls back to projects.list, and avoids creating an orphan task', async () => {
+    seedMeetingCache({
+      links: [makeLink('project', PROJECT_ID, null)],
+    });
+    state.handlers['projects.get'] = async (input) => ({
+      id: input.id,
+      name: 'Dự án cũ đã lưu trữ',
+      status: 'archived',
+    });
+
+    await renderComponent(
+      <MeetingHandoffDrafts
+        slug="acme"
+        orgId="org-1"
+        meetingId={MEETING_ID_A}
+        meetingTitle="Họp triển khai ERP"
+        isRecorder={true}
+        orgRole="member"
+        results={makeResults()}
+      />,
+    );
+
+    expect(state.queriesCalled).toHaveLength(0);
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'meeting-handoff-open-project_task')!);
+    });
+    await flushAsync();
+
+    // Checked linked project via projects.get, detected archived, fell back to projects.list, and dropped archived project.
+    expect(state.queriesCalled.some((q) => q.route === 'projects.get')).toBe(true);
+    expect(state.queriesCalled.some((q) => q.route === 'projects.list')).toBe(true);
+    expect(findByTestId(container, 'handoff-linked-project-unavailable')).not.toBeNull();
+    expect(findByTestId(container, 'handoff-task-project-select')?.value).toBe(PROJECT_ID_2);
+
+    await act(async () => {
+      submitForm(findByTestId(container, 'meeting-handoff-project-task-form')!);
+    });
+    await flushAsync();
+
+    expect(state.mutationsCalled.map((m) => m.route)).toEqual(['tasks.create', 'projects.addTask']);
+    expect(state.mutationsCalled[1]?.input.projectId).toBe(PROJECT_ID_2);
+  });
+
   it('fences stale Quote save completions when org/meeting/cacheEpoch switches mid-flight and resets dialog state cleanly', async () => {
     seedMeetingCache();
     let resolveQuote!: (value: unknown) => void;
@@ -814,9 +874,11 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
     await act(async () => {
       clickNode(findByTestId(container, 'meeting-handoff-open-quote')!);
     });
+    await flushAsync();
     await act(async () => {
       submitForm(findByTestId(container, 'meeting-handoff-quote-form')!);
     });
+    await flushAsync();
 
     // Switch org/meeting and bump cache epoch while quote save is in flight.
     bumpCacheEpoch(state.client);

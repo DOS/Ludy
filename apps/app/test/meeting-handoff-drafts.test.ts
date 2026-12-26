@@ -358,10 +358,14 @@ describe('meeting-handoff-drafts pure engine (#13103)', () => {
 
     expect(taskDraft.title).toBe('Hoàn thiện tài liệu phân quyền');
     expect(taskDraft.dueDate).toBe('2026-12-30');
-    expect(taskDraft.description).toContain(`(/acme/meetings/${MEETING_ID}?t=75)`);
-    expect(taskDraft.description).toContain(`[03:05](/acme/meetings/${MEETING_ID}?t=185)`);
+    expect(taskDraft.description).toContain(`[01:15] /acme/meetings/${MEETING_ID}?t=75`);
+    expect(taskDraft.description).toContain(`[03:05] Trưởng dự án: "Cần hoàn tất trước kỳ chốt sổ tháng 1." (/acme/meetings/${MEETING_ID}?t=185)`);
+    expect(taskDraft.description).toContain('\n\n');
     expect(taskDraft.checklistText).toBe('Hoàn thiện tài liệu phân quyền');
     expect(buildMeetingTimestampPath('acme', MEETING_ID, 92.8)).toBe(`/acme/meetings/${MEETING_ID}?t=92`);
+    expect(buildMeetingTimestampPath('acme', MEETING_ID, 92.8, 'https://app.ludy.vn')).toBe(
+      `https://app.ludy.vn/acme/meetings/${MEETING_ID}?t=92`,
+    );
   });
 
   it('validates dates, parses checklist steps safely, formats timestamps, sanitizes BiDi controls, and generates distinct UUIDs', () => {
@@ -387,7 +391,8 @@ describe('meeting-handoff-drafts pure engine (#13103)', () => {
     expect(parseProjectTaskChecklist(hugeList)).toHaveLength(TASK_CHECKLIST_STEPS_MAX);
 
     expect(sanitizeHandoffLine('Hello\u202EWorld\u0000!')).toBe('HelloWorld!');
-    expect(sanitizeHandoffMultiline('Line 1\r\n\u200B\nLine 2')).toBe('Line 1\nLine 2');
+    expect(sanitizeHandoffMultiline('Line 1\r\n\u200B\nLine 2')).toBe('Line 1\n\nLine 2');
+    expect(sanitizeHandoffMultiline('Para 1\n\n\n\nPara 2\n\n')).toBe('Para 1\n\nPara 2');
     expect(foldHandoffSearchText('Đánh giá Hợp Đồng Dịch Vụ!')).toBe('danh gia hop dong dich vu');
 
     const k1 = createHandoffUuid();

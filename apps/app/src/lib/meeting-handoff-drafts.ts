@@ -221,18 +221,26 @@ export function sanitizeHandoffLine(raw: unknown, maxChars?: number): string {
 
 export function sanitizeHandoffMultiline(raw: unknown, maxChars?: number): string {
   if (typeof raw !== 'string' || raw.length === 0) return '';
-  const normalizedLines = raw
-    .replace(/\r\n?/g, '\n')
-    .split('\n')
-    .map((line) =>
-      stripUnsafeChars(line, false)
-        .replace(FORMAT_CHARS_RE, '')
-        .normalize('NFC')
-        .replace(/[^\S\n]+/gu, ' ')
-        .trim(),
-    )
-    .filter((line) => line.replace(VARIATION_SELECTORS_RE, '').trim() !== '');
-  const joined = normalizedLines.join('\n').trim();
+  const rawLines = raw.replace(/\r\n?/g, '\n').split('\n');
+  const out: string[] = [];
+  let pendingBlank = false;
+  for (const line of rawLines) {
+    const cleaned = stripUnsafeChars(line, false)
+      .replace(FORMAT_CHARS_RE, '')
+      .normalize('NFC')
+      .replace(/[^\S\n]+/gu, ' ')
+      .trim();
+    if (cleaned.replace(VARIATION_SELECTORS_RE, '').trim() === '') {
+      if (out.length > 0) pendingBlank = true;
+      continue;
+    }
+    if (pendingBlank) {
+      out.push('');
+      pendingBlank = false;
+    }
+    out.push(cleaned);
+  }
+  const joined = out.join('\n').trim();
   if (joined === '') return '';
   return maxChars !== undefined ? clampCodePointText(joined, maxChars) : joined;
 }
@@ -838,14 +846,23 @@ export function assembleEsignReferenceBrief(input: {
   return sanitizeHandoffMultiline(sections.join('\n\n'), HANDOFF_ESIGN_BRIEF_MAX);
 }
 
-/** Builds an in-org meeting deep-link path with `?t=<sec>` for Project Task descriptions. */
-export function buildMeetingTimestampPath(slug: string, meetingId: string, seconds: number): string {
+/** Builds an in-org meeting deep-link path (or full URL when a safe http/https origin is passed) with `?t=<sec>`. */
+export function buildMeetingTimestampPath(
+  slug: string,
+  meetingId: string,
+  seconds: number,
+  origin?: string | null,
+): string {
   const safeSec = Number.isFinite(seconds) && seconds > 0 ? Math.min(HANDOFF_MAX_SECONDS, Math.floor(seconds)) : 0;
-  return `/${encodeURIComponent(slug)}/meetings/${encodeURIComponent(meetingId)}?t=${safeSec}`;
+  const path = `/${encodeURIComponent(slug)}/meetings/${encodeURIComponent(meetingId)}?t=${safeSec}`;
+  if (typeof origin === 'string' && /^https?:\/\/[^\s/]+$/i.test(origin.trim())) {
+    return `${origin.trim()}${path}`;
+  }
+  return path;
 }
 
 /**
- * Assembles the prefilled Project Task title, structured description (with `/$slug/meetings/$id?t=<sec>` links),
+ * Assembles the prefilled Project Task title, structured plain-text description (with readable `/$slug/meetings/$id?t=<sec>` links),
  * optional due day (`YYYY-MM-DD`), and optional checklist lines from selected evidence.
  */
 export function assembleProjectTaskDraft(input: {
@@ -853,6 +870,7 @@ export function assembleProjectTaskDraft(input: {
   slug: string;
   meetingId: string;
   meetingTitle: string;
+  origin?: string | null | undefined;
   decisions: readonly HandoffDecisionEvidence[];
   actionItems: readonly HandoffActionItemEvidence[];
   highlights: readonly HandoffHighlightEvidence[];
@@ -873,8 +891,10 @@ export function assembleProjectTaskDraft(input: {
 
   const dueDate = firstItem?.whenDate ?? input.actionItems.find((item) => item.whenDate !== null)?.whenDate ?? '';
 
+  const safeOrigin =
+    typeof input.origin === 'string' && /^https?:\/\/[^\s/]+$/i.test(input.origin.trim()) ? input.origin.trim() : '';
   const sections: string[] = [];
-  const baseMeetingLink = `/${encodeURIComponent(input.slug)}/meetings/${encodeURIComponent(input.meetingId)}`;
+  const baseMeetingLink = `${safeOrigin}/${encodeURIComponent(input.slug)}/meetings/${encodeURIComponent(input.meetingId)}`;
   sections.push(
     isVi
       ? `Nguồn cuộc họp: ${cleanMeetingTitle || input.meetingId} (${baseMeetingLink})`
@@ -896,7 +916,7 @@ export function assembleProjectTaskDraft(input: {
         if (item.whenDate) meta.push(item.whenDate);
         if (item.transcriptSeconds !== null) {
           const ts = formatTimestampMmSs(item.transcriptSeconds);
-          meta.push(`[${ts}](${buildMeetingTimestampPath(input.slug, input.meetingId, item.transcriptSeconds)})`);
+          meta.push(`[${ts}] ${buildMeetingTimestampPath(input.slug, input.meetingId, item.transcriptSeconds, safeOrigin)}`);
         }
         const suffix = meta.length > 0 ? ` (${meta.join(' | ')})` : '';
         return `- ${sanitizeHandoffLine(item.title, 260)}${suffix}`;
@@ -909,9 +929,9 @@ export function assembleProjectTaskDraft(input: {
     const heading = isVi ? 'Trích dẫn có mốc thời gian:' : 'Timestamped citations:';
     const lines = input.highlights
       .map((hl) => {
-        const link = buildMeetingTimestampPath(input.slug, input.meetingId, hl.startSeconds);
+        const link = buildMeetingTimestampPath(input.slug, input.meetingId, hl.startSeconds, safeOrigin);
         const speaker = hl.speakerLabel ? `${hl.speakerLabel}: ` : '';
-        return `- [${hl.timestampLabel}](${link}) ${speaker}"${sanitizeHandoffLine(hl.text, 300)}"`;
+        return `- [${hl.timestampLabel}] ${speaker}"${sanitizeHandoffLine(hl.text, 300)}" (${link})`;
       })
       .filter((l) => l.length > 4);
     if (lines.length > 0) sections.push([heading, ...lines].join('\n'));
@@ -978,6 +998,10 @@ export interface MeetingHandoffCopy {
   readonly dialogDescriptions: Record<HandoffDraftKind, string>;
   readonly evidenceSectionTitle: string;
   readonly evidenceLoading: string;
+  readonly evidenceError: string;
+  readonly linksError: string;
+  readonly retryButton: string;
+  readonly loadingRecord: string;
   readonly evidenceEmpty: string;
   readonly evidenceDecisionsLabel: string;
   readonly evidenceActionItemsLabel: string;
@@ -1019,6 +1043,7 @@ export interface MeetingHandoffCopy {
     readonly projectLabel: string;
     readonly projectPlaceholder: string;
     readonly projectsLoading: string;
+    readonly linkedProjectUnavailableNotice: string;
     readonly noProjectsNotice: string;
     readonly openProjectsLink: string;
     readonly titleLabel: string;
@@ -1099,6 +1124,10 @@ const VI_COPY: MeetingHandoffCopy = {
   },
   evidenceSectionTitle: 'Bằng chứng & trích dẫn từ cuộc họp',
   evidenceLoading: 'Đang tải quyết định và trích dẫn cuộc họp...',
+  evidenceError: 'Không thể tải đầy đủ quyết định hoặc bản chép lời của cuộc họp.',
+  linksError: 'Không thể tải danh sách hồ sơ liên kết của cuộc họp.',
+  retryButton: 'Thử lại',
+  loadingRecord: 'Đang tải tên...',
   evidenceEmpty: 'Chưa có quyết định đã công bố hoặc trích dẫn phù hợp. Bạn vẫn có thể nhập nội dung trực tiếp bên dưới.',
   evidenceDecisionsLabel: 'Quyết định đã công bố',
   evidenceActionItemsLabel: 'Hạng mục cần làm',
@@ -1140,6 +1169,7 @@ const VI_COPY: MeetingHandoffCopy = {
     projectLabel: 'Dự án tiếp nhận',
     projectPlaceholder: 'Chọn một dự án...',
     projectsLoading: 'Đang tải danh sách dự án...',
+    linkedProjectUnavailableNotice: 'Dự án gắn với cuộc họp hiện đã lưu trữ hoặc không khả dụng. Vui lòng chọn một dự án đang hoạt động bên dưới.',
     noProjectsNotice: 'Chưa tìm thấy dự án đang hoạt động để gắn công việc.',
     openProjectsLink: 'Mở danh sách Dự án',
     titleLabel: 'Tiêu đề công việc',
@@ -1186,6 +1216,10 @@ const EN_COPY: MeetingHandoffCopy = {
   },
   evidenceSectionTitle: 'Meeting evidence & citations',
   evidenceLoading: 'Loading meeting decisions and citations...',
+  evidenceError: 'Could not load all meeting decisions or transcript citations.',
+  linksError: 'Could not load linked records for this meeting.',
+  retryButton: 'Retry',
+  loadingRecord: 'Loading name...',
   evidenceEmpty: 'No published decisions or highlights available yet. You can still enter details manually below.',
   evidenceDecisionsLabel: 'Published decisions',
   evidenceActionItemsLabel: 'Open action items',
@@ -1227,6 +1261,7 @@ const EN_COPY: MeetingHandoffCopy = {
     projectLabel: 'Target Project',
     projectPlaceholder: 'Select a project...',
     projectsLoading: 'Loading active projects...',
+    linkedProjectUnavailableNotice: 'The linked project is archived or unavailable. Please choose an active project below.',
     noProjectsNotice: 'No active projects available to attach this task.',
     openProjectsLink: 'Open Projects',
     titleLabel: 'Task title',

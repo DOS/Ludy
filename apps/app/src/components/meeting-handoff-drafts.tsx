@@ -200,6 +200,7 @@ function MeetingHandoffDraftsInner({
   const [taskChecklistEdited, setTaskChecklistEdited] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
   const [createdTaskId, setCreatedTaskId] = useState<string | null>(null);
+  const [attachFailedOnce, setAttachFailedOnce] = useState(false);
   const [completedTaskResult, setCompletedTaskResult] = useState<{ projectId: string; taskId: string } | null>(null);
 
   const createKeyRef = useRef<string | null>(null);
@@ -306,14 +307,42 @@ function MeetingHandoffDraftsInner({
       ? highlightsQuery.data.highlights
       : EMPTY_HIGHLIGHTS;
 
-  // Lazy Deal lookup ONLY when eSign dialog or Contract Drafter is open and a Deal is linked.
+  // Lazy Deal lookup ONLY when Quote or eSign dialog/drafter is open and a Deal is linked
+  // (meetings.links.list intentionally returns label: null for deal links, so title comes from crm.deals.get).
   const linkedDealId = linked.deal?.targetId ?? '';
   const linkedDealQuery = useQuery({
     ...orpc.crm.deals.get.queryOptions({ input: { dealId: linkedDealId || NIL_UUID } }),
-    enabled: isEsignActive && modules.crm && linkedDealId !== '',
+    enabled: (openKind === 'quote' || isEsignActive) && modules.crm && !linksQuery.isPending && linkedDealId !== '',
     staleTime: 60_000,
     retry: false,
   });
+
+  const resolvedDealLabel =
+    sanitizeHandoffLine(linkedDealQuery.data?.title, 120) || sanitizeHandoffLine(linked.deal?.label, 120);
+  const resolvedCustomerLabel =
+    sanitizeHandoffLine(linked.parties[0]?.label, 120) || sanitizeHandoffLine(linkedDealQuery.data?.partyName, 120);
+
+  // Lazy Project lookup ONLY when Project Task dialog is open and a Project is linked
+  // (meetings.links.list returns label: null for project links, and we verify status !== 'archived' before submit).
+  const linkedProjectId = linked.project?.targetId ?? '';
+  const linkedProjectQuery = useQuery({
+    ...orpc.projects.get.queryOptions({ input: { id: linkedProjectId || NIL_UUID } }),
+    enabled: openKind === 'project_task' && modules.projects && !linksQuery.isPending && linkedProjectId !== '',
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const linkedProjectPending =
+    openKind === 'project_task' &&
+    modules.projects &&
+    !linksQuery.isPending &&
+    linkedProjectId !== '' &&
+    linkedProjectQuery.isPending;
+
+  const linkedProjectUnavailable =
+    linked.project !== null &&
+    (linkedProjectQuery.isError ||
+      (linkedProjectQuery.data !== undefined && linkedProjectQuery.data.status === 'archived'));
 
   // Lazy CRM party search ONLY when eSign dialog or Contract Drafter is open and linked CRM names exist.
   const esignContactSearchTerms = useMemo(() => {
@@ -370,9 +399,14 @@ function MeetingHandoffDraftsInner({
     [linked.parties, mergedSearchedParties, linkedDealQuery.data, copy.unnamedRecord],
   );
 
-  // Lazy projects.list ONLY when opening Project Task dialog WITHOUT a linked project (wait for linksQuery first).
+  // Lazy projects.list ONLY when opening Project Task dialog WITHOUT a usable linked project,
+  // or after an attach failure so the user can pick an alternative project without creating an orphan task.
   const needsProjectsList =
-    openKind === 'project_task' && modules.projects && !linksQuery.isPending && linked.project === null;
+    openKind === 'project_task' &&
+    modules.projects &&
+    !linksQuery.isPending &&
+    !linkedProjectPending &&
+    (linked.project === null || linkedProjectUnavailable || attachFailedOnce);
   const projectsListQuery = useQuery({
     ...orpc.projects.list.queryOptions({ input: { status: ['active', 'on_hold'] } }),
     enabled: needsProjectsList,
@@ -383,11 +417,14 @@ function MeetingHandoffDraftsInner({
   const projectOptions = useMemo(() => {
     const out: Array<{ id: string; name: string }> = [];
     const seen = new Set<string>();
-    if (linked.project) {
+    if (linked.project && linkedProjectQuery.data && linkedProjectQuery.data.status !== 'archived') {
       seen.add(linked.project.targetId);
       out.push({
         id: linked.project.targetId,
-        name: sanitizeHandoffLine(linked.project.label, 120) || copy.unnamedRecord,
+        name:
+          sanitizeHandoffLine(linkedProjectQuery.data.name, 120) ||
+          sanitizeHandoffLine(linked.project.label, 120) ||
+          copy.unnamedRecord,
       });
     }
     for (const proj of projectsListQuery.data?.projects ?? []) {
@@ -399,7 +436,7 @@ function MeetingHandoffDraftsInner({
       });
     }
     return out;
-  }, [linked.project, projectsListQuery.data?.projects, copy.unnamedRecord]);
+  }, [linked.project, linkedProjectQuery.data, projectsListQuery.data?.projects, copy.unnamedRecord]);
 
   const effectiveProjectId = useMemo(() => {
     if (projectOptions.some((p) => p.id === selectedProjectId)) return selectedProjectId;
@@ -420,13 +457,16 @@ function MeetingHandoffDraftsInner({
     [activeKind, isRecorder, effectiveResults, highlights, transcriptSegments],
   );
 
-  // Initialize default checked evidence once data is available after opening a dialog kind.
+  // Initialize default checked evidence once data is available (and not errored) after opening a dialog kind.
   const resultsPending = resultsProp === undefined && resultsQuery.isPending;
+  const resultsHasError = resultsProp === undefined && resultsQuery.isError;
+  const evidenceHasError = isDialogOpen && (resultsHasError || highlightsQuery.isError || transcriptQuery.isError);
   const evidenceDataReady =
     isDialogOpen &&
     !resultsPending &&
     !highlightsQuery.isPending &&
-    !transcriptQuery.isPending;
+    !transcriptQuery.isPending &&
+    !evidenceHasError;
 
   useEffect(() => {
     if (!isDialogOpen || openKind === null) return;
@@ -486,10 +526,11 @@ function MeetingHandoffDraftsInner({
         locale,
         meetingTitle,
         templateLabel: copy.templateKindLabels[effectiveSignKind],
-        partyLabels: linked.parties
-          .map((p) => sanitizeHandoffLine(p.label, 120))
-          .filter(Boolean),
-        dealLabel: linked.deal ? sanitizeHandoffLine(linked.deal.label, 120) : null,
+        partyLabels: [
+          ...linked.parties.map((p) => sanitizeHandoffLine(p.label, 120)).filter(Boolean),
+          ...(linked.parties.length === 0 && resolvedCustomerLabel ? [resolvedCustomerLabel] : []),
+        ],
+        dealLabel: resolvedDealLabel || null,
         decisions: checkedDecisions,
         actionItems: checkedActionItems,
         highlights: checkedHighlights,
@@ -500,12 +541,20 @@ function MeetingHandoffDraftsInner({
       copy.templateKindLabels,
       effectiveSignKind,
       linked.parties,
-      linked.deal,
+      resolvedCustomerLabel,
+      resolvedDealLabel,
       checkedDecisions,
       checkedActionItems,
       checkedHighlights,
     ],
   );
+
+  const safeOrigin =
+    typeof window !== 'undefined' &&
+    typeof window.location?.origin === 'string' &&
+    (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+      ? window.location.origin
+      : '';
 
   const assembledProjectTask = useMemo(
     () =>
@@ -514,11 +563,12 @@ function MeetingHandoffDraftsInner({
         slug,
         meetingId,
         meetingTitle,
+        origin: safeOrigin,
         decisions: checkedDecisions,
         actionItems: checkedActionItems,
         highlights: checkedHighlights,
       }),
-    [locale, slug, meetingId, meetingTitle, checkedDecisions, checkedActionItems, checkedHighlights],
+    [locale, slug, meetingId, meetingTitle, safeOrigin, checkedDecisions, checkedActionItems, checkedHighlights],
   );
 
   useEffect(() => {
@@ -645,6 +695,9 @@ function MeetingHandoffDraftsInner({
     },
     onError: (err, vars) => {
       if (!isSameScope(vars.scope)) return;
+      if (createdTaskIdRef.current !== null || vars.existingTaskId !== null) {
+        setAttachFailedOnce(true);
+      }
       setTaskError(errorMessage(err));
     },
     onSettled: (_data, _err, vars) => {
@@ -672,6 +725,7 @@ function MeetingHandoffDraftsInner({
     setTaskChecklistEdited(false);
     setCreatedTaskId(null);
     createdTaskIdRef.current = null;
+    setAttachFailedOnce(false);
     setCompletedTaskResult(null);
     createKeyRef.current = null;
     attachKeysByProjectRef.current.clear();
@@ -741,9 +795,21 @@ function MeetingHandoffDraftsInner({
     }
   };
 
+  const evidenceLoading =
+    isDialogOpen &&
+    (linksQuery.isPending || resultsPending || highlightsQuery.isPending || transcriptQuery.isPending);
+  const hasAnyEvidence =
+    evidence.decisions.length > 0 || evidence.actionItems.length > 0 || evidence.highlights.length > 0;
+
+  const quoteBlockedByLoading = linksQuery.isPending || (evidenceLoading && !quoteNotesEdited);
+  const taskUserEdited = taskTitleEdited || taskDescriptionEdited || taskDueDateEdited || taskChecklistEdited;
+  const projectsLoading = linksQuery.isPending || linkedProjectPending || (needsProjectsList && projectsListQuery.isPending);
+  const taskBlockedByLoading =
+    projectsLoading || (createdTaskId === null && evidenceLoading && !taskUserEdited);
+
   const handleSaveQuoteDraft = (e: FormEvent) => {
     e.preventDefault();
-    if (quoteInFlightRef.current || saveQuoteMutation.isPending || !linked.deal) return;
+    if (quoteInFlightRef.current || saveQuoteMutation.isPending || quoteBlockedByLoading || !linked.deal) return;
     quoteInFlightRef.current = true;
     const cleanNotes = sanitizeHandoffMultiline(quoteNotes, QUOTE_TEXT_MAX);
     saveQuoteMutation.mutate({
@@ -761,7 +827,14 @@ function MeetingHandoffDraftsInner({
 
   const handleProjectTaskSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (taskInFlightRef.current || submitProjectTaskMutation.isPending || completedTaskResult !== null) return;
+    if (
+      taskInFlightRef.current ||
+      submitProjectTaskMutation.isPending ||
+      taskBlockedByLoading ||
+      completedTaskResult !== null
+    ) {
+      return;
+    }
     if (!effectiveProjectId) {
       setTaskError(copy.projectTask.projectRequiredError);
       return;
@@ -808,12 +881,6 @@ function MeetingHandoffDraftsInner({
       scope: captureScope(),
     });
   };
-
-  const evidenceLoading =
-    isDialogOpen &&
-    (linksQuery.isPending || resultsPending || highlightsQuery.isPending || transcriptQuery.isPending);
-  const hasAnyEvidence =
-    evidence.decisions.length > 0 || evidence.actionItems.length > 0 || evidence.highlights.length > 0;
 
   return (
     <section
@@ -883,6 +950,26 @@ function MeetingHandoffDraftsInner({
                   <p className="text-xs text-muted-foreground" data-testid="meeting-handoff-evidence-loading">
                     {copy.evidenceLoading}
                   </p>
+                ) : evidenceHasError ? (
+                  <Alert variant="destructive" className="p-2.5 text-xs" data-testid="handoff-evidence-error">
+                    <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+                      <span>{copy.evidenceError}</span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className="text-xs max-md:min-h-11"
+                        onClick={() => {
+                          if (resultsHasError) void resultsQuery.refetch();
+                          if (highlightsQuery.isError) void highlightsQuery.refetch();
+                          if (transcriptQuery.isError) void transcriptQuery.refetch();
+                        }}
+                        data-testid="handoff-evidence-retry"
+                      >
+                        {copy.retryButton}
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
                 ) : !hasAnyEvidence ? (
                   <p className="text-xs text-muted-foreground" data-testid="meeting-handoff-evidence-empty">
                     {copy.evidenceEmpty}
@@ -1005,6 +1092,26 @@ function MeetingHandoffDraftsInner({
               {/* Flow 1: Quote Draft */}
               {openKind === 'quote' && (
                 <form className="space-y-3" onSubmit={handleSaveQuoteDraft} data-testid="meeting-handoff-quote-form">
+                  {linksQuery.isError && (
+                    <Alert variant="destructive" className="p-3 text-xs" data-testid="handoff-links-error">
+                      <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+                        <span>{copy.linksError}</span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="text-xs max-md:min-h-11"
+                          onClick={() => {
+                            void linksQuery.refetch();
+                          }}
+                          data-testid="handoff-links-retry"
+                        >
+                          {copy.retryButton}
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     {linked.deal && (
                       <Badge
@@ -1012,22 +1119,22 @@ function MeetingHandoffDraftsInner({
                         className="max-w-full truncate text-xs"
                         data-testid="handoff-quote-deal-badge"
                       >
-                        {copy.quote.linkedDealLabel}: {sanitizeHandoffLine(linked.deal.label, 80) || copy.unnamedRecord}
+                        {copy.quote.linkedDealLabel}:{' '}
+                        {resolvedDealLabel || (linkedDealQuery.isPending ? copy.loadingRecord : copy.unnamedRecord)}
                       </Badge>
                     )}
-                    {linked.parties[0] && (
+                    {(linked.parties[0] || resolvedCustomerLabel) && (
                       <Badge
                         variant="outline"
                         className="max-w-full truncate text-xs"
                         data-testid="handoff-quote-party-badge"
                       >
-                        {copy.quote.linkedCustomerLabel}:{' '}
-                        {sanitizeHandoffLine(linked.parties[0].label, 80) || copy.unnamedRecord}
+                        {copy.quote.linkedCustomerLabel}: {resolvedCustomerLabel || copy.unnamedRecord}
                       </Badge>
                     )}
                   </div>
 
-                  {!linksQuery.isPending && !linked.deal && (
+                  {!linksQuery.isPending && !linksQuery.isError && !linked.deal && (
                     <Alert className="p-3 text-xs" data-testid="handoff-quote-no-deal-alert">
                       <AlertDescription className="space-y-2 text-xs text-foreground">
                         <p>{linked.parties[0] ? copy.quote.noDealNotice : copy.quote.noCrmLinkNotice}</p>
@@ -1133,7 +1240,7 @@ function MeetingHandoffDraftsInner({
                         type="submit"
                         size="sm"
                         loading={saveQuoteMutation.isPending}
-                        disabled={saveQuoteMutation.isPending}
+                        disabled={saveQuoteMutation.isPending || quoteBlockedByLoading}
                         className="text-xs max-md:min-h-11"
                         data-testid="handoff-quote-save"
                       >
@@ -1147,6 +1254,26 @@ function MeetingHandoffDraftsInner({
               {/* Flow 2: eSign Contract Draft */}
               {openKind === 'esign' && (
                 <div className="space-y-3" data-testid="meeting-handoff-esign-panel">
+                  {linksQuery.isError && (
+                    <Alert variant="destructive" className="p-3 text-xs" data-testid="handoff-links-error">
+                      <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+                        <span>{copy.linksError}</span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="text-xs max-md:min-h-11"
+                          onClick={() => {
+                            void linksQuery.refetch();
+                          }}
+                          data-testid="handoff-links-retry"
+                        >
+                          {copy.retryButton}
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <Label htmlFor={`${idPrefix}-esign-kind`} className="text-xs font-medium">
@@ -1307,11 +1434,39 @@ function MeetingHandoffDraftsInner({
                     </Alert>
                   ) : (
                     <>
+                      {linksQuery.isError && (
+                        <Alert variant="destructive" className="p-3 text-xs" data-testid="handoff-links-error">
+                          <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+                            <span>{copy.linksError}</span>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              className="text-xs max-md:min-h-11"
+                              onClick={() => {
+                                void linksQuery.refetch();
+                              }}
+                              data-testid="handoff-links-retry"
+                            >
+                              {copy.retryButton}
+                            </Button>
+                          </AlertDescription>
+                        </Alert>
+                      )}
+
+                      {linkedProjectUnavailable && (
+                        <Alert className="p-3 text-xs" data-testid="handoff-linked-project-unavailable">
+                          <AlertDescription className="text-xs text-foreground">
+                            {copy.projectTask.linkedProjectUnavailableNotice}
+                          </AlertDescription>
+                        </Alert>
+                      )}
+
                       <div className="space-y-1.5">
                         <Label htmlFor={`${idPrefix}-project-select`} className="text-xs font-medium">
                           {copy.projectTask.projectLabel}
                         </Label>
-                        {linksQuery.isPending || (needsProjectsList && projectsListQuery.isPending) ? (
+                        {projectsLoading ? (
                           <p className="text-xs text-muted-foreground" data-testid="handoff-projects-loading">
                             {copy.projectTask.projectsLoading}
                           </p>
@@ -1494,7 +1649,9 @@ function MeetingHandoffDraftsInner({
                         type="submit"
                         size="sm"
                         loading={submitProjectTaskMutation.isPending}
-                        disabled={submitProjectTaskMutation.isPending || projectOptions.length === 0}
+                        disabled={
+                          submitProjectTaskMutation.isPending || taskBlockedByLoading || projectOptions.length === 0
+                        }
                         className="text-xs max-md:min-h-11"
                         data-testid="handoff-task-submit"
                       >
