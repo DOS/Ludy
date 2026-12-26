@@ -52,7 +52,12 @@ DECLARE
   v_decided boolean;
   v_manager boolean;
   v_threshold numeric;
+  v_promo_kind text;
+  v_promo_value numeric;
+  v_promo_max numeric;
+  v_fixed_bonus numeric;
   v_excess numeric;
+  v_excess_cap numeric;
   v_digest text;
 BEGIN
   -- As quote_guard: the system context and a statement with no context at all are not held.
@@ -88,10 +93,34 @@ BEGIN
     END IF;
   END IF;
 
-  -- What an approval covers: the currency, quote-level promo discount, and every line as stored now.
+  IF NEW.promo_code_id IS NOT NULL THEN
+    SELECT p.discount_kind, p.discount_value, p.max_discount_amount
+      INTO v_promo_kind, v_promo_value, v_promo_max
+      FROM ludy_crm.promo_code p
+      WHERE p.org_id = NEW.org_id AND p.id = NEW.promo_code_id;
+    IF NOT FOUND THEN
+      v_promo_kind := 'fixed';
+      v_promo_value := GREATEST(COALESCE(NEW.promo_discount_amount, 0), 0);
+      v_promo_max := NULL;
+    END IF;
+  ELSIF COALESCE(NEW.promo_discount_amount, 0) > 0 THEN
+    v_promo_kind := 'fixed';
+    v_promo_value := NEW.promo_discount_amount;
+    v_promo_max := NULL;
+  END IF;
+
+  -- What an approval covers: the currency, quote-level promo code terms and amount, and every line as stored now.
   SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
-           pg_catalog.jsonb_build_array(OLD.currency, COALESCE(OLD.promo_discount_amount, 0), pg_catalog.jsonb_agg(
-             pg_catalog.jsonb_build_array(l.line_no, l.kind, l.description, l.unit, l.quantity, l.unit_price, l.discount_percent, l.vat_rate, l.optional, l.selected) ORDER BY l.line_no))::text,
+           pg_catalog.jsonb_build_array(
+             NEW.currency,
+             NEW.promo_code_id,
+             COALESCE(NEW.promo_discount_amount, 0),
+             v_promo_kind,
+             v_promo_value,
+             v_promo_max,
+             pg_catalog.jsonb_agg(
+               pg_catalog.jsonb_build_array(l.line_no, l.kind, l.description, l.unit, l.quantity, l.unit_price, l.discount_percent, l.vat_rate, l.optional, l.selected) ORDER BY l.line_no)
+           )::text,
            'UTF8')), 'hex')
     INTO v_digest
     FROM ludy_crm.quote_line l
@@ -115,18 +144,46 @@ BEGIN
      AND (OLD.discount_approved_version IS DISTINCT FROM OLD.version OR OLD.discount_approved_digest IS DISTINCT FROM v_digest) THEN
     SELECT s.discount_approval_threshold_pct INTO v_threshold FROM ludy_crm.quote_setting s WHERE s.org_id = NEW.org_id;
     IF v_threshold IS NOT NULL AND v_threshold < 100 THEN
-      -- Above the threshold when some non-empty choice of the optional lines (combined with any quote-level promo discount) is.
-      SELECT CASE
-               WHEN pg_catalog.bool_or(NOT l.optional OR l.discount_percent > v_threshold) THEN
-                 COALESCE(pg_catalog.sum(CASE WHEN l.optional THEN GREATEST(l.quantity * l.unit_price * (l.discount_percent - v_threshold), 0)
-                                              ELSE l.quantity * l.unit_price * (l.discount_percent - v_threshold) END), 0)
-                 + 100 * GREATEST(COALESCE(NEW.promo_discount_amount, 0), 0)
-               ELSE
-                 COALESCE(pg_catalog.max(l.quantity * l.unit_price * (l.discount_percent - v_threshold)) + 100 * GREATEST(COALESCE(NEW.promo_discount_amount, 0), 0), 0)
-             END
-        INTO v_excess
-        FROM ludy_crm.quote_line l
-        WHERE l.org_id = NEW.org_id AND l.quote_id = NEW.id AND l.kind = 'item' AND l.quantity > 0 AND l.unit_price > 0;
+      -- Above the threshold when some non-empty choice of the optional lines (combined with the promo code's live terms) is.
+      IF v_promo_kind = 'percent' THEN
+        v_promo_value := LEAST(GREATEST(COALESCE(v_promo_value, 0), 0), 100);
+        SELECT COALESCE(pg_catalog.sum(
+                 CASE WHEN l.optional THEN GREATEST(l.quantity * l.unit_price * ((l.discount_percent + v_promo_value * (100 - l.discount_percent) / 100) - v_threshold), 0)
+                      ELSE l.quantity * l.unit_price * ((l.discount_percent + v_promo_value * (100 - l.discount_percent) / 100) - v_threshold) END), 0)
+          INTO v_excess
+          FROM ludy_crm.quote_line l
+          WHERE l.org_id = NEW.org_id AND l.quote_id = NEW.id AND l.kind = 'item' AND l.quantity > 0 AND l.unit_price > 0;
+        IF v_excess > 0 AND v_promo_max IS NOT NULL THEN
+          SELECT CASE
+                   WHEN pg_catalog.bool_or(NOT l.optional OR l.discount_percent > v_threshold) THEN
+                     COALESCE(pg_catalog.sum(CASE WHEN l.optional THEN GREATEST(l.quantity * l.unit_price * (l.discount_percent - v_threshold), 0)
+                                                  ELSE l.quantity * l.unit_price * (l.discount_percent - v_threshold) END), 0)
+                     + 100 * GREATEST(v_promo_max, 0)
+                   ELSE
+                     COALESCE(pg_catalog.max(l.quantity * l.unit_price * (l.discount_percent - v_threshold)) + 100 * GREATEST(v_promo_max, 0), 0)
+                 END
+            INTO v_excess_cap
+            FROM ludy_crm.quote_line l
+            WHERE l.org_id = NEW.org_id AND l.quote_id = NEW.id AND l.kind = 'item' AND l.quantity > 0 AND l.unit_price > 0;
+          v_excess := LEAST(v_excess, v_excess_cap);
+        END IF;
+      ELSE
+        v_fixed_bonus := CASE
+                           WHEN v_promo_kind = 'fixed' THEN GREATEST(LEAST(COALESCE(v_promo_value, 0), COALESCE(v_promo_max, COALESCE(v_promo_value, 0))), 0)
+                           ELSE 0
+                         END;
+        SELECT CASE
+                 WHEN pg_catalog.bool_or(NOT l.optional OR l.discount_percent > v_threshold) THEN
+                   COALESCE(pg_catalog.sum(CASE WHEN l.optional THEN GREATEST(l.quantity * l.unit_price * (l.discount_percent - v_threshold), 0)
+                                                ELSE l.quantity * l.unit_price * (l.discount_percent - v_threshold) END), 0)
+                   + 100 * v_fixed_bonus
+                 ELSE
+                   COALESCE(pg_catalog.max(l.quantity * l.unit_price * (l.discount_percent - v_threshold)) + 100 * v_fixed_bonus, 0)
+               END
+          INTO v_excess
+          FROM ludy_crm.quote_line l
+          WHERE l.org_id = NEW.org_id AND l.quote_id = NEW.id AND l.kind = 'item' AND l.quantity > 0 AND l.unit_price > 0;
+      END IF;
       IF v_excess > 0 THEN
         RAISE EXCEPTION 'QUOTE_DISCOUNT_APPROVAL_REQUIRED' USING ERRCODE = '42501', DETAIL = 'a discount above the threshold is approved by an owner or an admin before a member sends it';
       END IF;

@@ -142,6 +142,7 @@ suite('crm quote discount approval on PostgreSQL (#11936)', () => {
     expect(optional.discountApproval).toMatchObject({ state: 'needed' });
     // Combining a below-threshold line discount (5%) with a quote-level promo code (10%) exceeds 10% and holds send until approved.
     await o.exec(o.member, 'crm.promo_code.create', { code: 'SAVE10PCT', name: 'Giảm 10%', discountKind: 'percent', discountValue: '10', currency: 'VND' });
+    await o.exec(o.member, 'crm.promo_code.create', { code: 'SAVE5PCT', name: 'Giảm 5%', discountKind: 'percent', discountValue: '5', currency: 'VND' });
     const withPromoBase = await o.readyDraft(deal.id, [item({ quantity: '1', unitPrice: '1000000', discountPercent: '5' })]);
     expect(withPromoBase.discountApproval).toBeNull();
     const withPromo = await o.exec<Quote>(o.member, 'crm.quote.apply_promo', { quoteId: withPromoBase.id, version: withPromoBase.version, code: 'SAVE10PCT' });
@@ -149,6 +150,22 @@ suite('crm quote discount approval on PostgreSQL (#11936)', () => {
     await expect(o.send(o.member, withPromo, 'link')).rejects.toMatchObject(REQUIRED);
     await o.exec(o.owner, 'crm.quote.decide_discount', { ...o.at(withPromo), approve: true });
     expect((await o.send(o.member, withPromo, 'link')).quote.status).toBe('sent');
+    // Optional line switched off + 10% promo recalculates to 17.29% if customer enables the 9%-off option: held until approved.
+    const optPromoBypassBase = await o.readyDraft(deal.id, [
+      item({ quantity: '1', unitPrice: '1000000', discountPercent: '0' }),
+      item({ quantity: '1', unitPrice: '9000000', discountPercent: '9', optional: true, selected: false }),
+    ]);
+    const optPromoBypass = await o.exec<Quote>(o.member, 'crm.quote.apply_promo', { quoteId: optPromoBypassBase.id, version: optPromoBypassBase.version, code: 'SAVE10PCT' });
+    expect(optPromoBypass.discountApproval).toMatchObject({ percent: '17.29', thresholdPercent: '10', state: 'needed' });
+    await expect(o.send(o.member, optPromoBypass, 'link')).rejects.toMatchObject(REQUIRED);
+    // Optional line switched on + 5% promo is always 5% for any selection: never falsely held.
+    const optPromoSafeBase = await o.readyDraft(deal.id, [
+      item({ quantity: '1', unitPrice: '1000000', discountPercent: '0' }),
+      item({ quantity: '1', unitPrice: '9000000', discountPercent: '0', optional: true, selected: true }),
+    ]);
+    const optPromoSafe = await o.exec<Quote>(o.member, 'crm.quote.apply_promo', { quoteId: optPromoSafeBase.id, version: optPromoSafeBase.version, code: 'SAVE5PCT' });
+    expect(optPromoSafe.discountApproval).toBeNull();
+    expect((await o.send(o.member, optPromoSafe, 'link')).quote.status).toBe('sent');
   });
 
   it('goes from the request to the approval to the send, and an edit after the approval asks again', async () => {

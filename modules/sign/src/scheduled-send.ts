@@ -551,6 +551,7 @@ const envelopeScheduledSendRun = defineCommand({
         'subject',
         'status',
         'source_kind',
+        'source_id',
         'created_by',
         'routing_mode',
         'inspect_status',

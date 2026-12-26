@@ -48,17 +48,26 @@ describe('discountAbove', () => {
     expect(discountAbove([], '0')).toBeNull();
   });
 
-  it('combines line-level discounts with quote-level promo discounts and caps at 100%', () => {
-    // 5% line discount + 5% promo = 10% exact -> allowed at 10% threshold.
-    expect(discountAbove([line('1', '1000000', '5')], '10', '50000')).toBeNull();
-    // 5% line discount + 10% promo = 15% -> held above 10% threshold.
-    expect(discountAbove([line('1', '1000000', '5')], '10', '100000')).toBe('15');
-    // Options only with promo: 5% stays within 10%, 20% exceeds 10%.
-    expect(discountAbove([line('1', '1000', '0', true)], '10', '50')).toBeNull();
-    expect(discountAbove([line('1', '1000', '0', true)], '10', '200')).toBe('20');
+  it('combines line-level discounts with quote-level promo code terms across optional lines and caps at 100%', () => {
+    // Fixed promo: 5% line + 5% fixed = 10% exact -> allowed; 5% line + 10% fixed = 15% -> held.
+    expect(discountAbove([line('1', '1000000', '5')], '10', { kind: 'fixed', value: '50000' })).toBeNull();
+    expect(discountAbove([line('1', '1000000', '5')], '10', { kind: 'fixed', value: '100000' })).toBe('15');
+    // Fixed promo clamped on draft subtotal still uses full promo value against optional lines.
+    expect(discountAbove([line('1', '100000', '0'), line('1', '900000', '0', true)], '10', { kind: 'fixed', value: '500000' })).toBe('100');
+    // Percent promo bypass prevented: 1M mandatory @ 0% + 9M optional @ 9% + 10% promo -> 17.29% when option is chosen.
+    expect(discountAbove([line('1', '1000000', '0'), line('1', '9000000', '9', true)], '10', { kind: 'percent', value: '10' })).toBe('17.29');
+    // Percent promo false-hold prevented: 1M mandatory @ 0% + 9M optional @ 0% + 5% promo -> always 5% <= 10%.
+    expect(discountAbove([line('1', '1000000', '0'), line('1', '9000000', '0', true)], '10', { kind: 'percent', value: '5' })).toBeNull();
+    // Percent promo with maxDiscountAmount cap keeping effective discount <= 10%.
+    expect(discountAbove([line('1', '1000000', '0'), line('1', '9000000', '9', true)], '10', { kind: 'percent', value: '10', maxDiscountAmount: '50000' })).toBeNull();
+    // Percent promo with maxDiscountAmount cap still above 10% reports capped percent (20%).
+    expect(discountAbove([line('1', '1000000', '0')], '10', { kind: 'percent', value: '50', maxDiscountAmount: '200000' })).toBe('20');
+    // Options only with fixed promo: 5% stays within 10%, 20% exceeds 10%.
+    expect(discountAbove([line('1', '1000', '0', true)], '10', { kind: 'fixed', value: '50' })).toBeNull();
+    expect(discountAbove([line('1', '1000', '0', true)], '10', { kind: 'fixed', value: '200' })).toBe('20');
     // Effective discount caps at 100%, never exceeding a 100% threshold.
-    expect(discountAbove([line('1', '1000', '50')], '10', '600')).toBe('100');
-    expect(discountAbove([line('1', '1000', '50')], '100', '600')).toBeNull();
+    expect(discountAbove([line('1', '1000', '50')], '10', { kind: 'fixed', value: '600' })).toBe('100');
+    expect(discountAbove([line('1', '1000', '50')], '100', { kind: 'fixed', value: '600' })).toBeNull();
   });
 });
 

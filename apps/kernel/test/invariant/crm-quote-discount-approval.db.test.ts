@@ -139,6 +139,24 @@ suite('CRM quote discount approval security invariants (#11936)', () => {
         await c.query("UPDATE ludy_crm.quote SET status = 'sent' WHERE org_id = $1 AND id = $2", [o.orgId, draft.id]);
       }),
     ).rejects.toThrow('QUOTE_DISCOUNT_APPROVAL_REQUIRED');
+    // Optional line off + 10% promo (17.29% when customer enables the 9% option) is also refused directly by the DB guard.
+    const optPromoDraft = await o.exec<Quote>(o.member, 'crm.quote.save', {
+      dealId: draft.dealId,
+      lines: [
+        { kind: 'item', description: 'Mục chính', unit: 'gói', quantity: '1', unitPrice: '1000000', vatRate: '10%', discountPercent: '0' },
+        { kind: 'item', description: 'Tùy chọn', unit: 'gói', quantity: '1', unitPrice: '9000000', vatRate: '10%', discountPercent: '9', optional: true, selected: false },
+      ],
+    });
+    const optPromoApplied = await o.exec<Quote>(o.member, 'crm.quote.apply_promo', { quoteId: optPromoDraft.id, version: optPromoDraft.version, code: 'TAMPER10' });
+    await expect(as(o.orgId, o.member, (c) => c.query("UPDATE ludy_crm.quote SET status = 'sent' WHERE org_id = $1 AND id = $2", [o.orgId, optPromoApplied.id]))).rejects.toThrow('QUOTE_DISCOUNT_APPROVAL_REQUIRED');
+    // Even after owner approves a promo-backed draft, raising the promo code's discount_value invalidates the digest and blocks send.
+    await o.exec(o.owner, 'crm.quote.decide_discount', { quoteId: optPromoApplied.id, version: optPromoApplied.version, approve: true });
+    await expect(
+      as(o.orgId, o.member, async (c) => {
+        await c.query("UPDATE ludy_crm.promo_code SET discount_value = 50 WHERE org_id = $1 AND id = $2", [o.orgId, promo.id]);
+        await c.query("UPDATE ludy_crm.quote SET status = 'sent' WHERE org_id = $1 AND id = $2", [o.orgId, optPromoApplied.id]);
+      }),
+    ).rejects.toThrow('QUOTE_DISCOUNT_APPROVAL_REQUIRED');
     // Untouched, the approval holds and the send's own checks answer.
     await expect(as(o.orgId, o.member, (c) => c.query("UPDATE ludy_crm.quote SET status = 'sent' WHERE org_id = $1 AND id = $2", [o.orgId, draft.id]))).rejects.toThrow('QUOTE_FORBIDDEN');
     // Nobody writes the digest.
