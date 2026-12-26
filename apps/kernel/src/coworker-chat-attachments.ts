@@ -366,19 +366,20 @@ function summarizeEInvoice(invoice: ExtractedInvoice): { text: string; meta: Rec
 function finalizeExtractedText(
   rawText: string,
   baseMeta: Record<string, unknown>,
+  options: { alreadyTruncated?: boolean; originalCharCount?: number } = {},
 ): { text: string | null; meta: Record<string, unknown> } {
   const scrubbed = stripInvisibleFormat(rawText).trim();
-  const originalCharCount = scrubbed.length;
-  if (originalCharCount === 0) {
+  const originalCharCount = Math.max(scrubbed.length, options.originalCharCount ?? 0);
+  if (scrubbed.length === 0) {
     return {
       text: null,
-      meta: { ...baseMeta, originalCharCount: 0, truncated: false },
+      meta: { ...baseMeta, originalCharCount, truncated: options.alreadyTruncated === true },
     };
   }
   const bounded = truncateUtf8CodePoints(scrubbed, COWORKER_ATTACHMENT_MAX_EXTRACTED_BYTES);
   return {
     text: bounded.text,
-    meta: { ...baseMeta, originalCharCount, truncated: bounded.truncated },
+    meta: { ...baseMeta, originalCharCount, truncated: bounded.truncated || options.alreadyTruncated === true },
   };
 }
 
@@ -462,7 +463,11 @@ export async function extractCoworkerAttachment(
   }
 
   if (res.kind === 'xlsx_text' || res.kind === 'csv_text') {
-    const finalized = finalizeExtractedText(res.text, { sheets: res.sheets });
+    const finalized = finalizeExtractedText(
+      res.text,
+      { sheets: res.sheets },
+      res.kind === 'csv_text' && res.truncated ? { alreadyTruncated: true } : {},
+    );
     return {
       extractionKind: res.kind,
       extractionStatus: 'ready',
@@ -473,10 +478,17 @@ export async function extractCoworkerAttachment(
 
   if (res.kind === 'hr_receipt_ocr') {
     const hasText = res.textDetected && res.textSnippet.trim().length > 0;
-    const finalized = finalizeExtractedText(hasText ? res.textSnippet : '', {
-      format: res.format,
-      textDetected: hasText,
-    });
+    const finalized = finalizeExtractedText(
+      hasText ? res.textSnippet : '',
+      {
+        format: res.format,
+        textDetected: hasText,
+      },
+      {
+        alreadyTruncated: hasText && res.extractedChars > res.textSnippet.length,
+        originalCharCount: hasText ? res.extractedChars : 0,
+      },
+    );
     return {
       extractionKind: 'hr_receipt_ocr',
       extractionStatus: finalized.text ? 'ready' : 'image_no_text',

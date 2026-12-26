@@ -235,7 +235,13 @@ async function parseKind(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractS
     }
     case 'csv_text': {
       const csvText = readCsvText(bytes);
-      return { ok: true, kind, text: csvText.text, sheets: csvText.sheets };
+      return {
+        ok: true,
+        kind,
+        text: csvText.text,
+        sheets: csvText.sheets,
+        ...(csvText.truncated ? { truncated: true } : {}),
+      };
     }
     case 'pptx_pages_text': {
       // A partner's .pptx deck (#9552): each slide's text and speaker notes, numbered as the deck shows them.

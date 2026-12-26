@@ -1439,6 +1439,7 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
     kind: z.literal('csv_text'),
     text: z.string().max(EXTRACT_LIMITS.maxTextChars),
     sheets: z.number().int().min(0).max(1),
+    truncated: z.boolean().optional(),
   }),
   z.strictObject({
     ok: z.literal(true),

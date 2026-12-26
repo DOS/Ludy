@@ -24,7 +24,7 @@ function formatCell(cell: SheetCell, date1904: boolean): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-export function readCsvText(bytes: Uint8Array): { text: string; sheets: number } {
+export function readCsvText(bytes: Uint8Array): { text: string; sheets: number; truncated: boolean } {
   const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe;
   if (!utf16 && bytes.includes(0)) {
     throw new XlsxError('Tệp CSV chứa ký tự rỗng (NUL), bị từ chối');
@@ -39,25 +39,42 @@ export function readCsvText(bytes: Uint8Array): { text: string; sheets: number }
   const lines: string[] = ['[Sheet: CSV]'];
   const rowNos = [...grid.keys()].sort((a, b) => a - b);
   let renderedRows = 0;
+  let nonEmptyRows = 0;
+  let truncated = false;
   for (const rowNo of rowNos) {
-    if (renderedRows >= XLSX_TEXT_LIMITS.maxRows) break;
     const cells = grid.get(rowNo);
     if (!cells || cells.size === 0) continue;
-    const cols = [...cells.keys()].sort((a, b) => a - b).slice(0, XLSX_TEXT_LIMITS.maxColumns);
-    const rendered: string[] = [];
-    for (const col of cols) {
-      const cell = cells.get(col);
-      if (!cell) continue;
-      const text = cell.value.replace(/\s+/g, ' ').trim().slice(0, XLSX_TEXT_LIMITS.maxCellChars);
-      if (text !== '') rendered.push(text);
+    const cols = [...cells.keys()].sort((a, b) => a - b);
+    const highestCol = cols[cols.length - 1] ?? -1;
+    if (highestCol < 0) continue;
+    nonEmptyRows += 1;
+    if (renderedRows >= XLSX_TEXT_LIMITS.maxRows) {
+      truncated = true;
+      continue;
     }
-    if (rendered.length > 0) {
+    if (highestCol >= XLSX_TEXT_LIMITS.maxColumns) {
+      truncated = true;
+    }
+    const lastCol = Math.min(highestCol, XLSX_TEXT_LIMITS.maxColumns - 1);
+    const rendered: string[] = [];
+    let hasValue = false;
+    for (let col = 0; col <= lastCol; col += 1) {
+      const cell = cells.get(col);
+      const text = cell ? cell.value.replace(/\s+/g, ' ').trim().slice(0, XLSX_TEXT_LIMITS.maxCellChars) : '';
+      if (text !== '') hasValue = true;
+      rendered.push(text);
+    }
+    if (hasValue) {
       lines.push(rendered.join(' | '));
       renderedRows += 1;
     }
   }
-  const text = lines.length > 1 ? lines.join('\n').slice(0, EXTRACT_LIMITS.maxTextChars) : '';
-  return { text, sheets: 1 };
+  const joined = lines.length > 1 ? lines.join('\n') : '';
+  if (joined.length > EXTRACT_LIMITS.maxTextChars) {
+    truncated = true;
+  }
+  const text = joined.slice(0, EXTRACT_LIMITS.maxTextChars);
+  return { text, sheets: 1, truncated: truncated || nonEmptyRows > renderedRows };
 }
 
 export function readXlsxText(bytes: Uint8Array): { text: string; sheets: number } {
@@ -75,14 +92,18 @@ export function readXlsxText(bytes: Uint8Array): { text: string; sheets: number 
     for (const row of sheet.rows) {
       if (row.cells.size === 0) continue;
       const cols = [...row.cells.keys()].sort((a, b) => a - b);
+      const highestCol = cols[cols.length - 1] ?? -1;
+      if (highestCol < 0) continue;
+      const lastCol = Math.min(highestCol, XLSX_TEXT_LIMITS.maxColumns - 1);
       const rendered: string[] = [];
-      for (const col of cols) {
+      let hasValue = false;
+      for (let col = 0; col <= lastCol; col += 1) {
         const cell = row.cells.get(col);
-        if (!cell) continue;
-        const text = formatCell(cell, sheet.date1904);
-        if (text !== '') rendered.push(text);
+        const text = cell ? formatCell(cell, sheet.date1904) : '';
+        if (text !== '') hasValue = true;
+        rendered.push(text);
       }
-      if (rendered.length > 0) lines.push(rendered.join(' | '));
+      if (hasValue) lines.push(rendered.join(' | '));
     }
     if (lines.length <= 1) continue;
     const block = lines.join('\n');
