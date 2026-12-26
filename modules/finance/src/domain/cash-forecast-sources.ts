@@ -103,6 +103,59 @@ function monthsInWindow(today: string, days: number): string[] {
   return months;
 }
 
+function monthIndex(ym: string): number {
+  return Number(ym.slice(0, 4)) * 12 + (Number(ym.slice(5, 7)) - 1);
+}
+
+function yearMonthFromIndex(idx: number): string {
+  const year = Math.floor(idx / 12);
+  const month = (idx % 12) + 1;
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
+}
+
+function quarterFromIndex(idx: number): string {
+  const year = Math.floor(idx / 12);
+  const quarter = Math.floor((idx % 12) / 3) + 1;
+  return `${String(year).padStart(4, '0')}-Q${quarter}`;
+}
+
+/**
+ * Computes the minimal set of recurring_sales_invoice_run.billing_period keys that can overlap
+ * the forecast window `months` under runWindowsOverlap(). Excludes prior monthly periods (< min(months))
+ * so historical monthly runs never crowd out current-window dedup rows.
+ */
+export function recurringInvoiceDedupPeriods(
+  months: readonly string[],
+  templates: ReadonlyArray<Pick<RecurringInvoiceScheduleInput, 'frequency'>>,
+): string[] {
+  if (months.length === 0 || templates.length === 0) return [];
+  const indices = months.map(monthIndex);
+  const minIdx = Math.min(...indices);
+  const maxIdx = Math.max(...indices);
+  const maxCadenceMonths = templates.reduce(
+    (max, t) => Math.max(max, t.frequency === 'yearly' ? 12 : t.frequency === 'quarterly' ? 3 : 1),
+    1,
+  );
+  const maxCoverageEnd = maxIdx + (maxCadenceMonths - 1);
+
+  const periods = new Set<string>();
+  // Monthly runs cover [aStart, aStart]; only [minIdx, maxCoverageEnd] can overlap.
+  for (let idx = minIdx; idx <= maxCoverageEnd; idx += 1) {
+    periods.add(yearMonthFromIndex(idx));
+  }
+  // Quarterly runs cover [aStart, aStart + 2]; only quarters with aStart in [minIdx - 2, maxCoverageEnd] can overlap.
+  for (let idx = minIdx - 2; idx <= maxCoverageEnd; idx += 1) {
+    periods.add(quarterFromIndex(idx));
+  }
+  // Yearly runs cover [aStart, aStart + 11]; only years with aStart in [minIdx - 11, maxCoverageEnd] can overlap.
+  const minYearlyYear = Math.floor((minIdx - 11) / 12);
+  const maxYearlyYear = Math.floor(maxCoverageEnd / 12);
+  for (let y = minYearlyYear; y <= maxYearlyYear; y += 1) {
+    periods.add(String(y).padStart(4, '0'));
+  }
+  return [...periods];
+}
+
 /**
  * Projects upcoming 90-day inflows from active recurring_invoice_template schedules.
  * Clamps day_of_month to each calendar month (e.g., 31 -> Feb 28/29, Mar 31) and strictly

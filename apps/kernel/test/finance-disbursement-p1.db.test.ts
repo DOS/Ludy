@@ -1504,12 +1504,16 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       ),
     ).rejects.toMatchObject({ code: 'DISBURSEMENT_IN_FLIGHT' });
 
-    await admin((c) =>
-      c.query(
+    await admin(async (c) => {
+      await c.query(
         `UPDATE ludy_finance.disbursement_batch_item SET status = 'failed' WHERE org_id = $1 AND batch_id = $2`,
         [org.orgId, tingeeInFlightBatch],
-      ),
-    );
+      );
+      await c.query(
+        `UPDATE ludy_finance.disbursement_batch SET status = 'failed' WHERE org_id = $1 AND id = $2`,
+        [org.orgId, tingeeInFlightBatch],
+      );
+    });
     const disconnected = (await rt.execute(
       'finance.disbursement.disconnect_tingee',
       { connectionId },
@@ -1698,5 +1702,180 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
     expect(dueBatchIds.has(aBatchHeld)).toBe(false);
     expect(dueBatchIds.has(offBatch)).toBe(false);
     expect(dueBatchIds.has(appOffBatch)).toBe(false);
+  });
+
+  it('Batch 101 P1-1 (#13037): disconnect_tingee blocks while queued Tingee batches exist and succeeds once cancelled', async () => {
+    const owner = await seedIdentity('p1-queued-disconnect');
+    const org = await createOrg(rt, asUser(owner), `Queued Disconnect Org ${randomUUID().slice(0, 6)}`);
+
+    const sealed = vault.seal(
+      JSON.stringify({ clientId: 'tingee-queued-client', secretToken: 'tingee-queued-secret' }),
+      { orgId: org.orgId, provider: 'disbursement_tingee', externalAccountId: 'tingee-queued-client' },
+    );
+    const { connectionId } = (await rt.execute(
+      'kernel.channel.connect',
+      {
+        provider: 'disbursement_tingee',
+        externalAccountId: 'tingee-queued-client',
+        displayName: 'Tingee Queued Guard',
+        scopes: [],
+        expiresAt: null,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { connectionId: string };
+
+    // A queued sandbox batch alone must NOT block disconnecting Tingee.
+    const { paymentId: sbxPayId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '200000',
+    });
+    const { batchId: sbxBatchId } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [
+      sbxPayId,
+    ]);
+
+    // Approve a Tingee batch so it sits in 'queued' state.
+    const { paymentId: tingeePayId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'ACB',
+      amountVnd: '350000',
+    });
+    const { batchId: tingeeQueuedBatchId } = await approveDisbursementBatch(
+      org.orgId,
+      owner,
+      'disbursement_tingee',
+      [tingeePayId],
+    );
+
+    const connBefore = await rt.query<{ connectionId: string; inFlightCount: number } | null>(
+      'finance.disbursement.connection_get',
+      {},
+      { orgId: org.orgId, actor: asUser(owner) },
+    );
+    expect(connBefore?.connectionId).toBe(connectionId);
+    expect(connBefore?.inFlightCount).toBe(1);
+
+    await expect(
+      rt.execute(
+        'finance.disbursement.disconnect_tingee',
+        { connectionId },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_IN_FLIGHT', status: 409 });
+
+    // Cancel the queued Tingee batch; disconnect_tingee must now succeed (even though sandbox batch is still queued).
+    await rt.execute(
+      'finance.disbursement_batch.cancel',
+      { batchId: tingeeQueuedBatchId, reason: 'Cancel before disconnecting Tingee' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+
+    const connAfterCancel = await rt.query<{ connectionId: string; inFlightCount: number } | null>(
+      'finance.disbursement.connection_get',
+      {},
+      { orgId: org.orgId, actor: asUser(owner) },
+    );
+    expect(connAfterCancel?.inFlightCount).toBe(0);
+
+    const disconnected = (await rt.execute(
+      'finance.disbursement.disconnect_tingee',
+      { connectionId },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { connectionId: string; status: string };
+    expect(disconnected).toEqual({ connectionId, status: 'revoked' });
+
+    // Clean up sandbox queued batch so subsequent suites see a clean queue.
+    await rt.execute(
+      'finance.disbursement_batch.cancel',
+      { batchId: sbxBatchId, reason: 'Cleanup sandbox batch' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+  });
+
+  it('Batch 101 P1-2 (#13037): kernel.channel.connect atomically enforces a single active disbursement_tingee connection per org', async () => {
+    const owner = await seedIdentity('p1-single-tingee');
+    const org = await createOrg(rt, asUser(owner), `Single Tingee Org ${randomUUID().slice(0, 6)}`);
+
+    const makeConnectInput = (clientId: string, secretToken: string) => {
+      const sealed = vault.seal(JSON.stringify({ clientId, secretToken }), {
+        orgId: org.orgId,
+        provider: 'disbursement_tingee',
+        externalAccountId: clientId,
+      });
+      return {
+        provider: 'disbursement_tingee',
+        externalAccountId: clientId,
+        displayName: `Tingee ${clientId}`,
+        scopes: [] as string[],
+        expiresAt: null,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      };
+    };
+
+    // Concurrent connects with two distinct clientIds: strictly one succeeds and the other fails with 409 DISBURSEMENT_CONNECTION_EXISTS.
+    const results = await Promise.allSettled([
+      rt.execute<{ connectionId: string; reconnected: boolean }>(
+        'kernel.channel.connect',
+        makeConnectInput('tingee-race-a', 'secret-a'),
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+      rt.execute<{ connectionId: string; reconnected: boolean }>(
+        'kernel.channel.connect',
+        makeConnectInput('tingee-race-b', 'secret-b'),
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ]);
+
+    const fulfilled = results.filter(
+      (r): r is PromiseFulfilledResult<{ connectionId: string; reconnected: boolean }> => r.status === 'fulfilled',
+    );
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]!.reason).toMatchObject({ code: 'DISBURSEMENT_CONNECTION_EXISTS', status: 409 });
+
+    const activeRows = await admin(async (c) => {
+      const r = await c.query<{ id: string; external_account_id: string }>(
+        `SELECT id, external_account_id
+         FROM ludy_kernel.channel_connection
+         WHERE org_id = $1 AND provider = 'disbursement_tingee' AND status = 'active'`,
+        [org.orgId],
+      );
+      return r.rows;
+    });
+    expect(activeRows).toHaveLength(1);
+    const winnerId = activeRows[0]!.id;
+    const winnerClientId = activeRows[0]!.external_account_id;
+    const loserClientId = winnerClientId === 'tingee-race-a' ? 'tingee-race-b' : 'tingee-race-a';
+
+    // Sequential attempt with a different clientId must also fail with 409 DISBURSEMENT_CONNECTION_EXISTS.
+    await expect(
+      rt.execute('kernel.channel.connect', makeConnectInput(loserClientId, 'secret-other'), {
+        orgId: org.orgId,
+        actor: asUser(owner),
+        idempotencyKey: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_CONNECTION_EXISTS', status: 409 });
+
+    // Reconnecting/rotating credentials for the SAME clientId succeeds on the same connection row.
+    const rotated = (await rt.execute(
+      'kernel.channel.connect',
+      makeConnectInput(winnerClientId, 'secret-rotated-v2'),
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { connectionId: string; reconnected: boolean };
+    expect(rotated).toEqual({ connectionId: winnerId, reconnected: true });
+
+    // After disconnecting, connecting the other clientId succeeds cleanly.
+    await rt.execute(
+      'finance.disbursement.disconnect_tingee',
+      { connectionId: winnerId },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+    const switched = (await rt.execute(
+      'kernel.channel.connect',
+      makeConnectInput(loserClientId, 'secret-switched'),
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { connectionId: string; reconnected: boolean };
+    expect(switched.reconnected).toBe(false);
+    expect(switched.connectionId).not.toBe(winnerId);
   });
 });

@@ -27,7 +27,9 @@ import {
   emailCommands,
   emailQueries,
   newDomainMaterial,
+  type CampaignRenderContextResult,
 } from '@ludy/mod-email';
+import { emailJourneyMailTemplate } from '../src/email-journey-mail.ts';
 import { sweepEmailJourneys } from '../src/email-journeys.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -271,38 +273,31 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
     expect(edited.approvedContentHash).toBeNull();
   });
 
-  it('dispatches multi-branch actions (email, ZNS consent skip, tag, CRM task) and auto-exits on unsubscribe', async () => {
+  it('dispatches multi-branch actions, binds queued mail to approved contentHash, and fails closed on edit+re-approve', async () => {
     const { owner, orgId, exec, query, topic } = await makeOrg('dispatch');
 
-    // Custom immediate multi-branch journey: trigger -> condition(has_open_quote) -> YES: email + zns(skip no consent) + tag + crm_task -> exit
-    const graph: JourneyGraph = {
+    // Custom immediate multi-branch journey using live-backed condition (email_subscribed) + email + tag + CRM task
+    const graphV1: JourneyGraph = {
       version: 1,
       entryNodeId: 'trig',
       nodes: [
         { id: 'trig', type: 'trigger', label: 'Start', triggerKind: 'manual' },
-        { id: 'cond', type: 'condition', label: 'Open quote?', field: 'has_open_quote' },
+        { id: 'cond', type: 'condition', label: 'Email subscribed?', field: 'email_subscribed' },
         {
           id: 'act_email',
           type: 'action_email',
-          label: 'Send quote reminder',
+          label: 'Send VIP reminder',
           locale: 'vi',
-          subject: 'Nhắc nhẹ báo giá cho {{recipient_name}}',
+          subject: 'Nhắc nhẹ ưu đãi v1 cho {{recipient_name}}',
           preheader: 'Hỗ trợ chốt đơn',
-          blocks: [{ type: 'text', text: 'Chào {{recipient_name}}, báo giá của bạn vẫn sẵn sàng.' }],
-        },
-        {
-          id: 'act_zns',
-          type: 'action_zns',
-          label: 'Send ZNS',
-          templateCode: 'quote_care_v1',
-          previewText: 'Nhắc báo giá qua Zalo ZNS',
+          blocks: [{ type: 'text', text: 'Chào {{recipient_name}}, nội dung v1 đã được duyệt.' }],
         },
         { id: 'act_tag', type: 'action_tag', label: 'Tag followed', tag: 'da-nhac-48h', operation: 'add' },
         {
           id: 'act_task',
           type: 'action_crm_task',
           label: 'Call customer',
-          taskTitle: 'Gọi tư vấn khách hàng báo giá',
+          taskTitle: 'Gọi tư vấn khách hàng VIP',
           taskDescription: 'Kiểm tra nhu cầu',
           dueInHours: 24,
         },
@@ -312,17 +307,16 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
         { from: 'trig', to: 'cond', branch: 'next' },
         { from: 'cond', to: 'act_email', branch: 'yes' },
         { from: 'cond', to: 'done', branch: 'no' },
-        { from: 'act_email', to: 'act_zns', branch: 'next' },
-        { from: 'act_zns', to: 'act_tag', branch: 'next' },
+        { from: 'act_email', to: 'act_tag', branch: 'next' },
         { from: 'act_tag', to: 'act_task', branch: 'next' },
         { from: 'act_task', to: 'done', branch: 'next' },
       ],
     };
 
     const created = await exec<EmailJourneyDetail>('email.journey.create', {
-      name: 'Multi-branch Quote Follow-up',
+      name: 'Multi-branch VIP Follow-up',
       topicId: topic.id,
-      graph,
+      graph: graphV1,
       quietHoursEnabled: false,
       quietStartHour: 21,
       quietEndHour: 8,
@@ -330,10 +324,10 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
       maxSendsPer24h: 3,
       requiresExternalApproval: true,
     });
-    const sub = await exec<EmailJourneyDetail>('email.journey.submit', { id: created.id });
-    await exec<EmailJourneyDetail>(
+    const subV1 = await exec<EmailJourneyDetail>('email.journey.submit', { id: created.id });
+    const approvedV1 = await exec<EmailJourneyDetail>(
       'email.journey.decide',
-      { id: created.id, decision: 'approve', expectedContentHash: sub.contentHash },
+      { id: created.id, decision: 'approve', expectedContentHash: subV1.contentHash },
       owner,
     );
 
@@ -345,13 +339,12 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
       consentSource: 'front_desk',
     });
 
-    await exec('email.journey.enroll', {
+    const enrolled = await exec<{ enrollment: { id: string } }>('email.journey.enroll', {
       journeyId: created.id,
       contactPointId: contact.id,
-      contextSnapshot: { hasOpenQuote: true },
     });
 
-    // Run worker sweep twice so bounded inline ticks finish all 7 nodes cleanly
+    // Run worker sweep twice so bounded inline ticks finish all nodes cleanly
     const sweep1 = await sweepEmailJourneys(workerDb, worker);
     const sweep2 = await sweepEmailJourneys(workerDb, worker);
     expect(sweep1 + sweep2).toBeGreaterThanOrEqual(1);
@@ -359,26 +352,376 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
     const detail = await query<EmailJourneyDetail>('email.journey.get', { id: created.id });
     expect(detail.counts.completed).toBe(1);
 
-    // Verify side effects: 1 queued mail_message, 1 CRM task, and step_log showing ZNS skipped_consent
+    // Verify side effects: 1 queued mail_message carrying approvedV1.contentHash and 1 CRM task
     const verified = await admin(async (c) => {
-      const mails = await c.query<{ cnt: string }>(
-        `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1 AND template_key = 'email.journey'`,
+      const mails = await c.query<{ payload: Record<string, unknown> }>(
+        `SELECT payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND template_key = 'email.journey'`,
         [orgId],
       );
       const tasks = await c.query<{ cnt: string }>(
-        `SELECT count(*)::text AS cnt FROM ludy_kernel.task WHERE org_id = $1 AND title = 'Gọi tư vấn khách hàng báo giá'`,
-        [orgId],
-      );
-      const znsSkipped = await c.query<{ cnt: string }>(
-        `SELECT count(*)::text AS cnt FROM ludy_email.journey_step_log WHERE org_id = $1 AND node_id = 'act_zns' AND outcome = 'skipped_consent'`,
+        `SELECT count(*)::text AS cnt FROM ludy_kernel.task WHERE org_id = $1 AND title = 'Gọi tư vấn khách hàng VIP'`,
         [orgId],
       );
       return {
-        mails: Number(mails.rows[0]!.cnt),
+        mails: mails.rows,
         tasks: Number(tasks.rows[0]!.cnt),
-        znsSkipped: Number(znsSkipped.rows[0]!.cnt),
       };
     });
-    expect(verified).toEqual({ mails: 1, tasks: 1, znsSkipped: 1 });
+    expect(verified.mails).toHaveLength(1);
+    expect(verified.mails[0]!.payload.contentHash).toBe(approvedV1.contentHash);
+    expect(verified.tasks).toBe(1);
+
+    // Rendering with matching v1 contentHash succeeds
+    const renderOk = await worker.query<CampaignRenderContextResult>(
+      'email.journey.render_context',
+      {
+        journeyId: created.id,
+        enrollmentId: enrolled.enrollment.id,
+        nodeId: 'act_email',
+        contactPointId: contact.id,
+        topicId: topic.id,
+        contentHash: approvedV1.contentHash,
+      },
+      { actor: { type: 'system', component: 'email.journey' }, orgId },
+    );
+    expect(renderOk.sendable).toBe(true);
+    expect(renderOk.html).toContain('nội dung v1 đã được duyệt');
+
+    // Mail template adapter forwards conversationAddress as replyTo so email replies reach Inbox and set has_replied
+    const mailRenderedOk = await emailJourneyMailTemplate.render({
+      messageId: randomUUID(),
+      subject: null,
+      inboundAddress: null,
+      conversationAddress: 'reply+journey-tok@inbound.ludy.test',
+      payload: verified.mails[0]!.payload,
+      brand: 'Ludy',
+      publicUrl: 'https://app.ludy.test',
+      unsubscribeUrl: 'https://app.ludy.test/unsub',
+      execute: async () => {
+        throw new Error('not used');
+      },
+      query: <T>(name: string, args: unknown) =>
+        worker.query<T>(name, args, { actor: { type: 'system', component: 'mail' }, orgId }),
+    });
+    expect(mailRenderedOk).not.toBeNull();
+    expect(mailRenderedOk?.replyTo).toBe('reply+journey-tok@inbound.ludy.test');
+
+    // Rendering without contentHash fails closed
+    const renderMissingHash = await worker.query<CampaignRenderContextResult>(
+      'email.journey.render_context',
+      {
+        journeyId: created.id,
+        enrollmentId: enrolled.enrollment.id,
+        nodeId: 'act_email',
+        contactPointId: contact.id,
+        topicId: topic.id,
+      },
+      { actor: { type: 'system', component: 'email.journey' }, orgId },
+    );
+    expect(renderMissingHash.sendable).toBe(false);
+    expect(renderMissingHash.skipReason).toBe('cancelled');
+
+    // Edit journey email content and re-approve as v2 while v1 mail is queued
+    const graphV2: JourneyGraph = {
+      ...graphV1,
+      nodes: graphV1.nodes.map((n) =>
+        n.id === 'act_email' && n.type === 'action_email'
+          ? {
+              ...n,
+              subject: 'Nội dung v2 đã đổi sau khi xếp hàng',
+              blocks: [{ type: 'text', text: 'Chào {{recipient_name}}, nội dung v2 hoàn toàn khác.' }],
+            }
+          : n,
+      ),
+    };
+    const updatedV2 = await exec<EmailJourneyDetail>('email.journey.update', {
+      id: created.id,
+      name: 'Multi-branch VIP Follow-up v2',
+      topicId: topic.id,
+      graph: graphV2,
+      quietHoursEnabled: false,
+      quietStartHour: 21,
+      quietEndHour: 8,
+      maxStepsPerEnrollment: 25,
+      maxSendsPer24h: 3,
+      requiresExternalApproval: true,
+    });
+    const subV2 = await exec<EmailJourneyDetail>('email.journey.submit', { id: created.id });
+    const approvedV2 = await exec<EmailJourneyDetail>(
+      'email.journey.decide',
+      { id: created.id, decision: 'approve', expectedContentHash: subV2.contentHash },
+      owner,
+    );
+    expect(updatedV2.status).toBe('draft');
+    expect(approvedV2.contentHash).not.toBe(approvedV1.contentHash);
+
+    // Queued v1 mail payload must fail closed (never render v2 body for v1 queued mail)
+    const renderStale = await worker.query<CampaignRenderContextResult>(
+      'email.journey.render_context',
+      {
+        journeyId: created.id,
+        enrollmentId: enrolled.enrollment.id,
+        nodeId: 'act_email',
+        contactPointId: contact.id,
+        topicId: topic.id,
+        contentHash: approvedV1.contentHash,
+      },
+      { actor: { type: 'system', component: 'email.journey' }, orgId },
+    );
+    expect(renderStale.sendable).toBe(false);
+    expect(renderStale.skipReason).toBe('cancelled');
+
+    const mailRenderedStale = await emailJourneyMailTemplate.render({
+      messageId: randomUUID(),
+      subject: null,
+      inboundAddress: null,
+      payload: verified.mails[0]!.payload,
+      brand: 'Ludy',
+      publicUrl: 'https://app.ludy.test',
+      unsubscribeUrl: 'https://app.ludy.test/unsub',
+      execute: async () => {
+        throw new Error('not used');
+      },
+      query: <T>(name: string, args: unknown) =>
+        worker.query<T>(name, args, { actor: { type: 'system', component: 'mail' }, orgId }),
+    });
+    expect(mailRenderedStale).toBeNull();
+  });
+
+  it('rejects action_zns, un-wired triggers, and unbacked CRM conditions at save/activation and fails closed at worker runtime', async () => {
+    const { owner, orgId, exec, topic } = await makeOrg('guards');
+
+    // 1. action_zns rejected on create with JOURNEY_ZNS_NOT_ENABLED
+    const znsGraph: JourneyGraph = {
+      version: 1,
+      entryNodeId: 't1',
+      nodes: [
+        { id: 't1', type: 'trigger', label: 'Start', triggerKind: 'manual' },
+        {
+          id: 'z1',
+          type: 'action_zns',
+          label: 'Send ZNS',
+          templateCode: 'care_v1',
+          previewText: 'ZNS test message',
+        },
+        { id: 'e1', type: 'exit', label: 'Exit' },
+      ],
+      edges: [
+        { from: 't1', to: 'z1', branch: 'next' },
+        { from: 'z1', to: 'e1', branch: 'next' },
+      ],
+    };
+    await expect(
+      exec('email.journey.create', {
+        name: 'Blocked ZNS Journey',
+        topicId: topic.id,
+        graph: znsGraph,
+      }),
+    ).rejects.toMatchObject({ code: 'JOURNEY_ZNS_NOT_ENABLED', status: 422 });
+
+    // 2. Un-wired triggers rejected on create with JOURNEY_TRIGGER_UNSUPPORTED
+    for (const badTrigger of ['quote_unaccepted', 'order_completed', 'inactive_30d', 'contact_created', 'tag_added'] as const) {
+      const badTriggerGraph: JourneyGraph = {
+        version: 1,
+        entryNodeId: 't1',
+        nodes: [
+          { id: 't1', type: 'trigger', label: 'Start', triggerKind: badTrigger },
+          { id: 'e1', type: 'exit', label: 'Exit' },
+        ],
+        edges: [{ from: 't1', to: 'e1', branch: 'next' }],
+      };
+      await expect(
+        exec('email.journey.create', {
+          name: `Blocked Trigger ${badTrigger}`,
+          topicId: topic.id,
+          graph: badTriggerGraph,
+        }),
+      ).rejects.toMatchObject({ code: 'JOURNEY_TRIGGER_UNSUPPORTED', status: 422 });
+    }
+
+    // 3. Unbacked CRM condition fields rejected on create with JOURNEY_CONDITION_UNSUPPORTED
+    for (const badField of ['has_tag', 'has_open_quote', 'order_count_gte', 'days_inactive_gte'] as const) {
+      const badCondGraph: JourneyGraph = {
+        version: 1,
+        entryNodeId: 't1',
+        nodes: [
+          { id: 't1', type: 'trigger', label: 'Start', triggerKind: 'manual' },
+          { id: 'c1', type: 'condition', label: 'Check CRM', field: badField },
+          { id: 'e1', type: 'exit', label: 'Exit' },
+        ],
+        edges: [
+          { from: 't1', to: 'c1', branch: 'next' },
+          { from: 'c1', to: 'e1', branch: 'yes' },
+          { from: 'c1', to: 'e1', branch: 'no' },
+        ],
+      };
+      await expect(
+        exec('email.journey.create', {
+          name: `Blocked Condition ${badField}`,
+          topicId: topic.id,
+          graph: badCondGraph,
+        }),
+      ).rejects.toMatchObject({ code: 'JOURNEY_CONDITION_UNSUPPORTED', status: 422 });
+    }
+
+    // 4. Runtime fail-closed on legacy persisted action_zns and unbacked condition rows
+    const baseGraph: JourneyGraph = {
+      version: 1,
+      entryNodeId: 't1',
+      nodes: [
+        { id: 't1', type: 'trigger', label: 'Start', triggerKind: 'manual' },
+        { id: 'e1', type: 'exit', label: 'Exit' },
+      ],
+      edges: [{ from: 't1', to: 'e1', branch: 'next' }],
+    };
+    const contact = await exec<{ id: string }>('email.contact.create', {
+      email: 'legacy-guard-j3@example.com',
+      name: 'Legacy Guard Contact',
+      topicIds: [topic.id],
+      consentBasis: 'in_person',
+      consentSource: 'front_desk',
+    });
+
+    // Legacy draft mutated in DB to contain action_zns must be rejected on direct owner approve (decide)
+    const legacyDraftZns = await exec<EmailJourneyDetail>('email.journey.create', {
+      name: 'Legacy ZNS Draft Approval Guard',
+      topicId: topic.id,
+      graph: baseGraph,
+    });
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query(
+        `UPDATE ludy_email.journey SET graph = $1::jsonb WHERE org_id = $2 AND id = $3`,
+        [JSON.stringify(znsGraph), orgId, legacyDraftZns.id],
+      );
+      await c.query('COMMIT');
+    });
+    await expect(
+      exec(
+        'email.journey.decide',
+        { id: legacyDraftZns.id, decision: 'approve', expectedContentHash: legacyDraftZns.contentHash },
+        owner,
+      ),
+    ).rejects.toMatchObject({ code: 'JOURNEY_ZNS_NOT_ENABLED', status: 422 });
+
+    // Legacy active journey mutated in DB to contain action_zns
+    const legacyZnsJourney = await exec<EmailJourneyDetail>('email.journey.create', {
+      name: 'Legacy ZNS Runtime Guard',
+      topicId: topic.id,
+      graph: baseGraph,
+    });
+    const legacyZnsSub = await exec<EmailJourneyDetail>('email.journey.submit', { id: legacyZnsJourney.id });
+    await exec<EmailJourneyDetail>(
+      'email.journey.decide',
+      { id: legacyZnsJourney.id, decision: 'approve', expectedContentHash: legacyZnsSub.contentHash },
+      owner,
+    );
+    const znsEnr = await exec<{ enrollment: { id: string } }>('email.journey.enroll', {
+      journeyId: legacyZnsJourney.id,
+      contactPointId: contact.id,
+    });
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query(
+        `UPDATE ludy_email.journey SET graph = $1::jsonb WHERE org_id = $2 AND id = $3`,
+        [JSON.stringify(znsGraph), orgId, legacyZnsJourney.id],
+      );
+      await c.query('COMMIT');
+    });
+
+    await sweepEmailJourneys(workerDb, worker);
+
+    const znsRuntime = await admin(async (c) => {
+      const enr = await c.query<{ status: string }>(
+        `SELECT status FROM ludy_email.journey_enrollment WHERE org_id = $1 AND id = $2`,
+        [orgId, znsEnr.enrollment.id],
+      );
+      const logs = await c.query<{ node_id: string; outcome: string }>(
+        `SELECT node_id, outcome FROM ludy_email.journey_step_log WHERE org_id = $1 AND enrollment_id = $2 ORDER BY step_index`,
+        [orgId, znsEnr.enrollment.id],
+      );
+      const outbox = await c.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'email.journey.zns_requested'`,
+        [orgId],
+      );
+      return {
+        status: enr.rows[0]?.status,
+        logs: logs.rows,
+        znsOutbox: Number(outbox.rows[0]!.cnt),
+      };
+    });
+    expect(znsRuntime.status).toBe('failed');
+    expect(znsRuntime.logs).toContainEqual({ node_id: 'z1', outcome: 'failed' });
+    expect(znsRuntime.logs.some((l) => l.node_id === 'z1' && l.outcome === 'executed')).toBe(false);
+    expect(znsRuntime.znsOutbox).toBe(0);
+
+    // Pause + resume on legacy ZNS journey must also fail closed with JOURNEY_ZNS_NOT_ENABLED
+    await exec('email.journey.pause', { id: legacyZnsJourney.id }, owner);
+    await expect(exec('email.journey.resume', { id: legacyZnsJourney.id }, owner)).rejects.toMatchObject({
+      code: 'JOURNEY_ZNS_NOT_ENABLED',
+      status: 422,
+    });
+
+    // Legacy active journey mutated in DB to contain unbacked has_open_quote condition
+    const legacyCondGraph: JourneyGraph = {
+      version: 1,
+      entryNodeId: 't1',
+      nodes: [
+        { id: 't1', type: 'trigger', label: 'Start', triggerKind: 'manual' },
+        { id: 'c1', type: 'condition', label: 'Open quote?', field: 'has_open_quote' },
+        { id: 'e1', type: 'exit', label: 'Exit' },
+      ],
+      edges: [
+        { from: 't1', to: 'c1', branch: 'next' },
+        { from: 'c1', to: 'e1', branch: 'yes' },
+        { from: 'c1', to: 'e1', branch: 'no' },
+      ],
+    };
+    const legacyCondJourney = await exec<EmailJourneyDetail>('email.journey.create', {
+      name: 'Legacy Condition Runtime Guard',
+      topicId: topic.id,
+      graph: baseGraph,
+    });
+    const legacyCondSub = await exec<EmailJourneyDetail>('email.journey.submit', { id: legacyCondJourney.id });
+    await exec<EmailJourneyDetail>(
+      'email.journey.decide',
+      { id: legacyCondJourney.id, decision: 'approve', expectedContentHash: legacyCondSub.contentHash },
+      owner,
+    );
+    const condEnr = await exec<{ enrollment: { id: string } }>('email.journey.enroll', {
+      journeyId: legacyCondJourney.id,
+      contactPointId: contact.id,
+    });
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("SET LOCAL session_replication_role = 'replica'");
+      await c.query(
+        `UPDATE ludy_email.journey SET graph = $1::jsonb WHERE org_id = $2 AND id = $3`,
+        [JSON.stringify(legacyCondGraph), orgId, legacyCondJourney.id],
+      );
+      await c.query('COMMIT');
+    });
+
+    await sweepEmailJourneys(workerDb, worker);
+
+    const condRuntime = await admin(async (c) => {
+      const enr = await c.query<{ status: string }>(
+        `SELECT status FROM ludy_email.journey_enrollment WHERE org_id = $1 AND id = $2`,
+        [orgId, condEnr.enrollment.id],
+      );
+      const logs = await c.query<{ node_id: string; outcome: string }>(
+        `SELECT node_id, outcome FROM ludy_email.journey_step_log WHERE org_id = $1 AND enrollment_id = $2 ORDER BY step_index`,
+        [orgId, condEnr.enrollment.id],
+      );
+      return {
+        status: enr.rows[0]?.status,
+        logs: logs.rows,
+      };
+    });
+    expect(condRuntime.status).toBe('failed');
+    expect(condRuntime.logs).toContainEqual({ node_id: 'c1', outcome: 'failed' });
+    expect(condRuntime.logs.some((l) => l.node_id === 'c1' && (l.outcome === 'branch_yes' || l.outcome === 'branch_no'))).toBe(false);
   });
 });
