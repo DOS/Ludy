@@ -19660,6 +19660,11 @@ export function createRpcHandler(
           ),
         ),
       },
+      post_seal: {
+        get: os.sign.post_seal.get.handler(signQuery('sign.post_seal.get')),
+        record_action: os.sign.post_seal.record_action.handler(signCommand('sign.post_seal.record_action')),
+        pending_list: os.sign.post_seal.pending_list.handler(signQuery('sign.post_seal.pending_list')),
+      },
       diff: {
         compare: os.sign.diff.compare.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
