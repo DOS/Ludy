@@ -318,7 +318,7 @@ function summarizeEInvoice(invoice: ExtractedInvoice): { text: string; meta: Rec
     invoice.template ? `Mẫu: ${invoice.template}` : null,
     invoice.series ? `Ký hiệu: ${invoice.series}` : null,
     invoice.number ? `Số: ${invoice.number}` : null,
-    invoice.issuedOn ? `Ngày: ${invoice.issuedOn}` : null,
+    invoice.issueDate ? `Ngày: ${invoice.issueDate}` : null,
   ].filter(Boolean);
   if (headerParts.length > 0) lines.push(`Hóa đơn điện tử (${headerParts.join(', ')})`);
   if (invoice.seller) {
@@ -331,10 +331,10 @@ function summarizeEInvoice(invoice: ExtractedInvoice): { text: string; meta: Rec
       `Người mua: ${invoice.buyer.name}${invoice.buyer.taxCode ? ` (MST: ${invoice.buyer.taxCode})` : ''}`,
     );
   }
-  const currency = invoice.currency ?? 'VND';
-  if (invoice.subtotal !== null) lines.push(`Tiền hàng: ${invoice.subtotal} ${currency}`);
-  if (invoice.tax !== null) lines.push(`Thuế GTGT: ${invoice.tax} ${currency}`);
-  if (invoice.total !== null) lines.push(`Tổng thanh toán: ${invoice.total} ${currency}`);
+  const currency = invoice.currency || 'VND';
+  lines.push(`Tiền hàng: ${invoice.subtotal} ${currency}`);
+  lines.push(`Thuế GTGT: ${invoice.vatTotal} ${currency}`);
+  lines.push(`Tổng thanh toán: ${invoice.total} ${currency}`);
   if (invoice.signature?.status) lines.push(`Chữ ký số: ${invoice.signature.status}`);
   if (invoice.lines.length > 0) {
     lines.push('Chi tiết hàng hóa/dịch vụ:');
@@ -343,7 +343,7 @@ function summarizeEInvoice(invoice: ExtractedInvoice): { text: string; meta: Rec
         `${item.lineNo}. ${item.description}`,
         item.quantity !== null ? `SL: ${item.quantity}` : null,
         item.unitPrice !== null ? `ĐG: ${item.unitPrice}` : null,
-        item.amount !== null ? `Thành tiền: ${item.amount}` : null,
+        `Thành tiền: ${item.amount}`,
       ].filter(Boolean);
       lines.push(cols.join(' | '));
     }
@@ -354,13 +354,14 @@ function summarizeEInvoice(invoice: ExtractedInvoice): { text: string; meta: Rec
   return {
     text: lines.join('\n'),
     meta: {
-      invoiceNumber: invoice.number ?? null,
-      invoiceSeries: invoice.series ?? null,
-      issuedOn: invoice.issuedOn ?? null,
-      sellerTaxCode: invoice.seller?.taxCode ?? null,
-      buyerTaxCode: invoice.buyer?.taxCode ?? null,
+      invoiceNumber: invoice.number,
+      invoiceSeries: invoice.series,
+      issueDate: invoice.issueDate,
+      sellerTaxCode: invoice.seller.taxCode,
+      buyerTaxCode: invoice.buyer.taxCode,
       currency,
-      total: invoice.total ?? null,
+      vatTotal: invoice.vatTotal,
+      total: invoice.total,
       signatureStatus: invoice.signature?.status ?? null,
       lineCount: invoice.lines.length,
     },

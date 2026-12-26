@@ -2,7 +2,7 @@
 // Unit tests for Vy chat attachment validation, magic-byte/MIME/size checks, and tainted-data framing (#13114).
 import { describe, expect, it } from 'vitest';
 import { EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES } from '@ludy/agent';
-import { ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
+import { ExtractServiceError, zExtractedInvoice, type ExtractClient } from '@ludy/extract-contract';
 import {
   ATTACHMENT_TURN_CONTENT_MAX_BYTES,
   ATTACHMENT_TURN_USER_TEXT_MAX_BYTES,
@@ -227,6 +227,61 @@ describe('buildFramedTurnMessage (#13114)', () => {
       code: 'EXTRACT_UNAVAILABLE',
       status: 503,
     });
+  });
+
+  it('summarizes einvoice_xml using canonical issueDate and vatTotal fields with zero undefined values', async () => {
+    const xmlBytes = new TextEncoder().encode('<?xml version="1.0"?><HDon></HDon>');
+    const validated = validateCoworkerAttachmentUpload({
+      filename: 'hoa-don-001.xml',
+      declaredMime: 'application/xml',
+      bytes: xmlBytes,
+    });
+    const invoice = zExtractedInvoice.parse({
+      source: 'einvoice_xml',
+      invoiceType: '01GTKT',
+      template: '1',
+      series: 'C26TAA',
+      number: '00001234',
+      issueDate: '2026-12-20',
+      currency: 'VND',
+      exchangeRate: null,
+      paymentMethod: 'CK',
+      seller: { name: 'Cong ty A', taxCode: '0101234567', address: null, email: null, phone: null },
+      buyer: { name: 'Cong ty B', taxCode: '0309876543', address: null, email: null, phone: null },
+      lines: [
+        {
+          lineNo: 1,
+          nature: 'goods',
+          code: 'SP01',
+          description: 'Dich vu tu van',
+          unit: 'Goi',
+          quantity: '1',
+          unitPrice: '10000000',
+          amount: '10000000',
+          vatRate: '10%',
+        },
+      ],
+      taxBreakdown: [{ rate: '10%', taxableAmount: '10000000', vatAmount: '1000000' }],
+      subtotal: '10000000',
+      vatTotal: '1000000',
+      total: '11000000',
+      totalInWords: null,
+      taxAuthorityCode: null,
+      hasSignature: true,
+    });
+    const extract: ExtractClient = {
+      async extract() {
+        return { ok: true, kind: 'einvoice_xml', invoice } as never;
+      },
+    };
+    const out = await extractCoworkerAttachment(extract, validated, xmlBytes);
+    expect(out.extractionStatus).toBe('ready');
+    expect(out.extractedText).toContain('Ngày: 2026-12-20');
+    expect(out.extractedText).toContain('Thuế GTGT: 1000000 VND');
+    expect(out.extractedText).toContain('Tổng thanh toán: 11000000 VND');
+    expect(out.extractedText).toContain('1. Dich vu tu van');
+    expect(out.extractedText).not.toContain('undefined');
+    expect(out.extractedMeta).toMatchObject({ issueDate: '2026-12-20', vatTotal: '1000000', total: '11000000' });
   });
 
   it('enforces workflow MIME compatibility', () => {
