@@ -1330,6 +1330,7 @@ export const expenseClaimCreate = defineCommand({
         .select('id')
         .where('org_id', '=', ctx.orgId)
         .where('id', 'in', linkedFileIds)
+        .where('source', 'in', ['expense_receipt', 'upload', 'email'])
         .execute();
       if (files.length !== linkedFileIds.length) {
         throw new DomainError('FILE_NOT_FOUND', 422, 'Tệp hóa đơn/chứng từ đính kèm không tồn tại trong tổ chức');

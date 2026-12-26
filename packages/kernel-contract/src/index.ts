@@ -185,6 +185,8 @@ export const DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
 // statement arrives as a ZIP and is told from an archive of invoices when the worker reads it.
 // The signed agreement of an invoice correction (#2504): a PDF, or the photo or scan of the signed paper.
 export const AGREEMENT_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+// A standalone TK 141 expense-claim receipt (#13193): a PDF, or the photo or scan of a receipt.
+export const EXPENSE_RECEIPT_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 export const ACCEPTED_UPLOAD_TYPES = ['application/xml', 'text/xml', 'application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/csv'];
 // Bulk intake (#314): a ZIP of documents, up to MAX_UPLOAD_BYTES like any document. It is stored as a file, opened in
 // the parsing sandbox by the worker, and every entry the sandbox returns becomes a document of its own.
@@ -222,7 +224,8 @@ export const MEETING_VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'
 // never read as a document; the module that imports it has it read in the parsing sandbox.
 // sign_document: a PDF contract uploaded for eSign (#3323), stored with source 'sign_document' and never sent to Finance extraction.
 // agreement: the signed agreement of an e-invoice correction (#2504), a PDF or an image, stored with source 'agreement': never extracted, never in the Inbox. Direct and staged uploads.
-export const UPLOAD_PURPOSES = ['document', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'agreement'] as const;
+// expense_receipt: a standalone receipt for a TK 141 expense claim (#13193), a PDF or an image, stored with source 'expense_receipt': never extracted, never in the Inbox, reuses existing upload/email files cleanly. Direct and staged uploads.
+export const UPLOAD_PURPOSES = ['document', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'agreement', 'expense_receipt'] as const;
 // An import spreadsheet is an .xlsx workbook (a ZIP container) of at most this size.
 export const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';

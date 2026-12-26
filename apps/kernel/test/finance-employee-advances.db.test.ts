@@ -4,7 +4,7 @@
 // - Full R3 proposal lifecycle (create -> kernel.proposal.request -> kernel.proposal.approve) under lockBooks.
 // - Advance disbursement (Nợ 141 / Có 111*/112*), settlement with refund_now / payout_now / keep_open,
 //   direct out-of-pocket reimbursement, 5M VND non-cash VAT gate, deterministic PII-free ly_flags, and tenant isolation.
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1465,5 +1465,223 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
     };
     expect(approvedDirect.claim.status).toBe('approved');
     expect(approvedDirect.deltaVoucherId).toBeTruthy();
+  });
+
+  it('supports dedicated expense_receipt uploads without ingestion events, reuses upload/email files, preserves isolation, and attaches to claim lines (#13193)', async () => {
+    const o = await makeOrg();
+    const otherOrg = await makeOrg();
+    const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+    const ingest = (
+      orgId: string,
+      userId: string,
+      bytes: Uint8Array,
+      source: 'expense_receipt' | 'upload' | 'email' | 'agreement' | 'sign_document' | 'social' | 'import',
+      contentType = 'application/pdf',
+    ) => {
+      const sha = sha256Hex(bytes);
+      return rt.execute<{ fileId: string; duplicate: boolean }>(
+        'kernel.file.ingest',
+        {
+          filename: 'receipt.pdf',
+          contentType,
+          sizeBytes: bytes.byteLength,
+          sha256: sha,
+          storageKey: `org/${orgId}/${sha}`,
+          generation: `content:${sha}`,
+          source,
+        },
+        {
+          actor: source === 'email' ? { type: 'system', component: 'test-inbound' } : asMfa(userId),
+          orgId,
+          idempotencyKey: randomUUID(),
+        },
+      );
+    };
+
+    const ingestedEventCount = (orgId: string, fileId: string) =>
+      admin(async (c) => {
+        const res = await c.query<{ n: string }>(
+          `SELECT count(*)::text AS n FROM ludy_kernel.outbox_event
+           WHERE org_id = $1 AND type = 'kernel.file.ingested' AND payload->>'fileId' = $2`,
+          [orgId, fileId],
+        );
+        return Number(res.rows[0]?.n ?? '0');
+      });
+
+    // 1. Staged upload grant accepts purpose 'expense_receipt' (file_upload_purpose_check).
+    const grant = await rt.execute<{ uploadId: string; stagingKey: string; maxBytes: number }>(
+      'kernel.file.upload.begin',
+      { purpose: 'expense_receipt' },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(grant.uploadId).toBeTruthy();
+
+    // 2. Standalone expense_receipt insert: stored as source='expense_receipt', emits zero kernel.file.ingested events, hidden from Inbox.
+    const standaloneBytes = new TextEncoder().encode(`%PDF-1.4 standalone-receipt-${randomUUID()}`);
+    const standalone = await ingest(o.orgId, o.member, standaloneBytes, 'expense_receipt');
+    expect(standalone.duplicate).toBe(false);
+    expect(await ingestedEventCount(o.orgId, standalone.fileId)).toBe(0);
+    const recentFiles = await rt.query<Array<{ fileId: string }>>(
+      'kernel.files.recent',
+      {},
+      { actor: asMfa(o.member), orgId: o.orgId },
+    );
+    expect(recentFiles.some((f) => f.fileId === standalone.fileId)).toBe(false);
+
+    // Re-uploading identical bytes as expense_receipt is a quiet duplicate with zero ingestion events.
+    const standaloneDup = await ingest(o.orgId, o.member, standaloneBytes, 'expense_receipt');
+    expect(standaloneDup).toEqual({ fileId: standalone.fileId, duplicate: true });
+    expect(await ingestedEventCount(o.orgId, standalone.fileId)).toBe(0);
+
+    // 3. Reusing an existing 'upload' or 'email' invoice file via 'expense_receipt' succeeds cleanly without emitting a duplicate ingestion event.
+    const uploadBytes = new TextEncoder().encode(`%PDF-1.4 inbox-upload-${randomUUID()}`);
+    const existingUpload = await ingest(o.orgId, o.member, uploadBytes, 'upload');
+    expect(await ingestedEventCount(o.orgId, existingUpload.fileId)).toBe(1);
+    const reusedUpload = await ingest(o.orgId, o.member, uploadBytes, 'expense_receipt');
+    expect(reusedUpload).toEqual({ fileId: existingUpload.fileId, duplicate: true });
+    expect(await ingestedEventCount(o.orgId, existingUpload.fileId)).toBe(1);
+
+    const emailBytes = new TextEncoder().encode(`%PDF-1.4 inbox-email-${randomUUID()}`);
+    const existingEmail = await ingest(o.orgId, o.member, emailBytes, 'email');
+    expect(await ingestedEventCount(o.orgId, existingEmail.fileId)).toBe(1);
+    const reusedEmail = await ingest(o.orgId, o.member, emailBytes, 'expense_receipt');
+    expect(reusedEmail).toEqual({ fileId: existingEmail.fileId, duplicate: true });
+    expect(await ingestedEventCount(o.orgId, existingEmail.fileId)).toBe(1);
+
+    // 4. Preserves isolation with agreement, eSign, import, and social files (both directions).
+    const agreementBytes = new TextEncoder().encode(`%PDF-1.4 agreement-${randomUUID()}`);
+    const agreementFile = await ingest(o.orgId, o.owner, agreementBytes, 'agreement');
+    await expect(ingest(o.orgId, o.member, agreementBytes, 'expense_receipt')).rejects.toMatchObject({
+      code: 'FILE_SOURCE_CONFLICT',
+      status: 409,
+    });
+    await expect(ingest(o.orgId, o.owner, standaloneBytes, 'agreement')).rejects.toMatchObject({
+      code: 'FILE_SOURCE_CONFLICT',
+      status: 409,
+    });
+
+    const signBytes = new TextEncoder().encode(`%PDF-1.4 sign-${randomUUID()}`);
+    const signFile = await ingest(o.orgId, o.owner, signBytes, 'sign_document');
+    await expect(ingest(o.orgId, o.member, signBytes, 'expense_receipt')).rejects.toMatchObject({
+      code: 'FILE_SOURCE_CONFLICT',
+      status: 409,
+    });
+    await expect(ingest(o.orgId, o.owner, standaloneBytes, 'sign_document')).rejects.toMatchObject({
+      code: 'FILE_SOURCE_CONFLICT',
+      status: 409,
+    });
+
+    const socialBytes = new TextEncoder().encode(`%PDF-1.4 social-${randomUUID()}`);
+    await ingest(o.orgId, o.member, socialBytes, 'social');
+    await expect(ingest(o.orgId, o.member, socialBytes, 'expense_receipt')).rejects.toMatchObject({
+      code: 'FILE_SOURCE_CONFLICT',
+      status: 409,
+    });
+
+    // 5. Attaching standalone expense_receipt and reused upload/email files to expense_claim_line.receipt_file_id succeeds.
+    const claim = await rt.execute<ExpenseClaimDetailView>(
+      'finance.expense_claim.create',
+      {
+        partyId: o.employeePartyId,
+        kind: 'direct_reimbursement',
+        claimDate: '2026-10-15',
+        title: 'Chi phí taxi và hóa đơn đính kèm',
+        deltaMode: 'payout_now',
+        payoutAccount: '1111',
+        lines: [
+          {
+            expenseDate: '2026-10-14',
+            description: 'Vé taxi sân bay',
+            expenseAccount: '6422',
+            amountNet: '350000',
+            vatAmount: '0',
+            vatDeductible: false,
+            paymentMethod: 'cash',
+            receiptFileId: standalone.fileId,
+          },
+          {
+            expenseDate: '2026-10-14',
+            description: 'Hóa đơn khách sạn đã có trong hộp thư',
+            expenseAccount: '6422',
+            amountNet: '1000000',
+            vatAmount: '100000',
+            vatDeductible: true,
+            paymentMethod: 'bank',
+            invoiceNumber: '0000888',
+            receiptFileId: reusedUpload.fileId,
+          },
+        ],
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(claim.lines[0]?.receiptFileId).toBe(standalone.fileId);
+    expect(claim.lines[1]?.receiptFileId).toBe(existingUpload.fileId);
+
+    // 6. Non-receipt isolated files (agreement, sign_document) and cross-org receipt files cannot be attached to an expense claim.
+    for (const badFileId of [agreementFile.fileId, signFile.fileId]) {
+      await expect(
+        rt.execute(
+          'finance.expense_claim.create',
+          {
+            partyId: o.employeePartyId,
+            kind: 'direct_reimbursement',
+            claimDate: '2026-10-15',
+            title: 'Attempt with isolated file',
+            deltaMode: 'payout_now',
+            payoutAccount: '1111',
+            lines: [
+              {
+                expenseDate: '2026-10-14',
+                description: 'Bad receipt link',
+                expenseAccount: '6422',
+                amountNet: '100000',
+                vatAmount: '0',
+                vatDeductible: false,
+                paymentMethod: 'cash',
+                receiptFileId: badFileId,
+              },
+            ],
+          },
+          { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'FILE_NOT_FOUND', status: 422 });
+    }
+
+    const otherOrgReceipt = await ingest(otherOrg.orgId, otherOrg.member, standaloneBytes, 'expense_receipt');
+    await expect(
+      rt.execute(
+        'finance.expense_claim.create',
+        {
+          partyId: o.employeePartyId,
+          kind: 'direct_reimbursement',
+          claimDate: '2026-10-15',
+          title: 'Cross-org file attempt',
+          deltaMode: 'payout_now',
+          payoutAccount: '1111',
+          lines: [
+            {
+              expenseDate: '2026-10-14',
+              description: 'Cross-org receipt',
+              expenseAccount: '6422',
+              amountNet: '100000',
+              vatAmount: '0',
+              vatDeductible: false,
+              paymentMethod: 'cash',
+              receiptFileId: otherOrgReceipt.fileId,
+            },
+          ],
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FILE_NOT_FOUND', status: 422 });
+
+    // 7. Uploading a previously standalone expense_receipt as a Finance Inbox document ('upload') triggers extraction at most once.
+    const promoted = await ingest(o.orgId, o.member, standaloneBytes, 'upload');
+    expect(promoted).toEqual({ fileId: standalone.fileId, duplicate: false });
+    expect(await ingestedEventCount(o.orgId, standalone.fileId)).toBe(1);
+    const promotedAgain = await ingest(o.orgId, o.member, standaloneBytes, 'upload');
+    expect(promotedAgain).toEqual({ fileId: standalone.fileId, duplicate: true });
+    expect(await ingestedEventCount(o.orgId, standalone.fileId)).toBe(1);
   });
 });

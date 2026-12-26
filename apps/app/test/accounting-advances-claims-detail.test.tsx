@@ -435,7 +435,7 @@ describe('Wave 29-1 SSR rendering for Claim Detail Sheet and New Claim Sheet (#1
     expect(htmlGlobal).toContain('data-testid="claim-detail-flag-missing-invoice"');
   });
 
-  it('renders NewExpenseClaimSheet with purchase doc picker, vendor tax, and invoice series/date controls (no free-file upload until #13193)', () => {
+  it('renders NewExpenseClaimSheet with purchase doc picker, standalone expense_receipt dropzone, vendor tax, and invoice series/date controls (#13193)', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(
       [
@@ -469,7 +469,10 @@ describe('Wave 29-1 SSR rendering for Claim Detail Sheet and New Claim Sheet (#1
     expect(html).toContain('data-testid="claim-line-1-vendor-tax"');
     expect(html).toContain('data-testid="claim-line-1-invoice-series"');
     expect(html).toContain('data-testid="claim-line-1-invoice-date"');
-    expect(html).not.toContain('data-testid="claim-line-1-upload-receipt-btn"');
+    expect(html).toContain('data-testid="claim-line-1-receipt-dropzone"');
+    expect(html).toContain('data-testid="claim-line-1-receipt-input"');
+    expect(html).toContain('data-testid="claim-line-1-upload-receipt-btn"');
+    expect(html).toContain('accept="application/pdf,image/jpeg,image/png,image/webp"');
     expect(html).toContain('0000123');
     expect(html).not.toMatch(/Hỏi Ly|Ask Ly/i);
   });
