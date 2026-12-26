@@ -885,8 +885,8 @@ BEGIN
     SET LOCAL ROLE ludy_app;
     SELECT page INTO v_portal_page
       FROM ludy_projects.portal_link_open_v2(v_portal_hash, NULL);
-    v_portal_text := pg_catalog.coalesce(v_portal_page::text, '');
-    v_drawings_text := pg_catalog.coalesce((v_portal_page -> 'drawings')::text, '');
+    v_portal_text := COALESCE(v_portal_page::text, '');
+    v_drawings_text := COALESCE((v_portal_page -> 'drawings')::text, '');
 
     v_portal_isolation_ok := (
       v_portal_page IS NOT NULL

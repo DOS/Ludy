@@ -41,6 +41,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, requireMcpGrant, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { accrueAffiliateCommissionInTrx } from './affiliates.ts';
 import { loadQuote } from './quotes.ts';
 import { evaluateAndIssueReferralRewardInTrx } from './referrals.ts';
 import { loadOrder, orderNotFound } from './sales-orders.ts';
@@ -995,6 +996,7 @@ export const salesOrderMarkMilestonePaid = defineCommand({
         currency: order.currency,
         userId,
       });
+      await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: order.id, userId });
     }
 
     return loadOrder(ctx, order.id);

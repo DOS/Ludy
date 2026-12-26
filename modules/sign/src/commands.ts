@@ -108,6 +108,7 @@ import { ENVELOPE_VERSION_WRITE,
   resolvePrimaryEnvelopeDocMeta,
   rethrowSignInvalidSigner,
   sanitizeSharedSummaryForWrite,
+  assertQuoteDiscountApproved,
   sendDraftEnvelope,
   serializeFieldCondition,
   serializeFieldFormula,
@@ -330,6 +331,7 @@ export const envelopeCreate = defineCommand({
         );
       }
     }
+    if (input.sourceKind === 'crm_quote') await assertQuoteDiscountApproved(ctx, sourceId as string, userId);
     assertCanCreateEnvelopeForSource(ctx, input.sourceKind);
     const reminderDefaults = await readOrgReminderDefaults(ctx.trx, ctx.orgId);
     const expiresAt = resolveDefaultEnvelopeExpiry(input.expiresAt, reminderDefaults.default_expiry_days, ctx.now);
@@ -3349,6 +3351,8 @@ const envelopeDuplicate = defineCommand({
         'HR contract and meeting minutes envelopes cannot be duplicated',
       );
     }
+    // The copy is standalone: it no longer names the quote, so its discount is checked here (#11936).
+    if (source.source_kind === 'crm_quote' && source.source_id) await assertQuoteDiscountApproved(ctx, source.source_id, userId);
 
     const sourceDocs = await ctx.trx
       .selectFrom('ludy_sign.envelope_document')

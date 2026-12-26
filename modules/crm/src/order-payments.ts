@@ -52,6 +52,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { accrueAffiliateCommissionInTrx } from './affiliates.ts';
 import { computeMilestoneSummary, loadOrderMilestones } from './payment-milestones.ts';
 import { maskGiftCardCode } from './gift-cards.ts';
 import { loadOrder, orderNotFound } from './sales-orders.ts';
@@ -1092,6 +1093,7 @@ export const salesOrderConfirmPayment = defineCommand({
       currency: order.currency,
       userId,
     });
+    await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: order.id, userId });
     return loadOrder(ctx, order.id);
   },
 });
