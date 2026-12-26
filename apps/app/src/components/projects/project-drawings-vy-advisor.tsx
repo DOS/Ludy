@@ -213,12 +213,17 @@ export function ProjectDrawingsVyAdvisor({
     advisorMutation.reset();
   };
 
+  const selectedDrawingIdRef = useRef<string | null>(selectedDrawingId);
+  useEffect(() => {
+    selectedDrawingIdRef.current = selectedDrawingId;
+  }, [selectedDrawingId]);
+
   // Reset advisor state cleanly whenever projectId or initialResult changes (zero auto-run).
   useEffect(() => {
     const nextScope: ProjectDrawingsVyAdvisorScope = initialResult?.drawingId
       ? 'selectedDrawing'
       : 'all';
-    const nextDrawingId = nextScope === 'selectedDrawing' ? selectedDrawingId : null;
+    const nextDrawingId = nextScope === 'selectedDrawing' ? selectedDrawingIdRef.current : null;
     requestContextRef.current = {
       orgId: captureCurrentOrg(),
       projectId,

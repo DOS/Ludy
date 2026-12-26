@@ -614,8 +614,21 @@ export const projectDrawingAdvisorSource = defineQuery({
         pending_in_review_revisions: string;
         stale_pending_revisions: string;
         high_churn_drawings: string;
+        scope_critical_drawings: string;
       }>`
-        WITH rev_agg AS (
+        WITH curr_ifc AS (
+          SELECT DISTINCT ON (r.drawing_id)
+            r.drawing_id,
+            r.id,
+            r.created_at
+          FROM ludy_projects.project_drawing_revisions r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.project_id = ${project.id}::uuid
+            AND r.is_current = TRUE
+            AND r.status = 'approved_ifc'
+          ORDER BY r.drawing_id, r.approved_at DESC NULLS LAST, r.created_at DESC, r.id DESC
+        ),
+        rev_agg AS (
           SELECT
             r.drawing_id,
             BOOL_OR(r.is_current AND r.status = 'approved_ifc') AS has_current_ifc,
@@ -626,8 +639,18 @@ export const projectDrawingAdvisorSource = defineQuery({
                 AND (r.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
                   <= (${asOfDate}::date - ${PROJECT_DRAWING_ADVISOR_STALE_PENDING_DAYS}::int)
             )::int AS stale_pending_cnt,
+            pg_catalog.count(*) FILTER (
+              WHERE r.status = 'in_review'
+                AND (
+                  ci.id IS NULL
+                  OR (r.created_at, r.id) > (ci.created_at, ci.id)
+                )
+                AND (r.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                  <= (${asOfDate}::date - ${PROJECT_DRAWING_ADVISOR_STALE_PENDING_DAYS}::int)
+            )::int AS stale_in_review_after_ifc_cnt,
             pg_catalog.count(*) FILTER (WHERE r.status = 'superseded')::int AS superseded_cnt
           FROM ludy_projects.project_drawing_revisions r
+          LEFT JOIN curr_ifc ci ON ci.drawing_id = r.drawing_id
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.project_id = ${project.id}::uuid
           GROUP BY r.drawing_id
@@ -656,7 +679,15 @@ export const projectDrawingAdvisorSource = defineQuery({
           pg_catalog.count(*) FILTER (
             WHERE d.status = 'active'
               AND COALESCE(ra.superseded_cnt, 0) >= ${PROJECT_DRAWING_ADVISOR_CHURN_SUPERSEDED_MIN}::int
-          )::text AS high_churn_drawings
+          )::text AS high_churn_drawings,
+          pg_catalog.count(*) FILTER (
+            WHERE d.status = 'active'
+              AND (
+                (d.portal_visible AND NOT COALESCE(ra.has_current_ifc, FALSE))
+                OR (NOT COALESCE(ra.has_current_ifc, FALSE) AND COALESCE(ra.in_review_cnt, 0) > 0)
+                OR COALESCE(ra.stale_in_review_after_ifc_cnt, 0) > 0
+              )
+          )::text AS scope_critical_drawings
         FROM ludy_projects.project_drawings d
         LEFT JOIN rev_agg ra ON ra.drawing_id = d.id
         WHERE d.org_id = ${ctx.orgId}::uuid
@@ -746,7 +777,16 @@ export const projectDrawingAdvisorSource = defineQuery({
               WHERE r.status = 'in_review'
                 AND ci.id IS NOT NULL
                 AND (r.created_at, r.id) <= (ci.created_at, ci.id)
-            )::int AS in_review_before_ifc_count
+            )::int AS in_review_before_ifc_count,
+            pg_catalog.count(*) FILTER (
+              WHERE r.status = 'in_review'
+                AND (
+                  ci.id IS NULL
+                  OR (r.created_at, r.id) > (ci.created_at, ci.id)
+                )
+                AND (r.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+                  <= (${asOfDate}::date - ${PROJECT_DRAWING_ADVISOR_STALE_PENDING_DAYS}::int)
+            )::int AS stale_in_review_after_ifc_count
           FROM ludy_projects.project_drawing_revisions r
           LEFT JOIN curr_ifc ci ON ci.drawing_id = r.drawing_id
           WHERE r.org_id = ${ctx.orgId}::uuid
@@ -774,10 +814,18 @@ export const projectDrawingAdvisorSource = defineQuery({
             r.revision_code,
             r.created_at
           FROM ludy_projects.project_drawing_revisions r
+          LEFT JOIN curr_ifc ci ON ci.drawing_id = r.drawing_id
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.project_id = ${project.id}::uuid
             AND r.status = 'in_review'
-          ORDER BY r.drawing_id, r.created_at ASC, r.id ASC
+          ORDER BY
+            r.drawing_id,
+            CASE
+              WHEN ci.id IS NULL OR (r.created_at, r.id) > (ci.created_at, ci.id) THEN 0
+              ELSE 1
+            END ASC,
+            r.created_at ASC,
+            r.id ASC
         ),
         oldest_draft AS (
           SELECT DISTINCT ON (r.drawing_id)
@@ -838,12 +886,13 @@ export const projectDrawingAdvisorSource = defineQuery({
           CASE
             WHEN d.status = 'active' AND d.portal_visible AND ci.revision_code IS NULL THEN 0
             WHEN d.status = 'active' AND ci.revision_code IS NULL AND COALESCE(ra.pending_in_review_count, 0) > 0 THEN 1
-            WHEN d.status = 'active' AND ci.revision_code IS NULL THEN 2
-            WHEN d.status = 'active' AND COALESCE(ra.stale_pending_count, 0) > 0 THEN 3
-            WHEN d.status = 'active' AND COALESCE(ra.pending_in_review_count, 0) > 0 THEN 4
-            WHEN d.status = 'active' AND COALESCE(ra.pending_draft_count, 0) > 0 THEN 5
-            WHEN d.status = 'active' AND COALESCE(ra.superseded_count, 0) >= ${PROJECT_DRAWING_ADVISOR_CHURN_SUPERSEDED_MIN}::int THEN 6
-            ELSE 7
+            WHEN d.status = 'active' AND COALESCE(pvi.stale_in_review_after_ifc_count, 0) > 0 THEN 2
+            WHEN d.status = 'active' AND ci.revision_code IS NULL THEN 3
+            WHEN d.status = 'active' AND COALESCE(ra.stale_pending_count, 0) > 0 THEN 4
+            WHEN d.status = 'active' AND COALESCE(ra.pending_in_review_count, 0) > 0 THEN 5
+            WHEN d.status = 'active' AND COALESCE(ra.pending_draft_count, 0) > 0 THEN 6
+            WHEN d.status = 'active' AND COALESCE(ra.superseded_count, 0) >= ${PROJECT_DRAWING_ADVISOR_CHURN_SUPERSEDED_MIN}::int THEN 7
+            ELSE 8
           END ASC,
           d.drawing_number ASC,
           d.id ASC
@@ -1210,10 +1259,11 @@ export const projectDrawingAdvisorSource = defineQuery({
       infoCount,
     };
 
+    const scopeCriticalDrawings = Number(st?.scope_critical_drawings ?? 0);
     const verdict: ProjectDrawingAdvisorVerdict =
       stats.activeDrawings === 0
         ? 'attention'
-        : stats.portalVisibleMissingIfc > 0 || criticalCount > 0
+        : stats.portalVisibleMissingIfc > 0 || scopeCriticalDrawings > 0 || criticalCount > 0
           ? 'critical'
           : stats.missingIfc > 0 ||
               stats.pendingInReviewRevisions > 0 ||

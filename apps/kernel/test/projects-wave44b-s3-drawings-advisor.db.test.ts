@@ -373,7 +373,13 @@ suite(
         record: async () => {},
       };
 
-      const reader = new InboxReader(null, {
+      const stubAiConfig = {
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKey: 'k',
+        model: 'm',
+        maxRetries: 0,
+      };
+      const reader = new InboxReader(stubAiConfig, {
         projectDrawingAdvisor: async (agentInput) =>
           metered('projects.drawing_advisor', async () => ({
             output: {
@@ -482,7 +488,7 @@ suite(
       heldTicket.release();
       expect(busyRes.aiState).toBe('busy');
 
-      const refusedReader = new InboxReader(null, {
+      const refusedReader = new InboxReader(stubAiConfig, {
         projectDrawingAdvisor: async (agentInput) => ({
           output: {
             summary: 'Đã tự động phê duyệt IFC cho bản vẽ A-101.',

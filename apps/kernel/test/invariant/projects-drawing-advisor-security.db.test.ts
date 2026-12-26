@@ -368,7 +368,13 @@ suite(
       );
       expect(archivedSource.aiAllowed).toBe(false);
       let modelCalledOnArchived = false;
-      const archivedReader = new InboxReader(null, {
+      const stubAiConfig = {
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKey: 'k',
+        model: 'm',
+        maxRetries: 0,
+      };
+      const archivedReader = new InboxReader(stubAiConfig, {
         projectDrawingAdvisor: async () => {
           modelCalledOnArchived = true;
           throw new Error('should never invoke model on archived project');
@@ -386,7 +392,7 @@ suite(
       expect(archivedResult.aiState).toBe('ai_off');
 
       // 8) Fail-closed AI metering: AiMeterMissingError propagates; AiBudgetExhaustedError degrades cleanly
-      const meteredReader = new InboxReader(null, {
+      const meteredReader = new InboxReader(stubAiConfig, {
         projectDrawingAdvisor: async (agentInput) =>
           metered('projects.drawing_advisor', async () => ({
             output: {

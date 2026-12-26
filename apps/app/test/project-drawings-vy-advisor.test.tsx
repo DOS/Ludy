@@ -271,7 +271,7 @@ describe('Projects Wave 44B S3: ProjectDrawingsVyAdvisor (#13100)', () => {
     const enEntries = collectLeafEntries(en.projects.drawingVyAdvisor, 'drawingVyAdvisor');
     expect(viEntries.map(([k]) => k).sort()).toEqual(enEntries.map(([k]) => k).sort());
 
-    const allEntries = [
+    const allEntries: Array<[string, string]> = [
       ...viEntries,
       ...enEntries,
       ['vi.aiMeter', viMessages.aiMeter.features.projects_drawing_advisor],
