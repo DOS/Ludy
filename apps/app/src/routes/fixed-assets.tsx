@@ -55,10 +55,13 @@ import {
   type FixedAssetTabFilter,
 } from '../lib/fixed-assets.ts';
 import {
+  buildDepreciationPreflightWorkpaperCsv,
   buildFixedAssetsCsv,
+  depreciationPreflightCsvFilename,
   downloadFixedAssetsCsv,
   fixedAssetsCsvFilename,
 } from '../lib/fixed-assets-csv.ts';
+import { CoworkerAttribution } from '../components/proposal-surface.tsx';
 import { toast } from '../lib/toast.ts';
 import { canEnterVoucher, minorUnitsOf, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 
@@ -448,11 +451,23 @@ export function AssetFormPanel({
   );
 }
 
-function DepreciationPanel({ slug, onClose, isGlobalOrg = false }: { slug: string; onClose: () => void; isGlobalOrg?: boolean | undefined }) {
+function DepreciationPanel({
+  slug,
+  onClose,
+  isGlobalOrg = false,
+  initialMonth,
+}: {
+  slug: string;
+  onClose: () => void;
+  isGlobalOrg?: boolean | undefined;
+  initialMonth?: string | undefined;
+}) {
   const root = useTranslations();
   const t = useTranslations('fixedAssets');
   const months = recentMonths(previousMonth(vietnamToday()));
-  const [month, setMonth] = useState(months[0] ?? '');
+  const [month, setMonth] = useState(
+    initialMonth && months.includes(initialMonth) ? initialMonth : (months[0] ?? ''),
+  );
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const request = useMutation(orpc.inbox.request.mutationOptions({ onSettled: () => void queryClient.invalidateQueries() }));
   // The register of the entity chosen in the shell (#1280).
@@ -764,6 +779,356 @@ export function OpeningCheck({ isGlobalOrg = false }: { isGlobalOrg?: boolean | 
 
 const GUARD_PERIOD_RE = /^(20\d{2}|2100)-(0[1-9]|1[0-2])$/;
 
+// Monthly schedule advisor and anomaly pre-flight card for fixed assets (214/1510) and prepaid expenses (242/1300) (#13048).
+// Strictly read-only and proposal-only: works 100% deterministically with AI off; 1-click handoff opens DepreciationPanel
+// for human-approved journal voucher proposal creation (zero auto-posting, zero coworker chat controls).
+export function DepreciationScheduleAdvisorCard({
+  canEnter,
+  isGlobalOrg = false,
+  bookCurrency,
+  orgSlug,
+  onPrepareProposal,
+}: {
+  canEnter: boolean;
+  isGlobalOrg?: boolean | undefined;
+  bookCurrency: string;
+  orgSlug?: string | undefined;
+  onPrepareProposal: (month: string) => void;
+}) {
+  const root = useTranslations('fixedAssets');
+  const t = useTranslations('fixedAssets.scheduleAdvisor');
+  const f = useFormat();
+  const entity = useChosenEntity();
+  const months = useMemo(() => recentMonths(previousMonth(vietnamToday())), []);
+  const [selectedMonth, setSelectedMonth] = useState(months[0] ?? '');
+  const [showPreview, setShowPreview] = useState(false);
+
+  const preflight = useQuery({
+    ...orpc.fixedAssets.depreciationPreflight.queryOptions({
+      input: { month: selectedMonth || undefined, legalEntityId: entity.legalEntityId },
+    }),
+    enabled: entity.ready && selectedMonth !== '',
+  });
+  const report = preflight.data;
+
+  if (preflight.error) {
+    return <LoadError error={preflight.error} refetch={preflight.refetch} isFetching={preflight.isFetching} />;
+  }
+  if (!report) return null;
+
+  const displayCurrency = report.currency || bookCurrency;
+  const titleText = isGlobalOrg ? root('intl.scheduleAdvisor.title') : t('title');
+  const subtitleText = isGlobalOrg
+    ? root('intl.scheduleAdvisor.subtitle', { month: monthLabel(report.month) })
+    : t('subtitle', { month: monthLabel(report.month) });
+  const fixedBreakdownText = isGlobalOrg
+    ? root('intl.scheduleAdvisor.fixedBreakdown', {
+        amount: f.money(report.fixedAssets.dueMonthlyCharge, displayCurrency),
+        count: String(report.fixedAssets.dueCount),
+      })
+    : t('fixedBreakdown', {
+        amount: f.money(report.fixedAssets.dueMonthlyCharge, displayCurrency),
+        count: String(report.fixedAssets.dueCount),
+      });
+  const prepaidBreakdownText = isGlobalOrg
+    ? root('intl.scheduleAdvisor.prepaidBreakdown', {
+        amount: f.money(report.prepaidCosts.dueMonthlyCharge, displayCurrency),
+        count: String(report.prepaidCosts.dueCount),
+      })
+    : t('prepaidBreakdown', {
+        amount: f.money(report.prepaidCosts.dueMonthlyCharge, displayCurrency),
+        count: String(report.prepaidCosts.dueCount),
+      });
+
+  const handleExportWorkpaper = () => {
+    try {
+      const csv = buildDepreciationPreflightWorkpaperCsv(report, {
+        headers: {
+          month: t('csv.headers.month'),
+          name: t('csv.headers.name'),
+          kind: t('csv.headers.kind'),
+          assetAccount: t('csv.headers.assetAccount'),
+          accumulatedAccount: t('csv.headers.accumulatedAccount'),
+          expenseAccount: t('csv.headers.expenseAccount'),
+          startMonth: t('csv.headers.startMonth'),
+          lastMonth: t('csv.headers.lastMonth'),
+          months: t('csv.headers.months'),
+          status: t('csv.headers.status'),
+          cost: t('csv.headers.cost'),
+          openingAccumulated: t('csv.headers.openingAccumulated'),
+          openingNbv: t('csv.headers.openingNbv'),
+          monthlyCharge: t('csv.headers.monthlyCharge'),
+          postedThisMonth: t('csv.headers.postedThisMonth'),
+          closingAccumulated: t('csv.headers.closingAccumulated'),
+          closingNbv: t('csv.headers.closingNbv'),
+          currency: t('csv.headers.currency'),
+          anomalies: t('csv.headers.anomalies'),
+        },
+        kinds: {
+          fixed_asset: isGlobalOrg ? root('intl.csv.kinds.fixed_asset') : root('kinds.fixed_asset'),
+          prepaid_cost: isGlobalOrg ? root('intl.csv.kinds.prepaid_cost') : root('kinds.prepaid_cost'),
+        },
+        statuses: {
+          due: t('statuses.due'),
+          posted: t('statuses.posted'),
+          fully_amortized: t('statuses.fully_amortized'),
+          held_back: t('statuses.held_back'),
+          not_due: t('statuses.not_due'),
+        },
+        anomalies: {
+          missing_useful_life: t('anomalyLabels.missing_useful_life'),
+          already_fully_amortized: t('anomalyLabels.already_fully_amortized'),
+          unposted_prior_month_gap: t('anomalyLabels.unposted_prior_month_gap'),
+          mid_month_disposal_proration: t('anomalyLabels.mid_month_disposal_proration'),
+        },
+        totalRowLabel: t('csv.totalRow'),
+      });
+      const filename = depreciationPreflightCsvFilename({
+        month: report.month,
+        orgSlug: orgSlug || getCurrentOrg() || undefined,
+      });
+      if (downloadFixedAssetsCsv(filename, csv)) {
+        toast(t('workpaperExported', { month: monthLabel(report.month), count: String(report.items.length) }), 'success');
+      } else {
+        toast(t('workpaperExportFailed'), 'error');
+      }
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  };
+
+  const hasWarningOrBlocking = report.anomalies.some((a) => a.severity === 'blocking' || a.severity === 'warning');
+  const previewHead = [
+    t('columns.name'),
+    t('columns.status'),
+    t('columns.openingNbv'),
+    t('columns.monthlyCharge'),
+    t('columns.closingNbv'),
+  ];
+
+  return (
+    <section
+      aria-labelledby="depreciation-schedule-advisor"
+      className={cn(
+        'accounting-panel-reveal mb-4 rounded-xl border p-4',
+        hasWarningOrBlocking || report.periodLocked ? 'border-warning/40 bg-warning/5' : 'border-border bg-card',
+      )}
+      data-testid="depreciation-schedule-advisor"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-1">
+          <CoworkerAttribution
+            coworker="finance"
+            title={titleText}
+            titleAs="h2"
+            tag="rule"
+            source={t('deterministicNote')}
+          />
+          <p id="depreciation-schedule-advisor" className="text-xs text-muted-foreground break-words">
+            {subtitleText}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="block text-xs">
+            <span className="text-subtle-foreground">{t('monthLabel')}</span>
+            <NativeSelect
+              className="mt-1 min-h-11 min-w-32"
+              value={selectedMonth}
+              aria-label={t('monthLabel')}
+              data-testid="schedule-advisor-month"
+              onChange={(e) => setSelectedMonth(e.target.value)}
+            >
+              {months.map((m) => (
+                <NativeSelectOption key={m} value={m}>
+                  {monthLabel(m)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </label>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11"
+            disabled={report.items.length === 0}
+            aria-label={t('exportWorkpaperAria', { month: monthLabel(report.month) })}
+            data-testid="schedule-advisor-export-csv"
+            onClick={handleExportWorkpaper}
+          >
+            {t('exportWorkpaper')}
+          </Button>
+          {canEnter && (
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-11"
+              disabled={!report.canPrepareProposal}
+              data-testid="schedule-advisor-prepare-proposal"
+              onClick={() => onPrepareProposal(report.month)}
+            >
+              {t('prepareProposal')}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {report.periodLocked && report.lockedThrough && (
+        <Alert className="mt-3" data-testid="schedule-advisor-locked">
+          <AlertDescription>
+            {t('periodLocked', { date: f.date(report.lockedThrough), month: monthLabel(report.month) })}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      <div className="mt-3">
+        <StatStrip columns={4} data-testid="schedule-advisor-kpi">
+          <StatCard
+            label={t('kpi.openingNbv')}
+            value={<MoneyText>{f.money(report.openingNbv, displayCurrency)}</MoneyText>}
+          />
+          <StatCard
+            label={t('kpi.dueCharge')}
+            value={<MoneyText>{f.money(report.dueMonthlyCharge, displayCurrency)}</MoneyText>}
+            hint={
+              report.dueCount > 0
+                ? t('readySummary', {
+                    dueCount: String(report.dueCount),
+                    dueTotal: f.money(report.dueMonthlyCharge, displayCurrency),
+                  })
+                : t('nothingDue', { month: monthLabel(report.month) })
+            }
+          />
+          <StatCard
+            label={t('kpi.closingNbv')}
+            value={<MoneyText>{f.money(report.closingNbv, displayCurrency)}</MoneyText>}
+          />
+          <StatCard
+            label={t('kpi.anomalies')}
+            value={
+              <span className="tabular-nums">
+                {report.anomalies.length === 0
+                  ? t('kpi.clean')
+                  : t('kpi.flaggedCount', { count: String(report.anomalies.length) })}
+              </span>
+            }
+            hint={
+              report.postedCount > 0
+                ? t('postedSummary', {
+                    postedCount: String(report.postedCount),
+                    postedTotal: f.money(report.postedThisMonthTotal, displayCurrency),
+                  })
+                : undefined
+            }
+          />
+        </StatStrip>
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="schedule-advisor-breakdown">
+        <Badge variant="outline" className="tabular-nums">
+          {fixedBreakdownText}
+        </Badge>
+        <Badge variant="outline" className="tabular-nums">
+          {prepaidBreakdownText}
+        </Badge>
+        {report.heldBackCount > 0 && (
+          <Badge variant="warning" className="tabular-nums">
+            {t('heldBackSummary', { count: String(report.heldBackCount) })}
+          </Badge>
+        )}
+      </div>
+
+      {report.anomalies.length > 0 && (
+        <div className="mt-3 rounded-lg border border-border bg-background/80 p-3" data-testid="schedule-advisor-anomalies">
+          <h3 className="text-xs font-medium text-foreground">
+            {t('anomaliesTitle', { count: String(report.anomalies.length) })}
+          </h3>
+          <ul className="mt-2 divide-y divide-border">
+            {report.anomalies.map((anomaly, index) => {
+              const badgeVariant =
+                anomaly.severity === 'blocking'
+                  ? 'destructive'
+                  : anomaly.severity === 'warning'
+                    ? 'warning'
+                    : 'secondary';
+              const detailText =
+                anomaly.code === 'unposted_prior_month_gap'
+                  ? t('anomalyDetails.unposted_prior_month_gap', {
+                      months: (anomaly.missingMonths ?? []).map(monthLabel).join(', '),
+                    })
+                  : t(`anomalyDetails.${anomaly.code}`);
+              return (
+                <li
+                  key={`${anomaly.assetId}-${anomaly.code}-${index}`}
+                  className="flex flex-wrap items-start justify-between gap-2 py-2 text-xs"
+                  data-testid="schedule-advisor-anomaly"
+                  data-code={anomaly.code}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={badgeVariant}>{t(`severities.${anomaly.severity}`)}</Badge>
+                      <span className="font-medium text-foreground break-words">{anomaly.assetName}</span>
+                      <span className="font-mono text-muted-foreground">{anomaly.account}</span>
+                    </div>
+                    <p className="text-muted-foreground break-words">
+                      <span className="font-medium text-foreground">{t(`anomalyLabels.${anomaly.code}`)}:</span> {detailText}
+                    </p>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {report.items.length > 0 && (
+        <div className="mt-3">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="min-h-11 px-2"
+            data-testid="schedule-advisor-toggle-preview"
+            aria-expanded={showPreview}
+            onClick={() => setShowPreview((open) => !open)}
+          >
+            {showPreview ? t('togglePreviewHide') : t('togglePreviewShow', { count: String(report.items.length) })}
+          </Button>
+          {showPreview && (
+            <div className="accounting-table-region accounting-stacked-cv mt-2" data-testid="schedule-advisor-preview-table">
+              <DataTable head={previewHead} numeric={[2, 3, 4]} stacked>
+                {report.items.map((item) => (
+                  <TableRow key={item.assetId} data-testid="schedule-advisor-item">
+                    <TableCell className="min-w-0 text-foreground">
+                      <div className="font-medium break-words">{item.name}</div>
+                      <div className="font-mono text-xs text-muted-foreground">
+                        {[item.assetAccount, item.accumulatedAccount, item.expenseAccount].filter(Boolean).join(' · ')}
+                      </div>
+                    </TableCell>
+                    <TableCell data-label={t('columns.status')}>
+                      <Badge variant={item.status === 'due' ? 'default' : item.status === 'held_back' ? 'warning' : 'secondary'}>
+                        {t(`statuses.${item.status}`)}
+                      </Badge>
+                    </TableCell>
+                    <TableCell data-label={t('columns.openingNbv')} className="text-right text-muted-foreground tabular-nums">
+                      {f.money(item.openingNbv, displayCurrency)}
+                    </TableCell>
+                    <TableCell data-label={t('columns.monthlyCharge')} className="text-right font-medium text-foreground tabular-nums">
+                      {f.money(item.alreadyPostedThisMonth ? item.postedThisMonthAmount : item.monthlyCharge, displayCurrency)}
+                    </TableCell>
+                    <TableCell data-label={t('columns.closingNbv')} className="text-right text-foreground tabular-nums">
+                      {f.money(item.closingNbv, displayCurrency)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </DataTable>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function readGuardPeriodFromSearch(searchStr: string): string | undefined {
   const raw = new URLSearchParams(searchStr).get('period');
   return raw && GUARD_PERIOD_RE.test(raw) ? raw : undefined;
@@ -804,7 +1169,7 @@ export function FixedAssetsPage() {
     kind: FixedAssetKind;
     prefill?: CapitalizationAssetPrefill | null | undefined;
   } | null>(null);
-  const [depreciating, setDepreciating] = useState(false);
+  const [depreciating, setDepreciating] = useState<{ open: boolean; month?: string | undefined }>({ open: false });
   // The asset being stopped, kept whole so the panel and the reason typed in it survive a refetch of the list.
   const [ending, setEnding] = useState<FixedAsset | null>(null);
   const [guardPeriod, setGuardPeriod] = useState<string | undefined>(() =>
@@ -974,7 +1339,7 @@ export function FixedAssetsPage() {
               </Button>
             )}
             {canEnter && (
-              <Button size="lg" variant="outline" className="max-md:min-h-11" onClick={() => setDepreciating(true)} disabled={rows.length === 0} title={rows.length === 0 ? t('needsAsset') : undefined}>
+              <Button size="lg" variant="outline" className="max-md:min-h-11" onClick={() => setDepreciating({ open: true })} disabled={rows.length === 0} title={rows.length === 0 ? t('needsAsset') : undefined}>
                 {t('depreciate')}
               </Button>
             )}
@@ -1003,7 +1368,15 @@ export function FixedAssetsPage() {
           onClose={() => setAdding(null)}
         />
       )}
-      {depreciating && <DepreciationPanel slug={slug} isGlobalOrg={isGlobalOrg} onClose={() => setDepreciating(false)} />}
+      {depreciating.open && (
+        <DepreciationPanel
+          key={depreciating.month ?? 'default'}
+          slug={slug}
+          isGlobalOrg={isGlobalOrg}
+          initialMonth={depreciating.month}
+          onClose={() => setDepreciating({ open: false })}
+        />
+      )}
       {ending && <EndPanel key={ending.id} asset={ending} slug={slug} isGlobalOrg={isGlobalOrg} onClose={() => setEnding(null)} />}
       <CapitalizationGuardPanel
         slug={slug}
@@ -1017,6 +1390,15 @@ export function FixedAssetsPage() {
       />
       <UnregisteredLines canEnter={canEnter} isGlobalOrg={isGlobalOrg} onEnter={(line) => setAdding({ line, kind: line.kind })} />
       <OpeningCheck isGlobalOrg={isGlobalOrg} />
+      {rows.length > 0 && (
+        <DepreciationScheduleAdvisorCard
+          canEnter={canEnter}
+          isGlobalOrg={isGlobalOrg}
+          bookCurrency={bookCurrency}
+          orgSlug={slug}
+          onPrepareProposal={(month) => setDepreciating({ open: true, month })}
+        />
+      )}
       {assets.isPending ? (
         <TableSkeleton columns={head.length} />
       ) : assets.error ? (

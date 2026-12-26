@@ -605,7 +605,16 @@ import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinance
 import { zCashCountWorksheet, zCashCountWorksheetInput } from './cash-count.ts';
 import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFinanceVoucherPrintPayloadInput, zFinanceVoucherPrintPayloadResult } from './finance-voucher-print.ts';
-import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zFixedAssetOpeningCheck, zUnregisteredAssets } from './fixed-asset.ts';
+import {
+  zDepreciationPreflightInput,
+  zDepreciationPreflightReport,
+  zFixedAsset,
+  zFixedAssetCreate,
+  zFixedAssetEnd,
+  zFixedAssetEndResult,
+  zFixedAssetOpeningCheck,
+  zUnregisteredAssets,
+} from './fixed-asset.ts';
 import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
 import { zBookEntity } from './legal-entity.ts';
 import {
@@ -1934,6 +1943,8 @@ export const financeContractParts = {
     // asset candidates and 10M-30M prepaid/CCDC candidates with optional metered PII-free Ly classification and
     // pre-built human-approved journal voucher reclassification drafts.
     capitalizationGuard: oc.input(zCapitalizationGuardInput.optional()).output(zCapitalizationGuardReport),
+    // Monthly schedule advisor & pre-flight anomaly summary for fixed assets (214/1510) and prepaid costs (242/1300) (#13048).
+    depreciationPreflight: oc.input(zDepreciationPreflightInput.optional()).output(zDepreciationPreflightReport),
   },
   // Fiscal year archive packages (#922), owners only: list them, and ask for one (R3: fresh MFA) for a year whose
   // months are all locked. The package is GET /api/finance-archive/<year>/manifest and /api/finance-archive/<year>/<sha256>
