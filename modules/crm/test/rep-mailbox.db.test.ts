@@ -1111,7 +1111,13 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(cancelledPendingMention.rows[0]?.body_text).not.toContain(ccVictim);
 
     // (b2) Revoked/expired member_invite rows NEVER poison a customer's domain, and an active pending
-    //      invite blocks ONLY the exact invitee email (never the whole domain).
+    //      invite blocks ONLY the exact invitee email (never the whole domain), even if that address is
+    //      also a CRM contact.
+    await api.execute<{ id: string }>(
+      'kernel.party.create',
+      { name: 'Pending Invitee Contact', kind: 'person', roles: ['customer'], email: 'pending-invitee@partner-client.example' },
+      { actor: asUser(repA), orgId },
+    );
     await adminPool.query(
       `INSERT INTO ludy_kernel.member_invite (org_id, email, role, status, invited_by, created_at, expires_at, revoked_at, revoked_by)
        VALUES
@@ -1141,9 +1147,9 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
             providerMessageId: 'msg-pending-invitee-blocked',
             threadId: 'th-partner-blocked',
             direction: 'inbound',
-            fromEmail: 'trang@partner-client.example',
-            toEmails: [consumerEmail('repa.outlook'), 'pending-invitee@partner-client.example'],
-            subject: 'Message copying pending invitee',
+            fromEmail: 'pending-invitee@partner-client.example',
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Message from pending invitee',
             bodyHtml: null,
             bodyText: 'Should be dropped by exact pending invitee email fence.',
             sentAt: '2026-12-26T09:26:00.000Z',

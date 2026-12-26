@@ -725,21 +725,40 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
       await admin((cl) => cl.query('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [owner]));
     }
 
-    // Closed/purging orgs are refused by both rep_mailbox_credential_drop and rep_mailbox_private_erase.
+    // Closed/purging orgs are refused at context entry (NOT_A_MEMBER) and also mid-transaction by both
+    // rep_mailbox_credential_drop and rep_mailbox_private_erase (REP_MAILBOX_FORBIDDEN) even if context was
+    // entered before the org transitioned to closed.
+    const openClient = async (userId: string) => {
+      const client = createDbClient({ connectionString: urlFor('ludy_app', 'test-app-pw') }, dbIds);
+      await client.connect();
+      await client.query('BEGIN');
+      await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
+        orgId,
+        contextToken(userId, orgId),
+      ]);
+      return client;
+    };
+    const repClient = await openClient(rep1);
+    const ownerClient = await openClient(owner);
     await admin((cl) => cl.query("UPDATE ludy_kernel.tenant SET status = 'closed' WHERE org_id = $1", [orgId]));
     try {
       await expect(
         asMemberSql(rep1, orgId, 'SELECT ludy_crm.rep_mailbox_credential_drop($1::uuid)', [conn.id]),
+      ).rejects.toThrow(/NOT_A_MEMBER/);
+      await expect(
+        repClient.query('SELECT ludy_crm.rep_mailbox_credential_drop($1::uuid)', [conn.id]),
       ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
       await expect(
-        asMemberSql(
-          owner,
-          orgId,
+        ownerClient.query(
           'SELECT * FROM ludy_crm.rep_mailbox_private_erase($1::text, $2::text, $3::uuid[], $4::boolean)',
           ['email', 'shared-client@external.example', [contactId], false],
         ),
       ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
     } finally {
+      await repClient.query('ROLLBACK').catch(() => undefined);
+      await repClient.end();
+      await ownerClient.query('ROLLBACK').catch(() => undefined);
+      await ownerClient.end();
       await admin((cl) => cl.query("UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1", [orgId]));
     }
   });

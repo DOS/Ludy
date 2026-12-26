@@ -61218,7 +61218,7 @@ export const vi = {
         list: 'Xem danh sách hộp thư bán hàng đã kết nối của thành viên hiện tại',
         contact_emails: 'Xem lịch sử email đồng bộ và đề xuất của một liên hệ',
         deal_emails: 'Xem lịch sử email đồng bộ và đề xuất của một cơ hội',
-        worker_context: 'Đọc ngữ cảnh đồng bộ hộp thư và email chờ gửi cho tiến trình nền (hệ thống)',
+        worker_context: 'Đọc dữ liệu đồng bộ hộp thư và thư chờ gửi để hệ thống tự động xử lý',
         extract_context: 'Đọc ngữ cảnh email đã chia sẻ để {sales} trích xuất bước tiếp theo (hệ thống)',
       },
       mcp: {
