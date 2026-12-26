@@ -117,9 +117,14 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     expect(classifyHighlightSignal('Team agreed and approved the rollout scope')).toBe('decision');
     expect(classifyHighlightSignal('Stakeholders decided to start pilot on Monday')).toBe('decision');
 
-    // Word boundary safety & unclassified casual quotes
+    // Word boundary & diacritic precision: everyday VI phrases must NOT false-match.
     expect(classifyHighlightSignal('Chào anh chị, hôm nay trời khá mát')).toBeNull();
     expect(classifyHighlightSignal('Chúng tôi sẽ giao hàng và chuyển hồ sơ sớm')).toBeNull();
+    expect(classifyHighlightSignal('Cảm ơn anh chị đã tham gia cuộc họp hôm nay')).toBeNull();
+    expect(classifyHighlightSignal('Chuyên gia đánh giá cao giá trị giải pháp này')).toBeNull();
+    expect(classifyHighlightSignal('Đội ngũ chăm sóc khách hàng sẽ liên hệ lại')).toBeNull();
+    expect(classifyHighlightSignal('Anh Huy sẽ phát huy tinh thần hỗ trợ nhóm')).toBeNull();
+    expect(classifyHighlightSignal('Khách chốt giá 50 triệu')).toBe('pricing');
   });
 
   it('returns all matched signals and prioritizes risk > pricing > decision deterministically', () => {
@@ -262,6 +267,7 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     expect(model.counts).toEqual({
       linkedMeetings: 4,
       openCommitments: 2,
+      loadedOpenCommitments: 2,
       overdueCommitments: 1,
       pricing: 1,
       risk: 1,

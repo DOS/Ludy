@@ -478,11 +478,15 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
     expect(hrefs).toContain(`/acme/meetings/${MEETING_3}?t=45&hl=${HL_DECISION}`);
     for (const link of timestampLinks) {
       expect(link.getAttribute('class') ?? '').toContain('max-md:min-h-11');
+      // WCAG 2.5.3 Label in Name: aria-label includes visible [mm:ss] text.
+      const visibleLabel = (link.textContent ?? '').trim();
+      expect(link.getAttribute('aria-label') ?? '').toContain(visibleLabel);
     }
 
-    // Commitment row shows overdue badge, owner, due date, and ?tab=summary jump link
+    // Commitment row shows overdue badge, owner, due date, and ?tab=summary jump link (WCAG 2.5.3 compliant)
     const commitLink = container.querySelector('[data-testid="meeting-memory-commitment-link"]');
     expect(commitLink?.getAttribute('href')).toBe(`/acme/meetings/${MEETING_1}?tab=summary`);
+    expect(commitLink?.getAttribute('aria-label') ?? '').toContain((commitLink?.textContent ?? '').trim());
     expect(container.querySelector('[data-testid="meeting-memory-commitment-owner"]')?.textContent).toContain('Trần Anh');
     expect(container.querySelector('[data-testid="meeting-memory-item-overdue"]')).not.toBeNull();
 

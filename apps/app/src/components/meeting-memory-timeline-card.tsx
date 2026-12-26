@@ -5,7 +5,7 @@
 // strict (slug, orgId, kind, targetId) scope fencing, 1-click [mm:ss] audio jump, and >= 44px phone targets.
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocale } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -135,8 +135,10 @@ export function MeetingMemoryTimelineCard({
     if (meetings !== undefined) {
       return Array.isArray(meetings) ? meetings : EMPTY_MEETINGS;
     }
-    return Array.isArray(byTargetQuery.data) ? byTargetQuery.data : EMPTY_MEETINGS;
-  }, [baseAllowed, meetings, byTargetQuery.data]);
+    return byTargetQuery.isSuccess && Array.isArray(byTargetQuery.data)
+      ? byTargetQuery.data
+      : EMPTY_MEETINGS;
+  }, [baseAllowed, meetings, byTargetQuery.isSuccess, byTargetQuery.data]);
 
   // Zero wasted secondary RPCs when target has 0 linked meetings.
   const secondaryEnabled = baseAllowed && linkedMeetings.length > 0;
@@ -179,6 +181,41 @@ export function MeetingMemoryTimelineCard({
     ...READ_ONCE,
     enabled: decisionsEnabled,
   });
+
+  // Immediately refresh secondary queries if meetings are linked/unlinked while mounted.
+  const meetingsSignature = useMemo(
+    () =>
+      linkedMeetings
+        .map((m) => `${m.meetingId.trim()}:${m.decisions ?? ''}:${m.openItems ?? ''}`)
+        .join('|'),
+    [linkedMeetings],
+  );
+  const prevRefreshRef = useRef<{ scopeKey: string; signature: string }>({
+    scopeKey,
+    signature: meetingsSignature,
+  });
+  const refetchRefs = useRef({
+    highlightReel: highlightReelQuery.refetch,
+    openActions: openActionsQuery.refetch,
+    decisions: decisionsQuery.refetch,
+  });
+  refetchRefs.current = {
+    highlightReel: highlightReelQuery.refetch,
+    openActions: openActionsQuery.refetch,
+    decisions: decisionsQuery.refetch,
+  };
+
+  useEffect(() => {
+    const prev = prevRefreshRef.current;
+    prevRefreshRef.current = { scopeKey, signature: meetingsSignature };
+    if (!secondaryEnabled) return;
+    if (prev.scopeKey !== scopeKey || prev.signature === '' || prev.signature === meetingsSignature) return;
+    void refetchRefs.current.highlightReel();
+    void refetchRefs.current.openActions();
+    if (decisionsEnabled) {
+      void refetchRefs.current.decisions();
+    }
+  }, [secondaryEnabled, scopeKey, meetingsSignature, decisionsEnabled]);
 
   const model = useMemo(
     () =>
@@ -269,11 +306,20 @@ export function MeetingMemoryTimelineCard({
 
   const filterCountFor = (filter: MeetingMemoryFilter): number => {
     if (filter === 'all') return model.counts.all;
-    if (filter === 'open') return model.counts.openCommitments;
+    if (filter === 'open') return model.counts.loadedOpenCommitments;
     if (filter === 'pricing') return model.counts.pricing;
     if (filter === 'risk') return model.counts.risk;
     return model.counts.decision;
   };
+
+  const activeFilterQueryFailed =
+    activeFilter === 'open'
+      ? openActionsQuery.isError
+      : activeFilter === 'pricing' || activeFilter === 'risk'
+        ? highlightReelQuery.isError
+        : activeFilter === 'decision'
+          ? highlightReelQuery.isError && (!decisionsEnabled || decisionsQuery.isError)
+          : partialSecondaryError;
 
   const body = (
     <div className="space-y-3">
@@ -345,9 +391,11 @@ export function MeetingMemoryTimelineCard({
           {copy.loading}
         </p>
       ) : visibleEntries.length === 0 ? (
-        <p className="text-xs text-muted-foreground" data-testid="meeting-memory-empty">
-          {activeFilter === 'all' ? copy.emptyAll : copy.emptyFilter[activeFilter]}
-        </p>
+        activeFilterQueryFailed ? null : (
+          <p className="text-xs text-muted-foreground" data-testid="meeting-memory-empty">
+            {activeFilter === 'all' ? copy.emptyAll : copy.emptyFilter[activeFilter]}
+          </p>
+        )
       ) : (
         <ul className="space-y-2" data-testid="meeting-memory-list">
           {visibleEntries.map((entry) =>

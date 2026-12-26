@@ -23,7 +23,6 @@ import {
   type CrossMeetingLinkedSummary,
   type RollupOrgMember,
 } from './cross-meeting-rollup.ts';
-import { formatClipTimestamp } from './meeting-clips.ts';
 
 export type MeetingMemoryTargetKind = 'deal' | 'party' | 'project';
 export type MeetingMemorySignalKind = 'pricing' | 'risk' | 'decision';
@@ -64,10 +63,19 @@ const VALID_TASK_STATUSES: ReadonlySet<string> = new Set([
   'in_review',
 ]);
 
-// Accent-folded space-delimited keyword tables (strictly matched with O(n) substring lookup).
-const PRICING_KEYWORDS: readonly string[] = [
-  ' gia ',
+// Accent-folded space-delimited keyword tables (unambiguous multi-word VI phrases + EN terms,
+// strictly matched with O(n) substring lookup so everyday VI words like "tham gia", "chăm sóc",
+// and "Anh Huy" never false-match).
+const PRICING_FOLDED_KEYWORDS: readonly string[] = [
   ' bao gia ',
+  ' bang gia ',
+  ' don gia ',
+  ' giam gia ',
+  ' muc gia ',
+  ' gia ban ',
+  ' gia dich vu ',
+  ' gia goi ',
+  ' gia hop dong ',
   ' chiet khau ',
   ' thanh toan ',
   ' dat coc ',
@@ -88,14 +96,19 @@ const PRICING_KEYWORDS: readonly string[] = [
   ' deposits ',
 ];
 
-const RISK_KEYWORDS: readonly string[] = [
+const RISK_FOLDED_KEYWORDS: readonly string[] = [
   ' rui ro ',
-  ' cham ',
-  ' tre ',
-  ' vuong ',
+  ' cham tien do ',
+  ' cham ban giao ',
+  ' tre han ',
+  ' tre tien do ',
+  ' vuong mac ',
   ' tu choi ',
   ' doi thu ',
-  ' huy ',
+  ' huy don ',
+  ' huy hop dong ',
+  ' huy du an ',
+  ' huy lich ',
   ' phat sinh ',
   ' risk ',
   ' risks ',
@@ -112,12 +125,15 @@ const RISK_KEYWORDS: readonly string[] = [
   ' competitors ',
 ];
 
-const DECISION_KEYWORDS: readonly string[] = [
-  ' chot ',
+const DECISION_FOLDED_KEYWORDS: readonly string[] = [
   ' thong nhat ',
   ' dong y ',
   ' phe duyet ',
   ' quyet dinh ',
+  ' chot hop dong ',
+  ' chot phuong an ',
+  ' chot lo trinh ',
+  ' chot gia ',
   ' agreed ',
   ' agree ',
   ' approved ',
@@ -127,6 +143,19 @@ const DECISION_KEYWORDS: readonly string[] = [
   ' decision ',
   ' decisions ',
 ];
+
+// Single-syllable Vietnamese keywords matched on NFC-lowercased accented tokens (O(n)) to
+// preserve diacritic precision while avoiding false positives on unrelated unaccented words.
+const PRICING_ACCENTED_KEYWORDS: readonly string[] = [' giá '];
+const PRICING_ACCENTED_EXCLUSIONS: readonly string[] = [' đánh giá ', ' giá trị '];
+const RISK_ACCENTED_KEYWORDS: readonly string[] = [
+  ' chậm ',
+  ' trễ ',
+  ' vướng ',
+  ' hủy ',
+  ' huỷ ',
+];
+const DECISION_ACCENTED_KEYWORDS: readonly string[] = [' chốt '];
 
 export interface MeetingMemoryMomentEntry {
   readonly entryKind: 'moment';
@@ -173,6 +202,7 @@ export interface MeetingMemoryLatestMeeting {
 export interface MeetingMemoryCounts {
   readonly linkedMeetings: number;
   readonly openCommitments: number;
+  readonly loadedOpenCommitments: number;
   readonly overdueCommitments: number;
   readonly pricing: number;
   readonly risk: number;
@@ -257,8 +287,8 @@ export const MEETING_MEMORY_COPY: Readonly<Record<MeetingMemoryLocale, MeetingMe
     ownerPrefix: 'Phụ trách:',
     duePrefix: 'Hạn:',
     jumpSummaryLabel: 'Xem tóm tắt',
-    jumpTimestampAria: (timestamp, meetingTitle) => `Mở đoạn ${timestamp} trong cuộc họp ${meetingTitle}`,
-    jumpSummaryAria: (meetingTitle) => `Mở tóm tắt cuộc họp ${meetingTitle}`,
+    jumpTimestampAria: (timestamp, meetingTitle) => `[${timestamp}] Mở đoạn trong cuộc họp ${meetingTitle}`,
+    jumpSummaryAria: (meetingTitle) => `Xem tóm tắt: ${meetingTitle}`,
     untitledMeeting: 'Cuộc họp',
     loading: 'Đang tải ký ức cuộc họp...',
     emptyAll: 'Chưa có tín hiệu giá, rủi ro, quyết định hoặc cam kết mở nào từ các cuộc họp đã liên kết.',
@@ -305,8 +335,8 @@ export const MEETING_MEMORY_COPY: Readonly<Record<MeetingMemoryLocale, MeetingMe
     ownerPrefix: 'Owner:',
     duePrefix: 'Due:',
     jumpSummaryLabel: 'View summary',
-    jumpTimestampAria: (timestamp, meetingTitle) => `Jump to ${timestamp} in meeting ${meetingTitle}`,
-    jumpSummaryAria: (meetingTitle) => `Open summary for meeting ${meetingTitle}`,
+    jumpTimestampAria: (timestamp, meetingTitle) => `[${timestamp}] Jump in meeting ${meetingTitle}`,
+    jumpSummaryAria: (meetingTitle) => `View summary: ${meetingTitle}`,
     untitledMeeting: 'Meeting',
     loading: 'Loading meeting memory...',
     emptyAll: 'No pricing, risk, decision signals, or open commitments from linked meetings yet.',
@@ -403,22 +433,83 @@ export function foldVietnameseForMatch(raw: string | null | undefined): string {
   return out === ' ' ? '' : out;
 }
 
-function hasAnyKeyword(paddedFolded: string, keywords: readonly string[]): boolean {
-  if (paddedFolded === '') return false;
+/** Formats playback seconds as zero-padded `mm:ss` (or `h:mm:ss` when >= 1 hour). */
+export function formatMemoryTimestamp(seconds: number): string {
+  const safe = Number.isFinite(seconds) && seconds > 0 ? Math.min(HIGHLIGHT_SECOND_MAX, Math.floor(seconds)) : 0;
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  const two = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
+}
+
+/**
+ * Linear-time O(n) NFC-lowercased tokenizer preserving Vietnamese diacritics for precise
+ * single-syllable matching without regex backtracking.
+ */
+function tokenizeNfcLower(raw: string | null | undefined): string {
+  if (typeof raw !== 'string' || raw === '') return '';
+  const nfc = raw.normalize('NFC').toLowerCase();
+  let out = ' ';
+  let prevSpace = true;
+  for (let i = 0; i < nfc.length; i += 1) {
+    const ch = nfc[i]!;
+    const code = nfc.charCodeAt(i);
+    const isAsciiAlnum =
+      (code >= 0x61 && code <= 0x7a) ||
+      (code >= 0x30 && code <= 0x39);
+    const isVietnameseLetter =
+      (code >= 0x00c0 && code <= 0x024f) ||
+      (code >= 0x1e00 && code <= 0x1eff);
+    if (isAsciiAlnum || isVietnameseLetter) {
+      out += ch;
+      prevSpace = false;
+    } else if (!prevSpace) {
+      out += ' ';
+      prevSpace = true;
+    }
+  }
+  if (!prevSpace) out += ' ';
+  return out === ' ' ? '' : out;
+}
+
+function hasAnyKeyword(paddedText: string, keywords: readonly string[]): boolean {
+  if (paddedText === '') return false;
   for (let i = 0; i < keywords.length; i += 1) {
-    if (paddedFolded.includes(keywords[i]!)) return true;
+    if (paddedText.includes(keywords[i]!)) return true;
   }
   return false;
+}
+
+function stripExcludedPhrases(paddedText: string, exclusions: readonly string[]): string {
+  let cleaned = paddedText;
+  for (let i = 0; i < exclusions.length; i += 1) {
+    const phrase = exclusions[i]!;
+    let next = cleaned.replaceAll(phrase, ' ');
+    while (next !== cleaned) {
+      cleaned = next;
+      next = cleaned.replaceAll(phrase, ' ');
+    }
+  }
+  return cleaned;
 }
 
 /** Returns all matched signals for a quote in priority order (`risk`, `pricing`, `decision`). */
 export function matchHighlightSignals(quote: string | null | undefined): readonly MeetingMemorySignalKind[] {
   const folded = foldVietnameseForMatch(quote);
   if (folded === '') return [];
+  const accented = tokenizeNfcLower(quote);
+  const pricingAccented = stripExcludedPhrases(accented, PRICING_ACCENTED_EXCLUSIONS);
   const out: MeetingMemorySignalKind[] = [];
-  if (hasAnyKeyword(folded, RISK_KEYWORDS)) out.push('risk');
-  if (hasAnyKeyword(folded, PRICING_KEYWORDS)) out.push('pricing');
-  if (hasAnyKeyword(folded, DECISION_KEYWORDS)) out.push('decision');
+  if (hasAnyKeyword(folded, RISK_FOLDED_KEYWORDS) || hasAnyKeyword(accented, RISK_ACCENTED_KEYWORDS)) {
+    out.push('risk');
+  }
+  if (hasAnyKeyword(folded, PRICING_FOLDED_KEYWORDS) || hasAnyKeyword(pricingAccented, PRICING_ACCENTED_KEYWORDS)) {
+    out.push('pricing');
+  }
+  if (hasAnyKeyword(folded, DECISION_FOLDED_KEYWORDS) || hasAnyKeyword(accented, DECISION_ACCENTED_KEYWORDS)) {
+    out.push('decision');
+  }
   return out;
 }
 
@@ -564,7 +655,7 @@ export function buildMeetingMemoryTimeline(
         source: 'highlight',
         highlightId,
         startSeconds,
-        timestampLabel: formatClipTimestamp(startSeconds),
+        timestampLabel: formatMemoryTimestamp(startSeconds),
         meetingId,
         meetingTitle,
         occurredAt,
@@ -733,6 +824,7 @@ export function buildMeetingMemoryTimeline(
     counts: {
       linkedMeetings: linkedIds.size,
       openCommitments: openTotal,
+      loadedOpenCommitments: commitmentEntries.length,
       overdueCommitments: overdueTotal,
       pricing: pricingCount,
       risk: riskCount,
