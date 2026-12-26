@@ -491,6 +491,12 @@ function parseStoredProposal(raw: unknown): SignObligationProposalContract | nul
     }
   }
 
+  const depositParsed =
+    rec.depositProposal && typeof rec.depositProposal === 'object'
+      ? zSignDepositProposal.safeParse(rec.depositProposal)
+      : null;
+  const depositProposal = depositParsed?.success ? depositParsed.data : undefined;
+
   return {
     counterpartyName,
     counterpartyTaxCode,
@@ -502,6 +508,7 @@ function parseStoredProposal(raw: unknown): SignObligationProposalContract | nul
     currency,
     citations,
     obligations,
+    ...(depositProposal ? { depositProposal } : {}),
     proposedByAi: true,
   };
 }
@@ -794,11 +801,21 @@ function sanitizeIncomingProposal(
           raw.depositProposal.dueDays <= 365
             ? raw.depositProposal.dueDays
             : null;
+        const rawDepPct = raw.depositProposal.depositPercent;
+        const depPercentGrounded =
+          typeof rawDepPct === 'number' &&
+          Number.isInteger(rawDepPct) &&
+          rawDepPct >= 1 &&
+          rawDepPct <= 100 &&
+          isDepositPercentGroundedInObligationQuote(rawDepPct, depNorm)
+            ? rawDepPct
+            : null;
         if (depAmount !== null && new Decimal(depAmount).gt(0)) {
           depositProposal = {
             amount: depAmount,
             currency: 'VND',
             dueDays: depDueDays,
+            ...(depPercentGrounded !== null ? { depositPercent: depPercentGrounded } : {}),
             pageNumber: depPage,
             quoteExcerpt: depQuote,
             proposedByAi: true,
@@ -824,6 +841,49 @@ function sanitizeIncomingProposal(
     ...(depositProposal ? { depositProposal } : {}),
     proposedByAi: true,
   };
+}
+
+const OBLIGATION_DEPOSIT_PERCENT_QUOTE_RE = /(?<![\p{L}\p{N}.,+\-\u2212])([1-9]\d{0,2})\s*%/gu;
+const OBLIGATION_DEPOSIT_CLAUSE_SPLIT_RE = /[;。\n]|,(?!\d)|(?<!\d)\.(?!\d)/u;
+const OBLIGATION_DEPOSIT_TERM_RE =
+  /(?<![\p{L}\p{N}])(?:đặt\s+cọc|tạm\s+ứng|cọc|dat\s+coc|tam\s+ung|coc|advance\s+payment|deposit)(?![\p{L}\p{N}])/giu;
+const OBLIGATION_NON_DEPOSIT_PERCENT_TERM_RE =
+  /(?<![\p{L}\p{N}])(?:phạt|vi\s+phạm|bồi\s+thường|lãi(?:\s+suất)?|thuế|gtgt|vat|chiết\s+khấu|giảm(?:\s+giá)?|thanh\s+toán|còn\s+lại|quyết\s+toán|phat|vi\s+pham|boi\s+thuong|lai(?:\s+suat)?|thue|chiet\s+khau|giam(?:\s+gia)?|thanh\s+toan|con\s+lai|quyet\s+toan|penalty|penalties|interest|tax|discount|fine|late\s+fee|remaining|balance|final\s+payment|payment)(?![\p{L}\p{N}])/giu;
+const OBLIGATION_IMMEDIATE_NON_DEPOSIT_AFTER_RE =
+  /^\s*(?:phạt|vi\s+phạm|bồi\s+thường|lãi(?:\s+suất)?|thuế|gtgt|vat|chiết\s+khấu|giảm(?:\s+giá)?|thanh\s+toán|còn\s+lại|quyết\s+toán|phat|vi\s+pham|boi\s+thuong|lai(?:\s+suat)?|thue|chiet\s+khau|giam(?:\s+gia)?|thanh\s+toan|con\s+lai|quyet\s+toan|penalty|penalties|interest|tax|discount|fine|late\s+fee|remaining|balance|final\s+payment|payment)(?![\p{L}\p{N}])/iu;
+
+function isDepositPercentGroundedInObligationQuote(percent: number, normalizedQuote: string): boolean {
+  for (const clause of normalizedQuote.split(OBLIGATION_DEPOSIT_CLAUSE_SPLIT_RE)) {
+    for (const m of clause.matchAll(OBLIGATION_DEPOSIT_PERCENT_QUOTE_RE)) {
+      const parsed = Number.parseInt(m[1]!, 10);
+      if (parsed !== percent) continue;
+      const start = m.index ?? 0;
+      const end = start + m[0].length;
+      const before = clause.slice(Math.max(0, start - 64), start);
+      const after = clause.slice(end, Math.min(clause.length, end + 32));
+      let lastDepositBefore = -1;
+      for (const dm of before.matchAll(OBLIGATION_DEPOSIT_TERM_RE)) {
+        lastDepositBefore = (dm.index ?? 0) + dm[0].length;
+      }
+      let lastNonDepositBefore = -1;
+      for (const nm of before.matchAll(OBLIGATION_NON_DEPOSIT_PERCENT_TERM_RE)) {
+        lastNonDepositBefore = (nm.index ?? 0) + nm[0].length;
+      }
+      if (OBLIGATION_IMMEDIATE_NON_DEPOSIT_AFTER_RE.test(after)) continue;
+      if (lastNonDepositBefore > lastDepositBefore) continue;
+      if (lastDepositBefore >= 0) return true;
+      let firstDepositAfter = Number.POSITIVE_INFINITY;
+      for (const dm of after.matchAll(OBLIGATION_DEPOSIT_TERM_RE)) {
+        firstDepositAfter = Math.min(firstDepositAfter, dm.index ?? 0);
+      }
+      let firstNonDepositAfter = Number.POSITIVE_INFINITY;
+      for (const nm of after.matchAll(OBLIGATION_NON_DEPOSIT_PERCENT_TERM_RE)) {
+        firstNonDepositAfter = Math.min(firstNonDepositAfter, nm.index ?? 0);
+      }
+      if (firstDepositAfter < firstNonDepositAfter) return true;
+    }
+  }
+  return false;
 }
 
 const obligationPropose = defineCommand({
