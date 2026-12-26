@@ -12472,6 +12472,20 @@ export function createRpcHandler(
           if (hasControl(input.clientId) || hasControl(input.secretToken)) {
             throw new DomainError('VALIDATION', 422, 'Thông tin kết nối Tingee chứa ký tự không hợp lệ');
           }
+          // Query via finance module first so Runtime enforces org-level finance MODULE_OFF / entitlement
+          // and prevents connecting a second competing Tingee clientId while another is active.
+          const existing = await runtime.query<{ connectionId: string; externalAccountId: string } | null>(
+            'finance.disbursement.connection_get',
+            {},
+            { actor, orgId },
+          );
+          if (existing && existing.externalAccountId !== input.clientId) {
+            throw new DomainError(
+              'DISBURSEMENT_CONNECTION_EXISTS',
+              409,
+              'Tổ chức đã có kết nối chi hộ Tingee đang hoạt động với Client ID khác; hãy ngắt kết nối cũ trước khi kết nối tài khoản mới',
+            );
+          }
           const secret = JSON.stringify({ clientId: input.clientId, secretToken: input.secretToken });
           const sealed = channels.broker.seal(secret, { orgId, provider: 'disbursement_tingee', externalAccountId: input.clientId });
           const command: ChannelConnectInput = {

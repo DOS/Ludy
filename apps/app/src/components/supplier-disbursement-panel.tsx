@@ -61,6 +61,7 @@ export function SupplierDisbursementPanel({
   const [resolvingItemId, setResolvingItemId] = useState<string | null>(null);
   const [resolveOutcome, setResolveOutcome] = useState<'failed' | 'succeeded'>('failed');
   const [resolveReason, setResolveReason] = useState('');
+  const [resolveConfirmedAmount, setResolveConfirmedAmount] = useState('');
   const [resolveProviderTxId, setResolveProviderTxId] = useState('');
 
   const policy = limitQuery.data;
@@ -103,7 +104,7 @@ export function SupplierDisbursementPanel({
         await queryClient.invalidateQueries({ queryKey: orpc.disbursement.key() });
       },
       onError: (err) => {
-        if (isStepUpRequired(err)) setStepUpAction('caps');
+        setStepUpAction(isStepUpRequired(err) ? 'caps' : null);
       },
     }),
   );
@@ -121,25 +122,29 @@ export function SupplierDisbursementPanel({
       onSuccess: async () => {
         setResolvingItemId(null);
         setResolveReason('');
+        setResolveConfirmedAmount('');
         setResolveProviderTxId('');
         setStepUpAction(null);
         await queryClient.invalidateQueries({ queryKey: orpc.disbursement.key() });
       },
       onError: (err) => {
-        if (isStepUpRequired(err)) setStepUpAction('resolve');
+        setStepUpAction(isStepUpRequired(err) ? 'resolve' : null);
       },
     }),
   );
 
-  const submitResolveAmbiguous = () => {
+  const submitResolveAmbiguous = (isAmountMismatch: boolean) => {
     if (!resolvingItemId) return;
     const reason = resolveReason.trim();
     if (!reason) return;
+    const confirmedAmount = isAmountMismatch ? resolveConfirmedAmount.trim() : '';
+    if (isAmountMismatch && !confirmedAmount) return;
     const txId = resolveOutcome === 'succeeded' ? resolveProviderTxId.trim() : '';
     resolveAmbiguous.mutate({
       itemId: resolvingItemId,
       resolution: resolveOutcome,
       reason,
+      ...(confirmedAmount ? { confirmedAmountVnd: confirmedAmount } : {}),
       ...(txId ? { providerTxId: txId } : {}),
     });
   };
@@ -343,17 +348,6 @@ export function SupplierDisbursementPanel({
           onCancel={() => {
             setStepUpAction(null);
             updateCaps.reset();
-          }}
-        />
-      )}
-
-      {stepUpAction === 'resolve' && resolvingItemId && (
-        <StepUpPrompt
-          action={t('resolveAmbiguous.stepUp')}
-          onVerified={submitResolveAmbiguous}
-          onCancel={() => {
-            setStepUpAction(null);
-            resolveAmbiguous.reset();
           }}
         />
       )}
@@ -668,7 +662,9 @@ export function SupplierDisbursementPanel({
                                     setResolvingItemId(item.id);
                                     setResolveOutcome('failed');
                                     setResolveReason('');
+                                    setResolveConfirmedAmount(item.providerCode === 'AMOUNT_MISMATCH' ? '0' : '');
                                     setResolveProviderTxId(item.providerTxId ?? '');
+                                    setStepUpAction(null);
                                     resolveAmbiguous.reset();
                                   }
                                 }}
@@ -683,7 +679,7 @@ export function SupplierDisbursementPanel({
                                 className="rounded-md border border-border bg-card p-3 space-y-3"
                                 onSubmit={(e) => {
                                   e.preventDefault();
-                                  submitResolveAmbiguous();
+                                  submitResolveAmbiguous(item.providerCode === 'AMOUNT_MISMATCH');
                                 }}
                                 data-testid="disbursement-resolve-form"
                               >
@@ -731,6 +727,23 @@ export function SupplierDisbursementPanel({
                                     />
                                   )}
                                 </Field>
+                                {item.providerCode === 'AMOUNT_MISMATCH' && (
+                                  <Field label={t('resolveAmbiguous.confirmedAmountLabel')}>
+                                    {(control) => (
+                                      <Input
+                                        {...control}
+                                        className="min-h-11 tabular-nums"
+                                        inputMode="numeric"
+                                        required
+                                        maxLength={32}
+                                        placeholder={t('resolveAmbiguous.confirmedAmountPlaceholder')}
+                                        value={resolveConfirmedAmount}
+                                        onChange={(e) => setResolveConfirmedAmount(e.target.value)}
+                                        data-testid="disbursement-resolve-confirmed-amount"
+                                      />
+                                    )}
+                                  </Field>
+                                )}
                                 {resolveOutcome === 'succeeded' && (
                                   <Field label={t('resolveAmbiguous.providerTxIdLabel')}>
                                     {(control) => (
@@ -752,7 +765,11 @@ export function SupplierDisbursementPanel({
                                     size="sm"
                                     className="min-h-11 min-w-11"
                                     loading={resolveAmbiguous.isPending}
-                                    disabled={resolveReason.trim().length === 0}
+                                    disabled={
+                                      resolveReason.trim().length === 0 ||
+                                      (item.providerCode === 'AMOUNT_MISMATCH' &&
+                                        resolveConfirmedAmount.trim().length === 0)
+                                    }
                                     data-testid="disbursement-resolve-submit"
                                   >
                                     {t('resolveAmbiguous.submit')}
@@ -764,12 +781,23 @@ export function SupplierDisbursementPanel({
                                     className="min-h-11 min-w-11"
                                     onClick={() => {
                                       setResolvingItemId(null);
+                                      setStepUpAction(null);
                                       resolveAmbiguous.reset();
                                     }}
                                   >
                                     {t('resolveAmbiguous.cancel')}
                                   </Button>
                                 </div>
+                                {stepUpAction === 'resolve' && (
+                                  <StepUpPrompt
+                                    action={t('resolveAmbiguous.stepUp')}
+                                    onVerified={() => submitResolveAmbiguous(item.providerCode === 'AMOUNT_MISMATCH')}
+                                    onCancel={() => {
+                                      setStepUpAction(null);
+                                      resolveAmbiguous.reset();
+                                    }}
+                                  />
+                                )}
                                 {resolveAmbiguous.error && stepUpAction !== 'resolve' && (
                                   <ErrorText>{errorMessage(resolveAmbiguous.error)}</ErrorText>
                                 )}

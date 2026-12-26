@@ -26,7 +26,7 @@ import {
 } from '@ludy/payment-disbursement';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import {
-  enqueueDueQueuedDisbursementBatches,
+  dispatchDueQueuedDisbursementBatches,
   pollDisbursementInFlightItems,
   relayDisbursementHookNotices,
   resolveCanonicalTingeeBankCode,
@@ -933,10 +933,32 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       ),
     ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED' });
 
-    // Resolve as failed -> marks item failed, recomputes batch failed, unlocks supplier payment for cancellation.
+    // AMOUNT_MISMATCH requires confirmedAmountVnd = '0' for failed, and rejects non-zero debit on failed.
+    await expect(
+      rt.execute(
+        'finance.disbursement_item.resolve_ambiguous',
+        { itemId: itemFailedId, resolution: 'failed', reason: 'Missing confirmed amount' },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_AMOUNT_MISMATCH_MANUAL_REQUIRED' });
+
+    await expect(
+      rt.execute(
+        'finance.disbursement_item.resolve_ambiguous',
+        { itemId: itemFailedId, resolution: 'failed', reason: 'Partial bank debit', confirmedAmountVnd: '100000' },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_AMOUNT_MISMATCH_MANUAL_REQUIRED' });
+
+    // Resolve as failed with confirmedAmountVnd = '0' -> marks item failed, recomputes batch failed, unlocks supplier payment.
     const failedRes = (await rt.execute(
       'finance.disbursement_item.resolve_ambiguous',
-      { itemId: itemFailedId, resolution: 'failed', reason: 'Confirmed with VCB: no transfer debited' },
+      {
+        itemId: itemFailedId,
+        resolution: 'failed',
+        reason: 'Confirmed with VCB: no transfer debited',
+        confirmedAmountVnd: '0',
+      },
       { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
     )) as { status: string; batchStatus: string; voucherProposalId: string | null };
     expect(failedRes).toMatchObject({ status: 'failed', batchStatus: 'failed', voucherProposalId: null });
@@ -1016,17 +1038,71 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       ),
     );
 
-    const sentJobs: Array<{ queue: string; data: unknown }> = [];
-    const fakeBoss = {
-      send: async (queue: string, data: unknown) => {
-        sentJobs.push({ queue, data });
-        return randomUUID();
+    const dispatchedKeys: string[] = [];
+    const carryOverProvider: PaymentDisbursementProvider = {
+      ...createSandboxDisbursementProvider(),
+      async submitBatch(_secret, req) {
+        for (const item of req.items) dispatchedKeys.push(item.idempotencyKey);
+        return req.items.map((item) => ({
+          idempotencyKey: item.idempotencyKey,
+          status: 'submitted' as const,
+          providerTxId: `SBX-CO-${item.idempotencyKey.slice(-6)}`,
+        }));
       },
     };
-    const { enqueued } = await enqueueDueQueuedDisbursementBatches(workerDb, fakeBoss as never, 50);
-    expect(enqueued).toBeGreaterThanOrEqual(1);
-    expect(sentJobs.some((j) => (j.data as { batchId?: string }).batchId === dueBatchId)).toBe(true);
-    expect(sentJobs.some((j) => (j.data as { batchId?: string }).batchId === heldBatchId)).toBe(false);
+    const { dispatched } = await dispatchDueQueuedDisbursementBatches(
+      { workerDb, runtime: workerRt, broker: vault, providers: { disbursement_sandbox: carryOverProvider } },
+      50,
+    );
+    expect(dispatched).toBeGreaterThanOrEqual(1);
+    const [dueStatus, heldStatus] = await admin(async (c) => {
+      const r1 = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_finance.disbursement_batch WHERE org_id = $1 AND id = $2',
+        [org.orgId, dueBatchId],
+      );
+      const r2 = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_finance.disbursement_batch WHERE org_id = $1 AND id = $2',
+        [org.orgId, heldBatchId],
+      );
+      return [r1.rows[0]?.status, r2.rows[0]?.status];
+    });
+    expect(dueStatus).toBe('submitted');
+    expect(heldStatus).toBe('queued');
+
+    // Two-batch carry-over under tightened daily cap: earlier batch dispatches without deadlocking against later batch.
+    const { paymentId: capPay1 } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '40000000',
+    });
+    const { paymentId: capPay2 } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'ACB',
+      amountVnd: '40000000',
+    });
+    const { batchId: capBatch1 } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [capPay1]);
+    const { batchId: capBatch2 } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [capPay2]);
+    // Lower daily cap to 50M after both 40M batches are queued.
+    await rt.execute(
+      'finance.disbursement_limit.update',
+      { maxBatchAmountVnd: '50000000', maxDailyAmountVnd: '50000000' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+    await dispatchDueQueuedDisbursementBatches(
+      { workerDb, runtime: workerRt, broker: vault, providers: { disbursement_sandbox: carryOverProvider } },
+      50,
+    );
+    const [cap1Status, cap2Status] = await admin(async (c) => {
+      const r1 = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_finance.disbursement_batch WHERE org_id = $1 AND id = $2',
+        [org.orgId, capBatch1],
+      );
+      const r2 = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_finance.disbursement_batch WHERE org_id = $1 AND id = $2',
+        [org.orgId, capBatch2],
+      );
+      return [r1.rows[0]?.status, r2.rows[0]?.status];
+    });
+    expect(cap1Status).toBe('submitted');
+    expect(cap2Status).toBe('queued');
 
     // Gate 3: per-hook waiting notice capacity accepts 105 notices (>= 100-item batch) and returns busy at 121.
     const sealed = vault.seal(

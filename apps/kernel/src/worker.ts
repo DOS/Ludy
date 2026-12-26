@@ -1249,23 +1249,30 @@ export async function runDisbursementDispatch(
   );
   if (!mark.ready) return;
 
-  const results = await provider.submitBatch(secret, {
-    batchId,
-    items: ctxData.items.map((item) => {
-      const opened = openedByItem.get(item.id)!;
-      return {
-        idempotencyKey: item.idempotencyKey,
-        amount: item.amount,
-        currency: 'VND' as const,
-        beneficiaryBankCode: resolvedBankCodes.get(item.id)!,
-        beneficiaryAccountNumber: opened.accountNumber!,
-        beneficiaryAccountName: opened.accountHolder!,
-        description: `Ludy supplier payout ${item.idempotencyKey}`,
-      };
-    }),
+  // Dispatch items one by one and reconcile each item immediately after its HTTP call so a slow
+  // multi-item batch can never outlive the 2-minute submitting sweep while unsent items remain unpersisted.
+  const dispatchItems = ctxData.items.map((item) => {
+    const opened = openedByItem.get(item.id)!;
+    return {
+      idempotencyKey: item.idempotencyKey,
+      amount: item.amount,
+      currency: 'VND' as const,
+      beneficiaryBankCode: resolvedBankCodes.get(item.id)!,
+      beneficiaryAccountNumber: opened.accountNumber!,
+      beneficiaryAccountName: opened.accountHolder!,
+      description: `Ludy supplier payout ${item.idempotencyKey}`,
+    };
   });
 
-  for (const res of results) {
+  const FATAL_BATCH_CODES = new Set(['90', '91', '92', '97']);
+  for (let idx = 0; idx < dispatchItems.length; idx++) {
+    const single = dispatchItems[idx]!;
+    const results = await provider.submitBatch(secret, { batchId, items: [single] });
+    const res = results[0] ?? {
+      idempotencyKey: single.idempotencyKey,
+      status: 'ambiguous' as const,
+      providerCode: 'EMPTY_PROVIDER_RESULT',
+    };
     await deps.runtime.execute(
       'finance.disbursement.reconcile_status',
       {
@@ -1278,6 +1285,21 @@ export async function runDisbursementDispatch(
       },
       { actor: DISBURSEMENT_SYSTEM, orgId },
     );
+    if (res.status === 'failed' && res.providerCode && FATAL_BATCH_CODES.has(res.providerCode)) {
+      for (let rest = idx + 1; rest < dispatchItems.length; rest++) {
+        await deps.runtime.execute(
+          'finance.disbursement.reconcile_status',
+          {
+            provider: ctxData.batch.provider,
+            idempotencyKey: dispatchItems[rest]!.idempotencyKey,
+            status: 'failed',
+            providerCode: res.providerCode,
+          },
+          { actor: DISBURSEMENT_SYSTEM, orgId },
+        );
+      }
+      break;
+    }
   }
 }
 
@@ -1370,33 +1392,38 @@ export async function relayDisbursementHookNotices(
   return { processed, hadError };
 }
 
-export async function enqueueDueQueuedDisbursementBatches(
-  workerDb: Db,
-  boss: JobSender,
+export async function dispatchDueQueuedDisbursementBatches(
+  deps: DisbursementWorkerDeps,
   limit: number = 50,
-): Promise<{ enqueued: number }> {
+): Promise<{ dispatched: number }> {
+  const enabledProviders: string[] = [];
+  if (isLiveTingeeDisbursementEnabled() && deps.providers.disbursement_tingee) {
+    enabledProviders.push('disbursement_tingee');
+  }
+  if (isSandboxDisbursementEnabled() && deps.providers.disbursement_sandbox) {
+    enabledProviders.push('disbursement_sandbox');
+  }
+  if (enabledProviders.length === 0) return { dispatched: 0 };
+
   const { rows } = await sql<{
     org_id: string;
     batch_id: string;
     provider: 'disbursement_tingee' | 'disbursement_sandbox';
   }>`
     SELECT org_id, batch_id, provider
-    FROM ludy_finance.disbursement_due_queued_batches(${limit}::int)
-  `.execute(workerDb);
-  let enqueued = 0;
+    FROM ludy_finance.disbursement_due_queued_batches(${limit}::int, ${enabledProviders}::text[])
+  `.execute(deps.workerDb);
+
+  let dispatched = 0;
   for (const row of rows) {
-    if (row.provider === 'disbursement_tingee' && !isLiveTingeeDisbursementEnabled()) continue;
-    if (row.provider === 'disbursement_sandbox' && !isSandboxDisbursementEnabled()) continue;
-    await boss.send(
-      QUEUES.financeDisbursementDispatch,
-      { orgId: row.org_id, batchId: row.batch_id },
-      {
-        singletonKey: jobKey(row.org_id, QUEUES.financeDisbursementDispatch, row.batch_id),
-      },
-    );
-    enqueued++;
+    try {
+      await runDisbursementDispatch(deps, { orgId: row.org_id, batchId: row.batch_id });
+      dispatched++;
+    } catch (error) {
+      console.error('[payment-disbursement-reconcile] carry-over dispatch failed:', error instanceof Error ? error.name : 'error');
+    }
   }
-  return { enqueued };
+  return { dispatched };
 }
 
 export async function pollDisbursementInFlightItems(
@@ -4308,8 +4335,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         // 1. Transactionally claim and verify parked webhook notices (1 notice per trx; rollback preserves notice on transient error).
         const { hadError: hookError } = await relayDisbursementHookNotices(disbursementDeps);
 
-        // 2. Re-enqueue carry-over queued batches whose 24h hold or Vietnam-day cap deferral is now due.
-        await enqueueDueQueuedDisbursementBatches(deps.workerDb, boss, 50);
+        // 2. Dispatch carry-over queued batches whose 24h hold or Vietnam-day cap deferral is now due.
+        await dispatchDueQueuedDisbursementBatches(disbursementDeps, 50);
 
         // 3. Recover stale submitting items (>2 minutes) -> ambiguous via Runtime.execute() without blind re-posting.
         const { rows: staleOrgs } = await sql<{ org_id: string }>`

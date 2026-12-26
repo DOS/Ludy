@@ -1063,6 +1063,7 @@ export const financeContractParts = {
           itemId: zId,
           resolution: z.enum(['failed', 'succeeded']),
           reason: z.string().trim().min(1).max(300),
+          confirmedAmountVnd: z.string().trim().min(1).max(32).optional(),
           providerTxId: z.string().trim().min(1).max(128).optional(),
           settledAt: z.string().trim().min(1).max(64).optional(),
         }),

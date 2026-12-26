@@ -915,8 +915,8 @@ export const disbursementBatchMarkSubmitting = defineCommand({
   access: SYSTEM_ONLY,
   handler: async (ctx, input) => {
     await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
-    const { rows: batchRows } = await sql<{ id: string; status: string; hold_ready: boolean }>`
-      SELECT b.id, b.status, (b.hold_until IS NULL OR b.hold_until <= pg_catalog.now()) AS hold_ready
+    const { rows: batchRows } = await sql<{ id: string; status: string; created_at: Date | string; hold_ready: boolean }>`
+      SELECT b.id, b.status, b.created_at, (b.hold_until IS NULL OR b.hold_until <= pg_catalog.now()) AS hold_ready
       FROM ludy_finance.disbursement_batch b
       WHERE b.org_id = ${ctx.orgId}::uuid AND b.id = ${input.batchId}::uuid
       FOR UPDATE
@@ -1002,16 +1002,25 @@ export const disbursementBatchMarkSubmitting = defineCommand({
       return { ready: false as const, reason: 'PRE_DISPATCH_GUARD' };
     }
 
-    // Dispatch-time Vietnam-day accounting: re-verify daily cap for today's Vietnam date (prevents midnight rollover bypass).
+    // Dispatch-time Vietnam-day accounting: re-verify daily cap for today's Vietnam date.
+    // Count today's in-flight/settled items plus ONLY earlier queued batches by (created_at, id)
+    // so two carried-over queued batches never deadlock each other when the daily cap is tightened.
     const today = await vietnamToday(ctx.trx);
     const policy = await getOrgDisbursementPolicy(ctx.trx, ctx.orgId);
     const { rows: otherRows } = await sql<{ total: string }>`
       SELECT COALESCE(SUM(i.amount), 0)::text AS total
       FROM ludy_finance.disbursement_batch_item i
+      INNER JOIN ludy_finance.disbursement_batch ob
+        ON ob.org_id = i.org_id AND ob.id = i.batch_id
       WHERE i.org_id = ${ctx.orgId}::uuid
         AND i.batch_id <> ${batch.id}::uuid
-        AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
-        AND (i.cap_date = ${today}::date OR i.status = 'queued')
+        AND (
+          (i.status IN ('submitting', 'submitted', 'succeeded', 'ambiguous') AND i.cap_date = ${today}::date)
+          OR (
+            i.status = 'queued'
+            AND (ob.created_at < ${batch.created_at}::timestamptz OR (ob.created_at = ${batch.created_at}::timestamptz AND ob.id < ${batch.id}::uuid))
+          )
+        )
     `.execute(ctx.trx);
     const batchTotal = items.reduce((acc, i) => acc.plus(money(i.amount)), money('0'));
     const projectedDaily = money(otherRows[0]?.total ?? '0').plus(batchTotal);
@@ -1144,8 +1153,10 @@ async function requestDisbursementVoucherProposal(
     lines: [{ account: voucherAccounts.apAccount, amount: wholeVnd }],
     invoiceAllocations: [{ documentId: item.purchase_document_id, amount: wholeVnd }],
   };
+  const requestCommand =
+    ctx.actor.type === 'system' ? 'kernel.proposal.request_system' : 'kernel.proposal.request';
   const attempt = await ctx.tryRun<{ proposalId: string }>(
-    'kernel.proposal.request_system',
+    requestCommand,
     { command: VOUCHER_COMMAND, input: voucherRequest },
     { recover: (refusal) => RECOVERABLE_VOUCHER_PROPOSAL_ERRORS.has(refusal.code) },
   );
@@ -1323,10 +1334,18 @@ export const disbursementReconcileStatus = defineCommand({
   },
 });
 
+const zNonNegativeVndAmount = z
+  .string()
+  .regex(
+    /^(?:0(?:\.0{1,4})?|(?:0\.(?=\d{1,4}$)\d*[1-9]\d*)|(?:[1-9]\d{0,14}(?:\.\d{1,4})?))$/,
+    'Số tiền xác nhận VND phải là chuỗi thập phân không âm',
+  );
+
 const zDisbursementItemResolveAmbiguous = z.strictObject({
   itemId: zUuid,
   resolution: z.enum(['failed', 'succeeded']),
   reason: z.string().trim().min(1).max(300),
+  confirmedAmountVnd: zNonNegativeVndAmount.optional(),
   providerTxId: z.string().trim().min(1).max(128).optional(),
   settledAt: z
     .string()
@@ -1385,6 +1404,48 @@ export const disbursementItemResolveAmbiguous = defineCommand({
         409,
         'Chỉ có thể xử lý thủ công các khoản chi hộ đang ở trạng thái cần đối soát lại',
       );
+    }
+
+    if (input.resolution === 'failed') {
+      const siblingSubmitting = await ctx.trx
+        .selectFrom('ludy_finance.disbursement_batch_item')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('batch_id', '=', item.batch_id)
+        .where('status', '=', 'submitting')
+        .executeTakeFirst();
+      if (siblingSubmitting) {
+        throw new DomainError(
+          'DISBURSEMENT_BATCH_STILL_SUBMITTING',
+          409,
+          'Lô chi hộ vẫn đang trong quá trình gửi ngân hàng; hãy đợi hoàn tất trước khi xác nhận thất bại',
+        );
+      }
+    }
+
+    if (item.provider_code === 'AMOUNT_MISMATCH') {
+      if (input.confirmedAmountVnd === undefined) {
+        throw new DomainError(
+          'DISBURSEMENT_AMOUNT_MISMATCH_MANUAL_REQUIRED',
+          422,
+          'Khoản chi có sai lệch số tiền cần nhập số tiền ngân hàng thực chi đã xác minh',
+        );
+      }
+      const confirmed = money(input.confirmedAmountVnd);
+      if (input.resolution === 'succeeded' && !confirmed.eq(money(item.amount))) {
+        throw new DomainError(
+          'DISBURSEMENT_AMOUNT_MISMATCH_MANUAL_REQUIRED',
+          422,
+          'Số tiền ngân hàng thực chi không khớp số tiền khoản chi; hãy giữ nguyên trạng thái khóa và xử lý điều chỉnh kế toán thủ công',
+        );
+      }
+      if (input.resolution === 'failed' && !confirmed.eq(money('0'))) {
+        throw new DomainError(
+          'DISBURSEMENT_AMOUNT_MISMATCH_MANUAL_REQUIRED',
+          422,
+          'Ngân hàng đã trừ tiền nên không thể mở khóa hóa đơn để chi lại; hãy xử lý điều chỉnh kế toán thủ công',
+        );
+      }
     }
 
     let voucherProposalId = item.voucher_proposal_id;
@@ -1670,6 +1731,7 @@ export const disbursementActiveConnection = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('provider', '=', input.provider)
       .where('status', '=', 'active')
+      .orderBy('connected_at', 'desc')
       .executeTakeFirst();
     return { connectionId: conn?.id ?? null };
   },
@@ -1702,6 +1764,7 @@ export const disbursementDispatchContext = defineQuery({
             .where('org_id', '=', ctx.orgId)
             .where('provider', '=', 'disbursement_tingee')
             .where('status', '=', 'active')
+            .orderBy('connected_at', 'desc')
             .executeTakeFirst()
         : null;
 
