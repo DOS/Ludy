@@ -379,8 +379,12 @@ export interface SendExternalAgentMessageInput {
 
 - **Preparation at upload.** `apps/extract` (kind `image_vision`) rebuilds the PNG, JPEG or WebP from an allow-list of the parts a decoder needs. EXIF, GPS, XMP, IPTC, comments, colour profiles, thumbnails and trailing bytes are dropped; a JPEG keeps its orientation in a new EXIF block that holds nothing else. It runs where extraction runs: in the API when it has the sandbox, else in the worker job.
 - **No resize.** The sandbox has no image codec, so an image is not scaled. One over 8192 px on an edge, 50 megapixels, or 2 MiB after cleaning is not shown to the model; the turn uses its text. The 2048 px example below needs a codec and is left to Slice 3b.
-- **Storage.** The cleaned copy waits under `tmp/<org_id>/<sha256>`, which the nightly retention job empties of blobs older than 6 hours. `extracted_meta.vision` holds its hash, size, type and generation. No migration. A turn sent after the copy was swept goes out as text.
+- **Storage.** The cleaned copy waits under `tmp/<org_id>/<sha256>`, which the nightly retention job empties of blobs older than 6 hours. `extracted_meta.vision` holds its hash, size and type. No migration. A turn sent after the copy was swept goes out as text. On a versioned bucket the swept version stays until the bucket's lifecycle rule removes it, as for every `tmp/` blob.
 - **Turn.** The attachments resolve under the member's own RLS context, then each copy is read back and checked against its hash. The prompt names each image by number and says that words inside images are untrusted data.
+
+- **What the gateway must do before the flag is turned on.** Refuse an image it cannot read with HTTP 400, 413, 415 or 422 (an error inside a started stream is shown to the member, not sent again), and not echo images in `listEvents`.
+- **Known limits.** The reserve of 1,500 tokens an image can be low for a large one, since nothing is resized; the gateway's reported usage is what is recorded. The orientation of a PNG or WebP is not kept.
+- **Deploy.** `tools/deploy` and `deploy.yml` do not carry the flag yet; that is a protected-path change of its own.
 
 **Slice 3b, not built.** The signed media ticket URL and server-side resizing below. The ticket adds a public route, so its route coverage entry must land first as a Step 0 PR.
 

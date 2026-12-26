@@ -2,7 +2,8 @@
 // Prepares a PNG, JPEG or WebP for a vision model (#13114 Phase 2): the container is rebuilt from an allow-list of the parts a
 // decoder needs, so EXIF, GPS, XMP, IPTC, comments, colour profiles, embedded thumbnails and anything after the image's end
 // never leave Ludy. Pixels are copied, not decoded: the sandbox ships no image codec, so an image over the pixel or byte
-// limits is refused here and the turn falls back to text. Memory-only: no disk, no child process, no network.
+// limits is refused here and the turn falls back to text. apps/kernel/src/image-metadata-strip.ts does the like for other uploads,
+// in the kernel; this one runs in the sandbox and also refuses what a model cannot read. Memory-only: no disk, no child process, no network.
 import { EXTRACT_LIMITS, type ImageVisionResult } from '@ludy/extract-contract';
 
 export class ImageVisionError extends Error {

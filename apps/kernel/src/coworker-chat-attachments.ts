@@ -522,7 +522,6 @@ const zVisionMeta = z.object({
   mimeType: z.enum(EXTERNAL_AGENT_VISION_MIME_TYPES),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   sizeBytes: z.number().int().min(1).max(EXTERNAL_AGENT_VISION_MAX_IMAGE_BYTES),
-  generation: z.string().min(1),
 });
 
 /**
@@ -542,8 +541,8 @@ export async function withVisionCopy(
     if (!res.ok) return extracted;
     const image = Buffer.from(res.imageBase64, 'base64');
     const sha256 = sha256Hex(image);
-    const generation = await putFile(deps.store, tmpKey(deps.orgId, sha256), image, res.mimeType, sha256);
-    const vision: z.infer<typeof zVisionMeta> = { mimeType: res.mimeType, sha256, sizeBytes: image.byteLength, generation };
+    await putFile(deps.store, tmpKey(deps.orgId, sha256), image, res.mimeType, sha256);
+    const vision: z.infer<typeof zVisionMeta> = { mimeType: res.mimeType, sha256, sizeBytes: image.byteLength };
     return { ...extracted, extractedMeta: { ...extracted.extractedMeta, vision } };
   } catch (error) {
     console.warn('[coworker-chat] could not prepare an image for vision', error instanceof Error ? error.name : typeof error);
@@ -562,9 +561,10 @@ export async function loadTurnImages(
     attachments.map(async (att): Promise<ExternalAgentImageAttachment | null> => {
       const meta = zVisionMeta.safeParse(att.extractedMeta.vision);
       if (!meta.success) return null;
-      const { mimeType, sha256, sizeBytes, generation } = meta.data;
+      const { mimeType, sha256, sizeBytes } = meta.data;
       try {
-        const bytes = await readVerified(store, { key: tmpKey(orgId, sha256), generation, sha256 }, sizeBytes);
+        // The current object, not a pinned version: on a versioned bucket a swept copy must count as gone. The hash still proves the bytes.
+        const bytes = await readVerified(store, { key: tmpKey(orgId, sha256), generation: null, sha256 }, sizeBytes);
         return {
           attachmentId: att.id,
           mimeType,
