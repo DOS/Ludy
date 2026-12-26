@@ -137,8 +137,6 @@ export const PARTY_KIND_HOLDERS = [
   ['ludy_crm.retainer', 'party_id'],
   // A marketplace platform's party (#2516): the entries that name it as the counterparty of 131 must keep reading an organization.
   ['ludy_finance.marketplace_party', 'party_id'],
-  // Recurring customer invoice templates derive buyer_kind from party.kind (#12904): a kind flip would silently alter future invoices.
-  ['ludy_finance.recurring_invoice_template', 'party_id'],
   ['ludy_kernel.conversation_identity', 'party_id'],
   ['ludy_kernel.conversation', 'party_id'],
   ['ludy_kernel.party', 'company_id'],

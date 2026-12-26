@@ -3,7 +3,6 @@
 // Uses decimal.js (@ludy/l10n-vn) across VND and Global ISO 4217 currencies. Zero DB or network calls.
 import type {
   RecurringInvoiceFrequency,
-  RecurringInvoiceGenerationStatus,
   RecurringInvoiceLineInput,
 } from '@ludy/kernel-contract';
 import { Decimal, money, normalizeVatRate, ratePercent, writtenVatRate } from '@ludy/l10n-vn';
@@ -38,18 +37,6 @@ export function isDueInPeriod(periodYm: string, frequency: RecurringInvoiceFrequ
   if (frequency === 'monthly') return true;
   const month = Number(periodYm.slice(5, 7));
   return QUARTER_START_MONTHS.has(month);
-}
-
-/** Maps a generation row's linked e-invoice draft state to a template generation status. */
-export function mapDraftStateToGenerationStatus(
-  hasGeneration: boolean,
-  draftState: string | null | undefined,
-): RecurringInvoiceGenerationStatus {
-  if (!hasGeneration) return 'not_generated';
-  if (draftState === 'issued') return 'issued';
-  if (draftState === 'pending' || draftState === 'submitting') return 'pending_approval';
-  if (draftState === 'rejected' || draftState === 'failed') return 'rejected';
-  return 'draft';
 }
 
 export type RecurringInvoiceLineError =

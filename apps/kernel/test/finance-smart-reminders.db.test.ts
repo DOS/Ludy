@@ -463,25 +463,25 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
       { description: 'Phí dịch vụ định kỳ', quantity: '1', unitPrice: '1000000', vatRate: '0' },
     ]);
     await admin(async (c) => {
-      // Active recurring invoice template on o.entity for cUpcoming.
+      // Active recurring sales invoice schedule on o.entity for cUpcoming.
       await c.query(
-        `INSERT INTO ludy_finance.recurring_invoice_template
-         (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by)
-         VALUES ($1, $2, $3, $4, 'Phí bảo trì hàng tháng', 'monthly', 5, 'VND', $5::jsonb, true, true, $6)`,
+        `INSERT INTO ludy_finance.recurring_sales_invoice
+         (org_id, id, legal_entity_id, name, status, cadence, day_of_month, start_date, currency, buyer_kind, buyer_party_id, lines, attach_payment_link, created_by)
+         VALUES ($1, $2, $3, 'Phí bảo trì hàng tháng', 'active', 'monthly', 5, '2026-01-01', 'VND', 'business', $4, $5::jsonb, true, $6)`,
         [o.orgId, readyTemplateId, o.entity, cUpcoming, sampleLinesJson, o.owner],
       );
-      // Inactive template on o.entity for cOver7 (must be excluded).
+      // Paused schedule on o.entity for cOver7 (must be excluded).
       await c.query(
-        `INSERT INTO ludy_finance.recurring_invoice_template
-         (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by)
-         VALUES ($1, $2, $3, $4, 'Mẫu tạm dừng', 'monthly', 10, 'VND', $5::jsonb, false, false, $6)`,
+        `INSERT INTO ludy_finance.recurring_sales_invoice
+         (org_id, id, legal_entity_id, name, status, cadence, day_of_month, start_date, currency, buyer_kind, buyer_party_id, lines, attach_payment_link, created_by)
+         VALUES ($1, $2, $3, 'Mẫu tạm dừng', 'paused', 'monthly', 10, '2026-01-01', 'VND', 'business', $4, $5::jsonb, false, $6)`,
         [o.orgId, randomUUID(), o.entity, cOver7, sampleLinesJson, o.owner],
       );
-      // Active template on branchId for cOver30 (different legal_entity_id -> must NOT leak into o.entity).
+      // Active schedule on branchId for cOver30 (different legal_entity_id -> must NOT leak into o.entity).
       await c.query(
-        `INSERT INTO ludy_finance.recurring_invoice_template
-         (org_id, id, legal_entity_id, party_id, label, frequency, day_of_month, currency, lines_json, auto_payment_link, active, created_by)
-         VALUES ($1, $2, $3, $4, 'Mẫu chi nhánh 2', 'monthly', 15, 'VND', $5::jsonb, true, true, $6)`,
+        `INSERT INTO ludy_finance.recurring_sales_invoice
+         (org_id, id, legal_entity_id, name, status, cadence, day_of_month, start_date, currency, buyer_kind, buyer_party_id, lines, attach_payment_link, created_by)
+         VALUES ($1, $2, $3, 'Mẫu chi nhánh 2', 'active', 'monthly', 15, '2026-01-01', 'VND', 'business', $4, $5::jsonb, true, $6)`,
         [o.orgId, randomUUID(), branchId, cOver30, sampleLinesJson, o.owner],
       );
 
