@@ -54,6 +54,17 @@ import { formatFileSize } from '../capture/validation.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import { loadMeetingLinkTargets } from './actions.ts';
 import { PreRecordBriefCard } from './PreMeetingBriefSheet.tsx';
+import { MobileSmeTemplatePickerCard } from './MobileSmeTemplatePickerCard.tsx';
+import {
+  buildSmeTemplateNoteScaffold,
+  countCodePoints,
+  getSmeQuickTemplate,
+  parseSmeScaffoldSections,
+  prefillCueIntoNoteDraft,
+  smeQuickTemplateLabel,
+  truncateCodePointsSafe,
+  type SmeQuickTemplateId,
+} from './sme-templates-scorecard-model.ts';
 import {
   meetingVisibilityLabelKey,
   type MeetingLinkTargetOption,
@@ -296,6 +307,14 @@ function LinkTargetPicker(props: {
   );
 }
 
+interface StoredActiveSmeScaffold {
+  readonly scopeKey: string;
+  readonly startedAtMs: number;
+  readonly draft: string;
+}
+
+const activeSmeScaffoldByStore = new WeakMap<ActiveRecordingStore, StoredActiveSmeScaffold>();
+
 export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const {
     serverUrl,
@@ -355,6 +374,31 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const [language, setLanguage] = useState<MeetingLanguage>(locale === 'en' ? 'en' : 'vi');
   const [visibility, setVisibility] = useState<MeetingVisibility>('attendees');
   const [summaryTemplate, setSummaryTemplate] = useState<BuiltInSummaryTemplate>(DEFAULT_SUMMARY_TEMPLATE);
+  const [selectedSmeTemplateId, setSelectedSmeTemplateId] = useState<SmeQuickTemplateId | null>(null);
+  const [smeScaffoldFeedback, setSmeScaffoldFeedback] = useState<{
+    tone: 'info' | 'warn';
+    text: string;
+  } | null>(null);
+  const [preStartScaffoldDraft, setPreStartScaffoldDraft] = useState('');
+  const preStartScaffoldDraftRef = useRef(preStartScaffoldDraft);
+  preStartScaffoldDraftRef.current = preStartScaffoldDraft;
+  const initialScopeKey = `${serverUrl}|${orgSlug}|${userId ?? ''}`;
+  const [activeSmeScaffoldDraft, setActiveSmeScaffoldDraft] = useState(() => {
+    if (!initialActiveHere) return '';
+    const stored = activeSmeScaffoldByStore.get(activeStore);
+    if (
+      stored &&
+      stored.scopeKey === initialScopeKey &&
+      stored.startedAtMs === (initialActiveHere.startedAtMs ?? 0)
+    ) {
+      return stored.draft;
+    }
+    return '';
+  });
+  const activeSmeScaffoldSections = useMemo(
+    () => parseSmeScaffoldSections(activeSmeScaffoldDraft),
+    [activeSmeScaffoldDraft],
+  );
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedPartyId, setSelectedPartyId] = useState<string | null>(null);
   const [consentMethod, setConsentMethod] = useState<LiveConsentMethod | null>(null);
@@ -654,6 +698,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setConsentConfirmed(false);
     setConsentMethod(null);
     setMomentFeedback(null);
+    preStartScaffoldDraftRef.current = '';
+    setPreStartScaffoldDraft('');
+    activeSmeScaffoldByStore.delete(activeStore);
+    setActiveSmeScaffoldDraft('');
+    setSmeScaffoldFeedback(null);
+    setSelectedSmeTemplateId(null);
     setLiveNotesFilter('all');
     setLastRemovedNote(null);
     setRehydratedFromOffline(false);
@@ -980,6 +1030,10 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       (restoredPartyId !== null && selectedPartyId === restoredPartyId))
       ? selectedPartyId
       : null;
+  const effectiveProjectName =
+    effectiveProjectId
+      ? (projectTargets.find((p) => p.id === effectiveProjectId)?.name ?? null)
+      : null;
   const effectivePartyName =
     effectivePartyId
       ? (partyTargets.find((p) => p.id === effectivePartyId)?.name ?? null)
@@ -989,6 +1043,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     const prev = prevScopeKeyRef.current;
     prevScopeKeyRef.current = scopeKey;
     setSummaryTemplate(DEFAULT_SUMMARY_TEMPLATE);
+    setSelectedSmeTemplateId(null);
+    setSmeScaffoldFeedback(null);
     setSelectedProjectId(null);
     setSelectedPartyId(null);
     noteDraftRef.current = '';
@@ -1350,10 +1406,15 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         recoveredOfflineNotes !== null && recoveredCarryoverAccepted
           ? recoveredOfflineNotes.pendingNotes
           : [];
-      const carriedDraft =
+      const preInsertedDraft = preStartScaffoldDraftRef.current;
+      const recoveredDraft =
         recoveredOfflineNotes !== null && recoveredCarryoverAccepted
           ? recoveredOfflineNotes.draftText
           : '';
+      // Keep the multi-line SME scaffold in its own checklist state during recording so
+      // single-line quick-note sanitization, 1-tap bookmarks, and Stop flush never flatten,
+      // swallow, or save unedited blank template prompts as meeting notes.
+      const carriedDraft = truncateCodePointsSafe(recoveredDraft, NOTES_APPEND_TEXT_MAX);
       const startedAtMs = Date.now();
       localNotesMutationSeqRef.current += 1;
       rehydrateReqSeqRef.current += 1;
@@ -1380,6 +1441,19 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       };
       activeStore.set(nextActiveMeta);
       setConsentConfirmed(false);
+      if (preInsertedDraft.trim().length > 0) {
+        activeSmeScaffoldByStore.set(activeStore, {
+          scopeKey: `${targetScope.serverUrl}|${targetScope.orgSlug}|${targetScope.userId}`,
+          startedAtMs,
+          draft: preInsertedDraft,
+        });
+      } else {
+        activeSmeScaffoldByStore.delete(activeStore);
+      }
+      setActiveSmeScaffoldDraft(preInsertedDraft);
+      preStartScaffoldDraftRef.current = '';
+      setPreStartScaffoldDraft('');
+      setSmeScaffoldFeedback(null);
       noteDraftRef.current = carriedDraft;
       setNoteDraft(carriedDraft);
       setNoteError(null);
@@ -1388,7 +1462,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       setLastRemovedNote(null);
       setRecoveredOfflineNotes(null);
       setRecoveredCarryoverAccepted(false);
-      setRehydratedFromOffline(carriedNotes.length > 0 || carriedDraft.length > 0);
+      setRehydratedFromOffline(carriedNotes.length > 0 || recoveredDraft.length > 0);
       persistLiveNotesNow(nextActiveMeta, carriedDraft);
       const nextStatus: AudioRecorderStatus = status ?? {
         state: 'recording',
@@ -1493,6 +1567,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     setNoteDraft('');
     setNoteError(null);
     setMomentFeedback(null);
+    preStartScaffoldDraftRef.current = '';
+    setPreStartScaffoldDraft('');
+    activeSmeScaffoldByStore.delete(activeStore);
+    setActiveSmeScaffoldDraft('');
+    setSmeScaffoldFeedback(null);
+    setSelectedSmeTemplateId(null);
     setLiveNotesFilter('all');
     setLastRemovedNote(null);
     setRehydratedFromOffline(false);
@@ -1818,6 +1898,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     if (mountedRef.current) {
       discardConfirmRef.current = null;
       setConfirmingDiscard(false);
+      activeSmeScaffoldByStore.delete(activeStore);
+      setActiveSmeScaffoldDraft('');
       noteDraftRef.current = '';
       setNoteDraft('');
       setNoteError(null);
@@ -2369,6 +2451,57 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
     }
   }
 
+  function handleSelectSmeTemplate(
+    templateId: SmeQuickTemplateId,
+    builtInTemplate: BuiltInSummaryTemplate,
+  ) {
+    setSelectedSmeTemplateId(templateId);
+    setSummaryTemplate(builtInTemplate);
+    setSmeScaffoldFeedback(null);
+  }
+
+  function handleInsertSmeTemplateScaffold(templateId: SmeQuickTemplateId) {
+    const tpl = getSmeQuickTemplate(templateId);
+    setSelectedSmeTemplateId(templateId);
+    setSummaryTemplate(tpl.builtInTemplate);
+    const outcome = buildSmeTemplateNoteScaffold({
+      existingDraft: preStartScaffoldDraftRef.current,
+      templateId,
+      locale,
+      maxChars: NOTES_APPEND_TEXT_MAX,
+    });
+    const label = smeQuickTemplateLabel(tpl, locale);
+    if (outcome.alreadyPresent) {
+      setSmeScaffoldFeedback({
+        tone: 'info',
+        text:
+          locale === 'en'
+            ? `Note scaffold "${label}" is already in your draft.`
+            : `Khung ghi chú "${label}" đã có sẵn trong bản nháp.`,
+      });
+      return;
+    }
+    if (outcome.limitReached) {
+      setSmeScaffoldFeedback({
+        tone: 'warn',
+        text:
+          locale === 'en'
+            ? `Draft notes reached the ${NOTES_APPEND_TEXT_MAX}-character limit.`
+            : `Bản nháp ghi chú đã gần đủ ${NOTES_APPEND_TEXT_MAX} ký tự, không thể chèn thêm.`,
+      });
+      return;
+    }
+    preStartScaffoldDraftRef.current = outcome.draft;
+    setPreStartScaffoldDraft(outcome.draft);
+    setSmeScaffoldFeedback({
+      tone: outcome.truncated ? 'warn' : 'info',
+      text:
+        locale === 'en'
+          ? `Prepared "${label}" multi-line note checklist for recording.`
+          : `Đã chuẩn bị khung ghi chú "${label}" (hiển thị dạng danh sách gợi ý khi ghi âm).`,
+    });
+  }
+
   function handleChangeNoteDraft(nextDraft: string) {
     localNotesMutationSeqRef.current += 1;
     draftUserEditedRef.current = true;
@@ -2627,6 +2760,102 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
           </Text>
 
           <Body tone="muted">{t('meetings.record.lockScreenHint')}</Body>
+
+          {activeSmeScaffoldSections.length > 0 ? (
+            <View
+              testID="live-sme-scaffold-card"
+              style={{
+                borderWidth: 1,
+                borderColor: palette.border,
+                borderRadius: 12,
+                padding: 12,
+                backgroundColor: palette.background,
+                gap: 8,
+              }}
+            >
+              <View style={styles.row}>
+                <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                  {locale === 'en'
+                    ? 'SME Note Checklist (tap a cue to fill)'
+                    : 'Khung ghi chú nhanh (chạm mục để điền)'}
+                </Text>
+                <Pressable
+                  testID="live-sme-scaffold-dismiss"
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    locale === 'en'
+                      ? 'Dismiss SME note checklist'
+                      : 'Ẩn khung ghi chú nhanh'
+                  }
+                  onPress={() => {
+                    activeSmeScaffoldByStore.delete(activeStore);
+                    setActiveSmeScaffoldDraft('');
+                  }}
+                  style={{
+                    minHeight: 48,
+                    minWidth: 48,
+                    paddingHorizontal: 10,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: palette.border,
+                    backgroundColor: palette.surface,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                    {locale === 'en' ? 'Hide' : 'Ẩn khung'}
+                  </Text>
+                </Pressable>
+              </View>
+
+              {activeSmeScaffoldSections.map((section, sIdx) => (
+                <View key={`${section.heading}-${sIdx}`} style={{ gap: 6 }}>
+                  {section.heading ? (
+                    <Text style={[styles.meta, { color: palette.primary, fontWeight: '700' }]}>
+                      {section.heading}
+                    </Text>
+                  ) : null}
+                  {section.cues.map((cue, cIdx) => (
+                    <Pressable
+                      key={`${sIdx}-${cIdx}`}
+                      testID={`live-sme-scaffold-cue-${sIdx}-${cIdx}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        locale === 'en'
+                          ? `Prefill note cue: ${cue}`
+                          : `Điền gợi ý vào ô ghi chú: ${cue}`
+                      }
+                      disabled={busyAction !== null || !activeMetaHere}
+                      onPress={() =>
+                        handleChangeNoteDraft(
+                          prefillCueIntoNoteDraft(
+                            noteDraftRef.current,
+                            cue,
+                            NOTES_APPEND_TEXT_MAX,
+                          ),
+                        )
+                      }
+                      style={{
+                        minHeight: 48,
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: palette.border,
+                        backgroundColor: palette.surface,
+                        paddingHorizontal: 12,
+                        paddingVertical: 10,
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Text style={{ fontSize: 14, color: palette.text }}>
+                        {`- ${cue}`}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ))}
+            </View>
+          ) : null}
 
           {renderLiveRecordingNotesPanel({
             palette,
@@ -2938,12 +3167,33 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
                     label={label}
                     accessibilityLabel={`${t('meetings.record.templateLabel')}: ${label}`}
                     selected={summaryTemplate === tpl}
-                    onPress={() => setSummaryTemplate(tpl)}
+                    onPress={() => {
+                      setSummaryTemplate(tpl);
+                      setSelectedSmeTemplateId(null);
+                      setSmeScaffoldFeedback(null);
+                    }}
                   />
                 );
               })}
             </View>
           </View>
+
+          <MobileSmeTemplatePickerCard
+            title={title}
+            projectName={effectiveProjectName}
+            customerName={effectivePartyName}
+            hasProject={effectiveProjectId !== null}
+            hasCustomer={effectivePartyId !== null}
+            selectedTemplateId={selectedSmeTemplateId}
+            activeBuiltInTemplate={summaryTemplate}
+            noteDraftLength={countCodePoints(preStartScaffoldDraft)}
+            maxDraftChars={NOTES_APPEND_TEXT_MAX}
+            locale={locale}
+            disabled={busyAction !== null}
+            scaffoldFeedback={smeScaffoldFeedback}
+            onSelectTemplate={handleSelectSmeTemplate}
+            onInsertScaffold={handleInsertSmeTemplateScaffold}
+          />
 
           <LinkTargetPicker
             label={t('meetings.record.projectPickerLabel')}

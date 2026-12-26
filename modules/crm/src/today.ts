@@ -17,6 +17,7 @@ import { z } from 'zod';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { bookingsOfDay, countRecentlyEndedConfirmedBookings } from './bookings.ts';
 import { queryDueBackCustomers } from './due-back.ts';
+import { queryLifecycleDueSummary } from './lifecycle.ts';
 import { countNextSteps, loadNextSteps } from './next-steps.ts';
 import { openDiscountRequests } from './quote-discount.ts';
 import { queryDueReviewAsks } from './review-asks.ts';
@@ -369,6 +370,19 @@ export const crmToday = defineQuery({
             id: 'customers-due-back',
             title: { key: 'crm.customersDueBack', params: { count: dueBack.length } },
             count: dueBack.length,
+            severity: 'info',
+            href: '/deals?tab=next',
+          });
+        }
+        // Upcoming customer birthdays and consumable product reorders due (#12846, Wave I2): 100% AI-off deterministic Home flag.
+        const lifecycleSummary = await queryLifecycleDueSummary(ctx, { now, includeMailSuppression: true });
+        if (lifecycleSummary.total > 0) {
+          items.push({
+            kind: 'flag',
+            app: 'crm',
+            id: 'lifecycle-due',
+            title: { key: 'crm.lifecycleDue', params: { count: lifecycleSummary.total } },
+            count: lifecycleSummary.total,
             severity: 'info',
             href: '/deals?tab=next',
           });

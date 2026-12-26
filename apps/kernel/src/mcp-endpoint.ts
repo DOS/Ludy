@@ -24,7 +24,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { DomainError, toDomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { defaultCoworkers, zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpMyProposalsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
-import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, MCP_WRITE_SCOPE_IDS, MILESTONE_STATUSES, MONTH_CLOSE_ITEMS, ORDER_RETURN_CLAIM_STATUSES, ORDER_RETURN_CLAIM_TYPES, ORDER_WARRANTY_WAKE_STATES, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpGiftCardsInput, zMcpGroupSessionsInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpOrderMilestonesQuery, zMcpOrderReturnClaimsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_GAP_CODES, CRM_DOSSIER_STATUSES, FEEDBACK_MODERATION_STATUSES, FEEDBACK_RECOVERY_STATUSES, FEEDBACK_SOURCE_KINDS, LIFECYCLE_REMINDER_KINDS, MCP_WRITE_SCOPE_IDS, MILESTONE_STATUSES, MONTH_CLOSE_ITEMS, ORDER_RETURN_CLAIM_STATUSES, ORDER_RETURN_CLAIM_TYPES, ORDER_WARRANTY_WAKE_STATES, REP_STYLE_HINTS, REP_STYLE_LENGTH_PREFS, REP_STYLE_SALUTATIONS, SALES_WEEK_CONTACT_SOURCES, SALES_WEEK_STALE_REASONS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, type TodayCoworkers, zCrmMcpCustomFieldsInput, zCrmMcpDossierGetInput, zGrantCoworkerKey, zMcpConversationContextInput, zMcpDealContextInput, zMcpDecisionsInput, zMcpFeedbackListInput, zMcpGiftCardsInput, zMcpGroupSessionsInput, zMcpLifecycleDueInput, zMcpLoyaltyStatusInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpOrderMilestonesQuery, zMcpOrderReturnClaimsInput, zMcpRepStyleGetInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpServicePacksInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zSalesWeekSummaryInput, zZaloAudienceInput } from '@ludy/kernel-contract';
 import { zMcpEmailApiMessagesInput, zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSegmentPresetsInput, zMcpEmailSendersInput, zMcpEmailSequencesInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
 import { zMcpAffiliatesInput, zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpItemsListInput, zMcpQuoteInput, zMcpQuotePresetsInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
@@ -2938,6 +2938,65 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       annotations: READ_ONLY,
       read: run('crm.mcp.affiliates'),
       rows: (value) => rowCount(value.partners),
+    },
+    {
+      name: 'ludy_crm_lifecycle_due',
+      title: 'Customer birthday perks and consumable reorder due queue',
+      description:
+        'Lists opted-in contacts with upcoming birthdays (7-day window) or due consumable product reorders (last confirmed paid order + reorder_cycle_days elapsed within the 60-day lookback, excluding opted-out, suppressed, erased, archived, snoozed, and already-reordered contacts) with strictly zero customer PII (returns partyId, contactPointId, kind, Vietnam dueOn date, daysDelta, cycleKey, quotePresetId, reorderCycleDays, sourceOrderId, and hasEmail; checkoutSlugs is empty in MCP company scope; never returns names, emails, phones, or notes). Use after engage.customer_lifecycle_due wakes before proposing a human-approved 1-to-1 care or reorder reminder via ludy_crm_lifecycle_send_reminder (passing the pinned contactPointId). Read only.',
+      module: 'crm',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          kind: { enum: ['all', ...LIFECYCLE_REMINDER_KINDS] },
+          limit: { type: 'integer', minimum: 1, maximum: 50 },
+        },
+        additionalProperties: false,
+      },
+      argsSchema: zMcpLifecycleDueInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          tainted: { enum: [true] },
+          birthdayCount: { type: 'integer' },
+          reorderCount: { type: 'integer' },
+          checkoutSlugs: { type: 'array', items: { type: 'string' } },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                partyId: { type: 'string' },
+                contactPointId: { type: 'string' },
+                kind: { enum: [...LIFECYCLE_REMINDER_KINDS] },
+                dueOn: { type: 'string' },
+                daysDelta: { type: 'integer' },
+                cycleKey: { type: 'string' },
+                quotePresetId: NS,
+                reorderCycleDays: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+                sourceOrderId: NS,
+                hasEmail: { type: 'boolean' },
+              },
+              required: [
+                'partyId',
+                'contactPointId',
+                'kind',
+                'dueOn',
+                'daysDelta',
+                'cycleKey',
+                'quotePresetId',
+                'reorderCycleDays',
+                'sourceOrderId',
+                'hasEmail',
+              ],
+            },
+          },
+        },
+        required: ['tainted', 'birthdayCount', 'reorderCount', 'checkoutSlugs', 'items'],
+      },
+      annotations: READ_ONLY,
+      read: run('crm.mcp.lifecycle_due'),
+      rows: (value) => rowCount(value.items),
     },
     {
       name: 'ludy_crm_feedback_list',
