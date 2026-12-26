@@ -193,16 +193,11 @@ suite('Waves 25-26 offline sandbox E2E integration (#13003)', () => {
 
   // Deterministic offline fetch mock for Global Open Banking adapters (Wise, Stripe, Plaid, GoCardless).
   const offlineOpenBankingFetch: Fetch = async (url, init) => {
-    if (url.startsWith('https://api.wise.com/2026Q4/profiles') && !url.includes('/balances')) {
-      return jsonResponse([{ id: 1001, businessName: 'Acme Global', currentState: 'VISIBLE' }]);
-    }
-    if (url.startsWith('https://api.wise.com/2026Q4/profiles/1001/balances') && !url.includes('statement')) {
-      return jsonResponse([{ id: 2001, currency: 'USD', name: 'Wise USD Main' }]);
-    }
     if (url.includes('/statement.json')) {
       return jsonResponse({
         transactions: [
           {
+            type: 'CREDIT',
             referenceNumber: 'WISE-TX-001',
             date: '2026-10-15T10:00:00Z',
             amount: { value: 250.5, currency: 'USD' },
@@ -212,12 +207,23 @@ suite('Waves 25-26 offline sandbox E2E integration (#13003)', () => {
         ],
       });
     }
+    if (url.startsWith('https://api.wise.com/2026Q4/profiles/1001/balances')) {
+      return jsonResponse([{ id: 2001, currency: 'USD', name: 'Wise USD Main' }]);
+    }
+    if (url.startsWith('https://api.wise.com/2026Q4/profiles')) {
+      return jsonResponse([{ id: 1001, businessName: 'Acme Global', currentState: 'VISIBLE' }]);
+    }
+    if (url.startsWith('https://api.stripe.com/v1/account')) {
+      return jsonResponse({ id: 'acct_sbx_w27_001' });
+    }
     if (url.startsWith('https://api.stripe.com/v1/balance_transactions')) {
       return jsonResponse({
         data: [
           {
             id: 'txn_sbx_001',
             created: 1792058400,
+            amount: 5000,
+            fee: 100,
             net: 4900,
             currency: 'usd',
             description: 'Stripe payout order',
