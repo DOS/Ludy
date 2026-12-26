@@ -11707,6 +11707,7 @@ export interface SignEnvelopePageTextTable {
 /** ludy_sign.envelope_post_seal_state */
 export interface SignEnvelopePostSealStateTable {
   org_id: string;
+  id: Generated<string>;
   envelope_id: string;
   contract_direction: Generated<string>;
   sales_invoice_draft_id: string | null;

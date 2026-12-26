@@ -233,7 +233,7 @@ suite('eSign Wave 54A persistent envelope_post_seal_state ledger on PostgreSQL 1
     const envHr = await createEnvelope(ownerA, orgA, 'Hop dong lao dong Nhan vien A', 'hr_contract');
     const envMeeting = await createEnvelope(ownerA, orgA, 'Bien ban hop HDQT');
     await adminReplica(
-      `UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $3::uuid WHERE org_id = $1::uuid AND id = $2::uuid`,
+      `UPDATE ludy_sign.envelope SET source_kind = 'meeting_minutes', source_id = $3::uuid, source_revision = 1 WHERE org_id = $1::uuid AND id = $2::uuid`,
       [orgA, envMeeting, randomUUID()],
     );
 

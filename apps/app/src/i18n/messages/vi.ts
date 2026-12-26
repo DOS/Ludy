@@ -64091,6 +64091,11 @@ export const vi = {
       analytics: {
         summary: 'Xem phân tích tỷ lệ hoàn tất và thời gian ký theo nhân sự và mẫu tài liệu',
       },
+      post_seal: {
+        get: 'Đọc trạng thái xử lý sau niêm phong của hồ sơ ký',
+        record_action: 'Ghi nhận thao tác chuyển tiếp sau niêm phong của hồ sơ ký',
+        pending_list: 'Liệt kê các hồ sơ đã niêm phong còn chờ xử lý sau ký',
+      },
       api_key: {
         create: 'Tạo khóa API giới hạn quyền cho tích hợp Ký kết',
         list: 'Xem danh sách khóa API tích hợp Ký kết của tổ chức',

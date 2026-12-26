@@ -64058,6 +64058,11 @@ export const en = {
       analytics: {
         summary: 'Read signing completion rate and turnaround analytics by staff member and template',
       },
+      post_seal: {
+        get: 'Read the persistent post-seal handoff state of a signing envelope',
+        record_action: 'Record a post-seal handoff action for a sealed signing envelope',
+        pending_list: 'List sealed signing envelopes with pending post-seal handoffs',
+      },
       api_key: {
         create: 'Create a scoped eSign integration API key',
         list: 'List organization eSign integration API keys',

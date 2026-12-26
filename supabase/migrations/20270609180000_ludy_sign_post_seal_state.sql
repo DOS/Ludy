@@ -11,6 +11,7 @@ SET LOCAL lock_timeout = '2s';
 
 CREATE TABLE IF NOT EXISTS ludy_sign.envelope_post_seal_state (
   org_id uuid NOT NULL,
+  id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
   envelope_id uuid NOT NULL,
   contract_direction text NOT NULL DEFAULT 'revenue'
     CHECK (contract_direction IN ('revenue', 'expense', 'internal')),
@@ -22,7 +23,8 @@ CREATE TABLE IF NOT EXISTS ludy_sign.envelope_post_seal_state (
     CHECK (ops_status IN ('pending', 'completed', 'skipped')),
   updated_by uuid,
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  PRIMARY KEY (org_id, envelope_id),
+  PRIMARY KEY (org_id, id),
+  CONSTRAINT envelope_post_seal_state_org_envelope_uidx UNIQUE (org_id, envelope_id),
   CONSTRAINT envelope_post_seal_state_envelope_fk FOREIGN KEY (org_id, envelope_id)
     REFERENCES ludy_sign.envelope (org_id, id) ON DELETE CASCADE
 );

@@ -15,12 +15,9 @@ import {
   type SignPostSealStateRecord,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { applyEnvelopeVisibilityFilter, assertCanAccessEnvelopeRow } from './hr-visibility.ts';
+import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
-import {
-  applyMeetingMinutesVisibilityFilter,
-  assertCanAccessMeetingMinutesEnvelopeRow,
-} from './meeting-visibility.ts';
+import { assertCanAccessMeetingMinutesEnvelopeRow } from './meeting-visibility.ts';
 import { SIGN_READERS, SIGN_WRITERS, userIdOf, type SignCommandList, type SignQueryList } from './shared.ts';
 
 function foldDirectionText(value: string): string {
@@ -397,9 +394,6 @@ const signPostSealPendingList = defineQuery({
         .where('e.status', '=', 'completed')
         .where('e.seal_status', '=', 'sealed')
         .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes']);
-
-      query = applyEnvelopeVisibilityFilter(ctx, query, 'e');
-      query = applyMeetingMinutesVisibilityFilter(ctx, query, 'e');
 
       if (includeSkipped) {
         query = query.where((eb) =>

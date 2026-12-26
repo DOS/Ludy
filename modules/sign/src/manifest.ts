@@ -323,6 +323,7 @@ export const SIGN_ENVELOPE_STAR_TABLE = columns([
 
 export const SIGN_ENVELOPE_POST_SEAL_STATE_TABLE = columns([
   'org_id',
+  'id',
   'envelope_id',
   'contract_direction',
   'sales_invoice_draft_id',

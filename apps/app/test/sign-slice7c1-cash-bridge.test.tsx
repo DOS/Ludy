@@ -1062,6 +1062,8 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
   });
 
   it('guards PostSealBridgeCard against duplicates when state is pending, persisted, expense, or internal (#13039)', () => {
+    const tagByTestId = (html: string, tag: string, testId: string) =>
+      html.match(new RegExp(`<${tag}[^>]*data-testid="${testId}"[^>]*>`))?.[0] ?? '';
     testState.modules = ['sign', 'finance', 'projects'];
     const standaloneEnv = {
       id: 'env-wave54a',
