@@ -78,8 +78,7 @@ BEGIN
 END $$;
 
 -- Note: partial index journal_line_cost_object_code_idx is built concurrently in
--- 20270610190001_ludy_finance_cost_object_code_idx.sql (-- ludy:concurrent-index) so
--- ledger writes are never blocked by a SHARE lock.
+-- 20270610190001_ludy_finance_cost_object_code_idx.sql so ledger writes are never blocked by a SHARE lock.
 
 -- ---------------------------------------------------------------------------
 -- 2. ludy_finance.post_journal_entry() (same 8-arg signature, backwards-compatible)
