@@ -5,9 +5,11 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { SIGN_READERS,
   SIGN_WRITERS,
+  assertEsignQuotaForCreate,
   assertQuoteDiscountApproved,
   assertSignSourceFileConfidentiality,
   assertValidEnvelopeExpiry,
+  getContextEsignQuota,
   parseFieldCondition,
   parseFieldFormula,
   parseFieldOptions,
@@ -804,6 +806,7 @@ const envelopeCreateRevision = defineCommand({
   ],
   handler: async (ctx, input): Promise<SignEnvelopeCreateRevisionResult> => {
     const userId = userIdOf(ctx);
+    await assertEsignQuotaForCreate(ctx, getContextEsignQuota(ctx));
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`sign.deposit_profile:${ctx.orgId}`}, 0))`.execute(
       ctx.trx,
     );

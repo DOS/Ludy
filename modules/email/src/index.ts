@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { resolveSoftHardQuota, type ResourceQuotaSnapshotReader } from '@ludy/kernel';
+import type { CommandDef } from '@ludy/kernel-runtime';
 import { apiPlaygroundCommands, apiPlaygroundQueries } from './api-playground.ts';
 import { apiUsageQueries } from './api-usage.ts';
 import { audienceCommands, audienceQueries } from './audiences.ts';
 import { campaignReplyCommands, campaignReplyQueries } from './campaign-replies.ts';
-import { campaignCommands, campaignQueries } from './campaigns.ts';
+import { campaignCommands, campaignQueries, setContextEmailQuota } from './campaigns.ts';
 import { consentCommands, consentQueries } from './consent.ts';
 import { emailEngageProposalCommands } from './engage-proposals.ts';
 import { journeyCommands, journeyQueries } from './journeys.ts';
@@ -43,6 +45,39 @@ export * from './settings.ts';
 export * from './templates.ts';
 export * from './webhooks.ts';
 
-export const emailCommands = [...senderCommands, ...providerCommands, ...templateCommands, ...consentCommands, ...audienceCommands, ...campaignCommands, ...campaignReplyCommands, ...sequenceCommands, ...journeyCommands, ...mcpEmailDraftCommands, ...emailEngageProposalCommands, ...emailWebhookCommands, ...apiPlaygroundCommands];
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() and avoids union explosion in tsconfig.dts.json.
+const baseEmailCommands: CommandDef<any, any>[] = [...senderCommands, ...providerCommands, ...templateCommands, ...consentCommands, ...audienceCommands, ...campaignCommands, ...campaignReplyCommands, ...sequenceCommands, ...journeyCommands, ...mcpEmailDraftCommands, ...emailEngageProposalCommands, ...emailWebhookCommands, ...apiPlaygroundCommands];
+
+const EMAIL_QUOTA_COMMANDS: ReadonlySet<string> = new Set([
+  'email.campaign.schedule',
+  'email.campaign.resume',
+  'email.campaign.dispatch',
+  'email.sequence.dispatch_enrollment',
+]);
+
+export interface EmailBillingOptions {
+  readonly billingSnapshot?: ResourceQuotaSnapshotReader | undefined;
+}
+
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() and avoids union explosion in tsconfig.dts.json.
+export function buildEmailCommands(options?: EmailBillingOptions): CommandDef<any, any>[] {
+  const snapshotReader = options?.billingSnapshot;
+  if (!snapshotReader) return baseEmailCommands;
+  return baseEmailCommands.map((cmd) => {
+    if (!EMAIL_QUOTA_COMMANDS.has(cmd.name)) return cmd;
+    return {
+      ...cmd,
+      handler: async (ctx, input) => {
+        // Resolve commercial outbound email quota before any DB query or lock (Section 3.5 / 4.4).
+        const quota = await resolveSoftHardQuota(snapshotReader, ctx.orgId, 'outboundEmailsPerMonth');
+        setContextEmailQuota(ctx, quota);
+        return cmd.handler(ctx, input);
+      },
+    };
+  });
+}
+
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() and avoids union explosion in tsconfig.dts.json.
+export const emailCommands: CommandDef<any, any>[] = buildEmailCommands();
 export const emailQueries = [...senderQueries, ...providerQueries, ...templateQueries, ...messageQueries, ...apiUsageQueries, ...apiPlaygroundQueries, ...consentQueries, ...audienceQueries, ...campaignQueries, ...campaignReplyQueries, ...sendTimeQueries, ...sequenceQueries, ...journeyQueries, ...emailMcpQueries, ...emailWebhookQueries];
 export { emailManifest } from './manifest.ts';

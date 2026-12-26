@@ -141,7 +141,7 @@ import { createBitbucketTransport, createGitlabTransport, githubTransport } from
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { analyticsCommands, analyticsManifest, analyticsQueries } from '@ludy/mod-analytics';
 import { messengerCommands, messengerManifest, messengerQueries, setMessengerWebhookBrokerAvailable } from '@ludy/mod-messenger';
-import { configureEmail, emailCommands, emailManifest, emailQueries, setEmailWebhookBrokerAvailable } from '@ludy/mod-email';
+import { buildEmailCommands, configureEmail, emailManifest, emailQueries, setEmailWebhookBrokerAvailable } from '@ludy/mod-email';
 import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setBotRtmsEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
   setSignCaBrokerAvailable,
@@ -149,7 +149,7 @@ import {
   setSignWebhookBrokerAvailable,
   signAiCommands,
   signAiQueries,
-  signCommands,
+  buildSignCommands,
   signManifest,
   signQueries,
 } from '@ludy/mod-sign';
@@ -552,14 +552,14 @@ export function moduleDefinitions(
     ),
     slug: config.GITHUB_APP_SLUG ?? null,
   });
+  const billingSnapshot = billing.snapshot
+    ? (orgId: string) => billing.snapshot!(orgId)
+    : SELF_HOST_BILLING_SNAPSHOT;
   const all: Record<ModuleId, () => ModuleDefinitions> = {
     kernel: () => {
       // Share one 60s ADR-0053 entitlement reader cache between homeLayoutGetQuery and homeLayoutSaveCommand.
       const homeLayoutEntitlementsReader =
         homeLayoutReader ?? createEntitlementsReader((orgId) => billing.entitlements(orgId));
-      const billingSnapshot = billing.snapshot
-        ? (orgId: string) => billing.snapshot!(orgId)
-        : SELF_HOST_BILLING_SNAPSHOT;
       return {
         commands: buildKernelCommands({
           orgCreateLimits: { perDay: config.ORG_CREATE_LIMIT_PER_DAY, total: config.ORG_CREATE_LIMIT_TOTAL },
@@ -597,12 +597,12 @@ export function moduleDefinitions(
     finance: () => ({ commands: financeCommands, queries: financeQueries }),
     social: () => ({ commands: socialCommands, queries: socialQueries }),
     ads: () => ({ commands: adsCommands, queries: adsQueries }),
-    email: () => ({ commands: emailCommands, queries: emailQueries }),
+    email: () => ({ commands: buildEmailCommands({ billingSnapshot }), queries: emailQueries }),
     crm: () => ({ commands: crmCommands, queries: crmQueries }),
     notes: () => ({ commands: notesCommands, queries: notesQueries }),
     meetings: () => ({ commands: meetingsCommands, queries: meetingsQueries }),
     projects: () => ({ commands: projectsCommands, queries: projectsQueries }),
-    sign: () => ({ commands: [...signCommands, ...signAiCommands], queries: [...signQueries, ...signAiQueries] }),
+    sign: () => ({ commands: [...buildSignCommands({ billingSnapshot }), ...signAiCommands], queries: [...signQueries, ...signAiQueries] }),
     hr: () => ({ commands: hrCommands, queries: hrQueries }),
     analytics: () => ({ commands: analyticsCommands, queries: [...analyticsQueries] }),
     messenger: () => ({ commands: messengerCommands, queries: [...messengerQueries] }),
