@@ -27,6 +27,7 @@ import { buildSingleMilestoneTaskInput } from '../../lib/sign-obligation-tasks.t
 import { toast } from '../../lib/toast.ts';
 import { ErrorText } from '../ui.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { MstLookupChip } from './mst-lookup-chip.tsx';
 import { SignObligationRowTaskButton } from './sign-obligation-task-button.tsx';
 
 export interface EnvelopeObligationsCardProps {
@@ -653,6 +654,19 @@ export function EnvelopeObligationsCard({
                   placeholder={t('counterpartyTaxCodePlaceholder')}
                   onChange={(e) => {
                     setCounterpartyTaxCode(e.target.value);
+                    setTaxCodeEdited(true);
+                    setDirty(true);
+                  }}
+                />
+                <MstLookupChip
+                  taxCode={counterpartyTaxCode}
+                  currentName={counterpartyName}
+                  testIdPrefix="obligation-mst"
+                  onApply={(fields) => {
+                    setCounterpartyTaxCode(fields.normalizedTaxCode);
+                    if (fields.legalName !== undefined) {
+                      setCounterpartyName(fields.legalName);
+                    }
                     setTaxCodeEdited(true);
                     setDirty(true);
                   }}

@@ -264,6 +264,8 @@ test('Slice 7b-2: conditional fields, server-side decimal.js VAT formula, hidden
       await signerPage.goto(signingUrl);
       await expect(signerPage.getByTestId('sign-ceremony-ready')).toBeVisible({ timeout: 30_000 });
       await expect.poll(() => new URL(signerPage.url()).hash).toBe('');
+      await expect(signerPage.getByTestId('ceremony-mobile-mode-toggle')).toBeVisible({ timeout: 15_000 });
+      await signerPage.getByTestId('ceremony-mode-toggle-pdf').click();
       await waitForPdfViewerReady(signerPage);
       await assertNoHorizontalOverflow(signerPage);
 

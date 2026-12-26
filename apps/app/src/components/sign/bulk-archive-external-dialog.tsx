@@ -936,7 +936,7 @@ export function BulkArchiveExternalDialog({
           onDrop={handleDrop}
           data-testid="sign-bulk-archive-dropzone"
           className={cn(
-            'flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-3 py-4 text-center transition-colors',
+            'flex min-w-0 flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-3 py-4 text-center transition-colors',
             isDragOver ? 'border-primary bg-primary/5' : 'border-border bg-muted/30',
           )}
         >
@@ -959,7 +959,7 @@ export function BulkArchiveExternalDialog({
             <Button
               type="button"
               variant="outline"
-              className="min-h-11 sm:min-h-9"
+              className="h-auto min-h-11 whitespace-normal [overflow-wrap:anywhere] sm:min-h-9"
               disabled={isBusy || items.length >= BULK_ARCHIVE_MAX_FILES}
               onClick={() => fileInputRef.current?.click()}
               data-testid="sign-bulk-archive-choose-files-btn"
@@ -1013,7 +1013,7 @@ export function BulkArchiveExternalDialog({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="min-h-11 sm:min-h-8"
+                className="h-auto min-h-11 whitespace-normal [overflow-wrap:anywhere] sm:min-h-8"
                 disabled={isBusy}
                 onClick={handleApplyDefaults}
                 data-testid="sign-bulk-archive-apply-defaults-btn"
@@ -1069,7 +1069,7 @@ export function BulkArchiveExternalDialog({
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="min-h-11 shrink-0 sm:min-h-8"
+                      className="h-auto min-h-11 shrink-0 whitespace-normal [overflow-wrap:anywhere] sm:min-h-8"
                       disabled={isBusy}
                       onClick={() =>
                         setDefaults((prev) => ({
@@ -1105,18 +1105,18 @@ export function BulkArchiveExternalDialog({
         {!isArchiving && archivedCount > 0 ? (
           <div
             data-testid="sign-bulk-archive-summary-banner"
-            className="space-y-2 rounded-lg border border-border bg-muted/40 p-3"
+            className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/40 p-3"
           >
-            <div className="space-y-0.5">
-              <p className="text-sm font-medium text-foreground">{copy.summaryTitle(archivedCount, items.length)}</p>
-              <p className="text-xs text-muted-foreground">{copy.summaryHint}</p>
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">{copy.summaryTitle(archivedCount, items.length)}</p>
+              <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{copy.summaryHint}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <AiActionButton
                 aiModule="sign"
                 type="button"
                 variant="secondary"
-                className="min-h-11 sm:min-h-9"
+                className="h-auto min-h-11 whitespace-normal [overflow-wrap:anywhere] sm:min-h-9"
                 disabled={isBusy}
                 onClick={() => void handleVyBatchExtract(false)}
                 data-testid="sign-bulk-archive-vy-extract-btn"
@@ -1127,7 +1127,7 @@ export function BulkArchiveExternalDialog({
                 aiModule="sign"
                 type="button"
                 variant="outline"
-                className="min-h-11 sm:min-h-9"
+                className="h-auto min-h-11 whitespace-normal [overflow-wrap:anywhere] sm:min-h-9"
                 loading={isSuggestingFolder}
                 disabled={isBusy}
                 onClick={() => void handleVyFolderSuggest()}
@@ -1139,7 +1139,7 @@ export function BulkArchiveExternalDialog({
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-11 sm:min-h-9"
+                  className="h-auto min-h-11 whitespace-normal [overflow-wrap:anywhere] sm:min-h-9"
                   disabled={isBusy}
                   onClick={() => void handleVyBatchExtract(true)}
                   data-testid="sign-bulk-archive-scan-preview-btn"
@@ -1150,7 +1150,7 @@ export function BulkArchiveExternalDialog({
               <Button
                 type="button"
                 variant="outline"
-                className="min-h-11 sm:min-h-9"
+                className="h-auto min-h-11 whitespace-normal [overflow-wrap:anywhere] sm:min-h-9"
                 disabled={isBusy}
                 loading={isPreparingReview}
                 onClick={() => void buildReviewRowsForArchivedItems(itemsRef.current)}
@@ -1162,7 +1162,7 @@ export function BulkArchiveExternalDialog({
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-11 sm:min-h-9"
+                  className="h-auto min-h-11 whitespace-normal [overflow-wrap:anywhere] sm:min-h-9"
                   disabled={isBusy}
                   onClick={onOpenRenewalRadar}
                   data-testid="sign-bulk-archive-open-radar-btn"
@@ -1191,7 +1191,7 @@ export function BulkArchiveExternalDialog({
                     size="sm"
                     loading={isApplyingFolder}
                     disabled={isBusy}
-                    className="min-h-11 shrink-0 sm:min-h-8"
+                    className="h-auto min-h-11 shrink-0 whitespace-normal [overflow-wrap:anywhere] sm:min-h-8"
                     onClick={() => void handleApplyVyFolderSuggestion()}
                     data-testid="sign-bulk-archive-apply-vy-folder-btn"
                   >
@@ -1206,7 +1206,7 @@ export function BulkArchiveExternalDialog({
                 </p>
               </div>
             ) : null}
-            <p className="text-xs text-muted-foreground">{copy.vyApprovalNote}</p>
+            <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{copy.vyApprovalNote}</p>
             {hasRunExtraction ? (
               <p className="sr-only" role="status">
                 {copy.vyApprovalNote}
@@ -1455,7 +1455,7 @@ export function BulkArchiveExternalDialog({
                                 type="button"
                                 variant="secondary"
                                 size="sm"
-                                className="min-h-11 sm:min-h-9"
+                                className="h-auto min-h-11 whitespace-normal [overflow-wrap:anywhere] sm:min-h-9"
                                 disabled={
                                   isBusy ||
                                   (!(item.manualCounterparty ?? '').trim() && !(item.manualExpiryDate ?? '').trim())

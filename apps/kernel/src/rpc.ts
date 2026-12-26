@@ -24,7 +24,7 @@ import { ResponseHeadersPlugin } from '@orpc/server/plugins';
 import type { Db } from '@ludy/db';
 import { EXTRACT_LIMITS, encodePdfTransformInput, type ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView } from '@ludy/kernel-contract';
-import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFeed, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
+import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFeed, sandboxBankFeed, stripeBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
@@ -58,6 +58,7 @@ import {
   assertSignCaProviderAllowed,
   buildDeterministicSealExplanation,
   buildDeterministicStarterVariables,
+  classifyVietnamTaxStatus,
   getVnSmeStarterTemplate,
   neutralizeContractInputText,
   normalizeCatalogBaseUrl,
@@ -67,7 +68,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignCounterpartyMstLookupResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -14050,6 +14051,12 @@ export function createRpcHandler(
           });
           const wiseProfileId = listed[0]?.externalAccountId.split(':')[0] ?? '';
           if (!wiseProfileId) throw new DomainError('BANK_FEED_WISE_NO_ACCOUNT', 422, 'Mã API Wise này chưa có số dư tiền tệ nào đang hoạt động');
+          // Probe one statement window at connect time so SCA-locked tokens fail fast (#12927).
+          if (provider.check) {
+            await provider.check(secret).catch((error: unknown) => {
+              throw globalBankFeedConnectError('Wise Business', error);
+            });
+          }
           const externalAccountId = `wise-${wiseProfileId}`;
           const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
           const command: ChannelConnectInput = {
@@ -14078,15 +14085,23 @@ export function createRpcHandler(
           const own = globalBankConnectsPerOrg.take(orgId);
           const ticket = own.allowed ? [globalBankConnectsAll.take('all')].find((t) => !t.allowed) : own;
           if (ticket) throw new DomainError('RATE_LIMITED', 429, 'Đã thử kết nối ngân hàng nhiều lần trong phút này, hãy đợi một lát rồi thử lại', { retryAfterSeconds: ticket.retryAfterSeconds });
-          const provider = hosted.bank_stripe as BankFeedProvider;
-          const secret = JSON.stringify({ apiToken: input.apiToken });
+          const provider = hosted.bank_stripe as ReturnType<typeof stripeBankFeed>;
+          const probeSecret = JSON.stringify({ apiToken: input.apiToken });
+          let stripeAccountId: string;
+          try {
+            stripeAccountId = await provider.accountId(probeSecret);
+          } catch (error) {
+            throw globalBankFeedConnectError('Stripe', error);
+          }
+          const secret = JSON.stringify({ apiToken: input.apiToken, accountId: stripeAccountId });
           try {
             await (provider.check ? provider.check(secret) : provider.accounts(secret));
           } catch (error) {
             throw globalBankFeedConnectError('Stripe', error);
           }
           const stripeMode = input.apiToken.startsWith('rk_live_') ? 'live' : 'test';
-          const externalAccountId = `stripe-${stripeMode}-${createHash('sha256').update(input.apiToken).digest('hex').slice(0, 16)}`;
+          // Key the connection by the Stripe account id (and live/test mode) rather than key hash (#12927).
+          const externalAccountId = `stripe-${stripeMode}-${stripeAccountId}`;
           const sealed = channels.broker.seal(secret, { orgId, provider: provider.id, externalAccountId });
           const command: ChannelConnectInput = {
             provider: provider.id,
@@ -20873,6 +20888,137 @@ export function createRpcHandler(
               titleOverride: input.titleOverride,
               idempotencyKey: input.idempotencyKey,
             });
+          }),
+        ),
+      },
+      counterparty: {
+        lookup_mst: os.sign.counterparty.lookup_mst.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            const adapter = getPartyTaxLookupAdapter(runtime);
+            const provider = adapter?.provider ?? offTaxLookupProvider;
+            const limiter = adapter?.limiter ?? defaultTaxLookupLimiter;
+
+            // 1. Short read tx: enforces org_app_on('sign'), PDPL 12-digit CCCD guard,
+            // first-party crm.party + confirmed ludy_sign history, and fresh tax_lookup_cache.
+            const local = await runtime.query<SignCounterpartyMstLookupResult>(
+              'sign.counterparty.lookup_mst',
+              { taxCode: input.taxCode, deploymentExternalEnabled: provider.id !== 'off' },
+              { actor, orgId },
+            );
+
+            if (
+              local.found ||
+              local.source === 'tax_cache' ||
+              !local.externalLookupAvailable ||
+              local.externalLookupNote !== null
+            ) {
+              return local;
+            }
+
+            // 2. External HTTPS lookup outside any PostgreSQL transaction.
+            const backoff = limiter.isBackedOff();
+            if (backoff.backedOff) {
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: 'unavailable',
+              };
+            }
+
+            const acquired = limiter.tryAcquire(orgId, actor.userId);
+            if (!acquired.ok) {
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: acquired.scope === 'backoff' ? 'unavailable' : 'rate_limited',
+              };
+            }
+
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), TAX_LOOKUP_TIMEOUT_MS);
+            let answer: TaxLookupResult;
+            try {
+              answer = await provider.lookup(local.normalizedTaxCode, controller.signal);
+            } catch (error) {
+              if (error instanceof DomainError) throw error;
+              if (error instanceof TaxLookupUpstreamError && error.kind === 'rate_limited') {
+                limiter.triggerBackoff(
+                  error.retryAfterSeconds !== undefined ? error.retryAfterSeconds * 1000 : undefined,
+                );
+              }
+              return {
+                ...local,
+                externalLookupAttempted: true,
+                externalLookupNote: 'unavailable',
+              };
+            } finally {
+              clearTimeout(timer);
+            }
+
+            const household = isHouseholdTaxLookupResult(answer);
+            const orgPercent = Math.round((acquired.orgDailyCount / acquired.orgDailyLimit) * 100);
+            const effectivePercent = Math.max(orgPercent, answer.quotaUsedPercent ?? 0);
+            const quotaWarning = effectivePercent >= TAX_LOOKUP_QUOTA_WARN_PERCENT;
+            if (quotaWarning && limiter.shouldEmitQuotaWarning(orgId)) {
+              adapter?.onQuotaWarning?.({ orgId, provider: provider.id, usedPercent: effectivePercent });
+            }
+
+            // 3. Short write + metadata-only audit tx via kernel.party.tax_lookup.
+            const recorded = await runtime.execute<PartyTaxLookupResult>(
+              'kernel.party.tax_lookup',
+              {
+                mode: 'miss',
+                taxCode: local.normalizedTaxCode,
+                provider: provider.id,
+                found: answer.found,
+                name: answer.name,
+                address: answer.address,
+                statusText: answer.statusText,
+                source: answer.source,
+                household,
+                quotaWarning,
+              },
+              { actor, orgId },
+            );
+
+            if (recorded.household) {
+              return {
+                ...local,
+                found: false,
+                source: 'none',
+                externalLookupAttempted: true,
+                externalLookupNote: 'household_skipped',
+              };
+            }
+
+            const fetchedAt = new Date().toISOString();
+            if (!recorded.found || !recorded.name) {
+              return {
+                ...local,
+                found: false,
+                source: 'tax_registry',
+                externalLookupAttempted: true,
+                externalLookupNote: null,
+                fetchedAt,
+              };
+            }
+
+            const classified = classifyVietnamTaxStatus(recorded.statusText);
+            return {
+              found: true,
+              normalizedTaxCode: local.normalizedTaxCode,
+              codeKind: local.codeKind,
+              source: 'tax_registry',
+              legalName: recorded.name,
+              address: recorded.address,
+              taxStatus: classified.taxStatus,
+              taxStatusText: recorded.statusText,
+              inactiveWarning: classified.inactiveWarning,
+              externalLookupAvailable: true,
+              externalLookupAttempted: true,
+              externalLookupNote: null,
+              fetchedAt,
+            };
           }),
         ),
       },
