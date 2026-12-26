@@ -1513,6 +1513,41 @@ export async function pollDisbursementInFlightItems(
   return { stillInFlight };
 }
 
+export async function enqueueDueQueuedDisbursementBatches(
+  workerDb: Db,
+  enqueue: (data: { orgId: string; batchId: string }, opts: { singletonKey: string }) => Promise<unknown>,
+  limit: number = 50,
+  providers?: Readonly<Record<string, PaymentDisbursementProvider>>,
+): Promise<{ enqueued: number; hadError: boolean }> {
+  const { rows } = await sql<{
+    org_id: string;
+    batch_id: string;
+    provider: 'disbursement_tingee' | 'disbursement_sandbox';
+  }>`
+    SELECT org_id, batch_id, provider
+    FROM ludy_finance.disbursement_due_queued_batches(${limit}::int)
+  `.execute(workerDb);
+
+  let enqueued = 0;
+  let hadError = false;
+  for (const row of rows) {
+    if (row.provider === 'disbursement_tingee' && !isLiveTingeeDisbursementEnabled()) continue;
+    if (row.provider === 'disbursement_sandbox' && !isSandboxDisbursementEnabled()) continue;
+    if (providers && !providers[row.provider]) continue;
+    try {
+      await enqueue(
+        { orgId: row.org_id, batchId: row.batch_id },
+        { singletonKey: jobKey(row.org_id, QUEUES.financeDisbursementReconcile, row.batch_id) },
+      );
+      enqueued++;
+    } catch (error) {
+      hadError = true;
+      console.error('[payment-disbursement-reconcile] queued sweep enqueue failed:', error instanceof Error ? error.name : 'error');
+    }
+  }
+  return { enqueued, hadError };
+}
+
 export const PAYMENT_COLLECTION_HOOK_MAX_BATCHES_PER_TICK = 20;
 
 export async function relayPaymentCollectionHookBatch(
@@ -4313,6 +4348,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       { batchSize: 1 },
       async ([job]) => {
         if (!job) return;
+        if (job.data.orgId && job.data.batchId) {
+          await runDisbursementDispatch(disbursementDeps, { orgId: job.data.orgId, batchId: job.data.batchId });
+          return;
+        }
         // 1. Transactionally claim and verify parked webhook notices (1 notice per trx; rollback preserves notice on transient error).
         const { hadError: hookError } = await relayDisbursementHookNotices(disbursementDeps);
 
@@ -4330,7 +4369,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
         // 3. Fairly poll in-flight submitted/ambiguous items and retry voucher proposal creation for succeeded items missing voucher_proposal_id.
         const { stillInFlight } = await pollDisbursementInFlightItems(disbursementDeps, 50);
-        if (stillInFlight || hookError) {
+
+        // 4. Re-enqueue ready queued batches onto financeDisbursementReconcile (already in OTHER_SENDS) so deferred batches dispatch cleanly.
+        const { hadError: queuedSweepError } = await enqueueDueQueuedDisbursementBatches(
+          deps.workerDb,
+          (data, opts) => boss.send(QUEUES.financeDisbursementReconcile, data, opts),
+          50,
+          disbursementProviders,
+        );
+        if (stillInFlight || hookError || queuedSweepError) {
           await boss.send(
             QUEUES.financeDisbursementReconcile,
             { sweep: true },

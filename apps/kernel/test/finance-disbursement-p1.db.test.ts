@@ -24,6 +24,7 @@ import {
 } from '@ludy/payment-disbursement';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import {
+  enqueueDueQueuedDisbursementBatches,
   pollDisbursementInFlightItems,
   relayDisbursementHookNotices,
   resolveCanonicalTingeeBankCode,
@@ -815,5 +816,180 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       return r.rows[0]?.last_polled_at ?? null;
     });
     expect(orgBLastPolled).not.toBeNull();
+  });
+
+  it('Issue #13093: aligns approval-time carryover queued cap, prevents mutual deadlock of two queued batches under reduced cap, and sweeps deferred batch once cap clears', async () => {
+    const owner = await seedIdentity('p1-13093-cap');
+    const org = await createOrg(rt, asUser(owner), `Cap Sweep Org ${randomUUID().slice(0, 6)}`);
+
+    // Set daily cap to 2,000,000 VND and approve two 1,000,000 VND queued batches.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.disbursement_limit_policy (org_id, max_batch_amount_vnd, max_daily_amount_vnd, updated_by)
+         VALUES ($1, 2000000, 2000000, $2)`,
+        [org.orgId, owner],
+      ),
+    );
+    const p1 = await seedSupplierAndDoc(org.orgId, owner, { bankName: 'Vietcombank', amountVnd: '1000000' });
+    const p2 = await seedSupplierAndDoc(org.orgId, owner, { bankName: 'ACB', amountVnd: '1000000' });
+    const p3 = await seedSupplierAndDoc(org.orgId, owner, { bankName: 'Techcombank', amountVnd: '1000000' });
+
+    const { batchId: batch1 } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [p1.paymentId]);
+    // Simulate batch1 being a carryover queued batch from yesterday (cap_date = yesterday).
+    await unguarded((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_batch_item
+         SET cap_date = (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1
+         WHERE org_id = $1 AND batch_id = $2`,
+        [org.orgId, batch1],
+      ),
+    );
+
+    // Approving batch2 (1,000,000) succeeds because carryover batch1 (1,000,000) + batch2 (1,000,000) = 2,000,000 <= 2,000,000.
+    const { batchId: batch2 } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [p2.paymentId]);
+
+    // Approving batch3 (1,000,000) MUST fail at approval time because dailyDisbursementSpent counts carryover queued batch1 + batch2 = 2,000,000.
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.disbursement_batch.approve_dispatch',
+          input: { provider: 'disbursement_sandbox', supplierPaymentIds: [p3.paymentId] },
+        },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_CAP_EXCEEDED', status: 422 });
+
+    // Now reduce daily cap (and batch cap to keep daily >= batch) to 1,200,000 VND so batch1 + batch2 (2,000,000) > cap, while each alone (1,000,000) <= cap.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_limit_policy
+         SET max_batch_amount_vnd = 1200000, max_daily_amount_vnd = 1200000
+         WHERE org_id = $1`,
+        [org.orgId],
+      ),
+    );
+
+    // Batch1 MUST NOT deadlock against queued batch2: it dispatches cleanly!
+    const sandboxProvider = createSandboxDisbursementProvider({ now: () => new Date() });
+    await runDisbursementDispatch(
+      { workerDb, runtime: workerRt, broker: vault, providers: { disbursement_sandbox: sandboxProvider } },
+      { orgId: org.orgId, batchId: batch1 },
+    );
+
+    const b1Status = await admin(async (c) => {
+      const r = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_finance.disbursement_batch WHERE org_id = $1 AND id = $2',
+        [org.orgId, batch1],
+      );
+      return r.rows[0]?.status;
+    });
+    expect(b1Status).toBe('submitted');
+
+    // Batch2 MUST defer cleanly with DAILY_CAP_EXCEEDED (because batch1 is now dispatched today for 1,000,000) and stay queued.
+    const mark2 = (await workerRt.execute(
+      'finance.disbursement_batch.mark_submitting',
+      { batchId: batch2 },
+      { orgId: org.orgId, actor: DISBURSEMENT_SYSTEM, idempotencyKey: randomUUID() },
+    )) as { ready: boolean; reason?: string };
+    expect(mark2).toEqual({ ready: false, reason: 'DAILY_CAP_EXCEEDED' });
+
+    // Once daily cap clears (e.g. next day or cap raised back to 2,500,000), reconcile sweep re-enqueues batch2 and dispatch succeeds.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_limit_policy SET max_daily_amount_vnd = 2500000 WHERE org_id = $1`,
+        [org.orgId],
+      ),
+    );
+
+    const enqueuedJobs: Array<{ orgId: string; batchId: string; singletonKey: string }> = [];
+    const sweep = await enqueueDueQueuedDisbursementBatches(
+      workerDb,
+      async (data, opts) => {
+        enqueuedJobs.push({ ...data, singletonKey: opts.singletonKey });
+      },
+      50,
+      { disbursement_sandbox: sandboxProvider },
+    );
+    expect(sweep.hadError).toBe(false);
+    expect(enqueuedJobs.some((j) => j.orgId === org.orgId && j.batchId === batch2)).toBe(true);
+
+    await runDisbursementDispatch(
+      { workerDb, runtime: workerRt, broker: vault, providers: { disbursement_sandbox: sandboxProvider } },
+      { orgId: org.orgId, batchId: batch2 },
+    );
+    const b2Status = await admin(async (c) => {
+      const r = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_finance.disbursement_batch WHERE org_id = $1 AND id = $2',
+        [org.orgId, batch2],
+      );
+      return r.rows[0]?.status;
+    });
+    expect(b2Status).toBe('submitted');
+  });
+
+  it('Issue #13093: disbursement_due_queued_batches enforces cross-org fairness, hold/payable_after gates, and active tenant/finance-app gates', async () => {
+    const ownerA = await seedIdentity('p1-13093-fair-a');
+    const ownerB = await seedIdentity('p1-13093-fair-b');
+    const ownerOff = await seedIdentity('p1-13093-fair-off');
+    const ownerAppOff = await seedIdentity('p1-13093-fair-appoff');
+
+    const orgA = await createOrg(rt, asUser(ownerA), `Fair Org A ${randomUUID().slice(0, 6)}`);
+    const orgB = await createOrg(rt, asUser(ownerB), `Fair Org B ${randomUUID().slice(0, 6)}`);
+    const orgOff = await createOrg(rt, asUser(ownerOff), `Offboarding Org ${randomUUID().slice(0, 6)}`);
+    const orgAppOff = await createOrg(rt, asUser(ownerAppOff), `FinanceOff Org ${randomUUID().slice(0, 6)}`);
+
+    // Seed 3 ready queued batches in Org A (older) and 1 ready queued batch in Org B (newer).
+    const a1 = await seedSupplierAndDoc(orgA.orgId, ownerA, { bankName: 'Vietcombank', amountVnd: '100000' });
+    const a2 = await seedSupplierAndDoc(orgA.orgId, ownerA, { bankName: 'Vietcombank', amountVnd: '100000' });
+    const aHeld = await seedSupplierAndDoc(orgA.orgId, ownerA, { bankName: 'Vietcombank', amountVnd: '100000' });
+    const b1 = await seedSupplierAndDoc(orgB.orgId, ownerB, { bankName: 'ACB', amountVnd: '100000' });
+    const off1 = await seedSupplierAndDoc(orgOff.orgId, ownerOff, { bankName: 'VCB', amountVnd: '100000' });
+    const appOff1 = await seedSupplierAndDoc(orgAppOff.orgId, ownerAppOff, { bankName: 'VCB', amountVnd: '100000' });
+
+    const { batchId: aBatch1 } = await approveDisbursementBatch(orgA.orgId, ownerA, 'disbursement_sandbox', [a1.paymentId]);
+    const { batchId: aBatch2 } = await approveDisbursementBatch(orgA.orgId, ownerA, 'disbursement_sandbox', [a2.paymentId]);
+    const { batchId: aBatchHeld } = await approveDisbursementBatch(orgA.orgId, ownerA, 'disbursement_sandbox', [aHeld.paymentId]);
+    const { batchId: bBatch1 } = await approveDisbursementBatch(orgB.orgId, ownerB, 'disbursement_sandbox', [b1.paymentId]);
+    const { batchId: offBatch } = await approveDisbursementBatch(orgOff.orgId, ownerOff, 'disbursement_sandbox', [off1.paymentId]);
+    const { batchId: appOffBatch } = await approveDisbursementBatch(orgAppOff.orgId, ownerAppOff, 'disbursement_sandbox', [
+      appOff1.paymentId,
+    ]);
+
+    // Make Org A batches strictly older than Org B, hold aBatchHeld via payable_after, and disable orgOff & orgAppOff.
+    await unguarded(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.disbursement_batch SET created_at = pg_catalog.now() - interval '2 hours' WHERE org_id = $1 AND id IN ($2, $3)`,
+        [orgA.orgId, aBatch1, aBatch2],
+      );
+      await c.query(
+        `UPDATE ludy_finance.supplier_payment SET payable_after = pg_catalog.now() + interval '2 hours' WHERE org_id = $1 AND id = $2`,
+        [orgA.orgId, aHeld.paymentId],
+      );
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgOff.orgId]);
+      await c.query(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['finance'] WHERE org_id = $1`, [orgAppOff.orgId]);
+    });
+
+    // Limit 2 must pick rank-1 from Org A AND rank-1 from Org B (not 2 from Org A!), while excluding held/inactive orgs.
+    const { rows: fairTop2 } = await sql<{ org_id: string; batch_id: string; provider: string }>`
+      SELECT org_id, batch_id, provider
+      FROM ludy_finance.disbursement_due_queued_batches(2)
+    `.execute(workerDb);
+    const fairOrgs = new Set(fairTop2.map((r) => r.org_id));
+    expect(fairOrgs.has(orgA.orgId)).toBe(true);
+    expect(fairOrgs.has(orgB.orgId)).toBe(true);
+
+    // Full sweep excludes held batch, offboarding tenant, and finance-off tenant.
+    const { rows: allDue } = await sql<{ org_id: string; batch_id: string }>`
+      SELECT org_id, batch_id
+      FROM ludy_finance.disbursement_due_queued_batches(200)
+    `.execute(workerDb);
+    const dueBatchIds = new Set(allDue.map((r) => r.batch_id));
+    expect(dueBatchIds.has(aBatch1)).toBe(true);
+    expect(dueBatchIds.has(aBatch2)).toBe(true);
+    expect(dueBatchIds.has(bBatch1)).toBe(true);
+    expect(dueBatchIds.has(aBatchHeld)).toBe(false);
+    expect(dueBatchIds.has(offBatch)).toBe(false);
+    expect(dueBatchIds.has(appOffBatch)).toBe(false);
   });
 });

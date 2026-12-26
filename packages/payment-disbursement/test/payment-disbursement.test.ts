@@ -256,4 +256,114 @@ describe('@ludy/payment-disbursement', () => {
       ]);
     }
   });
+
+  it('maps non-definitive error responses (code 99, HTTP 409, non-JSON 4xx, malformed JSON, unknown 4xx codes, duplicate 97) to ambiguous instead of terminal failed', async () => {
+    const cases: Array<{
+      name: string;
+      response: () => Response;
+      expectedCode: string;
+    }> = [
+      {
+        name: 'code 99 on HTTP 200',
+        response: () =>
+          new Response(JSON.stringify({ code: '99', message: 'system error' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        expectedCode: '99',
+      },
+      {
+        name: 'code 99 on HTTP 400',
+        response: () =>
+          new Response(JSON.stringify({ code: '99', message: 'unknown refusal' }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          }),
+        expectedCode: '99',
+      },
+      {
+        name: 'HTTP 409 conflict without code',
+        response: () =>
+          new Response(JSON.stringify({ message: 'conflict' }), {
+            status: 409,
+            headers: { 'content-type': 'application/json' },
+          }),
+        expectedCode: 'HTTP_409',
+      },
+      {
+        name: 'HTTP 409 conflict even with code 92',
+        response: () =>
+          new Response(JSON.stringify({ code: '92', message: 'duplicate conflict' }), {
+            status: 409,
+            headers: { 'content-type': 'application/json' },
+          }),
+        expectedCode: '92',
+      },
+      {
+        name: 'non-JSON 4xx HTML proxy error',
+        response: () =>
+          new Response('<html><body>403 Forbidden</body></html>', {
+            status: 403,
+            headers: { 'content-type': 'text/html' },
+          }),
+        expectedCode: 'HTTP_403',
+      },
+      {
+        name: 'malformed JSON on HTTP 200',
+        response: () =>
+          new Response('{not-valid-json', {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        expectedCode: 'HTTP_200',
+      },
+      {
+        name: 'unknown 4xx error code',
+        response: () =>
+          new Response(JSON.stringify({ code: '4001', message: 'unverified provider code' }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          }),
+        expectedCode: '4001',
+      },
+      {
+        name: 'code 97 duplicate request message',
+        response: () =>
+          new Response(JSON.stringify({ code: '97', message: 'Duplicate request id' }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          }),
+        expectedCode: '97',
+      },
+    ];
+
+    for (const tc of cases) {
+      const provider = createTingeeDisbursementProvider({
+        allowlistedFetch: async () => tc.response(),
+        host: TINGEE_DISBURSEMENT_UAT_HOST,
+        now: () => new Date('2026-12-25T10:00:00.000Z'),
+      });
+      const results = await provider.submitBatch(SECRET, {
+        batchId: `batch-ambig-${tc.name}`,
+        items: [
+          {
+            idempotencyKey: 'LUDY-cccccccccccccccccccccccc',
+            amount: '1500000.0000',
+            currency: 'VND',
+            beneficiaryBankCode: 'VCB',
+            beneficiaryAccountNumber: '0123456789',
+            beneficiaryAccountName: 'NCC TEST',
+            description: 'HD ambig',
+          },
+        ],
+      });
+      expect(results, tc.name).toEqual([
+        {
+          idempotencyKey: 'LUDY-cccccccccccccccccccccccc',
+          status: 'ambiguous',
+          providerCode: tc.expectedCode,
+        },
+      ]);
+    }
+  });
 });
