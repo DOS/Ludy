@@ -4,7 +4,7 @@
 // Slide-Over Candidate 360 PeekSheet, 1-Click Offer -> Hire -> Stage 41 Self-Onboarding
 // copy-once link & plaintext token wipe, Ly 4 deterministic checks + click-only brief,
 // Vy watch deep-links, Global (ludy.so) parity, #1210 Vy-only guard, and VI/EN parity.
-import { QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { act, type ReactNode } from 'react';
@@ -38,8 +38,10 @@ const testState = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
   toastSpy: vi.fn(),
   moveStageSpy: vi.fn(),
+  eraseSpy: vi.fn(),
   pipelineBriefSpy: vi.fn(),
   preboardingCreateSpy: vi.fn(),
+  stepUpCheck: false,
   boardResult: null as HrRecruitingPipelineBoardResult | null,
   aiStatusResult: null as HrRecruitingPipelineAiStatusResult | null,
   detail360ById: new Map<string, HrRecruitingCandidateDetail360Result>(),
@@ -243,7 +245,7 @@ vi.mock('../src/lib/api.ts', async () => {
           candidates: {
             moveStage: (...args: unknown[]) => testState.moveStageSpy(...args),
             hire: vi.fn(),
-            erase: vi.fn(),
+            erase: (...args: unknown[]) => testState.eraseSpy(...args),
           },
         },
         preboarding: {
@@ -253,7 +255,8 @@ vi.mock('../src/lib/api.ts', async () => {
     },
     queryClient: testState.queryClient,
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-    isStepUpRequired: () => false,
+    isStepUpRequired: (e: unknown) =>
+      testState.stepUpCheck && e instanceof Error && e.message === 'STEP_UP_REQUIRED',
     extractRecruitingCv: vi.fn(),
   };
 });
@@ -696,8 +699,11 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
     testState.queryClient.clear();
     testState.toastSpy.mockReset();
     testState.moveStageSpy.mockReset();
+    testState.eraseSpy.mockReset();
     testState.pipelineBriefSpy.mockReset();
     testState.preboardingCreateSpy.mockReset();
+    testState.stepUpCheck = false;
+    onlineManager.setOnline(true);
     testState.boardResult = makeBoard();
     testState.aiStatusResult = makeAiStatus();
     testState.detail360ById.clear();
@@ -1477,6 +1483,181 @@ describe('Stage 46 S46-3 Web Visual Recruiting Pipeline Board & Candidate 360 Pe
       expect(container.querySelector('[data-testid="hr-candidate-self-onboarding-link"]')?.textContent).toContain(
         '/-/preboard#secret-route-level-token-999888777',
       );
+    } finally {
+      await dom.teardownScopedDom();
+    }
+  });
+
+  it('targets the original candidate when an offline-paused move resumes after stepping to B, and clears step-up erase errors across A-to-B switches', async () => {
+    const dom = createScopedDomHarness();
+    try {
+      const body = dom.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(container as unknown as Element);
+      dom.setMountedRoot(root);
+
+      const candA = makeCandidate({ id: CAND_1_ID, displayName: 'Candidate A', stage: 'applied' });
+      const candB = makeCandidate({ id: CAND_2_ID, displayName: 'Candidate B', stage: 'applied' });
+      testState.detail360ById.set(CAND_1_ID, makeDetail360(candA));
+      testState.detail360ById.set(CAND_2_ID, makeDetail360(candB));
+      testState.moveStageSpy.mockResolvedValue({ candidateId: CAND_1_ID, stage: 'screening' });
+
+      const renderSheet = (cand: HrCandidateView) => (
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <HrCandidatePeekSheet
+              open={true}
+              candidateId={cand.id}
+              candidate={cand}
+              openings={[makeOpening()]}
+              departments={DEPARTMENTS}
+              owner={true}
+              onClose={() => undefined}
+            />
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+
+      // 1. Offline pause on A -> step to B -> resume online: moveStage MUST execute with A's id (never B's)
+      setActiveLocale('en');
+      await act(async () => {
+        root.render(renderSheet(candA));
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-stage-screening"]') !== null,
+        'Stage button rendered for A',
+      );
+      onlineManager.setOnline(false);
+      const moveBtnA = container.querySelector('[data-testid="hr-stage-screening"]')!;
+      await act(async () => {
+        clickNode(moveBtnA);
+      });
+      expect(testState.moveStageSpy).not.toHaveBeenCalled();
+
+      // Step to B while paused
+      await act(async () => {
+        root.render(renderSheet(candB));
+      });
+
+      // Reconnect -> paused mutation resumes with A's candidateId
+      await act(async () => {
+        onlineManager.setOnline(true);
+      });
+      await waitUntil(() => testState.moveStageSpy.mock.calls.length === 1, 'Paused moveStage resumed');
+      expect(testState.moveStageSpy).toHaveBeenCalledWith({
+        candidateId: CAND_1_ID,
+        toStage: 'screening',
+      });
+
+      // 2. Step-up erase error on rejected Candidate A MUST NOT carry over onto rejected Candidate B
+      const rejA = makeCandidate({ id: CAND_1_ID, displayName: 'Rejected A', stage: 'rejected' });
+      const rejB = makeCandidate({ id: CAND_2_ID, displayName: 'Rejected B', stage: 'rejected' });
+      testState.detail360ById.set(CAND_1_ID, makeDetail360(rejA));
+      testState.detail360ById.set(CAND_2_ID, makeDetail360(rejB));
+      testState.stepUpCheck = true;
+      testState.eraseSpy.mockRejectedValue(new Error('STEP_UP_REQUIRED'));
+
+      await act(async () => {
+        root.render(renderSheet(rejA));
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-candidate-erase-ask"]') !== null,
+        'Erase button rendered for Rejected A',
+      );
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="hr-candidate-erase-ask"]')!);
+      });
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="hr-candidate-erase-confirm"]')!);
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="step-up-prompt"]') !== null || container.textContent.includes('Confirm permanent erasure'),
+        'Erase triggered on Rejected A',
+      );
+      expect(testState.eraseSpy).toHaveBeenCalledWith({ candidateId: CAND_1_ID });
+
+      // Step to Rejected B and open erase confirmation -> A's step-up error MUST be gone
+      await act(async () => {
+        root.render(renderSheet(rejB));
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-candidate-erase-ask"]') !== null,
+        'Erase button rendered for Rejected B',
+      );
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="hr-candidate-erase-ask"]')!);
+      });
+      expect(container.querySelector('[data-testid="step-up-prompt"]')).toBeNull();
+    } finally {
+      onlineManager.setOnline(true);
+      await dom.teardownScopedDom();
+    }
+  });
+
+  it('does not mark preboarding as synced when submitted dossier is unlinked to the hired employee', async () => {
+    const dom = createScopedDomHarness();
+    try {
+      const body = dom.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(container as unknown as Element);
+      dom.setMountedRoot(root);
+
+      const hiredUnsynced = makeCandidate({
+        id: CAND_1_ID,
+        displayName: 'Hired Unsynced',
+        stage: 'hired',
+        hiredEmployeeId: EMP_1_ID,
+        hiredAt: NOW_ISO,
+      });
+      testState.detail360ById.set(CAND_1_ID, {
+        ...makeDetail360(hiredUnsynced),
+        preboarding: {
+          inviteId: '00000000-0000-7000-8000-000000004677',
+          inviteKind: 'candidate_preboarding',
+          status: 'submitted',
+          linkedEmployeeId: null,
+          expectedStartDate: null,
+          expiresAt: '2026-12-27T08:00:00.000Z',
+          submittedAt: NOW_ISO,
+          reviewedAt: null,
+          pdplConsented: true,
+          bankCode: null,
+          hasNationalId: true,
+          hasTaxCode: false,
+          hasBankAccount: false,
+          hasInsuranceNumber: false,
+          dependentsCount: 0,
+        },
+        selfOnboardingInvite: null,
+      });
+
+      setActiveLocale('en');
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <HrCandidatePeekSheet
+                open={true}
+                candidateId={CAND_1_ID}
+                candidate={hiredUnsynced}
+                openings={[makeOpening()]}
+                departments={DEPARTMENTS}
+                owner={true}
+                onClose={() => undefined}
+              />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await waitUntil(
+        () => container.querySelector('[data-testid="hr-candidate-self-onboarding-create"]') !== null,
+        'Create self-onboarding link remains available when preboarding dossier was not synced to employee',
+      );
+      expect(container.querySelector('[data-testid="hr-candidate-self-onboarding-synced"]')).toBeNull();
     } finally {
       await dom.teardownScopedDom();
     }

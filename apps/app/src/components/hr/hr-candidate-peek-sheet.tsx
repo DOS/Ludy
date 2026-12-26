@@ -263,6 +263,7 @@ export function HrCandidatePeekSheet({
 }: HrCandidatePeekSheetProps) {
   const t = useTranslations('hrRecruiting');
   const tp = useTranslations('hrRecruiting.peekSheet');
+  const tCommon = useTranslations('common');
   const f = useFormat();
   const orgCurrency = useHrCurrency();
   const mountedRef = useMountedRef();
@@ -342,38 +343,38 @@ export function HrCandidatePeekSheet({
   });
 
   const move = useMutation({
-    mutationFn: (toStage: (typeof HR_CANDIDATE_TRANSITION_STAGES)[number]) => {
-      if (!activeCandidate) throw new Error('missing candidate');
-      return client.hr.recruiting.candidates.moveStage({
-        candidateId: activeCandidate.id,
-        toStage,
-        ...(activeCandidate.stage === 'rejected' ? { allowReopen: true } : {}),
-      });
-    },
-    onMutate: async (toStage) => {
-      if (!activeCandidate) return undefined;
-      const fromStage = activeCandidate.stage;
+    mutationFn: (vars: {
+      candidate: HrCandidateView;
+      toStage: (typeof HR_CANDIDATE_TRANSITION_STAGES)[number];
+    }) =>
+      client.hr.recruiting.candidates.moveStage({
+        candidateId: vars.candidate.id,
+        toStage: vars.toStage,
+        ...(vars.candidate.stage === 'rejected' ? { allowReopen: true } : {}),
+      }),
+    onMutate: async (vars) => {
+      const fromStage = vars.candidate.stage;
       const ctx = await prepareCandidateOptimisticUpdate({
-        candidate: activeCandidate,
-        nextStage: toStage,
-        updateRow: (row) => ({ ...row, stage: toStage }),
+        candidate: vars.candidate,
+        nextStage: vars.toStage,
+        updateRow: (row) => ({ ...row, stage: vars.toStage }),
       });
       if (mountedRef.current && (!ctx || ctx.startedOrg === getCurrentOrg())) {
-        setOptimisticPatch({ candidateId: activeCandidate.id, fromStage, patch: { stage: toStage } });
+        setOptimisticPatch({ candidateId: vars.candidate.id, fromStage, patch: { stage: vars.toStage } });
       }
       return ctx;
     },
-    onError: (err, _toStage, context) => {
+    onError: (err, _vars, context) => {
       const sameOrg = restoreCandidateOptimisticUpdate(context);
       if (!sameOrg) return;
       if (mountedRef.current) setOptimisticPatch(null);
       toast(t('toast.rollbackFailed', { message: errorMessage(err) }), 'error');
     },
-    onSuccess: (_res, _toStage, context) => {
+    onSuccess: (_res, _vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
       toast(t('toast.candidateStageMoved'), 'success');
     },
-    onSettled: async (_res, _err, _toStage, context) => {
+    onSettled: async (_res, _err, _vars, context) => {
       if (context && context.startedOrg !== getCurrentOrg()) return;
       await refreshHrQueries();
       if (mountedRef.current && (!context || context.startedOrg === getCurrentOrg())) {
@@ -383,19 +384,16 @@ export function HrCandidatePeekSheet({
   });
 
   const erase = useMutation({
-    mutationFn: () => {
-      if (!activeCandidate) throw new Error('missing candidate');
-      return client.hr.recruiting.candidates.erase({ candidateId: activeCandidate.id });
-    },
-    onMutate: async () => {
-      if (!activeCandidate) return undefined;
+    mutationFn: (vars: { candidate: HrCandidateView }) =>
+      client.hr.recruiting.candidates.erase({ candidateId: vars.candidate.id }),
+    onMutate: async (vars) => {
       const nowIso = new Date().toISOString();
       const ctx = await prepareCandidateOptimisticUpdate({
-        candidate: activeCandidate,
+        candidate: vars.candidate,
         updateRow: (row) => ({ ...row, erasedAt: nowIso }),
       });
       if (mountedRef.current && (!ctx || ctx.startedOrg === getCurrentOrg())) {
-        setOptimisticPatch({ candidateId: activeCandidate.id, patch: { erasedAt: nowIso } });
+        setOptimisticPatch({ candidateId: vars.candidate.id, patch: { erasedAt: nowIso } });
       }
       return ctx;
     },
@@ -448,6 +446,26 @@ export function HrCandidatePeekSheet({
     },
   });
 
+  // Reset mutation errors/results whenever candidate, open state, or org changes so prior candidate errors/step-up prompts never leak onto the next candidate.
+  const prevMutationScopeRef = useRef(scopeKey);
+  const resetMutationsRef = useRef({
+    move: move.reset,
+    erase: erase.reset,
+    selfOnboarding: createSelfOnboarding.reset,
+  });
+  resetMutationsRef.current = {
+    move: move.reset,
+    erase: erase.reset,
+    selfOnboarding: createSelfOnboarding.reset,
+  };
+  useEffect(() => {
+    if (prevMutationScopeRef.current === scopeKey) return;
+    prevMutationScopeRef.current = scopeKey;
+    resetMutationsRef.current.move();
+    resetMutationsRef.current.erase();
+    resetMutationsRef.current.selfOnboarding();
+  }, [scopeKey]);
+
   const handleClose = () => {
     openRef.current = false;
     setSelfOnboardingLink(null);
@@ -473,23 +491,45 @@ export function HrCandidatePeekSheet({
       ? selfOnboardingLink.invite
       : null;
 
-  const showNotErased = activeCandidate ? activeCandidate.erasedAt === null || erase.isPending : false;
-  const showErasedBanner = activeCandidate ? activeCandidate.erasedAt !== null && !erase.isPending : false;
+  const movePendingForActive = Boolean(
+    activeCandidate && move.isPending && move.variables?.candidate.id === activeCandidate.id,
+  );
+  const moveErrorForActive =
+    activeCandidate && move.variables?.candidate.id === activeCandidate.id ? move.error : null;
+  const erasePendingForActive = Boolean(
+    activeCandidate && erase.isPending && erase.variables?.candidate.id === activeCandidate.id,
+  );
+  const eraseErrorForActive =
+    activeCandidate && erase.variables?.candidate.id === activeCandidate.id ? erase.error : null;
+  const selfOnboardingPendingForActive = Boolean(
+    activeCandidate &&
+      createSelfOnboarding.isPending &&
+      createSelfOnboarding.variables?.candidateId === activeCandidate.id,
+  );
+  const selfOnboardingErrorForActive =
+    activeCandidate && createSelfOnboarding.variables?.candidateId === activeCandidate.id
+      ? createSelfOnboarding.error
+      : null;
+
+  const showNotErased = activeCandidate ? activeCandidate.erasedAt === null || erasePendingForActive : false;
+  const showErasedBanner = activeCandidate ? activeCandidate.erasedAt !== null && !erasePendingForActive : false;
   const transitionBaseStage =
-    activeCandidate && move.isPending && optimisticPatch?.candidateId === activeCandidate.id && optimisticPatch.fromStage
+    activeCandidate && movePendingForActive && optimisticPatch?.candidateId === activeCandidate.id && optimisticPatch.fromStage
       ? optimisticPatch.fromStage
       : (activeCandidate?.stage ?? 'applied');
   const canErase =
     Boolean(activeCandidate) &&
     owner &&
     showNotErased &&
-    !move.isPending &&
+    !movePendingForActive &&
     (activeCandidate?.stage === 'hired' || activeCandidate?.stage === 'rejected');
 
   const hiredEmployeeId = scopedHiredResult?.employeeId ?? activeCandidate?.hiredEmployeeId ?? null;
   const hasSyncedPreboarding = Boolean(
     scopedHiredResult?.syncedPreboardingInviteId ||
-      (detail360?.preboarding &&
+      (hiredEmployeeId &&
+        detail360?.preboarding &&
+        detail360.preboarding.linkedEmployeeId === hiredEmployeeId &&
         (detail360.preboarding.status === 'submitted' || detail360.preboarding.status === 'approved')),
   );
   const existingSelfOnboardingInvite = detail360?.selfOnboardingInvite ?? null;
@@ -499,8 +539,13 @@ export function HrCandidatePeekSheet({
   const showSelfOnboardingOffer =
     Boolean(hiredEmployeeId) &&
     (activeCandidate?.stage === 'hired' || scopedHiredResult !== null);
+  const detail360ReadyForSelfOnboarding =
+    detail360 !== null && detail360.candidate.id === activeCandidate?.id;
   const canCreateSelfOnboardingLink =
-    showSelfOnboardingOffer && !hasSyncedPreboarding && !activeSelfOnboardingInvite;
+    showSelfOnboardingOffer &&
+    detail360ReadyForSelfOnboarding &&
+    !hasSyncedPreboarding &&
+    !activeSelfOnboardingInvite;
 
   const fullSelfOnboardingUrl = scopedSelfOnboardingLink
     ? `${typeof window !== 'undefined' ? (window.location?.origin ?? '') : ''}${scopedSelfOnboardingLink.path}`
@@ -743,9 +788,9 @@ export function HrCandidatePeekSheet({
                           size="sm"
                           variant={targetStage === 'rejected' ? 'outline' : 'secondary'}
                           className="min-h-11"
-                          disabled={!check.allowed || move.isPending || erase.isPending}
-                          loading={move.isPending && move.variables === targetStage}
-                          onClick={() => move.mutate(targetStage)}
+                          disabled={!check.allowed || movePendingForActive || erasePendingForActive}
+                          loading={movePendingForActive && move.variables?.toStage === targetStage}
+                          onClick={() => move.mutate({ candidate: activeCandidate, toStage: targetStage })}
                           data-testid={`hr-stage-${targetStage}`}
                         >
                           {t(`stages.${targetStage}`)}
@@ -753,7 +798,7 @@ export function HrCandidatePeekSheet({
                       );
                     })}
                   </div>
-                  {move.error && <ErrorText>{errorMessage(move.error)}</ErrorText>}
+                  {moveErrorForActive && <ErrorText>{errorMessage(moveErrorForActive)}</ErrorText>}
                 </section>
               )}
 
@@ -800,9 +845,9 @@ export function HrCandidatePeekSheet({
                           size="sm"
                           variant="destructive"
                           className="min-h-11"
-                          loading={erase.isPending}
-                          disabled={erase.isPending || move.isPending}
-                          onClick={() => erase.mutate()}
+                          loading={erasePendingForActive}
+                          disabled={erasePendingForActive || movePendingForActive}
+                          onClick={() => erase.mutate({ candidate: activeCandidate })}
                           data-testid="hr-candidate-erase-confirm"
                         >
                           {t('erase.confirmButton')}
@@ -811,21 +856,21 @@ export function HrCandidatePeekSheet({
                           size="sm"
                           variant="ghost"
                           className="min-h-11"
-                          disabled={erase.isPending}
+                          disabled={erasePendingForActive}
                           onClick={() => setConfirmErase(false)}
                         >
                           {t('cancel')}
                         </Button>
                       </div>
-                      {erase.error &&
-                        (isStepUpRequired(erase.error) ? (
+                      {eraseErrorForActive &&
+                        (isStepUpRequired(eraseErrorForActive) ? (
                           <StepUpPrompt
                             action={t('erase.confirmButton')}
-                            onVerified={() => erase.mutate()}
+                            onVerified={() => erase.mutate({ candidate: activeCandidate })}
                             onCancel={() => erase.reset()}
                           />
                         ) : (
-                          <ErrorText>{errorMessage(erase.error)}</ErrorText>
+                          <ErrorText>{errorMessage(eraseErrorForActive)}</ErrorText>
                         ))}
                     </div>
                   )}
@@ -943,6 +988,19 @@ export function HrCandidatePeekSheet({
                         </Button>
                       </div>
                     </div>
+                  ) : detail360Query.error && !detail360ReadyForSelfOnboarding ? (
+                    <div className="space-y-2" data-testid="hr-candidate-self-onboarding-detail-error">
+                      <ErrorText>{errorMessage(detail360Query.error)}</ErrorText>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11"
+                        onClick={() => void detail360Query.refetch()}
+                      >
+                        {tCommon('retry')}
+                      </Button>
+                    </div>
                   ) : canCreateSelfOnboardingLink ? (
                     <div className="space-y-2">
                       <p className="text-muted-foreground">{tp('selfOnboarding.missingNotice')}</p>
@@ -951,8 +1009,8 @@ export function HrCandidatePeekSheet({
                         size="sm"
                         variant="outline"
                         className="min-h-11"
-                        loading={createSelfOnboarding.isPending}
-                        disabled={createSelfOnboarding.isPending}
+                        loading={selfOnboardingPendingForActive}
+                        disabled={selfOnboardingPendingForActive}
                         onClick={() =>
                           createSelfOnboarding.mutate({
                             candidateId: activeCandidate.id,
@@ -964,8 +1022,8 @@ export function HrCandidatePeekSheet({
                       >
                         {tp('selfOnboarding.createBtn')}
                       </Button>
-                      {createSelfOnboarding.error && (
-                        <ErrorText>{errorMessage(createSelfOnboarding.error)}</ErrorText>
+                      {selfOnboardingErrorForActive && (
+                        <ErrorText>{errorMessage(selfOnboardingErrorForActive)}</ErrorText>
                       )}
                     </div>
                   ) : null}
