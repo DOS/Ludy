@@ -25,6 +25,7 @@ import {
   SIGN_SHA256_HEX_PATTERN,
   SIGN_UNCONDITIONAL_FIELD_TYPES,
   parseSignPricingTableComputed,
+  sanitizeSignSellerContact,
   tableWrite,
   validateSignFieldLogicGraph,
   zId,
@@ -36,6 +37,7 @@ import {
   zSignFieldOptionsValue,
   zSignFieldValidation,
   zSignPricingTableConfig,
+  zSignSellerContact,
   zSignSharedSummary,
   zSignSignerCorrectRecipientInput,
   type SignEnvelopeDuplicateResult,
@@ -1186,6 +1188,7 @@ const zEnvelopeUpdate = z.strictObject({
   allowDelegation: z.boolean().optional(),
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
   autoRemindBeforeExpiry: z.boolean().optional(),
+  sellerContact: zSignSellerContact.nullable().optional(),
 });
 
 const envelopeUpdate = defineCommand({
@@ -1204,6 +1207,7 @@ const envelopeUpdate = defineCommand({
       'allow_delegation',
       'expires_at',
       'auto_remind_before_expiry',
+      'seller_contact_json',
       'version',
       'updated_at',
     ]),
@@ -1228,6 +1232,52 @@ const envelopeUpdate = defineCommand({
     const nextRoutingMode = input.routingMode ?? row.routing_mode;
     const nextAutoRemind = input.autoRemindBeforeExpiry ?? row.auto_remind_before_expiry;
     const nextAllowDelegation = input.allowDelegation ?? row.allow_delegation;
+    if (
+      input.sellerContact !== undefined &&
+      input.sellerContact !== null &&
+      (row.source_kind === 'hr_contract' || row.source_kind === 'meeting_minutes')
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Public seller contact details cannot be attached to confidential HR or meeting minutes envelopes',
+      );
+    }
+    const sanitizedSellerContact =
+      input.sellerContact === undefined
+        ? undefined
+        : input.sellerContact === null
+          ? null
+          : sanitizeSignSellerContact(input.sellerContact);
+    if (input.sellerContact !== undefined && input.sellerContact !== null) {
+      const rawPhone = typeof input.sellerContact.phone === 'string' ? input.sellerContact.phone.trim() : '';
+      const rawZalo = typeof input.sellerContact.zaloUrl === 'string' ? input.sellerContact.zaloUrl.trim() : '';
+      const rawEmail = typeof input.sellerContact.email === 'string' ? input.sellerContact.email.trim() : '';
+      const checked = sanitizedSellerContact;
+      if (
+        checked === undefined ||
+        checked === null ||
+        (rawPhone && !checked.phone) ||
+        (rawZalo && !checked.zaloUrl) ||
+        (rawEmail && !checked.email)
+      ) {
+        throw new DomainError(
+          'SIGN_INVALID_SELLER_CONTACT',
+          422,
+          'Invalid seller contact details: provide a valid role, phone, email, or https://zalo.me/ URL',
+        );
+      }
+    }
+    const nextSellerContactJson =
+      sanitizedSellerContact === undefined
+        ? undefined
+        : sanitizedSellerContact === null
+          ? null
+          : JSON.stringify(sanitizedSellerContact);
+    const currentSellerContactJson =
+      row.seller_contact_json === null || row.seller_contact_json === undefined
+        ? null
+        : JSON.stringify(sanitizeSignSellerContact(row.seller_contact_json));
     const changed: string[] = [];
     if (nextTitle !== row.title) changed.push('title');
     if (nextSubject !== row.subject) changed.push('subject');
@@ -1240,6 +1290,9 @@ const envelopeUpdate = defineCommand({
       if (oldIso !== newIso) changed.push('expires_at');
     }
     if (nextAutoRemind !== row.auto_remind_before_expiry) changed.push('auto_remind_before_expiry');
+    if (nextSellerContactJson !== undefined && nextSellerContactJson !== currentSellerContactJson) {
+      changed.push('seller_contact_json');
+    }
     if (changed.length === 0) {
       ctx.audit({ envelopeId: row.id, changed: [], version: row.version });
       return { envelopeId: row.id, version: row.version };
@@ -1255,6 +1308,7 @@ const envelopeUpdate = defineCommand({
         allow_delegation: nextAllowDelegation,
         expires_at: nextExpiresAt,
         auto_remind_before_expiry: nextAutoRemind,
+        ...(nextSellerContactJson !== undefined ? { seller_contact_json: nextSellerContactJson } : {}),
         version: nextVersion,
         updated_at: ctx.now,
       })
@@ -1745,7 +1799,7 @@ export const fieldSet = defineCommand({
 
     const packetDocs = await ctx.trx
       .selectFrom('ludy_sign.envelope_document')
-      .select(['id', 'doc_index', 'inspect_status', 'page_count'])
+      .select(['id', 'doc_index', 'inspect_status', 'page_count', 'packet_role'])
       .where('org_id', '=', ctx.orgId)
       .where('envelope_id', '=', row.id)
       .orderBy('doc_index', 'asc')
@@ -1779,6 +1833,13 @@ export const fieldSet = defineCommand({
         if (!targetDoc) {
           throw new DomainError('SIGN_DOCUMENT_NOT_FOUND', 404, `Document ${targetDocId} does not belong to envelope ${row.id}`);
         }
+        if (targetDoc.packet_role === 'intro_deck') {
+          throw new DomainError(
+            'SIGN_INVALID_FIELD',
+            422,
+            'Read-only intro deck documents cannot hold signer fields',
+          );
+        }
         if (targetDoc.inspect_status === 'failed') {
           throw new DomainError('SIGN_INSPECT_FAILED', 409, 'Cannot place fields on a packet document whose inspection failed');
         }
@@ -1790,6 +1851,13 @@ export const fieldSet = defineCommand({
           );
         }
       } else {
+        if (firstDoc?.packet_role === 'intro_deck') {
+          throw new DomainError(
+            'SIGN_INVALID_FIELD',
+            422,
+            'Read-only intro deck documents cannot hold signer fields',
+          );
+        }
         const effectivePages = firstDoc ? firstDoc.page_count : row.page_count;
         if (effectivePages !== null && f.pageNumber > effectivePages) {
           throw new DomainError(
@@ -3285,6 +3353,7 @@ const envelopeDuplicate = defineCommand({
       'generation',
       'source_sha256',
       'inspect_status',
+      'packet_role',
       'created_at',
       'updated_at',
     ]),
@@ -3463,6 +3532,7 @@ const envelopeDuplicate = defineCommand({
             storageKey: d.storage_key,
             generation: d.generation,
             sourceSha256: d.source_sha256,
+            packetRole: d.packet_role,
           }))
         : [
             {
@@ -3473,6 +3543,7 @@ const envelopeDuplicate = defineCommand({
               storageKey: primaryFile.storage_key,
               generation: primaryFile.generation,
               sourceSha256: primaryFile.sha256,
+              packetRole: 'contract' as const,
             },
           ];
 
@@ -3488,6 +3559,7 @@ const envelopeDuplicate = defineCommand({
           storage_key: d.storageKey,
           generation: d.generation,
           source_sha256: d.sourceSha256,
+          packet_role: d.packetRole,
           inspect_status: 'pending' as const,
           created_at: ctx.now,
           updated_at: ctx.now,

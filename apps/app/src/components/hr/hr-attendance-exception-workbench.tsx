@@ -158,34 +158,26 @@ export type FillCheckoutLogMeta = Pick<
   'checkedInAt' | 'checkInMethod' | 'updatedAt'
 >;
 
-/** Builds an `hr.attendance.adjust` payload to fill a missing check-out in the org's IANA timezone (overnight-safe). */
-export function buildFillCheckoutAdjustInput(args: {
-  item: Pick<
-    HrAttendanceExceptionWorkbenchItem,
-    'employeeId' | 'workDate' | 'checkedInAt'
-  >;
-  checkoutTime: string;
-  note: string;
+/** Resolves a check-out wall-clock HH:MM into a UTC ISO instant in the org's IANA timezone, disambiguating DST fall-back repeated hours before treating earlier wall-clock times as overnight. */
+export function resolveCheckoutTimestampInTimeZone(args: {
+  baseDate: string;
+  checkInHhmm: string;
+  checkoutHhmm: string;
   timeZone: string;
-  existingLog?: FillCheckoutLogMeta | null | undefined;
-}): HrAttendanceAdjust | null {
-  const workDate = args.item.workDate;
-  const cleanOut = args.checkoutTime.trim();
-  if (!workDate || !/^\d{2}:\d{2}$/.test(cleanOut)) return null;
-  const effectiveCheckedInAt = args.existingLog?.checkedInAt ?? args.item.checkedInAt;
-  const checkInLocal = isoToLocalDateTimeInTimeZone(effectiveCheckedInAt, args.timeZone);
-  // Server derives work_date in Vietnam time (+07:00), which can be 1 day ahead for Global orgs west of VN.
-  // Anchor check-out to the org-local calendar date of check-in whenever a check-in timestamp exists.
-  const baseDate = checkInLocal.length >= 10 ? checkInLocal.slice(0, 10) : workDate;
-  const checkInHhmm = checkInLocal.length >= 16 ? checkInLocal.slice(11, 16) : '';
-  const nextDayDate = new Date(Date.parse(`${baseDate}T12:00:00Z`) + DAY_MS)
+  checkedInAtIso?: string | null | undefined;
+}): string | null {
+  const cleanOut = args.checkoutHhmm.trim();
+  if (!args.baseDate || !/^\d{2}:\d{2}$/.test(cleanOut)) return null;
+  const checkInHhmm = args.checkInHhmm.trim();
+  const nextDayDate = new Date(Date.parse(`${args.baseDate}T12:00:00Z`) + DAY_MS)
     .toISOString()
     .slice(0, 10);
-  const inMs = effectiveCheckedInAt ? Date.parse(effectiveCheckedInAt) : Number.NaN;
+  const inIso = args.checkedInAtIso ?? null;
+  const inMs = inIso ? Date.parse(inIso) : Number.NaN;
 
   // Before treating an earlier wall-clock time as overnight, check if baseDate has a repeated
   // DST fall-back instant (e.g. 01:50 EDT -> 01:10 EST = +20 min on the same calendar day).
-  const sameDayWall = `${baseDate}T${cleanOut}`;
+  const sameDayWall = `${args.baseDate}T${cleanOut}`;
   const sameDayIso = localDateTimeInTimeZoneToIso(sameDayWall, args.timeZone);
   let checkedOutAt: string | null = null;
   if (sameDayIso && Number.isFinite(inMs)) {
@@ -208,20 +200,20 @@ export function buildFillCheckoutAdjustInput(args: {
 
   if (!checkedOutAt) {
     const isOvernight = /^\d{2}:\d{2}$/.test(checkInHhmm) && cleanOut < checkInHhmm;
-    const targetDate = isOvernight ? nextDayDate : baseDate;
+    const targetDate = isOvernight ? nextDayDate : args.baseDate;
     checkedOutAt =
-      targetDate === baseDate
+      targetDate === args.baseDate
         ? sameDayIso
         : localDateTimeInTimeZoneToIso(`${targetDate}T${cleanOut}`, args.timeZone);
   }
   if (!checkedOutAt) return null;
 
   // Guard against sub-minute check-in seconds producing checkedOutAt < checkedInAt.
-  if (effectiveCheckedInAt && Number.isFinite(inMs)) {
+  if (inIso && Number.isFinite(inMs)) {
     const outMs = Date.parse(checkedOutAt);
     if (Number.isFinite(outMs) && outMs < inMs) {
       if (cleanOut === checkInHhmm) {
-        checkedOutAt = effectiveCheckedInAt;
+        checkedOutAt = inIso;
       } else {
         const nextDayIso = localDateTimeInTimeZoneToIso(`${nextDayDate}T${cleanOut}`, args.timeZone);
         if (nextDayIso && Date.parse(nextDayIso) >= inMs) {
@@ -232,6 +224,38 @@ export function buildFillCheckoutAdjustInput(args: {
       }
     }
   }
+
+  return checkedOutAt;
+}
+
+/** Builds an `hr.attendance.adjust` payload to fill a missing check-out in the org's IANA timezone (overnight-safe). */
+export function buildFillCheckoutAdjustInput(args: {
+  item: Pick<
+    HrAttendanceExceptionWorkbenchItem,
+    'employeeId' | 'workDate' | 'checkedInAt'
+  >;
+  checkoutTime: string;
+  note: string;
+  timeZone: string;
+  existingLog?: FillCheckoutLogMeta | null | undefined;
+}): HrAttendanceAdjust | null {
+  const workDate = args.item.workDate;
+  const cleanOut = args.checkoutTime.trim();
+  if (!workDate || !/^\d{2}:\d{2}$/.test(cleanOut)) return null;
+  const effectiveCheckedInAt = args.existingLog?.checkedInAt ?? args.item.checkedInAt;
+  const checkInLocal = isoToLocalDateTimeInTimeZone(effectiveCheckedInAt, args.timeZone);
+  // Server derives work_date in Vietnam time (+07:00), which can be 1 day ahead for Global orgs west of VN.
+  // Anchor check-out to the org-local calendar date of check-in whenever a check-in timestamp exists.
+  const baseDate = checkInLocal.length >= 10 ? checkInLocal.slice(0, 10) : workDate;
+  const checkInHhmm = checkInLocal.length >= 16 ? checkInLocal.slice(11, 16) : '';
+  const checkedOutAt = resolveCheckoutTimestampInTimeZone({
+    baseDate,
+    checkInHhmm,
+    checkoutHhmm: cleanOut,
+    timeZone: args.timeZone,
+    checkedInAtIso: effectiveCheckedInAt,
+  });
+  if (!checkedOutAt) return null;
 
   const trimmedNote = args.note.trim();
   return {
@@ -354,9 +378,16 @@ export function HrAttendanceExceptionWorkbenchPanel({
   const [lyBriefResult, setLyBriefResult] =
     useState<HrAttendanceExceptionWorkbenchBriefResult | null>(null);
 
-  // Inline Fill Missing Check-out state (captures updatedAt & checkInMethod snapshot when opened)
+  // Inline Fill Missing Check-out state (captures updatedAt & checkInMethod snapshot keyed by targetId)
   const [fillTargetId, setFillTargetId] = useState<string | null>(null);
-  const [fillTargetMeta, setFillTargetMeta] = useState<FillCheckoutLogMeta | null>(null);
+  const [fillTargetMetaState, setFillTargetMetaState] = useState<{
+    targetId: string;
+    meta: FillCheckoutLogMeta;
+  } | null>(null);
+  const fillTargetMeta =
+    fillTargetId !== null && fillTargetMetaState?.targetId === fillTargetId
+      ? fillTargetMetaState.meta
+      : null;
   const [fillTime, setFillTime] = useState('17:30');
   const [fillNote, setFillNote] = useState('');
 
@@ -389,7 +420,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
     setBatchResult(null);
     setLyBriefResult(null);
     setFillTargetId(null);
-    setFillTargetMeta(null);
+    setFillTargetMetaState(null);
     setFillTime('17:30');
     setFillNote('');
     setDisputeTargetId(null);
@@ -563,11 +594,12 @@ export function HrAttendanceExceptionWorkbenchPanel({
     refetchOnWindowFocus: false,
   });
 
-  // Capture log snapshot once per opened fill form so concurrent edits while typing still trigger HR_ATTENDANCE_CONFLICT.
-  useEffect(() => {
-    if (!fillTargetId || fillTargetMeta !== null || !data) return;
+  // Derive matching row synchronously to avoid a 1-frame missing-row error flicker while still
+  // capturing the snapshot once in fillTargetMeta so concurrent edits trigger HR_ATTENDANCE_CONFLICT.
+  const matchedFillMeta = useMemo<FillCheckoutLogMeta | null>(() => {
+    if (!fillTargetId || !data) return null;
     const targetItem = data.items.find((i) => i.id === fillTargetId);
-    if (!targetItem) return;
+    if (!targetItem) return null;
     const findMatch = (
       rows:
         | ReadonlyArray<
@@ -584,14 +616,25 @@ export function HrAttendanceExceptionWorkbenchPanel({
           (row.employeeId === targetItem.employeeId && row.workDate === targetItem.workDate),
       );
     const matched = findMatch(attendanceLogs) ?? findMatch(fillMetaListQ.data?.logs);
-    if (matched) {
-      setFillTargetMeta({
-        checkedInAt: matched.checkedInAt,
-        checkInMethod: matched.checkInMethod,
-        updatedAt: matched.updatedAt,
-      });
-    }
-  }, [attendanceLogs, data, fillMetaListQ.data?.logs, fillTargetId, fillTargetMeta]);
+    if (!matched) return null;
+    return {
+      checkedInAt: matched.checkedInAt,
+      checkInMethod: matched.checkInMethod,
+      updatedAt: matched.updatedAt,
+    };
+  }, [attendanceLogs, data, fillMetaListQ.data?.logs, fillTargetId]);
+
+  useEffect(() => {
+    if (!fillTargetId || fillTargetMeta !== null || !matchedFillMeta) return;
+    setFillTargetMetaState({ targetId: fillTargetId, meta: matchedFillMeta });
+  }, [fillTargetId, fillTargetMeta, matchedFillMeta]);
+
+  const effectiveFillMeta = fillTargetMeta ?? matchedFillMeta;
+  const fillMetaMissing =
+    effectiveFillMeta === null &&
+    !fillMetaListQ.isLoading &&
+    !fillMetaListQ.isFetching &&
+    (fillMetaListQ.isError || fillMetaListQ.isFetched);
 
   const fillCheckoutMut = useMutation({
     mutationFn: (vars: { item: HrAttendanceExceptionWorkbenchItem; payload: HrAttendanceAdjust }) =>
@@ -600,7 +643,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
     onSuccess: async (_res, vars, ctx) => {
       if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       setFillTargetId(null);
-      setFillTargetMeta(null);
+      setFillTargetMetaState(null);
       setFillNote('');
       toast(t('toasts.checkoutFilled', { name: vars.item.employeeName }), 'success');
       await invalidateAll();
@@ -610,7 +653,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
       const code = (err as { code?: string } | null)?.code;
       if (code === 'HR_ATTENDANCE_CONFLICT') {
         setFillTargetId(null);
-        setFillTargetMeta(null);
+        setFillTargetMetaState(null);
         toast(t('toasts.checkoutConflict'), 'error');
         void invalidateAll();
         return;
@@ -1121,13 +1164,13 @@ export function HrAttendanceExceptionWorkbenchPanel({
                               data-testid={`hr-workbench-fill-checkout-form-${item.id}`}
                               onSubmit={(ev) => {
                                 ev.preventDefault();
-                                if (fillTargetMeta === null && fillMetaListQ.isError) return;
+                                if (effectiveFillMeta === null) return;
                                 const payload = buildFillCheckoutAdjustInput({
                                   item,
                                   checkoutTime: fillTime,
                                   note: fillNote,
                                   timeZone: orgTimezone,
-                                  existingLog: fillTargetMeta,
+                                  existingLog: effectiveFillMeta,
                                 });
                                 if (!payload) {
                                   toast(t('toasts.invalidCheckoutTime'), 'error');
@@ -1172,8 +1215,9 @@ export function HrAttendanceExceptionWorkbenchPanel({
                                   />
                                 </div>
                               </div>
-                              {fillTargetMeta === null && fillMetaListQ.isError && (
+                              {fillMetaMissing && (
                                 <div
+                                  role="alert"
                                   className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-2 text-xs text-destructive"
                                   data-testid={`hr-workbench-fill-meta-error-${item.id}`}
                                 >
@@ -1197,13 +1241,13 @@ export function HrAttendanceExceptionWorkbenchPanel({
                                   className={WORKBENCH_PHONE_BTN}
                                   loading={
                                     fillCheckoutMut.isPending ||
-                                    (fillTargetMeta === null && fillMetaListQ.isLoading)
+                                    (effectiveFillMeta === null &&
+                                      (fillMetaListQ.isLoading || fillMetaListQ.isFetching))
                                   }
                                   disabled={
                                     !fillTime ||
                                     fillCheckoutMut.isPending ||
-                                    (fillTargetMeta === null &&
-                                      (fillMetaListQ.isLoading || fillMetaListQ.isError))
+                                    effectiveFillMeta === null
                                   }
                                   data-testid={`hr-workbench-fill-checkout-save-${item.id}`}
                                 >
@@ -1216,7 +1260,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
                                   className={WORKBENCH_PHONE_BTN}
                                   onClick={() => {
                                     setFillTargetId(null);
-                                    setFillTargetMeta(null);
+                                    setFillTargetMetaState(null);
                                   }}
                                 >
                                   {t('item.cancelInlineBtn')}
@@ -1399,7 +1443,7 @@ export function HrAttendanceExceptionWorkbenchPanel({
                                 onClick={() => {
                                   if (isFillingThis) {
                                     setFillTargetId(null);
-                                    setFillTargetMeta(null);
+                                    setFillTargetMetaState(null);
                                   } else {
                                     const matched = attendanceLogs?.find(
                                       (row) =>
@@ -1408,12 +1452,15 @@ export function HrAttendanceExceptionWorkbenchPanel({
                                           row.workDate === item.workDate),
                                     );
                                     setFillTargetId(item.id);
-                                    setFillTargetMeta(
+                                    setFillTargetMetaState(
                                       matched
                                         ? {
-                                            checkedInAt: matched.checkedInAt,
-                                            checkInMethod: matched.checkInMethod,
-                                            updatedAt: matched.updatedAt,
+                                            targetId: item.id,
+                                            meta: {
+                                              checkedInAt: matched.checkedInAt,
+                                              checkInMethod: matched.checkInMethod,
+                                              updatedAt: matched.updatedAt,
+                                            },
                                           }
                                         : null,
                                     );

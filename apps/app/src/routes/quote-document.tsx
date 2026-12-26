@@ -126,6 +126,25 @@ const mailOf = (email: string): string | null => {
 // The server sends the percent as numeric text ("0", "0.00", "5.50"): none when it is zero in any spelling.
 const hasPercent = (value: string): boolean => !/^0*(\.0*)?$/.test(value);
 const contactLink = 'text-foreground underline underline-offset-4 print:no-underline';
+const SAFE_PUBLIC_SIGN_HUB_PATH_RE = /^\/-\/sign\/p\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Validates a quote-to-sign bridge path strictly as a non-token same-origin public hub path (`/-/sign/p/<orgSlug>`).
+ * NEVER allows raw bearer signer tokens (`/-/sign#<token>`), query strings, external origins, or protocol-relative URLs.
+ */
+export function resolveSafeQuoteSignBridgeUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return SAFE_PUBLIC_SIGN_HUB_PATH_RE.test(trimmed) ? trimmed : null;
+}
+
+/** Extracts a validated public-hub path from a quote document's `signBridge`, or null when absent/unsafe. */
+export function extractQuoteLinkedSignBridgeUrl(doc: unknown): string | null {
+  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return null;
+  const bridge = (doc as Record<string, unknown>).signBridge;
+  if (typeof bridge !== 'object' || bridge === null || Array.isArray(bridge)) return null;
+  return resolveSafeQuoteSignBridgeUrl((bridge as Record<string, unknown>).directSignPath);
+}
 
 export function QuoteDocumentPage() {
   // The token follows the address: a hash-only change in this tab shows the other quote and remounts with fresh per-quote state.
@@ -183,6 +202,11 @@ function QuoteDocumentView({ token }: { token: string | null }) {
   const activeResponseNote = responded ? responded.note : (doc?.customerResponseNote ?? null);
   const activeResponseAt = responded?.respondedAt ?? doc?.customerResponseAt ?? null;
   const hasCustomerResponse = activeResponseAction !== null && doc?.status !== 'accepted';
+  const signBridge = doc?.status === 'accepted' ? (doc.signBridge ?? null) : null;
+  const signBridgeUrl =
+    signBridge && signBridge.status !== 'completed'
+      ? resolveSafeQuoteSignBridgeUrl(signBridge.directSignPath)
+      : null;
   const canSelfAccept = Boolean(doc && doc.status === 'sent' && !doc.expired && doc.canSelfAccept !== false && !confirmed && !hasCustomerResponse);
   const canRespond = Boolean(
     canSelfAccept &&
@@ -324,9 +348,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
           acceptedAt: result.acceptedAt,
           lines: doc.lines.map((l) => ({ ...l, selected: l.kind === 'text' || locked.has(l.lineNo) })),
         });
-        if (!decMoney(result.total).equals(decMoney(doc.total))) {
-          void queryClient.invalidateQueries({ queryKey: ['quote-document', token] });
-        }
+        void queryClient.invalidateQueries({ queryKey: ['quote-document', token] });
       }
     },
   });
@@ -409,7 +431,7 @@ function QuoteDocumentView({ token }: { token: string | null }) {
           <p className="text-foreground">{t('invalidNext')}</p>
         </div>
       ) : null}
-      {page.error && <ErrorText>{errorMessage(page.error)}</ErrorText>}
+      {page.error && !doc && <ErrorText>{errorMessage(page.error)}</ErrorText>}
       {doc && (
         <article className="space-y-6 text-sm" aria-label={t('title', { number: doc.number })}>
           <header className="flex flex-wrap items-start justify-between gap-4">
@@ -668,6 +690,37 @@ function QuoteDocumentView({ token }: { token: string | null }) {
                   {t('selfAccept.confirmedNote', { note: (confirmed?.acceptedNote ?? doc.acceptedNote) as string })}
                 </p>
               )}
+            </section>
+          )}
+
+          {doc.status === 'accepted' && signBridge && (
+            <section
+              className="flex flex-col gap-3 rounded-md border border-primary/30 bg-primary/5 p-4 sm:flex-row sm:items-center sm:justify-between print:hidden"
+              aria-labelledby="quote-to-sign-bridge-title"
+              data-testid="quote-to-sign-bridge"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <h3 id="quote-to-sign-bridge-title" className="text-sm font-semibold text-foreground [overflow-wrap:anywhere]">
+                  {t('signBridge.title')}
+                </h3>
+                <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]" data-testid="quote-to-sign-bridge-hint">
+                  {signBridgeUrl
+                    ? t('signBridge.hint')
+                    : signBridge.status === 'completed'
+                      ? t('signBridge.completedHint', { title: signBridge.envelopeTitle })
+                      : t('signBridge.personalLinkHint', { title: signBridge.envelopeTitle })}
+                </p>
+              </div>
+              {signBridgeUrl ? (
+                <a
+                  href={signBridgeUrl}
+                  referrerPolicy="no-referrer"
+                  className={`${buttonVariants({ size: 'sm' })} min-h-11 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+                  data-testid="quote-to-sign-bridge-btn"
+                >
+                  {t('signBridge.button')}
+                </a>
+              ) : null}
             </section>
           )}
 

@@ -163,6 +163,7 @@ export * from './projects-comms.ts';
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';
 export * from './projects-drawings.ts';
+export * from './projects-rfi-submittals.ts';
 export * from './projects-portal-notifications.ts';
 export * from './projects-schedule.ts';
 export * from './projects-roadmap.ts';

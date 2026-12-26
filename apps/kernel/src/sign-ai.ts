@@ -149,6 +149,7 @@ import {
   buildDeterministicStarterVariables,
   computeSignQuoteTable,
   computeSignVersionDiff,
+  filterAuditReadinessCandidatesForAi,
   neutralizeContractInputText,
   type SignAiAnalysisRecord,
   type SignAiExtractedPage,
@@ -3103,11 +3104,21 @@ export async function analyzeSignAuditReadiness(
     { actor, orgId },
   );
 
-  if (readiness.items.length === 0) {
+  const aiCandidates = filterAuditReadinessCandidatesForAi(readiness.items);
+  if (aiCandidates.length === 0) {
     return { ai: 'empty', readiness, summaryText: null, findings: [] };
   }
   if (!ai.reader?.summarizeAuditReadiness || aiSource.aiStopped) {
     return { ai: 'off', readiness, summaryText: null, findings: [] };
+  }
+
+  let aiReadyCount = 0;
+  let aiIncompleteCount = 0;
+  let aiAttentionCount = 0;
+  for (const item of aiCandidates) {
+    if (item.readinessStatus === 'ready') aiReadyCount += 1;
+    else if (item.readinessStatus === 'attention') aiAttentionCount += 1;
+    else aiIncompleteCount += 1;
   }
 
   const ticket = ai.budget.take(orgId, actorRateKey(actor));
@@ -3134,30 +3145,37 @@ export async function analyzeSignAuditReadiness(
     const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
       summarize({
         language: language ?? 'vi',
-        totalMatched: readiness.totalMatched,
-        readyCount: readiness.readyCount,
-        incompleteCount: readiness.incompleteCount,
-        attentionCount: readiness.attentionCount,
-        candidates: readiness.items.map((item) => ({
-          envelopeId: item.envelopeId,
-          title: item.title,
-          status: item.status,
-          sealStatus: item.sealStatus,
-          certificateCode: item.certificateCode,
-          counterpartyName: item.counterpartyName,
-          taxCode: item.taxCode,
-          contractValue: item.contractValue,
-          formulaTotal: item.formulaTotal,
-          currency: item.currency,
-          depositMemo: item.depositMemo,
-          depositAmount: item.depositAmount,
-          depositCurrency: item.depositCurrency,
-          hasDepositProof: item.hasDepositProof,
-          kycStatus: item.kycStatus,
-          hasChildFollowup: item.hasChildFollowup,
-          readinessStatus: item.readinessStatus,
-          missingItems: item.missingItems,
-        })),
+        totalMatched: filters.includeConfidential ? aiCandidates.length : readiness.totalMatched,
+        readyCount: aiReadyCount,
+        incompleteCount: aiIncompleteCount,
+        attentionCount: aiAttentionCount,
+        candidates: aiCandidates.map((item) => {
+          const matrix = item.taxAuditMatrix;
+          return {
+            envelopeId: item.envelopeId,
+            title: item.title,
+            status: item.status,
+            sealStatus: item.sealStatus,
+            certificateCode: item.certificateCode,
+            counterpartyName: item.counterpartyName,
+            taxCode: item.taxCode,
+            contractValue: item.contractValue,
+            formulaTotal: item.formulaTotal,
+            currency: item.currency,
+            depositMemo: item.depositMemo,
+            depositAmount: item.depositAmount,
+            depositCurrency: item.depositCurrency,
+            hasDepositProof: item.hasDepositProof,
+            kycStatus: item.kycStatus,
+            hasChildFollowup: item.hasChildFollowup,
+            readinessStatus: item.readinessStatus,
+            missingItems: item.missingItems,
+            taxAuditScore:
+              matrix && matrix.applicable ? `${matrix.completeCount}/${matrix.totalCount}` : null,
+            taxAuditMissingPieces:
+              matrix && matrix.applicable ? matrix.missingPieces : [],
+          };
+        }),
       }),
     );
 

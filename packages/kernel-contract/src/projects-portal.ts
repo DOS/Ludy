@@ -43,6 +43,11 @@ import {
   zProjectPortalPublicDrawing,
   type ProjectPortalPublicDrawing,
 } from './projects-drawings.ts';
+import {
+  PROJECT_RFI_SUBMITTAL_PORTAL_LIST_MAX,
+  zProjectPortalPublicRfiSubmittal,
+  type ProjectPortalPublicRfiSubmittal,
+} from './projects-rfi-submittals.ts';
 import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
 
 type PortalTaskStatus = z.infer<typeof zTaskStatus>;
@@ -1027,6 +1032,7 @@ export interface ProjectPortalPublicViewOpen {
   handovers?: ProjectPortalPublicHandover[] | undefined;
   punchReadiness?: ProjectPortalPublicPunchReadiness | null | undefined;
   drawings?: ProjectPortalPublicDrawing[] | undefined;
+  rfiSubmittals?: ProjectPortalPublicRfiSubmittal[] | undefined;
 }
 
 export interface ProjectPortalPublicViewOpenInput {
@@ -1058,6 +1064,7 @@ export interface ProjectPortalPublicViewOpenInput {
   handovers?: ProjectPortalPublicHandover[] | undefined;
   punchReadiness?: ProjectPortalPublicPunchReadiness | null | undefined;
   drawings?: ProjectPortalPublicDrawing[] | undefined;
+  rfiSubmittals?: ProjectPortalPublicRfiSubmittal[] | undefined;
 }
 
 export const zProjectPortalPublicViewOpen: z.ZodType<
@@ -1095,6 +1102,10 @@ export const zProjectPortalPublicViewOpen: z.ZodType<
   handovers: z.array(zProjectPortalPublicHandover).max(PROJECT_HANDOVER_PORTAL_LIST_MAX).optional(),
   punchReadiness: zProjectPortalPublicPunchReadiness.nullable().optional(),
   drawings: z.array(zProjectPortalPublicDrawing).max(PROJECT_DRAWING_PORTAL_LIST_MAX).optional(),
+  rfiSubmittals: z
+    .array(zProjectPortalPublicRfiSubmittal)
+    .max(PROJECT_RFI_SUBMITTAL_PORTAL_LIST_MAX)
+    .optional(),
 });
 
 export type ProjectPortalPublicView = ProjectPortalPublicViewOtpRequired | ProjectPortalPublicViewOpen;

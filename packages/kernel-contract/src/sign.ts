@@ -331,6 +331,131 @@ export interface SignSharedSummary {
   keyTerms: SignSharedKeyTerm[];
 }
 
+export const SIGN_PACKET_ROLES = ['contract', 'intro_deck', 'appendix'] as const;
+export const zSignPacketRole = z.enum(SIGN_PACKET_ROLES);
+export type SignPacketRole = z.infer<typeof zSignPacketRole>;
+
+export interface SignSellerContact {
+  name?: string | null | undefined;
+  role?: string | null | undefined;
+  phone?: string | null | undefined;
+  zaloUrl?: string | null | undefined;
+  email?: string | null | undefined;
+}
+
+export const zSignSellerContact: z.ZodType<SignSellerContact, SignSellerContact> = z.strictObject({
+  name: z.string().trim().max(120).nullable().optional(),
+  role: z.string().trim().max(80).nullable().optional(),
+  phone: z.string().trim().max(32).nullable().optional(),
+  zaloUrl: z.string().trim().max(120).nullable().optional(),
+  email: z.string().trim().max(254).nullable().optional(),
+});
+
+const SELLER_CONTACT_EMAIL_RE = /^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+const SELLER_CONTACT_ZALO_PATH_RE = /^\/[A-Za-z0-9._-]{3,64}$/;
+
+function hasSellerContactControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function cleanSellerContactText(raw: unknown, maxLen: number): string | null {
+  if (typeof raw !== 'string') return null;
+  if (hasSellerContactControlChar(raw)) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return trimmed.slice(0, maxLen);
+}
+
+/** Validates a phone number for `tel:` links (digits, leading +, spaces, dots, dashes, parens only). */
+export function safeSignTelHref(phone: string | null | undefined): string | null {
+  const cleaned = cleanSellerContactText(phone, 32);
+  if (!cleaned || !/^\+?[\d .()-]+$/.test(cleaned)) return null;
+  const digits = cleaned.replace(/[^\d+]/g, '');
+  if (!/^\+?\d{6,15}$/.test(digits)) return null;
+  return `tel:${digits}`;
+}
+
+/** Validates an email address for `mailto:` links (blocks header/query injection and control chars). */
+export function safeSignMailtoHref(email: string | null | undefined): string | null {
+  const cleaned = cleanSellerContactText(email, 254);
+  if (!cleaned || !SELLER_CONTACT_EMAIL_RE.test(cleaned)) return null;
+  const [local, domain] = cleaned.split('@');
+  if (!local || !domain || local.startsWith('.') || local.endsWith('.') || local.includes('..')) return null;
+  const labels = domain.split('.');
+  if (labels.some((label) => !label || label.startsWith('-') || label.endsWith('-'))) return null;
+  return `mailto:${cleaned}`;
+}
+
+/** Validates a Zalo handle/URL or Vietnamese mobile number into a canonical `https://zalo.me/...` URL. */
+export function safeSignZaloHref(zaloOrPhone: string | null | undefined): string | null {
+  const cleaned = cleanSellerContactText(zaloOrPhone, 120);
+  if (!cleaned) return null;
+
+  if (/^https?:\/\//i.test(cleaned) || cleaned.startsWith('//')) {
+    if (!cleaned.toLowerCase().startsWith('https://')) return null;
+    if (cleaned.includes('..') || /%2e/i.test(cleaned)) return null;
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol !== 'https:') return null;
+      if (parsed.hostname.toLowerCase() !== 'zalo.me') return null;
+      if (parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return null;
+      if (parsed.search !== '' || parsed.hash !== '') return null;
+      if (!SELLER_CONTACT_ZALO_PATH_RE.test(parsed.pathname) || parsed.pathname.includes('..')) return null;
+      return `https://zalo.me${parsed.pathname}`;
+    } catch {
+      return null;
+    }
+  }
+
+  const telHref = safeSignTelHref(cleaned);
+  if (telHref) {
+    const digits = telHref.slice('tel:'.length).replace(/^\+84/, '0');
+    if (/^0[35789]\d{8}$/.test(digits)) {
+      return `https://zalo.me/${digits}`;
+    }
+  }
+  return null;
+}
+
+/** Strict allowlist sanitizer for public seller contact metadata (drops all unknown keys and invalid URLs). */
+export function sanitizeSignSellerContact(
+  raw: unknown,
+  fallbackName?: string | null | undefined,
+): SignSellerContact | null {
+  const obj =
+    typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : null;
+  if (!obj) return null;
+
+  const name = cleanSellerContactText(obj.name, 120) ?? cleanSellerContactText(fallbackName, 120);
+  const role = cleanSellerContactText(obj.role, 80);
+  const rawPhone = cleanSellerContactText(obj.phone, 32);
+  const phone = safeSignTelHref(rawPhone) ? rawPhone : null;
+  const rawZalo = cleanSellerContactText(obj.zaloUrl, 120);
+  const hasExplicitZalo =
+    obj.zaloUrl !== undefined &&
+    obj.zaloUrl !== null &&
+    (typeof obj.zaloUrl !== 'string' || obj.zaloUrl.trim() !== '');
+  const zaloUrl = hasExplicitZalo ? safeSignZaloHref(rawZalo) : safeSignZaloHref(phone);
+  const rawEmail = cleanSellerContactText(obj.email, 254);
+  const email = safeSignMailtoHref(rawEmail) ? rawEmail : null;
+
+  if (!role && !phone && !zaloUrl && !email) return null;
+
+  return {
+    name: name ?? null,
+    role: role ?? null,
+    phone,
+    zaloUrl,
+    email,
+  };
+}
+
 export interface SignPublicDocument {
   id: string | null;
   docIndex: number;
@@ -338,6 +463,8 @@ export interface SignPublicDocument {
   pageCount: number;
   pageDimensions: SignPageDimension[];
   sourceSha256: string;
+  packetRole?: SignPacketRole | undefined;
+  isReadOnly?: boolean | undefined;
 }
 
 export interface SignPublicDepositSummary {
@@ -558,6 +685,7 @@ export type SignPublicView =
       deposit: SignPublicDepositSummary | null;
       installments?: SignPublicInstallmentItem[];
       installmentBank?: SignPublicInstallmentBank | null;
+      sellerContact?: SignSellerContact | null;
     }
   | {
       state: 'ready';
@@ -590,6 +718,7 @@ export type SignPublicView =
       installments?: SignPublicInstallmentItem[];
       installmentBank?: SignPublicInstallmentBank | null;
       sharedSummary?: SignSharedSummary | null;
+      sellerContact?: SignSellerContact | null;
     };
 
 export interface SignPublicInstallmentItem {
@@ -1865,6 +1994,7 @@ export type SignEnvelopeDocumentSummary = {
     pageDimensions: ZSignEnvelopePageDimensionShape[] | null;
     detectedTags: SignDetectedTag[];
     sizeBytes: number | null;
+    packetRole?: SignPacketRole | undefined;
     createdAt: string;
     updatedAt: string;
   };
@@ -1880,6 +2010,7 @@ export const zSignEnvelopeDocumentSummary: z.ZodType<SignEnvelopeDocumentSummary
   pageDimensions: z.array(zSignEnvelopePageDimension).nullable(),
   detectedTags: z.array(zSignDetectedTag),
   sizeBytes: z.number().int().nonnegative().nullable(),
+  packetRole: zSignPacketRole.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -2246,6 +2377,7 @@ export const zSignEnvelopeDetail = z.strictObject({
     detectedTags: z.array(zSignDetectedTag).default([]),
     shareSummaryWithSigners: z.boolean().default(false),
     sharedSummary: zSignSharedSummary.nullable().default(null),
+    sellerContact: zSignSellerContact.nullable().optional(),
     sealedFileId: zId.nullable(),
     sealedSha256: z.string().nullable(),
     sealStatus: zSignSealStatus.nullable(),
@@ -2534,6 +2666,7 @@ export type ZSignEnvelopeUpdateInputShape = {
     autoRemindBeforeExpiry?: boolean | undefined;
     allowDelegation?: boolean | undefined;
     expiresAt?: string | null | undefined;
+    sellerContact?: SignSellerContact | null | undefined;
     idempotencyKey?: string | undefined;
   };
 export const zSignEnvelopeUpdateInput: z.ZodType<ZSignEnvelopeUpdateInputShape, ZSignEnvelopeUpdateInputShape> = z.strictObject({
@@ -2546,6 +2679,7 @@ export const zSignEnvelopeUpdateInput: z.ZodType<ZSignEnvelopeUpdateInputShape, 
   autoRemindBeforeExpiry: z.boolean().optional(),
   allowDelegation: z.boolean().optional(),
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  sellerContact: zSignSellerContact.nullable().optional(),
   idempotencyKey: zId.optional(),
 });
 export type ZSignEnvelopeUpdateResultShape = {
@@ -6987,6 +7121,7 @@ export const zSignEnvelopeDocumentAddInput = z.strictObject({
     .refine(hasNoNul, 'NUL characters are not permitted')
     .optional(),
   sourceDocxSha256: z.string().regex(SIGN_SHA256_HEX_PATTERN).optional(),
+  packetRole: zSignPacketRole.optional(),
   idempotencyKey: zId.optional(),
 });
 export type SignEnvelopeDocumentAddInput = z.infer<typeof zSignEnvelopeDocumentAddInput>;
@@ -7254,6 +7389,83 @@ const zSignDossierReadinessIssue: z.ZodType<SignDossierReadinessIssue, SignDossi
     detail: z.string().max(400),
   });
 
+export const SIGN_DOSSIER_TAX_AUDIT_PIECES = [
+  'contract',
+  'acceptance',
+  'invoice',
+  'bank_proof',
+] as const;
+export type SignDossierTaxAuditPiece = (typeof SIGN_DOSSIER_TAX_AUDIT_PIECES)[number];
+const zSignDossierTaxAuditPiece = z.enum(SIGN_DOSSIER_TAX_AUDIT_PIECES);
+
+export const SIGN_DOSSIER_TAX_AUDIT_PIECE_STATUSES = [
+  'present',
+  'missing',
+  'not_applicable',
+] as const;
+export type SignDossierTaxAuditPieceStatus = (typeof SIGN_DOSSIER_TAX_AUDIT_PIECE_STATUSES)[number];
+const zSignDossierTaxAuditPieceStatus = z.enum(SIGN_DOSSIER_TAX_AUDIT_PIECE_STATUSES);
+
+export const SIGN_DOSSIER_TAX_AUDIT_EVIDENCE_SOURCES = [
+  'sealed_envelope',
+  'external_archived',
+  'project_acceptance',
+  'standalone_acceptance',
+  'parent_envelope',
+  'child_acceptance',
+  'post_seal_sales_invoice',
+  'post_seal_sales_invoice_draft',
+  'post_seal_expense_bill',
+  'post_seal_expense_bill_unverified',
+  'attachment_invoice',
+  'deposit_proof',
+  'paid_installment',
+  'paid_installment_unverified',
+  'attachment_bank_proof',
+  'none',
+] as const;
+export type SignDossierTaxAuditEvidenceSource =
+  (typeof SIGN_DOSSIER_TAX_AUDIT_EVIDENCE_SOURCES)[number];
+const zSignDossierTaxAuditEvidenceSource = z.enum(SIGN_DOSSIER_TAX_AUDIT_EVIDENCE_SOURCES);
+
+export type SignDossierTaxAuditPieceItem = {
+  status: SignDossierTaxAuditPieceStatus;
+  source: SignDossierTaxAuditEvidenceSource;
+};
+const zSignDossierTaxAuditPieceItem: z.ZodType<
+  SignDossierTaxAuditPieceItem,
+  SignDossierTaxAuditPieceItem
+> = z.strictObject({
+  status: zSignDossierTaxAuditPieceStatus,
+  source: zSignDossierTaxAuditEvidenceSource,
+});
+
+export type SignDossierTaxAuditMatrix = {
+  applicable: boolean;
+  completeCount: number;
+  totalCount: number;
+  isComplete: boolean;
+  contract: SignDossierTaxAuditPieceItem;
+  acceptance: SignDossierTaxAuditPieceItem;
+  invoice: SignDossierTaxAuditPieceItem;
+  bankProof: SignDossierTaxAuditPieceItem;
+  missingPieces: SignDossierTaxAuditPiece[];
+};
+const zSignDossierTaxAuditMatrix: z.ZodType<
+  SignDossierTaxAuditMatrix,
+  SignDossierTaxAuditMatrix
+> = z.strictObject({
+  applicable: z.boolean(),
+  completeCount: z.number().int().min(0).max(4),
+  totalCount: z.number().int().min(0).max(4),
+  isComplete: z.boolean(),
+  contract: zSignDossierTaxAuditPieceItem,
+  acceptance: zSignDossierTaxAuditPieceItem,
+  invoice: zSignDossierTaxAuditPieceItem,
+  bankProof: zSignDossierTaxAuditPieceItem,
+  missingPieces: z.array(zSignDossierTaxAuditPiece),
+});
+
 export type SignDossierEnvelopeReadiness = {
   envelopeId: string;
   title: string;
@@ -7279,6 +7491,7 @@ export type SignDossierEnvelopeReadiness = {
   readinessStatus: SignDossierReadinessLevel;
   missingItems: string[];
   issues: SignDossierReadinessIssue[];
+  taxAuditMatrix?: SignDossierTaxAuditMatrix | undefined;
 };
 const zSignDossierEnvelopeReadiness: z.ZodType<
   SignDossierEnvelopeReadiness,
@@ -7308,6 +7521,7 @@ const zSignDossierEnvelopeReadiness: z.ZodType<
   readinessStatus: zSignDossierReadinessLevel,
   missingItems: z.array(z.string()),
   issues: z.array(zSignDossierReadinessIssue),
+  taxAuditMatrix: zSignDossierTaxAuditMatrix.optional(),
 });
 
 export type SignDossierReadinessResult = {
