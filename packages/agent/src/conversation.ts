@@ -33,6 +33,11 @@ import {
   type InboxFaqMiningCheckResult,
   type InboxFaqMiningInput,
 } from './inbox-faq-mining.ts';
+import {
+  refineCommentRuleSuggestionsWithAi,
+  type InboxCommentMiningCheckResult,
+  type InboxCommentMiningInput,
+} from './inbox-comment-mining.ts';
 
 // One message of the thread as the writer reads it.
 export interface DraftMessage {
@@ -348,5 +353,10 @@ export class ConversationWriter {
   /** Refines PII-scrubbed repeated-question clusters into tainted FAQ rule suggestions for owner approval (#12306). */
   mineFaqSuggestions(input: InboxFaqMiningInput): Promise<InboxFaqMiningCheckResult> {
     return refineFaqSuggestionsWithAi(this.aiConfig, input);
+  }
+
+  /** Refines PII-scrubbed uncaptured comment clusters into tainted comment-to-DM rule suggestions for owner approval (#12845). */
+  mineCommentRuleSuggestions(input: InboxCommentMiningInput): Promise<InboxCommentMiningCheckResult> {
+    return refineCommentRuleSuggestionsWithAi(this.aiConfig, input);
   }
 }

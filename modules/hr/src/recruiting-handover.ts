@@ -9,6 +9,7 @@
 import { sql } from 'kysely';
 import {
   HR_RELATIONS,
+  isGlobalPack,
   zHrCandidateHirePreviewAsk,
   type HrCandidateHirePreviewResult,
   type HrContractType,
@@ -17,9 +18,15 @@ import {
   type HrJobOfferStatus,
   type HrPreboardingInviteStatus,
   type HrPreboardingRequestableField,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { computeStatutoryProbationEndOn, money, type ProbationRoleTier } from '@ludy/l10n-vn';
+import {
+  addCalendarDaysIso,
+  computeStatutoryProbationEndOn,
+  money,
+  type ProbationRoleTier,
+} from '@ludy/l10n-vn';
 import {
   ACCOUNT_PLACE,
   IDENTITY_PLACE,
@@ -70,16 +77,55 @@ function countValidDependents(raw: unknown): number {
   return count;
 }
 
+const PROBATION_DAYS_PER_MONTH = 30;
+
+export interface SuggestedProbationResult {
+  suggestedProbationEndOn: string | null;
+  probationCapApplied: boolean;
+}
+
 /**
- * Computes inclusive probation end date capped strictly by `PROBATION_CAPS[tier].maxDays` (Labor Code 2019 Art. 25,
- * defaulting to `'college_or_above'` 60 calendar days when omitted).
+ * Computes inclusive probation end date and whether Vietnam Labor Code 2019 Art. 25 cap was applied.
+ * On Global (`localization_pack === 'global'`) orgs, the VN statutory cap is suppressed (`probationMonths * 30`
+ * inclusive calendar days, `probationCapApplied: false`). On Vietnam (`vn`) orgs, `PROBATION_CAPS[tier].maxDays`
+ * is strictly enforced (defaulting to `'college_or_above'`, 60 calendar days).
+ */
+export function computeProbationSuggestion(
+  startOn: string | null | undefined,
+  probationMonths: number | null | undefined,
+  probationRoleTier: ProbationRoleTier = 'college_or_above',
+  options?: { isGlobalPack?: boolean },
+): SuggestedProbationResult {
+  if (
+    !startOn ||
+    probationMonths === null ||
+    probationMonths === undefined ||
+    !Number.isInteger(probationMonths) ||
+    probationMonths < 1
+  ) {
+    return { suggestedProbationEndOn: null, probationCapApplied: false };
+  }
+  const uncappedEndOn = addCalendarDaysIso(startOn, probationMonths * PROBATION_DAYS_PER_MONTH - 1);
+  if (options?.isGlobalPack === true) {
+    return { suggestedProbationEndOn: uncappedEndOn, probationCapApplied: false };
+  }
+  const statutoryEndOn = computeStatutoryProbationEndOn(startOn, probationMonths, probationRoleTier);
+  const probationCapApplied =
+    statutoryEndOn !== null && uncappedEndOn !== null && statutoryEndOn < uncappedEndOn;
+  return { suggestedProbationEndOn: statutoryEndOn, probationCapApplied };
+}
+
+/**
+ * Computes inclusive probation end date: capped strictly by `PROBATION_CAPS[tier].maxDays` on Vietnam (`vn`) orgs
+ * (Labor Code 2019 Art. 25, defaulting to `'college_or_above'` 60 calendar days), and uncapped on Global orgs.
  */
 export function computeSuggestedProbationEndOn(
   startOn: string | null | undefined,
   probationMonths: number | null | undefined,
   probationRoleTier: ProbationRoleTier = 'college_or_above',
+  options?: { isGlobalPack?: boolean },
 ): string | null {
-  return computeStatutoryProbationEndOn(startOn, probationMonths, probationRoleTier);
+  return computeProbationSuggestion(startOn, probationMonths, probationRoleTier, options).suggestedProbationEndOn;
 }
 
 export interface HandoverOfferRow {
@@ -563,10 +609,20 @@ export const candidateHirePreview = defineQuery({
     await assertLegalEntityAllowed(ctx, candidate.legal_entity_id);
     if (candidate.erased_at !== null) throw candidateErased();
 
-    const offer = await loadHandoverOffer(ctx, {
-      legalEntityId: candidate.legal_entity_id,
-      candidateId: candidate.id,
-    });
+    const [tenant, offer] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['localization_pack'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      loadHandoverOffer(ctx, {
+        legalEntityId: candidate.legal_entity_id,
+        candidateId: candidate.id,
+      }),
+    ]);
+    const localizationPack: LocalizationPack =
+      tenant?.localization_pack === 'global' ? 'global' : 'vn';
+    const globalPack = isGlobalPack(localizationPack);
 
     const acceptedOffer: HrHirePreviewOffer | null = offer
       ? {
@@ -584,6 +640,7 @@ export const candidateHirePreview = defineQuery({
             offer.start_on,
             offer.probation_months,
             input.probationRoleTier ?? 'college_or_above',
+            { isGlobalPack: globalPack },
           ),
         }
       : null;

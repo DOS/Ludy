@@ -588,6 +588,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project_deliverable_proof',
           'project_deliverable_proof_pin',
           'project_deliverable_proof_revision',
+          'project_drawing_revisions',
+          'project_drawings',
           'project_equipment_checkouts',
           'project_equipment_photos',
           'project_expense',

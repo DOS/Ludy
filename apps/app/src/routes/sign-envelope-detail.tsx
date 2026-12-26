@@ -64,6 +64,10 @@ import { SignFieldPalettePanel, SignPrepareStudio } from '../components/sign/sig
 import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
+import {
+  canShowHrContractPostSealCard,
+  HrContractPostSealCard,
+} from '../components/sign/hr-contract-post-seal-card.tsx';
 import { SignHandoverPackageCard } from '../components/sign/sign-handover-package-card.tsx';
 import {
   DualCaChallengePanel,
@@ -5164,6 +5168,27 @@ export function SignEnvelopeDetailPage() {
                 onSave={async (input) => {
                   await saveCadenceMutation.mutateAsync(input);
                 }}
+              />
+            </DetailSidebarSection>
+          ) : null}
+
+          {canShowHrContractPostSealCard({
+            status: envelope.status,
+            sealStatus: envelope.sealStatus,
+            sourceKind: envelope.sourceKind,
+            role: roleHere,
+            modules: activeModules,
+          }) ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-hr-post-seal`}
+              title={t('hrPostSeal.sectionTitle')}
+              defaultOpen
+              testId="sign-detail-hr-post-seal-section"
+            >
+              <HrContractPostSealCard
+                slug={slug}
+                envelope={envelope}
+                role={roleHere}
               />
             </DetailSidebarSection>
           ) : null}

@@ -369,6 +369,10 @@ export interface LudyKernelSchema {
   'ludy_kernel.contact_share_consent': KernelContactShareConsentTable;
   'ludy_kernel.conversation': KernelConversationTable;
   'ludy_kernel.conversation_attachment': KernelConversationAttachmentTable;
+  'ludy_kernel.conversation_comment_log': KernelConversationCommentLogTable;
+  'ludy_kernel.conversation_comment_opt_out': KernelConversationCommentOptOutTable;
+  'ludy_kernel.conversation_comment_rule': KernelConversationCommentRuleTable;
+  'ludy_kernel.conversation_comment_suggestion': KernelConversationCommentSuggestionTable;
   'ludy_kernel.conversation_composing': KernelConversationComposingTable;
   'ludy_kernel.conversation_draft': KernelConversationDraftTable;
   'ludy_kernel.conversation_faq_hit': KernelConversationFaqHitTable;
@@ -554,6 +558,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_deliverable_proof': ProjectsProjectDeliverableProofTable;
   'ludy_projects.project_deliverable_proof_pin': ProjectsProjectDeliverableProofPinTable;
   'ludy_projects.project_deliverable_proof_revision': ProjectsProjectDeliverableProofRevisionTable;
+  'ludy_projects.project_drawing_revisions': ProjectsProjectDrawingRevisionsTable;
+  'ludy_projects.project_drawings': ProjectsProjectDrawingsTable;
   'ludy_projects.project_equipment_assets': ProjectsProjectEquipmentAssetsTable;
   'ludy_projects.project_equipment_checkouts': ProjectsProjectEquipmentCheckoutsTable;
   'ludy_projects.project_equipment_photos': ProjectsProjectEquipmentPhotosTable;
@@ -3540,6 +3546,7 @@ export interface FinanceDisbursementBatchItemTable {
   voucher_proposal_id: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  last_polled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_finance.disbursement_batch */
@@ -7509,6 +7516,90 @@ export interface KernelConversationAttachmentTable {
   ai_completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
+/** ludy_kernel.conversation_comment_log */
+export interface KernelConversationCommentLogTable {
+  org_id: string;
+  id: Generated<string>;
+  action_kind: string;
+  comment_external_id: string;
+  conversation_id: string;
+  comment_message_id: string | null;
+  channel_connection_id: string;
+  identity_id: string | null;
+  rule_id: string | null;
+  dm_conversation_id: string | null;
+  dm_message_id: string | null;
+  status: string;
+  reason_code: string | null;
+  matched_keyword: string | null;
+  lead_follow_up_status: string | null;
+  follow_up_task_id: string | null;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.conversation_comment_opt_out */
+export interface KernelConversationCommentOptOutTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_connection_id: string;
+  external_user_id_hash: string;
+  identity_id: string | null;
+  reason: string;
+  recorded_by: string | null;
+  recorded_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.conversation_comment_rule */
+export interface KernelConversationCommentRuleTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  priority: Generated<number>;
+  enabled: Generated<boolean>;
+  match_mode: Generated<string>;
+  keywords: string[];
+  reply_text: string;
+  channels: Generated<string[]>;
+  link_kind: string | null;
+  link_slug: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  approved_by: string | null;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.conversation_comment_suggestion */
+export interface KernelConversationCommentSuggestionTable {
+  org_id: string;
+  id: Generated<string>;
+  coworker: Generated<string>;
+  source: Generated<string>;
+  cluster_key: string;
+  title: string;
+  sample_count: number;
+  keywords: string[];
+  match_mode: Generated<string>;
+  draft_reply_text: string;
+  channels: Generated<string[]>;
+  tainted: Generated<boolean>;
+  status: Generated<string>;
+  approved_rule_id: string | null;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  window_start: ColumnType<Date, Date | string, Date | string>;
+  window_end: ColumnType<Date, Date | string, Date | string>;
+  week_key: Generated<string>;
+  sample_comments: Generated<string[]>;
+  source_conversation_ids: Generated<string[]>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.conversation_composing */
 export interface KernelConversationComposingTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -7677,6 +7768,7 @@ export interface KernelConversationMessageTable {
   is_history_sync: ColumnType<boolean, boolean | undefined, NotGranted>;
   auto_reply_kind: ColumnType<string | null, string | null, NotGranted>;
   auto_reply_rule_id: ColumnType<string | null, string | null, NotGranted>;
+  auto_hidden_reason: string | null;
 }
 
 /** ludy_kernel.conversation_note */
@@ -7763,6 +7855,10 @@ export interface KernelConversationSettingTable {
   faq_reply_cooldown_minutes: Generated<number>;
   faq_reply_human_silence_minutes: Generated<number>;
   faq_mining_last_week: string | null;
+  comment_auto_hide_phone_enabled: Generated<boolean>;
+  comment_auto_dm_enabled: Generated<boolean>;
+  comment_auto_dm_cooldown_hours: Generated<number>;
+  comment_mining_last_week: string | null;
 }
 
 /** ludy_kernel.conversation */
@@ -10398,6 +10494,48 @@ export interface ProjectsProjectDeliverableProofTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.project_drawing_revisions */
+export interface ProjectsProjectDrawingRevisionsTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  drawing_id: string;
+  revision_code: string;
+  status: Generated<string>;
+  is_current: Generated<boolean>;
+  storage_key: string;
+  filename: string;
+  mime_type: string;
+  byte_size: number;
+  sha256: string;
+  change_summary: Generated<string>;
+  review_note: Generated<string>;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  superseded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_drawings */
+export interface ProjectsProjectDrawingsTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  drawing_number: string;
+  title: string;
+  discipline: Generated<string>;
+  sheet_size: Generated<string>;
+  scale_label: Generated<string>;
+  description: Generated<string>;
+  status: Generated<string>;
+  portal_visible: Generated<boolean>;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_equipment_assets */
 export interface ProjectsProjectEquipmentAssetsTable {
   org_id: string;
@@ -12234,6 +12372,7 @@ export interface SignTemplateTable {
   source_docx_sha256: string | null;
   merge_variables_json: ColumnType<unknown, string | undefined, string>;
   approval_mode: Generated<string>;
+  starter_config_json: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_social.account_snapshot */
