@@ -1204,7 +1204,6 @@ export function buildMeetingMemoryTimeline(
 
       if (signals.includes('decision')) {
         decisionDedupKeys.add(`${meetingId}\u0000${normalizeDedupText(fullQuote)}`);
-        decisionDedupKeys.add(`${meetingId}\u0000${normalizeDedupText(excerpt)}`);
       }
 
       momentEntries.push({
@@ -1234,12 +1233,15 @@ export function buildMeetingMemoryTimeline(
       const row = rawRow as DecisionRegisterRow;
       if (!isUuid(row.meetingId)) continue;
       const meetingId = row.meetingId.trim().toLowerCase();
-      const excerpt = sanitizeQuoteExcerpt(row.text, QUOTE_MAX_CHARS);
-      if (excerpt === '') continue;
+      const fullText = sanitizeRollupText(row.text);
+      if (fullText === '' || UUID_RE.test(fullText)) continue;
 
-      const dedupKey = `${meetingId}\u0000${normalizeDedupText(excerpt)}`;
+      const dedupKey = `${meetingId}\u0000${normalizeDedupText(fullText)}`;
       if (decisionDedupKeys.has(dedupKey)) continue;
       decisionDedupKeys.add(dedupKey);
+
+      const excerpt = sanitizeQuoteExcerpt(fullText, QUOTE_MAX_CHARS);
+      if (excerpt === '') continue;
 
       const position =
         typeof row.position === 'number' && Number.isInteger(row.position) && row.position >= 1

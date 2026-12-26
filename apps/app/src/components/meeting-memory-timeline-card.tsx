@@ -520,7 +520,6 @@ export function MeetingMemoryTimelineCard({
                 entry={entry}
                 slug={cleanSlug}
                 copy={copy}
-                formatDate={f.date}
               />
             ),
           )}
@@ -656,7 +655,10 @@ function MomentTimelineRow({
   readonly formatDate: (value: string) => string;
 }) {
   const meetingTitle = entry.meetingTitle !== '' ? entry.meetingTitle : copy.untitledMeeting;
-  const dateLabel = formatSafeDate(entry.occurredAt ?? entry.occurredDay, formatDate);
+  const dateLabel =
+    entry.occurredAt !== null
+      ? formatSafeDate(entry.occurredAt, formatDate)
+      : entry.occurredDay;
 
   return (
     <li
@@ -732,16 +734,13 @@ function CommitmentTimelineRow({
   entry,
   slug,
   copy,
-  formatDate,
 }: {
   readonly entry: MeetingMemoryCommitmentEntry;
   readonly slug: string;
   readonly copy: MeetingMemoryCopy;
-  readonly formatDate: (value: string) => string;
 }) {
   const meetingTitle = entry.meetingTitle !== '' ? entry.meetingTitle : copy.untitledMeeting;
-  const dueDateLabel =
-    entry.dueDate !== null ? (formatSafeDate(entry.dueDate, formatDate) ?? entry.dueDate) : entry.dueLabel;
+  const dueDateLabel = entry.dueDate !== null ? entry.dueDate : entry.dueLabel;
 
   return (
     <li

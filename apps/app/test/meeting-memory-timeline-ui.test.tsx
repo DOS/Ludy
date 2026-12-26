@@ -87,7 +87,7 @@ vi.mock('../src/lib/api.ts', async () => {
                     orgId: 'org-acme',
                     slug: String(state.params.slug ?? 'acme'),
                     role: state.orgRole,
-                    members: [{ userId: USER_1, displayName: 'Trần Anh', email: 'anh@acme.vn' }],
+                    members: [{ userId: USER_1, displayName: 'Trần Anh', email: 'anh@example.com' }],
                   };
                 }
                 if (route === 'meetings.links.byTarget') {
@@ -435,7 +435,7 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
         slug="acme"
         orgId="org-acme"
         orgRole="owner"
-        orgMembers={[{ userId: USER_1, displayName: 'Trần Anh', email: 'anh@acme.vn' }]}
+        orgMembers={[{ userId: USER_1, displayName: 'Trần Anh', email: 'anh@example.com' }]}
         kind="deal"
         targetId={DEAL_1}
         now={new Date('2026-12-26T01:00:00.000Z')}

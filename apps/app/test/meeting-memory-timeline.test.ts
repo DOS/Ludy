@@ -331,7 +331,7 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
         { meetingId: MEETING_3, title: 'Họp khảo sát nhu cầu', startedAt: '2026-12-10T02:00:00.000Z' },
         { meetingId: MEETING_4, title: 'Họp giới thiệu ban đầu', startedAt: '2026-12-01T02:00:00.000Z' },
       ],
-      members: [{ userId: USER_1, displayName: 'Nguyễn Lan', email: 'lan@acme.vn' }],
+      members: [{ userId: USER_1, displayName: 'Nguyễn Lan', email: 'lan@example.com' }],
       highlightReel: reel,
       decisionsRegister,
       openActions,
@@ -389,14 +389,43 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
         truncated: false,
         items: [makeReelItem({ highlightId: HL_1, meetingId: MEETING_1, quote: longQuote })],
       },
+      decisionsRegister: {
+        hasMore: false,
+        series: [],
+        deals: [],
+        projects: [],
+        dealOptions: [],
+        projectOptions: [],
+        rows: [
+          {
+            meetingId: MEETING_1,
+            meetingTitle: 'Họp tổng kết',
+            heldAt: '2026-12-20T03:00:00.000Z',
+            heldOn: '2026-12-20',
+            seriesId: null,
+            position: 1,
+            text: `${filler}Phê duyệt gói triển khai chi nhánh miền Bắc.`,
+          },
+          {
+            meetingId: MEETING_1,
+            meetingTitle: 'Họp tổng kết',
+            heldAt: '2026-12-20T03:00:00.000Z',
+            heldOn: '2026-12-20',
+            seriesId: null,
+            position: 2,
+            text: `${filler}Phê duyệt gói triển khai chi nhánh miền Nam.`,
+          },
+        ],
+      },
     });
-    expect(longQuoteModel.entries).toHaveLength(1);
-    const longEntry = longQuoteModel.entries[0]!;
-    expect(longEntry.entryKind).toBe('moment');
-    if (longEntry.entryKind === 'moment') {
-      expect(longEntry.signal).toBe('risk');
-      expect(longEntry.excerpt.length).toBeLessThanOrEqual(220);
-      expect(longEntry.excerpt).toContain('rủi ro chậm tiến độ');
+    expect(longQuoteModel.counts.decision).toBe(2);
+    expect(longQuoteModel.entries).toHaveLength(3);
+    const longRiskEntry = filterMeetingMemoryEntries(longQuoteModel.entries, 'risk')[0]!;
+    expect(longRiskEntry.entryKind).toBe('moment');
+    if (longRiskEntry.entryKind === 'moment') {
+      expect(longRiskEntry.signal).toBe('risk');
+      expect(longRiskEntry.excerpt.length).toBeLessThanOrEqual(220);
+      expect(longRiskEntry.excerpt).toContain('rủi ro chậm tiến độ');
     }
 
     // Multi-signal quote ("Đã chốt báo giá giảm 10%") appears under BOTH pricing and decision filters.
