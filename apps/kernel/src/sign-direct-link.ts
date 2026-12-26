@@ -39,7 +39,6 @@ import {
   hashSigningToken,
   normalizeSignPageDimensions,
   parseSharedSummary,
-  parseStrictStarterDecimal,
   renderStarterContractPdf,
   sanitizeSignUserAgent,
 } from '@ludy/mod-sign';
@@ -503,20 +502,6 @@ export async function runSignDirectStart(
     for (const [k, v] of Object.entries(parsed.data.intakeValues)) {
       if (k.includes('\u0000') || v.includes('\u0000')) {
         return { status: 'validation_error', message: 'NUL is not allowed' };
-      }
-    }
-    const rawContractValue =
-      parsed.data.intakeValues.contract_value ??
-      parsed.data.intakeValues.gia_tri_hop_dong ??
-      parsed.data.intakeValues.gia_thue;
-    if (typeof rawContractValue === 'string' && rawContractValue.trim().length > 0) {
-      try {
-        parseStrictStarterDecimal(rawContractValue);
-      } catch (err) {
-        return {
-          status: 'validation_error',
-          message: err instanceof Error ? err.message : 'Invalid contract decimal value',
-        };
       }
     }
   }
