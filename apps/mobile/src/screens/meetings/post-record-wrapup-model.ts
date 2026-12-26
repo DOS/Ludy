@@ -25,6 +25,8 @@ export const WRAPUP_ZALO_MAX_CHARS = 2000;
 export const WRAPUP_EMAIL_SUBJECT_MAX_CHARS = 160;
 export const WRAPUP_NEXT_STEP_MAX_CHARS = 300;
 export const WRAPUP_TITLE_MAX_CHARS = MEETING_TITLE_MAX;
+export const WRAPUP_TARGET_LABEL_MAX_CHARS = 120;
+export const WRAPUP_NOTE_TEXT_MAX_CHARS = 400;
 export const WRAPUP_MAX_NOTES = 100;
 
 export const WRAPUP_CHANNELS = ['zalo', 'email'] as const;
@@ -45,7 +47,14 @@ export const WRAPUP_PII_CATEGORIES = [
 ] as const;
 export type WrapupPiiCategory = (typeof WRAPUP_PII_CATEGORIES)[number];
 
+export interface WrapupCapturedNoteSnapshot {
+  readonly id: string;
+  readonly elapsedSeconds: number;
+  readonly text: string;
+}
+
 export interface WrapupCapturedNote {
+  readonly id: string;
   readonly key: string;
   readonly index: number;
   readonly elapsedSeconds: number;
@@ -59,9 +68,15 @@ export interface PostRecordWrapupState {
   readonly serverMeetingId: string | null;
   readonly partyId: string | null;
   readonly projectId: string | null;
+  readonly customerName: string | null;
+  readonly projectName: string | null;
+  readonly initialPartyId: string | null;
+  readonly initialProjectId: string | null;
   readonly syncedPartyId: string | null;
   readonly syncedProjectId: string | null;
-  readonly excludedNoteIndices: readonly number[];
+  readonly linksReconciled: boolean;
+  readonly capturedNotes: readonly WrapupCapturedNoteSnapshot[];
+  readonly excludedNoteIds: readonly string[];
   readonly nextStepText: string;
   readonly channel: WrapupFollowupChannel;
   readonly status: WrapupStatus;
@@ -82,7 +97,7 @@ export interface BuildFollowupDraftInput {
   readonly customerName: string | null;
   readonly projectName: string | null;
   readonly notes: readonly WrapupCapturedNote[];
-  readonly excludedNoteIndices: readonly number[];
+  readonly excludedNoteIds: readonly string[];
   readonly nextStepText: string;
   readonly channel: WrapupFollowupChannel;
   readonly locale: Locale;
@@ -102,9 +117,13 @@ export interface BuiltPostRecordFollowupDraft {
   readonly includedNotesCount: number;
 }
 
+export type WrapupLinkSyncAction = 'add' | 'replace' | 'remove';
+
 export interface PendingWrapupLinkSync {
   readonly kind: 'party' | 'project';
-  readonly targetId: string;
+  readonly action: WrapupLinkSyncAction;
+  readonly targetId: string | null;
+  readonly previousTargetId: string | null;
 }
 
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
@@ -125,21 +144,22 @@ const LABELED_BANK_RE =
 
 const HYPHEN_MST_13_RE = /\b\d{10}-\d{3}\b/g;
 const VN_84_PHONE_RE =
-  /(?:\(\+?84\)|\+84|\b0084|\b84)(?:[ \t.-]?\(0\))?(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9})\b/g;
+  /(^|[^0-9])((?:\(\+?84\)|\+84|0084|84)(?:[ \t.-]?\(0\))?(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9}))(?![0-9])/g;
 const INTL_PHONE_RE =
-  /(?:\(\+\d{1,3}\)|\+\d{1,3})(?:[ \t.-]?\(0?\d{0,3}\))?(?:[ \t.-]?\d){7,12}\b/g;
+  /(^|[^0-9])((?:\(\+\d{1,3}\)|\+\d{1,3})(?:[ \t.-]?\(0?\d{0,3}\))?(?:[ \t.-]?\d){7,12})(?![0-9])/g;
 const LOCAL_PHONE_RE =
-  /(?:\(0\d{1,3}\)[ \t.-]?\d(?:[ \t.-]?\d){6,9}\b|\b0(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9}|[ \t.-]?1(?:[ \t.-]?\d){9})\b)/g;
+  /(^|[^0-9])(\(0\d{1,3}\)[ \t.-]?\d(?:[ \t.-]?\d){6,9}|0(?:[ \t.-]?[35789](?:[ \t.-]?\d){8}|[ \t.-]?2(?:[ \t.-]?\d){8,9}|[ \t.-]?1(?:[ \t.-]?\d){9}))(?![0-9])/g;
 const GROUPED_BANK_CARD_RE = /\b\d{4}(?:[ \t-]\d{4}){2,3}(?:[ \t-]\d{1,3})?\b/g;
 const GROUPED_TRIPLE_ID_RE = /\b\d{3}(?:[ \t-]\d{3}){2,3}\b/g;
 const CONTIGUOUS_LONG_DIGITS_RE = /\b\d{9,20}\b/g;
 
 const UNSIGNED_THOUSANDS_RE = /^\d{1,3}(?:\.\d{3}){2,}$/;
 const SIGNED_THOUSANDS_RE = /^\+\d{1,3}(?:\.\d{3}){2,}$/;
+const VN_PHONE_DIGITS_RE = /^0(?:[35789]\d{8}|2\d{8,9})$/;
 const DATE_DMY_RE = /^(?:0[1-9]|[12]\d|3[01])([./-])(?:0[1-9]|1[0-2])\1(?:19|20)\d{2}(?:$|[\s.-])/;
 const DATE_YMD_RE = /^(?:19|20)\d{2}([./-])(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?:$|[\s.-])/;
 const CURRENCY_AFTER_RE =
-  /^[ \t]*(?:(?:đ|đồng|triệu|tỷ|vnđ)(?![a-z0-9\u00c0-\u024f\u1e00-\u1eff])|₫|vnd\b|usd\b|eur\b|%)/i;
+  /^[ \t]*(?:đ(?![a-z0-9\u00c0-\u024f\u1e00-\u1eff/]|(?:\.[a-z\u00c0-\u024f\u1e00-\u1eff]))|(?:đồng|triệu|tỷ|vnđ)(?![a-z0-9\u00c0-\u024f\u1e00-\u1eff])|₫|vnd\b|usd\b|eur\b|%)/i;
 const NON_CURRENCY_DONG_RE =
   /^[ \t]*đồng[ \t]+(?:ý|thời|nghiệp|hành|bộ|tình|thuận|loạt|hương|đội|môn|nhất|đều|cấp|quyền|chủ|sáng|phục|hồ|hóa|hội|minh|tâm|bào|cảm|dạng|giá|dư|bằng|tính|âm|nghĩa|vị)(?![a-z0-9\u00c0-\u024f\u1e00-\u1eff])/i;
 
@@ -301,6 +321,17 @@ function sanitizeMultilinePreservingNewlines(raw: string): {
   return { text: out.normalize('NFC'), strippedInvisible };
 }
 
+function isAsciiDigitCode(code: number): boolean {
+  return code >= 0x30 && code <= 0x39;
+}
+
+function isContinuationOfGroupedNumber(prefix: string, offset: number, full: string): boolean {
+  if ((prefix === '.' || prefix === ',') && offset > 0) {
+    return isAsciiDigitCode(full.charCodeAt(offset - 1));
+  }
+  return false;
+}
+
 function isCurrencyAfter(after: string): boolean {
   if (!CURRENCY_AFTER_RE.test(after)) return false;
   if (NON_CURRENCY_DONG_RE.test(after)) return false;
@@ -431,36 +462,45 @@ export function scrubWrapupPiiText(
   });
 
   // 4. Vietnamese (+84 / 84 / 0084), international (+CC), and local phone numbers (8-13 digits)
-  current = current.replace(VN_84_PHONE_RE, (match, offset: number, full: string) => {
-    const after = full.slice(offset + match.length);
-    if (isCurrencyAfter(after) || isGroupedCurrencyAmount(match, after) || isDateToken(match)) {
-      return match;
-    }
-    const digits = match.replace(/\D/g, '');
-    if (digits.length < 8 || digits.length > 13) return match;
-    mark('phone');
-    return mask;
-  });
-  current = current.replace(INTL_PHONE_RE, (match, offset: number, full: string) => {
-    const after = full.slice(offset + match.length);
-    if (isCurrencyAfter(after) || isGroupedCurrencyAmount(match, after) || isDateToken(match)) {
-      return match;
-    }
-    const digits = match.replace(/\D/g, '');
-    if (digits.length < 8 || digits.length > 13) return match;
-    mark('phone');
-    return mask;
-  });
-  current = current.replace(LOCAL_PHONE_RE, (match, offset: number, full: string) => {
-    const after = full.slice(offset + match.length);
-    if (isCurrencyAfter(after) || isGroupedCurrencyAmount(match, after) || isDateToken(match)) {
-      return match;
-    }
-    const digits = match.replace(/\D/g, '');
-    if (digits.length < 8 || digits.length > 13) return match;
-    mark('phone');
-    return mask;
-  });
+  current = current.replace(
+    VN_84_PHONE_RE,
+    (match, prefix: string, phone: string, offset: number, full: string) => {
+      if (isContinuationOfGroupedNumber(prefix, offset, full)) return match;
+      const after = full.slice(offset + match.length);
+      if (isGroupedCurrencyAmount(phone, after) || isDateToken(phone)) {
+        return match;
+      }
+      const digits = phone.replace(/\D/g, '');
+      if (digits.length < 8 || digits.length > 13) return match;
+      mark('phone');
+      return `${prefix}${mask}`;
+    },
+  );
+  current = current.replace(
+    INTL_PHONE_RE,
+    (match, prefix: string, phone: string, offset: number, full: string) => {
+      if (isContinuationOfGroupedNumber(prefix, offset, full)) return match;
+      const after = full.slice(offset + match.length);
+      if (isGroupedCurrencyAmount(phone, after) || isDateToken(phone)) {
+        return match;
+      }
+      const digits = phone.replace(/\D/g, '');
+      if (digits.length < 8 || digits.length > 13) return match;
+      mark('phone');
+      return `${prefix}${mask}`;
+    },
+  );
+  current = current.replace(
+    LOCAL_PHONE_RE,
+    (match, prefix: string, phone: string, offset: number, full: string) => {
+      if (isContinuationOfGroupedNumber(prefix, offset, full)) return match;
+      if (isDateToken(phone)) return match;
+      const digits = phone.replace(/\D/g, '');
+      if (digits.length < 8 || digits.length > 13) return match;
+      mark('phone');
+      return `${prefix}${mask}`;
+    },
+  );
 
   // 5. Unlabeled grouped bank/card runs and 9/10/12/13+ digit identifiers
   current = current.replace(GROUPED_BANK_CARD_RE, (match, offset: number, full: string) => {
@@ -478,9 +518,11 @@ export function scrubWrapupPiiText(
   });
   current = current.replace(CONTIGUOUS_LONG_DIGITS_RE, (match, offset: number, full: string) => {
     const after = full.slice(offset + match.length);
-    if (isCurrencyAfter(after)) return match;
+    if (!VN_PHONE_DIGITS_RE.test(match) && isCurrencyAfter(after)) return match;
     const len = match.length;
-    if (len === 9 || len === 12) {
+    if (VN_PHONE_DIGITS_RE.test(match)) {
+      mark('phone');
+    } else if (len === 9 || len === 12) {
       mark('cccd');
     } else if (len === 10 || len === 13) {
       mark('mst');
@@ -541,85 +583,173 @@ export function sanitizeWrapupNextStepInput(raw: unknown): string {
   return truncateWrapupSafe(cleaned, WRAPUP_NEXT_STEP_MAX_CHARS).trim();
 }
 
-export function sanitizeExcludedNoteIndices(
-  raw: unknown,
-  noteCount = WRAPUP_MAX_NOTES,
-): number[] {
-  if (!Array.isArray(raw)) return [];
-  const cap = Math.max(0, Math.min(WRAPUP_MAX_NOTES, Math.floor(noteCount)));
-  const unique = new Set<number>();
-  for (const entry of raw) {
-    if (typeof entry === 'number' && Number.isInteger(entry) && entry >= 0 && entry < cap) {
-      unique.add(entry);
-    }
-  }
-  return Array.from(unique).sort((a, b) => a - b);
+export function sanitizeWrapupTargetLabel(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  const cleaned = foldUnicodeDashes(sanitizeHermesDisplayLine(raw));
+  const trimmed = truncateWrapupSafe(cleaned, WRAPUP_TARGET_LABEL_MAX_CHARS).trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
-export function toggleExcludedNoteIndex(
-  excluded: readonly number[],
-  index: number,
-  noteCount: number,
-): number[] {
-  const clean = sanitizeExcludedNoteIndices(excluded, noteCount);
-  if (!Number.isInteger(index) || index < 0 || index >= noteCount) return clean;
-  if (clean.includes(index)) {
-    return clean.filter((n) => n !== index);
+function sanitizeNoteSnapshotId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = truncateWrapupSafe(sanitizeHermesDisplayLine(raw), 64).trim();
+  return cleaned;
+}
+
+export function snapshotWrapupCapturedNotes(
+  pendingNotes: readonly PendingRecordingNote[] | undefined,
+): WrapupCapturedNoteSnapshot[] {
+  const sanitized = sanitizePendingRecordingNotes(pendingNotes).slice(0, WRAPUP_MAX_NOTES);
+  return sanitized.map((note, index) => {
+    const cleanedText =
+      typeof note.text === 'string'
+        ? truncateWrapupSafe(
+            foldUnicodeDashes(sanitizeHermesDisplayLine(note.text)),
+            WRAPUP_NOTE_TEXT_MAX_CHARS,
+          ).trim()
+        : '';
+    return {
+      id: `n-${index}-${note.elapsedSeconds}`,
+      elapsedSeconds: note.elapsedSeconds,
+      text: cleanedText,
+    };
+  });
+}
+
+export function sanitizeWrapupCapturedNoteSnapshots(raw: unknown): WrapupCapturedNoteSnapshot[] {
+  if (!Array.isArray(raw)) return [];
+  const out: WrapupCapturedNoteSnapshot[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < raw.length && out.length < WRAPUP_MAX_NOTES; i += 1) {
+    const entry = raw[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const rawElapsed = rec['elapsedSeconds'];
+    if (typeof rawElapsed !== 'number' || !Number.isFinite(rawElapsed) || rawElapsed < 0) {
+      continue;
+    }
+    const elapsedSeconds = Math.floor(rawElapsed);
+    let id = sanitizeNoteSnapshotId(rec['id']);
+    if (!id) id = `n-${out.length}-${elapsedSeconds}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    const rawText = rec['text'];
+    const text =
+      typeof rawText === 'string'
+        ? truncateWrapupSafe(
+            foldUnicodeDashes(sanitizeHermesDisplayLine(rawText)),
+            WRAPUP_NOTE_TEXT_MAX_CHARS,
+          ).trim()
+        : '';
+    out.push({ id, elapsedSeconds, text });
   }
-  return [...clean, index].sort((a, b) => a - b);
+  return out;
+}
+
+export function sanitizeExcludedNoteIds(
+  raw: unknown,
+  allowedIds?: ReadonlySet<string>,
+): string[] {
+  if (!Array.isArray(raw)) return [];
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (unique.length >= WRAPUP_MAX_NOTES) break;
+    const id = sanitizeNoteSnapshotId(entry);
+    if (!id || seen.has(id)) continue;
+    if (allowedIds && !allowedIds.has(id)) continue;
+    seen.add(id);
+    unique.push(id);
+  }
+  return unique;
+}
+
+export function toggleExcludedNoteId(
+  excludedIds: readonly string[],
+  noteId: string,
+  validIds?: readonly string[],
+): string[] {
+  const allowed = validIds ? new Set(validIds) : undefined;
+  const clean = sanitizeExcludedNoteIds(excludedIds, allowed);
+  const cleanTarget = sanitizeNoteSnapshotId(noteId);
+  if (!cleanTarget || (allowed && !allowed.has(cleanTarget))) return clean;
+  if (clean.includes(cleanTarget)) {
+    return clean.filter((id) => id !== cleanTarget);
+  }
+  return [...clean, cleanTarget];
+}
+
+export function buildWrapupDisplayNotes(
+  snapshots: readonly WrapupCapturedNoteSnapshot[] | undefined,
+  locale: Locale,
+): WrapupCapturedNote[] {
+  const clean = sanitizeWrapupCapturedNoteSnapshots(snapshots);
+  const bookmarkFallback = locale === 'en' ? 'Timestamp marker' : 'Dấu mốc ghi chú';
+  return clean.map((note, index) => {
+    const timestampLabel = formatNoteTimestamp(note.elapsedSeconds);
+    const isBookmarkOnly = note.text.length === 0;
+    return {
+      id: note.id,
+      key: note.id,
+      index,
+      elapsedSeconds: note.elapsedSeconds,
+      timestampLabel,
+      text: isBookmarkOnly ? bookmarkFallback : note.text,
+      isBookmarkOnly,
+    };
+  });
 }
 
 export function normalizeWrapupCapturedNotes(
   pendingNotes: readonly PendingRecordingNote[] | undefined,
   locale: Locale,
 ): WrapupCapturedNote[] {
-  const sanitized = sanitizePendingRecordingNotes(pendingNotes).slice(0, WRAPUP_MAX_NOTES);
-  const bookmarkFallback = locale === 'en' ? 'Timestamp marker' : 'Dấu mốc ghi chú';
-  return sanitized.map((note, index) => {
-    const timestampLabel = formatNoteTimestamp(note.elapsedSeconds);
-    const cleanedText =
-      typeof note.text === 'string'
-        ? foldUnicodeDashes(sanitizeHermesDisplayLine(note.text))
-        : '';
-    const isBookmarkOnly = cleanedText.length === 0;
-    return {
-      key: `${index}:${note.elapsedSeconds}`,
-      index,
-      elapsedSeconds: note.elapsedSeconds,
-      timestampLabel,
-      text: isBookmarkOnly ? bookmarkFallback : cleanedText,
-      isBookmarkOnly,
-    };
-  });
+  return buildWrapupDisplayNotes(snapshotWrapupCapturedNotes(pendingNotes), locale);
 }
 
 export function resolveWrapupTargetLabel(
   id: string | null | undefined,
   targets: readonly MeetingLinkTargetOption[],
+  fallbackName?: string | null,
 ): string | null {
   const cleanId = normalizeWrapupUuid(id);
   if (!cleanId) return null;
   const found = targets.find((opt) => normalizeWrapupUuid(opt.id) === cleanId);
-  if (!found) return null;
-  const label = foldUnicodeDashes(sanitizeHermesDisplayLine(found.name));
-  return label.length > 0 ? label : null;
+  if (found) {
+    const label = sanitizeWrapupTargetLabel(found.name);
+    if (label) return label;
+  }
+  return sanitizeWrapupTargetLabel(fallbackName);
 }
 
 export function createInitialWrapupState(
   recording: Pick<
     QueuedMeetingRecording,
     'id' | 'serverMeetingId' | 'partyId' | 'projectId'
-  >,
-  nowMs = Date.now(),
+  > & { pendingNotes?: readonly PendingRecordingNote[] },
+  options?: {
+    nowMs?: number;
+    partyTargets?: readonly MeetingLinkTargetOption[];
+    projectTargets?: readonly MeetingLinkTargetOption[];
+  },
 ): PostRecordWrapupState {
+  const nowMs = options?.nowMs ?? Date.now();
+  const partyId = normalizeWrapupUuid(recording.partyId);
+  const projectId = normalizeWrapupUuid(recording.projectId);
   return {
     recordingId: recording.id,
     serverMeetingId: normalizeWrapupUuid(recording.serverMeetingId),
-    partyId: normalizeWrapupUuid(recording.partyId),
-    projectId: normalizeWrapupUuid(recording.projectId),
+    partyId,
+    projectId,
+    customerName: resolveWrapupTargetLabel(partyId, options?.partyTargets ?? []),
+    projectName: resolveWrapupTargetLabel(projectId, options?.projectTargets ?? []),
+    initialPartyId: partyId,
+    initialProjectId: projectId,
     syncedPartyId: null,
     syncedProjectId: null,
-    excludedNoteIndices: [],
+    linksReconciled: false,
+    capturedNotes: snapshotWrapupCapturedNotes(recording.pendingNotes),
+    excludedNoteIds: [],
     nextStepText: '',
     channel: 'zalo',
     status: 'in_progress',
@@ -634,20 +764,38 @@ export function mergeWrapupStateWithRecording(
     QueuedMeetingRecording,
     'id' | 'serverMeetingId' | 'partyId' | 'projectId' | 'pendingNotes'
   >,
-  nowMs = Date.now(),
+  options?: {
+    nowMs?: number;
+    partyTargets?: readonly MeetingLinkTargetOption[];
+    projectTargets?: readonly MeetingLinkTargetOption[];
+  },
 ): PostRecordWrapupState {
-  const base = createInitialWrapupState(recording, nowMs);
+  const base = createInitialWrapupState(recording, options);
   if (!persisted || persisted.recordingId !== recording.id) {
     return base;
   }
-  const noteCount = recording.pendingNotes?.length ?? 0;
+  // Preserve the snapshotted notes captured at enqueue time so background uploader flushing
+  // (which shrinks and clears recording.pendingNotes) never removes notes from the wrap-up.
+  const capturedNotes =
+    persisted.capturedNotes.length > 0 ? persisted.capturedNotes : base.capturedNotes;
+  const allowedIds = new Set(capturedNotes.map((n) => n.id));
+  const partyId = persisted.partyId;
+  const projectId = persisted.projectId;
   return {
     ...persisted,
     serverMeetingId: normalizeWrapupUuid(recording.serverMeetingId) ?? persisted.serverMeetingId,
-    excludedNoteIndices: sanitizeExcludedNoteIndices(
-      persisted.excludedNoteIndices,
-      Math.max(noteCount, WRAPUP_MAX_NOTES),
+    customerName: resolveWrapupTargetLabel(
+      partyId,
+      options?.partyTargets ?? [],
+      persisted.customerName,
     ),
+    projectName: resolveWrapupTargetLabel(
+      projectId,
+      options?.projectTargets ?? [],
+      persisted.projectName,
+    ),
+    capturedNotes,
+    excludedNoteIds: sanitizeExcludedNoteIds(persisted.excludedNoteIds, allowedIds),
   };
 }
 
@@ -667,23 +815,70 @@ export function computePendingWrapupLinkSyncs(input: {
   serverMeetingId: string | null;
   partyId: string | null;
   projectId: string | null;
+  initialPartyId?: string | null;
+  initialProjectId?: string | null;
   syncedPartyId: string | null;
   syncedProjectId: string | null;
+  linksReconciled?: boolean;
 }): PendingWrapupLinkSync[] {
   const meetingId = normalizeWrapupUuid(input.serverMeetingId);
   if (!meetingId) return [];
   const pending: PendingWrapupLinkSync[] = [];
+  const reconciled = Boolean(input.linksReconciled);
+
   const partyId = normalizeWrapupUuid(input.partyId);
   const syncedPartyId = normalizeWrapupUuid(input.syncedPartyId);
-  if (partyId && partyId !== syncedPartyId) {
-    pending.push({ kind: 'party', targetId: partyId });
+  const initialPartyId = normalizeWrapupUuid(input.initialPartyId);
+  const prevPartyId = reconciled ? syncedPartyId : (syncedPartyId ?? initialPartyId);
+
+  if (partyId) {
+    const alreadySynced = reconciled ? partyId === prevPartyId : partyId === syncedPartyId;
+    if (!alreadySynced) {
+      pending.push({
+        kind: 'party',
+        action: prevPartyId && prevPartyId !== partyId ? 'replace' : 'add',
+        targetId: partyId,
+        previousTargetId: prevPartyId,
+      });
+    }
+  } else if (prevPartyId) {
+    pending.push({
+      kind: 'party',
+      action: 'remove',
+      targetId: null,
+      previousTargetId: prevPartyId,
+    });
   }
+
   const projectId = normalizeWrapupUuid(input.projectId);
   const syncedProjectId = normalizeWrapupUuid(input.syncedProjectId);
-  if (projectId && projectId !== syncedProjectId) {
-    pending.push({ kind: 'project', targetId: projectId });
+  const initialProjectId = normalizeWrapupUuid(input.initialProjectId);
+  const prevProjectId = reconciled ? syncedProjectId : (syncedProjectId ?? initialProjectId);
+
+  if (projectId) {
+    const alreadySynced = reconciled ? projectId === prevProjectId : projectId === syncedProjectId;
+    if (!alreadySynced) {
+      pending.push({
+        kind: 'project',
+        action: prevProjectId && prevProjectId !== projectId ? 'replace' : 'add',
+        targetId: projectId,
+        previousTargetId: prevProjectId,
+      });
+    }
+  } else if (prevProjectId) {
+    pending.push({
+      kind: 'project',
+      action: 'remove',
+      targetId: null,
+      previousTargetId: prevProjectId,
+    });
   }
+
   return pending;
+}
+
+function fitsZaloBudget(text: string): boolean {
+  return text.length <= WRAPUP_ZALO_MAX_CHARS && countWrapupCodePoints(text) <= WRAPUP_ZALO_MAX_CHARS;
 }
 
 export function buildPostRecordFollowupDraft(
@@ -703,22 +898,20 @@ export function buildPostRecordFollowupDraft(
   const cleanTitle =
     absorb(scrubWrapupPiiLine(input.title, locale, WRAPUP_TITLE_MAX_CHARS)) || fallbackTitle;
   const cleanCustomer = input.customerName
-    ? absorb(scrubWrapupPiiLine(input.customerName, locale, 120))
+    ? absorb(scrubWrapupPiiLine(input.customerName, locale, WRAPUP_TARGET_LABEL_MAX_CHARS))
     : '';
   const cleanProject = input.projectName
-    ? absorb(scrubWrapupPiiLine(input.projectName, locale, 120))
+    ? absorb(scrubWrapupPiiLine(input.projectName, locale, WRAPUP_TARGET_LABEL_MAX_CHARS))
     : '';
   const cleanNextStep = input.nextStepText
     ? absorb(scrubWrapupPiiLine(input.nextStepText, locale, WRAPUP_NEXT_STEP_MAX_CHARS))
     : '';
 
-  const excludedSet = new Set<number>(
-    sanitizeExcludedNoteIndices(input.excludedNoteIndices, input.notes.length),
-  );
+  const excludedSet = new Set<string>(sanitizeExcludedNoteIds(input.excludedNoteIds));
   const checkedNotes: Array<{ timestampLabel: string; text: string }> = [];
   for (const note of input.notes) {
-    if (excludedSet.has(note.index)) continue;
-    const scrubbedNoteText = absorb(scrubWrapupPiiLine(note.text, locale, 400));
+    if (excludedSet.has(note.id)) continue;
+    const scrubbedNoteText = absorb(scrubWrapupPiiLine(note.text, locale, WRAPUP_NOTE_TEXT_MAX_CHARS));
     if (scrubbedNoteText.length > 0) {
       checkedNotes.push({
         timestampLabel: note.timestampLabel,
@@ -749,43 +942,99 @@ export function buildPostRecordFollowupDraft(
     );
   }
 
-  const lines: string[] = [];
   if (channel === 'zalo') {
-    lines.push(
+    const headerLines: string[] = [
       locale === 'en'
         ? `Thank you for joining "${cleanTitle}".`
         : `Cảm ơn anh/chị đã tham gia cuộc họp "${cleanTitle}".`,
-    );
+    ];
     if (contextParts.length > 0) {
-      lines.push(contextParts.join(' · '));
+      headerLines.push(contextParts.join(' · '));
     }
-    if (checkedNotes.length > 0) {
-      lines.push('');
-      lines.push(locale === 'en' ? 'Key points noted:' : 'Các điểm đã ghi nhận:');
-      for (const note of checkedNotes) {
-        lines.push(`- ${note.timestampLabel} ${note.text}`);
-      }
-    }
+
+    // Reserve space for the next step and closing first so long notes never truncate them.
+    const footerLines: string[] = [];
     if (cleanNextStep) {
-      lines.push('');
-      lines.push(
+      footerLines.push('');
+      footerLines.push(
         locale === 'en' ? `Next step: ${cleanNextStep}` : `Bước tiếp theo: ${cleanNextStep}`,
       );
     }
-    lines.push('');
-    lines.push(
+    footerLines.push('');
+    footerLines.push(
       locale === 'en'
         ? 'Please reply if anything needs adjustment.'
         : 'Anh/chị phản hồi giúp nếu cần bổ sung hoặc điều chỉnh nhé.',
     );
 
-    const rawBody = lines.join('\n').trim();
-    const needsClamp =
-      rawBody.length > WRAPUP_ZALO_MAX_CHARS ||
-      countWrapupCodePoints(rawBody) > WRAPUP_ZALO_MAX_CHARS;
-    const body = needsClamp
-      ? `${truncateWrapupSafe(rawBody, WRAPUP_ZALO_MAX_CHARS - 3).trimEnd()}...`
-      : rawBody;
+    const assembleZalo = (keptNoteLines: string[], omittedCount: number): string => {
+      const parts: string[] = [...headerLines];
+      if (keptNoteLines.length > 0) {
+        parts.push('');
+        parts.push(locale === 'en' ? 'Key points noted:' : 'Các điểm đã ghi nhận:');
+        parts.push(...keptNoteLines);
+        if (omittedCount > 0) {
+          parts.push(
+            locale === 'en'
+              ? `... (+${omittedCount} more note(s) omitted to fit Zalo limit)`
+              : `... (+${omittedCount} ghi chú khác đã rút gọn theo giới hạn Zalo)`,
+          );
+        }
+      }
+      parts.push(...footerLines);
+      return parts.join('\n').trim();
+    };
+
+    const allNoteLines = checkedNotes.map((note) => `- ${note.timestampLabel} ${note.text}`);
+    const fullCandidate = assembleZalo(allNoteLines, 0);
+
+    if (fitsZaloBudget(fullCandidate)) {
+      return {
+        channel: 'zalo',
+        shareTitle: cleanTitle,
+        subject: null,
+        body: fullCandidate,
+        shareText: fullCandidate,
+        charCount: countWrapupCodePoints(fullCandidate),
+        clamped: false,
+        piiScrubbed: totalRedactions > 0,
+        scrubbedCategories: WRAPUP_PII_CATEGORIES.filter((c) => allCategories.has(c)),
+        redactionCount: totalRedactions,
+        includedNotesCount: checkedNotes.length,
+      };
+    }
+
+    // Whole-note trimming while preserving next step and closing.
+    const keptLines: string[] = [];
+    for (let i = 0; i < allNoteLines.length; i += 1) {
+      const nextKept = [...keptLines, allNoteLines[i]!];
+      const remainingOmitted = allNoteLines.length - nextKept.length;
+      const candidate = assembleZalo(nextKept, remainingOmitted);
+      if (fitsZaloBudget(candidate)) {
+        keptLines.push(allNoteLines[i]!);
+      } else {
+        break;
+      }
+    }
+
+    const omittedCount = allNoteLines.length - keptLines.length;
+    let body = assembleZalo(keptLines, omittedCount);
+    if (!fitsZaloBudget(body) && keptLines.length > 0) {
+      // Drop the omission marker if needed while keeping keptLines + footer intact.
+      const withoutOmissionMarker = assembleZalo(keptLines, 0);
+      if (fitsZaloBudget(withoutOmissionMarker)) {
+        body = withoutOmissionMarker;
+      }
+    }
+    let includedNotesCount = keptLines.length;
+    if (!fitsZaloBudget(body)) {
+      const withoutNotes = assembleZalo([], 0);
+      includedNotesCount = 0;
+      body = fitsZaloBudget(withoutNotes)
+        ? withoutNotes
+        : `${truncateWrapupSafe(withoutNotes, WRAPUP_ZALO_MAX_CHARS - 3).trimEnd()}...`;
+    }
+
     return {
       channel: 'zalo',
       shareTitle: cleanTitle,
@@ -793,15 +1042,16 @@ export function buildPostRecordFollowupDraft(
       body,
       shareText: body,
       charCount: countWrapupCodePoints(body),
-      clamped: needsClamp,
+      clamped: true,
       piiScrubbed: totalRedactions > 0,
       scrubbedCategories: WRAPUP_PII_CATEGORIES.filter((c) => allCategories.has(c)),
       redactionCount: totalRedactions,
-      includedNotesCount: checkedNotes.length,
+      includedNotesCount,
     };
   }
 
   // Email format
+  const lines: string[] = [];
   const rawSubject =
     locale === 'en'
       ? `Thank you & follow-up notes: ${cleanTitle}`

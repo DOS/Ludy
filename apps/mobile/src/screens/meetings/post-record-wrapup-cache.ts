@@ -13,10 +13,11 @@ import {
   isWrapupFollowupChannel,
   isWrapupStatus,
   normalizeWrapupUuid,
-  sanitizeExcludedNoteIndices,
+  sanitizeExcludedNoteIds,
+  sanitizeWrapupCapturedNoteSnapshots,
   sanitizeWrapupNextStepInput,
+  sanitizeWrapupTargetLabel,
   truncateWrapupSafe,
-  WRAPUP_MAX_NOTES,
   type PostRecordWrapupState,
 } from './post-record-wrapup-model.ts';
 import { splitUtf8Chunks } from './recording-queue.ts';
@@ -214,17 +215,26 @@ function sanitizeRecord(raw: unknown): PostRecordWrapupState | null {
         : updatedAtMs
       : null;
 
+  const partyId = normalizeWrapupUuid(ownProp(raw, 'partyId'));
+  const projectId = normalizeWrapupUuid(ownProp(raw, 'projectId'));
+  const capturedNotes = sanitizeWrapupCapturedNoteSnapshots(ownProp(raw, 'capturedNotes'));
+  const allowedNoteIds =
+    capturedNotes.length > 0 ? new Set(capturedNotes.map((n) => n.id)) : undefined;
+
   return {
     recordingId,
     serverMeetingId: normalizeWrapupUuid(ownProp(raw, 'serverMeetingId')),
-    partyId: normalizeWrapupUuid(ownProp(raw, 'partyId')),
-    projectId: normalizeWrapupUuid(ownProp(raw, 'projectId')),
+    partyId,
+    projectId,
+    customerName: partyId ? sanitizeWrapupTargetLabel(ownProp(raw, 'customerName')) : null,
+    projectName: projectId ? sanitizeWrapupTargetLabel(ownProp(raw, 'projectName')) : null,
+    initialPartyId: normalizeWrapupUuid(ownProp(raw, 'initialPartyId')),
+    initialProjectId: normalizeWrapupUuid(ownProp(raw, 'initialProjectId')),
     syncedPartyId: normalizeWrapupUuid(ownProp(raw, 'syncedPartyId')),
     syncedProjectId: normalizeWrapupUuid(ownProp(raw, 'syncedProjectId')),
-    excludedNoteIndices: sanitizeExcludedNoteIndices(
-      ownProp(raw, 'excludedNoteIndices'),
-      WRAPUP_MAX_NOTES,
-    ),
+    linksReconciled: ownProp(raw, 'linksReconciled') === true,
+    capturedNotes,
+    excludedNoteIds: sanitizeExcludedNoteIds(ownProp(raw, 'excludedNoteIds'), allowedNoteIds),
     nextStepText: sanitizeWrapupNextStepInput(ownProp(raw, 'nextStepText')),
     channel: rawChannel,
     status: rawStatus,

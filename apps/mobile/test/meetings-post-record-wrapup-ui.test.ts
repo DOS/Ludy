@@ -96,7 +96,9 @@ const runtimeHarness = vi.hoisted(() => ({
   resolveVerifiedOrgId: vi.fn(async () => null as string | null),
   sweepState: vi.fn(async () => ({ expiryEpoch: 1_700_000_000_000 })),
   consentPolicyGet: vi.fn(async () => ({ policy: 'standard' as MeetingConsentPolicy })),
+  linksList: vi.fn(async (_payload: unknown) => [] as Array<{ id: string; kind: string; targetId: string }>),
   linksAdd: vi.fn(async (_payload: unknown) => ({ id: 'link-1' })),
+  linksRemove: vi.fn(async (_payload: unknown) => ({ removed: true })),
   queueUpdate: vi.fn(async (..._args: unknown[]) => ({ saved: true, items: [], result: true })),
 }));
 
@@ -307,7 +309,9 @@ vi.mock('../src/runtime.ts', async () => {
           get: () => runtimeHarness.consentPolicyGet(),
         },
         links: {
+          list: (payload: unknown) => runtimeHarness.linksList(payload),
           add: (payload: unknown) => runtimeHarness.linksAdd(payload),
+          remove: (payload: unknown) => runtimeHarness.linksRemove(payload),
         },
       },
     }),
@@ -591,8 +595,12 @@ beforeEach(() => {
   runtimeHarness.boundUserId = USER_A;
   runtimeHarness.sessionListeners.clear();
   runtimeHarness.reportKernelError.mockReset();
+  runtimeHarness.linksList.mockReset();
+  runtimeHarness.linksList.mockResolvedValue([]);
   runtimeHarness.linksAdd.mockReset();
   runtimeHarness.linksAdd.mockResolvedValue({ id: 'link-1' });
+  runtimeHarness.linksRemove.mockReset();
+  runtimeHarness.linksRemove.mockResolvedValue({ removed: true });
   runtimeHarness.queueUpdate.mockReset();
   runtimeHarness.queueUpdate.mockResolvedValue({ saved: true, items: [], result: true });
 });
@@ -814,6 +822,347 @@ describe('PostRecordWrapupSheet UI workflows (#13105)', () => {
     );
     expect(persisted?.syncedPartyId).toBe(PARTY_1);
     expect(persisted?.syncedProjectId).toBe(PROJECT_1);
+    driver.unmount();
+  });
+
+  it('reconciles Customer & Project link changes (A -> B and A -> None) via meetings.links.list, remove, and add', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const wrapupCache = createPostRecordWrapupCache(kv);
+    const uploadedRecording = makeQueuedRecording({
+      id: 'rec-link-reconcile',
+      status: 'uploaded',
+      serverMeetingId: SERVER_MEETING_1,
+      partyId: PARTY_1,
+      projectId: PROJECT_1,
+    });
+
+    // Server already has the initial Customer A and Project A links created by the uploader.
+    let serverLinks: Array<{ id: string; kind: string; targetId: string }> = [
+      { id: 'link-party-a', kind: 'party', targetId: PARTY_1 },
+      { id: 'link-project-a', kind: 'project', targetId: PROJECT_1 },
+    ];
+    runtimeHarness.linksList.mockImplementation(async () => [...serverLinks]);
+    runtimeHarness.linksRemove.mockImplementation(async (payload: unknown) => {
+      const p = payload as { linkId: string };
+      serverLinks = serverLinks.filter((l) => l.id !== p.linkId);
+      return { removed: true };
+    });
+    runtimeHarness.linksAdd.mockImplementation(async (payload: unknown) => {
+      const p = payload as { kind: string; targetId: string };
+      if (p.kind === 'project' && serverLinks.some((l) => l.kind === 'project')) {
+        throw Object.assign(new Error('MEETING_HAS_PROJECT'), { code: 'MEETING_HAS_PROJECT' });
+      }
+      const added = { id: `link-${p.kind}-${p.targetId}`, kind: p.kind, targetId: p.targetId };
+      serverLinks.push(added);
+      return added;
+    });
+
+    const driver = createDriver(PostRecordWrapupSheet, {
+      visible: true,
+      recording: uploadedRecording,
+      serverUrl: SERVER,
+      orgId: ORG_ID,
+      orgSlug: ORG_SLUG,
+      userId: USER_A,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+      partyTargets: [
+        { id: PARTY_1, name: 'Công ty Minh Phát' },
+        { id: PARTY_2, name: 'Công ty Ánh Dương' },
+      ],
+      projectTargets: [
+        { id: PROJECT_1, name: 'Dự án ERP Pha 1' },
+        { id: PROJECT_2, name: 'Dự án Kho Vận' },
+      ],
+      sharePort: {
+        shareText: vi.fn(async () => 'shared' as const),
+        copyText: vi.fn(async () => true),
+      },
+      wrapupCache,
+      onClose: vi.fn(),
+    });
+
+    let tree = await driver.settle();
+
+    // 1. Change Customer A -> B and Project A -> B.
+    const party2Chip = walkElements(
+      tree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Công ty Ánh Dương',
+    )[0];
+    (party2Chip!.props['onPress'] as () => void)();
+    tree = await driver.settle();
+
+    const project2Chip = walkElements(
+      tree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Dự án Kho Vận',
+    )[0];
+    (project2Chip!.props['onPress'] as () => void)();
+    tree = await driver.settle();
+
+    const syncReplaceBtn = findByTestId(tree, 'wrapup-sync-links-button');
+    expect(syncReplaceBtn).toBeDefined();
+    await (syncReplaceBtn!.props['onPress'] as () => Promise<void>)();
+    tree = await driver.settle();
+
+    expect(runtimeHarness.linksRemove).toHaveBeenCalledWith({
+      meetingId: SERVER_MEETING_1,
+      linkId: 'link-party-a',
+    });
+    expect(runtimeHarness.linksRemove).toHaveBeenCalledWith({
+      meetingId: SERVER_MEETING_1,
+      linkId: 'link-project-a',
+    });
+    expect(runtimeHarness.linksAdd).toHaveBeenCalledWith({
+      meetingId: SERVER_MEETING_1,
+      kind: 'party',
+      targetId: PARTY_2,
+    });
+    expect(runtimeHarness.linksAdd).toHaveBeenCalledWith({
+      meetingId: SERVER_MEETING_1,
+      kind: 'project',
+      targetId: PROJECT_2,
+    });
+    expect(serverLinks.map((l) => `${l.kind}:${l.targetId}`)).toEqual([
+      `party:${PARTY_2}`,
+      `project:${PROJECT_2}`,
+    ]);
+    expect(findByTestId(tree, 'wrapup-sync-links-button')).toBeUndefined();
+
+    // 2. Clear both Customer B -> None and Project B -> None.
+    runtimeHarness.linksAdd.mockClear();
+    runtimeHarness.linksRemove.mockClear();
+    const partyNoneChip = walkElements(
+      tree,
+      (el) =>
+        el.type === stubComponents.ChoiceChip &&
+        el.props['accessibilityLabel'] === 'Khách hàng: Chưa chọn',
+    )[0];
+    (partyNoneChip!.props['onPress'] as () => void)();
+    tree = await driver.settle();
+
+    const projectNoneChip = walkElements(
+      tree,
+      (el) =>
+        el.type === stubComponents.ChoiceChip &&
+        el.props['accessibilityLabel'] === 'Dự án: Chưa chọn',
+    )[0];
+    (projectNoneChip!.props['onPress'] as () => void)();
+    tree = await driver.settle();
+
+    const syncClearBtn = findByTestId(tree, 'wrapup-sync-links-button');
+    expect(syncClearBtn).toBeDefined();
+    await (syncClearBtn!.props['onPress'] as () => Promise<void>)();
+    tree = await driver.settle();
+
+    expect(runtimeHarness.linksRemove).toHaveBeenCalledTimes(2);
+    expect(runtimeHarness.linksAdd).not.toHaveBeenCalled();
+    expect(serverLinks).toEqual([]);
+    expect(findByTestId(tree, 'wrapup-sync-links-button')).toBeUndefined();
+    driver.unmount();
+  });
+
+  it('keeps snapshotted notes, stable exclusions, and offline display names when uploader shrinks/clears pendingNotes while open and after remount', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const wrapupCache = createPostRecordWrapupCache(kv);
+    const recording = makeQueuedRecording({
+      id: 'rec-note-snapshot',
+      partyId: PARTY_1,
+      projectId: PROJECT_1,
+      pendingNotes: [
+        { elapsedSeconds: 15, text: 'Ghi chú khách hàng 1' },
+        { elapsedSeconds: 60, text: 'Ghi chú nội bộ cần ẩn' },
+        { elapsedSeconds: 120, text: 'Ghi chú khách hàng 3' },
+      ],
+    });
+
+    const baseProps = {
+      visible: true,
+      recording,
+      serverUrl: SERVER,
+      orgId: ORG_ID,
+      orgSlug: ORG_SLUG,
+      userId: USER_A,
+      role: 'member' as const,
+      locale: 'vi' as const,
+      isReadOnly: false,
+      partyTargets: [{ id: PARTY_1, name: 'Công ty Minh Phát' }],
+      projectTargets: [{ id: PROJECT_1, name: 'Dự án ERP Pha 1' }],
+      sharePort: {
+        shareText: vi.fn(async () => 'shared' as const),
+        copyText: vi.fn(async () => true),
+      },
+      wrapupCache,
+      onClose: vi.fn(),
+    };
+
+    const driver = createDriver(PostRecordWrapupSheet, baseProps);
+    let tree = await driver.settle();
+
+    // Uncheck the second note ("Ghi chú nội bộ cần ẩn").
+    const checkboxes = walkElements(tree, (el) => el.type === stubComponents.CheckboxRow);
+    expect(checkboxes).toHaveLength(3);
+    (checkboxes[1]!.props['onToggle'] as () => void)();
+    tree = await driver.settle();
+
+    // Simulate background uploader flushing the first note (shrinking pendingNotes from 3 -> 2).
+    driver.setProps({
+      ...baseProps,
+      recording: {
+        ...recording,
+        pendingNotes: [
+          { elapsedSeconds: 60, text: 'Ghi chú nội bộ cần ẩn' },
+          { elapsedSeconds: 120, text: 'Ghi chú khách hàng 3' },
+        ],
+      },
+    });
+    tree = await driver.settle();
+    let previewText = collectText(findByTestId(tree, 'wrapup-draft-preview')).join(' ');
+    expect(previewText).toContain('Ghi chú khách hàng 1');
+    expect(previewText).not.toContain('Ghi chú nội bộ cần ẩn');
+    expect(previewText).toContain('Ghi chú khách hàng 3');
+
+    // Simulate uploader finishing and clearing pendingNotes completely ([]).
+    driver.setProps({
+      ...baseProps,
+      recording: {
+        ...recording,
+        status: 'uploaded',
+        serverMeetingId: SERVER_MEETING_1,
+        pendingNotes: [],
+      },
+    });
+    tree = await driver.settle();
+    previewText = collectText(findByTestId(tree, 'wrapup-draft-preview')).join(' ');
+    expect(previewText).toContain('Ghi chú khách hàng 1');
+    expect(previewText).not.toContain('Ghi chú nội bộ cần ẩn');
+    expect(previewText).toContain('Ghi chú khách hàng 3');
+
+    // Remount offline with empty pendingNotes and empty target lists: notes, exclusions, and
+    // customer/project display names all survive intact.
+    driver.unmount();
+    const offlineRemount = createDriver(PostRecordWrapupSheet, {
+      ...baseProps,
+      isReadOnly: true,
+      partyTargets: [],
+      projectTargets: [],
+      recording: {
+        ...recording,
+        status: 'uploaded',
+        serverMeetingId: SERVER_MEETING_1,
+        pendingNotes: [],
+      },
+    });
+    const offlineTree = await offlineRemount.settle();
+    const offlineText = collectText(findByTestId(offlineTree, 'wrapup-draft-preview')).join(' ');
+    expect(offlineText).toContain('Công ty Minh Phát');
+    expect(offlineText).toContain('Dự án ERP Pha 1');
+    expect(offlineText).toContain('Ghi chú khách hàng 1');
+    expect(offlineText).not.toContain('Ghi chú nội bộ cần ẩn');
+    expect(offlineText).toContain('Ghi chú khách hàng 3');
+    offlineRemount.unmount();
+  });
+
+  it('disables editing and completion until deferred loadRecord hydration settles so reopened saved state is never overwritten', async () => {
+    const { kv } = makeMemoryKeyValue();
+    const realCache = createPostRecordWrapupCache(kv);
+    const savedState = {
+      recordingId: 'rec-deferred',
+      serverMeetingId: SERVER_MEETING_1,
+      partyId: PARTY_2,
+      projectId: PROJECT_2,
+      customerName: 'Công ty Ánh Dương',
+      projectName: 'Dự án Kho Vận',
+      initialPartyId: PARTY_2,
+      initialProjectId: PROJECT_2,
+      syncedPartyId: PARTY_2,
+      syncedProjectId: PROJECT_2,
+      linksReconciled: true,
+      capturedNotes: [
+        { id: 'n-0-30', elapsedSeconds: 30, text: 'Ghi chú đã lưu' },
+        { id: 'n-1-95', elapsedSeconds: 95, text: 'Ghi chú nội bộ đã ẩn' },
+      ],
+      excludedNoteIds: ['n-1-95'],
+      nextStepText: 'Bước tiếp theo đã lưu sẵn',
+      channel: 'email' as const,
+      status: 'completed' as const,
+      updatedAtMs: 1_700_000_000_000,
+      completedAtMs: 1_700_000_000_000,
+    };
+    await realCache.saveRecord({ serverUrl: SERVER, orgSlug: ORG_SLUG, userId: USER_A }, savedState);
+
+    let resolveLoad!: (value: typeof savedState | null) => void;
+    const deferredCache = {
+      ...realCache,
+      loadRecord: vi.fn(
+        () =>
+          new Promise<typeof savedState | null>((resolve) => {
+            resolveLoad = resolve;
+          }),
+      ),
+    };
+
+    const onClose = vi.fn();
+    const driver = createDriver(PostRecordWrapupSheet, {
+      visible: true,
+      recording: makeQueuedRecording({ id: 'rec-deferred' }),
+      serverUrl: SERVER,
+      orgId: ORG_ID,
+      orgSlug: ORG_SLUG,
+      userId: USER_A,
+      role: 'member',
+      locale: 'vi',
+      isReadOnly: false,
+      partyTargets: [
+        { id: PARTY_1, name: 'Công ty Minh Phát' },
+        { id: PARTY_2, name: 'Công ty Ánh Dương' },
+      ],
+      projectTargets: [
+        { id: PROJECT_1, name: 'Dự án ERP Pha 1' },
+        { id: PROJECT_2, name: 'Dự án Kho Vận' },
+      ],
+      sharePort: {
+        shareText: vi.fn(async () => 'shared' as const),
+        copyText: vi.fn(async () => true),
+      },
+      wrapupCache: deferredCache,
+      onClose,
+    });
+
+    let tree = await driver.settle();
+
+    // While loadRecord is pending, controls are disabled and cannot overwrite persisted state.
+    const party1Chip = walkElements(
+      tree,
+      (el) => el.type === stubComponents.ChoiceChip && el.props['label'] === 'Công ty Minh Phát',
+    )[0];
+    expect(party1Chip?.props['disabled']).toBe(true);
+    (party1Chip!.props['onPress'] as () => void)();
+
+    const completeBtnPending = walkElements(
+      tree,
+      (el) => el.type === stubComponents.PrimaryButton && el.props['label'] === 'Hoàn tất chốt việc',
+    )[0];
+    expect(completeBtnPending?.props['disabled']).toBe(true);
+    await (completeBtnPending!.props['onPress'] as () => Promise<void>)();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Resolve hydration -> saved record is intact and controls unlock.
+    resolveLoad(savedState);
+    tree = await driver.settle();
+
+    const previewText = collectText(findByTestId(tree, 'wrapup-draft-preview')).join(' ');
+    expect(previewText).toContain('Bước tiếp theo đã lưu sẵn');
+    expect(previewText).toContain('Công ty Ánh Dương');
+    expect(previewText).not.toContain('Ghi chú nội bộ đã ẩn');
+
+    const persistedAfter = await realCache.loadRecord(
+      { serverUrl: SERVER, orgSlug: ORG_SLUG, userId: USER_A },
+      'rec-deferred',
+    );
+    expect(persistedAfter?.nextStepText).toBe('Bước tiếp theo đã lưu sẵn');
+    expect(persistedAfter?.status).toBe('completed');
+    expect(persistedAfter?.syncedPartyId).toBe(PARTY_2);
     driver.unmount();
   });
 
@@ -1047,9 +1396,15 @@ describe('RecordMeetingScreen 30-second wrap-up trigger & reopen integration (#1
         serverMeetingId: null,
         partyId: PARTY_1,
         projectId: PROJECT_1,
+        customerName: 'Công ty Minh Phát',
+        projectName: 'Dự án ERP Pha 1',
+        initialPartyId: PARTY_1,
+        initialProjectId: PROJECT_1,
         syncedPartyId: null,
         syncedProjectId: null,
-        excludedNoteIndices: [],
+        linksReconciled: false,
+        capturedNotes: [],
+        excludedNoteIds: [],
         nextStepText: 'Follow up',
         channel: 'zalo',
         status: 'in_progress',

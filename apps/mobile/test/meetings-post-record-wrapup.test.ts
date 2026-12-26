@@ -30,7 +30,8 @@ import {
   scrubWrapupPiiLine,
   scrubWrapupPiiText,
   shouldAutoOpenPostRecordWrapup,
-  toggleExcludedNoteIndex,
+  snapshotWrapupCapturedNotes,
+  toggleExcludedNoteId,
   WRAPUP_ZALO_MAX_CHARS,
   type PostRecordWrapupState,
 } from '../src/screens/meetings/post-record-wrapup-model.ts';
@@ -107,9 +108,19 @@ function makeRecord(overrides: Partial<PostRecordWrapupState> & { recordingId: s
     serverMeetingId: null,
     partyId: PARTY_1,
     projectId: PROJECT_1,
+    customerName: 'Công ty TNHH Minh Phát',
+    projectName: 'Triển khai ERP giai đoạn 1',
+    initialPartyId: PARTY_1,
+    initialProjectId: PROJECT_1,
     syncedPartyId: null,
     syncedProjectId: null,
-    excludedNoteIndices: [],
+    linksReconciled: false,
+    capturedNotes: [
+      { id: 'n-0-45', elapsedSeconds: 45, text: 'Chốt giá 120.000.000 đ' },
+      { id: 'n-1-130', elapsedSeconds: 130, text: 'Ghi chú nội bộ' },
+      { id: 'n-2-215', elapsedSeconds: 215, text: '' },
+    ],
+    excludedNoteIds: [],
     nextStepText: 'Gửi báo giá cập nhật trước thứ Sáu',
     channel: 'zalo',
     status: 'in_progress',
@@ -265,6 +276,22 @@ describe('Hermes-safe PII scrubber (#13105)', () => {
     expect(res.text).not.toContain('hà@');
     expect(res.text).not.toContain('sế');
   });
+
+  it('scrubs phones followed by đ/c or đ.c and phones glued after SDT/Zalo prefixes while preserving billion-VND amounts', () => {
+    const res = scrubWrapupPiiText(
+      'Liên hệ 0912345678 đ/c 12 Lê Lợi, 0987654321 đ.c Q1, SDT0912345678, Zalo0912345678, tổng 1.090.000.000 đ.',
+      'vi',
+    );
+    expect(res.scrubbed).toBe(true);
+    expect(res.categories).toEqual(['phone']);
+    expect(res.text).not.toContain('0912345678');
+    expect(res.text).not.toContain('0987654321');
+    expect(res.text).toContain('[đã ẩn] đ/c 12 Lê Lợi');
+    expect(res.text).toContain('[đã ẩn] đ.c Q1');
+    expect(res.text).toContain('SDT[đã ẩn]');
+    expect(res.text).toContain('Zalo[đã ẩn]');
+    expect(res.text).toContain('1.090.000.000 đ.');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -281,14 +308,14 @@ describe('Post-record Zalo & Email follow-up draft generator (#13105)', () => {
       ],
       'vi',
     );
-    const excluded = toggleExcludedNoteIndex([], 1, notes.length);
+    const excluded = toggleExcludedNoteId([], notes[1]!.id, notes.map((n) => n.id));
     const draft = buildPostRecordFollowupDraft({
       title: 'Trao đổi hợp đồng Q1 - Công ty ABC',
       lengthSeconds: 420,
       customerName: 'Công ty TNHH Minh Phát',
       projectName: 'Triển khai ERP giai đoạn 1',
       notes,
-      excludedNoteIndices: excluded,
+      excludedNoteIds: excluded,
       nextStepText: sanitizeWrapupNextStepInput('Gửi bản hợp đồng qua minhp@abc.vn trước 17h'),
       channel: 'zalo',
       locale: 'vi',
@@ -313,7 +340,7 @@ describe('Post-record Zalo & Email follow-up draft generator (#13105)', () => {
     expect(draft.shareTitle).not.toContain('\u2014');
   });
 
-  it('clamps long Zalo drafts cleanly to <= 2000 chars without splitting astral emoji surrogate pairs', () => {
+  it('clamps long Zalo drafts to <= 2000 chars by trimming whole notes while preserving Next step, closing, astral emoji safety, and accurate includedNotesCount', () => {
     const longNotes = normalizeWrapupCapturedNotes(
       Array.from({ length: 25 }, (_, i) => ({
         elapsedSeconds: (i + 1) * 30,
@@ -327,7 +354,7 @@ describe('Post-record Zalo & Email follow-up draft generator (#13105)', () => {
       customerName: 'Khách hàng lớn',
       projectName: 'Dự án mở rộng',
       notes: longNotes,
-      excludedNoteIndices: [],
+      excludedNoteIds: [],
       nextStepText: 'Hoàn thiện lịch giao hàng chi tiết',
       channel: 'zalo',
       locale: 'vi',
@@ -336,7 +363,12 @@ describe('Post-record Zalo & Email follow-up draft generator (#13105)', () => {
     expect(draft.clamped).toBe(true);
     expect(draft.body.length).toBeLessThanOrEqual(WRAPUP_ZALO_MAX_CHARS);
     expect(countWrapupCodePoints(draft.body)).toBeLessThanOrEqual(WRAPUP_ZALO_MAX_CHARS);
-    expect(draft.body.endsWith('...')).toBe(true);
+    expect(draft.body).toContain('Bước tiếp theo: Hoàn thiện lịch giao hàng chi tiết');
+    expect(draft.body).toContain('Anh/chị phản hồi giúp nếu cần bổ sung hoặc điều chỉnh nhé.');
+    expect(draft.includedNotesCount).toBeGreaterThan(0);
+    expect(draft.includedNotesCount).toBeLessThan(longNotes.length);
+    const bulletLines = draft.body.split('\n').filter((line) => line.startsWith('- ['));
+    expect(bulletLines.length).toBe(draft.includedNotesCount);
     expect(hasLoneSurrogate(draft.body)).toBe(false);
   });
 
@@ -351,7 +383,7 @@ describe('Post-record Zalo & Email follow-up draft generator (#13105)', () => {
       customerName: 'Acme Corp',
       projectName: 'ERP Rollout',
       notes,
-      excludedNoteIndices: [],
+      excludedNoteIds: [],
       nextStepText: 'Send SOW by Friday',
       channel: 'email',
       locale: 'en',
@@ -369,7 +401,7 @@ describe('Post-record Zalo & Email follow-up draft generator (#13105)', () => {
     expect(draft.shareText).not.toContain('\u2014');
   });
 
-  it('computes idempotent pending link sync targets and auto-open eligibility correctly', () => {
+  it('computes idempotent pending link sync actions (add, replace, remove) and auto-open eligibility correctly', () => {
     expect(
       computePendingWrapupLinkSyncs({
         serverMeetingId: null,
@@ -385,10 +417,36 @@ describe('Post-record Zalo & Email follow-up draft generator (#13105)', () => {
         serverMeetingId: MEETING_1,
         partyId: PARTY_1,
         projectId: PROJECT_1,
+        initialPartyId: PARTY_1,
+        initialProjectId: null,
         syncedPartyId: PARTY_1,
         syncedProjectId: null,
+        linksReconciled: true,
       }),
-    ).toEqual([{ kind: 'project', targetId: PROJECT_1 }]);
+    ).toEqual([
+      { kind: 'project', action: 'add', targetId: PROJECT_1, previousTargetId: null },
+    ]);
+
+    expect(
+      computePendingWrapupLinkSyncs({
+        serverMeetingId: MEETING_1,
+        partyId: null,
+        projectId: '22222222-2222-4222-8222-222222222229',
+        initialPartyId: PARTY_1,
+        initialProjectId: PROJECT_1,
+        syncedPartyId: PARTY_1,
+        syncedProjectId: PROJECT_1,
+        linksReconciled: true,
+      }),
+    ).toEqual([
+      { kind: 'party', action: 'remove', targetId: null, previousTargetId: PARTY_1 },
+      {
+        kind: 'project',
+        action: 'replace',
+        targetId: '22222222-2222-4222-8222-222222222229',
+        previousTargetId: PROJECT_1,
+      },
+    ]);
 
     expect(
       shouldAutoOpenPostRecordWrapup({
@@ -419,11 +477,11 @@ describe('Tenant-scoped chunked post-record wrap-up cache (#13105)', () => {
     const record = makeRecord({
       recordingId: 'rec-001',
       nextStepText: 'Gửi hợp đồng bản cuối và lịch triển khai 🚀',
-      excludedNoteIndices: [2, 0, 2],
+      excludedNoteIds: ['n-2-215', 'n-0-45', 'n-2-215'],
     });
     const saved = await cache.saveRecord(SCOPE_A, record);
     expect(saved).not.toBeNull();
-    expect(saved?.excludedNoteIndices).toEqual([0, 2]);
+    expect(saved?.excludedNoteIds).toEqual(['n-2-215', 'n-0-45']);
 
     // Normalized URL/casing resolves the same tenant scope.
     const reloaded = await cache.loadRecord(
@@ -544,11 +602,18 @@ describe('Tenant-scoped chunked post-record wrap-up cache (#13105)', () => {
     expect(await cache.loadRecord(SCOPE_A, 'rec-b')).toBeNull();
   });
 
-  it('preserves newer serverMeetingId when merging persisted wrap-up state with recording', () => {
+  it('preserves newer serverMeetingId, snapshotted notes, and offline labels when merging persisted wrap-up state with recording', () => {
+    const snapshotted = snapshotWrapupCapturedNotes([
+      { elapsedSeconds: 10, text: 'Note 1' },
+      { elapsedSeconds: 20, text: 'Internal note 2' },
+    ]);
     const persisted = makeRecord({
       recordingId: 'rec-merge',
       serverMeetingId: null,
       partyId: PARTY_1,
+      customerName: 'Công ty Minh Phát',
+      capturedNotes: snapshotted,
+      excludedNoteIds: [snapshotted[1]!.id],
       nextStepText: 'Call back at 4pm',
     });
     const merged = mergeWrapupStateWithRecording(persisted, {
@@ -556,10 +621,13 @@ describe('Tenant-scoped chunked post-record wrap-up cache (#13105)', () => {
       serverMeetingId: MEETING_1,
       partyId: null,
       projectId: null,
-      pendingNotes: [{ elapsedSeconds: 10, text: 'Note 1' }],
+      pendingNotes: [],
     });
     expect(merged.serverMeetingId).toBe(MEETING_1);
     expect(merged.partyId).toBe(PARTY_1);
+    expect(merged.customerName).toBe('Công ty Minh Phát');
+    expect(merged.capturedNotes).toEqual(snapshotted);
+    expect(merged.excludedNoteIds).toEqual([snapshotted[1]!.id]);
     expect(merged.nextStepText).toBe('Call back at 4pm');
     expect(
       createInitialWrapupState({

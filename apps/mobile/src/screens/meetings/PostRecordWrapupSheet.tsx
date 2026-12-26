@@ -37,19 +37,20 @@ import {
 } from './post-record-wrapup-cache.ts';
 import {
   buildPostRecordFollowupDraft,
+  buildWrapupDisplayNotes,
   computePendingWrapupLinkSyncs,
   createInitialWrapupState,
   mergeWrapupStateWithRecording,
-  normalizeWrapupCapturedNotes,
   normalizeWrapupUuid,
   resolveWrapupTargetLabel,
   sanitizeWrapupNextStepInput,
-  toggleExcludedNoteIndex,
+  toggleExcludedNoteId,
   WRAPUP_NEXT_STEP_MAX_CHARS,
   WRAPUP_ZALO_MAX_CHARS,
   wrapupPiiCategoryLabel,
   type PostRecordWrapupState,
   type WrapupFollowupChannel,
+  type WrapupLinkSyncAction,
 } from './post-record-wrapup-model.ts';
 import type {
   MeetingRecordingQueueStore,
@@ -75,7 +76,9 @@ export interface PostRecordWrapupSheetProps {
   onSyncLink?: (input: {
     meetingId: string;
     kind: 'party' | 'project';
-    targetId: string;
+    action: WrapupLinkSyncAction;
+    targetId: string | null;
+    previousTargetId: string | null;
   }) => Promise<{ ok: true } | { ok: false; code?: string | null; authBlocked?: boolean }>;
   onWrapupStateChange?: (recordingId: string, state: PostRecordWrapupState) => void;
   onQueueUpdated?: () => void;
@@ -103,6 +106,8 @@ function isSessionActiveForWrapupScope(input: {
     bound === cleanUser
   );
 }
+
+const NEXT_STEP_SAVE_DEBOUNCE_MS = 250;
 
 function copy(locale: Locale, vi: string, en: string): string {
   return locale === 'en' ? en : vi;
@@ -146,15 +151,21 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
   const [wrapupState, setWrapupState] = useState<PostRecordWrapupState>(() =>
     recording
-      ? createInitialWrapupState(recording)
+      ? createInitialWrapupState(recording, { partyTargets, projectTargets })
       : {
           recordingId: '',
           serverMeetingId: null,
           partyId: null,
           projectId: null,
+          customerName: null,
+          projectName: null,
+          initialPartyId: null,
+          initialProjectId: null,
           syncedPartyId: null,
           syncedProjectId: null,
-          excludedNoteIndices: [],
+          linksReconciled: false,
+          capturedNotes: [],
+          excludedNoteIds: [],
           nextStepText: '',
           channel: 'zalo',
           status: 'in_progress',
@@ -162,6 +173,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
           completedAtMs: null,
         },
   );
+  const [hydrated, setHydrated] = useState(false);
   const [nextStepInput, setNextStepInput] = useState('');
   const [busyAction, setBusyAction] = useState<'share' | 'copy' | 'sync' | 'complete' | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string } | null>(
@@ -169,6 +181,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
   );
 
   const mountedRef = useRef(true);
+  const hydratedRef = useRef(false);
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
   const actionSeqRef = useRef(0);
@@ -176,18 +189,52 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
   const busyRef = useRef(false);
   const wrapupStateRef = useRef(wrapupState);
   wrapupStateRef.current = wrapupState;
+  const partyTargetsRef = useRef(partyTargets);
+  partyTargetsRef.current = partyTargets;
+  const projectTargetsRef = useRef(projectTargets);
+  projectTargetsRef.current = projectTargets;
+  const nextStepSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingNextStepPersistRef = useRef<PostRecordWrapupState | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const onWrapupStateChangeRef = useRef(onWrapupStateChange);
+  onWrapupStateChangeRef.current = onWrapupStateChange;
+
+  const cancelPendingNextStepSave = useCallback(() => {
+    if (nextStepSaveTimerRef.current !== null) {
+      clearTimeout(nextStepSaveTimerRef.current);
+      nextStepSaveTimerRef.current = null;
+    }
+    pendingNextStepPersistRef.current = null;
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      hydratedRef.current = false;
       busyRef.current = false;
       actionSeqRef.current += 1;
       hydrateSeqRef.current += 1;
+      const pending = pendingNextStepPersistRef.current;
+      cancelPendingNextStepSave();
+      if (
+        pending &&
+        wrapupScope &&
+        role !== 'viewer' &&
+        isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })
+      ) {
+        const expectedEpoch = wrapupCache.epoch();
+        void wrapupCache
+          .saveRecord(wrapupScope, pending, {
+            expectedEpoch,
+            isSessionStillActive: () =>
+              isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }),
+          })
+          .catch(() => undefined);
+      }
     };
-  }, []);
+  }, [cancelPendingNextStepSave, wrapupScope, role, serverUrl, orgSlug, userId, wrapupCache]);
 
   // Auto-close and fence out any in-flight operations if viewer, locked, signed-out, or scope switches.
   useEffect(() => {
@@ -198,14 +245,17 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
       !wrapupScope ||
       !isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })
     ) {
+      cancelPendingNextStepSave();
       actionSeqRef.current += 1;
       hydrateSeqRef.current += 1;
+      hydratedRef.current = false;
+      setHydrated(false);
       busyRef.current = false;
       setBusyAction(null);
       setFeedback(null);
       onCloseRef.current();
     }
-  }, [visible, role, recording, wrapupScope, serverUrl, orgSlug, userId]);
+  }, [visible, role, recording, wrapupScope, serverUrl, orgSlug, userId, cancelPendingNextStepSave]);
 
   useEffect(() => {
     if (!visible || typeof session?.subscribe !== 'function') return undefined;
@@ -219,25 +269,37 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         role !== 'viewer' &&
         isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId });
       if (!active) {
+        cancelPendingNextStepSave();
         actionSeqRef.current += 1;
         hydrateSeqRef.current += 1;
+        hydratedRef.current = false;
         busyRef.current = false;
         if (mountedRef.current) {
+          setHydrated(false);
           setBusyAction(null);
           setFeedback(null);
         }
         onCloseRef.current();
       }
     });
-  }, [visible, role, serverUrl, orgSlug, userId, wrapupCache]);
+  }, [visible, role, serverUrl, orgSlug, userId, wrapupCache, cancelPendingNextStepSave]);
 
   // Hydrate persisted offline state for this (scope, recordingId).
+  // Editing and completion stay disabled until hydration settles so reopening a saved wrap-up
+  // can never overwrite persisted notes, exclusions, next step, synced IDs, or completed status.
   useEffect(() => {
     if (!visible || !recording || !wrapupScope || role === 'viewer') return;
+    cancelPendingNextStepSave();
     const hydrateSeq = ++hydrateSeqRef.current;
     const startEpoch = wrapupCache.epoch();
     const targetScopeKey = scopeKey;
-    const initial = createInitialWrapupState(recording);
+    const initial = createInitialWrapupState(recording, {
+      partyTargets: partyTargetsRef.current,
+      projectTargets: projectTargetsRef.current,
+    });
+    hydratedRef.current = false;
+    setHydrated(false);
+    wrapupStateRef.current = initial;
     setWrapupState(initial);
     setNextStepInput('');
     setFeedback(null);
@@ -256,12 +318,58 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         ) {
           return;
         }
-        const merged = mergeWrapupStateWithRecording(persisted, recording);
+        const merged = mergeWrapupStateWithRecording(persisted, recording, {
+          partyTargets: partyTargetsRef.current,
+          projectTargets: projectTargetsRef.current,
+        });
+        wrapupStateRef.current = merged;
         setWrapupState(merged);
         setNextStepInput(merged.nextStepText);
+        hydratedRef.current = true;
+        setHydrated(true);
+        // Snapshot the initial captured notes to offline cache if no record existed yet
+        // (or if an older record lacked the note snapshot) so background uploader flushing
+        // of recording.pendingNotes can never erase notes on subsequent reopens.
+        if (!persisted || (persisted.capturedNotes.length === 0 && merged.capturedNotes.length > 0)) {
+          void wrapupCache
+            .saveRecord(wrapupScope, merged, {
+              expectedEpoch: startEpoch,
+              isSessionStillActive: () =>
+                isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId }),
+            })
+            .then((saved) => {
+              if (saved && mountedRef.current && scopeKeyRef.current === targetScopeKey) {
+                onWrapupStateChangeRef.current?.(saved.recordingId, saved);
+              }
+            })
+            .catch(() => undefined);
+        }
       })
-      .catch(() => undefined);
-  }, [visible, recording?.id, scopeKey, wrapupScope, role, wrapupCache, serverUrl, orgSlug, userId]);
+      .catch(() => {
+        if (
+          !mountedRef.current ||
+          hydrateSeqRef.current !== hydrateSeq ||
+          scopeKeyRef.current !== targetScopeKey ||
+          wrapupCache.epoch() !== startEpoch ||
+          !isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })
+        ) {
+          return;
+        }
+        hydratedRef.current = true;
+        setHydrated(true);
+      });
+  }, [
+    visible,
+    recording?.id,
+    scopeKey,
+    wrapupScope,
+    role,
+    wrapupCache,
+    serverUrl,
+    orgSlug,
+    userId,
+    cancelPendingNextStepSave,
+  ]);
 
   // Keep serverMeetingId live if the background queue uploader creates the server meeting while sheet is open.
   useEffect(() => {
@@ -273,17 +381,17 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
   }, [recording?.serverMeetingId]);
 
   const capturedNotes = useMemo(
-    () => normalizeWrapupCapturedNotes(recording?.pendingNotes, locale),
-    [recording?.pendingNotes, locale],
+    () => buildWrapupDisplayNotes(wrapupState.capturedNotes, locale),
+    [wrapupState.capturedNotes, locale],
   );
 
   const customerLabel = useMemo(
-    () => resolveWrapupTargetLabel(wrapupState.partyId, partyTargets),
-    [wrapupState.partyId, partyTargets],
+    () => resolveWrapupTargetLabel(wrapupState.partyId, partyTargets, wrapupState.customerName),
+    [wrapupState.partyId, partyTargets, wrapupState.customerName],
   );
   const projectLabel = useMemo(
-    () => resolveWrapupTargetLabel(wrapupState.projectId, projectTargets),
-    [wrapupState.projectId, projectTargets],
+    () => resolveWrapupTargetLabel(wrapupState.projectId, projectTargets, wrapupState.projectName),
+    [wrapupState.projectId, projectTargets, wrapupState.projectName],
   );
 
   const draft = useMemo(
@@ -294,7 +402,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         customerName: customerLabel,
         projectName: projectLabel,
         notes: capturedNotes,
-        excludedNoteIndices: wrapupState.excludedNoteIndices,
+        excludedNoteIds: wrapupState.excludedNoteIds,
         nextStepText: nextStepInput,
         channel: wrapupState.channel,
         locale,
@@ -305,7 +413,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
       customerLabel,
       projectLabel,
       capturedNotes,
-      wrapupState.excludedNoteIndices,
+      wrapupState.excludedNoteIds,
       nextStepInput,
       wrapupState.channel,
       locale,
@@ -321,15 +429,21 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         serverMeetingId: effectiveServerMeetingId,
         partyId: wrapupState.partyId,
         projectId: wrapupState.projectId,
+        initialPartyId: wrapupState.initialPartyId,
+        initialProjectId: wrapupState.initialProjectId,
         syncedPartyId: wrapupState.syncedPartyId,
         syncedProjectId: wrapupState.syncedProjectId,
+        linksReconciled: wrapupState.linksReconciled,
       }),
     [
       effectiveServerMeetingId,
       wrapupState.partyId,
       wrapupState.projectId,
+      wrapupState.initialPartyId,
+      wrapupState.initialProjectId,
       wrapupState.syncedPartyId,
       wrapupState.syncedProjectId,
+      wrapupState.linksReconciled,
     ],
   );
 
@@ -420,15 +534,29 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     return null;
   }
 
+  function flushPendingNextStepSave(): Promise<boolean> {
+    const pending = pendingNextStepPersistRef.current;
+    cancelPendingNextStepSave();
+    if (!pending) return Promise.resolve(true);
+    return persistWrapup(pending);
+  }
+
+  function handleCloseSheet() {
+    void flushPendingNextStepSave();
+    onCloseRef.current();
+  }
+
   function applyLocalChange(
     updater: (prev: PostRecordWrapupState) => PostRecordWrapupState,
     options?: { syncQueueLinks?: boolean },
   ) {
+    if (!hydratedRef.current) return;
     if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) {
+      cancelPendingNextStepSave();
       onCloseRef.current();
       return;
     }
-    hydrateSeqRef.current += 1;
+    cancelPendingNextStepSave();
     const next: PostRecordWrapupState = {
       ...updater(wrapupStateRef.current),
       updatedAtMs: Date.now(),
@@ -444,10 +572,14 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
   function handleSelectParty(partyId: string | null) {
     const cleanId = normalizeWrapupUuid(partyId);
+    const nextName = cleanId
+      ? resolveWrapupTargetLabel(cleanId, partyTargets, wrapupStateRef.current.customerName)
+      : null;
     applyLocalChange(
       (prev) => ({
         ...prev,
         partyId: cleanId,
+        customerName: nextName,
       }),
       { syncQueueLinks: true },
     );
@@ -455,37 +587,72 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
   function handleSelectProject(projectId: string | null) {
     const cleanId = normalizeWrapupUuid(projectId);
+    const nextName = cleanId
+      ? resolveWrapupTargetLabel(cleanId, projectTargets, wrapupStateRef.current.projectName)
+      : null;
     applyLocalChange(
       (prev) => ({
         ...prev,
         projectId: cleanId,
+        projectName: nextName,
       }),
       { syncQueueLinks: true },
     );
   }
 
-  function handleToggleNote(index: number) {
+  function handleToggleNote(noteId: string) {
+    const validIds = capturedNotes.map((n) => n.id);
     applyLocalChange((prev) => ({
       ...prev,
-      excludedNoteIndices: toggleExcludedNoteIndex(
-        prev.excludedNoteIndices,
-        index,
-        capturedNotes.length,
-      ),
+      excludedNoteIds: toggleExcludedNoteId(prev.excludedNoteIds, noteId, validIds),
     }));
   }
 
   function handleChangeNextStep(rawText: string) {
+    if (!hydratedRef.current) return;
+    if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) {
+      cancelPendingNextStepSave();
+      onCloseRef.current();
+      return;
+    }
     setNextStepInput(rawText);
     const sanitized = sanitizeWrapupNextStepInput(rawText);
-    applyLocalChange((prev) => ({
-      ...prev,
+    const next: PostRecordWrapupState = {
+      ...wrapupStateRef.current,
       nextStepText: sanitized,
-    }));
+      updatedAtMs: Date.now(),
+    };
+    wrapupStateRef.current = next;
+    setWrapupState(next);
+    setFeedback(null);
+
+    // Debounce Keychain writes (matching live notes at 250ms) so fast typing does not queue
+    // a backlog of full-cache rewrites before Close or Complete.
+    pendingNextStepPersistRef.current = next;
+    if (nextStepSaveTimerRef.current !== null) {
+      clearTimeout(nextStepSaveTimerRef.current);
+    }
+    const scheduledScopeKey = scopeKeyRef.current;
+    const scheduledEpoch = wrapupCache.epoch();
+    nextStepSaveTimerRef.current = setTimeout(() => {
+      nextStepSaveTimerRef.current = null;
+      const toPersist = pendingNextStepPersistRef.current;
+      pendingNextStepPersistRef.current = null;
+      if (
+        !toPersist ||
+        !mountedRef.current ||
+        scopeKeyRef.current !== scheduledScopeKey ||
+        wrapupCache.epoch() !== scheduledEpoch ||
+        !isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })
+      ) {
+        return;
+      }
+      void persistWrapup(toPersist);
+    }, NEXT_STEP_SAVE_DEBOUNCE_MS);
   }
 
   function handleSelectChannel(channel: WrapupFollowupChannel) {
-    if (wrapupState.channel === channel) return;
+    if (!hydratedRef.current || wrapupState.channel === channel) return;
     applyLocalChange((prev) => ({
       ...prev,
       channel,
@@ -494,6 +661,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
   async function handleSyncLinksToServer() {
     if (
+      !hydratedRef.current ||
       busyRef.current ||
       isReadOnly ||
       role === 'viewer' ||
@@ -503,10 +671,12 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
       return;
     }
     if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) {
+      cancelPendingNextStepSave();
       onCloseRef.current();
       return;
     }
 
+    cancelPendingNextStepSave();
     const startEpoch = wrapupCache.epoch();
     const activeScopeKey = scopeKeyRef.current;
     const seq = ++actionSeqRef.current;
@@ -516,23 +686,34 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
 
     let nextSyncedPartyId = wrapupStateRef.current.syncedPartyId;
     let nextSyncedProjectId = wrapupStateRef.current.syncedProjectId;
+    let resolvedPartyOrigin = wrapupStateRef.current.initialPartyId;
+    let resolvedProjectOrigin = wrapupStateRef.current.initialProjectId;
     let anyFailed = false;
     let conflictMsg: string | null = null;
 
     try {
       const client = onSyncLink ? null : clientFor(serverUrl);
-      for (const target of pendingSyncs) {
-        if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
-        if (onSyncLink) {
+
+      if (onSyncLink) {
+        for (const op of pendingSyncs) {
+          if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
           const outcome = await onSyncLink({
             meetingId: effectiveServerMeetingId,
-            kind: target.kind,
-            targetId: target.targetId,
+            kind: op.kind,
+            action: op.action,
+            targetId: op.targetId,
+            previousTargetId: op.previousTargetId,
           });
           if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
           if (outcome.ok) {
-            if (target.kind === 'party') nextSyncedPartyId = target.targetId;
-            if (target.kind === 'project') nextSyncedProjectId = target.targetId;
+            if (op.kind === 'party') {
+              nextSyncedPartyId = op.targetId;
+              resolvedPartyOrigin = op.targetId;
+            }
+            if (op.kind === 'project') {
+              nextSyncedProjectId = op.targetId;
+              resolvedProjectOrigin = op.targetId;
+            }
           } else {
             anyFailed = true;
             if (outcome.authBlocked) {
@@ -547,38 +728,159 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
               );
             }
           }
-          continue;
+        }
+      } else {
+        const linksApi = client?.meetings?.links;
+        const listFn = linksApi?.list;
+        const removeFn = linksApi?.remove;
+        const addFn = linksApi?.add;
+        const needsList = pendingSyncs.some((op) => op.action !== 'add');
+
+        type ExistingLink = { id: string; kind: string; targetId: string };
+        let serverLinks: ExistingLink[] | null = null;
+
+        if (typeof listFn === 'function') {
+          try {
+            const listed = await listFn({ meetingId: effectiveServerMeetingId });
+            if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
+            serverLinks = Array.isArray(listed)
+              ? listed
+                  .filter(
+                    (l): l is ExistingLink =>
+                      Boolean(l) &&
+                      typeof l.id === 'string' &&
+                      typeof l.kind === 'string' &&
+                      typeof l.targetId === 'string',
+                  )
+                  .map((l) => ({ id: l.id, kind: l.kind, targetId: l.targetId }))
+              : [];
+          } catch (err) {
+            if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
+            if (isAuthBlockingError(err) || isStepUpRequired(err) || isMfaRequired(err)) {
+              void session.reportKernelError(err);
+              onCloseRef.current();
+              return;
+            }
+            if (needsList) {
+              anyFailed = true;
+            }
+          }
+        } else if (needsList) {
+          anyFailed = true;
         }
 
-        const addFn = client?.meetings?.links?.add;
-        if (typeof addFn !== 'function') {
-          anyFailed = true;
-          break;
-        }
-        try {
-          await addFn({
-            meetingId: effectiveServerMeetingId,
-            kind: target.kind,
-            targetId: target.targetId,
-          });
-          if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
-          if (target.kind === 'party') nextSyncedPartyId = target.targetId;
-          if (target.kind === 'project') nextSyncedProjectId = target.targetId;
-        } catch (err) {
-          if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
-          if (isAuthBlockingError(err) || isStepUpRequired(err) || isMfaRequired(err)) {
-            void session.reportKernelError(err);
-            onCloseRef.current();
-            return;
-          }
-          const { code } = readErrorCodeAndStatus(err);
-          anyFailed = true;
-          if (code === 'MEETING_HAS_PROJECT') {
-            conflictMsg = copy(
-              locale,
-              'Cuộc họp này đã được gắn một dự án khác trên máy chủ.',
-              'This meeting is already linked to another project on the server.',
-            );
+        if (!anyFailed) {
+          for (const op of pendingSyncs) {
+            if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
+            let opFailed = false;
+
+            // Step 1: Remove superseded/cleared links before adding a replacement so we never
+            // leave stale Customer links or trigger MEETING_HAS_PROJECT on Project changes.
+            if (op.action === 'replace' || op.action === 'remove') {
+              if (!serverLinks || typeof removeFn !== 'function') {
+                anyFailed = true;
+                continue;
+              }
+              const toRemove = serverLinks.filter((link) => {
+                if (link.kind !== op.kind) return false;
+                const linkTarget = normalizeWrapupUuid(link.targetId);
+                if (op.kind === 'project') {
+                  if (op.action === 'replace') {
+                    return linkTarget !== op.targetId;
+                  }
+                  return op.previousTargetId !== null && linkTarget === op.previousTargetId;
+                }
+                return op.previousTargetId !== null && linkTarget === op.previousTargetId;
+              });
+
+              for (const stale of toRemove) {
+                if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
+                try {
+                  await removeFn({ meetingId: effectiveServerMeetingId, linkId: stale.id });
+                  if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
+                  serverLinks = serverLinks.filter((l) => l.id !== stale.id);
+                } catch (err) {
+                  if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
+                  if (isAuthBlockingError(err) || isStepUpRequired(err) || isMfaRequired(err)) {
+                    void session.reportKernelError(err);
+                    onCloseRef.current();
+                    return;
+                  }
+                  opFailed = true;
+                  anyFailed = true;
+                  break;
+                }
+              }
+
+              if (opFailed) continue;
+              // Record that the old link is removed even if a subsequent add fails.
+              if (op.kind === 'party') {
+                nextSyncedPartyId = null;
+                resolvedPartyOrigin = null;
+              } else {
+                nextSyncedProjectId = null;
+                resolvedProjectOrigin = null;
+              }
+            }
+
+            // Step 2: Add desired target link if non-null and not already present on the server.
+            if (op.targetId !== null) {
+              const alreadyLinked =
+                serverLinks?.some(
+                  (link) =>
+                    link.kind === op.kind && normalizeWrapupUuid(link.targetId) === op.targetId,
+                ) ?? false;
+
+              if (!alreadyLinked) {
+                if (typeof addFn !== 'function') {
+                  anyFailed = true;
+                  continue;
+                }
+                try {
+                  const created = await addFn({
+                    meetingId: effectiveServerMeetingId,
+                    kind: op.kind,
+                    targetId: op.targetId,
+                  });
+                  if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
+                  if (serverLinks) {
+                    const createdId =
+                      created && typeof (created as { id?: unknown }).id === 'string'
+                        ? (created as { id: string }).id
+                        : `added-${op.kind}-${op.targetId}`;
+                    serverLinks = [
+                      ...serverLinks,
+                      { id: createdId, kind: op.kind, targetId: op.targetId },
+                    ];
+                  }
+                } catch (err) {
+                  if (!isStillValid(activeScopeKey, startEpoch, seq)) return;
+                  if (isAuthBlockingError(err) || isStepUpRequired(err) || isMfaRequired(err)) {
+                    void session.reportKernelError(err);
+                    onCloseRef.current();
+                    return;
+                  }
+                  const { code } = readErrorCodeAndStatus(err);
+                  anyFailed = true;
+                  if (code === 'MEETING_HAS_PROJECT') {
+                    conflictMsg = copy(
+                      locale,
+                      'Cuộc họp này đã được gắn một dự án khác trên máy chủ.',
+                      'This meeting is already linked to another project on the server.',
+                    );
+                  }
+                  continue;
+                }
+              }
+
+              if (op.kind === 'party') {
+                nextSyncedPartyId = op.targetId;
+                resolvedPartyOrigin = op.targetId;
+              } else {
+                nextSyncedProjectId = op.targetId;
+                resolvedProjectOrigin = op.targetId;
+              }
+            }
           }
         }
       }
@@ -588,8 +890,11 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
       const updated: PostRecordWrapupState = {
         ...wrapupStateRef.current,
         serverMeetingId: effectiveServerMeetingId,
+        initialPartyId: resolvedPartyOrigin,
+        initialProjectId: resolvedProjectOrigin,
         syncedPartyId: nextSyncedPartyId,
         syncedProjectId: nextSyncedProjectId,
+        linksReconciled: !anyFailed ? true : wrapupStateRef.current.linksReconciled,
         updatedAtMs: Date.now(),
       };
       wrapupStateRef.current = updated;
@@ -627,11 +932,13 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
   }
 
   async function handleShare() {
-    if (busyRef.current || role === 'viewer' || !draft.shareText) return;
+    if (!hydratedRef.current || busyRef.current || role === 'viewer' || !draft.shareText) return;
     if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) {
+      cancelPendingNextStepSave();
       onCloseRef.current();
       return;
     }
+    void flushPendingNextStepSave();
     const startEpoch = wrapupCache.epoch();
     const activeScopeKey = scopeKeyRef.current;
     const seq = ++actionSeqRef.current;
@@ -683,11 +990,13 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
   }
 
   async function handleCopy() {
-    if (busyRef.current || role === 'viewer' || !draft.shareText) return;
+    if (!hydratedRef.current || busyRef.current || role === 'viewer' || !draft.shareText) return;
     if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) {
+      cancelPendingNextStepSave();
       onCloseRef.current();
       return;
     }
+    void flushPendingNextStepSave();
     const startEpoch = wrapupCache.epoch();
     const activeScopeKey = scopeKeyRef.current;
     const seq = ++actionSeqRef.current;
@@ -736,11 +1045,13 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
   }
 
   async function handleCompleteWrapup() {
-    if (busyRef.current || role === 'viewer') return;
+    if (!hydratedRef.current || busyRef.current || role === 'viewer') return;
     if (!isSessionActiveForWrapupScope({ serverUrl, orgSlug, userId })) {
+      cancelPendingNextStepSave();
       onCloseRef.current();
       return;
     }
+    cancelPendingNextStepSave();
     const startEpoch = wrapupCache.epoch();
     const activeScopeKey = scopeKeyRef.current;
     const seq = ++actionSeqRef.current;
@@ -780,6 +1091,8 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
       }
     }
   }
+
+  const controlsDisabled = !hydrated || busyAction !== null;
 
   const scrubbedSummary = draft.scrubbedCategories
     .map((cat) => wrapupPiiCategoryLabel(cat, locale))
@@ -832,7 +1145,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
                 label={copy(locale, 'Chưa chọn', 'None')}
                 accessibilityLabel={copy(locale, 'Khách hàng: Chưa chọn', 'Customer: None')}
                 selected={wrapupState.partyId === null}
-                disabled={busyAction !== null}
+                disabled={controlsDisabled}
                 onPress={() => handleSelectParty(null)}
               />
               {partyTargets.map((target) => {
@@ -847,7 +1160,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
                       `Customer: ${target.name}`,
                     )}
                     selected={selected}
-                    disabled={busyAction !== null}
+                    disabled={controlsDisabled}
                     onPress={() => handleSelectParty(selected ? null : target.id)}
                   />
                 );
@@ -866,7 +1179,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
                 label={copy(locale, 'Chưa chọn', 'None')}
                 accessibilityLabel={copy(locale, 'Dự án: Chưa chọn', 'Project: None')}
                 selected={wrapupState.projectId === null}
-                disabled={busyAction !== null}
+                disabled={controlsDisabled}
                 onPress={() => handleSelectProject(null)}
               />
               {projectTargets.map((target) => {
@@ -881,7 +1194,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
                       `Project: ${target.name}`,
                     )}
                     selected={selected}
-                    disabled={busyAction !== null}
+                    disabled={controlsDisabled}
                     onPress={() => handleSelectProject(selected ? null : target.id)}
                   />
                 );
@@ -891,13 +1204,25 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         ) : null}
 
         {partyTargets.length === 0 && projectTargets.length === 0 ? (
-          <Body tone="muted">
-            {copy(
-              locale,
-              'Danh sách Khách hàng và Dự án sẽ tải khi trực tuyến. Mọi thay đổi vẫn được lưu ngoại tuyến.',
-              'Customer and Project lists load when online. Your wrap-up state stays saved offline.',
-            )}
-          </Body>
+          <View style={{ gap: 4 }}>
+            {customerLabel ? (
+              <Body>
+                {copy(locale, `Khách hàng đã chọn: ${customerLabel}`, `Selected customer: ${customerLabel}`)}
+              </Body>
+            ) : null}
+            {projectLabel ? (
+              <Body>
+                {copy(locale, `Dự án đã chọn: ${projectLabel}`, `Selected project: ${projectLabel}`)}
+              </Body>
+            ) : null}
+            <Body tone="muted">
+              {copy(
+                locale,
+                'Danh sách Khách hàng và Dự án sẽ tải khi trực tuyến. Mọi thay đổi vẫn được lưu ngoại tuyến.',
+                'Customer and Project lists load when online. Your wrap-up state stays saved offline.',
+              )}
+            </Body>
+          </View>
         ) : null}
 
         {effectiveServerMeetingId && pendingSyncs.length > 0 && !isReadOnly ? (
@@ -909,8 +1234,8 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
               'Đồng bộ liên kết Khách hàng và Dự án lên cuộc họp',
               'Sync Customer and Project links to meeting',
             )}
-            accessibilityState={{ disabled: busyAction !== null, busy: busyAction === 'sync' }}
-            disabled={busyAction !== null}
+            accessibilityState={{ disabled: controlsDisabled, busy: busyAction === 'sync' }}
+            disabled={controlsDisabled}
             onPress={() => void handleSyncLinksToServer()}
             style={{
               minHeight: 48,
@@ -922,7 +1247,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
               paddingHorizontal: 14,
               alignItems: 'center',
               justifyContent: 'center',
-              opacity: busyAction !== null ? 0.55 : 1,
+              opacity: controlsDisabled ? 0.55 : 1,
             }}
           >
             <Text style={[styles.buttonText, { color: palette.primary }]}>
@@ -970,7 +1295,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
         ) : (
           <View style={{ gap: 6 }}>
             {capturedNotes.map((note) => {
-              const checked = !wrapupState.excludedNoteIndices.includes(note.index);
+              const checked = !wrapupState.excludedNoteIds.includes(note.id);
               return (
                 <View key={note.key} style={{ gap: 4 }}>
                   <View style={styles.actionsRow}>
@@ -979,8 +1304,8 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
                   <CheckboxRow
                     label={note.text}
                     checked={checked}
-                    disabled={busyAction !== null}
-                    onToggle={() => handleToggleNote(note.index)}
+                    disabled={controlsDisabled}
+                    onToggle={() => handleToggleNote(note.id)}
                   />
                 </View>
               );
@@ -1001,6 +1326,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
             )}
             value={nextStepInput}
             onChangeText={handleChangeNextStep}
+            onBlur={() => void flushPendingNextStepSave()}
             maxLength={WRAPUP_NEXT_STEP_MAX_CHARS}
             placeholder={copy(
               locale,
@@ -1008,7 +1334,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
               'e.g. Send updated quote by Thursday 5 PM',
             )}
             placeholderTextColor={palette.muted}
-            editable={busyAction === null}
+            editable={!controlsDisabled}
             style={[
               styles.input,
               {
@@ -1045,14 +1371,14 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
             label="Zalo"
             accessibilityLabel={copy(locale, 'Định dạng Zalo', 'Zalo format')}
             selected={wrapupState.channel === 'zalo'}
-            disabled={busyAction !== null}
+            disabled={controlsDisabled}
             onPress={() => handleSelectChannel('zalo')}
           />
           <ChoiceChip
             label="Email"
             accessibilityLabel={copy(locale, 'Định dạng Email', 'Email format')}
             selected={wrapupState.channel === 'email'}
-            disabled={busyAction !== null}
+            disabled={controlsDisabled}
             onPress={() => handleSelectChannel('email')}
           />
         </View>
@@ -1126,10 +1452,10 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
               'Share follow-up draft',
             )}
             accessibilityState={{
-              disabled: busyAction !== null || !draft.shareText,
+              disabled: controlsDisabled || !draft.shareText,
               busy: busyAction === 'share',
             }}
-            disabled={busyAction !== null || !draft.shareText}
+            disabled={controlsDisabled || !draft.shareText}
             onPress={() => void handleShare()}
             style={{
               minHeight: 48,
@@ -1139,7 +1465,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
               paddingHorizontal: 16,
               alignItems: 'center',
               justifyContent: 'center',
-              opacity: busyAction !== null || !draft.shareText ? 0.55 : 1,
+              opacity: controlsDisabled || !draft.shareText ? 0.55 : 1,
             }}
           >
             <Text style={[styles.buttonText, { color: palette.primaryText }]}>
@@ -1156,10 +1482,10 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
               'Copy follow-up draft',
             )}
             accessibilityState={{
-              disabled: busyAction !== null || !draft.shareText,
+              disabled: controlsDisabled || !draft.shareText,
               busy: busyAction === 'copy',
             }}
-            disabled={busyAction !== null || !draft.shareText}
+            disabled={controlsDisabled || !draft.shareText}
             onPress={() => void handleCopy()}
             style={{
               minHeight: 48,
@@ -1171,7 +1497,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
               paddingHorizontal: 16,
               alignItems: 'center',
               justifyContent: 'center',
-              opacity: busyAction !== null || !draft.shareText ? 0.55 : 1,
+              opacity: controlsDisabled || !draft.shareText ? 0.55 : 1,
             }}
           >
             <Text style={[styles.buttonText, { color: palette.text }]}>
@@ -1210,7 +1536,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
           'Complete 30-second post-record wrap-up',
         )}
         busy={busyAction === 'complete'}
-        disabled={busyAction !== null}
+        disabled={controlsDisabled}
         onPress={() => void handleCompleteWrapup()}
       />
 
@@ -1222,7 +1548,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
           'Close wrap-up sheet and keep offline progress',
         )}
         disabled={busyAction !== null}
-        onPress={onClose}
+        onPress={handleCloseSheet}
       />
     </ScrollView>
   );
@@ -1230,7 +1556,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
   const ModalComponent = RN.Modal;
   if (ModalComponent) {
     return (
-      <ModalComponent visible animationType="slide" onRequestClose={onClose}>
+      <ModalComponent visible animationType="slide" onRequestClose={handleCloseSheet}>
         {sheetBody}
       </ModalComponent>
     );

@@ -106,6 +106,7 @@ import {
   type PostRecordWrapupCache,
 } from './post-record-wrapup-cache.ts';
 import {
+  createInitialWrapupState,
   shouldAutoOpenPostRecordWrapup,
   type PostRecordWrapupState,
 } from './post-record-wrapup-model.ts';
@@ -1859,6 +1860,21 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             recording: enqueued.item,
           })
         ) {
+          if (serverUrl && orgSlug && userId) {
+            const initialWrapup = createInitialWrapupState(enqueued.item, {
+              partyTargets: linkTargetsQuery.data?.parties ?? [],
+              projectTargets: linkTargetsQuery.data?.projects ?? [],
+            });
+            const expectedEpoch = resolvedWrapupCache.epoch();
+            void resolvedWrapupCache
+              .saveRecord({ serverUrl, orgSlug, userId }, initialWrapup, { expectedEpoch })
+              .then((saved) => {
+                if (saved && mountedRef.current && !sessionMoved()) {
+                  setWrapupStatesById((prev) => ({ ...prev, [saved.recordingId]: saved }));
+                }
+              })
+              .catch(() => undefined);
+          }
           setWrapupRecording(enqueued.item);
         }
       }
@@ -1921,6 +1937,21 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             recording: enqueued.item,
           })
         ) {
+          if (serverUrl && orgSlug && userId) {
+            const initialWrapup = createInitialWrapupState(enqueued.item, {
+              partyTargets: linkTargetsQuery.data?.parties ?? [],
+              projectTargets: linkTargetsQuery.data?.projects ?? [],
+            });
+            const expectedEpoch = resolvedWrapupCache.epoch();
+            void resolvedWrapupCache
+              .saveRecord({ serverUrl, orgSlug, userId }, initialWrapup, { expectedEpoch })
+              .then((saved) => {
+                if (saved && mountedRef.current && !sessionMoved()) {
+                  setWrapupStatesById((prev) => ({ ...prev, [saved.recordingId]: saved }));
+                }
+              })
+              .catch(() => undefined);
+          }
           setWrapupRecording(enqueued.item);
         }
         return;
