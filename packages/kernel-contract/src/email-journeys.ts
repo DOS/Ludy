@@ -22,6 +22,10 @@ export const EMAIL_JOURNEY_TRIGGER_KINDS = [
 ] as const;
 export type EmailJourneyTriggerKind = (typeof EMAIL_JOURNEY_TRIGGER_KINDS)[number];
 
+/** Trigger kinds wired for live enrollment (auto-enroll on topic subscribe + explicit manual enrollment). */
+export const EMAIL_JOURNEY_LIVE_TRIGGER_KINDS = ['topic_subscribed', 'manual'] as const;
+export type EmailJourneyLiveTriggerKind = (typeof EMAIL_JOURNEY_LIVE_TRIGGER_KINDS)[number];
+
 export const EMAIL_JOURNEY_TEMPLATE_KEYS = [
   'welcome_new_customer',
   'abandoned_quote_48h',
@@ -41,6 +45,18 @@ export const EMAIL_JOURNEY_NODE_TYPES = [
   'exit',
 ] as const;
 export type EmailJourneyNodeType = (typeof EMAIL_JOURNEY_NODE_TYPES)[number];
+
+/** Node types currently enabled for live journey execution (action_zns is gated until ZNS delivery worker is wired). */
+export const EMAIL_JOURNEY_LIVE_NODE_TYPES = [
+  'trigger',
+  'wait',
+  'condition',
+  'action_email',
+  'action_tag',
+  'action_crm_task',
+  'exit',
+] as const;
+export type EmailJourneyLiveNodeType = (typeof EMAIL_JOURNEY_LIVE_NODE_TYPES)[number];
 
 export const EMAIL_JOURNEY_EDGE_BRANCHES = ['next', 'yes', 'no'] as const;
 export type EmailJourneyEdgeBranch = (typeof EMAIL_JOURNEY_EDGE_BRANCHES)[number];
@@ -96,6 +112,14 @@ export const EMAIL_JOURNEY_CONDITION_FIELDS = [
   'has_replied',
 ] as const;
 export type EmailJourneyConditionField = (typeof EMAIL_JOURNEY_CONDITION_FIELDS)[number];
+
+/** Condition fields backed by live data at journey execution time. */
+export const EMAIL_JOURNEY_LIVE_CONDITION_FIELDS = [
+  'email_subscribed',
+  'zns_opted_in',
+  'has_replied',
+] as const;
+export type EmailJourneyLiveConditionField = (typeof EMAIL_JOURNEY_LIVE_CONDITION_FIELDS)[number];
 
 export const EMAIL_JOURNEY_MAX_NODES = 25 as const;
 export const EMAIL_JOURNEY_MAX_EDGES = 50 as const;
@@ -464,12 +488,56 @@ export function validateJourneyGraph(
   };
 }
 
+export type JourneyLiveCapabilityIssueCode =
+  | 'JOURNEY_ZNS_NOT_ENABLED'
+  | 'JOURNEY_TRIGGER_UNSUPPORTED'
+  | 'JOURNEY_CONDITION_UNSUPPORTED';
+
+export interface JourneyLiveCapabilityIssue {
+  code: JourneyLiveCapabilityIssueCode;
+  nodeId: string;
+  message: string;
+}
+
+const LIVE_TRIGGER_SET: ReadonlySet<string> = new Set(EMAIL_JOURNEY_LIVE_TRIGGER_KINDS);
+const LIVE_CONDITION_SET: ReadonlySet<string> = new Set(EMAIL_JOURNEY_LIVE_CONDITION_FIELDS);
+
+/**
+ * Checks whether every trigger, node action, and condition field in a journey graph
+ * is backed by live delivery/data wiring (fail-closed guard for save, activation, and execution).
+ */
+export function findUnsupportedLiveJourneyIssues(graph: JourneyGraph): JourneyLiveCapabilityIssue[] {
+  const issues: JourneyLiveCapabilityIssue[] = [];
+  for (const node of graph.nodes) {
+    if (node.type === 'trigger' && !LIVE_TRIGGER_SET.has(node.triggerKind)) {
+      issues.push({
+        code: 'JOURNEY_TRIGGER_UNSUPPORTED',
+        nodeId: node.id,
+        message: `Trigger "${node.triggerKind}" is not yet enabled for live journeys; use "topic_subscribed" or "manual"`,
+      });
+    } else if (node.type === 'action_zns') {
+      issues.push({
+        code: 'JOURNEY_ZNS_NOT_ENABLED',
+        nodeId: node.id,
+        message: `Node "${node.label}": Zalo ZNS journey delivery is not yet enabled; use Email or CRM Task steps instead`,
+      });
+    } else if (node.type === 'condition' && !LIVE_CONDITION_SET.has(node.field)) {
+      issues.push({
+        code: 'JOURNEY_CONDITION_UNSUPPORTED',
+        nodeId: node.id,
+        message: `Condition "${node.field}" is not yet backed by live CRM data; use email_subscribed, zns_opted_in, or has_replied`,
+      });
+    }
+  }
+  return issues;
+}
+
 // ---------------------------------------------------------------------------
 // 4 ready-to-use 1-click Vietnamese SME Journey Templates (VI + EN)
 // ---------------------------------------------------------------------------
 export interface JourneyTemplatePreset {
   key: EmailJourneyTemplateKey;
-  triggerKind: EmailJourneyTriggerKind;
+  triggerKind: EmailJourneyLiveTriggerKind;
   nameVi: string;
   nameEn: string;
   descriptionVi: string;
@@ -495,8 +563,10 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
     triggerKind: 'topic_subscribed',
     nameVi: 'Chào mừng khách mới',
     nameEn: 'Welcome New Customer',
-    descriptionVi: 'Gửi email chào mừng ngay khi đăng ký, chờ 48h kiểm tra Zalo ZNS để chăm sóc đúng kênh và gắn thẻ khách mới.',
-    descriptionEn: 'Send welcome email on signup, wait 48h, branch by Zalo ZNS opt-in to follow up on the right channel, and tag new leads.',
+    descriptionVi:
+      'Gửi email chào mừng ngay khi đăng ký, chờ 48h kiểm tra đồng ý Zalo ZNS để tạo việc chăm sóc hoặc gửi email gợi ý, sau đó gắn thẻ khách mới.',
+    descriptionEn:
+      'Send welcome email on signup, wait 48h, branch by Zalo ZNS opt-in to create a follow-up task or send a guide email, and tag new leads.',
     category: 'onboarding',
     buildGraph: (locale) => ({
       version: 1,
@@ -513,7 +583,10 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
           type: 'action_email',
           label: locale === 'vi' ? 'Email chào mừng & quà tặng' : 'Welcome email & intro',
           locale,
-          subject: locale === 'vi' ? 'Chào mừng {{recipient_name}} đến với {{brand_name}}' : 'Welcome {{recipient_name}} to {{brand_name}}',
+          subject:
+            locale === 'vi'
+              ? 'Chào mừng {{recipient_name}} đến với {{brand_name}}'
+              : 'Welcome {{recipient_name}} to {{brand_name}}',
           preheader: locale === 'vi' ? 'Cảm ơn bạn đã kết nối cùng chúng tôi' : 'Thanks for joining us',
           blocks: makeTextBlocks(
             locale === 'vi' ? 'Xin chào {{recipient_name}}' : 'Hello {{recipient_name}}',
@@ -535,21 +608,28 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
           field: 'zns_opted_in',
         },
         {
-          id: 'zns_welcome_tip',
-          type: 'action_zns',
-          label: locale === 'vi' ? 'Gửi Zalo ZNS chăm sóc' : 'Send Zalo ZNS welcome',
-          templateCode: 'welcome_care_v1',
-          previewText:
+          id: 'task_zalo_welcome',
+          type: 'action_crm_task',
+          label: locale === 'vi' ? 'Tạo việc CRM: Chăm sóc khách qua Zalo' : 'Create CRM task: Zalo follow-up',
+          taskTitle:
             locale === 'vi'
-              ? 'Chào bạn, cảm ơn đã quan tâm đến sản phẩm. Bạn cần tư vấn thêm cứ nhắn tin nhé.'
-              : 'Hi, thanks for connecting with us. Reply anytime if you need assistance.',
+              ? 'Nhắn Zalo chăm sóc khách mới đã đồng ý ZNS'
+              : 'Follow up with opted-in new lead on Zalo',
+          taskDescription:
+            locale === 'vi'
+              ? 'Khách đã đồng ý nhận Zalo ZNS; gửi lời chào và hỗ trợ tư vấn trực tiếp.'
+              : 'Contact has verified Zalo ZNS consent; reach out personally.',
+          dueInHours: 24,
         },
         {
           id: 'email_followup_2',
           type: 'action_email',
           label: locale === 'vi' ? 'Email gợi ý sản phẩm nổi bật' : 'Featured guide email',
           locale,
-          subject: locale === 'vi' ? '3 gợi ý được yêu thích nhất tại {{brand_name}}' : 'Top 3 picks at {{brand_name}}',
+          subject:
+            locale === 'vi'
+              ? '3 gợi ý được yêu thích nhất tại {{brand_name}}'
+              : 'Top 3 picks at {{brand_name}}',
           preheader: locale === 'vi' ? 'Khám phá nhanh trong 1 phút' : 'Quick 1-minute overview',
           blocks: makeTextBlocks(
             locale === 'vi' ? 'Bắt đầu dễ dàng cùng {{brand_name}}' : 'Get started with {{brand_name}}',
@@ -575,9 +655,9 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
         { from: 'trigger_welcome', to: 'email_welcome_1', branch: 'next' },
         { from: 'email_welcome_1', to: 'wait_48h', branch: 'next' },
         { from: 'wait_48h', to: 'cond_zns_optin', branch: 'next' },
-        { from: 'cond_zns_optin', to: 'zns_welcome_tip', branch: 'yes' },
+        { from: 'cond_zns_optin', to: 'task_zalo_welcome', branch: 'yes' },
         { from: 'cond_zns_optin', to: 'email_followup_2', branch: 'no' },
-        { from: 'zns_welcome_tip', to: 'tag_welcomed', branch: 'next' },
+        { from: 'task_zalo_welcome', to: 'tag_welcomed', branch: 'next' },
         { from: 'email_followup_2', to: 'tag_welcomed', branch: 'next' },
         { from: 'tag_welcomed', to: 'exit_done', branch: 'next' },
       ],
@@ -585,11 +665,13 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
   },
   {
     key: 'abandoned_quote_48h',
-    triggerKind: 'quote_unaccepted',
+    triggerKind: 'manual',
     nameVi: 'Nhắc đơn/báo giá chưa chốt sau 48h',
     nameEn: '48h Abandoned Quote / Order Follow-up',
-    descriptionVi: 'Chờ 48h sau khi gửi báo giá; nếu khách vẫn chưa chốt sẽ gửi email nhắc nhẹ và tạo việc cho sale gọi tư vấn.',
-    descriptionEn: 'Wait 48h after sending a quote; if still open, send a polite follow-up email and assign a CRM follow-up task.',
+    descriptionVi:
+      'Thêm khách thủ công sau khi gửi báo giá, chờ 48h kiểm tra khách đã phản hồi chưa; nếu chưa sẽ gửi email nhắc nhẹ và tạo việc gọi tư vấn.',
+    descriptionEn:
+      'Enroll contacts manually after sending a quote, wait 48h, check whether they replied, and send a polite reminder email plus a CRM call task.',
     category: 'conversion',
     buildGraph: (locale) => ({
       version: 1,
@@ -598,8 +680,8 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
         {
           id: 'trigger_quote',
           type: 'trigger',
-          label: locale === 'vi' ? 'Có báo giá / đơn chưa chốt' : 'Unaccepted quote / cart',
-          triggerKind: 'quote_unaccepted',
+          label: locale === 'vi' ? 'Thêm thủ công khi gửi báo giá' : 'Manual enrollment on quote',
+          triggerKind: 'manual',
         },
         {
           id: 'wait_quote_48h',
@@ -608,18 +690,24 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
           delayHours: 48,
         },
         {
-          id: 'cond_still_open',
+          id: 'cond_quote_replied',
           type: 'condition',
-          label: locale === 'vi' ? 'Báo giá vẫn chưa chốt?' : 'Quote still open?',
-          field: 'has_open_quote',
+          label: locale === 'vi' ? 'Khách đã phản hồi?' : 'Contact replied?',
+          field: 'has_replied',
         },
         {
           id: 'email_quote_remind',
           type: 'action_email',
           label: locale === 'vi' ? 'Email nhắc báo giá lịch sự' : 'Polite quote reminder email',
           locale,
-          subject: locale === 'vi' ? 'Nhắc nhẹ báo giá của {{recipient_name}} tại {{brand_name}}' : 'Quick check-in on your quote from {{brand_name}}',
-          preheader: locale === 'vi' ? 'Cần điều chỉnh hạng mục nào cứ báo chúng tôi' : 'Let us know if you need any changes',
+          subject:
+            locale === 'vi'
+              ? 'Nhắc nhẹ báo giá của {{recipient_name}} tại {{brand_name}}'
+              : 'Quick check-in on your quote from {{brand_name}}',
+          preheader:
+            locale === 'vi'
+              ? 'Cần điều chỉnh hạng mục nào cứ báo chúng tôi'
+              : 'Let us know if you need any changes',
           blocks: makeTextBlocks(
             locale === 'vi' ? 'Báo giá của bạn vẫn sẵn sàng' : 'Your quote is ready',
             locale === 'vi'
@@ -631,8 +719,14 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
           id: 'task_sales_call',
           type: 'action_crm_task',
           label: locale === 'vi' ? 'Tạo việc CRM: Gọi hỗ trợ chốt đơn' : 'Create CRM task: Follow-up call',
-          taskTitle: locale === 'vi' ? 'Gọi tư vấn khách hàng có báo giá quá 48h chưa chốt' : 'Follow up on quote open for 48h',
-          taskDescription: locale === 'vi' ? 'Kiểm tra nhu cầu và giải đáp thắc mắc để hỗ trợ chốt đơn.' : 'Check buyer questions and help finalize the order.',
+          taskTitle:
+            locale === 'vi'
+              ? 'Gọi tư vấn khách hàng có báo giá quá 48h chưa chốt'
+              : 'Follow up on quote open for 48h',
+          taskDescription:
+            locale === 'vi'
+              ? 'Kiểm tra nhu cầu và giải đáp thắc mắc để hỗ trợ chốt đơn.'
+              : 'Check buyer questions and help finalize the order.',
           dueInHours: 24,
         },
         {
@@ -643,9 +737,9 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
       ],
       edges: [
         { from: 'trigger_quote', to: 'wait_quote_48h', branch: 'next' },
-        { from: 'wait_quote_48h', to: 'cond_still_open', branch: 'next' },
-        { from: 'cond_still_open', to: 'email_quote_remind', branch: 'yes' },
-        { from: 'cond_still_open', to: 'exit_quote_done', branch: 'no' },
+        { from: 'wait_quote_48h', to: 'cond_quote_replied', branch: 'next' },
+        { from: 'cond_quote_replied', to: 'exit_quote_done', branch: 'yes' },
+        { from: 'cond_quote_replied', to: 'email_quote_remind', branch: 'no' },
         { from: 'email_quote_remind', to: 'task_sales_call', branch: 'next' },
         { from: 'task_sales_call', to: 'exit_quote_done', branch: 'next' },
       ],
@@ -653,11 +747,13 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
   },
   {
     key: 'post_purchase_vip',
-    triggerKind: 'order_completed',
+    triggerKind: 'manual',
     nameVi: 'Chăm sóc sau mua & gắn thẻ VIP',
     nameEn: 'Post-Purchase Review & VIP Tagging',
-    descriptionVi: 'Chờ 3 ngày sau khi hoàn tất đơn, xin đánh giá chất lượng và tự động gắn thẻ VIP nếu khách đã mua từ 3 đơn trở lên.',
-    descriptionEn: 'Wait 3 days after order completion, ask for feedback, and automatically tag customers with 3+ orders as VIP.',
+    descriptionVi:
+      'Thêm khách thủ công sau khi hoàn tất đơn để gửi email cảm ơn & xin góp ý, chờ 3 ngày kiểm tra phản hồi để tạo việc chăm sóc ưu tiên rồi gắn thẻ khách đã mua.',
+    descriptionEn:
+      'Enroll contacts manually after order completion to send a thank-you and feedback email, wait 3 days for a reply to create a VIP care task, then tag the buyer.',
     category: 'retention',
     buildGraph: (locale) => ({
       version: 1,
@@ -666,22 +762,20 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
         {
           id: 'trigger_order',
           type: 'trigger',
-          label: locale === 'vi' ? 'Đơn hàng hoàn tất' : 'Order completed',
-          triggerKind: 'order_completed',
-        },
-        {
-          id: 'wait_3d',
-          type: 'wait',
-          label: locale === 'vi' ? 'Chờ 3 ngày (72 giờ)' : 'Wait 3 days (72h)',
-          delayHours: 72,
+          label: locale === 'vi' ? 'Thêm thủ công sau khi hoàn tất đơn' : 'Manual enrollment after order',
+          triggerKind: 'manual',
         },
         {
           id: 'email_review',
           type: 'action_email',
           label: locale === 'vi' ? 'Email cảm ơn & xin góp ý' : 'Thank-you & feedback email',
           locale,
-          subject: locale === 'vi' ? 'Cảm ơn {{recipient_name}} đã tin tưởng {{brand_name}}' : 'Thank you {{recipient_name}} for ordering from {{brand_name}}',
-          preheader: locale === 'vi' ? 'Trải nghiệm đơn hàng vừa rồi của bạn thế nào?' : 'How was your recent order?',
+          subject:
+            locale === 'vi'
+              ? 'Cảm ơn {{recipient_name}} đã tin tưởng {{brand_name}}'
+              : 'Thank you {{recipient_name}} for ordering from {{brand_name}}',
+          preheader:
+            locale === 'vi' ? 'Trải nghiệm đơn hàng vừa rồi của bạn thế nào?' : 'How was your recent order?',
           blocks: makeTextBlocks(
             locale === 'vi' ? 'Cảm ơn bạn đã ủng hộ {{org_name}}' : 'Thank you for choosing {{org_name}}',
             locale === 'vi'
@@ -690,25 +784,29 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
           ),
         },
         {
-          id: 'cond_vip_orders',
-          type: 'condition',
-          label: locale === 'vi' ? 'Đã mua từ 3 đơn trở lên?' : 'Completed 3+ orders?',
-          field: 'order_count_gte',
-          threshold: 3,
+          id: 'wait_3d',
+          type: 'wait',
+          label: locale === 'vi' ? 'Chờ 3 ngày (72 giờ)' : 'Wait 3 days (72h)',
+          delayHours: 72,
         },
         {
-          id: 'tag_vip',
-          type: 'action_tag',
-          label: locale === 'vi' ? 'Gắn thẻ khách hàng VIP' : 'Add VIP tag',
-          tag: 'vip',
-          operation: 'add',
+          id: 'cond_review_replied',
+          type: 'condition',
+          label: locale === 'vi' ? 'Khách đã phản hồi email góp ý?' : 'Contact replied to feedback?',
+          field: 'has_replied',
         },
         {
           id: 'task_vip_care',
           type: 'action_crm_task',
           label: locale === 'vi' ? 'Tạo việc chăm sóc khách VIP' : 'Create VIP care task',
-          taskTitle: locale === 'vi' ? 'Gửi lời cảm ơn cá nhân tới khách hàng mới đạt hạng VIP' : 'Send personal appreciation note to new VIP customer',
-          taskDescription: locale === 'vi' ? 'Khách hàng đã hoàn tất từ 3 đơn hàng trở lên.' : 'Customer reached 3+ completed orders.',
+          taskTitle:
+            locale === 'vi'
+              ? 'Gửi lời cảm ơn cá nhân tới khách hàng đã phản hồi sau đơn hàng'
+              : 'Send personal appreciation note to customer who replied',
+          taskDescription:
+            locale === 'vi'
+              ? 'Chăm sóc ưu tiên cho khách hàng đã gửi phản hồi sau mua.'
+              : 'Priority follow-up for customer who sent post-purchase feedback.',
           dueInHours: 48,
         },
         {
@@ -725,24 +823,25 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
         },
       ],
       edges: [
-        { from: 'trigger_order', to: 'wait_3d', branch: 'next' },
-        { from: 'wait_3d', to: 'email_review', branch: 'next' },
-        { from: 'email_review', to: 'cond_vip_orders', branch: 'next' },
-        { from: 'cond_vip_orders', to: 'tag_vip', branch: 'yes' },
-        { from: 'cond_vip_orders', to: 'tag_repeat', branch: 'no' },
-        { from: 'tag_vip', to: 'task_vip_care', branch: 'next' },
-        { from: 'task_vip_care', to: 'exit_post_purchase', branch: 'next' },
+        { from: 'trigger_order', to: 'email_review', branch: 'next' },
+        { from: 'email_review', to: 'wait_3d', branch: 'next' },
+        { from: 'wait_3d', to: 'cond_review_replied', branch: 'next' },
+        { from: 'cond_review_replied', to: 'task_vip_care', branch: 'yes' },
+        { from: 'cond_review_replied', to: 'tag_repeat', branch: 'no' },
+        { from: 'task_vip_care', to: 'tag_repeat', branch: 'next' },
         { from: 'tag_repeat', to: 'exit_post_purchase', branch: 'next' },
       ],
     }),
   },
   {
     key: 'winback_30d',
-    triggerKind: 'inactive_30d',
+    triggerKind: 'manual',
     nameVi: 'Kéo lại khách im lặng 30 ngày',
     nameEn: '30-Day Quiet Customer Win-Back',
-    descriptionVi: 'Tự động hỏi thăm khách im lặng trên 30 ngày qua Email, chờ 5 ngày kiểm tra phản hồi để gửi ZNS hoặc tạo việc chăm sóc.',
-    descriptionEn: 'Re-engage contacts quiet for 30+ days by email, wait 5 days, check if they replied, and branch to ZNS or a CRM follow-up task.',
+    descriptionVi:
+      'Thêm thủ công nhóm khách lâu chưa tương tác để gửi email hỏi thăm, chờ 5 ngày kiểm tra phản hồi rồi gắn thẻ hoặc tạo việc gọi chăm sóc.',
+    descriptionEn:
+      'Enroll quiet contacts manually to send a check-in email, wait 5 days, check if they replied, and tag re-engaged contacts or create a follow-up call task.',
     category: 'winback',
     buildGraph: (locale) => ({
       version: 1,
@@ -751,15 +850,18 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
         {
           id: 'trigger_inactive',
           type: 'trigger',
-          label: locale === 'vi' ? 'Khách im lặng >= 30 ngày' : 'Inactive 30+ days',
-          triggerKind: 'inactive_30d',
+          label: locale === 'vi' ? 'Thêm thủ công nhóm khách im lặng' : 'Manual enrollment for quiet contacts',
+          triggerKind: 'manual',
         },
         {
           id: 'email_winback',
           type: 'action_email',
           label: locale === 'vi' ? 'Email hỏi thăm & gợi ý mới' : 'Win-back check-in email',
           locale,
-          subject: locale === 'vi' ? 'Lâu rồi không thấy {{recipient_name}} ghé {{brand_name}}' : 'We missed you at {{brand_name}}, {{recipient_name}}',
+          subject:
+            locale === 'vi'
+              ? 'Lâu rồi không thấy {{recipient_name}} ghé {{brand_name}}'
+              : 'We missed you at {{brand_name}}, {{recipient_name}}',
           preheader: locale === 'vi' ? 'Có nhiều cập nhật mới dành riêng cho bạn' : 'See what is new for you',
           blocks: makeTextBlocks(
             locale === 'vi' ? 'Hỏi thăm bạn từ {{org_name}}' : 'Checking in from {{org_name}}',
@@ -788,14 +890,18 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
           operation: 'add',
         },
         {
-          id: 'zns_winback',
-          type: 'action_zns',
-          label: locale === 'vi' ? 'Gửi Zalo ZNS nhắc ưu đãi' : 'Send Zalo ZNS reminder',
-          templateCode: 'winback_care_v1',
-          previewText:
+          id: 'task_winback_call',
+          type: 'action_crm_task',
+          label: locale === 'vi' ? 'Tạo việc CRM: Gọi hỏi thăm khách' : 'Create CRM task: Re-engagement call',
+          taskTitle:
             locale === 'vi'
-              ? 'Xin chào, chúng tôi có ưu đãi dành riêng cho khách hàng thân thiết quay lại trong tháng này.'
-              : 'Hello, we have a returning customer offer waiting for you this month.',
+              ? 'Gọi hỏi thăm khách im lặng chưa phản hồi email'
+              : 'Call quiet customer who did not reply',
+          taskDescription:
+            locale === 'vi'
+              ? 'Liên hệ trực tiếp để cập nhật nhu cầu và gửi ưu đãi phù hợp.'
+              : 'Reach out directly to check current needs and share a tailored offer.',
+          dueInHours: 48,
         },
         {
           id: 'exit_winback',
@@ -808,9 +914,9 @@ export const EMAIL_JOURNEY_TEMPLATES: readonly JourneyTemplatePreset[] = [
         { from: 'email_winback', to: 'wait_5d', branch: 'next' },
         { from: 'wait_5d', to: 'cond_replied', branch: 'next' },
         { from: 'cond_replied', to: 'tag_reengaged', branch: 'yes' },
-        { from: 'cond_replied', to: 'zns_winback', branch: 'no' },
+        { from: 'cond_replied', to: 'task_winback_call', branch: 'no' },
         { from: 'tag_reengaged', to: 'exit_winback', branch: 'next' },
-        { from: 'zns_winback', to: 'exit_winback', branch: 'next' },
+        { from: 'task_winback_call', to: 'exit_winback', branch: 'next' },
       ],
     }),
   },

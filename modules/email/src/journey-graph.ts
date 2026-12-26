@@ -7,6 +7,8 @@
 import { createHash } from 'node:crypto';
 import {
   EMAIL_JOURNEY_DEFAULT_MAX_STEPS,
+  EMAIL_JOURNEY_LIVE_CONDITION_FIELDS,
+  EMAIL_JOURNEY_LIVE_TRIGGER_KINDS,
   EMAIL_JOURNEY_MAX_STEPS_LIMIT,
   validateJourneyGraph,
   type EmailJourneyDryRunResult,
@@ -20,6 +22,8 @@ import {
 } from '@ludy/kernel-contract';
 
 const VIETNAM_OFFSET_MS = 7 * 3_600_000;
+const DRY_RUN_LIVE_TRIGGER_SET: ReadonlySet<string> = new Set(EMAIL_JOURNEY_LIVE_TRIGGER_KINDS);
+const DRY_RUN_LIVE_CONDITION_SET: ReadonlySet<string> = new Set(EMAIL_JOURNEY_LIVE_CONDITION_FIELDS);
 
 export function computeJourneyContentHash(input: {
   topicId: string;
@@ -206,6 +210,20 @@ export function simulateJourneyDryRun(input: {
     const quietDeferHours = inQuietHours ? (input.quietEndHour - simulatedHour + 24) % 24 || 24 : 0;
 
     if (node.type === 'trigger') {
+      if (!DRY_RUN_LIVE_TRIGGER_SET.has(node.triggerKind)) {
+        trace.push({
+          stepIndex,
+          nodeId: node.id,
+          nodeType: node.type,
+          nodeLabel: node.label,
+          branchTaken: null,
+          outcome: 'failed',
+          summary: `Trigger "${node.triggerKind}" is not yet enabled for live journeys`,
+          cumulativeWaitHours,
+        });
+        finalStatus = 'exited';
+        break;
+      }
       const next = findNextEdge(input.graph.edges, node.id, 'next');
       trace.push({
         stepIndex,
@@ -239,6 +257,20 @@ export function simulateJourneyDryRun(input: {
     }
 
     if (node.type === 'condition') {
+      if (!DRY_RUN_LIVE_CONDITION_SET.has(node.field)) {
+        trace.push({
+          stepIndex,
+          nodeId: node.id,
+          nodeType: node.type,
+          nodeLabel: node.label,
+          branchTaken: null,
+          outcome: 'failed',
+          summary: `Condition "${node.field}" is not yet backed by live CRM data`,
+          cumulativeWaitHours,
+        });
+        finalStatus = 'exited';
+        break;
+      }
       const matched = evaluateJourneyCondition(node, profile);
       const branch: EmailJourneyEdgeBranch = matched ? 'yes' : 'no';
       const next = findNextEdge(input.graph.edges, node.id, branch);
@@ -315,57 +347,18 @@ export function simulateJourneyDryRun(input: {
     }
 
     if (node.type === 'action_zns') {
-      const next = findNextEdge(input.graph.edges, node.id, 'next');
-      if (!profile.znsOptedIn) {
-        trace.push({
-          stepIndex,
-          nodeId: node.id,
-          nodeType: node.type,
-          nodeLabel: node.label,
-          branchTaken: next ? 'next' : null,
-          outcome: 'skipped_consent',
-          summary: 'Skipped Zalo ZNS: no proven ZNS opt-in consent',
-          cumulativeWaitHours,
-        });
-      } else if (countActiveSends24h() >= maxSends) {
-        trace.push({
-          stepIndex,
-          nodeId: node.id,
-          nodeType: node.type,
-          nodeLabel: node.label,
-          branchTaken: next ? 'next' : null,
-          outcome: 'skipped_freq_cap',
-          summary: `Skipped Zalo ZNS: 24h send cap reached (${countActiveSends24h()}/${maxSends})`,
-          cumulativeWaitHours,
-        });
-      } else if (inQuietHours) {
-        cumulativeWaitHours += quietDeferHours;
-        sendTimestampsHours.push(cumulativeWaitHours);
-        trace.push({
-          stepIndex,
-          nodeId: node.id,
-          nodeType: node.type,
-          nodeLabel: node.label,
-          branchTaken: next ? 'next' : null,
-          outcome: 'deferred_quiet_hours',
-          summary: `Deferred Zalo ZNS (${node.templateCode}) to ${String(input.quietEndHour).padStart(2, '0')}:00 VN (quiet hours)`,
-          cumulativeWaitHours,
-        });
-      } else {
-        sendTimestampsHours.push(cumulativeWaitHours);
-        trace.push({
-          stepIndex,
-          nodeId: node.id,
-          nodeType: node.type,
-          nodeLabel: node.label,
-          branchTaken: next ? 'next' : null,
-          outcome: 'executed',
-          summary: `Would dispatch Zalo ZNS "${node.templateCode}" (dry-run only, 0 sent)`,
-          cumulativeWaitHours,
-        });
-      }
-      currentId = next?.to ?? null;
-      continue;
+      trace.push({
+        stepIndex,
+        nodeId: node.id,
+        nodeType: node.type,
+        nodeLabel: node.label,
+        branchTaken: null,
+        outcome: 'failed',
+        summary: 'Zalo ZNS journey delivery is not yet enabled',
+        cumulativeWaitHours,
+      });
+      finalStatus = 'exited';
+      break;
     }
 
     if (node.type === 'action_tag') {

@@ -134,6 +134,7 @@ import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeCostingProfitabilityQuery } from './costing.ts';
+import { financeCostingProjectPnlQuery } from './costing-projects.ts';
 import { financeWorkingCapitalWorkbenchQuery } from './working-capital.ts';
 import { financeInventoryHealthWorkbenchQuery } from './inventory-health.ts';
 import {
@@ -1051,6 +1052,7 @@ export const financeQueries: FinanceQueryList = [
   financeLyOpsKillSwitchQuery,
   financePeriodicChecklistQuery,
   financeCostingProfitabilityQuery,
+  financeCostingProjectPnlQuery,
   financeWorkingCapitalWorkbenchQuery,
   financeInventoryHealthWorkbenchQuery,
   financeTaxCalendarHubQuery,
@@ -1107,6 +1109,7 @@ export * from './domain/risk-control.ts';
 export * from './domain/voucher-recovery.ts';
 export * from './domain/periodic-ops.ts';
 export * from './domain/costing.ts';
+export * from './domain/costing-projects.ts';
 export * from './domain/fixed-assets-summary.ts';
 export * from './domain/capitalization-guard.ts';
 export * from './domain/form-01-tndn.ts';

@@ -32306,6 +32306,7 @@ export const en = {
         condition: 'Condition',
         action_email: 'Email',
         action_zns: 'Zalo ZNS',
+        action_znsDisabled: 'Zalo ZNS (not yet enabled)',
         action_tag: 'Tag',
         action_crm_task: 'CRM Task',
         exit: 'Exit',
@@ -32356,6 +32357,18 @@ export const en = {
       aiCopyAppliedToast: '{marketing} draft applied. Review carefully before approving.',
       selectTopicFirst: 'Select a consent topic before saving.',
       fixGraphBeforeSave: 'Fix graph validation issues before saving.',
+      notYetEnabledOption: '{label} (not yet enabled)',
+      conditionNotLiveOption: '{label} (live data not yet enabled)',
+      znsDisabledNotice:
+        'Automated Zalo ZNS delivery is not yet enabled for journeys. Remove this step or replace it with an Email or CRM Task step.',
+      liveIssues: {
+        JOURNEY_ZNS_NOT_ENABLED:
+          'This journey contains a Zalo ZNS step that is not yet enabled; replace it with an Email or CRM Task step.',
+        JOURNEY_TRIGGER_UNSUPPORTED:
+          'The selected trigger is not yet wired for automatic enrollment; switch to Subscribed to topic or Manual enrollment.',
+        JOURNEY_CONDITION_UNSUPPORTED:
+          'The selected condition is not yet backed by live data; use Email subscribed, Zalo ZNS, or Contact replied.',
+      },
     },
     sequences: {
       title: 'Automated sequences (Drip)',
@@ -57510,6 +57523,7 @@ export const en = {
       INVALID_CUSTOMER_ID: 'Google Ads Customer ID must contain 7 to 15 digits.',
       INVALID_LABEL: 'Destination label cannot be empty.',
       INVALID_SECRET_ENVELOPE: 'The sealed token envelope is invalid.',
+      LIVE_EVENT_REQUIRES_LIVE_MODE: 'Switch the destination back to live mode before retrying a live event.',
       PLATFORM_IMMUTABLE: 'The platform of an existing conversion destination cannot be changed.',
       SECRET_REQUIRED_FOR_LIVE: 'An access token is required before switching to live mode.',
       TEST_EVENT_CODE_REQUIRED: 'A test event code is required when sending with a token in test mode.',
@@ -58659,6 +58673,8 @@ export const en = {
       EXPENSE_CLAIM_NOT_PREPARABLE: 'This expense claim is not in draft status to submit for approval.',
       EXPENSE_CLAIM_PARTY_MISMATCH: 'The settlement claimant must match the employee who received the advance.',
       EXPENSE_CLAIM_PROPOSAL_PENDING: 'An approval request is already pending for this expense claim.',
+      COST_OBJECT_INVALID: 'The cost object tag (project, contract, or department) is invalid; provide both kind and code (up to 64 characters).',
+      INVALID_PERIOD: 'The reporting period is invalid.',
       FILE_NOT_FOUND: 'Attached receipt file not found in this organization.',
       NON_CASH_VAT_GATE_BLOCKED: 'Cash expenses of 5M VND or more cannot automatically deduct input VAT (account 1331). Mark VAT as non-deductible or acknowledge the risk first.',
       DOCUMENT_REQUEST_UPLOAD_LIMIT: 'This document request link has reached its maximum upload limit.',
@@ -58831,6 +58847,7 @@ export const en = {
       JOURNEY_APPROVAL_HUMAN_ONLY: 'Only a human owner or admin can approve and activate customer journeys.',
       JOURNEY_APPROVAL_REQUIRED: 'Fresh R2 human approval is required before activating or resuming this journey.',
       JOURNEY_ARCHIVED: 'Archived customer journeys cannot be edited.',
+      JOURNEY_CONDITION_UNSUPPORTED: 'This condition is not yet backed by live data. Use email subscription, Zalo ZNS opt-in, or contact reply instead.',
       JOURNEY_CONTENT_CHANGED: 'Journey changed after review; reload and approve the latest version.',
       JOURNEY_GRAPH_INVALID: 'The journey flow graph is invalid. Check for cycles, unreachable steps, or missing branches.',
       JOURNEY_LINT_ERROR: 'Fix content issues in the journey email steps before saving or submitting.',
@@ -58839,6 +58856,8 @@ export const en = {
       JOURNEY_NOT_FOUND: 'This customer journey was not found.',
       JOURNEY_NOT_PAUSED: 'This customer journey is not currently paused.',
       JOURNEY_NOT_PENDING: 'This customer journey is not awaiting approval.',
+      JOURNEY_TRIGGER_UNSUPPORTED: 'This trigger is not yet enabled for live journeys. Choose Subscribed to topic or Manual enrollment.',
+      JOURNEY_ZNS_NOT_ENABLED: 'Zalo ZNS delivery is not yet enabled in customer journeys. Use an Email or CRM Task step instead.',
       'AMOUNT_TOO_SMALL': 'Amount too small',
       'AMOUNT_TOO_LARGE': 'Amount too large',
       CONTACT_NOT_FOUND: 'One or more selected email contacts do not exist or were erased.',
@@ -61605,6 +61624,7 @@ export const en = {
       },
       costing: {
         profitability: 'Read costing and gross margin profitability by SKU, customer and sales channel of a month',
+        project_pnl: 'Read project, contract, and department P&L (month, quarter, YTD) reconciled to the Income Statement',
       },
       tax_filing_receipt: {
         record: 'Archive an electronic tax filing receipt (PDF/XML) with SHA-256 verification',

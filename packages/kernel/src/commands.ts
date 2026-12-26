@@ -942,13 +942,22 @@ async function lockPendingProposal(ctx: CommandContext, id: string, revision?: n
   return proposal;
 }
 
-// True when lineAccounts asks for any account other than the one stored in the revision.
+// True when lineAccounts asks for any account or costObject other than the one stored in the revision.
 function changesContent(payload: unknown, lineAccounts: z.infer<typeof zLineAccounts>): boolean {
   if (lineAccounts.length === 0) return false;
   const parsed = zPurchaseProposal.safeParse(payload);
   if (!parsed.success) return true;
-  const stored = new Map(parsed.data.lines.map((l) => [l.lineNo, l.account]));
-  return lineAccounts.some((l) => stored.get(l.lineNo) !== l.account);
+  const stored = new Map(parsed.data.lines.map((l) => [l.lineNo, l]));
+  return lineAccounts.some((l) => {
+    const prev = stored.get(l.lineNo);
+    if (!prev || prev.account !== l.account) return true;
+    if (l.costObject === undefined) return false;
+    const a = prev.costObject ?? null;
+    const b = l.costObject ?? null;
+    if (!a && !b) return false;
+    if (!a || !b) return true;
+    return a.kind !== b.kind || a.code.trim().toUpperCase() !== b.code.trim().toUpperCase() || (a.id ?? null) !== (b.id ?? null);
+  });
 }
 
 // Edits a pending proposal: the new content becomes a new revision authored by the editor (plan §8.3), and

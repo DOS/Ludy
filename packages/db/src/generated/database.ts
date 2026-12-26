@@ -3552,6 +3552,9 @@ export interface FinanceCashVoucherTable {
   supplier_payment_id: ColumnType<string | null, string | null, NotGranted>;
   fx_settlements: ColumnType<unknown, string | null | undefined, NotGranted>;
   counter_bank_line_id: ColumnType<string | null, string | null, NotGranted>;
+  cost_object_kind: ColumnType<string | null, string | null, NotGranted>;
+  cost_object_code: ColumnType<string | null, string | null, NotGranted>;
+  cost_object_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_finance.categorization_rule */
@@ -4014,6 +4017,9 @@ export interface FinanceExpenseClaimLineTable {
   receipt_file_id: string | null;
   vat_non_cash_risk: Generated<boolean>;
   missing_vat_invoice: Generated<boolean>;
+  cost_object_kind: string | null;
+  cost_object_code: string | null;
+  cost_object_id: string | null;
 }
 
 /** ludy_finance.expense_claim */
@@ -4325,6 +4331,9 @@ export interface FinanceJournalLineTable {
   party_id: ColumnType<string | null, NotGranted, NotGranted>;
   memo: ColumnType<string | null, NotGranted, NotGranted>;
   legal_entity_id: ColumnType<string, NotGranted, NotGranted>;
+  cost_object_kind: ColumnType<string | null, NotGranted, NotGranted>;
+  cost_object_code: ColumnType<string | null, NotGranted, NotGranted>;
+  cost_object_id: ColumnType<string | null, NotGranted, NotGranted>;
 }
 
 /** ludy_finance.journal_voucher */
@@ -4942,6 +4951,9 @@ export interface FinancePurchaseLineTable {
   source_kind: ColumnType<string | null, string | null, NotGranted>;
   source_id: ColumnType<string | null, string | null, NotGranted>;
   source_line_no: ColumnType<number | null, number | null, NotGranted>;
+  cost_object_kind: ColumnType<string | null, string | null, NotGranted>;
+  cost_object_code: ColumnType<string | null, string | null, NotGranted>;
+  cost_object_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_finance.purchase_tax_rate */

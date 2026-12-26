@@ -60,6 +60,7 @@ import {
 import {
   projectRecurringInvoiceInflows,
   projectScheduledDisbursements,
+  recurringInvoiceDedupPeriods,
   type RecurringInvoiceDedupRun,
   type RecurringInvoiceScheduleInput,
   type ScheduledDisbursementRowInput,
@@ -295,15 +296,9 @@ async function loadRecurringInvoiceGenerations(
     return { generatedTemplatePeriods: new Set<string>(), generatedRuns: [], truncated: false };
   }
   const templateIds = templates.map((t) => t.id);
-  const years = new Set<string>(months.map((ym) => ym.slice(0, 4)));
-  const minYear = Math.min(...[...years].map(Number));
-  // Include the prior year as well so a yearly/quarterly run anchored late in the prior year still overlaps early-year months.
-  years.add(String(minYear - 1));
-  const periods = new Set<string>(months);
-  for (const yyyy of years) {
-    periods.add(yyyy);
-    for (let q = 1; q <= 4; q += 1) periods.add(`${yyyy}-Q${q}`);
-    for (let m = 1; m <= 12; m += 1) periods.add(`${yyyy}-${String(m).padStart(2, '0')}`);
+  const periods = recurringInvoiceDedupPeriods(months, templates);
+  if (periods.length === 0) {
+    return { generatedTemplatePeriods: new Set<string>(), generatedRuns: [], truncated: false };
   }
   const { rows } = await sql<{ schedule_id: string; billing_period: string; run_date: string }>`
     SELECT r.schedule_id, r.billing_period, r.run_date::text AS run_date
@@ -313,10 +308,10 @@ async function loadRecurringInvoiceGenerations(
     WHERE r.org_id = ${ctx.orgId}::uuid
       AND r.legal_entity_id = ${entity}::uuid
       AND r.schedule_id = ANY(${templateIds}::uuid[])
-      AND r.billing_period = ANY(${[...periods]}::text[])
+      AND r.billing_period = ANY(${periods}::text[])
       AND r.status = 'generated'
       AND (r.einvoice_draft_id IS NOT NULL OR pi.status IN ('paid', 'partial'))
-    ORDER BY r.billing_period ASC, r.schedule_id ASC
+    ORDER BY r.billing_period DESC, r.run_date DESC, r.schedule_id ASC
     LIMIT ${DEDUP_ROWS_MAX + 1}
   `.execute(ctx.trx);
   const hitLimit = rows.length > DEDUP_ROWS_MAX;

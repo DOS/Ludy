@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { BLOCKING_CHECK_IDS, isInternationalRegime, isRevenueAccount, zExchangeRate, zId, zLineAccount, zLocalDate, zPurchaseProposal, type DocumentDirection, type InternationalAccountingRegime, type PurchaseProposal, type RelatedInvoiceRef } from '@ludy/kernel-contract';
+import { BLOCKING_CHECK_IDS, isInternationalRegime, isRevenueAccount, zExchangeRate, zId, zLineAccount, zLocalDate, zPurchaseProposal, type CostObjectTag, type DocumentDirection, type InternationalAccountingRegime, type PurchaseProposal, type RelatedInvoiceRef } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import {
   PAYABLE_ACCOUNT,
@@ -149,6 +149,173 @@ export function invoiceJournal(direction: DocumentDirection, lines: ProposedLine
       : buildInternationalPurchaseJournal(lines, vatTotal, memo, regime);
   }
   return direction === 'sale' ? buildSalesJournal(lines, vatTotal, memo, regime) : buildPurchaseJournal(lines, vatTotal, memo);
+}
+
+interface TaggedJournalLineDraft extends JournalLineDraft {
+  costObject?: CostObjectTag | null;
+}
+
+// When any invoice line carries a costObject tag, start from the canonical invoiceJournal(...)
+// output so every account code (including 1331/1332 fixed-asset VAT split, VN sales VAT 3331,
+// and TT99 521 / Global 4100 net-negative deduction mapping) and per-account total matches the
+// untagged journal 100%, then split only the non-VAT, non-counter lines by costObject (#13187).
+export function buildTaggedInvoiceJournal(
+  direction: DocumentDirection,
+  lines: ReadonlyArray<PurchaseProposal['lines'][number]>,
+  vatTotal: string,
+  memo: string,
+  regime?: string,
+): TaggedJournalLineDraft[] {
+  const canonicalJournal = invoiceJournal(direction, [...lines], vatTotal, memo, regime);
+  const intl = regime !== undefined && isInternationalRegime(regime);
+  const sale = direction === 'sale';
+  const counterAccount = intl
+    ? accountFor(regime, sale ? 'accounts_receivable' : 'accounts_payable')
+    : sale
+      ? RECEIVABLE_ACCOUNT
+      : PAYABLE_ACCOUNT;
+  const vatPrefix = intl ? accountFor(regime, sale ? 'vat_output' : 'vat_input') : sale ? '3331' : '133';
+  const revenueRoot = intl ? accountFor(regime, 'operating_revenue') : '511';
+  const deductionAccount = intl ? accountFor(regime, 'sales_deductions') : regime === 'tt99' ? '521' : null;
+
+  const isVatLine = (code: string) => (intl ? code === vatPrefix : code.startsWith(vatPrefix));
+  const normalizeTag = (raw: CostObjectTag | null | undefined): CostObjectTag | null =>
+    raw ? { kind: raw.kind, code: raw.code.trim().toUpperCase(), ...(raw.id ? { id: raw.id } : {}) } : null;
+  const tagKey = (tag: CostObjectTag | null) => JSON.stringify([tag?.kind ?? null, tag?.code ?? null, tag?.id ?? null]);
+
+  // Group input lines by effective account (matching canonicalJournal's net-negative deduction move).
+  const byAccount = new Map<string, Array<{ amount: ReturnType<typeof money>; costObject: CostObjectTag | null }>>();
+  const accountTotals = new Map<string, ReturnType<typeof money>>();
+  for (const line of lines) {
+    const amt = money(line.amount);
+    const list = byAccount.get(line.account) ?? [];
+    list.push({ amount: amt, costObject: normalizeTag(line.costObject) });
+    byAccount.set(line.account, list);
+    accountTotals.set(line.account, (accountTotals.get(line.account) ?? money(0)).plus(amt));
+  }
+
+  // Remap accounts whose net sum moved to the sales deduction account in canonicalJournal.
+  // Keep each source revenue account for positive groups so a net-negative mixed-sign TT99/Global
+  // sale posts Cr 511/4000 for positive groups and Dr 521/4100 only for negative groups (never Cr 521).
+  const effectiveLinesByAccount = new Map<string, Array<{ amount: ReturnType<typeof money>; costObject: CostObjectTag | null; sourceAccount: string }>>();
+  const emittedAccounts = new Set<string>(canonicalJournal.map((j) => j.accountCode));
+  const zeroNetExtraAccounts: string[] = [];
+  for (const [acct, items] of byAccount.entries()) {
+    const net = accountTotals.get(acct) ?? money(0);
+    const movedToDeduction = sale && deductionAccount !== null && acct.startsWith(revenueRoot) && net.isNegative();
+    const targetAcct = movedToDeduction ? deductionAccount : acct;
+    const targetList = effectiveLinesByAccount.get(targetAcct) ?? [];
+    targetList.push(...items.map((item) => ({ ...item, sourceAccount: acct })));
+    effectiveLinesByAccount.set(targetAcct, targetList);
+    if (!emittedAccounts.has(targetAcct) && !isVatLine(targetAcct) && targetAcct !== counterAccount) {
+      zeroNetExtraAccounts.push(targetAcct);
+    }
+  }
+
+  const pushTagGroup = (
+    out: Array<Omit<TaggedJournalLineDraft, 'lineNo'>>,
+    accountCode: string,
+    memoText: string,
+    costObject: CostObjectTag | null,
+    value: ReturnType<typeof money>,
+    sourceAccount: string,
+  ) => {
+    const isRevenueSource = sale && deductionAccount !== null && (accountCode === deductionAccount || accountCode.startsWith(revenueRoot) || sourceAccount.startsWith(revenueRoot));
+    // Under TT99/Global, route every negative revenue tag group to 521/4100 (and positive groups back to source 511x/4000)
+    // so Dr 511x never sits beside Dr 521 in the same entry where B02's skipEntriesTouching(['521']) would drop it.
+    const targetCode = isRevenueSource
+      ? value.isNegative()
+        ? deductionAccount
+        : value.isPositive() && accountCode === deductionAccount
+          ? sourceAccount
+          : accountCode
+      : accountCode;
+    const tagField = costObject ? { costObject } : {};
+    if (sale) {
+      out.push(
+        value.isNegative()
+          ? { accountCode: targetCode, debit: toMoney(value.negated()), credit: '0', memo: memoText, ...tagField }
+          : { accountCode: targetCode, debit: '0', credit: toMoney(value), memo: memoText, ...tagField },
+      );
+    } else {
+      out.push(
+        value.isNegative()
+          ? { accountCode: targetCode, debit: '0', credit: toMoney(value.negated()), memo: memoText, ...tagField }
+          : { accountCode: targetCode, debit: toMoney(value), credit: '0', memo: memoText, ...tagField },
+      );
+    }
+  };
+
+  const out: Array<Omit<TaggedJournalLineDraft, 'lineNo'>> = [];
+  const processedAccounts = new Set<string>();
+  for (const entry of canonicalJournal) {
+    if (entry.accountCode === counterAccount || isVatLine(entry.accountCode)) {
+      out.push({ accountCode: entry.accountCode, debit: entry.debit, credit: entry.credit, memo: entry.memo });
+      continue;
+    }
+
+    // buildSalesJournal can emit two lines for 521 (a direct 521 line plus an auto-routed negative 511 line).
+    // Process each account's tag-split groups exactly once so deductions are never doubled.
+    if (processedAccounts.has(entry.accountCode)) continue;
+    processedAccounts.add(entry.accountCode);
+
+    const candidates = effectiveLinesByAccount.get(entry.accountCode);
+    if (!candidates || candidates.length === 0) {
+      out.push({ accountCode: entry.accountCode, debit: entry.debit, credit: entry.credit, memo: entry.memo });
+      continue;
+    }
+
+    const byTag = new Map<string, { costObject: CostObjectTag | null; value: ReturnType<typeof money>; sourceAccount: string }>();
+    for (const c of candidates) {
+      const k = `${c.sourceAccount}:${tagKey(c.costObject)}`;
+      const prev = byTag.get(k);
+      if (prev) prev.value = prev.value.plus(c.amount);
+      else byTag.set(k, { costObject: c.costObject, value: c.amount, sourceAccount: c.sourceAccount });
+    }
+
+    const nonZeroGroups = [...byTag.entries()]
+      .filter(([, g]) => !g.value.isZero())
+      .sort(([a], [b]) => a.localeCompare(b));
+
+    if (nonZeroGroups.length <= 1) {
+      const soleTag = nonZeroGroups[0]?.[1].costObject ?? null;
+      out.push({
+        accountCode: entry.accountCode,
+        debit: entry.debit,
+        credit: entry.credit,
+        memo: entry.memo,
+        ...(soleTag ? { costObject: soleTag } : {}),
+      });
+      continue;
+    }
+
+    // Split the canonical line across distinct cost objects while keeping exact per-account net parity.
+    for (const [, g] of nonZeroGroups) {
+      pushTagGroup(out, entry.accountCode, entry.memo, g.costObject, g.value, g.sourceAccount);
+    }
+  }
+
+  // Emit tagged groups for any account whose lines netted to zero across opposing cost objects so no tag is lost.
+  for (const acct of zeroNetExtraAccounts.sort()) {
+    const candidates = effectiveLinesByAccount.get(acct) ?? [];
+    const byTag = new Map<string, { costObject: CostObjectTag | null; value: ReturnType<typeof money>; sourceAccount: string }>();
+    for (const c of candidates) {
+      const k = `${c.sourceAccount}:${tagKey(c.costObject)}`;
+      const prev = byTag.get(k);
+      if (prev) prev.value = prev.value.plus(c.amount);
+      else byTag.set(k, { costObject: c.costObject, value: c.amount, sourceAccount: c.sourceAccount });
+    }
+    const nonZeroGroups = [...byTag.entries()]
+      .filter(([, g]) => !g.value.isZero())
+      .sort(([a], [b]) => a.localeCompare(b));
+    if (nonZeroGroups.length > 1) {
+      for (const [, g] of nonZeroGroups) {
+        pushTagGroup(out, acct, memo, g.costObject, g.value, g.sourceAccount);
+      }
+    }
+  }
+
+  return out.map((d, i) => ({ lineNo: i + 1, ...d }));
 }
 
 // The books a document is posted under: the entity's books row in force on the day of the entry. A sale always names the regime (#3712 slice 4: a Circular 99 sale debits its revenue deductions to 521); a purchase only
@@ -511,28 +678,49 @@ export const revisePurchase = defineCommand({
       : withEntity;
     const lineNos = new Set(payload.lines.map((l) => l.lineNo));
     if (lineAccounts.some((l) => !lineNos.has(l.lineNo))) throw new DomainError('UNKNOWN_LINE', 422, 'Có dòng không thuộc hóa đơn này');
-    const overrides = new Map(lineAccounts.map((l) => [l.lineNo, l.account]));
+    const overrides = new Map(lineAccounts.map((l) => [l.lineNo, l]));
     const chosen: Array<{ lineNo: number; account: string }> = [];
+    let costObjectChanged = false;
+    const sameTag = (a: CostObjectTag | null | undefined, b: CostObjectTag | null | undefined): boolean => {
+      if (!a && !b) return true;
+      if (!a || !b) return false;
+      return a.kind === b.kind && a.code.trim().toUpperCase() === b.code.trim().toUpperCase() && (a.id ?? null) === (b.id ?? null);
+    };
     const lines = payload.lines.map((raw) => {
       const { debitAccount, ...clean } = raw as (typeof payload.lines)[number] & { debitAccount?: string };
       const currentAccount = clean.account ?? debitAccount;
-      const account = overrides.get(clean.lineNo);
-      if (!account || account === currentAccount) {
+      const override = overrides.get(clean.lineNo);
+      const account = override?.account;
+      const accountMoved = Boolean(account && account !== currentAccount);
+      const tagProvided = override !== undefined && override.costObject !== undefined;
+      const nextTag: CostObjectTag | null | undefined = tagProvided
+        ? override.costObject
+          ? { kind: override.costObject.kind, code: override.costObject.code.trim().toUpperCase(), ...(override.costObject.id ? { id: override.costObject.id } : {}) }
+          : null
+        : clean.costObject;
+      const tagMoved = tagProvided && !sameTag(clean.costObject, nextTag);
+      if (tagMoved) costObjectChanged = true;
+      if (!accountMoved && !tagMoved) {
         return debitAccount === undefined ? clean : { ...clean, account: currentAccount as string };
       }
-      chosen.push({ lineNo: clean.lineNo, account });
+      if (!accountMoved) {
+        const baseLine = debitAccount === undefined ? clean : { ...clean, account: currentAccount as string };
+        return { ...baseLine, costObject: nextTag };
+      }
+      chosen.push({ lineNo: clean.lineNo, account: account as string });
       // The learned rule the line came with is remembered (#2379), so the rule's corrections can be counted; a line a
       // person changes twice keeps the first rule's id.
       const was = clean.accountRule;
       const corrected = was?.source === 'learned' ? was.ruleId : was?.source === 'user' ? was.correctedRuleId : undefined;
       return {
         ...clean,
-        account,
+        account: account as string,
+        ...(tagProvided ? { costObject: nextTag } : {}),
         reason: 'Người dùng chọn',
         accountRule: { source: 'user' as const, ...(corrected ? { correctedRuleId: corrected } : {}) },
       };
     });
-    if (chosen.length === 0 && !exchangeRate && !movesEntity && !changesDueDate) return { changed: false as const, payload };
+    if (chosen.length === 0 && !costObjectChanged && !exchangeRate && !movesEntity && !changesDueDate) return { changed: false as const, payload };
     // In the chart of the entity's books on the invoice's date (#1403): the entity of the proposal, else the one resolved for the caller.
     const reviseEntity = await resolveLegalEntity(ctx, payload.legalEntityId ?? (await proposalEntity(ctx)));
     // The books are read under the entity's lock: a switch of regime cannot commit between this read and the revision's own commit.
@@ -540,8 +728,10 @@ export const revisePurchase = defineCommand({
     const books = await documentBooks(ctx, directionOf(payload), reviseEntity, payload.invoice.issueDate);
     const regime = books?.regime;
     // The accounts the user picked now; the others are checked again when the proposal is approved.
-    assertDirectionAccounts(directionOf(payload), chosen, regime);
-    await assertUsableAccounts(ctx, chosen.map((l) => l.account), { legalEntityId: reviseEntity, date: payload.invoice.issueDate });
+    if (chosen.length > 0) {
+      assertDirectionAccounts(directionOf(payload), chosen, regime);
+      await assertUsableAccounts(ctx, chosen.map((l) => l.account), { legalEntityId: reviseEntity, date: payload.invoice.issueDate });
+    }
     // The accounts check (#2091) names the lines still waiting for an account, so it follows the picks: the
     // proposal carries one only when extraction found a line no rule matched.
     const classification = payload.checks.some((c) => c.id === 'accounts') ? classificationCheck(lines) : null;
@@ -551,7 +741,11 @@ export const revisePurchase = defineCommand({
     if (directionOf(payload) === 'purchase' && reviseRegimeRefused({ regime: payload.regime, version: payload.chartVersion }, books)) {
       throw booksRegimeChanged(payload.regime, regime, { proposed: payload.chartVersion, current: books?.version });
     }
-    const revised = { ...payload, lines, checks, ...(books ? { regime: books.regime, chartVersion: books.version } : {}), journal: invoiceJournal(directionOf(payload), lines, payload.invoice.vatTotal, journalMemo(payload), regime) };
+    const reviseMemo = journalMemo(payload);
+    const revisedJournal: JournalLineDraft[] = lines.some((l) => l.costObject != null)
+      ? buildTaggedInvoiceJournal(directionOf(payload), lines, payload.invoice.vatTotal, reviseMemo, regime).map(({ costObject: _co, ...rest }) => rest)
+      : invoiceJournal(directionOf(payload), lines, payload.invoice.vatTotal, reviseMemo, regime);
+    const revised = { ...payload, lines, checks, ...(books ? { regime: books.regime, chartVersion: books.version } : {}), journal: revisedJournal };
     return { changed: true as const, payload: revised };
   },
 });
@@ -681,7 +875,10 @@ export const recordPurchase = defineCommand({
     // A foreign-currency invoice says what it was in its entry's description, which the journal and the MISA export
     // show (#918).
     const memo = foreign ? `${journalMemo(payload)} (${foreignNote(foreign)})` : journalMemo(payload);
-    const journal = invoiceJournal(direction, lines, invoice.vatTotal, memo, effectiveRegime);
+    const hasCostObjects = lines.some((l) => l.costObject != null);
+    const journal: TaggedJournalLineDraft[] = hasCostObjects
+      ? buildTaggedInvoiceJournal(direction, lines, invoice.vatTotal, memo, effectiveRegime)
+      : invoiceJournal(direction, lines, invoice.vatTotal, memo, effectiveRegime);
     if (!journalIsBalanced(journal)) throw new DomainError('UNBALANCED', 422, 'Bút toán không cân');
     // The payable (purchase) or receivable (sale) booked must equal the invoice total exactly.
     const counterAccount =
@@ -802,6 +999,9 @@ export const recordPurchase = defineCommand({
           source_kind: from?.kind ?? null,
           source_id: from?.id ?? null,
           source_line_no: from?.lineNo ?? null,
+          cost_object_kind: l.costObject?.kind ?? null,
+          cost_object_code: l.costObject ? l.costObject.code.trim().toUpperCase() : null,
+          cost_object_id: l.costObject?.id ?? null,
           };
         }),
       )
@@ -840,6 +1040,7 @@ export const recordPurchase = defineCommand({
         credit: j.credit,
         partyId: j.accountCode === counterAccount ? partyId : null,
         memo: j.memo,
+        ...(j.costObject ? { costObject: j.costObject } : {}),
       })),
     });
     const late = lateDate ? await lateReason(ctx, legalEntityId, invoice.issueDate, lateDate) : null;

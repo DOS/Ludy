@@ -171,7 +171,12 @@ import {
   zMarketplaceStockWritebackSetResult,
 } from './marketplace-stock-writeback.ts';
 import { zLyActionDraftInput, zLyActionDraftOutput } from './ly-ops.ts';
-import { zCostingProfitabilityInput, zCostingProfitabilityReport } from './finance-costing.ts';
+import {
+  zCostingProfitabilityInput,
+  zCostingProfitabilityReport,
+  zCostingProjectPnlInput,
+  zCostingProjectPnlReport,
+} from './finance-costing.ts';
 import { zFinancePeriodicChecklist, zFinancePeriodicChecklistInput } from './finance-periodic-ops.ts';
 import { zFinanceRiskControlSummary, zFinanceRiskControlSummaryInput } from './finance-risk-control.ts';
 import {
@@ -1775,8 +1780,10 @@ export const financeContractParts = {
     checklist: oc.input(zFinancePeriodicChecklistInput).output(zFinancePeriodicChecklist),
   },
   // Wave 70b (Refs #8126): SME Costing & Profitability Hub (read-only gross margin by SKU, customer, and channel).
+  // Wave 29-2 (Refs #13187): GL-reconciled Project/Contract/Department P&L engine.
   financeCosting: {
     profitability: oc.input(zCostingProfitabilityInput).output(zCostingProfitabilityReport),
+    projectPnl: oc.input(zCostingProjectPnlInput).output(zCostingProjectPnlReport),
   },
   // Wave 7C-2A (Refs #10960): Working Capital (DSO/DPO), Live AR/AP Aging, Party Concentration & Credit-Risk Watchlist.
   financeWorkingCapital: {

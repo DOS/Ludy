@@ -179,7 +179,7 @@ export async function runAdsConversionDeliver(
         eventLogId: loaded.eventLogId,
         destinationId: loaded.destinationId,
         outcome: 'failed',
-        transportMode: 'live',
+        transportMode: loaded.transportMode,
         errorCode: 'TEST_EVENT_REQUIRES_TEST_MODE',
         responseSummary: 'Test event blocked because destination is now in live mode',
       },
@@ -187,16 +187,29 @@ export async function runAdsConversionDeliver(
     );
     return 'failed';
   }
+
+  // Honor the transport_mode recorded at enqueue time: a row queued in non-live mode ('stub' or
+  // 'test_event') must never be upgraded to 'live' even if the destination is later switched to live.
+  const currentDestinationMode: AdsConversionTransportMode =
+    loaded.testMode && !loaded.hasSecret ? 'stub' : loaded.testMode ? 'test_event' : 'live';
+  const transportMode: AdsConversionTransportMode =
+    loaded.transportMode === 'stub'
+      ? 'stub'
+      : loaded.transportMode === 'test_event'
+        ? currentDestinationMode === 'stub'
+          ? 'stub'
+          : 'test_event'
+        : 'live';
+  const effectiveTestMode = transportMode !== 'live';
+
   if (loaded.sourceType !== 'test_event' && (!loaded.consentActive || loaded.partyErased)) {
-    const mode: AdsConversionTransportMode =
-      loaded.testMode && !loaded.hasSecret ? 'stub' : loaded.testMode ? 'test_event' : 'live';
     await deps.runtime.execute(
       'ads.conversion.delivery_record',
       {
         eventLogId: loaded.eventLogId,
         destinationId: loaded.destinationId,
         outcome: 'skipped_no_consent',
-        transportMode: mode,
+        transportMode,
         errorCode: loaded.partyErased ? 'PDPL_ERASED' : 'CONSENT_REVOKED',
         responseSummary: loaded.partyErased ? 'erased_by_pdpl' : 'consent_revoked',
       },
@@ -207,11 +220,41 @@ export async function runAdsConversionDeliver(
   if (!loaded.enabled && loaded.sourceType !== 'test_event') {
     return 'skipped';
   }
+  if (loaded.transportMode === 'live' && loaded.testMode) {
+    // Fail cleanly out of the minute sweep without demoting transport_mode or scrubbing hashes,
+    // so live-queued orders neither starve other orgs' sweeps nor leak as test/stub deliveries.
+    await deps.runtime.execute(
+      'ads.conversion.delivery_record',
+      {
+        eventLogId: loaded.eventLogId,
+        destinationId: loaded.destinationId,
+        outcome: 'failed',
+        transportMode: 'live',
+        errorCode: 'LIVE_EVENT_REQUIRES_LIVE_MODE',
+        responseSummary: 'Queued live conversion blocked because destination is currently in test mode',
+      },
+      ctx,
+    );
+    return 'failed';
+  }
+  if (transportMode === 'test_event' && !loaded.testMode) {
+    await deps.runtime.execute(
+      'ads.conversion.delivery_record',
+      {
+        eventLogId: loaded.eventLogId,
+        destinationId: loaded.destinationId,
+        outcome: 'failed',
+        transportMode: 'test_event',
+        errorCode: 'TEST_EVENT_REQUIRES_TEST_MODE',
+        responseSummary: 'Queued test_event conversion blocked because destination is now in live mode',
+      },
+      ctx,
+    );
+    return 'failed';
+  }
 
   const now = deps.now ? deps.now() : new Date();
   const nextAttemptNumber = loaded.attemptCount + 1;
-  const transportMode: AdsConversionTransportMode =
-    loaded.testMode && !loaded.hasSecret ? 'stub' : loaded.testMode ? 'test_event' : 'live';
 
   // Resolve click touch timestamp through the CRM query boundary so modules/ads performs zero cross-module SQL.
   let clickTouchedAtIso = loaded.clickTouchedAtIso;
@@ -238,30 +281,15 @@ export async function runAdsConversionDeliver(
     }
   }
 
-  // Local stub mode is strictly permitted ONLY when `testMode` is enabled and no secret is stored.
-  if (!loaded.hasSecret) {
-    if (!loaded.testMode) {
-      await deps.runtime.execute(
-        'ads.conversion.delivery_record',
-        {
-          eventLogId: loaded.eventLogId,
-          destinationId: loaded.destinationId,
-          outcome: 'failed',
-          transportMode: 'live',
-          errorCode: 'SECRET_MISSING',
-          responseSummary: 'Live destination has no sealed access token',
-        },
-        ctx,
-      );
-      return 'failed';
-    }
+  // Local stub mode is strictly permitted ONLY when effective transportMode is 'stub' (never upgraded to live).
+  if (transportMode === 'stub') {
     try {
       // Still build & validate the pinned vendor request shape to guarantee invariants even in stub mode.
       const built = buildConversionVendorRequest({
         platform: loaded.platform,
         pixelOrDatasetId: loaded.pixelOrDatasetId,
         conversionActionId: loaded.conversionActionId,
-        testMode: loaded.testMode,
+        testMode: true,
         testEventCode: loaded.testEventCode,
         accessToken: 'stub-token',
         developerToken: deps.googleDeveloperToken,
@@ -307,6 +335,22 @@ export async function runAdsConversionDeliver(
       );
       return 'failed';
     }
+  }
+
+  if (!loaded.hasSecret) {
+    await deps.runtime.execute(
+      'ads.conversion.delivery_record',
+      {
+        eventLogId: loaded.eventLogId,
+        destinationId: loaded.destinationId,
+        outcome: 'failed',
+        transportMode,
+        errorCode: 'SECRET_MISSING',
+        responseSummary: 'Live destination has no sealed access token',
+      },
+      ctx,
+    );
+    return 'failed';
   }
 
   if (!deps.broker || deps.broker.id === 'none') {
@@ -361,7 +405,7 @@ export async function runAdsConversionDeliver(
       platform: loaded.platform,
       pixelOrDatasetId: loaded.pixelOrDatasetId,
       conversionActionId: loaded.conversionActionId,
-      testMode: loaded.testMode,
+      testMode: effectiveTestMode,
       testEventCode: loaded.testEventCode,
       accessToken,
       developerToken: deps.googleDeveloperToken,
