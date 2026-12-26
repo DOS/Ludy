@@ -2,6 +2,7 @@
 // Stage 23 (S23-2, #8479): 1-click salary addendum eSign bridge & auto-sync into payroll_employment.
 import { sql } from 'kysely';
 import {
+  isGlobalPack,
   tableWrite,
   vietnamToday,
   zHrAddendumEsignLink,
@@ -14,6 +15,7 @@ import {
   type HrJobPayChangePayBasis,
   type HrJobPayChangeStatus,
   type HrProbationRoleTier,
+  type LocalizationPack,
 } from '@ludy/kernel-contract';
 import { analyzeContractRenewalHistory, money } from '@ludy/l10n-vn';
 import {
@@ -407,6 +409,14 @@ async function applyCompletedAddendum(
     probationEndOn: base.probation_end_on,
     probationWage: base.probation_wage,
   });
+  const tenantLocale = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['localization_pack'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const localizationPack: LocalizationPack =
+    tenantLocale?.localization_pack === 'global' ? 'global' : 'vn';
+
   const prepared = prepareEmploymentTerms(
     {
       effectiveFrom: effectiveOn,
@@ -426,7 +436,10 @@ async function applyCompletedAddendum(
       ...preservedProbation,
     },
     base.pay_function,
-    contractAnchorStart !== undefined ? { contractAnchorStart } : undefined,
+    {
+      ...(contractAnchorStart !== undefined ? { contractAnchorStart } : {}),
+      isGlobalPack: isGlobalPack(localizationPack),
+    },
   );
 
   const inserted = await ctx.trx

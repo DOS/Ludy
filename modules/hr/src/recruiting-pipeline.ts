@@ -277,11 +277,12 @@ function computeDwellDays(fromIso: string, toMs: number): number {
 function isOfferExpiringSoon(
   status: HrJobOfferStatus,
   expiresOn: string | null,
+  localToday: string,
   expiringCutoffIso: string | null,
 ): boolean {
   if (status !== 'approved' && status !== 'sent') return false;
   if (!expiresOn || !expiringCutoffIso) return false;
-  return expiresOn <= expiringCutoffIso;
+  return expiresOn >= localToday && expiresOn <= expiringCutoffIso;
 }
 
 function isOfferReadyCard(card: HrRecruitingPipelineCard): boolean {
@@ -458,14 +459,16 @@ export const recruitingPipelineBoard = defineQuery({
       );
     }
 
+    const stagePriorityOrder =
+      parsed.focus === 'missing_onboarding'
+        ? sql`CASE WHEN c.stage = 'hired' THEN 0 WHEN c.stage IN ('applied', 'screening', 'interview', 'offer') THEN 1 ELSE 2 END`
+        : sql`CASE WHEN c.stage IN ('applied', 'screening', 'interview', 'offer') THEN 0 WHEN c.stage = 'hired' THEN 1 ELSE 2 END`;
+
     const [orgContext, openingRows, rawCandidateRows] = await Promise.all([
       loadRecruitingOrgContext(ctx, now),
       openingsQuery.orderBy('o.updated_at', 'desc').orderBy('o.id', 'desc').limit(200).execute(),
       candQuery
-        .orderBy(
-          sql`CASE WHEN c.stage IN ('applied', 'screening', 'interview', 'offer') THEN 0 WHEN c.stage = 'hired' THEN 1 ELSE 2 END`,
-          'asc',
-        )
+        .orderBy(stagePriorityOrder, 'asc')
         .orderBy('c.updated_at', 'desc')
         .orderBy('c.id', 'desc')
         .limit(RECRUITING_PIPELINE_BOARD_MAX_CANDIDATES + 1)
@@ -639,7 +642,12 @@ export const recruitingPipelineBoard = defineQuery({
             probationMonths: o.probation_months,
             startOn: isoDate(o.start_on),
             expiresOn,
-            isExpiringSoon: isOfferExpiringSoon(status, expiresOn, expiringCutoffIso),
+            isExpiringSoon: isOfferExpiringSoon(
+              status,
+              expiresOn,
+              orgContext.localToday,
+              expiringCutoffIso,
+            ),
           },
         });
       }

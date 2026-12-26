@@ -35,6 +35,8 @@ import {
   type HrDepartmentWritten,
   type HrJobOfferPdfResult,
   type HrJobOfferWritten,
+  type HrJobPayChangeApplyDueResult,
+  type HrJobPayChangeView,
   type HrOpeningWritten,
   type HrPreboardingInviteCreated,
   type HrPublicPreboardingSubmitResult,
@@ -1028,6 +1030,38 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
     );
     expect(globalHired.stage).toBe('hired');
     expect(globalHired.syncedFromOfferId).toBe(globalOffer.offerId);
+
+    // Mid-probation pay change on a Global hire preserves 90-day probation terms without hitting VN Art. 25 errors.
+    const globalPayChange = await globalOrg.exec<HrJobPayChangeView>(
+      globalOrg.admin,
+      'hr.job_pay_change.create',
+      {
+        employeeId: globalHired.employeeId,
+        changeKind: 'salary_adjustment',
+        effectiveOn: '2026-08-01',
+        newBaseWage: '9200.00',
+        reasonCode: 'probation_adjustment',
+      },
+    );
+    const globalPayApproved = await globalOrg.exec<HrJobPayChangeView>(
+      globalOrg.owner,
+      'hr.job_pay_change.approve',
+      { changeId: globalPayChange.id },
+      asMfa(globalOrg.owner),
+    );
+    if (globalPayApproved.status === 'scheduled') {
+      const appliedDue = await globalOrg.exec<HrJobPayChangeApplyDueResult>(
+        globalOrg.owner,
+        'hr.job_pay_change.apply_due',
+        { asOfDate: '2026-08-01', changeId: globalPayChange.id },
+      );
+      expect(appliedDue.appliedCount).toBe(1);
+      expect(appliedDue.items[0]?.outcome).toBe('applied');
+      expect(appliedDue.items[0]?.appliedEmploymentId).not.toBeNull();
+    } else {
+      expect(globalPayApproved.status).toBe('applied');
+      expect(globalPayApproved.appliedEmploymentId).not.toBeNull();
+    }
 
     // Verify VN org still enforces Art. 25 cap on offer PDF filename and hire_preview.
     const vnOpening = await vnOrg.exec<HrOpeningWritten>(vnOrg.owner, 'hr.recruiting.opening.add', {
