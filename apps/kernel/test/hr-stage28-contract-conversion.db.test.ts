@@ -1261,6 +1261,12 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
     );
     expect(globalConvertRes.convertedCount).toBe(1);
     expect(globalConvertRes.results[0]!.contractType).toBe('indefinite');
+    const { rows: globalConvertAddendums } = await adminPool.query<{ change_summary: string }>(
+      `SELECT change_summary FROM ludy_hr.contract_addendum WHERE org_id = $1 AND id = $2`,
+      [globalOrg.orgId, globalConvertRes.results[0]!.addendumId],
+    );
+    expect(globalConvertAddendums[0]!.change_summary).toContain('Converted to official employment');
+    expect(globalConvertAddendums[0]!.change_summary).not.toContain('Chuyển sang hợp đồng');
     const globalHubCleared = await globalOrg.query<HrContractConversionHubResult>(
       globalOrg.admin,
       'hr.contract.conversion_hub',

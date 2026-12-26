@@ -1482,14 +1482,20 @@ export const contractOneClickConvertCommand = defineCommand({
             : prepared.contract_type === 'fixed_term'
               ? 'xác định thời hạn'
               : 'dưới 01 tháng';
+        const globalContractLabel =
+          prepared.contract_type === 'indefinite'
+            ? 'indefinite-term'
+            : prepared.contract_type === 'fixed_term'
+              ? 'fixed-term'
+              : 'under-1-month';
         const noteSuffix = item.note ? ` (${item.note.trim()})` : '';
         const changeSummary =
           isArt20Override && item.art20ExceptionCode && item.art20ExceptionNote
             ? `[Ngoại lệ Điều 20(2): ${item.art20ExceptionCode}] ${item.art20ExceptionNote.trim()}`.slice(0, 2000)
-            : `Chuyển sang hợp đồng lao động chính thức (${contractLabel}) kể từ ngày ${effectiveFrom}.${noteSuffix}`.slice(
-                0,
-                2000,
-              );
+            : (globalPack
+                ? `Converted to official employment (${globalContractLabel}) effective ${effectiveFrom}.${noteSuffix}`
+                : `Chuyển sang hợp đồng lao động chính thức (${contractLabel}) kể từ ngày ${effectiveFrom}.${noteSuffix}`
+              ).slice(0, 2000);
         const previousPayRate = newest.probationWage ?? payRateOfTerms(newest);
         const newPayRate = payRateOfTerms({
           payBasis: prepared.pay_basis,

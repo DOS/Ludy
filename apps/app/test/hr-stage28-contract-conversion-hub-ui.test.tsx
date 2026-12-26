@@ -274,6 +274,52 @@ describe('HR Stage 28A S28-2 Contract Conversion Hub UI (#8749)', () => {
     expect(html).not.toMatch(/[\u2013\u2014]/);
   });
 
+  it('renders Extend probation action and hides VN Art. 25 badge for Global uncapped probation rows (#13078)', () => {
+    setActiveLocale('en');
+    const globalItem = {
+      ...sampleHubData().items[1]!,
+      displayName: 'Alex Global Probation',
+      probationRoleTier: null,
+      probationCapDays: null,
+      probationUsedDays: null,
+      probationRemainingCapDays: null,
+      maxProbationExtendedUntil: null,
+      probationExceedsCap: false,
+      statutoryReason: 'Probation ended 5 day(s) ago (2026-05-10); review probation outcome or extend probation.',
+    };
+    const globalHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <HrContractConversionHubPanel
+            entities={[{ id: ENTITY_ID, name: 'Acme Global Inc.' }]}
+            dataOverride={{
+              ...sampleHubData(),
+              summary: {
+                ...sampleHubData().summary,
+                totalActionable: 1,
+                returnedCount: 1,
+                probationOverdueCount: 1,
+                fixedTermPast30dAutoIndefiniteCount: 0,
+                finalFixedTermMustIndefiniteCount: 0,
+                art20AutoIndefiniteCount: 0,
+                mustConvertToIndefiniteCount: 0,
+              },
+              items: [globalItem],
+            }}
+          />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(globalHtml).toContain(`data-testid="hr-contract-conversion-extend-probation-${EMP_PROB}"`);
+    expect(globalHtml).toContain(`data-testid="hr-contract-conversion-convert-probation-${EMP_PROB}"`);
+    expect(globalHtml).not.toContain('data-testid="hr-contract-conversion-art25-badge"');
+
+    const globalExtendSheet = buildOneClickSheetState(globalItem, 'extend_probation', '2026-05-15');
+    expect(globalExtendSheet.extendedUntil).toBe('2026-05-17');
+    expect(getOneClickSheetValidation(globalExtendSheet).confirmDisabled).toBe(false);
+  });
+
   it('builds compliant sheet state and oneClickConvert payloads across modes', () => {
     const data = sampleHubData();
     const past30Item = data.items[0]!;
