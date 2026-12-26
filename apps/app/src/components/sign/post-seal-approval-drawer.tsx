@@ -44,7 +44,7 @@ import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { toUnits } from '../../lib/decimal.ts';
 import { ApiError } from '../../lib/errors.ts';
 import { installedModules, useModulesVersion } from '../../lib/org-modules.ts';
-import { invoiceInput } from '../../lib/order-handoff.ts';
+import { invoiceInput, invoicePlan } from '../../lib/order-handoff.ts';
 import { stagesForPipeline } from '../../lib/pipelines.ts';
 import {
   signApi,
@@ -115,6 +115,7 @@ export interface PostSealBundleExecutionState {
   orderInvoiceAttempt: {
     key: string;
     input: { handoff: SalesOrderHandoff; lineNos?: number[] };
+    skippedLines: number[];
   } | null;
   partialProjectId: string | null;
   frozenProjectDraft: SignProjectKickoffDraft | null;
@@ -125,6 +126,7 @@ export interface StepRunReport {
   readonly key: PostSealBundleActionKey;
   readonly status: 'succeeded' | 'failed';
   readonly message?: string | undefined;
+  readonly skippedLines?: readonly number[] | undefined;
 }
 
 export interface PostSealApprovalDrawerProps {
@@ -169,16 +171,17 @@ export function resolvePostSealDrawerCounterparty(input: {
 }
 /**
  * Returns whether the linked CRM quote or sales order is in a valid state to allow moving a deal to Won.
- * Blocks expired/rejected quotes and cancelled/unconfirmed orders from marking a deal Won.
+ * Blocks expired/rejected quotes and cancelled/unconfirmed orders (including an accepted quote whose order was cancelled).
  */
 export function isCrmSourceEligibleForDealWin(input: {
   sourceKind: string;
   quote: Pick<Quote, 'status' | 'expired'> | null;
   order: Pick<SalesOrder, 'status'> | null;
   canAcceptQuote: boolean;
+  hasLinkedConfirmedOrder: boolean;
 }): boolean {
   if (input.sourceKind === 'crm_quote') {
-    return input.canAcceptQuote || input.quote?.status === 'accepted';
+    return input.canAcceptQuote || (input.quote?.status === 'accepted' && input.hasLinkedConfirmedOrder);
   }
   if (input.sourceKind === 'crm_order') {
     return input.order?.status === 'confirmed';
@@ -816,6 +819,7 @@ export async function executePostSealBundle(
     } else {
       try {
         let draftId = execState.createdInvoiceDraftId;
+        let skippedOrderLines: number[] = [];
         if (isCrmLinked) {
           if (!draftId) {
             if (!currentConfirmedOrderId) {
@@ -840,8 +844,10 @@ export async function executePostSealBundle(
               execState.orderInvoiceAttempt = {
                 key: crypto.randomUUID(),
                 input: built,
+                skippedLines: invoicePlan(handoff.lines, heldNow).skipped,
               };
             }
+            skippedOrderLines = execState.orderInvoiceAttempt.skippedLines;
             try {
               const draft = await api.createInvoiceFromOrder({
                 ...execState.orderInvoiceAttempt.input,
@@ -909,7 +915,11 @@ export async function executePostSealBundle(
         });
         execState.createdInvoiceDraftId = null;
         execState.orderInvoiceAttempt = null;
-        reports.push({ key: 'createFinanceDraft', status: 'succeeded' });
+        reports.push({
+          key: 'createFinanceDraft',
+          status: 'succeeded',
+          ...(skippedOrderLines.length > 0 ? { skippedLines: skippedOrderLines } : {}),
+        });
       } catch (err) {
         reports.push({ key: 'createFinanceDraft', status: 'failed', message: errorMessage(err) });
       }
@@ -987,17 +997,21 @@ export async function executePostSealBundle(
   }
 
   const failed = reports.filter((r) => r.status === 'failed');
+  const hasSkippedOrderLines = reports.some((r) => (r.skippedLines?.length ?? 0) > 0);
   const hasUnfinishedPartialWork =
     execState.partialProjectId !== null ||
     (execState.createdInvoiceDraftId !== null && checked.createFinanceDraft && bundlePlan.createFinanceDraft.available);
-  if (failed.length === 0 && !hasUnfinishedPartialWork) {
+  if (failed.length === 0 && !hasUnfinishedPartialWork && !hasSkippedOrderLines) {
     await api.recordPostSealAction({
       envelopeId: item.envelopeId,
       contractDirection,
       opsStatus: 'completed',
     });
   }
-  return { reports, completedAll: failed.length === 0 && !hasUnfinishedPartialWork };
+  return {
+    reports,
+    completedAll: failed.length === 0 && !hasUnfinishedPartialWork && !hasSkippedOrderLines,
+  };
 }
 
 function safeInstalledModules(): string[] {
@@ -1292,6 +1306,7 @@ export function PostSealApprovalDrawer({
         quote,
         order,
         canAcceptQuote,
+        hasLinkedConfirmedOrder: Boolean(linkedConfirmedOrderId),
       }),
   );
 
@@ -1968,6 +1983,12 @@ export function PostSealApprovalDrawer({
                           })}
                         </p>
                       </div>
+                    ) : null}
+
+                    {report?.skippedLines && report.skippedLines.length > 0 ? (
+                      <p className="text-xs text-warning" data-testid="post-seal-drawer-skipped-lines">
+                        {tBridge('skippedLinesNote', { lines: report.skippedLines.join(', ') })}
+                      </p>
                     ) : null}
 
                     {report?.status === 'failed' && report.message ? (

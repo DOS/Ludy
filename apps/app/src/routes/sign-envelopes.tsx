@@ -5280,10 +5280,20 @@ export function SignEnvelopesPage() {
                   </Button>
                 </div>
               ) : filteredPendingPostSealItems.length === 0 ? (
-                <Empty
-                  title={t('postSealApprovalDrawer.queueEmptyTitle')}
-                  hint={t('postSealApprovalDrawer.queueEmptyHint')}
-                />
+                hasSearchQuery && pendingPostSealItems.length > 0 ? (
+                  <EnvelopeMstSearchEmptyCard
+                    query={searchQuery}
+                    onReset={() => {
+                      setSearchQuery('');
+                      setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
+                    }}
+                  />
+                ) : (
+                  <Empty
+                    title={t('postSealApprovalDrawer.queueEmptyTitle')}
+                    hint={t('postSealApprovalDrawer.queueEmptyHint')}
+                  />
+                )
               ) : (
                 <DataTable
                   stacked

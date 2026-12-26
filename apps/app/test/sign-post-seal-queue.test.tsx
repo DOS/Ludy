@@ -673,6 +673,7 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
         quote: { status: 'sent', expired: true },
         order: null,
         canAcceptQuote: false,
+        hasLinkedConfirmedOrder: false,
       }),
     ).toBe(false);
     expect(
@@ -681,14 +682,7 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
         quote: { status: 'rejected', expired: false },
         order: null,
         canAcceptQuote: false,
-      }),
-    ).toBe(false);
-    expect(
-      isCrmSourceEligibleForDealWin({
-        sourceKind: 'crm_order',
-        quote: null,
-        order: { status: 'cancelled' },
-        canAcceptQuote: false,
+        hasLinkedConfirmedOrder: false,
       }),
     ).toBe(false);
     expect(
@@ -697,6 +691,25 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
         quote: { status: 'accepted', expired: false },
         order: null,
         canAcceptQuote: false,
+        hasLinkedConfirmedOrder: false,
+      }),
+    ).toBe(false);
+    expect(
+      isCrmSourceEligibleForDealWin({
+        sourceKind: 'crm_order',
+        quote: null,
+        order: { status: 'cancelled' },
+        canAcceptQuote: false,
+        hasLinkedConfirmedOrder: false,
+      }),
+    ).toBe(false);
+    expect(
+      isCrmSourceEligibleForDealWin({
+        sourceKind: 'crm_quote',
+        quote: { status: 'accepted', expired: false },
+        order: null,
+        canAcceptQuote: false,
+        hasLinkedConfirmedOrder: true,
       }),
     ).toBe(true);
 
@@ -865,6 +878,55 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     const reconciled = await executePostSealBundle(reconcileDeps);
     expect(reconciled.completedAll).toBe(true);
     expect(reconcileDeps.execState.createdInvoiceDraftId).toBeNull();
+
+    // Mixed discounted + undiscounted CRM order reports skippedLines and holds opsStatus pending for review.
+    const mixedOrderItem = makePendingItem({
+      sourceKind: 'crm_order',
+      sourceId: '01900000-0000-7000-8000-000000000501',
+    });
+    const mixedDeps = makeBaseExecDeps({
+      item: mixedOrderItem,
+      linkedConfirmedOrderId: '01900000-0000-7000-8000-000000000501',
+      bundlePlan: buildPostSealBundlePlan({
+        sourceKind: 'crm_order',
+        contractDirection: 'revenue',
+        state: mixedOrderItem.state,
+        modules: { hasFinance: true, hasCrm: true, hasProjects: false },
+        obligation: null,
+        canAcceptQuote: false,
+        canWinDeal: false,
+        hasLinkedConfirmedOrder: true,
+        contractAmount: '50000000',
+        invoiceCurrency: 'VND',
+        hasDefaultInvoiceSeries: true,
+      }),
+      checked: {
+        confirmObligations: false,
+        syncCrmDeal: false,
+        createFinanceDraft: true,
+        createProjectKickoff: false,
+      },
+    });
+    mixedDeps.api.orderHandoff = vi.fn(async () => ({
+      orderId: '01900000-0000-7000-8000-000000000501',
+      orderNumber: 'SO-002',
+      currency: 'VND',
+      buyer: { kind: 'business', partyId: null, name: 'ABC', taxCode: '0101234567', address: null, email: null },
+      lines: [
+        { lineNo: 1, description: 'Line 1', unit: 'Gói', quantity: '1', unitPrice: '30000000', vatRate: '10%', discountAmount: '0' },
+        { lineNo: 2, description: 'Line 2', unit: 'Gói', quantity: '1', unitPrice: '20000000', vatRate: '10%', discountAmount: '1000000' },
+      ],
+    }) as unknown as SalesOrderHandoff);
+    const mixedRes = await executePostSealBundle(mixedDeps);
+    expect(mixedRes.completedAll).toBe(false);
+    expect(mixedRes.reports[0]).toMatchObject({
+      key: 'createFinanceDraft',
+      status: 'succeeded',
+      skippedLines: [2],
+    });
+    expect(mixedDeps.api.recordPostSealAction).not.toHaveBeenCalledWith(
+      expect.objectContaining({ opsStatus: 'completed' }),
+    );
   });
 
   it('re-records projectId on retry if recordPostSealAction failed right after createProject, and skips tasks on cross-tab race', async () => {
