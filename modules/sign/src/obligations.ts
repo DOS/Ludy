@@ -794,11 +794,24 @@ function sanitizeIncomingProposal(
           raw.depositProposal.dueDays <= 365
             ? raw.depositProposal.dueDays
             : null;
+        const rawDepPct = raw.depositProposal.depositPercent;
+        const depPercentGrounded =
+          typeof rawDepPct === 'number' &&
+          Number.isInteger(rawDepPct) &&
+          rawDepPct >= 1 &&
+          rawDepPct <= 100 &&
+          Array.from(
+            depNorm.matchAll(/(?<![\p{L}\p{N}.,+\-\u2212])([1-9]\d{0,2})\s*%/gu),
+            (m) => Number.parseInt(m[1]!, 10),
+          ).includes(rawDepPct)
+            ? rawDepPct
+            : null;
         if (depAmount !== null && new Decimal(depAmount).gt(0)) {
           depositProposal = {
             amount: depAmount,
             currency: 'VND',
             dueDays: depDueDays,
+            ...(depPercentGrounded !== null ? { depositPercent: depPercentGrounded } : {}),
             pageNumber: depPage,
             quoteExcerpt: depQuote,
             proposedByAi: true,

@@ -580,9 +580,16 @@ export function EnvelopeObligationsCard({
                     {t('depositProposalLabel', {
                       amount: f.money(proposal.depositProposal.amount, 'VND'),
                     })}
-                    {proposal.depositProposal.dueDays !== null
-                      ? ` (${t('depositProposalDueDays', { days: String(proposal.depositProposal.dueDays) })})`
-                      : ''}
+                    {(() => {
+                      const details: string[] = [];
+                      if (typeof proposal.depositProposal.depositPercent === 'number') {
+                        details.push(`${proposal.depositProposal.depositPercent}%`);
+                      }
+                      if (proposal.depositProposal.dueDays !== null) {
+                        details.push(t('depositProposalDueDays', { days: String(proposal.depositProposal.dueDays) }));
+                      }
+                      return details.length > 0 ? ` (${details.join(', ')})` : '';
+                    })()}
                   </span>
                   <Button
                     type="button"

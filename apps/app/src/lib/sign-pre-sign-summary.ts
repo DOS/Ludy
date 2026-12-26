@@ -80,6 +80,34 @@ function parseNonNegativeDecimal(raw: string | number | null | undefined): Insta
   }
 }
 
+export interface PricingTableDepositBreakdown {
+  depositAmount: string;
+  remainingBalance: string;
+  depositPercent: number;
+}
+
+/**
+ * Computes exact VND deposit and remaining balance from a pricing_table grand total using
+ * Decimal ROUND_HALF_UP (matches apps/kernel/src/sign-link.ts server calculation).
+ */
+export function computePricingTableDepositBreakdown(
+  grandTotal: string | null | undefined,
+  depositPercent: number | null | undefined,
+): PricingTableDepositBreakdown | null {
+  if (depositPercent === null || depositPercent === undefined) return null;
+  if (!Number.isInteger(depositPercent) || depositPercent <= 0 || depositPercent > 100) return null;
+  const grand = parseNonNegativeDecimal(grandTotal);
+  if (!grand || grand.lte(0)) return null;
+  const depositDec = grand.times(depositPercent).div(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  if (!depositDec.isFinite() || depositDec.lte(0) || depositDec.gt('9999999999999999')) return null;
+  const remainingDec = Decimal.max(0, grand.minus(depositDec)).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  return {
+    depositAmount: depositDec.toFixed(0),
+    remainingBalance: remainingDec.toFixed(0),
+    depositPercent,
+  };
+}
+
 export function formatPreSignVnd(raw: string | InstanceType<typeof Decimal>, locale: PreSignSummaryLocale): string {
   try {
     const dec = raw instanceof Decimal ? raw : new Decimal(raw);
@@ -309,17 +337,32 @@ export function buildPreSignSummary(input: BuildPreSignSummaryInput): PreSignSum
     if (pricingFields.length > 0) {
       let pricingTotal = new Decimal(0);
       let hasPricingAmount = false;
+      let matchedDepositTargetTotal: InstanceType<typeof Decimal> | null = null;
+      const preview = viewState.depositPreview;
+      const matchingKeyCount =
+        preview?.amountMode === 'formula'
+          ? fields.filter((f) => f.fieldKey === preview.formulaFieldKey).length
+          : 0;
+      const uniqueTargetKey = matchingKeyCount === 1 ? preview?.formulaFieldKey : null;
       for (const field of pricingFields) {
         const computed = computedPricingTotals?.[field.id];
         const computedDec = computed ? parseNonNegativeDecimal(computed.grandTotal) : null;
+        let fieldTotalDec: InstanceType<typeof Decimal> | null = null;
         if (computedDec) {
-          pricingTotal = pricingTotal.plus(computedDec);
-          hasPricingAmount = true;
+          fieldTotalDec = computedDec;
         } else if (isPricingTableConfig(field.options)) {
-          const fallbackDec = computePricingTableFallbackTotal(field.options);
-          if (fallbackDec) {
-            pricingTotal = pricingTotal.plus(fallbackDec);
-            hasPricingAmount = true;
+          fieldTotalDec = computePricingTableFallbackTotal(field.options);
+        }
+        if (fieldTotalDec) {
+          pricingTotal = pricingTotal.plus(fieldTotalDec);
+          hasPricingAmount = true;
+          if (
+            uniqueTargetKey &&
+            preview?.amountMode === 'formula' &&
+            field.fieldKey === uniqueTargetKey &&
+            preview.depositPercent > 0
+          ) {
+            matchedDepositTargetTotal = fieldTotalDec;
           }
         }
       }
@@ -331,6 +374,22 @@ export function buildPreSignSummary(input: BuildPreSignSummaryInput): PreSignSum
           locale === 'en'
             ? `Estimated pricing total: ${formatted} (incl. VAT where applicable).`
             : `Tổng bảng giá ước tính: ${formatted} (đã gồm VAT nếu áp dụng).`;
+        if (preview && matchedDepositTargetTotal) {
+          const breakdown = computePricingTableDepositBreakdown(
+            matchedDepositTargetTotal.toFixed(),
+            preview.depositPercent,
+          );
+          if (breakdown) {
+            const pctDec = parseNonNegativeDecimal(breakdown.depositPercent);
+            depositPercent = pctDec ? pctDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toString() : String(breakdown.depositPercent);
+            const depositFormatted = formatPreSignVnd(breakdown.depositAmount, locale);
+            const remainingFormatted = formatPreSignVnd(breakdown.remainingBalance, locale);
+            line2Text =
+              locale === 'en'
+                ? `${line2Text} VietQR deposit (${depositPercent}%): ${depositFormatted}, remaining ${remainingFormatted}.`
+                : `${line2Text} Cọc VietQR (${depositPercent}%): ${depositFormatted}, còn lại ${remainingFormatted}.`;
+          }
+        }
       }
     }
   }
