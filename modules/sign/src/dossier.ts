@@ -75,8 +75,9 @@ const COMBINED_INVOICE_AND_BANK_RE = new RegExp(
 
 function isNonFinalInvoicePart(rawPart: string | null | undefined): boolean {
   if (!rawPart) return false;
-  const nfcPart = rawPart.normalize('NFC').toLowerCase().replace(/[._-]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const normPart = normalizeLabelText(rawPart.replace(/\./g, ' '));
+  const withoutExt = rawPart.trim().replace(/\.(?:pdf|png|jpe?g|webp|xml|docx?|xlsx?)$/i, '');
+  const nfcPart = withoutExt.normalize('NFC').toLowerCase().replace(/[._-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const normPart = normalizeLabelText(withoutExt.replace(/\./g, ' '));
   if (!normPart) return false;
   if (INVOICE_NON_FINAL_NFC_RE.test(nfcPart) || INVOICE_NON_FINAL_ALWAYS_RE.test(normPart)) {
     return true;
@@ -520,6 +521,12 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
     !isProjectAcceptanceDoc &&
     !CONTRACT_TITLE_PREFIX_RE.test(normalizeLabelText(input.title)) &&
     isAcceptanceEnvelopeTitle(input.title);
+  const isRevisionAcceptanceDoc =
+    Boolean(input.parentEnvelopeId) &&
+    input.relationshipKind === 'revision' &&
+    !isProjectAcceptanceDoc &&
+    !CONTRACT_TITLE_PREFIX_RE.test(normalizeLabelText(input.title)) &&
+    isAcceptanceEnvelopeTitle(input.title);
   const isSelfAcceptanceParent =
     Boolean(input.parentEnvelopeId) &&
     (input.relationshipKind === 'termination' ||
@@ -531,7 +538,7 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
     if (Boolean(input.parentEnvelopeId) && input.hasSignedSealedParent === true) {
       contract = { status: 'present', source: 'sealed_envelope' };
     }
-  } else if (isSignedContract && !isStandaloneAcceptanceDoc) {
+  } else if (isSignedContract && !isStandaloneAcceptanceDoc && !isRevisionAcceptanceDoc) {
     contract =
       input.sourceKind === 'external_archived'
         ? { status: 'present', source: 'external_archived' }
@@ -541,7 +548,7 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
   let acceptance: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
   if (isSignedContract && isProjectAcceptanceDoc) {
     acceptance = { status: 'present', source: 'project_acceptance' };
-  } else if (isSignedContract && isStandaloneAcceptanceDoc) {
+  } else if (isSignedContract && (isStandaloneAcceptanceDoc || isRevisionAcceptanceDoc)) {
     acceptance = { status: 'present', source: 'standalone_acceptance' };
   } else if (isSignedContract && isSelfAcceptanceParent) {
     acceptance = { status: 'present', source: 'parent_envelope' };
@@ -1117,24 +1124,106 @@ async function hydrateDossierEnvelopes(
     (k) => currentAttachmentByFieldId.get(k.field_id) === k.file_id,
   );
   const followupParents = new Set<string>();
-  const childAcceptanceCandidates = childFollowups.filter((child) => {
-    if (!child.parent_envelope_id) return false;
+  const childAcceptanceCandidates: Array<{
+    rootParentId: string;
+    id: string;
+    source_kind: string;
+    seal_status: string | null;
+    source_file_id: string | null;
+    sealed_file_id: string | null;
+    certificate_file_id: string | null;
+  }> = [];
+  const revisionSeedParentById = new Map<string, string>();
+  for (const child of childFollowups) {
+    if (!child.parent_envelope_id) continue;
     const isConfidentialChild = isConfidentialSourceKind(child.source_kind);
+    const isSealedChild =
+      child.source_kind === 'external_archived' || child.seal_status === 'sealed';
     if (child.relationship_kind === 'termination') {
       // Preserve existing hasChildFollowup behavior for confidential HR/meeting envelopes.
       followupParents.add(child.parent_envelope_id);
-      return (
-        !isConfidentialChild &&
-        (child.source_kind === 'external_archived' || child.seal_status === 'sealed')
-      );
-    }
-    return (
+      if (!isConfidentialChild && isSealedChild) {
+        childAcceptanceCandidates.push({
+          rootParentId: child.parent_envelope_id,
+          id: child.id,
+          source_kind: child.source_kind,
+          seal_status: child.seal_status,
+          source_file_id: child.source_file_id,
+          sealed_file_id: child.sealed_file_id,
+          certificate_file_id: child.certificate_file_id,
+        });
+      }
+      if (!isConfidentialChild) {
+        revisionSeedParentById.set(child.id, child.parent_envelope_id);
+      }
+    } else if (
       !isConfidentialChild &&
-      (child.source_kind === 'external_archived' || child.seal_status === 'sealed') &&
       child.relationship_kind === 'addendum' &&
       isAcceptanceEnvelopeTitle(child.title)
-    );
-  });
+    ) {
+      if (isSealedChild) {
+        childAcceptanceCandidates.push({
+          rootParentId: child.parent_envelope_id,
+          id: child.id,
+          source_kind: child.source_kind,
+          seal_status: child.seal_status,
+          source_file_id: child.source_file_id,
+          sealed_file_id: child.sealed_file_id,
+          certificate_file_id: child.certificate_file_id,
+        });
+      }
+      revisionSeedParentById.set(child.id, child.parent_envelope_id);
+    }
+  }
+  // Follow up to 3 bounded revision hops from acceptance/termination addenda so a revised
+  // signed acceptance still credits the root contract.
+  let revFrontier = new Map(revisionSeedParentById);
+  const seenRevIds = new Set(revFrontier.keys());
+  for (let depth = 0; depth < 3 && revFrontier.size > 0; depth += 1) {
+    const revRows = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'parent_envelope_id',
+        'status',
+        'seal_status',
+        'title',
+        'source_kind',
+        'source_file_id',
+        'sealed_file_id',
+        'certificate_file_id',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('parent_envelope_id', 'in', [...revFrontier.keys()])
+      .where('relationship_kind', '=', 'revision')
+      .where('source_kind', 'not in', [...CONFIDENTIAL_SOURCE_KINDS])
+      .execute();
+    const nextFrontier = new Map<string, string>();
+    for (const rev of revRows) {
+      if (!rev.parent_envelope_id || seenRevIds.has(rev.id)) continue;
+      const rootParentId = revFrontier.get(rev.parent_envelope_id);
+      if (!rootParentId) continue;
+      seenRevIds.add(rev.id);
+      if (
+        rev.status === 'completed' &&
+        (rev.source_kind === 'external_archived' || rev.seal_status === 'sealed') &&
+        !CONTRACT_TITLE_PREFIX_RE.test(normalizeLabelText(rev.title)) &&
+        isAcceptanceEnvelopeTitle(rev.title)
+      ) {
+        childAcceptanceCandidates.push({
+          rootParentId,
+          id: rev.id,
+          source_kind: rev.source_kind,
+          seal_status: rev.seal_status,
+          source_file_id: rev.source_file_id,
+          sealed_file_id: rev.sealed_file_id,
+          certificate_file_id: rev.certificate_file_id,
+        });
+      }
+      nextFrontier.set(rev.id, rootParentId);
+    }
+    revFrontier = nextFrontier;
+  }
   const childAcceptanceIds = childAcceptanceCandidates.map((c) => c.id);
   const childDocs =
     childAcceptanceIds.length > 0
@@ -1283,7 +1372,6 @@ async function hydrateDossierEnvelopes(
 
   const acceptanceParents = new Set<string>();
   for (const child of childAcceptanceCandidates) {
-    if (!child.parent_envelope_id) continue;
     const cDocs = childDocsByEnv.get(child.id) ?? [];
     const cCoreIds = [
       ...(child.sealed_file_id ? [child.sealed_file_id] : []),
@@ -1292,7 +1380,7 @@ async function hydrateDossierEnvelopes(
     ];
     const hasMissingChildSource = cDocs.length === 0 && !child.source_file_id;
     if (!hasMissingChildSource && cCoreIds.every((id) => ownedReadableIds.has(id))) {
-      acceptanceParents.add(child.parent_envelope_id);
+      acceptanceParents.add(child.rootParentId);
     }
   }
 
