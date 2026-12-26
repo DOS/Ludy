@@ -742,6 +742,7 @@ import {
   zBankStatementImport,
   zBankStatementParsePdfInput,
   zBankStatementParsePdfResult,
+  zBankFeedCurrency,
   zBankUnlinkVoucherInput,
   zBankUnlinkVoucherResult,
   zStatementLines,
@@ -1988,7 +1989,7 @@ export const financeContractParts = {
     // The accounts a connection reaches, as the worker last listed them.
     listed: oc
       .input(z.object({ connectionId: zId }))
-      .output(z.array(z.object({ externalAccountId: z.string(), displayName: z.string(), listedAt: z.string() }))),
+      .output(z.array(z.object({ externalAccountId: z.string(), displayName: z.string(), currency: zBankFeedCurrency.nullable().optional(), listedAt: z.string() }))),
     // The webhook hook key of a connection whose provider signs notices with the customer's own secret (Tingee, #4203): makes the hook or replaces its key, and answers the key once (only its SHA-256 is kept; the old address stops at
     // once). No idempotency key: a replay would hand the secret out again. Owners and admins.
     hookSet: oc.input(zBankFeedHookSet).output(zBankFeedHookCreated),
