@@ -1,0 +1,463 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Tests for Wave 54C (Slice 191, #13041): "Chờ bàn giao sau ký (N)" Smart View,
+// content-free Vy Home Today count i18n, and 1-click unified PostSealApprovalDrawer.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactElement, ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { describe, expect, it, vi } from 'vitest';
+import type { SignPostSealPendingItem } from '@ludy/kernel-contract';
+import {
+  EnvelopeSmartViewsBar,
+  computeEnvelopeSmartViewCounts,
+  filterEnvelopesBySmartView,
+  parseEnvelopeSmartViewParam,
+} from '../src/components/sign/envelope-smart-views.tsx';
+import {
+  PostSealApprovalDrawer,
+  buildPostSealBundlePlan,
+  buildStandalonePostSealEInvoicePayload,
+  filterPendingPostSealItems,
+  isEligiblePostSealApprovalItem,
+} from '../src/components/sign/post-seal-approval-drawer.tsx';
+import { catalog } from '../src/i18n/runtime.ts';
+import type { SignEnvelopeSummary } from '../src/lib/sign-api.ts';
+
+vi.mock('@tanstack/react-router', async () => {
+  const { createElement } = await import('react');
+  return {
+    Link: ({
+      children,
+      className,
+      to,
+      ...rest
+    }: { children?: ReactNode; className?: string; to?: string } & Record<string, unknown>) =>
+      createElement(
+        'a',
+        {
+          href: typeof to === 'string' ? to : '#',
+          ...(className ? { className } : {}),
+          ...(typeof rest['data-testid'] === 'string' ? { 'data-testid': rest['data-testid'] } : {}),
+        },
+        children,
+      ),
+  };
+});
+
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createElement } = await import('react');
+  const pass =
+    (tag: string) =>
+    ({ children, ...rest }: Record<string, unknown> & { children?: ReactNode }) =>
+      createElement(tag, rest, children);
+  return {
+    Sheet: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+      open ? createElement('div', { role: 'dialog', 'aria-modal': 'true' }, children) : null,
+    SheetContent: pass('div'),
+    SheetHeader: pass('div'),
+    SheetBody: pass('div'),
+    SheetFooter: pass('div'),
+    SheetTitle: pass('h2'),
+    SheetDescription: pass('p'),
+  };
+});
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  const proxyNode = (segments: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_target, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (options?: { input?: unknown }) => ({
+            queryKey: options?.input === undefined ? segments : [...segments, options.input],
+            queryFn: () => Promise.resolve(null),
+          });
+        }
+        if (prop === 'key') return () => segments;
+        return proxyNode([...segments, prop]);
+      },
+    });
+  return {
+    orpc: proxyNode([]),
+    queryClient: new QC({ defaultOptions: { queries: { retry: false } } }),
+    client: {},
+    errorMessage: (e: unknown) => String(e),
+  };
+});
+
+vi.mock('../src/lib/org-modules.ts', () => ({
+  installedModules: () => ['sign', 'finance', 'crm', 'projects'],
+  useModulesVersion: () => 1,
+}));
+
+vi.mock('../src/lib/ai-availability.ts', () => ({
+  useAiAvailability: () => ({ status: 'off', reason: 'disabled' }),
+}));
+
+vi.mock('../src/components/entity-switcher.tsx', () => ({
+  useLegalEntity: () => ({ entityId: '01900000-0000-7000-8000-0000000000ee' }),
+}));
+
+function makePendingItem(overrides: Partial<SignPostSealPendingItem> = {}): SignPostSealPendingItem {
+  return {
+    envelopeId: '01900000-0000-7000-8000-000000000101',
+    title: 'Hợp đồng cung cấp phần mềm ABC 2026',
+    sourceKind: 'standalone',
+    sourceId: null,
+    certificateCode: 'SIGN-2026-0191',
+    completedAt: '2026-12-25T09:00:00.000Z',
+    state: {
+      envelopeId: '01900000-0000-7000-8000-000000000101',
+      contractDirection: 'revenue',
+      salesInvoiceDraftId: null,
+      expenseBillRefId: null,
+      projectId: null,
+      crmSyncedAt: null,
+      opsStatus: 'pending',
+      updatedBy: null,
+      updatedAt: null,
+      persisted: false,
+    },
+    ...overrides,
+  };
+}
+
+function makeEnvelope(overrides: Partial<SignEnvelopeSummary> = {}): SignEnvelopeSummary {
+  return {
+    id: '01900000-0000-7000-8000-000000000101',
+    title: 'Hợp đồng cung cấp phần mềm ABC 2026',
+    status: 'completed',
+    routingMode: 'parallel',
+    sourceKind: 'standalone',
+    sourceId: null,
+    parentEnvelopeId: null,
+    relationshipKind: null,
+    sourceFileId: '01900000-0000-7000-8000-000000000099',
+    inspectStatus: 'passed',
+    sealStatus: 'sealed',
+    certificateCode: 'SIGN-2026-0191',
+    pageCount: 3,
+    expiresAt: null,
+    sentAt: '2026-12-24T08:00:00.000Z',
+    completedAt: '2026-12-25T09:00:00.000Z',
+    voidedAt: null,
+    expiredAt: null,
+    version: 1,
+    createdBy: '01900000-0000-7000-8000-000000000010',
+    createdAt: '2026-12-24T08:00:00.000Z',
+    updatedAt: '2026-12-25T09:00:00.000Z',
+    signerSummary: { total: 2, signed: 2, waitingForMe: false },
+    folderId: null,
+    folderName: null,
+    starred: false,
+    recipients: [],
+    ...overrides,
+  };
+}
+
+function renderWithProviders(locale: 'vi' | 'en', node: ReactElement): string {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe('Wave 54C (#13041): Pending Post-Seal Smart View', () => {
+  it('parses ?smartView=pending_post_seal and filters by pendingPostSealEnvelopeIds', () => {
+    expect(parseEnvelopeSmartViewParam('pending_post_seal')).toBe('pending_post_seal');
+
+    const sealedPending = makeEnvelope({ id: 'env-1' });
+    const sealedDone = makeEnvelope({ id: 'env-2', title: 'Hợp đồng đã bàn giao' });
+    const pendingSet = new Set(['env-1']);
+
+    const counts = computeEnvelopeSmartViewCounts([sealedPending, sealedDone], {
+      nowMs: Date.parse('2026-12-26T00:00:00Z'),
+      pendingPostSealEnvelopeIds: pendingSet,
+    });
+    expect(counts.pending_post_seal).toBe(1);
+
+    const filtered = filterEnvelopesBySmartView([sealedPending, sealedDone], 'pending_post_seal', {
+      nowMs: Date.parse('2026-12-26T00:00:00Z'),
+      pendingPostSealEnvelopeIds: pendingSet,
+    });
+    expect(filtered.map((e) => e.id)).toEqual(['env-1']);
+  });
+
+  it('renders the Vietnamese and English pending post-seal pill with count and 44px touch target', () => {
+    const counts = {
+      all: 5,
+      pending_post_seal: 3,
+      awaiting_customer: 1,
+      awaiting_internal: 1,
+      expiring_soon: 0,
+      hr_records: 0,
+      addendum: 0,
+    };
+    const viHtml = renderWithProviders(
+      'vi',
+      <EnvelopeSmartViewsBar activeView="pending_post_seal" counts={counts} onSelectView={() => {}} />,
+    );
+    expect(viHtml).toContain('Chờ bàn giao sau ký');
+    expect(viHtml).toContain('data-testid="sign-smart-view-pending_post_seal"');
+    expect(viHtml).toContain('data-testid="sign-smart-view-count-pending_post_seal"');
+    expect(viHtml).toContain('>3</span>');
+    expect(viHtml).toContain('min-h-11');
+
+    const enHtml = renderWithProviders(
+      'en',
+      <EnvelopeSmartViewsBar activeView="pending_post_seal" counts={counts} onSelectView={() => {}} />,
+    );
+    expect(enHtml).toContain('Pending post-seal ops');
+  });
+
+  it('filters pending post-seal queue diacritic-insensitively and excludes confidential kinds', () => {
+    const items: SignPostSealPendingItem[] = [
+      makePendingItem({ envelopeId: 'e1', title: 'Hợp đồng phần mềm', sourceKind: 'standalone' }),
+      makePendingItem({ envelopeId: 'e2', title: 'Hợp đồng lao động', sourceKind: 'hr_contract' }),
+      makePendingItem({ envelopeId: 'e3', title: 'Biên bản họp HĐQT', sourceKind: 'meeting_minutes' }),
+      makePendingItem({ envelopeId: 'e4', title: 'Báo giá thiết bị', certificateCode: 'CERT-88', sourceKind: 'crm_quote' }),
+    ];
+
+    expect(filterPendingPostSealItems(items, '').map((i) => i.envelopeId)).toEqual(['e1', 'e4']);
+    expect(filterPendingPostSealItems(items, 'phan mem').map((i) => i.envelopeId)).toEqual(['e1']);
+    expect(filterPendingPostSealItems(items, 'cert-88').map((i) => i.envelopeId)).toEqual(['e4']);
+    expect(isEligiblePostSealApprovalItem(items[1])).toBe(false);
+    expect(isEligiblePostSealApprovalItem(items[2])).toBe(false);
+  });
+});
+
+describe('Wave 54C (#13041): buildPostSealBundlePlan & payload helpers', () => {
+  it('enables all 4 bundle actions deterministically when eligible and prevents duplicates when recorded', () => {
+    const readyPlan = buildPostSealBundlePlan({
+      sourceKind: 'crm_quote',
+      contractDirection: 'revenue',
+      state: {
+        salesInvoiceDraftId: null,
+        expenseBillRefId: null,
+        projectId: null,
+        crmSyncedAt: null,
+      },
+      modules: { hasFinance: true, hasCrm: true, hasProjects: true },
+      obligation: {
+        id: 'obl-1',
+        orgId: 'org-1',
+        envelopeId: 'env-1',
+        counterpartyName: 'Công ty ABC',
+        counterpartyTaxCode: '0101234567',
+        effectiveDate: '2026-12-25',
+        expiryDate: '2027-12-25',
+        renewalNoticeDays: 30,
+        autoRenew: false,
+        contractValue: '50000000',
+        currency: 'VND',
+        obligations: [],
+        proposal: {
+          counterpartyName: 'Công ty ABC',
+          counterpartyTaxCode: '0101234567',
+          effectiveDate: '2026-12-25',
+          expiryDate: '2027-12-25',
+          renewalNoticeDays: 30,
+          autoRenew: false,
+          contractValue: '50000000',
+          currency: 'VND',
+          obligations: [],
+          citations: [],
+          proposedByAi: true,
+        },
+        status: 'proposed',
+        confirmedBy: null,
+        confirmedAt: null,
+        updatedAt: '2026-12-25T09:00:00Z',
+      },
+      canAcceptQuote: true,
+      canWinDeal: true,
+      hasLinkedConfirmedOrder: true,
+      contractAmount: '50000000',
+      invoiceCurrency: 'VND',
+      hasDefaultInvoiceSeries: true,
+    });
+
+    expect(readyPlan.confirmObligations).toMatchObject({ available: true, defaultChecked: true, reason: 'ready' });
+    expect(readyPlan.syncCrmDeal).toMatchObject({ available: true, defaultChecked: true, reason: 'ready' });
+    expect(readyPlan.createFinanceDraft).toMatchObject({ available: true, defaultChecked: true, reason: 'ready' });
+    expect(readyPlan.createProjectKickoff).toMatchObject({ available: true, defaultChecked: true, reason: 'ready' });
+
+    const alreadyRecordedPlan = buildPostSealBundlePlan({
+      sourceKind: 'crm_quote',
+      contractDirection: 'revenue',
+      state: {
+        salesInvoiceDraftId: '01900000-0000-7000-8000-000000000201',
+        expenseBillRefId: null,
+        projectId: '01900000-0000-7000-8000-000000000202',
+        crmSyncedAt: '2026-12-25T10:00:00Z',
+      },
+      modules: { hasFinance: true, hasCrm: true, hasProjects: true },
+      obligation: null,
+      canAcceptQuote: false,
+      canWinDeal: false,
+      hasLinkedConfirmedOrder: true,
+      contractAmount: '50000000',
+      invoiceCurrency: 'VND',
+      hasDefaultInvoiceSeries: true,
+    });
+
+    expect(alreadyRecordedPlan.syncCrmDeal).toMatchObject({ available: false, completed: true, reason: 'already_done' });
+    expect(alreadyRecordedPlan.createFinanceDraft).toMatchObject({
+      available: false,
+      completed: true,
+      reason: 'already_done',
+    });
+    expect(alreadyRecordedPlan.createProjectKickoff).toMatchObject({
+      available: false,
+      completed: true,
+      reason: 'already_done',
+    });
+  });
+
+  it('blocks VND e-invoice draft on non-VND, expense, and internal contracts', () => {
+    const base = {
+      sourceKind: 'standalone',
+      state: { salesInvoiceDraftId: null, expenseBillRefId: null, projectId: null, crmSyncedAt: null },
+      modules: { hasFinance: true, hasCrm: false, hasProjects: false },
+      obligation: null,
+      canAcceptQuote: false,
+      canWinDeal: false,
+      hasLinkedConfirmedOrder: false,
+      contractAmount: '1000',
+      hasDefaultInvoiceSeries: true,
+    };
+
+    expect(
+      buildPostSealBundlePlan({ ...base, contractDirection: 'revenue', invoiceCurrency: 'USD' }).createFinanceDraft,
+    ).toMatchObject({ available: false, reason: 'currency_unsupported' });
+
+    expect(
+      buildPostSealBundlePlan({ ...base, contractDirection: 'expense', invoiceCurrency: 'VND' }).createFinanceDraft,
+    ).toMatchObject({ available: false, reason: 'expense_manual_finance' });
+
+    expect(
+      buildPostSealBundlePlan({ ...base, contractDirection: 'internal', invoiceCurrency: 'VND' }).createFinanceDraft,
+    ).toMatchObject({ available: false, reason: 'internal_no_finance' });
+
+    // CRM-linked envelopes must route strictly through order handoff (never standalone draft fallback).
+    expect(
+      buildPostSealBundlePlan({
+        ...base,
+        sourceKind: 'crm_quote',
+        contractDirection: 'revenue',
+        invoiceCurrency: 'VND',
+        hasLinkedConfirmedOrder: false,
+      }).createFinanceDraft,
+    ).toMatchObject({ available: false, reason: 'missing_amount_or_series' });
+  });
+
+  it('builds a strict EInvoiceDraftSave payload for standalone VND contracts', () => {
+    const payload = buildStandalonePostSealEInvoicePayload({
+      title: 'Hợp đồng dịch vụ',
+      certificateCode: 'SIGN-2026-0191',
+      amount: '25000000',
+      seriesId: '01900000-0000-7000-8000-000000000301',
+      legalEntityId: '01900000-0000-7000-8000-000000000302',
+      buyerName: 'Công ty Minh Anh',
+      buyerTaxCode: '0312345678',
+      date: '2026-12-26',
+    });
+
+    expect(payload.buyer.kind).toBe('business');
+    expect(payload.buyer.taxCode).toBe('0312345678');
+    expect(payload.lines).toEqual([
+      {
+        description: 'Hợp đồng dịch vụ (SIGN-2026-0191)',
+        unit: null,
+        quantity: '1',
+        unitPrice: '25000000',
+        vatRate: '10%',
+      },
+    ]);
+  });
+});
+
+describe('Wave 54C (#13041): PostSealApprovalDrawer rendering, 375px a11y, and VI/EN i18n', () => {
+  it('renders cleanly in VI and EN with AI off, 44px touch targets, wrapping, and refuses confidential items', () => {
+    const item = makePendingItem();
+    const viHtml = renderWithProviders(
+      'vi',
+      <PostSealApprovalDrawer
+        open
+        onOpenChange={() => {}}
+        slug="acme"
+        item={item}
+        canEdit
+      />,
+    );
+
+    expect(viHtml).toContain('data-testid="post-seal-approval-drawer"');
+    expect(viHtml).toContain('Duyệt bàn giao sau ký');
+    expect(viHtml).toContain('Nhờ Vy điền nháp trọn bộ');
+    expect(viHtml).toContain('Không cần bàn giao');
+    expect(viHtml).toContain('min-h-11');
+    expect(viHtml).toContain('min-w-0');
+    expect(viHtml).toContain('[overflow-wrap:anywhere]');
+    expect(viHtml).not.toContain('Hỏi Vy');
+    expect(viHtml).not.toContain('Hỏi Ly');
+    expect(viHtml).not.toContain('\u2014');
+
+    const enHtml = renderWithProviders(
+      'en',
+      <PostSealApprovalDrawer
+        open
+        onOpenChange={() => {}}
+        slug="acme"
+        item={item}
+        canEdit
+      />,
+    );
+    expect(enHtml).toContain('Post-seal handoff approval');
+    expect(enHtml).toContain('Mark No Ops Needed');
+    expect(enHtml).not.toContain('\u2014');
+
+    const hrHtml = renderWithProviders(
+      'vi',
+      <PostSealApprovalDrawer
+        open
+        onOpenChange={() => {}}
+        slug="acme"
+        item={makePendingItem({ sourceKind: 'hr_contract' })}
+        canEdit
+      />,
+    );
+    expect(hrHtml).toBe('');
+  });
+
+  it('has matching VI/EN i18n keys for today.items.sign.postSealPendingCount and postSealApprovalDrawer', () => {
+    const viCatalog = catalog('vi');
+    const enCatalog = catalog('en');
+
+    expect(viCatalog.today.items.sign.postSealPendingCount).toContain('chờ bàn giao sau ký');
+    expect(enCatalog.today.items.sign.postSealPendingCount).toContain('post-seal handoff');
+    expect(viCatalog.sign.smartViews.pendingPostSeal).toBe('Chờ bàn giao sau ký');
+    expect(enCatalog.sign.smartViews.pendingPostSeal).toBe('Pending post-seal ops');
+
+    const flattenKeys = (obj: Record<string, unknown>, prefix = ''): string[] => {
+      const out: string[] = [];
+      for (const [k, v] of Object.entries(obj)) {
+        const next = prefix ? `${prefix}.${k}` : k;
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          out.push(...flattenKeys(v as Record<string, unknown>, next));
+        } else {
+          out.push(next);
+          expect(String(v), next).not.toContain('\u2014');
+        }
+      }
+      return out.sort();
+    };
+
+    expect(flattenKeys(viCatalog.sign.postSealApprovalDrawer as Record<string, unknown>)).toEqual(
+      flattenKeys(enCatalog.sign.postSealApprovalDrawer as Record<string, unknown>),
+    );
+  });
+});

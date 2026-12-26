@@ -454,6 +454,7 @@ describe('Wave 46E QA (2): Envelope Smart Views (45B, #12610) classifier, counts
     const counts = computeEnvelopeSmartViewCounts(envelopes, { nowMs });
     expect(counts).toEqual({
       all: 4,
+      pending_post_seal: 0,
       awaiting_customer: 1,
       awaiting_internal: 2,
       expiring_soon: 1,
