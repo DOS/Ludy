@@ -13066,22 +13066,6 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // eSign Wave 54A Slice 189 (#13039 Step 0): persistent post-seal handoff ledger row bound to an envelope; user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
-  'ludy_sign.envelope_post_seal_state': {
-    make: (o) => {
-      const envelope = signEnvelopeRow(o);
-      return {
-        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
-        row: {
-          org_id: o.id,
-          envelope_id: envelope.id,
-          contract_direction: 'revenue',
-          ops_status: 'pending',
-          updated_by: o.owner,
-        },
-      };
-    },
-  },
   // #6022 Slice 7c-2 (eSign Wave 2): signer-side clause Q&A comment bound to an envelope and signer; agent reads none.
   'ludy_sign.envelope_comment': {
     make: (o) => {
@@ -13224,6 +13208,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           doc_index: 1,
           page_number: 1,
           page_text: 'RLS matrix page text',
+        },
+      };
+    },
+  },
+  // eSign Wave 54A Slice 189 (#13039 Step 0): persistent post-seal handoff ledger row bound to an envelope; user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
+  'ludy_sign.envelope_post_seal_state': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          envelope_id: envelope.id,
+          contract_direction: 'revenue',
+          ops_status: 'pending',
+          updated_by: o.owner,
         },
       };
     },
