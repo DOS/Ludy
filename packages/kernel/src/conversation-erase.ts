@@ -168,6 +168,28 @@ export async function scrubFaqSuggestionsForConversations(
       AND source_conversation_ids && ${uniqueIds}::uuid[]`.execute(ctx.trx);
 }
 
+// Deletes pending comment-automation suggestions derived from any erased, removed, or edited conversation and clears
+// sample_comments on any decided rows referencing them so customer text never survives erasure (#12845).
+export async function scrubCommentSuggestionsForConversations(
+  ctx: CommandContext,
+  conversationIds: readonly string[],
+): Promise<void> {
+  const uniqueIds = [...new Set(conversationIds)];
+  if (uniqueIds.length === 0) return;
+  await sql`
+    DELETE FROM ludy_kernel.conversation_comment_suggestion
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND status = 'pending'
+      AND source_conversation_ids && ${uniqueIds}::uuid[]`.execute(ctx.trx);
+  await sql`
+    UPDATE ludy_kernel.conversation_comment_suggestion
+    SET sample_comments = ARRAY[]::text[],
+        source_conversation_ids = ARRAY[]::uuid[],
+        updated_at = ${ctx.now}
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND source_conversation_ids && ${uniqueIds}::uuid[]`.execute(ctx.trx);
+}
+
 export async function deleteThreads(
   ctx: CommandContext,
   filter: ReturnType<typeof sql>,
@@ -251,6 +273,7 @@ export async function deleteThreads(
   const threads = Number(rows[0]?.threads ?? 0);
   const messages = Number(rows[0]?.messages ?? 0);
   await scrubFaqSuggestionsForConversations(ctx, lockedTargetIds);
+  await scrubCommentSuggestionsForConversations(ctx, lockedTargetIds);
   if (threads > 0 && ytRows.length > 0) {
     const lockedIds = ytRows.map((r) => r.id);
     await sql`

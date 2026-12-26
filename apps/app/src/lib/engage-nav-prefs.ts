@@ -5,7 +5,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 export type EngageSidebarGroup = 'inbox' | 'contacts' | 'social' | 'ads' | 'email';
 export type EngageInboxBucket = 'new' | 'pending' | 'resolved';
 export type EngageContactsSubItem = 'contacts' | 'companies';
-export type EngageSocialSubItem = 'calendar' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'landingPages' | 'qrStudio' | 'feeds';
+export type EngageSocialSubItem = 'calendar' | 'campaigns' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'landingPages' | 'qrStudio' | 'feeds';
 export type EngageAdsSubItem = 'figures' | 'campaigns';
 export type EngageEmailSubItem = 'campaigns' | 'audiences' | 'templates' | 'topics' | 'domains' | 'messages' | 'api';
 
@@ -107,6 +107,7 @@ export function activeEngageSocialItem(pathname: string): EngageSocialSubItem | 
   const rel = orgRelativePath(pathname);
   if (!rel) return null;
   if (rel === 'social' || rel.startsWith('social/')) {
+    if (rel === 'social/campaigns' || rel.startsWith('social/campaigns/')) return 'campaigns';
     if (rel === 'social/notifications' || rel.startsWith('social/notifications/')) return 'notifications';
     if (rel === 'social/channels' || rel.startsWith('social/channels/')) return 'channels';
     if (rel === 'social/ideas' || rel.startsWith('social/ideas/')) return 'ideas';

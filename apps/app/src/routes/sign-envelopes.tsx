@@ -63,6 +63,7 @@ import {
   RenewalQuickActions,
   buildRenewalFollowupTarget,
 } from '../components/sign/renewal-quick-actions.tsx';
+import { PendingObligationsBanner } from '../components/sign/pending-obligations-banner.tsx';
 import {
   SignSignerProgressPanel,
   WaitingViewToggle,
@@ -108,6 +109,7 @@ import {
   type SignDocxToPdfWarning,
   type SignEnvelopeRecipientSummary,
   type SignEnvelopeSummary,
+  type SignObligationPendingProposalItem,
   type SignObligationRenewalListItem,
   type SignObligationRenewalsSummary,
   type SignPipelinePulseBriefResult,
@@ -374,6 +376,9 @@ export interface SignRenewalRadarSectionProps {
   errorText?: string | undefined;
   renewalItems: readonly SignObligationRenewalListItem[];
   depositItems: readonly SignRadarDepositItem[];
+  pendingProposals?: readonly SignObligationPendingProposalItem[] | undefined;
+  pendingProposalsTotalCount?: number | undefined;
+  onOpenEnvelope?: ((envelopeId: string) => void) | undefined;
   summary?: SignObligationRenewalsSummary | undefined;
   radarFilter: RadarFilterKind;
   onFilterChange: (next: RadarFilterKind) => void;
@@ -401,6 +406,9 @@ export function SignRenewalRadarSection({
   errorText,
   renewalItems,
   depositItems,
+  pendingProposals = [],
+  pendingProposalsTotalCount = 0,
+  onOpenEnvelope,
   summary,
   radarFilter,
   onFilterChange,
@@ -461,6 +469,13 @@ export function SignRenewalRadarSection({
 
   return (
     <div className="space-y-3">
+      <PendingObligationsBanner
+        items={pendingProposals}
+        totalCount={pendingProposalsTotalCount}
+        canWriteSign={canWriteSign}
+        onOpenEnvelope={onOpenEnvelope}
+      />
+
       <div
         data-testid="sign-renewal-brief-card"
         className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3"
@@ -2729,6 +2744,7 @@ export function SignEnvelopesPage() {
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
 
   const renewalsSupported = typeof signApi.listRenewalEnvelopes === 'function';
+  const pendingProposalsSupported = typeof signApi.listPendingObligationProposals === 'function';
   const initialFilters = readInitialWorkspaceFilters();
   const [tab, setTab] = useState<EnvelopeFilterTab>(initialFilters.tab);
   const [waitingView, setWaitingView] = useState<WaitingSubView>(initialFilters.waitingView);
@@ -3386,6 +3402,11 @@ export function SignEnvelopesPage() {
     queryFn: () => signApi.listRenewalEnvelopes({ limit: 100 }),
     enabled: renewalsSupported,
   });
+  const pendingProposalsQuery = useQuery({
+    queryKey: ['sign', 'pending-proposals', slug],
+    queryFn: () => signApi.listPendingObligationProposals({ limit: 100 }),
+    enabled: pendingProposalsSupported,
+  });
   const renewalBriefMutation = useMutation({
     mutationFn: ({ language }: { capturedSlug: string | undefined; language: 'vi' | 'en' }) =>
       signApi.getRenewalBrief({ language }),
@@ -3628,6 +3649,9 @@ export function SignEnvelopesPage() {
     : filtered;
   const renewalItems: readonly SignObligationRenewalListItem[] = renewalsQuery.data?.items ?? [];
   const depositItems: readonly SignRadarDepositItem[] = renewalsQuery.data?.deposits ?? [];
+  const pendingProposalItems: readonly SignObligationPendingProposalItem[] =
+    pendingProposalsQuery.data?.items ?? [];
+  const pendingProposalsTotalCount = pendingProposalsQuery.data?.totalCount ?? pendingProposalItems.length;
   const depositPendingEnvelopeIds = useMemo(
     () => new Set(depositItems.map((dep) => dep.envelopeId)),
     [depositItems],
@@ -4991,6 +5015,13 @@ export function SignEnvelopesPage() {
             errorText={renewalsQuery.isError ? errorMessage(renewalsQuery.error) : undefined}
             renewalItems={renewalItems}
             depositItems={depositItems}
+            pendingProposals={pendingProposalItems}
+            pendingProposalsTotalCount={pendingProposalsTotalCount}
+            onOpenEnvelope={(envelopeId) => {
+              if (slug) {
+                void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              }
+            }}
             summary={radarSummary}
             radarFilter={radarFilter}
             onFilterChange={setRadarFilter}
@@ -6258,6 +6289,13 @@ export function SignEnvelopesPage() {
             onOpenChange={setMonthlyRegisterOpen}
             slug={slug}
             orgName={currentOrgInfo?.name ?? null}
+            orgTaxCode={orgQuery.data?.taxCode ?? null}
+            orgTaxCodeLoading={hasOrgQuery && orgQuery.isLoading}
+            orgTaxCodeUnknown={
+              hasOrgQuery &&
+              !orgQuery.isLoading &&
+              (orgQuery.isError || !orgQuery.data?.taxCode?.trim())
+            }
             canAskVy={canAskVy}
           />
         </Suspense>

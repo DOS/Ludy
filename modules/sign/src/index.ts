@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Public entrypoint of @ludy/mod-sign (#3323).
 import { signCounterpartyLineageQueries } from './counterparty-lineage.ts';
+import { signCounterpartyMstLookupQueries } from './counterparty-mst-lookup.ts';
 import { signQueries as baseSignQueries } from './queries.ts';
 import type { SignQueryList } from './shared.ts';
 import { signSignerProgressQueries } from './signer-progress.ts';
@@ -8,6 +9,7 @@ import { signSignerProgressQueries } from './signer-progress.ts';
 export const signQueries: SignQueryList = [
   ...baseSignQueries,
   ...signCounterpartyLineageQueries,
+  ...signCounterpartyMstLookupQueries,
   ...signSignerProgressQueries,
 ];
 
@@ -124,6 +126,12 @@ export {
   type CounterpartyLineageObligationInput,
   type CounterpartyLineageSignerInput,
 } from './counterparty-lineage.ts';
+export {
+  classifyVietnamTaxStatus,
+  normalizeSignCounterpartyMst,
+  signCounterpartyMstLookup,
+  signCounterpartyMstLookupQueries,
+} from './counterparty-mst-lookup.ts';
 export { signSignalQueries } from './signals.ts';
 export { signPartyBriefQueries } from './party-brief-summary.ts';
 export {
@@ -139,15 +147,21 @@ export {
   STARTER_CONTRACT_TEMPLATES,
   STARTER_TEMPLATE_CATALOG,
   addMonthsToIsoDate,
+  buildA4PageDimensions,
   buildDefaultFollowupClauses,
+  buildDefaultStarterIntakeSchema,
   buildDeterministicStarterVariables,
   buildFollowupContractFilename,
   buildFollowupContractTitle,
   buildStarterContractClauses,
   buildStarterContractFilename,
   buildStarterContractTitle,
+  buildStarterDraftVariablesFromConfig,
+  filterVisibleStarterIntakeValues,
   formatContractDecimalAmount,
+  isDynamicReflowStarterKind,
   neutralizeContractInputText,
+  parseStrictStarterDecimal,
   relationshipToFollowupTemplateKind,
   renderFollowupContractPdf,
   renderStarterContractPdf,
@@ -455,6 +469,11 @@ export {
   signChangeRequestQueries,
   type SignChangeRequestSummarySource,
 } from './change-requests.ts';
+export {
+  inferDeterministicContractDirection,
+  signPostSealCommands,
+  signPostSealQueries,
+} from './post-seal.ts';
 export {
   mapClosedBulkErrorCode,
   signBulkCommands,

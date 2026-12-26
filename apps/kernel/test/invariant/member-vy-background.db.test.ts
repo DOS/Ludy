@@ -125,6 +125,10 @@ type PendingCompanyReadPolicyEntry = CompanyReadPolicyEntry & {
 };
 const COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
   { t: "ludy_kernel.conversation", n: "conversation_scope_read", allowRoleList: false },
+  { t: "ludy_kernel.conversation_comment_log", n: "conversation_comment_log_select", allowRoleList: false },
+  { t: "ludy_kernel.conversation_comment_opt_out", n: "conversation_comment_opt_out_select", allowRoleList: false },
+  { t: "ludy_kernel.conversation_comment_rule", n: "conversation_comment_rule_select", allowRoleList: false },
+  { t: "ludy_kernel.conversation_comment_suggestion", n: "conversation_comment_suggestion_select", allowRoleList: false },
   { t: "ludy_kernel.conversation_message", n: "conversation_message_scope_read", allowRoleList: false },
   { t: "ludy_meetings.action_item", n: "action_item_read", allowRoleList: false },
   { t: "ludy_meetings.meeting", n: "meeting_read", allowRoleList: true },
@@ -132,12 +136,7 @@ const COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
 ];
 // Two-step pending company-read policies for tables whose Step 0 registration precedes their migration:
 // skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (graduated into COMPANY_READ_POLICIES in Step 1).
-const PENDING_COMPANY_READ_POLICIES: readonly PendingCompanyReadPolicyEntry[] = [
-  { t: "ludy_kernel.conversation_comment_log", n: "conversation_comment_log_select", allowRoleList: false, expires: "2027-07-31" },
-  { t: "ludy_kernel.conversation_comment_opt_out", n: "conversation_comment_opt_out_select", allowRoleList: false, expires: "2027-07-31" },
-  { t: "ludy_kernel.conversation_comment_rule", n: "conversation_comment_rule_select", allowRoleList: false, expires: "2027-07-31" },
-  { t: "ludy_kernel.conversation_comment_suggestion", n: "conversation_comment_suggestion_select", allowRoleList: false, expires: "2027-07-31" },
-];
+const PENDING_COMPANY_READ_POLICIES: readonly PendingCompanyReadPolicyEntry[] = [];
 const ALL_COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
   ...COMPANY_READ_POLICIES,
   ...PENDING_COMPANY_READ_POLICIES,
@@ -304,6 +303,11 @@ const BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[
   { t: "ludy_projects.project_handovers", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_punch_item_photos", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_punch_items", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_equipment_assets", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_equipment_checkouts", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_equipment_photos", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_drawing_revisions", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_drawings", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.sop_playbook", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.sop_playbook_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
@@ -321,13 +325,8 @@ const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPoli
   // #12415 (Projects Wave 40B Slice 1, graduated from Step 0 #12380): ludy_projects.project_subcontract and project_subcontract_cert graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #12551 (Projects Wave 41B Slice 1, graduated from Step 0 #12510): ludy_projects.project_material_receipt graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #12670 (Projects Wave 42B Slice 1, graduated from Step 0 #12626): ludy_projects.project_handovers, project_punch_item_photos, and project_punch_items graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
-  // #12883 (Projects Wave 43B Step 0): equipment catalog assets, project equipment check-outs, and condition verification photos graduate to BRIEFING_SEALED_CLOSED_POLICIES in Slice 1.
-  { t: "ludy_projects.project_equipment_assets", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "ludy_projects.project_equipment_checkouts", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "ludy_projects.project_equipment_photos", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  // #13006 (Projects Wave 44B Step 0): per-project drawing & document register and revision history graduate to BRIEFING_SEALED_CLOSED_POLICIES in Slice 1.
-  { t: "ludy_projects.project_drawing_revisions", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "ludy_projects.project_drawings", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  // #12912 (Projects Wave 43B Slice 1, graduated from Step 0 #12883): ludy_projects.project_equipment_assets, project_equipment_checkouts, and project_equipment_photos graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
+  // #13028 (Projects Wave 44B Slice 1, graduated from Step 0 #13006): ludy_projects.project_drawing_revisions and project_drawings graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
 ];
 const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,

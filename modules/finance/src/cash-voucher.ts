@@ -648,6 +648,38 @@ export async function recordVoucherPayload(
     ];
   });
 
+  let disbursementItem:
+    | { supplier_payment_id: string; amount: string; legal_entity_id: string; status: string; provider_code: string | null }
+    | undefined;
+  if (ctx.proposalId && !supplierPaymentId) {
+    // Wave 26-1 (#12946) + #13071: look up any linked disbursement_batch_item regardless of status so
+    // an item flagged ambiguous / AMOUNT_MISMATCH after proposal creation cannot be approved as an ordinary voucher.
+    disbursementItem = await ctx.trx
+      .selectFrom('ludy_finance.disbursement_batch_item')
+      .select(['supplier_payment_id', 'amount', 'legal_entity_id', 'status', 'provider_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('voucher_proposal_id', '=', ctx.proposalId)
+      .executeTakeFirst();
+    if (disbursementItem) {
+      if (disbursementItem.status !== 'succeeded' || disbursementItem.provider_code === 'AMOUNT_MISMATCH') {
+        throw new DomainError(
+          'DISBURSEMENT_SETTLEMENT_BLOCKED',
+          409,
+          'Khoản chi hộ này đang ở trạng thái cần đối chiếu hoặc sai lệch số tiền; không thể duyệt phiếu chi tự động',
+          { paymentId: disbursementItem.supplier_payment_id },
+        );
+      }
+      if (!money(total).eq(money(disbursementItem.amount)) || disbursementItem.legal_entity_id !== legalEntityId) {
+        throw new DomainError(
+          'SUPPLIER_PAYMENT_SETTLE_MISMATCH',
+          409,
+          'Số tiền hoặc pháp nhân của phiếu chi không khớp với khoản chi hộ đã thanh toán',
+          { paymentId: disbursementItem.supplier_payment_id },
+        );
+      }
+    }
+  }
+
   const voucher = await ctx.trx
     .insertInto('ludy_finance.cash_voucher')
     .values({
@@ -727,6 +759,41 @@ export async function recordVoucherPayload(
   const bankLineIds = [payload.bankLineId, payload.counterBankLineId].filter((id): id is string => Boolean(id));
   if (bankLineIds.length > 0) {
     await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, bankLineIds, matchedDocumentId);
+  }
+
+  if (disbursementItem) {
+    // Atomically mark the linked supplier_payment paid; if RLS refuses a non-owner/admin chief accountant
+    // or the payment status changed concurrently, roll back the entire voucher transaction cleanly.
+    const moved = await ctx.trx
+      .updateTable('ludy_finance.supplier_payment')
+      .set({ status: 'paid' })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', disbursementItem.supplier_payment_id)
+      .where('status', '=', 'approved')
+      .returning('id')
+      .executeTakeFirst();
+    if (!moved) {
+      const current = await ctx.trx
+        .selectFrom('ludy_finance.supplier_payment')
+        .select('status')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', disbursementItem.supplier_payment_id)
+        .executeTakeFirst();
+      if (current?.status === 'approved') {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Chỉ chủ sở hữu hoặc quản trị viên mới duyệt phiếu chi tất toán khoản chi hộ này',
+          { paymentId: disbursementItem.supplier_payment_id },
+        );
+      }
+      throw new DomainError(
+        'SUPPLIER_PAYMENT_NOT_APPROVED',
+        409,
+        'Khoản chi hộ này không còn ở trạng thái đã duyệt',
+        { paymentId: disbursementItem.supplier_payment_id },
+      );
+    }
   }
 
   ctx.audit({

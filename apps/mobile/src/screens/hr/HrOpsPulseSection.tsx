@@ -61,16 +61,25 @@ import {
   type OwnerBranchLaborCostSummary,
   type SalaryFreeBranchSummary,
 } from './branch-coverage-model.ts';
-import { DEFAULT_HR_CURRENCY, resolveHrCurrency } from './currency.ts';
+import {
+  DEFAULT_HR_CURRENCY,
+  DEFAULT_HR_LOCALIZATION_PACK,
+  resolveHrCurrency,
+  type HrLocalizationPack,
+} from './currency.ts';
+import { purgeAttendanceWorkbenchQueriesForTrigger } from './hr-query-cache.ts';
 import { hrSelfOnboardingScopeKey } from './self-onboarding-model.ts';
 import {
   loadHrOpsActionFeed,
   loadHrOpsExecutiveDashboard,
+  loadHrTodayAttendanceWorkbenchWatches,
   loadHrTodayJobPayWatches,
   loadHrTodayLeaveCalendarWatches,
+  loadHrTodayRecruitingWatches,
   requestHrOpsExecutiveDigest,
 } from './ops-pulse-actions.ts';
 import { formatShiftBranchBadge } from './shifts-model.ts';
+import { HrAttendanceExceptionsCard } from './HrAttendanceExceptionsCard.tsx';
 import { HrKioskOfflineQueueSection } from './HrKioskOfflineQueueSection.tsx';
 import {
   actionFeedBucketBadgeMessageKey,
@@ -99,8 +108,12 @@ import {
   hrOpsActionFeedScopeKey,
   hrOpsExecutiveQueryKey,
   hrOpsExecutiveScopeKey,
+  hrOpsTodayAttendanceWatchesQueryKey,
+  hrOpsTodayAttendanceWatchesScopeKey,
   hrOpsTodayLeaveWatchesQueryKey,
   hrOpsTodayLeaveWatchesScopeKey,
+  hrOpsTodayRecruitingWatchesQueryKey,
+  hrOpsTodayRecruitingWatchesScopeKey,
   hrOpsTodayWatchesQueryKey,
   hrOpsTodayWatchesScopeKey,
   mergeActionFeedWithJobPayWatches,
@@ -113,6 +126,7 @@ import {
   type HrExecutiveDepartmentSummary,
   type HrExecutiveDigestResult,
   type HrExecutiveWindowMonths,
+  type HrRecruitingWatchFocus,
   type OpsPulseFailureReason,
 } from './ops-pulse-model.ts';
 
@@ -123,6 +137,7 @@ export interface HrOpsPulseSectionProps {
   role: OrgRole;
   locale: Locale;
   baseCurrency?: string;
+  localizationPack?: HrLocalizationPack;
   canOpenTeam: boolean;
   isActive: boolean;
   isReadOnly: boolean;
@@ -131,6 +146,7 @@ export interface HrOpsPulseSectionProps {
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
   onFocusJobPayChange?: (options: { filter: 'pending_approval' | 'scheduled' }) => void;
   onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
+  onFocusRecruiting?: (options: { focus: HrRecruitingWatchFocus }) => void;
   onRefresh?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
   localAuth?: LocalAuthPort;
@@ -148,7 +164,12 @@ interface ActionFeedCardProps {
   onFocusKioskOffline?: (options: { filterHighSkew: boolean }) => void;
   onFocusSelfOnboarding?: (options: { filter: 'payroll_blocking' | 'pending_review' }) => void;
   onFocusJobPayChange?: (options: { filter: 'pending_approval' | 'scheduled' }) => void;
+  onFocusAttendanceWorkbench?: (options: {
+    focus: 'exceptions' | 'freeze';
+    month: string | null;
+  }) => void;
   onOpenGuidedPayroll?: (options: { step: 1 | 2 | 3; runId: string | null }) => void;
+  onFocusRecruiting?: (options: { focus: HrRecruitingWatchFocus }) => void;
 }
 
 const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) {
@@ -160,7 +181,9 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
     onFocusKioskOffline,
     onFocusSelfOnboarding,
     onFocusJobPayChange,
+    onFocusAttendanceWorkbench,
     onOpenGuidedPayroll,
+    onFocusRecruiting,
   } = props;
   const palette = usePalette();
   const daysHint = formatActionFeedDaysHint(item.daysRemaining, t);
@@ -233,6 +256,22 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
         <SecondaryButton
           label={t(navTarget.buttonLabelKey)}
           onPress={() => onFocusJobPayChange({ filter: navTarget.changeFilter })}
+        />
+      ) : navTarget.kind === 'in-app-section' &&
+        navTarget.section === 'attendance-workbench' &&
+        onFocusAttendanceWorkbench ? (
+        <SecondaryButton
+          label={t(navTarget.buttonLabelKey)}
+          onPress={() =>
+            onFocusAttendanceWorkbench({ focus: navTarget.focus, month: navTarget.month })
+          }
+        />
+      ) : navTarget.kind === 'in-app-section' &&
+        navTarget.section === 'recruiting' &&
+        onFocusRecruiting ? (
+        <SecondaryButton
+          label={t(navTarget.buttonLabelKey)}
+          onPress={() => onFocusRecruiting({ focus: navTarget.recruitingFocus })}
         />
       ) : navTarget.kind === 'in-app-section' &&
         navTarget.section === 'payroll-close' &&
@@ -324,6 +363,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     role,
     locale,
     baseCurrency = DEFAULT_HR_CURRENCY,
+    localizationPack = DEFAULT_HR_LOCALIZATION_PACK,
     canOpenTeam,
     isActive,
     isReadOnly,
@@ -332,6 +372,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     onFocusSelfOnboarding,
     onFocusJobPayChange,
     onOpenGuidedPayroll,
+    onFocusRecruiting,
     onRefresh,
     onScopeRevoked,
     localAuth = deviceLocalAuth,
@@ -352,6 +393,12 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   const [kioskOfflineFocused, setKioskOfflineFocused] = useState(false);
   const [kioskOfflineHighSkew, setKioskOfflineHighSkew] = useState(false);
   const [kioskOfflineRefreshSignal, setKioskOfflineRefreshSignal] = useState(0);
+  const [attendanceWorkbenchFocus, setAttendanceWorkbenchFocus] = useState<{
+    focus: 'exceptions' | 'freeze';
+    month: string | null;
+    signal: number;
+  } | null>(null);
+  const [attendanceWorkbenchRefreshSignal, setAttendanceWorkbenchRefreshSignal] = useState(0);
   const [appPhase, setAppPhase] = useState<'active' | 'inactive' | 'background'>(() =>
     AppState.currentState === 'active'
       ? 'active'
@@ -398,6 +445,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   const digestScopeKey = `${currentScope}:${months}:${locale}`;
   const digestScopeRef = useRef(digestScopeKey);
   digestScopeRef.current = digestScopeKey;
+  const attendanceCardOffsetYRef = useRef(0);
 
   const notifyScopeRevokedOnce = useCallback(
     (reason: 'module-disabled' | 'auth') => {
@@ -526,6 +574,8 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setBranchWindow(currentBranchCoverageWindow());
     setKioskOfflineFocused(false);
     setKioskOfflineHighSkew(false);
+    setAttendanceWorkbenchFocus(null);
+    attendanceCardOffsetYRef.current = 0;
     setVerifyingMfa(false);
     setMfaFeedback(null);
     setDigestBusy(false);
@@ -545,16 +595,21 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     void qc.cancelQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsTodayLeaveWatchesScopeKey(serverUrl, orgSlug) });
+    void qc.cancelQueries({ queryKey: hrOpsTodayAttendanceWatchesScopeKey(serverUrl, orgSlug) });
+    void qc.cancelQueries({ queryKey: hrOpsTodayRecruitingWatchesScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
     void qc.cancelQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsTodayLeaveWatchesScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: hrOpsTodayAttendanceWatchesScopeKey(serverUrl, orgSlug) });
+    qc.removeQueries({ queryKey: hrOpsTodayRecruitingWatchesScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
     purgeOpsBranchCostQueries(qc);
+    purgeAttendanceWorkbenchQueriesForTrigger(qc, 'session-inactive');
   }, [opsForbidden, qc, serverUrl, orgSlug, branchCostGate]);
 
   useEffect(() => {
@@ -657,6 +712,53 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       return outcome.value;
     },
     enabled: !isReadOnly && isActive && canAccessOps && !opsForbidden,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const todayAttendanceWatchesQuery = useQuery<HrActionFeedDisplayItem[]>({
+    queryKey: hrOpsTodayAttendanceWatchesQueryKey(serverUrl, orgSlug, userId),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrTodayAttendanceWorkbenchWatches({
+        client,
+        isOffline: isReadOnly,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        return [];
+      }
+      return outcome.value;
+    },
+    enabled: !isReadOnly && isActive && canAccessOps && !opsForbidden,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const todayRecruitingWatchesQuery = useQuery<HrActionFeedDisplayItem[]>({
+    queryKey: hrOpsTodayRecruitingWatchesQueryKey(serverUrl, orgSlug, userId),
+    queryFn: async ({ signal }) => {
+      const outcome = await loadHrTodayRecruitingWatches({
+        client,
+        isOffline: isReadOnly,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (signal.aborted || !isTenantScopeCurrent()) {
+        throw new Error('stale-session');
+      }
+      if (!outcome.ok) {
+        return [];
+      }
+      return outcome.value;
+    },
+    enabled:
+      !isReadOnly &&
+      isActive &&
+      canAccessOps &&
+      !opsForbidden &&
+      Boolean(onFocusRecruiting),
     retry: false,
     staleTime: 30_000,
   });
@@ -890,6 +992,8 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     const watches = isAccessDenied
       ? []
       : [
+          ...(todayAttendanceWatchesQuery.data ?? []),
+          ...(todayRecruitingWatchesQuery.data ?? []),
           ...(todayLeaveCalendarWatchesQuery.data ?? []),
           ...(todayJobPayWatchesQuery.data ?? []),
         ];
@@ -897,6 +1001,8 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   }, [
     feedData,
     isAccessDenied,
+    todayAttendanceWatchesQuery.data,
+    todayRecruitingWatchesQuery.data,
     todayLeaveCalendarWatchesQuery.data,
     todayJobPayWatchesQuery.data,
   ]);
@@ -921,12 +1027,17 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setDigestNeedsMfa(false);
     setBranchWindow(currentBranchCoverageWindow());
     setKioskOfflineRefreshSignal((prev) => prev + 1);
+    setAttendanceWorkbenchRefreshSignal((prev) => prev + 1);
     onRefresh?.();
     void actionFeedQuery.refetch();
     if (onFocusJobPayChange) {
       void todayJobPayWatchesQuery.refetch();
     }
     void todayLeaveCalendarWatchesQuery.refetch();
+    void todayAttendanceWatchesQuery.refetch();
+    if (onFocusRecruiting) {
+      void todayRecruitingWatchesQuery.refetch();
+    }
     void executiveQuery.refetch();
     void opsBranchSummaryQuery.refetch();
     void opsBranchGapsQuery.refetch();
@@ -939,9 +1050,12 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     canAccessOps,
     opsForbidden,
     onFocusJobPayChange,
+    onFocusRecruiting,
     actionFeedQuery.refetch,
     todayJobPayWatchesQuery.refetch,
     todayLeaveCalendarWatchesQuery.refetch,
+    todayAttendanceWatchesQuery.refetch,
+    todayRecruitingWatchesQuery.refetch,
     executiveQuery.refetch,
     opsBranchSummaryQuery.refetch,
     opsBranchGapsQuery.refetch,
@@ -1107,6 +1221,26 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setKioskOfflineHighSkew(options.filterHighSkew);
   }, []);
 
+  const handleFocusAttendanceWorkbench = useCallback(
+    (options: { focus: 'exceptions' | 'freeze'; month: string | null }) => {
+      setAttendanceWorkbenchFocus((prev) => ({
+        focus: options.focus,
+        month: options.month,
+        signal: (prev?.signal ?? 0) + 1,
+      }));
+      listRef.current?.scrollToOffset({
+        offset: Math.max(0, attendanceCardOffsetYRef.current),
+        animated: true,
+      });
+    },
+    [],
+  );
+
+  const handleAttendanceWorkbenchDecided = useCallback(() => {
+    void actionFeedQuery.refetch();
+    void todayAttendanceWatchesQuery.refetch();
+  }, [actionFeedQuery.refetch, todayAttendanceWatchesQuery.refetch]);
+
   const handleFocusSelfOnboarding = useCallback(
     (options: { filter: 'payroll_blocking' | 'pending_review' }) => {
       onFocusSelfOnboarding?.(options);
@@ -1137,7 +1271,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         onFocusKioskOffline={handleFocusKioskOffline}
         onFocusSelfOnboarding={onFocusSelfOnboarding ? handleFocusSelfOnboarding : undefined}
         onFocusJobPayChange={onFocusJobPayChange ? handleFocusJobPayChange : undefined}
+        onFocusAttendanceWorkbench={handleFocusAttendanceWorkbench}
         onOpenGuidedPayroll={onOpenGuidedPayroll}
+        onFocusRecruiting={onFocusRecruiting}
       />
     ),
     [
@@ -1149,7 +1285,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
       handleFocusSelfOnboarding,
       onFocusJobPayChange,
       handleFocusJobPayChange,
+      handleFocusAttendanceWorkbench,
       onOpenGuidedPayroll,
+      onFocusRecruiting,
     ],
   );
 
@@ -1201,6 +1339,30 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
             onPress={() => void handleVerifyMfa()}
           />
         </Banner>
+      ) : null}
+
+      {!isAccessDenied && !isReadOnly ? (
+        <View
+          onLayout={(event) => {
+            attendanceCardOffsetYRef.current = event.nativeEvent.layout.y;
+          }}
+        >
+          <HrAttendanceExceptionsCard
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            locale={locale}
+            localizationPack={localizationPack}
+            focusedMonth={attendanceWorkbenchFocus?.month ?? null}
+            focusFreeze={attendanceWorkbenchFocus?.focus === 'freeze'}
+            focusSignal={attendanceWorkbenchFocus?.signal ?? 0}
+            isActive={isActive}
+            isReadOnly={isReadOnly}
+            refreshSignal={attendanceWorkbenchRefreshSignal}
+            onDecided={handleAttendanceWorkbenchDecided}
+            onScopeRevoked={notifyScopeRevokedOnce}
+          />
+        </View>
       ) : null}
 
       {!isAccessDenied && !isReadOnly ? (

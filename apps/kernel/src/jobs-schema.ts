@@ -142,6 +142,11 @@ export const QUEUES = {
   meetingsTranscriptExtract: 'meetings-transcript-extract',
   // Created by the bank feed sync migration (20261108100000): a bank feed connection's sync (ADR-0039, #2044).
   bankFeedSync: 'finance-bank-feed-sync',
+  // Created by the supplier disbursement migration (20270609100000): isolated Tingee Chi ho dispatch and status reconciliation (Wave 26-1, #12946).
+  financeDisbursementDispatch: 'finance-disbursement-dispatch',
+  financeDisbursementReconcile: 'finance-disbursement-reconcile',
+  // Created by the Tingee live payment collection migration (20270608160000, #12908): worker-only Tingee link/VA create & close dispatch (ADR-0025).
+  paymentCollectionDispatch: 'finance-payment-collection-dispatch',
   // Created by the e-invoice job migration (crove_finance_einvoice_job): one draft's issue, status question or evidence step (#2502).
   einvoiceIssue: 'finance-einvoice-issue',
   // Created by the marketplace poll migration (crove_finance_marketplace_poll): one marketplace connection's pull of orders (#2519).
@@ -172,6 +177,8 @@ export const QUEUES = {
   conversationsDraft: 'kernel-conversation-draft',
   // Created by the conversation FAQ auto-replies migration (20270606210000): Uy/Dy weekly repeated-question FAQ mining sweep (#12306, Wave E4).
   conversationFaqMine: 'kernel-conversation-faq-mine',
+  // Created by the comment anti-sniping & keyword comment-to-DM migration (20270609210000): Dy weekly uncaptured comment rule suggestion sweep (#12845, Wave I1).
+  conversationCommentMine: 'kernel-conversation-comment-mine',
   // Created by the Zalo OA follower broadcast migration (20270517220000): sends one approved Zalo OA follower broadcast via channels.publishers.zalo_oa (#8182).
   zaloBroadcastSend: 'kernel-zalo-broadcast-send',
   // Created by the campaign request migration (20261121180000): the AI coworker's draft of an ad campaign, ids only in its data (#2295, W1b).
@@ -378,6 +385,11 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The bank feed adapters: the offline sandbox (channels.bankFeeds) reaches nothing, a real adapter (channels.bankFeedHosted, Tingee #2045) the hosts it declares, each through its own host-bound
   // fetch. What a sync pulls goes through the ordinary bank line path (finance.bank_feed.record_pull), which a person matches and approves.
   [QUEUES.bankFeedSync]: ['provider:bank_feed'],
+  // Isolated supplier batch payout ("Chi ho") dispatch and read-only status reconciliation (Wave 26-1, #12946): offline sandbox reaches nothing; live Tingee reaches open-api.tingee.vn / uat-open-api.tingee.vn only.
+  [QUEUES.financeDisbursementDispatch]: ['provider:payment_disbursement'],
+  [QUEUES.financeDisbursementReconcile]: ['provider:payment_disbursement'],
+  // The payment collection hosted adapters (channels.paymentCollectionHosted, Tingee #12908): calls only inbound collection endpoints (create-link, va/create, va/close) through a host-bound allowlisted fetch.
+  [QUEUES.paymentCollectionDispatch]: ['provider:payment_collection'],
   // The e-invoice provider adapters (channels.einvoiceProviders, @ludy/einvoice): the offline sandbox reaches nothing, a real adapter (#2503) the hosts it declares, each through its
   // own host-bound fetch. The signed XML then goes through the ordinary intake (kernel.file.ingest), whose extraction job declares its own egress.
   [QUEUES.einvoiceIssue]: ['provider:einvoice'],
@@ -419,6 +431,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.conversationsDraft]: ['provider:ai'],
   // Weekly Uy/Dy repeated-question FAQ mining sweep (#12306, Wave E4): deterministic clustering with optional AI refinement via ConversationWriter ('provider:ai'), stores tainted suggestions only.
   [QUEUES.conversationFaqMine]: ['provider:ai'],
+  // Weekly Dy uncaptured comment-to-DM rule suggestion sweep (#12845, Wave I1): deterministic clustering with optional AI refinement via ConversationWriter ('provider:ai'), stores tainted suggestions only.
+  [QUEUES.conversationCommentMine]: ['provider:ai'],
   // The model reads a member's brief and writes a campaign's creative part (packages/agent's AdsCampaignWriter): the AI endpoint, nothing else.
   [QUEUES.adsCampaignDraft]: ['provider:ai'],
   // The one revoking call of the ad platform's writer (DELETE /me/permissions), through the narrowed `channels.adRevokers`: nothing else is reachable.

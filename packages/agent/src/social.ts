@@ -26,10 +26,23 @@ import {
   type CampaignQrCopyAiDraftInput,
 } from './social-campaign-qr-copy.ts';
 import {
+  draftMarketingCampaignKitWithUy,
+  summarizeMarketingCampaignRoiWithUy,
+  type MarketingCampaignKitAiInput,
+  type MarketingCampaignKitCheckResult,
+  type MarketingCampaignRoiBriefCheckResult,
+  type MarketingCampaignRoiBriefInput,
+} from './social-marketing-campaign-ai.ts';
+import {
   draftLandingCatalogCopyWithUy,
   type LandingCatalogCopyAiDraftCheckResult,
   type LandingCatalogCopyAiDraftInput,
 } from './social-landing-catalog-copy.ts';
+import {
+  draftLandingFlashCopyWithUy,
+  type LandingFlashCopyAiDraftCheckResult,
+  type LandingFlashCopyAiDraftInput,
+} from './social-landing-flash-copy.ts';
 import { draftPromoCopyWithUy, type PromoCopyAiDraftCheckResult, type PromoCopyAiDraftInput } from './social-promo-copy.ts';
 import {
   draftTestimonialQuoteWithUy,
@@ -54,6 +67,11 @@ import {
   type InboxFaqMiningCheckResult,
   type InboxFaqMiningInput,
 } from './inbox-faq-mining.ts';
+import {
+  refineCommentRuleSuggestionsWithAi,
+  type InboxCommentMiningCheckResult,
+  type InboxCommentMiningInput,
+} from './inbox-comment-mining.ts';
 import {
   suggestSocialLabels,
   type SocialLabelSuggestGenerator,
@@ -564,6 +582,11 @@ export class SocialWriter {
     return refineFaqSuggestionsWithAi(this.aiConfig, input);
   }
 
+  // Dy weekly uncaptured comment-to-DM rule suggestion refiner (#12845, Wave I1): PII-scrubbed comment clusters only.
+  mineCommentRuleSuggestions(input: InboxCommentMiningInput): Promise<InboxCommentMiningCheckResult> {
+    return refineCommentRuleSuggestionsWithAi(this.aiConfig, input);
+  }
+
   // Uy's structured copy draft for one campaign landing page (#12123): strictly outside DB transactions, metered under
   // social.landing_page_draft, fail-closed on prompt injection or unsafe outputs, always tainted until a human publishes.
   draftLandingPage(input: LandingPageAiDraftInput): Promise<LandingPageAiDraftCheckResult> {
@@ -576,10 +599,34 @@ export class SocialWriter {
     return draftLandingCatalogCopyWithUy(this.aiConfig, input);
   }
 
+  // Uy's grounded pre-drop teaser & last-call copy draft for flash sales and limited drops (#12849, Wave I5):
+  // strictly outside DB transactions, metered under social.landing_flash_copy_draft, always tainted=true.
+  draftLandingFlashCopy(input: LandingFlashCopyAiDraftInput): Promise<LandingFlashCopyAiDraftCheckResult> {
+    return draftLandingFlashCopyWithUy(this.aiConfig, input);
+  }
+
   // Uy's placement-matched print-card headline & CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4):
   // strictly outside DB transactions, metered under social.campaign_qr_copy_draft, fail-closed on unsafe output.
   draftCampaignQrCopy(input: CampaignQrCopyAiDraftInput): Promise<CampaignQrCopyAiDraftCheckResult> {
     return draftCampaignQrCopyWithUy(this.aiConfig, input);
+  }
+
+  // Uy's multi-channel starter campaign kit draft (#12848, Wave I4): strictly draft-only, metered under
+  // social.marketing_campaign_kit_draft, fail-closed on unsafe output.
+  draftMarketingCampaignKit(
+    input: MarketingCampaignKitAiInput,
+    onUsage?: AiUsageSink,
+  ): Promise<MarketingCampaignKitCheckResult> {
+    return draftMarketingCampaignKitWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  // Uy's zero-PII post-campaign combined ROI brief (#12848, Wave I4): metered under
+  // social.marketing_campaign_roi_brief, strictly figure-grounded, fail-closed on ungrounded output.
+  summarizeMarketingCampaignRoi(
+    input: MarketingCampaignRoiBriefInput,
+    onUsage?: AiUsageSink,
+  ): Promise<MarketingCampaignRoiBriefCheckResult> {
+    return summarizeMarketingCampaignRoiWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
   }
 
   // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1): strictly outside DB transactions, metered

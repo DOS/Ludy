@@ -31,7 +31,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, isEmailAddress, Logo, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { apiUrl } from '../lib/api-base.ts';
+import { apiUrl, serverOrigin } from '../lib/api-base.ts';
 import { errorMessage } from '../lib/api.ts';
 import { customerPortalTokenOfHash, subscribeToHash } from '../lib/customer-portal-hash.ts';
 import { apiErrorFromResponse } from '../lib/errors.ts';
@@ -122,7 +122,7 @@ type ShipmentStatusKey = (typeof SHIPMENT_STATUS_KEYS)[number];
 const SHIPMENT_STATUS_SET = new Set<string>(SHIPMENT_STATUS_KEYS);
 const isShipmentStatusKey = (status: string): status is ShipmentStatusKey => SHIPMENT_STATUS_SET.has(status);
 
-type HubSection = 'all' | 'orders' | 'quotes' | 'retainers' | 'packages' | 'giftCards' | 'bookings' | 'referrals';
+type HubSection = 'all' | 'orders' | 'quotes' | 'retainers' | 'packages' | 'giftCards' | 'bookings' | 'referrals' | 'affiliate';
 
 export function CustomerPortalPage() {
   const token = useSyncExternalStore(subscribeToHash, customerPortalTokenOfHash, customerPortalTokenOfHash);
@@ -945,7 +945,9 @@ function CustomerPortalView({ token }: { token: string | null }) {
       | 'copiedReferralCode'
       | 'copiedReferralLink'
       | 'copiedVoucherCode'
-      | 'copiedGiftCardCode',
+      | 'copiedGiftCardCode'
+      | 'copiedAffiliateCode'
+      | 'copiedAffiliateLink',
   ) => {
     const ok = await copyTextToClipboard(value);
     setCopyStatus(ok ? t(`copy.${labelKey}`) : t('copy.failed'));
@@ -992,6 +994,7 @@ function CustomerPortalView({ token }: { token: string | null }) {
   const phoneZalo = hub.seller.phone ? zaloOf(hub.seller.phone) : null;
   const sellerMail = hub.seller.email ? mailOf(hub.seller.email) : null;
   const hasReferral = Boolean(hub.referral);
+  const hasAffiliate = Boolean(hub.affiliate);
   const servicePacks = hub.servicePacks ?? [];
   const giftCards = hub.giftCards ?? [];
   const totalCount =
@@ -1001,7 +1004,8 @@ function CustomerPortalView({ token }: { token: string | null }) {
     servicePacks.length +
     giftCards.length +
     hub.bookings.length +
-    (hub.referral ? hub.referral.earnedVouchers.length : 0);
+    (hub.referral ? hub.referral.earnedVouchers.length : 0) +
+    (hub.affiliate ? hub.affiliate.currentMonthOrders : 0);
 
   const tabs: Array<{ id: HubSection; label: string; count: number }> = [
     { id: 'all', label: t('tabs.all'), count: totalCount },
@@ -1013,6 +1017,9 @@ function CustomerPortalView({ token }: { token: string | null }) {
     { id: 'bookings', label: t('tabs.bookings'), count: hub.bookings.length },
     ...(hub.referral
       ? [{ id: 'referrals' as const, label: t('tabs.referrals'), count: hub.referral.earnedVouchers.length }]
+      : []),
+    ...(hub.affiliate
+      ? [{ id: 'affiliate' as const, label: t('tabs.affiliate'), count: hub.affiliate.currentMonthOrders }]
       : []),
   ];
 
@@ -1100,9 +1107,152 @@ function CustomerPortalView({ token }: { token: string | null }) {
         </p>
       )}
 
-      {totalCount === 0 && !hasReferral && (
+      {totalCount === 0 && !hasReferral && !hasAffiliate && (
         <section className="rounded-xl border border-border bg-card p-6 text-center" data-testid="customer-portal-empty">
           <p className="text-sm text-muted-foreground">{t('empty')}</p>
+        </section>
+      )}
+
+      {hub.affiliate && showSection('affiliate') && (
+        <section
+          aria-labelledby="portal-affiliate-heading"
+          className="space-y-3 rounded-xl border border-border bg-card p-4"
+          data-testid="customer-portal-affiliate-section"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <h2 id="portal-affiliate-heading" className="text-sm font-semibold text-foreground">
+                {t('affiliate.title')}
+              </h2>
+              <p className="text-xs text-muted-foreground">{t('affiliate.subtitle')}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant={hub.affiliate.status === 'active' ? 'success' : 'outline'}>
+                {t(`affiliate.status.${hub.affiliate.status}`)}
+              </Badge>
+              <Badge variant="secondary">
+                {hub.affiliate.rateKind === 'percent'
+                  ? `${hub.affiliate.rateValue}%`
+                  : f.money(hub.affiliate.rateValue, hub.affiliate.currency)}
+              </Badge>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
+            <div className="space-y-0.5">
+              <p className="text-xs text-muted-foreground">{t('affiliate.yourCodeLabel')}</p>
+              <p className="font-mono text-sm font-semibold text-foreground" data-testid="customer-portal-affiliate-code">
+                {hub.affiliate.code}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={PHONE_TARGET}
+                data-testid="customer-portal-copy-affiliate-code"
+                onClick={() => void handleCopy(hub.affiliate!.code, 'copiedAffiliateCode')}
+              >
+                {t('affiliate.copyCode')}
+              </Button>
+              {hub.affiliate.sharePath && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  className={PHONE_TARGET}
+                  data-testid="customer-portal-copy-affiliate-link"
+                  onClick={() => {
+                    const p = hub.affiliate!.sharePath!;
+                    const fullUrl =
+                      typeof window !== 'undefined'
+                        ? `${serverOrigin()}${p.startsWith('/') ? p : `/${p}`}`
+                        : p;
+                    void handleCopy(fullUrl, 'copiedAffiliateLink');
+                  }}
+                >
+                  {t('affiliate.copyLink')}
+                </Button>
+              )}
+              {hub.affiliate.qrPath && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className={PHONE_TARGET}
+                  onClick={() => {
+                    const p = hub.affiliate!.qrPath!;
+                    const fullUrl =
+                      typeof window !== 'undefined'
+                        ? `${serverOrigin()}${p.startsWith('/') ? p : `/${p}`}`
+                        : p;
+                    void handleCopy(fullUrl, 'copiedAffiliateLink');
+                  }}
+                >
+                  {t('affiliate.copyQrLink')}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+            <div className="rounded-lg border border-border/60 p-2.5">
+              <dt className="text-muted-foreground">{t('affiliate.currentMonthOrders', { month: hub.affiliate.currentMonth })}</dt>
+              <dd className="font-semibold tabular-nums text-foreground">{f.number(hub.affiliate.currentMonthOrders)}</dd>
+            </div>
+            <div className="rounded-lg border border-border/60 p-2.5">
+              <dt className="text-muted-foreground">{t('affiliate.currentMonthNet')}</dt>
+              <dd className="font-semibold tabular-nums text-foreground">
+                {f.money(hub.affiliate.currentMonthNet, hub.affiliate.currency)}
+              </dd>
+            </div>
+            <div className="rounded-lg border border-border/60 p-2.5">
+              <dt className="text-muted-foreground">{t('affiliate.lifetimeNet')}</dt>
+              <dd className="font-semibold tabular-nums text-foreground">
+                {f.money(hub.affiliate.lifetimeNetEarned, hub.affiliate.currency)}
+              </dd>
+            </div>
+            <div className="rounded-lg border border-border/60 p-2.5">
+              <dt className="text-muted-foreground">{t('affiliate.lifetimeSettled')}</dt>
+              <dd className="font-semibold tabular-nums text-foreground">
+                {f.money(hub.affiliate.lifetimeSettled, hub.affiliate.currency)}
+              </dd>
+            </div>
+          </dl>
+
+          {hub.affiliate.recentMonths.length > 0 && (
+            <div className="space-y-2 border-t border-border/60 pt-3" data-testid="customer-portal-affiliate-months">
+              <h3 className="text-xs font-semibold text-foreground">{t('affiliate.recentMonthsHeading')}</h3>
+              <ul className="space-y-1.5">
+                {hub.affiliate.recentMonths.map((m) => (
+                  <li
+                    key={m.month}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 px-3 py-2 text-xs"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-semibold text-foreground">{m.month}</span>
+                        <Badge variant={m.settled ? 'success' : 'warning'}>
+                          {m.settled ? t('affiliate.settledBadge') : t('affiliate.pendingBadge')}
+                        </Badge>
+                      </div>
+                      <p className="text-muted-foreground tabular-nums">
+                        {t('affiliate.monthSummaryLine', {
+                          orders: f.number(m.orderCount),
+                          accrued: f.money(m.accrued, hub.affiliate!.currency),
+                          clawback: f.money(m.clawback, hub.affiliate!.currency),
+                        })}
+                      </p>
+                    </div>
+                    <p className="font-semibold tabular-nums text-foreground">
+                      {f.money(m.netPayable, hub.affiliate!.currency)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </section>
       )}
 

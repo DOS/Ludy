@@ -8,11 +8,13 @@ import { z } from 'zod';
 import { DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLIER_BANK_CHANGED_READ } from '@ludy/kernel';
 import {
   ADS_AUTOBOOST_ACTIONABLE_REFUSALS,
+  CATALOG_RESTOCKED_WAKE_TYPE,
   ENGAGE_WAKE_CSAT_LOW_RATINGS,
   ENGAGE_WAKE_RETURN_CLAIM_TYPES,
   ENGAGE_WAKE_RETURN_WARRANTY_STATES,
   ENGAGE_WAKE_SHIPMENT_STATUSES,
   GIFT_CARD_KINDS,
+  LIFECYCLE_REMINDER_KINDS,
   MINUTES_WAKE_TYPE,
   ORDER_MILESTONE_WAKE_URGENCIES,
   SOCIAL_PACK_OCCASIONS,
@@ -119,6 +121,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   },
   // Self-service landing-page mini-catalog order placed (#12504, Wave G1): ids, Vietnam placed_on day, decimal amount, currency word, and VIP tier word only (zero PII). Not a sweep rule (ENGAGE_WAKE_RULES).
   [SELF_SERVICE_ORDER_WAKE_TYPE]: { scope: ENGAGE, fields: { order_id: 'id', page_id: 'id', placed_on: 'date', amount: 'amount', currency: WAKE_CURRENCIES, vip_tier: SELF_SERVICE_ORDER_VIP_TIERS } },
+  // Sold-out mini-catalog item restocked with opted-in waitlist contacts (#12849, Wave I5): page id, catalog item id, and Vietnam restocked_on day only (zero PII, no plain count). Not a sweep rule (ENGAGE_WAKE_RULES).
+  [CATALOG_RESTOCKED_WAKE_TYPE]: { scope: ENGAGE, fields: { page_id: 'id', catalog_item_id: 'id', restocked_on: 'date' } },
   // Customer loyalty tier upgrade & near-next-tier signals (#12391, Wave F5): ids, decimal amount, currency word, and Vietnam day only (zero PII).
   'engage.customer_tier_upgraded': { scope: ENGAGE, fields: { party_id: 'id', tier_id: 'id', ltv: 'amount', currency: WAKE_CURRENCIES, upgraded_on: 'date' } },
   'engage.customer_near_tier': { scope: ENGAGE, fields: { party_id: 'id', next_tier_id: 'id', remaining: 'amount', currency: WAKE_CURRENCIES, as_of: 'date' } },
@@ -128,6 +132,10 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.session_waitlist_opening': { scope: ENGAGE, fields: { session_id: 'id', event_type_id: 'id', registration_id: 'id', opened_on: 'date' } },
   // Digital gift card / prepaid store credit expiring soon (#12629, Wave H3): gift card id, canonical party id, kind enum, remaining balance, currency word, and Vietnam expiry date only (zero PII, zero code).
   'engage.gift_card_expiring': { scope: ENGAGE, fields: { gift_card_id: 'id', party_id: 'id', kind: GIFT_CARD_KINDS, balance: 'amount', currency: WAKE_CURRENCIES, expires_on: 'date' } },
+  // Monthly CTV / KOC affiliate commission statement ready for review/settlement (#12847, Wave I3): partner id, canonical party id, month start date (YYYY-MM-01), net payable amount, currency word, and clawback flag enum only (zero PII, zero code).
+  'engage.affiliate_settlement_due': { scope: ENGAGE, fields: { affiliate_partner_id: 'id', party_id: 'id', period_start: 'date', net_payable: 'amount', currency: WAKE_CURRENCIES, clawback_flag: ['none', 'present'] } },
+  // Customer birthday perk or consumable product reorder due (#12846, Wave I2): canonical party id, closed kind enum (birthday | reorder), and Vietnam due_on date only (zero PII).
+  'engage.customer_lifecycle_due': { scope: ENGAGE, fields: { party_id: 'id', kind: LIFECYCLE_REMINDER_KINDS, due_on: 'date' } },
   // Low post-order / post-booking CSAT (1-3 stars, #12508, Wave G4): ids, closed source enum, closed rating enum, and Vietnam day only (zero PII, zero comment text).
   'engage.csat_low_received': { scope: ENGAGE, fields: { feedback_id: 'id', party_id: 'id', source: ['order', 'booking'], source_id: 'id', rating: ENGAGE_WAKE_CSAT_LOW_RATINGS, submitted_on: 'date' } },
   // Sales Order return, exchange, and warranty claim received (#12631, Wave H5): ids, closed claim_type and warranty_state enums, and Vietnam day only (zero PII, zero reason/evidence text).
@@ -157,6 +165,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.review_ask_due': { scope: ENGAGE, fields: { party_id: 'id', conversation_id: 'id', source: REVIEW_ASK_SOURCES, source_id: 'id', on: 'date' } },
   // Zalo OA share-info submission (#8183; migration 20270521090000): conversation id, party id, and Vietnam calendar day only; zero phone, name, address, or purpose text.
   'engage.contact_shared': { scope: ENGAGE, fields: { conversation_id: 'id', party_id: 'id', on: 'date' } },
+  // Hidden customer phone comment lead (#12845, Wave I1; migration 20270609210000): log id, conversation id, and Vietnam calendar day only; zero phone number, commenter name, or comment text.
+  'engage.comment_phone_lead': { scope: ENGAGE, fields: { log_id: 'id', conversation_id: 'id', on: 'date' } },
   // Customer due-back reminder per booking type (#8179; migration 20270522190000): ids and Vietnam due_on calendar day only; zero customer names, contact details, notes, or event type titles.
   'engage.customer_due_back': { scope: ENGAGE, fields: { party_id: 'id', event_type_id: 'id', last_booking_id: 'id', due_on: 'date' } },
   // Deal referral won (#8184; migration 20270523210000): deal id, referrer party id, and Vietnam won_on calendar day only; zero names, titles, amounts, or messages.

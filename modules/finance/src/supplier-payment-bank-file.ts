@@ -149,6 +149,7 @@ type Candidate = {
   invoice_number: string | null;
   export_count: number;
   exported_at: Date | null;
+  in_disbursement: boolean;
 };
 
 export const supplierPaymentBankFileGet = defineQuery({
@@ -174,7 +175,12 @@ export const supplierPaymentBankFileGet = defineQuery({
              (a.id IS NOT NULL AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id AND a.party_id = p.party_id) AS account_ok,
              (v.document_id IS NOT NULL) AS voided,
              (q.payload ->> 'amount') AS frozen,
-             a.number_sealed, a.account_holder_sealed AS holder_sealed, a.bank_name, d.invoice_number, p.export_count, p.exported_at
+             a.number_sealed, a.account_holder_sealed AS holder_sealed, a.bank_name, d.invoice_number, p.export_count, p.exported_at,
+             EXISTS (
+               SELECT 1 FROM ludy_finance.disbursement_batch_item i
+               WHERE i.org_id = p.org_id AND i.supplier_payment_id = p.id
+                 AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+             ) AS in_disbursement
         FROM ludy_finance.supplier_payment p
         LEFT JOIN ludy_finance.supplier_bank_account a ON a.org_id = p.org_id AND a.id = p.bank_account_id
         LEFT JOIN ludy_finance.purchase_document d ON d.org_id = p.org_id AND d.id = p.purchase_document_id
@@ -186,6 +192,9 @@ export const supplierPaymentBankFileGet = defineQuery({
     for (const id of ids) if (!byId.has(id)) throw new DomainError('SUPPLIER_PAYMENT_NOT_FOUND', 404, 'Không tìm thấy một khoản chi trong danh sách', { paymentId: id });
     const chosen = ids.map((id) => byId.get(id) as Candidate);
     for (const p of chosen) {
+      if (p.in_disbursement) {
+        throw new DomainError('SUPPLIER_PAYMENT_IN_DISBURSEMENT', 409, 'Khoản chi này đang thuộc một lô chi hộ tự động; không xuất file chuyển khoản thủ công', { paymentId: p.id });
+      }
       assertSupplierPaymentPayable(p, { checkReexport: true, reexport: input.reexport === true });
     }
     const currency = (chosen[0] as Candidate).currency;
@@ -223,8 +232,12 @@ export const supplierPaymentBankFileExport = defineCommand({
     if (!hasFreshMfa(ctx.actor)) throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để thực hiện việc này');
     const ids = [...new Set(input.paymentIds.map((id) => id.toLowerCase()))].sort();
     const reexport = input.reexport === true;
-    // Marks each payment that is still approved, past its hold, with its pinned account still the supplier's active one and its invoice not voided (the read's checks again, on the rows locked now, so
-    // a change between the read and this step is caught), and never exported unless confirmed. Rows are locked in id order, so two overlapping files cannot deadlock. The guard stamps the time and counts.
+    // Acquire the deterministic ascending-id row lock FIRST in its own statement so READ COMMITTED snapshots
+    // after lock wakeup always observe committed disbursement_batch_item rows from any racing approve_dispatch.
+    await sql`
+      SELECT p.id FROM ludy_finance.supplier_payment p
+       WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY (${ids}::uuid[])
+       ORDER BY p.id FOR UPDATE OF p`.execute(ctx.trx);
     const { rows } = await sql<{ id: string; before: number }>`
       WITH picked AS (
         SELECT p.id FROM ludy_finance.supplier_payment p
@@ -237,6 +250,7 @@ export const supplierPaymentBankFileExport = defineCommand({
            AND (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now())
            AND EXISTS (SELECT 1 FROM ludy_finance.supplier_bank_account a WHERE a.org_id = p.org_id AND a.id = p.bank_account_id AND a.party_id = p.party_id AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id)
            AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id)
+           AND NOT EXISTS (SELECT 1 FROM ludy_finance.disbursement_batch_item i WHERE i.org_id = p.org_id AND i.supplier_payment_id = p.id AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous'))
          ORDER BY p.id FOR UPDATE OF p)
       UPDATE ludy_finance.supplier_payment p SET exported_by = ${ctx.actor.userId}::uuid, export_count = p.export_count + 1
         FROM picked WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = picked.id
@@ -247,7 +261,7 @@ export const supplierPaymentBankFileExport = defineCommand({
       // Which rule stopped it, so the page says the true reason (the status is read as the refusal, not guessed).
       const why = missing
         ? (
-            await sql<{ status: string; currency: string; export_count: number; entity_allowed: boolean; ready: boolean; account_ok: boolean; voided: boolean }>`
+            await sql<{ status: string; currency: string; export_count: number; entity_allowed: boolean; ready: boolean; account_ok: boolean; voided: boolean; in_disbursement: boolean }>`
               SELECT p.status, p.currency, p.export_count,
                      coalesce(
                        '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
@@ -256,11 +270,13 @@ export const supplierPaymentBankFileExport = defineCommand({
                      ) AS entity_allowed,
                      (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS ready,
                      EXISTS (SELECT 1 FROM ludy_finance.supplier_bank_account a WHERE a.org_id = p.org_id AND a.id = p.bank_account_id AND a.party_id = p.party_id AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id) AS account_ok,
-                     EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id) AS voided
+                     EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id) AS voided,
+                     EXISTS (SELECT 1 FROM ludy_finance.disbursement_batch_item i WHERE i.org_id = p.org_id AND i.supplier_payment_id = p.id AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')) AS in_disbursement
                 FROM ludy_finance.supplier_payment p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${missing}::uuid`.execute(ctx.trx)
           ).rows[0]
         : undefined;
       if (!why || !why.entity_allowed) throw new DomainError('SUPPLIER_PAYMENT_NOT_FOUND', 404, 'Không tìm thấy một khoản chi trong danh sách', { paymentId: missing });
+      if (why.in_disbursement) throw new DomainError('SUPPLIER_PAYMENT_IN_DISBURSEMENT', 409, 'Khoản chi này đang thuộc một lô chi hộ tự động; không xuất file chuyển khoản thủ công', { paymentId: missing });
       if (why.status !== 'approved') throw new DomainError('SUPPLIER_PAYMENT_NOT_APPROVED', 409, 'Một khoản chi không còn ở trạng thái đã duyệt; không xuất được file', { paymentId: missing });
       if (why.currency !== input.currency) throw new DomainError('SUPPLIER_PAYMENT_CURRENCY', 422, 'Loại tiền của khoản chi không khớp yêu cầu xuất', { paymentId: missing });
       if (why.export_count > 0 && !reexport) throw new DomainError('SUPPLIER_PAYMENT_ALREADY_EXPORTED', 409, 'Một khoản chi đã có file chuyển khoản; xác nhận xuất lại nếu thật sự cần', { paymentId: missing });

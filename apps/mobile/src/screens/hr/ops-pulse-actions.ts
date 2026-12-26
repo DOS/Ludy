@@ -9,8 +9,10 @@ import {
   buildHrExecutiveDashboardInput,
   buildHrExecutiveDigestInput,
   classifyOpsPulseError,
+  projectAttendanceWorkbenchTodayWatches,
   projectJobPayChangeTodayWatches,
   projectLeaveCalendarTodayWatches,
+  projectRecruitingPipelineTodayWatches,
   type HrActionFeedDisplayItem,
   type HrActionFeedResult,
   type HrExecutiveDashboardResult,
@@ -78,6 +80,30 @@ export async function loadHrTodayLeaveCalendarWatches(
   try {
     const today = await deps.client.today.list();
     return { ok: true, value: projectLeaveCalendarTodayWatches(today.items) };
+  } catch (error) {
+    return mapOpsPulseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrTodayAttendanceWorkbenchWatches(
+  deps: HrActionDeps,
+): Promise<OpsPulseActionOutcome<HrActionFeedDisplayItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  try {
+    const today = await deps.client.today.list();
+    return { ok: true, value: projectAttendanceWorkbenchTodayWatches(today.items) };
+  } catch (error) {
+    return mapOpsPulseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrTodayRecruitingWatches(
+  deps: HrActionDeps,
+): Promise<OpsPulseActionOutcome<HrActionFeedDisplayItem[]>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  try {
+    const today = await deps.client.today.list();
+    return { ok: true, value: projectRecruitingPipelineTodayWatches(today.items) };
   } catch (error) {
     return mapOpsPulseError(error, deps.onKernelError);
   }

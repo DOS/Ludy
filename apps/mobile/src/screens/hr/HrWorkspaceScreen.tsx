@@ -68,12 +68,18 @@ import { HrTeamConsoleView } from './HrTeamConsoleView.tsx';
 import { HrTripsAdvanceView } from './HrTripsAdvanceView.tsx';
 import {
   clearChildHrQueries as clearJobPayChangeChildHrQueries,
+  HR_ATTENDANCE_WORKBENCH_QUERY_PREFIX,
   HR_JOB_PAY_CHANGE_QUERY_PREFIX,
   HR_LEAVE_CALENDAR_QUERY_PREFIX,
+  HR_RECRUITING_PIPELINE_QUERY_PREFIX,
+  purgeAttendanceWorkbenchQueries,
+  purgeAttendanceWorkbenchQueriesForTrigger,
   purgeJobPayChangeQueries,
   purgeJobPayChangeQueriesForTrigger,
   purgeLeaveCalendarQueries,
   purgeLeaveCalendarQueriesForTrigger,
+  purgeRecruitingPipelineQueries,
+  purgeRecruitingPipelineQueriesForTrigger,
 } from './hr-query-cache.ts';
 import {
   hrKioskOfflinePunchScopeKey,
@@ -83,7 +89,9 @@ import {
   canOpenHrOpsSubTab,
   hrOpsActionFeedScopeKey,
   hrOpsExecutiveScopeKey,
+  hrOpsTodayAttendanceWatchesScopeKey,
   hrOpsTodayLeaveWatchesScopeKey,
+  hrOpsTodayRecruitingWatchesScopeKey,
   hrOpsTodayWatchesScopeKey,
 } from './ops-pulse-model.ts';
 import {
@@ -254,6 +262,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     purgeSelfOnboardingQueries(qc);
     purgeJobPayChangeQueriesForTrigger(qc, 'org-switch');
     purgeLeaveCalendarQueriesForTrigger(qc, 'org-switch');
+    purgeAttendanceWorkbenchQueriesForTrigger(qc, 'org-switch');
+    purgeRecruitingPipelineQueriesForTrigger(qc, 'org-switch');
   }, [serverUrl, orgSlug, userId, qc]);
 
   useEffect(() => {
@@ -269,6 +279,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       purgeSelfOnboardingQueries(qc);
       purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
       purgeLeaveCalendarQueriesForTrigger(qc, 'tab-leave');
+      purgeAttendanceWorkbenchQueriesForTrigger(qc, 'tab-leave');
+      purgeRecruitingPipelineQueriesForTrigger(qc, 'tab-leave');
     }
   }, [isActiveTab, qc]);
 
@@ -286,6 +298,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         purgeSelfOnboardingQueries(qc);
         purgeJobPayChangeQueriesForTrigger(qc, 'app-background');
         purgeLeaveCalendarQueriesForTrigger(qc, 'app-background');
+        purgeAttendanceWorkbenchQueriesForTrigger(qc, 'app-background');
+        purgeRecruitingPipelineQueriesForTrigger(qc, 'app-background');
       }
     });
     return () => subscription.remove();
@@ -314,9 +328,13 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
         if (cur.status === 'locked') {
           purgeJobPayChangeQueriesForTrigger(qc, 'lock');
           purgeLeaveCalendarQueriesForTrigger(qc, 'lock');
+          purgeAttendanceWorkbenchQueriesForTrigger(qc, 'lock');
+          purgeRecruitingPipelineQueriesForTrigger(qc, 'lock');
         } else {
           purgeJobPayChangeQueriesForTrigger(qc, 'session-inactive');
           purgeLeaveCalendarQueriesForTrigger(qc, 'session-inactive');
+          purgeAttendanceWorkbenchQueriesForTrigger(qc, 'session-inactive');
+          purgeRecruitingPipelineQueriesForTrigger(qc, 'session-inactive');
         }
       }
     });
@@ -387,6 +405,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsTodayWatchesScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsTodayLeaveWatchesScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrOpsTodayAttendanceWatchesScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrOpsTodayRecruitingWatchesScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrKioskOfflinePunchScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
@@ -405,6 +425,10 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: HR_JOB_PAY_CHANGE_QUERY_PREFIX });
       purgeLeaveCalendarQueries(qc);
       qc.removeQueries({ queryKey: HR_LEAVE_CALENDAR_QUERY_PREFIX });
+      purgeAttendanceWorkbenchQueries(qc);
+      qc.removeQueries({ queryKey: HR_ATTENDANCE_WORKBENCH_QUERY_PREFIX });
+      purgeRecruitingPipelineQueries(qc);
+      qc.removeQueries({ queryKey: HR_RECRUITING_PIPELINE_QUERY_PREFIX });
       clearJobPayChangeChildHrQueries(qc, serverUrl, orgSlug);
       qc.removeQueries({ queryKey: hrOrgDetailScopeKey(serverUrl, orgSlug) });
     }
@@ -687,6 +711,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     if (!canOpenHrOps) {
       qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsTodayLeaveWatchesScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrOpsTodayAttendanceWatchesScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrOpsTodayRecruitingWatchesScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
@@ -698,12 +724,14 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       purgeBudgetForecastQueries(qc);
       purgeSelfOnboardingQueries(qc);
       purgeJobPayChangeQueriesForTrigger(qc, 'session-inactive');
+      purgeRecruitingPipelineQueriesForTrigger(qc, 'session-inactive');
     }
     if (!canOpenHrOps && !canOpenTeam) {
       qc.removeQueries({ queryKey: hrKioskOfflinePunchScopeKey(serverUrl, orgSlug) });
       purgeStaffExpenseApprovalQueries(qc);
       purgeCommissionApprovalQueries(qc);
       purgeHeadcountSlotsQueries(qc);
+      purgeAttendanceWorkbenchQueriesForTrigger(qc, 'session-inactive');
     }
     if (subTab === 'hr-ops' && !canOpenHrOps) {
       if (canOpenAttendance) {
@@ -948,6 +976,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
                   purgeBudgetForecastQueries(qc);
                   purgeSelfOnboardingQueries(qc);
                   purgeJobPayChangeQueriesForTrigger(qc, 'tab-leave');
+                  purgeRecruitingPipelineQueriesForTrigger(qc, 'tab-leave');
                 }
                 if (subTab === 'team' && tabItem.id !== 'team') {
                   purgeHeadcountSlotsQueries(qc);
@@ -957,6 +986,12 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
                   tabItem.id !== subTab
                 ) {
                   purgeLeaveCalendarQueriesForTrigger(qc, 'tab-leave');
+                }
+                if (
+                  (subTab === 'hr-ops' || subTab === 'team') &&
+                  tabItem.id !== subTab
+                ) {
+                  purgeAttendanceWorkbenchQueriesForTrigger(qc, 'tab-leave');
                 }
                 if (
                   (subTab === 'hr-ops' || subTab === 'team') &&

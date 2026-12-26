@@ -102,6 +102,20 @@ function isDeterministicRefusal(err: unknown): boolean {
   return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
 
+const VISIBLE_FEE_REASON_KEYS = [
+  'stripe_fee_split',
+  'wise_fee_split',
+  'ldy_tag_match',
+  'invoice_number_match',
+  'tax_code_match',
+  'unique_open_invoice_in_tolerance',
+] as const;
+
+type VisibleFeeReasonKey = (typeof VISIBLE_FEE_REASON_KEYS)[number];
+
+const isVisibleFeeReason = (reason: string): reason is VisibleFeeReasonKey =>
+  (VISIBLE_FEE_REASON_KEYS as readonly string[]).includes(reason);
+
 export function BankFeeSettlementBanner({
   candidates,
   canMatch,
@@ -145,6 +159,16 @@ export function BankFeeSettlementBanner({
                   {t('lyBadge')}
                 </Badge>
               )}
+              {candidate.confidenceReasons.filter(isVisibleFeeReason).map((reason) => (
+                <Badge
+                  key={reason}
+                  variant="secondary"
+                  className="max-w-full whitespace-normal text-left"
+                  data-testid={`bank-fee-settlement-reason-${reason}`}
+                >
+                  {t(`reasons.${reason}`)}
+                </Badge>
+              ))}
             </div>
             <p className="mt-1.5 break-words text-foreground">
               {t('invoiceSummary', {

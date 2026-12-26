@@ -321,6 +321,20 @@ export const SIGN_ENVELOPE_STAR_TABLE = columns([
   'created_at',
 ]);
 
+export const SIGN_ENVELOPE_POST_SEAL_STATE_TABLE = columns([
+  'org_id',
+  'id',
+  'envelope_id',
+  'contract_direction',
+  'sales_invoice_draft_id',
+  'expense_bill_ref_id',
+  'project_id',
+  'crm_synced_at',
+  'ops_status',
+  'updated_by',
+  'updated_at',
+]);
+
 export const SIGN_REMINDER_SETTINGS_TABLE = columns([
   'org_id',
   'id',
@@ -715,7 +729,7 @@ export const signManifest = defineModule({
           'created_at',
           'updated_at',
         ],
-        { counterparty_name: 'pii' },
+        { counterparty_name: 'pii', counterparty_tax_code: 'national_id_if_individual' },
       ),
       envelope_page_text: columns(
         [
@@ -733,6 +747,7 @@ export const signManifest = defineModule({
         ],
         { page_text: 'pii' },
       ),
+      envelope_post_seal_state: SIGN_ENVELOPE_POST_SEAL_STATE_TABLE,
       envelope_star: SIGN_ENVELOPE_STAR_TABLE,
       field: SIGN_FIELD_TABLE,
       folder: SIGN_FOLDER_TABLE,
@@ -905,6 +920,7 @@ export const signManifest = defineModule({
         'source_docx_generation',
         'source_docx_sha256',
         'merge_variables_json',
+        'starter_config_json',
         'approval_mode',
         'status',
         'version',

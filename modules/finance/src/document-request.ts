@@ -38,6 +38,7 @@ import { notifyMembers, ownersAndAdmins } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type Actor, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { bankLineStates, bankVoucherType, findBankLine } from './bank-match.ts';
+import { notFeedRemovedBankLine } from './bank-open-line.ts';
 import { minorUnits, orgLocale } from './book-currency.ts';
 import { canonical } from './domain/money.ts';
 import {
@@ -141,11 +142,12 @@ export const documentRequestCreate = defineCommand({
     }
 
     const ownedLines = await ctx.trx
-      .selectFrom('ludy_finance.bank_line')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('id', 'in', uniqueBankLineIds)
+      .selectFrom('ludy_finance.bank_line as l')
+      .select('l.id')
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.legal_entity_id', '=', legalEntityId)
+      .where('l.id', 'in', uniqueBankLineIds)
+      .where(notFeedRemovedBankLine('l'))
       .execute();
 
     if (ownedLines.length !== uniqueBankLineIds.length) {

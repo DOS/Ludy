@@ -76,6 +76,7 @@ import type {
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
 import { SignRecentTemplatesStrip } from '../components/sign/sign-recent-templates-strip.tsx';
 import { SignTemplateFilterBar } from '../components/sign/sign-template-filter-bar.tsx';
+import { TemplateLibraryInsightsStrip } from '../components/sign/template-library-insights-strip.tsx';
 import {
   SignTemplateHealthBadge,
   SignTemplateHealthCallout,
@@ -174,6 +175,11 @@ import {
   shouldPollTemplateList,
   summarizeLibraryHealth,
 } from '../features/sign/template-health.ts';
+import {
+  analyzeTemplateLibraryInsights,
+  filterTemplatesByInsight,
+  type TemplateInsightsFilter,
+} from '../features/sign/template-library-insights.ts';
 import { toast } from '../lib/toast.ts';
 
 type TemplateFilterTab = 'all' | 'active' | 'draft' | 'archived';
@@ -1305,6 +1311,8 @@ export function InstantiateTemplateForm({
   recipients,
   mergeVariables = EMPTY_MERGE_VARIABLES,
   mergeValues = EMPTY_MERGE_VALUES,
+  isStarterReflow = false,
+  starterValues = EMPTY_MERGE_VALUES,
   quoteItems = EMPTY_QUOTE_ITEMS,
   quoteCurrency = 'VND',
   crmEnabled = false,
@@ -1327,6 +1335,7 @@ export function InstantiateTemplateForm({
   onChangeTitle,
   onChangeRecipient,
   onChangeMergeValue = NOOP_VAR_CHANGE,
+  onChangeStarterValue = NOOP_VAR_CHANGE,
   onChangeQuoteItems = NOOP_QUOTE_ITEMS_CHANGE,
   onChangeSelectedContactId = NOOP_STR_CHANGE,
   onChangeSelectedQuoteId = NOOP_STR_CHANGE,
@@ -1344,6 +1353,8 @@ export function InstantiateTemplateForm({
   recipients: Readonly<Record<string, RecipientDraft>>;
   mergeVariables?: readonly string[];
   mergeValues?: Readonly<Record<string, string>>;
+  isStarterReflow?: boolean;
+  starterValues?: Readonly<Record<string, string>>;
   quoteItems?: readonly SignQuoteTableRowInput[] | undefined;
   quoteCurrency?: string | undefined;
   crmEnabled?: boolean;
@@ -1366,6 +1377,7 @@ export function InstantiateTemplateForm({
   onChangeTitle: (value: string) => void;
   onChangeRecipient: (roleKey: string, next: RecipientDraft) => void;
   onChangeMergeValue?: (varKey: string, value: string) => void;
+  onChangeStarterValue?: (varKey: string, value: string) => void;
   onChangeQuoteItems?: ((next: SignQuoteTableRowInput[]) => void) | undefined;
   onChangeSelectedContactId?: (contactId: string) => void;
   onChangeSelectedQuoteId?: ((quoteId: string) => void) | undefined;
@@ -1419,6 +1431,60 @@ export function InstantiateTemplateForm({
           onChange={(e) => onChangeTitle(e.target.value)}
         />
       </div>
+
+      {isStarterReflow ? (
+        <div
+          className="space-y-2.5 rounded-md border border-border bg-muted/20 p-3"
+          data-testid="sign-tpl-inst-starter-reflow-section"
+        >
+          <div>
+            <p className="text-sm font-medium text-foreground">{t('starterReflowFieldsTitle')}</p>
+            <p className="text-xs text-muted-foreground">{t('starterReflowHint')}</p>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label htmlFor="sign-tpl-inst-starter-tax">{t('starterPartyBTaxCodeLabel')}</Label>
+              <Input
+                id="sign-tpl-inst-starter-tax"
+                className="max-md:min-h-11"
+                value={starterValues.party_b_tax_code ?? ''}
+                onChange={(e) => onChangeStarterValue('party_b_tax_code', e.target.value)}
+                maxLength={32}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="sign-tpl-inst-starter-value">{t('starterContractValueLabel')}</Label>
+              <Input
+                id="sign-tpl-inst-starter-value"
+                className="max-md:min-h-11"
+                value={starterValues.contract_value ?? ''}
+                onChange={(e) => onChangeStarterValue('contract_value', e.target.value)}
+                maxLength={30}
+              />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="sign-tpl-inst-starter-address">{t('starterPartyBAddressLabel')}</Label>
+            <Input
+              id="sign-tpl-inst-starter-address"
+              className="max-md:min-h-11"
+              value={starterValues.party_b_address ?? ''}
+              onChange={(e) => onChangeStarterValue('party_b_address', e.target.value)}
+              maxLength={500}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="sign-tpl-inst-starter-scope">{t('starterScopeSummaryLabel')}</Label>
+            <Textarea
+              id="sign-tpl-inst-starter-scope"
+              rows={2}
+              value={starterValues.scope_summary ?? ''}
+              onChange={(e) => onChangeStarterValue('scope_summary', e.target.value)}
+              maxLength={500}
+            />
+          </div>
+        </div>
+      ) : null}
 
       {hasMergeVars ? (
         <div className="space-y-3 rounded-md border border-border bg-muted/20 p-3" data-testid="sign-tpl-inst-merge-section">
@@ -1720,6 +1786,7 @@ export function SignTemplatesPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [quickFilter, setQuickFilter] = useState<TemplateQuickFilter>('all');
   const [needsReviewOnly, setNeedsReviewOnly] = useState(false);
+  const [insightsFilter, setInsightsFilter] = useState<TemplateInsightsFilter>('all');
   const [healthNowMs, setHealthNowMs] = useState<number | null>(null);
   const [pendingStudioTemplateId, setPendingStudioTemplateId] = useState<string | null>(null);
   const [sortMode, setSortMode] = useState<TemplateSortMode>('newest');
@@ -1803,6 +1870,7 @@ export function SignTemplatesPage() {
   const [instAutoSend, setInstAutoSend] = useState(false);
   const [instRecipients, setInstRecipients] = useState<Record<string, RecipientDraft>>({});
   const [instMergeValues, setInstMergeValues] = useState<Record<string, string>>({});
+  const [instStarterValues, setInstStarterValues] = useState<Record<string, string>>({});
   const [instQuoteItems, setInstQuoteItems] = useState<SignQuoteTableRowInput[]>([]);
   const [instQuoteCurrency, setInstQuoteCurrency] = useState<string>('VND');
   const [instCrmContactId, setInstCrmContactId] = useState('');
@@ -1899,6 +1967,7 @@ export function SignTemplatesPage() {
     setSearchQuery('');
     setQuickFilter('all');
     setNeedsReviewOnly(false);
+    setInsightsFilter('all');
     setPendingStudioTemplateId(null);
     setSortMode('newest');
     setSelectedId(null);
@@ -2042,6 +2111,10 @@ export function SignTemplatesPage() {
     () => summarizeLibraryHealth(items, { nowMs: healthNowMs }),
     [items, healthNowMs],
   );
+  const libraryInsights = useMemo(
+    () => analyzeTemplateLibraryInsights(items, { nowMs: healthNowMs }),
+    [items, healthNowMs],
+  );
   // Detail pane evaluates exact per-role and required-signature health from full roles and fields.
   const selectedDetailHealth = useMemo(() => {
     if (!detail) return null;
@@ -2078,17 +2151,16 @@ export function SignTemplatesPage() {
         query: searchQuery,
         filter: quickFilter,
         sort: sortMode,
-        pinnedTemplateId: needsReviewOnly ? null : deepLinkTemplateId,
+        pinnedTemplateId: needsReviewOnly || insightsFilter !== 'all' ? null : deepLinkTemplateId,
       }),
-    [filterableItems, searchQuery, quickFilter, sortMode, deepLinkTemplateId, needsReviewOnly],
+    [filterableItems, searchQuery, quickFilter, sortMode, deepLinkTemplateId, needsReviewOnly, insightsFilter],
   );
-  const visibleItems = useMemo(
-    () =>
-      needsReviewOnly
-        ? filterTemplatesNeedingReview(baseVisibleItems, libraryHealth.healthById)
-        : baseVisibleItems,
-    [baseVisibleItems, needsReviewOnly, libraryHealth.healthById],
-  );
+  const visibleItems = useMemo(() => {
+    const afterReview = needsReviewOnly
+      ? filterTemplatesNeedingReview(baseVisibleItems, libraryHealth.healthById)
+      : baseVisibleItems;
+    return filterTemplatesByInsight(afterReview, insightsFilter, libraryInsights);
+  }, [baseVisibleItems, needsReviewOnly, libraryHealth.healthById, insightsFilter, libraryInsights]);
   const quickMatch = useMemo(
     () => suggestTemplateQuickMatch(filterableItems, searchQuery),
     [filterableItems, searchQuery],
@@ -2389,6 +2461,7 @@ export function SignTemplatesPage() {
       setSearchQuery(nextFilters.searchQuery);
       setQuickFilter('all');
       setNeedsReviewOnly(false);
+      setInsightsFilter('all');
       setSelectedId(res.templateId);
       await invalidateTemplates(res.templateId);
       if (!isSameActiveOrgContext(vars.capturedSlug)) return;
@@ -2898,12 +2971,20 @@ export function SignTemplatesPage() {
       const validQuoteItems = hasQuoteTable
         ? instQuoteItems.filter((row) => row.description.trim().length > 0)
         : [];
+      const cleanStarterValues = Object.fromEntries(
+        Object.entries(instStarterValues)
+          .map(([k, v]) => [k, v.trim()] as const)
+          .filter(([, v]) => v.length > 0),
+      );
       const res = await signApi.instantiateTemplate({
         templateId: detail.template.id,
         title: instTitle.trim() || detail.template.title,
         autoSend: mergeVariables.length > 0 ? false : instAutoSend,
         recipients,
         ...(mergeVariables.length > 0 ? { mergeValues: instMergeValues } : {}),
+        ...(detail.template.starterConfig && Object.keys(cleanStarterValues).length > 0
+          ? { starterValues: cleanStarterValues }
+          : {}),
         ...(validQuoteItems.length > 0
           ? { quoteItems: validQuoteItems, quoteCurrency: normalizeSignQuoteCurrency(instQuoteCurrency) }
           : {}),
@@ -3017,6 +3098,7 @@ export function SignTemplatesPage() {
       }
     }
     setInstMergeValues(nextVars);
+    setInstStarterValues({});
     setInstQuoteItems(hasQuoteTableMergeVariables(mergeVars) ? [createEmptyQuoteRow()] : []);
     setInstQuoteCurrency('VND');
     const nextRecipients: Record<string, RecipientDraft> = {};
@@ -3582,6 +3664,7 @@ export function SignTemplatesPage() {
                 setSearchQuery(nextFilters.searchQuery);
                 setQuickFilter('all');
                 setNeedsReviewOnly(false);
+                setInsightsFilter('all');
                 setSelectedId(res.templateId);
                 await invalidateTemplates(res.templateId);
               }}
@@ -3618,7 +3701,10 @@ export function SignTemplatesPage() {
             pendingCreatedIdRef.current = null;
             setTab(next as TemplateFilterTab);
             setQuickFilter('all');
-            if (next === 'archived') setNeedsReviewOnly(false);
+            if (next === 'archived') {
+              setNeedsReviewOnly(false);
+              setInsightsFilter('all');
+            }
           }}
           className="w-full sm:w-auto"
         >
@@ -3644,7 +3730,11 @@ export function SignTemplatesPage() {
               setSearchQuery(nextFilters.searchQuery);
               setQuickFilter('all');
               setNeedsReviewOnly(false);
+              setInsightsFilter('all');
               setSelectedId(res.templateId);
+              if (res.directLinkToken) {
+                setFreshDirectUrl(buildDirectSigningUrl(res.directLinkToken));
+              }
               await invalidateTemplates(res.templateId);
             }}
             onCustomizeWithVy={(kind) => {
@@ -3662,6 +3752,7 @@ export function SignTemplatesPage() {
               setSearchQuery(nextFilters.searchQuery);
               setQuickFilter('all');
               setNeedsReviewOnly(false);
+              setInsightsFilter('all');
               setSelectedId(templateId);
               await invalidateTemplates(templateId);
             }}
@@ -3696,7 +3787,11 @@ export function SignTemplatesPage() {
               setSearchQuery(nextFilters.searchQuery);
               setQuickFilter('all');
               setNeedsReviewOnly(false);
+              setInsightsFilter('all');
               setSelectedId(res.templateId);
+              if (res.directLinkToken) {
+                setFreshDirectUrl(buildDirectSigningUrl(res.directLinkToken));
+              }
               await invalidateTemplates(res.templateId);
             }}
             onCustomizeWithVy={(kind) => {
@@ -3717,6 +3812,7 @@ export function SignTemplatesPage() {
               setSearchQuery(nextFilters.searchQuery);
               setQuickFilter('all');
               setNeedsReviewOnly(false);
+              setInsightsFilter('all');
               setSelectedId(templateId);
               await invalidateTemplates(templateId);
             }}
@@ -3726,6 +3822,29 @@ export function SignTemplatesPage() {
               }
             }}
           />
+          {tab !== 'archived' ? (
+            <TemplateLibraryInsightsStrip
+              insights={libraryInsights}
+              activeFilter={insightsFilter}
+              onFilterChange={(next) => {
+                setInsightsFilter(next);
+                if (next !== 'all') {
+                  if (quickFilter === 'archived') setQuickFilter('all');
+                }
+              }}
+              onSelectTemplate={(templateId) => {
+                pendingCreatedIdRef.current = null;
+                setPendingStudioTemplateId(null);
+                setSelectedId(templateId);
+                if (!visibleItems.some((item) => item.id === templateId)) {
+                  setQuickFilter('all');
+                  setNeedsReviewOnly(false);
+                  setInsightsFilter('all');
+                  setSearchQuery('');
+                }
+              }}
+            />
+          ) : null}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
           <div className="min-w-0 space-y-2">
             <SignRecentTemplatesStrip
@@ -3738,6 +3857,7 @@ export function SignTemplatesPage() {
                 if (!visibleItems.some((item) => item.id === templateId)) {
                   setQuickFilter('all');
                   setNeedsReviewOnly(false);
+                  setInsightsFilter('all');
                   setSearchQuery('');
                 }
               }}
@@ -3750,7 +3870,10 @@ export function SignTemplatesPage() {
               filter={quickFilter}
               onFilterChange={(next) => {
                 setQuickFilter(next);
-                if (next === 'archived') setNeedsReviewOnly(false);
+                if (next === 'archived') {
+                  setNeedsReviewOnly(false);
+                  setInsightsFilter('all');
+                }
               }}
               sort={sortMode}
               onSortChange={(next) => {
@@ -3767,6 +3890,7 @@ export function SignTemplatesPage() {
                 if (!visibleItems.some((item) => item.id === templateId)) {
                   setQuickFilter('all');
                   setNeedsReviewOnly(false);
+                  setInsightsFilter('all');
                   setSearchQuery('');
                 }
               }}
@@ -3774,6 +3898,7 @@ export function SignTemplatesPage() {
                 setSearchQuery('');
                 setQuickFilter('all');
                 setNeedsReviewOnly(false);
+                setInsightsFilter('all');
               }}
               resetKey={slug}
             />
@@ -3794,6 +3919,7 @@ export function SignTemplatesPage() {
               resetKey={slug}
             />
             {needsReviewOnly &&
+            insightsFilter === 'all' &&
             visibleItems.length === 0 &&
             searchQuery.trim().length === 0 &&
             quickFilter === 'all' ? (
@@ -3803,6 +3929,29 @@ export function SignTemplatesPage() {
                   needsReviewChipRef.current?.focus();
                 }}
               />
+            ) : null}
+            {insightsFilter !== 'all' &&
+            visibleItems.length === 0 &&
+            searchQuery.trim().length === 0 &&
+            quickFilter === 'all' ? (
+              <div
+                data-testid="sign-tpl-insights-empty-state"
+                className="flex flex-col items-start gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs text-muted-foreground"
+              >
+                <p className="[overflow-wrap:anywhere]">{tSign('templateFilters.emptyTitle')}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11"
+                  onClick={() => {
+                    setInsightsFilter('all');
+                    setNeedsReviewOnly(false);
+                  }}
+                >
+                  {tSign('templateFilters.resetButton')}
+                </Button>
+              </div>
             ) : null}
             <div className="space-y-1.5">
             {visibleItems.map((item) => {
@@ -3847,11 +3996,17 @@ export function SignTemplatesPage() {
                     </p>
                     {itemHealth.status !== 'archived' ||
                     item.directLink?.enabled ||
+                    item.isStarterReflow ||
                     (item.mergeVariables?.length ?? 0) > 0 ||
                     (item.documentCount ?? 1) > 1 ||
                     (item.approverCount ?? 0) > 0 ? (
                       <div className="mt-1.5 flex flex-wrap gap-1">
                         <SignTemplateHealthBadge health={itemHealth} />
+                        {item.isStarterReflow ? (
+                          <Badge variant="secondary" data-testid={`sign-tpl-reflow-badge-${item.id}`}>
+                            {t('starterReflowBadge')}
+                          </Badge>
+                        ) : null}
                         {(item.approverCount ?? 0) > 0 ? (
                           <Badge variant="outline" data-testid={`sign-tpl-approvers-badge-${item.id}`}>
                             {t('approvers.countBadge', { count: String(item.approverCount) })}
@@ -3986,6 +4141,11 @@ export function SignTemplatesPage() {
                               health={selectedDetailHealth}
                               testId="sign-tpl-detail-health-badge"
                             />
+                          ) : null}
+                          {detail.template.starterConfig ? (
+                            <Badge variant="secondary" data-testid="sign-tpl-detail-reflow-badge">
+                              {t('starterReflowBadge')}
+                            </Badge>
                           ) : null}
                         </div>
                         {detail.template.description ? (
@@ -5121,6 +5281,8 @@ export function SignTemplatesPage() {
               recipients={instRecipients}
               mergeVariables={detail?.template.mergeVariables ?? []}
               mergeValues={instMergeValues}
+              isStarterReflow={Boolean(detail?.template.starterConfig)}
+              starterValues={instStarterValues}
               quoteItems={instQuoteItems}
               quoteCurrency={instQuoteCurrency}
               crmEnabled={crmEnabled}
@@ -5160,6 +5322,9 @@ export function SignTemplatesPage() {
               onChangeTitle={setInstTitle}
               onChangeRecipient={(roleKey, next) =>
                 setInstRecipients((prev) => ({ ...prev, [roleKey]: next }))
+              }
+              onChangeStarterValue={(varKey, value) =>
+                setInstStarterValues((prev) => ({ ...prev, [varKey]: value }))
               }
               onChangeMergeValue={(varKey, value) =>
                 setInstMergeValues((prev) => ({ ...prev, [varKey]: value }))
@@ -5221,6 +5386,7 @@ export function SignTemplatesPage() {
           setSearchQuery(nextFilters.searchQuery);
           setQuickFilter('all');
           setNeedsReviewOnly(false);
+          setInsightsFilter('all');
           setSelectedId(newTemplateId);
           if (shownDetailId === newTemplateId) {
             pendingDetailFocusIdRef.current = null;
@@ -5475,6 +5641,7 @@ export function SignTemplatesPage() {
             setSearchQuery(nextFilters.searchQuery);
             setQuickFilter('all');
             setNeedsReviewOnly(false);
+            setInsightsFilter('all');
             setSelectedId(res.templateId);
             await invalidateTemplates(res.templateId);
           }}
@@ -5505,6 +5672,7 @@ export function SignTemplatesPage() {
             setSearchQuery(nextFilters.searchQuery);
             setQuickFilter('all');
             setNeedsReviewOnly(false);
+            setInsightsFilter('all');
             setSelectedId(templateId);
             await invalidateTemplates(templateId);
           }}

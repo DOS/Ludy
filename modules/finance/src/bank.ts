@@ -39,11 +39,12 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { resolveLegalEntity } from './legal-entity.ts';
 import { Decimal } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
-import { orgLocale } from './book-currency.ts';
+import { orgBookCurrency, orgLocale } from './book-currency.ts';
 import { booksOn, regimeOf } from './books.ts';
 import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { databaseToday } from './period-lock.ts';
 import { bankLineStates } from './bank-match.ts';
+import { notFeedRemovedBankLine } from './bank-open-line.ts';
 import { checkLines, checkStatement, readFeedLines, readStatement, skipFedLines, type StatementCheck, type StoredChainLine, type StoredDateAmount, type StoredFacts } from './domain/bank-statement.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
@@ -371,6 +372,16 @@ export const bankIngest = defineCommand({
 export async function ingestFeedLines(ctx: CommandContext, input: BankFeedIngest): Promise<BankImportResult> {
   const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
   await bankAccount(ctx, input.bankAccount, true, { legalEntityId });
+  const bookCurrency = await orgBookCurrency(ctx);
+  const mismatchedLine = input.lines.find((line) => line.currency !== undefined && line.currency !== bookCurrency);
+  if (mismatchedLine) {
+    throw new DomainError(
+      'BANK_FEED_INVALID',
+      422,
+      `Nguồn giao dịch ngân hàng gửi dòng có đồng tiền ${mismatchedLine.currency}, khác với đồng tiền ghi sổ ${bookCurrency}`,
+      { feedCurrency: mismatchedLine.currency, bookCurrency, bankAccount: input.bankAccount },
+    );
+  }
   const read = readFeedLines(input.lines);
   if (!read.ok) throw new DomainError('BANK_FEED_INVALID', 422, 'Nguồn giao dịch ngân hàng gửi dòng không hợp lệ', { rows: read.rows });
   await lockAccount(ctx, legalEntityId, input.bankAccount);
@@ -410,16 +421,17 @@ export const bankLines = defineQuery({
     await bankAccount(ctx, input.bankAccount, false, { legalEntityId });
     const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
     const rows = await ctx.trx
-      .selectFrom('ludy_finance.bank_line')
-      .select(['id', 'value_date', 'description', 'amount', 'running_balance', 'bank_ref', 'ambiguous', 'import_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('bank_account', '=', input.bankAccount)
-      .where('value_date', '>=', period.from)
-      .where('value_date', '<=', period.to)
-      .orderBy('value_date')
-      .orderBy('import_id')
-      .orderBy('position')
+      .selectFrom('ludy_finance.bank_line as l')
+      .select(['l.id', 'l.value_date', 'l.description', 'l.amount', 'l.running_balance', 'l.bank_ref', 'l.ambiguous', 'l.import_id'])
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.legal_entity_id', '=', legalEntityId)
+      .where('l.bank_account', '=', input.bankAccount)
+      .where('l.value_date', '>=', period.from)
+      .where('l.value_date', '<=', period.to)
+      .where(notFeedRemovedBankLine('l'))
+      .orderBy('l.value_date')
+      .orderBy('l.import_id')
+      .orderBy('l.position')
       .execute();
     const states = await bankLineStates(ctx, rows.map((r) => r.id));
     let moneyIn = new Decimal(0);
@@ -463,6 +475,7 @@ export const bankPlatformLines = defineQuery({
       .where('l.legal_entity_id', '=', legalEntityId)
       .where('l.value_date', '>=', input.from)
       .where('l.value_date', '<=', input.to)
+      .where(notFeedRemovedBankLine('l'))
       .where(sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(${input.terms}::text[]) AS t (term) WHERE ludy_kernel.search_fold(t.term) <> '' AND ${named})`)
       .orderBy('l.value_date', 'desc')
       .orderBy('l.import_id')

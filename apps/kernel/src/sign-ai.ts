@@ -13,6 +13,8 @@ import {
   AiMeterMissingError,
   SIGN_AI_PROMPT_VERSION,
   SIGN_PLAYBOOK_CHECK_PROMPT_VERSION,
+  filterValidObligationVisionImages,
+  isSparseScannedPdfText,
   buildDeterministicPostSealDraft,
   buildDeterministicSignAddendumChangeSummary,
   buildDeterministicSignIntakeCheck,
@@ -31,6 +33,7 @@ import {
   type AiMeter,
   type SignAiPageInput,
   type SignAiReader,
+  type SignObligationVisionImageInput,
   type SignClauseSummaryResult,
   type SignFieldProposeResult,
   type SignPacketConsistencyDocumentInput,
@@ -109,6 +112,7 @@ import {
   type SignKycCheckRecordContract,
   type SignKycListResultContract,
   type SignObligationAiOutcome,
+  type SignObligationVisionPageInput,
   type SignPacketConsistencyCheckInput,
   type SignPacketConsistencyCheckResult,
   type SignPacketConsistencyFinding,
@@ -1151,10 +1155,33 @@ export interface ProposeEnvelopeObligationsParams {
   actor: UserActor | SystemActor;
   envelopeId: string;
   pages?: readonly SignAiPageInput[];
+  visionPages?: readonly SignObligationVisionPageInput[];
   inspectPages?: (source: SignObligationSource) => Promise<readonly SignAiPageInput[]>;
   meter: AiMeter | 'runtime';
   meterOptions?: MeterOptions;
   promptVersion?: string;
+}
+
+function decodeObligationVisionPages(
+  visionPages: readonly SignObligationVisionPageInput[] | undefined,
+  pageCount: number,
+): SignObligationVisionImageInput[] {
+  if (!visionPages || visionPages.length === 0) return [];
+  const decoded: SignObligationVisionImageInput[] = [];
+  for (const vp of visionPages) {
+    if (vp.mediaType !== 'image/png' && vp.mediaType !== 'image/jpeg') continue;
+    const raw = vp.dataBase64.trim();
+    if (!raw || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) continue;
+    const bytes = new Uint8Array(Buffer.from(raw, 'base64'));
+    decoded.push({
+      page: vp.page,
+      bytes,
+      mediaType: vp.mediaType,
+      widthPx: vp.widthPx,
+      heightPx: vp.heightPx,
+    });
+  }
+  return filterValidObligationVisionImages(decoded, pageCount);
 }
 
 function obligationOutcome(
@@ -1204,15 +1231,27 @@ export async function proposeEnvelopeObligations(
   if (source.inspectStatus !== 'passed' || !source.pageCount || source.pageCount < 1) {
     return obligationOutcome('not_ready', await safeExisting());
   }
+  const decodedVisionImages = decodeObligationVisionPages(params.visionPages, source.pageCount);
+  const preFilteredPages = params.pages
+    ? params.pages.filter((p) => Number.isInteger(p.page) && p.page >= 1 && p.page <= (source.pageCount ?? 0))
+    : null;
+  const preTextChars = preFilteredPages ? preFilteredPages.reduce((sum, p) => sum + p.text.trim().length, 0) : 0;
+  const preSparseScan = preFilteredPages ? isSparseScannedPdfText(preFilteredPages) : true;
+  const wantsVisionFallback = decodedVisionImages.length > 0 && preSparseScan;
   if (
-    params.pages &&
-    params.pages
-      .filter((p) => Number.isInteger(p.page) && p.page >= 1 && p.page <= (source.pageCount ?? 0))
-      .every((p) => p.text.trim().length === 0)
+    wantsVisionFallback &&
+    (source.sourceKind === 'hr_contract' || source.sourceKind === 'meeting_minutes')
+  ) {
+    return obligationOutcome('off', await safeExisting());
+  }
+  if (
+    preFilteredPages &&
+    preTextChars === 0 &&
+    decodedVisionImages.length === 0
   ) {
     return obligationOutcome('no_text', await safeExisting());
   }
-  if (!params.pages && !params.inspectPages) {
+  if (!params.pages && !params.inspectPages && decodedVisionImages.length === 0) {
     return obligationOutcome('no_text', await safeExisting());
   }
 
@@ -1254,7 +1293,15 @@ export async function proposeEnvelopeObligations(
     const extractedPages: SignAiExtractedPage[] = rawPages
       .filter((p) => Number.isInteger(p.page) && p.page >= 1 && p.page <= pageCount)
       .map((p) => ({ page: p.page, text: p.text }));
-    if (extractedPages.every((p) => p.text.trim().length === 0)) {
+    const totalTextChars = extractedPages.reduce((sum, p) => sum + p.text.trim().length, 0);
+    const useVisionImages =
+      decodedVisionImages.length > 0 && isSparseScannedPdfText(extractedPages)
+        ? decodedVisionImages
+        : undefined;
+    if (useVisionImages && (source.sourceKind === 'hr_contract' || source.sourceKind === 'meeting_minutes')) {
+      return obligationOutcome('off', await safeExisting());
+    }
+    if (totalTextChars === 0 && !useVisionImages) {
       return obligationOutcome('no_text', await safeExisting());
     }
 
@@ -1263,6 +1310,8 @@ export async function proposeEnvelopeObligations(
         envelopeTitle: source.title,
         pageCount,
         pages: extractedPages,
+        ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
+        ...(useVisionImages ? { visionImages: useVisionImages } : {}),
       }),
     );
 
@@ -1283,7 +1332,7 @@ export async function proposeEnvelopeObligations(
         envelopeId,
         promptVersion,
         proposal: extractResult.proposal,
-        extractedPages,
+        ...(useVisionImages ? {} : { extractedPages }),
       },
       { actor, orgId },
     );
@@ -2249,6 +2298,13 @@ export async function prefillSignTemplateVariables(
         { quoteId: input.crmQuoteId },
         { actor, orgId },
       );
+      // The document made from these lines is a standalone envelope, so a draft discounted above the org's threshold is held here (#11936); an owner or an admin sends any discount.
+      if (quote.discountApproval && quote.discountApproval.state !== 'approved') {
+        const { role } = await runtime.query<{ role: string }>('kernel.org.get', {}, { actor, orgId });
+        if (role !== 'owner' && role !== 'admin') {
+          throw new DomainError('QUOTE_DISCOUNT_APPROVAL_REQUIRED', 403, 'Giảm giá của báo giá vượt ngưỡng; cần chủ sở hữu hoặc quản trị viên duyệt trước khi gửi');
+        }
+      }
       const quotePromo = quote.promoDiscountAmount ? money(quote.promoDiscountAmount) : money('0');
       const netQuoteSubtotal = quotePromo.gt(0)
         ? Decimal.max(money('0'), money(quote.subtotal).minus(quotePromo)).toFixed()
@@ -2937,6 +2993,7 @@ export async function draftEnvelopePostSealSummary(
     obligations: source.obligations,
     pricingTable: source.pricingTable,
     parties: source.parties,
+    pages: source.pages,
   };
   const fallback = buildDeterministicPostSealDraft(request);
 
@@ -2985,6 +3042,11 @@ export async function draftEnvelopePostSealSummary(
       };
     }
 
+    const resolvedDirection = aiRes.contractDirection ?? fallback.contractDirection;
+    const resolvedRationale =
+      aiRes.directionRationale ??
+      (resolvedDirection === fallback.contractDirection ? fallback.directionRationale : null);
+
     return {
       ai: 'used',
       invoiceDescription: aiRes.invoiceDescription ?? fallback.invoiceDescription,
@@ -2992,6 +3054,10 @@ export async function draftEnvelopePostSealSummary(
       paymentMemo: aiRes.paymentMemo ?? fallback.paymentMemo,
       suggestedDueDate: aiRes.suggestedDueDate ?? fallback.suggestedDueDate,
       projectKickoff: aiRes.projectKickoff ?? fallback.projectKickoff,
+      contractDirection: resolvedDirection,
+      directionRationale: resolvedRationale,
+      directionQuoteExcerpt: aiRes.directionQuoteExcerpt ?? fallback.directionQuoteExcerpt,
+      directionPageNumber: aiRes.directionPageNumber ?? fallback.directionPageNumber,
       proposedByAi: true,
     };
   } catch (error: unknown) {

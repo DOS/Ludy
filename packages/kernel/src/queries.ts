@@ -92,18 +92,18 @@ import { mayResubmit, resubmitSource } from './proposal-resubmit.ts';
 import { taxCalendarQueries } from './tax-calendar.ts';
 import { legalEntityQueries } from './legal-entities.ts';
 import { numberingQueries } from './numbering.ts';
-import { memberVyQueries } from './member-vy.ts';
+import { buildMemberVyQueries } from './member-vy.ts';
 import { myPermissions, roleQueries } from './roles.ts';
 import { calendarQueries } from './calendar.ts';
 import { meetingPlatformQueries } from './meeting-platform.ts';
 import { partyQueries } from './parties.ts';
-import { aiBudgetQueries } from './ai-budget.ts';
+import { buildAiBudgetQueries, type BillingSnapshotPort } from './ai-budget.ts';
 import { usageQueries } from './usage-limits.ts';
 import { homeLayoutQueries, type HomeLayoutAppsOptions } from './home-layout.ts';
 import { memberNavPrefsQueries } from './member-nav-prefs.ts';
 import { hrMinutesAttachQueries } from './hr-minutes-attach.ts';
 import { orgApiKeyQueries } from './api-keys.ts';
-import { coworkerChatQueries } from './coworker-chat.ts';
+import { buildCoworkerChatQueries } from './coworker-chat.ts';
 import { externalConnectorQueries } from './external-connectors.ts';
 import { externalMcpQueries } from './external-mcp.ts';
 
@@ -1274,6 +1274,8 @@ export function kernelQueries(
     now?: (() => Date) | undefined;
     // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
     youtubeOrgDailyBudget?: number | undefined;
+    // Server-side Billing snapshot port for commercial AI budget caps (#12738 Slice 1B).
+    billingSnapshot?: BillingSnapshotPort | undefined;
   },
 ): QueryDef<any, any>[] {
   const convQueries =
@@ -1283,5 +1285,8 @@ export function kernelQueries(
           ...(options.youtubeOrgDailyBudget !== undefined ? { youtubeOrgDailyBudget: options.youtubeOrgDailyBudget } : {}),
         })
       : conversationQueries;
-  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiBudgetQueries, ...memberVyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...coworkerChatQueries, ...externalConnectorQueries, ...externalMcpQueries];
+  const aiQueries = buildAiBudgetQueries({ billingSnapshot: options.billingSnapshot });
+  const vyQueries = buildMemberVyQueries({ billingSnapshot: options.billingSnapshot });
+  const cwQueries = buildCoworkerChatQueries({ billingSnapshot: options.billingSnapshot });
+  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries];
 }

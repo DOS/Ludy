@@ -43,6 +43,7 @@ import {
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
   type SignCounterpartyLineageResult,
+  type SignCounterpartyMstLookupResult,
   type SignDriveImportCompletedResult,
   type SignDriveImportResult,
   type SignEnvelopeApprovalConfigureInput,
@@ -177,8 +178,11 @@ import {
   type SignInPersonStatusOutput,
   type SignKycAttachmentSlotContract,
   type SignKycListResultContract,
+  type SignObligationPendingProposalItem,
+  type SignObligationPendingProposalsListInput,
   type SignObligationProposalContract,
   type SignObligationRenewalListItem,
+  type SignObligationVisionPageInput,
   type SignPacketConsistencyCheckInput,
   type SignPacketConsistencyCheckResult,
   type SignPlaybookAiOutcome,
@@ -196,6 +200,11 @@ import {
   type SignEnvelopeChangeRequestsListResult,
   type SignEnvelopeChangeRequestsSummarizeResult,
   type SignPostSealDraftResult,
+  type SignPostSealGetResult,
+  type SignPostSealPendingListInput,
+  type SignPostSealPendingListResult,
+  type SignPostSealRecordActionInput,
+  type SignPostSealRecordActionResult,
   type SignPublicBranding,
   type SignPublicDepositNoticeResult,
   type SignPublicDepositSummary,
@@ -337,6 +346,8 @@ export type {
   SignDrafterProposeResult,
   SignDrafterRenderPdfResult,
   SignEnvelopeDepositRecordContract,
+  SignObligationPendingProposalItem,
+  SignObligationPendingProposalsListInput,
   SignEnvelopeInstallmentRecordContract,
   SignInstallmentBankSummaryContract,
   SignInstallmentDraftItemInput,
@@ -1678,6 +1689,8 @@ export const signApi = {
     client.sign.envelope.lineage({ envelopeId }),
   getCounterpartyLineage: (input: { search?: string | undefined; limit?: number | undefined } = {}): Promise<SignCounterpartyLineageResult> =>
     client.sign.envelope.counterparty_lineage(input),
+  lookupCounterpartyMst: (taxCode: string): Promise<SignCounterpartyMstLookupResult> =>
+    client.sign.counterparty.lookup_mst({ taxCode }),
   starterCatalog: (): Promise<SignStarterCatalogResult> => client.sign.template.starterCatalog(),
   installStarter: (input: SignTemplateInstallStarterInput): Promise<SignTemplateInstallStarterResult> =>
     client.sign.template.installStarter(input),
@@ -1897,14 +1910,44 @@ export const signApi = {
   }) => client.sign.ca.initiate_request({ ...input, idempotencyKey: crypto.randomUUID() }),
   getObligation: (envelopeId: string) => client.sign.obligation.get({ envelopeId }),
   listRenewalEnvelopes: (input: { limit?: number } = {}) => client.sign.obligation.renewals_list(input),
-  extractObligations: (envelopeId: string, pages?: ReadonlyArray<{ page: number; text: string }>) =>
+  listPendingObligationProposals: (input: SignObligationPendingProposalsListInput = {}) =>
+    client.sign.obligation.pending_proposals.list(input),
+  batchConfirmObligations: (input: {
+    items: Array<{
+      envelopeId: string;
+      counterpartyName?: string | null;
+      counterpartyTaxCode?: string | null;
+      effectiveDate?: string | null;
+      expiryDate?: string | null;
+      renewalNoticeDays?: number | null;
+      autoRenew?: boolean;
+      contractValue?: string | null;
+      currency?: string;
+      obligations?: Array<{
+        id?: string;
+        title: string;
+        dueDate?: string | null;
+        status?: 'pending' | 'completed';
+        pageNumber?: number | null;
+        quoteExcerpt?: string | null;
+        proposedByAi?: boolean;
+      }>;
+    }>;
+  }) => client.sign.obligation.batch_confirm({ ...input, idempotencyKey: crypto.randomUUID() }),
+  extractObligations: (
+    envelopeId: string,
+    pages?: ReadonlyArray<{ page: number; text: string }>,
+    visionPages?: ReadonlyArray<SignObligationVisionPageInput>,
+  ) =>
     client.sign.obligation.extract({
       envelopeId,
       ...(pages && pages.length > 0 ? { pages: [...pages] } : {}),
+      ...(visionPages && visionPages.length > 0 ? { visionPages: [...visionPages] } : {}),
     }),
   upsertObligation: (input: {
     envelopeId: string;
     counterpartyName?: string | null;
+    counterpartyTaxCode?: string | null;
     effectiveDate?: string | null;
     expiryDate?: string | null;
     renewalNoticeDays?: number | null;
@@ -2097,6 +2140,15 @@ export const signApi = {
     client.sign.deposit.clear({ envelopeId }),
   draftPostSealSummary: (envelopeId: string, language?: 'vi' | 'en') =>
     client.sign.ai.post_seal_draft({ envelopeId, ...(language ? { language } : {}) }),
+  getPostSealState: (envelopeId: string): Promise<SignPostSealGetResult> =>
+    client.sign.post_seal.get({ envelopeId }),
+  recordPostSealAction: (input: SignPostSealRecordActionInput): Promise<SignPostSealRecordActionResult> =>
+    client.sign.post_seal.record_action({
+      ...input,
+      idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
+    }),
+  listPendingPostSeal: (input: SignPostSealPendingListInput = {}): Promise<SignPostSealPendingListResult> =>
+    client.sign.post_seal.pending_list(input),
   checkIntake: (input: { templateId?: string; envelopeId?: string; language?: 'vi' | 'en' }) =>
     client.sign.ai.intake_check({ ...input, language: input.language ?? 'vi' }),
   getDossierReadiness: (input: SignDossierFilterInput = {}) =>
@@ -2845,6 +2897,8 @@ export interface SignTemplateSummary {
   fieldCount: number;
   hasSourceDocx?: boolean;
   mergeVariables?: string[];
+  isStarterReflow?: boolean | undefined;
+  starterKind?: string | null | undefined;
   directLink: {
     enabled: boolean;
     requireEmailOtp: boolean;
@@ -2880,6 +2934,7 @@ export interface SignTemplateDetail {
     sourceDocxFileId?: string | null;
     sourceDocxSha256?: string | null;
     mergeVariables?: string[];
+    starterConfig?: unknown;
     pageCount: number | null;
     pageDimensions: Array<{ page: number; widthPt: number; heightPt: number; rotation: number }> | null;
     detectedTags?: SignDetectedTag[];

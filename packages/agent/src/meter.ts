@@ -36,6 +36,8 @@ export const AI_FEATURES = {
   'social.landing_page_draft': 'social',
   // Uy operational coworker grounded offer & FAQ copy draft for landing page mini-catalog (#12504, Wave G1): grounded strictly on attached catalog items, zero DB writes, always tainted=true.
   'social.landing_catalog_copy_draft': 'social',
+  // Uy operational coworker grounded pre-drop teaser and last-call copy draft for flash sales & limited drops (#12849, Wave I5): grounded strictly on catalog prices/window/cap, zero DB writes, always tainted=true.
+  'social.landing_flash_copy_draft': 'social',
   // Uy operational coworker promo & voucher campaign copy draft (#12387, Wave F1): margin-safe headline/post/chat/CTA tainted draft, zero DB writes or auto-sends.
   'social.promo_copy_draft': 'social',
   // Uy operational coworker workshop / group class invite & promo copy draft (#12628, Wave H2): tainted social/email draft, zero DB writes or auto-sends, deterministic AI-off fallback.
@@ -46,11 +48,19 @@ export const AI_FEATURES = {
   'social.landing_testimonials': 'social',
   // Uy operational coworker placement-matched print-card headline and CTA copy draft for Offline-to-Online Campaign QR Studio (#12630, Wave H4): zero DB writes, always tainted=true, deterministic AI-off fallback.
   'social.campaign_qr_copy_draft': 'social',
+  // Uy operational coworker starter multi-channel campaign kit draft (#12848, Wave I4): landing page + 3 social posts + email + promo suggestion strictly as tainted drafts for human review, zero auto-publish/send/spend, 100% AI-off fallback.
+  'social.marketing_campaign_kit_draft': 'social',
+  // Uy operational coworker post-campaign combined ROI brief (#12848, Wave I4): strictly zero-PII aggregates grouped by currency, grounded figures only, 100% deterministic AI-off fallback.
+  'social.marketing_campaign_roi_brief': 'social',
   'crm.booking_schedule': 'crm',
+  // Dy operational coworker grounded "Hàng đã về" restock notice draft (#12849, Wave I5): zero customer PII in prompt, grounded strictly on catalog price & org name, zero DB writes, always tainted=true.
+  'crm.restock_waitlist_notice_draft': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
   // Uy/Dy weekly repeated-question FAQ mining & suggestion drafting (#12306, Wave E4): PII-scrubbed cluster samples only, zero DB writes, tainted proposals require explicit owner/admin approval.
   'conversation.faq_mining': 'conversation',
+  // Dy weekly/on-demand uncaptured high-intent comment rule suggestions (#12845, Wave I1): PII-scrubbed, phone-redacted comment clusters only, zero DB writes, tainted proposals require explicit owner/admin approval.
+  'conversation.comment_rule_suggest': 'conversation',
   // Dy's voice-note transcription and PDF/Office file summary for customer inbox attachments (#9833).
   'conversation.attachment_transcribe': 'conversation',
   'conversation.attachment_summary': 'conversation',
@@ -215,6 +225,10 @@ export const AI_FEATURES = {
   'crm.gift_card_expiry_reminder': 'crm',
   // Uy's seasonal Vietnamese digital gift-card promotional copy draft (Wave H3, #12629): told only closed occasion/locale enums (zero digits, prices, links, or PII); preset VND denominations are composed by code with deterministic AI-off fallback.
   'crm.gift_card_promo_copy': 'crm',
+  // Uy's monthly CTV / KOC affiliate promo-kit copy draft (Wave I3, #12847): told only closed locale/boolean flags (zero digits, codes, rates, links, or PII); deterministic AI-off fallback.
+  'crm.affiliate_promo_kit': 'crm',
+  // Dy's monthly CTV / KOC affiliate commission statement email lead-in and closing (Wave I3, #12847): told only closed locale/status flags (zero digits, codes, amounts, links, or PII); deterministic AI-off fallback.
+  'crm.affiliate_settlement_notice': 'crm',
   // Dy's inbox reply wording suggesting a customer's active self-service portal hub link (Wave F3, #12389): told only locale and inquiry topic categories (zero PII, messages, numbers, or URLs), with deterministic AI-off fallback.
   'crm.customer_portal_suggest': 'crm',
   // Dy's grounded R2 apology & recovery reply draft for low 1-3 star CSAT feedback (#12508, Wave G4): fenced untrusted comment, forbids inventing refunds/discounts/links, deterministic VI/EN AI-off fallback, human approves before sending.
@@ -234,6 +248,10 @@ export const AI_FEATURES = {
   'crm.referral_message_suggest': 'crm',
   // Uy's VIP referral-invite campaign draft wording (#12507, Wave G3): subject, preheader, lead-in, and closing only, told zero PII, codes, figures, or links; 100% deterministic AI-off fallback.
   'crm.referral_campaign_suggest': 'crm',
+  // Dy's 1-to-1 customer birthday perk / consumable reorder reminder wording (#12846, Wave I2): lead-in and closing only, told zero PII, voucher codes, product names, or links; 100% deterministic AI-off fallback.
+  'crm.lifecycle_message_suggest': 'crm',
+  // Uy's monthly "Sinh nhat thang N" Email / Zalo OA draft campaign wording (#12846, Wave I2): subject, preview, lead-in, CTA, and closing only, told zero PII, voucher codes, figures, or links; 100% deterministic AI-off fallback.
+  'crm.lifecycle_birthday_campaign_suggest': 'crm',
   // The sales coworker's brief before a booking linked to a deal (#3115): a short summary and 2 to 3 points to raise, written from the deal, its latest sent quote and the customer's latest words that the member may read. Every figure, date and name in it must be one of the facts' own, or the brief is refused and the person reads the facts list alone; nothing is stored or sent.
   'crm.meeting_brief': 'crm',
   // Dy's pre-meeting brief from PM1 contact facts and optionally the company's public homepage (#4992, PM2): a short summary, 2 to 3 points to raise, and up to 2 verbatim website quotes. Refused whole when ungrounded or carrying links, handles or invented names/figures; nothing from the page is stored beyond what the draft quotes.
@@ -377,6 +395,8 @@ export const AI_FEATURES = {
   'projects.material_receipt_advisor': 'projects',
   // Vy's on-demand Handover Readiness & Snag Triage Advisor (#12815, Wave 42B Slice 3): read-only, writer/manager-gated, PII-stripped punch/photo/handover inputs, <<< >>> fenced untrusted text, deterministic server-computed readiness verdict and metrics, strict human-approval allowlist (create_remediation_task | add_punch_item_draft only, tainted=true, humanApprovalRequired=true), server-side target-flag binding verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.punch_handover_advisor': 'projects',
+  // Vy's on-demand Equipment Overdue, Utilization & Idle Rental Cost Advisor (#12977, Wave 43B Slice 3): read-only, writer/manager-gated with non-manager rental-burn redaction, PII/serial/note-stripped equipment inputs, <<< >>> fenced untrusted text, deterministic decimal.js accrued rental burn & verdict, strict safe allowlist (create_followup_task | create_equipment_audit_note only, tainted=true, humanApprovalRequired=true), server-side target-category binding verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.equipment_advisor': 'projects',
   // Vy's on-demand Import Cleanup & Smart Column/Status Mapping Assistant (#11628, Wave 36D Slice 3): read-only, <= 30 headers + <= 5 PII-redacted sample rows (zero emails/phones sent to model) + <= 30 raw statuses, <<< >>> fenced untrusted text, closed-enum fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.import_assist': 'projects',
   // Vy's on-demand Mobile Voice-to-Task Structuring (#11627, Wave 36D Slice 2): read-only, <<< >>> fenced spoken transcript and caller-scoped writable project/list names, strict allowlist UUID intersection, viewer zero-spend, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
@@ -543,6 +563,10 @@ export const AI_FEATURES = {
   'hr.job_pay_change_brief': 'hr',
   // Ly's pseudonymized Stage 44 leave calendar coverage and risk brief (#12704 Stage 44 S44-2): reads E1..En / D1..Dn aliases, localization pack, ISO dates/months, decimal days, and integer counts/percentages only (0 names, 0 reasons, 0 medical/BHXH details, 0 salaries, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.
   'hr.leave_calendar_brief': 'hr',
+  // Ly's pseudonymized Stage 45 attendance exception, overtime, and pre-payroll freeze brief (#12890 Stage 45 S45-2): reads E1..En / D1..Dn aliases, localization pack, ISO dates/months, decimal hours, closed statuses, and integer counts only (0 names, 0 reasons, 0 GPS, 0 salaries, 0 IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback.
+  'hr.attendance_workbench_brief': 'hr',
+  // Ly's pseudonymized Stage 46 recruiting pipeline brief (#13064 Stage 46 S46-2): reads C1..Cn / O1..On / D1..Dn aliases, localization pack, ISO date, stage enums, dwell days, overdue hours, expiry days, and integer counts only (0 candidate names, emails, phones, notes, job titles, salaries, or IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback, and #1210 Vy-only refusal guard.
+  'hr.recruiting_pipeline_brief': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

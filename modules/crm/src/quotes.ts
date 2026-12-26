@@ -36,6 +36,8 @@ import {
   vietnamToday,
   zDealQuotesQuery,
   zQuoteApplyPromo,
+  zQuoteDiscountDecide,
+  zQuoteDiscountRequest,
   zQuoteDefaultsQuery,
   zQuoteLinkRevoke,
   zQuoteLogoSet,
@@ -49,6 +51,7 @@ import {
   type Quote,
   type QuoteDefaults,
   type QuoteDeleted,
+  type QuoteDiscountApproval,
   type QuoteHint,
   type QuoteLinkCreated,
   type QuoteLinkLive,
@@ -69,6 +72,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { QUOTE_MAIL_SOURCE, QUOTE_MAIL_TEMPLATE, zQuoteMail } from './quote-mail.ts';
 import { maskGiftCardCode } from './gift-cards.ts';
 import { assertQuotePromoStillValid, claimPromoRedemption, recomputeQuotePromoAfterSave, releasePromoRedemption } from './promo-codes.ts';
+import { discountBlocks, quoteDiscountApproval } from './quote-discount.ts';
 import { allocateQuotePaymentCode } from './quote-payments.ts';
 import { sentQuotePdfSha256, type QuoteParty } from './pdf/quote-document.ts';
 
@@ -93,6 +97,8 @@ async function lockDraft(ctx: Pick<CommandContext, 'trx' | 'orgId'>, quoteId: st
 }
 const notFound = () => new DomainError('QUOTE_NOT_FOUND', 404, 'Không tìm thấy báo giá này');
 const stale = () => new DomainError('STALE_VERSION', 409, 'Báo giá này vừa được người khác sửa; hãy mở lại để xem bản mới');
+const discountNeedsApproval = (approval: QuoteDiscountApproval | null) =>
+  new DomainError('QUOTE_DISCOUNT_APPROVAL_REQUIRED', 403, `Giảm giá ${approval?.percent ?? ''}% vượt ngưỡng ${approval?.thresholdPercent ?? ''}%; cần chủ sở hữu hoặc quản trị viên duyệt trước khi gửi`);
 const notDraft = () => new DomainError('QUOTE_NOT_DRAFT', 409, 'Báo giá đã gửi không sửa được; hãy tạo bản sửa đổi');
 
 // Most digits before the point of a line amount or a total (the column holds more; this keeps every sum inside it).
@@ -117,11 +123,11 @@ async function readOrgLocale(ctx: Pick<Reader, 'trx' | 'orgId'>): Promise<{ base
 async function loadSetting(ctx: Reader, orgLocale?: { localizationPack: LocalizationPack }): Promise<QuoteSetting> {
   const row = await ctx.trx
     .selectFrom('ludy_crm.quote_setting')
-    .select(['valid_days', 'default_vat', 'default_terms', 'phone', 'email', 'bank_note', 'logo_file_id'])
+    .select(['valid_days', 'default_vat', 'default_terms', 'phone', 'email', 'bank_note', 'logo_file_id', 'discount_approval_threshold_pct'])
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
   if (row) {
-    return { validDays: row.valid_days, defaultVat: row.default_vat, defaultTerms: row.default_terms, phone: row.phone, email: row.email, bankNote: row.bank_note, logoFileId: row.logo_file_id };
+    return { validDays: row.valid_days, defaultVat: row.default_vat, defaultTerms: row.default_terms, phone: row.phone, email: row.email, bankNote: row.bank_note, logoFileId: row.logo_file_id, discountApprovalThresholdPct: row.discount_approval_threshold_pct === null ? null : trimDecimal(row.discount_approval_threshold_pct) };
   }
   const locale = orgLocale ?? (await readOrgLocale(ctx));
   return {
@@ -132,6 +138,7 @@ async function loadSetting(ctx: Reader, orgLocale?: { localizationPack: Localiza
     email: null,
     bankNote: null,
     logoFileId: null,
+    discountApprovalThresholdPct: null,
   };
 }
 
@@ -161,13 +168,13 @@ export const quoteSettingSet = defineCommand({
     const email = text(input.email);
     const bankNote = text(input.bankNote);
     if (email !== null && !PLAIN_ADDRESS.test(email)) throw new DomainError('QUOTE_EMAIL_INVALID', 422, 'Địa chỉ email không hợp lệ');
-    const values = { valid_days: input.validDays, default_vat: vat, default_terms: terms, phone, email, bank_note: bankNote, set_by: userId, updated_at: ctx.now };
+    const values = { valid_days: input.validDays, default_vat: vat, default_terms: terms, phone, email, bank_note: bankNote, set_by: userId, updated_at: ctx.now, ...(input.discountApprovalThresholdPct === undefined ? {} : { discount_approval_threshold_pct: input.discountApprovalThresholdPct }) };
     await ctx.trx
       .insertInto('ludy_crm.quote_setting')
       .values({ org_id: ctx.orgId, created_at: ctx.now, ...values })
       .onConflict((oc) => oc.column('org_id').doUpdateSet(values))
       .execute();
-    ctx.audit({ validDays: input.validDays });
+    ctx.audit({ validDays: input.validDays, ...(input.discountApprovalThresholdPct === undefined ? {} : { discountApprovalThresholdPct: input.discountApprovalThresholdPct }) });
     return loadSetting(ctx);
   },
 });
@@ -484,7 +491,7 @@ function summary(r: SummaryRow, now: Date, maskGiftCard = false): QuoteSummary {
 async function loadLines(ctx: Reader, quoteId: string, acceptedLineNos?: readonly number[] | null): Promise<QuoteLine[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.quote_line')
-    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected', 'warranty_months'])
+    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'quote_preset_id', 'optional', 'selected', 'warranty_months'])
     .where('org_id', '=', ctx.orgId)
     .where('quote_id', '=', quoteId)
     .orderBy('line_no')
@@ -502,6 +509,7 @@ async function loadLines(ctx: Reader, quoteId: string, acceptedLineNos?: readonl
     amount: money(l.amount).toFixed(),
     vatAmount: money(l.vat_amount).toFixed(),
     stockItemId: l.stock_item_id,
+    quotePresetId: l.quote_preset_id,
     optional: l.optional,
     selected: locked ? l.kind === 'text' || locked.has(l.line_no) : l.selected,
     warrantyMonths: l.warranty_months,
@@ -535,10 +543,11 @@ export async function loadQuote(ctx: Reader, quoteId: string, now: Date = new Da
   if (!row) throw notFound();
   const buyer = row.buyer_name === null ? null : { name: row.buyer_name, taxCode: row.buyer_tax_code, address: row.buyer_address, email: row.buyer_email };
   const acceptedLineNos = row.status === 'accepted' ? row.accepted_line_nos : null;
-  const [lines, links, milestones] = await Promise.all([
+  const [lines, links, milestones, discountApproval] = await Promise.all([
     loadLines(ctx, quoteId, acceptedLineNos),
     loadLinks(ctx, quoteId, now),
     loadQuoteMilestones(ctx, quoteId),
+    row.status === 'draft' ? quoteDiscountApproval(ctx, quoteId) : Promise.resolve(null),
   ]);
   const milestoneSummary = computeMilestoneSummary(
     milestones.map((m) => ({
@@ -549,7 +558,7 @@ export async function loadQuote(ctx: Reader, quoteId: string, now: Date = new Da
     })),
     vietnamToday(now),
   );
-  return { ...summary(row, now, maskGiftCard), notes: row.remarks, terms: row.terms, buyer, lines, links, milestones, milestoneSummary };
+  return { ...summary(row, now, maskGiftCard), notes: row.remarks, terms: row.terms, buyer, lines, links, milestones, milestoneSummary, discountApproval };
 }
 
 export const quoteGet = defineQuery({
@@ -577,6 +586,15 @@ export const quoteSignCheck = defineQuery({
     if (!row) throw notFound();
     return { version: row.version, status: row.status };
   },
+});
+
+// Whether a draft's discount is above the org's threshold, and where its approval stands (#11936): the approval card of a coworker's send reads it, and
+// eSign before an envelope of the quote is made or sent.
+export const quoteDiscountCheck = defineQuery({
+  name: 'crm.quote.discount_check',
+  input: zQuoteRef,
+  access: ALL,
+  handler: async (ctx, input): Promise<QuoteDiscountApproval | null> => quoteDiscountApproval(ctx, input.quoteId),
 });
 
 export const quoteList = defineQuery({
@@ -628,6 +646,7 @@ interface LineRow {
   amount: string;
   vat_amount: string;
   stock_item_id: string | null;
+  quote_preset_id: string | null;
   optional: boolean;
   selected: boolean;
   warranty_months: number | null;
@@ -642,7 +661,7 @@ function computeRows(lines: readonly QuoteLineInput[], currency: string = 'VND')
   const rows: LineRow[] = lines.map((line, i): LineRow => {
     const lineNo = i + 1;
     if (line.kind === 'text') {
-      return { line_no: lineNo, kind: 'text', description: line.description, unit: null, quantity: null, unit_price: null, discount_percent: '0', vat_rate: null, amount: '0', vat_amount: '0', stock_item_id: null, optional: false, selected: true, warranty_months: null };
+      return { line_no: lineNo, kind: 'text', description: line.description, unit: null, quantity: null, unit_price: null, discount_percent: '0', vat_rate: null, amount: '0', vat_amount: '0', stock_item_id: null, quote_preset_id: null, optional: false, selected: true, warranty_months: null };
     }
     if (money(line.quantity).lessThanOrEqualTo(0) || money(line.unitPrice).lessThanOrEqualTo(0)) {
       throw new DomainError('QUOTE_LINE_INVALID', 422, `Dòng ${lineNo}: số lượng và đơn giá phải lớn hơn 0`);
@@ -670,6 +689,7 @@ function computeRows(lines: readonly QuoteLineInput[], currency: string = 'VND')
       amount: totals.amount,
       vat_amount: totals.vatAmount,
       stock_item_id: line.stockItemId ?? null,
+      quote_preset_id: line.quotePresetId ?? null,
       optional,
       selected,
       warranty_months: line.warrantyMonths ?? null,
@@ -683,6 +703,18 @@ function computeRows(lines: readonly QuoteLineInput[], currency: string = 'VND')
 
 async function insertLines(ctx: CommandContext, quoteId: string, rows: readonly LineRow[]): Promise<void> {
   if (rows.length === 0) return;
+  const presetIds = [...new Set(rows.map((r) => r.quote_preset_id).filter((id): id is string => id !== null))];
+  if (presetIds.length > 0) {
+    const found = await ctx.trx
+      .selectFrom('ludy_crm.quote_preset')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', presetIds)
+      .execute();
+    if (found.length !== presetIds.length) {
+      throw new DomainError('QUOTE_PRESET_NOT_FOUND', 422, 'Không tìm thấy mục hàng mẫu đã chọn trong danh mục của tổ chức');
+    }
+  }
   await ctx.trx
     .insertInto('ludy_crm.quote_line')
     .values(rows.map((r) => ({ org_id: ctx.orgId, quote_id: quoteId, ...r })))
@@ -1062,7 +1094,7 @@ export const quoteRevise = defineCommand({
     const setting = await loadSetting(ctx);
     const lines = await ctx.trx
       .selectFrom('ludy_crm.quote_line')
-      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected', 'warranty_months'])
+      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'quote_preset_id', 'optional', 'selected', 'warranty_months'])
       .where('org_id', '=', ctx.orgId)
       .where('quote_id', '=', source.id)
       .orderBy('line_no')
@@ -1139,6 +1171,75 @@ async function makeLink(ctx: CommandContext, quote: { id: string; valid_until: D
   return { linkId: row.id, token, expiresAt: new Date(expires).toISOString(), path: `${QUOTE_PAGE_PATH}#${token}` };
 }
 
+// The draft a discount request or decision is about, locked, at the version the person read, with its discount above the threshold.
+async function lockDiscountedDraft(ctx: CommandContext, input: { quoteId: string; version: number }): Promise<{ partyId: string; discount: QuoteDiscountApproval }> {
+  const quote = await ctx.trx.selectFrom('ludy_crm.quote').select(['status', 'party_id']).where('org_id', '=', ctx.orgId).where('id', '=', input.quoteId).executeTakeFirst();
+  if (!quote) throw notFound();
+  if (quote.status !== 'draft') throw notDraft();
+  const locked = await lockDraft(ctx, input.quoteId);
+  if (!locked) throw notDraft();
+  if (locked.version !== input.version) throw stale();
+  const discount = await quoteDiscountApproval(ctx, input.quoteId);
+  if (!discount || discount.state === 'approved') throw new DomainError('QUOTE_DISCOUNT_APPROVAL_NOT_NEEDED', 409, 'Giảm giá của báo giá này không cần duyệt');
+  return { partyId: quote.party_id, discount };
+}
+
+// A member asks an owner or an admin to approve the discount of the draft as it was saved (#11936). It shows on their Home ("Hôm nay cần bạn") and on the quote; asking twice changes nothing.
+export const quoteRequestDiscountApproval = defineCommand({
+  name: 'crm.quote.request_discount_approval',
+  input: zQuoteDiscountRequest,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
+  handler: async (ctx, input): Promise<Quote> => {
+    const userId = userOf(ctx.actor);
+    const { partyId, discount } = await lockDiscountedDraft(ctx, input);
+    ctx.audit({ quoteId: input.quoteId, version: input.version, discountPercent: discount.percent, thresholdPercent: discount.thresholdPercent });
+    if (discount.state === 'needed') {
+      await ctx.trx
+        .updateTable('ludy_crm.quote')
+        .set({ discount_requested_version: input.version, discount_requested_by: userId, discount_requested_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.quoteId)
+        .execute();
+      await ctx.activity('kernel.party', partyId, 'quote.discount_requested', 'Xin duyệt giảm giá của một báo giá');
+    }
+    return loadQuote(ctx, input.quoteId, ctx.now);
+  },
+});
+
+// An owner or an admin approves the discount of the draft as it stands, or turns the request down (#11936). A person's click only: no AI app may run it, and the database refuses any other
+// approver. The version is not raised, so the approval holds until the next save.
+export const quoteDecideDiscount = defineCommand({
+  name: 'crm.quote.decide_discount',
+  input: zQuoteDiscountDecide,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  target: (input) => ({ type: 'crm.quote', id: input.quoteId }),
+  handler: async (ctx, input): Promise<Quote> => {
+    const userId = userOf(ctx.actor);
+    const { partyId, discount } = await lockDiscountedDraft(ctx, input);
+    // Nobody is asking (or another manager already turned it down): there is nothing to decline.
+    if (!input.approve && discount.state !== 'requested') return loadQuote(ctx, input.quoteId, ctx.now);
+    await ctx.trx
+      .updateTable('ludy_crm.quote')
+      .set({
+        discount_requested_version: null,
+        discount_requested_by: null,
+        discount_requested_at: null,
+        ...(input.approve ? { discount_approved_version: input.version, discount_approved_by: userId, discount_approved_at: ctx.now, discount_approved_pct: discount.percent } : {}),
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.quoteId)
+      .execute();
+    ctx.audit({ quoteId: input.quoteId, version: input.version, approved: input.approve, discountPercent: discount.percent, thresholdPercent: discount.thresholdPercent });
+    await ctx.activity('kernel.party', partyId, input.approve ? 'quote.discount_approved' : 'quote.discount_declined', input.approve ? 'Duyệt giảm giá của một báo giá' : 'Từ chối giảm giá của một báo giá');
+    return loadQuote(ctx, input.quoteId, ctx.now);
+  },
+});
+
 const NOT_SENDABLE = 'Báo giá cần ít nhất một dòng hàng có giá và tổng tiền lớn hơn 0 trước khi gửi';
 
 // A person sends a draft: it needs a priced line, a total above zero and a validity date that has not passed. The quote takes its number (a revision keeps the
@@ -1191,6 +1292,8 @@ export const quoteSend = defineCommand({
       .where('selected', '=', true)
       .executeTakeFirstOrThrow();
     if (Number(items.n) === 0 || money(quote.total).lessThanOrEqualTo(0)) throw new DomainError('QUOTE_NOT_SENDABLE', 422, NOT_SENDABLE);
+    const discount = await quoteDiscountApproval(ctx, quote.id);
+    if (discountBlocks(discount, ctx.role)) throw discountNeedsApproval(discount);
     const sentAt = ctx.now;
     const today = vietnamToday(sentAt);
     if (day(quote.valid_until) < today) throw new DomainError('QUOTE_VALIDITY_PAST', 422, 'Ngày hiệu lực đã qua; hãy chọn ngày hiệu lực mới rồi gửi');
@@ -1426,7 +1529,7 @@ export const quoteSend = defineCommand({
       mail = 'queued';
       messageId = queued.id;
     }
-    ctx.audit({ quoteId: quote.id, dealId: quote.deal_id, partyId: quote.party_id, via: input.via, revision: quote.revision, supersedes: quote.revises_id, linksRevoked: revoked, messageId });
+    ctx.audit({ quoteId: quote.id, dealId: quote.deal_id, partyId: quote.party_id, via: input.via, revision: quote.revision, supersedes: quote.revises_id, linksRevoked: revoked, messageId, ...(discount ? { discountPercent: discount.percent, discountThresholdPercent: discount.thresholdPercent, discountApproved: discount.state === 'approved' } : {}) });
     await ctx.activity('kernel.party', quote.party_id, 'quote.sent', input.via === 'email' ? 'Gửi báo giá bằng email' : 'Gửi báo giá bằng liên kết');
     return { quote: await loadQuote(ctx, quote.id, sentAt), mail };
   },
@@ -1537,8 +1640,8 @@ export const quoteLiveLinks = defineQuery({
   },
 });
 
-export const quoteCommands = [quoteSave, quoteApplyPromo, quoteRemovePromo, quoteDeleteDraft, quoteRevise, quoteSend, quoteMailData, quoteLinkCreate, quoteLinkRevoke, quoteSettingSet, quoteLogoSet, quoteLogoRemove];
-export const quoteQueries = [quoteGet, quoteSignCheck, quoteList, dealQuotes, quoteDefaults, quoteSettingGet, quoteLiveLinks];
+export const quoteCommands = [quoteSave, quoteApplyPromo, quoteRemovePromo, quoteDeleteDraft, quoteRevise, quoteRequestDiscountApproval, quoteDecideDiscount, quoteSend, quoteMailData, quoteLinkCreate, quoteLinkRevoke, quoteSettingSet, quoteLogoSet, quoteLogoRemove];
+export const quoteQueries = [quoteGet, quoteSignCheck, quoteDiscountCheck, quoteList, dealQuotes, quoteDefaults, quoteSettingGet, quoteLiveLinks];
 
 // The quote reads' own rows for the MCP projection (crm.mcp.quotes, crm.mcp.quote), under names that do not clash with the deal reads'.
 export { base as quoteBase, summary as quoteSummaryView };

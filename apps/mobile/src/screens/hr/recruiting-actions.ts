@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Typed @ludy/client oRPC actions for Stage 36 S36-3 Mobile Recruiting Pipeline, Post-Interview
-// Scorecards, and Ly Candidate Brief / Scorecard Summary (issue #9665).
+// Scorecards, and Ly Candidate Brief / Scorecard Summary (issue #9665), plus the Stage 46 S46-4
+// pipeline board, unified candidate detail, and Ly pipeline checks / brief (issue #13066).
 // Explicitly omits hire, erase, and cvDownload (those remain web-only).
 
 import type { Locale } from '../approvals/format.ts';
@@ -11,6 +12,9 @@ import {
   buildFollowUpQueueInput,
   buildMoveStageInput,
   buildOpeningsListInput,
+  buildPipelineAiStatusInput,
+  buildPipelineBoardInput,
+  buildPipelineBriefInput,
   buildRecruitingBriefInput,
   buildScorecardCreateInput,
   buildScorecardSummaryInput,
@@ -23,8 +27,13 @@ import {
   type HrOpeningStatusFilter,
   type HrOpeningView,
   type HrRecruitingBriefResult,
+  type HrRecruitingCandidate360,
   type HrRecruitingFollowUpMilestone,
   type HrRecruitingFollowUpQueueView,
+  type HrRecruitingPipelineAiStatus,
+  type HrRecruitingPipelineBoard,
+  type HrRecruitingPipelineBriefResult,
+  type HrRecruitingPipelineFocus,
   type HrScorecardSummaryResult,
   type HrScorecardView,
   type HrScorecardWritten,
@@ -249,6 +258,62 @@ export async function requestScorecardSummary(
   if (!built.ok) return { ok: false, reason: built.reason };
   try {
     const value = await deps.client.hr.recruiting.scorecards.summary(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    return mapRecruitingError(error, deps.onKernelError);
+  }
+}
+
+export async function loadRecruitingPipelineBoard(
+  deps: HrActionDeps,
+  input?: { focus?: HrRecruitingPipelineFocus | null; openingId?: string | null },
+): Promise<RecruitingActionOutcome<HrRecruitingPipelineBoard>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  try {
+    const value = await deps.client.hr.recruiting.pipeline.board(buildPipelineBoardInput(input));
+    return { ok: true, value };
+  } catch (error) {
+    return mapRecruitingError(error, deps.onKernelError);
+  }
+}
+
+export async function loadRecruitingCandidate360(
+  deps: HrActionDeps,
+  candidateId: string,
+): Promise<RecruitingActionOutcome<HrRecruitingCandidate360>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  const built = buildCandidateRefInput(candidateId);
+  if (!built.ok) return { ok: false, reason: built.reason };
+  try {
+    const value = await deps.client.hr.recruiting.candidates.detail360(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    return mapRecruitingError(error, deps.onKernelError);
+  }
+}
+
+export async function loadRecruitingPipelineAiStatus(
+  deps: HrActionDeps,
+  input?: { openingId?: string | null },
+): Promise<RecruitingActionOutcome<HrRecruitingPipelineAiStatus>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  try {
+    const value = await deps.client.hr.recruiting.pipeline.aiStatus(
+      buildPipelineAiStatusInput(input),
+    );
+    return { ok: true, value };
+  } catch (error) {
+    return mapRecruitingError(error, deps.onKernelError);
+  }
+}
+
+export async function requestRecruitingPipelineBrief(
+  deps: HrActionDeps,
+  input: { openingId?: string | null; lang: Locale },
+): Promise<RecruitingActionOutcome<HrRecruitingPipelineBriefResult>> {
+  if (deps.isOffline) return { ok: false, reason: 'offline' };
+  try {
+    const value = await deps.client.hr.recruiting.pipeline.brief(buildPipelineBriefInput(input));
     return { ok: true, value };
   } catch (error) {
     return mapRecruitingError(error, deps.onKernelError);

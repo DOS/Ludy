@@ -85,6 +85,10 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'hr.jobPayChangeScheduledDue', params: { count: 3 } },
   { key: 'hr.leaveOverlapRisk', params: { count: 2 } },
   { key: 'hr.leavePendingOverdue', params: { count: 3 } },
+  { key: 'hr.attendanceExceptionsPending', params: { count: 4 } },
+  { key: 'hr.attendancePrePayrollUnfrozen', params: { count: 2, month: '2026-10' } },
+  { key: 'hr.recruitingSlaBottleneck', params: { count: 3 } },
+  { key: 'hr.recruitingOfferReadyToHire', params: { count: 2 } },
 ];
 
 function hrKeysReferencedInTodayModule(): string[] {

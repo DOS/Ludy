@@ -13,6 +13,8 @@ import {
   PAYMENT_REMINDER_TEXT_MAX,
   isGlobalPack,
   vietnamToday,
+  type CadenceStage,
+  type CadenceSummary,
   type CustomerCollectionSummary,
   type PausedCustomer,
   type PaymentReminderCustomer,
@@ -261,6 +263,13 @@ export function DraftCard({
           <p className="mt-1 text-xs text-subtle-foreground">
             {draft.email ?? t('noEmail')} · {t(draft.lang === 'en' ? 'langEn' : 'langVi')}
           </p>
+          {draft.recurringTemplate && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <Badge variant="outline" className="max-w-full break-words" data-testid="reminder-draft-recurring-badge">
+                {t('cadence.recurringBadge', { label: oneLine(draft.recurringTemplate.label, 80) })}
+              </Badge>
+            </div>
+          )}
         </div>
         {!sent && (
           <Label className="flex min-h-11 items-center gap-2 text-sm md:min-h-0">
@@ -494,6 +503,25 @@ export function DraftCard({
             </NativeSelect>
           )}
           <TransferNote draft={draft} payToId={payToId} isGlobal={isGlobal} />
+          {!isGlobal && draft.collectionSnippet && (
+            <div
+              className="accounting-panel-reveal mt-3 rounded-xl border border-border bg-muted/30 p-3.5"
+              data-testid="reminder-draft-collection-snippet"
+            >
+              <p className="text-xs font-medium text-foreground">{t('cadence.snippetTitle')}</p>
+              <p className="mt-1 text-xs text-subtle-foreground">{t('cadence.snippetHint')}</p>
+              <div className="mt-2">
+                <CopyField
+                  value={draft.collectionSnippet.text}
+                  label={t('cadence.snippetTitle')}
+                  copyLabel={t('vietqr.copyTag')}
+                  copiedLabel={t('vietqr.copied')}
+                  copyAriaLabel={t('cadence.snippetCopyAria')}
+                  buttonClassName="min-h-11 md:min-h-8"
+                />
+              </div>
+            </div>
+          )}
           {!sent && collectionAvailable && (
             <div className="mt-3 space-y-3">
               <Button
@@ -935,6 +963,16 @@ function Row({
             <Badge variant="destructive">{t('noEmail')}</Badge>
           )}
           {!isGlobal && customer.zaloAvailable === true && <Badge variant="brand">{t('channels.zalo_oa')}</Badge>}
+          {customer.recurringTemplate && (
+            <Badge variant="outline" className="max-w-full break-words" data-testid="reminder-row-recurring-badge">
+              {t('cadence.recurringBadge', { label: oneLine(customer.recurringTemplate.label, 48) })}
+            </Badge>
+          )}
+          {!isGlobal && customer.collectionSnippet && (
+            <Badge variant="secondary" data-testid="reminder-row-snippet-badge">
+              {t('cadence.snippetReadyBadge')}
+            </Badge>
+          )}
         </div>
         {customer.other !== '0' && <p className="mt-1 text-xs text-subtle-foreground">{t('other', { amount: f.money(customer.other, currency) })}</p>}
       </TableCell>
@@ -1463,6 +1501,117 @@ export function CustomerTermsSection({ canEdit }: { canEdit: boolean }) {
   );
 }
 
+const CADENCE_STAGE_ORDER: readonly CadenceStage[] = ['upcoming_3d', 'overdue_7d', 'overdue_30d'];
+
+const CADENCE_BADGE_VARIANT: Record<CadenceStage, 'brand' | 'warning' | 'destructive'> = {
+  upcoming_3d: 'brand',
+  overdue_7d: 'warning',
+  overdue_30d: 'destructive',
+};
+
+// Stage-grouped Ly multi-stage cadence advisor card (#13047, Wave 28-1):
+// Works 100% deterministically with AI off; 1-click "Prepare reminder proposal" opens drafts for human approval (never auto-sends).
+export function CadenceAdvisorCard({
+  summary,
+  currency,
+  canSend,
+  isGlobal = false,
+  onPrepareProposal,
+}: {
+  summary: CadenceSummary;
+  currency: string;
+  canSend: boolean;
+  isGlobal?: boolean | undefined;
+  onPrepareProposal: (partyIds: string[]) => void;
+}) {
+  const t = useTranslations('paymentReminders');
+  const f = useFormat();
+  const ai = useAiAvailability('finance');
+  const aiUnavailable = ai.status === 'off' || ai.status === 'budgetStop';
+
+  if (summary.totalCount === 0) return null;
+
+  return (
+    <section aria-label={t('cadence.sectionLabel')} data-testid="reminder-cadence-advisor">
+      <ProposalSurface proposed={!aiUnavailable} className="accounting-panel-reveal space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 space-y-1">
+            <CoworkerAttribution
+              coworker="finance"
+              source={aiUnavailable ? t('cadence.aiOffNote') : undefined}
+            />
+            <h2 className="break-words text-sm font-medium text-foreground">{t('cadence.title')}</h2>
+            <p className="break-words text-xs text-subtle-foreground">{t('cadence.subtitle')}</p>
+          </div>
+          <p className="text-xs text-subtle-foreground">{t('cadence.humanApprovalNote')}</p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          {CADENCE_STAGE_ORDER.map((stage) => {
+            const bucket = summary[stage];
+            const stageTitle = t(`cadence.stages.${stage}.title`);
+            return (
+              <Card
+                key={stage}
+                className="flex min-w-0 flex-col justify-between gap-3 p-3.5"
+                data-testid={`reminder-cadence-stage-${stage}`}
+              >
+                <div className="min-w-0 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="min-w-0 break-words text-sm font-medium text-foreground">{stageTitle}</h3>
+                    <Badge variant={CADENCE_BADGE_VARIANT[stage]} className="accounting-status-badge shrink-0">
+                      {t(`cadence.stages.${stage}.badge`)}
+                    </Badge>
+                  </div>
+                  <p className="break-words text-xs text-subtle-foreground">{t(`cadence.stages.${stage}.hint`)}</p>
+                  {bucket.count === 0 ? (
+                    <p className="text-xs text-subtle-foreground">{t('cadence.emptyStage')}</p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <span className="text-xs text-muted-foreground tabular-nums">
+                          {t('stats.customersCount', { count: bucket.count })}
+                        </span>
+                        <MoneyText className="text-sm font-semibold text-foreground">{f.money(bucket.total, currency)}</MoneyText>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {bucket.recurringCount > 0 && (
+                          <Badge variant="outline" data-testid={`reminder-cadence-recurring-${stage}`}>
+                            {t('cadence.recurringCount', { count: bucket.recurringCount })}
+                          </Badge>
+                        )}
+                        {!isGlobal && bucket.readySnippetCount > 0 && (
+                          <Badge variant="secondary" data-testid={`reminder-cadence-snippet-${stage}`}>
+                            {t('cadence.snippetCount', { count: bucket.readySnippetCount })}
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {canSend && bucket.count > 0 && (
+                  <Button
+                    type="button"
+                    variant={stage === 'overdue_30d' ? 'destructive' : 'outline'}
+                    size="sm"
+                    className="min-h-11 w-full"
+                    aria-label={t('cadence.prepareAria', { stage: stageTitle, count: bucket.count })}
+                    onClick={() => onPrepareProposal(bucket.partyIds)}
+                    data-testid={`reminder-cadence-prepare-${stage}`}
+                  >
+                    {t('cadence.prepareButton')}
+                  </Button>
+                )}
+              </Card>
+            );
+          })}
+        </div>
+      </ProposalSurface>
+    </section>
+  );
+}
+
 // Overdue aging bucket summary & deterministic client-side filter strip (#12110): keyboard accessible
 // via StatCard button semantics (aria-pressed) with >= 44px mobile touch targets and exact decimal.js totals.
 export function AgingBucketStrip({
@@ -1789,6 +1938,15 @@ export function PaymentRemindersPage() {
           <p className="sr-only" role="status" aria-live="polite" data-testid="payment-reminders-live-status">
             {t('stats.customersCount', { count: visibleCustomers.length })}
           </p>
+          {list.data?.cadenceSummary && (
+            <CadenceAdvisorCard
+              summary={list.data.cadenceSummary}
+              currency={currency}
+              canSend={canSend}
+              isGlobal={isGlobalOrg}
+              onPrepareProposal={(partyIds) => open(partyIds)}
+            />
+          )}
           <AgingBucketStrip
             summary={agingSummary}
             currency={currency}
