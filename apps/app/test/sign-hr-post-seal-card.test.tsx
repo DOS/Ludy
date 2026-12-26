@@ -474,7 +474,7 @@ describe('HrContractPostSealCard SSR rendering (#13042)', () => {
     expect(hrOffHtml).toBe('');
   });
 
-  it('disables write buttons while employeesQuery is pending or errored, and shows error separately from unlinked state', async () => {
+  it('disables write buttons while employeesQuery is pending or errored, and shows error separately from unlinked state', () => {
     // 1. Pending employeesQuery with a saved expiry date in obligation must keep write buttons disabled.
     testState.qc.setQueryData(['sign', 'obligation', SEALED_HR_ENVELOPE.id], {
       obligation: makeObligation({ status: 'proposed' }),
@@ -488,12 +488,17 @@ describe('HrContractPostSealCard SSR rendering (#13042)', () => {
     expect(pendingHtml).toMatch(/disabled=""[^>]*data-testid="hr-contract-confirm-dates-btn"/);
 
     // 2. Errored employeesQuery renders the error state instead of the unlinked note and keeps writes disabled.
-    await testState.qc
-      .fetchQuery({
+    testState.qc
+      .getQueryCache()
+      .build(testState.qc, {
         queryKey: ['hr', 'payroll', 'employees', 'list', { status: 'all', limit: 500 }],
-        queryFn: () => Promise.reject(new Error('HR read unavailable')),
       })
-      .catch(() => undefined);
+      .setState({
+        status: 'error',
+        error: new Error('HR read unavailable'),
+        fetchStatus: 'idle',
+        data: undefined,
+      });
     const errorHtml = renderWithIntl(
       <HrContractPostSealCard slug="acme" envelope={SEALED_HR_ENVELOPE} role="owner" />,
       'vi',
