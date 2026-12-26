@@ -57,10 +57,13 @@ import {
   STARTER_CONTRACT_TEMPLATES,
   STARTER_TEMPLATE_CATALOG,
   assertSignCaProviderAllowed,
+  buildDefaultStarterIntakeSchema,
   buildDeterministicSealExplanation,
   buildDeterministicStarterVariables,
+  buildStarterDraftVariablesFromConfig,
   classifyVietnamTaxStatus,
   getVnSmeStarterTemplate,
+  isDynamicReflowStarterKind,
   neutralizeContractInputText,
   normalizeCatalogBaseUrl,
   renderStarterContractPdf,
@@ -240,7 +243,7 @@ import {
   type CompanyDossierAi,
 } from './crm-company-dossier.ts';
 import type { z } from 'zod';
-import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
+import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, SignTemplateStarterConfig, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, buildOrderShipmentRecommendation, readLogoImage, renderQuotePdf, selectFreshShippingQuoteCandidates, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectPunchHandoverAdvisorSource, ProjectEquipmentAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
@@ -19655,7 +19658,52 @@ export function createRpcHandler(
 
             const meta = STARTER_CONTRACT_TEMPLATES[input.kind];
             const catalogEntry = STARTER_TEMPLATE_CATALOG.find((item) => item.kind === input.kind);
-            const rendered = renderStarterContractPdf(mergedVars);
+            const enableDynamicReflow = Boolean(input.enableDynamicReflow);
+            if (enableDynamicReflow && !isDynamicReflowStarterKind(input.kind)) {
+              throw new DomainError(
+                'VALIDATION',
+                422,
+                'Dynamic A4 PDF auto-reflow is supported for service, freelancer, lease, NDA, goods purchase, and business cooperation starters',
+              );
+            }
+            const enableDirectLink = Boolean(input.enableDirectLink && enableDynamicReflow);
+            const starterRenderDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(
+              new Date(),
+            );
+
+            const starterConfig =
+              enableDynamicReflow && isDynamicReflowStarterKind(input.kind)
+                ? {
+                    version: 1 as const,
+                    templateKind: input.kind,
+                    partyA: {
+                      name: mergedVars.partyA.name,
+                      taxCode: mergedVars.partyA.taxCode ?? null,
+                      address: mergedVars.partyA.address ?? null,
+                      representative: mergedVars.partyA.representative ?? null,
+                      roleTitle: mergedVars.partyA.roleTitle ?? null,
+                    },
+                    defaultPartyB: {
+                      name: mergedVars.partyB.name,
+                      taxCode: mergedVars.partyB.taxCode ?? null,
+                      address: mergedVars.partyB.address ?? null,
+                      representative: mergedVars.partyB.representative ?? null,
+                      roleTitle: mergedVars.partyB.roleTitle ?? null,
+                    },
+                    defaultScopeSummary: mergedVars.scopeSummary,
+                    defaultContractValue: mergedVars.contractValue ?? null,
+                    currency: mergedVars.currency,
+                    defaultExpiryMonths:
+                      input.kind === 'office_house_lease' || input.kind === 'business_cooperation' ? 12 : 6,
+                    customClauses: mergedVars.customClauses,
+                  }
+                : null;
+
+            const rendered = renderStarterContractPdf(
+              starterConfig
+                ? buildStarterDraftVariablesFromConfig({ config: starterConfig, todayIso: starterRenderDate })
+                : mergedVars,
+            );
             const templateTitle =
               (input.title ? neutralizeContractInputText(input.title).slice(0, 300) : '') || rendered.title || meta.labelVi;
 
@@ -19691,10 +19739,16 @@ export function createRpcHandler(
               {
                 title: templateTitle,
                 description: catalogEntry?.descriptionVi ?? meta.labelVi,
-                routingMode: 'parallel',
+                routingMode: enableDirectLink ? 'sequential' : 'parallel',
                 sourceFileId: ingested.fileId,
                 copyRolesAndFields: false,
-                status: 'draft',
+                ...(starterConfig
+                  ? {
+                      starterConfig,
+                      starterRenderDate,
+                    }
+                  : {}),
+                status: 'draft' as const,
               },
               { actor, orgId },
             );
@@ -19707,25 +19761,45 @@ export function createRpcHandler(
               'sign.template.roles_set',
               {
                 templateId: created.templateId,
-                routingMode: 'parallel',
-                roles: [
-                  {
-                    roleKey: 'r1',
-                    signerRole: 'signer',
-                    roleLabel: meta.partyARoleVi,
-                    routingOrder: 1,
-                    deliveryMode: 'link',
-                    requireEmailOtp: false,
-                  },
-                  {
-                    roleKey: 'r2',
-                    signerRole: 'signer',
-                    roleLabel: meta.partyBRoleVi,
-                    routingOrder: 2,
-                    deliveryMode: 'link',
-                    requireEmailOtp: false,
-                  },
-                ],
+                routingMode: enableDirectLink ? 'sequential' : 'parallel',
+                roles: enableDirectLink
+                  ? [
+                      {
+                        roleKey: 'r2',
+                        signerRole: 'signer',
+                        roleLabel: meta.partyBRoleVi,
+                        routingOrder: 1,
+                        deliveryMode: 'link',
+                        requireEmailOtp: false,
+                      },
+                      {
+                        roleKey: 'r1',
+                        signerRole: 'signer',
+                        roleLabel: meta.partyARoleVi,
+                        routingOrder: 2,
+                        deliveryMode: 'link',
+                        requireEmailOtp: false,
+                        fixedUserId: actor.userId,
+                      },
+                    ]
+                  : [
+                      {
+                        roleKey: 'r1',
+                        signerRole: 'signer',
+                        roleLabel: meta.partyARoleVi,
+                        routingOrder: 1,
+                        deliveryMode: 'link',
+                        requireEmailOtp: false,
+                      },
+                      {
+                        roleKey: 'r2',
+                        signerRole: 'signer',
+                        roleLabel: meta.partyBRoleVi,
+                        routingOrder: 2,
+                        deliveryMode: 'link',
+                        requireEmailOtp: false,
+                      },
+                    ],
               },
               { actor, orgId },
             );
@@ -19754,6 +19828,34 @@ export function createRpcHandler(
               },
               { actor, orgId },
             );
+
+            const latestVersion = fieldsRes.version;
+
+            let directLinkToken: string | undefined;
+            let intakeSchema: ReturnType<typeof buildDefaultStarterIntakeSchema> | undefined;
+            if (enableDirectLink && isDynamicReflowStarterKind(input.kind)) {
+              intakeSchema = buildDefaultStarterIntakeSchema(input.kind);
+              if (created.inspectStatus === 'passed') {
+                await runtime.execute(
+                  'sign.template.update',
+                  { templateId: created.templateId, status: 'active' },
+                  { actor, orgId },
+                );
+                const linkRes = await runtime.execute<{ token?: string | null }>(
+                  'sign.template.direct_link_set',
+                  {
+                    templateId: created.templateId,
+                    enabled: true,
+                    requireEmailOtp: false,
+                    intakeSchema,
+                  },
+                  { actor, orgId },
+                );
+                if (linkRes.token) {
+                  directLinkToken = linkRes.token;
+                }
+              }
+            }
 
             let envelopeId: string | undefined;
             if (input.createDraftEnvelope) {
@@ -19795,11 +19897,14 @@ export function createRpcHandler(
             return {
               templateId: created.templateId,
               sourceFileId: ingested.fileId,
-              version: fieldsRes.version,
+              version: latestVersion,
               rolesCount: rolesRes.roles.length,
               fieldsCount: fieldsRes.fieldCount,
               pageCount: rendered.pageCount,
               ...(envelopeId ? { envelopeId } : {}),
+              ...(starterConfig ? { isStarterReflow: true } : {}),
+              ...(directLinkToken ? { directLinkToken } : {}),
+              ...(intakeSchema ? { intakeSchema } : {}),
             };
           }),
         ),
@@ -19909,7 +20014,76 @@ export function createRpcHandler(
         fields_set: os.sign.template.fields_set.handler(signCommand('sign.template.fields_set')),
         archive: os.sign.template.archive.handler(signCommand('sign.template.archive')),
         approvers_set: os.sign.template.approvers_set.handler(signNoIdempotencyCommand('sign.template.approvers_set')),
-        instantiate: os.sign.template.instantiate.handler(signNoIdempotencyCommand('sign.template.instantiate')),
+        instantiate: os.sign.template.instantiate.handler(({ context, input }) =>
+          inSign(context, async (orgId, actor) => {
+            if (
+              store &&
+              input.sourceKind !== 'hr_contract' &&
+              input.sourceKind !== 'meeting_minutes'
+            ) {
+              const detail = await runtime
+                .query<{ template: { starterConfig?: SignTemplateStarterConfig | null } }>(
+                  'sign.template.get',
+                  { templateId: input.templateId },
+                  { actor, orgId },
+                )
+                .catch(() => null);
+              const starterConfig = detail?.template.starterConfig ?? null;
+              if (starterConfig) {
+                const partyBRec = input.recipients.find((r) => r.roleKey === 'r2') ?? input.recipients[0];
+                const starterRenderDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(
+                  new Date(),
+                );
+                let draftVars: ReturnType<typeof buildStarterDraftVariablesFromConfig>;
+                try {
+                  draftVars = buildStarterDraftVariablesFromConfig({
+                    config: starterConfig,
+                    submittedName: partyBRec?.name ?? null,
+                    values: input.starterValues ?? null,
+                    todayIso: starterRenderDate,
+                  });
+                } catch (err) {
+                  throw new DomainError(
+                    'VALIDATION',
+                    422,
+                    err instanceof Error ? err.message : 'Invalid starter reflow variable value',
+                  );
+                }
+                const rendered = renderStarterContractPdf(draftVars);
+                const storageKey = fileKey(orgId, rendered.sha256);
+                await runtime.execute(
+                  'kernel.file.upload.admit',
+                  { sizeBytes: rendered.bytes.byteLength, sha256: rendered.sha256 },
+                  { actor, orgId },
+                );
+                const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);
+                const ingested = await runtime.execute<{ fileId: string }>(
+                  'kernel.file.ingest',
+                  {
+                    filename: rendered.filename,
+                    contentType: 'application/pdf',
+                    sizeBytes: rendered.bytes.byteLength,
+                    sha256: rendered.sha256,
+                    storageKey,
+                    generation,
+                    source: 'sign_document',
+                  },
+                  { actor, orgId },
+                );
+                return runtime.execute(
+                  'sign.template.instantiate',
+                  {
+                    ...input,
+                    starterFileId: ingested.fileId,
+                    starterRenderDate,
+                  },
+                  { actor, orgId },
+                );
+              }
+            }
+            return runtime.execute('sign.template.instantiate', input, { actor, orgId });
+          }),
+        ),
         prefill: os.sign.template.prefill.handler(({ context, input }) =>
           inSign(context, (orgId, actor) =>
             prefillSignTemplateVariables({
