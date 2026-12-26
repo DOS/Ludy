@@ -1516,6 +1516,13 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
     )) as { connectionId: string; status: string };
     expect(disconnected).toEqual({ connectionId, status: 'revoked' });
+
+    // Clean up leftover queued batches in this org so subsequent cross-org fairness tests see a clean queue.
+    await rt.execute(
+      'finance.disbursement_batch.cancel',
+      { batchId: capBatch2, reason: 'Cleanup after Gate 2 carry-over test' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
   });
 
   it('Issue #13093: aligns approval-time carryover queued cap, prevents mutual deadlock of two queued batches under reduced cap, and sweeps deferred batch once cap clears', async () => {
