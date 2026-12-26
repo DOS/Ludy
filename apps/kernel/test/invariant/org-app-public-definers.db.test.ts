@@ -239,6 +239,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer wiping a connection row in definer-only ludy_crm.rep_mailbox_credential on disconnect or cleanup; requires ctx_org_id and either system context or the active editor member owning the connection (#13111)',
     { reason: '#13111 (Wave J4 sales rep mailbox sealed credential drop definer, Step 1 PR pending)', expires: '2027-06-30' },
   ],
+  [
+    'ludy_crm.rep_mailbox_private_erase(text,text,uuid[],boolean)',
+    'ADR-0053 keeping duty (owner-only PDPL erasure helper redacting rep_mailbox_message and rep_mailbox_proposal rows across all reps, including private_to_rep rows, returning aggregate redaction counts only; enforces ctx_org_id, active/offboarding tenant, non-MCP/non-member-Vy human user actor, and active non-disabled owner role in SQL) (#13111)',
+    { reason: '#13111 (Wave J4 Step 0b: sales rep mailbox owner-only PDPL private_erase definer, Step 1 PR #13156 pending)', expires: '2027-06-30' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
