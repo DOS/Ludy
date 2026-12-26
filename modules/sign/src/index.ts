@@ -553,6 +553,11 @@ export {
   computeTurnaroundMetrics,
   type SignPipelinePulseBriefSource,
 } from './pulse.ts';
+export { filterAuditReadinessCandidatesForAi } from './ai.ts';
+export {
+  computeTaxAuditMatrix,
+  type ComputeTaxAuditMatrixInput,
+} from './dossier.ts';
 export {
   DEFAULT_SIGNER_PROGRESS_EXPIRING_HOURS,
   SIGNER_PROGRESS_ENVELOPE_SCAN_LIMIT,
