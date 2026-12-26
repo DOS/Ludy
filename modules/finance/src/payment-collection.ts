@@ -28,7 +28,7 @@ import {
   type RecordWebhookPaymentResult,
   type VirtualAccountAssignmentView,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { buildVoucherProposal } from './cash-voucher.ts';
 import type { FinanceCommandList, FinanceQueryList } from './intake.ts';
@@ -62,6 +62,40 @@ function assertCollectionProviderAllowed(actorType: string, provider: 'tingee' |
   }
 }
 
+async function resolveActiveTingeeConnection(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  explicitConnectionId?: string,
+): Promise<string | null> {
+  let query = ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('provider', '=', 'bank_tingee')
+    .where('status', '=', 'active');
+  if (explicitConnectionId) {
+    query = query.where('id', '=', explicitConnectionId);
+  } else {
+    query = query.orderBy('updated_at', 'desc').orderBy('id', 'desc');
+  }
+  const connection = await query.executeTakeFirst();
+  return connection?.id ?? null;
+}
+
+async function requireActiveTingeeConnection(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  explicitConnectionId?: string,
+): Promise<string> {
+  const connectionId = await resolveActiveTingeeConnection(ctx, explicitConnectionId);
+  if (!connectionId) {
+    throw new DomainError(
+      'PAYMENT_COLLECTION_NO_CONNECTION',
+      422,
+      'Chưa có kết nối Tingee đang hoạt động cho doanh nghiệp này',
+    );
+  }
+  return connectionId;
+}
+
 function buildCollectionVoucherRequest(params: {
   provider: string;
   legalEntityId: string;
@@ -93,6 +127,7 @@ function buildCollectionVoucherRequest(params: {
 function toIntentView(row: {
   id: string;
   legal_entity_id: string;
+  channel_connection_id: string | null;
   provider: 'tingee' | 'sandbox';
   reference_kind: 'invoice' | 'quote' | 'sales_order' | 'deposit' | 'manual';
   reference_id: string;
@@ -117,6 +152,7 @@ function toIntentView(row: {
   return {
     id: row.id,
     legalEntityId: row.legal_entity_id,
+    connectionId: row.channel_connection_id,
     provider: row.provider,
     referenceKind: row.reference_kind,
     referenceId: row.reference_id,
@@ -143,6 +179,7 @@ function toIntentView(row: {
 function toVaView(row: {
   id: string;
   legal_entity_id: string;
+  channel_connection_id: string | null;
   provider: 'tingee' | 'sandbox';
   scope_kind: 'partner' | 'invoice';
   reference_id: string;
@@ -162,6 +199,7 @@ function toVaView(row: {
   return {
     id: row.id,
     legalEntityId: row.legal_entity_id,
+    connectionId: row.channel_connection_id,
     provider: row.provider,
     scopeKind: row.scope_kind,
     referenceId: row.reference_id,
@@ -193,6 +231,15 @@ const createIntent = defineCommand({
     if (!normalizedAmount.gt(0)) {
       throw new DomainError('VALIDATION', 422, 'So tien thu phai lon hon 0');
     }
+    if (input.connectionId && input.provider !== 'tingee') {
+      throw new DomainError('VALIDATION', 422, 'Chi ho tro gan ket noi cho nha cung cap Tingee');
+    }
+    const channelConnectionId =
+      input.provider === 'tingee'
+        ? input.connectionId
+          ? await requireActiveTingeeConnection(ctx, input.connectionId)
+          : await resolveActiveTingeeConnection(ctx)
+        : null;
     if (input.partyId) {
       const party = await ctx.trx
         .selectFrom('ludy_kernel.party')
@@ -232,6 +279,7 @@ const createIntent = defineCommand({
         org_id: ctx.orgId,
         id,
         legal_entity_id: legalEntityId,
+        channel_connection_id: channelConnectionId,
         provider: input.provider,
         reference_kind: input.referenceKind,
         reference_id: input.referenceId,
@@ -327,6 +375,15 @@ const assignVa = defineCommand({
     if (expectedAmount !== null && !expectedAmount.gt(0)) {
       throw new DomainError('VALIDATION', 422, 'So tien du kien phai lon hon 0');
     }
+    if (input.connectionId && input.provider !== 'tingee') {
+      throw new DomainError('VALIDATION', 422, 'Chi ho tro gan ket noi cho nha cung cap Tingee');
+    }
+    const channelConnectionId =
+      input.provider === 'tingee'
+        ? input.connectionId
+          ? await requireActiveTingeeConnection(ctx, input.connectionId)
+          : await resolveActiveTingeeConnection(ctx)
+        : null;
     if (input.partyId) {
       const party = await ctx.trx
         .selectFrom('ludy_kernel.party')
@@ -359,6 +416,7 @@ const assignVa = defineCommand({
           org_id: ctx.orgId,
           id,
           legal_entity_id: legalEntityId,
+          channel_connection_id: channelConnectionId,
           provider: input.provider,
           scope_kind: input.scopeKind,
           reference_id: input.referenceId,
@@ -458,20 +516,7 @@ const requestLiveLink = defineCommand({
     if (!normalizedAmount.gt(0)) {
       throw new DomainError('VALIDATION', 422, 'So tien thu phai lon hon 0');
     }
-    const connection = await ctx.trx
-      .selectFrom('ludy_kernel.channel_connection')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('provider', '=', 'bank_tingee')
-      .where('status', '=', 'active')
-      .executeTakeFirst();
-    if (!connection) {
-      throw new DomainError(
-        'PAYMENT_COLLECTION_NO_CONNECTION',
-        422,
-        'Chưa có kết nối Tingee đang hoạt động cho doanh nghiệp này',
-      );
-    }
+    const connectionId = await requireActiveTingeeConnection(ctx, input.connectionId);
     if (input.partyId) {
       const party = await ctx.trx
         .selectFrom('ludy_kernel.party')
@@ -510,6 +555,7 @@ const requestLiveLink = defineCommand({
         org_id: ctx.orgId,
         id,
         legal_entity_id: legalEntityId,
+        channel_connection_id: connectionId,
         provider: 'tingee',
         reference_kind: input.referenceKind,
         reference_id: input.referenceId,
@@ -564,20 +610,7 @@ const requestLiveVa = defineCommand({
     if (expectedAmount !== null && !expectedAmount.gt(0)) {
       throw new DomainError('VALIDATION', 422, 'So tien du kien phai lon hon 0');
     }
-    const connection = await ctx.trx
-      .selectFrom('ludy_kernel.channel_connection')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('provider', '=', 'bank_tingee')
-      .where('status', '=', 'active')
-      .executeTakeFirst();
-    if (!connection) {
-      throw new DomainError(
-        'PAYMENT_COLLECTION_NO_CONNECTION',
-        422,
-        'Chưa có kết nối Tingee đang hoạt động cho doanh nghiệp này',
-      );
-    }
+    const connectionId = await requireActiveTingeeConnection(ctx, input.connectionId);
     if (input.partyId) {
       const party = await ctx.trx
         .selectFrom('ludy_kernel.party')
@@ -616,6 +649,7 @@ const requestLiveVa = defineCommand({
         org_id: ctx.orgId,
         id,
         legal_entity_id: legalEntityId,
+        channel_connection_id: connectionId,
         provider: 'tingee',
         scope_kind: input.scopeKind,
         reference_id: input.referenceId,
@@ -1207,15 +1241,15 @@ const dispatchTarget = defineQuery({
   }),
   access: 'system',
   handler: async (ctx, input) => {
-    const connection = await ctx.trx
-      .selectFrom('ludy_kernel.channel_connection')
-      .select(['id', 'updated_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('provider', '=', 'bank_tingee')
-      .where('status', '=', 'active')
-      .orderBy('updated_at', 'desc')
-      .executeTakeFirst();
-    const connectionId = connection?.id ?? null;
+    const resolveBound = async (boundConnectionId: string | null): Promise<string | null> => {
+      if (boundConnectionId !== null) {
+        // Bound row: verify the exact connection is still active with provider = 'bank_tingee'.
+        // Fail closed (null) if revoked/inactive/missing; never silently switch to a sibling connection (#13072).
+        return resolveActiveTingeeConnection(ctx, boundConnectionId);
+      }
+      // Legacy rows created before channel_connection_id binding fall back to the org's latest active bank_tingee connection.
+      return resolveActiveTingeeConnection(ctx);
+    };
 
     if (input.kind === 'create_link' && input.intentId) {
       const intent = await ctx.trx
@@ -1224,7 +1258,9 @@ const dispatchTarget = defineQuery({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.intentId)
         .executeTakeFirst();
-      return { connectionId, intent: intent ? toIntentView(intent) : null, va: null };
+      if (!intent) return { connectionId: null, intent: null, va: null };
+      const connectionId = await resolveBound(intent.channel_connection_id);
+      return { connectionId, intent: toIntentView(intent), va: null };
     }
     if ((input.kind === 'create_va' || input.kind === 'close_va') && input.vaAssignmentId) {
       const va = await ctx.trx
@@ -1233,9 +1269,11 @@ const dispatchTarget = defineQuery({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.vaAssignmentId)
         .executeTakeFirst();
-      return { connectionId, intent: null, va: va ? toVaView(va) : null };
+      if (!va) return { connectionId: null, intent: null, va: null };
+      const connectionId = await resolveBound(va.channel_connection_id);
+      return { connectionId, intent: null, va: toVaView(va) };
     }
-    return { connectionId, intent: null, va: null };
+    return { connectionId: null, intent: null, va: null };
   },
 });
 

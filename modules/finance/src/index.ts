@@ -15,6 +15,7 @@ export { zMcpMonthCloseInput } from './mcp-month-close.ts';
 export { zMcpOpenBalancesInput } from './mcp-open-balances.ts';
 export { zMcpPaymentReminderInput } from './mcp-payment-reminder.ts';
 import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
+export { evaluateDepreciationPreflight } from './depreciation-live.ts';
 import { financeFixedAssetCapitalizationGuardQuery } from './capitalization-guard-query.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';

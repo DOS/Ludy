@@ -15,7 +15,10 @@ import {
   type ExpenseVarianceContributor,
   type ExpenseVarianceLine,
   type FinanceUnusualEntries,
+  type RecurringExpenseGenerationStatus,
   type RecurringExpenseTemplateView,
+  type RecurringExpenseVarianceStatus,
+  type RecurringExpenseVarianceSummary,
   type ReviewedHit,
   type UnusualEntryHit,
   type UnusualEntryRule,
@@ -1108,6 +1111,89 @@ export function unusualEntriesCsvFilename(options: {
     (part) => part.length > 0,
   );
   return sanitizeSpendCsvFilename(`${parts.join('-')}.csv`, 'unusual-entries');
+}
+
+export interface RecurringExpenseVarianceCsvLabels {
+  headers: {
+    month: string;
+    template: string;
+    category: string;
+    account: string;
+    supplier: string;
+    currency: string;
+    expectedAmount: string;
+    postedAmount: string;
+    varianceAmount: string;
+    variancePercent: string;
+    status: string;
+    draftStatus: string;
+    dueDate: string;
+  };
+  categoryLabel: (category: ExpenseBudgetCategory) => string;
+  statusLabel: (status: RecurringExpenseVarianceStatus) => string;
+  draftStatusLabel: (status: RecurringExpenseGenerationStatus) => string;
+}
+
+export function buildRecurringExpenseVarianceCsv(params: {
+  summary: RecurringExpenseVarianceSummary;
+  bookCurrency: string;
+  labels: RecurringExpenseVarianceCsvLabels;
+}): string {
+  const currency = normalizeBookCurrency(params.bookCurrency);
+  const h = params.labels.headers;
+  const rows: string[] = [
+    [
+      h.month,
+      h.template,
+      h.category,
+      h.account,
+      h.supplier,
+      h.currency,
+      h.expectedAmount,
+      h.postedAmount,
+      h.varianceAmount,
+      h.variancePercent,
+      h.status,
+      h.draftStatus,
+      h.dueDate,
+    ]
+      .map(escapeSpendCsvCell)
+      .join(','),
+  ];
+
+  for (const item of params.summary.items) {
+    rows.push(
+      [
+        params.summary.month,
+        sanitizeSpendDisplayText(item.label),
+        params.labels.categoryLabel(item.category),
+        item.expenseAccount,
+        sanitizeSpendDisplayText(item.partyName),
+        currency,
+        formatSpendCsvDecimalCell(item.expectedAmount),
+        formatSpendCsvDecimalCell(item.postedAmount),
+        formatSpendCsvDecimalCell(item.varianceAmount),
+        formatSpendCsvDecimalCell(item.variancePercent),
+        params.labels.statusLabel(item.status),
+        params.labels.draftStatusLabel(item.generationStatus),
+        item.voucherDate,
+      ]
+        .map(escapeSpendCsvCell)
+        .join(','),
+    );
+  }
+
+  return `${SPEND_ANOMALY_CSV_UTF8_BOM}${rows.join('\r\n')}\r\n`;
+}
+
+export function recurringExpenseVarianceCsvFilename(options: {
+  orgSlug?: string | null | undefined;
+  month?: string | null | undefined;
+}): string {
+  const slugPart = options.orgSlug ? sanitizeSpendFilenameSegment(options.orgSlug, '') : '';
+  const monthPart = options.month && SAFE_MONTH_RE.test(options.month) ? options.month : '';
+  const parts = [slugPart, 'recurring-expense-variance', monthPart].filter((part) => part.length > 0);
+  return sanitizeSpendCsvFilename(`${parts.join('-')}.csv`, 'recurring-expense-variance');
 }
 
 function revokeObjectUrlSafely(url: string): void {

@@ -221,7 +221,7 @@ export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJ
         break;
       }
       // The count is checked before the page goes to the command, so this reason does not depend on an error's text.
-      if (pulled.transactions.length > BANK_FEED_MAX_LINES) {
+      if (pulled.transactions.length > BANK_FEED_MAX_LINES || (pulled.removedReferences?.length ?? 0) > BANK_FEED_MAX_LINES) {
         await report({ kind: 'too_many_lines' }, here);
         firstAccountError ??= new Error('bank feed: the page carries more lines than one pull may store');
         break;
@@ -230,7 +230,15 @@ export async function runBankFeedSync(deps: BankFeedSyncDeps, job: BankFeedSyncJ
       try {
         result = await deps.runtime.execute<{ counts?: { new: number; ambiguous: number; conflict: number } }>(
           'finance.bank_feed.record_pull',
-          { feedAccountId: account.feedAccountId, fromCursor: cursor, lines: pulled.transactions, cursor: pulled.cursor },
+          {
+            feedAccountId: account.feedAccountId,
+            fromCursor: cursor,
+            lines: pulled.transactions,
+            ...(pulled.removedReferences && pulled.removedReferences.length > 0
+              ? { removedReferences: [...pulled.removedReferences] }
+              : {}),
+            cursor: pulled.cursor,
+          },
           options,
         );
       } catch (error) {

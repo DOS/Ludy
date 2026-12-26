@@ -13728,6 +13728,11 @@ export function createRpcHandler(
           );
         }),
       ),
+      depreciationPreflight: os.fixedAssets.depreciationPreflight.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query('finance.fixed_assets.depreciation_preflight', input ?? {}, { actor, orgId }),
+        ),
+      ),
     },
     bookEntities: {
       list: os.bookEntities.list.handler(({ context }) =>
