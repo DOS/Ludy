@@ -87,9 +87,12 @@ import {
   hasDrawingPendingNewerRevision,
   hasImmutableDrawingRevisions,
   isDrawingIfcReady,
+  isDrawingsProjectAccessRevokedKind,
   isValidProjectDrawingCode,
   listDrawingsOnServer,
   PROJECT_DRAWING_DISCIPLINES,
+  purgeDrawingsCacheOnError,
+  resolveOfflinePreviewState,
   shouldApplyCachedDrawingDetail,
   shouldApplyCachedProjectList,
   sortDrawingRevisionsNewestFirst,
@@ -107,7 +110,7 @@ import {
   type DrawingReadinessFilter,
   type DrawingRevisionCreateStatus,
   type DrawingRevisionItem,
-  type DrawingRevisionPreviewData,
+  type DrawingRevisionPreviewState,
   type DrawingsActionOutcome,
   type DrawingsClient,
   type DrawingsQueueState,
@@ -341,12 +344,12 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   const [detailSource, setDetailSource] = useState<'none' | 'cache' | 'live'>('none');
   const [detailLoading, setDetailLoading] = useState(false);
   const [inspectedRevisionId, setInspectedRevisionId] = useState<string | null>(null);
-  const [previewState, setPreviewState] = useState<{
-    revisionId: string | null;
-    loading: boolean;
-    data: DrawingRevisionPreviewData | null;
-    error: string | null;
-  }>({ revisionId: null, loading: false, data: null, error: null });
+  const [previewState, setPreviewState] = useState<DrawingRevisionPreviewState>({
+    revisionId: null,
+    loading: false,
+    data: null,
+    error: null,
+  });
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
 
   // Lifted click-only @Vy advisor results (shared across list <-> detail transitions)
@@ -467,6 +470,27 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
     onKernelErrorRef.current?.(err);
   }, []);
 
+  const clearRevokedProjectState = useCallback(() => {
+    previewAbortRef.current?.abort();
+    listStateRef.current = { projectId: null, source: 'none' };
+    detailStateRef.current = { drawingId: null, source: 'none' };
+    serverRegisterTruncatedRef.current = false;
+    lastServerQueryRef.current = null;
+    setSnapshot(null);
+    setListSource('none');
+    setSelectedDrawingId(null);
+    setDetail(null);
+    setDetailSource('none');
+    setInspectedRevisionId(null);
+    setPreviewState({ revisionId: null, loading: false, data: null, error: null });
+    setFullscreenOpen(false);
+    setApproveTarget(null);
+    setUploadModalOpen(false);
+    setDrawingModalOpen(false);
+    setEditingDrawing(null);
+    setAdvisorResultsByKey({});
+  }, []);
+
   const loadProjectList = useCallback(
     async (opts?: {
       isRefresh?: boolean;
@@ -551,6 +575,18 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       } else {
         if (outcome.kind === 'mfa') {
           setNeedsMfa(true);
+        } else if (isDrawingsProjectAccessRevokedKind(outcome.kind)) {
+          clearRevokedProjectState();
+          void purgeDrawingsCacheOnError({
+            kind: outcome.kind,
+            cache,
+            scope: queueScope,
+            projectId,
+          });
+          setFeedback({
+            tone: 'danger',
+            text: formatDrawingOutcomeError(outcome, t, gmName),
+          });
         } else if (outcome.kind !== 'offline') {
           setFeedback({
             tone: 'danger',
@@ -564,7 +600,17 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         setRefreshing(false);
       }
     },
-    [cache, checkStillActive, client, gmName, isOfflineOrReadOnly, projectId, queueScope, reportKernelError],
+    [
+      cache,
+      checkStillActive,
+      clearRevokedProjectState,
+      client,
+      gmName,
+      isOfflineOrReadOnly,
+      projectId,
+      queueScope,
+      reportKernelError,
+    ],
   );
 
   const loadDrawingDetail = useCallback(
@@ -624,12 +670,34 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
       } else {
         if (outcome.kind === 'mfa') {
           setNeedsMfa(true);
-        } else if (outcome.kind === 'not-found' && queueScope) {
-          void cache.evictDrawing(queueScope, projectId, drawingId).catch(() => undefined);
+        } else if (outcome.kind === 'forbidden' || outcome.kind === 'module-disabled') {
+          clearRevokedProjectState();
+          void purgeDrawingsCacheOnError({
+            kind: outcome.kind,
+            cache,
+            scope: queueScope,
+            projectId,
+          });
+          setFeedback({
+            tone: 'danger',
+            text: formatDrawingOutcomeError(outcome, t, gmName),
+          });
+        } else if (outcome.kind === 'not-found') {
+          previewAbortRef.current?.abort();
+          void purgeDrawingsCacheOnError({
+            kind: outcome.kind,
+            cache,
+            scope: queueScope,
+            projectId,
+            drawingId,
+          });
           detailStateRef.current = { drawingId: null, source: 'none' };
           setSelectedDrawingId(null);
           setDetail(null);
           setDetailSource('none');
+          setInspectedRevisionId(null);
+          setPreviewState({ revisionId: null, loading: false, data: null, error: null });
+          setFullscreenOpen(false);
           setFeedback({ tone: 'warn', text: t('teamwork.drawings.error.notFound') });
         } else if (outcome.kind !== 'offline') {
           setFeedback({
@@ -643,16 +711,32 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         setDetailLoading(false);
       }
     },
-    [cache, checkStillActive, client, gmName, isOfflineOrReadOnly, projectId, queueScope, reportKernelError],
+    [
+      cache,
+      checkStillActive,
+      clearRevokedProjectState,
+      client,
+      gmName,
+      isOfflineOrReadOnly,
+      projectId,
+      queueScope,
+      reportKernelError,
+    ],
   );
 
   const reloadCurrentList = useCallback(
-    (opts?: { isRefresh?: boolean }) =>
-      loadProjectList({
+    (opts?: { isRefresh?: boolean }) => {
+      if (isOfflineOrReadOnly && lastServerQueryRef.current) {
+        lastServerQueryRef.current = null;
+        listStateRef.current = { projectId: null, source: 'none' };
+        return loadProjectList({ isRefresh: false });
+      }
+      return loadProjectList({
         isRefresh: opts?.isRefresh ?? true,
         ...lastServerQueryRef.current,
-      }),
-    [loadProjectList],
+      });
+    },
+    [isOfflineOrReadOnly, loadProjectList],
   );
 
   // Initial load & refreshToken updates (preserves active server-side filter on truncated registers)
@@ -662,9 +746,17 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
 
   // When a live register exceeds the 200-sheet page limit, run server-side search, status,
   // discipline, and portalVisible filtering so archived or beyond-page-1 drawings remain reachable,
-  // and restore the unfiltered base list when filters clear.
+  // and restore the unfiltered base list when filters clear or when the device goes offline.
   useEffect(() => {
-    if (isOfflineOrReadOnly || listSource !== 'live') return;
+    if (isOfflineOrReadOnly) {
+      if (lastServerQueryRef.current) {
+        lastServerQueryRef.current = null;
+        listStateRef.current = { projectId: null, source: 'none' };
+        void loadProjectList({ isRefresh: false });
+      }
+      return;
+    }
+    if (listSource !== 'live') return;
     const trimmed = searchText.trim();
     const desiredDiscipline = disciplineFilter === 'all' ? undefined : disciplineFilter;
     const desiredPortalVisible = readinessFilter === 'portal_visible' ? true : undefined;
@@ -843,12 +935,9 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
   const handleLoadRevisionPreview = useCallback(
     async (revision: DrawingRevisionItem) => {
       if (isOfflineOrReadOnly) {
-        setPreviewState({
-          revisionId: revision.id,
-          loading: false,
-          data: null,
-          error: t('teamwork.drawings.preview.offlineUnavailable'),
-        });
+        setPreviewState((prev) =>
+          resolveOfflinePreviewState(prev, revision.id, t('teamwork.drawings.preview.offlineUnavailable')),
+        );
         return;
       }
       previewAbortRef.current?.abort();
@@ -875,6 +964,20 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
         setPreviewState({ revisionId: revision.id, loading: false, data: outcome.value, error: null });
       } else {
         if (outcome.kind === 'mfa') setNeedsMfa(true);
+        if (outcome.kind === 'forbidden' || outcome.kind === 'module-disabled') {
+          clearRevokedProjectState();
+          void purgeDrawingsCacheOnError({
+            kind: outcome.kind,
+            cache,
+            scope: queueScope,
+            projectId,
+          });
+          setFeedback({
+            tone: 'danger',
+            text: formatDrawingOutcomeError(outcome, t, gmName),
+          });
+          return;
+        }
         setPreviewState({
           revisionId: revision.id,
           loading: false,
@@ -882,27 +985,39 @@ export function ProjectDrawingsSheet(props: ProjectDrawingsSheetProps) {
           error:
             outcome.kind === 'offline'
               ? t('teamwork.drawings.preview.offlineUnavailable')
-              : outcome.kind === 'forbidden' ||
-                  outcome.kind === 'not-found' ||
-                  outcome.kind === 'module-disabled'
+              : outcome.kind === 'not-found'
                 ? formatDrawingOutcomeError(outcome, t, gmName)
                 : t('teamwork.drawings.preview.error'),
         });
       }
     },
-    [checkStillActive, fetchFn, getAccessToken, gmName, isOfflineOrReadOnly, orgSlug, reportKernelError, serverUrl],
+    [
+      cache,
+      checkStillActive,
+      clearRevokedProjectState,
+      fetchFn,
+      getAccessToken,
+      gmName,
+      isOfflineOrReadOnly,
+      orgSlug,
+      projectId,
+      queueScope,
+      reportKernelError,
+      serverUrl,
+    ],
   );
 
   // Auto-load authenticated preview when inspecting a revision while online.
   useEffect(() => {
     if (!selectedDrawingId || !inspectedRevision) return;
     if (isOfflineOrReadOnly) {
-      setPreviewState({
-        revisionId: inspectedRevision.id,
-        loading: false,
-        data: null,
-        error: t('teamwork.drawings.preview.offlineUnavailable'),
-      });
+      setPreviewState((prev) =>
+        resolveOfflinePreviewState(
+          prev,
+          inspectedRevision.id,
+          t('teamwork.drawings.preview.offlineUnavailable'),
+        ),
+      );
       return;
     }
     void handleLoadRevisionPreview(inspectedRevision);

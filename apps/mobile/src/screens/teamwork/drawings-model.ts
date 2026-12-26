@@ -793,56 +793,103 @@ function splitUtf8IntoChunks(value: string, maxBytes = MAX_KV_CHUNK_BYTES): stri
   return chunks;
 }
 
+interface KvChunkMeta {
+  gen: number;
+  count: number;
+}
+
 function createKvChunkedStore(kv: KeyValue, baseKey: string) {
   const metaKey = `${baseKey}.meta`;
-  const chunkKey = (index: number) => `${baseKey}.c${index}`;
+  const stageKey = `${baseKey}.stage`;
+  const chunkKey = (gen: number, index: number) => `${baseKey}.g${gen}.c${index}`;
+  const legacyChunkKey = (index: number) => `${baseKey}.c${index}`;
 
-  async function readMetaCount(): Promise<number> {
-    const raw = await kv.get(metaKey);
-    if (!raw) return 0;
+  async function readRecord(key: string): Promise<KvChunkMeta | null> {
+    const raw = await kv.get(key);
+    if (!raw) return null;
     try {
-      const parsed = JSON.parse(raw) as { count?: unknown };
-      if (typeof parsed.count === 'number' && Number.isInteger(parsed.count) && parsed.count > 0) {
-        return Math.min(parsed.count, MAX_KV_CHUNKS);
+      const parsed = JSON.parse(raw) as { gen?: unknown; count?: unknown };
+      if (typeof parsed.count !== 'number' || !Number.isInteger(parsed.count) || parsed.count <= 0) {
+        return null;
       }
-      return 0;
+      const gen =
+        typeof parsed.gen === 'number' && Number.isInteger(parsed.gen) && parsed.gen >= 0
+          ? parsed.gen
+          : 0;
+      return { gen, count: Math.min(parsed.count, MAX_KV_CHUNKS) };
     } catch {
-      return 0;
+      return null;
     }
+  }
+
+  async function deleteChunks(gen: number, count: number): Promise<void> {
+    for (let i = 0; i < count; i += 1) {
+      const key = gen === 0 ? legacyChunkKey(i) : chunkKey(gen, i);
+      await kv.remove(key).catch(() => undefined);
+    }
+  }
+
+  async function cleanupStaleStage(activeMeta: KvChunkMeta | null): Promise<number> {
+    const stage = await readRecord(stageKey);
+    if (!stage) return 0;
+    if (!activeMeta || stage.gen !== activeMeta.gen) {
+      await deleteChunks(stage.gen, stage.count);
+    }
+    await kv.remove(stageKey).catch(() => undefined);
+    return stage.gen;
   }
 
   return {
     async get(): Promise<string | null> {
-      const count = await readMetaCount();
-      if (count === 0) return null;
+      const meta = await readRecord(metaKey);
+      if (!meta) return null;
       const parts: string[] = [];
-      for (let i = 0; i < count; i += 1) {
-        const chunk = await kv.get(chunkKey(i));
+      for (let i = 0; i < meta.count; i += 1) {
+        const key = meta.gen === 0 ? legacyChunkKey(i) : chunkKey(meta.gen, i);
+        const chunk = await kv.get(key);
         if (chunk === null) return null;
         parts.push(chunk);
       }
       return parts.join('');
     },
     async set(value: string): Promise<void> {
-      const prevCount = await readMetaCount();
       const chunks = splitUtf8IntoChunks(value, MAX_KV_CHUNK_BYTES);
       if (chunks.length > MAX_KV_CHUNKS) {
         throw new Error('DRAWINGS_STORAGE_LIMIT_EXCEEDED');
       }
-      for (let i = 0; i < chunks.length; i += 1) {
-        await kv.set(chunkKey(i), chunks[i] ?? '');
+      const prevMeta = await readRecord(metaKey);
+      const staleStageGen = await cleanupStaleStage(prevMeta);
+      const nextGen = Math.max(prevMeta?.gen ?? 0, staleStageGen) + 1;
+      const stagePayload = JSON.stringify({ gen: nextGen, count: chunks.length });
+      try {
+        await kv.set(stageKey, stagePayload);
+        for (let i = 0; i < chunks.length; i += 1) {
+          await kv.set(chunkKey(nextGen, i), chunks[i] ?? '');
+        }
+        await kv.set(metaKey, stagePayload);
+      } catch (err) {
+        await deleteChunks(nextGen, chunks.length);
+        await kv.remove(stageKey).catch(() => undefined);
+        throw err;
       }
-      await kv.set(metaKey, JSON.stringify({ count: chunks.length }));
-      for (let i = chunks.length; i < prevCount; i += 1) {
-        await kv.remove(chunkKey(i)).catch(() => undefined);
+      await kv.remove(stageKey).catch(() => undefined);
+      if (prevMeta && prevMeta.gen !== nextGen) {
+        await deleteChunks(prevMeta.gen, prevMeta.count);
       }
     },
     async remove(): Promise<void> {
-      const prevCount = await readMetaCount();
+      const prevMeta = await readRecord(metaKey);
+      const prevStage = await readRecord(stageKey);
       await kv.remove(metaKey).catch(() => undefined);
-      const upper = Math.max(prevCount, 4);
-      for (let i = 0; i < upper; i += 1) {
-        await kv.remove(chunkKey(i)).catch(() => undefined);
+      await kv.remove(stageKey).catch(() => undefined);
+      if (prevMeta) {
+        await deleteChunks(prevMeta.gen, prevMeta.count);
+      }
+      if (prevStage && (!prevMeta || prevStage.gen !== prevMeta.gen)) {
+        await deleteChunks(prevStage.gen, prevStage.count);
+      }
+      for (let i = 0; i < 4; i += 1) {
+        await kv.remove(legacyChunkKey(i)).catch(() => undefined);
       }
     },
   };
@@ -2074,6 +2121,69 @@ export function watchDrawingsQueuePendingCount(
   return () => {
     cancelled = true;
     unsub();
+  };
+}
+
+export function isDrawingsProjectAccessRevokedKind(
+  kind: DrawingsErrorKind,
+): kind is 'forbidden' | 'not-found' | 'module-disabled' {
+  return kind === 'forbidden' || kind === 'not-found' || kind === 'module-disabled';
+}
+
+export async function purgeDrawingsCacheOnError(params: {
+  kind: DrawingsErrorKind;
+  cache: Pick<TeamworkDrawingsCache, 'evictProject' | 'evictDrawing'>;
+  scope: TeamworkQueueScope | null;
+  projectId: string;
+  drawingId?: string;
+}): Promise<boolean> {
+  if (!params.scope) return false;
+  if (params.kind === 'forbidden' || params.kind === 'module-disabled') {
+    await params.cache.evictProject(params.scope, params.projectId).catch(() => undefined);
+    return true;
+  }
+  if (params.kind === 'not-found') {
+    if (params.drawingId) {
+      await params.cache
+        .evictDrawing(params.scope, params.projectId, params.drawingId)
+        .catch(() => undefined);
+    } else {
+      await params.cache.evictProject(params.scope, params.projectId).catch(() => undefined);
+    }
+    return true;
+  }
+  return false;
+}
+
+export interface DrawingRevisionPreviewState {
+  revisionId: string | null;
+  loading: boolean;
+  data: DrawingRevisionPreviewData | null;
+  error: string | null;
+}
+
+/**
+ * When the device loses connectivity while a drawing revision preview is already loaded
+ * in memory (including in fullscreen view on site), preserve the loaded preview instead
+ * of blanking it out. Only show the offline error if nothing is loaded for that revision.
+ */
+export function resolveOfflinePreviewState(
+  prev: DrawingRevisionPreviewState,
+  revisionId: string,
+  offlineError: string,
+): DrawingRevisionPreviewState {
+  if (prev.revisionId === revisionId && prev.data !== null) {
+    return {
+      ...prev,
+      loading: false,
+      error: null,
+    };
+  }
+  return {
+    revisionId,
+    loading: false,
+    data: null,
+    error: offlineError,
   };
 }
 
@@ -3415,6 +3525,20 @@ export async function flushDrawingsQueue(deps: {
           continue;
         }
 
+        const priorOutcomeUnknown = Boolean(item.outcomeUnknown);
+        if (!priorOutcomeUnknown) {
+          // Persist outcomeUnknown before sending the multipart POST so if the app is killed
+          // after the server commits (and strips EXIF, changing SHA-256) but before queue removal,
+          // the next retry can safely reconcile the server revision on REVISION_CODE_TAKEN.
+          const marked = await commitUpdate((fresh) => ({
+            ...fresh,
+            revisions: fresh.revisions.map((r) =>
+              r.localId === item.localId ? { ...r, outcomeUnknown: true } : r,
+            ),
+          }));
+          if (!marked) break;
+        }
+
         const outcome = await uploadSingleDrawingRevisionOnServer(
           {
             serverUrl: scope.serverUrl,
@@ -3451,6 +3575,14 @@ export async function flushDrawingsQueue(deps: {
         }
 
         if (outcome.kind === 'mfa' || outcome.kind === 'auth') {
+          if (!priorOutcomeUnknown) {
+            await commitUpdate((fresh) => ({
+              ...fresh,
+              revisions: fresh.revisions.map((r) =>
+                r.localId === item.localId ? { ...r, outcomeUnknown: false } : r,
+              ),
+            }));
+          }
           stoppedReason = outcome.kind;
           break;
         }
@@ -3459,6 +3591,8 @@ export async function flushDrawingsQueue(deps: {
         // verify whether this exact revision already landed on the server (by exact SHA-256 for
         // PDFs/unstripped images, or by uploader + metadata + size/time window after server EXIF
         // stripping for lost-response camera photos) and treat it as synced.
+        // Note: `item` is the pre-POST snapshot, so `item.outcomeUnknown` equals `priorOutcomeUnknown`:
+        // a first-attempt definitive 409 will only reconcile on exact SHA-256, never a teammate's photo.
         if (outcome.code === 'PROJECT_DRAWING_REVISION_CODE_TAKEN' && (item.sha256 || item.outcomeUnknown)) {
           const checkOutcome = await getDrawingOnServer(
             deps.client,
@@ -3485,6 +3619,8 @@ export async function flushDrawingsQueue(deps: {
         const retryable = isRetryableOutcome(outcome);
         const canAutoRetry = retryable && nextAttempts < DRAWINGS_QUEUE_MAX_ATTEMPTS;
         const delayMs = computeDrawingsRetryDelayMs(nextAttempts);
+        const nextOutcomeUnknown =
+          priorOutcomeUnknown || outcome.kind === 'offline' || outcome.kind === 'unknown';
         failedCount += 1;
         const ok = await commitUpdate((fresh) => ({
           ...fresh,
@@ -3498,10 +3634,7 @@ export async function flushDrawingsQueue(deps: {
                   lastErrorCode: outcome.code,
                   lastError: outcome.message,
                   retryable,
-                  outcomeUnknown:
-                    Boolean(r.outcomeUnknown) ||
-                    outcome.kind === 'offline' ||
-                    outcome.kind === 'unknown',
+                  outcomeUnknown: nextOutcomeUnknown,
                 }
               : r,
           ),

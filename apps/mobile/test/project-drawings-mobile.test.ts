@@ -35,12 +35,15 @@ import {
   filterDrawings,
   flushDrawingsQueue,
   formatDrawingOutcomeError,
+  isDrawingsProjectAccessRevokedKind,
   isQueuedDrawingOpAutoRetryEligible,
   isValidProjectDrawingCode,
   matchesReconciledServerRevision,
   MAX_DRAWING_REVISION_BYTES,
   PROJECT_DRAWING_CODE_PATTERN,
   PROJECT_DRAWING_DISCIPLINES,
+  purgeDrawingsCacheOnError,
+  resolveOfflinePreviewState,
   runDrawingAdvisorOnServer,
   shouldApplyCachedDrawingDetail,
   shouldApplyCachedProjectList,
@@ -2364,6 +2367,11 @@ describe('Click-only @Vy (gm) IFC Readiness Advisor & DESIGN.md 1.1 compliance',
     expect(sheetSrc).toContain('shouldApplyCachedProjectList');
     expect(sheetSrc).toContain('approveDrawingIfcWithPrecheckOnServer');
     expect(sheetSrc).toContain('reloadCurrentList');
+    expect(sheetSrc).toContain('clearRevokedProjectState');
+    expect(sheetSrc).toContain('purgeDrawingsCacheOnError');
+    expect(sheetSrc).toContain('isDrawingsProjectAccessRevokedKind');
+    expect(sheetSrc).toContain('resolveOfflinePreviewState');
+    expect(sheetSrc).toContain('if (isOfflineOrReadOnly && lastServerQueryRef.current)');
     expect(sheetSrc).toContain('fallbackRevisions');
     expect(sheetSrc).toContain('summary?.totalDrawings ?? snapshot?.items.length');
     expect(sheetSrc).toContain('DRAWINGS_LIST_LIMIT');
@@ -2435,5 +2443,430 @@ describe('Bilingual i18n parity and app wiring checks', () => {
     expect(pulseSrc).toContain('onOpenDrawings');
     expect(workspaceSrc).toContain('ProjectDrawingsSheet');
     expect(workspaceSrc).toContain('flushDrawingsQueue');
+  });
+});
+
+describe('Round 10 reliability & security regressions (atomic chunk writes, revocation purge, upload crash reconciliation, offline preview)', () => {
+  it('preserves existing offline queue intact when kv.set throws mid-write across chunks', async () => {
+    const backing = new Map<string, string>();
+    let failOnChunkKey: string | null = null;
+    const flakyKv: KeyValue = {
+      get: async (k) => backing.get(k) ?? null,
+      set: async (k, v) => {
+        if (failOnChunkKey && k.includes(failOnChunkKey)) {
+          throw new Error('SecureStore write interrupted');
+        }
+        backing.set(k, v);
+      },
+      remove: async (k) => {
+        backing.delete(k);
+      },
+    };
+
+    const queue = createTeamworkDrawingsQueue(flakyKv);
+    const crypto = createFakeCrypto();
+
+    // Seed two large queued items so the queue spans multiple KV chunks (>1600 bytes)
+    const longDesc = 'Field markup detail '.repeat(60);
+    const first = await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'A-101',
+        title: 'Ground Floor Plan',
+        discipline: 'architectural',
+        sheetSize: 'A1',
+        scaleLabel: '1:100',
+        description: longDesc,
+        portalVisible: false,
+      },
+      crypto,
+      1_000,
+    );
+    expect(first.ok).toBe(true);
+
+    const second = await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'S-201',
+        title: 'Foundation Layout',
+        discipline: 'structural',
+        sheetSize: 'A1',
+        scaleLabel: '1:50',
+        description: longDesc,
+        portalVisible: false,
+      },
+      crypto,
+      2_000,
+    );
+    expect(second.ok).toBe(true);
+
+    // Force mid-write failure on chunk 1 of the next generation
+    failOnChunkKey = '.c1';
+    const third = await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'M-301',
+        title: 'Chilled Water Loop',
+        discipline: 'mep',
+        sheetSize: 'A1',
+        scaleLabel: '1:100',
+        description: longDesc,
+        portalVisible: false,
+      },
+      crypto,
+      3_000,
+    );
+    expect(third.ok).toBe(false);
+
+    // Earlier queue MUST still load completely intact (zero data loss, zero staged leftovers)
+    failOnChunkKey = null;
+    const loaded = await queue.load(SCOPE_A);
+    expect(loaded.drawings.map((d) => d.drawingNumber)).toEqual(['A-101', 'S-201']);
+    expect(Array.from(backing.keys()).some((k) => k.endsWith('.stage'))).toBe(false);
+
+    // A subsequent write after recovery succeeds cleanly
+    const recovered = await queue.enqueueDrawing(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingNumber: 'M-301',
+        title: 'Chilled Water Loop',
+        discipline: 'mep',
+        sheetSize: 'A1',
+        scaleLabel: '1:100',
+        description: longDesc,
+        portalVisible: false,
+      },
+      crypto,
+      4_000,
+    );
+    expect(recovered.ok).toBe(true);
+    const afterRecovery = await queue.load(SCOPE_A);
+    expect(afterRecovery.drawings.map((d) => d.drawingNumber)).toEqual(['A-101', 'S-201', 'M-301']);
+  });
+
+  it('evicts cached drawings on forbidden, not-found, and module-disabled responses (list and detail)', async () => {
+    const cache = createTeamworkDrawingsCache(createMemoryKv());
+    const d1 = makeDrawing({ id: DRAWING_ID_1, drawingNumber: 'A-101' });
+    const d2 = makeDrawing({ id: DRAWING_ID_2, drawingNumber: 'A-102' });
+    const seed = async () => {
+      await cache.saveProject(SCOPE_A, {
+        projectId: PROJECT_ID,
+        items: [d1, d2],
+        summary: makeSummary({ totalDrawings: 2 }),
+        canManage: true,
+        savedAt: 1000,
+      });
+      await cache.saveDetail(SCOPE_A, {
+        projectId: PROJECT_ID,
+        drawing: d1,
+        revisions: [makeRevision({ id: REV_ID_1, drawingId: DRAWING_ID_1 })],
+        canManage: true,
+        savedAt: 1000,
+      });
+      await cache.saveDetail(SCOPE_A, {
+        projectId: PROJECT_ID,
+        drawing: d2,
+        revisions: [makeRevision({ id: REV_ID_2, drawingId: DRAWING_ID_2 })],
+        canManage: true,
+        savedAt: 1000,
+      });
+    };
+
+    expect(isDrawingsProjectAccessRevokedKind('forbidden')).toBe(true);
+    expect(isDrawingsProjectAccessRevokedKind('not-found')).toBe(true);
+    expect(isDrawingsProjectAccessRevokedKind('module-disabled')).toBe(true);
+    expect(isDrawingsProjectAccessRevokedKind('offline')).toBe(false);
+    expect(isDrawingsProjectAccessRevokedKind('mfa')).toBe(false);
+
+    // 1. List forbidden / not-found / module-disabled evicts entire project + all cached details
+    for (const kind of ['forbidden', 'not-found', 'module-disabled'] as const) {
+      await seed();
+      const purged = await purgeDrawingsCacheOnError({
+        kind,
+        cache,
+        scope: SCOPE_A,
+        projectId: PROJECT_ID,
+      });
+      expect(purged).toBe(true);
+      expect(await cache.loadProject(SCOPE_A, PROJECT_ID)).toBeNull();
+      expect(await cache.loadDetail(SCOPE_A, PROJECT_ID, DRAWING_ID_1)).toBeNull();
+      expect(await cache.loadDetail(SCOPE_A, PROJECT_ID, DRAWING_ID_2)).toBeNull();
+    }
+
+    // 2. Detail forbidden / module-disabled also evicts entire project
+    for (const kind of ['forbidden', 'module-disabled'] as const) {
+      await seed();
+      const purged = await purgeDrawingsCacheOnError({
+        kind,
+        cache,
+        scope: SCOPE_A,
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+      });
+      expect(purged).toBe(true);
+      expect(await cache.loadProject(SCOPE_A, PROJECT_ID)).toBeNull();
+      expect(await cache.loadDetail(SCOPE_A, PROJECT_ID, DRAWING_ID_1)).toBeNull();
+      expect(await cache.loadDetail(SCOPE_A, PROJECT_ID, DRAWING_ID_2)).toBeNull();
+    }
+
+    // 3. Detail not-found evicts only that drawing and keeps sibling drawing intact
+    await seed();
+    const purgedSingle = await purgeDrawingsCacheOnError({
+      kind: 'not-found',
+      cache,
+      scope: SCOPE_A,
+      projectId: PROJECT_ID,
+      drawingId: DRAWING_ID_1,
+    });
+    expect(purgedSingle).toBe(true);
+    expect(await cache.loadDetail(SCOPE_A, PROJECT_ID, DRAWING_ID_1)).toBeNull();
+    expect(await cache.loadDetail(SCOPE_A, PROJECT_ID, DRAWING_ID_2)).not.toBeNull();
+    const remainingProj = await cache.loadProject(SCOPE_A, PROJECT_ID);
+    expect(remainingProj?.items.map((it) => it.id)).toEqual([DRAWING_ID_2]);
+
+    // 4. Offline error does NOT evict cached drawings
+    const purgedOffline = await purgeDrawingsCacheOnError({
+      kind: 'offline',
+      cache,
+      scope: SCOPE_A,
+      projectId: PROJECT_ID,
+    });
+    expect(purgedOffline).toBe(false);
+    expect(await cache.loadProject(SCOPE_A, PROJECT_ID)).not.toBeNull();
+  });
+
+  it('persists outcomeUnknown before photo upload POST so crash-after-commit reconciles EXIF-stripped retries, while restoring false on definitive 409/401', async () => {
+    const kv = createMemoryKv();
+    const queue = createTeamworkDrawingsQueue(kv);
+    const crypto = createFakeCrypto();
+    const rawBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x01, 0x02, 0x03, 0x04]);
+    const localSha = await computeBytesSha256Hex(rawBytes);
+
+    await queue.enqueueRevision(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionCode: 'REV-B',
+        revisionStatus: 'draft',
+        changeSummary: 'Site slab markup',
+        reviewNote: '',
+        localUri: 'file:///cache/slab-photo.jpg',
+        filename: 'slab-photo.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: rawBytes.byteLength,
+        sha256: localSha,
+      },
+      crypto,
+      10_000,
+    );
+
+    // Verify outcomeUnknown is persisted to KV BEFORE the POST fires (simulating app kill mid-POST)
+    let persistedBeforePost = false;
+    const crashFetch = vi.fn(async () => {
+      const snap = await queue.load(SCOPE_A);
+      persistedBeforePost = snap.revisions[0]?.outcomeUnknown === true;
+      throw new Error('process killed mid-flight');
+    });
+
+    await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: makeClient(),
+      getAccessToken: async () => 'tok',
+      blobPort: { readBytes: async () => rawBytes },
+      fetchFn: crashFetch as unknown as typeof fetch,
+      nowMs: () => 11_000,
+    });
+    expect(persistedBeforePost).toBe(true);
+    const afterCrash = await queue.load(SCOPE_A);
+    expect(afterCrash.revisions[0]?.outcomeUnknown).toBe(true);
+
+    // Retry after restart: server committed the photo and stripped EXIF (different sha256),
+    // so retry gets 409 PROJECT_DRAWING_REVISION_CODE_TAKEN -> must reconcile cleanly as synced!
+    const strippedServerRev = makeRevision({
+      id: REV_ID_2,
+      drawingId: DRAWING_ID_1,
+      revisionCode: 'REV-B',
+      status: 'draft',
+      filename: 'slab-photo.jpg',
+      mimeType: 'image/jpeg',
+      byteSize: rawBytes.byteLength - 2,
+      sha256: 'f'.repeat(64),
+      changeSummary: 'Site slab markup',
+      reviewNote: '',
+      createdBy: USER_A,
+      createdAt: new Date(11_500).toISOString(),
+    });
+    const conflictFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ code: 'PROJECT_DRAWING_REVISION_CODE_TAKEN', message: 'Code taken' }),
+          { status: 409, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    const reconcileClient = makeClient({
+      get: vi.fn(async () => ({
+        drawing: makeDrawing({ id: DRAWING_ID_1 }),
+        revisions: [strippedServerRev],
+        canManage: true,
+      })),
+    });
+
+    const retryRes = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: reconcileClient,
+      getAccessToken: async () => 'tok',
+      blobPort: { readBytes: async () => rawBytes },
+      fetchFn: conflictFetch as unknown as typeof fetch,
+      forceRetry: true,
+      nowMs: () => 20_000,
+    });
+    expect(retryRes.syncedCount).toBe(1);
+    expect((await queue.load(SCOPE_A)).revisions).toHaveLength(0);
+
+    // Separate check: first-attempt definitive 409 (teammate uploaded REV-C while we were offline)
+    // must restore outcomeUnknown=false and NOT falsely reconcile a different photo
+    await queue.enqueueRevision(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionCode: 'REV-C',
+        revisionStatus: 'draft',
+        changeSummary: 'My draft',
+        reviewNote: '',
+        localUri: 'file:///cache/rev-c.jpg',
+        filename: 'rev-c.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: rawBytes.byteLength,
+        sha256: localSha,
+      },
+      crypto,
+      30_000,
+    );
+    const sameUserDifferentRev = makeRevision({
+      id: REV_ID_2,
+      drawingId: DRAWING_ID_1,
+      revisionCode: 'REV-C',
+      status: 'draft',
+      filename: 'rev-c.jpg',
+      mimeType: 'image/jpeg',
+      byteSize: rawBytes.byteLength - 1,
+      sha256: 'e'.repeat(64),
+      changeSummary: 'My draft',
+      reviewNote: '',
+      createdBy: USER_A,
+      createdAt: new Date(30_500).toISOString(),
+    });
+    const firstAttemptConflictClient = makeClient({
+      get: vi.fn(async () => ({
+        drawing: makeDrawing({ id: DRAWING_ID_1 }),
+        revisions: [sameUserDifferentRev],
+        canManage: true,
+      })),
+    });
+    const defConflictRes = await flushDrawingsQueue({
+      queue,
+      scope: SCOPE_A,
+      client: firstAttemptConflictClient,
+      getAccessToken: async () => 'tok',
+      blobPort: { readBytes: async () => rawBytes },
+      fetchFn: conflictFetch as unknown as typeof fetch,
+      nowMs: () => 31_000,
+    });
+    expect(defConflictRes.syncedCount).toBe(0);
+    expect(defConflictRes.failedCount).toBe(1);
+    const afterDefConflict = await queue.load(SCOPE_A);
+    expect(afterDefConflict.revisions[0]?.outcomeUnknown).toBe(false);
+    expect(afterDefConflict.revisions[0]?.status).toBe('failed');
+
+    // Separate check: first-attempt 401 auth stops flush and restores outcomeUnknown=false
+    const kvAuth = createMemoryKv();
+    const queueAuth = createTeamworkDrawingsQueue(kvAuth);
+    await queueAuth.enqueueRevision(
+      SCOPE_A,
+      {
+        projectId: PROJECT_ID,
+        drawingId: DRAWING_ID_1,
+        drawingNumber: 'A-101',
+        revisionCode: 'REV-D',
+        revisionStatus: 'draft',
+        changeSummary: 'Auth test',
+        reviewNote: '',
+        localUri: 'file:///cache/rev-d.jpg',
+        filename: 'rev-d.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: rawBytes.byteLength,
+        sha256: localSha,
+      },
+      crypto,
+      40_000,
+    );
+    const unauthFetch = vi.fn(
+      async () => new Response(JSON.stringify({ code: 'UNAUTHORIZED' }), { status: 401 }),
+    );
+    const authRes = await flushDrawingsQueue({
+      queue: queueAuth,
+      scope: SCOPE_A,
+      client: makeClient(),
+      getAccessToken: async () => 'expired',
+      blobPort: { readBytes: async () => rawBytes },
+      fetchFn: unauthFetch as unknown as typeof fetch,
+      nowMs: () => 41_000,
+    });
+    expect(authRes.stoppedReason).toBe('auth');
+    expect((await queueAuth.load(SCOPE_A)).revisions[0]?.outcomeUnknown).toBe(false);
+  });
+
+  it('preserves an already-loaded drawing preview in memory when going offline', () => {
+    const loadedData = {
+      kind: 'image' as const,
+      dataUri: 'data:image/jpeg;base64,AAAA',
+      mimeType: 'image/jpeg' as const,
+      sizeBytes: 1234,
+    };
+    const preserved = resolveOfflinePreviewState(
+      { revisionId: REV_ID_1, loading: false, data: loadedData, error: null },
+      REV_ID_1,
+      'Offline unavailable',
+    );
+    expect(preserved).toEqual({
+      revisionId: REV_ID_1,
+      loading: false,
+      data: loadedData,
+      error: null,
+    });
+
+    const missing = resolveOfflinePreviewState(
+      { revisionId: REV_ID_1, loading: false, data: loadedData, error: null },
+      REV_ID_2,
+      'Offline unavailable',
+    );
+    expect(missing).toEqual({
+      revisionId: REV_ID_2,
+      loading: false,
+      data: null,
+      error: 'Offline unavailable',
+    });
+
+    const unloaded = resolveOfflinePreviewState(
+      { revisionId: REV_ID_1, loading: true, data: null, error: null },
+      REV_ID_1,
+      'Offline unavailable',
+    );
+    expect(unloaded).toEqual({
+      revisionId: REV_ID_1,
+      loading: false,
+      data: null,
+      error: 'Offline unavailable',
+    });
   });
 });
