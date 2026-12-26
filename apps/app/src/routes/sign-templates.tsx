@@ -1311,6 +1311,8 @@ export function InstantiateTemplateForm({
   recipients,
   mergeVariables = EMPTY_MERGE_VARIABLES,
   mergeValues = EMPTY_MERGE_VALUES,
+  isStarterReflow = false,
+  starterValues = EMPTY_MERGE_VALUES,
   quoteItems = EMPTY_QUOTE_ITEMS,
   quoteCurrency = 'VND',
   crmEnabled = false,
@@ -1333,6 +1335,7 @@ export function InstantiateTemplateForm({
   onChangeTitle,
   onChangeRecipient,
   onChangeMergeValue = NOOP_VAR_CHANGE,
+  onChangeStarterValue = NOOP_VAR_CHANGE,
   onChangeQuoteItems = NOOP_QUOTE_ITEMS_CHANGE,
   onChangeSelectedContactId = NOOP_STR_CHANGE,
   onChangeSelectedQuoteId = NOOP_STR_CHANGE,
@@ -1350,6 +1353,8 @@ export function InstantiateTemplateForm({
   recipients: Readonly<Record<string, RecipientDraft>>;
   mergeVariables?: readonly string[];
   mergeValues?: Readonly<Record<string, string>>;
+  isStarterReflow?: boolean;
+  starterValues?: Readonly<Record<string, string>>;
   quoteItems?: readonly SignQuoteTableRowInput[] | undefined;
   quoteCurrency?: string | undefined;
   crmEnabled?: boolean;
@@ -1372,6 +1377,7 @@ export function InstantiateTemplateForm({
   onChangeTitle: (value: string) => void;
   onChangeRecipient: (roleKey: string, next: RecipientDraft) => void;
   onChangeMergeValue?: (varKey: string, value: string) => void;
+  onChangeStarterValue?: (varKey: string, value: string) => void;
   onChangeQuoteItems?: ((next: SignQuoteTableRowInput[]) => void) | undefined;
   onChangeSelectedContactId?: (contactId: string) => void;
   onChangeSelectedQuoteId?: ((quoteId: string) => void) | undefined;
@@ -1425,6 +1431,60 @@ export function InstantiateTemplateForm({
           onChange={(e) => onChangeTitle(e.target.value)}
         />
       </div>
+
+      {isStarterReflow ? (
+        <div
+          className="space-y-2.5 rounded-md border border-border bg-muted/20 p-3"
+          data-testid="sign-tpl-inst-starter-reflow-section"
+        >
+          <div>
+            <p className="text-sm font-medium text-foreground">{t('starterReflowFieldsTitle')}</p>
+            <p className="text-xs text-muted-foreground">{t('starterReflowHint')}</p>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label htmlFor="sign-tpl-inst-starter-tax">{t('starterPartyBTaxCodeLabel')}</Label>
+              <Input
+                id="sign-tpl-inst-starter-tax"
+                className="max-md:min-h-11"
+                value={starterValues.party_b_tax_code ?? ''}
+                onChange={(e) => onChangeStarterValue('party_b_tax_code', e.target.value)}
+                maxLength={32}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="sign-tpl-inst-starter-value">{t('starterContractValueLabel')}</Label>
+              <Input
+                id="sign-tpl-inst-starter-value"
+                className="max-md:min-h-11"
+                value={starterValues.contract_value ?? ''}
+                onChange={(e) => onChangeStarterValue('contract_value', e.target.value)}
+                maxLength={30}
+              />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="sign-tpl-inst-starter-address">{t('starterPartyBAddressLabel')}</Label>
+            <Input
+              id="sign-tpl-inst-starter-address"
+              className="max-md:min-h-11"
+              value={starterValues.party_b_address ?? ''}
+              onChange={(e) => onChangeStarterValue('party_b_address', e.target.value)}
+              maxLength={500}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="sign-tpl-inst-starter-scope">{t('starterScopeSummaryLabel')}</Label>
+            <Textarea
+              id="sign-tpl-inst-starter-scope"
+              rows={2}
+              value={starterValues.scope_summary ?? ''}
+              onChange={(e) => onChangeStarterValue('scope_summary', e.target.value)}
+              maxLength={500}
+            />
+          </div>
+        </div>
+      ) : null}
 
       {hasMergeVars ? (
         <div className="space-y-3 rounded-md border border-border bg-muted/20 p-3" data-testid="sign-tpl-inst-merge-section">
@@ -1810,6 +1870,7 @@ export function SignTemplatesPage() {
   const [instAutoSend, setInstAutoSend] = useState(false);
   const [instRecipients, setInstRecipients] = useState<Record<string, RecipientDraft>>({});
   const [instMergeValues, setInstMergeValues] = useState<Record<string, string>>({});
+  const [instStarterValues, setInstStarterValues] = useState<Record<string, string>>({});
   const [instQuoteItems, setInstQuoteItems] = useState<SignQuoteTableRowInput[]>([]);
   const [instQuoteCurrency, setInstQuoteCurrency] = useState<string>('VND');
   const [instCrmContactId, setInstCrmContactId] = useState('');
@@ -2910,12 +2971,20 @@ export function SignTemplatesPage() {
       const validQuoteItems = hasQuoteTable
         ? instQuoteItems.filter((row) => row.description.trim().length > 0)
         : [];
+      const cleanStarterValues = Object.fromEntries(
+        Object.entries(instStarterValues)
+          .map(([k, v]) => [k, v.trim()] as const)
+          .filter(([, v]) => v.length > 0),
+      );
       const res = await signApi.instantiateTemplate({
         templateId: detail.template.id,
         title: instTitle.trim() || detail.template.title,
         autoSend: mergeVariables.length > 0 ? false : instAutoSend,
         recipients,
         ...(mergeVariables.length > 0 ? { mergeValues: instMergeValues } : {}),
+        ...(detail.template.starterConfig && Object.keys(cleanStarterValues).length > 0
+          ? { starterValues: cleanStarterValues }
+          : {}),
         ...(validQuoteItems.length > 0
           ? { quoteItems: validQuoteItems, quoteCurrency: normalizeSignQuoteCurrency(instQuoteCurrency) }
           : {}),
@@ -3029,6 +3098,7 @@ export function SignTemplatesPage() {
       }
     }
     setInstMergeValues(nextVars);
+    setInstStarterValues({});
     setInstQuoteItems(hasQuoteTableMergeVariables(mergeVars) ? [createEmptyQuoteRow()] : []);
     setInstQuoteCurrency('VND');
     const nextRecipients: Record<string, RecipientDraft> = {};
@@ -3662,6 +3732,9 @@ export function SignTemplatesPage() {
               setNeedsReviewOnly(false);
               setInsightsFilter('all');
               setSelectedId(res.templateId);
+              if (res.directLinkToken) {
+                setFreshDirectUrl(buildDirectSigningUrl(res.directLinkToken));
+              }
               await invalidateTemplates(res.templateId);
             }}
             onCustomizeWithVy={(kind) => {
@@ -3716,6 +3789,9 @@ export function SignTemplatesPage() {
               setNeedsReviewOnly(false);
               setInsightsFilter('all');
               setSelectedId(res.templateId);
+              if (res.directLinkToken) {
+                setFreshDirectUrl(buildDirectSigningUrl(res.directLinkToken));
+              }
               await invalidateTemplates(res.templateId);
             }}
             onCustomizeWithVy={(kind) => {
@@ -3920,11 +3996,17 @@ export function SignTemplatesPage() {
                     </p>
                     {itemHealth.status !== 'archived' ||
                     item.directLink?.enabled ||
+                    item.isStarterReflow ||
                     (item.mergeVariables?.length ?? 0) > 0 ||
                     (item.documentCount ?? 1) > 1 ||
                     (item.approverCount ?? 0) > 0 ? (
                       <div className="mt-1.5 flex flex-wrap gap-1">
                         <SignTemplateHealthBadge health={itemHealth} />
+                        {item.isStarterReflow ? (
+                          <Badge variant="secondary" data-testid={`sign-tpl-reflow-badge-${item.id}`}>
+                            {t('starterReflowBadge')}
+                          </Badge>
+                        ) : null}
                         {(item.approverCount ?? 0) > 0 ? (
                           <Badge variant="outline" data-testid={`sign-tpl-approvers-badge-${item.id}`}>
                             {t('approvers.countBadge', { count: String(item.approverCount) })}
@@ -4059,6 +4141,11 @@ export function SignTemplatesPage() {
                               health={selectedDetailHealth}
                               testId="sign-tpl-detail-health-badge"
                             />
+                          ) : null}
+                          {detail.template.starterConfig ? (
+                            <Badge variant="secondary" data-testid="sign-tpl-detail-reflow-badge">
+                              {t('starterReflowBadge')}
+                            </Badge>
                           ) : null}
                         </div>
                         {detail.template.description ? (
@@ -5194,6 +5281,8 @@ export function SignTemplatesPage() {
               recipients={instRecipients}
               mergeVariables={detail?.template.mergeVariables ?? []}
               mergeValues={instMergeValues}
+              isStarterReflow={Boolean(detail?.template.starterConfig)}
+              starterValues={instStarterValues}
               quoteItems={instQuoteItems}
               quoteCurrency={instQuoteCurrency}
               crmEnabled={crmEnabled}
@@ -5233,6 +5322,9 @@ export function SignTemplatesPage() {
               onChangeTitle={setInstTitle}
               onChangeRecipient={(roleKey, next) =>
                 setInstRecipients((prev) => ({ ...prev, [roleKey]: next }))
+              }
+              onChangeStarterValue={(varKey, value) =>
+                setInstStarterValues((prev) => ({ ...prev, [varKey]: value }))
               }
               onChangeMergeValue={(varKey, value) =>
                 setInstMergeValues((prev) => ({ ...prev, [varKey]: value }))

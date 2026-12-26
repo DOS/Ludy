@@ -182,10 +182,20 @@ type EmploymentTermsInput = Omit<HrEmploymentTerms, 'payFunction' | 'payBasis' |
   taxResident?: boolean | undefined;
 };
 
+const VN_ONLY_CONTRACT_ERROR_CODES = new Set<string>([
+  'probation_exceeds_cap',
+  'probation_wage_below_85_percent',
+  'unknown_probation_role_tier',
+  'fixed_term_exceeds_36_months',
+  'must_convert_to_indefinite',
+  'oral_contract_not_allowed',
+  'probation_not_allowed_under_one_month',
+]);
+
 export function prepareEmploymentTerms(
   terms: EmploymentTermsInput,
   defaultPayFunction: HrPayFunction = 'admin',
-  options?: { contractAnchorStart?: string },
+  options?: { contractAnchorStart?: string; isGlobalPack?: boolean },
 ): PreparedEmploymentRow {
   const payBasis = terms.payBasis ?? 'monthly';
   const hourlyRate = terms.hourlyRate ?? null;
@@ -239,7 +249,9 @@ export function prepareEmploymentTerms(
           }
         : null,
     });
-    const errorFindings = check.findings.filter((f) => f.severity === 'error');
+    const errorFindings = check.findings.filter(
+      (f) => f.severity === 'error' && (!options?.isGlobalPack || !VN_ONLY_CONTRACT_ERROR_CODES.has(f.code)),
+    );
     if (
       options?.contractAnchorStart !== undefined &&
       contractEndOn !== null &&

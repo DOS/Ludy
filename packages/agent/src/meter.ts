@@ -55,6 +55,8 @@ export const AI_FEATURES = {
   'conversation.draft': 'conversation',
   // Uy/Dy weekly repeated-question FAQ mining & suggestion drafting (#12306, Wave E4): PII-scrubbed cluster samples only, zero DB writes, tainted proposals require explicit owner/admin approval.
   'conversation.faq_mining': 'conversation',
+  // Dy weekly/on-demand uncaptured high-intent comment rule suggestions (#12845, Wave I1): PII-scrubbed, phone-redacted comment clusters only, zero DB writes, tainted proposals require explicit owner/admin approval.
+  'conversation.comment_rule_suggest': 'conversation',
   // Dy's voice-note transcription and PDF/Office file summary for customer inbox attachments (#9833).
   'conversation.attachment_transcribe': 'conversation',
   'conversation.attachment_summary': 'conversation',

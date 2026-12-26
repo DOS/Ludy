@@ -2450,7 +2450,48 @@ export const CONVERSATION_FAQ_TEMPLATE_KEYS = ['hours', 'address', 'shipping', '
 export const CONVERSATION_FAQ_SUGGESTION_COWORKERS = ['uy', 'dy'] as const;
 export const CONVERSATION_FAQ_SUGGESTION_SOURCES = ['deterministic', 'ai'] as const;
 export const CONVERSATION_FAQ_SUGGESTION_STATUSES = ['pending', 'approved', 'dismissed'] as const;
-export const MESSAGE_AUTO_REPLY_KINDS = ['away', 'faq'] as const;
+export const MESSAGE_AUTO_REPLY_KINDS = ['away', 'faq', 'comment_keyword'] as const;
+export const MESSAGE_AUTO_HIDDEN_REASONS = ['vn_phone'] as const;
+// Facebook/Instagram comment anti-sniping auto-hide and keyword comment-to-DM funnel (#12845, Wave I1).
+export const CONVERSATION_COMMENT_MATCH_MODES = ['contains', 'exact'] as const;
+export const CONVERSATION_COMMENT_LINK_KINDS = ['landing_page', 'bio_page', 'booking'] as const;
+export const CONVERSATION_COMMENT_ACTION_KINDS = ['auto_hide', 'private_reply'] as const;
+export const CONVERSATION_COMMENT_LOG_STATUSES = ['queued', 'done', 'skipped', 'failed'] as const;
+export const CONVERSATION_COMMENT_LEAD_STATUSES = ['pending', 'followed_up', 'dismissed'] as const;
+export const CONVERSATION_COMMENT_OPT_OUT_REASONS = ['stop_request', 'recipient_unavailable', 'manual'] as const;
+export const CONVERSATION_COMMENT_SUGGESTION_COWORKERS = ['dy'] as const;
+export const CONVERSATION_COMMENT_SUGGESTION_SOURCES = ['deterministic', 'ai'] as const;
+export const CONVERSATION_COMMENT_SUGGESTION_STATUSES = ['pending', 'approved', 'dismissed'] as const;
+export type ConversationCommentRuleTable = Refine<
+  G.KernelConversationCommentRuleTable,
+  {
+    match_mode: Generated<(typeof CONVERSATION_COMMENT_MATCH_MODES)[number]>;
+    link_kind: (typeof CONVERSATION_COMMENT_LINK_KINDS)[number] | null;
+  }
+>;
+export type ConversationCommentLogTable = Refine<
+  G.KernelConversationCommentLogTable,
+  {
+    action_kind: (typeof CONVERSATION_COMMENT_ACTION_KINDS)[number];
+    status: (typeof CONVERSATION_COMMENT_LOG_STATUSES)[number];
+    lead_follow_up_status: (typeof CONVERSATION_COMMENT_LEAD_STATUSES)[number] | null;
+  }
+>;
+export type ConversationCommentOptOutTable = Refine<
+  G.KernelConversationCommentOptOutTable,
+  {
+    reason: (typeof CONVERSATION_COMMENT_OPT_OUT_REASONS)[number];
+  }
+>;
+export type ConversationCommentSuggestionTable = Refine<
+  G.KernelConversationCommentSuggestionTable,
+  {
+    coworker: Generated<(typeof CONVERSATION_COMMENT_SUGGESTION_COWORKERS)[number]>;
+    source: Generated<(typeof CONVERSATION_COMMENT_SUGGESTION_SOURCES)[number]>;
+    match_mode: Generated<(typeof CONVERSATION_COMMENT_MATCH_MODES)[number]>;
+    status: Generated<(typeof CONVERSATION_COMMENT_SUGGESTION_STATUSES)[number]>;
+  }
+>;
 export type ConversationFaqRuleTable = Refine<
   G.KernelConversationFaqRuleTable,
   {
@@ -2512,6 +2553,7 @@ export type ConversationMessageTable = Refine<
     template_kind: ColumnType<(typeof MESSAGE_TEMPLATE_KINDS)[number] | null, (typeof MESSAGE_TEMPLATE_KINDS)[number] | null, G.NotGranted>;
     reply_assist_mode: ColumnType<(typeof REPLY_ASSIST_MODES)[number] | null, (typeof REPLY_ASSIST_MODES)[number] | null, G.NotGranted>;
     auto_reply_kind: ColumnType<(typeof MESSAGE_AUTO_REPLY_KINDS)[number] | null, (typeof MESSAGE_AUTO_REPLY_KINDS)[number] | null, G.NotGranted>;
+    auto_hidden_reason: (typeof MESSAGE_AUTO_HIDDEN_REASONS)[number] | null;
   }
 >;
 // A customer's media attachment of a message (#2357, #9833): pending while only the platform's address/ref is known,
@@ -6137,6 +6179,10 @@ type Refined = Tables<{
   'ludy_kernel.conversation': ConversationTable;
   'ludy_kernel.conversation_message': ConversationMessageTable;
   'ludy_kernel.conversation_attachment': ConversationAttachmentTable;
+  'ludy_kernel.conversation_comment_log': ConversationCommentLogTable;
+  'ludy_kernel.conversation_comment_opt_out': ConversationCommentOptOutTable;
+  'ludy_kernel.conversation_comment_rule': ConversationCommentRuleTable;
+  'ludy_kernel.conversation_comment_suggestion': ConversationCommentSuggestionTable;
   'ludy_kernel.conversation_composing': ConversationComposingTable;
   'ludy_kernel.conversation_draft': ConversationDraftTable;
   'ludy_kernel.conversation_faq_hit': ConversationFaqHitTable;

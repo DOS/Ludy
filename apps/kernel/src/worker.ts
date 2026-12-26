@@ -25,6 +25,7 @@ import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { ACCOUNT_SWEEP_MS, CHANNEL_AVATAR_SYNC_BATCH_MAX, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, LISTENING_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
 import { runChannelAvatarSyncJob } from './channel-avatar-sync.ts';
 import { sweepConversationFaqMining } from './inbox-faq-mining.ts';
+import { sweepConversationCommentMining } from './inbox-comment-mining.ts';
 import { sweepFeeds } from './feeds.ts';
 import { sweepSocialListening } from './social-listening-worker.ts';
 import { SECURITY_SWEEP_MS, sweepSecuritySignals, type SecurityThresholds } from './security-signals.ts';
@@ -1574,8 +1575,8 @@ export interface WorkerDeps {
   meetingsImportExtractor?: MediaAudioExtractor | null;
   // crove-media's own MEDIA_MAX_INPUT_BYTES (config.MEDIA_MAX_INPUT_BYTES): bounds the parts of a joined platform recording (#3175).
   meetingsImportMediaInputBytes?: number;
-  // Vy's reply drafts (CV8, #2310), Dy's attachment summaries (#9833), and Uy/Dy weekly FAQ mining (#12306); null runs without AI.
-  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment' | 'mineFaqSuggestions'>>) | null;
+  // Vy's reply drafts (CV8, #2310), Dy's attachment summaries (#9833), Uy/Dy weekly FAQ mining (#12306), and Dy weekly comment rule mining (#12845); null runs without AI.
+  conversationWriter?: (Pick<ConversationWriter, 'draft'> & Partial<Pick<ConversationWriter, 'summarizeAttachment' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions'>>) | null;
   // Org provisioning (#7278): makes an org's default Vy at the agent gateway and ends a disabled one; null or the no-op port runs without it (the sweep is not scheduled).
   agentProvisioning?: AgentProvisioningPort | null;
   // The AI coworker's campaign drafts (ads W1b, #2295): the model that reads a member's brief and writes the creative part of a campaign; null runs without
@@ -5002,6 +5003,28 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     }),
   );
   await boss.schedule(QUEUES.conversationFaqMine, '30 6 * * 1', null, {
+    tz: RETENTION_TZ,
+    missed: 'once',
+    expireInSeconds: 1800,
+  });
+
+  // Weekly Dy uncaptured comment-to-DM rule suggestion sweep (#12845, Wave I1): runs every Monday at 07:00 Asia/Ho_Chi_Minh.
+  // Works 100% deterministically when AI is unconfigured/off, and uses ConversationWriter (`provider:ai`) when configured.
+  await background.add(QUEUES.conversationCommentMine, () =>
+    boss.work<null>(QUEUES.conversationCommentMine, { batchSize: 1 }, async () => {
+      const res = await sweepConversationCommentMining({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        miner: draftWriter?.mineCommentRuleSuggestions ? (req) => draftWriter.mineCommentRuleSuggestions!(req) : null,
+        meter: aiMeter,
+        budget: draftBudget,
+      });
+      if (res.suggestionsCreated > 0) {
+        console.log(`[inbox-comment-mining] scanned ${res.orgsScanned} org(s), proposed ${res.suggestionsCreated} comment rule suggestion(s)`);
+      }
+    }),
+  );
+  await boss.schedule(QUEUES.conversationCommentMine, '0 7 * * 1', null, {
     tz: RETENTION_TZ,
     missed: 'once',
     expireInSeconds: 1800,

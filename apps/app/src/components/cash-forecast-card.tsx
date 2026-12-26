@@ -17,7 +17,12 @@ import {
   type CashForecastExplanation,
   type CashForecastPayrollEstimate,
   type CashForecastProjectInflowsSummary,
+  type CashForecastRecurringArSummary,
   type CashForecastRecurringExpense,
+  type CashForecastScheduledDisbursementSummary,
+  type CashForecastSourceTag,
+  type CashForecastSourceToggles,
+  type CashForecastTroughWarning,
   type ExpenseBudgetCategory,
   type TaxObligation,
 } from '@ludy/kernel-contract';
@@ -113,12 +118,14 @@ function Explanation({
   version,
   includeTaxEstimates,
   includeProjectInflows,
+  sourceToggles,
   enabled = true,
 }: {
   legalEntityId: string;
   version: string;
   includeTaxEstimates: boolean;
   includeProjectInflows?: boolean | undefined;
+  sourceToggles?: CashForecastSourceToggles | undefined;
   enabled?: boolean | undefined;
 }) {
   const t = useTranslations('financeCashForecast');
@@ -129,6 +136,10 @@ function Explanation({
       lang,
       includeTaxEstimates,
       ...(includeProjectInflows ? { includeProjectInflows: true } : {}),
+      ...(sourceToggles && !sourceToggles.openArAp ? { includeOpenArAp: false } : {}),
+      ...(sourceToggles && !sourceToggles.recurringAr ? { includeRecurringAr: false } : {}),
+      ...(sourceToggles && !sourceToggles.scheduledDisbursements ? { includeScheduledDisbursements: false } : {}),
+      ...(sourceToggles && !sourceToggles.manual ? { includeManualItems: false } : {}),
     },
   });
   const explain = useQuery({
@@ -145,6 +156,269 @@ function Explanation({
       <p className="text-xs font-medium text-muted-foreground">{t('explain.title')}</p>
       <p className="mt-1 text-sm text-foreground">{explain.data.text}</p>
       <p className="mt-2 text-xs text-subtle-foreground">{t('explain.note')}</p>
+    </div>
+  );
+}
+
+// Toggleable source pills bar (#13049): lets the user switch Open AR/AP, Recurring Customer Invoices,
+// Scheduled Tingee Disbursements, and Manual Items on or off with >=44px (min-h-11) touch targets.
+function SourcePillsBar({
+  toggles,
+  recurringArCount,
+  scheduledDisbursementCount,
+  onToggleSource,
+}: {
+  toggles: CashForecastSourceToggles;
+  recurringArCount: number;
+  scheduledDisbursementCount: number;
+  onToggleSource?: ((source: CashForecastSourceTag) => void) | undefined;
+}) {
+  const t = useTranslations('financeCashForecast');
+  const pills: Array<{ tag: CashForecastSourceTag; active: boolean; count?: number }> = [
+    { tag: 'open_ar_ap', active: toggles.openArAp },
+    { tag: 'recurring_ar', active: toggles.recurringAr, count: recurringArCount },
+    { tag: 'scheduled_disbursement', active: toggles.scheduledDisbursements, count: scheduledDisbursementCount },
+    { tag: 'manual', active: toggles.manual },
+  ];
+  return (
+    <div
+      role="group"
+      aria-label={t('sources.groupAria')}
+      className="mt-3 flex flex-wrap items-center gap-2"
+      data-testid="cash-forecast-source-pills"
+    >
+      <span className="text-xs font-medium text-muted-foreground">{t('sources.label')}</span>
+      {pills.map((pill) => (
+        <button
+          key={pill.tag}
+          type="button"
+          aria-pressed={pill.active}
+          disabled={!onToggleSource}
+          onClick={() => onToggleSource?.(pill.tag)}
+          className={
+            pill.active
+              ? 'inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-primary bg-primary/10 px-3 py-2 text-left text-xs font-medium text-primary break-words hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60'
+              : 'inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border bg-background px-3 py-2 text-left text-xs font-medium text-muted-foreground break-words hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60'
+          }
+          data-testid={`cash-forecast-source-pill-${pill.tag}`}
+        >
+          <span className="min-w-0 break-words">{t(`sources.${pill.tag}`)}</span>
+          {pill.count !== undefined && pill.count > 0 && (
+            <span className="shrink-0 rounded-full bg-background/80 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-foreground">
+              {pill.count}
+            </span>
+          )}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// Deterministic 90-day low-cash trough warning banner (#13049): works 100% with AI off, highlights the
+// trough date, projected balance, shortfall (when below zero), and primary outflow driver source tag.
+function TroughWarningBanner({
+  warning,
+  currency,
+}: {
+  warning: CashForecastTroughWarning;
+  currency: string;
+}) {
+  const t = useTranslations('financeCashForecast');
+  const f = useFormat();
+  if (warning.severity === 'healthy') return null;
+  const isCritical = warning.severity === 'critical';
+  return (
+    <div
+      role={isCritical ? 'alert' : 'status'}
+      className={
+        isCritical
+          ? 'mt-3 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm'
+          : 'mt-3 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm'
+      }
+      data-testid="cash-forecast-trough-warning"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <ProjectIcon
+          name="alertTriangle"
+          className={isCritical ? 'size-4 shrink-0 text-destructive' : 'size-4 shrink-0 text-warning'}
+        />
+        <h3 className={isCritical ? 'min-w-0 font-semibold text-destructive' : 'min-w-0 font-semibold text-foreground'}>
+          {t(isCritical ? 'troughWarning.criticalTitle' : 'troughWarning.warningTitle')}
+        </h3>
+        <Badge
+          variant={isCritical ? 'destructive' : 'warning'}
+          className={WRAPPING_BADGE_CLASS}
+          data-testid="cash-forecast-trough-badge"
+        >
+          {t(isCritical ? 'troughWarning.criticalBadge' : 'troughWarning.warningBadge')}
+        </Badge>
+      </div>
+      <p className="mt-1.5 break-words text-sm text-foreground tabular-nums" data-testid="cash-forecast-trough-summary">
+        {isCritical
+          ? t('troughWarning.criticalSummary', {
+              balance: f.money(warning.projectedBalance, currency),
+              date: f.date(warning.date),
+              shortfall: f.money(warning.shortfall, currency),
+            })
+          : t('troughWarning.warningSummary', {
+              balance: f.money(warning.projectedBalance, currency),
+              date: f.date(warning.date),
+            })}
+      </p>
+      {warning.primaryOutflowSource && (
+        <p className="mt-1 break-words text-xs text-muted-foreground" data-testid="cash-forecast-trough-driver">
+          {t('troughWarning.driverLine', { source: t(`sources.${warning.primaryOutflowSource}`) })}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// Projected 90-day inflows from active recurring customer invoice templates (#13049). Hidden when empty or toggled off.
+function RecurringArSection({
+  summary,
+  enabled,
+  currency,
+}: {
+  summary: CashForecastRecurringArSummary | undefined;
+  enabled: boolean;
+  currency: string;
+}) {
+  const t = useTranslations('financeCashForecast');
+  const f = useFormat();
+  if (!enabled || !summary || summary.items.length === 0) return null;
+  return (
+    <div className="mt-4 rounded-md border p-3" data-testid="cash-forecast-recurring-ar">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 className="text-xs font-medium text-foreground">{t('recurringAr.title')}</h3>
+          <Badge variant="secondary" className={WRAPPING_BADGE_CLASS}>
+            {t('recurringAr.badge')}
+          </Badge>
+        </div>
+        <MoneyText className="text-xs font-semibold tabular-nums text-foreground" data-testid="cash-forecast-recurring-ar-total">
+          {f.money(summary.total90, currency)}
+        </MoneyText>
+      </div>
+      <p className="mt-1 text-xs text-subtle-foreground">
+        {t('recurringAr.itemCount', { count: summary.itemCount })}
+      </p>
+      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div className="rounded-md bg-muted/50 px-3 py-2">
+          <p className="text-xs text-muted-foreground">{t('recurringAr.horizon30')}</p>
+          <MoneyText className="mt-0.5 block text-sm font-semibold tabular-nums text-foreground">
+            {f.money(summary.total30, currency)}
+          </MoneyText>
+        </div>
+        <div className="rounded-md bg-muted/50 px-3 py-2">
+          <p className="text-xs text-muted-foreground">{t('recurringAr.horizon60')}</p>
+          <MoneyText className="mt-0.5 block text-sm font-semibold tabular-nums text-foreground">
+            {f.money(summary.total60, currency)}
+          </MoneyText>
+        </div>
+        <div className="rounded-md bg-muted/50 px-3 py-2">
+          <p className="text-xs text-muted-foreground">{t('recurringAr.horizon90')}</p>
+          <MoneyText className="mt-0.5 block text-sm font-semibold tabular-nums text-foreground">
+            {f.money(summary.total90, currency)}
+          </MoneyText>
+        </div>
+      </div>
+      <ul className="mt-2 divide-y text-sm">
+        {summary.items.slice(0, RECURRING_PREVIEW_LIMIT).map((item, idx) => (
+          <li
+            key={`${item.templateId}:${item.period}:${item.dueDate}:${idx}`}
+            className="flex flex-wrap items-center justify-between gap-2 py-2"
+            data-testid="cash-forecast-recurring-ar-row"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="break-words font-medium text-foreground">
+                {t('recurringAr.cycleLabel', {
+                  period: item.period,
+                  frequency: t(`recurringAr.frequency.${item.frequency}`),
+                })}
+              </p>
+              <p className="text-xs text-subtle-foreground">
+                {t('recurringAr.dueDate', { date: f.date(item.dueDate) })}
+              </p>
+            </div>
+            <MoneyText className="shrink-0 font-medium tabular-nums text-foreground">
+              {f.money(item.amount, currency)}
+            </MoneyText>
+          </li>
+        ))}
+      </ul>
+      {summary.excludedGeneratedCount > 0 && (
+        <p className="mt-2 text-xs text-subtle-foreground" data-testid="cash-forecast-recurring-ar-dedup">
+          {t('recurringAr.dedupNote', { count: summary.excludedGeneratedCount })}
+        </p>
+      )}
+      {summary.otherCurrenciesCount > 0 && (
+        <p className="mt-1 text-xs text-subtle-foreground">
+          {t('recurringAr.otherCurrenciesNote', { count: summary.otherCurrenciesCount })}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// Projected 90-day outflows from queued/approved Tingee supplier disbursement batches (#13049). Hidden when empty or toggled off.
+function ScheduledDisbursementsSection({
+  summary,
+  enabled,
+  currency,
+}: {
+  summary: CashForecastScheduledDisbursementSummary | undefined;
+  enabled: boolean;
+  currency: string;
+}) {
+  const t = useTranslations('financeCashForecast');
+  const f = useFormat();
+  if (!enabled || !summary || summary.items.length === 0) return null;
+  return (
+    <div className="mt-4 rounded-md border p-3" data-testid="cash-forecast-scheduled-disbursements">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 className="text-xs font-medium text-foreground">{t('scheduledDisbursements.title')}</h3>
+          <Badge variant="secondary" className={WRAPPING_BADGE_CLASS}>
+            {t('scheduledDisbursements.badge')}
+          </Badge>
+        </div>
+        <MoneyText
+          className="text-xs font-semibold tabular-nums text-foreground"
+          data-testid="cash-forecast-scheduled-disbursements-total"
+        >
+          {f.money(summary.total90, currency)}
+        </MoneyText>
+      </div>
+      <p className="mt-1 text-xs text-subtle-foreground">
+        {t('scheduledDisbursements.itemCount', { count: summary.itemCount })}
+      </p>
+      <ul className="mt-2 divide-y text-sm">
+        {summary.items.slice(0, RECURRING_PREVIEW_LIMIT).map((item) => (
+          <li
+            key={item.itemId}
+            className="flex flex-wrap items-center justify-between gap-2 py-2"
+            data-testid="cash-forecast-scheduled-disbursement-row"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="break-words text-xs text-subtle-foreground">
+                  {t('scheduledDisbursements.scheduledOn', { date: f.date(item.scheduledDate) })}
+                </span>
+                <Badge variant="outline" className={WRAPPING_BADGE_CLASS}>
+                  {t(`scheduledDisbursements.status.${item.status}`)}
+                </Badge>
+              </div>
+            </div>
+            <MoneyText className="shrink-0 font-medium tabular-nums text-foreground">
+              {f.money(item.amount, currency)}
+            </MoneyText>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-xs text-subtle-foreground" data-testid="cash-forecast-scheduled-disbursements-dedup">
+        {t('scheduledDisbursements.dedupNote')}
+      </p>
     </div>
   );
 }
@@ -545,6 +819,8 @@ export function CashForecastView({
   projectsAppEnabled = false,
   includeProjectInflows = data.includeProjectInflows === true,
   onToggleProjectInflows,
+  sourceToggles: controlledSourceToggles,
+  onToggleSource,
   scenarioInputs: controlledScenarioInputs,
   scenarioOpen: controlledScenarioOpen,
   onScenarioInputsChange,
@@ -559,6 +835,8 @@ export function CashForecastView({
   projectsAppEnabled?: boolean | undefined;
   includeProjectInflows?: boolean | undefined;
   onToggleProjectInflows?: (() => void) | undefined;
+  sourceToggles?: CashForecastSourceToggles | undefined;
+  onToggleSource?: ((source: CashForecastSourceTag) => void) | undefined;
   scenarioInputs?: ScenarioInputs | undefined;
   scenarioOpen?: boolean | undefined;
   onScenarioInputsChange?: ((next: ScenarioInputs) => void) | undefined;
@@ -588,6 +866,13 @@ export function CashForecastView({
   const showTaxSection = !isGlobalOrg && (data.taxEstimates.length > 0 || !includeTaxEstimates);
   const showProjectInflowsSection = projectsAppEnabled || data.projectInflows !== undefined;
   const recurringExpenses = data.recurringExpenses ?? [];
+  const effectiveSourceToggles: CashForecastSourceToggles = controlledSourceToggles ??
+    data.sourceToggles ?? {
+      openArAp: true,
+      recurringAr: true,
+      scheduledDisbursements: true,
+      manual: true,
+    };
   const scenarioScopeKey = `${slug ?? ''}:${data.legalEntityId}`;
   const [baselineCsvState, setBaselineCsvState] = useState<{
     scopeKey: string;
@@ -680,10 +965,13 @@ export function CashForecastView({
         outflows: tBaselineCsv('headers.outflows'),
         currency: tBaselineCsv('headers.currency'),
         notes: tBaselineCsv('headers.notes'),
+        sourceTag: tBaselineCsv('headers.sourceTag'),
       },
       sections: {
         overview: tBaselineCsv('sections.overview'),
         checkpoints: tBaselineCsv('sections.checkpoints'),
+        recurringAr: tBaselineCsv('sections.recurringAr'),
+        scheduledDisbursements: tBaselineCsv('sections.scheduledDisbursements'),
         recurringExpenses: tBaselineCsv('sections.recurringExpenses'),
         payroll: isGlobalOrg ? tBaselineCsv('sections.payrollGlobal') : tBaselineCsv('sections.payroll'),
         taxEstimates: tBaselineCsv('sections.taxEstimates'),
@@ -701,10 +989,23 @@ export function CashForecastView({
       rows: {
         openingCash: tBaselineCsv('rows.openingCash'),
         lowestBalance: tBaselineCsv('rows.lowestBalance'),
+        troughWarning: tBaselineCsv('rows.troughWarning'),
         cashDip30: tBaselineCsv('rows.cashDip30'),
         overdueNotCounted: tBaselineCsv('rows.overdueNotCounted'),
         unlinkedNotCounted: tBaselineCsv('rows.unlinkedNotCounted'),
         checkpointHorizon: (days) => tBaselineCsv('rows.checkpointHorizon', { days: String(days) }),
+        recurringArItem: (period, frequency) =>
+          tBaselineCsv('rows.recurringArItem', {
+            period,
+            frequency: frequency === 'quarterly' ? t('recurringAr.frequency.quarterly') : t('recurringAr.frequency.monthly'),
+          }),
+        scheduledDisbursementItem: (status) =>
+          tBaselineCsv('rows.scheduledDisbursementItem', {
+            status:
+              status === 'queued' || status === 'submitting' || status === 'submitted' || status === 'ambiguous'
+                ? t(`scheduledDisbursements.status.${status}`)
+                : status,
+          }),
         payrollBaseline: tBaselineCsv('rows.payrollBaseline'),
         payrollOccurrence: (period) => tBaselineCsv('rows.payrollOccurrence', { period }),
         payrollAllDeduped: tBaselineCsv('rows.payrollAllDeduped'),
@@ -719,10 +1020,14 @@ export function CashForecastView({
       notes: {
         asOfOpening: (date) => tBaselineCsv('notes.asOfOpening', { date }),
         negativeLow: tBaselineCsv('notes.negativeLow'),
+        troughWarningDetail: (balance, shortfall, driver) =>
+          tBaselineCsv('notes.troughWarningDetail', { balance, shortfall, driver }),
         cashDipDetail: (balance, payroll, tax, total) =>
           tBaselineCsv('notes.cashDipDetail', { balance, payroll, tax, total }),
         netChangeFromOpening: (delta) => tBaselineCsv('notes.netChangeFromOpening', { delta }),
         checkpointShortHorizon: tBaselineCsv('notes.checkpointShortHorizon'),
+        recurringArAutoProjected: tBaselineCsv('notes.recurringArAutoProjected'),
+        scheduledDisbursementAutoProjected: tBaselineCsv('notes.scheduledDisbursementAutoProjected'),
         recurringAutoProjected: tBaselineCsv('notes.recurringAutoProjected'),
         payrollBaselineDetail: (period, day) =>
           tBaselineCsv('notes.payrollBaselineDetail', { period, day: String(day) }),
@@ -832,6 +1137,13 @@ export function CashForecastView({
             {t('lowNegative')}
           </p>
         )}
+        <SourcePillsBar
+          toggles={effectiveSourceToggles}
+          recurringArCount={data.recurringAr?.itemCount ?? 0}
+          scheduledDisbursementCount={data.scheduledDisbursements?.itemCount ?? 0}
+          onToggleSource={onToggleSource}
+        />
+        {data.troughWarning && <TroughWarningBanner warning={data.troughWarning} currency={bookCurrency} />}
         {data.cashDipAlert && <CashDipBanner alert={data.cashDipAlert} slug={slug} isGlobalOrg={isGlobalOrg} currency={bookCurrency} />}
         <CashForecastLine
           data={data}
@@ -889,7 +1201,14 @@ export function CashForecastView({
           version={explainVersion}
           includeTaxEstimates={isGlobalOrg ? false : includeTaxEstimates}
           includeProjectInflows={includeProjectInflows}
+          sourceToggles={effectiveSourceToggles}
           enabled={orgMatchesSlug}
+        />
+        <RecurringArSection summary={data.recurringAr} enabled={effectiveSourceToggles.recurringAr} currency={bookCurrency} />
+        <ScheduledDisbursementsSection
+          summary={data.scheduledDisbursements}
+          enabled={effectiveSourceToggles.scheduledDisbursements}
+          currency={bookCurrency}
         />
         {showProjectInflowsSection && (
           <ProjectInflowsSection
@@ -993,22 +1312,41 @@ export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string
     scopeKey: string;
     includeTaxEstimates: boolean;
     includeProjectInflows: boolean;
+    includeOpenArAp: boolean;
+    includeRecurringAr: boolean;
+    includeScheduledDisbursements: boolean;
+    includeManualItems: boolean;
   }>(() => ({
     scopeKey: cardScenarioScopeKey,
     includeTaxEstimates: true,
     includeProjectInflows: false,
+    includeOpenArAp: true,
+    includeRecurringAr: true,
+    includeScheduledDisbursements: true,
+    includeManualItems: true,
   }));
   if (cardToggleState.scopeKey !== cardScenarioScopeKey) {
     setCardToggleState({
       scopeKey: cardScenarioScopeKey,
       includeTaxEstimates: true,
       includeProjectInflows: false,
+      includeOpenArAp: true,
+      includeRecurringAr: true,
+      includeScheduledDisbursements: true,
+      includeManualItems: true,
     });
   }
   const includeTaxEstimates =
     cardToggleState.scopeKey === cardScenarioScopeKey ? cardToggleState.includeTaxEstimates : true;
   const includeProjectInflows =
     cardToggleState.scopeKey === cardScenarioScopeKey ? cardToggleState.includeProjectInflows : false;
+  const sourceToggles: CashForecastSourceToggles = {
+    openArAp: cardToggleState.scopeKey === cardScenarioScopeKey ? cardToggleState.includeOpenArAp : true,
+    recurringAr: cardToggleState.scopeKey === cardScenarioScopeKey ? cardToggleState.includeRecurringAr : true,
+    scheduledDisbursements:
+      cardToggleState.scopeKey === cardScenarioScopeKey ? cardToggleState.includeScheduledDisbursements : true,
+    manual: cardToggleState.scopeKey === cardScenarioScopeKey ? cardToggleState.includeManualItems : true,
+  };
   const [cardScenarioState, setCardScenarioState] = useState<{
     scopeKey: string;
     inputs: ScenarioInputs;
@@ -1034,6 +1372,10 @@ export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string
     ...(legalEntityId ? { legalEntityId } : {}),
     includeTaxEstimates,
     ...(effectiveIncludeProjectInflows ? { includeProjectInflows: true } : {}),
+    ...(!sourceToggles.openArAp ? { includeOpenArAp: false } : {}),
+    ...(!sourceToggles.recurringAr ? { includeRecurringAr: false } : {}),
+    ...(!sourceToggles.scheduledDisbursements ? { includeScheduledDisbursements: false } : {}),
+    ...(!sourceToggles.manual ? { includeManualItems: false } : {}),
   };
   const query = useQuery({
     ...orpc.financeCashForecast.get.queryOptions({ input }),
@@ -1061,23 +1403,62 @@ export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string
       includeTaxEstimates={includeTaxEstimates}
       onToggleTaxEstimates={() =>
         setCardToggleState((prev) => ({
-          scopeKey: cardScenarioScopeKey,
+          ...(prev.scopeKey === cardScenarioScopeKey
+            ? prev
+            : {
+                scopeKey: cardScenarioScopeKey,
+                includeTaxEstimates: true,
+                includeProjectInflows: false,
+                includeOpenArAp: true,
+                includeRecurringAr: true,
+                includeScheduledDisbursements: true,
+                includeManualItems: true,
+              }),
           includeTaxEstimates:
             prev.scopeKey === cardScenarioScopeKey ? !prev.includeTaxEstimates : false,
-          includeProjectInflows:
-            prev.scopeKey === cardScenarioScopeKey ? prev.includeProjectInflows : false,
         }))
       }
       projectsAppEnabled={projectsAppEnabled}
       includeProjectInflows={effectiveIncludeProjectInflows}
       onToggleProjectInflows={() =>
         setCardToggleState((prev) => ({
-          scopeKey: cardScenarioScopeKey,
-          includeTaxEstimates:
-            prev.scopeKey === cardScenarioScopeKey ? prev.includeTaxEstimates : true,
+          ...(prev.scopeKey === cardScenarioScopeKey
+            ? prev
+            : {
+                scopeKey: cardScenarioScopeKey,
+                includeTaxEstimates: true,
+                includeProjectInflows: false,
+                includeOpenArAp: true,
+                includeRecurringAr: true,
+                includeScheduledDisbursements: true,
+                includeManualItems: true,
+              }),
           includeProjectInflows:
             prev.scopeKey === cardScenarioScopeKey ? !prev.includeProjectInflows : true,
         }))
+      }
+      sourceToggles={sourceToggles}
+      onToggleSource={(source) =>
+        setCardToggleState((prev) => {
+          const base =
+            prev.scopeKey === cardScenarioScopeKey
+              ? prev
+              : {
+                  scopeKey: cardScenarioScopeKey,
+                  includeTaxEstimates: true,
+                  includeProjectInflows: false,
+                  includeOpenArAp: true,
+                  includeRecurringAr: true,
+                  includeScheduledDisbursements: true,
+                  includeManualItems: true,
+                };
+          if (source === 'open_ar_ap') return { ...base, includeOpenArAp: !base.includeOpenArAp };
+          if (source === 'recurring_ar') return { ...base, includeRecurringAr: !base.includeRecurringAr };
+          if (source === 'scheduled_disbursement') {
+            return { ...base, includeScheduledDisbursements: !base.includeScheduledDisbursements };
+          }
+          return { ...base, includeManualItems: !base.includeManualItems };
+        })
       }
       scenarioInputs={activeCardScenarioInputs}
       scenarioOpen={activeCardScenarioOpen}
