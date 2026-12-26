@@ -23,6 +23,7 @@ import {
   computeStandaloneVatBreakdown,
   createPostSealExecutionState,
   executePostSealBundle,
+  executePostSealDismiss,
   filterPendingPostSealItems,
   isCrmSourceEligibleForDealWin,
   isEligiblePostSealApprovalItem,
@@ -276,6 +277,7 @@ function makeBaseExecDeps(overrides: Partial<ExecutePostSealBundleDeps> = {}): E
     errors: {
       quoteStale: 'Quote is stale',
       missingAmountOrSeries: 'Missing amount or series',
+      alreadyClosed: 'Already closed by another member',
     },
     api,
     ...overrides,
@@ -953,6 +955,39 @@ describe('Wave 54C (#13041): executePostSealBundle end-to-end execution & retry 
     expect(mixedDeps.api.recordPostSealAction).not.toHaveBeenCalledWith(
       expect.objectContaining({ opsStatus: 'completed' }),
     );
+  });
+
+  it('refuses both approve and dismiss with 409 when another member already closed opsStatus', async () => {
+    const closedApproveDeps = makeBaseExecDeps({
+      checked: {
+        confirmObligations: false,
+        syncCrmDeal: false,
+        createFinanceDraft: true,
+        createProjectKickoff: true,
+      },
+    });
+    closedApproveDeps.api.getPostSealState = vi.fn(async () => ({
+      state: { ...closedApproveDeps.item.state, opsStatus: 'skipped', persisted: true },
+    }));
+    await expect(executePostSealBundle(closedApproveDeps)).rejects.toThrow('Already closed by another member');
+    expect(closedApproveDeps.api.saveInvoiceDraft).not.toHaveBeenCalled();
+    expect(closedApproveDeps.api.createProject).not.toHaveBeenCalled();
+
+    const recordDismiss = vi.fn();
+    await expect(
+      executePostSealDismiss({
+        item: closedApproveDeps.item,
+        contractDirection: 'revenue',
+        alreadyClosedError: 'Already closed by another member',
+        api: {
+          getPostSealState: vi.fn(async () => ({
+            state: { ...closedApproveDeps.item.state, opsStatus: 'completed', persisted: true },
+          })),
+          recordPostSealAction: recordDismiss,
+        },
+      }),
+    ).rejects.toThrow('Already closed by another member');
+    expect(recordDismiss).not.toHaveBeenCalled();
   });
 
   it('re-records projectId on retry if recordPostSealAction failed right after createProject, and skips tasks on cross-tab race', async () => {

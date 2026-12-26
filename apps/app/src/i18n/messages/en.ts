@@ -70781,6 +70781,7 @@ export const en = {
       approveSuccessToast: 'Post-seal handoff completed for this contract',
       dismissSuccessToast: 'Marked contract as no post-seal ops needed',
       partialFailureSummary: 'Some handoff steps failed. Completed steps were saved so you can retry safely.',
+      alreadyClosedConflict: 'Another member already closed this contract handoff. The queue has been refreshed.',
     },
     mstSearch: {
       inputLabel: 'Search contracts or tax code (MST)',

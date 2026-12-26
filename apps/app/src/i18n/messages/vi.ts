@@ -70814,6 +70814,7 @@ export const vi = {
       approveSuccessToast: 'Đã hoàn tất bàn giao sau ký cho hợp đồng',
       dismissSuccessToast: 'Đã đánh dấu hợp đồng không cần bàn giao sau ký',
       partialFailureSummary: 'Một số bước bàn giao chưa hoàn tất. Các bước đã xong đã được lưu, bạn có thể thử lại.',
+      alreadyClosedConflict: 'Hợp đồng này vừa được thành viên khác xử lý bàn giao. Danh sách đã được làm mới.',
     },
     mstSearch: {
       inputLabel: 'Tìm hợp đồng hoặc mã số thuế (MST)',

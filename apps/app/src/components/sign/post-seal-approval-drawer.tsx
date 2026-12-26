@@ -633,6 +633,7 @@ export interface ExecutePostSealBundleDeps {
   errors: {
     quoteStale: string;
     missingAmountOrSeries: string;
+    alreadyClosed: string;
   };
   api: {
     getPostSealState: (envelopeId: string) => Promise<{ state: SignPostSealStateRecord }>;
@@ -703,6 +704,9 @@ export async function executePostSealBundle(
 
   const freshStateRes = await api.getPostSealState(item.envelopeId);
   const freshState = freshStateRes.state;
+  if (freshState.opsStatus !== 'pending') {
+    throw new ApiError('CONFLICT', 409, deps.errors.alreadyClosed);
+  }
   if (freshState.salesInvoiceDraftId) {
     execState.createdInvoiceDraftId = null;
     execState.orderInvoiceAttempt = null;
@@ -1016,6 +1020,37 @@ export async function executePostSealBundle(
     reports,
     completedAll: failed.length === 0 && !hasUnfinishedPartialWork && !hasSkippedOrderLines,
   };
+}
+
+/**
+ * Dismisses a pending post-seal contract (ops_status = "skipped") only after confirming
+ * the server state is still pending, preventing a stale drawer from overwriting a completed handoff.
+ */
+export async function executePostSealDismiss(deps: {
+  item: SignPostSealPendingItem;
+  contractDirection: SignPostSealContractDirection;
+  alreadyClosedError: string;
+  api: {
+    getPostSealState: (envelopeId: string) => Promise<{ state: SignPostSealStateRecord }>;
+    recordPostSealAction: (input: {
+      envelopeId: string;
+      contractDirection?: SignPostSealContractDirection;
+      opsStatus?: 'pending' | 'completed' | 'skipped';
+    }) => Promise<{ state: SignPostSealStateRecord }>;
+  };
+}): Promise<{ state: SignPostSealStateRecord }> {
+  if (!isEligiblePostSealApprovalItem(deps.item)) {
+    throw new Error('Envelope is not eligible for post-seal handoff');
+  }
+  const fresh = await deps.api.getPostSealState(deps.item.envelopeId);
+  if (fresh.state.opsStatus !== 'pending') {
+    throw new ApiError('CONFLICT', 409, deps.alreadyClosedError);
+  }
+  return deps.api.recordPostSealAction({
+    envelopeId: deps.item.envelopeId,
+    contractDirection: deps.contractDirection,
+    opsStatus: 'skipped',
+  });
 }
 
 function safeInstalledModules(): string[] {
@@ -1520,6 +1555,7 @@ export function PostSealApprovalDrawer({
         errors: {
           quoteStale: t('reasons.quoteStale'),
           missingAmountOrSeries: t('reasons.missingAmountOrSeries'),
+          alreadyClosed: t('alreadyClosedConflict'),
         },
         api: {
           getPostSealState: (id) => signApi.getPostSealState(id),
@@ -1571,6 +1607,7 @@ export function PostSealApprovalDrawer({
     },
     onError: (err, vars) => {
       const msg = errorMessage(err);
+      void invalidatePostSealQueries(vars.submittedItem.envelopeId);
       if (activeEnvelopeIdRef.current === vars.submittedItem.envelopeId) {
         setSubmitError(msg);
       }
@@ -1580,14 +1617,14 @@ export function PostSealApprovalDrawer({
 
   const dismissMutation = useMutation({
     mutationFn: async (vars: { submittedItem: SignPostSealPendingItem }) => {
-      const submittedItem = vars.submittedItem;
-      if (!isEligiblePostSealApprovalItem(submittedItem)) {
-        throw new Error('Envelope is not eligible for post-seal handoff');
-      }
-      return signApi.recordPostSealAction({
-        envelopeId: submittedItem.envelopeId,
+      return executePostSealDismiss({
+        item: vars.submittedItem,
         contractDirection,
-        opsStatus: 'skipped',
+        alreadyClosedError: t('alreadyClosedConflict'),
+        api: {
+          getPostSealState: (id) => signApi.getPostSealState(id),
+          recordPostSealAction: (input) => signApi.recordPostSealAction(input),
+        },
       });
     },
     onSuccess: async (_res, vars) => {
@@ -1602,6 +1639,7 @@ export function PostSealApprovalDrawer({
     },
     onError: (err, vars) => {
       const msg = errorMessage(err);
+      void invalidatePostSealQueries(vars.submittedItem.envelopeId);
       if (activeEnvelopeIdRef.current === vars.submittedItem.envelopeId) {
         setSubmitError(msg);
       }
