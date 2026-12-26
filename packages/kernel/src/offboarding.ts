@@ -543,6 +543,8 @@ export const EXPORT_TABLES = {
   'projects.project_deliverable_proof': { from: 'ludy_projects.project_deliverable_proof', omit: ['decided_by_email_hash'] },
   'projects.project_deliverable_proof_pin': { from: 'ludy_projects.project_deliverable_proof_pin', omit: ['author_email_hash'] },
   'projects.project_deliverable_proof_revision': { from: 'ludy_projects.project_deliverable_proof_revision', omit: [] },
+  'projects.project_drawing_revisions': { from: 'ludy_projects.project_drawing_revisions', omit: [] },
+  'projects.project_drawings': { from: 'ludy_projects.project_drawings', omit: [] },
   'projects.project_equipment_assets': { from: 'ludy_projects.project_equipment_assets', omit: [] },
   'projects.project_equipment_checkouts': { from: 'ludy_projects.project_equipment_checkouts', omit: [] },
   'projects.project_equipment_photos': { from: 'ludy_projects.project_equipment_photos', omit: [] },

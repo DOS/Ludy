@@ -7,6 +7,13 @@ import { inflateSync } from 'node:zlib';
 import {
   PROJECT_COMMS_ATTACHMENT_FILENAME_MAX,
   PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
+  PROJECT_DRAWING_REVISION_ALLOWED_MIMES,
+  PROJECT_DRAWING_REVISION_CHANGE_SUMMARY_MAX,
+  PROJECT_DRAWING_REVISION_CODE_MAX,
+  PROJECT_DRAWING_REVISION_FILENAME_MAX,
+  PROJECT_DRAWING_REVISION_MAX_BYTES,
+  PROJECT_DRAWING_REVISION_REVIEW_NOTE_MAX,
+  PROJECT_DRAWING_REVISIONS_MAX_PER_DRAWING,
   PROJECT_PROOF_ALLOWED_MIMES,
   PROJECT_PROOF_REVISION_FILENAME_MAX,
   PROJECT_PROOF_REVISION_MAX_BYTES,
@@ -33,6 +40,8 @@ import {
   PROJECT_TASK_ATTACHMENT_FILENAME_MAX,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
   type ProjectCommsAttachmentItem,
+  type ProjectDrawingRevisionAllowedMime,
+  type ProjectDrawingRevisionMutateResult,
   type ProjectProofAllowedMime,
   type ProjectProofRevisionUploadResult,
   type ProjectPunchItemPhotoAllowedMime,
@@ -47,6 +56,7 @@ import {
 } from '@ludy/kernel-contract';
 import type {
   ProjectCommsAttachmentDownloadMeta,
+  ProjectDrawingRevisionDownloadMeta,
   ProjectEquipmentPhotoDownloadMeta,
   ProjectEquipmentPhotoMutateResult,
   ProjectProofRevisionDownloadMeta,
@@ -1253,6 +1263,282 @@ export async function handleProjectEquipmentPhotoDownload(deps: {
         'PROJECT_EQUIPMENT_PHOTO_NOT_FOUND',
         404,
         'Không tìm thấy ảnh tình trạng thiết bị này',
+      );
+    }
+    throw error;
+  }
+
+  return new Response(new Uint8Array(bytes), {
+    status: 200,
+    headers: {
+      'content-type': meta.mimeType,
+      'content-length': String(bytes.byteLength),
+      'content-disposition': formatAttachmentContentDisposition(meta.filename, 'attachment'),
+      'content-security-policy': PROJECT_ATTACHMENT_CSP,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, no-store',
+      'referrer-policy': 'no-referrer',
+      'x-robots-tag': 'noindex',
+    },
+  });
+}
+
+const DRAWING_REVISION_ALLOWED_MIME_SET = new Set<string>(PROJECT_DRAWING_REVISION_ALLOWED_MIMES);
+const DRAWING_REVISION_MIME_EXTENSIONS: Record<string, string> = {
+  'application/pdf': 'pdf',
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+};
+
+function safeDrawingRevisionFilename(
+  rawName: string,
+  mimeType: ProjectDrawingRevisionAllowedMime,
+): string {
+  const canonicalExt = DRAWING_REVISION_MIME_EXTENSIONS[mimeType] ?? 'pdf';
+  const sanitized = sanitizeAttachmentFilename(rawName, mimeType, PROJECT_DRAWING_REVISION_FILENAME_MAX);
+  const dot = sanitized.lastIndexOf('.');
+  const rawBase = dot > 0 ? sanitized.slice(0, dot) : sanitized;
+  const maxBaseLen = Math.max(1, PROJECT_DRAWING_REVISION_FILENAME_MAX - canonicalExt.length - 1);
+  const base = (rawBase.replace(/\.+$/g, '') || 'ban-ve').slice(0, maxBaseLen);
+  return `${base}.${canonicalExt}`;
+}
+
+export async function handleProjectDrawingRevisionUpload(deps: {
+  runtime: Runtime;
+  store: BlobStore;
+  user: AuthUser;
+  orgId: string;
+  projectId: string;
+  drawingId: string;
+  req: Request;
+}): Promise<ProjectDrawingRevisionMutateResult> {
+  if (deps.user.extension) {
+    throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', {
+      rule: 'extension_scope',
+    });
+  }
+  if (!UUID_RE.test(deps.projectId) || !UUID_RE.test(deps.drawingId)) {
+    throw new DomainError(
+      'PROJECT_DRAWING_NOT_FOUND',
+      404,
+      'Không tìm thấy bản vẽ này trong dự án',
+    );
+  }
+  const projectId = deps.projectId.toLowerCase();
+  const drawingId = deps.drawingId.toLowerCase();
+
+  // Verify project/drawing visibility, manager permission, active status, and revision cap BEFORE reading upload bytes.
+  const precheck = await deps.runtime.query<{
+    canManage: boolean;
+    drawing: { status: string };
+    revisions: ReadonlyArray<unknown>;
+  }>(
+    'projects.drawing.get',
+    { projectId, drawingId },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+  if (!precheck.canManage) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ quản lý dự án, quản trị viên hoặc chủ sở hữu mới có thể tải phiên bản bản vẽ',
+    );
+  }
+  if (precheck.drawing.status !== 'active') {
+    throw new DomainError(
+      'PROJECT_DRAWING_ARCHIVED',
+      409,
+      'Bản vẽ đã được lưu trữ nên không thể tải thêm phiên bản mới',
+    );
+  }
+  if (precheck.revisions.length >= PROJECT_DRAWING_REVISIONS_MAX_PER_DRAWING) {
+    throw new DomainError(
+      'PROJECT_DRAWING_REVISION_LIMIT',
+      409,
+      `Mỗi bản vẽ chỉ hỗ trợ tối đa ${PROJECT_DRAWING_REVISIONS_MAX_PER_DRAWING} phiên bản`,
+    );
+  }
+
+  const { bytes, rawName, declaredType, formFields } = await readAttachmentUploadRequest(
+    deps.req,
+    PROJECT_DRAWING_REVISION_MAX_BYTES,
+  );
+  const classified = classifyAttachmentBytes(bytes, rawName, declaredType);
+  if (!DRAWING_REVISION_ALLOWED_MIME_SET.has(classified.contentType)) {
+    throw new DomainError(
+      'UNSUPPORTED_FILE_TYPE',
+      415,
+      'Chỉ chấp nhận tệp PDF, PNG, JPEG hoặc WebP cho phiên bản bản vẽ',
+    );
+  }
+  const mimeType = classified.contentType as ProjectDrawingRevisionAllowedMime;
+  const filename = safeDrawingRevisionFilename(rawName, mimeType);
+
+  const rawRevisionCode = (
+    formFields?.revisionCode ??
+    deps.req.headers.get('x-drawing-revision-code') ??
+    ''
+  ).trim();
+  if (
+    rawRevisionCode.length === 0 ||
+    rawRevisionCode.length > PROJECT_DRAWING_REVISION_CODE_MAX ||
+    /[\u0000\r\n]/.test(rawRevisionCode)
+  ) {
+    throw new DomainError('VALIDATION', 422, 'Mã phiên bản bản vẽ không hợp lệ');
+  }
+  const revisionCode = rawRevisionCode;
+
+  const rawStatus = (
+    formFields?.status ??
+    deps.req.headers.get('x-drawing-revision-status') ??
+    'draft'
+  )
+    .trim()
+    .toLowerCase();
+  if (rawStatus !== 'draft' && rawStatus !== 'in_review') {
+    throw new DomainError(
+      'VALIDATION',
+      422,
+      'Trạng thái khởi tạo phiên bản bản vẽ chỉ có thể là nháp hoặc đang duyệt',
+    );
+  }
+  const status: 'draft' | 'in_review' = rawStatus;
+
+  const rawChangeSummary =
+    formFields?.changeSummary ?? deps.req.headers.get('x-drawing-change-summary') ?? '';
+  let changeSummary = rawChangeSummary.trim();
+  if (formFields?.changeSummary === undefined && changeSummary.length > 0) {
+    try {
+      changeSummary = decodeURIComponent(changeSummary).trim();
+    } catch {
+      // Keep raw trimmed header if not percent-encoded.
+    }
+  }
+  if (
+    changeSummary.includes('\u0000') ||
+    changeSummary.length > PROJECT_DRAWING_REVISION_CHANGE_SUMMARY_MAX
+  ) {
+    throw new DomainError('VALIDATION', 422, 'Tóm tắt thay đổi phiên bản bản vẽ không hợp lệ');
+  }
+
+  const rawReviewNote =
+    formFields?.reviewNote ?? deps.req.headers.get('x-drawing-review-note') ?? '';
+  let reviewNote = rawReviewNote.trim();
+  if (formFields?.reviewNote === undefined && reviewNote.length > 0) {
+    try {
+      reviewNote = decodeURIComponent(reviewNote).trim();
+    } catch {
+      // Keep raw trimmed header if not percent-encoded.
+    }
+  }
+  if (
+    reviewNote.includes('\u0000') ||
+    reviewNote.length > PROJECT_DRAWING_REVISION_REVIEW_NOTE_MAX
+  ) {
+    throw new DomainError('VALIDATION', 422, 'Ghi chú rà soát phiên bản bản vẽ không hợp lệ');
+  }
+
+  // Strip EXIF/device metadata from raster images only; preserve PDF bytes intact after magic-byte check.
+  const storedBytes =
+    mimeType === 'application/pdf' ? bytes : stripSiteLogPhotoMetadata(bytes, mimeType);
+  if (storedBytes.byteLength === 0) {
+    throw new DomainError('NO_FILE', 400, 'Tệp phiên bản bản vẽ rỗng');
+  }
+  if (storedBytes.byteLength > PROJECT_DRAWING_REVISION_MAX_BYTES) {
+    throw new DomainError('TOO_LARGE', 413, 'Tệp phiên bản bản vẽ vượt quá giới hạn 25 MB');
+  }
+
+  const sha256 = sha256Hex(storedBytes);
+  const revisionId = randomUUID();
+  const storageKey = projectTaskAttachmentKey(deps.orgId, revisionId);
+
+  // Per-org daily upload cap (#7263): admit before writing the isolated drawing revision blob.
+  await deps.runtime.execute(
+    'kernel.file.upload.admit',
+    { sizeBytes: storedBytes.byteLength },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+
+  await deps.store.put(storageKey, storedBytes, mimeType);
+  let created: ProjectDrawingRevisionMutateResult;
+  try {
+    created = await deps.runtime.execute<ProjectDrawingRevisionMutateResult>(
+      'projects.drawing_revision.create',
+      {
+        revisionId,
+        projectId,
+        drawingId,
+        revisionCode,
+        status,
+        storageKey,
+        filename,
+        mimeType,
+        byteSize: storedBytes.byteLength,
+        sha256,
+        changeSummary,
+        reviewNote,
+      },
+      { actor: actorOf(deps.user), orgId: deps.orgId },
+    );
+  } catch (error) {
+    await deps.store.delete(storageKey).catch((cleanupErr: unknown) => {
+      console.error(
+        '[project-attachments] failed to roll back uploaded drawing revision blob',
+        cleanupErr instanceof Error ? cleanupErr.name : 'error',
+      );
+    });
+    throw error;
+  }
+
+  return created;
+}
+
+export async function handleProjectDrawingRevisionDownload(deps: {
+  runtime: Runtime;
+  store: BlobStore;
+  user: AuthUser;
+  orgId: string;
+  revisionId: string;
+}): Promise<Response> {
+  if (deps.user.extension) {
+    throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', {
+      rule: 'extension_scope',
+    });
+  }
+  if (!UUID_RE.test(deps.revisionId)) {
+    throw new DomainError(
+      'PROJECT_DRAWING_REVISION_NOT_FOUND',
+      404,
+      'Không tìm thấy phiên bản bản vẽ này',
+    );
+  }
+  const meta = await deps.runtime.query<ProjectDrawingRevisionDownloadMeta>(
+    'projects.drawing_revision.download_meta',
+    { revisionId: deps.revisionId.toLowerCase() },
+    { actor: actorOf(deps.user), orgId: deps.orgId },
+  );
+  if (!meta.storageKey.startsWith(`projects/${deps.orgId}/`)) {
+    throw new DomainError(
+      'PROJECT_DRAWING_REVISION_NOT_FOUND',
+      404,
+      'Không tìm thấy phiên bản bản vẽ này',
+    );
+  }
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await readVerified(
+      deps.store,
+      { key: meta.storageKey, generation: null, sha256: meta.sha256 },
+      PROJECT_DRAWING_REVISION_MAX_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      throw new DomainError(
+        'PROJECT_DRAWING_REVISION_NOT_FOUND',
+        404,
+        'Không tìm thấy phiên bản bản vẽ này',
       );
     }
     throw error;

@@ -853,6 +853,8 @@ import {
   PROJECT_ATTACHMENT_CSP,
   handleProjectCommsAttachmentDownload,
   handleProjectCommsAttachmentUpload,
+  handleProjectDrawingRevisionDownload,
+  handleProjectDrawingRevisionUpload,
   handleProjectProofRevisionDownload,
   handleProjectProofRevisionUpload,
   handleProjectEquipmentPhotoDownload,
@@ -11844,6 +11846,65 @@ export function createHttpApp(deps: HttpDeps) {
         user,
         orgId,
         photoId: c.req.param('id'),
+      });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Project drawing & document revision register uploads & downloads (#13028, Wave 44B Slice 1):
+  // strictly enforces 4-MIME magic-byte allowlist (PDF/PNG/JPEG/WebP), <= 25 MiB cap, EXIF stripping
+  // on raster images only (preserving PDF bytes intact), server-generated revisionId/storageKey,
+  // Origin check on POST, and attachment CSP + nosniff on GET.
+  app.post('/api/projects/:projectId/drawings/:drawingId/revisions', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertNoteUploadOrigin(c);
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Dự án chưa được bật');
+      }
+      const created = await handleProjectDrawingRevisionUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        projectId: c.req.param('projectId'),
+        drawingId: c.req.param('drawingId'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.get('/api/projects/drawings/revisions/:id', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      if (!runtime.installed('projects') || !(await requireAppOn(orgId, 'projects'))) {
+        throw new DomainError(
+          'PROJECT_DRAWING_REVISION_NOT_FOUND',
+          404,
+          'Không tìm thấy phiên bản bản vẽ này',
+        );
+      }
+      return await handleProjectDrawingRevisionDownload({
+        runtime,
+        store,
+        user,
+        orgId,
+        revisionId: c.req.param('id'),
       });
     } catch (error) {
       return problem(c, error);

@@ -61,6 +61,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_deliverable_proof',
       'project_deliverable_proof_pin',
       'project_deliverable_proof_revision',
+      'project_drawing_revisions',
+      'project_drawings',
       'project_equipment_assets',
       'project_equipment_checkouts',
       'project_equipment_photos',
@@ -314,6 +316,13 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_equipment_photos.filename).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_equipment_photos.caption).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_equipment_photos.storage_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_drawings.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_drawings.description).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_drawings.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_drawing_revisions.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_drawing_revisions.change_summary).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_drawing_revisions.review_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_drawing_revisions.storage_key).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_csat_rating', table: 'portal_csat_rating', legalEntityScoped: false, audit: 'command' },
@@ -341,6 +350,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_deliverable_proof', table: 'project_deliverable_proof', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_deliverable_proof_pin', table: 'project_deliverable_proof_pin', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_deliverable_proof_revision', table: 'project_deliverable_proof_revision', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_drawing_revisions', table: 'project_drawing_revisions', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_drawings', table: 'project_drawings', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_equipment_assets', table: 'project_equipment_assets', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_equipment_checkouts', table: 'project_equipment_checkouts', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_equipment_photos', table: 'project_equipment_photos', legalEntityScoped: false, audit: 'command' },
@@ -455,6 +466,14 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle.update',
       'projects.dependency.add',
       'projects.dependency.remove',
+      'projects.drawing.archive',
+      'projects.drawing.create',
+      'projects.drawing.delete',
+      'projects.drawing.update',
+      'projects.drawing_revision.approve_ifc',
+      'projects.drawing_revision.create',
+      'projects.drawing_revision.delete',
+      'projects.drawing_revision.supersede',
       'projects.equipment_advisor.apply_proposal',
       'projects.equipment_asset.create',
       'projects.equipment_asset.delete',
@@ -756,6 +775,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle.metrics',
       'projects.cycle_summary_source',
       'projects.dependency.list',
+      'projects.drawing.get',
+      'projects.drawing.list',
+      'projects.drawing_revision.download_meta',
+      'projects.drawing_revision.list',
       'projects.embeds.resolve',
       'projects.equipment_advisor.source',
       'projects.equipment_asset.get',
