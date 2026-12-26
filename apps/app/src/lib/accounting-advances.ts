@@ -276,22 +276,7 @@ export interface DraftExpenseClaimLine {
 
 export type ClaimPurchaseDocumentOption = z.infer<typeof zPurchaseDocument>;
 
-export const RECEIPT_UPLOAD_ACCEPT =
-  '.pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp';
-export const RECEIPT_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
-const RECEIPT_ACCEPTED_MIMES = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
-const RECEIPT_ACCEPTED_EXT_RE = /\.(pdf|jpe?g|png|webp)$/i;
 const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function isAcceptedReceiptFile(file: { name: string; type: string; size: number }): 'ok' | 'type' | 'size' {
-  if (file.size <= 0) return 'type';
-  if (file.size > RECEIPT_UPLOAD_MAX_BYTES) return 'size';
-  const normalizedType = file.type.trim().toLowerCase();
-  if (normalizedType !== '') {
-    return RECEIPT_ACCEPTED_MIMES.has(normalizedType) ? 'ok' : 'type';
-  }
-  return RECEIPT_ACCEPTED_EXT_RE.test(file.name.trim()) ? 'ok' : 'type';
-}
 
 // Strict UUID check before building an /api/files/<id> URL so tainted strings can never inject paths or schemes.
 export function safeReceiptFileHref(fileId: string | null | undefined): string | null {

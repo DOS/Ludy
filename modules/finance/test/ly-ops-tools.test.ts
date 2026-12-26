@@ -2,6 +2,7 @@
 // Unit tests for the tenant-scoped read-only Ly Finance tool registry (Wave 67a, #7913).
 import { describe, expect, it, vi } from 'vitest';
 import { createPiiShield } from '@ludy/agent';
+import { LY_OPS_TOOL_NAMES, zLyOpsToolName } from '@ludy/kernel-contract';
 import { DomainError, type UserActor } from '@ludy/kernel-runtime';
 import {
   LY_FINANCE_TOOLS,
@@ -32,6 +33,8 @@ describe('LY_FINANCE_TOOLS closed catalog', () => {
       'ly_unusual_entries',
       'ly_employee_advances',
     ]);
+    expect(LY_FINANCE_TOOL_NAMES).toEqual(LY_OPS_TOOL_NAMES);
+    expect(zLyOpsToolName.parse('ly_employee_advances')).toBe('ly_employee_advances');
     for (const name of LY_FINANCE_TOOL_NAMES) {
       const def = LY_FINANCE_TOOLS[name];
       expect(def.traceLabel.vi.length).toBeGreaterThan(0);

@@ -21,7 +21,6 @@ import {
   evaluateDraftClaimLines,
   filterEligibleClaimPurchaseDocs,
   formatClaimAmountForInput,
-  isAcceptedReceiptFile,
   safeReceiptFileHref,
   type ClaimPurchaseDocumentOption,
   type DraftExpenseClaimLine,
@@ -273,15 +272,6 @@ describe('Wave 29-1 receipt, bill-linking, and formula-safe Claims CSV helpers (
     expect(safeReceiptFileHref(null)).toBeNull();
   });
 
-  it('checks receipt file types and 25 MB size bound', () => {
-    expect(isAcceptedReceiptFile({ name: 'bill.pdf', type: 'application/pdf', size: 1024 })).toBe('ok');
-    expect(isAcceptedReceiptFile({ name: 'photo.jpg', type: 'image/jpeg', size: 2048 })).toBe('ok');
-    expect(isAcceptedReceiptFile({ name: 'scan.webp', type: '', size: 512 })).toBe('ok');
-    expect(isAcceptedReceiptFile({ name: 'script.svg', type: 'image/svg+xml', size: 128 })).toBe('type');
-    expect(isAcceptedReceiptFile({ name: 'empty.pdf', type: 'application/pdf', size: 0 })).toBe('type');
-    expect(isAcceptedReceiptFile({ name: 'huge.pdf', type: 'application/pdf', size: 26 * 1024 * 1024 })).toBe('size');
-  });
-
   it('filters eligible posted book-currency purchase docs and avoids cross-line duplicates', () => {
     const docs = [
       makePurchaseDoc({ id: DOC_ID }),
@@ -445,7 +435,7 @@ describe('Wave 29-1 SSR rendering for Claim Detail Sheet and New Claim Sheet (#1
     expect(htmlGlobal).toContain('data-testid="claim-detail-flag-missing-invoice"');
   });
 
-  it('renders NewExpenseClaimSheet with purchase doc picker, vendor tax, invoice series/date, and receipt upload controls', () => {
+  it('renders NewExpenseClaimSheet with purchase doc picker, vendor tax, and invoice series/date controls (no free-file upload until #13193)', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(
       [
@@ -461,7 +451,6 @@ describe('Wave 29-1 SSR rendering for Claim Detail Sheet and New Claim Sheet (#1
           <NewExpenseClaimSheet
             open
             onOpenChange={() => undefined}
-            slug="demo-org"
             initialKind="direct_reimbursement"
             initialAdvance={null}
             openAdvances={[SAMPLE_ADVANCE]}
@@ -480,8 +469,7 @@ describe('Wave 29-1 SSR rendering for Claim Detail Sheet and New Claim Sheet (#1
     expect(html).toContain('data-testid="claim-line-1-vendor-tax"');
     expect(html).toContain('data-testid="claim-line-1-invoice-series"');
     expect(html).toContain('data-testid="claim-line-1-invoice-date"');
-    expect(html).toContain('data-testid="claim-line-1-receipt-input"');
-    expect(html).toContain('data-testid="claim-line-1-upload-receipt-btn"');
+    expect(html).not.toContain('data-testid="claim-line-1-upload-receipt-btn"');
     expect(html).toContain('0000123');
     expect(html).not.toMatch(/Hỏi Ly|Ask Ly/i);
   });
