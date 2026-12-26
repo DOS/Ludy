@@ -2167,6 +2167,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrRecruitingPipelineBrief: async () => ({
+      output: {
+        narrative: 'As of 2026-10-20, 2 active candidates across 1 open opening need attention, including C1 stalled 9d in screening.',
+        highlights: ['C1 for O1 in D1 has been in screening for 9d and C2 has an accepted offer waiting to hire.'],
+        priorities: ['Complete hire conversion for C2 and review C1 in screening.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

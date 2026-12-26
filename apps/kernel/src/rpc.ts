@@ -318,6 +318,12 @@ import {
   hrAttendanceWorkbenchAi,
   type HrAttendanceWorkbenchBriefPorts,
 } from './hr-attendance-workbench-ai.ts';
+import {
+  generateHrRecruitingPipelineBrief,
+  getHrRecruitingPipelineAiStatus,
+  hrRecruitingPipelineAi,
+  type HrRecruitingPipelineBriefPorts,
+} from './hr-recruiting-pipeline-ai.ts';
 import { askSelfHrPolicy, draftSelfHrRequest, hrSelfAi, type HrSelfAiPorts } from './hr-self-ai.ts';
 import { hrSalaryAdvanceAi, summarizeSelfSalaryAdvance, type HrSalaryAdvancePorts } from './hr-salary-advance-ai.ts';
 import { checkAddendumDraft, checkContractRenewalDraft, hrAddendumAi, type HrAddendumPorts, type HrContractRenewalPorts } from './hr-addendum-ai.ts';
@@ -522,6 +528,7 @@ import type {
   HrJobPayChangeBriefSourceData,
   HrTeamLeaveCalendarBriefSourceData,
   HrAttendanceWorkbenchBriefSourceData,
+  HrRecruitingPipelineBriefSourceData,
 } from '@ludy/mod-hr';
 import { buildEngageInviteDraftResult } from '@ludy/mod-hr';
 import { einvoiceAi, suggestEInvoiceDraft } from './einvoice-ai.ts';
@@ -2042,6 +2049,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const recruitingPipelineAi = hrRecruitingPipelineAi(
+    conversationReader?.hrRecruitingPipelineBrief
+      ? {
+          hrRecruitingPipelineBrief:
+            conversationReader.hrRecruitingPipelineBrief.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const selfHrAi = hrSelfAi(
     conversationReader && (conversationReader.hrRequestDraft || conversationReader.hrPolicyQa)
       ? {
@@ -3413,6 +3429,27 @@ export function createRpcHandler(
       ).aiStopped,
     record: (input) =>
       runtime.execute('hr.attendance.exception_workbench.brief_audit', input, { actor, orgId }),
+  });
+  const hrRecruitingPipelinePorts = (
+    orgId: string,
+    actor: UserActor,
+  ): HrRecruitingPipelineBriefPorts => ({
+    read: (input) =>
+      runtime.query<HrRecruitingPipelineBriefSourceData>(
+        'hr.recruiting.pipeline.brief_read',
+        input,
+        { actor, orgId },
+      ),
+    isAiStopped: async (statusInput) =>
+      (
+        await runtime.query<{ aiStopped: boolean }>(
+          'hr.recruiting.pipeline.ai_status',
+          statusInput,
+          { actor, orgId },
+        )
+      ).aiStopped,
+    record: (input) =>
+      runtime.execute('hr.recruiting.pipeline.brief_audit', input, { actor, orgId }),
   });
   const hrSelfAiPorts = (orgId: string, actor: UserActor): HrSelfAiPorts => ({
     readDraftContext: () => runtime.query<HrSelfAiStatusContext>('hr.self.request_draft.context', {}, { actor, orgId }),
@@ -5663,6 +5700,25 @@ export function createRpcHandler(
       recruiting: {
         pipeline: {
           board: os.hr.recruiting.pipeline.board.handler(hrQuery('hr.recruiting.pipeline.board')),
+          aiStatus: os.hr.recruiting.pipeline.aiStatus.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              getHrRecruitingPipelineAiStatus(hrRecruitingPipelinePorts(orgId, actor), actor, input),
+            ),
+          ),
+          brief: os.hr.recruiting.pipeline.brief.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              generateHrRecruitingPipelineBrief(
+                recruitingPipelineAi,
+                hrRecruitingPipelinePorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
         openings: {
           list: os.hr.recruiting.openings.list.handler(hrQuery('hr.recruiting.opening.list')),
