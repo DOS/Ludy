@@ -1274,12 +1274,15 @@ async function requestDisbursementVoucherProposal(
     .innerJoin('ludy_finance.purchase_document as d', (join) =>
       join.onRef('d.org_id', '=', 'p.org_id').onRef('d.id', '=', 'p.purchase_document_id'),
     )
-    .select(['p.party_id', 'p.legal_entity_id', 'd.invoice_number'])
+    .select(['p.party_id', 'p.legal_entity_id', 'p.status', 'd.invoice_number'])
     .where('p.org_id', '=', ctx.orgId)
     .where('p.id', '=', item.supplier_payment_id)
     .executeTakeFirst();
 
   if (!payment) return { proposalId: null, manualReconcileRequired: false };
+  // If the supplier_payment was cancelled or went stale after a manual failed resolution,
+  // a linked voucher proposal could never be approved (SUPPLIER_PAYMENT_NOT_APPROVED); route to manual accounting.
+  if (payment.status !== 'approved') return { proposalId: null, manualReconcileRequired: true };
 
   const entryDate = await vietnamToday(ctx.trx);
   const regime = regimeOf(await booksOn(ctx, payment.legal_entity_id, entryDate));
@@ -1324,6 +1327,10 @@ export const disbursementReconcileStatus = defineCommand({
   sideEffect: 'internal',
   access: SYSTEM_ONLY,
   handler: async (ctx, input) => {
+    // Acquire org disbursement cap lock BEFORE batch/item locks to match approve_dispatch and mark_submitting
+    // lock ordering and serialize late-success conflict checks against concurrent re-batch approvals.
+    await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
+
     if (input.externalTxId && input.signatureSha512) {
       const inserted = await ctx.trx
         .insertInto('ludy_finance.disbursement_webhook_event')
@@ -1920,7 +1927,6 @@ export const disbursementDisconnectTingee = defineCommand({
       .select(['id', 'provider', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId.toLowerCase())
-      .forUpdate()
       .executeTakeFirst();
     if (!conn || conn.provider !== 'disbursement_tingee' || conn.status !== 'active') {
       throw new DomainError('DISBURSEMENT_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy kết nối chi hộ Tingee');
