@@ -3095,6 +3095,124 @@ export const zSignPostSealProjectKickoff: z.ZodType<SignPostSealProjectKickoff, 
   tasks: z.array(zSignPostSealProjectKickoffTask).max(20),
 });
 
+export const SIGN_POST_SEAL_CONTRACT_DIRECTIONS = ['revenue', 'expense', 'internal'] as const;
+export type SignPostSealContractDirection = (typeof SIGN_POST_SEAL_CONTRACT_DIRECTIONS)[number];
+export const zSignPostSealContractDirection = z.enum(SIGN_POST_SEAL_CONTRACT_DIRECTIONS);
+
+export const SIGN_POST_SEAL_OPS_STATUSES = ['pending', 'completed', 'skipped'] as const;
+export type SignPostSealOpsStatus = (typeof SIGN_POST_SEAL_OPS_STATUSES)[number];
+export const zSignPostSealOpsStatus = z.enum(SIGN_POST_SEAL_OPS_STATUSES);
+
+export type SignPostSealStateRecord = {
+  envelopeId: string;
+  contractDirection: SignPostSealContractDirection;
+  salesInvoiceDraftId: string | null;
+  expenseBillRefId: string | null;
+  projectId: string | null;
+  crmSyncedAt: string | null;
+  opsStatus: SignPostSealOpsStatus;
+  updatedBy: string | null;
+  updatedAt: string | null;
+  persisted: boolean;
+};
+export const zSignPostSealStateRecord: z.ZodType<SignPostSealStateRecord, SignPostSealStateRecord> = z.strictObject({
+  envelopeId: zId,
+  contractDirection: zSignPostSealContractDirection,
+  salesInvoiceDraftId: zId.nullable(),
+  expenseBillRefId: zId.nullable(),
+  projectId: zId.nullable(),
+  crmSyncedAt: z.string().nullable(),
+  opsStatus: zSignPostSealOpsStatus,
+  updatedBy: zId.nullable(),
+  updatedAt: z.string().nullable(),
+  persisted: z.boolean(),
+});
+
+export type SignPostSealGetInput = {
+  envelopeId: string;
+};
+export const zSignPostSealGetInput: z.ZodType<SignPostSealGetInput, SignPostSealGetInput> = z.strictObject({
+  envelopeId: zId,
+});
+
+export type SignPostSealGetResult = {
+  state: SignPostSealStateRecord;
+};
+export const zSignPostSealGetResult: z.ZodType<SignPostSealGetResult, SignPostSealGetResult> = z.strictObject({
+  state: zSignPostSealStateRecord,
+});
+
+export type SignPostSealRecordActionInput = {
+  envelopeId: string;
+  contractDirection?: SignPostSealContractDirection | undefined;
+  salesInvoiceDraftId?: string | null | undefined;
+  expenseBillRefId?: string | null | undefined;
+  projectId?: string | null | undefined;
+  crmSyncedAt?: string | null | undefined;
+  opsStatus?: SignPostSealOpsStatus | undefined;
+  idempotencyKey?: string | undefined;
+};
+export const zSignPostSealRecordActionInput: z.ZodType<SignPostSealRecordActionInput, SignPostSealRecordActionInput> =
+  z.strictObject({
+    envelopeId: zId,
+    contractDirection: zSignPostSealContractDirection.optional(),
+    salesInvoiceDraftId: zId.nullable().optional(),
+    expenseBillRefId: zId.nullable().optional(),
+    projectId: zId.nullable().optional(),
+    crmSyncedAt: z.string().datetime().nullable().optional(),
+    opsStatus: zSignPostSealOpsStatus.optional(),
+    idempotencyKey: z.string().min(1).max(200).optional(),
+  });
+
+export type SignPostSealRecordActionResult = {
+  state: SignPostSealStateRecord;
+};
+export const zSignPostSealRecordActionResult: z.ZodType<
+  SignPostSealRecordActionResult,
+  SignPostSealRecordActionResult
+> = z.strictObject({
+  state: zSignPostSealStateRecord,
+});
+
+export type SignPostSealPendingListInput = {
+  limit?: number | undefined;
+  contractDirection?: SignPostSealContractDirection | undefined;
+  includeSkipped?: boolean | undefined;
+};
+export const zSignPostSealPendingListInput: z.ZodType<SignPostSealPendingListInput, SignPostSealPendingListInput> =
+  z.strictObject({
+    limit: z.number().int().min(1).max(100).optional(),
+    contractDirection: zSignPostSealContractDirection.optional(),
+    includeSkipped: z.boolean().optional(),
+  });
+
+export type SignPostSealPendingItem = {
+  envelopeId: string;
+  title: string;
+  sourceKind: string;
+  sourceId: string | null;
+  certificateCode: string | null;
+  completedAt: string | null;
+  state: SignPostSealStateRecord;
+};
+export const zSignPostSealPendingItem: z.ZodType<SignPostSealPendingItem, SignPostSealPendingItem> = z.strictObject({
+  envelopeId: zId,
+  title: z.string(),
+  sourceKind: z.string(),
+  sourceId: zId.nullable(),
+  certificateCode: z.string().nullable(),
+  completedAt: z.string().nullable(),
+  state: zSignPostSealStateRecord,
+});
+
+export type SignPostSealPendingListResult = {
+  items: SignPostSealPendingItem[];
+};
+export const zSignPostSealPendingListResult: z.ZodType<SignPostSealPendingListResult, SignPostSealPendingListResult> =
+  z.strictObject({
+    items: z.array(zSignPostSealPendingItem),
+  });
+
 export type SignPostSealDraftResult = {
     ai: (typeof SIGN_AI_OUTCOME_STATES)[number];
     invoiceDescription: string;
@@ -3102,6 +3220,10 @@ export type SignPostSealDraftResult = {
     paymentMemo?: string | null | undefined;
     suggestedDueDate?: string | null | undefined;
     projectKickoff?: SignPostSealProjectKickoff | null | undefined;
+    contractDirection?: SignPostSealContractDirection | null | undefined;
+    directionRationale?: string | null | undefined;
+    directionQuoteExcerpt?: string | null | undefined;
+    directionPageNumber?: number | null | undefined;
     proposedByAi: boolean;
   };
 export const zSignPostSealDraftResult: z.ZodType<SignPostSealDraftResult, SignPostSealDraftResult> = z.strictObject({
@@ -3111,6 +3233,10 @@ export const zSignPostSealDraftResult: z.ZodType<SignPostSealDraftResult, SignPo
   paymentMemo: z.string().nullable().optional(),
   suggestedDueDate: z.string().nullable().optional(),
   projectKickoff: zSignPostSealProjectKickoff.nullable().optional(),
+  contractDirection: zSignPostSealContractDirection.nullable().optional(),
+  directionRationale: z.string().nullable().optional(),
+  directionQuoteExcerpt: z.string().nullable().optional(),
+  directionPageNumber: z.number().int().min(1).max(500).nullable().optional(),
   proposedByAi: z.boolean(),
 });
 

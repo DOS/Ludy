@@ -27,6 +27,12 @@ import {
   zSignAiSuggestLogicResult,
   zSignPostSealDraftInput,
   zSignPostSealDraftResult,
+  zSignPostSealGetInput,
+  zSignPostSealGetResult,
+  zSignPostSealPendingListInput,
+  zSignPostSealPendingListResult,
+  zSignPostSealRecordActionInput,
+  zSignPostSealRecordActionResult,
   zSignCaConnectionDisableInput,
   zSignCaConnectionRecord,
   zSignCaConnectionSaveInput,
@@ -459,6 +465,11 @@ export const signContract = {
   },
   acceptance: {
     draft_summary: oc.input(zSignAcceptanceDraftInput).output(zSignAcceptanceDraftResult),
+  },
+  post_seal: {
+    get: oc.input(zSignPostSealGetInput).output(zSignPostSealGetResult),
+    record_action: oc.input(zSignPostSealRecordActionInput).output(zSignPostSealRecordActionResult),
+    pending_list: oc.input(zSignPostSealPendingListInput).output(zSignPostSealPendingListResult),
   },
   diff: {
     compare: oc.input(zSignDiffCompareInput).output(zSignDiffCompareResult),

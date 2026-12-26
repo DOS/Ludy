@@ -91,6 +91,16 @@ export const zLandingPageCatalogItem = z.strictObject({
   unit: zSafeText(1, 30).nullable(),
   mediaFileId: zId.nullable(),
   unitPrice: zPositiveUnitPrice,
+  flashPriceAmount: zPositiveUnitPrice.nullable(),
+  flashStartsAt: z.string().nullable(),
+  flashEndsAt: z.string().nullable(),
+  flashActive: z.boolean(),
+  effectivePrice: zPositiveUnitPrice,
+  quantityCap: z.number().int().min(0).max(1_000_000).nullable(),
+  quantitySold: z.number().int().min(0),
+  remainingQuantity: z.number().int().min(0).nullable(),
+  outOfStock: z.boolean(),
+  soldOut: z.boolean(),
   currency: z.string().regex(/^[A-Z]{3}$/),
   vatRate: z.enum(LANDING_PAGE_CATALOG_VAT_RATES),
   maxQty: z.number().int().min(LANDING_PAGE_CATALOG_MAX_QTY_MIN).max(LANDING_PAGE_CATALOG_MAX_QTY_MAX),
@@ -108,6 +118,11 @@ export const zLandingPageCatalogItemInput = z
     unit: zSafeText(1, 30).nullable().optional(),
     mediaFileId: zId.nullable().optional(),
     unitPrice: zPositiveUnitPrice,
+    flashPriceAmount: zPositiveUnitPrice.nullable().optional(),
+    flashStartsAt: z.iso.datetime({ offset: true }).nullable().optional(),
+    flashEndsAt: z.iso.datetime({ offset: true }).nullable().optional(),
+    quantityCap: z.number().int().min(0).max(1_000_000).nullable().optional(),
+    outOfStock: z.boolean().optional(),
     currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).default('VND'),
     vatRate: z.enum(LANDING_PAGE_CATALOG_VAT_RATES).default('0%'),
     maxQty: z.number().int().min(LANDING_PAGE_CATALOG_MAX_QTY_MIN).max(LANDING_PAGE_CATALOG_MAX_QTY_MAX).default(10),
@@ -119,6 +134,16 @@ export const zLandingPageCatalogItemInput = z
     }
     if (v.sourceKind !== 'custom' && v.sourceId == null) {
       ctx.addIssue({ code: 'custom', message: 'sourceId is required for quote_preset or stock_item', path: ['sourceId'] });
+    }
+    const hasPrice = v.flashPriceAmount != null;
+    const hasStart = v.flashStartsAt != null;
+    const hasEnd = v.flashEndsAt != null;
+    if (hasPrice || hasStart || hasEnd) {
+      if (!hasPrice || !hasStart || !hasEnd) {
+        ctx.addIssue({ code: 'custom', message: 'flashPriceAmount, flashStartsAt, and flashEndsAt must all be set together', path: ['flashPriceAmount'] });
+      } else if (Date.parse(v.flashStartsAt!) >= Date.parse(v.flashEndsAt!)) {
+        ctx.addIssue({ code: 'custom', message: 'flashEndsAt must be after flashStartsAt', path: ['flashEndsAt'] });
+      }
     }
   });
 export type LandingPageCatalogItemInput = z.infer<typeof zLandingPageCatalogItemInput>;
@@ -183,6 +208,47 @@ export const zLandingPageCatalogCopyDraftOutput = z.strictObject({
   draft: zLandingPageCatalogCopyDraftContent.nullable(),
 });
 export type LandingPageCatalogCopyDraftOutput = z.infer<typeof zLandingPageCatalogCopyDraftOutput>;
+
+// Restock a sold-out or limited-quantity mini-catalog item (#12849, Wave I5).
+export const zLandingPageCatalogRestockInput = z.strictObject({
+  pageId: zId,
+  catalogItemId: zId,
+  addQuantity: z.number().int().min(1).max(1_000_000).optional(),
+  clearQuantityCap: z.boolean().optional(),
+  clearOutOfStock: z.boolean().default(true),
+});
+export type LandingPageCatalogRestockInput = z.infer<typeof zLandingPageCatalogRestockInput>;
+
+export const zLandingPageCatalogRestockOutput = z.strictObject({
+  item: zLandingPageCatalogItem,
+  wasSoldOut: z.boolean(),
+  nowSoldOut: z.boolean(),
+  restockedEventEmitted: z.boolean(),
+});
+export type LandingPageCatalogRestockOutput = z.infer<typeof zLandingPageCatalogRestockOutput>;
+
+// Uy metered pre-drop teaser & last-call copy draft for flash sales and limited drops (#12849, Wave I5).
+export const zLandingPageFlashCopyDraftInput = z.strictObject({
+  pageId: zId,
+  catalogItemId: zId.optional(),
+  angle: z.enum(['pre_drop', 'last_call']).default('pre_drop'),
+  language: z.enum(['vi', 'en']).default('vi'),
+});
+export type LandingPageFlashCopyDraftInput = z.infer<typeof zLandingPageFlashCopyDraftInput>;
+
+export const zLandingPageFlashCopyDraftContent = z.strictObject({
+  socialCaption: zSafeText(1, 800),
+  emailSubject: zSafeText(1, 160),
+  emailBody: zSafeText(1, 1000),
+  tainted: z.literal(true),
+});
+export type LandingPageFlashCopyDraftContent = z.infer<typeof zLandingPageFlashCopyDraftContent>;
+
+export const zLandingPageFlashCopyDraftOutput = z.strictObject({
+  state: z.enum(LANDING_PAGE_AI_STATES),
+  draft: zLandingPageFlashCopyDraftContent.nullable(),
+});
+export type LandingPageFlashCopyDraftOutput = z.infer<typeof zLandingPageFlashCopyDraftOutput>;
 
 export const zLandingPageSummary = z.strictObject({
   id: zId,
@@ -396,8 +462,10 @@ export const socialLandingPagesContract = {
     .input(z.strictObject({ pageId: zId, limit: z.number().int().min(1).max(100).optional() }))
     .output(z.strictObject({ items: z.array(zLandingPageSubmissionItem) })),
   catalogSave: oc.input(zLandingPageCatalogSaveInput).output(z.strictObject({ page: zLandingPageDetail })),
+  catalogRestock: oc.input(zLandingPageCatalogRestockInput).output(zLandingPageCatalogRestockOutput),
   catalogSources: oc.input(z.strictObject({})).output(zLandingPageCatalogSourcesOutput),
   catalogCopyDraft: oc.input(zLandingPageCatalogCopyDraftInput).output(zLandingPageCatalogCopyDraftOutput),
+  flashCopyDraft: oc.input(zLandingPageFlashCopyDraftInput).output(zLandingPageFlashCopyDraftOutput),
   draft: oc.input(zLandingPageDraftInput).output(zLandingPageDraftOutput),
   suggestTestimonials: oc.input(zLandingPageTestimonialSuggestInput).output(zLandingPageTestimonialSuggestOutput),
 };

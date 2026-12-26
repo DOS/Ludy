@@ -286,6 +286,11 @@ import {
   type CsatRecoveryDraftInput,
 } from './crm-csat-recovery.ts';
 import {
+  draftRestockWaitlistNoticeWithDy,
+  type RestockNoticeAiDraftCheckResult,
+  type RestockNoticeAiDraftInput,
+} from './restock-waitlist-ai.ts';
+import {
   draftOrderReturnTriageWithDy,
   type OrderReturnTriageCheckResult,
   type OrderReturnTriageDraftInput,
@@ -4595,6 +4600,15 @@ export class InboxReader {
    * metered under crm.csat_recovery, fenced untrusted comment, forbids unauthorized refunds/discounts/links. */
   draftCsatRecovery(input: CsatRecoveryDraftInput, onUsage?: (usage: AiUsage) => void): Promise<CsatRecoveryCheckResult> {
     return draftCsatRecoveryWithDy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  /** Dy's grounded back-in-stock restock waitlist email notice draft (#12849, Wave I5):
+   * metered under crm.restock_waitlist_notice_draft; zero customer PII in prompt; always tainted=true. */
+  draftRestockWaitlistNotice(
+    input: RestockNoticeAiDraftInput,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<RestockNoticeAiDraftCheckResult> {
+    return draftRestockWaitlistNoticeWithDy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
   }
 
   /** Dy's grounded R2 empathetic reply draft for order return/exchange/warranty claims (#12631, Wave H5):
