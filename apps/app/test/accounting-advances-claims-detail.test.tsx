@@ -448,8 +448,8 @@ describe('Wave 29-1 SSR rendering for Claim Detail Sheet and New Claim Sheet (#1
   it('renders NewExpenseClaimSheet with purchase doc picker, vendor tax, invoice series/date, and receipt upload controls', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(
-      ['documents', 'listPage', { legalEntityId: LE_ID, limit: 500 }],
-      { items: [makePurchaseDoc({})], truncated: false, nextCursor: null },
+      ['documents', 'listPage', 'claim-picker', LE_ID],
+      { items: [makePurchaseDoc({})], truncated: false },
     );
 
     const html = renderToString(

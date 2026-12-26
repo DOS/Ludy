@@ -681,9 +681,30 @@ export function NewExpenseClaimSheet({
   }, [lines]);
 
   const documentsQuery = useQuery({
-    ...orpc.documents.listPage.queryOptions({
-      input: { ...(legalEntityId ? { legalEntityId } : {}), limit: 500 },
-    }),
+    queryKey: ['documents', 'listPage', 'claim-picker', legalEntityId ?? 'default'],
+    queryFn: async () => {
+      const MAX_PAGES = 5;
+      const PAGE_LIMIT = 500;
+      const items: ClaimPurchaseDocumentOption[] = [];
+      let before: string | undefined;
+      let truncated = false;
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const res = await client.documents.listPage({
+          ...(legalEntityId ? { legalEntityId } : {}),
+          ...(before ? { before } : {}),
+          limit: PAGE_LIMIT,
+        });
+        if (!res || !Array.isArray(res.items)) break;
+        items.push(...res.items);
+        if (!res.truncated || !res.nextCursor) {
+          truncated = false;
+          break;
+        }
+        before = res.nextCursor;
+        truncated = true;
+      }
+      return { items, truncated };
+    },
     enabled: open,
     staleTime: 60_000,
   });
@@ -865,6 +886,7 @@ export function NewExpenseClaimSheet({
       updateLine(localId, { purchaseDocumentId: '' });
       return;
     }
+    const invLabel = [doc.series, doc.number].filter(Boolean).join('-');
     updateLine(localId, {
       purchaseDocumentId: doc.id,
       vendorName: doc.partyName,
@@ -875,6 +897,12 @@ export function NewExpenseClaimSheet({
       expenseDate: doc.issueDate,
       amountNet: formatClaimAmountForInput(doc.subtotal, bookCurrency, locale),
       vatAmount: formatClaimAmountForInput(doc.vatAmount, bookCurrency, locale),
+      ...(doc.sourceFileId
+        ? {
+            receiptFileId: doc.sourceFileId,
+            receiptFilename: invLabel || doc.partyName,
+          }
+        : {}),
     });
   };
 
@@ -903,7 +931,9 @@ export function NewExpenseClaimSheet({
       return next;
     });
     try {
-      const { files } = await uploadFiles([file], 'agreement', slug);
+      // Use purpose 'document' so receipts already ingested as upload/email reuse the existing file
+      // without 409 FILE_SOURCE_CONFLICT, and new invoice uploads are never blocked from intake extraction.
+      const { files } = await uploadFiles([file], 'document', slug);
       if (sheetSessionRef.current !== session || !activeLineIdsRef.current.has(localId)) return;
       const uploaded = files[0];
       if (!uploaded?.fileId) {
@@ -2264,7 +2294,8 @@ export function ExpenseClaimDetailSheet({
       input: { claimId: claimId ?? '00000000-0000-4000-8000-000000000000' },
     }),
     enabled: open && claimId !== null,
-    staleTime: 60_000,
+    // Always fetch fresh claim status and linked journal/voucher IDs on open (Inbox approvals do not push a stream hint).
+    staleTime: 0,
   });
 
   const detail = detailQuery.data ?? null;
@@ -2943,6 +2974,7 @@ export function AccountingAdvancesPage() {
       ? primaryAdvancesHitLimit
       : openAdvancesTruncated);
   const claims = useMemo(() => claimsQuery.data?.items ?? [], [claimsQuery.data?.items]);
+  const claimsHitLimit = claims.length >= EMPLOYEE_ADVANCE_LIST_MAX;
 
   const openAdvances = useMemo(
     () => advances.filter((adv) => isOpenAdvanceStatus(adv.status)),
@@ -3677,6 +3709,12 @@ export function AccountingAdvancesPage() {
               </Button>
             </div>
           </div>
+
+          {claimsHitLimit && (
+            <div data-testid="claims-truncated-notice">
+              <Notice>{t('claims.truncatedNotice', { limit: String(EMPLOYEE_ADVANCE_LIST_MAX) })}</Notice>
+            </div>
+          )}
 
           {claimsQuery.isError ? (
             <LoadError
