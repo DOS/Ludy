@@ -201,6 +201,8 @@ services:
       AGENT_GATEWAY_CLIENT_ID: ${AGENT_GATEWAY_CLIENT_ID:-}
       AGENT_GATEWAY_KEY_ID: ${AGENT_GATEWAY_KEY_ID:-}
       AGENT_GATEWAY_PRIVATE_KEY_PEM: ${AGENT_GATEWAY_PRIVATE_KEY_PEM:-}
+      # Let Vy see images attached to a chat (#13114): true sends them, metadata removed, to the gateway. Off by default; needs a gateway with a vision model.
+      AGENT_GATEWAY_VISION_ENABLED: ${AGENT_GATEWAY_VISION_ENABLED:-}
       # Vendor-neutral signed HTTP billing entitlements and usage reporting (#12738): off by default when unset (selfHostBilling).
       BILLING_ENTITLEMENTS_URL: ${BILLING_ENTITLEMENTS_URL:-}
       BILLING_ENTITLEMENTS_KEY_ID: ${BILLING_ENTITLEMENTS_KEY_ID:-}
