@@ -80,7 +80,7 @@ export interface FreelancerPitPreview {
   readonly grossVnd: string | null;
   readonly pitWithholdingVnd: string | null;
   readonly netTransferVnd: string | null;
-  // Set with the amounts.
+  // The day the accountant entered, when it was read and is a real day.
   readonly payoutDate: string | null;
   readonly legalRef: typeof VN_FREELANCER_PIT_LEGAL_REF;
 }
@@ -464,6 +464,8 @@ export function computeFreelancerPitPreview(
     isIndividualContractor: boolean;
   },
 ): FreelancerPitPreview {
+  const enteredDay = input.payoutDate?.trim() ?? '';
+  const day = input.classification === 'resident_service' && isIsoDay(enteredDay) ? enteredDay : null;
   const without = (status: FreelancerPitStatus, reason: FreelancerPitReason): FreelancerPitPreview => ({
     status,
     reason,
@@ -472,7 +474,7 @@ export function computeFreelancerPitPreview(
     grossVnd: null,
     pitWithholdingVnd: null,
     netTransferVnd: null,
-    payoutDate: null,
+    payoutDate: input.isIndividualContractor ? day : null,
     legalRef: VN_FREELANCER_PIT_LEGAL_REF,
   });
 
@@ -483,8 +485,7 @@ export function computeFreelancerPitPreview(
   const currency = (input.currency ?? 'VND').trim().toUpperCase() || 'VND';
   if (currency !== 'VND') return without('review_required', 'non_vnd');
 
-  const day = input.payoutDate?.trim() ?? '';
-  if (!isIsoDay(day)) return without('review_required', 'missing_payout_date');
+  if (day === null) return without('review_required', 'missing_payout_date');
   if (day < VN_FREELANCER_PIT_TRANSITION_FROM) return without('review_required', 'prior_period');
   if (day < VN_FREELANCER_PIT_EFFECTIVE_FROM) return without('review_required', 'transition_period');
 
@@ -501,7 +502,6 @@ export function computeFreelancerPitPreview(
       grossVnd: gross.toFixed(0),
       pitWithholdingVnd: pit.toFixed(0),
       netTransferVnd: gross.minus(pit).toFixed(0),
-      payoutDate: day,
     };
   };
 
@@ -781,16 +781,18 @@ export function expenseReminderMarker(
   pitPreview?: FreelancerPitPreview | undefined,
 ): string {
   const tag = `[${certificateCode?.trim() || envelopeId.slice(0, 8)}]`;
-  // A payout with figures has its own task, so another installment or corrected figures never resolve to an old one.
-  return pitPreview?.payoutDate
-    ? `${tag} [${pitPreview.payoutDate}: ${pitPreview.grossVnd} - ${pitPreview.pitWithholdingVnd} VND]`
-    : tag;
+  if (!pitPreview || pitPreview.status === 'not_applicable') return tag;
+  // A payout with figures has its own task, so another installment or corrected figures never resolve to an old one. A
+  // review has its own marker too, so it never resolves to a task that already tells someone what to withhold.
+  return pitPreview.grossVnd === null
+    ? `${tag} [TNCN/PIT]`
+    : `${tag} [${pitPreview.payoutDate}: ${pitPreview.grossVnd} - ${pitPreview.pitWithholdingVnd} VND]`;
 }
 
 /**
  * Matches an existing open reminder task for the same envelope across locales using the stable
  * contract ref marker `[certificateCode]` or `[envelopeId.slice(0, 8)]` in the task title, plus the payout figures
- * when the preview has them.
+ * or the review marker for an individual.
  */
 export function findExistingExpenseReminderTask<T extends { id: string; title: string; status?: string }>(
   tasks: readonly T[],
@@ -802,9 +804,7 @@ export function findExistingExpenseReminderTask<T extends { id: string; title: s
   const closed = new Set(['done', 'cancelled']);
   for (const task of tasks) {
     if (task.status && closed.has(task.status)) continue;
-    const title = task.title.toLowerCase();
-    // Without figures, a task made for one particular payout is not a match.
-    if (title.includes(marker) && (pitPreview?.payoutDate || !title.includes(`${marker} [`))) {
+    if (task.title.toLowerCase().includes(marker)) {
       return task;
     }
   }

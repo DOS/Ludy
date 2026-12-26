@@ -627,6 +627,13 @@ describe('PIT preview per payout, Decree 253/2026/ND-CP Art. 50.2 (#13153)', () 
     }
   });
 
+  it('keeps the entered day for the reminder while the payout is under review', () => {
+    expect(pit({ payoutDate: '2026-06-30' }).payoutDate).toBe('2026-06-30');
+    expect(pit({ payoutAmount: null }).payoutDate).toBe('2026-12-26');
+    expect(pit({ payoutDate: '2026-02-30' }).payoutDate).toBeNull();
+    expect(pit({ classification: 'unknown' }).payoutDate).toBeNull();
+  });
+
   it('applies from 2026-07-01 and never recalculates earlier payouts', () => {
     expect(pit({ payoutDate: '2026-07-01' }).status).toBe('withhold');
     for (const payoutDate of ['2026-06-30', '2026-01-01']) {
@@ -820,7 +827,7 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
         findExistingExpenseReminderTask(
           [
             { id: 'task-1', title: taskVi.title, status: 'todo' },
-            { id: 'task-review', title: 'Review [SIGN-2026-088]', status: 'todo' },
+            { id: 'task-review', title: 'Review [SIGN-2026-088] [TNCN/PIT]', status: 'todo' },
           ],
           '01900000-0000-7000-8000-000000000201',
           'SIGN-2026-088',
@@ -828,12 +835,13 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
         ),
       ).toBeNull();
     }
-    // and a payout's task never stands in for the review of the next payout.
+    // and neither a payout's task nor one made under the old rule stands in for a review.
     expect(
       findExistingExpenseReminderTask(
         [
+          { id: 'task-old', title: '[Chi phí + 10% TNCN] Thanh toán CTV [SIGN-2026-088]', status: 'todo' },
           { id: 'task-1', title: taskVi.title, status: 'todo' },
-          { id: 'task-review', title: 'Review [SIGN-2026-088]', status: 'todo' },
+          { id: 'task-review', title: 'Review [SIGN-2026-088] [TNCN/PIT]', status: 'todo' },
         ],
         '01900000-0000-7000-8000-000000000201',
         'SIGN-2026-088',
