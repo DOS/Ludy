@@ -2487,6 +2487,9 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       (el) => el.props.testID === 'scorecard-coaching-note-input',
     );
     expect(noteAfterFirstTypo?.props.value).toBe('Ghi chú cần giữ nguyên qua 2 lần sửa chính tả');
+    // Must NOT display a misleading "cleared" banner when note was preserved across word replace
+    const bannersAfterTypo = findElements(typoTree, (el) => el.type === uiStubs.Banner);
+    expect(JSON.stringify(bannersAfterTypo)).not.toContain('Đã xóa ghi chú riêng');
 
     // Replace #2 in the SAME open modal: evictMeeting + S3 arrives FIRST, THEN revision bump #2
     await cache.evictMeeting({
@@ -2719,19 +2722,24 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
     const cappedFacts: DigestFacts = {
       days: 7,
       cut: true,
+      empty: false,
       meetings: [
         {
           meetingId: MEETING_1,
           title: 'Họp giao ban quý',
           startedAt: '2026-12-20T09:00:00Z',
           decisions: Array.from({ length: 30 }, (_, i) => `Quyết định #${i + 1}`),
-          openItems: Array.from({ length: 30 }, (_, i) => ({
+          items: Array.from({ length: 30 }, (_, i) => ({
             id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
             title: `Đầu việc #${i + 1}`,
-            ownerLabel: i === 0 ? null : 'Minh',
+            who: i === 0 ? '' : 'Minh',
+            whoUserId: i === 0 ? null : USER_A,
+            assigneeSeat: i === 0 ? null : 'Kinh doanh',
+            when: '10/12',
+            whenDate: '2026-12-10',
+            due: '2026-12-10T10:00:00Z',
             assigned: i !== 0,
-            dueOn: '2026-12-10',
-            taskStatus: 'todo',
+            taskStatus: i === 0 ? null : 'todo',
           })),
         },
       ],
@@ -2742,9 +2750,12 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       nowMs: Date.parse('2026-12-26T00:00:00Z'),
     });
     expect(partialVi?.isPartial).toBe(true);
+    expect(partialVi?.publishedDecisionsCount).toBe(30);
+    expect(partialVi?.openItemsCount).toBe(30);
     expect(partialVi?.shareText).toContain('Cuộc họp có quyết định/việc mở: 1');
     expect(partialVi?.shareText).not.toContain('Tổng số cuộc họp');
-    expect(partialVi?.shareText).toContain('30+');
+    expect(partialVi?.shareText).toContain('Quyết định đã xuất bản: 30+');
+    expect(partialVi?.shareText).toContain('Việc còn mở: 30+');
     expect(partialVi?.shareText).toContain('chưa đầy đủ');
 
     const savedPartial = await cache.saveWeeklySummary({
@@ -2757,6 +2768,43 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
     expect(savedPartial?.isPartial).toBe(true);
     const loadedPartial = await cache.loadWeeklySummary(SERVER_A, ORG_A, USER_A);
     expect(loadedPartial?.isPartial).toBe(true);
-    expect(loadedPartial?.shareText).toContain('30+');
+    expect(loadedPartial?.shareText).toContain('Việc còn mở: 30+');
+
+    // (g) Unsaved dirty coaching note still flushes on unmount/background even if transcriptLoading
+    // flipped to true while reconnecting.
+    resetHookDriver();
+    const loadingFlushProps = {
+      ...baseProps,
+      meetingId: MEETING_2,
+      transcriptSegments: [] as MeetingTranscriptSegment[],
+      transcriptSignature: 'none',
+      transcriptLoading: false,
+      isReadOnly: true,
+    };
+    let lfTree = renderWithDriver(MobileCallScorecardCard, loadingFlushProps);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    lfTree = renderWithDriver(MobileCallScorecardCard, loadingFlushProps);
+    const [lfInput] = findElements(
+      lfTree,
+      (el) => el.props.testID === 'scorecard-coaching-note-input',
+    );
+    (lfInput!.props.onChangeText as (v: string) => void)('Ghi chú khi đang tải lại bản chép lời');
+    lfTree = renderWithDriver(MobileCallScorecardCard, {
+      ...loadingFlushProps,
+      isReadOnly: false,
+      transcriptLoading: true,
+    });
+    // User leaves screen while transcriptLoading is true -> unmount flush MUST still save under 'none'
+    resetHookDriver();
+    for (let i = 0; i < 15; i += 1) await Promise.resolve();
+    const savedWhileLoading = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_2,
+      transcriptSignature: 'none',
+      allowUnloadedTranscript: true,
+    });
+    expect(savedWhileLoading?.coachingNote).toBe('Ghi chú khi đang tải lại bản chép lời');
   });
 });

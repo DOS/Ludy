@@ -249,7 +249,6 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
         const capturedCacheEpoch = dirtyCacheEpochRef.current;
         if (
           snap.eligible &&
-          !snap.transcriptLoading &&
           snap.activeCache &&
           readMeetingsEpoch() === capturedMeetingsEpoch &&
           snap.activeCache.epoch() === capturedCacheEpoch &&
@@ -293,7 +292,6 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       const capturedCacheEpoch = dirtyCacheEpochRef.current;
       if (
         !snap.eligible ||
-        snap.transcriptLoading ||
         !snap.activeCache ||
         readMeetingsEpoch() !== capturedMeetingsEpoch ||
         snap.activeCache.epoch() !== capturedCacheEpoch ||
@@ -496,6 +494,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       loadedSignatureRef.current = transcriptSignature;
       dirtyNoteRef.current = false;
       setLoadError(false);
+      setSaveFeedback(null);
       setSelectedRubricId(preserved.rubricId);
       setOverrides({ ...preserved.overrides });
       setCoachingNote(preserved.coachingNote);
@@ -644,8 +643,13 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       setOverrides({});
       setCoachingNote('');
       setIncludeNoteInShare(false);
+      const isAwaitingWordReplaceBump =
+        !meetingChanged &&
+        !redactionRevisionChanged &&
+        preserveOnTranscriptEditRef.current &&
+        editPreserveSnapshotRef.current !== null;
       setSaveFeedback(
-        !meetingChanged && hadLocalContent
+        !meetingChanged && hadLocalContent && !isAwaitingWordReplaceBump
           ? {
               tone: 'info',
               text: isEn
