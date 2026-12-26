@@ -1439,7 +1439,7 @@ export function ProjectDrawingsPanel({
 
                   {/* Prominent Current IFC Revision Card */}
                   <div className="space-y-2">
-                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <h4 className="text-xs font-semibold text-muted-foreground">
                       {t('currentIfc.heading')}
                     </h4>
                     {activeDrawing.currentRevision ? (
@@ -1532,7 +1532,7 @@ export function ProjectDrawingsPanel({
                   {/* Revision Timeline Section */}
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      <h4 className="text-xs font-semibold text-muted-foreground">
                         {t('revisions.heading', { count: String(revisions.length) })}
                       </h4>
                       {canUploadSelected && (

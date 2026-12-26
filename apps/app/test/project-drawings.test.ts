@@ -254,7 +254,7 @@ describe('project-drawings RBAC, lifecycle guards, and filters', () => {
 });
 
 describe('portal drawing download helper', () => {
-  const validToken = 'a'.repeat(32);
+  const validToken = 'a'.repeat(43);
 
   it('rejects malformed tokens without calling fetch', async () => {
     let called = false;
