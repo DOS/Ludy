@@ -218,7 +218,7 @@ function isPreparedMatchParties(value: readonly MatchParty[] | PreparedMatchPart
 // Ranks the parties a line may be about. amount: the line's amount without its sign; invoices: invoices of the line's
 // direction for exactly that amount; balances: parties whose open balance on the line's side equals it.
 export function matchLine(
-  line: { description: string; amount: string; ambiguous?: boolean | undefined },
+  line: { description: string; amount: string; ambiguous?: boolean | undefined; bookCurrency?: string | undefined },
   parties: readonly MatchParty[] | PreparedMatchParties,
   invoices: readonly MatchInvoice[],
   balances: readonly MatchBalance[],
@@ -230,6 +230,8 @@ export function matchLine(
   open?: OpenInvoices,
   // The parties whose payment reminder's transfer note the line's text writes (#6709, reminder-memo.ts remindedParties, same org and legal entity as the line).
   reminded: readonly string[] = [],
+  // The org's book currency for currency-aware high-value confidence capping (#12641); defaults to VND.
+  bookCurrency?: string,
 ): LineMatch {
   const prepared = isPreparedMatchParties(parties) ? parties : prepareMatchParties(parties);
   const amount = new Decimal(line.amount).abs();
@@ -315,6 +317,7 @@ export function matchLine(
     reason: suggested ? suggested.reason : (strongest[0]?.reason ?? null),
     candidateCount: candidates.length,
     amount: amount.toFixed(),
+    bookCurrency: bookCurrency ?? line.bookCurrency,
     isAmbiguous: Boolean(line.ambiguous) || strongest.length > 1,
   });
   return {

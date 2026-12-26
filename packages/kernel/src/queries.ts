@@ -57,7 +57,7 @@ import { engageAboutOf, engageViewOf } from './engage-view.ts';
 import { EDITOR_ROLES, decideApproval, proposalEditable } from './approval.ts';
 import { MAX_EXTRACTION_VERSIONS, executedButVoided, extractionCreatedAtIso, latestExtraction, voidedProposals } from './extraction.ts';
 import { archiveQueries } from './archives.ts';
-import { offAppsOf, orgAppsQuery, proposalOfApp, type OrgAppsOptions } from './org-apps.ts';
+import { orgAppsQuery, proposalOfApp, type OrgAppsOptions } from './org-apps.ts';
 import { countStagedStatements, fileStatuses, seesEveryEntity as unscoped, stagedFileStatuses } from './file-status.ts';
 import { agentQueries } from './agents.ts';
 import { channelQueries } from './channels.ts';
@@ -92,18 +92,18 @@ import { mayResubmit, resubmitSource } from './proposal-resubmit.ts';
 import { taxCalendarQueries } from './tax-calendar.ts';
 import { legalEntityQueries } from './legal-entities.ts';
 import { numberingQueries } from './numbering.ts';
-import { memberVyQueries } from './member-vy.ts';
+import { buildMemberVyQueries } from './member-vy.ts';
 import { myPermissions, roleQueries } from './roles.ts';
 import { calendarQueries } from './calendar.ts';
 import { meetingPlatformQueries } from './meeting-platform.ts';
 import { partyQueries } from './parties.ts';
-import { aiBudgetQueries } from './ai-budget.ts';
+import { buildAiBudgetQueries, type BillingSnapshotPort } from './ai-budget.ts';
 import { usageQueries } from './usage-limits.ts';
 import { homeLayoutQueries, type HomeLayoutAppsOptions } from './home-layout.ts';
 import { memberNavPrefsQueries } from './member-nav-prefs.ts';
 import { hrMinutesAttachQueries } from './hr-minutes-attach.ts';
 import { orgApiKeyQueries } from './api-keys.ts';
-import { coworkerChatQueries } from './coworker-chat.ts';
+import { buildCoworkerChatQueries } from './coworker-chat.ts';
 import { externalConnectorQueries } from './external-connectors.ts';
 import { externalMcpQueries } from './external-mcp.ts';
 
@@ -313,6 +313,76 @@ export function revisionLegalEntity(kind: string, named: unknown, own: string): 
 // A top-level key of a stored payload, whatever the rest of it holds.
 function payloadKey(payload: unknown, key: string): unknown {
   return payload !== null && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>)[key] : undefined;
+}
+
+const ISO_CURRENCY_CODE = /^[A-Z]{3}$/;
+
+const PAYLOAD_CURRENCY_KINDS: ReadonlySet<string> = new Set([
+  SUPPLIER_PAYMENT_KIND,
+  ADVANCE_REQUEST_KIND,
+  ADVANCE_REFUND_KIND,
+]);
+
+function normalizeCurrencyCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const code = raw.trim().toUpperCase();
+  return ISO_CURRENCY_CODE.test(code) ? code : null;
+}
+
+// Resolves the ISO-4217 currency in which a proposal's `total` is denominated for evaluateProposalConfidence (#12750):
+// - Converted foreign invoices (`invoice.foreign` present) store `invoice.total` in the org's book currency.
+// - Unconverted foreign invoices (no `invoice.foreign`) store `invoice.total` in `invoice.currency`.
+// - Supplier payments and employee advance request/refund proposals carry their own top-level `currency`.
+// - All other kinds (cash/bank vouchers, journal vouchers, expense claims, etc.) use the org's book currency.
+export function resolveProposalConfidenceCurrency(input: {
+  kind: string;
+  orgBookCurrency: string | null | undefined;
+  payloadCurrency?: string | null | undefined;
+  hasConvertedForeign?: boolean | undefined;
+}): string {
+  const orgCurrency = normalizeCurrencyCode(input.orgBookCurrency) ?? 'VND';
+  if (input.kind === PURCHASE_KIND) {
+    if (input.hasConvertedForeign) return orgCurrency;
+    return normalizeCurrencyCode(input.payloadCurrency) ?? orgCurrency;
+  }
+  if (PAYLOAD_CURRENCY_KINDS.has(input.kind)) {
+    return normalizeCurrencyCode(input.payloadCurrency) ?? orgCurrency;
+  }
+  return orgCurrency;
+}
+
+function proposalPayloadCurrencyMeta(
+  kind: string,
+  raw: unknown,
+): { payloadCurrency: string | null; hasConvertedForeign: boolean } {
+  if (kind === PURCHASE_KIND) {
+    const invoice = payloadKey(raw, 'invoice');
+    if (invoice !== null && typeof invoice === 'object' && !Array.isArray(invoice)) {
+      const rec = invoice as Record<string, unknown>;
+      return {
+        payloadCurrency: typeof rec.currency === 'string' ? rec.currency : null,
+        hasConvertedForeign: rec.foreign !== null && typeof rec.foreign === 'object' && !Array.isArray(rec.foreign),
+      };
+    }
+    return { payloadCurrency: null, hasConvertedForeign: false };
+  }
+  if (PAYLOAD_CURRENCY_KINDS.has(kind)) {
+    const currency = payloadKey(raw, 'currency');
+    return {
+      payloadCurrency: typeof currency === 'string' ? currency : null,
+      hasConvertedForeign: false,
+    };
+  }
+  return { payloadCurrency: null, hasConvertedForeign: false };
+}
+
+async function readOrgBookCurrency(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<string> {
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select('base_currency')
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  return normalizeCurrencyCode(tenant?.base_currency) ?? 'VND';
 }
 
 // The item the list and the detail share. `voided` is not here: the finance module answers it, for a page in the list and
@@ -564,12 +634,24 @@ export const inboxList = defineQuery({
         // Extraction method and line rule provenance for deterministic confidence tiering (#8837).
         sql<string | null>`left(payload ->> 'extractionMethod', 30)`.as('extraction_method'),
         sql<unknown>`(SELECT coalesce(jsonb_agg(jsonb_build_object('source', l #>> '{accountRule,source}', 'ruleId', l #>> '{accountRule,ruleId}', 'scope', l #>> '{accountRule,scope}', 'matchKind', l #>> '{accountRule,matchKind}')), '[]'::jsonb) FROM jsonb_array_elements(CASE WHEN kind = ${PURCHASE_KIND} AND jsonb_typeof(payload -> 'lines') = 'array' THEN payload -> 'lines' ELSE '[]'::jsonb END) l WHERE l -> 'accountRule' IS NOT NULL)`.as('rule_sources'),
+        // Currency context for deterministic high-value confidence caps (#12750): converted foreign invoices already hold
+        // `invoice.total` in the org's book currency, while unconverted foreign invoices, supplier payments, and employee
+        // advance proposals carry their own currency on the payload.
+        sql<string | null>`left(btrim(CASE WHEN kind IN (${SUPPLIER_PAYMENT_KIND}, ${ADVANCE_REQUEST_KIND}, ${ADVANCE_REFUND_KIND}) THEN payload ->> 'currency' WHEN kind = ${PURCHASE_KIND} THEN payload #>> '{invoice,currency}' ELSE NULL END), 10)`.as('payload_currency'),
+        sql<boolean>`coalesce(kind = ${PURCHASE_KIND} AND jsonb_typeof(payload #> '{invoice,foreign}') = 'object', false)`.as('has_converted_foreign'),
       ])
       .where('org_id', '=', ctx.orgId)
       .orderBy('created_at', 'desc')
       .limit(200);
-    // The proposals of an app the org turned off are left out (ADR-0053 section 4): they keep their own expiry, cannot be approved (MODULE_OFF) and are counted by kernel.inbox.hidden.
-    const off = await offAppsOf(ctx.trx, ctx.orgId);
+    // Read the org's disabled apps (ADR-0053 section 4) and immutable book currency (#12750) in one single
+    // primary-key tenant lookup scoped by ctx.orgId (zero extra queries, zero N+1).
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['apps_off', 'base_currency'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const off = tenant?.apps_off ?? [];
+    const orgBookCurrency = normalizeCurrencyCode(tenant?.base_currency) ?? 'VND';
     if (off.length > 0) query = query.where(sql<boolean>`NOT (${proposalOfApp(off)})`);
     if (input.status) query = query.where('status', '=', input.status);
     const rows = await query.execute();
@@ -597,11 +679,18 @@ export const inboxList = defineQuery({
       const anomalyChecks = Number(row.anomaly_checks);
       const unclassifiedLines = Number(row.unclassified_lines);
       const agentInfo = agentFields(row, row.agent_name);
+      const bookCurrency = resolveProposalConfidenceCurrency({
+        kind: row.kind,
+        orgBookCurrency,
+        payloadCurrency: row.payload_currency,
+        hasConvertedForeign: row.has_converted_foreign,
+      });
       const confidence = evaluateProposalConfidence({
         kind: row.kind,
         extractionMethod: row.kind === PURCHASE_KIND ? row.extraction_method : null,
         signatureStatus,
         total,
+        bookCurrency,
         failedChecks,
         warnChecks,
         anomalyChecks,
@@ -818,11 +907,18 @@ export const inboxGet = defineQuery({
       baseItem.learnedRuleIds.length > 0
         ? await loadRuleOverrideStats(ctx, [{ legalEntityId: row.legal_entity_id, ruleIds: baseItem.learnedRuleIds }])
         : new Map<string, Record<string, RuleOverrideStats>>();
+    const orgBookCurrency = await readOrgBookCurrency(ctx);
+    const detailBookCurrency = resolveProposalConfidenceCurrency({
+      kind: baseItem.kind,
+      orgBookCurrency,
+      ...proposalPayloadCurrencyMeta(row.kind, row.payload),
+    });
     const detailConfidence = evaluateProposalConfidence({
       kind: baseItem.kind,
       extractionMethod: parsedPurchasePayload?.extractionMethod ?? null,
       signatureStatus: baseItem.signatureStatus,
       total: baseItem.total,
+      bookCurrency: detailBookCurrency,
       failedChecks: baseItem.failedChecks,
       warnChecks: baseItem.warnChecks,
       anomalyChecks: baseItem.anomalyChecks,
@@ -1178,6 +1274,8 @@ export function kernelQueries(
     now?: (() => Date) | undefined;
     // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
     youtubeOrgDailyBudget?: number | undefined;
+    // Server-side Billing snapshot port for commercial AI budget caps (#12738 Slice 1B).
+    billingSnapshot?: BillingSnapshotPort | undefined;
   },
 ): QueryDef<any, any>[] {
   const convQueries =
@@ -1187,5 +1285,8 @@ export function kernelQueries(
           ...(options.youtubeOrgDailyBudget !== undefined ? { youtubeOrgDailyBudget: options.youtubeOrgDailyBudget } : {}),
         })
       : conversationQueries;
-  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiBudgetQueries, ...memberVyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...coworkerChatQueries, ...externalConnectorQueries, ...externalMcpQueries];
+  const aiQueries = buildAiBudgetQueries({ billingSnapshot: options.billingSnapshot });
+  const vyQueries = buildMemberVyQueries({ billingSnapshot: options.billingSnapshot });
+  const cwQueries = buildCoworkerChatQueries({ billingSnapshot: options.billingSnapshot });
+  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries];
 }

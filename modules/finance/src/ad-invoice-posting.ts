@@ -2,6 +2,7 @@
 import { sql } from 'kysely';
 import { type QueryContext, DomainError, defineQuery } from '@ludy/kernel-runtime';
 import {
+  type AccountingRegime,
   type AdInvoicePostingRequest,
   type JournalVoucherRequest,
   type AdInvoicePostingSource,
@@ -10,9 +11,26 @@ import {
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { orgBookCurrency, roundBookAmount } from './book-currency.ts';
-import { booksOn } from './books.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { lastDayOf } from './marketplace-settlement-months.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+
+export function resolveAdInvoiceAccounts(regime: AccountingRegime): {
+  defaultExpenseAccount: string;
+  payableAccount: string;
+} {
+  if (isInternationalRegime(regime)) {
+    return {
+      defaultExpenseAccount: accountFor(regime, 'selling_expense'),
+      payableAccount: accountFor(regime, 'accounts_payable'),
+    };
+  }
+  return {
+    defaultExpenseAccount: regime === 'tt133' ? '6421' : '6418',
+    payableAccount: accountFor(regime, 'accounts_payable'),
+  };
+}
 
 export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdInvoicePostingRequest): Promise<JournalVoucherRequest> {
   const { adInvoiceId, rate, supplierPartyId: requestedSupplierPartyId } = req.adInvoicePosting;
@@ -38,11 +56,13 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
   const multiplier = sourceCurrency === bookCurrency ? 1 : money(rate!);
   const vndAmount = roundBookAmount(money(source.amount).times(multiplier), bookCurrency);
 
-  // Builds balanced 2 lines (invoice: Dr expenseAccount / Cr 331; credit_memo: reverse; default expenseAccount: ad_account.expenseAccountCode else 6421 TT133 / 6418 TT200 & TT99).
+  // Builds balanced 2 lines (invoice: Dr expenseAccount / Cr payableAccount; credit_memo: reverse).
+  // Default accounts follow the active regime: VN TT133 (6421 / 331), VN TT99 (6418 / 331), Global (6100 / 2000).
   const entryDate = source.issueDate ?? lastDayOf(source.month);
   const resolvedLeId = await resolveLegalEntity(ctx, source.legalEntityId);
   const books = await booksOn(ctx, resolvedLeId, entryDate);
-  const defaultExpenseAccount = books.regime.toLowerCase() === 'tt133' ? '6421' : '6418';
+  const regime = regimeOf(books.regime.toLowerCase());
+  const { defaultExpenseAccount, payableAccount } = resolveAdInvoiceAccounts(regime);
   const expenseAccount = source.expenseAccountCode ?? defaultExpenseAccount;
 
   const sourceSupplierPartyId =
@@ -55,7 +75,9 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
     throw new DomainError(
       'PARTY_REQUIRED',
       422,
-      'Hạch toán vào tài khoản 331 cần chọn và xác nhận đối tượng nhà cung cấp trước khi tạo phiếu.',
+      isInternationalRegime(regime)
+        ? `Posting to accounts payable (${payableAccount}) requires selecting and confirming a supplier party before creating the voucher.`
+        : `Hạch toán vào tài khoản ${payableAccount} cần chọn và xác nhận đối tượng nhà cung cấp trước khi tạo phiếu.`,
     );
   }
 
@@ -67,19 +89,25 @@ export async function adInvoicePostingVoucherRequest(ctx: QueryContext, req: AdI
     .executeTakeFirst();
 
   if (!party) {
-    throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tượng nhà cung cấp đã chọn.');
+    throw new DomainError(
+      'PARTY_NOT_FOUND',
+      404,
+      isInternationalRegime(regime)
+        ? 'Selected supplier party was not found.'
+        : 'Không tìm thấy đối tượng nhà cung cấp đã chọn.',
+    );
   }
 
   let lines;
   if (source.invoiceType === 'credit_memo') {
     lines = [
-      { account: '331', debit: vndAmount, credit: '0', partyId: supplierPartyId, memo: `Credit memo ${source.externalInvoiceId}` },
+      { account: payableAccount, debit: vndAmount, credit: '0', partyId: supplierPartyId, memo: `Credit memo ${source.externalInvoiceId}` },
       { account: expenseAccount, debit: '0', credit: vndAmount, memo: `Credit memo ${source.externalInvoiceId}` },
     ];
   } else {
     lines = [
       { account: expenseAccount, debit: vndAmount, credit: '0', memo: `Invoice ${source.externalInvoiceId}` },
-      { account: '331', debit: '0', credit: vndAmount, partyId: supplierPartyId, memo: `Invoice ${source.externalInvoiceId}` },
+      { account: payableAccount, debit: '0', credit: vndAmount, partyId: supplierPartyId, memo: `Invoice ${source.externalInvoiceId}` },
     ];
   }
 

@@ -805,25 +805,26 @@ describe('Currency-aware provision validation & Global pack parity (#12204)', ()
     expect(exportBtn).toMatch(/\sdisabled(?:=""|(?=[\s>]))/);
   });
 
-  it('gates GL tie-out, DIO, COGS health, and 632/2294 provision drafting on international COA (US GAAP / IFRS SME) while keeping sub-ledger aging & CSV export active', () => {
+  it('renders full Global GL tie-out, DIO, COGS health, and 5000/1290 provision drafting on international COA (US GAAP / IFRS SME) while keeping sub-ledger aging & CSV export active', () => {
     const usGaapWb = sampleWorkbench({
+      regime: 'us_gaap',
       gl: {
-        gl152: '0',
-        gl153: '0',
-        gl155: '0',
-        gl156: '0',
-        glInventoryGross: '0',
-        existingProvision2294: '0',
+        gl152: '400.00',
+        gl153: '100.00',
+        gl155: '500.00',
+        gl156: '2000.00',
+        glInventoryGross: '3000.00',
+        existingProvision2294: '150.25',
         negative2294Anomaly: false,
-        glInventoryNet: '0',
+        glInventoryNet: '2849.75',
         waitingShortage1381: '0',
-        subledger156Value: '0',
+        subledger156Value: '2000.00',
         subledgerTotalValue: '3000.00',
         reconciliationGap156: '0',
         glSubledgerMismatch: false,
-        periodCogs: '0',
+        periodCogs: '1800.00',
         periodDays: 30,
-        dioDays: null,
+        dioDays: '50.0',
       },
       slowDeadSkus: [
         {
@@ -866,6 +867,11 @@ describe('Currency-aware provision validation & Global pack parity (#12204)', ()
         unpricedCount: 1,
         unpricedReturnedCount: 1,
       },
+      provisionHint: {
+        ...sampleWorkbench().provisionHint,
+        existing2294Balance: '150.25',
+        accounts: { expense: '5000', provision: '1290' },
+      },
     });
 
     const usGaapHtml = renderSsr({
@@ -874,45 +880,32 @@ describe('Currency-aware provision validation & Global pack parity (#12204)', ()
       locale: 'en',
       currency: 'USD',
       org: { slug: 'us-co', localizationPack: 'global', baseCurrency: 'USD', role: 'owner' },
-      booksRegime: { regime: 'us_gaap' },
     });
 
-    // Shows real accounting standard badge from booksRegime.effective
+    // Shows real accounting standard badge from workbench.regime
     expect(usGaapHtml).toContain('data-testid="inventory-health-regime-badge"');
     expect(usGaapHtml).toContain('US GAAP');
-    // Shows accurate sub-ledger capital ($3,000.00) and keeps 1200 aging table + CSV export active
+    // Shows accurate Global GL capital ($3,000.00 gross, $2,849.75 net) and Global COA codes 1200-1230 & 1290
     expect(usGaapHtml).toContain('$3,000.00');
+    expect(usGaapHtml).toContain('$2,849.75');
     expect(usGaapHtml).toContain('1200');
+    expect(usGaapHtml).toContain('1210');
+    expect(usGaapHtml).toContain('1220');
+    expect(usGaapHtml).toContain('1230');
+    expect(usGaapHtml).toContain('1290');
+    expect(usGaapHtml).toContain('50 days');
     expect(usGaapHtml).toContain('data-testid="inventory-health-export-csv"');
+    expect(usGaapHtml).toContain('data-testid="inventory-health-gl-reconciliation"');
+    expect(usGaapHtml).toContain('data-testid="inventory-health-open-provision-btn"');
     // Keeps stock-move negative-stock and unpriced-move alerts visible on international charts
     expect(usGaapHtml).toContain('data-testid="inventory-health-negative-stock-alert"');
     expect(usGaapHtml).toContain('SP-NEG-US');
     expect(usGaapHtml).toContain('data-testid="inventory-health-unpriced-alert"');
     expect(usGaapHtml).toContain('SP-UNP-US');
-    // Explicitly gates misleading VN-GL tie-out, fake "COGS healthy", and broken 632/2294 provision sheet
-    expect(usGaapHtml).toContain('data-testid="inventory-health-intl-gl-unsupported"');
-    expect(usGaapHtml).toContain('data-testid="inventory-health-intl-provision-unsupported"');
-    expect(usGaapHtml).not.toContain('data-testid="inventory-health-gl-reconciliation"');
-    expect(usGaapHtml).not.toContain('data-testid="inventory-health-open-provision-btn"');
-    expect(usGaapHtml).not.toContain('Sub-ledger tied out');
-    expect(usGaapHtml).not.toContain('COGS healthy');
+    // Zero VN Circular 48 / TK 152-156 / 2294 / 632 leakage
+    expect(usGaapHtml).not.toContain('data-testid="inventory-health-intl-gl-unsupported"');
+    expect(usGaapHtml).not.toContain('data-testid="inventory-health-intl-provision-unsupported"');
     expect(usGaapHtml).not.toMatch(/TK\s*15[2356]|TK\s*2294|TK\s*632|TT\s*48|TT133|TT99/);
-
-    // Pending booksRegime.effective on Global org: holds GL/COGS/provision in skeleton (never false "Sub-ledger tied out" / "COGS healthy")
-    const pendingRegimeHtml = renderSsr({
-      workbench: usGaapWb,
-      slug: 'us-co',
-      locale: 'en',
-      currency: 'USD',
-      org: { slug: 'us-co', localizationPack: 'global', baseCurrency: 'USD', role: 'owner' },
-      booksRegime: null,
-    });
-    expect(pendingRegimeHtml).toContain('data-testid="inventory-health-regime-loading"');
-    expect(pendingRegimeHtml).toContain('data-testid="inventory-health-export-csv"');
-    expect(pendingRegimeHtml).toContain('$3,000.00');
-    expect(pendingRegimeHtml).not.toContain('Sub-ledger tied out');
-    expect(pendingRegimeHtml).not.toContain('COGS healthy');
-    expect(pendingRegimeHtml).not.toContain('data-testid="inventory-health-open-provision-btn"');
   });
 
   it('keeps 100% VI/EN i18n parity and zero forbidden terminology under stock.health', () => {
@@ -1112,15 +1105,20 @@ describe('InventoryHealthWorkbench CSV export & Global decimal provision DOM flo
     }
   });
 
-  it('shows LoadError retry and keeps aging + CSV active when booksRegime.effective fails on a Global org', async () => {
-    state.workbench = sampleWorkbench();
+  it('fails closed on provision drafting and CSV export when cached org slug does not match active route slug', async () => {
+    state.workbench = sampleWorkbench({
+      regime: 'us_gaap',
+      provisionHint: {
+        ...sampleWorkbench().provisionHint,
+        accounts: { expense: '5000', provision: '1290' },
+      },
+    });
     state.org = {
-      slug: 'global-co',
-      localizationPack: 'global',
-      baseCurrency: 'USD',
+      slug: 'other-stale-org',
+      localizationPack: 'vn',
+      baseCurrency: 'VND',
       role: 'owner',
     };
-    state.booksRegimeError = new Error('REGIME_LOAD_FAILED');
 
     const container = document.createElement('div') as unknown as FakeDomNode;
     document.body.appendChild(container as unknown as Node);
@@ -1150,11 +1148,9 @@ describe('InventoryHealthWorkbench CSV export & Global decimal provision DOM flo
       await Promise.resolve();
     });
 
-    expect(container.querySelector('[data-testid="inventory-health-regime-error"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="inventory-health-export-csv"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="inventory-health-gl-reconciliation"]')).toBeNull();
-    expect(container.querySelector('[data-testid="inventory-health-open-provision-btn"]')).toBeNull();
-    expect(container.textContent).not.toContain('Sub-ledger tied out');
-    expect(container.textContent).not.toContain('COGS healthy');
+    const exportBtn = container.querySelector('[data-testid="inventory-health-export-csv"]')!;
+    const provisionBtn = container.querySelector('[data-testid="inventory-health-open-provision-btn"]')!;
+    expect(exportBtn.getAttribute('disabled')).not.toBeNull();
+    expect(provisionBtn.getAttribute('disabled')).not.toBeNull();
   });
 });

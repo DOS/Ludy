@@ -413,9 +413,12 @@ export function AccountingWorkbench({ slug, legalEntityId, ready, isGlobalPack =
           </Link>
         </div>
       </Card>
-      {!isGlobalPack && (
-        <DebtOffsetAdvancePanel slug={slug} {...(legalEntityId ? { legalEntityId } : {})} ready={ready} />
-      )}
+      <DebtOffsetAdvancePanel
+        slug={slug}
+        {...(legalEntityId ? { legalEntityId } : {})}
+        ready={ready}
+        isGlobalPack={isGlobalPack}
+      />
     </section>
   );
 }

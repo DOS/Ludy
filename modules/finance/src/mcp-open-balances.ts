@@ -13,7 +13,7 @@ import { Decimal, money } from '@ludy/l10n-vn';
 import { SUPPLIER_PAYMENT_COMMAND } from '@ludy/kernel-contract';
 import { companyGrantOnly, wholeOrgEntity } from './mcp-whole-org.ts';
 import { databaseToday } from './period-lock.ts';
-import { loadCustomers } from './payment-reminders.ts';
+import { loadCustomers, receivableAccountPrefix } from './payment-reminders.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 export const MCP_BALANCES_DEFAULT = 25;
@@ -79,8 +79,9 @@ export const mcpOpenBalances = defineQuery({
     const entity = await wholeOrgEntity(ctx);
     const today = await databaseToday(ctx.trx);
     if (input.side === 'receivable') {
+      const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
       const list: Accum[] = [];
-      for (const c of await loadCustomers(ctx, entity, today)) {
+      for (const c of await loadCustomers(ctx, entity, today, undefined, { accountPrefix })) {
         const a: Accum = { partyId: c.partyId, name: line(c.name), buckets: empty(), count: c.receivable.open.length, oldest: Number.NEGATIVE_INFINITY };
         for (const i of c.receivable.open) {
           const key = bucketOf(i.daysOverdue);

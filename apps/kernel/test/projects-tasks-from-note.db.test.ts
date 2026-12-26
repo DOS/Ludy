@@ -25,6 +25,7 @@ import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { runProjectsTasksFromNote, tasksFromNoteStatusOf, type MeetingSummaryDeps } from '../src/member-vy-ports.ts';
+import { dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -99,7 +100,7 @@ describe.skipIf(!ADMIN)('Projects P7 (#2598): Vy proposes tasks from a note (PG1
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
 
-    adminPool = new pg.Pool({ connectionString: adminUrl, max: 2 });
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
     pool = createPool({ connectionString: appUrl.toString(), max: 4 });
     db = createDb(pool);
 
@@ -121,10 +122,7 @@ describe.skipIf(!ADMIN)('Projects P7 (#2598): Vy proposes tasks from a note (PG1
     await pool?.end();
     await adminPool?.end();
     if (!ADMIN) return;
-    const root = new pg.Client({ connectionString: ADMIN });
-    await root.connect();
-    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await root.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   const okMeter: AiMeter = { admit: async () => undefined, record: async () => undefined };

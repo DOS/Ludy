@@ -16,6 +16,7 @@ import {
   zFinanceExpenseBudgetSetInput,
   zFinanceExpenseBudgets,
   zFinanceExpenseBudgetsGetInput,
+  type ExpenseBudgetRegime,
   type FinanceExpenseBudgetResetDefaultsInput,
   type FinanceExpenseBudgetResetDefaultsResult,
   type FinanceExpenseBudgetSaved,
@@ -26,7 +27,7 @@ import {
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
-import { buildExpenseBudgets, usableDefaultMonths } from './domain/expense-budgets.ts';
+import { buildExpenseBudgets, operatingExpensePrefixes, usableDefaultMonths } from './domain/expense-budgets.ts';
 import { monthBounds, type MonthAmounts } from './domain/expense-variance.ts';
 import { booksRows } from './expense-variance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -36,9 +37,6 @@ import { balances } from './statements.ts';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 
-// Operating expense accounts tracked by monthly budgets: TT133 6421/6422/154 and TT99 641/642/154.
-const OPERATING_EXPENSE_PREFIXES = ['641', '642', '154'] as const;
-
 const usersOnly = () => new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thiết lập hoặc đặt lại ngân sách chi phí được');
 
 const text = (value: DecimalValue): string => (value.isZero() ? '0' : value.toFixed());
@@ -47,11 +45,17 @@ const lockEntity = (ctx: CommandContext, entity: string) =>
   sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.expense_budget:${ctx.orgId}:${entity}`}, 0))`.execute(ctx.trx);
 
 // Net operating expense (debit minus credit) per account code across `months` in ONE UNION ALL statement,
-// reusing balances() which excludes closing entries touching 911.
-async function operatingMonthlyAmounts(ctx: QueryContext, entity: string, months: readonly string[]): Promise<MonthAmounts[]> {
+// reusing balances() which excludes closing entries touching the active regime's P&L summary account (911 for VN, 8900 for Global).
+async function operatingMonthlyAmounts(
+  ctx: QueryContext,
+  entity: string,
+  months: readonly string[],
+  regime: ExpenseBudgetRegime,
+): Promise<MonthAmounts[]> {
+  const prefixes = operatingExpensePrefixes(regime);
   const parts = months.map((month) => {
     const { from, to } = monthBounds(month);
-    return balances(ctx, entity, from, to, true, OPERATING_EXPENSE_PREFIXES).select(sql.lit(month).as('part'));
+    return balances(ctx, entity, from, to, true, prefixes, undefined, regime).select(sql.lit(month).as('part'));
   });
   const [first, ...rest] = parts;
   if (!first) return [];
@@ -92,9 +96,9 @@ export async function financeExpenseBudgetsGet(ctx: QueryContext, input: Finance
     .execute();
 
   const booksStart = first?.first ? String(first.first).slice(0, 10) : null;
-  const { months: defaultMonths } = usableDefaultMonths(input.month, today, books, booksStart);
+  const { regime, months: defaultMonths } = usableDefaultMonths(input.month, today, books, booksStart);
   const monthsToRead = [...defaultMonths, input.month];
-  const monthlyAmounts = await operatingMonthlyAmounts(ctx, entity, monthsToRead);
+  const monthlyAmounts = await operatingMonthlyAmounts(ctx, entity, monthsToRead, regime);
 
   const manualBudgets = new Map<ExpenseBudgetCategory, string>();
   for (const row of savedRows) {

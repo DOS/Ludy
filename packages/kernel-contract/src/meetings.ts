@@ -1565,10 +1565,28 @@ export type MeetingLinkRemoved = z.infer<typeof zMeetingLinkRemoved>;
 
 // The meetings linked to one target, as the viewer may read them: a meeting the viewer does not read is not in the list at all (no row, no title).
 export const MEETING_LINK_PAGE = 50;
+// Keyset paging for a caller that lists past the first page (#9579: the CRM deal timeline). Without `keyset` the answer is the newest MEETING_LINK_PAGE rows in the order below, as before. With it the rows are
+// ordered by (the meeting's day, the link id) descending, both unique together, so a page boundary never splits a tie; `before` is the (sortAt, linkId) of the last row of the previous page, and every row of
+// a keyset answer carries its `sortAt`. The meetings the viewer may not read are not rows on any page, so a page is never short because of them.
+// `at` is cast to timestamptz by the query, so it carries the same range guard as the other keyset cursors of this file (`afterStartedAt`): year 0000 would pass the format and fail the cast.
+export const zMeetingsOfTargetCursor = z.strictObject({
+  at: z.iso
+    .datetime()
+    .max(64)
+    .refine((v) => PG_TIMESTAMPTZ_RANGE.test(v), 'Timestamp must be within PostgreSQL timestamptz range (year >= 0001)'),
+  linkId: zId,
+});
+export type MeetingsOfTargetCursor = z.infer<typeof zMeetingsOfTargetCursor>;
 export const zMeetingsOfTargetInput = z.strictObject({
   kind: zMeetingLinkKind,
   targetId: zId,
   limit: z.number().int().min(1).max(MEETING_LINK_PAGE).optional(),
+  // An empty `keyset: {}` is a mode switch, not a no-op: the first page of a keyset listing (link-id tiebreak, `sortAt` on every row). Omit the field for the unchanged answer.
+  keyset: z.strictObject({ before: zMeetingsOfTargetCursor.optional() }).optional(),
+  // Only the meetings that have a published action item still open (the same items `openItems` counts, read in the viewer's own context: a task the viewer cannot read keeps its item open). It only NARROWS the
+  // answer: every filter above and the row policies still apply, the order and the cursor are those of the unfiltered listing, and a page holds up to `limit` such meetings, so a caller that keeps only
+  // meetings with an open item (the CRM timeline's tasks filter, #12260) never reads a page of meetings it drops. Omitted or false is the unchanged answer.
+  onlyOpenItems: z.boolean().optional(),
 });
 export type MeetingsOfTargetInput = z.infer<typeof zMeetingsOfTargetInput>;
 
@@ -1583,6 +1601,8 @@ export const zMeetingOfTarget = z.strictObject({
   // The counts of the project card (L47, #5887): decisions of the published minutes and published action items still open. Optional so an older reader of the answer keeps working; the server always sets them.
   decisions: z.number().int().min(0).optional(),
   openItems: z.number().int().min(0).optional(),
+  // Only in a keyset answer (#9579): the meeting's day in UTC with microseconds, `coalesce(started_at, created_at)`, the key the order and `before` use.
+  sortAt: z.iso.datetime().optional(),
 });
 export type MeetingOfTarget = z.infer<typeof zMeetingOfTarget>;
 
@@ -1989,6 +2009,8 @@ export const OPEN_ACTIONS_OPTIONS_MAX = 50;
 export const OPEN_ACTIONS_WORDS_MAX = 8;
 export const OPEN_ACTION_OWNER_SCOPES = ['all', 'mine', 'unassigned'] as const;
 export type OpenActionOwnerScope = (typeof OPEN_ACTION_OWNER_SCOPES)[number];
+export const OPEN_ACTION_URGENCIES = ['all', 'overdue', 'today', 'this_week'] as const;
+export type OpenActionUrgency = (typeof OPEN_ACTION_URGENCIES)[number];
 
 export const zOpenActionItemsInput = z.strictObject({
   partyId: zId.optional(),
@@ -1996,6 +2018,9 @@ export const zOpenActionItemsInput = z.strictObject({
   projectId: zId.optional(),
   ownerScope: z.enum(OPEN_ACTION_OWNER_SCOPES).optional(),
   overdueOnly: z.boolean().optional(),
+  urgency: z.enum(OPEN_ACTION_URGENCIES).optional(),
+  assigneeUserId: zId.optional(),
+  meetingId: zId.optional(),
   q: z
     .string()
     .trim()
@@ -2026,6 +2051,8 @@ export const zOpenActionItemRow = z.strictObject({
   whenDate: z.string().nullable(),
   overdue: z.boolean(),
   assigned: z.boolean(),
+  // Caller-readable accepted task id; strictly null when unaccepted or when taskHidden === true (#12887).
+  taskId: zId.nullable().optional(),
   taskStatus: z.enum(SERIES_TASK_STATUSES).nullable(),
   taskHidden: z.boolean().optional(),
   // What the item carries as stored (contact details in the title, asked out loud), as the meeting's own screen shows them (#8857).
@@ -2049,8 +2076,12 @@ export const zOpenActionItemsResponse = z.strictObject({
   hasMore: z.boolean(),
   totalOpen: z.number().int().min(0),
   overdueCount: z.number().int().min(0),
+  todayCount: z.number().int().min(0).optional(),
+  thisWeekCount: z.number().int().min(0).optional(),
   partyOptions: z.array(zOpenActionFilterOption),
   dealOptions: z.array(zOpenActionFilterOption),
   projectOptions: z.array(zOpenActionFilterOption),
+  assigneeOptions: z.array(zOpenActionFilterOption).optional(),
+  meetingOptions: z.array(zOpenActionFilterOption).optional(),
 });
 export type OpenActionItemsResponse = z.infer<typeof zOpenActionItemsResponse>;

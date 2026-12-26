@@ -8,7 +8,13 @@
 // says the gateway itself cannot serve (rejected credentials, no payment, the app's cap or owner, rate limit, outage) ends the pass, so one
 // bad day does not turn into a request per org per tick. Logs carry org prefixes and codes only, never a name, an agent id, or a grant id.
 import { sql } from 'kysely';
-import { ExternalAgentHttpError, ExternalAgentNotConfiguredError, ExternalAgentValidationError, type AgentProvisioningPort } from '@ludy/agent';
+import {
+  ExternalAgentHttpError,
+  ExternalAgentNotConfiguredError,
+  ExternalAgentValidationError,
+  type AgentProvisioningPort,
+  type ProvisionableCoworkerKey,
+} from '@ludy/agent';
 import type { Db } from '@ludy/db';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 
@@ -23,15 +29,20 @@ export const COWORKER_PROVISION_ORGS_PER_PASS = 20;
 export const COWORKER_AGENT_END_PER_PASS = 10;
 // An org (or a queue entry) that has failed this many tries (about two hours of backoff) is logged once as stuck, so an operator sees it (docs/runbooks/org-offboarding.md).
 export const COWORKER_STUCK_AFTER = 6;
-// Pace per gateway HTTP call (L6, #7295): the gateway enforces 30 provisioning calls per minute per app.
-// Provision makes 1 call (POST); remove and agent-end make up to 2 (GET + DELETE). At 2.2s per call weight,
-// any 60-second window stays at or below 28 calls while a worst-case pass (60 calls) finishes in ~2.2 minutes.
-export const COWORKER_PROVISION_CALL_GAP_MS = 2_200;
+// Pace per gateway HTTP call (L6, #7295, #7289): the gateway enforces 30 provisioning calls per minute per app.
+// Provision makes 1 call (POST); remove and agent-end make up to 2 (GET + DELETE). At 3.0s per call weight,
+// the background sweep uses at most 20 calls/min, reserving 10 calls/min of headroom for interactive 1-click toggles.
+export const COWORKER_PROVISION_CALL_GAP_MS = 3_000;
 // Upper bound on the in-memory stuck-logged set (L3, #7295): per-org retry state moved to Postgres in #7659,
 // and bounding this set prevents stale entries (orgs resolved or purged out of band) from growing unboundedly.
 export const COWORKER_STUCK_LOGGED_MAX = 1_000;
-// The name the gateway gives the org's assistant.
-const DEFAULT_NAME = 'Vy';
+// The display names the gateway gives each provisioned coworker role.
+const COWORKER_DISPLAY_NAMES: Record<ProvisionableCoworkerKey, string> = {
+  gm: 'Vy',
+  finance: 'Ly',
+  sales: 'Dy',
+  marketing: 'Uy',
+};
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -80,35 +91,41 @@ export function createCoworkerProvisionBackoff(): CoworkerProvisionBackoff {
   return { gateway: { failures: 0, retryAt: 0 }, stuckLogged: new Set() };
 }
 
-// Writes an org's retry state. A failing write is only logged: it must not end the pass or hide the answer already counted (the next due list simply lists the org again).
-async function recordRetry(workerDb: Db, orgId: string, blame: boolean): Promise<number | null> {
+// Writes a role's retry state. A failing write is only logged: it must not end the pass or hide the answer already counted (the next due list simply lists the role again).
+async function recordRetry(workerDb: Db, orgId: string, coworkerKey: ProvisionableCoworkerKey, blame: boolean): Promise<number | null> {
   try {
-    const { rows } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_provision_retry_fail(${orgId}::uuid, ${blame}) AS failures`.execute(workerDb);
+    const { rows } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_provision_retry_fail_role(${orgId}::uuid, ${coworkerKey}::text, ${blame}) AS failures`.execute(workerDb);
     return rows[0]?.failures ?? null;
   } catch (error) {
-    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} retry state`, codeOf(error));
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} ${coworkerKey} retry state`, codeOf(error));
     return null;
   }
 }
 
-// A success clears the org's retry state. A failing clear is only logged (it must not turn a success into a counted failure); a stale row only delays the org's next listing, never its handling.
-// Answers whether the org had a retry row, that is whether it had failed before.
-async function clearRetry(workerDb: Db, orgId: string): Promise<boolean> {
+// A success clears the role's retry state. A failing clear is only logged (it must not turn a success into a counted failure); a stale row only delays the role's next listing, never its handling.
+// Answers whether the role had a retry row, that is whether it had failed before.
+async function clearRetry(workerDb: Db, orgId: string, coworkerKey: ProvisionableCoworkerKey): Promise<boolean> {
   try {
-    const { rows } = await sql<{ cleared: boolean }>`SELECT ludy_kernel.coworker_provision_retry_clear(${orgId}::uuid) AS cleared`.execute(workerDb);
+    const { rows } = await sql<{ cleared: boolean }>`SELECT ludy_kernel.coworker_provision_retry_clear_role(${orgId}::uuid, ${coworkerKey}::text) AS cleared`.execute(workerDb);
     return rows[0]?.cleared === true;
   } catch (error) {
-    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} retry state`, codeOf(error));
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} ${coworkerKey} retry state`, codeOf(error));
     return false;
   }
 }
 
-// Tells the org's owners and admins (#7660) that the sweep keeps failing for it, or takes the notice back once it succeeded. A failing notice is only logged: the sweep's own work is done.
-async function noticeStuck(runtime: Runtime, orgId: string, input: { state: 'stuck'; action: 'provision' | 'remove' } | { state: 'recovered' }): Promise<void> {
+// Tells the org's owners and admins (#7660, #7289) that the sweep keeps failing for a role, or takes that role's notice back once it succeeded. A failing notice is only logged: the sweep's own work is done.
+async function noticeStuck(
+  runtime: Runtime,
+  orgId: string,
+  input:
+    | { state: 'stuck'; action: 'provision' | 'remove'; coworkerKey: ProvisionableCoworkerKey }
+    | { state: 'recovered'; coworkerKey: ProvisionableCoworkerKey },
+): Promise<void> {
   try {
     await runtime.execute('kernel.coworker.provision.notify', input, { actor: ACTOR, orgId });
   } catch (error) {
-    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} notice`, codeOf(error));
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} ${input.coworkerKey} notice`, codeOf(error));
   }
 }
 
@@ -151,84 +168,158 @@ export async function sweepCoworkerProvisioning(deps: {
     nextGatewayCallAt = now() + weight * callGapMs;
   };
   // The due list holds only orgs that do not wait out a backoff, oldest wait first, so the pass handles the first COWORKER_PROVISION_ORGS_PER_PASS of it.
-  const { rows: ready } = await sql<{ org_id: string; action: string; external_agent_id: string | null }>`
-    SELECT org_id, action, external_agent_id FROM ludy_kernel.coworker_provision_due(${COWORKER_PROVISION_RECENT_DAYS}::int, ${COWORKER_PROVISION_ORGS_PER_PASS}::int)`.execute(deps.workerDb);
+  const { rows: ready } = await sql<{ org_id: string; coworker_key: ProvisionableCoworkerKey; action: string; external_agent_id: string | null }>`
+    SELECT org_id, coworker_key, action, external_agent_id FROM ludy_kernel.coworker_provision_due_roles(${COWORKER_PROVISION_RECENT_DAYS}::int, ${COWORKER_PROVISION_ORGS_PER_PASS}::int)`.execute(deps.workerDb);
   let gatewayFailed = false;
   for (const row of ready) {
-    // True only while awaiting the gateway port: any error before (pre-check) or after (record step) is local to this org and never stops the pass.
+    const stuckKey = row.coworker_key === 'gm' ? row.org_id : `${row.org_id}:${row.coworker_key}`;
+    // True only while awaiting the gateway port: any error before (pre-check) or after (record step) is local to this role and never stops the pass.
     let callingGateway = false;
     try {
-      if (row.action === 'provision') {
+      if (row.action === 'provision' || row.action === 'reconcile_grant') {
         await waitForGatewayTurn();
+        if (row.action === 'reconcile_grant' && row.external_agent_id) {
+          const stillDue = await deps.runtime.query<{ due: boolean }>(
+            'kernel.coworker.provision.reconcile_due',
+            { coworkerKey: row.coworker_key, externalAgentId: row.external_agent_id },
+            { actor: ACTOR, orgId: row.org_id },
+          );
+          if (!stillDue.due) {
+            if (await clearRetry(deps.workerDb, row.org_id, row.coworker_key)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered', coworkerKey: row.coworker_key });
+            backoff.stuckLogged.delete(stuckKey);
+            continue;
+          }
+        }
         reserveGatewaySlot(1);
         callingGateway = true;
-        const made = await deps.port.provisionOrgDefault({ orgId: row.org_id, coworkerKey: 'gm', displayName: DEFAULT_NAME });
+        const made = await deps.port.provisionOrgDefault({
+          orgId: row.org_id,
+          coworkerKey: row.coworker_key,
+          displayName: COWORKER_DISPLAY_NAMES[row.coworker_key],
+        });
         callingGateway = false;
-        await deps.runtime.execute(
+        if (row.action === 'reconcile_grant' && made.externalGrantId === null) {
+          // If the gateway replaced the booting agent with a new agent id (even before minting a grant), compare-and-set to the new id so it is tracked.
+          if (row.external_agent_id && made.externalAgentId !== row.external_agent_id) {
+            await deps.runtime.execute(
+              'kernel.coworker.provision.record',
+              {
+                coworkerKey: row.coworker_key,
+                outcome: 'provisioned',
+                externalAgentId: made.externalAgentId,
+                expectedAgentId: row.external_agent_id,
+              },
+              { actor: ACTOR, orgId: row.org_id },
+            );
+          }
+          // If an admin disabled this role while the reconcile POST was in flight, ensure removal_pending = true so any created agent is cleaned up; otherwise defer without blaming the role.
+          await deps.runtime.execute(
+            'kernel.coworker.provision.record',
+            { coworkerKey: row.coworker_key, outcome: 'ambiguous_provision' },
+            { actor: ACTOR, orgId: row.org_id },
+          );
+          await recordRetry(deps.workerDb, row.org_id, row.coworker_key, false);
+          continue;
+        }
+        const recorded = await deps.runtime.execute<{ recorded: boolean }>(
           'kernel.coworker.provision.record',
           {
+            coworkerKey: row.coworker_key,
             outcome: 'provisioned',
             externalAgentId: made.externalAgentId,
             ...(made.externalGrantId !== null ? { externalGrantId: made.externalGrantId } : {}),
+            ...(row.action === 'reconcile_grant' && row.external_agent_id ? { expectedAgentId: row.external_agent_id } : {}),
           },
           { actor: ACTOR, orgId: row.org_id },
         );
+        if (row.action === 'reconcile_grant' && !recorded.recorded) {
+          // Stored agent_id did not match the gateway's answer: defer without clearing retry so we do not spin every tick.
+          await recordRetry(deps.workerDb, row.org_id, row.coworker_key, false);
+          continue;
+        }
         pass.provisioned += 1;
-      } else if (row.action === 'remove' && row.external_agent_id) {
-        // Wait for the pacing slot before re-reading the gm row (L1 + L6, #7295) so the re-read happens right before DELETE,
+      } else if (row.action === 'remove') {
+        // Wait for the pacing slot before re-reading the row (L1 + L6, #7295) so the re-read happens right before DELETE,
         // and only reserve the next slot if the removal is still due.
         await waitForGatewayTurn();
         const stillDue = await deps.runtime.query<{ due: boolean }>(
           'kernel.coworker.provision.removal_due',
-          { externalAgentId: row.external_agent_id },
+          { coworkerKey: row.coworker_key, externalAgentId: row.external_agent_id },
           { actor: ACTOR, orgId: row.org_id },
         );
         if (!stillDue.due) {
-          if (await clearRetry(deps.workerDb, row.org_id)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered' });
-          backoff.stuckLogged.delete(row.org_id);
+          if (await clearRetry(deps.workerDb, row.org_id, row.coworker_key)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered', coworkerKey: row.coworker_key });
+          backoff.stuckLogged.delete(stuckKey);
           continue;
         }
-        // The port ends the agent the gateway lists for the org, never the stored id; the record clears the row only while it is still disabled with that same id.
+        // The port ends the agent the gateway lists for the org and role, never the stored id; the record clears the row (or resets an active row pointing at the deleted agent).
         reserveGatewaySlot(2);
         callingGateway = true;
-        await deps.port.setEntitlement({ orgId: row.org_id, coworkerKey: 'gm', status: 'disabled', externalAgentId: row.external_agent_id });
+        const removed = await deps.port.setEntitlement({
+          orgId: row.org_id,
+          coworkerKey: row.coworker_key,
+          status: 'disabled',
+          ...(row.external_agent_id ? { externalAgentId: row.external_agent_id } : {}),
+        });
         callingGateway = false;
-        await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'removed', externalAgentId: row.external_agent_id }, { actor: ACTOR, orgId: row.org_id });
+        await deps.runtime.execute(
+          'kernel.coworker.provision.record',
+          {
+            coworkerKey: row.coworker_key,
+            outcome: 'removed',
+            externalAgentId: row.external_agent_id,
+            removedAgentId: removed.removedAgentId ?? row.external_agent_id,
+            resetActiveIfDeleted: true,
+          },
+          { actor: ACTOR, orgId: row.org_id },
+        );
         pass.removed += 1;
       }
-      // An org that had failed and now succeeded: its stuck notice, if it was told, goes.
-      if (await clearRetry(deps.workerDb, row.org_id)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered' });
-      backoff.stuckLogged.delete(row.org_id);
+      // A role that had failed and now succeeded: its stuck notice, if it was told, goes.
+      if (await clearRetry(deps.workerDb, row.org_id, row.coworker_key)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered', coworkerKey: row.coworker_key });
+      backoff.stuckLogged.delete(stuckKey);
     } catch (error) {
       pass.failed += 1;
-      console.warn(`[coworker-provision] org ${row.org_id.slice(0, 8)} ${row.action}`, codeOf(error));
+      console.warn(`[coworker-provision] org ${row.org_id.slice(0, 8)} ${row.coworker_key} ${row.action}`, codeOf(error));
+      if (callingGateway && row.action !== 'remove') {
+        // If an admin disabled this role while our gateway POST (provision or reconcile_grant) was in flight and failed ambiguously, ensure removal_pending = true so the sweep cleans up any agent the gateway may have created.
+        await deps.runtime
+          .execute('kernel.coworker.provision.record', { coworkerKey: row.coworker_key, outcome: 'ambiguous_provision' }, { actor: ACTOR, orgId: row.org_id })
+          .catch(() => {});
+      }
       if (callingGateway && stopsThePass(error)) {
-        // The answer is about the gateway, not the org: the org is not blamed (no failure counted) but moves back in line, and the whole sweep waits.
+        // The answer is about the gateway, not the role: the role is not blamed (no failure counted) but moves back in line, and the whole sweep waits.
         pass.stopped = true;
         gatewayFailed = true;
-        await recordRetry(deps.workerDb, row.org_id, false);
+        await recordRetry(deps.workerDb, row.org_id, row.coworker_key, false);
         break;
       }
-      const failures = await recordRetry(deps.workerDb, row.org_id, true);
-      if (failures !== null && failures >= COWORKER_STUCK_AFTER && markStuckLogged(backoff, row.org_id)) {
-        console.error(`[coworker-provision] STUCK ${row.action} org ${row.org_id.slice(0, 8)} failures ${failures} code`, codeOf(error));
+      const failures = await recordRetry(deps.workerDb, row.org_id, row.coworker_key, true);
+      if (failures !== null && failures >= COWORKER_STUCK_AFTER && markStuckLogged(backoff, stuckKey)) {
+        console.error(`[coworker-provision] STUCK ${row.action} org ${row.org_id.slice(0, 8)} ${row.coworker_key} failures ${failures} code`, codeOf(error));
       }
       // The notice is asked for at the sixth failure and every one after it: its key makes a repeat a no-op while it stands, and a notice that could not be written is made on the next failure.
-      if (failures !== null && failures >= COWORKER_STUCK_AFTER && (row.action === 'provision' || row.action === 'remove')) {
-        await noticeStuck(deps.runtime, row.org_id, { state: 'stuck', action: row.action });
+      if (failures !== null && failures >= COWORKER_STUCK_AFTER) {
+        const noticeAction = row.action === 'remove' ? 'remove' : 'provision';
+        await noticeStuck(deps.runtime, row.org_id, { state: 'stuck', action: noticeAction, coworkerKey: row.coworker_key });
       }
     }
   }
   // The hand-off queue (#7291): the agent ids org_purge moved here before it deleted an org's entitlement row. The purge never called the gateway; this does, through the same port and with the
   // same rule: an entry leaves the queue only when the port answers (it ends the org's live agent, or the gateway lists the stored one as gone), so a failed or unconfirmed try keeps it for the next one.
   if (!gatewayFailed) {
-    const queue = await sql<{ org_id: string; id: string; external_agent_id: string }>`
-      SELECT org_id, id, external_agent_id FROM ludy_kernel.coworker_agent_end_due(${COWORKER_AGENT_END_PER_PASS}::int)`.execute(deps.workerDb);
+    const queue = await sql<{ org_id: string; id: string; coworker_key: ProvisionableCoworkerKey; external_agent_id: string | null }>`
+      SELECT org_id, id, coworker_key, external_agent_id FROM ludy_kernel.coworker_agent_end_due_roles(${COWORKER_AGENT_END_PER_PASS}::int)`.execute(deps.workerDb);
     for (const entry of queue.rows) {
       try {
         await waitForGatewayTurn();
         reserveGatewaySlot(2);
-        await deps.port.setEntitlement({ orgId: entry.org_id, coworkerKey: 'gm', status: 'disabled', externalAgentId: entry.external_agent_id });
+        await deps.port.setEntitlement({
+          orgId: entry.org_id,
+          coworkerKey: entry.coworker_key,
+          status: 'disabled',
+          ...(entry.external_agent_id ? { externalAgentId: entry.external_agent_id } : {}),
+        });
       } catch (error) {
         pass.failed += 1;
         console.warn(`[coworker-provision] org ${entry.org_id.slice(0, 8)} agent-end`, codeOf(error));

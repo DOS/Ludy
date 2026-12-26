@@ -1751,6 +1751,7 @@ export interface SignPostSealSource {
   } | null;
   aiStopped: boolean;
   parties: Array<{ name: string; roleLabel: string | null }>;
+  pages?: Array<{ page: number; text: string }> | undefined;
 }
 
 const aiPostSealSource = defineQuery({
@@ -1789,7 +1790,7 @@ const aiPostSealSource = defineQuery({
       );
     }
 
-    const [signers, obligation, deposit, pricingFields, aiStopped] = await Promise.all([
+    const [signers, obligation, deposit, pricingFields, pageTextRows, aiStopped] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_sign.signer')
         .select(['name', 'role_label'])
@@ -1824,6 +1825,16 @@ const aiPostSealSource = defineQuery({
         .orderBy('id', 'asc')
         .limit(5)
         .execute(),
+      env.source_kind === 'standalone'
+        ? ctx.trx
+            .selectFrom('ludy_sign.envelope_page_text')
+            .select(['global_page_number', 'page_text'])
+            .where('org_id', '=', ctx.orgId)
+            .where('envelope_id', '=', env.id)
+            .orderBy('global_page_number', 'asc')
+            .limit(3)
+            .execute()
+        : Promise.resolve([]),
       isSignAiStoppedOnTrx(ctx.trx, ctx.orgId),
     ]);
 
@@ -1907,6 +1918,12 @@ const aiPostSealSource = defineQuery({
       pricingTable,
       aiStopped,
       parties: signers.map((s) => ({ name: s.name, roleLabel: s.role_label })),
+      pages: pageTextRows
+        .map((row) => ({
+          page: row.global_page_number,
+          text: String(row.page_text ?? '').slice(0, 3000),
+        }))
+        .filter((p) => p.text.trim().length > 0),
     };
   },
 });
@@ -1982,6 +1999,17 @@ const aiTemplateSource = defineQuery({
   },
 });
 
+
+/**
+ * Strictly excludes confidential HR contracts and meeting minutes from Vy audit readiness summaries.
+ */
+export function filterAuditReadinessCandidatesForAi<T extends { readonly sourceKind: string }>(
+  items: readonly T[],
+): T[] {
+  return items.filter(
+    (item) => item.sourceKind !== 'hr_contract' && item.sourceKind !== 'meeting_minutes',
+  );
+}
 
 export const signAiCommands: SignCommandList = [envelopeProposeFields, aiAnalysisRecord];
 export const signAiQueries: SignQueryList = [

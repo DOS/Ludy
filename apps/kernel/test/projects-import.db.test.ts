@@ -21,6 +21,7 @@ import type {
 } from '@ludy/kernel-contract';
 import { Runtime, type AgentActor, type UserActor } from '@ludy/kernel-runtime';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -103,7 +104,7 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
     workerUrl.username = 'ludy_worker';
     workerUrl.password = 'test-worker-pw';
 
-    adminPool = new pg.Pool({ connectionString: adminUrl, max: 2 });
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
     pool = createPool({ connectionString: appUrl.toString(), max: 4 });
     workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     db = createDb(pool);
@@ -129,10 +130,7 @@ describe.skipIf(!ADMIN)('Wave 36D Slice 1 (#11625): Project Migration Importer (
     await workerPool?.end();
     await adminPool?.end();
     if (!ADMIN) return;
-    const root = new pg.Client({ connectionString: ADMIN });
-    await root.connect();
-    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await root.end();
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   it('atomically imports new & existing projects with tainted=true, member fallback, duplicate skip, RLS isolation, actor guards, and zero-PII audit', async () => {

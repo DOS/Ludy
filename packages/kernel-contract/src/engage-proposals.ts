@@ -50,12 +50,22 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
   { command: 'crm.booking.move_approved', wraps: 'crm.booking.move', kind: 'crm.booking_move', scope: 'ludy.engage.write' },
   { command: 'crm.booking.cancel_approved', wraps: 'crm.booking.cancel', kind: 'crm.booking_cancel', scope: 'ludy.engage.write' },
   { command: 'crm.booking.rebook_invite_approved', wraps: 'crm.booking.rebook_invite', kind: 'crm.booking_rebook_invite', scope: 'ludy.engage.write' },
+  { command: 'crm.booking.send_deposit_reminder_approved', wraps: 'crm.booking.send_deposit_reminder', kind: 'crm.booking_deposit_reminder_send', scope: 'ludy.engage.write' },
   { command: 'crm.booking.zns_remind_approved', wraps: 'crm.booking.zns_remind', kind: 'crm.booking_zns_remind', scope: 'ludy.engage.write' },
   { command: 'crm.order.zns_notify_approved', wraps: 'crm.order.zns_notify', kind: 'crm.order_zns_notify', scope: 'ludy.engage.write' },
   { command: 'crm.whatsapp.template_send_approved', wraps: 'crm.whatsapp.template_send', kind: 'crm.whatsapp_template_send', scope: 'ludy.engage.write' },
   { command: 'crm.order.shipment_create_approved', wraps: 'crm.order.shipment_create', kind: 'crm.order_shipment_create', scope: 'ludy.engage.write' },
   { command: 'crm.sales_order.deliver_approved', wraps: 'crm.sales_order.deliver', kind: 'crm.sales_order_deliver', scope: 'ludy.engage.write' },
+  { command: 'crm.sales_order.confirm_approved', wraps: 'crm.sales_order.confirm', kind: 'crm.sales_order_confirm', scope: 'ludy.engage.write' },
   { command: 'crm.sales_order.cancel_approved', wraps: 'crm.sales_order.cancel', kind: 'crm.sales_order_cancel', scope: 'ludy.engage.write' },
+  { command: 'crm.sales_order.send_payment_link_approved', wraps: 'kernel.conversation.reply', kind: 'crm.order_payment_link_send', scope: 'ludy.engage.write' },
+  { command: 'crm.service_pack.send_renewal_approved', wraps: 'crm.service_pack.send_renewal', kind: 'crm.service_pack_renewal_send', scope: 'ludy.engage.write' },
+  { command: 'crm.group_session.send_waitlist_offer_approved', wraps: 'crm.group_session.send_waitlist_offer', kind: 'crm.group_session_waitlist_offer_send', scope: 'ludy.engage.write' },
+  { command: 'crm.gift_card.send_expiry_reminder_approved', wraps: 'crm.gift_card.send_expiry_reminder', kind: 'crm.gift_card_expiry_reminder_send', scope: 'ludy.engage.write' },
+  { command: 'crm.affiliate.send_settlement_notice_approved', wraps: 'crm.affiliate.send_settlement_notice', kind: 'crm.affiliate_settlement_notice_send', scope: 'ludy.engage.write' },
+  { command: 'crm.lifecycle.send_reminder_approved', wraps: 'crm.lifecycle.send_reminder', kind: 'crm.lifecycle_reminder_send', scope: 'ludy.engage.write' },
+  { command: 'crm.restock_waitlist.send_notice_approved', wraps: 'crm.restock_waitlist.send_notice', kind: 'crm.restock_waitlist_notice_send', scope: 'ludy.engage.write' },
+  { command: 'crm.custom_field.fill_approved', wraps: 'crm.custom_field.set_values', kind: 'crm.custom_field_fill', scope: 'ludy.engage.write' },
   { command: 'social.post.submit_approved', wraps: 'social.post.submit', kind: 'social.post_submit', scope: 'ludy.engage.write' },
   { command: 'social.variant.schedule_approved', wraps: 'social.variant.schedule', kind: 'social.variant_schedule', scope: 'ludy.engage.write' },
   { command: 'social.occasion.pack_apply_approved', wraps: 'social.occasion.pack_apply', kind: 'social.occasion_pack_apply', scope: 'ludy.engage.write' },
@@ -71,15 +81,17 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
   { command: 'ads.budget.lower_approved', wraps: 'ads.budget.lower', kind: 'ads.budget_lower', scope: 'ludy.ads.draft' },
   { command: 'ads.schedule.shorten_approved', wraps: 'ads.schedule.shorten', kind: 'ads.schedule_shorten', scope: 'ludy.ads.draft' },
   { command: 'ads.manage.cancel_approved', wraps: 'ads.manage.cancel', kind: 'ads.manage_cancel', scope: 'ludy.ads.draft' },
+  { command: 'ads.conversion.destination_action_approved', wraps: 'ads.conversion.destination_apply_action', kind: 'ads.conversion_action', scope: 'ludy.ads.draft' },
 ]);
 
 const BY_COMMAND = new Map(ENGAGE_PROPOSALS.map((p) => [p.command, p]));
 const BY_KIND = new Map(ENGAGE_PROPOSALS.map((p) => [p.kind, p]));
 
-// Worker-raised (non-MCP) Engage proposal kind rendered by EngageProposalCard (#9834).
+// Worker-raised (non-MCP) Engage proposal kinds rendered by EngageProposalCard (#9834, #12304).
 export const EMAIL_REPLY_SUPPRESS_KIND = 'email.reply_suppress';
+export const CRM_RETAINER_RENEWAL_KIND = 'crm.retainer_renewal';
 
 export const engageProposalOf = (command: string): EngageProposalSpec | undefined => BY_COMMAND.get(command);
 export const engageProposalOfKind = (kind: string): EngageProposalSpec | undefined => BY_KIND.get(kind);
 export const isEngageProposalKind = (kind: string): boolean => BY_KIND.has(kind);
-export const isEngageCardKind = (kind: string): boolean => BY_KIND.has(kind) || kind === EMAIL_REPLY_SUPPRESS_KIND;
+export const isEngageCardKind = (kind: string): boolean => BY_KIND.has(kind) || kind === EMAIL_REPLY_SUPPRESS_KIND || kind === CRM_RETAINER_RENEWAL_KIND;

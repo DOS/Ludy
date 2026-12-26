@@ -137,6 +137,7 @@ export async function loadLastSoldPrices(
      AND o.id = l.order_id
     WHERE l.org_id = ${ctx.orgId}::uuid
       AND o.status = 'confirmed'
+      AND o.total > 0
       AND l.kind = 'item'
       AND l.unit_price IS NOT NULL
       AND l.stock_item_id = ANY(${itemIds}::uuid[])
@@ -178,6 +179,7 @@ export async function loadLastSoldPrices(
        AND o.id = l.order_id
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND o.status = 'confirmed'
+        AND o.total > 0
         AND l.kind = 'item'
         AND l.stock_item_id IS NULL
         AND l.unit_price IS NOT NULL

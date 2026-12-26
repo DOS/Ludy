@@ -105,6 +105,7 @@ export interface WipeLocalDataDeps {
   clearApprovalsCache: () => Promise<void>;
   clearContactsCache: () => Promise<void>;
   clearConversationsCache: () => Promise<void>;
+  clearDealsCache?: () => Promise<void>;
   clearMeetingsCache: () => Promise<void>;
   clearMeetingRecordingQueue?: () => Promise<void>;
   clearCaptureQueue: () => Promise<void>;
@@ -115,10 +116,18 @@ export interface WipeLocalDataDeps {
   clearTeamworkBoqCache?: () => Promise<void>;
   clearTeamworkFieldOpsCache?: () => Promise<void>;
   clearTeamworkSnagsWarrantyCache?: () => Promise<void>;
+  clearTeamworkProofsCache?: () => Promise<void>;
+  clearTeamworkSiteLogsCache?: () => Promise<void>;
   clearTeamworkManagerApprovalsCache?: () => Promise<void>;
   clearTeamworkSopCache?: () => Promise<void>;
   clearTeamworkCaptureQueue?: () => Promise<void>;
+  clearTeamworkMaterialsQueue?: () => Promise<void>;
+  clearTeamworkPunchHandoverQueue?: () => Promise<void>;
+  clearTeamworkEquipmentQueue?: () => Promise<void>;
+  clearTeamworkDrawingsCache?: () => Promise<void>;
+  clearTeamworkDrawingsQueue?: () => Promise<void>;
   clearTeamworkPhotoQueue?: () => Promise<void>;
+  clearTeamworkSiteLogPhotoQueue?: () => Promise<void>;
   clearTeamworkTimeQueue?: () => Promise<void>;
   clearDeploymentAi: () => void;
 }
@@ -134,6 +143,7 @@ export async function wipeLocalMobileData(deps: WipeLocalDataDeps): Promise<void
     deps.clearApprovalsCache(),
     deps.clearContactsCache(),
     deps.clearConversationsCache(),
+    ...(deps.clearDealsCache ? [deps.clearDealsCache()] : []),
     deps.clearMeetingsCache(),
     ...(deps.clearMeetingRecordingQueue ? [deps.clearMeetingRecordingQueue()] : []),
     deps.clearCaptureQueue(),
@@ -144,10 +154,18 @@ export async function wipeLocalMobileData(deps: WipeLocalDataDeps): Promise<void
     ...(deps.clearTeamworkBoqCache ? [deps.clearTeamworkBoqCache()] : []),
     ...(deps.clearTeamworkFieldOpsCache ? [deps.clearTeamworkFieldOpsCache()] : []),
     ...(deps.clearTeamworkSnagsWarrantyCache ? [deps.clearTeamworkSnagsWarrantyCache()] : []),
+    ...(deps.clearTeamworkProofsCache ? [deps.clearTeamworkProofsCache()] : []),
+    ...(deps.clearTeamworkSiteLogsCache ? [deps.clearTeamworkSiteLogsCache()] : []),
     ...(deps.clearTeamworkManagerApprovalsCache ? [deps.clearTeamworkManagerApprovalsCache()] : []),
     ...(deps.clearTeamworkSopCache ? [deps.clearTeamworkSopCache()] : []),
     ...(deps.clearTeamworkCaptureQueue ? [deps.clearTeamworkCaptureQueue()] : []),
+    ...(deps.clearTeamworkMaterialsQueue ? [deps.clearTeamworkMaterialsQueue()] : []),
+    ...(deps.clearTeamworkPunchHandoverQueue ? [deps.clearTeamworkPunchHandoverQueue()] : []),
+    ...(deps.clearTeamworkEquipmentQueue ? [deps.clearTeamworkEquipmentQueue()] : []),
+    ...(deps.clearTeamworkDrawingsCache ? [deps.clearTeamworkDrawingsCache()] : []),
+    ...(deps.clearTeamworkDrawingsQueue ? [deps.clearTeamworkDrawingsQueue()] : []),
     ...(deps.clearTeamworkPhotoQueue ? [deps.clearTeamworkPhotoQueue()] : []),
+    ...(deps.clearTeamworkSiteLogPhotoQueue ? [deps.clearTeamworkSiteLogPhotoQueue()] : []),
     ...(deps.clearTeamworkTimeQueue ? [deps.clearTeamworkTimeQueue()] : []),
   ]);
 }

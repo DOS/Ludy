@@ -3,6 +3,7 @@
 // ordered stages and the deals that sit in them. The amount is a decimal string, never a number; a deal's status is its
 // stage's kind.
 import { z } from 'zod';
+import { zCrmCustomFieldImportCells, zCrmCustomFieldRejectedCell } from './crm-custom-fields.ts';
 import { zFilterAstShape, zSavedViewSortShape } from './saved-view.ts';
 import { zBaseCurrency, zId, zLocalDate } from './schemas.ts';
 
@@ -207,13 +208,21 @@ export const zDealCreate = z.strictObject({
 });
 export type DealCreate = z.infer<typeof zDealCreate>;
 
-// System-only auto-open of a first-stage deal from a Meta Lead Ads thread (#8175): idempotent per (org, conversationId).
+// System-only auto-open of a first-stage deal from a lead thread (#8175, #12123): idempotent per (org, conversationId).
 export const zDealCreateFromLead = z.strictObject({
   conversationId: zId,
   partyId: zId,
   formName: z
     .string()
     .max(300)
+    .refine((v) => !v.includes('\u0000'), 'NUL character')
+    .nullable()
+    .optional(),
+  pipelineId: zId.nullable().optional(),
+  stageId: zId.nullable().optional(),
+  sourceTag: z
+    .string()
+    .max(80)
     .refine((v) => !v.includes('\u0000'), 'NUL character')
     .nullable()
     .optional(),
@@ -649,6 +658,7 @@ export const zDealImportRowInput = z.strictObject({
   contactEmail: zDealImportCell(320).nullable().optional(),
   contactPhone: zDealImportCell(60).nullable().optional(),
   ownerName: zDealImportCell(320).nullable().optional(),
+  customFields: zCrmCustomFieldImportCells.optional(),
 });
 export type DealImportRowInput = z.infer<typeof zDealImportRowInput>;
 
@@ -681,6 +691,7 @@ export const zDealImportCsvResult = z.strictObject({
   duplicateRows: z.number().int().min(0),
   errorRows: z.number().int().min(0),
   rows: z.array(zDealImportRowResult),
+  customFieldRejects: z.array(zCrmCustomFieldRejectedCell).optional(),
 });
 export type DealImportCsvResult = z.infer<typeof zDealImportCsvResult>;
 

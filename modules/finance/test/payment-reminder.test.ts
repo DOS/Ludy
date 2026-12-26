@@ -8,15 +8,21 @@ import {
   addDays,
   allForeignAmountsOf,
   allocateReceivable,
+  buildReadyCollectionSnippet,
+  classifyCadenceStage,
   daysBetween,
   foreignTotalsOf,
   isCollectionPaused,
+  isReadyTingeeCollectionIntent,
+  isReadyTingeeVirtualAccount,
   noticeLevel,
   overdueOf,
   paymentReminderSource,
   paymentReminderSourceLevel,
   reminderLang,
+  reminderQr,
   renderPaymentReminderMail,
+  summarizeCadenceBuckets,
   templateWords,
   totalOf,
   type SaleInvoice,
@@ -235,6 +241,17 @@ describe('notice level and language', () => {
     expect(reminderLang([])).toBe('vi');
     // Documents recorded before the currency rules may spell the book currency in lower case.
     expect(reminderLang([{ currency: 'vnd' }, { currency: ' VND ' }])).toBe('vi');
+    // Global localization pack always uses English, even when invoices are denominated in VND.
+    expect(reminderLang([{ currency: 'VND' }], 'global')).toBe('en');
+    expect(reminderLang([], 'global')).toBe('en');
+  });
+
+  it('suppresses VietQR payload generation for Global localization pack even in VND with a verified VN bank BIN (#12295)', () => {
+    const account = { bankCode: 'VCB', number: '0011223344' };
+    const vnQr = reminderQr(account, '1500000', 'LNABCD2345', true, undefined, 'vn');
+    expect(vnQr).not.toBeNull();
+    expect(reminderQr(account, '1500000', 'LNABCD2345', true, undefined, 'global')).toBeNull();
+    expect(reminderQr(account, '1500000', 'LNABCD2345', true, () => ({ napasBin: '970436' }), 'global')).toBeNull();
   });
 });
 
@@ -388,6 +405,42 @@ describe('renderPaymentReminderMail', () => {
   it('keeps an invoice series and number on one line', () => {
     const mail = renderPaymentReminderMail({ ...base, invoices: [{ ...base.invoices[0], series: 'C26\nTAA', number: '1\r\n2' }] , count: 1 }, { replyTo: null });
     expect(mail.text).toContain('số 1 2, ký hiệu C26 TAA');
+  });
+
+  it('omits blank or dash invoice series in both English and Vietnamese emails while preserving real series (#12295)', () => {
+    const invoices = [
+      { ...base.invoices[0]!, series: 'C26TAA', number: 'INV-100' },
+      { ...base.invoices[0]!, series: '', number: 'INV-101' },
+      { ...base.invoices[0]!, series: '   ', number: 'INV-102' },
+      { ...base.invoices[0]!, series: '-', number: 'INV-103' },
+      { ...base.invoices[0]!, series: ' - ', number: 'INV-104' },
+      { ...base.invoices[0]!, series: '\u202E \n\t\u202C', number: 'INV-105' },
+    ];
+    const en = renderPaymentReminderMail({ ...base, lang: 'en', invoices, count: invoices.length }, { replyTo: null });
+    expect(en.text).toContain('1. no. INV-100, series C26TAA,');
+    expect(en.text).toContain('2. no. INV-101,');
+    expect(en.text).toContain('3. no. INV-102,');
+    expect(en.text).toContain('4. no. INV-103,');
+    expect(en.text).toContain('5. no. INV-104,');
+    expect(en.text).toContain('6. no. INV-105,');
+    expect(en.text).not.toContain('series -');
+    expect(en.html).not.toContain('series -');
+    expect(en.html).toContain('>no. INV-100, series C26TAA<');
+    expect(en.html).toContain('>no. INV-101<');
+    expect(en.html).toContain('>no. INV-103<');
+
+    const vi = renderPaymentReminderMail({ ...base, lang: 'vi', invoices, count: invoices.length }, { replyTo: null });
+    expect(vi.text).toContain('1. số INV-100, ký hiệu C26TAA,');
+    expect(vi.text).toContain('2. số INV-101,');
+    expect(vi.text).toContain('3. số INV-102,');
+    expect(vi.text).toContain('4. số INV-103,');
+    expect(vi.text).toContain('5. số INV-104,');
+    expect(vi.text).toContain('6. số INV-105,');
+    expect(vi.text).not.toContain('ký hiệu -');
+    expect(vi.html).not.toContain('ký hiệu -');
+    expect(vi.html).toContain('>số INV-100, ký hiệu C26TAA<');
+    expect(vi.html).toContain('>số INV-101<');
+    expect(vi.html).toContain('>số INV-103<');
   });
 
   it('refuses merge data that is not what the template needs', () => {
@@ -577,5 +630,144 @@ describe('isCollectionPaused', () => {
     expect(isCollectionPaused('2026-11-27', '2026-11-28')).toBe(false);
     expect(isCollectionPaused('2026-11-28', '2026-11-28')).toBe(true);
     expect(isCollectionPaused('2026-12-15', '2026-11-28')).toBe(true);
+  });
+});
+
+describe('multi-stage reminder cadence & Tingee snippet guards (#13047, Wave 28-1)', () => {
+  it('buckets daysOverdue deterministically into upcoming_3d, overdue_7d, and overdue_30d', () => {
+    expect(classifyCadenceStage(-4)).toBeNull();
+    expect(classifyCadenceStage(-3)).toBe('upcoming_3d');
+    expect(classifyCadenceStage(-1)).toBe('upcoming_3d');
+    expect(classifyCadenceStage(0)).toBe('upcoming_3d');
+    expect(classifyCadenceStage(1)).toBeNull();
+    expect(classifyCadenceStage(6)).toBeNull();
+    expect(classifyCadenceStage(7)).toBe('overdue_7d');
+    expect(classifyCadenceStage(29)).toBe('overdue_7d');
+    expect(classifyCadenceStage(30)).toBe('overdue_30d');
+    expect(classifyCadenceStage(95)).toBe('overdue_30d');
+    expect(classifyCadenceStage(-5, 5)).toBe('upcoming_3d');
+    expect(classifyCadenceStage(Number.NaN)).toBeNull();
+  });
+
+  it('accepts only active, ready Tingee VAs and strictly excludes queued, failed, sandbox, and PENDING-* accounts', () => {
+    const readyVa = {
+      id: 'va-1',
+      provider: 'tingee',
+      bankCode: 'MB',
+      accountNumber: '888812345678',
+      accountName: 'CONG TY MAU',
+      status: 'active',
+      dispatchStatus: 'ready',
+    };
+    expect(isReadyTingeeVirtualAccount(readyVa)).toBe(true);
+    expect(isReadyTingeeVirtualAccount({ ...readyVa, dispatchStatus: 'queued' })).toBe(false);
+    expect(isReadyTingeeVirtualAccount({ ...readyVa, dispatchStatus: 'failed' })).toBe(false);
+    expect(isReadyTingeeVirtualAccount({ ...readyVa, accountNumber: 'PENDING-abc123' })).toBe(false);
+    expect(isReadyTingeeVirtualAccount({ ...readyVa, accountNumber: 'pending-999' })).toBe(false);
+    expect(isReadyTingeeVirtualAccount({ ...readyVa, provider: 'sandbox' })).toBe(false);
+    expect(isReadyTingeeVirtualAccount({ ...readyVa, status: 'closed' })).toBe(false);
+  });
+
+  it('accepts only open, ready Tingee collection intents and rejects queued, failed, sandbox, and non-https URLs', () => {
+    const readyIntent = {
+      id: 'pci-1',
+      provider: 'tingee',
+      status: 'pending',
+      dispatchStatus: 'ready',
+      paymentUrl: 'https://pay.tingee.vn/i/abc123',
+      virtualAccountNumber: '999912345678',
+      bankCode: 'MB',
+    };
+    expect(isReadyTingeeCollectionIntent(readyIntent)).toBe(true);
+    expect(isReadyTingeeCollectionIntent({ ...readyIntent, status: 'partial' })).toBe(true);
+    expect(isReadyTingeeCollectionIntent({ ...readyIntent, dispatchStatus: 'queued' })).toBe(false);
+    expect(isReadyTingeeCollectionIntent({ ...readyIntent, dispatchStatus: 'failed' })).toBe(false);
+    expect(isReadyTingeeCollectionIntent({ ...readyIntent, provider: 'sandbox' })).toBe(false);
+    expect(isReadyTingeeCollectionIntent({ ...readyIntent, status: 'paid' })).toBe(false);
+    expect(
+      isReadyTingeeCollectionIntent({
+        ...readyIntent,
+        paymentUrl: 'http://insecure.example.com/pay',
+        virtualAccountNumber: 'PENDING-123',
+      }),
+    ).toBe(false);
+  });
+
+  it('builds localized VI/EN ready Tingee snippets for VN orgs and returns null for Global orgs or unready records', () => {
+    const readyVa = {
+      id: 'va-1',
+      provider: 'tingee',
+      bankCode: 'VCB',
+      accountNumber: '888800011122',
+      accountName: 'CONG TY AN KHANG',
+      status: 'active',
+      dispatchStatus: 'ready',
+    };
+    const readyIntent = {
+      id: 'pci-1',
+      provider: 'tingee',
+      status: 'pending',
+      dispatchStatus: 'ready',
+      paymentUrl: 'https://pay.tingee.vn/i/ready01',
+      virtualAccountNumber: null,
+      bankCode: null,
+    };
+
+    const viSnippet = buildReadyCollectionSnippet({ lang: 'vi', localizationPack: 'vn', intent: readyIntent, va: readyVa });
+    expect(viSnippet).not.toBeNull();
+    expect(viSnippet?.paymentUrl).toBe('https://pay.tingee.vn/i/ready01');
+    expect(viSnippet?.vaAccountNumber).toBe('888800011122');
+    expect(viSnippet?.text).toContain('Liên kết thanh toán nhanh (QR/Tingee): https://pay.tingee.vn/i/ready01');
+    expect(viSnippet?.text).toContain('VCB - 888800011122 (CONG TY AN KHANG)');
+
+    const enSnippet = buildReadyCollectionSnippet({ lang: 'en', localizationPack: 'vn', intent: null, va: readyVa });
+    expect(enSnippet?.text).toContain('Transfer to your dedicated Virtual Account (VA): VCB - 888800011122 (CONG TY AN KHANG).');
+
+    expect(buildReadyCollectionSnippet({ lang: 'en', localizationPack: 'global', intent: readyIntent, va: readyVa })).toBeNull();
+    expect(
+      buildReadyCollectionSnippet({
+        lang: 'vi',
+        localizationPack: 'vn',
+        intent: { ...readyIntent, dispatchStatus: 'queued' },
+        va: { ...readyVa, accountNumber: 'PENDING-001' },
+      }),
+    ).toBeNull();
+  });
+
+  it('summarizes cadence buckets with exact decimal.js string arithmetic and metadata counts', () => {
+    const result = summarizeCadenceBuckets([
+      { partyId: 'p1', daysOverdue: -2, total: '1000000.1', hasRecurringTemplate: true, hasReadyCollectionSnippet: true },
+      { partyId: 'p2', daysOverdue: 0, total: '2000000.2', hasRecurringTemplate: false, hasReadyCollectionSnippet: false },
+      { partyId: 'p3', daysOverdue: 4, total: '500000', hasRecurringTemplate: true, hasReadyCollectionSnippet: true },
+      { partyId: 'p4', daysOverdue: 12, total: '3500000.55', hasRecurringTemplate: true, hasReadyCollectionSnippet: false },
+      { partyId: 'p5', daysOverdue: 45, total: '9000000.45', hasRecurringTemplate: false, hasReadyCollectionSnippet: true },
+    ]);
+
+    expect(result.upcoming_3d).toEqual({
+      stage: 'upcoming_3d',
+      count: 2,
+      total: '3000000.3',
+      partyIds: ['p1', 'p2'],
+      recurringCount: 1,
+      readySnippetCount: 1,
+    });
+    expect(result.overdue_7d).toEqual({
+      stage: 'overdue_7d',
+      count: 1,
+      total: '3500000.55',
+      partyIds: ['p4'],
+      recurringCount: 1,
+      readySnippetCount: 0,
+    });
+    expect(result.overdue_30d).toEqual({
+      stage: 'overdue_30d',
+      count: 1,
+      total: '9000000.45',
+      partyIds: ['p5'],
+      recurringCount: 0,
+      readySnippetCount: 1,
+    });
+    expect(result.totalCount).toBe(4);
+    expect(result.totalAmount).toBe('15500001.3');
   });
 });

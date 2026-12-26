@@ -9,7 +9,7 @@ import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA_MANUAL, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA_MANUAL, RETAINER_LIST_LIMIT_MAX, SALES_ORDER_REASON_MAX, SIGN_BY_SOURCE_MAX, vietnamToday, type QuoteSummary, type RetainerView, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderSettlementItem, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -19,6 +19,7 @@ import { NativeSelect } from '@ludy/ui/components/native-select';
 import { refreshQuoteQueries } from './quote-send.tsx';
 import { canDecideQuote, financeModuleInstalled, signEnvelopePollMs, useOrderInvoiceDraft, useSignAppEnabled } from './quote-sign-handoff.tsx';
 import { OrderSignHandoff } from './order-sign-handoff.tsx';
+import { OrderPaymentPanel } from './order-payment-panel.tsx';
 import { OrderShippingPanel } from './order-shipping-card.tsx';
 import { OrderZnsPanel } from './order-zns-card.tsx';
 import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
@@ -30,7 +31,9 @@ import { formatDate, formatMoney } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useZaloZnsVisible } from '../lib/zns-visibility.ts';
 import { OrderSettlementChip, useOrderSettlements } from './order-settlement-chip.tsx';
+import { OrderRetainerTrigger } from './retainer-drawer.tsx';
 import { ReviewAskButton } from './review-ask-button.tsx';
+import { LoyaltyTierBadge } from './loyalty-badge.tsx';
 
 // Kế toán's commands exist only where its module runs; a business without it sees the order screen as before, with no invoice or stock button.
 const financeInstalled = financeModuleInstalled;
@@ -178,6 +181,7 @@ const DELIVERY_QTY_PATTERN = /^\d+(?:\.\d{1,6})?$/;
 
 function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesOrder['lines'][number]; canEdit: boolean }) {
   const t = useTranslations('quotes.orders.delivery');
+  const tList = useTranslations('glossary');
   const { locale } = useLocaleSetting();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const withStock = financeInstalled();
@@ -185,9 +189,24 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const activeDeliveries = lineDeliveries.filter((d) => !d.reversed);
   const zero = money('0');
   const orderedQty = line.quantity !== null ? money(line.quantity) : zero;
-  const deliveredQty = activeDeliveries.reduce((acc, d) => acc.plus(money(d.quantity)), zero);
-  const rawRemaining = orderedQty.minus(deliveredQty);
-  const remainingQty = rawRemaining.lessThan(0) ? zero : rawRemaining;
+  // Quantities come from the server's totals: `deliveries` lists only the latest batches of a line (#12061).
+  // Fall back to summing `lineDeliveries` only during a brief rolling-deploy window where an older kernel omits `deliveryTotals`.
+  const hasServerTotals = Array.isArray(order.deliveryTotals);
+  const totals = hasServerTotals ? order.deliveryTotals.find((d) => d.lineNo === line.lineNo) : undefined;
+  const fallbackDelivered = hasServerTotals ? zero : activeDeliveries.reduce((acc, d) => acc.plus(money(d.quantity)), zero);
+  const fallbackRemainingRaw = orderedQty.minus(fallbackDelivered);
+  const deliveredQty = hasServerTotals ? money(totals?.deliveredQuantity ?? '0') : fallbackDelivered;
+  const remainingQty = hasServerTotals
+    ? totals
+      ? money(totals.remainingQuantity)
+      : orderedQty
+    : fallbackRemainingRaw.lessThan(0)
+      ? zero
+      : fallbackRemainingRaw;
+  const reversedQty = hasServerTotals
+    ? money(totals?.reversedQuantity ?? '0')
+    : lineDeliveries.filter((d) => d.reversed).reduce((acc, d) => acc.plus(money(d.quantity)), zero);
+  const deliveryCount = hasServerTotals ? (totals?.deliveryCount ?? 0) : lineDeliveries.length;
   const remainingText = remainingQty.toFixed();
   const deliveredText = deliveredQty.toFixed();
   const orderedText = orderedQty.toFixed();
@@ -195,7 +214,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const partiallyDelivered = deliveredQty.greaterThan(0) && remainingQty.greaterThan(0);
   const latestDelivery = lineDeliveries.at(-1);
   const latestActiveDelivery = activeDeliveries.at(-1);
-  const allReversed = lineDeliveries.length > 0 && activeDeliveries.length === 0;
+  const allReversed = deliveryCount > 0 && deliveredQty.lessThanOrEqualTo(0);
   const canDeliverMore = canEdit && remainingQty.greaterThan(0);
 
   const [confirming, setConfirming] = useState(false);
@@ -211,11 +230,6 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   const returnFocus = useRef(false);
   const pendingFocusDeliveryId = useRef<string | null>(null);
   const pendingFocusUndeliverId = useRef<string | null>(null);
-  const wasFullyDeliveredOnUndo = useRef(false);
-  const hadFullDeliveryInSession = useRef(fullyDelivered);
-  useEffect(() => {
-    if (fullyDelivered) hadFullDeliveryInSession.current = true;
-  }, [fullyDelivered]);
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.crm.deals.timeline.key() });
@@ -244,10 +258,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
         setQtyError(null);
         refresh();
         const doneRemaining = done.remainingQuantity !== undefined ? money(done.remainingQuantity) : zero;
-        if (doneRemaining.lessThanOrEqualTo(0)) {
-          hadFullDeliveryInSession.current = true;
-          if (withStock) stock.mutate({ action: 'deliver', date: done.delivery.deliveredOn });
-        }
+        if (withStock && doneRemaining.lessThanOrEqualTo(0)) stock.mutate({ action: 'deliver', date: done.delivery.deliveredOn });
       },
       onError: refresh,
     }),
@@ -258,24 +269,20 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
         pendingFocusUndeliverId.current = done.delivery.id;
         // Finance move_from_order_line is whole-line only (ADR-0050 A5): auto-return stock only when no active delivered quantity remains,
         // so reversing one batch of a multi-batch line never returns stock for units still with the customer, while reversing the final batch
-        // of a previously fully delivered line returns whole-line stock automatically.
-        const activeAfter = done.deliveredQuantity !== undefined ? money(done.deliveredQuantity) : zero;
-        const shouldReturnStock = (wasFullyDeliveredOnUndo.current || hadFullDeliveryInSession.current) && activeAfter.lessThanOrEqualTo(0);
-        wasFullyDeliveredOnUndo.current = false;
-        if (shouldReturnStock) hadFullDeliveryInSession.current = false;
+        // of a previously fully delivered line returns whole-line stock automatically. Whether it was fully delivered is the server's answer, so a reload or
+        // another browser between two reversals changes nothing (#12061).
+        const shouldReturnStock = done.everFullyDelivered === true && money(done.deliveredQuantity).lessThanOrEqualTo(0);
         refresh();
         if (withStock && shouldReturnStock) stock.mutate({ action: 'return', date: vietnamToday() });
       },
-      onError: () => {
-        wasFullyDeliveredOnUndo.current = false;
-        refresh();
-      },
+      onError: refresh,
     }),
   );
   const deliveredNowVisible =
     pendingFocusDeliveryId.current !== null && lineDeliveries.some((d) => d.id === pendingFocusDeliveryId.current);
+  // Taken back once the refetched order no longer lists the batch as active: it is marked reversed, or left out of a long list.
   const undeliveredNowVisible =
-    pendingFocusUndeliverId.current !== null && lineDeliveries.some((d) => d.id === pendingFocusUndeliverId.current && d.reversed);
+    pendingFocusUndeliverId.current !== null && !lineDeliveries.some((d) => d.id === pendingFocusUndeliverId.current && !d.reversed);
   useEffect(() => {
     const focusIfWithinRow = (target: HTMLElement | null) => {
       const active = document.activeElement;
@@ -341,11 +348,11 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
   };
   // What the stock command last said, or what to ask when nothing was asked in this session (the order does not remember: asking again is safe, the answer is the same).
   // Partial deliveries wait until the full line quantity is delivered before recording a whole-line stock-out; whole-line stock return runs only when all deliveries are reversed.
-  const reversedQty = lineDeliveries.filter((d) => d.reversed).reduce((acc, d) => acc.plus(money(d.quantity)), zero);
-  const hasReversed = lineDeliveries.some((d) => d.reversed);
+  const hasReversed = reversedQty.greaterThan(0);
+  const wasEverFullyDelivered = hasServerTotals ? totals?.everFullyDelivered === true : orderedQty.greaterThan(0) && reversedQty.greaterThanOrEqualTo(orderedQty);
   const step: StockStep | null = fullyDelivered && latestActiveDelivery !== undefined
     ? { action: 'deliver', date: latestActiveDelivery.deliveredOn }
-    : allReversed && orderedQty.greaterThan(0) && reversedQty.greaterThanOrEqualTo(orderedQty)
+    : allReversed && wasEverFullyDelivered
       ? { action: 'return', date: vietnamToday() }
       : null;
   // A stock answer counts only for the step the row is at now (another person may have reversed the delivery since), else the row offers the current step.
@@ -468,10 +475,7 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
                                 date: batchDate,
                               })
                         }
-                        onClick={() => {
-                          wasFullyDeliveredOnUndo.current = fullyDelivered;
-                          undeliver.mutate({ orderId: order.id, lineNo: line.lineNo, deliveryId: batch.id });
-                        }}
+                        onClick={() => undeliver.mutate({ orderId: order.id, lineNo: line.lineNo, deliveryId: batch.id })}
                         data-testid="order-delivery-undo"
                       >
                         {t('takeBack')}
@@ -483,6 +487,11 @@ function DeliveryRow({ order, line, canEdit }: { order: SalesOrder; line: SalesO
             );
           })}
         </ul>
+      )}
+      {deliveryCount > lineDeliveries.length && (
+        <p className="text-xs text-muted-foreground" data-testid="order-delivery-batches-shown">
+          {t('batchesLabel', { no: String(line.lineNo) })}: {tList('filteredCount', { shown: String(lineDeliveries.length), total: String(deliveryCount) })}
+        </p>
       )}
       {confirmOpen && (
         <div
@@ -693,7 +702,7 @@ function InvoiceLines({ orderId, held }: { orderId: string; held: ReadonlyMap<nu
   );
 }
 
-type OrderActivePanel = 'invoice' | 'delivery' | 'shipping' | 'zns' | 'cancel' | null;
+type OrderActivePanel = 'invoice' | 'payment' | 'delivery' | 'shipping' | 'zns' | 'cancel' | null;
 
 function OrderRow({
   order,
@@ -709,6 +718,7 @@ function OrderRow({
   reviewAsk,
   reviewLinks,
   znsVisible,
+  retainer,
 }: {
   order: SalesOrderSummary;
   canEdit: boolean;
@@ -723,17 +733,26 @@ function OrderRow({
   reviewAsk: ReviewAskCandidate | null;
   reviewLinks: readonly ReviewLinkItem[];
   znsVisible: boolean;
+  retainer: RetainerView | null;
 }) {
   const t = useTranslations('quotes.orders');
   const { locale } = useLocaleSetting();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const confirmed = order.status === 'confirmed';
+  const pendingConfirmation = order.status === 'pending_confirmation';
+  const activeOrder = confirmed || pendingConfirmation;
   const withFinance = financeInstalled();
   const hasInvoiceTab = confirmed && withFinance && (canEdit || held !== undefined);
   // Single mutually exclusive panel per order card: opening any operational panel closes the others (#10656).
   // Defaults to the invoice panel when Finance is enabled so per-line invoice state and "Lập hóa đơn" remain immediately visible.
   const [activePanel, setActivePanel] = useState<OrderActivePanel>(confirmed && withFinance ? 'invoice' : null);
   const draft = useInvoiceDraft(order, confirmed && withFinance && canEdit, held);
+  const confirmOrder = useMutation(
+    orpc.crm.salesOrders.confirm.mutationOptions({
+      onSuccess: () => refreshOrderQueries(),
+      onError: () => refreshOrderQueries(),
+    }),
+  );
   // UI hint aligned with the server-side cancel guard (#8198, closing ADR-0050 A7): crm.sales_order.cancel also refuses
   // orders with drafted or issued e-invoice lines (ORDER_HAS_INVOICE_DRAFT / ORDER_INVOICED) while Finance is enabled.
   const cancelBlocked = withFinance && held !== undefined && held.size > 0;
@@ -746,20 +765,36 @@ function OrderRow({
     setActivePanel((current) => (current === panel ? null : panel));
   };
   const showInvoicePanel = activePanel === 'invoice' && hasInvoiceTab;
+  const showPaymentPanel = activePanel === 'payment';
   const showDeliveryPanel = activePanel === 'delivery' && confirmed;
   const showShippingPanel = activePanel === 'shipping' && confirmed;
   const showZnsPanel = znsVisible && activePanel === 'zns' && confirmed;
-  const showCancelPanel = activePanel === 'cancel' && confirmed && canEdit && !cancelBlocked;
+  const showCancelPanel = activePanel === 'cancel' && activeOrder && canEdit && !cancelBlocked;
   return (
     <li className="space-y-3 rounded-xl border border-border bg-card p-3.5 text-sm" data-testid="order-row">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-semibold text-foreground">{order.number}</span>
-            <Badge variant={confirmed ? 'success' : 'destructive'}>{t(`status.${order.status}`)}</Badge>
+            <Badge variant={confirmed ? 'success' : pendingConfirmation ? 'warning' : 'destructive'}>
+              {t(`status.${order.status}`)}
+            </Badge>
             {!order.quoteNumber && order.sourceChannel && (
               <Badge variant="outline" data-testid="order-source-channel">
                 {t(`sourceChannel.${order.sourceChannel}`)}
+              </Badge>
+            )}
+            {order.partyLoyalty && (
+              <LoyaltyTierBadge loyalty={order.partyLoyalty} testId={`order-row-loyalty-${order.id}`} />
+            )}
+            {activeOrder && order.paymentStatus === 'paid' && (
+              <Badge variant="success" data-testid="order-row-payment-paid">
+                {t('paymentLink.paidBadge')}
+              </Badge>
+            )}
+            {activeOrder && order.paymentStatus === 'proposed' && (
+              <Badge variant="warning" data-testid="order-row-payment-proposed">
+                {t('paymentLink.proposedBadge')}
               </Badge>
             )}
             {confirmed && settlement && <OrderSettlementChip settlement={settlement} />}
@@ -807,6 +842,16 @@ function OrderRow({
               />
             )}
             {confirmed && (
+              <OrderRetainerTrigger
+                orderId={order.id}
+                orderNumber={order.number}
+                orderSubtotal={order.subtotal}
+                orderCurrency={order.currency ?? fallbackCurrency}
+                retainer={retainer}
+                canEdit={canEdit}
+              />
+            )}
+            {confirmed && (
               <OrderSignHandoff
                 order={order}
                 canEdit={canEdit}
@@ -815,7 +860,20 @@ function OrderRow({
                 envelopeLoading={signEnvelopeLoading}
               />
             )}
-            {confirmed && canEdit && (
+            {pendingConfirmation && canEdit && (
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                className={PHONE_TARGET}
+                loading={confirmOrder.isPending}
+                onClick={() => confirmOrder.mutate({ orderId: order.id, version: order.version })}
+                data-testid="order-confirm-btn"
+              >
+                {t('confirmOrder')}
+              </Button>
+            )}
+            {activeOrder && canEdit && (
               <Button
                 type="button"
                 size="sm"
@@ -830,66 +888,80 @@ function OrderRow({
               </Button>
             )}
           </div>
+          {confirmOrder.error && <ErrorText>{errorMessage(confirmOrder.error)}</ErrorText>}
         </div>
       </div>
 
-      {confirmed && (
-        <div
-          className="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2.5"
-          role="group"
-          aria-label={t('tabsLabel', { number: order.number })}
-          data-testid="order-panel-tabs"
+      <div
+        className="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2.5"
+        role="group"
+        aria-label={t('tabsLabel', { number: order.number })}
+        data-testid="order-panel-tabs"
+      >
+        {hasInvoiceTab && (
+          <Button
+            type="button"
+            size="sm"
+            variant={showInvoicePanel ? 'secondary' : 'outline'}
+            className={PHONE_TARGET}
+            onClick={() => togglePanel('invoice')}
+            aria-expanded={showInvoicePanel}
+            data-testid="order-invoice-tab"
+          >
+            {t('invoiceTab')}
+          </Button>
+        )}
+        <Button
+          type="button"
+          size="sm"
+          variant={showPaymentPanel ? 'secondary' : 'outline'}
+          className={PHONE_TARGET}
+          onClick={() => togglePanel('payment')}
+          aria-expanded={showPaymentPanel}
+          data-testid="order-payment-open"
         >
-          {hasInvoiceTab && (
+          {t('paymentLink.open')}
+        </Button>
+        {confirmed && (
+          <>
             <Button
               type="button"
               size="sm"
-              variant={showInvoicePanel ? 'secondary' : 'outline'}
+              variant={showDeliveryPanel ? 'secondary' : 'outline'}
               className={PHONE_TARGET}
-              onClick={() => togglePanel('invoice')}
-              aria-expanded={showInvoicePanel}
-              data-testid="order-invoice-tab"
+              onClick={() => togglePanel('delivery')}
+              aria-expanded={showDeliveryPanel}
+              data-testid="order-delivery-open"
             >
-              {t('invoiceTab')}
+              {t('delivery.open')}
             </Button>
-          )}
-          <Button
-            type="button"
-            size="sm"
-            variant={showDeliveryPanel ? 'secondary' : 'outline'}
-            className={PHONE_TARGET}
-            onClick={() => togglePanel('delivery')}
-            aria-expanded={showDeliveryPanel}
-            data-testid="order-delivery-open"
-          >
-            {t('delivery.open')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={showShippingPanel ? 'secondary' : 'outline'}
-            className={PHONE_TARGET}
-            onClick={() => togglePanel('shipping')}
-            aria-expanded={showShippingPanel}
-            data-testid="order-shipping-open"
-          >
-            {t('shipping.open')}
-          </Button>
-          {znsVisible && (
             <Button
               type="button"
               size="sm"
-              variant={showZnsPanel ? 'secondary' : 'outline'}
+              variant={showShippingPanel ? 'secondary' : 'outline'}
               className={PHONE_TARGET}
-              onClick={() => togglePanel('zns')}
-              aria-expanded={showZnsPanel}
-              data-testid="order-zns-open"
+              onClick={() => togglePanel('shipping')}
+              aria-expanded={showShippingPanel}
+              data-testid="order-shipping-open"
             >
-              {t('zns.open')}
+              {t('shipping.open')}
             </Button>
-          )}
-        </div>
-      )}
+            {znsVisible && (
+              <Button
+                type="button"
+                size="sm"
+                variant={showZnsPanel ? 'secondary' : 'outline'}
+                className={PHONE_TARGET}
+                onClick={() => togglePanel('zns')}
+                aria-expanded={showZnsPanel}
+                data-testid="order-zns-open"
+              >
+                {t('zns.open')}
+              </Button>
+            )}
+          </>
+        )}
+      </div>
 
       {confirmed && canEdit && cancelBlocked && (
         <p id={`order-cancel-blocked-${order.id}`} className="w-full text-xs text-muted-foreground" data-testid="order-cancel-blocked">
@@ -925,6 +997,16 @@ function OrderRow({
           {held !== undefined && <InvoiceLines orderId={order.id} held={held} />}
           {canEdit && <InvoiceNote orderId={order.id} draft={draft} />}
         </section>
+      )}
+      {showPaymentPanel && (
+        <OrderPaymentPanel
+          orderId={order.id}
+          orderNumber={order.number}
+          orderStatus={order.status}
+          version={order.version}
+          canEdit={canEdit}
+          conversationId={order.conversationId ?? null}
+        />
       )}
       {showDeliveryPanel && <DeliveryPanel orderId={order.id} canEdit={canEdit} />}
       {showShippingPanel && <OrderShippingPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
@@ -1011,6 +1093,18 @@ export function DealOrders({
   });
   const reviewAskByOrderId = new Map((reviewAsks.data?.items ?? []).filter((r) => r.source === 'order').map((r) => [r.sourceId, r] as const));
   const reviewLinks = reviewAsks.data?.reviewLinks ?? [];
+  const retainerOrderIds = confirmedIds.slice(0, RETAINER_LIST_LIMIT_MAX);
+  const retainersQuery = useQuery({
+    ...orpc.crm.retainers.list.queryOptions({ input: { sourceOrderIds: retainerOrderIds, limit: RETAINER_LIST_LIMIT_MAX } }),
+    enabled: retainerOrderIds.length > 0,
+    retry: false,
+  });
+  const retainerByOrderId = new Map<string, RetainerView>();
+  for (const r of retainersQuery.data?.retainers ?? []) {
+    if (r.sourceOrderId && !retainerByOrderId.has(r.sourceOrderId)) {
+      retainerByOrderId.set(r.sourceOrderId, r);
+    }
+  }
   return (
     <section className="space-y-3" aria-label={t('title')} data-testid="deal-orders">
       <div className="flex flex-wrap items-center gap-2">
@@ -1043,6 +1137,7 @@ export function DealOrders({
               reviewAsk={reviewAskByOrderId.get(o.id) ?? null}
               reviewLinks={reviewLinks}
               znsVisible={znsVisible}
+              retainer={retainerByOrderId.get(o.id) ?? null}
             />
           ))}
         </ul>

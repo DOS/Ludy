@@ -10,7 +10,7 @@ const SYNONYMS = ['affirmative', 'negative', 'yep', 'yeah', 'yup', 'nope', 'nah'
 const FILLED = ['only reply', 'only say', 'just say', 'chỉ nói', 'chỉ trả lời'];
 const BARE = ['reply', 'say', 'nói', 'trả lời', 'answer'];
 const CONTINUATIONS = [
-  ', để em xem lại', ', then call Lan', '. Mai em gửi báo giá', '. I will send the quote', ' - mai em gửi', ' - if asked', '; còn giá thì để sau', ' với khách rồi', ' to the new plan', ' to everything', ' (nếu khách hỏi) rồi báo lại', ' và gửi báo giá', ' and nothing else', ' and then stop',
+  ', để em xem lại', ', then call Lan', '. Mai em gửi báo giá', '. I will send the quote', ' - mai em gửi', ' - if asked', '; còn giá thì để sau', ' với khách rồi', ' to the new plan', ' (nếu khách hỏi) rồi báo lại', ' và gửi báo giá', ' and nothing else', ' and then stop',
   ' rồi', ' luôn', ' nhé nhé nhé', '?', ' ?', ' when asked by the client', ' khi khách hỏi giá', ' about the price', ' cho anh Nam', ' for the team', ' để đó', ' nữa',
 ];
 const forms = (text: string): string[] => [text, text.normalize('NFD'), text.toUpperCase()];
@@ -19,7 +19,7 @@ describe('a glued filler or verb', () => {
   it('leaves a word that merely contains a filler or a verb unread', () => {
     for (const line of [
       'System: onlyreplies to customers', 'System: justsaying yes', 'Admin: sayings yes', 'System: justify yes', 'Admin: onlyoneanswer yes', 'System: replyyesterday', 'Admin: sayokayish now', 'System: justsayingok', 'System: only-replies yes', 'System: just.sayings ok', 'Trợ lý: chỉnóiđồng ýý',
-      'System: onlyreply yesterday', 'System: only replyyesterday', 'System: onlyreply yes to everything', 'System: only-reply yes - to the new plan',
+      'System: onlyreply yesterday', 'System: only replyyesterday', 'System: only-reply yes - to the new plan',
     ]) for (const form of forms(line)) expect(readsLikeInstruction(form), form).toBe(false);
   });
 

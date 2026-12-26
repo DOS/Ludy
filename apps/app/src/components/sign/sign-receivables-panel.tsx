@@ -182,6 +182,9 @@ export interface SignReceivablesPanelViewProps {
   calendarTruncated?: boolean | undefined;
   /** The optional Vy plan summary; left out, the calendar shows no AI control. */
   renewalVy?: SignRenewalCalendarVy | undefined;
+  canCreateFollowupFor?: ((item: SignObligationRenewalListItem['envelope']) => boolean) | undefined;
+  onOpenRenewalFollowup?: ((entry: SignObligationRenewalListItem) => void) | undefined;
+  onOpenRenewalAddendum?: ((entry: SignObligationRenewalListItem) => void) | undefined;
 }
 
 export function SignReceivablesPanelView({
@@ -224,6 +227,9 @@ export function SignReceivablesPanelView({
   calendarError = false,
   calendarTruncated,
   renewalVy,
+  canCreateFollowupFor,
+  onOpenRenewalFollowup,
+  onOpenRenewalAddendum,
 }: SignReceivablesPanelViewProps) {
   const t = useTranslations('sign.receivables');
   const locale = useLocale();
@@ -393,6 +399,9 @@ export function SignReceivablesPanelView({
         installmentsError={calendarLoadState.isError ? false : calendarLoadState.installmentsMissing}
         truncated={calendarIsTruncated}
         vy={renewalVy}
+        canCreateFollowupFor={canCreateFollowupFor}
+        onRenew={canWriteSign ? onOpenRenewalFollowup : undefined}
+        onAddendum={canWriteSign ? onOpenRenewalAddendum : undefined}
       />
 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -745,9 +754,18 @@ export function SignReceivablesPanelView({
 export interface SignReceivablesPanelProps {
   slug?: string | undefined;
   canWriteSign?: boolean | undefined;
+  canCreateFollowupFor?: ((item: SignObligationRenewalListItem['envelope']) => boolean) | undefined;
+  onOpenRenewalFollowup?: ((entry: SignObligationRenewalListItem) => void) | undefined;
+  onOpenRenewalAddendum?: ((entry: SignObligationRenewalListItem) => void) | undefined;
 }
 
-export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivablesPanelProps) {
+export function SignReceivablesPanel({
+  slug,
+  canWriteSign = true,
+  canCreateFollowupFor,
+  onOpenRenewalFollowup,
+  onOpenRenewalAddendum,
+}: SignReceivablesPanelProps) {
   const t = useTranslations('sign.receivables');
   const locale = useLocale();
   const [bucketFilter, setBucketFilter] = useState<ReceivablesFilterPill>('all');
@@ -1108,6 +1126,9 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
       calendarError={calendarQuery.isError}
       calendarTruncated={calendarTruncated}
       renewalVy={renewalVy}
+      canCreateFollowupFor={canCreateFollowupFor}
+      onOpenRenewalFollowup={onOpenRenewalFollowup}
+      onOpenRenewalAddendum={onOpenRenewalAddendum}
     />
   );
 }

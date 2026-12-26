@@ -832,13 +832,33 @@ describe('MonthEndHubView rendering', () => {
     expect(globalHtml).not.toContain('data-testid="month-end-stat-strip"');
     expect(globalHtml).not.toContain('data-testid="month-end-hard-blockers"');
 
+    // Live deterministic financeMonthClose powers the Global hub; VN HTKK/CIT queries stay gated off.
+    const monthCloseQueries = recordedQueries.filter(
+      (q) => Array.isArray(q.queryKey) && q.queryKey[0] === 'financeMonthClose',
+    );
+    expect(monthCloseQueries.length).toBeGreaterThan(0);
+    for (const q of monthCloseQueries) {
+      expect(q.enabled).toBe(true);
+    }
+
+    // Periodic Operations is not country-specific and is on the Global checklist tab too (#12743).
+    const periodicQueries = recordedQueries.filter(
+      (q) => Array.isArray(q.queryKey) && q.queryKey[0] === 'financePeriodic',
+    );
+    expect(periodicQueries.length).toBeGreaterThan(0);
+    for (const q of periodicQueries) {
+      expect(q.enabled).toBe(true);
+    }
+
     // No Vietnam HTKK/CIT queries fire for Global orgs.
     const gatedQueries = recordedQueries.filter(
       (q) =>
         Array.isArray(q.queryKey) &&
         q.queryKey[0] !== 'org' &&
         q.queryKey[0] !== 'ai' &&
-        q.queryKey[0] !== 'booksRegime',
+        q.queryKey[0] !== 'booksRegime' &&
+        q.queryKey[0] !== 'financeMonthClose' &&
+        q.queryKey[0] !== 'financePeriodic',
     );
     expect(gatedQueries.length).toBeGreaterThan(0);
     for (const q of gatedQueries) {

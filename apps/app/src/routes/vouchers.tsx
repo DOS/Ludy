@@ -1,8 +1,8 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { Fragment, useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   VOUCHER_MAX_LINES,
   VOUCHER_TYPES,
@@ -20,6 +20,7 @@ import {
   type VoucherFxSettlement,
   type VoucherType,
 } from '@ludy/kernel-contract';
+import { highValueThresholdForCurrency } from '@ludy/l10n-vn';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -39,7 +40,8 @@ import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldErrorId, fieldHintId, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import type { Locale } from '../i18n/locale.ts';
-import { useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
+import { normalizeOrgCurrency, useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
+import { formatMoney } from '../lib/format.ts';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { LY_VOUCHER_PREFILL_EVENT, consumeLyVoucherPrefill } from '../lib/ly-action-prefill.ts';
@@ -52,6 +54,17 @@ import { voucherAdvancePartyIds } from '../lib/staff-advances.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { VoucherPrintSheet } from '../components/voucher-print-sheet.tsx';
 import { UnbookedAdInvoicesStrip } from '../components/unbooked-ad-invoices-strip.tsx';
+import {
+  VOUCHER_DIRECTION_FILTERS,
+  buildVouchersCsv,
+  countVoucherDirections,
+  downloadVouchersCsv,
+  filterVouchers,
+  summarizeVouchers,
+  vouchersCsvFilename,
+  type VoucherDirectionFilter,
+  type VoucherStatusFilter,
+} from '../lib/vouchers-csv.ts';
 import {
   addExactAmounts,
   amountUnits,
@@ -118,12 +131,12 @@ function VoucherCopyPanel({ slug, voucher, onClose }: { slug: string; voucher: C
       title={t('copy.title')}
       onClose={onClose}
       footer={
-        <Button type="button" onClick={onClose}>
+        <Button type="button" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose}>
           {t('form.close')}
         </Button>
       }
     >
-      <p className="text-sm text-foreground" role="status" data-testid="voucher-copy-refused">
+      <p className="text-sm text-foreground" role="status" aria-live="polite" data-testid="voucher-copy-refused">
         {message}
       </p>
     </FormPanel>
@@ -136,12 +149,12 @@ function VoucherCopyPanel({ slug, voucher, onClose }: { slug: string; voucher: C
         title={t('copy.title')}
         onClose={onClose}
         footer={
-          <Button type="button" variant="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose}>
             {t('form.close')}
           </Button>
         }
       >
-        <p className="text-sm text-foreground" role="status" aria-busy="true">
+        <p className="text-sm text-foreground" role="status" aria-live="polite" aria-busy="true">
           {root('common.loading')}
         </p>
       </FormPanel>
@@ -180,7 +193,14 @@ export function VoucherFormPanel({
   const root = useTranslations();
   const t = useTranslations('vouchers');
   const { locale } = useLocaleSetting();
-  const bookCurrency = useOrgCurrency();
+  const uiLocale = useLocale() === 'en' ? 'en' : 'vi';
+  const orgCurrency = useOrgCurrency();
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgSlug = org.data?.slug;
+  const orgMatchesSlug = orgSlug === undefined || orgSlug === slug;
+  const bookCurrency = normalizeOrgCurrency(
+    orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency,
+  );
   const f = useFormat();
   const formatCanonicalForInput = (canonical: string) =>
     minorUnitsOf(bookCurrency) > 0 ? showDecimal(canonical, locale) : canonical;
@@ -462,6 +482,7 @@ export function VoucherFormPanel({
               <Button
                 type="button"
                 variant="outline"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => {
                   request.reset();
                   setIdempotencyKey(crypto.randomUUID());
@@ -475,16 +496,16 @@ export function VoucherFormPanel({
                 {t('form.another')}
               </Button>
             )}
-            <Button type="button" onClick={onClose}>
+            <Button type="button" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose}>
               {t('form.close')}
             </Button>
           </>
         }
       >
-        <Alert>
+        <Alert className="accounting-panel-reveal" role="status" aria-live="polite">
           <AlertDescription>
             {t('form.created', { type: t(`types.${type}`) })}{' '}
-            <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="text-link underline">
+            <Link to="/$slug/inbox/$id" params={{ slug, id: request.data.proposalId }} className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
               {t('form.viewProposal')}
             </Link>
           </AlertDescription>
@@ -534,10 +555,10 @@ export function VoucherFormPanel({
       }}
       footer={
         <>
-          <Button type="button" variant="ghost" onClick={onClose} disabled={request.isPending}>
+          <Button type="button" variant="ghost" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" onClick={onClose} disabled={request.isPending}>
             {root('common.cancel')}
           </Button>
-          <Button loading={request.isPending} type="submit">
+          <Button loading={request.isPending} className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring" type="submit">
             {t('form.submit')}
           </Button>
         </>
@@ -565,7 +586,7 @@ export function VoucherFormPanel({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="pointer-coarse:min-h-11"
+                    className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                     loading={linkingVoucherId === v.id}
                     disabled={linkingVoucherId !== null && linkingVoucherId !== v.id}
                     onClick={() => void linkExistingVoucher(v.id)}
@@ -579,7 +600,7 @@ export function VoucherFormPanel({
         </Alert>
       )}
       {fromLine && counterBankLine && (
-        <div role="note" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2.5 text-xs text-foreground" data-testid="voucher-counter-bank-line">
+        <div role="note" className="accounting-panel-reveal flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2.5 text-xs text-foreground" data-testid="voucher-counter-bank-line">
           <span>
             {t('form.counterBankLineNotice', {
               account: counterBankLine.bankAccount,
@@ -590,7 +611,7 @@ export function VoucherFormPanel({
             type="button"
             variant="ghost"
             size="sm"
-            className="pointer-coarse:min-h-11"
+            className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => setCounterBankLine(null)}
           >
             {t('form.unlinkCounterBankLine')}
@@ -598,7 +619,7 @@ export function VoucherFormPanel({
         </div>
       )}
       {fromLine && prefill && !counterBankLine && fromLine.internalTransfer && (fromLine.internalTransfer.pairs.length > 0 || fromLine.internalTransfer.cashTransfer) && (
-        <div role="note" className="space-y-1.5 rounded-md border border-border p-2.5 text-xs text-foreground" data-testid="voucher-internal-transfer-suggestions">
+        <div role="note" className="accounting-panel-reveal space-y-1.5 rounded-md border border-border p-2.5 text-xs text-foreground" data-testid="voucher-internal-transfer-suggestions">
           {fromLine.internalTransfer.pairs.map((pair) => (
             <div key={pair.counterBankLineId} className="flex flex-wrap items-center justify-between gap-2">
               <span>
@@ -612,7 +633,7 @@ export function VoucherFormPanel({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="pointer-coarse:min-h-11"
+                className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => {
                   setPartyId('');
                   setCounterBankLine({ id: pair.counterBankLineId, bankAccount: pair.counterBankAccount, date: pair.counterDate });
@@ -637,7 +658,7 @@ export function VoucherFormPanel({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="pointer-coarse:min-h-11"
+                className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => {
                   const cash = fromLine.internalTransfer?.cashTransfer;
                   if (!cash) return;
@@ -653,7 +674,7 @@ export function VoucherFormPanel({
           )}
         </div>
       )}
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="accounting-entry-reveal grid gap-4 sm:grid-cols-2">
         <div className="text-xs sm:col-span-2">
           <label className="block">
             <span className="text-subtle-foreground">{t('form.party')}</span>
@@ -686,26 +707,44 @@ export function VoucherFormPanel({
                   reason: t(`reasons.${fromLine.suggested.reason}`, { number: fromLine.suggested.invoice?.number ?? '' }),
                 })}
               </p>
-              {fromLine.confidenceTier && (
-                <div className="flex flex-wrap items-center gap-1.5" data-testid="voucher-line-confidence">
-                  <ConfidenceTierBadge
-                    tier={fromLine.confidenceTier}
-                    score={fromLine.confidenceScore}
-                  />
-                  <ConfidenceReasonChips reasons={fromLine.confidenceReasons} />
+              {orgMatchesSlug && fromLine.confidenceTier && (
+                <div className="space-y-1" data-testid="voucher-line-confidence">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <ConfidenceTierBadge
+                      tier={fromLine.confidenceTier}
+                      score={fromLine.confidenceScore}
+                    />
+                    <ConfidenceReasonChips reasons={fromLine.confidenceReasons} bookCurrency={bookCurrency} />
+                  </div>
+                  <p className="text-xs text-subtle-foreground" data-testid="voucher-line-confidence-note">
+                    {fromLine.confidenceReasons?.includes('high_value_amount')
+                      ? t('form.accountSuggestWhy.matchHighValueNote', {
+                          threshold: formatMoney(highValueThresholdForCurrency(bookCurrency), uiLocale, bookCurrency),
+                        })
+                      : t('form.accountSuggestWhy.matchDeterministicNote')}
+                  </p>
                 </div>
               )}
             </div>
           ) : fromLine && fromLine.candidates.length > 1 ? (
             <div className="mt-1 space-y-1.5">
               <p className="text-foreground">{t('form.candidates', { names: fromLine.candidates.map((c) => c.party.name).join(', ') })}</p>
-              {fromLine.confidenceTier && (
-                <div className="flex flex-wrap items-center gap-1.5" data-testid="voucher-line-confidence">
-                  <ConfidenceTierBadge
-                    tier={fromLine.confidenceTier}
-                    score={fromLine.confidenceScore}
-                  />
-                  <ConfidenceReasonChips reasons={fromLine.confidenceReasons} />
+              {orgMatchesSlug && fromLine.confidenceTier && (
+                <div className="space-y-1" data-testid="voucher-line-confidence">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <ConfidenceTierBadge
+                      tier={fromLine.confidenceTier}
+                      score={fromLine.confidenceScore}
+                    />
+                    <ConfidenceReasonChips reasons={fromLine.confidenceReasons} bookCurrency={bookCurrency} />
+                  </div>
+                  <p className="text-xs text-subtle-foreground" data-testid="voucher-line-confidence-note">
+                    {fromLine.confidenceReasons?.includes('high_value_amount')
+                      ? t('form.accountSuggestWhy.matchHighValueNote', {
+                          threshold: formatMoney(highValueThresholdForCurrency(bookCurrency), uiLocale, bookCurrency),
+                        })
+                      : t('form.accountSuggestWhy.matchDeterministicNote')}
+                  </p>
                 </div>
               )}
             </div>
@@ -714,7 +753,7 @@ export function VoucherFormPanel({
         <div className="text-xs sm:col-span-2">
           <label className="block">
             <span className="text-subtle-foreground">{t('form.type')}</span>
-            <NativeSelect className="mt-1 w-full" value={type} disabled={prefill !== null} onChange={(e) => changeType(e.target.value as VoucherType)}>
+            <NativeSelect className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11" value={type} disabled={prefill !== null} onChange={(e) => changeType(e.target.value as VoucherType)}>
               {VOUCHER_TYPES.map((v) => (
                 <NativeSelectOption key={v} value={v}>
                   {t(`types.${v}`)}
@@ -737,6 +776,7 @@ export function VoucherFormPanel({
                 fields.edit('date');
               }}
               className="mt-1 w-full"
+              inputClassName="max-md:min-h-11 pointer-coarse:min-h-11"
             />
           </label>
           <FieldError id={idOf('date')} className="mt-1">
@@ -748,7 +788,7 @@ export function VoucherFormPanel({
             <span className="text-subtle-foreground">{type === 'cash_receipt' || type === 'cash_payment' ? t('form.cashAccountCash') : t('form.cashAccountBank')}</span>
             <NativeSelect
               {...control('cashAccount')}
-              className="mt-1 w-full"
+              className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11"
               value={cash}
               disabled={prefill !== null}
               onChange={(e) => {
@@ -784,7 +824,7 @@ export function VoucherFormPanel({
               }}
               onBlur={(e) => fields.blur('description', e.target.value)}
               placeholder={t('form.descriptionPlaceholder')}
-              className="mt-1 w-full"
+              className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11"
             />
           </label>
           <FieldError id={idOf('description')} className="mt-1">
@@ -795,10 +835,11 @@ export function VoucherFormPanel({
 
       <div>
         <p className="text-xs font-medium text-subtle-foreground">{t('form.lines')}</p>
-        {fromLine && prefill && onlyLine && partyId === '' && !fromLine.suggested && fromLine.candidates.length === 0 && (
+        {orgMatchesSlug && fromLine && prefill && onlyLine && partyId === '' && !fromLine.suggested && fromLine.candidates.length === 0 && (
           <BankAccountSuggestion
             bankLineId={fromLine.line.id}
             currentAccount={onlyLine.account}
+            bookCurrency={bookCurrency}
             onUse={(account) => {
               setLine(onlyLine.key, { account });
               fields.edit(`line:${onlyLine.key}`);
@@ -817,7 +858,7 @@ export function VoucherFormPanel({
                   <NativeSelect
                     {...linked}
                     aria-label={t('form.lineAccountFor', { line: String(i + 1) })}
-                    className="w-full"
+                    className="w-full max-md:min-h-11 pointer-coarse:min-h-11"
                     value={l.account}
                     onChange={(e) => {
                       const nextAcc = e.target.value;
@@ -851,7 +892,7 @@ export function VoucherFormPanel({
                       fields.edit(lineField);
                     }}
                     onBlur={(e) => fields.blur(lineField, e.target.value)}
-                    className="w-full text-right tabular-nums"
+                    className="w-full max-md:min-h-11 pointer-coarse:min-h-11 text-right tabular-nums"
                   />
                   {details && (
                     <Input
@@ -860,12 +901,13 @@ export function VoucherFormPanel({
                       placeholder={t('form.lineMemoPlaceholder')}
                       value={l.memo}
                       onChange={(e) => setLine(l.key, { memo: e.target.value })}
-                      className="w-full"
+                      className="w-full max-md:min-h-11 pointer-coarse:min-h-11"
                     />
                   )}
                   <Button
                     type="button"
                     variant="ghost"
+                    className="min-h-11 min-w-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-9 md:min-w-9"
                     disabled={lines.length === 1}
                     aria-label={t('form.removeLine', { line: String(i + 1) })}
                     onClick={() => {
@@ -874,16 +916,16 @@ export function VoucherFormPanel({
                       setLines((current) => current.filter((x) => x.key !== l.key));
                     }}
                   >
-                    ✕
+                    <span aria-hidden="true">✕</span>
                   </Button>
                 </div>
                 {matchesFxSettlementAccount(l.account, type, regime) && (availableFxInvoices.length > 0 || l.fxDocumentId || fxSearchActive) && (
-                  <div className="ml-2 space-y-2 rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs">
+                  <div className="accounting-panel-reveal ml-2 space-y-2 rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs">
                     {((openForeignQuery.data?.length ?? 0) >= 20 || fxSearchActive) && (
                       <Input
                         aria-label={t('form.fxSearch')}
                         placeholder={t('form.fxSearch')}
-                        className="h-8 w-full text-xs"
+                        className="h-8 w-full max-md:min-h-11 pointer-coarse:min-h-11 text-xs"
                         value={fxSearch}
                         onChange={(e) => setFxSearch(e.target.value)}
                       />
@@ -893,7 +935,7 @@ export function VoucherFormPanel({
                         <span className="text-subtle-foreground">{t('form.fxInvoice')}</span>
                         <NativeSelect
                           aria-label={t('form.fxInvoiceFor', { line: String(i + 1) })}
-                          className="mt-1 w-full"
+                          className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11"
                           value={l.fxDocumentId}
                           onChange={(e) => {
                             const docId = e.target.value;
@@ -935,7 +977,7 @@ export function VoucherFormPanel({
                             </span>
                             <Input
                               aria-label={t('form.fxForeignAmountFor', { line: String(i + 1) })}
-                              className="mt-1 w-full text-right tabular-nums"
+                              className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11 text-right tabular-nums"
                               value={l.fxForeignAmount}
                               onChange={(e) => {
                                 setLine(l.key, { fxForeignAmount: e.target.value });
@@ -948,7 +990,7 @@ export function VoucherFormPanel({
                             <span className="text-subtle-foreground">{t('form.fxRate')}</span>
                             <Input
                               aria-label={t('form.fxRateFor', { line: String(i + 1) })}
-                              className="mt-1 w-full text-right tabular-nums"
+                              className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11 text-right tabular-nums"
                               value={l.fxRateText}
                               onChange={(e) => {
                                 setLine(l.key, { fxRateText: e.target.value });
@@ -989,6 +1031,7 @@ export function VoucherFormPanel({
           <Button
             type="button"
             variant="outline"
+            className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
             disabled={lines.length >= VOUCHER_MAX_LINES}
             onClick={() => {
               setCounterBankLine(null);
@@ -1006,7 +1049,7 @@ export function VoucherFormPanel({
           <>
             {t('form.duplicate', { code: duplicate.code, date: f.date(duplicate.date), amount: f.money(duplicate.amount) })}{' '}
             {duplicate.journalEntryId && (
-              <Link to="/$slug/journal" params={{ slug }} hash={`entry-${duplicate.journalEntryId}`} target="_blank" rel="noreferrer" className="text-link underline">
+              <Link to="/$slug/journal" params={{ slug }} hash={`entry-${duplicate.journalEntryId}`} target="_blank" rel="noreferrer" className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
                 {t('viewEntry')}
               </Link>
             )}
@@ -1019,32 +1062,34 @@ export function VoucherFormPanel({
       {details ? (
       <label className="block text-xs">
           <span className="text-subtle-foreground">{inflow ? t('form.personPayer') : t('form.personPayee')}</span>
-          <Input maxLength={200} value={personName} onChange={(e) => setPersonName(e.target.value)} placeholder={t('form.personHint')} className="mt-1 w-full" />
+          <Input maxLength={200} value={personName} onChange={(e) => setPersonName(e.target.value)} placeholder={t('form.personHint')} className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11" />
         </label>
       ) : (
         <div>
-          <Button type="button" variant="ghost" size="sm" className="min-h-11 md:min-h-8" onClick={() => setDetails(true)}>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-8" onClick={() => setDetails(true)}>
             {t('form.moreDetails')}
           </Button>
         </div>
       )}
 
       {!problem && (
-        <div>
+        <div className="accounting-panel-reveal">
           <p className="text-xs font-medium text-subtle-foreground">{t('form.preview')}</p>
-          <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
-            <TableBody>
-              {journal.map((j, i) => (
-                <TableRow key={`${i}-${j.accountCode}`}>
-                  <TableCell className="py-1.5 px-0 text-foreground">
-                    <span className="font-mono">{j.accountCode}</span> <span className="text-subtle-foreground">{accountName(j.accountCode)}</span>
-                  </TableCell>
-                  <TableCell className="w-36 py-1.5 px-0 text-right tabular-nums">{isZeroAmount(j.debit) ? '' : f.money(j.debit)}</TableCell>
-                  <TableCell className="w-36 py-1.5 px-0 text-right tabular-nums">{isZeroAmount(j.credit) ? '' : f.money(j.credit)}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <div className="accounting-table-region">
+            <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
+              <TableBody>
+                {journal.map((j, i) => (
+                  <TableRow key={`${i}-${j.accountCode}`}>
+                    <TableCell className="py-1.5 px-0 text-foreground">
+                      <span className="font-mono">{j.accountCode}</span> <span className="text-subtle-foreground">{accountName(j.accountCode)}</span>
+                    </TableCell>
+                    <TableCell className="w-36 py-1.5 px-0 text-right tabular-nums">{isZeroAmount(j.debit) ? '' : f.money(j.debit)}</TableCell>
+                    <TableCell className="w-36 py-1.5 px-0 text-right tabular-nums">{isZeroAmount(j.credit) ? '' : f.money(j.credit)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         </div>
       )}
 
@@ -1068,6 +1113,7 @@ type MisaExportKind = keyof typeof MISA_EXPORTS;
 export function VouchersPage() {
   const t = useTranslations('vouchers');
   const f = useFormat();
+  const bookCurrency = useOrgCurrency();
   const { slug } = useParams({ strict: false }) as { slug: string };
   // The filters live in the address (#1513), each left out when not set.
   const search: VouchersSearch = useSearch({ strict: false });
@@ -1086,10 +1132,27 @@ export function VouchersPage() {
   const [copying, setCopying] = useState<CashVoucherView | null>(null);
   // One-shot prefill handed off by a Ly Draft Action Card (Wave 68a, #8065).
   const [lyPrefill, setLyPrefill] = useState<VoucherCopyStart | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<VoucherStatusFilter>('all');
+  const [directionFilter, setDirectionFilter] = useState<VoucherDirectionFilter>('all');
+  const [exportAnnouncement, setExportAnnouncement] = useState<string | null>(null);
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const org = useQuery(orpc.org.get.queryOptions());
-  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const orgMatchesSlug = org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
+  const effectiveCurrency =
+    orgMatchesSlug && org.data?.baseCurrency
+      ? normalizeOrgCurrency(org.data.baseCurrency)
+      : bookCurrency;
   // The vouchers of the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
+  // Reset local filter state on org or legal entity switch so filters never leak across tenants or entities.
+  useEffect(() => {
+    setSearchQuery('');
+    setStatusFilter('all');
+    setDirectionFilter('all');
+    setExportAnnouncement(null);
+  }, [slug, entity.legalEntityId]);
   const filters = { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(type ? { type } : {}), legalEntityId: entity.legalEntityId };
   // A page at a time (the server sends at most VOUCHER_PAGE_SIZE); Load more asks for the vouchers after the last one.
   const vouchers = useInfiniteQuery({
@@ -1101,8 +1164,131 @@ export function VouchersPage() {
     }),
     enabled: entity.ready,
   });
-  const rows = vouchers.data?.pages.flatMap((p) => p.items) ?? [];
-  const allowed = canEnterVoucher(org.data?.role);
+  const rawRows = useMemo(
+    () => vouchers.data?.pages.flatMap((p) => p.items) ?? [],
+    [vouchers.data?.pages],
+  );
+  // Hide stale rows from a previous org during an org switch while preserving SSR when org.data is still pending.
+  const rows = org.data !== undefined && !orgMatchesSlug ? [] : rawRows;
+  const hasMore = Boolean(vouchers.hasNextPage) && (org.data === undefined || orgMatchesSlug);
+  const directionCounts = useMemo(() => countVoucherDirections(rows), [rows]);
+  const filteredVouchers = useMemo(
+    () =>
+      filterVouchers(rows, {
+        query: deferredSearchQuery,
+        status: statusFilter,
+        direction: directionFilter,
+      }),
+    [rows, deferredSearchQuery, statusFilter, directionFilter],
+  );
+  const summary = useMemo(() => summarizeVouchers(filteredVouchers), [filteredVouchers]);
+  const hasActiveFilters =
+    searchQuery.trim() !== '' ||
+    statusFilter !== 'all' ||
+    directionFilter !== 'all' ||
+    type !== '' ||
+    from !== '' ||
+    to !== '';
+  const exportDisabled =
+    org.isPending ||
+    !orgMatchesSlug ||
+    !entity.ready ||
+    vouchers.isPlaceholderData ||
+    filteredVouchers.length === 0;
+  useEffect(() => {
+    setExportAnnouncement(null);
+  }, [deferredSearchQuery, statusFilter, directionFilter, type, from, to, rows.length]);
+  const resetFilters = () => {
+    setSearchQuery('');
+    setStatusFilter('all');
+    setDirectionFilter('all');
+    setExportAnnouncement(null);
+    if (type !== '' || from !== '' || to !== '') {
+      setSearch({ type: undefined, from: undefined, to: undefined });
+    }
+  };
+  const handleExportCsv = () => {
+    if (exportDisabled) return;
+    const csv = buildVouchersCsv({
+      items: filteredVouchers,
+      currency: effectiveCurrency,
+      isPartial: hasMore,
+      labels: {
+        headers: {
+          code: t('csv.headers.code'),
+          type: t('csv.headers.type'),
+          direction: t('csv.headers.direction'),
+          date: t('csv.headers.date'),
+          party: t('csv.headers.party'),
+          partyTaxCode: isGlobalOrg ? t('csv.headers.partyTaxCodeGlobal') : t('csv.headers.partyTaxCode'),
+          personName: t('csv.headers.personName'),
+          description: t('csv.headers.description'),
+          cashAccount: t('csv.headers.cashAccount'),
+          currency: t('csv.headers.currency'),
+          amount: t('csv.headers.amount'),
+          signedAmount: t('csv.headers.signedAmount'),
+          status: t('csv.headers.status'),
+          reversalDate: t('csv.headers.reversalDate'),
+          journalEntryId: t('csv.headers.journalEntryId'),
+          notes: t('csv.headers.notes'),
+        },
+        types: {
+          cash_receipt: t('types.cash_receipt'),
+          cash_payment: t('types.cash_payment'),
+          bank_credit: t('types.bank_credit'),
+          bank_debit: t('types.bank_debit'),
+        },
+        direction: {
+          receipt: t('csv.direction.receipt'),
+          payment: t('csv.direction.payment'),
+        },
+        status: {
+          posted: t('posted'),
+          reversed: t('filters.statusReversed'),
+        },
+        partialRowLabel: t('csv.partialRowLabel'),
+        partialNotice: t('csv.partialNotice', {
+          exported: filteredVouchers.length,
+          loaded: rows.length,
+        }),
+      },
+    });
+    const filename = vouchersCsvFilename({
+      orgSlug: slug,
+      type,
+      direction: directionFilter,
+      status: statusFilter,
+      from,
+      to,
+      partial: hasMore,
+    });
+    if (downloadVouchersCsv(filename, csv)) {
+      setExportAnnouncement(
+        hasMore
+          ? t('summary.exportedPartial', { count: filteredVouchers.length, loaded: rows.length })
+          : t('summary.exported', { count: filteredVouchers.length }),
+      );
+    }
+  };
+  const liveStatusText = !vouchers.isPending && rows.length > 0
+    ? exportAnnouncement
+      ?? (hasMore
+        ? t('summary.liveStatusPartial', {
+            shown: filteredVouchers.length,
+            loaded: rows.length,
+            receipts: f.money(summary.totalReceipts, effectiveCurrency),
+            payments: f.money(summary.totalPayments, effectiveCurrency),
+            net: f.money(summary.netMovement, effectiveCurrency),
+          })
+        : t('summary.liveStatus', {
+            shown: filteredVouchers.length,
+            total: rows.length,
+            receipts: f.money(summary.totalReceipts, effectiveCurrency),
+            payments: f.money(summary.totalPayments, effectiveCurrency),
+            net: f.money(summary.netMovement, effectiveCurrency),
+          }))
+    : '';
+  const allowed = orgMatchesSlug && canEnterVoucher(org.data?.role);
   useEffect(() => {
     if (!allowed) return;
     const applyPrefill = () => {
@@ -1139,13 +1325,29 @@ export function VouchersPage() {
         info={t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="lg"
+              variant="outline"
+              className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-10"
+              disabled={exportDisabled}
+              aria-label={
+                hasMore
+                  ? t('csv.exportPartialAria', { count: filteredVouchers.length, loaded: rows.length })
+                  : t('csv.exportAria', { count: filteredVouchers.length })
+              }
+              onClick={handleExportCsv}
+              data-testid="vouchers-export-csv"
+            >
+              {hasMore ? t('csv.exportPartial') : t('csv.export')}
+            </Button>
             {/* VN orgs get the MISA SME export menu + custom templates; Global orgs see only custom export templates. */}
             {isGlobalOrg ? (
               <Button
                 type="button"
                 size="lg"
                 variant="outline"
-                className="min-h-11 md:min-h-10"
+                className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-10"
                 onClick={() => setTemplateDrawerOpen(true)}
                 data-testid="vouchers-export-templates-btn"
               >
@@ -1153,7 +1355,7 @@ export function VouchersPage() {
               </Button>
             ) : (
               <Menu>
-                <MenuTrigger render={<Button size="lg" variant="outline" className="min-h-11 md:min-h-10" loading={exportMisa.isPending} disabled={exportMisa.isPending} />}>
+                <MenuTrigger render={<Button size="lg" variant="outline" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-10" loading={exportMisa.isPending} disabled={exportMisa.isPending} />}>
                   {t('exportMenu')}
                   <MenuChevron />
                 </MenuTrigger>
@@ -1168,7 +1370,7 @@ export function VouchersPage() {
               </Menu>
             )}
             {allowed && (
-              <Button size="lg" className="min-h-11 md:min-h-10" onClick={() => setEntering(true)}>
+              <Button size="lg" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-10" onClick={() => setEntering(true)}>
                 {t('new')}
               </Button>
             )}
@@ -1181,7 +1383,7 @@ export function VouchersPage() {
       </div>
 
       {!isGlobalOrg && exportMisa.error && (
-        <div className="mb-4">
+        <div className="accounting-panel-reveal mb-4">
           <ErrorText>{errorMessage(exportMisa.error)}</ErrorText>
         </div>
       )}
@@ -1214,117 +1416,275 @@ export function VouchersPage() {
       )}
       {/* The accounts a voucher is entered against are the chart of accounts of Settings (#3589). */}
       <p className="mb-3 text-sm">
-        <Link to="/$slug/settings/accounting" params={{ slug }} hash="chart-of-accounts" className="inline-flex min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
+        <Link to="/$slug/settings/accounting" params={{ slug }} hash="chart-of-accounts" className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
           {t('accountsLink')}
         </Link>
       </p>
-      <div className="mb-4 flex flex-wrap items-end gap-3">
-        <label className="text-xs">
-          <span className="text-subtle-foreground">{t('filterType')}</span>
-          <NativeSelect className="mt-1 w-48" value={type} onChange={(e) => setType(e.target.value as VoucherType | '')}>
-            <NativeSelectOption value="">{t('allTypes')}</NativeSelectOption>
-            {VOUCHER_TYPES.map((v) => (
-              <NativeSelectOption key={v} value={v}>
-                {t(`types.${v}`)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </label>
-        <label className="text-xs">
-          <span className="text-subtle-foreground">{t('from')}</span>
-          <DateInput value={from} onChange={setFrom} className="mt-1 w-44" />
-        </label>
-        <label className="text-xs">
-          <span className="text-subtle-foreground">{t('to')}</span>
-          <DateInput value={to} onChange={setTo} className="mt-1 w-44" />
-        </label>
-      </div>
-      {vouchers.isPending ? (
-        <TableSkeleton columns={7} rows={6} rowClassName="min-h-11 py-2" />
-      ) : vouchers.error && rows.length === 0 ? (
-        <LoadError error={vouchers.error} refetch={vouchers.refetch} isFetching={vouchers.isFetching} />
-      ) : rows.length === 0 ? (
-        <Empty title={t('empty')} hint={t('emptyHint')} />
-      ) : (
-        <>
-          <div className="accounting-table-region accounting-stacked-cv">
-            <DataTable
-            stacked
-            numeric={[5]}
-            head={[t('columns.number'), t('columns.date'), t('columns.party'), t('columns.description'), t('columns.account'), t('columns.amount'), t('columns.status')]}
+      <div className="mb-4 space-y-3">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="min-w-56 flex-1 text-xs sm:max-w-xs">
+            <span className="text-subtle-foreground">{t('filters.searchLabel')}</span>
+            <Input
+              type="search"
+              aria-label={t('filters.searchLabel')}
+              placeholder={t('filters.searchPlaceholder')}
+              className="mt-1 w-full max-md:min-h-11 pointer-coarse:min-h-11"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              data-testid="vouchers-search-input"
+            />
+          </label>
+          <label className="text-xs">
+            <span className="text-subtle-foreground">{t('filters.statusLabel')}</span>
+            <NativeSelect
+              aria-label={t('filters.statusLabel')}
+              className="mt-1 w-40 max-md:min-h-11 pointer-coarse:min-h-11 [&_select]:max-md:min-h-11 [&_select]:pointer-coarse:min-h-11"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as VoucherStatusFilter)}
+              data-testid="vouchers-status-filter"
+            >
+              <NativeSelectOption value="all">{t('filters.statusAll')}</NativeSelectOption>
+              <NativeSelectOption value="posted">{t('posted')}</NativeSelectOption>
+              <NativeSelectOption value="reversed">{t('filters.statusReversed')}</NativeSelectOption>
+            </NativeSelect>
+          </label>
+          <label className="text-xs">
+            <span className="text-subtle-foreground">{t('filterType')}</span>
+            <NativeSelect
+              aria-label={t('filterType')}
+              className="mt-1 w-48 max-md:min-h-11 pointer-coarse:min-h-11 [&_select]:max-md:min-h-11 [&_select]:pointer-coarse:min-h-11"
+              value={type}
+              onChange={(e) => setType(e.target.value as VoucherType | '')}
+              data-testid="vouchers-type-filter"
+            >
+              <NativeSelectOption value="">{t('allTypes')}</NativeSelectOption>
+              {VOUCHER_TYPES.map((v) => (
+                <NativeSelectOption key={v} value={v}>
+                  {t(`types.${v}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </label>
+          <label className="text-xs">
+            <span className="text-subtle-foreground">{t('from')}</span>
+            <DateInput value={from} onChange={setFrom} className="mt-1 w-44" inputClassName="max-md:min-h-11 pointer-coarse:min-h-11" />
+          </label>
+          <label className="text-xs">
+            <span className="text-subtle-foreground">{t('to')}</span>
+            <DateInput value={to} onChange={setTo} className="mt-1 w-44" inputClassName="max-md:min-h-11 pointer-coarse:min-h-11" />
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label={t('filters.directionLabel')}
+            className="flex flex-wrap items-center gap-1.5"
+            data-testid="vouchers-direction-chips"
           >
-            {rows.map((v) => (
-              <TableRow key={v.id}>
-                <TableCell data-label={t('columns.number')}>
-                  <span className="font-mono font-medium text-foreground">{v.code}</span>
-                  <p className="text-xs text-subtle-foreground">{t(`types.${v.type}`)}</p>
-                </TableCell>
-                <TableCell data-label={t('columns.date')} className="text-muted-foreground tabular-nums">{f.date(v.date)}</TableCell>
-                <TableCell data-label={t('columns.party')} className="text-foreground">
-                  {v.party?.name ?? ''}
-                  {v.personName && <p className="text-xs text-subtle-foreground">{v.personName}</p>}
-                </TableCell>
-                <TableCell data-label={t('columns.description')} className="text-foreground">{v.description}</TableCell>
-                <TableCell data-label={t('columns.account')} className="font-mono text-muted-foreground">{v.cashAccount}</TableCell>
-                <TableCell data-label={t('columns.amount')} className="text-right text-foreground tabular-nums">
-                  {f.money(v.amount)}
-                  {v.fxSettlements && v.fxSettlements.length > 0 && (
-                    <div className="text-xs text-subtle-foreground">
-                      {v.fxSettlements.map((fx, idx) => (
-                        <p key={`${idx}-${fx.documentId}`}>
-                          {f.money(fx.foreignAmount, fx.currency)} · {fx.settlementRate}
-                          {fx.fxDiffAccount && !isZeroAmount(fx.fxDiffVnd) ? ` (${fx.fxDiffAccount}: ${f.money(fx.fxDiffVnd)})` : ''}
-                        </p>
-                      ))}
-                    </div>
-                  )}
-                </TableCell>
-                <TableCell data-label={t('columns.status')}>
-                  {v.reversal ? (
-                    <Badge variant="warning" className="accounting-status-badge">{t('reversed', { date: f.date(v.reversal.entryDate) })}</Badge>
-                  ) : (
-                    <Badge variant="success" className="accounting-status-badge">{t('posted')}</Badge>
-                  )}
-                  {v.journalEntryId && (
-                    <Link to="/$slug/journal" params={{ slug }} hash={`entry-${v.journalEntryId}`} className="mt-1 block text-xs text-link hover:underline max-sm:flex max-sm:w-fit">
-                      {t('viewEntry')}
-                    </Link>
-                  )}
-                  {/* A new voucher from this one (#6882): the same form, pre-filled and dated today; it is a proposal like any other. */}
-                  {allowed && v.journalEntryId && (
-                    <button type="button" className="mt-1 block min-h-11 text-xs text-link hover:underline md:min-h-0" onClick={() => {
-                        setEntering(false);
-                        setCopying(v);
-                      }} data-testid="voucher-copy">
-                      {t('copy.action')}
-                    </button>
-                  )}
-                  {/* A paper for the cash vouchers (#6814): the print view opens in its own tab, so the list keeps its filters. */}
-                  {isPrintableVoucherType(v.type) && v.journalEntryId && (
-                    <div className="mt-1">
-                      <VoucherPrintSheet id={v.id} label={t('print.open')} />
-                    </div>
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-            </DataTable>
+            {VOUCHER_DIRECTION_FILTERS.map((key) => {
+              const active = directionFilter === key;
+              const label =
+                key === 'all'
+                  ? t('filters.directionAll', { count: directionCounts.all })
+                  : key === 'receipts'
+                    ? t('filters.directionReceipts', { count: directionCounts.receipts })
+                    : t('filters.directionPayments', { count: directionCounts.payments });
+              return (
+                <Button
+                  key={key}
+                  type="button"
+                  size="sm"
+                  variant={active ? 'default' : 'outline'}
+                  aria-pressed={active}
+                  className="max-md:min-h-11 pointer-coarse:min-h-11 tabular-nums focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => setDirectionFilter(key)}
+                  data-testid={`vouchers-direction-chip-${key}`}
+                >
+                  {label}
+                </Button>
+              );
+            })}
           </div>
+          {hasActiveFilters && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={resetFilters}
+              data-testid="vouchers-reset-filters"
+            >
+              {t('filters.reset')}
+            </Button>
+          )}
+        </div>
+      </div>
+      <p className="sr-only" role="status" aria-live="polite" data-testid="vouchers-live-status">
+        {liveStatusText}
+      </p>
+      {!vouchers.isPending && rows.length > 0 && (
+        <section
+          aria-label={hasMore ? t('summary.partialLabel') : t('summary.label')}
+          className="accounting-panel-reveal mb-4 rounded-lg border border-border bg-muted/25 px-4 py-3"
+          data-testid="vouchers-summary-strip"
+        >
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+              <dl className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
+                <div className="flex items-baseline gap-2">
+                  <dt className="text-xs text-subtle-foreground">{t('summary.receipts')}</dt>
+                  <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="vouchers-summary-receipts">
+                    {f.money(summary.totalReceipts, effectiveCurrency)}
+                  </dd>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <dt className="text-xs text-subtle-foreground">{t('summary.payments')}</dt>
+                  <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="vouchers-summary-payments">
+                    {f.money(summary.totalPayments, effectiveCurrency)}
+                  </dd>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <dt className="text-xs text-subtle-foreground">{t('summary.net')}</dt>
+                  <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="vouchers-summary-net">
+                    {f.money(summary.netMovement, effectiveCurrency)}
+                  </dd>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <dt className="text-xs text-subtle-foreground">{t('summary.reversedCount')}</dt>
+                  <dd className="text-sm font-semibold text-foreground tabular-nums" data-testid="vouchers-summary-reversed">
+                    {f.number(summary.reversedCount)}
+                  </dd>
+                </div>
+              </dl>
+              <p className="text-xs text-subtle-foreground tabular-nums" data-testid="vouchers-summary-showing">
+                {hasMore
+                  ? t('summary.showingPartial', { shown: filteredVouchers.length, loaded: rows.length })
+                  : t('summary.showing', { shown: filteredVouchers.length, total: rows.length })}
+              </p>
+            </div>
+            {summary.reversedCount > 0 && (
+              <p className="mt-1.5 text-xs text-subtle-foreground" data-testid="vouchers-summary-reversed-disclosure">
+                {t('summary.excludesReversed', { count: summary.reversedCount })}
+              </p>
+            )}
+            {hasMore && (
+              <p className="mt-1.5 text-xs text-subtle-foreground" data-testid="vouchers-summary-partial-disclosure">
+                {t('summary.partialNote', { loaded: rows.length })}
+              </p>
+            )}
+          </section>
+      )}
+      {vouchers.isPending ? (
+        <div aria-busy="true" className="accounting-shimmer" data-testid="vouchers-skeleton">
+          <TableSkeleton columns={7} rows={6} rowClassName="min-h-11 py-2" />
+        </div>
+      ) : vouchers.error && rows.length === 0 ? (
+        <div className="accounting-panel-reveal">
+          <LoadError error={vouchers.error} refetch={vouchers.refetch} isFetching={vouchers.isFetching} />
+        </div>
+      ) : rows.length === 0 ? (
+        <div className="accounting-entry-reveal">
+          <Empty title={t('empty')} hint={t('emptyHint')} />
+        </div>
+      ) : (
+        <div className="accounting-entry-reveal">
+          {filteredVouchers.length === 0 ? (
+            <div className="accounting-panel-reveal" data-testid="vouchers-filtered-empty">
+              <Empty
+                title={t('filters.empty')}
+                hint={t('filters.emptyHint')}
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="max-md:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={resetFilters}
+                  >
+                    {t('filters.reset')}
+                  </Button>
+                }
+              />
+            </div>
+          ) : (
+            <div className="accounting-table-region accounting-stacked-cv">
+              <DataTable
+                stacked
+                numeric={[5]}
+                head={[t('columns.number'), t('columns.date'), t('columns.party'), t('columns.description'), t('columns.account'), t('columns.amount'), t('columns.status')]}
+              >
+              {filteredVouchers.map((v) => (
+                <TableRow key={v.id}>
+                  <TableCell data-label={t('columns.number')}>
+                    <span className="font-mono font-medium text-foreground">{v.code}</span>
+                    <p className="text-xs text-subtle-foreground">{t(`types.${v.type}`)}</p>
+                  </TableCell>
+                  <TableCell data-label={t('columns.date')} className="text-muted-foreground tabular-nums">{f.date(v.date)}</TableCell>
+                  <TableCell data-label={t('columns.party')} className="text-foreground">
+                    {v.party?.name ?? ''}
+                    {v.personName && <p className="text-xs text-subtle-foreground">{v.personName}</p>}
+                  </TableCell>
+                  <TableCell data-label={t('columns.description')} className="text-foreground">{v.description}</TableCell>
+                  <TableCell data-label={t('columns.account')} className="font-mono text-muted-foreground">{v.cashAccount}</TableCell>
+                  <TableCell data-label={t('columns.amount')} className="text-right text-foreground tabular-nums">
+                    {f.money(v.amount, effectiveCurrency)}
+                    {v.fxSettlements && v.fxSettlements.length > 0 && (
+                      <div className="text-xs text-subtle-foreground">
+                        {v.fxSettlements.map((fx, idx) => (
+                          <p key={`${idx}-${fx.documentId}`}>
+                            {f.money(fx.foreignAmount, fx.currency)} · {fx.settlementRate}
+                            {fx.fxDiffAccount && !isZeroAmount(fx.fxDiffVnd) ? ` (${fx.fxDiffAccount}: ${f.money(fx.fxDiffVnd, effectiveCurrency)})` : ''}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell data-label={t('columns.status')}>
+                    {v.reversal ? (
+                      <Badge variant="warning" className="accounting-status-badge">{t('reversed', { date: f.date(v.reversal.entryDate) })}</Badge>
+                    ) : (
+                      <Badge variant="success" className="accounting-status-badge">{t('posted')}</Badge>
+                    )}
+                    {v.journalEntryId && (
+                      <Link to="/$slug/journal" params={{ slug }} hash={`entry-${v.journalEntryId}`} className="mt-1 inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0">
+                        {t('viewEntry')}
+                      </Link>
+                    )}
+                    {/* A new voucher from this one (#6882): the same form, pre-filled and dated today; it is a proposal like any other. */}
+                    {allowed && v.journalEntryId && (
+                      <button type="button" className="mt-1 inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0" onClick={() => {
+                          setEntering(false);
+                          setCopying(v);
+                        }} data-testid="voucher-copy">
+                        {t('copy.action')}
+                      </button>
+                    )}
+                    {/* A paper for the cash vouchers (#6814): the print view opens in its own tab, so the list keeps its filters. */}
+                    {isPrintableVoucherType(v.type) && v.journalEntryId && (
+                      <div className="mt-1">
+                        <VoucherPrintSheet id={v.id} label={t('print.open')} />
+                      </div>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+              </DataTable>
+            </div>
+          )}
           {/* A failed page or background refetch keeps the vouchers already shown; its error shows here, by Load more. */}
           {vouchers.error && (
-            <div className="mt-3">
+            <div className="accounting-panel-reveal mt-3">
               <LoadError error={vouchers.error} refetch={vouchers.refetch} isFetching={vouchers.isFetching} />
             </div>
           )}
-          {vouchers.hasNextPage && (
+          {hasMore && (
             <div className="mt-3 flex flex-wrap items-center gap-3">
               <p role="status" aria-live="polite" className="text-xs text-muted-foreground">{t('more', { count: rows.length })}</p>
-              <Button variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={vouchers.isFetchingNextPage} onClick={() => void vouchers.fetchNextPage()}>
+              <Button variant="outline" size="sm" className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-8" disabled={vouchers.isFetchingNextPage} onClick={() => void vouchers.fetchNextPage()}>
                 {t('loadMore')}
               </Button>
             </div>
           )}
-        </>
+        </div>
       )}
     </>
   );

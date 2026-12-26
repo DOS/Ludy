@@ -5,13 +5,20 @@
 // entity (and the restrictive le_scope policy of each table applies on top), is a state or a count and never a list, and no amount leaves it. The due dates come from the tax calendar's rules
 // (domain/year-end.ts). The coworker's note over the open items is asked of the model elsewhere (apps/kernel finance-year-end-ai.ts); nothing here writes or posts.
 import { sql } from 'kysely';
-import { fiscalYearMonths, zFinanceYearEndInput, type FinanceYearEndInput, type TaxObligation, type YearEnd } from '@ludy/kernel-contract';
+import {
+  fiscalYearMonths,
+  zFinanceYearEndInput,
+  type AccountingRegime,
+  type FinanceYearEndInput,
+  type TaxObligation,
+  type YearEnd,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { orgBookCurrency } from './book-currency.ts';
-import { booksOn, regimeOf } from './books.ts';
+import { accountFor } from './domain/account-map.ts';
 import { minorUnits } from './domain/money.ts';
 import { RETURN_OBLIGATION, buildYearEnd, yearLast, yearStart, type YearEndReads } from './domain/year-end.ts';
 import { carryResultLines } from './domain/year-closing.ts';
@@ -21,23 +28,47 @@ import { liveDepreciationLine } from './depreciation-live.ts';
 import { householdProfileView } from './household.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 import { tt58TaxMethodGroup } from './domain/tt58-profile.ts';
 import { readTt58ProfileView } from './tt58-profile.ts';
 import { closingIsStale, isClosed } from './year-closing.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
-// The parties and accounts to look at at the fiscal year's last day: a 131 party with a credit balance (the customer paid more than was invoiced), a 331 party with a debit balance (an advance to a
-// supplier), any non-zero 131 or 331 balance whose journal lines name no party (#6883, which no balance confirmation letter can cover), and a 3387 or 141 account with any balance (revenue received in
+export interface YearEndReviewPrefixes {
+  readonly receivable: string;
+  readonly payable: string;
+  readonly unearnedRevenue: string;
+  readonly employeeAdvances: string;
+}
+
+export function yearEndReviewPrefixes(regime: AccountingRegime): YearEndReviewPrefixes {
+  return {
+    receivable: accountFor(regime, 'accounts_receivable'),
+    payable: accountFor(regime, 'accounts_payable'),
+    unearnedRevenue: accountFor(regime, 'unearned_revenue'),
+    employeeAdvances: accountFor(regime, 'employee_advances'),
+  };
+}
+
+// The parties and accounts to look at at the fiscal year's last day: a receivable party (131 / 1100) with a credit balance (the customer paid more than was invoiced), a payable party (331 / 2000) with a debit balance (an advance to a
+// supplier), any non-zero receivable or payable balance whose journal lines name no party (#6883, which no balance confirmation letter can cover), and an unearned revenue (3387 / 2300) or employee advance (141 / 1130) account with any balance (revenue received in
 // advance, an advance to staff). Each is a legitimate state that a person decides on, so the item says "to look at" and never "wrong". Every entry and reversal through the day is summed, so a
 // reversed one nets out, as the closing entry reads the result accounts. A party marked as a duplicate (#887) counts under the party kept (#6878), as the trial balance reads it, so a customer's
 // invoices on the duplicate and receipts on the kept party do not read as a credit to look at.
-async function balancesToReview(ctx: QueryContext, entity: string, year: number, fiscalYearEndMonth: number): Promise<{ total: number; partyless: number }> {
+async function balancesToReview(
+  ctx: QueryContext,
+  entity: string,
+  year: number,
+  fiscalYearEndMonth: number,
+  regime: AccountingRegime,
+): Promise<{ total: number; partyless: number }> {
+  const prefixes = yearEndReviewPrefixes(regime);
   const { rows } = await sql<{ n: string; partyless: string }>`
     SELECT
       pg_catalog.count(*)::text AS n,
       pg_catalog.count(*) FILTER (
-        WHERE (x.account_code LIKE '131%' OR x.account_code LIKE '331%') AND x.party_id IS NULL
+        WHERE (${prefixConditionSql(sql.ref('x.account_code'), prefixes.receivable)} OR ${prefixConditionSql(sql.ref('x.account_code'), prefixes.payable)}) AND x.party_id IS NULL
       )::text AS partyless
     FROM (
       SELECT l.account_code, COALESCE(dp.duplicate_of, l.party_id) AS party_id, pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit) AS balance
@@ -45,13 +76,13 @@ async function balancesToReview(ctx: QueryContext, entity: string, year: number,
       JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
       LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
       WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND j.entry_date <= ${yearLast(year, fiscalYearEndMonth)}::date
-        AND (${sql.join(['131', '331', '3387', '141'].map((p) => prefixConditionSql(sql.ref('l.account_code'), p)), sql` OR `)})
+        AND (${sql.join([prefixes.receivable, prefixes.payable, prefixes.unearnedRevenue, prefixes.employeeAdvances].map((p) => prefixConditionSql(sql.ref('l.account_code'), p)), sql` OR `)})
       GROUP BY l.account_code, COALESCE(dp.duplicate_of, l.party_id)
     ) x
-    WHERE (x.account_code LIKE '131%' AND (x.balance < 0 OR (x.party_id IS NULL AND x.balance <> 0)))
-       OR (x.account_code LIKE '331%' AND (x.balance > 0 OR (x.party_id IS NULL AND x.balance <> 0)))
-       OR (x.account_code LIKE '3387%' AND x.balance <> 0)
-       OR (x.account_code LIKE '141%' AND x.balance <> 0)`.execute(ctx.trx);
+    WHERE (${prefixConditionSql(sql.ref('x.account_code'), prefixes.receivable)} AND (x.balance < 0 OR (x.party_id IS NULL AND x.balance <> 0)))
+       OR (${prefixConditionSql(sql.ref('x.account_code'), prefixes.payable)} AND (x.balance > 0 OR (x.party_id IS NULL AND x.balance <> 0)))
+       OR (${prefixConditionSql(sql.ref('x.account_code'), prefixes.unearnedRevenue)} AND x.balance <> 0)
+       OR (${prefixConditionSql(sql.ref('x.account_code'), prefixes.employeeAdvances)} AND x.balance <> 0)`.execute(ctx.trx);
   return { total: Number(rows[0]?.n ?? 0), partyless: Number(rows[0]?.partyless ?? 0) };
 }
 
@@ -202,12 +233,12 @@ export async function financeYearEnd(ctx: QueryContext, input: FinanceYearEndInp
   const closed = household ? false : await isClosed(ctx, input.year, entity, fyEndMonth);
   const resultCarried = household ? false : await isResultCarried(ctx, input.year, entity);
   const yearEndDate = yearLast(input.year, fyEndMonth);
-  const endRegime = household ? 'tt133' : regimeOf(await booksOn(ctx, entity, yearEndDate));
+  const endRegime = household ? 'tt133' : (await effectiveBooksRegime(ctx, entity, yearEndDate)).regime;
   const hasResultToCarry =
     household || resultCarried || !closed
       ? true
       : carryResultLines(await retainedEarningsBalance(ctx, entity, yearEndDate, endRegime), endRegime).length > 0;
-  const balances = await balancesToReview(ctx, entity, input.year, fyEndMonth);
+  const balances = await balancesToReview(ctx, entity, input.year, fyEndMonth, endRegime);
   let tt58: YearEndReads['tt58'];
   if (!household && input.year >= 2026) {
     const profileView = await readTt58ProfileView(ctx, entity, {

@@ -49,10 +49,11 @@ describe('Global Mode v1 Slice 2 UI gating (#11156)', () => {
       ALL_NAV.filter((item) => !isShellItemHidden(item, vnVisibility)).map((i) => i.to),
     );
 
-    // All remaining VN-only statutory routes (VAT, FCT, Form 01/TNDN, Risk Control, Portal Invoices, HR declarations) are hidden in Global mode;
-    // Period-End Close Hub (month-end) is now international-ready (#12017).
+    // All remaining VN-only statutory routes (VAT, FCT, Form 01/TNDN, Portal Invoices, HR declarations) are hidden in Global mode;
+    // Period-End Close Hub (month-end, #12017) and Risk Control Hub (#12644) are international-ready.
     expect(VN_ONLY_SHELL_ROUTES.has('/$slug/vat')).toBe(true);
     expect(VN_ONLY_SHELL_ROUTES.has('/$slug/accounting/month-end')).toBe(false);
+    expect(VN_ONLY_SHELL_ROUTES.has('/$slug/accounting/risk-control')).toBe(false);
     for (const vnRoute of VN_ONLY_SHELL_ROUTES) {
       expect(globalNavPaths.has(vnRoute)).toBe(false);
     }

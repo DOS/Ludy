@@ -131,7 +131,7 @@ describe('Wave 3 routes: containment, motion, live regions and focus (#12109)', 
     },
     {
       file: 'risk-control.tsx',
-      tables: 3,
+      tables: 4,
       contain: [
         'accounting-panel-reveal',
         'accounting-below-fold',

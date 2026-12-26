@@ -635,6 +635,9 @@ export const zOAuthSelectionCandidate = z.object({
   alreadyConnected: z.boolean(),
   hasPaymentMethod: z.boolean().optional(),
   billingWarning: z.enum(OAUTH_CANDIDATE_BILLING_WARNINGS).optional(),
+  // The platform gave a picture for this account: the picker loads it from the same-origin selection avatar route (#12694). The
+  // platform's own address never leaves the server.
+  hasAvatar: z.boolean().optional(),
 });
 export type OAuthSelectionCandidate = z.infer<typeof zOAuthSelectionCandidate>;
 
@@ -1188,8 +1191,26 @@ export const zEngageProposalAbout = z.object({
     'zaloBroadcastCost',
     'zaloBroadcastCap',
     'zaloBroadcastCooldown',
+    'giftCard',
+    'giftCardBalance',
+    'giftCardExpiresAt',
+    'affiliatePartner',
+    'statementMonth',
+    'lifecycleKind',
+    'dueOn',
+    'product',
+    'promoCode',
+    'checkoutPath',
+    'restockItem',
+    'restockPage',
+    'restockWaitlistStatus',
+    'conversionDestination',
+    'conversionPlatform',
+    'conversionStatus',
+    'conversionFailures',
     'citationState',
     'recipientMismatch',
+    'requiresDiscountApproval',
     'conversationMoved',
     'targetComment',
     'packPosts',
@@ -1207,6 +1228,22 @@ export const zEngageProposalAbout = z.object({
     'orderItems',
     'orderTotal',
     'orderStockLinks',
+    'paymentStatus',
+    'paymentCode',
+    'customFieldTarget',
+    'customFieldUpdates',
+    'retainerTitle',
+    'retainerCadence',
+    'renewalDate',
+    'renewalDeal',
+    'renewalLines',
+    'renewalCheckin',
+    'servicePack',
+    'servicePackRemaining',
+    'servicePackExpiresAt',
+    'groupSession',
+    'groupSessionStartsAt',
+    'groupSessionCapacity',
   ]),
   value: z.string(),
 });
@@ -3052,6 +3089,7 @@ export const zSocialBioPage = z.object({
   showPosts: z.boolean(),
   published: z.boolean(),
   inquiryEnabled: z.boolean(),
+  webChatEnabled: z.boolean(),
   updatedAt: z.string(),
   clicks: z.record(z.string(), z.number()),
 });
@@ -3064,6 +3102,7 @@ export const zSocialBioSave = z.strictObject({
   showPosts: z.boolean(),
   published: z.boolean(),
   inquiryEnabled: z.boolean().optional(),
+  webChatEnabled: z.boolean().optional(),
 });
 // A blog feed an org drafts posts from (#708), and how its reads went.
 export const zSocialFeed = z.object({

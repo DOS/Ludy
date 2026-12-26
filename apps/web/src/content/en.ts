@@ -1,3 +1,4 @@
+import { pricingEn } from './pricing';
 import type { Dictionary } from './vi';
 import { N, team } from './roster';
 import { GITHUB_URL } from './site';
@@ -48,7 +49,7 @@ export const en: Dictionary = {
     titleWords: ['agentic', 'AI', 'all-in-one'],
     tagline: 'One operating system with an AI team for every department.',
     primary: 'Start free trial',
-    secondary: 'Explore 6 apps',
+    secondary: 'Explore the apps',
   },
   video: {
     heading: 'See Ludy in action',
@@ -257,8 +258,8 @@ export const en: Dictionary = {
     ],
   },
   appCards: {
-    title: 'Six core apps. One shared source of truth.',
-    desc: 'Start with the app you need today and connect the rest without re-entering invoices, deals, or payroll.',
+    title: 'Six domain apps. One shared source of truth.',
+    desc: `Paired with Inbox, Messenger, and ${N.gm} for all 9 core apps on one shared ledger, with no re-entry across invoices, deals, or payroll.`,
     details: 'Learn more',
     coworkerPrefix: 'AI coworker:',
     apps: [
@@ -683,7 +684,7 @@ export const en: Dictionary = {
     title: 'Open source at the core, and your data stays portable',
     lead: 'Start instantly on Ludy Cloud or deploy on your own server. Every ledger, document, and audit trail can be exported anytime.',
     metrics: [
-      { key: 'modules', label: 'modules on one core', hint: 'Accounting, CRM, HR, and eSign' },
+      { key: 'modules', label: 'open-source core modules', hint: 'Powering all 9 core apps on one ledger' },
       { key: 'testCases', label: 'automated test cases', hint: 'Run before every merge' },
       { key: 'invariantSuites', label: 'invariant safety suites', hint: 'Tenant isolation, ledger, and approvals' },
       { key: 'coworkers', label: 'AI coworkers', hint: `${N.gm}, ${N.finance}, ${N.sales}, ${N.marketing}` },
@@ -698,41 +699,7 @@ export const en: Dictionary = {
       { key: 'export', title: 'Zero vendor lock-in', body: 'Export clean Excel ledgers, Markdown notes, and sealed PDF files whenever you choose.' },
     ],
   },
-  pricing: {
-    title: 'Choose how to start',
-    lead: 'Start free on Ludy Cloud with zero setup, or self-host forever on your own server.',
-    cloud: {
-      badge: 'Recommended',
-      name: 'Ludy Cloud',
-      price: 'Free trial',
-      body: 'Managed workspace ready in a minute with no servers to configure or maintain.',
-      items: [
-        'All 6 apps sharing one live dataset',
-        'Managed updates and automated backups',
-        'Pre-configured with the AI team',
-        'Full data export whenever you need',
-      ],
-      cta: 'Start free trial',
-    },
-    selfHost: {
-      tag: 'AGPL-3.0',
-      name: 'Self-host',
-      price: 'Free forever',
-      body: 'Full open-source stack running in one command via Docker Compose on your hardware.',
-      items: [
-        'Every module and safety check included',
-        'Single command with Docker Compose',
-        'Connect any cloud or local AI model',
-        'Data stays completely inside your server',
-      ],
-      command: 'git clone https://github.com/DOS/Ludy.git\ncd Ludy\ndocker compose up',
-      copy: 'Copy command',
-      copied: 'Copied',
-      copyFail: 'Could not copy. Select the command and copy it by hand.',
-      openHint: 'Once started, open http://localhost:8080 to create the first account.',
-      cta: 'Self-host guide',
-    },
-  },
+  pricing: pricingEn,
   faq: {
     title: 'Frequently asked questions',
     items: [

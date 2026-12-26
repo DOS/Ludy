@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { Link, useLocation, useNavigate } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate, useRouter } from '@tanstack/react-router';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,6 +25,7 @@ import {
 } from '../lib/apps.ts';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
 import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
+import { ROUTE_PREFETCH_DELAY_MS } from '../lib/route-prefetch.ts';
 import { isVyWorkspacePath } from '../lib/vy.ts';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 
@@ -50,22 +51,81 @@ type RailLayout = 'icon' | 'stacked' | 'row';
 const RAIL_ITEM_CLASS: Record<RailLayout, string> = {
   // Mobile drawer: icon only, 44px targets; the names are in the menu beside it.
   icon: 'min-h-[44px] min-w-[44px] justify-center',
-  // Collapsed desktop rail: the icon with its name underneath (#11755).
-  stacked: 'h-11 w-full flex-col justify-center gap-0.5 focus-visible:ring-inset',
+  // Collapsed desktop rail: generous vertical breathing room like Lark/Slack (#11755, #12674),
+  // compacting smoothly on shorter viewports (<= 900px tall, e.g. 1366x768) so all apps fit above the fold.
+  stacked:
+    'min-h-[54px] w-full flex-col justify-center gap-1 px-0 py-1.5 focus-visible:ring-inset [@media(max-height:900px)]:min-h-[50px] [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-0.5',
   // Expanded desktop rail.
   row: 'h-10 w-full gap-3 px-2.5',
 };
 
-/** The inside of one rail item. A stacked item hangs its badge on the icon, so the badge never covers the name. */
-function RailItemBody({ layout, icon, label, badge }: { layout: RailLayout; icon: ReactNode; label: string; badge?: ReactNode }) {
+function railItemClass(layout: RailLayout, isSelected: boolean): string {
+  return cn(
+    'group relative flex shrink-0 items-center rounded-xl transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+    RAIL_ITEM_CLASS[layout],
+    layout === 'stacked'
+      ? isSelected
+        ? 'bg-card text-foreground shadow-xs ring-1 ring-border/70 dark:bg-foreground/10 dark:text-foreground dark:ring-foreground/10'
+        : 'text-muted-foreground hover:text-foreground'
+      : isSelected
+        ? 'bg-primary/10 font-medium text-primary dark:bg-foreground/10 dark:text-foreground'
+        : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
+  );
+}
+
+function railIconClass(layout: RailLayout, isSelected: boolean, animateHover = true): string {
+  return cn(
+    layout === 'stacked' ? 'size-[18px]' : 'size-5',
+    'shrink-0 motion-reduce:transition-none',
+    animateHover ? 'transition-transform group-hover:scale-105' : 'transition-colors',
+    layout !== 'stacked' && (isSelected ? 'text-primary dark:text-foreground' : 'text-muted-foreground group-hover:text-foreground'),
+  );
+}
+
+function railBadgeClass(layout: RailLayout, isDotOnly = false): string {
+  if (isDotOnly) {
+    return cn(
+      'absolute rounded-full bg-primary ring-2 ring-background',
+      layout === 'stacked' ? '-top-0.5 -right-0.5 size-2.5' : 'top-1.5 right-1.5 size-2.5',
+    );
+  }
+  return cn(
+    'absolute flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-xs leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-background',
+    layout === 'stacked' ? '-top-1 -right-1.5' : 'top-1.5 right-1.5',
+  );
+}
+
+/** The inside of one rail item. A stacked item wraps its icon in a 32x32 tile and anchors badges on that tile so they never cover the label. */
+function RailItemBody({
+  layout,
+  icon,
+  label,
+  badge,
+  isSelected = false,
+}: {
+  layout: RailLayout;
+  icon: ReactNode;
+  label: string;
+  badge?: ReactNode;
+  isSelected?: boolean;
+}) {
   if (layout === 'stacked') {
     return (
       <>
-        <span className="relative flex shrink-0">
+        <span
+          className={cn(
+            'relative flex size-8 shrink-0 items-center justify-center rounded-[9px] transition-colors motion-reduce:transition-none [@media(max-height:900px)]:size-7',
+            isSelected
+              ? 'bg-primary/12 text-primary dark:bg-primary/25 dark:text-primary'
+              : 'text-muted-foreground group-hover:bg-foreground/[0.06] group-hover:text-foreground',
+          )}
+        >
           {icon}
           {badge}
         </span>
-        <span className="w-full truncate text-center text-xs leading-4 font-medium">{label}</span>
+        <span className="w-full truncate text-center text-xs leading-[14px] font-medium tracking-[-0.01em]">
+          {label}
+        </span>
       </>
     );
   }
@@ -108,14 +168,31 @@ function PinnedRailItem({
   onReorderPin?: ((to: NavItem['to'], direction: 'up' | 'down') => void) | undefined;
 }) {
   const t = useTranslations('nav');
+  const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
+  const preloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelPreload = () => {
+    if (preloadTimerRef.current !== null) {
+      clearTimeout(preloadTimerRef.current);
+      preloadTimerRef.current = null;
+    }
+  };
+  const schedulePreload = () => {
+    cancelPreload();
+    preloadTimerRef.current = setTimeout(() => {
+      preloadTimerRef.current = null;
+      if (typeof router?.preloadRoute === 'function') {
+        void router.preloadRoute({ to: item.to, params: { slug } }).catch(() => {});
+      }
+    }, ROUTE_PREFETCH_DELAY_MS);
+  };
+  useEffect(() => cancelPreload, []);
   const label = t(MENU_JOB_NAME[item.label] ?? item.label);
   const hasBadge = badge != null && badge !== 0 && badge !== '';
   const fullAriaLabel = hasBadge ? `${label} (${badge})` : label;
   const hasActions = !isDrawer && Boolean(onUnpinItem || onReorderPin);
   const canMoveUp = Boolean(onReorderPin) && index > 0;
   const canMoveDown = Boolean(onReorderPin) && index < total - 1;
-  const itemSizeClass = RAIL_ITEM_CLASS[layout];
   const href = item.to.replace('$slug', encodedSlug || slug);
 
   return (
@@ -132,11 +209,16 @@ function PinnedRailItem({
               href={href}
               aria-current={isSelected ? 'page' : undefined}
               aria-label={fullAriaLabel}
+              onMouseEnter={schedulePreload}
+              onMouseLeave={cancelPreload}
+              onFocus={schedulePreload}
+              onBlur={cancelPreload}
               onClick={(event) => {
                 if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
                   return;
                 }
                 event.preventDefault();
+                cancelPreload();
                 onSelect(item.to);
               }}
               onContextMenu={
@@ -147,33 +229,22 @@ function PinnedRailItem({
                     }
                   : undefined
               }
-              className={cn(
-                'group relative flex shrink-0 items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
-                itemSizeClass,
-                isSelected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
-              )}
+              className={railItemClass(layout, isSelected)}
             >
               <RailItemBody
                 layout={layout}
                 label={label}
+                isSelected={isSelected}
                 icon={
                   <NavIcon
                     name={menuIcon(item.label)}
-                    className={cn(
-                      'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
-                      isSelected ? 'text-primary' : 'group-hover:text-foreground',
-                    )}
+                    strokeWidth={isSelected ? 2 : 1.85}
+                    className={railIconClass(layout, isSelected)}
                   />
                 }
                 badge={
                   hasBadge && (
-                    <span
-                      className={cn(
-                        'absolute flex h-3 min-w-[12px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground ring-2 ring-sidebar',
-                        layout === 'stacked' ? '-top-1 left-3' : 'right-1.5 top-1.5',
-                      )}
-                      aria-hidden="true"
-                    >
+                    <span className={railBadgeClass(layout)} aria-hidden="true">
                       {badge}
                     </span>
                   )
@@ -273,18 +344,17 @@ export function AppRail({
   const topItems = TOP_ITEMS.filter((item) => item.label !== 'overview');
 
   const layout: RailLayout = isDrawer ? 'icon' : isCollapsed ? 'stacked' : 'row';
-  const itemSizeClass = RAIL_ITEM_CLASS[layout];
 
   return (
     <nav
       aria-label={t('appsLabel')}
       className={cn(
-        'border-r border-sidebar-border bg-sidebar print:hidden',
+        'border-r border-sidebar-border bg-muted/55 dark:bg-background/95 print:hidden',
         isDrawer
           ? 'flex w-14 shrink-0 flex-col items-center overflow-y-auto py-1 pr-1.5'
           : cn(
               'hidden flex-col transition-[width] duration-300 ease-out z-40 motion-reduce:transition-none md:sticky md:top-12 md:flex md:h-[calc(100dvh-3rem)] md:shrink-0',
-              isCollapsed ? 'md:w-[72px]' : 'md:w-[200px]',
+              isCollapsed ? 'md:w-[76px]' : 'md:w-[200px]',
             ),
       )}
       onKeyDown={(e) => {
@@ -316,9 +386,13 @@ export function AppRail({
     >
       <div
         className={cn(
-          'flex flex-1 flex-col gap-1',
+          'flex flex-1 flex-col',
           !isDrawer && 'min-h-0 overflow-y-auto overscroll-contain scroll-smooth',
-          isDrawer ? 'items-center' : isCollapsed ? 'gap-0.5 px-0.5 py-2 [scrollbar-width:none]' : 'p-2',
+          isDrawer
+            ? 'items-center gap-1'
+            : isCollapsed
+              ? 'gap-1.5 px-1 py-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-1.5'
+              : 'gap-1 p-2',
         )}
       >
         <Tooltip>
@@ -331,22 +405,17 @@ export function AppRail({
                 aria-current={isVyCurrent ? 'page' : undefined}
                 aria-label={gmName}
                 onClick={onNavigate}
-                className={cn(
-                  'group relative flex shrink-0 items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
-                  itemSizeClass,
-                  isVyCurrent ? 'bg-primary/15 text-primary' : 'text-muted-foreground',
-                )}
+                className={railItemClass(layout, isVyCurrent)}
               >
                 <RailItemBody
                   layout={layout}
                   label={gmName}
+                  isSelected={isVyCurrent}
                   icon={
                     <NavIcon
                       name="appAi"
-                      className={cn(
-                        'size-5 shrink-0 transition-colors motion-reduce:transition-none',
-                        isVyCurrent ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
-                      )}
+                      strokeWidth={isVyCurrent ? 2 : 1.85}
+                      className={railIconClass(layout, isVyCurrent, false)}
                     />
                   }
                 />
@@ -369,22 +438,17 @@ export function AppRail({
                     params={{ slug }}
                     aria-current={isSelected ? 'page' : undefined}
                     aria-label={label}
-                    className={cn(
-                      'group relative flex shrink-0 items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
-                      itemSizeClass,
-                      isSelected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
-                    )}
+                    className={railItemClass(layout, isSelected)}
                   >
                     <RailItemBody
                       layout={layout}
                       label={label}
+                      isSelected={isSelected}
                       icon={
                         <NavIcon
                           name={menuIcon(item.label)}
-                          className={cn(
-                            'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
-                            isSelected ? 'text-primary' : 'group-hover:text-foreground',
-                          )}
+                          strokeWidth={isSelected ? 2 : 1.85}
+                          className={railIconClass(layout, isSelected)}
                         />
                       }
                     />
@@ -402,8 +466,12 @@ export function AppRail({
             aria-label={t('pinMenu.sectionLabel')}
             data-testid="rail-pinned-section"
             className={cn(
-              'my-1 flex shrink-0 flex-col border-y border-sidebar-border/60 py-1',
-              isDrawer ? 'w-full items-center gap-1' : isCollapsed ? 'gap-0.5' : 'gap-1',
+              'my-1 flex shrink-0 flex-col border-y border-sidebar-border/60 py-1.5',
+              isDrawer
+                ? 'w-full items-center gap-1'
+                : isCollapsed
+                  ? 'gap-1.5 [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-0.5'
+                  : 'gap-1',
             )}
           >
             {layout === 'row' && (
@@ -473,31 +541,23 @@ export function AppRail({
                       event.preventDefault();
                       void navigate({ to: a.home, params: { slug } });
                     }}
-                    className={cn(
-                      'group relative flex shrink-0 items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
-                      itemSizeClass,
-                      selected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
-                    )}
+                    className={railItemClass(layout, selected)}
                   >
                     <RailItemBody
                       layout={layout}
                       label={label}
+                      isSelected={selected}
                       icon={
                         <NavIcon
                           name={APP_ICON[a.id]}
-                          className={cn(
-                            'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
-                            selected ? 'text-primary' : 'group-hover:text-foreground',
-                          )}
+                          strokeWidth={selected ? 2 : 1.85}
+                          className={railIconClass(layout, selected)}
                         />
                       }
                       badge={
                         (showDot || badgeCount) && (
                           <span
-                            className={cn(
-                              'absolute flex h-3 min-w-[12px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground ring-2 ring-sidebar',
-                              layout === 'stacked' ? '-top-1 left-3' : 'right-1.5 top-1.5',
-                            )}
+                            className={railBadgeClass(layout, !badgeCount)}
                             aria-hidden="true"
                           >
                             {badgeCount || ''}
@@ -515,7 +575,12 @@ export function AppRail({
       </div>
 
       {!isDrawer && (
-        <div className={cn('flex shrink-0 flex-col gap-1 border-t border-sidebar-border/60', isCollapsed ? 'gap-0.5 px-0.5 py-2' : 'p-2')}>
+        <div
+          className={cn(
+            'flex shrink-0 flex-col border-t border-sidebar-border/60',
+            isCollapsed ? 'gap-1.5 px-1 py-2.5 [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-1.5' : 'gap-1 p-2',
+          )}
+        >
           {ADMIN_ITEMS.map((item) => {
             const label = t(item.label);
             if (item.to !== '/$slug/settings') {
@@ -530,22 +595,17 @@ export function AppRail({
                         params={{ slug }}
                         aria-current={isItemCurrent ? 'page' : undefined}
                         aria-label={label}
-                        className={cn(
-                          'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
-                          itemSizeClass,
-                          isItemCurrent ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
-                        )}
+                        className={railItemClass(layout, isItemCurrent)}
                       >
                         <RailItemBody
                           layout={layout}
                           label={label}
+                          isSelected={isItemCurrent}
                           icon={
                             <NavIcon
                               name={menuIcon(item.label)}
-                              className={cn(
-                                'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
-                                isItemCurrent ? 'text-primary' : 'group-hover:text-foreground',
-                              )}
+                              strokeWidth={isItemCurrent ? 2 : 1.85}
+                              className={railIconClass(layout, isItemCurrent)}
                             />
                           }
                         />
@@ -574,22 +634,17 @@ export function AppRail({
                         event.preventDefault();
                         void navigate({ to: item.to, params: { slug } });
                       }}
-                      className={cn(
-                        'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
-                        itemSizeClass,
-                        settingsSelected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
-                      )}
+                      className={railItemClass(layout, settingsSelected)}
                     >
                       <RailItemBody
                         layout={layout}
                         label={label}
+                        isSelected={settingsSelected}
                         icon={
                           <NavIcon
                             name={menuIcon(item.label)}
-                            className={cn(
-                              'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
-                              settingsSelected ? 'text-primary' : 'group-hover:text-foreground',
-                            )}
+                            strokeWidth={settingsSelected ? 2 : 1.85}
+                            className={railIconClass(layout, settingsSelected)}
                           />
                         }
                       />
@@ -607,15 +662,18 @@ export function AppRail({
                   type="button"
                   onClick={() => setCollapsed((c) => !c)}
                   aria-label={isCollapsed ? t('expandAppRail') : t('collapseAppRail')}
-                  className={cn(
-                    'group relative flex items-center rounded-xl text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
-                    itemSizeClass,
-                  )}
+                  className={railItemClass(layout, false)}
                 >
                   <RailItemBody
                     layout={layout}
                     label={isCollapsed ? t('expandAppRailShort') : t('collapseAppRailShort')}
-                    icon={<NavIcon name={isCollapsed ? 'sidebarExpand' : 'sidebarCollapse'} className="size-5 shrink-0" />}
+                    icon={
+                      <NavIcon
+                        name={isCollapsed ? 'sidebarExpand' : 'sidebarCollapse'}
+                        strokeWidth={1.85}
+                        className={railIconClass(layout, false, false)}
+                      />
+                    }
                   />
                 </button>
               }

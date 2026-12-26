@@ -14,6 +14,7 @@ import {
   emailCampaignMailTemplate,
   emailCampaignTestMailTemplate,
 } from './email-campaign-mail.ts';
+import { EMAIL_JOURNEY_TEMPLATE, emailJourneyMailTemplate } from './email-journey-mail.ts';
 import { EMAIL_SEQUENCE_TEMPLATE, emailSequenceMailTemplate } from './email-sequence-mail.ts';
 import { EMAIL_WELCOME_TEMPLATE, emailWelcomeMailTemplate } from './email-welcome-mail.ts';
 import { EMAIL_API_V1_TEMPLATE, emailApiV1MailTemplate } from './email-api-v1-mail.ts';
@@ -37,6 +38,15 @@ import { roadmapOtpMailTemplate } from './roadmap-otp-mail.ts';
 import { roadmapShippedMailTemplate } from './roadmap-shipped-mail.ts';
 import { proposalReminderMailTemplate } from './proposal-reminder-mail.ts';
 import { QUOTE_MAIL_TEMPLATE, quoteMailTemplate } from './quote-mail.ts';
+import { SERVICE_PACK_RENEWAL_MAIL_TEMPLATE, servicePackRenewalMailTemplate } from './service-pack-renewal-mail.ts';
+import {
+  GROUP_SESSION_WAITLIST_OFFER_MAIL_TEMPLATE,
+  groupSessionWaitlistOfferMailTemplate,
+} from './group-session-waitlist-mail.ts';
+import { GIFT_CARD_EXPIRY_MAIL_TEMPLATE, giftCardExpiryMailTemplate } from './gift-card-expiry-mail.ts';
+import { AFFILIATE_SETTLEMENT_MAIL_TEMPLATE, affiliateSettlementMailTemplate } from './affiliate-settlement-mail.ts';
+import { LIFECYCLE_REMINDER_MAIL_TEMPLATE, lifecycleReminderMailTemplate } from './lifecycle-reminder-mail.ts';
+import { RESTOCK_WAITLIST_MAIL_TEMPLATE, restockWaitlistMailTemplate } from './restock-waitlist-mail.ts';
 import { reportMailTemplate } from './report-mail.ts';
 import { signMailTemplates } from './sign-mail.ts';
 import { morningMailTemplate } from './morning-mail.ts';
@@ -78,6 +88,18 @@ export const MAIL_TEMPLATES: MailTemplates = {
   'crm.booking': bookingMailTemplate,
   // A sent quote's mail with the link to its page (#2694).
   [QUOTE_MAIL_TEMPLATE]: quoteMailTemplate,
+  // Grounded prepaid service pack renewal reminder email (#12506, Wave G2).
+  [SERVICE_PACK_RENEWAL_MAIL_TEMPLATE]: servicePackRenewalMailTemplate,
+  // Grounded group session waitlist seat-opening offer email (#12628, Wave H2).
+  [GROUP_SESSION_WAITLIST_OFFER_MAIL_TEMPLATE]: groupSessionWaitlistOfferMailTemplate,
+  // Grounded digital gift card / prepaid store credit expiry reminder email (#12629, Wave H3).
+  [GIFT_CARD_EXPIRY_MAIL_TEMPLATE]: giftCardExpiryMailTemplate,
+  // Grounded monthly CTV / KOC affiliate commission statement email (#12847, Wave I3).
+  [AFFILIATE_SETTLEMENT_MAIL_TEMPLATE]: affiliateSettlementMailTemplate,
+  // Grounded 1-to-1 customer birthday perk or consumable reorder reminder email (#12846, Wave I2).
+  [LIFECYCLE_REMINDER_MAIL_TEMPLATE]: lifecycleReminderMailTemplate,
+  // Grounded mini-catalog restock waitlist back-in-stock notice email (#12849, Wave I5).
+  [RESTOCK_WAITLIST_MAIL_TEMPLATE]: restockWaitlistMailTemplate,
   // The follow-up of a meeting, sent by the recorder's click with the published summary (L3, #2590).
   [FOLLOWUP_MAIL_TEMPLATE]: followupMailTemplate,
   // The recorder's "minutes draft ready" mail: a fixed line and the link, no title and no text of the draft (#3730).
@@ -110,6 +132,8 @@ export const MAIL_TEMPLATES: MailTemplates = {
   [EMAIL_WELCOME_TEMPLATE]: emailWelcomeMailTemplate,
   // Multi-step drip email automation sequence step (#8770).
   [EMAIL_SEQUENCE_TEMPLATE]: emailSequenceMailTemplate,
+  // Multi-branch customer journey email action node (#13110).
+  [EMAIL_JOURNEY_TEMPLATE]: emailJourneyMailTemplate,
   // External transactional Email API v1 structured send (#10368).
   [EMAIL_API_V1_TEMPLATE]: emailApiV1MailTemplate,
   // Public eSign invitation, reminder, OTP verification, and completed document notifications (#3324).

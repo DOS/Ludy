@@ -13,6 +13,7 @@ import {
   deterministicTaxDossierReadinessFallback,
   type InboxReader,
   type TaxDossierReadinessAccountStatus,
+  type TaxDossierReadinessDisplayCodes,
   type TaxDossierReadinessFacts,
 } from '@ludy/agent';
 import type {
@@ -54,10 +55,18 @@ function isAttentionStatus(status: TaxDossierReadinessAccountStatus): boolean {
   );
 }
 
+function lookupDisplayCode(
+  statuses: TaxAuditDossierPreviewOut['tbAccountStatuses'],
+  code: TbSupportingAccountCodeContract,
+): string | undefined {
+  const found = statuses.find((s) => s.accountCode === code);
+  return found?.displayAccountCode;
+}
+
 /**
  * Extracts strictly PII-free facts (scope/period, 5-folder counts, 7-account closed statuses,
  * and missing-source counts) from a deterministic TaxAuditDossierPreviewOut.
- * ZERO VND amounts, ZERO vendor names, ZERO MSTs, ZERO document IDs/UUIDs, ZERO filenames.
+ * ZERO money amounts, ZERO vendor names, ZERO tax IDs, ZERO document IDs/UUIDs, ZERO filenames.
  */
 export function buildTaxDossierReadinessFacts(
   preview: Pick<
@@ -71,6 +80,7 @@ export function buildTaxDossierReadinessFacts(
     | 'missingSourcePeriods'
     | 'missingSourceFindings'
     | 'originalFileCandidateCount'
+    | 'regime'
   >,
   language: 'vi' | 'en',
 ): TaxDossierReadinessFacts {
@@ -81,6 +91,23 @@ export function buildTaxDossierReadinessFacts(
   const tk331 = lookupAccountStatus(preview.tbAccountStatuses, '331');
   const tk335 = lookupAccountStatus(preview.tbAccountStatuses, '335');
   const tk341 = lookupAccountStatus(preview.tbAccountStatuses, '341');
+
+  const displayAccountCodes: TaxDossierReadinessDisplayCodes = {};
+  const d131 = lookupDisplayCode(preview.tbAccountStatuses, '131');
+  const d141 = lookupDisplayCode(preview.tbAccountStatuses, '141');
+  const d242 = lookupDisplayCode(preview.tbAccountStatuses, '242');
+  const d244 = lookupDisplayCode(preview.tbAccountStatuses, '244');
+  const d331 = lookupDisplayCode(preview.tbAccountStatuses, '331');
+  const d335 = lookupDisplayCode(preview.tbAccountStatuses, '335');
+  const d341 = lookupDisplayCode(preview.tbAccountStatuses, '341');
+  if (d131) displayAccountCodes.tk131 = d131;
+  if (d141) displayAccountCodes.tk141 = d141;
+  if (d242) displayAccountCodes.tk242 = d242;
+  if (d244) displayAccountCodes.tk244 = d244;
+  if (d331) displayAccountCodes.tk331 = d331;
+  if (d335) displayAccountCodes.tk335 = d335;
+  if (d341) displayAccountCodes.tk341 = d341;
+  const hasDisplayCodes = Object.keys(displayAccountCodes).length > 0;
 
   const tbAttentionCount = [tk131, tk141, tk242, tk244, tk331, tk335, tk341].filter(
     isAttentionStatus,
@@ -94,6 +121,8 @@ export function buildTaxDossierReadinessFacts(
     scope: preview.scope,
     period: preview.period,
     periodCount: preview.periods.length,
+    ...(preview.regime ? { regime: preview.regime } : {}),
+    ...(hasDisplayCodes ? { displayAccountCodes } : {}),
     invoicesFolderCount: preview.folderCounts.invoices,
     bankReconciliationFolderCount: preview.folderCounts.bankReconciliation,
     tbSupportingDocsFolderCount: preview.folderCounts.tbSupportingDocs,
@@ -111,7 +140,9 @@ export function buildTaxDossierReadinessFacts(
     tbAttentionCount,
     bankMismatchedCount,
     missingSourcePeriodCount: preview.missingSourcePeriods.length,
-    missingSourceFindingCount: preview.missingSourceFindings.length,
+    missingSourceFindingCount: preview.missingSourceFindings.filter(
+      (f) => f.code !== 'EXPENSE_EVIDENCE_NOT_EVALUATED',
+    ).length,
     originalFileCandidateCount: preview.originalFileCandidateCount,
     language,
   };
@@ -137,6 +168,7 @@ export async function explainTaxDossierReadiness(
     | 'missingSourcePeriods'
     | 'missingSourceFindings'
     | 'originalFileCandidateCount'
+    | 'regime'
   >,
   language: 'vi' | 'en',
   now: () => number = Date.now,

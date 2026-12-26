@@ -1,38 +1,253 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { useId, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
+import {
+  isGlobalPack,
+  type BooksHealthHintCode,
+  type BooksHealthItemKey,
+  type FinanceBooksHealthItem,
+  type FinanceBooksHealthResult,
+} from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { orpc } from '../lib/api.ts';
 import { useChosenEntity } from './entity-switcher.tsx';
 
-const GLOBAL_HIDDEN_HEALTH_KEYS = new Set([
+const VN_ONLY_HEALTH_KEYS = new Set<BooksHealthItemKey>([
   'missing_purchase_invoices',
   'tax_risk_blockers',
-  'month_close_readiness',
 ]);
 
-export function BooksHealthCard({ slug, isGlobalPack = false }: { slug: string; isGlobalPack?: boolean | undefined }) {
-  const t = useTranslations('booksHealth');
-  const entity = useChosenEntity();
-  const query = useQuery({ ...orpc.financeBooksHealth.summary.queryOptions({ input: { legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+const FOCUS_RING_CLASS =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2';
 
-  if (query.isError) {
+type DrilldownTarget =
+  | { readonly to: '/$slug/bank'; readonly search: { month: string; docRequests?: 'open' } }
+  | { readonly to: '/$slug/portal-invoices'; readonly search: { period: string } }
+  | { readonly to: '/$slug/inbox'; readonly search: { status: 'pending' } }
+  | { readonly to: '/$slug/accounting/month-end'; readonly search: { tab: 'cross_audit' | 'checklist'; month: string } }
+  | { readonly to: '/$slug/vouchers'; readonly search?: { from: string; to: string } | undefined };
+
+function monthDateRange(month: string): { from: string; to: string } | undefined {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  const m = Number(match[2]);
+  const lastDay = new Date(Date.UTC(year, m, 0)).getUTCDate();
+  return {
+    from: `${month}-01`,
+    to: `${month}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
+function drilldownTargetFor(
+  key: BooksHealthItemKey,
+  data: Pick<FinanceBooksHealthResult, 'month' | 'purchasePeriod'>,
+): DrilldownTarget {
+  switch (key) {
+    case 'unmatched_bank_lines':
+      return { to: '/$slug/bank', search: { month: data.month } };
+    case 'missing_purchase_invoices':
+      return { to: '/$slug/portal-invoices', search: { period: data.purchasePeriod ?? data.month } };
+    case 'pending_proposals':
+      return { to: '/$slug/inbox', search: { status: 'pending' } };
+    case 'tax_risk_blockers':
+      return { to: '/$slug/accounting/month-end', search: { tab: 'cross_audit', month: data.month } };
+    case 'month_close_readiness':
+      return { to: '/$slug/accounting/month-end', search: { tab: 'checklist', month: data.month } };
+    case 'bank_balance_breaks':
+      return { to: '/$slug/bank', search: { month: data.month } };
+    case 'negative_cash_days':
+      return { to: '/$slug/vouchers', search: monthDateRange(data.month) };
+    case 'overdue_doc_requests':
+      return { to: '/$slug/bank', search: { month: data.month, docRequests: 'open' } };
+  }
+}
+
+function HealthDrilldownLink({
+  target,
+  slug,
+  className,
+  ariaLabel,
+  testId,
+  children,
+}: {
+  target: DrilldownTarget;
+  slug: string;
+  className: string;
+  ariaLabel?: string | undefined;
+  testId: string;
+  children: ReactNode;
+}) {
+  const params = { slug };
+  switch (target.to) {
+    case '/$slug/bank':
+      return (
+        <Link
+          to="/$slug/bank"
+          params={params}
+          search={{
+            month: target.search.month,
+            ...(target.search.docRequests ? { docRequests: target.search.docRequests } : {}),
+          }}
+          aria-label={ariaLabel}
+          data-testid={testId}
+          className={className}
+        >
+          {children}
+        </Link>
+      );
+    case '/$slug/portal-invoices':
+      return (
+        <Link
+          to="/$slug/portal-invoices"
+          params={params}
+          search={target.search}
+          aria-label={ariaLabel}
+          data-testid={testId}
+          className={className}
+        >
+          {children}
+        </Link>
+      );
+    case '/$slug/inbox':
+      return (
+        <Link
+          to="/$slug/inbox"
+          params={params}
+          search={target.search}
+          aria-label={ariaLabel}
+          data-testid={testId}
+          className={className}
+        >
+          {children}
+        </Link>
+      );
+    case '/$slug/accounting/month-end':
+      return (
+        <Link
+          to="/$slug/accounting/month-end"
+          params={params}
+          search={target.search as any}
+          aria-label={ariaLabel}
+          data-testid={testId}
+          className={className}
+        >
+          {children}
+        </Link>
+      );
+    case '/$slug/vouchers':
+      return (
+        <Link
+          to="/$slug/vouchers"
+          params={params}
+          {...(target.search ? { search: target.search } : {})}
+          aria-label={ariaLabel}
+          data-testid={testId}
+          className={className}
+        >
+          {children}
+        </Link>
+      );
+  }
+}
+
+function itemRecoverablePoints(item: FinanceBooksHealthItem): number {
+  return item.recoverablePoints ?? item.weightDeducted;
+}
+
+function pillColorFor(severity: FinanceBooksHealthItem['severity']): string {
+  if (severity === 'critical') {
+    return 'border border-destructive/30 bg-destructive/10 text-destructive hover:bg-destructive/15 dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground dark:hover:bg-destructive/25';
+  }
+  if (severity === 'warning') {
+    return 'border border-warning/30 bg-warning/10 text-warning hover:bg-warning/15 dark:border-warning/40 dark:bg-warning/15 dark:text-foreground dark:hover:bg-warning/20';
+  }
+  return 'border border-border bg-muted text-foreground hover:bg-muted/80';
+}
+
+function isKnownHintCode(value: string | null | undefined): value is BooksHealthHintCode {
+  return (
+    value === 'healthy' ||
+    value === 'unmatched_bank_lines' ||
+    value === 'missing_purchase_invoices' ||
+    value === 'pending_proposals' ||
+    value === 'tax_risk_blockers' ||
+    value === 'month_close_readiness' ||
+    value === 'bank_balance_breaks' ||
+    value === 'negative_cash_days' ||
+    value === 'overdue_doc_requests'
+  );
+}
+
+export function BooksHealthCard({
+  slug,
+  isGlobalPack: isGlobalPackProp = false,
+}: {
+  slug: string;
+  isGlobalPack?: boolean | undefined;
+}) {
+  const t = useTranslations('booksHealth');
+  const locale: 'en' | 'vi' = useLocale() === 'en' ? 'en' : 'vi';
+  const entity = useChosenEntity();
+  const headingId = useId();
+  const checklistId = useId();
+
+  const [blockersExpanded, setBlockersExpanded] = useState(false);
+  const [seenScope, setSeenScope] = useState(() => ({ slug, legalEntityId: entity.legalEntityId }));
+  if (seenScope.slug !== slug || seenScope.legalEntityId !== entity.legalEntityId) {
+    setSeenScope({ slug, legalEntityId: entity.legalEntityId });
+    setBlockersExpanded(false);
+  }
+
+  // Fail-closed org slug guard: never fire queries, display stale org data, or run actions until org.get matches slug.
+  const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug = org.data?.slug === slug;
+
+  const query = useQuery({
+    ...orpc.financeBooksHealth.summary.queryOptions({
+      input: {
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        locale,
+      },
+    }),
+    enabled: entity.ready && orgMatchesSlug,
+  });
+
+  if ((org.isError && !org.data) || (orgMatchesSlug && query.isError)) {
     return (
-      <Card className="mb-6 p-4 border-destructive/50 bg-destructive/10 text-destructive" role="alert">
+      <Card className="mb-6 border-destructive/50 bg-destructive/10 p-4 text-destructive" role="alert">
         <div className="flex items-center gap-2">
-          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="size-5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <svg
+            aria-hidden="true"
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="size-5 shrink-0"
+          >
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="8" x2="12" y2="12" />
+            <line x1="12" y1="16" x2="12.01" y2="16" />
+          </svg>
           <p className="text-sm font-medium">{t('error')}</p>
         </div>
       </Card>
     );
   }
 
-  if (query.isPending || !query.data) {
+  const data = orgMatchesSlug ? query.data : undefined;
+
+  if (!orgMatchesSlug || query.isPending || !data) {
     return (
-      <Card className="mb-6 p-4">
+      <Card className="mb-6 p-4" aria-busy="true" data-testid="books-health-skeleton">
         <div className="space-y-4">
           <Skeleton className="h-6 w-1/3" />
           <Skeleton className="h-2 w-full" />
@@ -45,97 +260,152 @@ export function BooksHealthCard({ slug, isGlobalPack = false }: { slug: string; 
     );
   }
 
-  const data = query.data;
+  const effectiveIsGlobal =
+    isGlobalPackProp || isGlobalPack(org.data) || data.localizationPack === 'global';
+
   const { score, band, priorityHint, items, receivedPendingReview, overdueCount } = data;
-  const visibleItems = isGlobalPack ? items.filter((item) => !GLOBAL_HIDDEN_HEALTH_KEYS.has(item.key)) : items;
-  const effectiveScore = isGlobalPack
-    ? Math.max(0, Math.min(100, 100 - visibleItems.reduce((sum, item) => sum + item.weightDeducted, 0)))
-    : score;
-  const effectiveBand = isGlobalPack
-    ? effectiveScore < 60
-      ? 'critical'
-      : effectiveScore < 85
-        ? 'attention'
-        : 'healthy'
-    : band;
-  let effectiveTopKey: string | null = priorityHint.kind === 'deterministic' ? priorityHint.topKey : null;
-  if (isGlobalPack && priorityHint.kind === 'deterministic') {
-    let maxDed = 0;
-    effectiveTopKey = null;
-    for (const item of visibleItems) {
-      if (item.weightDeducted > maxDed) {
-        maxDed = item.weightDeducted;
-        effectiveTopKey = item.key;
-      }
+  const clampedScore = Math.max(0, Math.min(100, score));
+  const visibleItems = effectiveIsGlobal
+    ? items.filter((item) => !VN_ONLY_HEALTH_KEYS.has(item.key))
+    : items;
+
+  const activeBlockers = [...visibleItems]
+    .filter((item) => item.count > 0)
+    .sort((a, b) => {
+      const ptsDiff = itemRecoverablePoints(b) - itemRecoverablePoints(a);
+      if (ptsDiff !== 0) return ptsDiff;
+      return b.count - a.count;
+    });
+
+  const totalRecoverablePoints = activeBlockers.reduce(
+    (sum, item) => sum + itemRecoverablePoints(item),
+    0,
+  );
+
+  const hasPositiveOverdueItem = visibleItems.some(
+    (item) => item.key === 'overdue_doc_requests' && item.count > 0,
+  );
+
+  let resolvedHintCode: BooksHealthHintCode = 'healthy';
+  if (priorityHint.kind === 'deterministic') {
+    const candidate = priorityHint.hintCode ?? priorityHint.topKey;
+    if (
+      isKnownHintCode(candidate) &&
+      (!effectiveIsGlobal || candidate === 'healthy' || !VN_ONLY_HEALTH_KEYS.has(candidate))
+    ) {
+      resolvedHintCode = candidate;
+    } else if (activeBlockers[0]) {
+      resolvedHintCode = activeBlockers[0].key;
     }
   }
 
-  const bandColor = effectiveBand === 'healthy' ? 'bg-primary' : effectiveBand === 'attention' ? 'bg-warning' : 'bg-destructive';
-  const bandText = effectiveBand === 'healthy' ? 'text-primary' : effectiveBand === 'attention' ? 'text-warning' : 'text-destructive';
+  const bandColor =
+    band === 'healthy' ? 'bg-primary' : band === 'attention' ? 'bg-warning' : 'bg-destructive';
+  const bandText =
+    band === 'healthy' ? 'text-primary' : band === 'attention' ? 'text-warning' : 'text-destructive';
+  const bandBadgeColor =
+    band === 'healthy'
+      ? 'border-primary/30 bg-primary/10 text-primary dark:border-primary/40 dark:bg-primary/15 dark:text-foreground'
+      : band === 'attention'
+        ? 'border-warning/30 bg-warning/10 text-warning dark:border-warning/40 dark:bg-warning/15 dark:text-foreground'
+        : 'border-destructive/30 bg-destructive/10 text-destructive dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground';
+
+  const handleToggleBlockers = () => {
+    if (!orgMatchesSlug) return;
+    setBlockersExpanded((prev) => !prev);
+  };
 
   return (
-    <Card className="mb-6 p-4">
+    <Card className="mb-6 p-4" data-testid="books-health-card">
       <div className="flex flex-col gap-4">
-        <div className="flex justify-between items-center">
-          <div>
-            <h2 className="text-lg font-semibold">{t('title')}</h2>
-            <p className="text-sm text-muted-foreground">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 id={headingId} className="text-lg font-semibold text-foreground">
+              {t('title')}
+            </h2>
+            <p className="text-sm text-muted-foreground" data-testid="books-health-priority-hint">
               {priorityHint.kind === 'deterministic'
-                ? t(`priorityHints.${effectiveTopKey || 'healthy'}` as any)
+                ? t(`priorityHints.${resolvedHintCode}`)
                 : priorityHint.text}
             </p>
           </div>
-          <div className={cn('text-2xl font-bold', bandText)}>{effectiveScore}/100</div>
+          <div className="flex items-center gap-2">
+            <span
+              className={cn(
+                'inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium',
+                bandBadgeColor,
+              )}
+              data-testid="books-health-band"
+            >
+              {t(`bands.${band}`)}
+            </span>
+            <div className={cn('text-2xl font-bold tabular-nums', bandText)} data-testid="books-health-score">
+              {t('scoreLabel', { score: String(clampedScore) })}
+            </div>
+          </div>
         </div>
 
-        <div className="h-2 w-full bg-muted rounded-full overflow-hidden">
+        <div
+          role="progressbar"
+          aria-valuenow={clampedScore}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-labelledby={headingId}
+          className="h-2 w-full overflow-hidden rounded-full bg-muted"
+          data-testid="books-health-progress"
+        >
           <div
-            className={cn('h-full motion-reduce:transition-none', bandColor)}
-            style={{ width: `${effectiveScore}%` }}
+            className={cn('h-full transition-all motion-reduce:transition-none', bandColor)}
+            style={{ width: `${clampedScore}%` }}
           />
         </div>
 
+        <p
+          role="status"
+          aria-live="polite"
+          className="text-xs text-muted-foreground"
+          data-testid="books-health-live-status"
+        >
+          {activeBlockers.length === 0
+            ? t('liveStatusHealthy', { score: String(clampedScore) })
+            : t('liveStatusBlockers', {
+                score: String(clampedScore),
+                blockers: String(activeBlockers.length),
+                recoverable: String(totalRecoverablePoints),
+              })}
+        </p>
+
         <div className="flex flex-wrap gap-2">
           {visibleItems.map((item) => {
-            let to = '/$slug/inbox';
-            let params: any = { slug };
-            let search: any = undefined;
-
-            if (item.key === 'unmatched_bank_lines') {
-              to = '/$slug/bank';
-              search = { month: data.month };
-            } else if (item.key === 'missing_purchase_invoices') {
-              to = '/$slug/portal-invoices';
-              search = { period: data.purchasePeriod ?? data.month };
-            } else if (item.key === 'pending_proposals') {
-              to = '/$slug/inbox';
-              search = { status: 'pending' };
-            } else if (item.key === 'tax_risk_blockers') {
-              to = '/$slug/accounting/month-end';
-              search = { tab: 'cross_audit', month: data.month };
-            } else if (item.key === 'month_close_readiness') {
-              to = '/$slug/accounting/month-end';
-              search = { tab: 'checklist', month: data.month };
-            }
-
-            const pillColor =
-              item.severity === 'critical'
-                ? 'border border-destructive/30 bg-destructive/10 text-destructive hover:bg-destructive/15 dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground dark:hover:bg-destructive/25'
-                : item.severity === 'warning'
-                  ? 'border border-warning/30 bg-warning/10 text-warning hover:bg-warning/15 dark:border-warning/40 dark:bg-warning/15 dark:text-foreground dark:hover:bg-warning/20'
-                  : 'border border-border bg-muted text-foreground hover:bg-muted/80';
+            const target = drilldownTargetFor(item.key, data);
+            const recoverable = itemRecoverablePoints(item);
+            const pillColor = pillColorFor(item.severity);
+            const isOverduePill = item.key === 'overdue_doc_requests' && item.count > 0;
 
             return (
-              <Link 
-                key={item.key} 
-                to={to as any} 
-                params={params}
-                search={search}
-                className={cn('inline-flex min-h-11 items-center justify-center rounded-md px-4 text-sm font-medium transition-colors', pillColor)}
+              <HealthDrilldownLink
+                key={item.key}
+                target={target}
+                slug={slug}
+                testId={isOverduePill ? 'books-health-doc-req-overdue' : `books-health-pill-${item.key}`}
+                className={cn(
+                  'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md px-4 text-sm font-medium transition-colors',
+                  FOCUS_RING_CLASS,
+                  pillColor,
+                )}
               >
-                {t(`items.${item.key}`)}
-                {item.count > 0 && <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">{item.count}</span>}
-              </Link>
+                <span>{t(`items.${item.key}`)}</span>
+                {item.count > 0 && (
+                  <span className="rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
+                    {item.count}
+                  </span>
+                )}
+                {item.count > 0 && recoverable > 0 && (
+                  <span className="text-xs font-semibold tabular-nums">
+                    {t('recoverablePointsBadge', { points: String(recoverable) })}
+                  </span>
+                )}
+              </HealthDrilldownLink>
             );
           })}
           {receivedPendingReview > 0 && (
@@ -144,29 +414,147 @@ export function BooksHealthCard({ slug, isGlobalPack = false }: { slug: string; 
               params={{ slug }}
               search={{ month: data.month, docRequests: 'open' }}
               data-testid="books-health-doc-req-received"
-              className="inline-flex min-h-11 items-center justify-center rounded-md border border-warning/30 bg-warning/10 px-4 text-sm font-medium text-warning transition-colors hover:bg-warning/15 dark:border-warning/40 dark:bg-warning/15 dark:text-foreground dark:hover:bg-warning/20"
+              className={cn(
+                'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md border border-warning/30 bg-warning/10 px-4 text-sm font-medium text-warning transition-colors hover:bg-warning/15 dark:border-warning/40 dark:bg-warning/15 dark:text-foreground dark:hover:bg-warning/20',
+                FOCUS_RING_CLASS,
+              )}
             >
-              {t('receivedPendingReview')}
-              <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
+              <span>{t('receivedPendingReview')}</span>
+              <span className="rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
                 {receivedPendingReview}
               </span>
             </Link>
           )}
-          {overdueCount > 0 && (
+          {!hasPositiveOverdueItem && overdueCount > 0 && (
             <Link
               to="/$slug/bank"
               params={{ slug }}
               search={{ month: data.month, docRequests: 'open' }}
               data-testid="books-health-doc-req-overdue"
-              className="inline-flex min-h-11 items-center justify-center rounded-md border border-destructive/30 bg-destructive/10 px-4 text-sm font-medium text-destructive transition-colors hover:bg-destructive/15 dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground dark:hover:bg-destructive/25"
+              className={cn(
+                'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-4 text-sm font-medium text-destructive transition-colors hover:bg-destructive/15 dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground dark:hover:bg-destructive/25',
+                FOCUS_RING_CLASS,
+              )}
             >
-              {t('overdueCount')}
-              <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
+              <span>{t('overdueCount')}</span>
+              <span className="rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
                 {overdueCount}
               </span>
             </Link>
           )}
         </div>
+
+        {activeBlockers.length > 0 ? (
+          <div className="border-t border-border pt-3">
+            <button
+              type="button"
+              onClick={handleToggleBlockers}
+              aria-expanded={blockersExpanded}
+              aria-controls={checklistId}
+              data-testid="books-health-toggle-blockers"
+              className={cn(
+                'inline-flex min-h-11 items-center justify-between gap-2 rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted/70',
+                FOCUS_RING_CLASS,
+              )}
+            >
+              <span>
+                {blockersExpanded
+                  ? t('toggleBlockersHide', { count: String(activeBlockers.length) })
+                  : t('toggleBlockersShow', {
+                      count: String(activeBlockers.length),
+                      points: String(totalRecoverablePoints),
+                    })}
+              </span>
+              <svg
+                aria-hidden="true"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className={cn('size-4 shrink-0 transition-transform motion-reduce:transition-none', blockersExpanded && 'rotate-180')}
+              >
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+
+            {blockersExpanded && (
+              <ul
+                id={checklistId}
+                aria-label={t('blockerChecklistLabel')}
+                data-testid="books-health-blocker-list"
+                className="mt-3 divide-y divide-border rounded-md border border-border bg-muted/30"
+              >
+                {activeBlockers.map((item) => {
+                  const target = drilldownTargetFor(item.key, data);
+                  const recoverable = itemRecoverablePoints(item);
+                  const itemLabel = t(`items.${item.key}`);
+                  const actionText = t('fixAction');
+                  const actionAriaLabel =
+                    recoverable > 0
+                      ? t('fixActionAria', {
+                          action: actionText,
+                          item: itemLabel,
+                          points: String(recoverable),
+                        })
+                      : t('fixActionAriaNoPoints', { action: actionText, item: itemLabel });
+
+                  return (
+                    <li
+                      key={item.key}
+                      data-testid={`books-health-blocker-row-${item.key}`}
+                      className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium text-foreground">{itemLabel}</span>
+                          <span className="rounded-full border border-border bg-background px-2 py-0.5 text-xs text-muted-foreground tabular-nums">
+                            {t('blockerCountLabel', { count: String(item.count) })}
+                          </span>
+                          {recoverable > 0 && (
+                            <span
+                              data-testid={`books-health-recoverable-${item.key}`}
+                              className={cn(
+                                'rounded-full border px-2 py-0.5 text-xs font-semibold tabular-nums',
+                                item.severity === 'critical'
+                                  ? 'border-destructive/30 bg-destructive/10 text-destructive dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground'
+                                  : 'border-warning/30 bg-warning/10 text-warning dark:border-warning/40 dark:bg-warning/15 dark:text-foreground',
+                              )}
+                            >
+                              {t('recoverablePointsBadge', { points: String(recoverable) })}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          {t(`priorityHints.${item.key}`)}
+                        </p>
+                      </div>
+                      <HealthDrilldownLink
+                        target={target}
+                        slug={slug}
+                        ariaLabel={actionAriaLabel}
+                        testId={`books-health-fix-${item.key}`}
+                        className={cn(
+                          'inline-flex min-h-11 shrink-0 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted',
+                          FOCUS_RING_CLASS,
+                        )}
+                      >
+                        {actionText}
+                      </HealthDrilldownLink>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        ) : (
+          <p className="border-t border-border pt-3 text-sm text-muted-foreground" data-testid="books-health-all-clear">
+            {t('allClear', { month: data.month })}
+          </p>
+        )}
       </div>
     </Card>
   );

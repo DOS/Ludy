@@ -5,9 +5,9 @@
 import type { BookingItem, EventType } from '@ludy/kernel-contract';
 import { foldWord } from './search-fold.ts';
 
-export type BookingsWorkspaceTab = 'bookings' | 'event-types';
+export type BookingsWorkspaceTab = 'bookings' | 'group-sessions' | 'event-types';
 export type BookingPeriodFilter = 'upcoming' | 'past';
-export type BookingStatusFilter = '' | 'confirmed' | 'cancelled' | 'no_show';
+export type BookingStatusFilter = '' | 'awaiting_deposit' | 'confirmed' | 'cancelled' | 'no_show' | 'deposit_expired';
 export type BookingDealFilter = '' | 'linked' | 'suggested' | 'unlinked';
 export type BookingReviewFilter = '' | 'needs_review';
 export type EventTypeActiveFilter = 'all' | 'active' | 'archived';
@@ -58,14 +58,23 @@ function matchesTokens(haystackParts: ReadonlyArray<string | null | undefined>, 
   return tokens.every((token) => words.some((word) => word.startsWith(token)));
 }
 
-/** True when a booking still needs staff confirmation for an unverified contact or (when enabled) unproven Zalo ZNS consent. */
-export function bookingNeedsReview(booking: BookingItem, options?: { znsVisible?: boolean }): boolean {
+/** True when a booking still needs staff confirmation for an unverified contact, staged/late/overdue deposit hold, or (when enabled) unproven Zalo ZNS consent. */
+export function bookingNeedsReview(booking: BookingItem, options?: { znsVisible?: boolean; nowMs?: number }): boolean {
   const znsVisible = options?.znsVisible ?? true;
+  const nowMs = options?.nowMs ?? Date.now();
   const unverifiedContact = Boolean(booking.partyId && booking.partyUnverified);
+  const overduePendingDeposit = Boolean(
+    booking.status === 'awaiting_deposit' &&
+      booking.deposit?.status === 'pending' &&
+      booking.deposit.expiresAt !== null &&
+      Date.parse(booking.deposit.expiresAt) <= nowMs,
+  );
+  const depositNeedsAction =
+    booking.deposit?.status === 'proposed' || booking.deposit?.status === 'late_received' || overduePendingDeposit;
   const unprovenZns = Boolean(
     znsVisible && booking.status === 'confirmed' && booking.visitor.phone && booking.znsConsent.recorded && !booking.znsConsent.proven,
   );
-  return unverifiedContact || unprovenZns;
+  return unverifiedContact || depositNeedsAction || unprovenZns;
 }
 
 /** Number of active popover filters (excluding the inline search box). */
@@ -113,6 +122,7 @@ export function filterBookings(
           booking.eventType.title,
           booking.eventType.slug,
           booking.deal?.title,
+          booking.deposit?.paymentCode,
           hosts,
         ],
         filter.search,
@@ -151,6 +161,7 @@ export function withBookingsSearchParams(
   const params = new URLSearchParams(currentSearch.startsWith('?') ? currentSearch.slice(1) : currentSearch);
   if (patch.tab !== undefined) {
     if (patch.tab === 'event-types') params.set('tab', 'event-types');
+    else if (patch.tab === 'group-sessions') params.set('tab', 'group-sessions');
     else params.delete('tab');
   }
   if (patch.period !== undefined) {

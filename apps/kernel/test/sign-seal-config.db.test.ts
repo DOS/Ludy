@@ -29,6 +29,7 @@ import { AVAILABLE_MODULES } from '../src/config.ts';
 import { orgPurgeCommand } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { sealOrgSealCredential } from '../src/sign-seal-config.ts';
+import { createTestDatabase, dropTestDatabase } from './fixtures/test-db.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -56,7 +57,6 @@ class MemoryStore implements BlobStore {
 describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () => {
   const dbName = `ludy_test_seal_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
   let testAdminUrl = '';
-  let adminPool: pg.Pool;
   let appPool: pg.Pool;
   let workerPool: pg.Pool;
   let tenantDb: Db;
@@ -65,8 +65,7 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
   let workerRuntime: Runtime;
 
   beforeAll(async () => {
-    adminPool = new pg.Pool({ connectionString: ADMIN });
-    await adminPool.query(`CREATE DATABASE ${dbName}`);
+    await createTestDatabase(ADMIN!, dbName);
     const baseUrl = new URL(ADMIN!);
     baseUrl.pathname = `/${dbName}`;
     testAdminUrl = baseUrl.toString();
@@ -119,14 +118,8 @@ describe.skipIf(!ADMIN)('ludy_sign.org_seal_config DB integration (#11286)', () 
   afterAll(async () => {
     await tenantDb?.destroy();
     await workerDb?.destroy();
-    if (adminPool) {
-      await adminPool.query(
-        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
-        [dbName],
-      );
-      await adminPool.query(`DROP DATABASE IF EXISTS ${dbName}`);
-      await adminPool.end();
-    }
+    if (!ADMIN) return;
+    await dropTestDatabase(ADMIN, dbName);
   });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {

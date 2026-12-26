@@ -19,6 +19,11 @@ export function normalizeHrCurrency(currency?: string | null): string {
   return normalizeOrgCurrency(currency);
 }
 
+/** Vietnam's contract addendum PDF prints monthly pay in Vietnamese dong only. */
+export function isVnAddendumCurrency(currency?: string | null): boolean {
+  return normalizeHrCurrency(currency) === 'VND';
+}
+
 export function hrCurrencyMinorUnits(currency?: string | null): number {
   const code = normalizeHrCurrency(currency);
   return CURRENCY_MINOR_UNITS[code] ?? 2;

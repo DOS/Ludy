@@ -17,9 +17,11 @@ import {
   zId,
   zSignCurrencyCode,
   zSignDepositProposal,
+  zSignObligationBatchConfirmInput,
   zSignObligationCompleteItemInput,
   zSignObligationDate,
   zSignObligationDismissInput,
+  zSignObligationPendingProposalsListInput,
   zSignObligationRenewalsListInput,
   zSignObligationUpsertInput,
   zTodayItems,
@@ -27,8 +29,11 @@ import {
   type SignEnvelopeObligationRecordContract,
   type SignMonthlyValueCurrencyBucket,
   type SignMonthlyValueRollupContract,
+  type SignObligationBatchConfirmResult,
   type SignObligationCitationContract,
   type SignObligationItemContract,
+  type SignObligationPendingProposalItem,
+  type SignObligationPendingProposalsListResult,
   type SignObligationProposalContract,
   type SignObligationRenewalListItem,
   type SignObligationRenewalsListResult,
@@ -94,6 +99,7 @@ const OBLIGATION_UPSERT_WRITE = tableWrite(
     'org_id',
     'envelope_id',
     'counterparty_name',
+    'counterparty_tax_code',
     'effective_date',
     'expiry_date',
     'renewal_notice_days',
@@ -127,6 +133,7 @@ const OBLIGATION_COMPLETE_ITEM_WRITE = tableWrite(
 export interface SignObligationSource {
   envelopeId: string;
   status: string;
+  sourceKind?: string;
   inspectStatus: string;
   sourceSha256: string;
   sourceFileId: string;
@@ -196,6 +203,86 @@ export function validateIsoCalendarDate(raw: string | null | undefined, fieldLab
     throw new DomainError('SIGN_OBLIGATION_INVALID_DATE', 422, `Invalid calendar date for ${fieldLabel}`);
   }
   return cleaned;
+}
+
+export function normalizeObligationTaxCode(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = stripFormatControl(raw).trim();
+  if (!cleaned) return null;
+  const digits = cleaned.replace(/[\s.\-\u2013\u2014]+/g, '');
+  return /^\d{10}(\d{3})?$/.test(digits) ? digits : null;
+}
+
+export function parseObligationTaxCode(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = stripFormatControl(raw).trim();
+  if (cleaned === '') return null;
+  const normalized = normalizeObligationTaxCode(cleaned);
+  if (normalized === null) {
+    throw new DomainError(
+      'SIGN_OBLIGATION_INVALID_TAX_CODE',
+      422,
+      'Counterparty tax code (MST) must be 10 or 13 digits',
+    );
+  }
+  return normalized;
+}
+
+const MST_LABEL_RE =
+  /(?:^|[^a-z0-9])(?:mst|ma\s*so\s*thue|ma\s*so\s*doanh\s*nghiep|msdn|tax\s*code|tax\s*id)(?:$|[^a-z0-9])/gi;
+const MST_TIN_ACRONYM_RE = /(?:^|[^A-Za-z0-9])TIN(?:$|[^A-Za-z0-9])/g;
+const NON_MST_LABEL_RE =
+  /(?:^|[^a-z0-9])(?:dt|sdt|dien\s*thoai|di\s*dong|hotline|lien\s*he|tel|phone|fax|stk|so\s*tai\s*khoan|tai\s*khoan|cccd|cmnd)(?:$|[^a-z0-9])/gi;
+
+function foldLabelPrefix(raw: string): string {
+  return stripFormatControl(raw.normalize('NFKC'))
+    .toLowerCase()
+    .replace(/đ/g, 'd')
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '');
+}
+
+function hasTaxCodeLabelBefore(quote: string, matchIndex: number): boolean {
+  const rawWindow = stripFormatControl(quote.slice(Math.max(0, matchIndex - 48), matchIndex));
+  const window = foldLabelPrefix(rawWindow);
+  let lastMstEnd = -1;
+  for (const m of window.matchAll(MST_LABEL_RE)) {
+    lastMstEnd = (m.index ?? 0) + m[0].length;
+  }
+  let rawTinEnd = -1;
+  for (const m of rawWindow.matchAll(MST_TIN_ACRONYM_RE)) {
+    rawTinEnd = (m.index ?? 0) + m[0].length;
+  }
+  if (lastMstEnd < 0 && rawTinEnd < 0) return false;
+  const tail =
+    rawTinEnd > lastMstEnd ? foldLabelPrefix(rawWindow.slice(rawTinEnd)) : window.slice(lastMstEnd);
+  if (/\d/.test(tail)) return false;
+  NON_MST_LABEL_RE.lastIndex = 0;
+  return !NON_MST_LABEL_RE.test(tail);
+}
+
+function isTaxCodeGroundedInQuote(taxCode: string, quote: string): boolean {
+  const cleanedQuote = stripFormatControl(quote);
+  const patterns = [
+    /(?<!\d)\d+(?:[.\-\u2013\u2014]+\d+)*(?!\d)/g,
+    /(?<!\d)\d{10}(?:[\s.\-\u2013\u2014]+\d{3})?(?!(?:[.\-\u2013\u2014]+\d)|\d)/g,
+    /(?<!\d)\d{4}\s\d{3}\s\d{3}(?:[\s.\-\u2013\u2014]+\d{3})?(?!(?:[.\-\u2013\u2014]+\d)|\d)/g,
+  ];
+  for (const re of patterns) {
+    for (const m of cleanedQuote.matchAll(re)) {
+      const candidate = m[0].replace(/[\s.\-\u2013\u2014]+/g, '');
+      if (candidate !== taxCode) continue;
+      const start = m.index ?? 0;
+      const after = cleanedQuote.slice(start + m[0].length);
+      if (taxCode.length === 10 && /^[\s.\-\u2013\u2014]+\d{3}(?!\d)/.test(after)) {
+        continue;
+      }
+      if (hasTaxCodeLabelBefore(cleanedQuote, start)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function parseContractValueDecimal(raw: string | null | undefined): string | null {
@@ -322,6 +409,10 @@ function parseStoredProposal(raw: unknown): SignObligationProposalContract | nul
     typeof rec.counterpartyName === 'string' && rec.counterpartyName.trim().length > 0
       ? cleanLine(rec.counterpartyName, 300)
       : null;
+  const counterpartyTaxCode =
+    typeof rec.counterpartyTaxCode === 'string'
+      ? normalizeObligationTaxCode(rec.counterpartyTaxCode)
+      : null;
   const effectiveDate =
     typeof rec.effectiveDate === 'string' && isValidCalendarDate(rec.effectiveDate.trim())
       ? rec.effectiveDate.trim()
@@ -400,8 +491,15 @@ function parseStoredProposal(raw: unknown): SignObligationProposalContract | nul
     }
   }
 
+  const depositParsed =
+    rec.depositProposal && typeof rec.depositProposal === 'object'
+      ? zSignDepositProposal.safeParse(rec.depositProposal)
+      : null;
+  const depositProposal = depositParsed?.success ? depositParsed.data : undefined;
+
   return {
     counterpartyName,
+    counterpartyTaxCode,
     effectiveDate,
     expiryDate,
     renewalNoticeDays,
@@ -410,6 +508,7 @@ function parseStoredProposal(raw: unknown): SignObligationProposalContract | nul
     currency,
     citations,
     obligations,
+    ...(depositProposal ? { depositProposal } : {}),
     proposedByAi: true,
   };
 }
@@ -419,6 +518,7 @@ export interface ObligationDbRow {
   id: string;
   envelope_id: string;
   counterparty_name: string | null;
+  counterparty_tax_code?: string | null;
   effective_date: Date | string | null;
   expiry_date: Date | string | null;
   renewal_notice_days: number | null;
@@ -454,6 +554,7 @@ export function toObligationRecord(
       typeof row.counterparty_name === 'string' && row.counterparty_name.trim().length > 0
         ? cleanLine(row.counterparty_name, 300)
         : null,
+    counterpartyTaxCode: normalizeObligationTaxCode(row.counterparty_tax_code),
     effectiveDate: dateOrNull(row.effective_date),
     expiryDate: dateOrNull(row.expiry_date),
     renewalNoticeDays: row.renewal_notice_days ?? null,
@@ -541,6 +642,7 @@ const zObligationProposeCommandInput = z.strictObject({
   promptVersion: z.string().trim().min(1).max(32).default('v1'),
   proposal: z.strictObject({
     counterpartyName: z.string().max(300).nullable().optional(),
+    counterpartyTaxCode: z.string().max(32).nullable().optional(),
     effectiveDate: zSignObligationDate.nullable().optional(),
     expiryDate: zSignObligationDate.nullable().optional(),
     renewalNoticeDays: z.number().int().min(0).max(365).nullable().optional(),
@@ -588,6 +690,16 @@ function sanitizeIncomingProposal(
     const cite = citationsByField.get('counterpartyName');
     if (cleaned && cite && normalizeSearchText(cite.quoteExcerpt).includes(normalizeSearchText(cleaned))) {
       counterpartyName = cleaned;
+      keptCitations.push(cite);
+    }
+  }
+
+  let counterpartyTaxCode: string | null = null;
+  if (raw.counterpartyTaxCode && raw.counterpartyTaxCode.trim().length > 0) {
+    const normalizedMst = normalizeObligationTaxCode(raw.counterpartyTaxCode);
+    const cite = citationsByField.get('counterpartyTaxCode');
+    if (normalizedMst && cite && isTaxCodeGroundedInQuote(normalizedMst, cite.quoteExcerpt)) {
+      counterpartyTaxCode = normalizedMst;
       keptCitations.push(cite);
     }
   }
@@ -689,11 +801,21 @@ function sanitizeIncomingProposal(
           raw.depositProposal.dueDays <= 365
             ? raw.depositProposal.dueDays
             : null;
+        const rawDepPct = raw.depositProposal.depositPercent;
+        const depPercentGrounded =
+          typeof rawDepPct === 'number' &&
+          Number.isInteger(rawDepPct) &&
+          rawDepPct >= 1 &&
+          rawDepPct <= 100 &&
+          isDepositPercentGroundedInObligationQuote(rawDepPct, depNorm)
+            ? rawDepPct
+            : null;
         if (depAmount !== null && new Decimal(depAmount).gt(0)) {
           depositProposal = {
             amount: depAmount,
             currency: 'VND',
             dueDays: depDueDays,
+            ...(depPercentGrounded !== null ? { depositPercent: depPercentGrounded } : {}),
             pageNumber: depPage,
             quoteExcerpt: depQuote,
             proposedByAi: true,
@@ -707,6 +829,7 @@ function sanitizeIncomingProposal(
 
   return {
     counterpartyName,
+    counterpartyTaxCode,
     effectiveDate,
     expiryDate,
     renewalNoticeDays,
@@ -718,6 +841,49 @@ function sanitizeIncomingProposal(
     ...(depositProposal ? { depositProposal } : {}),
     proposedByAi: true,
   };
+}
+
+const OBLIGATION_DEPOSIT_PERCENT_QUOTE_RE = /(?<![\p{L}\p{N}.,+\-\u2212])([1-9]\d{0,2})\s*%/gu;
+const OBLIGATION_DEPOSIT_CLAUSE_SPLIT_RE = /[;。\n]|,(?!\d)|(?<!\d)\.(?!\d)/u;
+const OBLIGATION_DEPOSIT_TERM_RE =
+  /(?<![\p{L}\p{N}])(?:đặt\s+cọc|tạm\s+ứng|cọc|dat\s+coc|tam\s+ung|coc|advance\s+payment|deposit)(?![\p{L}\p{N}])/giu;
+const OBLIGATION_NON_DEPOSIT_PERCENT_TERM_RE =
+  /(?<![\p{L}\p{N}])(?:phạt|vi\s+phạm|bồi\s+thường|lãi(?:\s+suất)?|thuế|gtgt|vat|chiết\s+khấu|giảm(?:\s+giá)?|thanh\s+toán|còn\s+lại|quyết\s+toán|phat|vi\s+pham|boi\s+thuong|lai(?:\s+suat)?|thue|chiet\s+khau|giam(?:\s+gia)?|thanh\s+toan|con\s+lai|quyet\s+toan|penalty|penalties|interest|tax|discount|fine|late\s+fee|remaining|balance|final\s+payment|payment)(?![\p{L}\p{N}])/giu;
+const OBLIGATION_IMMEDIATE_NON_DEPOSIT_AFTER_RE =
+  /^\s*(?:phạt|vi\s+phạm|bồi\s+thường|lãi(?:\s+suất)?|thuế|gtgt|vat|chiết\s+khấu|giảm(?:\s+giá)?|thanh\s+toán|còn\s+lại|quyết\s+toán|phat|vi\s+pham|boi\s+thuong|lai(?:\s+suat)?|thue|chiet\s+khau|giam(?:\s+gia)?|thanh\s+toan|con\s+lai|quyet\s+toan|penalty|penalties|interest|tax|discount|fine|late\s+fee|remaining|balance|final\s+payment|payment)(?![\p{L}\p{N}])/iu;
+
+function isDepositPercentGroundedInObligationQuote(percent: number, normalizedQuote: string): boolean {
+  for (const clause of normalizedQuote.split(OBLIGATION_DEPOSIT_CLAUSE_SPLIT_RE)) {
+    for (const m of clause.matchAll(OBLIGATION_DEPOSIT_PERCENT_QUOTE_RE)) {
+      const parsed = Number.parseInt(m[1]!, 10);
+      if (parsed !== percent) continue;
+      const start = m.index ?? 0;
+      const end = start + m[0].length;
+      const before = clause.slice(Math.max(0, start - 64), start);
+      const after = clause.slice(end, Math.min(clause.length, end + 32));
+      let lastDepositBefore = -1;
+      for (const dm of before.matchAll(OBLIGATION_DEPOSIT_TERM_RE)) {
+        lastDepositBefore = (dm.index ?? 0) + dm[0].length;
+      }
+      let lastNonDepositBefore = -1;
+      for (const nm of before.matchAll(OBLIGATION_NON_DEPOSIT_PERCENT_TERM_RE)) {
+        lastNonDepositBefore = (nm.index ?? 0) + nm[0].length;
+      }
+      if (OBLIGATION_IMMEDIATE_NON_DEPOSIT_AFTER_RE.test(after)) continue;
+      if (lastNonDepositBefore > lastDepositBefore) continue;
+      if (lastDepositBefore >= 0) return true;
+      let firstDepositAfter = Number.POSITIVE_INFINITY;
+      for (const dm of after.matchAll(OBLIGATION_DEPOSIT_TERM_RE)) {
+        firstDepositAfter = Math.min(firstDepositAfter, dm.index ?? 0);
+      }
+      let firstNonDepositAfter = Number.POSITIVE_INFINITY;
+      for (const nm of after.matchAll(OBLIGATION_NON_DEPOSIT_PERCENT_TERM_RE)) {
+        firstNonDepositAfter = Math.min(firstNonDepositAfter, nm.index ?? 0);
+      }
+      if (firstDepositAfter < firstNonDepositAfter) return true;
+    }
+  }
+  return false;
 }
 
 const obligationPropose = defineCommand({
@@ -854,6 +1020,10 @@ const obligationUpsert = defineCommand({
       input.counterpartyName && input.counterpartyName.trim().length > 0
         ? cleanLine(input.counterpartyName, 300)
         : null;
+    const hasCounterpartyTaxCode = input.counterpartyTaxCode !== undefined;
+    const parsedCounterpartyTaxCode = hasCounterpartyTaxCode
+      ? parseObligationTaxCode(input.counterpartyTaxCode)
+      : undefined;
     const renewalNoticeDays = input.renewalNoticeDays ?? null;
     const currency = input.currency.toUpperCase();
 
@@ -864,6 +1034,19 @@ const obligationUpsert = defineCommand({
       .where('envelope_id', '=', env.id)
       .forUpdate()
       .executeTakeFirst();
+
+    const existingCounterpartyName =
+      typeof existing?.counterparty_name === 'string' && existing.counterparty_name.trim().length > 0
+        ? cleanLine(existing.counterparty_name, 300)
+        : null;
+    const sameCounterparty =
+      (existingCounterpartyName ? normalizeSearchText(existingCounterpartyName) : null) ===
+      (counterpartyName ? normalizeSearchText(counterpartyName) : null);
+    const counterpartyTaxCode = hasCounterpartyTaxCode
+      ? (parsedCounterpartyTaxCode ?? null)
+      : sameCounterparty
+        ? (existing?.counterparty_tax_code ?? null)
+        : null;
 
     const priorCompletedAtById = new Map<string, string | null>();
     if (existing) {
@@ -916,6 +1099,7 @@ const obligationUpsert = defineCommand({
         .updateTable('ludy_sign.envelope_obligation')
         .set({
           counterparty_name: counterpartyName,
+          counterparty_tax_code: counterpartyTaxCode,
           effective_date: effectiveDate,
           expiry_date: expiryDate,
           renewal_notice_days: renewalNoticeDays,
@@ -940,6 +1124,7 @@ const obligationUpsert = defineCommand({
           org_id: ctx.orgId,
           envelope_id: env.id,
           counterparty_name: counterpartyName,
+          counterparty_tax_code: counterpartyTaxCode,
           effective_date: effectiveDate,
           expiry_date: expiryDate,
           renewal_notice_days: renewalNoticeDays,
@@ -973,6 +1158,386 @@ const obligationUpsert = defineCommand({
     });
     const supersededByTitle = await loadVisibleSupersedingTitle(ctx, saved.superseded_by_envelope_id);
     return toObligationRecord(saved, supersededByTitle);
+  },
+});
+
+const obligationBatchConfirm = defineCommand({
+  name: 'sign.obligation.batch_confirm',
+  input: zSignObligationBatchConfirmInput.omit({ idempotencyKey: true }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  target: (input) => ({
+    type: 'sign.envelope_obligation',
+    id: input.items[0]?.envelopeId ?? 'batch',
+  }),
+  writes: [OBLIGATION_UPSERT_WRITE],
+  handler: async (ctx, input): Promise<SignObligationBatchConfirmResult> => {
+    const userId = assertUser(ctx);
+
+    const seenEnvelopeIds = new Set<string>();
+    const normalizedItems = input.items.map((item) => ({
+      ...item,
+      envelopeId: item.envelopeId.toLowerCase(),
+    }));
+    const envelopeIds: string[] = [];
+    for (const item of normalizedItems) {
+      if (seenEnvelopeIds.has(item.envelopeId)) {
+        throw new DomainError(
+          'SIGN_OBLIGATION_DUPLICATE_ENVELOPE',
+          422,
+          'Duplicate envelopeId in batch_confirm request',
+        );
+      }
+      seenEnvelopeIds.add(item.envelopeId);
+      envelopeIds.push(item.envelopeId);
+    }
+
+    const envRows = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select([
+        'id',
+        'status',
+        'source_kind',
+        'source_id',
+        'created_by',
+        'retained_org_visible',
+        'retained_reader_ids',
+        'page_count',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', envelopeIds)
+      .execute();
+
+    const envById = new Map(envRows.map((e) => [e.id, e]));
+    for (const envId of envelopeIds) {
+      const env = envById.get(envId);
+      if (!env) {
+        throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Signing envelope not found');
+      }
+      assertCanAccessEnvelopeRow(ctx, env, 'Signing envelope not found');
+      await assertCanAccessMeetingMinutesEnvelopeRow(ctx, env, 'Signing envelope not found');
+      if (env.status !== 'completed') {
+        throw new DomainError(
+          'SIGN_OBLIGATION_ENVELOPE_NOT_COMPLETED',
+          409,
+          'Post-signature obligations can only be confirmed on completed envelopes',
+        );
+      }
+    }
+
+    const [existingRows, primaryDocByEnvelope] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_obligation')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', 'in', envelopeIds)
+        .orderBy('envelope_id', 'asc')
+        .forUpdate()
+        .execute(),
+      resolvePrimaryEnvelopeDocMap(ctx.trx, ctx.orgId, envelopeIds),
+    ]);
+    const existingByEnvId = new Map(existingRows.map((row) => [row.envelope_id, row]));
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const savedByEnvId = new Map<string, ObligationDbRow>();
+
+    // Write in deterministic sorted envelopeId order to avoid concurrent INSERT deadlocks (40P01).
+    const sortedItems = [...normalizedItems].sort((a, b) =>
+      a.envelopeId < b.envelopeId ? -1 : a.envelopeId > b.envelopeId ? 1 : 0,
+    );
+
+    for (const item of sortedItems) {
+      const env = envById.get(item.envelopeId)!;
+      const existing = existingByEnvId.get(env.id);
+      if (existing?.status === 'confirmed') {
+        throw new DomainError(
+          'SIGN_OBLIGATION_ALREADY_CONFIRMED',
+          409,
+          'Envelope obligations are already confirmed; use sign.obligation.upsert to edit confirmed terms',
+        );
+      }
+      if (existing && (existing.status !== 'proposed' || existing.superseded_by_envelope_id !== null)) {
+        throw new DomainError(
+          'SIGN_OBLIGATION_NOT_CONFIRMABLE',
+          409,
+          'Obligation proposal was dismissed or superseded and cannot be batch confirmed',
+        );
+      }
+
+      const effectiveDate = validateIsoCalendarDate(item.effectiveDate, 'effectiveDate');
+      const expiryDate = validateIsoCalendarDate(item.expiryDate, 'expiryDate');
+      if (effectiveDate !== null && expiryDate !== null && expiryDate < effectiveDate) {
+        throw new DomainError(
+          'SIGN_OBLIGATION_DATE_ORDER',
+          422,
+          'Expiry date must be on or after the effective date',
+        );
+      }
+
+      const contractValue = parseContractValueDecimal(item.contractValue);
+      const counterpartyName =
+        item.counterpartyName && item.counterpartyName.trim().length > 0
+          ? cleanLine(item.counterpartyName, 300)
+          : null;
+      const counterpartyTaxCode = parseObligationTaxCode(item.counterpartyTaxCode);
+      const renewalNoticeDays = item.renewalNoticeDays ?? null;
+      const currency = item.currency.toUpperCase();
+
+      const priorCompletedAtById = new Map<string, string | null>();
+      if (existing) {
+        for (const prev of parseStoredObligationItems(existing.obligations_json)) {
+          priorCompletedAtById.set(prev.id, prev.completedAt);
+        }
+      }
+
+      const primary = primaryDocByEnvelope.get(env.id);
+      const maxPage = primary?.pageCount ?? env.page_count ?? SIGN_MAX_PAGES;
+      const usedIds = new Set<string>();
+      const obligations: SignObligationItemContract[] = item.obligations.map((oblItem) => {
+        let id = oblItem.id ? cleanLine(oblItem.id, 80) : '';
+        if (!id || usedIds.has(id)) {
+          id = `item-${randomUUID().slice(0, 8)}`;
+        }
+        usedIds.add(id);
+        const dueDate = validateIsoCalendarDate(oblItem.dueDate, 'dueDate');
+        const status = oblItem.status === 'completed' ? 'completed' : 'pending';
+        const completedAt =
+          status === 'completed' ? (priorCompletedAtById.get(id) ?? nowIso) : null;
+        const pageNumber =
+          oblItem.pageNumber !== null &&
+          oblItem.pageNumber !== undefined &&
+          oblItem.pageNumber >= 1 &&
+          oblItem.pageNumber <= maxPage
+            ? oblItem.pageNumber
+            : null;
+        const quoteExcerpt =
+          oblItem.quoteExcerpt && oblItem.quoteExcerpt.trim().length > 0
+            ? cleanLine(oblItem.quoteExcerpt, 1000)
+            : null;
+        return {
+          id,
+          title: cleanLine(oblItem.title, 300),
+          dueDate,
+          status,
+          completedAt,
+          pageNumber,
+          quoteExcerpt,
+          proposedByAi: Boolean(oblItem.proposedByAi),
+        };
+      });
+
+      let saved: ObligationDbRow | undefined;
+      if (existing) {
+        saved = await ctx.trx
+          .updateTable('ludy_sign.envelope_obligation')
+          .set({
+            counterparty_name: counterpartyName,
+            counterparty_tax_code: counterpartyTaxCode,
+            effective_date: effectiveDate,
+            expiry_date: expiryDate,
+            renewal_notice_days: renewalNoticeDays,
+            auto_renew: item.autoRenew,
+            contract_value: contractValue,
+            currency,
+            obligations_json: JSON.stringify(obligations),
+            proposal_json: null,
+            status: 'confirmed',
+            confirmed_by: userId,
+            confirmed_at: now,
+            updated_at: now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .returningAll()
+          .executeTakeFirst();
+      } else {
+        saved = await ctx.trx
+          .insertInto('ludy_sign.envelope_obligation')
+          .values({
+            org_id: ctx.orgId,
+            envelope_id: env.id,
+            counterparty_name: counterpartyName,
+            counterparty_tax_code: counterpartyTaxCode,
+            effective_date: effectiveDate,
+            expiry_date: expiryDate,
+            renewal_notice_days: renewalNoticeDays,
+            auto_renew: item.autoRenew,
+            contract_value: contractValue,
+            currency,
+            obligations_json: JSON.stringify(obligations),
+            proposal_json: null,
+            status: 'confirmed',
+            confirmed_by: userId,
+            confirmed_at: now,
+            created_by: userId,
+            updated_at: now,
+          })
+          .returningAll()
+          .executeTakeFirst();
+      }
+
+      if (!saved) {
+        throw new DomainError('INTERNAL', 500, 'Failed to confirm envelope obligations in batch');
+      }
+      savedByEnvId.set(env.id, saved);
+    }
+
+    const obligations: SignEnvelopeObligationRecordContract[] = [];
+    for (const envId of envelopeIds) {
+      const saved = savedByEnvId.get(envId)!;
+      const supersededByTitle = await loadVisibleSupersedingTitle(ctx, saved.superseded_by_envelope_id);
+      obligations.push(toObligationRecord(saved, supersededByTitle));
+    }
+
+    ctx.audit({
+      action: 'sign.obligation.batch_confirm',
+      confirmedCount: obligations.length,
+      envelopeIds,
+    });
+
+    return {
+      confirmedCount: obligations.length,
+      obligations,
+    };
+  },
+});
+
+const obligationPendingProposalsList = defineQuery({
+  name: 'sign.obligation.pending_proposals.list',
+  input: zSignObligationPendingProposalsListInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<SignObligationPendingProposalsListResult> => {
+    const actorUserId = assertUser(ctx);
+    const limit = input.limit ?? 50;
+
+    let q = ctx.trx
+      .selectFrom('ludy_sign.envelope_obligation as o')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+      )
+      .selectAll('o')
+      .select([
+        'e.title as env_title',
+        'e.status as env_status',
+        'e.routing_mode as env_routing_mode',
+        'e.source_kind as env_source_kind',
+        'e.source_id as env_source_id',
+        'e.source_file_id as env_source_file_id',
+        'e.inspect_status as env_inspect_status',
+        'e.seal_status as env_seal_status',
+        'e.certificate_code as env_certificate_code',
+        'e.page_count as env_page_count',
+        'e.expires_at as env_expires_at',
+        'e.sent_at as env_sent_at',
+        'e.completed_at as env_completed_at',
+        'e.voided_at as env_voided_at',
+        'e.expired_at as env_expired_at',
+        'e.version as env_version',
+        'e.created_by as env_created_by',
+        'e.created_at as env_created_at',
+        'e.updated_at as env_updated_at',
+        sql<string>`pg_catalog.count(*) OVER()::text`.as('total_matched'),
+      ])
+      .where('o.org_id', '=', ctx.orgId)
+      .where('o.status', '=', 'proposed')
+      .where('o.superseded_by_envelope_id', 'is', null)
+      .where('e.status', '=', 'completed');
+
+    if (input.sourceKind !== undefined) {
+      q = q.where('e.source_kind', '=', input.sourceKind);
+    }
+
+    if (!isHrPrivilegedRole(ctx.role)) {
+      q = q.where((eb) =>
+        eb.or([eb('e.source_kind', '!=', 'hr_contract'), eb('e.created_by', '=', actorUserId)]),
+      );
+    }
+    q = q.where((eb) =>
+      eb.or([
+        eb('e.source_kind', '!=', 'meeting_minutes'),
+        sql<boolean>`ludy_sign.can_access_meeting_minutes_envelope_row(${eb.ref('e.org_id')}, ${eb.ref('e.source_id')}, ${eb.ref('e.created_by')}, ${eb.ref('e.status')}, ${eb.ref('e.retained_org_visible')}, ${eb.ref('e.retained_reader_ids')})`,
+      ]),
+    );
+
+    const joinedRows = await q
+      .orderBy('o.updated_at', 'desc')
+      .orderBy('e.id', 'asc')
+      .limit(limit)
+      .execute();
+
+    const accessibleRows = joinedRows.filter((r) =>
+      canAccessEnvelopeRow(ctx, { source_kind: r.env_source_kind, created_by: r.env_created_by }),
+    );
+    if (accessibleRows.length === 0) {
+      return { items: [], totalCount: 0 };
+    }
+
+    const rawTotal = Number.parseInt(joinedRows[0]?.total_matched ?? '0', 10);
+    const filteredOutCount = joinedRows.length - accessibleRows.length;
+    const adjustedTotal = Number.isFinite(rawTotal) ? Math.max(0, rawTotal - filteredOutCount) : accessibleRows.length;
+    const totalCount = Math.max(accessibleRows.length, adjustedTotal);
+
+    const accessibleIds = accessibleRows.map((r) => r.envelope_id);
+    const [signerRows, primaryDocByEnvelope] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select(['envelope_id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', 'in', accessibleIds)
+        .where('signer_role', '!=', 'cc')
+        .execute(),
+      resolvePrimaryEnvelopeDocMap(ctx.trx, ctx.orgId, accessibleIds),
+    ]);
+
+    const summaryByEnvelope = new Map<string, { total: number; signed: number }>();
+    for (const signer of signerRows) {
+      let entry = summaryByEnvelope.get(signer.envelope_id);
+      if (!entry) {
+        entry = { total: 0, signed: 0 };
+        summaryByEnvelope.set(signer.envelope_id, entry);
+      }
+      entry.total += 1;
+      if (signer.status === 'signed') entry.signed += 1;
+    }
+
+    const items: SignObligationPendingProposalItem[] = accessibleRows.map((row) => {
+      const counts = summaryByEnvelope.get(row.envelope_id);
+      const primary = primaryDocByEnvelope.get(row.envelope_id);
+      return {
+        envelope: {
+          id: row.envelope_id,
+          title: row.env_title,
+          status: row.env_status,
+          routingMode: row.env_routing_mode,
+          sourceKind: row.env_source_kind,
+          sourceId: row.env_source_id,
+          sourceFileId: primary?.fileId ?? row.env_source_file_id,
+          inspectStatus: primary?.inspectStatus ?? row.env_inspect_status,
+          sealStatus: row.env_seal_status,
+          certificateCode: row.env_certificate_code,
+          pageCount: primary?.pageCount ?? row.env_page_count,
+          expiresAt: isoOrNull(row.env_expires_at),
+          sentAt: isoOrNull(row.env_sent_at),
+          completedAt: isoOrNull(row.env_completed_at),
+          voidedAt: isoOrNull(row.env_voided_at),
+          expiredAt: isoOrNull(row.env_expired_at),
+          version: row.env_version,
+          createdBy: row.env_created_by,
+          createdAt: new Date(row.env_created_at).toISOString(),
+          updatedAt: new Date(row.env_updated_at).toISOString(),
+          signerSummary: {
+            total: counts?.total ?? 0,
+            signed: counts?.signed ?? 0,
+            waitingForMe: false,
+          },
+        },
+        obligation: toObligationRecord(row),
+      };
+    });
+
+    return { items, totalCount };
   },
 });
 
@@ -1200,6 +1765,7 @@ export const obligationSource = defineQuery({
     return {
       envelopeId: env.id,
       status: env.status,
+      sourceKind: env.source_kind,
       inspectStatus: doc1 ? doc1.inspect_status : env.inspect_status,
       sourceSha256: doc1 ? doc1.source_sha256 : env.source_sha256,
       sourceFileId: doc1 ? doc1.file_id : env.source_file_id!,
@@ -2093,7 +2659,12 @@ const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  */
 export function signObligationsTodayItemsOf(
   rows: readonly SignObligationTodayRow[],
-  options: { role: MemberRole | null; now: Date; totalCount?: number | undefined },
+  options: {
+    role: MemberRole | null;
+    now: Date;
+    totalCount?: number | undefined;
+    pendingPostSealCount?: number | undefined;
+  },
 ): TodayItem[] {
   if (options.role === null || options.role === 'viewer') return [];
   const todayVn = vietnamToday(options.now);
@@ -2107,6 +2678,29 @@ export function signObligationsTodayItemsOf(
   }
 
   const prioritized: PrioritizedSignItem[] = [];
+  const pendingPostSealCount =
+    typeof options.pendingPostSealCount === 'number' &&
+    Number.isInteger(options.pendingPostSealCount) &&
+    options.pendingPostSealCount > 0
+      ? options.pendingPostSealCount
+      : 0;
+
+  if (pendingPostSealCount > 0) {
+    prioritized.push({
+      priority: 2,
+      dayEpoch: todayEpoch,
+      envelopeId: '00000000-0000-0000-0000-000000000000',
+      item: {
+        kind: 'proposal',
+        app: 'sign',
+        id: 'post-seal:pending',
+        title: { key: 'sign.postSealPendingCount', params: { count: pendingPostSealCount } },
+        count: pendingPostSealCount,
+        severity: 'info',
+        href: '/sign/envelopes?smartView=pending_post_seal',
+      },
+    });
+  }
 
   for (const row of rows) {
     const href = `/sign/envelopes/${row.envelopeId}`;
@@ -2311,7 +2905,26 @@ const signObligationsToday = defineQuery({
       .limit(OBLIGATION_TODAY_ROW_LIMIT)
       .execute();
 
-    if (rows.length === 0) return [];
+    // Content-free count of sealed commercial contracts still awaiting post-seal ops (Wave 54C, #13041).
+    // Strictly excludes hr_contract and meeting_minutes so confidential records never surface in Vy Home Today.
+    const pendingPostSealRow = await ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .leftJoin('ludy_sign.envelope_post_seal_state as s', (join) =>
+        join.onRef('s.org_id', '=', 'e.org_id').onRef('s.envelope_id', '=', 'e.id'),
+      )
+      .select(sql<string>`pg_catalog.count(*)::text`.as('total'))
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '=', 'completed')
+      .where('e.seal_status', '=', 'sealed')
+      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .where((eb) =>
+        eb.or([eb('s.ops_status', 'is', null), eb('s.ops_status', '=', 'pending')]),
+      )
+      .executeTakeFirst();
+    const pendingPostSealCount = Math.max(0, Number.parseInt(pendingPostSealRow?.total ?? '0', 10) || 0);
+
+    if (rows.length === 0 && pendingPostSealCount === 0) return [];
 
     let totalCount: number | undefined;
     if (rows.length === OBLIGATION_TODAY_ROW_LIMIT) {
@@ -2356,7 +2969,7 @@ const signObligationsToday = defineQuery({
           ), 0)::text`.as('total'),
         )
         .executeTakeFirst();
-      totalCount = Number(countRow?.total ?? 0);
+      totalCount = Number(countRow?.total ?? 0) + (pendingPostSealCount > 0 ? 1 : 0);
     }
 
     const todayRows: SignObligationTodayRow[] = [];
@@ -2381,6 +2994,7 @@ const signObligationsToday = defineQuery({
     return signObligationsTodayItemsOf(todayRows, {
       role: ctx.role,
       now,
+      pendingPostSealCount,
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },
@@ -2482,6 +3096,7 @@ export function resolveSealedContractValueFromFields(
 export const signObligationCommands: SignCommandList = [
   obligationPropose,
   obligationUpsert,
+  obligationBatchConfirm,
   obligationDismissProposal,
   obligationCompleteItem,
 ];
@@ -2490,5 +3105,6 @@ export const signObligationQueries: SignQueryList = [
   obligationGet,
   obligationSource,
   obligationRenewalsList,
+  obligationPendingProposalsList,
   signObligationsToday,
 ];

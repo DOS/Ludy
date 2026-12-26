@@ -273,7 +273,7 @@ function appendLineRow(
   setCurrencyMoney(row.getCell('amount'), options.amount, currency);
   comparisons.forEach((c, i) => {
     const prior = c.amounts[options.key] ?? '0';
-    const variance = c.variance?.[options.key] ?? computeLineVariance(options.amount, prior);
+    const variance = c.variance?.[options.key] ?? computeLineVariance(options.amount, prior, { bookCurrency: currency });
     setCurrencyMoney(row.getCell(`compare${i}`), prior, currency);
     setCurrencyMoney(row.getCell(`deltaAmt${i}`), variance.deltaVnd, currency);
     setPercentCell(row.getCell(`deltaPct${i}`), variance.deltaPct);

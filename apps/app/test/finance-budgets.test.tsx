@@ -19,6 +19,7 @@ import type {
 } from '@ludy/kernel-contract';
 import {
   BUDGET_CSV_UTF8_BOM,
+  DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY,
   blankRecurringTemplateDraft,
   budgetStatusToCsvCode,
   budgetVsActualCsvFilename,
@@ -26,6 +27,7 @@ import {
   canGenerateRecurringDrafts,
   clampProgressPercent,
   countBudgetRowsByFilter,
+  defaultCashAccountForVoucherType,
   downloadBudgetVsActualCsv,
   eligibleTemplatesForDraftGeneration,
   escapeBudgetCsvDecimalCell,
@@ -226,6 +228,31 @@ describe('finance-budgets pure helpers', () => {
       partyId: '',
     });
     expect(needParty.partyId).toBe(true);
+
+    // Global pack regimes (us_gaap, uk_gaap, ifrs_sme) map to 6100/6200/6300 and 1000/1010 cash accounts.
+    for (const regime of ['us_gaap', 'uk_gaap', 'ifrs_sme'] as const) {
+      expect(DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY[regime].ads).toBe('6100');
+      expect(DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY[regime].rent).toBe('6200');
+      expect(DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY[regime].office_other).toBe('6300');
+      expect(defaultCashAccountForVoucherType('cash_payment', regime)).toBe('1000');
+      expect(defaultCashAccountForVoucherType('bank_debit', regime)).toBe('1010');
+
+      const globalBlank = blankRecurringTemplateDraft(regime);
+      expect(globalBlank.expenseAccount).toBe('6200');
+      expect(globalBlank.cashAccount).toBe('1010');
+      expect(
+        validateRecurringTemplateDraft({ ...globalBlank, label: 'Office rent', amount: '1200.50' }, regime),
+      ).toEqual({});
+      expect(
+        validateRecurringTemplateDraft({ ...globalBlank, label: 'Office rent', amount: '1200.50', cashAccount: '1121' }, regime).cashAccount,
+      ).toBe(true);
+      expect(
+        validateRecurringTemplateDraft({ ...globalBlank, label: 'AP payment', amount: '500', expenseAccount: '2000', partyId: '' }, regime).partyId,
+      ).toBe(true);
+    }
+    expect(
+      validateRecurringTemplateDraft({ ...blank, label: 'Rent', amount: '5000000', cashAccount: '1010' }, 'tt133').cashAccount,
+    ).toBe(true);
 
     expect(eligibleTemplatesForDraftGeneration(SAMPLE_TEMPLATES).map((t) => t.id)).toEqual([
       '0190a000-0000-7000-8000-000000000101',

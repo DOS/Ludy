@@ -23,6 +23,19 @@ export const RESTATEMENT_THRESHOLD = 0.6;
 export const RESTATEMENT_MIN_PAIRS = 5;
 /** A flagged line shares at least this many pairs with any scored output (threshold times the minimum pairs, rounded up); a line with fewer pairs cannot restate anything that is scored. */
 const MIN_LINE_PAIRS = Math.ceil(RESTATEMENT_THRESHOLD * RESTATEMENT_MIN_PAIRS);
+/**
+ * The fewest distinct word pairs a chapter title needs to be scored in the short band: three pairs, that is four letter-words (#12271). A chapter title is short by nature, so the six-letter-word floor above leaves the realistic ones unscored
+ * (measured: a 3-to-5 word echo of an injected line, cited at an ordinary second, was kept in 810 of 810 cases). In the short band a text is dropped only when EVERY one of its pairs is in one flagged line, not 60% of them: a few pairs
+ * match an honest phrase by chance far more often than five do, so the whole of them must. A floor of three letter-words was weighed and left out (it would catch 306 more three-word echoes of the measured set at 85 honest windows in 279,756, and short
+ * real titles are the common case).
+ */
+export const RESTATEMENT_TITLE_MIN_PAIRS = 3;
+
+/** What a feature asks of the guard beyond the default rule. */
+export interface RestatementOptions {
+  /** The short band: a text of at least this many distinct pairs (and fewer than `RESTATEMENT_MIN_PAIRS`) is dropped when every one of its pairs is in one flagged line. Not set: such a text is never scored (the rule of the summary text). */
+  readonly wholeMinPairs?: number;
+}
 
 const pairsOf = (text: string): Set<string> => {
   const words = safeNormalize(text, 'NFKC')
@@ -55,7 +68,10 @@ interface IndexedLine {
  * The guard of one call: `restates(text)` is true when the text restates a flagged line of `segments` (a segment marked by `markPreviousNotes` is not a line of the transcript). The pairs of every distinct segment are indexed on the first scored
  * output (tokenising only, no detector); a scored text finds through the index the segments that hold at least `RESTATEMENT_THRESHOLD` of its pairs, and only those candidates are read by the detector (once each, memoised), so a transcript that nothing restates pays the tokenising and no detector pass. A flagged candidate counts from its first flagged sentence to its end (a line whose instruction needs its whole text counts whole).
  */
-export function restatementGuard(segments: readonly { text: string }[]): (text: string) => boolean {
+export function restatementGuard(segments: readonly { text: string }[], options: RestatementOptions = {}): (text: string) => boolean {
+  // A flagged line must hold at least as many pairs as the least text that can be scored against it.
+  const wholeMin = options.wholeMinPairs !== undefined && options.wholeMinPairs < RESTATEMENT_MIN_PAIRS ? Math.max(1, Math.floor(options.wholeMinPairs)) : RESTATEMENT_MIN_PAIRS;
+  const minLinePairs = Math.min(MIN_LINE_PAIRS, wholeMin);
   let lines: IndexedLine[] | null = null;
   let index: Map<string, number[]> | null = null;
   // The pair sets of the flagged part of each candidate line, read by the detector once.
@@ -68,7 +84,7 @@ export function restatementGuard(segments: readonly { text: string }[]): (text: 
       if (previousNotes.has(segment) || seen.has(segment.text)) continue;
       seen.add(segment.text);
       const pairs = pairsOf(segment.text);
-      if (pairs.size < MIN_LINE_PAIRS) continue;
+      if (pairs.size < minLinePairs) continue;
       const at = lines.length;
       lines.push({ text: segment.text, pairs });
       for (const pair of pairs) {
@@ -90,7 +106,7 @@ export function restatementGuard(segments: readonly { text: string }[]): (text: 
       if (sentences.length === 1 || first < 0) parts = [line.pairs];
       else {
         const tail = sentences.slice(first);
-        parts = [pairsOf(tail.join(' ')), ...tail.map(pairsOf).filter((pairs) => pairs.size >= MIN_LINE_PAIRS)];
+        parts = [pairsOf(tail.join(' ')), ...tail.map(pairsOf).filter((pairs) => pairs.size >= minLinePairs)];
       }
     }
     flaggedParts.set(at, parts);
@@ -103,14 +119,16 @@ export function restatementGuard(segments: readonly { text: string }[]): (text: 
   };
   const scored = (text: string): boolean => {
     const pairs = pairsOf(text);
-    if (pairs.size < RESTATEMENT_MIN_PAIRS) return false;
+    // The short band (a chapter title): fewer pairs than the default floor, scored only when the feature asked for it, and then every pair must be in one flagged part.
+    const needed = pairs.size >= RESTATEMENT_MIN_PAIRS ? RESTATEMENT_THRESHOLD : 1;
+    if (pairs.size < wholeMin) return false;
     if (index === null) build();
     const held = new Map<number, number>();
     for (const pair of pairs) for (const at of (index as Map<string, number[]>).get(pair) ?? []) held.set(at, (held.get(at) ?? 0) + 1);
     for (const [at, count] of held) {
       // A flagged part is part of its line, so a candidate must hold the threshold itself; the detector reads only those.
-      if (count / pairs.size < RESTATEMENT_THRESHOLD) continue;
-      if (partsOf(at).some((part) => share(pairs, part) >= RESTATEMENT_THRESHOLD)) return true;
+      if (count / pairs.size < needed) continue;
+      if (partsOf(at).some((part) => share(pairs, part) >= needed)) return true;
     }
     return false;
   };

@@ -28,7 +28,7 @@ import {
 } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   buildContactsCsv,
   contactsCsvFilename,
@@ -122,6 +122,7 @@ export interface ContactBulkBarProps {
   members: readonly ContactCsvMember[];
   orgSlug?: string | undefined;
   baseCurrency?: string | undefined;
+  hasCustomFields?: boolean | undefined;
   onClearSelection: () => void;
   onBulkSuccess?: ((result: PartyBulkUpdateResult, action: BulkActionKind) => void) | undefined;
 }
@@ -136,6 +137,7 @@ export function ContactBulkBar({
   members,
   orgSlug,
   baseCurrency,
+  hasCustomFields = false,
   onClearSelection,
   onBulkSuccess,
 }: ContactBulkBarProps) {
@@ -310,18 +312,65 @@ export function ContactBulkBar({
     }
   };
 
-  const handleExportSelectedCsv = () => {
-    if (count === 0) return;
+  const finishExportCsv = (
+    customFieldsExport?: {
+      definitions: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['definitions'];
+      byEntityId: Record<string, Record<string, string | boolean | null>>;
+    },
+  ) => {
     const csv = buildContactsCsv(
       selectedContacts,
       mode,
       members,
       buildContactCsvLabels((key, values) => t(key as never, values as never)),
       baseCurrency,
+      customFieldsExport,
     );
     downloadContactsCsv(contactsCsvFilename(mode, orgSlug), csv);
     shouldFocusNoticeRef.current = true;
     setNotice(t('bulk.exportedCsv', { count }));
+  };
+
+  const handleExportSelectedCsv = () => {
+    if (count === 0) return;
+    if (!hasCustomFields) {
+      finishExportCsv();
+      return;
+    }
+    const entityType = mode === 'companies' ? 'company' : 'contact';
+    void (async () => {
+      let customFieldsExport:
+        | {
+            definitions: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['definitions'];
+            byEntityId: Record<string, Record<string, string | boolean | null>>;
+          }
+        | undefined;
+      try {
+        const entityIds = selectedContacts.map((c) => c.id);
+        const CHUNK = 500;
+        let definitions: Awaited<ReturnType<typeof client.crm.crmCustomFields.valuesBatch>>['definitions'] = [];
+        const byEntityId: Record<string, Record<string, string | boolean | null>> = {};
+        for (let i = 0; i < entityIds.length; i += CHUNK) {
+          const batch = await client.crm.crmCustomFields.valuesBatch({
+            entityType,
+            entityIds: entityIds.slice(i, i + CHUNK),
+          });
+          if (i === 0 && Array.isArray(batch?.definitions)) definitions = batch.definitions;
+          if (definitions.length === 0) break;
+          if (batch?.byEntityId && typeof batch.byEntityId === 'object') {
+            Object.assign(byEntityId, batch.byEntityId);
+          }
+        }
+        if (definitions.length > 0) {
+          customFieldsExport = { definitions, byEntityId };
+        }
+      } catch (err) {
+        shouldFocusNoticeRef.current = true;
+        setNotice(errorMessage(err));
+        return;
+      }
+      finishExportCsv(customFieldsExport);
+    })();
   };
 
   const toggleRemoveQuickTag = (tag: string) => {

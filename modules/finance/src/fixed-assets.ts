@@ -43,7 +43,7 @@ import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts'
 import { addMonths, lastMonth, monthAmount, monthsBetween, remainingValue } from './domain/depreciation.ts';
 import { journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
-import { liveDepreciationLine } from './depreciation-live.ts';
+import { depreciationPreflightQuery, liveDepreciationLine } from './depreciation-live.ts';
 import {
   assetDepreciationState,
   assetRows,
@@ -731,4 +731,4 @@ export const exportFixedAssets = defineCommand({
 });
 
 export const fixedAssetCommands = [createFixedAsset, endFixedAsset, prepareDepreciation, recordDepreciation, exportFixedAssets];
-export const fixedAssetQueries = [fixedAssetsQuery, unregisteredAssetsQuery, fixedAssetOpeningCheckQuery];
+export const fixedAssetQueries = [fixedAssetsQuery, unregisteredAssetsQuery, fixedAssetOpeningCheckQuery, depreciationPreflightQuery];

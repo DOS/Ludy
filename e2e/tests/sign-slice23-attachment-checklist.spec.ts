@@ -172,6 +172,8 @@ test('eSign Slice 23: 1-click checklist pack, mobile 375px grouped capture card 
       await publicPage.goto(signingUrl);
       await expect(publicPage.getByTestId('sign-ceremony-ready')).toBeVisible({ timeout: 25_000 });
       await assertNoHorizontalOverflow(publicPage);
+      await expect(publicPage.getByTestId('ceremony-mobile-mode-toggle')).toBeVisible({ timeout: 15_000 });
+      await publicPage.getByTestId('ceremony-mode-toggle-pdf').click();
 
       const checklistCard = publicPage.getByTestId('ceremony-attachment-checklist-card');
       await expect(checklistCard).toBeVisible();

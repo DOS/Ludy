@@ -21,7 +21,6 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   UNUSUAL_AMOUNT_FACTOR,
-  UNUSUAL_AMOUNT_MIN_DIFF,
   UNUSUAL_AMOUNT_MIN_HISTORY,
   UNUSUAL_HISTORY_MONTHS,
   UNUSUAL_MAD_FACTOR,
@@ -29,10 +28,11 @@ import {
   UNUSUAL_MAX_PER_RULE,
   UNUSUAL_NEW_ACCOUNT_KIND_MIN,
   UNUSUAL_NEW_ACCOUNT_PARTY_MIN,
-  UNUSUAL_OFF_DAY_MIN_AMOUNT,
   UNUSUAL_REVIEWED_SHOWN,
+  isInternationalRegime,
   zFinanceUnusualEntriesInput,
   zFinanceUnusualEntryReviewInput,
+  type AccountingRegime,
   type ExpenseVarianceSourceKind,
   type FinanceUnusualEntries,
   type ReviewedHit,
@@ -41,10 +41,24 @@ import {
   type UnusualEntryRule,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { booksOnDate, type BooksRow } from './domain/expense-variance.ts';
-import { CONTROL_ACCOUNT_PATTERN, NOT_GROUPED_PATTERN, chartStart, holidaysIn, moneyText, ratioText, reviewWindow } from './domain/unusual-entries.ts';
+import { orgLocale } from './book-currency.ts';
+import { accountFor } from './domain/account-map.ts';
+import type { BooksRow } from './domain/expense-variance.ts';
+import {
+  chartStart,
+  closingAccountFor,
+  controlAccountPatternFor,
+  holidaysIn,
+  moneyText,
+  notGroupedPatternFor,
+  ratioText,
+  reviewWindow,
+  unusualAmountMinDiffForCurrency,
+  unusualOffDayMinAmountForCurrency,
+} from './domain/unusual-entries.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MARKERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -98,13 +112,42 @@ interface HitRow {
   marked_on: string | null;
 }
 
+interface ReviewThresholds {
+  amountMinDiff: string;
+  offDayMinAmount: string;
+}
+
 // The valid lines, the five rules and the hits with their reviewed marks, as the head of a statement (the tail is the caller's): the list ranks and caps them, the review command asks only whether one entry is a
 // hit of a rule (`entryId`). See the header for what each part reads.
-function hitsHead(ctx: QueryContext, entity: string, regime: 'tt133' | 'tt99', span: ReturnType<typeof reviewWindow>, holidays: readonly string[], entryId: string | null) {
+function hitsHead(
+  ctx: QueryContext,
+  entity: string,
+  regime: AccountingRegime,
+  span: ReturnType<typeof reviewWindow>,
+  holidays: readonly string[],
+  thresholds: ReviewThresholds,
+  entryId: string | null,
+) {
   const org = ctx.orgId;
+  const isIntl = isInternationalRegime(regime);
+  const closingPrefix = `${closingAccountFor(regime)}%`;
+  const controlPattern = controlAccountPatternFor(regime);
+  const notGroupedPattern = notGroupedPatternFor(regime);
+  const hcGrp = isIntl ? sql`pg_catalog.left(l.account_code, 4)` : sql`pg_catalog.left(l.account_code, 3)`;
+  const hcControl = isIntl
+    ? sql`(CASE pg_catalog.left(l.account_code, 4)
+        WHEN ${accountFor(regime, 'accounts_receivable')} THEN 'receivable'
+        WHEN ${accountFor(regime, 'accounts_payable')} THEN 'payable'
+        WHEN ${accountFor(regime, 'vat_input')} THEN 'input_vat'
+        WHEN ${accountFor(regime, 'vat_output')} THEN 'tax'
+        WHEN ${accountFor(regime, 'income_tax_payable')} THEN 'tax'
+        WHEN ${accountFor(regime, 'withholding_tax_payable')} THEN 'tax'
+        ELSE 'employee'
+      END)::text`
+    : sql`(CASE pg_catalog.left(l.account_code, 3) WHEN '131' THEN 'receivable' WHEN '331' THEN 'payable' WHEN '133' THEN 'input_vat' WHEN '333' THEN 'tax' ELSE 'employee' END)::text`;
   return sql`
     -- The entries of the window, driven from journal_entry by org, entity and date (journal_entry_date_idx); journal_line has no date column, so its lines are fetched per entry below, never scanned.
-    -- The 911 check is a correlated scalar subquery on the line key, which the planner runs per entry (an EXISTS could be planned as a hash anti join over every line of the org).
+    -- The closing-account check (911 for VN, 8900 for Global) is a correlated scalar subquery on the line key, which the planner runs per entry (an EXISTS could be planned as a hash anti join over every line of the org).
     WITH we AS MATERIALIZED (
       SELECT e.org_id, e.id, e.entry_date, e.source_type, e.source_id, e.description
       FROM ludy_finance.journal_entry e
@@ -112,13 +155,13 @@ function hitsHead(ctx: QueryContext, entity: string, regime: 'tt133' | 'tt99', s
         AND e.entry_date >= ${span.newAccountFrom}::date AND e.entry_date <= ${span.to}::date
         AND e.reverses_entry_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry rv WHERE rv.org_id = e.org_id AND rv.reverses_entry_id = e.id)
-        AND (SELECT pg_catalog.bool_or(c.account_code LIKE '911%') FROM ludy_finance.journal_line c WHERE c.org_id = e.org_id AND c.entry_id = e.id) IS NOT TRUE
+        AND (SELECT pg_catalog.bool_or(c.account_code LIKE ${closingPrefix}) FROM ludy_finance.journal_line c WHERE c.org_id = e.org_id AND c.entry_id = e.id) IS NOT TRUE
     ),
     ln AS (
       SELECT e.id AS entry_id, e.entry_date, e.source_type, e.source_id, e.description, l.account_code, l.debit, l.credit,
         -- The party of a line is its own, or the one party the whole entry names: an invoice posts the party on its payable or receivable line only (record.ts), not on the expense line the rules look at.
         COALESCE(l.party_id, CASE WHEN pg_catalog.min(l.party_id::text) OVER w = pg_catalog.max(l.party_id::text) OVER w THEN (pg_catalog.min(l.party_id::text) OVER w)::uuid END) AS party_id,
-        CASE WHEN ${regime}::text = 'tt133' AND l.account_code ~ '^64[0-9][0-9]' THEN pg_catalog.left(l.account_code, 4) ELSE pg_catalog.left(l.account_code, 3) END AS grp,
+        CASE WHEN ${isIntl}::boolean THEN pg_catalog.left(l.account_code, 4) WHEN ${regime}::text = 'tt133' AND l.account_code ~ '^64[0-9][0-9]' THEN pg_catalog.left(l.account_code, 4) ELSE pg_catalog.left(l.account_code, 3) END AS grp,
         CASE
           WHEN e.source_type = 'finance.purchase_document' THEN 'invoice'
           WHEN e.source_type = 'finance.cash_voucher' THEN 'cash_bank'
@@ -139,7 +182,7 @@ function hitsHead(ctx: QueryContext, entity: string, regime: 'tt133' | 'tt99', s
     -- amount_outlier: the entry's amount per group (party and account line), against the median and the spread of the group's earlier entries of the last 6 months.
     ga AS (
       SELECT entry_id, entry_date, party_id, grp, pg_catalog.abs(pg_catalog.sum(debit - credit)) AS amt
-      FROM ln WHERE party_id IS NOT NULL AND account_code !~ ${NOT_GROUPED_PATTERN}::text AND entry_date >= ${span.historyFrom}::date
+      FROM ln WHERE party_id IS NOT NULL AND account_code !~ ${notGroupedPattern}::text AND entry_date >= ${span.historyFrom}::date
       GROUP BY entry_id, entry_date, party_id, grp
     ),
     hr AS (
@@ -166,17 +209,17 @@ function hitsHead(ctx: QueryContext, entity: string, regime: 'tt133' | 'tt99', s
       JOIN mad s ON s.party_id = c.party_id AND s.grp = c.grp
       WHERE c.entry_date >= ${span.from}::date AND m.n >= ${UNUSUAL_AMOUNT_MIN_HISTORY} AND m.median > 0
         AND (c.amt >= m.median * ${UNUSUAL_AMOUNT_FACTOR}::numeric OR (c.amt > 0 AND c.amt <= m.median / ${UNUSUAL_AMOUNT_FACTOR}::numeric))
-        AND pg_catalog.abs(c.amt - m.median) >= ${UNUSUAL_AMOUNT_MIN_DIFF}::numeric
+        AND pg_catalog.abs(c.amt - m.median) >= ${thresholds.amountMinDiff}::numeric
         AND (s.mad = 0 OR pg_catalog.abs(c.amt - m.median) >= ${UNUSUAL_MAD_FACTOR}::numeric * s.mad)
       ORDER BY c.entry_id, pg_catalog.abs(c.amt - m.median) DESC, c.grp
     ),
     -- new_account: a line whose account line this party (or, for a line with no party, this kind of voucher) has not used in the last 24 months.
     ca AS (
       SELECT entry_id, party_id, grp, kind, pg_catalog.sum(debit + credit) AS amt
-      FROM ln WHERE entry_date >= ${span.from}::date AND account_code !~ ${NOT_GROUPED_PATTERN}::text GROUP BY entry_id, party_id, grp, kind
+      FROM ln WHERE entry_date >= ${span.from}::date AND account_code !~ ${notGroupedPattern}::text GROUP BY entry_id, party_id, grp, kind
     ),
     hl AS (
-      SELECT entry_id, party_id, grp, kind FROM ln WHERE entry_date < ${span.from}::date AND account_code !~ ${NOT_GROUPED_PATTERN}::text
+      SELECT entry_id, party_id, grp, kind FROM ln WHERE entry_date < ${span.from}::date AND account_code !~ ${notGroupedPattern}::text
     ),
     pgrp AS (SELECT DISTINCT party_id, grp FROM hl WHERE party_id IS NOT NULL),
     pcnt AS (SELECT party_id, pg_catalog.count(DISTINCT entry_id) AS n FROM hl WHERE party_id IS NOT NULL GROUP BY party_id),
@@ -197,11 +240,11 @@ function hitsHead(ctx: QueryContext, entity: string, regime: 'tt133' | 'tt99', s
     ),
     -- control_manual: a voucher a person typed with a line on a control account.
     hc AS (
-      SELECT DISTINCT ON (l.entry_id) l.entry_id AS entry_id, 'control_manual'::text AS rule, l.party_id AS party_id, pg_catalog.left(l.account_code, 3) AS grp, NULL::numeric AS d_amount,
+      SELECT DISTINCT ON (l.entry_id) l.entry_id AS entry_id, 'control_manual'::text AS rule, l.party_id AS party_id, ${hcGrp} AS grp, NULL::numeric AS d_amount,
         NULL::numeric AS d_median, NULL::bigint AS d_count, NULL::text AS d_direction, NULL::text AS d_basis, NULL::text AS d_day,
-        (CASE pg_catalog.left(l.account_code, 3) WHEN '131' THEN 'receivable' WHEN '331' THEN 'payable' WHEN '133' THEN 'input_vat' WHEN '333' THEN 'tax' ELSE 'employee' END)::text AS d_control,
+        ${hcControl} AS d_control,
         NULL::text AS d_number, NULL::uuid AS d_other, NULL::date AS d_other_date
-      FROM ln l WHERE l.entry_date >= ${span.from}::date AND l.kind = 'manual' AND l.account_code ~ ${CONTROL_ACCOUNT_PATTERN}::text
+      FROM ln l WHERE l.entry_date >= ${span.from}::date AND l.kind = 'manual' AND l.account_code ~ ${controlPattern}::text
       ORDER BY l.entry_id, (l.debit + l.credit) DESC, l.account_code
     ),
     -- off_day: an entry a person keyed, of a size worth a look, dated on a weekend day or a public holiday of the shared calendar.
@@ -210,7 +253,7 @@ function hitsHead(ctx: QueryContext, entity: string, regime: 'tt133' | 'tt99', s
         NULL::text AS d_direction, NULL::text AS d_basis, (CASE WHEN e.entry_date = ANY (${[...holidays]}::text[]::date[]) THEN 'holiday' ELSE 'weekend' END)::text AS d_day,
         NULL::text AS d_control, NULL::text AS d_number, NULL::uuid AS d_other, NULL::date AS d_other_date
       FROM em e
-      WHERE e.kind IN ('manual', 'cash_bank') AND e.amount >= ${UNUSUAL_OFF_DAY_MIN_AMOUNT}::numeric
+      WHERE e.kind IN ('manual', 'cash_bank') AND e.amount >= ${thresholds.offDayMinAmount}::numeric
         AND (e.entry_date = ANY (${[...holidays]}::text[]::date[]) OR pg_catalog.date_part('isodow', e.entry_date) IN (6, 7))
     ),
     -- duplicate_invoice: a purchase document that has an earlier copy in force (same supplier, same invoice number once spaces and leading zeros are normalized, the series may differ, same total), unless the pair is a replacement or a correction.
@@ -249,9 +292,16 @@ function hitsHead(ctx: QueryContext, entity: string, regime: 'tt133' | 'tt99', s
 }
 
 // The list in ONE statement: the hits not yet reviewed, ranked and capped, then the newest reviewed ones.
-async function hitRows(ctx: QueryContext, entity: string, regime: 'tt133' | 'tt99', span: ReturnType<typeof reviewWindow>, holidays: readonly string[]): Promise<HitRow[]> {
+async function hitRows(
+  ctx: QueryContext,
+  entity: string,
+  regime: AccountingRegime,
+  span: ReturnType<typeof reviewWindow>,
+  holidays: readonly string[],
+  thresholds: ReviewThresholds,
+): Promise<HitRow[]> {
   const { rows } = await sql<HitRow>`
-    ${hitsHead(ctx, entity, regime, span, holidays, null)},
+    ${hitsHead(ctx, entity, regime, span, holidays, thresholds, null)},
     unreviewed AS (
       SELECT h.*, pg_catalog.row_number() OVER (PARTITION BY h.rule ORDER BY h.amount DESC, h.entry_date DESC, h.entry_id) AS rk FROM hits h WHERE NOT h.reviewed
     ),
@@ -273,29 +323,57 @@ async function hitRows(ctx: QueryContext, entity: string, regime: 'tt133' | 'tt9
 }
 
 // Whether one entry is a hit of one rule right now (reviewed or not): the same rule SQL, asked of that entry alone, in the month of its date.
-async function isCurrentHit(ctx: QueryContext, entity: string, regime: 'tt133' | 'tt99', span: ReturnType<typeof reviewWindow>, holidays: readonly string[], entryId: string, rule: string): Promise<boolean> {
-  const { rows } = await sql<{ rule: string }>`${hitsHead(ctx, entity, regime, span, holidays, entryId)} SELECT h.rule FROM hits h WHERE h.rule = ${rule}::text`.execute(ctx.trx);
+async function isCurrentHit(
+  ctx: QueryContext,
+  entity: string,
+  regime: AccountingRegime,
+  span: ReturnType<typeof reviewWindow>,
+  holidays: readonly string[],
+  thresholds: ReviewThresholds,
+  entryId: string,
+  rule: string,
+): Promise<boolean> {
+  const { rows } = await sql<{ rule: string }>`${hitsHead(ctx, entity, regime, span, holidays, thresholds, entryId)} SELECT h.rule FROM hits h WHERE h.rule = ${rule}::text`.execute(ctx.trx);
   return rows.length > 0;
 }
 
-async function accountNames(ctx: QueryContext, regime: string, version: string, codes: readonly string[]): Promise<Map<string, string>> {
+async function accountNames(ctx: QueryContext, regime: AccountingRegime, version: string, codes: readonly string[]): Promise<Map<string, string>> {
   if (codes.length === 0) return new Map();
   const rows =
-    regime === 'tt99'
-      ? await ctx.trx.selectFrom('ludy_finance.chart_account').select(['code', 'name']).where('regime', '=', 'tt99').where('version', '=', version).where('code', 'in', [...codes]).execute()
-      : await ctx.trx.selectFrom('ludy_finance.account').select(['code', 'name']).where('code', 'in', [...codes]).execute();
+    regime === 'tt133'
+      ? await ctx.trx.selectFrom('ludy_finance.account').select(['code', 'name']).where('code', 'in', [...codes]).execute()
+      : await ctx.trx
+          .selectFrom('ludy_finance.chart_account')
+          .select(['code', 'name'])
+          .where('regime', '=', regime)
+          .where('version', '=', version)
+          .where('code', 'in', [...codes])
+          .execute();
   return new Map(rows.map((r) => [r.code, r.name]));
 }
 
-// What a review of one ended month reads from the entity's books rows: the chart in force (regime and version), the days each rule reads and the holidays of the month. A month in progress is not reviewed: its entries
+// What a review of one ended month reads from the entity's books rows: the chart in force (regime and version), the days each rule reads, currency-scaled thresholds, and the holidays of the month. A month in progress is not reviewed: its entries
 // are still being posted.
 async function reviewSetup(ctx: QueryContext, entity: string, month: string) {
   const today = await databaseToday(ctx.trx);
   if (month >= today.slice(0, 7)) throw unusualMonthNotEnded();
-  const books = await booksRows(ctx, entity);
   const first = reviewWindow(month, '1900-01-01');
-  const here = booksOnDate(books, first.to);
-  return { here, span: reviewWindow(month, chartStart(books, first.to)), holidays: holidaysIn(month) };
+  const [books, eff, locale] = await Promise.all([
+    booksRows(ctx, entity),
+    effectiveBooksRegime(ctx, entity, first.to),
+    orgLocale(ctx),
+  ]);
+  const here = { regime: eff.regime, version: eff.chartVersion };
+  const thresholds: ReviewThresholds = {
+    amountMinDiff: unusualAmountMinDiffForCurrency(locale.baseCurrency),
+    offDayMinAmount: unusualOffDayMinAmountForCurrency(locale.baseCurrency),
+  };
+  return {
+    here,
+    span: reviewWindow(month, chartStart(books, first.to)),
+    holidays: holidaysIn(month, locale.localizationPack),
+    thresholds,
+  };
 }
 
 export const notAHit = () => new DomainError('NOT_A_HIT', 404, 'Bút toán này không nằm trong danh sách cần xem lại của tháng của nó, nên chưa đánh dấu được');
@@ -313,9 +391,9 @@ export async function financeUnusualEntryOpenCounts(
   input: { month: string; legalEntityId?: string | undefined },
 ): Promise<Record<UnusualEntryRule, number>> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-  const { here, span: real, holidays } = await reviewSetup(ctx, entity, input.month);
+  const { here, span: real, holidays, thresholds } = await reviewSetup(ctx, entity, input.month);
   const { rows } = await sql<Record<UnusualEntryRule, string>>`
-    ${hitsHead(ctx, entity, here.regime, real, holidays, null)}
+    ${hitsHead(ctx, entity, here.regime, real, holidays, thresholds, null)}
     SELECT
       pg_catalog.count(*) FILTER (WHERE NOT reviewed AND rule = 'duplicate_invoice')::text AS duplicate_invoice,
       pg_catalog.count(*) FILTER (WHERE NOT reviewed AND rule = 'control_manual')::text AS control_manual,
@@ -335,8 +413,8 @@ export async function financeUnusualEntryOpenCounts(
 
 export async function financeUnusualEntries(ctx: QueryContext, input: { month: string; legalEntityId?: string | undefined }): Promise<FinanceUnusualEntries> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-  const { here, span: real, holidays } = await reviewSetup(ctx, entity, input.month);
-  const rows = await hitRows(ctx, entity, here.regime, real, holidays);
+  const { here, span: real, holidays, thresholds } = await reviewSetup(ctx, entity, input.month);
+  const rows = await hitRows(ctx, entity, here.regime, real, holidays, thresholds);
   const summary = rows[0];
   const found = rows.filter((r): r is HitRow & { entry_id: string; rule: UnusualEntryRule; entry_date: string; kind: ExpenseVarianceSourceKind; amount: string } => r.entry_id !== null && r.rule !== null);
 
@@ -386,11 +464,11 @@ export async function financeUnusualEntries(ctx: QueryContext, input: { month: s
     chartVersion: here.version,
     thresholds: {
       amountFactor: UNUSUAL_AMOUNT_FACTOR,
-      amountMinDiff: UNUSUAL_AMOUNT_MIN_DIFF,
+      amountMinDiff: thresholds.amountMinDiff,
       madFactor: UNUSUAL_MAD_FACTOR,
       historyMonths: UNUSUAL_HISTORY_MONTHS,
       minHistory: UNUSUAL_AMOUNT_MIN_HISTORY,
-      offDayMinAmount: UNUSUAL_OFF_DAY_MIN_AMOUNT,
+      offDayMinAmount: thresholds.offDayMinAmount,
     },
     historyFrom: real.historyFrom,
     empty: Number(summary?.entries ?? 0) === 0,
@@ -430,11 +508,11 @@ export const unusualEntriesReview = defineCommand({
     if (!entry) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy bút toán trong pháp nhân này');
     // Only a current hit is marked: a member must not be able to suppress a hit that has not happened yet. The same rule SQL is run for that one entry, in the month of its date.
     const month = String(entry.entry_date).slice(0, 7);
-    const { here, span, holidays } = await reviewSetup(ctx, entity, month).catch((error: unknown) => {
+    const { here, span, holidays, thresholds } = await reviewSetup(ctx, entity, month).catch((error: unknown) => {
       if (error instanceof DomainError && error.code === 'MONTH_NOT_ENDED') throw notAHit();
       throw error;
     });
-    if (!(await isCurrentHit(ctx, entity, here.regime, span, holidays, entry.id, input.rule))) throw notAHit();
+    if (!(await isCurrentHit(ctx, entity, here.regime, span, holidays, thresholds, entry.id, input.rule))) throw notAHit();
     const inserted = await ctx.trx
       .insertInto('ludy_finance.entry_review_mark')
       .values({ org_id: ctx.orgId, legal_entity_id: entity, entry_id: entry.id, rule: input.rule, marked_by: ctx.actor.userId })

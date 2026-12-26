@@ -46,13 +46,13 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   const notificationsLinkX = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
   const railSettingsY = Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1);
 
-  // A deep link opens with its app selected in AppRail and its 256px contextual sidebar (#11740), keeping 0px chrome shift.
+  // A deep link opens with its app selected in AppRail and its 224px contextual sidebar (#11740, #12674), keeping 0px chrome shift.
   await page.goto(`/${slug}/journal`);
   await expect(topBar.getByTestId('topbar-vy-btn')).toBeInViewport();
   await expect(appRail.getByRole('link', { name: 'Finance' })).toBeVisible();
   await expect(toggleBtn).toBeVisible();
   await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
-  await expect.poll(sidebarWidth).toBe(256);
+  await expect.poll(sidebarWidth).toBe(224);
   expect(Math.round((await appRail.getByRole('link', { name: 'Finance' }).boundingBox())?.y ?? -1)).toBe(switcherY);
   expect(Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1)).toBe(notificationsLinkX);
   expect(Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1)).toBe(railSettingsY);
@@ -68,7 +68,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(toggleBtn).toBeFocused();
   await page.keyboard.press('[');
   await expect(ledgerLink).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(256);
+  await expect.poll(sidebarWidth).toBe(224);
 
   // Activating the collapse toggle keeps keyboard focus on the toggle button and persists across reload (#4519, #7972).
   await toggleBtn.focus();
@@ -88,7 +88,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await quickInput.evaluate((el) => (el as HTMLElement).blur());
   await page.keyboard.press('[');
   await expect(desktopSidebar.getByRole('link', { name: 'Việc', exact: true })).toBeVisible();
-  await expect.poll(sidebarWidth).toBe(256);
+  await expect.poll(sidebarWidth).toBe(224);
   await page.goto(`/${slug}/journal`);
 
   // On a 1366x768 laptop no app's menu scrolls.
@@ -114,7 +114,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
       links.add(urlPath);
       continue;
     }
-    await expect.poll(sidebarWidth).toBe(256);
+    await expect.poll(sidebarWidth).toBe(224);
     await unfoldMore(desktopSidebar);
     for (const container of [topBar, desktopSidebar]) {
       for (const path of await container
@@ -131,6 +131,51 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
     await page.waitForLoadState('networkidle');
     expect(await violations(), path).toEqual([]);
   }
+
+  // Messenger UX & Dialog zero-shift regression checks (#13119) on desktop 1440px.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/${slug}/messenger`);
+  await page.waitForLoadState('networkidle');
+  await expect(desktopSidebar).toHaveCount(0);
+
+  // Opening Create Channel <Dialog> produces 0px horizontal shift on #root and the topbar notification button.
+  const measureShellGeometry = () =>
+    page.evaluate(() => ({
+      rootWidth: document.getElementById('root')?.getBoundingClientRect().width ?? 0,
+      notifX: Math.round(document.querySelector('[data-testid="topbar-notifications-link"]')?.getBoundingClientRect().x ?? -1),
+    }));
+  const beforeDialog = await measureShellGeometry();
+  await page.getByTestId('messenger-create-channel-btn').click();
+  await expect(page.getByTestId('messenger-create-channel-dialog')).toBeVisible();
+  const duringDialog = await measureShellGeometry();
+  expect(Math.abs(duringDialog.rootWidth - beforeDialog.rootWidth)).toBeLessThanOrEqual(0.5);
+  expect(duringDialog.notifX).toBe(beforeDialog.notifX);
+
+  // Modern channel naming: natural names ("BD", "Kế toán"), case-insensitive duplicate rejection, accent-insensitive search.
+  await page.getByTestId('messenger-create-channel-name').fill('BD');
+  await page.getByTestId('messenger-create-channel-submit').click();
+  await expect(page.getByTestId('messenger-create-channel-dialog')).toBeHidden();
+  await page.getByTestId('messenger-create-channel-btn').click();
+  await page.getByTestId('messenger-create-channel-name').fill('bd');
+  await page.getByTestId('messenger-create-channel-submit').click();
+  await expect(page.getByTestId('messenger-create-channel-dialog')).toContainText('đã tồn tại');
+  await page.getByTestId('messenger-create-channel-name').fill('Kế toán');
+  await page.getByTestId('messenger-create-channel-submit').click();
+  await expect(page.getByTestId('messenger-create-channel-dialog')).toBeHidden();
+  await page.getByTestId('messenger-channel-search').fill('ke toan');
+  await expect(page.getByTestId('messenger-channel-sidebar')).toContainText('Kế toán');
+  await page.getByTestId('messenger-channel-search').fill('');
+
+  // Secondary/admin channel actions live inside the clean `...` overflow menu rather than cluttering the toolbar.
+  await expect(page.getByTestId('messenger-channel-webhooks-trigger')).toHaveCount(0);
+  await expect(page.getByTestId('messenger-channel-vy-packager-trigger')).toHaveCount(0);
+  const channelMenuBtn = page.getByTestId('messenger-channel-actions-menu-trigger');
+  await expect(channelMenuBtn).toBeVisible();
+  await channelMenuBtn.click();
+  await expect(page.getByTestId('messenger-channel-vy-packager-trigger')).toContainText('Tóm tắt thành công việc');
+  await expect(page.getByTestId('messenger-channel-save-note-trigger')).toBeVisible();
+  await expect(page.getByTestId('messenger-channel-webhooks-trigger')).toBeVisible();
+  await page.keyboard.press('Escape');
 
   // Back to the home screen: some linked screens have their own layout without this sidebar.
   await page.goto('/');

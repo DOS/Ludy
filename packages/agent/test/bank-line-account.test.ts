@@ -66,6 +66,59 @@ describe('bankLineAccountFactsText', () => {
     expect(text).toContain('L: 6411 Account 11');
     expect(text).not.toContain('M:');
   });
+
+  it('adds international family hints for 6100, 6200, 6300, 7000, and 7100 without leaking Circular 99 641/642 hints', () => {
+    const outText = bankLineAccountFactsText({
+      direction: 'out',
+      description: 'MONTHLY WIRE FEE ACCT 99887766',
+      options: [
+        { code: '6200', name: 'General and Administrative Expenses' },
+        { code: '6100', name: 'Selling and Marketing Expenses' },
+        { code: '6300', name: 'Other Operating Expenses' },
+        { code: '7100', name: 'Interest and Finance Expense' },
+        { code: '7900', name: 'Other Non-Operating Expenses' },
+      ],
+    });
+    expect(outText).toBe(
+      [
+        'Direction: money out',
+        'Statement text: MONTHLY WIRE FEE ACCT #',
+        'Options:',
+        'A: 6200 General and Administrative Expenses [G&A]',
+        'B: 6100 Selling and Marketing Expenses [selling]',
+        'C: 6300 Other Operating Expenses [operating/fees]',
+        'D: 7100 Interest and Finance Expense [interest expense]',
+        'E: 7900 Other Non-Operating Expenses',
+      ].join('\n'),
+    );
+    expect(outText).not.toContain('[administration]');
+
+    const inText = bankLineAccountFactsText({
+      direction: 'in',
+      description: 'SAVINGS INTEREST CREDITED',
+      regime: 'ifrs_sme',
+      options: [
+        { code: '7000', name: 'Finance Income' },
+        { code: '4900', name: 'Other Income' },
+      ],
+    });
+    expect(inText).toContain('A: 7000 Finance Income [interest income]');
+    expect(inText).toContain('B: 4900 Other Income');
+    expect(inText).not.toContain('[administration]');
+
+    // Even if a VN code were ever passed under an explicit international regime, Circular 99 hints never leak.
+    const guarded = bankLineAccountFactsText({
+      direction: 'out',
+      description: 'FEE',
+      regime: 'us_gaap',
+      options: [
+        { code: '6422', name: 'Legacy' },
+        { code: '6417', name: 'Legacy Selling' },
+      ],
+    });
+    expect(guarded).not.toContain('[administration]');
+    expect(guarded).not.toContain('[selling]');
+  });
 });
 
 describe('checkBankLineAccountChoice', () => {
@@ -102,14 +155,32 @@ describe('InboxReader.bankLineAccount', () => {
     const reader = new InboxReader(CONFIG, { bankLineAccount: async () => ({ output: null, usage }) });
     expect(await reader.bankLineAccount(FACTS)).toEqual({ kind: 'none', code: 'EMPTY' });
   });
+  it('picks a valid international 4-digit account code when grounded with Global chart options', async () => {
+    const intlFacts: BankLineAccountFacts = {
+      direction: 'out',
+      description: 'CARD MERCHANT PROCESSING FEE REF 991234',
+      regime: 'uk_gaap',
+      options: [
+        { code: '6200', name: 'Administrative Expenses' },
+        { code: '6300', name: 'Other Operating Charges' },
+        { code: '7100', name: 'Interest Payable and Similar Expenses' },
+      ],
+    };
+    const seen: Array<{ system: string; prompt: string }> = [];
+    const reader = new InboxReader(CONFIG, { bankLineAccount: async (args) => (seen.push(args), { output: { choice: 'B' as const }, usage }) });
+    expect(await reader.bankLineAccount(intlFacts)).toEqual({ kind: 'choice', code: '6300' });
+    expect(seen[0]?.prompt).toContain('B: 6300 Other Operating Charges [operating/fees]');
+    expect(seen[0]?.prompt).not.toContain('991234');
+  });
 });
 
 describe('bankLineAccountInstructions', () => {
-  it('says the text is data, asks for one key or none, and gives no account of its own', () => {
+  it('says the text is data, asks for one key or none, stays regime-neutral, and gives no account of its own', () => {
     const text = bankLineAccountInstructions();
     expect(text).toMatch(/data/);
     expect(text).toMatch(/key/);
     expect(text).toMatch(/none/);
     expect(text).not.toMatch(/assistant/i);
+    expect(text).not.toMatch(/Vietnam/i);
   });
 });

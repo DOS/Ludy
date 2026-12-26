@@ -79,6 +79,7 @@ import {
   HrDataTableSkeleton,
   QueueCardsSkeleton,
 } from '../components/hr/hr-skeletons.tsx';
+import { HrJobPayChangeQueue } from '../components/hr/hr-job-pay-change-actions.tsx';
 import {
   ContractAlertBadges,
   Detail,
@@ -123,6 +124,7 @@ import type { Locale } from '../i18n/locale.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useHrCurrency } from '../lib/hr-currency.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
+import { scrollBehavior } from '../lib/media.ts';
 import { messengerObjectThreadPath } from '../lib/messenger.ts';
 import { useListPeekNav, isInteractiveRowTarget } from '../lib/list-peek-nav.ts';
 import { toast } from '../lib/toast.ts';
@@ -1827,6 +1829,15 @@ export function readInitialOnboardingFilter(search?: string): '' | HrEmployeeOnb
     : '';
 }
 
+export function readsJobPayChangesSection(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return params.get('tab') === 'approvals' && params.get('section') === 'job_pay_changes';
+}
+
+export function readsScheduledChangesFilter(search: string): boolean {
+  return new URLSearchParams(search).get('filter') === 'scheduled_changes';
+}
+
 interface EmployeesSearchTarget {
   actionNew: boolean;
   employeeId: string | null;
@@ -1974,6 +1985,17 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
       ? readsCommissionsSection(window.location.search)
       : false,
   );
+  const [scrollToJobPayChanges, setScrollToJobPayChanges] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.location?.search === 'string'
+      ? readsJobPayChangesSection(window.location.search)
+      : false,
+  );
+  // Changes already approved and waiting for their date, shown above the directory (the watch's deep link opens it).
+  const [scheduledChangesOpen, setScheduledChangesOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.location?.search === 'string'
+      ? readsScheduledChangesFilter(window.location.search)
+      : false,
+  );
   const org = useQuery(orpc.org.get.queryOptions());
   const isGlobalOrg = org.data?.localizationPack === 'global';
   const owner = org.data?.role === 'owner';
@@ -2025,7 +2047,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     ...orpc.hr.payroll.employees.list.queryOptions({
       input: { status: 'active', limit: 200 },
     }),
-    enabled: manager && (activeTab === 'approvals' || activeTab === 'records'),
+    enabled: manager && (activeTab === 'approvals' || activeTab === 'records' || scheduledChangesOpen),
     ...ONCE,
   });
   const router = useRouter({ warn: false }) as
@@ -2132,6 +2154,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         probation?: boolean;
         offboarding?: boolean;
         contracts?: boolean;
+        quickTab?: EmployeePeekQuickTab;
         trigger?: HTMLElement | null;
         bumpFocus?: boolean;
       } = {},
@@ -2143,7 +2166,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
           ? document.activeElement
           : null);
       if (resolvedTrigger) lastOpenerRef.current = resolvedTrigger;
-      setPeekQuickTab('all');
+      setPeekQuickTab(options.quickTab ?? 'all');
       setProbationOpenEmployeeId(options.probation ? empId : null);
       setOffboardingOpenEmployeeId(options.offboarding ? empId : null);
       setContractsOpenEmployeeId(options.contracts ? empId : null);
@@ -2213,6 +2236,8 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     setPinnedEmployeeId(null);
     setScrollToStaffExpenses(false);
     setScrollToCommissions(false);
+    setScrollToJobPayChanges(false);
+    setScheduledChangesOpen(false);
     setMissingFilter('');
     setOnboardingFilter('');
     setActiveTab(initialTab);
@@ -2282,6 +2307,10 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         if (readsCommissionsSection(currentSearch)) {
           setScrollToCommissions(true);
         }
+        if (readsJobPayChangesSection(currentSearch)) {
+          setScrollToJobPayChanges(true);
+        }
+        setScheduledChangesOpen(readsScheduledChangesFilter(currentSearch));
       }
     };
     const unsubscribeRouter =
@@ -2335,6 +2364,16 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
       el.focus({ preventScroll: true });
     }
   }, [scrollToCommissions, manager, effectiveTab]);
+
+  useEffect(() => {
+    if (!scrollToJobPayChanges || !manager || effectiveTab !== 'approvals') return;
+    if (typeof document === 'undefined') return;
+    const el = document.getElementById('hr-job-pay-changes-pending');
+    if (!el) return;
+    setScrollToJobPayChanges(false);
+    el.scrollIntoView?.({ behavior: scrollBehavior(), block: 'start' });
+    el.focus?.({ preventScroll: true });
+  }, [scrollToJobPayChanges, manager, effectiveTab]);
   const currentEmployeeId = deriveCurrentEmployeeId(commissionEmployees, currentUserId);
   const isSoleOwnerOpc =
     owner &&
@@ -2513,6 +2552,14 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         </TabsList>
 
         <TabsContent value="directory" className="space-y-6">
+          {manager && scheduledChangesOpen && (
+            <HrJobPayChangeQueue
+              key={`scheduled-${(org.data?.slug ?? observedSlug) || 'default'}`}
+              status="scheduled"
+              employees={commissionEmployees}
+              onOpenEmployee={(id) => openEmployeeDetail(id, { quickTab: 'timeline', bumpFocus: true })}
+            />
+          )}
           {(focusFilter !== '' || lifecycleCount > 0) && (
             <div
               className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/30 px-3 py-2 text-xs"
@@ -2690,6 +2737,22 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                     >
                       {t('completeness.filters.complete')}
                     </Button>
+                    {manager && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={scheduledChangesOpen ? 'default' : 'outline'}
+                        className={PHONE_TARGET}
+                        aria-pressed={scheduledChangesOpen}
+                        onClick={() => {
+                          stripSearchParams(['filter']);
+                          setScheduledChangesOpen((cur) => !cur);
+                        }}
+                        data-testid="hr-filter-chip-scheduled-changes"
+                      >
+                        {t('jobPayChange.queue.scheduled.title')}
+                      </Button>
+                    )}
                   </div>
                 </>
               }
@@ -2698,11 +2761,13 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
                 focusFilter !== '' ||
                 missingFilter !== '' ||
                 onboardingFilter !== '' ||
+                scheduledChangesOpen ||
                 showEnded
               }
               onClearAll={() => {
                 setShowEnded(false);
-                stripSearchParams(['missing', 'onboarding']);
+                setScheduledChangesOpen(false);
+                stripSearchParams(['missing', 'onboarding', 'filter']);
                 startTransition(() => {
                   setDepartmentFilter('');
                   setFocusFilter('');
@@ -2982,6 +3047,15 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
 
         {manager && (
           <TabsContent value="approvals" className="space-y-6">
+            <HrJobPayChangeQueue
+              key={`changes-${(org.data?.slug ?? observedSlug) || 'default'}`}
+              status="pending_approval"
+              employees={commissionEmployees}
+              onOpenEmployee={(id) => {
+                setActiveTab('directory');
+                openEmployeeDetail(id, { quickTab: 'timeline', bumpFocus: true });
+              }}
+            />
             <LeaveApprovalQueue />
             <DependentRequestQueue />
             <HrOnboardingReviewQueue />

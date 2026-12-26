@@ -17,6 +17,8 @@ export interface PostSignReceiptSignerEntry {
   readonly signedAt?: string | null | undefined;
 }
 
+export type PostSignReceiptHashSource = 'server' | 'downloaded';
+
 export interface PostSignReceiptInput {
   readonly title: string;
   readonly orgName?: string | null | undefined;
@@ -31,6 +33,8 @@ export interface PostSignReceiptInput {
   readonly signers?: readonly PostSignReceiptSignerEntry[] | undefined;
   readonly hasCountersigner?: boolean | undefined;
   readonly countersignerRoleLabel?: string | null | undefined;
+  readonly sealedSha256?: string | null | undefined;
+  readonly sealedSha256Source?: PostSignReceiptHashSource | undefined;
 }
 
 export type PostSignReceiptTimestampKind = 'signer_signed_at' | 'envelope_completed_at' | null;
@@ -53,6 +57,8 @@ export interface PostSignReceiptModel {
   readonly hasSealedPdf: boolean;
   readonly hasCertificate: boolean;
   readonly countersignerRoleLabel: string | null;
+  readonly verificationSha256: string | null;
+  readonly verificationSha256Source: PostSignReceiptHashSource;
 }
 
 export interface DirectHandoffReceiptMeta {
@@ -116,12 +122,21 @@ export function clearDirectHandoffReceiptMeta(): void {
 }
 
 const TERMINAL_NON_WAITING_STATUSES = new Set(['signed', 'declined', 'voided', 'expired']);
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
 
 /** Trim and normalize an optional display string without altering user-visible content. */
 export function sanitizeReceiptText(value: string | null | undefined): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Validate and normalize a 64-character hex SHA-256 verification digest. Never accepts tokens or arbitrary text. */
+export function sanitizeVerificationSha256(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!SHA256_HEX_PATTERN.test(trimmed)) return null;
+  return trimmed.toLowerCase();
 }
 
 /** Format an ISO completion timestamp in Asia/Ho_Chi_Minh timezone for VI or EN receipt display. */
@@ -225,5 +240,7 @@ export function buildPostSignReceiptModel(input: PostSignReceiptInput): PostSign
     hasSealedPdf,
     hasCertificate,
     countersignerRoleLabel,
+    verificationSha256: sanitizeVerificationSha256(input.sealedSha256),
+    verificationSha256Source: input.sealedSha256Source === 'downloaded' ? 'downloaded' : 'server',
   };
 }

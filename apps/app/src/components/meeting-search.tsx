@@ -3,13 +3,19 @@
 // of them, in the meetings the caller reads only (the server decides, row by row); a hit shows the meeting, its date, the line and its time, and opens the transcript at that
 // line. A plain search: no AI coworker takes part, no model is called, it works with AI off and there is nothing to approve. A search is a sensitive read that leaves an audit
 // row, so it runs when the member asks (Enter or the button), not on every key.
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
-import { MEETING_SEARCH_HITS_MAX, MEETING_SEARCH_QUERY_MAX, type MeetingSearchHit, type MeetingSearchResult } from '@ludy/kernel-contract';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import {
+  MEETING_SEARCH_HITS_MAX,
+  MEETING_SEARCH_QUERY_MAX,
+  type MeetingListItem,
+  type MeetingSearchHit,
+  type MeetingSearchResult,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { ErrorText } from './ui.tsx';
@@ -17,6 +23,10 @@ import { clock } from './meeting-transcript.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { isImeComposing } from '../lib/ime.ts';
+import {
+  highlightInstantSearchText,
+  parseDeepLinkSeconds,
+} from '../lib/meeting-instant-search-highlight.ts';
 import {
   SEARCH_STAGE_FILTERS,
   SEARCH_VIEW_MODES,
@@ -28,7 +38,15 @@ import {
   type SearchStageFilter,
   type SearchViewMode,
 } from '../lib/meeting-insights-workbench.ts';
-import { markMatches } from '../lib/search-fold.ts';
+import {
+  KNOWLEDGE_ARTIFACT_TYPES,
+  KNOWLEDGE_MEETINGS_LIST_LIMIT,
+  buildMeetingEntityMap,
+  getKnowledgeCopy,
+  resolveKnowledgeLocale,
+  type KnowledgeEntityLink,
+} from '../lib/meeting-knowledge-search.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 export const SEARCH_PAGE = 20;
@@ -93,11 +111,14 @@ function queryKeySearchScope(queryKey: readonly unknown[] | undefined): string |
   return undefined;
 }
 
+const QUICK_KNOWLEDGE_PILLS = KNOWLEDGE_ARTIFACT_TYPES.filter((type) => type !== 'moment');
+
 function Hit({
   slug,
   hit,
   typed,
   hideMeetingTitle = false,
+  entities,
   isCopied,
   onCopyQuote,
 }: {
@@ -105,49 +126,110 @@ function Hit({
   hit: MeetingSearchHit;
   typed: string;
   hideMeetingTitle?: boolean;
+  entities?: readonly KnowledgeEntityLink[] | undefined;
   isCopied: boolean;
   onCopyQuote: (hit: MeetingSearchHit) => void;
 }) {
   const t = useTranslations('meetings.contentSearch');
+  const knowledgeCopy = getKnowledgeCopy(resolveKnowledgeLocale(useLocale()));
   const f = useFormat();
-  const time = safeClock(hit.startSeconds);
+  const safeSec = safeSeconds(hit.startSeconds);
+  const time = clock(safeSec);
+  const deepLinkSec = parseDeepLinkSeconds(Math.floor(safeSec));
+  const jumpSearch = {
+    seg: hit.segmentId,
+    ...(deepLinkSec !== null ? { t: deepLinkSec } : {}),
+  };
   const heldDate = hideMeetingTitle ? '' : safeFormatDate(hit.heldAt, f.date);
   const quote = formatSearchQuote(hit, safeClock);
+  const highlighted = highlightInstantSearchText(hit.text, typed);
   return (
     <li className="flex flex-col gap-2 p-3 sm:flex-row sm:items-start sm:justify-between">
       <Link
         to="/$slug/meetings/$id"
         params={{ slug, id: hit.meetingId }}
-        search={{ seg: hit.segmentId }}
-        className="block min-w-0 flex-1 space-y-1 rounded transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 max-md:min-h-11"
+        search={jumpSearch}
+        className="block min-w-0 flex-1 space-y-1.5 rounded transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 max-md:min-h-11"
         data-testid="meeting-search-hit"
       >
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
           {!hideMeetingTitle && <span className="min-w-0 break-words font-semibold text-foreground">{hit.meetingTitle}</span>}
           {!hideMeetingTitle && heldDate !== '' && <span>{heldDate}</span>}
-          <span className="font-mono">{time}</span>
-          <span>{hit.speakerLabel}</span>
+          <span
+            className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-medium text-foreground tabular-nums"
+            data-testid="meeting-search-timestamp"
+          >
+            [<span>{time}</span>]
+          </span>
+          {hit.speakerLabel !== '' && (
+            <Badge variant="secondary" data-testid="meeting-search-speaker-badge">
+              {hit.speakerLabel}
+            </Badge>
+          )}
           {hit.stage === 'draft' && <Badge variant="outline">{t('draft')}</Badge>}
+          {!hideMeetingTitle &&
+            entities &&
+            entities.map((entity) => (
+              <Badge
+                key={`${entity.kind}:${entity.id}`}
+                variant="outline"
+                className="max-w-full truncate"
+                data-testid="meeting-search-entity-pill"
+                data-entity-kind={entity.kind}
+              >
+                {knowledgeCopy.entityKindLabels[entity.kind]}: {entity.name}
+              </Badge>
+            ))}
         </div>
-        <p className="line-clamp-3 whitespace-pre-wrap text-sm">
-          {markMatches(hit.text, typed).map((part, i) => (part.mark ? <mark key={i} className="rounded bg-warning/25 px-0.5 text-foreground">{part.text}</mark> : <span key={i}>{part.text}</span>))}
+        <p className="line-clamp-3 whitespace-pre-wrap break-words text-sm">
+          {highlighted.map((part, i) =>
+            part.mark ? (
+              <mark
+                key={i}
+                className={
+                  part.exact
+                    ? 'rounded bg-warning/35 px-0.5 font-medium text-foreground'
+                    : 'rounded bg-warning/20 px-0.5 text-foreground'
+                }
+              >
+                {part.text}
+              </mark>
+            ) : (
+              <span key={i}>{part.text}</span>
+            ),
+          )}
         </p>
       </Link>
-      <Button
-        type="button"
-        size="xs"
-        variant="ghost"
-        className="shrink-0 self-start max-md:min-h-11"
-        disabled={quote.trim() === ''}
-        onClick={() => onCopyQuote(hit)}
-        data-testid="meeting-search-copy-quote"
-      >
-        {isCopied ? t('copiedQuote') : t('copyQuote')}
-        <span className="sr-only">
-          {' '}
-          ({hit.meetingTitle}, {time})
-        </span>
-      </Button>
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 self-start">
+        <Link
+          to="/$slug/meetings/$id"
+          params={{ slug, id: hit.meetingId }}
+          search={jumpSearch}
+          className={buttonVariants({
+            variant: 'outline',
+            size: 'xs',
+            className: 'shrink-0 max-md:min-h-11',
+          })}
+          data-testid="meeting-search-jump-time"
+        >
+          {knowledgeCopy.jumpAtTime(time)}
+        </Link>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          className="shrink-0 max-md:min-h-11"
+          disabled={quote.trim() === ''}
+          onClick={() => onCopyQuote(hit)}
+          data-testid="meeting-search-copy-quote"
+        >
+          {isCopied ? t('copiedQuote') : t('copyQuote')}
+          <span className="sr-only">
+            {' '}
+            ({hit.meetingTitle}, {time})
+          </span>
+        </Button>
+      </div>
     </li>
   );
 }
@@ -158,6 +240,7 @@ export interface SearchResultsProps {
   typed: string;
   page: number;
   busy?: boolean | undefined;
+  entityMap?: ReadonlyMap<string, readonly KnowledgeEntityLink[]> | undefined;
   onPage: (delta: -1 | 1) => void;
 }
 
@@ -166,8 +249,9 @@ export function SearchResults(props: SearchResultsProps) {
   return <SearchResultsInner key={props.slug} {...props} />;
 }
 
-function SearchResultsInner({ slug, result, typed, page, busy = false, onPage }: SearchResultsProps) {
+function SearchResultsInner({ slug, result, typed, page, busy = false, entityMap, onPage }: SearchResultsProps) {
   const t = useTranslations('meetings.contentSearch');
+  const knowledgeCopy = getKnowledgeCopy(resolveKnowledgeLocale(useLocale()));
   const f = useFormat();
   const safePage = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
   const [stageFilter, setStageFilter] = useState<SearchStageFilter>('all');
@@ -315,12 +399,25 @@ function SearchResultsInner({ slug, result, typed, page, busy = false, onPage }:
             <div className="space-y-2" data-testid="meeting-search-groups">
               {groups.map((group) => {
                 const groupDate = safeFormatDate(group.heldAt, f.date);
+                const groupEntities = entityMap?.get(group.meetingId.toLowerCase());
                 return (
                   <section key={group.meetingId} className="overflow-hidden rounded-lg border border-border bg-card" data-testid="meeting-search-group">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-2 text-xs">
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         <span className="min-w-0 break-words font-semibold text-foreground">{group.meetingTitle}</span>
                         {groupDate !== '' && <span className="text-muted-foreground">{groupDate}</span>}
+                        {groupEntities &&
+                          groupEntities.map((entity) => (
+                            <Badge
+                              key={`${entity.kind}:${entity.id}`}
+                              variant="outline"
+                              className="max-w-full truncate"
+                              data-testid="meeting-search-entity-pill"
+                              data-entity-kind={entity.kind}
+                            >
+                              {knowledgeCopy.entityKindLabels[entity.kind]}: {entity.name}
+                            </Badge>
+                          ))}
                       </div>
                       <Badge variant="outline">{t('groupHits', { count: group.hits.length })}</Badge>
                     </div>
@@ -349,6 +446,7 @@ function SearchResultsInner({ slug, result, typed, page, busy = false, onPage }:
                   slug={slug}
                   hit={hit}
                   typed={typed}
+                  entities={entityMap?.get(hit.meetingId.toLowerCase())}
                   isCopied={activeCopiedId === hit.segmentId}
                   onCopyQuote={handleCopyQuote}
                 />
@@ -396,22 +494,59 @@ function SearchResultsInner({ slug, result, typed, page, busy = false, onPage }:
 export interface MeetingSearchProps {
   slug: string;
   label?: string | undefined;
+  role?: string | undefined;
+  meetings?: readonly MeetingListItem[] | undefined;
 }
 
 // `label` is the label chosen in the list's filter ('' for none): the search asks the server for the lines of the meetings that carry it (#4965), so a page is filled with them and paged by the server.
-export function MeetingSearch({ slug, label = '' }: MeetingSearchProps) {
-  return <MeetingSearchInner key={slug} slug={slug} label={label} />;
+export function MeetingSearch({ slug, label = '', role, meetings }: MeetingSearchProps) {
+  return <MeetingSearchInner key={slug} slug={slug} label={label} role={role} meetings={meetings} />;
 }
 
-function MeetingSearchInner({ slug, label }: { slug: string; label: string }) {
+function MeetingSearchInner({
+  slug,
+  label,
+  role,
+  meetings,
+}: {
+  slug: string;
+  label: string;
+  role?: string | undefined;
+  meetings?: readonly MeetingListItem[] | undefined;
+}) {
   const t = useTranslations('meetings.contentSearch');
+  const knowledgeCopy = getKnowledgeCopy(resolveKnowledgeLocale(useLocale()));
+  const queryClient = useQueryClient();
   const instanceId = useId();
   const inputId = `meeting-content-search-input-${instanceId}`;
   const labelId = `meeting-content-search-label-${instanceId}`;
+  const quickFiltersId = `meeting-knowledge-quick-filters-${instanceId}`;
   const [text, setText] = useState('');
   const [asked, setAsked] = useState<{ q: string; offset: number; label: string } | null>(null);
   const [tooShort, setTooShort] = useState(false);
   const composingRef = useRef(false);
+
+  const orgOptions = orpc.org.get.queryOptions();
+  const cachedOrgQuery = useQuery({
+    ...orgOptions,
+    enabled: false,
+  });
+  const isViewer = (role ?? (cachedOrgQuery.data as { role?: string } | undefined)?.role) === 'viewer';
+
+  // Read cached meetings.list({ limit: 200 }) passively (zero extra RPCs; populated by MeetingsPage) for Entity Pills (#12968).
+  const listOptions = orpc.meetings.list.queryOptions({ input: { limit: KNOWLEDGE_MEETINGS_LIST_LIMIT } });
+  const cachedMeetingsQuery = useQuery({
+    ...listOptions,
+    enabled: false,
+  });
+  const entityMap = useMemo(
+    () =>
+      buildMeetingEntityMap(
+        meetings ?? (Array.isArray(cachedMeetingsQuery.data) ? cachedMeetingsQuery.data : undefined),
+      ),
+    [meetings, cachedMeetingsQuery.data],
+  );
+
   const searchOptions = orpc.meetings.search.queryOptions({
     input: {
       q: asked?.q ?? '-',
@@ -421,29 +556,61 @@ function MeetingSearchInner({ slug, label }: { slug: string; label: string }) {
     },
   });
   const scopeKey = asked ? `${slug}\u0000${asked.q}\u0000${asked.label}` : null;
+  const searchQueryKey = useMemo(
+    () => [...searchOptions.queryKey, { orgSlug: slug, searchScope: scopeKey }],
+    [searchOptions.queryKey, slug, scopeKey],
+  );
   const query = useQuery({
     ...searchOptions,
-    queryKey: [...searchOptions.queryKey, { orgSlug: slug, searchScope: scopeKey }],
+    queryKey: searchQueryKey,
     // Carry previous page data only while paging the same org, query, and label so switching org/query/label never flashes stale hits.
     placeholderData: (previousData, previousQuery) =>
       previousData !== undefined && scopeKey !== null && queryKeySearchScope(previousQuery?.queryKey) === scopeKey
         ? previousData
         : undefined,
-    enabled: asked !== null,
-    // Each search leaves an audit row: asking again for the same page within half a minute shows what is held; a removed reader loses the text on the next ask after that.
-    staleTime: 30_000,
+    enabled: !isViewer && asked !== null,
+    // Audited sensitive read: zero cache retention, never auto-refetch on focus/reconnect (#12968).
+    staleTime: 0,
+    gcTime: 0,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
   });
+
+  // Security hygiene: immediately purge cached hits when search errors (e.g. access revocation).
+  const searchFailed = query.error !== null;
+  useEffect(() => {
+    if (searchFailed) {
+      queryClient.getQueryCache().find({ queryKey: searchQueryKey, exact: true })?.setState({ data: undefined });
+    }
+  }, [searchFailed, queryClient, searchQueryKey]);
+
+  // The answer shown is the one for the label asked with: when the list's label filter changes, it ends, and a new search is the member's own click (each search leaves an audit row, so it never runs by itself).
+  useEffect(() => {
+    setAsked((a) => (a !== null && a.label !== label ? null : a));
+  }, [label]);
+
+  if (isViewer) {
+    return (
+      <section className="rounded-lg border border-border bg-card p-3 text-sm text-muted-foreground" data-testid="meeting-search-viewer-denied">
+        {knowledgeCopy.viewerDeniedDesc}
+      </section>
+    );
+  }
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (composingRef.current) return;
+    if (composingRef.current || isViewer) return;
     const q = cleanSearchText(text);
     if (Array.from(q).length < MEETING_SEARCH_QUERY_MIN) {
       setTooShort(true);
       return;
     }
     setTooShort(false);
+    if (asked !== null && asked.q === q && asked.label === label && asked.offset === 0 && query.error !== null) {
+      void query.refetch();
+      return;
+    }
     setAsked({ q, offset: 0, label });
   };
   const clear = () => {
@@ -460,12 +627,10 @@ function MeetingSearchInner({ slug, label }: { slug: string; label: string }) {
       return next === prev.offset ? prev : { ...prev, offset: next };
     });
   };
-  // The answer shown is the one for the label asked with: when the list's label filter changes, it ends, and a new search is the member's own click (each search leaves an audit row, so it never runs by itself).
-  useEffect(() => {
-    setAsked((a) => (a !== null && a.label !== label ? null : a));
-  }, [label]);
   const result = asked ? query.data : undefined;
   const page = asked ? Math.floor(clampSearchOffset(asked.offset) / SEARCH_PAGE) + 1 : 1;
+  const knowledgeQuery = cleanSearchText(text) || asked?.q || '';
+  const knowledgeBaseSearch = knowledgeQuery !== '' ? { q: knowledgeQuery } : {};
 
   return (
     <section className="space-y-3" aria-labelledby={labelId} data-testid="meeting-content-search">
@@ -514,12 +679,51 @@ function MeetingSearchInner({ slug, label }: { slug: string; label: string }) {
             {t('clear')}
           </Button>
         )}
+        <Link
+          to="/$slug/meetings/knowledge"
+          params={{ slug }}
+          search={knowledgeBaseSearch}
+          className={buttonVariants({
+            variant: 'outline',
+            size: 'sm',
+            className: PHONE_TARGET,
+          })}
+          data-testid="meeting-search-open-knowledge"
+        >
+          {knowledgeCopy.openWorkbenchLink}
+        </Link>
       </form>
+      <div
+        className="flex flex-wrap items-center gap-1.5"
+        role="group"
+        aria-labelledby={quickFiltersId}
+        data-testid="meeting-search-knowledge-pills"
+      >
+        <span id={quickFiltersId} className="text-xs text-muted-foreground">
+          {knowledgeCopy.quickFiltersLabel}
+        </span>
+        {QUICK_KNOWLEDGE_PILLS.map((artifactType) => (
+          <Link
+            key={artifactType}
+            to="/$slug/meetings/knowledge"
+            params={{ slug }}
+            search={{ ...knowledgeBaseSearch, type: artifactType }}
+            className={buttonVariants({
+              variant: 'outline',
+              size: 'xs',
+              className: PHONE_TARGET,
+            })}
+            data-testid={`meeting-search-knowledge-pill-${artifactType}`}
+          >
+            {knowledgeCopy.typeLabels[artifactType]}
+          </Link>
+        ))}
+      </div>
       <p className="text-xs text-muted-foreground">{t('hint')}</p>
       {tooShort && <ErrorText>{t('tooShort')}</ErrorText>}
       {asked && query.error && <ErrorText>{errorMessage(query.error)}</ErrorText>}
       <div data-testid="meeting-search-results">
-        {result && asked && (
+        {result && asked && !query.error && (
           <SearchResults
             key={slug}
             slug={slug}
@@ -527,6 +731,7 @@ function MeetingSearchInner({ slug, label }: { slug: string; label: string }) {
             typed={asked.q}
             page={page}
             busy={query.isFetching}
+            entityMap={entityMap}
             onPage={handlePage}
           />
         )}

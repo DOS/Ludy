@@ -56,6 +56,7 @@ import { HrSelfCoworkerCard,
   type HrSelfSalaryAdvancePrefill,
 } from '../components/hr-self-coworker-card.tsx';
 import { HrSelfServiceHubPanel } from '../components/hr/HrSelfServiceHubPanel.tsx';
+import { HrLeaveRequestDrawer } from '../components/hr/HrLeaveRequestDrawer.tsx';
 import { HrTeamManagerConsolePanel } from '../components/hr/HrTeamManagerConsolePanel.tsx';
 import { HrHeadcountQuotaStrip } from '../components/hr-headcount-quota-strip.tsx';
 import { HrSelfAssetsCard } from '../components/hr-stage6c-panels.tsx';
@@ -499,6 +500,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const [profileChangePrefill, setProfileChangePrefill] = useState<HrSelfProfileChangePrefill | null>(null);
   const [employmentLetterPrefill, setEmploymentLetterPrefill] = useState<HrSelfEmploymentLetterPrefill | null>(null);
   const [lastSubmit, setLastSubmit] = useState<HrSelfLeaveSubmitResult | null>(null);
+  const [leaveDrawerOpen, setLeaveDrawerOpen] = useState(false);
   const [teamNotes, setTeamNotes] = useState<Record<string, string>>({});
   const [openLineId, setOpenLineId] = useState<string | null>(null);
 
@@ -579,6 +581,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
     ]);
 
   const isBhxhKind = kind === 'sickness_bhxh' || kind === 'maternity_bhxh';
+  const showVnBhxhFields = !isGlobalOrg && isBhxhKind;
   const submitMut = useMutation({
     mutationFn: () =>
       client.hr.self.leave.submit({
@@ -587,8 +590,8 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
         kind,
         days,
         ...(reason.trim() ? { reason: reason.trim() } : {}),
-        ...(isBhxhKind && hospitalDischargeOn.trim() ? { hospitalDischargeOn: hospitalDischargeOn.trim() } : {}),
-        ...(isBhxhKind && bhxhCertificateNo.trim() ? { bhxhCertificateNo: bhxhCertificateNo.trim() } : {}),
+        ...(showVnBhxhFields && hospitalDischargeOn.trim() ? { hospitalDischargeOn: hospitalDischargeOn.trim() } : {}),
+        ...(showVnBhxhFields && bhxhCertificateNo.trim() ? { bhxhCertificateNo: bhxhCertificateNo.trim() } : {}),
       }),
     onSuccess: async (res) => {
       setLastSubmit(res);
@@ -1074,7 +1077,16 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               <Card className="block space-y-4 p-4" data-testid="hr-my-leave-card">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-medium text-foreground">{t('leave.title')}</h2>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  className={PHONE_TARGET}
+                  onClick={() => setLeaveDrawerOpen(true)}
+                  data-testid="hr-my-open-leave-drawer"
+                >
+                  {t('leave.openDrawerBtn')}
+                </Button>
                 <Label htmlFor="hr-my-leave-year">{t('leave.year')}</Label>
                 <Input
                   id="hr-my-leave-year"
@@ -1086,6 +1098,16 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                 />
               </div>
             </div>
+            <HrLeaveRequestDrawer
+              open={leaveDrawerOpen}
+              onOpenChange={setLeaveDrawerOpen}
+              isGlobalOrg={isGlobalOrg}
+              todayIso={today}
+              onSubmitted={(res) => {
+                setLastSubmit(res);
+                void refreshSelf();
+              }}
+            />
 
             {balanceQ.isPending && <TableSkeleton columns={4} rows={1} />}
             {balanceQ.error && <LoadError error={balanceQ.error} refetch={balanceQ.refetch} isFetching={balanceQ.isFetching} />}
@@ -1127,13 +1149,17 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                 )}
                 {Number(balanceQ.data.balance.sicknessBhxhDays) > 0 && (
                   <div>
-                    <dt className="text-xs text-subtle-foreground">{t('leave.kinds.sickness_bhxh')}</dt>
+                    <dt className="text-xs text-subtle-foreground">
+                      {isGlobalOrg ? t('leave.kindsGlobal.sickness_bhxh') : t('leave.kinds.sickness_bhxh')}
+                    </dt>
                     <dd className="tabular-nums">{balanceQ.data.balance.sicknessBhxhDays}</dd>
                   </div>
                 )}
                 {Number(balanceQ.data.balance.maternityBhxhDays) > 0 && (
                   <div>
-                    <dt className="text-xs text-subtle-foreground">{t('leave.kinds.maternity_bhxh')}</dt>
+                    <dt className="text-xs text-subtle-foreground">
+                      {isGlobalOrg ? t('leave.kindsGlobal.maternity_bhxh') : t('leave.kinds.maternity_bhxh')}
+                    </dt>
                     <dd className="tabular-nums">{balanceQ.data.balance.maternityBhxhDays}</dd>
                   </div>
                 )}
@@ -1189,7 +1215,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                   >
                     {HR_LEAVE_REQUEST_KINDS.map((k) => (
                       <NativeSelectOption key={k} value={k}>
-                        {t(`leave.kinds.${k}`)}
+                        {isGlobalOrg ? t(`leave.kindsGlobal.${k}`) : t(`leave.kinds.${k}`)}
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
@@ -1209,7 +1235,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                   />
                 </div>
               </div>
-              {isBhxhKind && (
+              {showVnBhxhFields && (
                 <div className="grid gap-3 rounded-md border bg-muted/30 p-3 sm:grid-cols-2" data-testid="hr-my-bhxh-fields">
                   <div className="space-y-1">
                     <Label htmlFor="hr-my-hospital-discharge">{t('leave.hospitalDischargeOn')}</Label>
@@ -1310,10 +1336,10 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                             <span className="font-medium">
                               {t('leave.dates', { start: f.date(r.startOn), end: f.date(r.endOn), days: r.days })}
                             </span>
-                            <Badge variant="outline">{t(`leave.kinds.${r.kind}`)}</Badge>
+                            <Badge variant="outline">{isGlobalOrg ? t(`leave.kindsGlobal.${r.kind}`) : t(`leave.kinds.${r.kind}`)}</Badge>
                             <Badge variant={statusVariant(r.status)}>{t(`leave.statuses.${r.status}`)}</Badge>
                           </div>
-                          {(r.hospitalDischargeOn || r.bhxhCertificateNo) && (
+                          {!isGlobalOrg && (r.hospitalDischargeOn || r.bhxhCertificateNo) && (
                             <p className="text-xs text-subtle-foreground tabular-nums">
                               {[
                                 r.hospitalDischargeOn ? t('leave.hospitalDischargeMeta', { date: f.date(r.hospitalDischargeOn) }) : null,
@@ -1383,7 +1409,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                         <span className="font-medium text-foreground">{r.employeeName}</span>
                         {r.departmentName && <Badge variant="outline">{r.departmentName}</Badge>}
                         <span>{t('leave.dates', { start: f.date(r.startOn), end: f.date(r.endOn), days: r.days })}</span>
-                        <Badge variant="outline">{t(`leave.kinds.${r.kind}`)}</Badge>
+                        <Badge variant="outline">{isGlobalOrg ? t(`leave.kindsGlobal.${r.kind}`) : t(`leave.kinds.${r.kind}`)}</Badge>
                         <Badge variant={statusVariant(r.status)}>{t(`leave.statuses.${r.status}`)}</Badge>
                       </div>
                       <Button
@@ -1398,7 +1424,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                         {th('peek.inspect')}
                       </Button>
                     </div>
-                    {(r.hospitalDischargeOn || r.bhxhCertificateNo) && (
+                    {!isGlobalOrg && (r.hospitalDischargeOn || r.bhxhCertificateNo) && (
                       <p className="text-xs text-subtle-foreground tabular-nums">
                         {[
                           r.hospitalDischargeOn ? t('leave.hospitalDischargeMeta', { date: f.date(r.hospitalDischargeOn) }) : null,
@@ -1465,7 +1491,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                 })}
                 badges={
                   <>
-                    <Badge variant="outline">{t(`leave.kinds.${activeTeamRequest.kind}`)}</Badge>
+                    <Badge variant="outline">{isGlobalOrg ? t(`leave.kindsGlobal.${activeTeamRequest.kind}`) : t(`leave.kinds.${activeTeamRequest.kind}`)}</Badge>
                     <Badge variant={statusVariant(activeTeamRequest.status)}>{t(`leave.statuses.${activeTeamRequest.status}`)}</Badge>
                   </>
                 }
@@ -1477,16 +1503,16 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
                   { label: th('peek.status'), value: t(`leave.statuses.${activeTeamRequest.status}`) },
                   {
                     label: t('leave.kind'),
-                    value: `${t(`leave.kinds.${activeTeamRequest.kind}`)} · ${t('leave.dates', {
+                    value: `${isGlobalOrg ? t(`leave.kindsGlobal.${activeTeamRequest.kind}`) : t(`leave.kinds.${activeTeamRequest.kind}`)} · ${t('leave.dates', {
                       start: f.date(activeTeamRequest.startOn),
                       end: f.date(activeTeamRequest.endOn),
                       days: activeTeamRequest.days,
                     })}`,
                   },
-                  ...(activeTeamRequest.hospitalDischargeOn
+                  ...(!isGlobalOrg && activeTeamRequest.hospitalDischargeOn
                     ? [{ label: t('leave.hospitalDischargeOn'), value: f.date(activeTeamRequest.hospitalDischargeOn) }]
                     : []),
-                  ...(activeTeamRequest.bhxhCertificateNo
+                  ...(!isGlobalOrg && activeTeamRequest.bhxhCertificateNo
                     ? [{ label: t('leave.bhxhCertificateNo'), value: activeTeamRequest.bhxhCertificateNo }]
                     : []),
                   ...(activeTeamRequest.reason ? [{ label: th('peek.reason'), value: activeTeamRequest.reason, span2: true }] : []),

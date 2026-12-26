@@ -2,10 +2,13 @@
 // Pure comparative financial statement variance engine & GL drilldown rule helpers
 // (Wave 7C-1A, issue #10958, parent #10813).
 // All money, deltaVnd, deltaPct, and materiality threshold calculations use exact decimal.js
-// arithmetic (zero JS float math). Works identically under TT133 and TT99 regimes.
+// arithmetic (zero JS float math). Supports Vietnam TT133/TT99 (VND) and International
+// regimes (US GAAP, UK GAAP, IFRS for SMEs) with currency-aware SME materiality floors (#12568).
 import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
 import {
+  isInternationalRegime,
   voucherCode,
+  type AccountingRegime,
   type DrilldownVoucherSourceKind,
   type StatementKind,
   type StatementLineVariance,
@@ -18,17 +21,53 @@ import {
 } from '@ludy/kernel-contract';
 import { canonical, parseDecimal } from './money.ts';
 import type { ReportLineDef, Take } from './tt133-reports.ts';
-import type { StatementsRegime } from './tt99-reports.ts';
 
-// Default OPC/SME materiality thresholds: at least 1,000,000 VND absolute change AND at least 10%
-// relative change when prior !== 0 (any |deltaVnd| >= minAmountVnd is material when prior === 0).
+// Default OPC/SME materiality thresholds: at least 1,000,000 VND (or currency-scaled SME floor)
+// absolute change AND at least 10% relative change when prior !== 0 (any |deltaVnd| >= minAmount
+// is material when prior === 0).
 export const STATEMENT_VARIANCE_MIN_AMOUNT_VND = '1000000';
+export const STATEMENT_VARIANCE_MIN_AMOUNT_DEFAULT_GLOBAL = '50';
+export const STATEMENT_VARIANCE_MIN_AMOUNT_BY_CURRENCY: Readonly<Record<string, string>> = {
+  VND: STATEMENT_VARIANCE_MIN_AMOUNT_VND,
+  JPY: '6000',
+  KRW: '50000',
+  USD: '50',
+  EUR: '50',
+  GBP: '40',
+  SGD: '60',
+  AUD: '75',
+  CAD: '65',
+  NZD: '75',
+  HKD: '400',
+  AED: '180',
+  CNY: '350',
+  THB: '1500',
+  INR: '4000',
+  KWD: '15',
+  BHD: '20',
+  CLF: '1',
+};
 export const STATEMENT_VARIANCE_MIN_PERCENT = '10';
 export const STATEMENT_VARIANCE_TOP_MOVERS_LIMIT = 5;
+
+/** Deterministic currency-aware financial statement variance materiality floor as a canonical decimal string. */
+export function statementVarianceMinAmount(bookCurrency?: string): string {
+  const code = (bookCurrency ?? 'VND').trim().toUpperCase();
+  if (code === '' || code === 'VND') return STATEMENT_VARIANCE_MIN_AMOUNT_VND;
+  return Object.hasOwn(STATEMENT_VARIANCE_MIN_AMOUNT_BY_CURRENCY, code)
+    ? STATEMENT_VARIANCE_MIN_AMOUNT_BY_CURRENCY[code]!
+    : STATEMENT_VARIANCE_MIN_AMOUNT_DEFAULT_GLOBAL;
+}
+
+/** Deterministic currency-aware financial statement variance materiality floor as an exact Decimal. */
+export function statementVarianceMinAmountDecimal(bookCurrency?: string): DecimalValue {
+  return new Decimal(statementVarianceMinAmount(bookCurrency));
+}
 
 export interface VarianceThresholds {
   minAmountVnd?: Money;
   minPercent?: string;
+  bookCurrency?: string;
 }
 
 export interface StatementLineAmount {
@@ -40,11 +79,13 @@ export interface StatementLineAmount {
 
 const ZERO = new Decimal(0);
 const HUNDRED = new Decimal(100);
-const DEFAULT_MIN_AMOUNT = new Decimal(STATEMENT_VARIANCE_MIN_AMOUNT_VND);
 const DEFAULT_MIN_PERCENT = new Decimal(STATEMENT_VARIANCE_MIN_PERCENT);
 
 function resolveThresholds(thresholds?: VarianceThresholds): { minAmount: DecimalValue; minPercent: DecimalValue } {
-  const minAmount = thresholds?.minAmountVnd !== undefined ? parseDecimal(thresholds.minAmountVnd).abs() : DEFAULT_MIN_AMOUNT;
+  const minAmount =
+    thresholds?.minAmountVnd !== undefined
+      ? parseDecimal(thresholds.minAmountVnd).abs()
+      : statementVarianceMinAmountDecimal(thresholds?.bookCurrency);
   const minPercent = thresholds?.minPercent !== undefined ? parseDecimal(thresholds.minPercent).abs() : DEFAULT_MIN_PERCENT;
   return { minAmount, minPercent };
 }
@@ -135,14 +176,86 @@ const B01_STRUCTURAL_SKIP_TT99 = new Set([
   '440',
 ]);
 const B03_SUBTOTAL_SKIP = new Set(['20', '30', '40', '70']);
+const INTL_B01_STRUCTURAL_SKIP = new Set([
+  'current_assets_total',
+  'non_current_assets_total',
+  'total_assets',
+  'current_liabilities_total',
+  'non_current_liabilities_total',
+  'total_liabilities',
+  'total_equity',
+  'total_liabilities_and_equity',
+]);
+const INTL_B02_SUBTOTAL_SKIP = new Set([
+  'total_operating_expenses',
+  'operating_income',
+  'net_finance_and_fx',
+  'net_other_income',
+]);
+const INTL_B03_SUBTOTAL_SKIP = new Set([
+  'operating_total',
+  'investing_total',
+  'financing_total',
+  'opening_cash',
+  'closing_cash',
+]);
+
+const INTL_B01_CATEGORY_BY_KEY: Readonly<Record<string, StatementMoverCategory>> = {
+  cash_and_equivalents: 'cash',
+  accounts_receivable: 'receivables',
+  allowance_doubtful_accounts: 'receivables',
+  other_receivables: 'receivables',
+  inventory: 'inventory',
+  inventory_provision: 'inventory',
+  fixed_assets: 'fixed_assets',
+  accumulated_depreciation: 'fixed_assets',
+  intangible_assets: 'fixed_assets',
+  accumulated_amortization: 'fixed_assets',
+  construction_in_progress: 'fixed_assets',
+  accounts_payable: 'payables',
+  short_term_loans: 'loans',
+  long_term_loans: 'loans',
+  share_capital: 'equity',
+  additional_paid_in_capital: 'equity',
+  retained_earnings: 'equity',
+  current_period_net_income: 'equity',
+  reserves_and_drawings: 'equity',
+  total_equity: 'equity',
+};
+
+const INTL_B02_CATEGORY_BY_KEY: Readonly<Record<string, StatementMoverCategory>> = {
+  revenue: 'revenue',
+  sales_deductions: 'revenue',
+  net_revenue: 'revenue',
+  cost_of_goods_sold: 'cogs',
+  gross_profit: 'margin',
+  selling_expense: 'operating_expense',
+  admin_expense: 'operating_expense',
+  other_operating_expense: 'operating_expense',
+  total_operating_expenses: 'operating_expense',
+  finance_income: 'financial',
+  fx_gain: 'financial',
+  finance_expense: 'financial',
+  fx_loss: 'financial',
+  net_finance_and_fx: 'financial',
+  operating_income: 'profit',
+  profit_before_tax: 'profit',
+  net_income: 'profit',
+};
 
 /** Maps a statement line code to a semantic mover category for P&L, Balance Sheet, and Cash Flow. */
 export function statementMoverCategory(
   statement: StatementKind,
   code: string,
-  regime: StatementsRegime = 'tt133',
+  regime: AccountingRegime = 'tt133',
 ): StatementMoverCategory {
   if (statement === 'b03') return 'cash_flow';
+  if (isInternationalRegime(regime)) {
+    if (statement === 'b02') {
+      return Object.hasOwn(INTL_B02_CATEGORY_BY_KEY, code) ? INTL_B02_CATEGORY_BY_KEY[code]! : 'other';
+    }
+    return Object.hasOwn(INTL_B01_CATEGORY_BY_KEY, code) ? INTL_B01_CATEGORY_BY_KEY[code]! : 'other';
+  }
   if (statement === 'b02') {
     if (code === '01' || code === '02' || code === '10') return 'revenue';
     if (code === '11') return 'cogs';
@@ -207,10 +320,22 @@ export function compareTopMovers(a: StatementTopMover, b: StatementTopMover): nu
 function shouldSkipTopMoverCode(
   statement: StatementKind,
   code: string,
-  regime: StatementsRegime,
+  regime: AccountingRegime,
   b02DeductionActive: boolean,
   b02TaxActive: boolean,
+  hasNetRevenueLine: boolean,
+  hasNetIncomeLine: boolean,
 ): boolean {
+  if (isInternationalRegime(regime)) {
+    if (statement === 'b01') return INTL_B01_STRUCTURAL_SKIP.has(code);
+    if (statement === 'b02') {
+      if (code === 'revenue' && !b02DeductionActive && hasNetRevenueLine) return true;
+      if (INTL_B02_SUBTOTAL_SKIP.has(code)) return true;
+      if (code === 'profit_before_tax' && !b02TaxActive && hasNetIncomeLine) return true;
+      return false;
+    }
+    return INTL_B03_SUBTOTAL_SKIP.has(code);
+  }
   if (statement === 'b01') {
     return regime === 'tt99' ? B01_STRUCTURAL_SKIP_TT99.has(code) : B01_STRUCTURAL_SKIP_TT133.has(code);
   }
@@ -233,31 +358,61 @@ export function rankTopMovers(
   statement: StatementKind,
   lines: ReadonlyArray<StatementLineAmount>,
   varianceMap: StatementVarianceMap | null,
-  regime: StatementsRegime = 'tt133',
+  regime: AccountingRegime = 'tt133',
   limit: number = STATEMENT_VARIANCE_TOP_MOVERS_LIMIT,
 ): StatementTopMover[] {
   if (!varianceMap || limit <= 0) return [];
 
   let b02DeductionActive = false;
   let b02TaxActive = false;
+  let hasNetRevenueLine = false;
+  let hasNetIncomeLine = false;
   if (statement === 'b02') {
-    const line02 = lines.find((l) => l.code === '02');
-    const var02 = varianceMap['02'];
-    b02DeductionActive =
-      (line02 !== undefined && !parseDecimal(line02.amount).isZero()) ||
-      (var02 !== undefined && !parseDecimal(var02.prior).isZero());
+    if (isInternationalRegime(regime)) {
+      hasNetRevenueLine = lines.some((l) => l.code === 'net_revenue');
+      hasNetIncomeLine = lines.some((l) => l.code === 'net_income');
+      const dedLine = lines.find((l) => l.code === 'sales_deductions');
+      const dedVar = varianceMap.sales_deductions;
+      b02DeductionActive =
+        (dedLine !== undefined && !parseDecimal(dedLine.amount).isZero()) ||
+        (dedVar !== undefined && !parseDecimal(dedVar.prior).isZero());
 
-    const taxCodes = regime === 'tt99' ? ['51', '52'] : ['51'];
-    b02TaxActive = taxCodes.some((tc) => {
-      const l = lines.find((x) => x.code === tc);
-      const v = varianceMap[tc];
-      return (l !== undefined && !parseDecimal(l.amount).isZero()) || (v !== undefined && !parseDecimal(v.prior).isZero());
-    });
+      const taxLine = lines.find((l) => l.code === 'income_tax_expense');
+      const taxVar = varianceMap.income_tax_expense;
+      b02TaxActive =
+        (taxLine !== undefined && !parseDecimal(taxLine.amount).isZero()) ||
+        (taxVar !== undefined && !parseDecimal(taxVar.prior).isZero());
+    } else {
+      const line02 = lines.find((l) => l.code === '02');
+      const var02 = varianceMap['02'];
+      b02DeductionActive =
+        (line02 !== undefined && !parseDecimal(line02.amount).isZero()) ||
+        (var02 !== undefined && !parseDecimal(var02.prior).isZero());
+
+      const taxCodes = regime === 'tt99' ? ['51', '52'] : ['51'];
+      b02TaxActive = taxCodes.some((tc) => {
+        const l = lines.find((x) => x.code === tc);
+        const v = varianceMap[tc];
+        return (l !== undefined && !parseDecimal(l.amount).isZero()) || (v !== undefined && !parseDecimal(v.prior).isZero());
+      });
+    }
   }
 
   const movers: StatementTopMover[] = [];
   for (const line of lines) {
-    if (shouldSkipTopMoverCode(statement, line.code, regime, b02DeductionActive, b02TaxActive)) continue;
+    if (
+      shouldSkipTopMoverCode(
+        statement,
+        line.code,
+        regime,
+        b02DeductionActive,
+        b02TaxActive,
+        hasNetRevenueLine,
+        hasNetIncomeLine,
+      )
+    ) {
+      continue;
+    }
     const v = varianceMap[line.code];
     if (!v || !v.material || v.direction === 'flat') continue;
     const priorDec = parseDecimal(v.prior);
@@ -281,7 +436,8 @@ export function rankTopMovers(
 }
 
 export interface BuildStatementsVarianceInput {
-  regime: StatementsRegime;
+  regime: AccountingRegime;
+  bookCurrency?: string | undefined;
   b01Lines: ReadonlyArray<StatementLineAmount>;
   b01StartOfYearAmounts: Readonly<Record<string, Money>> | null;
   b02Lines: ReadonlyArray<StatementLineAmount>;
@@ -298,18 +454,27 @@ export interface BuildStatementsVarianceInput {
  */
 export function buildStatementsVariance(input: BuildStatementsVarianceInput): StatementsVariance {
   const limit = input.topMoversLimit ?? STATEMENT_VARIANCE_TOP_MOVERS_LIMIT;
+  const thresholds: VarianceThresholds | undefined =
+    input.thresholds || input.bookCurrency
+      ? {
+          ...input.thresholds,
+          ...(input.thresholds?.bookCurrency === undefined && input.bookCurrency
+            ? { bookCurrency: input.bookCurrency }
+            : {}),
+        }
+      : undefined;
   const b01StartOfYear = input.b01StartOfYearAmounts
-    ? computeStatementVarianceMap(input.b01Lines, input.b01StartOfYearAmounts, input.thresholds)
+    ? computeStatementVarianceMap(input.b01Lines, input.b01StartOfYearAmounts, thresholds)
     : null;
   const b02LastYear = input.b02LastYearAmounts
-    ? computeStatementVarianceMap(input.b02Lines, input.b02LastYearAmounts, input.thresholds)
+    ? computeStatementVarianceMap(input.b02Lines, input.b02LastYearAmounts, thresholds)
     : null;
   const b02Previous = input.b02PreviousAmounts
-    ? computeStatementVarianceMap(input.b02Lines, input.b02PreviousAmounts, input.thresholds)
+    ? computeStatementVarianceMap(input.b02Lines, input.b02PreviousAmounts, thresholds)
     : null;
   const b03LastYear =
     input.b03Lines && input.b03LastYearAmounts
-      ? computeStatementVarianceMap(input.b03Lines, input.b03LastYearAmounts, input.thresholds)
+      ? computeStatementVarianceMap(input.b03Lines, input.b03LastYearAmounts, thresholds)
       : null;
 
   const b02Basis: 'previous' | 'lastYear' | null = b02Previous ? 'previous' : b02LastYear ? 'lastYear' : null;

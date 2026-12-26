@@ -110,6 +110,8 @@ const REACHABLE = [
   // Click-to-Message conversations (`referral_ad_id`) and won deals (`crm.signals.won_deals`) under RLS, returning decimal-string costs (`costPerConversation`, `costPerWonDeal`, null when zero), `tainted: true`;
   // inbound only (nothing sent to Meta), omits all customer PII, messages, deal titles, credentials, and platform account numbers. Pinned in test/invariant/mcp-ads-attribution.db.test.ts.
   'ads.mcp.attribution:ludy.read',
+  // #13108 (Wave J1, graduated from Step 0 #13117): zero-PII outbound Ad Conversions API health, EMQ, and delivery status read for Uy (owner/admin company grants only). Pinned in test/invariant/ads-conversions.db.test.ts.
+  'ads.mcp.conversions_health:ludy.read',
   // Actionable automated Boost refusal wake read for Uy (#8427, graduated from ADS_READS in Step 1, Step 0 was #8664): ids-only company-grant wake read for `ads.autoboost_refused`
   // (`ruleId`, `adAccountId`, `postId`, closed actionable refusal reason `link_needed` | `missing_field`, and `refusedAt` instant only; zero post text, links, account names, or PII),
   // owner/admin company grants alone. Pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts.
@@ -150,6 +152,19 @@ const REACHABLE = [
   'crm.mcp.rep_style_get:ludy.read',
   // Customer-facing item price and provisional on-hand stock read for Dy (`ludy_items_list`, #6821; graduated from CRM_READS in Step 1, step 0 was #11835): owner/admin company grants holding `ludy.engage.write` only; delegates stock reads to `finance.mcp.stock_items` when Finance is enabled, enriches with CRM `lastSoldPrice`, zero cost/margin, `stockStatusNote: 'on_hand_now'`, `tainted: true`. Pinned in test/invariant/mcp-crm-items.db.test.ts.
   'crm.mcp.items_list:ludy.read',
+  // CRM custom field definitions and data-class-gated values read for Dy (`ludy_crm_custom_fields`, #12122; graduated from CRM_READS in Step 1, step 0 was #12140): owner/admin company grants holding `ludy.read` only; redacts `data_class = 'pii'` values at the MCP boundary (returning `isSet` boolean only, never raw PII), `tainted: true`. Pinned in test/invariant/crm-custom-fields.db.test.ts.
+  'crm.mcp.custom_fields:ludy.read',
+  // Customer loyalty tier & repeat-buyer LTV status read (`ludy_crm_loyalty_status`) and zero-PII loyalty tier upgrade / near-tier wake read (`crm.wake.loyalty`) for Dy (#12391; graduated from CRM_READS in Step 1, step 0 was #12405): owner/admin company grants holding `ludy.read` only; zero customer PII (never returns names, emails, phones, addresses, or manual override reasons), `tainted: true`. Pinned in test/invariant/crm-loyalty-tiers.db.test.ts.
+  'crm.mcp.loyalty_status:ludy.read',
+  'crm.wake.loyalty:ludy.read',
+  // Customer referral status read (`ludy_crm_referral_status`) and zero-PII referral reward-earned wake read (`crm.wake.referral_rewards`) for Dy (#12507; graduated from CRM_READS in Step 1, step 0 was #12529): owner/admin company grants holding `ludy.read` only; zero customer PII, `tainted: true`. Pinned in test/invariant/crm-referral-rewards.db.test.ts.
+  'crm.mcp.referral_status:ludy.read',
+  'crm.wake.referral_rewards:ludy.read',
+  // Zero-PII wake read for pending or unpaid self-service landing-page Sales Orders with Wave F5 VIP tier badge (`crm.wake.self_service_orders`, #12504; graduated from CRM_READS in Step 1, step 0 was #12533): owner/admin company grants holding `ludy.read` only; returns ids, status, dates, decimal amounts, currency, and VIP tier slug only (never buyer name, phone, email, or address). Pinned in test/invariant/landing-page-catalog.db.test.ts.
+  'crm.wake.self_service_orders:ludy.read',
+  // Sales order payment milestone schedule read (`ludy_order_milestones` -> `crm.mcp.order_milestones`) and due/overdue milestone wake read (`crm.wake.order_milestones`, #12627; graduated from CRM_READS in Step 1, step 0 was #12639): owner/admin company grants holding `ludy.read` only; zero customer PII, zero internal paid/waived notes, `tainted: true` on MCP read. Pinned in test/invariant/crm-payment-milestones.db.test.ts.
+  'crm.mcp.order_milestones:ludy.read',
+  'crm.wake.order_milestones:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -226,6 +241,35 @@ const REACHABLE = [
   'kernel.mcp.conversation_context:ludy.read',
   // WhatsApp Business outbound template status read (#9795, graduated from CRM_READS in Step 1; Step 0 was #9801): company grants (owner/admin) holding `ludy.read` only; decimal-string monthly VND cap/spend/remaining, counts, and enabled fixed notice types (zero PII, tokens, or template preview text). Pinned in test/invariant/mcp-whatsapp-template-status.db.test.ts.
   'crm.mcp.whatsapp_template_status:ludy.read',
+  // Prepaid service package status read and low-session/expiring wake read (#12506, Wave G2, graduated from Step 0 #12528): company grants (owner/admin) holding `ludy.read` only, `tainted: true`, zero customer PII or internal notes. Pinned in test/invariant/crm-service-packs.db.test.ts.
+  'crm.mcp.service_packs:ludy.read',
+  'crm.wake.service_packs:ludy.read',
+  // Post-order/post-booking CSAT recovery alerts and testimonial moderation reads (#12508, Wave G4, graduated from Step 0 #12532): zero-PII CSAT status read (`crm.mcp.feedback_list`) and zero-PII 1-3 star low-CSAT wake read (`crm.wake.csat_low`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-csat-testimonials.db.test.ts.
+  'crm.mcp.feedback_list:ludy.read',
+  'crm.wake.csat_low:ludy.read',
+  // Group classes, workshops, and waitlist reads (#12628, Wave H2, graduated from Step 0 #12646): zero-PII group session capacity/waitlist MCP read (`crm.mcp.group_sessions`) and zero-PII cancellation waitlist-opening wake read (`crm.wake.group_sessions`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-group-sessions.db.test.ts.
+  'crm.mcp.group_sessions:ludy.read',
+  'crm.wake.group_sessions:ludy.read',
+  // Sales order returns, exchanges, and warranty claims reads (#12631, Wave H5, graduated from Step 0 #12635): zero-PII claims + SKU defect spike read (`crm.mcp.order_return_claims`) and zero-PII claim-received wake read (`crm.wake.order_return_claims`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-order-returns-warranty.db.test.ts.
+  'crm.mcp.order_return_claims:ludy.read',
+  'crm.wake.order_return_claims:ludy.read',
+  // Digital gift cards and prepaid store credit wallets (#12629, Wave H3, graduated from Step 0 #12638): zero-PII gift card status read (`crm.mcp.gift_cards`) and zero-PII expiry wake read (`crm.wake.gift_cards`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-gift-cards.db.test.ts.
+  'crm.mcp.gift_cards:ludy.read',
+  'crm.wake.gift_cards:ludy.read',
+  // Unified multi-channel marketing campaign workspace read (#12848, Wave I4, graduated from Step 0 #12854): zero-PII campaign list, pre-launch readiness counts, and currency-grouped ROI metrics (`social.mcp.campaigns`), strictly gated to owner/admin company grants holding `ludy.read`, `tainted: true`. Pinned in test/invariant/social-campaigns.db.test.ts.
+  'social.mcp.campaigns:ludy.read',
+  // External collaborator (CTV / KOC) affiliate tracking and monthly commissions (#12847, Wave I3, graduated from Step 0 #12853): zero-PII affiliate performance & payout summary MCP read (`crm.mcp.affiliates`) and zero-PII settlement/clawback wake read (`crm.wake.affiliates`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-affiliate-ctv.db.test.ts.
+  'crm.mcp.affiliates:ludy.read',
+  'crm.wake.affiliates:ludy.read',
+  // Customer birthday perks and consumable product reorder cadence (#12846, Wave I2, graduated from Step 0 #12856): zero-PII lifecycle due-window MCP read (`crm.mcp.lifecycle_due`) and sweep wake read (`crm.wake.lifecycle_due`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/crm-birthday-reorder.db.test.ts.
+  'crm.mcp.lifecycle_due:ludy.read',
+  'crm.wake.lifecycle_due:ludy.read',
+  // Facebook/Instagram Comment Anti-Sniping Auto-Hide and Keyword Comment-to-DM Funnel (#12845, Wave I1, graduated from Step 0 #12857): zero-PII org comment automation status/rules/suggestions/pending-lead read (`kernel.mcp.comment_automation`, `tainted: true`) and zero-PII hidden-phone lead wake read (`kernel.wake.comment_leads`: logId, conversationId, on only; never raw phone numbers, commenter names, or comment bodies), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/conversation-comment-automation.db.test.ts.
+  'kernel.mcp.comment_automation:ludy.read',
+  'kernel.wake.comment_leads:ludy.read',
+  // Time-boxed flash sales, limited-quantity drops, and restock waitlist alerts (#12849, Wave I5, graduated from Step 0 #12884): zero-PII restock waitlist MCP read (`crm.mcp.restock_waitlist`) and zero-PII restocked-item wake read (`crm.wake.restock_waitlist`), strictly gated to owner/admin company grants holding `ludy.read`. Pinned in test/invariant/flash-sales-restock-waitlist.db.test.ts.
+  'crm.mcp.restock_waitlist:ludy.read',
+  'crm.wake.restock_waitlist:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -274,6 +318,7 @@ const SIGN_READS: readonly string[] = [];
 // `social.mcp.occasions` (#8177, step 0): the upcoming Vietnamese occasions of the pack (Tết, 8/3, 20/10, Black Friday; at most 90 days ahead) as an id, a day, the days to go and the name of the pack label, for a company grant holding `ludy.social.draft`
 // (the same listing rule as `ludy_social_brand_context`); every date comes from `occasions.ts`, never typed, and it reads no tenant row. Optional here before Step 1 registers it; graduated into REACHABLE in step 1 (#8177).
 // `social.wake.occasions` (#8318): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-social-occasions.db.test.ts.
+// `social.mcp.campaigns` (#12848, Wave I4, graduated from Step 0 #12854): graduated into REACHABLE in Step 1; pinned in test/invariant/social-campaigns.db.test.ts.
 const SOCIAL_READS: readonly string[] = [
   'social.mcp.channels:ludy.read',
   'social.mcp.change_requests:ludy.read',
@@ -282,7 +327,7 @@ const SOCIAL_READS: readonly string[] = [
 // Graduated into REACHABLE in #6824, #8187 step 1 (`email.wake.facts:ludy.read`), and #10369 Slice 2 (`email.mcp.sequences:ludy.read`, `email.mcp.api_messages:ludy.read`, Step 0 #10459).
 const EMAIL_READS: readonly string[] = [];
 
-// Graduated into REACHABLE in #6825 step 1 (pinned in test/invariant/mcp-ads-attribution.db.test.ts) and #8427 step 1 (`ads.wake.autoboost_refusals:ludy.read`, step 0 was #8664; pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts).
+// Graduated into REACHABLE in #6825 step 1 (pinned in test/invariant/mcp-ads-attribution.db.test.ts), #8427 step 1 (`ads.wake.autoboost_refusals:ludy.read`, step 0 was #8664; pinned in test/invariant/mcp-wake-ads-autoboost-refused.db.test.ts), and #13108 step 1 (`ads.mcp.conversions_health:ludy.read`, step 0 was #13117; pinned in test/invariant/ads-conversions.db.test.ts).
 const ADS_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6625 step 1.
@@ -303,18 +348,30 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.mcp.rep_style_get:ludy.read` (#9314, step 0 #9697): graduated into REACHABLE in Step 1.
 // `crm.mcp.whatsapp_template_status:ludy.read` (#9795, step 0 #9801): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-whatsapp-template-status.db.test.ts.
 // `crm.mcp.items_list:ludy.read` (#6821, step 0 #11835): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-crm-items.db.test.ts.
+// `crm.mcp.custom_fields:ludy.read` (#12122, step 0 #12140): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-custom-fields.db.test.ts.
+// `crm.mcp.loyalty_status:ludy.read` and `crm.wake.loyalty:ludy.read` (#12391, step 0 #12405): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-loyalty-tiers.db.test.ts.
+// `crm.wake.self_service_orders:ludy.read` (#12504, step 0 #12533): graduated into REACHABLE in Step 1; pinned in test/invariant/landing-page-catalog.db.test.ts.
+// `crm.mcp.service_packs:ludy.read` and `crm.wake.service_packs:ludy.read` (#12506, step 0 #12528): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-service-packs.db.test.ts.
+// `crm.mcp.feedback_list:ludy.read` and `crm.wake.csat_low:ludy.read` (#12508, step 0 #12532): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-csat-testimonials.db.test.ts.
+// `crm.mcp.group_sessions:ludy.read` and `crm.wake.group_sessions:ludy.read` (#12628, step 0 #12646): graduated into REACHABLE in Step 1; pinned in test/invariant/crm-group-sessions.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
   // #9552 (Step 0): partner pitch deck company dossier summary read (identifiers, deck claim topics, unverified gaps, tainted: true; zero personal PII) gated to company grants holding `ludy.engage.write`.
   'crm.mcp.dossier_get:ludy.read',
-  // #12122 (Wave D2, Step 0): CRM custom field definitions and data-class-gated values read for contacts, companies, and deals (owner/admin company grants only).
-  'crm.mcp.custom_fields:ludy.read',
+  // #12507 (Wave G3, graduated from Step 0 #12529): crm.mcp.referral_status and crm.wake.referral_rewards moved to REACHABLE.
+  // #12628 (Wave H2, graduated from Step 0 #12646): crm.mcp.group_sessions and crm.wake.group_sessions moved to REACHABLE.
+  // #12631 (Wave H5, graduated from Step 0 #12635): crm.mcp.order_return_claims and crm.wake.order_return_claims moved to REACHABLE.
+  // #12627 (Wave H1, graduated from Step 0 #12639): crm.mcp.order_milestones and crm.wake.order_milestones moved to REACHABLE.
+  // #12629 (Wave H3, graduated from Step 0 #12638): crm.mcp.gift_cards and crm.wake.gift_cards moved to REACHABLE.
+  // #12847 (Wave I3, graduated from Step 0 #12853): crm.mcp.affiliates and crm.wake.affiliates moved to REACHABLE.
+  // #12846 (Wave I2, graduated from Step 0 #12856): crm.mcp.lifecycle_due and crm.wake.lifecycle_due moved to REACHABLE.
+  // #12849 (Wave I5, graduated from Step 0 #12884): crm.mcp.restock_waitlist and crm.wake.restock_waitlist moved to REACHABLE.
 ];
 
-// `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
+// `kernel.wake.leads:ludy.read` (#8175 PR 2), `kernel.wake.contact_shares:ludy.read` (#8183), and `kernel.wake.comment_leads:ludy.read` (#12845, Step 0 #12857) graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
 const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
 
-// `kernel.mcp.review_links:ludy.read` (#8180), `kernel.mcp.zalo_audience:ludy.read` (#8182), and `kernel.mcp.conversation_context:ludy.read` (#9313) graduated into REACHABLE in Step 1; the list stays, empty.
+// `kernel.mcp.review_links:ludy.read` (#8180), `kernel.mcp.zalo_audience:ludy.read` (#8182), `kernel.mcp.conversation_context:ludy.read` (#9313), and `kernel.mcp.comment_automation:ludy.read` (#12845, Step 0 #12857) graduated into REACHABLE in Step 1; the list stays, empty.
 const KERNEL_READS_PENDING: readonly string[] = [];
 
 // Graduated into REACHABLE in #7647 step 2 (step 0c was #8249); the list stays, empty, as the other graduated lists do.
@@ -467,8 +524,28 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'email.campaign.pause_approved': 'ludy.engage.write',
     // #12121 (graduated from Step 0 #12139): proposal-only twin for Dy to propose creating a direct Sales Order from an Inbox conversation (without a quote); runs only from an approved proposal, as the approver.
     'crm.sales_order.create_direct_approved': 'ludy.engage.write',
-    // #12122 (Wave D2, Step 0): proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal with source citations; runs only from an approved proposal, as the approver, and never silently overwrites human-verified values.
+    // #12122 (Wave D2, graduated from Step 0 #12140): proposal-only twin for Dy to propose filling CRM custom field values on a contact, company, or deal with source citations; runs only from an approved proposal, as the approver, and never silently overwrites human-verified values.
     'crm.custom_field.fill_approved': 'ludy.engage.write',
+    // #12303 (Wave E1, graduated from Step 0 #12323): proposal-only twin for Dy to propose sending a confirmed unpaid Sales Order's public tracking/payment link and VietQR reminder to the customer in Inbox; runs only from an approved proposal, as the approver.
+    'crm.sales_order.send_payment_link_approved': 'ludy.engage.write',
+    // #12388 (Wave F2, Step 0): proposal-only twin for Dy to propose sending one deposit payment reminder email for a booking awaiting deposit hold; runs only from an approved proposal, as the approver.
+    'crm.booking.send_deposit_reminder_approved': 'ludy.engage.write',
+    // #12504 (Wave G1, graduated from Step 0 #12533): proposal-only twin for Dy to propose confirming a pending self-service landing-page Sales Order; runs only from an approved proposal, as the approver, and never auto-posts ledger, invoice, or stock.
+    'crm.sales_order.confirm_approved': 'ludy.engage.write',
+    // #12506 (Wave G2, Step 0): proposal-only twin for Dy to propose sending a grounded prepaid service package renewal reminder/offer for a low-session or expiring pack; runs only from an approved proposal, as the approver.
+    'crm.service_pack.send_renewal_approved': 'ludy.engage.write',
+    // #12628 (Wave H2, graduated from Step 0 #12646): proposal-only twin for Dy to propose sending a grounded waitlist seat-offer message to the next waitlisted attendee after a cancellation opening; runs only from an approved proposal, as the approver.
+    'crm.group_session.send_waitlist_offer_approved': 'ludy.engage.write',
+    // #12629 (Wave H3, Step 0): proposal-only twin for Dy to propose sending a grounded gift card or store credit expiry reminder before expiration; runs only from an approved proposal, as the approver.
+    'crm.gift_card.send_expiry_reminder_approved': 'ludy.engage.write',
+    // #12847 (Wave I3, Step 0): proposal-only twin for Dy to propose sending a grounded monthly CTV/KOC commission settlement summary message; runs only from an approved proposal, as the approver.
+    'crm.affiliate.send_settlement_notice_approved': 'ludy.engage.write',
+    // #12846 (Wave I2, graduated from Step 0 #12856): proposal-only twin for Dy to propose sending a grounded 1-to-1 birthday perk or consumable reorder reminder with optional single-use voucher and /p/<slug> checkout link; runs only from an approved proposal, as the approver.
+    'crm.lifecycle.send_reminder_approved': 'ludy.engage.write',
+    // #12849 (Wave I5, graduated from Step 0 #12884): proposal-only twin for Dy to propose sending a back-in-stock notice to one opted-in restock waitlist contact (R2: runs only from an approved proposal, as the approver).
+    'crm.restock_waitlist.send_notice_approved': 'ludy.engage.write',
+    // #13108 (Wave J1, graduated from Step 0 #13117): proposal-only twin for Uy to propose pausing/resuming a degraded outbound Ad Conversions API destination or updating its conversion milestone triggers (R2: runs only from an approved proposal, as the approver).
+    'ads.conversion.destination_action_approved': 'ludy.ads.draft',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
@@ -501,7 +578,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.custom_fields' || q.name === 'crm.mcp.deal_context' || q.name === 'crm.mcp.dossier_get' || q.name === 'crm.mcp.items_list' || q.name === 'crm.mcp.rep_style_get' || q.name === 'crm.mcp.whatsapp_template_status' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.conversation_context' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.signals_unanswered' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'finance.mcp.stock_items' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts' || q.name === 'email.mcp.sequences' || q.name === 'email.mcp.api_messages') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'ads.mcp.conversions_health' || q.name === 'ads.wake.autoboost_refusals' || q.name === 'crm.mcp.affiliates' || q.name === 'crm.mcp.custom_fields' || q.name === 'crm.mcp.deal_context' || q.name === 'crm.mcp.dossier_get' || q.name === 'crm.mcp.feedback_list' || q.name === 'crm.mcp.gift_cards' || q.name === 'crm.mcp.group_sessions' || q.name === 'crm.mcp.items_list' || q.name === 'crm.mcp.lifecycle_due' || q.name === 'crm.mcp.loyalty_status' || q.name === 'crm.mcp.order_milestones' || q.name === 'crm.mcp.order_return_claims' || q.name === 'crm.mcp.referral_status' || q.name === 'crm.mcp.rep_style_get' || q.name === 'crm.mcp.restock_waitlist' || q.name === 'crm.mcp.service_packs' || q.name === 'crm.mcp.whatsapp_template_status' || q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.affiliates' || q.name === 'crm.wake.csat_low' || q.name === 'crm.wake.gift_cards' || q.name === 'crm.wake.group_sessions' || q.name === 'crm.wake.lifecycle_due' || q.name === 'crm.wake.loyalty' || q.name === 'crm.wake.order_milestones' || q.name === 'crm.wake.order_return_claims' || q.name === 'crm.wake.referral_rewards' || q.name === 'crm.wake.self_service_orders' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'crm.wake.restock_waitlist' || q.name === 'crm.wake.service_packs' || q.name === 'crm.wake.zns_unknown' || q.name === 'kernel.mcp.comment_automation' || q.name === 'kernel.mcp.conversation_context' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.signals_unanswered' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'kernel.wake.comment_leads' || q.name === 'finance.mcp.marketplace_order' || q.name === 'finance.mcp.stock_items' || q.name === 'social.mcp.campaigns' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts' || q.name === 'email.mcp.sequences' || q.name === 'email.mcp.api_messages') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 

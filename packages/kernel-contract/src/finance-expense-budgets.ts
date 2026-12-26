@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Monthly operating expense budgets (Budget vs Actual) for one legal entity and calendar month (#7929, Wave 65a; Refs #7892,
-// plan docs/plan/expense-budgets-and-recurring-vouchers.md). Seven fixed SME operating categories compatible with TT133 and TT99;
-// zero-setup defaults initialize from the trailing 3 ended months of posted 641/642/154 ledger averages in the same chart.
+// Monthly operating expense budgets (Budget vs Actual) for one legal entity and calendar month (#7929, Wave 65a; Refs #7892, #12384,
+// plan docs/plan/expense-budgets-and-recurring-vouchers.md). Seven fixed SME operating categories compatible with Vietnam TT133/TT99
+// (641/642/154) and Global pack regimes US GAAP, UK GAAP, IFRS for SMEs (6100/6200/6300/1220); zero-setup defaults initialize from
+// the trailing 3 ended months of posted operating expense ledger averages in the same chart.
 // All monetary values are canonical decimal strings; JS numbers are never used for money or threshold checks.
 import { z } from 'zod';
+import { ACCOUNTING_REGIMES, zAccountingRegime } from './accounting-standards.ts';
 import { zId, zMoney } from './schemas.ts';
 
 export const EXPENSE_BUDGET_CATEGORIES = ['rent', 'payroll_bhxh', 'ads', 'saas_software', 'utilities', 'logistics', 'office_other'] as const;
@@ -18,8 +20,8 @@ export const EXPENSE_BUDGET_SOURCES = ['manual', 'default_3m_avg', 'none'] as co
 export const zExpenseBudgetSource = z.enum(EXPENSE_BUDGET_SOURCES);
 export type ExpenseBudgetSource = z.infer<typeof zExpenseBudgetSource>;
 
-export const EXPENSE_BUDGET_REGIMES = ['tt133', 'tt99'] as const;
-export const zExpenseBudgetRegime = z.enum(EXPENSE_BUDGET_REGIMES);
+export const EXPENSE_BUDGET_REGIMES = ACCOUNTING_REGIMES;
+export const zExpenseBudgetRegime = zAccountingRegime;
 export type ExpenseBudgetRegime = z.infer<typeof zExpenseBudgetRegime>;
 
 export const EXPENSE_BUDGET_WARNING_PERCENT = '80';
@@ -122,6 +124,12 @@ export const RECURRING_EXPENSE_GENERATION_STATUSES = ['not_generated', 'pending_
 export const zRecurringExpenseGenerationStatus = z.enum(RECURRING_EXPENSE_GENERATION_STATUSES);
 export type RecurringExpenseGenerationStatus = z.infer<typeof zRecurringExpenseGenerationStatus>;
 
+export const RECURRING_EXPENSE_VARIANCE_STATUSES = ['missing_bill', 'price_spike', 'on_track', 'inactive'] as const;
+export const zRecurringExpenseVarianceStatus = z.enum(RECURRING_EXPENSE_VARIANCE_STATUSES);
+export type RecurringExpenseVarianceStatus = z.infer<typeof zRecurringExpenseVarianceStatus>;
+
+export const RECURRING_EXPENSE_SPIKE_THRESHOLD_PERCENT = '20';
+
 // Strictly positive amount up to 10^15 (matching numeric(20, 4) CHECK amount > 0 AND amount <= 1000000000000000).
 const zPositiveRecurringAmount = z
   .string()
@@ -175,11 +183,54 @@ export const zRecurringExpenseTemplateView = z.object({
 });
 export type RecurringExpenseTemplateView = z.infer<typeof zRecurringExpenseTemplateView>;
 
+export const zRecurringExpenseVarianceItem = z.object({
+  templateId: zId,
+  label: z.string(),
+  category: zExpenseBudgetCategory,
+  voucherType: zRecurringExpenseVoucherType,
+  expenseAccount: z.string(),
+  cashAccount: z.string(),
+  partyId: zId.nullable(),
+  partyName: z.string().nullable(),
+  dayOfMonth: z.number().int().min(1).max(31),
+  voucherDate: z.string(),
+  generationStatus: zRecurringExpenseGenerationStatus,
+  proposalId: zId.nullable(),
+  expectedAmount: zMoney,
+  postedAmount: zMoney,
+  varianceAmount: zMoney,
+  variancePercent: z.string().nullable(),
+  status: zRecurringExpenseVarianceStatus,
+  accrualNeeded: z.boolean(),
+});
+export type RecurringExpenseVarianceItem = z.infer<typeof zRecurringExpenseVarianceItem>;
+
+// Aggregate totals across up to RECURRING_EXPENSE_TEMPLATES_MAX (100) templates can reach 10^17,
+// exceeding single-item zMoney's 16 integer digit limit.
+const zAggregateMoney = z.string().regex(/^-?\d{1,20}(\.\d{1,8})?$/, 'aggregate decimal string');
+
+export const zRecurringExpenseVarianceSummary = z.object({
+  month: zExpenseBudgetMonth,
+  spikeThresholdPercent: z.string(),
+  activeCount: z.number().int().nonnegative(),
+  missingBillCount: z.number().int().nonnegative(),
+  priceSpikeCount: z.number().int().nonnegative(),
+  onTrackCount: z.number().int().nonnegative(),
+  actionableAccrualCount: z.number().int().nonnegative(),
+  totalExpectedAmount: zAggregateMoney,
+  totalPostedAmount: zAggregateMoney,
+  totalMissingAmount: zAggregateMoney,
+  totalSpikeExcessAmount: zAggregateMoney,
+  items: z.array(zRecurringExpenseVarianceItem),
+});
+export type RecurringExpenseVarianceSummary = z.infer<typeof zRecurringExpenseVarianceSummary>;
+
 export const zFinanceRecurringExpenseTemplatesList = z.object({
   legalEntityId: zId,
   month: zExpenseBudgetMonth,
   templates: z.array(zRecurringExpenseTemplateView),
   limit: z.number().int().positive(),
+  varianceSummary: zRecurringExpenseVarianceSummary.optional(),
 });
 export type FinanceRecurringExpenseTemplatesList = z.infer<typeof zFinanceRecurringExpenseTemplatesList>;
 

@@ -7,9 +7,20 @@
 // It is read, never written: nothing here stores a text, chooses an account or a supplier, or starts a resolution; a person picks and a person approves the voucher. When there is no model, the
 // member's calls are too frequent, the AI budget is spent, the call fails or its text is refused, the answer names the state (`ai`) with no words and the screen shows its own template, so
 // everything works with AI off. A text is kept for a while by its facts, so opening the same count again does not pay twice. A failure is named, never quoted.
-import { AiBudgetExhaustedError, stockSurplusFactsText, type InboxReader, type StockSurplusFacts } from '@ludy/agent';
+import {
+  AiBudgetExhaustedError,
+  normalizeAgentCurrency,
+  stockSurplusFactsText,
+  type InboxReader,
+  type StockSurplusFacts,
+} from '@ludy/agent';
 import type { StockSurplusNote, StockSurplusSource } from '@ludy/kernel-contract';
 import type { DraftBudget } from './ai-draft-limit.ts';
+
+export interface StockSurplusAiOptions {
+  currency?: string | undefined;
+  regime?: StockSurplusFacts['regime'] | undefined;
+}
 
 export interface StockSurplusAi {
   reader: Pick<InboxReader, 'stockSurplusNote'> | null;
@@ -27,7 +38,12 @@ export function stockSurplusAi(reader: StockSurplusAi['reader'], budget: DraftBu
 }
 
 // The facts the explanation is written from: nothing the source holds beyond the date, the items, the total and the supplier's name and receipt date.
-export function stockSurplusFacts(source: StockSurplusSource, language: 'vi' | 'en'): StockSurplusFacts {
+export function stockSurplusFacts(
+  source: StockSurplusSource,
+  language: 'vi' | 'en',
+  options?: StockSurplusAiOptions,
+): StockSurplusFacts {
+  const currency = normalizeAgentCurrency(options?.currency);
   return {
     language,
     countDate: source.countDate,
@@ -35,13 +51,23 @@ export function stockSurplusFacts(source: StockSurplusSource, language: 'vi' | '
     moreItems: source.moreItems,
     total: source.total,
     supplier: source.supplier ? { name: source.supplier.name, lastReceived: source.supplier.lastReceived } : null,
+    ...(currency !== 'VND' ? { currency } : {}),
+    ...(options?.regime !== undefined ? { regime: options.regime } : {}),
   };
 }
 
-export async function explainSurplus(ai: StockSurplusAi, orgId: string, userId: string, source: StockSurplusSource, language: 'vi' | 'en', now: () => number = Date.now): Promise<StockSurplusNote> {
+export async function explainSurplus(
+  ai: StockSurplusAi,
+  orgId: string,
+  userId: string,
+  source: StockSurplusSource,
+  language: 'vi' | 'en',
+  now: () => number = Date.now,
+  options?: StockSurplusAiOptions,
+): Promise<StockSurplusNote> {
   const answer = (state: StockSurplusNote['ai'], explanation: string | null = null): StockSurplusNote => ({ ...source, ai: state, explanation });
   if (!ai.reader) return answer('off');
-  const told = stockSurplusFacts(source, language);
+  const told = stockSurplusFacts(source, language, options);
   const key = `${orgId}\n${language}\n${stockSurplusFactsText(told)}`;
   const hit = ai.kept.get(key);
   if (hit && now() - hit.at < (hit.text === null ? STOCK_SURPLUS_REFUSED_KEEP_MS : STOCK_SURPLUS_KEEP_MS)) return hit.text === null ? answer('refused') : answer('used', hit.text);

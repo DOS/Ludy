@@ -36,7 +36,16 @@ import {
   type UserActor,
 } from '@ludy/kernel-runtime';
 import { acquireChannelLocksForStoredRow } from './advisory-lock.ts';
-import { agentCommands } from './agents.ts';
+import { buildAgentCommands } from './agents.ts';
+import {
+  countActiveOrgStorageBytes,
+  quotaWarnCommand,
+  resolveSoftHardQuota,
+  storageQuotaExceededError,
+  type ResourceQuotaSnapshotReader,
+  type ResourceQuotaSnapshotResult,
+  type ResourceQuotasSnapshot,
+} from './billing-quotas.ts';
 import { channelCommands } from './channels.ts';
 import { extensionCommands } from './extension.ts';
 import { mcpCommands } from './mcp.ts';
@@ -65,8 +74,17 @@ import { extractionCommands, legalEntityMoveRefused, readAgainIn, refuseWhileRee
 import { ingestFileRow, zIngestFile } from './files.ts';
 import { createOrgCommand, myOrgs, orgCreateCommand, type OrgCreateLimits, type OrgSummary } from './identity.ts';
 import { syncExternalOrgCommand, syncExternalOrgSystemCommand } from './external-org-sync.ts';
-import { acceptInvite, createInvite, inviteCreateCommand, revokeInvite, type InviteLimits } from './invites.ts';
-import { mailCommands, queueContactMail, queueMemberMail } from './mail.ts';
+import {
+  acceptInvite,
+  createInvite,
+  inviteAcceptCommand,
+  inviteCreateCommand,
+  revokeInvite,
+  type InviteLimits,
+  type SeatCeilingSnapshotReader,
+  type SeatCeilingSnapshotResult,
+} from './invites.ts';
+import { buildMailCommands, queueContactMail, queueMemberMail } from './mail.ts';
 import { mailReplyStopCommands } from './mail-reply-stop.ts';
 import { auditLogCommands } from './audit-log.ts';
 import { personalDataCommands } from './personal-data.ts';
@@ -91,14 +109,19 @@ import { homeLayoutCommands, type HomeLayoutAppsOptions } from './home-layout.ts
 import { memberNavPrefsCommands } from './member-nav-prefs.ts';
 import { legalEntityCommands } from './legal-entities.ts';
 import { numberingCommands } from './numbering.ts';
-import { cancelMemberVyRuns, memberVyCommands } from './member-vy.ts';
+import { buildMemberVyCommands, cancelMemberVyRuns } from './member-vy.ts';
 import { roleCommands } from './roles.ts';
 import { calendarCommands } from './calendar.ts';
 import { dropMemberCalendarConnections } from './calendar-connections.ts';
 import { meetingPlatformCommands } from './meeting-platform.ts';
 import { proposalReminderCommands } from './proposal-reminders.ts';
 import { PROPOSAL_PREPARERS, REQUESTABLE, preparedCoAuthors, preparedEntity, resubmitProposal, zPreparedProposal } from './proposal-resubmit.ts';
-import { aiBudgetCommands } from './ai-budget.ts';
+import {
+  buildAiBudgetCommands,
+  type BillingSnapshotForAi,
+  type BillingSnapshotPort,
+  type CommercialAiBudget,
+} from './ai-budget.ts';
 import { DEFAULT_UPLOAD_BYTES_PER_DAY, admitUpload, admitUploadCommand, assertUploadCapNotReached, usageCommands } from './usage-limits.ts';
 import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
@@ -106,7 +129,12 @@ import { hrMinutesAttachCommands } from './hr-minutes-attach.ts';
 import { orgApiKeyCommands } from './api-keys.ts';
 import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
-import { coworkerChatCommands } from './coworker-chat.ts';
+import {
+  buildCoworkerChatCommands,
+  type CoworkerBillingEntitlementItem,
+  type CoworkerBillingSnapshotPort,
+  type CoworkerBillingSnapshotResult,
+} from './coworker-chat.ts';
 import { externalConnectorCommands } from './external-connectors.ts';
 import { externalMcpCommands } from './external-mcp.ts';
 import { emitProposalDecided } from './proposal-decided.ts';
@@ -153,6 +181,7 @@ const PROPOSAL_COMMANDS = new Set([
   'finance.einvoice.issue',
   // A payment to a supplier approved in Ludy (#3113 S2): posts to no ledger (Ludy moves no money).
   'finance.supplier_payment.record',
+  'finance.disbursement_batch.approve_dispatch',
   // The settlement of an approved supplier payment (#3700 S3c): records a bank voucher that names the payment and moves it to paid.
   'finance.supplier_payment.settle.record',
   // Standalone TK 141 employee advance disbursement, cash refund (#11438), and expense claim / settlement (#10102, Wave 5C-B1): posts to the ledger under lockBooks.
@@ -165,6 +194,8 @@ const PROPOSAL_COMMANDS = new Set([
   ...ENGAGE_PROPOSALS.map((p) => p.command),
   // Campaign reply opt-out suppression proposed by Uy (#9834): runs kernel.mail.suppression.add as the approving owner or admin.
   'email.reply.suppress_approved',
+  // Recurring retainer renewal quote + check-in proposed by Dy (#12304, Wave E2): runs crm.quote.save as the approving owner or admin.
+  'crm.retainer.renewal_approve',
 ]);
 // The proposals a user may ask for and their preparers: PROPOSAL_PREPARERS in proposal-resubmit.ts.
 const ADMINS = ['owner', 'admin'] as const;
@@ -455,11 +486,16 @@ export interface UploadBeginLimits {
 
 export const DEFAULT_UPLOAD_BEGIN_LIMITS: UploadBeginLimits = { perMinute: 20 };
 
+export interface BeginUploadOptions {
+  readonly billingSnapshot?: ResourceQuotaSnapshotReader | undefined;
+}
+
 // Opens a single-use grant for one presigned upload to a random staging key. The database sets the 5-minute expiry
 // and the creator (the user in the sealed context). The API signs the upload form for the returned key.
 export function beginUploadCommand(
   limits: UploadBeginLimits = DEFAULT_UPLOAD_BEGIN_LIMITS,
   limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY,
+  options?: BeginUploadOptions,
 ) {
   if (!Number.isInteger(limits.perMinute) || limits.perMinute < 1 || limits.perMinute > 1000) {
     throw new Error('perMinute must be an integer from 1 to 1000');
@@ -482,6 +518,8 @@ export function beginUploadCommand(
       if (ctx.actor.extension && input.purpose !== 'meeting_audio' && input.purpose !== 'meeting_video') {
         throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy chỉ tải lên được âm thanh và hình của cuộc họp', { rule: 'extension_scope' });
       }
+      // Resolve commercial storage quota before acquiring the per-user upload lock (Section 3.5 / 4.4).
+      const storageQuota = await resolveSoftHardQuota(options?.billingSnapshot, ctx.orgId, 'storageBytes');
       // import: a spreadsheet for a module's import (#465), at most 10 MB.
       const maxBytes = input.purpose === 'meeting_audio'
         ? MAX_MEETING_AUDIO_BYTES
@@ -515,6 +553,13 @@ export function beginUploadCommand(
       }
       // Read-only "already over" check (#7263): do not issue a presigned staging grant when the org is already at or over its 24h cap.
       await assertUploadCapNotReached(ctx.trx, ctx.orgId, limitBytes);
+      // Commercial active storage hard ceiling (Issue #12738 Slice 1E, Section 4.4).
+      if (storageQuota && storageQuota.hard !== null) {
+        const currentBytes = await countActiveOrgStorageBytes(ctx.trx, ctx.orgId);
+        if (currentBytes >= BigInt(storageQuota.hard)) {
+          throw storageQuotaExceededError(storageQuota.hard, Number(currentBytes));
+        }
+      }
       const row = await ctx.trx
         .insertInto('ludy_kernel.file_upload')
         .values({ org_id: ctx.orgId, staging_key: newStagingKey(), created_by: userId, max_bytes: String(maxBytes), purpose: input.purpose })
@@ -767,6 +812,7 @@ const SYSTEM_PREPARERS = {
   'ads.campaign.launch': 'ads.autoboost.prepare_approval',
   'finance.voucher.record': 'finance.payment_collection.prepare_receipt',
   'email.reply.suppress_approved': 'email.reply.prepare_suppression',
+  'crm.retainer.renewal_approve': 'crm.retainer.prepare_renewal_proposal',
 } as const;
 
 // The system files a proposal on a person's behalf (never in their name): the request is authored by the system, so with no person among its authors any eligible owner or admin approves
@@ -774,7 +820,10 @@ const SYSTEM_PREPARERS = {
 // database's gate. A draft is asked once: the preparer refuses a draft that already has a request.
 export const requestSystemProposal = defineCommand({
   name: 'kernel.proposal.request_system',
-  input: z.strictObject({ command: z.enum(['ads.campaign.launch', 'finance.voucher.record', 'email.reply.suppress_approved']), input: z.record(z.string(), z.unknown()) }),
+  input: z.strictObject({
+    command: z.enum(['ads.campaign.launch', 'finance.voucher.record', 'email.reply.suppress_approved', 'crm.retainer.renewal_approve']),
+    input: z.record(z.string(), z.unknown()),
+  }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
@@ -809,6 +858,14 @@ export const requestSystemProposal = defineCommand({
         .where('source', '=', 'auto')
         .where('state', 'in', ['requested', 'live'])
         .execute();
+    }
+    if (draft.command === 'crm.retainer.renewal_approve' && typeof draft.payload.cycleId === 'string') {
+      await ctx.run('crm.retainer.link_proposal', {
+        cycleId: draft.payload.cycleId,
+        proposalId: proposal.id,
+        checkinDraft: typeof draft.payload.checkinDraft === 'string' ? draft.payload.checkinDraft : '',
+        aiOrigin: draft.payload.aiOrigin === 'ai' ? 'ai' : 'deterministic',
+      });
     }
     ctx.audit({ proposal_id: proposal.id, proposal_command: draft.command, requested_by: 'system' });
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.created', 'Hệ thống tạo đề xuất');
@@ -1111,6 +1168,10 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
   'NOT_OWN_SALE',
   'SALE_OTHER_ENTITY',
   'OWN_INVOICE',
+  // CRM recurring retainer renewal proposals (#12304): skip cancelled or already-quoted items without aborting the batch.
+  'RETAINER_CANCELLED',
+  'RETAINER_CYCLE_ALREADY_QUOTED',
+  'RETAINER_CYCLE_NOT_FOUND',
   // A line's account against its direction (#430): revenue on a sale line only.
   'NOT_REVENUE_ACCOUNT',
   'REVENUE_ACCOUNT_ON_PURCHASE',
@@ -1152,7 +1213,7 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
 // The proposals approved one at a time, never in a batch: what opens the way to spend on an ad platform (ADR-0043 point 1,
 // #2294). The approver reads what changes on its own card, and one stale item must not decide the rest. A batch refuses them
 // item by item with BULK_NOT_ALLOWED, without running them.
-const SINGLE_APPROVAL_COMMANDS = ['ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.supplier_payment.settle.record', 'finance.partner_reconciliation.apply', 'finance.advance_request.refund_approve', ...ENGAGE_PROPOSALS.map((p) => p.command)];
+const SINGLE_APPROVAL_COMMANDS = ['ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.disbursement_batch.approve_dispatch', 'finance.supplier_payment.settle.record', 'finance.partner_reconciliation.apply', 'finance.advance_request.refund_approve', ...ENGAGE_PROPOSALS.map((p) => p.command)];
 
 // Whether a nested approval's error refuses only that item.
 export function isBulkItemRefusal(error: unknown): error is DomainError {
@@ -1401,7 +1462,6 @@ export async function revokeOwnSessionsWithoutOrg(runtime: Runtime, actor: UserA
 
 const otherKernelCommands = [
   revokeInvite,
-  acceptInvite,
   changeMemberRole,
   removeMember,
   ingestFile,
@@ -1427,7 +1487,6 @@ const otherKernelCommands = [
   resubmitProposal,
   revokeSession,
   ...offboardingCommands,
-  ...agentCommands,
   ...channelCommands,
   ...extensionCommands,
   ...mcpCommands,
@@ -1441,7 +1500,6 @@ const otherKernelCommands = [
   ...legalEntityCommands,
   ...numberingCommands,
   ...roleCommands,
-  ...memberVyCommands,
   ...calendarCommands,
   ...meetingPlatformCommands,
   setAddress,
@@ -1451,20 +1509,18 @@ const otherKernelCommands = [
   queueContactMail,
   queueMemberMail,
   ...partyCommands,
-  ...mailCommands,
   ...mailReplyStopCommands,
   ...proposalReminderCommands,
   ...taxCalendarCommands,
   ...auditLogCommands,
   ...usageCommands,
-  ...aiBudgetCommands,
+  quotaWarnCommand,
   ...userStatusCommands,
   ...personalDataCommands,
   ...subjectKeyCommands,
   ...hrMinutesAttachCommands,
   ...orgApiKeyCommands,
   ...partnerConnectCommands,
-  ...coworkerChatCommands,
   ...externalConnectorCommands,
   ...externalMcpCommands,
   syncExternalOrgCommand,
@@ -1476,6 +1532,81 @@ const otherKernelCommands = [
 // options.uploadBeginLimits the presigned upload grant rate (default DEFAULT_UPLOAD_BEGIN_LIMITS), options.inviteLimits
 // the invite mails one address may get from all orgs (default DEFAULT_INVITE_LIMITS), options.messageIdDomain the
 // right-hand side of the Message-ID of the mail the kernel records (default DEFAULT_MESSAGE_ID_DOMAIN).
+type KernelBillingSnapshotResult =
+  | { readonly kind: 'self_host' }
+  | {
+      readonly kind: 'fresh';
+      readonly snapshot: {
+        readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined;
+        readonly aiBudget?: CommercialAiBudget | undefined;
+        readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
+      };
+      readonly fetchedAt?: number | undefined;
+    }
+  | {
+      readonly kind: 'stale';
+      readonly snapshot: {
+        readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined;
+        readonly aiBudget?: CommercialAiBudget | undefined;
+        readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
+      };
+      readonly fetchedAt?: number | undefined;
+    }
+  | { readonly kind: 'unavailable'; readonly reason?: string | undefined };
+
+type KernelBillingSnapshotPort = (orgId: string) => Promise<KernelBillingSnapshotResult>;
+
+function toSeatSnapshotReader(port: KernelBillingSnapshotPort | undefined): SeatCeilingSnapshotReader | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<SeatCeilingSnapshotResult> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return { kind: 'unavailable' };
+    if (!res.snapshot.quotas?.seats) return { kind: 'unavailable' };
+    return { kind: res.kind, snapshot: { quotas: { seats: res.snapshot.quotas.seats } } };
+  };
+}
+
+function toQuotaSnapshotReader(port: KernelBillingSnapshotPort | undefined): ResourceQuotaSnapshotReader | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<ResourceQuotaSnapshotResult> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return res.reason !== undefined ? { kind: 'unavailable', reason: res.reason } : { kind: 'unavailable' };
+    if (!res.snapshot.quotas) return { kind: 'unavailable' };
+    return { kind: res.kind, snapshot: { quotas: res.snapshot.quotas } };
+  };
+}
+
+function toAiSnapshotPort(port: KernelBillingSnapshotPort | undefined): BillingSnapshotPort | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<BillingSnapshotForAi> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return res.reason !== undefined ? { kind: 'unavailable', reason: res.reason } : { kind: 'unavailable' };
+    if (!res.snapshot.aiBudget) return { kind: 'unavailable' };
+    return {
+      kind: res.kind,
+      snapshot: { aiBudget: res.snapshot.aiBudget },
+      ...(res.fetchedAt !== undefined ? { fetchedAt: res.fetchedAt } : {}),
+    };
+  };
+}
+
+function toCoworkerSnapshotPort(port: KernelBillingSnapshotPort | undefined): CoworkerBillingSnapshotPort | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<CoworkerBillingSnapshotResult> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return res.reason !== undefined ? { kind: 'unavailable', reason: res.reason } : { kind: 'unavailable' };
+    if (!res.snapshot.coworkers) return { kind: 'unavailable' };
+    return {
+      kind: res.kind,
+      snapshot: { coworkers: res.snapshot.coworkers },
+    };
+  };
+}
+
 export function buildKernelCommands(
   options: {
     orgCreateLimits?: OrgCreateLimits;
@@ -1491,28 +1622,57 @@ export function buildKernelCommands(
     appBusy?: Readonly<Record<string, AppBusyProbe>>;
     // Deployment modules and org entitlements for effective module checks (kernel.member.home_layout.save).
     apps?: HomeLayoutAppsOptions;
+    // Server-side billing snapshot reader for commercial quota hooks (seat ceiling in invites + AiMeter cap/overage, #12738).
+    billingSnapshot?: KernelBillingSnapshotPort | undefined;
+    // True when BILLING_ENTITLEMENTS_URL is configured (hosted commercial mode); keeps disable writes free of network calls.
+    billingCommercial?: boolean | undefined;
     // Per-org daily Google/YouTube Data API quota cap across all of an org's YouTube channels (#3149).
     youtubeOrgDailyBudget?: number | undefined;
+    // Canonical public origin used to compose optional same-org links in keyword comment-to-DM replies (#12845).
+    publicOrigin?: string | null | undefined;
   } = {},
 ): CommandDef<any, any>[] {
+  const seatBillingSnapshot = toSeatSnapshotReader(options.billingSnapshot);
+  const quotaBillingSnapshot = toQuotaSnapshotReader(options.billingSnapshot);
+  const aiBillingSnapshot = toAiSnapshotPort(options.billingSnapshot);
+  const coworkerBillingSnapshot = toCoworkerSnapshotPort(options.billingSnapshot);
   return [
     options.orgCreateLimits || options.shippedModules
       ? orgCreateCommand(options.orgCreateLimits, options.shippedModules ? { shipped: options.shippedModules } : {})
       : createOrgCommand,
-    options.inviteLimits || options.messageIdDomain
-      ? inviteCreateCommand(options.inviteLimits, { messageIdDomain: options.messageIdDomain })
+    options.inviteLimits || options.messageIdDomain || seatBillingSnapshot
+      ? inviteCreateCommand(options.inviteLimits, {
+          messageIdDomain: options.messageIdDomain,
+          billingSnapshot: seatBillingSnapshot,
+        })
       : createInvite,
+    seatBillingSnapshot ? inviteAcceptCommand({ billingSnapshot: seatBillingSnapshot }) : acceptInvite,
     ...otherKernelCommands,
+    ...buildMailCommands({ billingSnapshot: quotaBillingSnapshot }),
+    ...buildCoworkerChatCommands({
+      billingSnapshot: coworkerBillingSnapshot,
+      billingCommercial: options.billingCommercial,
+    }),
+    ...buildAgentCommands({ billingSnapshot: aiBillingSnapshot }),
+    ...buildMemberVyCommands({ billingSnapshot: aiBillingSnapshot }),
+    ...buildAiBudgetCommands({ billingSnapshot: aiBillingSnapshot }),
   ...zaloShareInfoCommands,
-    ...(options.youtubeOrgDailyBudget !== undefined ? buildConversationCommands({ youtubeOrgDailyBudget: options.youtubeOrgDailyBudget }) : conversationCommands),
+    ...(options.youtubeOrgDailyBudget !== undefined || options.publicOrigin !== undefined
+      ? buildConversationCommands({
+          ...(options.youtubeOrgDailyBudget !== undefined ? { youtubeOrgDailyBudget: options.youtubeOrgDailyBudget } : {}),
+          ...(options.publicOrigin !== undefined ? { publicOrigin: options.publicOrigin } : {}),
+        })
+      : conversationCommands),
     ...taxLookupCommands,
     ...homeLayoutCommands(options.apps ? { apps: options.apps } : {}),
     ...memberNavPrefsCommands,
     setAppCommand({ ...(options.shippedModules ? { shipped: options.shippedModules } : {}), ...(options.appBusy ? { busy: options.appBusy } : {}) }),
-    options.uploadBeginLimits || options.uploadBytesPerDay
-      ? beginUploadCommand(options.uploadBeginLimits, options.uploadBytesPerDay)
+    options.uploadBeginLimits || options.uploadBytesPerDay || quotaBillingSnapshot
+      ? beginUploadCommand(options.uploadBeginLimits, options.uploadBytesPerDay, { billingSnapshot: quotaBillingSnapshot })
       : beginUpload,
-    options.uploadBytesPerDay ? admitUploadCommand(options.uploadBytesPerDay) : admitUpload,
+    options.uploadBytesPerDay || quotaBillingSnapshot
+      ? admitUploadCommand(options.uploadBytesPerDay, { billingSnapshot: quotaBillingSnapshot })
+      : admitUpload,
     options.inboundRotateLimits ? inboundRotateCommand(options.inboundRotateLimits) : rotateInbound,
     options.inboundRotateLimits ? conversationAddressRotateCommand(options.inboundRotateLimits) : rotateConversationAddress,
   ];

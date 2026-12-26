@@ -25,6 +25,8 @@ jobs:
     outputs:
       docs_only: ${{ steps.docs.outputs.docs_only }}
       invariant_only: ${{ steps.paths.outputs.invariant_only }}
+      scope: ${{ steps.scope.outputs.scope }}
+      run_e2e: ${{ steps.scope.outputs.run_e2e }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,9 +44,17 @@ jobs:
         id: docs
         env:
           EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
           set -euo pipefail
+          case "$BASE_REF" in
+            main|release|release/*)
+              echo "docs_only=false: pull requests targeting main or release always run the full matrix"
+              echo "docs_only=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
           if [ "$EVENT" = pull_request ] && git cat-file -e 'HEAD^1:tools/ci/docs-only.mjs' 2>/dev/null; then
             git show 'HEAD^1:tools/ci/docs-only.mjs' > "$RUNNER_TEMP/docs-only.mjs"
             GITHUB_EVENT_NAME="$EVENT" node "$RUNNER_TEMP/docs-only.mjs"
@@ -59,9 +69,18 @@ jobs:
         id: paths
         env:
           EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
           set -euo pipefail
+          case "$BASE_REF" in
+            main|release|release/*)
+              echo "invariant_only=false: pull requests targeting main or release always run the full matrix"
+              echo "skip_web=false" >> "$GITHUB_OUTPUT"
+              echo "invariant_only=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
           if [ "$EVENT" = pull_request ] && git cat-file -e 'HEAD^1:tools/ci/path-fast-paths.mjs' 2>/dev/null; then
             git show 'HEAD^1:tools/ci/path-fast-paths.mjs' > "$RUNNER_TEMP/path-fast-paths.mjs"
             GITHUB_EVENT_NAME="$EVENT" node "$RUNNER_TEMP/path-fast-paths.mjs"
@@ -69,6 +88,40 @@ jobs:
             echo "invariant_only=false: not a pull request, or the base has no tools/ci/path-fast-paths.mjs yet"
             echo "skip_web=false" >> "$GITHUB_OUTPUT"
             echo "invariant_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Fail-closed CI path scoping (#13169): apps/web-only PRs to dev skip Playwright app e2e shards and the AI stack
+      # while Marketing site a11y/perf and unit tests run in ci.yml. Runs HEAD^1's copy so a PR cannot widen its own scope.
+      - name: CI path scope (classifier from base)
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ] \
+            && git cat-file -e 'HEAD^1:tools/ci/ci-scope.mjs' 2>/dev/null \
+            && git cat-file -e 'HEAD^1:tools/ci/docs-only.mjs' 2>/dev/null \
+            && git cat-file -e 'HEAD^1:tools/ci/protected-paths.mjs' 2>/dev/null; then
+            rm -rf "$RUNNER_TEMP/ci-scope"
+            mkdir -p "$RUNNER_TEMP/ci-scope"
+            git show 'HEAD^1:tools/ci/docs-only.mjs' > "$RUNNER_TEMP/ci-scope/docs-only.mjs"
+            git show 'HEAD^1:tools/ci/protected-paths.mjs' > "$RUNNER_TEMP/ci-scope/protected-paths.mjs"
+            git show 'HEAD^1:tools/ci/ci-scope.mjs' > "$RUNNER_TEMP/ci-scope/ci-scope.mjs"
+            GITHUB_EVENT_NAME="$EVENT" node "$RUNNER_TEMP/ci-scope/ci-scope.mjs"
+          else
+            echo "scope=full: not a pull request, or the base has no tools/ci/ci-scope.mjs yet"
+            {
+              echo "scope=full"
+              echo "docs_only=false"
+              echo "run_db=true"
+              echo "run_backend=true"
+              echo "run_app=true"
+              echo "run_web=true"
+              echo "run_e2e=true"
+              echo "run_docker=true"
+            } >> "$GITHUB_OUTPUT"
           fi
 
   # The suite ran as one job: 130 tests one after another took 22 to 24 minutes against a 25-minute timeout (#2788). It runs in
@@ -79,7 +132,7 @@ jobs:
   # docker compose" is the gate job below, which passes only when every shard passed.
   shard:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.invariant_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.invariant_only != 'true' && needs.changes.outputs.run_e2e != 'false'
     name: Playwright shard ${{ matrix.shard }} of 16
     runs-on: ubuntu-latest
     # Measured on dev (2026-12-21, #11457): about 2 to 3 minutes of setup (Chromium with its system packages, the stack build).
@@ -287,7 +340,7 @@ jobs:
   # e2e/tests-ai with their own Playwright config. The shards never run them and this job never runs the shards' files. The gate below needs it.
   ai:
     needs: [changes]
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.invariant_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.invariant_only != 'true' && needs.changes.outputs.run_e2e != 'false'
     name: Playwright AI stack (fake model)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -444,12 +497,15 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           INVARIANT_ONLY: ${{ needs.changes.outputs.invariant_only }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          RUN_E2E: ${{ needs.changes.outputs.run_e2e }}
           SHARDS: ${{ needs.shard.result }}
           AI: ${{ needs.ai.result }}
         run: |
           set -euo pipefail
-          echo "docs-only change: $CHANGES, docs_only: ${DOCS_ONLY:-<unset>}, invariant_only: ${INVARIANT_ONLY:-<unset>}"
+          echo "docs-only change: $CHANGES, docs_only: ${DOCS_ONLY:-<unset>}, invariant_only: ${INVARIANT_ONLY:-<unset>}, scope: ${SCOPE:-<unset>}, run_e2e: ${RUN_E2E:-<unset>}"
           test "$CHANGES" = success
+          test "$DOCS_ONLY" = false || test "$SCOPE" = docs_only
           # A docs-only pull request (#9454) skipped the shards and the AI stack on purpose.
           if [ "$DOCS_ONLY" = true ]; then
             echo "Docs-only pull request: Playwright was skipped (tools/ci/docs-only.mjs)."
@@ -462,5 +518,14 @@ jobs:
             test "$AI" = skipped || test "$AI" = success
             exit 0
           fi
+          # A marketing-site-only pull request (#13169) skipped Playwright on purpose (web a11y/perf and unit checks run in ci.yml).
+          if [ "$RUN_E2E" = false ]; then
+            test "$SCOPE" = web_only
+            echo "Scoped pull request ($SCOPE): Playwright was skipped (tools/ci/ci-scope.mjs)."
+            test "$SHARDS" = skipped || test "$SHARDS" = success
+            test "$AI" = skipped || test "$AI" = success
+            exit 0
+          fi
+          test "$RUN_E2E" = true
           echo "Playwright shards: $SHARDS, AI stack: $AI"
           test "$SHARDS" = success && test "$AI" = success

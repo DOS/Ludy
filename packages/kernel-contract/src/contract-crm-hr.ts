@@ -1,6 +1,46 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import {
+  zAffiliateAttributeOrderInput,
+  zAffiliateAttributeOrderResult,
+  zAffiliateMonthlyStatementInput,
+  zAffiliateMonthlyStatementResult,
+  zAffiliatePartnerDetail,
+  zAffiliatePartnerGetInput,
+  zAffiliatePartnerListInput,
+  zAffiliatePartnerListResult,
+  zAffiliatePartnerRegisterInput,
+  zAffiliatePartnerSetStatusInput,
+  zAffiliatePartnerUpdateInput,
+  zAffiliatePartnerView,
+  zAffiliatePromoKitDraftInput,
+  zAffiliatePromoKitDraftResult,
+  zAffiliateSendSettlementNoticeInput,
+  zAffiliateSendSettlementNoticeResult,
+  zAffiliateSettleMonthInput,
+  zAffiliateSettleMonthResult,
+  zAffiliateSettlementDraftInput,
+  zAffiliateSettlementDraftResult,
+  zAffiliateStatementCsvInput,
+  zAffiliateStatementCsvResult,
+} from './crm-affiliates.ts';
+import {
+  zRestockWaitlistCancelInput,
+  zRestockWaitlistCancelResult,
+  zRestockWaitlistDraftNoticeInput,
+  zRestockWaitlistDraftNoticeResult,
+  zRestockWaitlistListInput,
+  zRestockWaitlistListResult,
+  zRestockWaitlistSendNoticeInput,
+  zRestockWaitlistSendNoticeResult,
+} from './crm-restock-waitlist.ts';
+import {
+  zAttributionBriefQuery,
+  zAttributionBriefResult,
+  zAttributionReport,
+  zAttributionReportQuery,
+} from './crm-attribution.ts';
+import {
   zCrmActivityCreate,
   zCrmActivityDelete,
   zCrmActivityDeleted,
@@ -25,6 +65,16 @@ import {
   zQuietCustomerSetting,
   zQuietCustomerSettingSet,
 } from './crm-pre-meeting-brief.ts';
+import {
+  zHrRecruitingCandidateDetail360Input,
+  zHrRecruitingCandidateDetail360Result,
+  zHrRecruitingPipelineAiStatusInput,
+  zHrRecruitingPipelineAiStatusResult,
+  zHrRecruitingPipelineBoardInput,
+  zHrRecruitingPipelineBoardResult,
+  zHrRecruitingPipelineBriefInput,
+  zHrRecruitingPipelineBriefResult,
+} from './hr-stage46.ts';
 import {
   zHrAttendanceBonusPolicyActionResult,
   zHrAttendanceBonusPolicyCreate,
@@ -144,6 +194,43 @@ import {
   zHrGlobalPayrollBriefResult,
   zHrPayslipPdfResult,
 } from './hr-stage40.ts';
+import {
+  zHrJobPayChangeApplyDueInput,
+  zHrJobPayChangeApplyDueResult,
+  zHrJobPayChangeApproveInput,
+  zHrJobPayChangeBriefAsk,
+  zHrJobPayChangeBriefResult,
+  zHrJobPayChangeCancelInput,
+  zHrJobPayChangeCreateInput,
+  zHrJobPayChangeListInput,
+  zHrJobPayChangeListResult,
+  zHrJobPayChangePreviewInput,
+  zHrJobPayChangePreviewResult,
+  zHrJobPayChangeRejectInput,
+  zHrJobPayChangeView,
+} from './hr-stage43.ts';
+import {
+  zHrPayrollGuidedAiStatusInput,
+  zHrPayrollGuidedAiStatusResult,
+  zHrPayrollGuidedBriefAsk,
+  zHrPayrollGuidedBriefResult,
+  zHrPayrollGuidedPublishPayslipsInput,
+  zHrPayrollGuidedPublishPayslipsResult,
+  zHrPayrollGuidedStateAsk,
+  zHrPayrollGuidedStateResult,
+  zHrPayrollGuidedSyncAllInput,
+  zHrPayrollGuidedSyncAllResult,
+} from './hr-stage42.ts';
+import {
+  zHrSelfLeavePreviewInput,
+  zHrSelfLeavePreviewResult,
+  zHrTeamLeaveCalendarAiStatusInput,
+  zHrTeamLeaveCalendarAiStatusResult,
+  zHrTeamLeaveCalendarBriefInput,
+  zHrTeamLeaveCalendarBriefResult,
+  zHrTeamLeaveCalendarReadInput,
+  zHrTeamLeaveCalendarReadResult,
+} from './hr-stage44.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -330,6 +417,20 @@ import {
   zHrMinutesCopyView,
 } from './hr-minutes-copy.ts';
 import {
+  zCrmCustomFieldArchive,
+  zCrmCustomFieldCreate,
+  zCrmCustomFieldDefinition,
+  zCrmCustomFieldList,
+  zCrmCustomFieldSetValues,
+  zCrmCustomFieldSuggestInput,
+  zCrmCustomFieldSuggestOutput,
+  zCrmCustomFieldUpdate,
+  zCrmCustomFieldValuesBatch,
+  zCrmCustomFieldValuesBatchOutput,
+  zCrmCustomFieldValuesGet,
+  zCrmCustomFieldValuesGetOutput,
+} from './crm-custom-fields.ts';
+import {
   zImportBatch,
   zImportCommit,
   zImportCommitted,
@@ -339,6 +440,8 @@ import {
   zImportPreviewQuery,
   zImportRef,
   zImportStage,
+  zImportStageCustomFields,
+  zImportStageCustomFieldsResult,
   zImportTaxLookupResult,
 } from './contact-import.ts';
 import {
@@ -348,6 +451,144 @@ import {
   zSalesWeekSummary,
   zSalesWeekSummaryInput,
 } from './crm-sales-week.ts';
+import {
+  zLeadScoreCreateFollowupTaskInput,
+  zLeadScoreCreateFollowupTaskResult,
+  zLeadScorePartyGetInput,
+  zLeadScorePartyGetResult,
+  zLeadScoreQueueListInput,
+  zLeadScoreQueueListResult,
+  zLeadScoreRecomputeInput,
+  zLeadScoreRecomputeResult,
+  zLeadScoreRulesListInput,
+  zLeadScoreRulesListResult,
+  zLeadScoreRulesResetInput,
+  zLeadScoreRulesResetResult,
+  zLeadScoreRulesSaveInput,
+  zLeadScoreRulesSaveResult,
+  zLeadScoreSuggestFollowupInput,
+  zLeadScoreSuggestFollowupResult,
+} from './crm-lead-scoring.ts';
+import {
+  zLifecycleDueListInput,
+  zLifecycleDueListResult,
+  zLifecycleEnrollSequenceInput,
+  zLifecycleEnrollSequenceResult,
+  zLifecycleIssueVoucherInput,
+  zLifecycleIssueVoucherResult,
+  zLifecycleSendReminderInput,
+  zLifecycleSendReminderResult,
+  zLifecycleSnoozeInput,
+  zLifecycleSnoozeResult,
+  zLifecycleSuggestBirthdayCampaignInput,
+  zLifecycleSuggestBirthdayCampaignResult,
+  zLifecycleSuggestMessageInput,
+  zLifecycleSuggestMessageResult,
+} from './crm-lifecycle.ts';
+import {
+  zLoyaltyCampaignSuggestInput,
+  zLoyaltyCampaignSuggestOutput,
+  zLoyaltyMessageSuggestInput,
+  zLoyaltyMessageSuggestOutput,
+  zLoyaltyRecomputeInput,
+  zLoyaltyRecomputeResult,
+  zLoyaltyTierListResult,
+  zLoyaltyTierSaveInput,
+  zPartyLoyaltyGetInput,
+  zPartyLoyaltyOverrideInput,
+  zPartyLoyaltySummary,
+} from './crm-loyalty.ts';
+import {
+  zReferralAttributePartyInput,
+  zReferralAttributePartyResult,
+  zReferralCampaignSuggestInput,
+  zReferralCampaignSuggestOutput,
+  zReferralCodeEnsureInput,
+  zReferralCodeSetStatusInput,
+  zReferralConversionsListInput,
+  zReferralConversionsListResult,
+  zReferralMessageSuggestInput,
+  zReferralMessageSuggestOutput,
+  zReferralPartySummary,
+  zReferralPartySummaryInput,
+  zReferralProgramSaveInput,
+  zReferralProgramView,
+  zReferralRoiInput,
+  zReferralRoiSummary,
+} from './crm-referrals.ts';
+import {
+  zCustomerServicePackDetail,
+  zCustomerServicePackView,
+  zServicePackAdjustInput,
+  zServicePackCancelInput,
+  zServicePackGetInput,
+  zServicePackGrantInput,
+  zServicePackListInput,
+  zServicePackListResult,
+  zServicePackRedeemInput,
+  zServicePackRedeemResult,
+  zServicePackRenewalDraftInput,
+  zServicePackRenewalDraftResult,
+  zServicePackSendRenewalInput,
+  zServicePackSendRenewalResult,
+  zServicePackTemplateCreateInput,
+  zServicePackTemplateListInput,
+  zServicePackTemplateListResult,
+  zServicePackTemplateToggleInput,
+  zServicePackTemplateUpdateInput,
+  zServicePackTemplateView,
+  zServicePackUndoInput,
+} from './crm-service-packs.ts';
+import {
+  zGroupSessionCancelInput,
+  zGroupSessionCancelRegistrationInput,
+  zGroupSessionCheckInInput,
+  zGroupSessionCreateInput,
+  zGroupSessionDetailView,
+  zGroupSessionGetInput,
+  zGroupSessionListInput,
+  zGroupSessionListResult,
+  zGroupSessionMarkDepositPaidInput,
+  zGroupSessionPromoDraftInput,
+  zGroupSessionPromoDraftResult,
+  zGroupSessionPromoteWaitlistInput,
+  zGroupSessionRegisterStaffInput,
+  zGroupSessionRegistrationView,
+  zGroupSessionSendWaitlistOfferInput,
+  zGroupSessionSendWaitlistOfferResult,
+  zGroupSessionUpdateInput,
+  zGroupSessionView,
+  zGroupSessionWaitlistOfferDraftInput,
+  zGroupSessionWaitlistOfferDraftResult,
+} from './crm-group-sessions.ts';
+import {
+  zGiftCardDetail,
+  zGiftCardExpiryDraftInput,
+  zGiftCardExpiryDraftResult,
+  zGiftCardGetInput,
+  zGiftCardIssueInput,
+  zGiftCardIssueResult,
+  zGiftCardLedgerListInput,
+  zGiftCardLedgerListResult,
+  zGiftCardLinkCreated,
+  zGiftCardLinkCreateInput,
+  zGiftCardLinkRevoked,
+  zGiftCardLinkRevokeInput,
+  zGiftCardListInput,
+  zGiftCardListResult,
+  zGiftCardPartySummaryInput,
+  zGiftCardPartySummaryResult,
+  zGiftCardPromoDraftInput,
+  zGiftCardPromoDraftResult,
+  zGiftCardRedeemInput,
+  zGiftCardRedeemResult,
+  zGiftCardRestoreInput,
+  zGiftCardRestoreResult,
+  zGiftCardSendExpiryReminderInput,
+  zGiftCardSendExpiryReminderResult,
+  zGiftCardVoidInput,
+  zGiftCardVoidResult,
+} from './crm-gift-cards.ts';
 import {
   zPartyBulkUpdate,
   zPartyBulkUpdateResult,
@@ -362,13 +603,32 @@ import {
   zSalesTargetUpsertInput,
 } from './crm-targets.ts';
 import {
+  zQuoteSetMilestones,
+  zSalesOrderDismissMilestoneProposal,
+  zSalesOrderMarkMilestonePaid,
+  zSalesOrderSetMilestones,
+  zSalesOrderWaiveMilestone,
+} from './crm-payment-milestones.ts';
+import {
   zChatOrderSuggested,
   zChatOrderSuggestInput,
+  zOrderConfirmPayment,
+  zOrderDismissPaymentProposal,
+  zOrderLinkCreate,
+  zOrderLinkCreated,
+  zOrderLinkRevoke,
+  zOrderLinkRevoked,
+  zOrderPaymentInfo,
+  zOrderPaymentReminderDraft,
+  zOrderPaymentReminderDraftInput,
+  zOrderSyncPaymentMatches,
+  zOrderSyncPaymentMatchesResult,
   zQuoteAccept,
   zQuoteDecided,
   zQuoteDecline,
   zSalesOrder,
   zSalesOrderCancel,
+  zSalesOrderConfirm,
   zSalesOrderCommissionFactsQuery,
   zSalesOrderCommissionFactsResult,
   zSalesOrderCreateDirectRpc,
@@ -416,6 +676,8 @@ import {
   zQuoteLinkRevoked,
   zQuoteListQuery,
   zQuotePage,
+  zQuoteDiscountDecide,
+  zQuoteDiscountRequest,
   zQuoteRef,
   zQuoteSave,
   zQuoteSend,
@@ -431,6 +693,103 @@ import {
   zQuoteSyncPaymentMatches,
   zQuoteSyncPaymentMatchesResult,
 } from './crm-quotes.ts';
+import {
+  zRetainerBySourceQuery,
+  zRetainerCancel,
+  zRetainerCreate,
+  zRetainerDetail,
+  zRetainerListQuery,
+  zRetainerListResult,
+  zRetainerPause,
+  zRetainerRef,
+  zRetainerResume,
+  zRetainerUpdate,
+  zRetainerView,
+} from './crm-retainers.ts';
+import {
+  zApprovedTestimonialsListInput,
+  zApprovedTestimonialsListResult,
+  zFeedbackItem,
+  zFeedbackLinkCreated,
+  zFeedbackLinkCreateInput,
+  zFeedbackLinkRevoked,
+  zFeedbackLinkRevokeInput,
+  zFeedbackListInput,
+  zFeedbackListResult,
+  zFeedbackModerateInput,
+  zFeedbackRecoveryDraftInput,
+  zFeedbackRecoveryDraftOutput,
+  zFeedbackRecoveryResolveInput,
+  zFeedbackSummary,
+  zTestimonialSocialDraftInput,
+  zTestimonialSocialDraftOutput,
+} from './crm-feedback.ts';
+import {
+  zOrderReturnClaimCloseInput,
+  zOrderReturnClaimCreateInput,
+  zOrderReturnClaimCreateReplacementInput,
+  zOrderReturnClaimDecideInput,
+  zOrderReturnClaimGetInput,
+  zOrderReturnClaimItem,
+  zOrderReturnClaimListInput,
+  zOrderReturnClaimListResult,
+  zOrderReturnClaimReplacementCreated,
+  zOrderReturnClaimTriageDraftInput,
+  zOrderReturnClaimTriageDraftOutput,
+} from './crm-order-returns.ts';
+import {
+  zCustomerPortalInboxSuggestInput,
+  zCustomerPortalInboxSuggestion,
+  zCustomerPortalLinkCreate,
+  zCustomerPortalLinkCreated,
+  zCustomerPortalLinkListInput,
+  zCustomerPortalLinkListResult,
+  zCustomerPortalLinkRevoke,
+  zCustomerPortalLinkRevoked,
+} from './crm-customer-portal.ts';
+import {
+  zPromoCodeCreate,
+  zPromoCodeDetail,
+  zPromoCodeListQuery,
+  zPromoCodePage,
+  zPromoCodePreviewInput,
+  zPromoCodePreviewResult,
+  zPromoCodeRef,
+  zPromoCodeSetStatus,
+  zPromoCodeSummary,
+  zPromoCodeUpdate,
+  zPromoCopyDraftInput,
+  zPromoCopyDraftOutput,
+  zQuoteApplyPromo,
+  zQuoteRemovePromo,
+} from './crm-promo-codes.ts';
+import {
+  zItemBundleCreate,
+  zItemBundleDetail,
+  zItemBundleExpandInput,
+  zItemBundleExpandResult,
+  zItemBundleListQuery,
+  zItemBundleListResult,
+  zItemBundleRef,
+  zItemBundleSetStatus,
+  zItemBundleSummary,
+  zItemBundleUpdate,
+  zPartyPriceListSet,
+  zPartyPriceListSetResult,
+  zPriceListCreate,
+  zPriceListDetail,
+  zPriceListItem,
+  zPriceListItemDelete,
+  zPriceListItemUpsert,
+  zPriceListListQuery,
+  zPriceListListResult,
+  zPriceListRef,
+  zPriceListResolveForPartyInput,
+  zPriceListResolveForPartyResult,
+  zPriceListSetStatus,
+  zPriceListSummary,
+  zPriceListUpdate,
+} from './crm-price-lists.ts';
 import {
   zBoard,
   zBoardQuery,
@@ -484,8 +843,22 @@ import {
   zBookingDealChanged,
   zBookingDealLink,
   zBookingDealUnlink,
+  zBookingDepositCancelForRefund,
+  zBookingDepositConfirm,
+  zBookingDepositDismiss,
+  zBookingDepositInfo,
+  zBookingDepositInfoQuery,
+  zBookingDepositRemind,
+  zBookingDepositRemindResult,
+  zBookingDepositReminderDraft,
+  zBookingDepositReminderDraftInput,
+  zBookingDepositResolveLate,
+  zBookingDepositSyncMatches,
+  zBookingDepositSyncMatchesResult,
   zBookingItem,
   zBookingListQuery,
+  zBookingMarkAttended,
+  zBookingMarkAttendedResult,
   zBookingMarkNoShow,
   zBookingMove,
   zBookingRebookInvite,
@@ -494,9 +867,18 @@ import {
   zBookingZnsConfigSet,
   zGhnConfigConnect,
   zGhnConfigView,
+  zOrderShipmentCancel,
+  zOrderShipmentCancelResult,
+  zOrderShipmentCompareRequest,
+  zOrderShipmentCompareResult,
   zOrderShipmentCreate,
   zOrderShipmentQuoteRequest,
+  zOrderShipmentRecommendation,
   zOrderShipmentView,
+  zShippingCarrierConfigConnect,
+  zShippingCarrierConfigView,
+  zShippingCarrierDisable,
+  zShippingCarrierTestRequest,
   zOrderZnsNotify,
   zOrderZnsPanelView,
   zOrderZnsTemplateDisable,
@@ -1357,6 +1739,16 @@ import {
   zHrOffboardingSettlementHubInput,
   zHrOffboardingSettlementHubResult,
 } from './hr-offboarding-hub.ts';
+import {
+  zHrAttendanceExceptionWorkbenchAiStatusInput,
+  zHrAttendanceExceptionWorkbenchAiStatusResult,
+  zHrAttendanceExceptionWorkbenchBatchApproveCleanInput,
+  zHrAttendanceExceptionWorkbenchBatchApproveCleanResult,
+  zHrAttendanceExceptionWorkbenchBriefInput,
+  zHrAttendanceExceptionWorkbenchBriefResult,
+  zHrAttendanceExceptionWorkbenchReadInput,
+  zHrAttendanceExceptionWorkbenchReadResult,
+} from './hr-stage45.ts';
 
   // Ludy CRM's booking slice (issue #1314), when the deployment runs the crm module: the org's event types, which
   // everyone reads; owners and admins manage them all, a member those they host.
@@ -1396,7 +1788,33 @@ export const crmContract = {
     confirmZnsConsent: oc.input(zBookingConfirmZnsConsent).output(z.strictObject({ bookingId: z.string(), consentProven: z.literal(true), znsConsentSource: z.literal('manual') })),
     // Booking no-show mark/undo (within 24h) and single rebook invite email (#8185).
     markNoShow: oc.input(zBookingMarkNoShow).output(z.strictObject({ bookingId: z.string(), status: z.enum(['confirmed', 'no_show']), noShowAt: z.string().nullable() })),
+    markAttended: oc.input(zBookingMarkAttended).output(zBookingMarkAttendedResult),
     rebookInvite: oc.input(zBookingRebookInvite).output(z.strictObject({ bookingId: z.string(), mailId: z.string(), rebookInvitedAt: z.string() })),
+    // Booking deposits & VietQR pre-payment holds (#12388, Wave F2).
+    depositInfo: oc.input(zBookingDepositInfoQuery).output(zBookingDepositInfo),
+    confirmDeposit: oc.input(zBookingDepositConfirm).output(zBookingDepositInfo),
+    dismissDepositProposal: oc.input(zBookingDepositDismiss).output(zBookingDepositInfo),
+    resolveLateDeposit: oc.input(zBookingDepositResolveLate).output(zBookingDepositInfo),
+    cancelDepositForRefund: oc.input(zBookingDepositCancelForRefund).output(zBookingDepositInfo),
+    syncDepositMatches: oc.input(zBookingDepositSyncMatches).output(zBookingDepositSyncMatchesResult),
+    sendDepositReminder: oc.input(zBookingDepositRemind).output(zBookingDepositRemindResult),
+    draftDepositReminder: oc.input(zBookingDepositReminderDraftInput).output(zBookingDepositReminderDraft),
+  },
+  // Group classes, workshops, and capacity-capped event sessions with waitlist (#12628, Wave H2).
+  groupSessions: {
+    list: oc.input(zGroupSessionListInput).output(zGroupSessionListResult),
+    get: oc.input(zGroupSessionGetInput).output(zGroupSessionDetailView),
+    create: oc.input(zGroupSessionCreateInput).output(zGroupSessionView),
+    update: oc.input(zGroupSessionUpdateInput).output(zGroupSessionView),
+    cancel: oc.input(zGroupSessionCancelInput).output(zGroupSessionView),
+    registerStaff: oc.input(zGroupSessionRegisterStaffInput).output(zGroupSessionRegistrationView),
+    cancelRegistration: oc.input(zGroupSessionCancelRegistrationInput).output(zGroupSessionRegistrationView),
+    checkIn: oc.input(zGroupSessionCheckInInput).output(zGroupSessionRegistrationView),
+    promoteWaitlist: oc.input(zGroupSessionPromoteWaitlistInput).output(zGroupSessionRegistrationView),
+    markDepositPaid: oc.input(zGroupSessionMarkDepositPaidInput).output(zGroupSessionRegistrationView),
+    draftWaitlistOffer: oc.input(zGroupSessionWaitlistOfferDraftInput).output(zGroupSessionWaitlistOfferDraftResult),
+    sendWaitlistOffer: oc.input(zGroupSessionSendWaitlistOfferInput).output(zGroupSessionSendWaitlistOfferResult),
+    draftPromo: oc.input(zGroupSessionPromoDraftInput).output(zGroupSessionPromoDraftResult),
   },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.
@@ -1454,11 +1872,23 @@ export const crmContract = {
     batchRunGet: oc.input(zEnrichmentBatchRunGetInput).output(zEnrichmentBatchRunGetOutput),
     batchStart: oc.input(zEnrichmentBatchStartRpcInput).output(zEnrichmentBatchRunSummary),
   },
+  // CRM custom fields for Contacts, Companies, and Deals with Dy structured auto-fill proposals (#12122, Wave D2).
+  crmCustomFields: {
+    list: oc.input(zCrmCustomFieldList).output(z.array(zCrmCustomFieldDefinition)),
+    create: oc.input(zCrmCustomFieldCreate).output(zCrmCustomFieldDefinition),
+    update: oc.input(zCrmCustomFieldUpdate).output(zCrmCustomFieldDefinition),
+    archive: oc.input(zCrmCustomFieldArchive).output(zCrmCustomFieldDefinition),
+    valuesGet: oc.input(zCrmCustomFieldValuesGet).output(zCrmCustomFieldValuesGetOutput),
+    valuesBatch: oc.input(zCrmCustomFieldValuesBatch).output(zCrmCustomFieldValuesBatchOutput),
+    setValues: oc.input(zCrmCustomFieldSetValues).output(zCrmCustomFieldValuesGetOutput),
+    suggest: oc.input(zCrmCustomFieldSuggestInput).output(zCrmCustomFieldSuggestOutput),
+  },
   // Contact import (K5, #2229): rows read from a CSV in the browser are staged and classified without writing a party; the
   // person reads the preview, then commits (creating the new parties) or cancels. Owners, admins and members; every
   // role may read a preview.
   contactImport: {
     stage: oc.input(zImportStage).output(zImportPreview),
+    stageCustomFields: oc.input(zImportStageCustomFields).output(zImportStageCustomFieldsResult),
     preview: oc.input(zImportPreviewQuery).output(zImportPreview),
     taxLookup: oc.input(zImportRef).output(zImportTaxLookupResult),
     fillTaxSuggestions: oc.input(zImportFillTaxSuggestions).output(zImportFillTaxSuggestionsResult),
@@ -1506,6 +1936,11 @@ export const crmContract = {
     importCsv: oc.input(zDealImportCsvInput).output(zDealImportCsvResult),
     // Bounded multi-select bulk update (#11030): up to 50 deals atomically (move stage, reassign owner, or set close date).
     bulkUpdate: oc.input(zDealBulkUpdate).output(zDealBulkUpdateResult),
+  },
+  // Cross-Channel Attribution & UTM-to-Revenue Funnel Report with Uy Monthly Brief (#12390, Wave F4).
+  attribution: {
+    report: oc.input(zAttributionReportQuery).output(zAttributionReport),
+    brief: oc.input(zAttributionBriefQuery).output(zAttributionBriefResult),
   },
   // Manual CRM meetings, calls, and deal/contact activity notes (#9550).
   activities: {
@@ -1601,8 +2036,14 @@ export const crmContract = {
       archive: oc.input(zQuotePresetArchive).output(zQuotePreset),
     },
     save: oc.input(zQuoteSave).output(zQuote),
+    setMilestones: oc.input(zQuoteSetMilestones).output(zQuote),
+    applyPromo: oc.input(zQuoteApplyPromo).output(zQuote),
+    removePromo: oc.input(zQuoteRemovePromo).output(zQuote),
     deleteDraft: oc.input(zQuoteRef).output(zQuoteDeleted),
     send: oc.input(zQuoteSend).output(zQuoteSent),
+    // The approval of a discount above the org's threshold (#11936): a member asks, an owner or an admin decides.
+    requestDiscountApproval: oc.input(zQuoteDiscountRequest).output(zQuote),
+    decideDiscount: oc.input(zQuoteDiscountDecide).output(zQuote),
     createLink: oc.input(zQuoteRef).output(zQuoteLinkCreated),
     revokeLink: oc.input(zQuoteLinkRevoke).output(zQuoteLinkRevoked),
     liveLinks: oc.input(z.strictObject({})).output(z.array(zQuoteLinkLive)),
@@ -1627,21 +2068,41 @@ export const crmContract = {
     byDeal: oc.input(z.strictObject({ dealId: z.uuid() })).output(z.array(zSalesOrderSummary)),
     createDirect: oc.input(zSalesOrderCreateDirectRpc).output(zSalesOrder),
     chatSuggest: oc.input(zChatOrderSuggestInput).output(zChatOrderSuggested),
+    // Sales Order VietQR, public tracking/payment link (/-/order#<token>), human-only paid confirmation, and Dy reminder draft (#12303, Wave E1).
+    createLink: oc.input(zOrderLinkCreate).output(zOrderLinkCreated),
+    revokeLink: oc.input(zOrderLinkRevoke).output(zOrderLinkRevoked),
+    paymentInfo: oc.input(zSalesOrderRef).output(zOrderPaymentInfo),
+    confirmPayment: oc.input(zOrderConfirmPayment).output(zSalesOrder),
+    dismissPaymentProposal: oc.input(zOrderDismissPaymentProposal).output(zSalesOrder),
+    setMilestones: oc.input(zSalesOrderSetMilestones).output(zSalesOrder),
+    markMilestonePaid: oc.input(zSalesOrderMarkMilestonePaid).output(zSalesOrder),
+    waiveMilestone: oc.input(zSalesOrderWaiveMilestone).output(zSalesOrder),
+    dismissMilestoneProposal: oc.input(zSalesOrderDismissMilestoneProposal).output(zSalesOrder),
+    syncPaymentMatches: oc.input(zOrderSyncPaymentMatches).output(zOrderSyncPaymentMatchesResult),
+    draftPaymentReminder: oc.input(zOrderPaymentReminderDraftInput).output(zOrderPaymentReminderDraft),
     handoff: oc.input(zSalesOrderRef).output(zSalesOrderHandoff),
     commissionFacts: oc
       .input(zSalesOrderCommissionFactsQuery)
       .output(zSalesOrderCommissionFactsResult),
+    confirm: oc.input(zSalesOrderConfirm).output(zSalesOrderSummary),
     cancel: oc.input(zSalesOrderCancel).output(zSalesOrderSummary),
     // A person marks a goods line delivered, or takes the mark back (#2697, #11937, ADR-0050 point 4); the stock move is Kế toán's own command, run by the screen.
     deliver: oc.input(zSalesOrderDeliver.extend({ idempotencyKey: z.uuid().optional() })).output(zSalesOrderDeliveryChanged),
     undeliver: oc.input(zSalesOrderUndeliver).output(zSalesOrderDeliveryChanged),
-    // GHN shipping from a confirmed sales order (#6823, owner decision 2026-12-06).
+    // Multi-carrier shipping from a confirmed sales order (#6823, #12305, Wave E3).
     ghnConfig: oc.input(z.strictObject({})).output(zGhnConfigView),
     connectGhn: oc.input(zGhnConfigConnect).output(z.strictObject({ id: z.string(), enabled: z.boolean() })),
     disableGhn: oc.input(z.strictObject({})).output(z.strictObject({ disabled: z.boolean() })),
+    carrierConfigs: oc.input(z.strictObject({})).output(z.array(zShippingCarrierConfigView)),
+    connectCarrier: oc.input(zShippingCarrierConfigConnect).output(z.strictObject({ id: z.string(), carrier: z.enum(['ghn', 'ghtk', 'viettel_post']), enabled: z.boolean() })),
+    disableCarrier: oc.input(zShippingCarrierDisable).output(z.strictObject({ carrier: z.enum(['ghn', 'ghtk', 'viettel_post']), disabled: z.boolean() })),
+    testCarrier: oc.input(zShippingCarrierTestRequest).output(z.strictObject({ carrier: z.enum(['ghn', 'ghtk', 'viettel_post']), queued: z.literal(true) })),
     shipments: oc.input(zSalesOrderRef).output(z.array(zOrderShipmentView)),
     requestShipmentQuote: oc.input(zOrderShipmentQuoteRequest).output(z.strictObject({ shipmentId: z.string(), status: z.literal('quoting') })),
+    compareShipmentQuotes: oc.input(zOrderShipmentCompareRequest).output(zOrderShipmentCompareResult),
     createShipment: oc.input(zOrderShipmentCreate).output(z.strictObject({ shipmentId: z.string(), status: z.literal('queued'), quotedFeeVnd: z.string() })),
+    cancelShipment: oc.input(zOrderShipmentCancel).output(zOrderShipmentCancelResult),
+    recommendShipment: oc.input(zSalesOrderRef).output(zOrderShipmentRecommendation),
     // Zalo ZNS order notices within the shared monthly VND cap (#8178, extends #6829; owner decision 2026-12-12).
     znsTemplates: oc.input(z.strictObject({})).output(zOrderZnsTemplatesConfigView),
     setZnsCap: oc.input(zZnsSharedCapSet).output(z.strictObject({ id: z.string(), monthlyCapVnd: z.string() })),
@@ -1668,6 +2129,174 @@ export const crmContract = {
     get: oc.input(z.object({})).output(z.object({ createdAt: z.string() }).nullable()),
     create: oc.input(z.strictObject({})).output(z.object({ token: z.string() })),
     revoke: oc.input(z.strictObject({})).output(z.object({ revoked: z.boolean() })),
+  },
+  // Recurring retainers and auto-renewal pipeline (#12304, Wave E2).
+  retainers: {
+    list: oc.input(zRetainerListQuery).output(zRetainerListResult),
+    get: oc.input(zRetainerRef).output(zRetainerDetail),
+    bySource: oc.input(zRetainerBySourceQuery).output(zRetainerView.nullable()),
+    create: oc.input(zRetainerCreate).output(zRetainerView),
+    update: oc.input(zRetainerUpdate).output(zRetainerView),
+    pause: oc.input(zRetainerPause).output(zRetainerView),
+    resume: oc.input(zRetainerResume).output(zRetainerView),
+    cancel: oc.input(zRetainerCancel).output(zRetainerView),
+  },
+  // Customer Loyalty Tiers & Repeat-Buyer LTV Recognition (#12391, Wave F5).
+  loyalty: {
+    tiers: oc.input(z.strictObject({})).output(zLoyaltyTierListResult),
+    saveTiers: oc.input(zLoyaltyTierSaveInput).output(zLoyaltyTierListResult),
+    getParty: oc.input(zPartyLoyaltyGetInput).output(zPartyLoyaltySummary),
+    setOverride: oc.input(zPartyLoyaltyOverrideInput).output(zPartyLoyaltySummary),
+    recompute: oc.input(zLoyaltyRecomputeInput).output(zLoyaltyRecomputeResult),
+    suggestMessage: oc.input(zLoyaltyMessageSuggestInput).output(zLoyaltyMessageSuggestOutput),
+    suggestCampaign: oc.input(zLoyaltyCampaignSuggestInput).output(zLoyaltyCampaignSuggestOutput),
+  },
+  // Prepaid Service Packages and Session Credit Packs (#12506, Wave G2).
+  servicePacks: {
+    listTemplates: oc.input(zServicePackTemplateListInput).output(zServicePackTemplateListResult),
+    createTemplate: oc.input(zServicePackTemplateCreateInput).output(zServicePackTemplateView),
+    updateTemplate: oc.input(zServicePackTemplateUpdateInput).output(zServicePackTemplateView),
+    toggleTemplate: oc.input(zServicePackTemplateToggleInput).output(zServicePackTemplateView),
+    list: oc.input(zServicePackListInput).output(zServicePackListResult),
+    get: oc.input(zServicePackGetInput).output(zCustomerServicePackDetail),
+    grant: oc.input(zServicePackGrantInput).output(zCustomerServicePackView),
+    redeem: oc.input(zServicePackRedeemInput).output(zServicePackRedeemResult),
+    undo: oc.input(zServicePackUndoInput).output(zServicePackRedeemResult),
+    adjust: oc.input(zServicePackAdjustInput).output(zServicePackRedeemResult),
+    cancel: oc.input(zServicePackCancelInput).output(zCustomerServicePackView),
+    draftRenewal: oc.input(zServicePackRenewalDraftInput).output(zServicePackRenewalDraftResult),
+    sendRenewal: oc.input(zServicePackSendRenewalInput).output(zServicePackSendRenewalResult),
+  },
+  // Digital Gift Cards and Prepaid Store Credit Wallets VND (#12629, Wave H3).
+  giftCards: {
+    list: oc.input(zGiftCardListInput).output(zGiftCardListResult),
+    get: oc.input(zGiftCardGetInput).output(zGiftCardDetail),
+    ledgerList: oc.input(zGiftCardLedgerListInput).output(zGiftCardLedgerListResult),
+    partySummary: oc.input(zGiftCardPartySummaryInput).output(zGiftCardPartySummaryResult),
+    issue: oc.input(zGiftCardIssueInput).output(zGiftCardIssueResult),
+    redeem: oc.input(zGiftCardRedeemInput).output(zGiftCardRedeemResult),
+    restore: oc.input(zGiftCardRestoreInput).output(zGiftCardRestoreResult),
+    void: oc.input(zGiftCardVoidInput).output(zGiftCardVoidResult),
+    linkCreate: oc.input(zGiftCardLinkCreateInput).output(zGiftCardLinkCreated),
+    linkRevoke: oc.input(zGiftCardLinkRevokeInput).output(zGiftCardLinkRevoked),
+    draftExpiryReminder: oc.input(zGiftCardExpiryDraftInput).output(zGiftCardExpiryDraftResult),
+    sendExpiryReminder: oc.input(zGiftCardSendExpiryReminderInput).output(zGiftCardSendExpiryReminderResult),
+    draftPromoCopy: oc.input(zGiftCardPromoDraftInput).output(zGiftCardPromoDraftResult),
+  },
+  // Deterministic + AI Lead Scoring Rules and Hot-Lead Priority Queue (#13109, Wave J2).
+  leadScoring: {
+    rulesList: oc.input(zLeadScoreRulesListInput).output(zLeadScoreRulesListResult),
+    rulesSave: oc.input(zLeadScoreRulesSaveInput).output(zLeadScoreRulesSaveResult),
+    rulesReset: oc.input(zLeadScoreRulesResetInput).output(zLeadScoreRulesResetResult),
+    queueList: oc.input(zLeadScoreQueueListInput).output(zLeadScoreQueueListResult),
+    partyGet: oc.input(zLeadScorePartyGetInput).output(zLeadScorePartyGetResult),
+    recompute: oc.input(zLeadScoreRecomputeInput).output(zLeadScoreRecomputeResult),
+    suggestFollowup: oc.input(zLeadScoreSuggestFollowupInput).output(zLeadScoreSuggestFollowupResult),
+    createFollowupTask: oc.input(zLeadScoreCreateFollowupTaskInput).output(zLeadScoreCreateFollowupTaskResult),
+  },
+  // Customer Birthday Perks and Product Consumable Reorder Cadence (#12846, Wave I2).
+  lifecycle: {
+    dueList: oc.input(zLifecycleDueListInput).output(zLifecycleDueListResult),
+    issueVoucher: oc.input(zLifecycleIssueVoucherInput).output(zLifecycleIssueVoucherResult),
+    enrollSequence: oc.input(zLifecycleEnrollSequenceInput).output(zLifecycleEnrollSequenceResult),
+    snooze: oc.input(zLifecycleSnoozeInput).output(zLifecycleSnoozeResult),
+    sendReminder: oc.input(zLifecycleSendReminderInput).output(zLifecycleSendReminderResult),
+    suggestMessage: oc.input(zLifecycleSuggestMessageInput).output(zLifecycleSuggestMessageResult),
+    suggestBirthdayCampaign: oc.input(zLifecycleSuggestBirthdayCampaignInput).output(zLifecycleSuggestBirthdayCampaignResult),
+  },
+  // External Collaborator (CTV / KOC) Affiliate Tracking Links & Monthly Commission Statements (#12847, Wave I3).
+  affiliates: {
+    partnerList: oc.input(zAffiliatePartnerListInput).output(zAffiliatePartnerListResult),
+    partnerGet: oc.input(zAffiliatePartnerGetInput).output(zAffiliatePartnerDetail),
+    partnerRegister: oc.input(zAffiliatePartnerRegisterInput).output(zAffiliatePartnerView),
+    partnerUpdate: oc.input(zAffiliatePartnerUpdateInput).output(zAffiliatePartnerView),
+    partnerSetStatus: oc.input(zAffiliatePartnerSetStatusInput).output(zAffiliatePartnerView),
+    attributeOrder: oc.input(zAffiliateAttributeOrderInput).output(zAffiliateAttributeOrderResult),
+    monthlyStatement: oc.input(zAffiliateMonthlyStatementInput).output(zAffiliateMonthlyStatementResult),
+    settleMonth: oc.input(zAffiliateSettleMonthInput).output(zAffiliateSettleMonthResult),
+    statementCsv: oc.input(zAffiliateStatementCsvInput).output(zAffiliateStatementCsvResult),
+    draftPromoKit: oc.input(zAffiliatePromoKitDraftInput).output(zAffiliatePromoKitDraftResult),
+    draftSettlementNotice: oc.input(zAffiliateSettlementDraftInput).output(zAffiliateSettlementDraftResult),
+    sendSettlementNotice: oc.input(zAffiliateSendSettlementNoticeInput).output(zAffiliateSendSettlementNoticeResult),
+  },
+  // Restock waitlist for sold-out mini-catalog items (#12849, Wave I5).
+  restockWaitlist: {
+    list: oc.input(zRestockWaitlistListInput).output(zRestockWaitlistListResult),
+    sendNotice: oc.input(zRestockWaitlistSendNoticeInput).output(zRestockWaitlistSendNoticeResult),
+    cancel: oc.input(zRestockWaitlistCancelInput).output(zRestockWaitlistCancelResult),
+    draftNotice: oc.input(zRestockWaitlistDraftNoticeInput).output(zRestockWaitlistDraftNoticeResult),
+  },
+  // Unified Customer Self-Service Hub links (/-/customer#<token>) and Dy inbox suggestion (#12389, Wave F3).
+  customerPortal: {
+    listLinks: oc.input(zCustomerPortalLinkListInput).output(zCustomerPortalLinkListResult),
+    createLink: oc.input(zCustomerPortalLinkCreate).output(zCustomerPortalLinkCreated),
+    revokeLink: oc.input(zCustomerPortalLinkRevoke).output(zCustomerPortalLinkRevoked),
+    suggestForConversation: oc.input(zCustomerPortalInboxSuggestInput).output(zCustomerPortalInboxSuggestion),
+  },
+  // Customer Referral Codes, Shareable Links & Automated Reward Vouchers (#12507, Wave G3).
+  referrals: {
+    getProgram: oc.input(z.strictObject({})).output(zReferralProgramView),
+    saveProgram: oc.input(zReferralProgramSaveInput).output(zReferralProgramView),
+    ensureCode: oc.input(zReferralCodeEnsureInput).output(zReferralPartySummary),
+    setCodeStatus: oc.input(zReferralCodeSetStatusInput).output(zReferralPartySummary),
+    getParty: oc.input(zReferralPartySummaryInput).output(zReferralPartySummary),
+    attributeParty: oc.input(zReferralAttributePartyInput).output(zReferralAttributePartyResult),
+    listConversions: oc.input(zReferralConversionsListInput).output(zReferralConversionsListResult),
+    roi: oc.input(zReferralRoiInput).output(zReferralRoiSummary),
+    suggestMessage: oc.input(zReferralMessageSuggestInput).output(zReferralMessageSuggestOutput),
+    suggestCampaign: oc.input(zReferralCampaignSuggestInput).output(zReferralCampaignSuggestOutput),
+  },
+  // Post-Order and Post-Booking CSAT Collector & Verified Testimonials Moderation (#12508, Wave G4).
+  feedback: {
+    linkCreate: oc.input(zFeedbackLinkCreateInput).output(zFeedbackLinkCreated),
+    linkRevoke: oc.input(zFeedbackLinkRevokeInput).output(zFeedbackLinkRevoked),
+    list: oc.input(zFeedbackListInput).output(zFeedbackListResult),
+    summary: oc.input(z.strictObject({})).output(zFeedbackSummary),
+    moderate: oc.input(zFeedbackModerateInput).output(zFeedbackItem),
+    recoveryResolve: oc.input(zFeedbackRecoveryResolveInput).output(zFeedbackItem),
+    testimonialsList: oc.input(zApprovedTestimonialsListInput).output(zApprovedTestimonialsListResult),
+    draftRecovery: oc.input(zFeedbackRecoveryDraftInput).output(zFeedbackRecoveryDraftOutput),
+    draftSocialQuote: oc.input(zTestimonialSocialDraftInput).output(zTestimonialSocialDraftOutput),
+  },
+  // Sales Order Returns, Exchanges, and Warranty Claims (#12631, Wave H5).
+  orderReturns: {
+    list: oc.input(zOrderReturnClaimListInput).output(zOrderReturnClaimListResult),
+    get: oc.input(zOrderReturnClaimGetInput).output(zOrderReturnClaimItem),
+    create: oc.input(zOrderReturnClaimCreateInput).output(zOrderReturnClaimItem),
+    decide: oc.input(zOrderReturnClaimDecideInput).output(zOrderReturnClaimItem),
+    close: oc.input(zOrderReturnClaimCloseInput).output(zOrderReturnClaimItem),
+    createReplacementDraft: oc.input(zOrderReturnClaimCreateReplacementInput).output(zOrderReturnClaimReplacementCreated),
+    draftTriage: oc.input(zOrderReturnClaimTriageDraftInput).output(zOrderReturnClaimTriageDraftOutput),
+  },
+  // Promo and voucher codes for Quotes, Sales Orders, and Landing Pages (#12387, Wave F1).
+  promoCodes: {
+    list: oc.input(zPromoCodeListQuery).output(zPromoCodePage),
+    get: oc.input(zPromoCodeRef).output(zPromoCodeDetail),
+    create: oc.input(zPromoCodeCreate).output(zPromoCodeSummary),
+    update: oc.input(zPromoCodeUpdate).output(zPromoCodeSummary),
+    setStatus: oc.input(zPromoCodeSetStatus).output(zPromoCodeSummary),
+    preview: oc.input(zPromoCodePreviewInput).output(zPromoCodePreviewResult),
+    draftCopy: oc.input(zPromoCopyDraftInput).output(zPromoCopyDraftOutput),
+  },
+  // Customer-Group & Loyalty-Tier Price Lists and Multi-Line Combo Bundles (#12509, Wave G5).
+  priceLists: {
+    list: oc.input(zPriceListListQuery).output(zPriceListListResult),
+    get: oc.input(zPriceListRef).output(zPriceListDetail),
+    create: oc.input(zPriceListCreate).output(zPriceListSummary),
+    update: oc.input(zPriceListUpdate).output(zPriceListSummary),
+    setStatus: oc.input(zPriceListSetStatus).output(zPriceListSummary),
+    upsertItem: oc.input(zPriceListItemUpsert).output(zPriceListItem),
+    deleteItem: oc.input(zPriceListItemDelete).output(z.strictObject({ deleted: z.boolean() })),
+    setPartyPriceList: oc.input(zPartyPriceListSet).output(zPartyPriceListSetResult),
+    resolveForParty: oc.input(zPriceListResolveForPartyInput).output(zPriceListResolveForPartyResult),
+  },
+  bundles: {
+    list: oc.input(zItemBundleListQuery).output(zItemBundleListResult),
+    get: oc.input(zItemBundleRef).output(zItemBundleDetail),
+    create: oc.input(zItemBundleCreate).output(zItemBundleDetail),
+    update: oc.input(zItemBundleUpdate).output(zItemBundleDetail),
+    setStatus: oc.input(zItemBundleSetStatus).output(zItemBundleSummary),
+    expand: oc.input(zItemBundleExpandInput).output(zItemBundleExpandResult),
   },
 };
 
@@ -1713,6 +2342,7 @@ export const hrContract = {
     profile: { get: oc.input(zHrSelfProfileAsk).output(zHrSelfProfile) },
     leave: {
       balance: oc.input(zHrSelfLeaveBalanceAsk).output(zHrSelfLeaveBalanceResult),
+      preview: oc.input(zHrSelfLeavePreviewInput).output(zHrSelfLeavePreviewResult),
       requests: oc.input(zHrSelfLeaveRequestList).output(z.array(zHrLeaveRequestView)),
       submit: oc.input(zHrSelfLeaveRequestSubmit).output(zHrSelfLeaveSubmitResult),
       cancel: oc.input(zHrLeaveRequestRef).output(zHrLeaveRequestActionResult),
@@ -1942,6 +2572,14 @@ export const hrContract = {
     absences: oc.input(zHrTeamAbsencesAsk).output(zHrTeamAbsencesResult),
     celebrations: oc.input(zHrTeamCelebrationsAsk).output(zHrTeamCelebrationsResult),
     absenceCoverage: oc.input(zHrAbsenceCoverageAsk).output(zHrAbsenceCoverageBrief),
+    // Stage 44 (S44-1 #12703, S44-2 #12704): Role-differentiated Team Out-of-Office Calendar & Ly risk brief.
+    leaveCalendar: {
+      read: oc.input(zHrTeamLeaveCalendarReadInput).output(zHrTeamLeaveCalendarReadResult),
+      brief: oc.input(zHrTeamLeaveCalendarBriefInput).output(zHrTeamLeaveCalendarBriefResult),
+      aiStatus: oc
+        .input(zHrTeamLeaveCalendarAiStatusInput)
+        .output(zHrTeamLeaveCalendarAiStatusResult),
+    },
     // Stage 29 (S29-1, #9076): L1 Team Manager Console & zero-PII metered Ly coverage advisor.
     managerConsole: {
       read: oc.input(zHrTeamManagerConsoleReadInput).output(zHrTeamManagerConsoleResult),
@@ -1957,6 +2595,20 @@ export const hrContract = {
     list: oc.input(zHrAttendanceList).output(zHrAttendanceListResult),
     adjust: oc.input(zHrAttendanceAdjust).output(zHrAdminAttendanceRow),
     decideException: oc.input(zHrAttendanceExceptionDecide).output(zHrAdminAttendanceRow),
+    exceptionWorkbench: {
+      read: oc
+        .input(zHrAttendanceExceptionWorkbenchReadInput)
+        .output(zHrAttendanceExceptionWorkbenchReadResult),
+      batchApproveClean: oc
+        .input(zHrAttendanceExceptionWorkbenchBatchApproveCleanInput)
+        .output(zHrAttendanceExceptionWorkbenchBatchApproveCleanResult),
+      aiStatus: oc
+        .input(zHrAttendanceExceptionWorkbenchAiStatusInput)
+        .output(zHrAttendanceExceptionWorkbenchAiStatusResult),
+      brief: oc
+        .input(zHrAttendanceExceptionWorkbenchBriefInput)
+        .output(zHrAttendanceExceptionWorkbenchBriefResult),
+    },
     corrections: {
       list: oc.input(zHrAttendanceCorrectionList).output(z.array(zHrAttendanceCorrectionView)),
       approveL1: oc.input(zHrAttendanceCorrectionDecide).output(zHrAttendanceCorrectionActionResult),
@@ -2131,6 +2783,16 @@ export const hrContract = {
       upsert: oc.input(zHrGlobalDeductionRuleUpsert).output(zHrGlobalDeductionRuleActionResult),
       archive: oc.input(zHrGlobalDeductionRuleArchive).output(zHrGlobalDeductionRuleActionResult),
     },
+  },
+  jobPayChange: {
+    preview: oc.input(zHrJobPayChangePreviewInput).output(zHrJobPayChangePreviewResult),
+    create: oc.input(zHrJobPayChangeCreateInput).output(zHrJobPayChangeView),
+    approve: oc.input(zHrJobPayChangeApproveInput).output(zHrJobPayChangeView),
+    reject: oc.input(zHrJobPayChangeRejectInput).output(zHrJobPayChangeView),
+    cancel: oc.input(zHrJobPayChangeCancelInput).output(zHrJobPayChangeView),
+    applyDue: oc.input(zHrJobPayChangeApplyDueInput).output(zHrJobPayChangeApplyDueResult),
+    list: oc.input(zHrJobPayChangeListInput).output(zHrJobPayChangeListResult),
+    brief: oc.input(zHrJobPayChangeBriefAsk).output(zHrJobPayChangeBriefResult),
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),
@@ -2392,6 +3054,14 @@ export const hrContract = {
       aiStatus: oc.input(zHrPayrollCloseHubAiStatusInput).output(zHrPayrollCloseHubAiStatusResult),
       audit: oc.input(zHrPayrollCloseHubAuditInput).output(zHrPayrollCloseHubAuditResult),
     },
+    // Stage 42 (S42-1 #12350 & S42-2 #12351): 3-Step Guided Payroll Run aggregator, idempotent batch sync/publish & Ly guided brief.
+    guided: {
+      state: oc.input(zHrPayrollGuidedStateAsk).output(zHrPayrollGuidedStateResult),
+      syncAll: oc.input(zHrPayrollGuidedSyncAllInput).output(zHrPayrollGuidedSyncAllResult),
+      publishPayslips: oc.input(zHrPayrollGuidedPublishPayslipsInput).output(zHrPayrollGuidedPublishPayslipsResult),
+      aiStatus: oc.input(zHrPayrollGuidedAiStatusInput).output(zHrPayrollGuidedAiStatusResult),
+      brief: oc.input(zHrPayrollGuidedBriefAsk).output(zHrPayrollGuidedBriefResult),
+    },
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
       adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),
@@ -2451,6 +3121,13 @@ export const hrContract = {
   // Lightweight recruiting (#3425, Stage 3 slice 3b-2): openings, candidate pipeline, calendar interviews,
   // 1-click hire to payroll employee + initial employment, and Ly pseudonymized screening brief.
   recruiting: {
+    pipeline: {
+      board: oc.input(zHrRecruitingPipelineBoardInput).output(zHrRecruitingPipelineBoardResult),
+      aiStatus: oc
+        .input(zHrRecruitingPipelineAiStatusInput)
+        .output(zHrRecruitingPipelineAiStatusResult),
+      brief: oc.input(zHrRecruitingPipelineBriefInput).output(zHrRecruitingPipelineBriefResult),
+    },
     openings: {
       list: oc.input(zHrOpeningList).output(z.array(zHrOpeningView)),
       add: oc.input(zHrOpeningAdd).output(zHrOpeningWritten),
@@ -2460,6 +3137,7 @@ export const hrContract = {
     candidates: {
       list: oc.input(zHrCandidateList).output(z.array(zHrCandidateView)),
       get: oc.input(zHrCandidateRef).output(zHrCandidateView),
+      detail360: oc.input(zHrRecruitingCandidateDetail360Input).output(zHrRecruitingCandidateDetail360Result),
       add: oc.input(zHrCandidateAdd).output(zHrCandidateWritten),
       edit: oc.input(zHrCandidateEdit).output(zHrCandidateWritten),
       moveStage: oc.input(zHrCandidateMoveStage).output(zHrCandidateWritten),

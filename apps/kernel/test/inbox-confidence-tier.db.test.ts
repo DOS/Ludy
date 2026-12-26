@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { zPurchaseProposal } from '@ludy/kernel-contract';
+import { VOUCHER_KIND, zCashVoucherProposal, zPurchaseProposal } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -22,6 +22,15 @@ function makePurchasePayload(opts: {
   extractionMethod: 'einvoice_xml' | 'pdf_text_ai';
   signatureStatus?: 'verified' | 'unverified';
   total: string;
+  currency?: string;
+  foreign?: {
+    currency: string;
+    rate: string;
+    source: 'invoice' | 'entered';
+    subtotal: string;
+    vatTotal: string;
+    total: string;
+  };
   ruleId?: string;
   correctedRuleId?: string;
   invoiceNumber: string;
@@ -38,12 +47,13 @@ function makePurchasePayload(opts: {
       series: '1C26TAA',
       number: opts.invoiceNumber,
       issueDate: '2026-11-20',
-      currency: 'VND',
+      currency: opts.currency ?? 'VND',
       paymentMethod: null,
       taxAuthorityCode: null,
       subtotal: opts.total,
       vatTotal: '0',
       total: opts.total,
+      ...(opts.foreign ? { foreign: opts.foreign } : {}),
     },
     lines: [
       {
@@ -80,9 +90,11 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
   let ownerId = '';
   let orgA = '';
   let orgB = '';
+  let orgUsd = '';
   let entityA1 = '';
   let entityA2 = '';
   let entityB1 = '';
+  let entityUsd = '';
 
   const ruleClean = randomUUID();
   const ruleOverriddenInA1 = randomUUID();
@@ -103,6 +115,8 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
   async function insertProposal(args: {
     orgId: string;
     legalEntityId: string;
+    kind?: string;
+    command?: string;
     status: 'pending' | 'executed';
     title: string;
     payload: unknown;
@@ -111,8 +125,18 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.proposal (id, org_id, legal_entity_id, kind, command, status, title, payload, revision, eligible_approvers, authors)
-         VALUES ($1, $2, $3, 'finance.purchase', 'finance.purchase.record', $4, $5, $6::jsonb, 1, ARRAY[$7]::uuid[], '[]'::jsonb)`,
-        [id, args.orgId, args.legalEntityId, args.status, args.title, JSON.stringify(args.payload), ownerId],
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, 1, ARRAY[$9]::uuid[], '[]'::jsonb)`,
+        [
+          id,
+          args.orgId,
+          args.legalEntityId,
+          args.kind ?? 'finance.purchase',
+          args.command ?? 'finance.purchase.record',
+          args.status,
+          args.title,
+          JSON.stringify(args.payload),
+          ownerId,
+        ],
       );
     });
     return id;
@@ -142,12 +166,19 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
     ownerId = await upsertIdentity(db, { issuer: 'test', subject: 'conf-owner', email: 'conf-owner@ludy.test', name: 'Owner' });
     ({ orgId: orgA } = await createOrg(rt, asOwner(), 'Org A'));
     ({ orgId: orgB } = await createOrg(rt, asOwner(), 'Org B'));
+    ({ orgId: orgUsd } = await createOrg(rt, asOwner(), 'Org USD', undefined, undefined, {
+      countryCode: 'US',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    }));
 
     await admin(async (c) => {
       const a1 = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgA]);
       entityA1 = a1.rows[0]!.id;
       const b1 = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgB]);
       entityB1 = b1.rows[0]!.id;
+      const u1 = await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`, [orgUsd]);
+      entityUsd = u1.rows[0]!.id;
       entityA2 = randomUUID();
       await c.query(
         `INSERT INTO ludy_kernel.legal_entity (id, org_id, name, kind, is_default, created_by) VALUES ($1, $2, 'Entity A2', 'branch', false, $3)`,
@@ -361,5 +392,217 @@ suite('inbox confidence tiering and single-batch override query (#8837)', () => 
     expect(detail.confidenceScore).toBe(byId.get(penalizedId)?.confidenceScore);
     expect(detail.confidenceReasons).toEqual(byId.get(penalizedId)?.confidenceReasons);
     expect(detail.confidenceReasons).toContain('rule_history_overridden');
+
+    const highValueDetail = await rt.query<{
+      confidenceTier?: string;
+      confidenceScore?: string;
+      confidenceReasons?: string[];
+    }>('kernel.inbox.get', { id: highValueId }, { actor: asOwner(), orgId: orgA });
+    expect(highValueDetail.confidenceTier).toBe('medium');
+    expect(highValueDetail.confidenceScore).toBe(byId.get(highValueId)?.confidenceScore);
+    expect(highValueDetail.confidenceReasons).toEqual(byId.get(highValueId)?.confidenceReasons);
+    expect(highValueDetail.confidenceReasons).toContain('high_value_amount');
+  });
+
+  it('threads bookCurrency into evaluateProposalConfidence consistently across kernel.inbox.list and kernel.inbox.get for USD and foreign-currency proposals (#12750)', async () => {
+    const usdHighId = await insertProposal({
+      orgId: orgUsd,
+      legalEntityId: entityUsd,
+      status: 'pending',
+      title: 'USD High Value XML 2000',
+      payload: makePurchasePayload({
+        legalEntityId: entityUsd,
+        extractionMethod: 'einvoice_xml',
+        signatureStatus: 'verified',
+        currency: 'USD',
+        total: '2000',
+        ruleId: ruleClean,
+        invoiceNumber: 'US-HIGH-1',
+      }),
+    });
+    const usdLowId = await insertProposal({
+      orgId: orgUsd,
+      legalEntityId: entityUsd,
+      status: 'pending',
+      title: 'USD Below Threshold XML 500',
+      payload: makePurchasePayload({
+        legalEntityId: entityUsd,
+        extractionMethod: 'einvoice_xml',
+        signatureStatus: 'verified',
+        currency: 'USD',
+        total: '500',
+        ruleId: ruleClean,
+        invoiceNumber: 'US-LOW-1',
+      }),
+    });
+    const usdVoucherId = await insertProposal({
+      orgId: orgUsd,
+      legalEntityId: entityUsd,
+      kind: VOUCHER_KIND,
+      command: 'finance.voucher.record',
+      status: 'pending',
+      title: 'USD Cash Voucher 2000',
+      payload: zCashVoucherProposal.parse({
+        type: 'cash_payment',
+        date: '2026-11-20',
+        cashAccount: '1111',
+        party: null,
+        personName: null,
+        description: 'USD office equipment',
+        lines: [{ account: '6422', amount: '2000', memo: 'Equipment' }],
+        total: '2000',
+        legalEntityId: entityUsd,
+      }),
+    });
+
+    // Verify zero N+1 on ludy_kernel.tenant during kernel.inbox.list across 3 USD proposals.
+    let tenantLookupCount = 0;
+    const origConnect = pool.connect.bind(pool);
+    const patchedConnect = async () => {
+      const client = await origConnect();
+      const origQuery = client.query.bind(client);
+      client.query = ((...args: unknown[]) => {
+        const text = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? '';
+        if (text.includes('ludy_kernel') && text.includes('tenant') && text.includes('base_currency')) {
+          tenantLookupCount += 1;
+        }
+        return (origQuery as (...a: unknown[]) => unknown)(...args);
+      }) as typeof client.query;
+      return client;
+    };
+    pool.connect = patchedConnect as typeof pool.connect;
+
+    type InboxConfidenceRow = {
+      id: string;
+      confidenceTier?: string;
+      confidenceScore?: string;
+      confidenceReasons?: string[];
+    };
+    let usdListed: InboxConfidenceRow[] = [];
+    try {
+      usdListed = await rt.query<InboxConfidenceRow[]>(
+        'kernel.inbox.list',
+        { status: 'pending' },
+        { actor: asOwner(), orgId: orgUsd },
+      );
+    } finally {
+      pool.connect = origConnect;
+    }
+
+    expect(tenantLookupCount).toBe(1);
+    const usdById = new Map(usdListed.map((r) => [r.id, r]));
+
+    // 2,000 USD >= 1,000 USD threshold -> capped to medium with high_value_amount in BOTH list and detail.
+    expect(usdById.get(usdHighId)?.confidenceTier).toBe('medium');
+    expect(usdById.get(usdHighId)?.confidenceScore).toBe('0.79');
+    expect(usdById.get(usdHighId)?.confidenceReasons).toContain('high_value_amount');
+
+    const usdHighDetail = await rt.query<InboxConfidenceRow>(
+      'kernel.inbox.get',
+      { id: usdHighId },
+      { actor: asOwner(), orgId: orgUsd },
+    );
+    expect(usdHighDetail.confidenceTier).toBe(usdById.get(usdHighId)?.confidenceTier);
+    expect(usdHighDetail.confidenceScore).toBe(usdById.get(usdHighId)?.confidenceScore);
+    expect(usdHighDetail.confidenceReasons).toEqual(usdById.get(usdHighId)?.confidenceReasons);
+
+    // 500 USD < 1,000 USD threshold -> remains high without high_value_amount in BOTH list and detail.
+    expect(usdById.get(usdLowId)?.confidenceTier).toBe('high');
+    expect(usdById.get(usdLowId)?.confidenceScore).toBe('0.98');
+    expect(usdById.get(usdLowId)?.confidenceReasons).not.toContain('high_value_amount');
+
+    const usdLowDetail = await rt.query<InboxConfidenceRow>(
+      'kernel.inbox.get',
+      { id: usdLowId },
+      { actor: asOwner(), orgId: orgUsd },
+    );
+    expect(usdLowDetail.confidenceTier).toBe(usdById.get(usdLowId)?.confidenceTier);
+    expect(usdLowDetail.confidenceScore).toBe(usdById.get(usdLowId)?.confidenceScore);
+    expect(usdLowDetail.confidenceReasons).toEqual(usdById.get(usdLowId)?.confidenceReasons);
+
+    // Cash voucher carries no payload currency; must use orgUsd's tenant.base_currency = 'USD' in BOTH list and detail.
+    expect(usdById.get(usdVoucherId)?.confidenceTier).toBe('medium');
+    expect(usdById.get(usdVoucherId)?.confidenceReasons).toContain('high_value_amount');
+
+    const usdVoucherDetail = await rt.query<InboxConfidenceRow>(
+      'kernel.inbox.get',
+      { id: usdVoucherId },
+      { actor: asOwner(), orgId: orgUsd },
+    );
+    expect(usdVoucherDetail.confidenceTier).toBe(usdById.get(usdVoucherId)?.confidenceTier);
+    expect(usdVoucherDetail.confidenceScore).toBe(usdById.get(usdVoucherId)?.confidenceScore);
+    expect(usdVoucherDetail.confidenceReasons).toEqual(usdById.get(usdVoucherId)?.confidenceReasons);
+
+    // In a VND org (orgA): an unconverted 2,000 USD invoice awaiting exchange rate evaluates against 1,000 USD,
+    // while a converted foreign invoice (2 USD * 25,000 = 50,000 VND) evaluates its booked VND total against 20,000,000 VND.
+    const vndUnconvertedUsdId = await insertProposal({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      status: 'pending',
+      title: 'VN Org Unconverted 2000 USD Invoice',
+      payload: makePurchasePayload({
+        legalEntityId: entityA1,
+        extractionMethod: 'einvoice_xml',
+        signatureStatus: 'verified',
+        currency: 'USD',
+        total: '2000',
+        ruleId: ruleClean,
+        invoiceNumber: 'VN-FX-UNCONV-1',
+      }),
+    });
+    const vndConvertedSmallUsdId = await insertProposal({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      status: 'pending',
+      title: 'VN Org Converted 2 USD (50000 VND) Invoice',
+      payload: makePurchasePayload({
+        legalEntityId: entityA1,
+        extractionMethod: 'einvoice_xml',
+        signatureStatus: 'verified',
+        currency: 'USD',
+        total: '50000',
+        foreign: {
+          currency: 'USD',
+          rate: '25000',
+          source: 'invoice',
+          subtotal: '2',
+          vatTotal: '0',
+          total: '2',
+        },
+        ruleId: ruleClean,
+        invoiceNumber: 'VN-FX-CONV-1',
+      }),
+    });
+
+    const vndListed = await rt.query<InboxConfidenceRow[]>(
+      'kernel.inbox.list',
+      { status: 'pending' },
+      { actor: asOwner(), orgId: orgA },
+    );
+    const vndById = new Map(vndListed.map((r) => [r.id, r]));
+
+    expect(vndById.get(vndUnconvertedUsdId)?.confidenceTier).toBe('medium');
+    expect(vndById.get(vndUnconvertedUsdId)?.confidenceReasons).toContain('high_value_amount');
+
+    const vndUnconvertedDetail = await rt.query<InboxConfidenceRow>(
+      'kernel.inbox.get',
+      { id: vndUnconvertedUsdId },
+      { actor: asOwner(), orgId: orgA },
+    );
+    expect(vndUnconvertedDetail.confidenceTier).toBe('medium');
+    expect(vndUnconvertedDetail.confidenceScore).toBe(vndById.get(vndUnconvertedUsdId)?.confidenceScore);
+    expect(vndUnconvertedDetail.confidenceReasons).toEqual(vndById.get(vndUnconvertedUsdId)?.confidenceReasons);
+
+    expect(vndById.get(vndConvertedSmallUsdId)?.confidenceTier).toBe('high');
+    expect(vndById.get(vndConvertedSmallUsdId)?.confidenceReasons).not.toContain('high_value_amount');
+
+    const vndConvertedDetail = await rt.query<InboxConfidenceRow>(
+      'kernel.inbox.get',
+      { id: vndConvertedSmallUsdId },
+      { actor: asOwner(), orgId: orgA },
+    );
+    expect(vndConvertedDetail.confidenceTier).toBe('high');
+    expect(vndConvertedDetail.confidenceScore).toBe(vndById.get(vndConvertedSmallUsdId)?.confidenceScore);
+    expect(vndConvertedDetail.confidenceReasons).toEqual(vndById.get(vndConvertedSmallUsdId)?.confidenceReasons);
   });
 });

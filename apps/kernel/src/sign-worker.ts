@@ -1548,9 +1548,15 @@ export async function runSignCaReconcileJob(
         : { status: 'pending', reason: 'broker_unavailable', pollAttempts: rec.pollAttempts, nextPollAt: rec.nextPollAt };
     }
     try {
+      const isMemberScope = begin.caScope === 'member';
+      const secretQueryName = isMemberScope ? 'sign.ca.member.secret' : 'sign.ca.connection.secret';
+      const connectionId = isMemberScope ? begin.memberCaConnectionId : begin.caConnectionId;
+      if (!connectionId) {
+        throw new DomainError('SIGN_CA_CONNECTION_NOT_FOUND', 404, 'CA connection not found');
+      }
       const sealed = await deps.runtime.query<SealedCaConnectionSecret>(
-        'sign.ca.connection.secret',
-        { connectionId: begin.caConnectionId },
+        secretQueryName,
+        { connectionId },
         options,
       );
       secret = deps.broker.open(
@@ -1560,7 +1566,7 @@ export async function runSignCaReconcileJob(
         },
         {
           orgId: job.orgId,
-          provider: `sign_ca:${sealed.provider}`,
+          provider: `${isMemberScope ? 'sign_member_ca' : 'sign_ca'}:${sealed.provider}`,
           externalAccountId: sealed.id,
         },
       );

@@ -4,10 +4,14 @@
 import { queryClient } from './api.ts';
 import { AUTH_STORAGE_KEY, accessToken, auth, getConfig, settleCallback } from './auth.ts';
 import { clearRecentItems } from './palette-recents.ts';
+import { clearCustomerPortalLinks } from './customer-portal-session.ts';
+import { clearAllMeetingHubSavedViews } from './meeting-hub-views.ts';
+import { clearAllMeetingPlaybooks } from './meeting-playbooks.ts';
 import { clearShellChromeCache } from './shell-cache.ts';
 import { forgetPushDevice } from './push.ts';
 import { stopAndSave } from './recording-controller.ts';
 import { clearAllCreatedDocxWarnings } from './sign-docx-notices.ts';
+import { clearAllSignerContactBooks } from '../features/sign/signer-contact-import.ts';
 import { isInPersonCeremonyIsolated, isSignCeremonyPathname } from './sign-hash.ts';
 import { forgetShare } from './social-share.ts';
 
@@ -37,9 +41,13 @@ function defaultSignedOutCleanup(): void {
   notifyCeremonySignedOut();
   // Signed out here, in another tab or by expiry: a share waiting in this tab is not the next person's.
   forgetShare();
+  clearCustomerPortalLinks();
   clearRecentItems();
+  clearAllMeetingHubSavedViews();
+  clearAllMeetingPlaybooks();
   clearShellChromeCache();
   clearAllCreatedDocxWarnings();
+  clearAllSignerContactBooks();
   // Nor are this browser's push notices (#1238); the session is gone, so only the browser's subscription ends.
   void forgetPushDevice();
   // The session is gone: a recording still running here ends and keeps its copy on the device (the upload cannot go out), so the microphone stops (#3197).

@@ -17,10 +17,10 @@ export const financeManifest = defineModule({
       ),
       bank_account_number: columns(['org_id', 'id', 'legal_entity_id', 'bank_code', 'created_by', 'created_at'], { bank_account: 'payment', account_number: 'payment' }),
       bank_account_rule: columns(['org_id', 'id', 'legal_entity_id', 'key_version', 'account_code', 'confirmed_by', 'confirmed_at', 'source_voucher_id', 'created_at'], { key_hash: 'pii' }),
-      bank_feed_account: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'cursor', 'last_synced_at', 'created_by', 'created_at', 'feed_from', 'last_pull_outcome', 'last_pull_outcome_at', 'last_pull_item'], { bank_account: 'payment', external_account_id: 'payment', account_number: 'payment' }),
+      bank_feed_account: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'cursor', 'last_synced_at', 'created_by', 'created_at', 'feed_from', 'last_pull_outcome', 'last_pull_outcome_at', 'last_pull_item', 'removed_line_ids'], { bank_account: 'payment', external_account_id: 'payment', account_number: 'payment' }),
       // The webhook hook key of a bank feed connection (#4203, Tingee S3): only the SHA-256 of the key in the address, the dates, generation/reject token (#4225), and the count of refused notices; definer-only.
       bank_feed_hook: columns(['org_id', 'id', 'channel_connection_id', 'key_sha256', 'generation', 'reject_token', 'created_at', 'rotated_at', 'last_seen_at', 'rejected_count', 'rejected_window_start', 'stopped_at']),
-      bank_feed_listed_account: columns(['org_id', 'id', 'channel_connection_id', 'listed_at'], { external_account_id: 'payment', display_name: 'pii', account_number: 'payment' }),
+      bank_feed_listed_account: columns(['org_id', 'id', 'channel_connection_id', 'listed_at', 'currency'], { external_account_id: 'payment', display_name: 'pii', account_number: 'payment' }),
       bank_feed_notice_pending: columns(['seq', 'provider', 'received_at'], { external_account_id: 'payment' }),
       // Fixed 17-row backlog counter for bank_feed_webhook_notice (#4225): slot 0 tracks cumulative inserts,
       // slots 1..16 track sharded deletes via SKIP LOCKED under statement triggers; definer-only.
@@ -46,6 +46,13 @@ export const financeManifest = defineModule({
       collection_setting: columns(['org_id', 'id', 'terms_days', 'weekly_item', 'stock_lead_days', 'stock_expiry_warn_days', 'pre_due_days', 'enable_pre_due', 'enable_due_day', 'default_channel', 'set_by', 'created_at', 'updated_at']),
       customer_collection: columns(['org_id', 'id', 'party_id', 'terms_days', 'paused_until', 'set_by', 'created_at', 'updated_at']),
       depreciation_line: columns(['org_id', 'id', 'asset_id', 'month', 'amount', 'entry_id', 'created_at', 'legal_entity_id', 'generation']),
+      // Tingee supplier batch payout / disbursement ("Chi ho") tables (#12946, Wave 26-1).
+      disbursement_batch: columns(['org_id', 'id', 'legal_entity_id', 'provider', 'proposal_id', 'approved_by', 'approver_step_up_at', 'total_amount', 'currency', 'hold_until', 'status', 'cancelled_by', 'cancelled_at', 'cancel_reason', 'created_at', 'updated_at']),
+      disbursement_batch_item: columns(['org_id', 'id', 'legal_entity_id', 'batch_id', 'supplier_payment_id', 'purchase_document_id', 'idempotency_key', 'amount', 'status', 'cap_date', 'submitting_at', 'dispatched_at', 'provider_tx_id', 'provider_code', 'settled_at', 'voucher_proposal_id', 'last_polled_at', 'created_at', 'updated_at']),
+      disbursement_limit_policy: columns(['org_id', 'id', 'max_batch_amount_vnd', 'max_daily_amount_vnd', 'updated_by', 'updated_at', 'created_at']),
+      disbursement_webhook_event: columns(['org_id', 'id', 'provider', 'external_tx_id', 'signature_sha512', 'processing_status', 'proposal_id', 'created_at']),
+      disbursement_webhook_hook: columns(['org_id', 'id', 'channel_connection_id', 'hook_key_sha256', 'generation', 'created_at', 'rotated_at', 'last_seen_at', 'rejected_count', 'rejected_window_start', 'stopped_at']),
+      disbursement_webhook_notice: columns(['org_id', 'id', 'hook_id', 'request_id', 'notice_timestamp', 'signature', 'received_at', 'next_attempt_at', 'attempt_count'], { body: 'pii' }),
       document_request: columns(['org_id', 'id', 'legal_entity_id', 'channel', 'status', 'due_date', 'remind_every_days', 'next_remind_at', 'last_reminded_at', 'note', 'link_token_hash', 'link_expires_at', 'link_revoked_at', 'link_issued_by', 'max_uploads', 'upload_count', 'general_file_ids', 'created_by', 'created_at', 'updated_at'], { recipient_name: 'pii', recipient_email: 'contact' }),
       document_request_item: columns(['org_id', 'id', 'legal_entity_id', 'request_id', 'bank_line_id', 'status', 'matched_document_id', 'resolved_at', 'received_file_ids', 'received_at', 'public_upload_count', 'created_at']),
       einvoice_connection: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'provider', 'last_test_state', 'last_tested_at', 'created_by', 'created_at'], { seller_tax_code: 'national_id_if_individual' }),
@@ -121,9 +128,12 @@ export const financeManifest = defineModule({
       owner_tax_confirmation: columns(['org_id', 'id', 'legal_entity_id', 'period', 'ledger_fingerprint', 'brief_sha256', 'brief_snapshot', 'confirmed_by', 'confirmed_at', 'risk_level']),
       // Append-only tenant-isolated partner API access audit log (#11699, ADR-0070): structured endpoint, scope, status, and opaque request_ref only.
       partner_access_audit: columns(['org_id', 'id', 'grant_id', 'client_id', 'scope_used', 'http_method', 'endpoint', 'http_status', 'request_ref', 'created_at']),
-      // Tingee payment collection and Virtual Accounts (VA) foundation (#9532): collection intents, VA assignments, and webhook event log.
-      payment_collection_intent: columns(['org_id', 'id', 'provider', 'reference_kind', 'reference_id', 'party_id', 'amount', 'currency', 'status', 'provider_intent_id', 'payment_url', 'qr_data', 'bank_code', 'expires_at', 'paid_at', 'cancelled_at', 'created_by', 'created_at', 'updated_at', 'legal_entity_id', 'paid_amount'], { virtual_account_number: 'payment', description: 'pii' }),
+      // Tingee payment collection and Virtual Accounts (VA) foundation (#9532) and live worker wiring (#12908):
+      // collection intents, VA assignments, webhook event log, per-connection hook keys, and parked webhook notices.
+      payment_collection_hook: columns(['org_id', 'id', 'channel_connection_id', 'key_sha256', 'generation', 'reject_token', 'created_at', 'rotated_at', 'last_seen_at', 'rejected_count', 'rejected_window_start', 'stopped_at']),
+      payment_collection_intent: columns(['org_id', 'id', 'provider', 'reference_kind', 'reference_id', 'party_id', 'amount', 'currency', 'status', 'provider_intent_id', 'payment_url', 'qr_data', 'bank_code', 'expires_at', 'paid_at', 'cancelled_at', 'created_by', 'created_at', 'updated_at', 'legal_entity_id', 'paid_amount', 'dispatch_status', 'dispatch_error', 'channel_connection_id'], { virtual_account_number: 'payment', description: 'pii' }),
       payment_collection_webhook_event: columns(['org_id', 'id', 'provider', 'external_tx_id', 'intent_id', 'va_assignment_id', 'reference_id', 'amount', 'currency', 'paid_at', 'signature_sha512', 'processing_status', 'proposal_id', 'received_at', 'legal_entity_id'], { account_number: 'payment', raw_payload: 'pii' }),
+      payment_collection_webhook_notice: columns(['org_id', 'id', 'hook_id', 'request_id', 'notice_timestamp', 'signature', 'received_at'], { body: 'pii' }),
       payment_reminder_log: columns(['org_id', 'id', 'legal_entity_id', 'party_id', 'channel', 'stage', 'notice_level', 'invoice_count', 'total', 'currency', 'memo', 'mail_message_id', 'external_message_id', 'status', 'sent_by', 'created_at']),
       // Single-row worker cursor tracking the last clean period balance verification pass (#1415); definer-only.
       period_balance_cursor: columns(['id', 'last_clean_at', 'last_full_pass_at', 'last_checked_entry_created_at', 'last_checked_entry_id', 'last_mode', 'last_checked_entries', 'updated_at']),
@@ -131,6 +141,8 @@ export const financeManifest = defineModule({
       // Month-end open-item carry-forward snapshots (#8732, BRIEF-1): PII-free metadata carried into next month on period lock.
       period_carry_forward: columns(['org_id', 'id', 'legal_entity_id', 'from_month', 'to_month', 'item_kind', 'source_ref', 'summary_code', 'metadata', 'status', 'created_at', 'resolved_at', 'resolved_by']),
       period_lock: columns(['org_id', 'id', 'locked_from', 'locked_through', 'updated_by', 'updated_at', 'legal_entity_id']),
+      period_review_query: columns(['org_id', 'id', 'legal_entity_id', 'period_ym', 'voucher_id', 'bank_line_id', 'status', 'created_by', 'created_at', 'updated_at', 'resolved_by', 'resolved_at'], { subject: 'pii', question: 'pii', replies: 'pii' }),
+      period_review_signoff: columns(['org_id', 'id', 'legal_entity_id', 'period_ym', 'status', 'reviewer_user_id', 'reviewer_role', 'signed_at', 'created_at', 'updated_at'], { notes: 'pii' }),
       portal_invoice_list: columns(['org_id', 'id', 'period', 'file_id', 'filename', 'status', 'error', 'row_count', 'list_from', 'list_to', 'skipped_count', 'created_by', 'created_at', 'recorded_at', 'removed_at', 'removed_by', 'own_sales_count', 'other_buyer_count', 'legal_entity_id', 'direction'], { buyer_tax_code: 'national_id_if_individual', skipped: 'pii' }),
       portal_invoice_row: columns(['org_id', 'list_id', 'row_no', 'template', 'series', 'number', 'issue_date', 'currency', 'subtotal', 'vat_amount', 'total', 'status', 'status_label', 'check_result', 'legal_entity_id'], { seller_tax_code: 'national_id_if_individual', buyer_tax_code: 'national_id_if_individual', seller_name: 'pii', buyer_name: 'pii' }),
       purchase_document: columns(['org_id', 'id', 'party_id', 'invoice_series', 'invoice_number', 'invoice_date', 'due_date', 'currency', 'subtotal', 'vat_amount', 'total', 'payment_method', 'tax_authority_code', 'source_file_id', 'proposal_id', 'created_by', 'created_at', 'replaces_document_id', 'direction', 'correction_kind', 'corrects_document_id', 'corrected_series', 'corrected_number', 'corrected_date', 'exchange_rate', 'exchange_rate_source', 'foreign_subtotal', 'foreign_vat_amount', 'foreign_total', 'legal_entity_id'], { search: 'pii' }),
@@ -140,9 +152,12 @@ export const financeManifest = defineModule({
       // Recurring fixed-expense voucher generation log and templates (#7929, Wave 65a; Refs #7892): label is the owner's own words and may name a person (landlord, contractor), so it is classified pii.
       recurring_expense_generation: columns(['org_id', 'id', 'legal_entity_id', 'template_id', 'period_ym', 'proposal_id', 'created_by', 'created_at']),
       recurring_expense_template: columns(['org_id', 'id', 'legal_entity_id', 'category', 'voucher_type', 'amount', 'party_id', 'expense_account', 'cash_account', 'day_of_month', 'active', 'created_by', 'created_at', 'updated_at'], { label: 'pii' }),
-      // Recurring sales invoice schedules and idempotent period run log (#10100, Wave 5C-A1; Refs #10099): name, buyer details, and note may name a person and are classified accordingly.
-      recurring_sales_invoice: columns(['org_id', 'id', 'legal_entity_id', 'status', 'cadence', 'day_of_month', 'start_date', 'end_date', 'next_run_on', 'last_run_on', 'series_id', 'currency', 'buyer_kind', 'buyer_party_id', 'lines', 'created_by', 'created_at', 'updated_at'], { name: 'pii', buyer_tax_code: 'national_id_if_individual', buyer_name: 'pii', buyer_address: 'contact', buyer_email: 'contact', note: 'pii' }),
-      recurring_sales_invoice_run: columns(['org_id', 'id', 'legal_entity_id', 'schedule_id', 'billing_period', 'run_date', 'trigger_kind', 'status', 'einvoice_draft_id', 'error_code', 'created_by', 'created_at']),
+      // Recurring customer invoice templates and append-only period generation log (#12904, Wave 25-5): label is the owner's own words and may name a person, so it is classified pii.
+      recurring_invoice_generation: columns(['org_id', 'id', 'legal_entity_id', 'template_id', 'period_ym', 'einvoice_draft_id', 'payment_collection_intent_id', 'created_by', 'created_at']),
+      recurring_invoice_template: columns(['org_id', 'id', 'legal_entity_id', 'party_id', 'frequency', 'day_of_month', 'currency', 'lines_json', 'auto_payment_link', 'active', 'created_by', 'created_at', 'updated_at'], { label: 'pii' }),
+      // Recurring sales invoice schedules and idempotent period run log (#10100, Wave 5C-A1; Refs #10099, #13038): name, buyer details, and note may name a person and are classified accordingly.
+      recurring_sales_invoice: columns(['org_id', 'id', 'legal_entity_id', 'status', 'cadence', 'day_of_month', 'start_date', 'end_date', 'next_run_on', 'last_run_on', 'series_id', 'currency', 'buyer_kind', 'buyer_party_id', 'lines', 'attach_payment_link', 'created_by', 'created_at', 'updated_at'], { name: 'pii', buyer_tax_code: 'national_id_if_individual', buyer_name: 'pii', buyer_address: 'contact', buyer_email: 'contact', note: 'pii' }),
+      recurring_sales_invoice_run: columns(['org_id', 'id', 'legal_entity_id', 'schedule_id', 'billing_period', 'run_date', 'trigger_kind', 'status', 'einvoice_draft_id', 'payment_collection_intent_id', 'error_code', 'created_by', 'created_at']),
       stock_alias: columns(['org_id', 'id', 'legal_entity_id', 'item_id', 'source', 'alias_key', 'factor', 'source_unit', 'created_by', 'created_at']),
       stock_costing_policy: columns(['org_id', 'id', 'legal_entity_id', 'fiscal_year', 'method', 'set_by', 'created_at', 'updated_at']),
       stock_count: columns(['org_id', 'id', 'legal_entity_id', 'count_date', 'status', 'note', 'loss_norm_percent', 'created_by', 'created_at', 'confirmed_by', 'confirmed_at', 'voucher_id', 'warehouse_id']),
@@ -165,7 +180,7 @@ export const financeManifest = defineModule({
       tax_risk_explanation: columns(['org_id', 'id', 'legal_entity_id', 'period', 'finding_key', 'finding_code', 'version', 'supersedes_id', 'disposition', 'evidence_fingerprint', 'evidence_snapshot', 'attachment_file_id', 'recorded_by', 'created_at'], { explanation: 'pii' }),
       vat_return_filed: columns(['org_id', 'id', 'period', 'status', 'source', 'carried_in_amount', 'deductible_amount', 'carried_out_amount', 'marked_by', 'created_at', 'legal_entity_id']),
       vendor_account_rule: columns(['org_id', 'party_id', 'debit_account', 'confirmed_by', 'updated_at']),
-      virtual_account_assignment: columns(['org_id', 'id', 'provider', 'scope_kind', 'reference_id', 'party_id', 'bank_code', 'provider_va_id', 'expected_amount', 'currency', 'status', 'closed_at', 'created_by', 'created_at', 'updated_at', 'legal_entity_id'], { account_number: 'payment', account_name: 'pii' }),
+      virtual_account_assignment: columns(['org_id', 'id', 'provider', 'scope_kind', 'reference_id', 'party_id', 'bank_code', 'provider_va_id', 'expected_amount', 'currency', 'status', 'closed_at', 'created_by', 'created_at', 'updated_at', 'legal_entity_id', 'dispatch_status', 'dispatch_error', 'channel_connection_id'], { account_number: 'payment', account_name: 'pii' }),
     },
   },
   permissions: [
@@ -189,6 +204,8 @@ export const financeManifest = defineModule({
     { type: 'finance.categorization_rule', table: 'categorization_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.channel_order_line', table: 'channel_order_line', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.customer_collection', table: 'customer_collection', legalEntityScoped: false, audit: 'command' },
+    { type: 'finance.disbursement_batch', table: 'disbursement_batch', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.disbursement_batch_item', table: 'disbursement_batch_item', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.document_request', table: 'document_request', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.einvoice_connection', table: 'einvoice_connection', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.einvoice_draft', table: 'einvoice_draft', legalEntityScoped: true, audit: 'command' },
@@ -213,7 +230,11 @@ export const financeManifest = defineModule({
     { type: 'finance.payment_collection_webhook_event', table: 'payment_collection_webhook_event', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.payment_reminder_log', table: 'payment_reminder_log', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.period_carry_forward', table: 'period_carry_forward', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.period_review_query', table: 'period_review_query', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.period_review_signoff', table: 'period_review_signoff', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.purchase_document', table: 'purchase_document', legalEntityScoped: true, audit: 'append_only' },
+    { type: 'finance.recurring_invoice_generation', table: 'recurring_invoice_generation', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.recurring_invoice_template', table: 'recurring_invoice_template', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.recurring_sales_invoice', table: 'recurring_sales_invoice', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.recurring_sales_invoice_run', table: 'recurring_sales_invoice_run', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_item', table: 'stock_item', legalEntityScoped: true, audit: 'command' },

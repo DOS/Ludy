@@ -28,6 +28,16 @@ import {
   hasUngroundedMoneyOrScaleWords,
 } from './injection-guards.ts';
 import { metered } from './meter.ts';
+import {
+  refineFaqSuggestionsWithAi,
+  type InboxFaqMiningCheckResult,
+  type InboxFaqMiningInput,
+} from './inbox-faq-mining.ts';
+import {
+  refineCommentRuleSuggestionsWithAi,
+  type InboxCommentMiningCheckResult,
+  type InboxCommentMiningInput,
+} from './inbox-comment-mining.ts';
 
 // One message of the thread as the writer reads it.
 export interface DraftMessage {
@@ -247,11 +257,13 @@ function attachmentSummaryPrompt(request: AttachmentSummaryRequest): string {
 }
 
 export class ConversationWriter {
+  private readonly aiConfig: AiConfig;
   private readonly generate: ReplyGenerator;
   private readonly generateAttachmentSummary: AttachmentSummaryGenerator;
 
   // generate / generateAttachmentSummary: replaceable in tests; by default the deployment's OpenAI-compatible endpoint.
   constructor(config: AiConfig, generate?: ReplyGenerator, generateAttachmentSummary?: AttachmentSummaryGenerator) {
+    this.aiConfig = config;
     const timeoutMs = config.timeoutMs ?? 60_000;
     this.generate =
       generate ??
@@ -336,5 +348,15 @@ export class ConversationWriter {
       return { kind: 'none', code: 'LINK' };
     }
     return { kind: 'draft', body };
+  }
+
+  /** Refines PII-scrubbed repeated-question clusters into tainted FAQ rule suggestions for owner approval (#12306). */
+  mineFaqSuggestions(input: InboxFaqMiningInput): Promise<InboxFaqMiningCheckResult> {
+    return refineFaqSuggestionsWithAi(this.aiConfig, input);
+  }
+
+  /** Refines PII-scrubbed uncaptured comment clusters into tainted comment-to-DM rule suggestions for owner approval (#12845). */
+  mineCommentRuleSuggestions(input: InboxCommentMiningInput): Promise<InboxCommentMiningCheckResult> {
+    return refineCommentRuleSuggestionsWithAi(this.aiConfig, input);
   }
 }

@@ -405,14 +405,14 @@ describe('Issue #8443 stock & party confirmations, busy guards, 375px layout, an
     expect(html).toContain('flex flex-wrap justify-end gap-1');
   });
 
-  it('guards stock-opening-panel submit with ConfirmDialog showing date, item count, and total VND, and wraps stock.tsx action rows', () => {
+  it('guards stock-opening-panel submit with ConfirmDialog showing date, item count, and total, and wraps stock.tsx action rows', () => {
     const openingSource = readFileSync(join(SRC, 'components/stock-opening-panel.tsx'), 'utf8');
     expect(openingSource).toContain("import { ConfirmDialog } from './confirm-dialog.tsx'");
     expect(openingSource).toContain("t('submitConfirm.title')");
     expect(openingSource).toContain("t('submitConfirm.description'");
     expect(openingSource).toContain('date: f.date(effectiveDate)');
     expect(openingSource).toContain('count: nonEmptyRows.length');
-    expect(openingSource).toContain("total: f.money(draftTotal.toFixed(), 'VND')");
+    expect(openingSource).toContain("total: f.money(draftTotal.toFixed())");
     expect(openingSource).toContain('disabled={record.isPending}');
 
     const stockSource = readFileSync(join(SRC, 'routes/stock.tsx'), 'utf8');

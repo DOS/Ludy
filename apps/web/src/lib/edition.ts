@@ -58,7 +58,7 @@ export function appUrlsForEdition(edition: Edition, envAppUrl?: string): {
   const appUrl = appUrlForEdition(edition, envAppUrl);
   return {
     appUrl,
-    signInUrl: `${appUrl}/login`,
+    signInUrl: `${appUrl}/login?auto=1`,
     signUpUrl: `${appUrl}/login?mode=signup`,
   };
 }

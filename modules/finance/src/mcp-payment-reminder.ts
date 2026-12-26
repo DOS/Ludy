@@ -14,7 +14,7 @@ import { orgLocale } from './book-currency.ts';
 import { noticeLevel, reminderLang, templateWords, totalOf, type NoticeLevel, type ReminderLang, type ReminderWords } from './domain/payment-reminder.ts';
 import { companyGrantOnly, wholeOrgEntity } from './mcp-whole-org.ts';
 import { oneLine } from './missing-invoices.ts';
-import { customerPaused, loadCustomers, nothingOverdue, orgName } from './payment-reminders.ts';
+import { customerPaused, loadCustomers, nothingOverdue, orgName, receivableAccountPrefix } from './payment-reminders.ts';
 import { databaseToday } from './period-lock.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -53,7 +53,9 @@ export const mcpPaymentReminder = defineQuery({
   handler: async (ctx, input): Promise<McpPaymentReminder> => {
     companyGrantOnly(ctx);
     const entity = await wholeOrgEntity(ctx);
-    const [customer] = await loadCustomers(ctx, entity, await databaseToday(ctx.trx), input.partyId);
+    const today = await databaseToday(ctx.trx);
+    const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+    const [customer] = await loadCustomers(ctx, entity, today, input.partyId, { accountPrefix });
     if (!customer || customer.overdue.length === 0) throw nothingOverdue();
     if (customer.paused) throw customerPaused();
     const level = noticeLevel(customer.overdue) as NoticeLevel;

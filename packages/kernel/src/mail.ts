@@ -19,6 +19,15 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { ROADMAP_SHIPPED_MAIL_SOURCE, suppressionScopesForSource, ROADMAP_SHIPPED_MAIL_TEMPLATE, isMailAddress, zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
+import {
+  countMonthlyBillableOutboundEmails,
+  isCommercialEmailQuotaExempt,
+  notifyQuotaSoftWarning,
+  resolveSoftHardQuota,
+  vietnamMonthBounds,
+  type ResourceQuotaSnapshotReader,
+} from './billing-quotas.ts';
 import { recordReviewAskSentIfNeeded } from './review-ask-activity.ts';
 
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
@@ -104,6 +113,119 @@ export async function isSuppressed(ctx: Pick<CommandContext, 'trx' | 'orgId'>, h
   return stream === 'marketing' && softBouncePaused(ctx, hash, now);
 }
 
+// Batched suppression check matching isSuppressed() across a list of hashed addresses (zero N+1 loops).
+export async function suppressedEmailHashes(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  hashes: readonly string[],
+  streams: readonly MailStream[],
+  now: Date = new Date(),
+  source: string | null = null,
+): Promise<Set<string>> {
+  const unique = [...new Set(hashes)];
+  const suppressed = new Set<string>();
+  if (unique.length === 0) return suppressed;
+  const scopeSet = new Set<MailScope>(['all']);
+  if (streams.includes('marketing')) scopeSet.add('marketing');
+  for (const s of suppressionScopesForSource(source)) scopeSet.add(s);
+  const scopes = [...scopeSet];
+
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.mail_suppression')
+    .select('to_hash')
+    .distinct()
+    .where('org_id', '=', ctx.orgId)
+    .where('to_hash', 'in', unique)
+    .where('scope', 'in', scopes)
+    .where('lifted_at', 'is', null)
+    .execute();
+  for (const r of rows) suppressed.add(r.to_hash);
+
+  if (streams.includes('marketing')) {
+    const remaining = unique.filter((h) => !suppressed.has(h));
+    if (remaining.length > 0) {
+      const since = new Date(now.getTime() - SOFT_BOUNCE_PAUSE_MS - SOFT_BOUNCE_WINDOW_MS);
+      const { rows: bounceRows } = await sql<{ to_hash: string; at: Date }>`
+        SELECT m.to_hash, e.occurred_at AS at
+          FROM ludy_kernel.mail_event e
+          JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
+         WHERE e.org_id = ${ctx.orgId}::uuid
+           AND m.to_hash = ANY(${remaining}::text[])
+           AND e.kind = 'bounce_soft'
+           AND e.occurred_at >= ${since}
+         ORDER BY m.to_hash, e.occurred_at ASC`.execute(ctx.trx);
+      const byHash = new Map<string, Date[]>();
+      for (const br of bounceRows) {
+        const list = byHash.get(br.to_hash) ?? [];
+        list.push(br.at instanceof Date ? br.at : new Date(br.at));
+        byHash.set(br.to_hash, list);
+      }
+      for (const [hash, times] of byHash.entries()) {
+        const paused = times.some(
+          (at, i) =>
+            i >= SOFT_BOUNCE_LIMIT - 1 &&
+            at.getTime() >= now.getTime() - SOFT_BOUNCE_PAUSE_MS &&
+            at.getTime() - (times[i - SOFT_BOUNCE_LIMIT + 1]?.getTime() ?? Number.NEGATIVE_INFINITY) < SOFT_BOUNCE_WINDOW_MS,
+        );
+        if (paused) suppressed.add(hash);
+      }
+    }
+  }
+  return suppressed;
+}
+
+// Batched fail-closed unsubscribe check matching isEmailUnsubscribed() for email/party pairs (zero N+1 loops).
+export async function unsubscribedEmails(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  candidates: ReadonlyArray<{ email: string; partyId?: string | null }>,
+): Promise<{ emails: Set<string>; partyIds: Set<string> }> {
+  const uniqueEmails = [...new Set(candidates.map((c) => c.email.trim().toLowerCase()).filter(Boolean))];
+  const uniquePartyIds = [...new Set(candidates.map((c) => c.partyId).filter((id): id is string => Boolean(id)))];
+  const emails = new Set<string>();
+  const partyIds = new Set<string>();
+  if (uniqueEmails.length === 0 && uniquePartyIds.length === 0) return { emails, partyIds };
+  const { rows } = await sql<{
+    value_norm: string;
+    party_id: string | null;
+    canonical_party_id: string | null;
+    company_id: string | null;
+  }>`
+    SELECT DISTINCT cp.value_norm,
+           p.id AS party_id,
+           COALESCE(p.duplicate_of, p.id) AS canonical_party_id,
+           p.company_id
+      FROM ludy_kernel.contact_point cp
+      JOIN ludy_email.subscription sub
+        ON sub.org_id = cp.org_id
+       AND sub.contact_point_id = cp.id
+       AND sub.status = 'unsubscribed'
+      LEFT JOIN ludy_kernel.party p
+        ON p.org_id = cp.org_id
+       AND p.id = cp.party_id
+       AND p.erased_at IS NULL
+     WHERE cp.org_id = ${ctx.orgId}::uuid
+       AND cp.kind = 'email'
+       AND cp.erased_at IS NULL
+       AND (
+         (${uniqueEmails.length > 0} AND cp.value_norm = ANY(${uniqueEmails}::text[]))
+         OR (
+           ${uniquePartyIds.length > 0}
+           AND p.id IS NOT NULL
+           AND (
+             p.id = ANY(${uniquePartyIds}::uuid[])
+             OR COALESCE(p.duplicate_of, p.id) = ANY(${uniquePartyIds}::uuid[])
+             OR p.company_id = ANY(${uniquePartyIds}::uuid[])
+           )
+         )
+       )`.execute(ctx.trx);
+  for (const r of rows) {
+    emails.add(r.value_norm);
+    if (r.party_id) partyIds.add(r.party_id);
+    if (r.canonical_party_id) partyIds.add(r.canonical_party_id);
+    if (r.company_id) partyIds.add(r.company_id);
+  }
+  return { emails, partyIds };
+}
+
 // Returns the subset of canonical party IDs that have at least one unsubscribed Email subscription
 // (checked only when the Email module is installed, under the caller's tenant RLS; #6831).
 export async function unsubscribedEmailPartyIds(
@@ -187,6 +309,223 @@ export function notUnsubscribedEmailSql(
            AND sub.status = 'unsubscribed'
           WHERE pm.canonical_party_id = ${canonicalPartyCol}
         )`;
+}
+
+// SQL predicate requiring at least one active, non-archived subscribed Email marketing topic on the canonical party
+// cluster (#12846). Lives in the kernel so CRM never names `ludy_email.*` directly (ADR-0031, plan §5.4).
+export function subscribedEmailMarketingSql(
+  ctx: Pick<QueryContext, 'orgId' | 'installed'>,
+  canonicalPartyCol: ReturnType<typeof sql.raw>,
+): ReturnType<typeof sql> {
+  if (!ctx.installed('email')) return sql`AND false`;
+  return sql`
+    AND EXISTS (
+      SELECT 1
+      FROM ludy_kernel.party pm_opt
+      JOIN ludy_kernel.contact_point cp_opt
+        ON cp_opt.org_id = ${ctx.orgId}::uuid
+       AND cp_opt.party_id = pm_opt.id
+       AND cp_opt.kind = 'email'
+       AND cp_opt.erased_at IS NULL
+       AND cp_opt.value_norm IS NOT NULL
+       AND pg_catalog.btrim(cp_opt.value_norm) <> ''
+      JOIN ludy_email.subscription sub_opt
+        ON sub_opt.org_id = cp_opt.org_id
+       AND sub_opt.contact_point_id = cp_opt.id
+       AND sub_opt.status = 'subscribed'
+      JOIN ludy_email.topic tp_opt
+        ON tp_opt.org_id = sub_opt.org_id
+       AND tp_opt.id = sub_opt.topic_id
+       AND tp_opt.archived_at IS NULL
+      WHERE pm_opt.org_id = ${ctx.orgId}::uuid
+        AND pm_opt.erased_at IS NULL
+        AND COALESCE(pm_opt.duplicate_of, pm_opt.id) = ${canonicalPartyCol}
+    )
+  `;
+}
+
+// LATERAL join fragment resolving the preferred active subscribed marketing email contact_point (`sub_cp.contact_point_id`,
+// `sub_cp.email`) for a canonical party cluster (#12846). Lives in the kernel so CRM never names `ludy_email.*` directly.
+export function subscribedEmailMarketingLateralSql(
+  ctx: Pick<QueryContext, 'orgId' | 'installed'>,
+  canonicalPartyCol: ReturnType<typeof sql.raw>,
+  preferredEmailCol: ReturnType<typeof sql.raw>,
+): ReturnType<typeof sql> {
+  if (!ctx.installed('email')) {
+    return sql`JOIN LATERAL (SELECT NULL::uuid AS contact_point_id, NULL::text AS email WHERE false) sub_cp ON true`;
+  }
+  return sql`
+    JOIN LATERAL (
+      SELECT
+        cp_opt.id AS contact_point_id,
+        pg_catalog.btrim(cp_opt.value_norm) AS email
+      FROM ludy_kernel.party pm_opt
+      JOIN ludy_kernel.contact_point cp_opt
+        ON cp_opt.org_id = ${ctx.orgId}::uuid
+       AND cp_opt.party_id = pm_opt.id
+       AND cp_opt.kind = 'email'
+       AND cp_opt.erased_at IS NULL
+       AND cp_opt.value_norm IS NOT NULL
+       AND pg_catalog.btrim(cp_opt.value_norm) <> ''
+      JOIN ludy_email.subscription sub_opt
+        ON sub_opt.org_id = cp_opt.org_id
+       AND sub_opt.contact_point_id = cp_opt.id
+       AND sub_opt.status = 'subscribed'
+      JOIN ludy_email.topic tp_opt
+        ON tp_opt.org_id = sub_opt.org_id
+       AND tp_opt.id = sub_opt.topic_id
+       AND tp_opt.archived_at IS NULL
+      WHERE pm_opt.org_id = ${ctx.orgId}::uuid
+        AND pm_opt.erased_at IS NULL
+        AND COALESCE(pm_opt.duplicate_of, pm_opt.id) = ${canonicalPartyCol}
+      ORDER BY
+        (${preferredEmailCol} IS NOT NULL AND pg_catalog.btrim(${preferredEmailCol}) <> '' AND pg_catalog.lower(pg_catalog.btrim(cp_opt.value_norm)) = pg_catalog.lower(pg_catalog.btrim(${preferredEmailCol}))) DESC,
+        (pm_opt.duplicate_of IS NULL) DESC,
+        tp_opt.is_default DESC,
+        sub_opt.updated_at DESC,
+        cp_opt.id ASC
+      LIMIT 1
+    ) sub_cp ON true
+  `;
+}
+
+// Resolves a single active subscribed marketing email contact point and topic for a canonical party (optionally pinned to
+// `pinnedContactPointId`). Lives in the kernel so CRM never names `ludy_email.*` directly (#12846).
+export async function resolveSubscribedMarketingTarget(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'appEnabled'>,
+  canonicalPartyId: string,
+  preferredEmail: string | null,
+  pinnedContactPointId: string | null = null,
+): Promise<{ contactPointId: string; topicId: string; email: string } | null> {
+  if (!ctx.installed('email')) return null;
+  if (ctx.appEnabled && !(await ctx.appEnabled('email'))) return null;
+  const preferredNorm = preferredEmail?.trim().toLowerCase() || null;
+  const res = await sql<{
+    contact_point_id: string;
+    topic_id: string;
+    email: string;
+  }>`
+    SELECT
+      cp.id AS contact_point_id,
+      s.topic_id,
+      cp.value_norm AS email
+    FROM ludy_kernel.party p
+    JOIN ludy_kernel.contact_point cp
+      ON cp.org_id = p.org_id
+     AND cp.party_id = p.id
+     AND cp.kind = 'email'
+     AND cp.erased_at IS NULL
+     AND cp.value_norm IS NOT NULL
+     AND pg_catalog.btrim(cp.value_norm) <> ''
+    JOIN ludy_email.subscription s
+      ON s.org_id = cp.org_id
+     AND s.contact_point_id = cp.id
+     AND s.status = 'subscribed'
+    JOIN ludy_email.topic tp
+      ON tp.org_id = s.org_id
+     AND tp.id = s.topic_id
+     AND tp.archived_at IS NULL
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.erased_at IS NULL
+      AND COALESCE(p.duplicate_of, p.id) = ${canonicalPartyId}::uuid
+      AND (${pinnedContactPointId}::uuid IS NULL OR cp.id = ${pinnedContactPointId}::uuid)
+    ORDER BY
+      (${preferredNorm !== null}::boolean AND pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = ${preferredNorm}) DESC,
+      (p.duplicate_of IS NULL) DESC,
+      tp.is_default DESC,
+      s.updated_at DESC,
+      cp.id ASC
+    LIMIT 1
+  `.execute(ctx.trx);
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    contactPointId: row.contact_point_id,
+    topicId: row.topic_id,
+    email: row.email.trim(),
+  };
+}
+
+// Resolves the canonical email contact_point to pass to `email.sequence.enroll` for a given Email sequence, distinguishing
+// missing sequence, merged-duplicate subscription conflict, and missing email (#12846).
+export async function resolveEmailSequenceContactPoint(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed'>,
+  sequenceId: string,
+  canonicalPartyId: string,
+  preferredEmail: string | null,
+): Promise<
+  | { ok: true; contactPointId: string }
+  | { ok: false; reason: 'sequence_not_found' | 'merged_subscription' | 'no_email' }
+> {
+  if (!ctx.installed('email')) return { ok: false, reason: 'sequence_not_found' };
+  const seq = await ctx.trx
+    .selectFrom('ludy_email.sequence')
+    .select(['id', 'topic_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', sequenceId)
+    .executeTakeFirst();
+  if (!seq) return { ok: false, reason: 'sequence_not_found' };
+
+  const preferredEmailNorm = preferredEmail?.trim().toLowerCase() || null;
+  const subscribedCpRes = await sql<{ id: string }>`
+    SELECT cp.id
+    FROM ludy_kernel.contact_point cp
+    JOIN ludy_email.subscription s
+      ON s.org_id = cp.org_id
+     AND s.contact_point_id = cp.id
+     AND s.topic_id = ${seq.topic_id}::uuid
+     AND s.status = 'subscribed'
+    WHERE cp.org_id = ${ctx.orgId}::uuid
+      AND cp.party_id = ${canonicalPartyId}::uuid
+      AND cp.kind = 'email'
+      AND cp.erased_at IS NULL
+      AND cp.value_norm IS NOT NULL
+      AND pg_catalog.btrim(cp.value_norm) <> ''
+    ORDER BY
+      (${preferredEmailNorm !== null}::boolean AND pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = ${preferredEmailNorm}) DESC,
+      s.updated_at DESC
+    LIMIT 1
+  `.execute(ctx.trx);
+
+  if (subscribedCpRes.rows[0]) {
+    return { ok: true, contactPointId: subscribedCpRes.rows[0].id };
+  }
+
+  const dupSubscribedRes = await sql<{ id: string }>`
+    SELECT cp.id
+    FROM ludy_kernel.party p
+    JOIN ludy_kernel.contact_point cp
+      ON cp.org_id = p.org_id
+     AND cp.party_id = p.id
+     AND cp.kind = 'email'
+     AND cp.erased_at IS NULL
+     AND cp.value_norm IS NOT NULL
+    JOIN ludy_email.subscription s
+      ON s.org_id = cp.org_id
+     AND s.contact_point_id = cp.id
+     AND s.topic_id = ${seq.topic_id}::uuid
+     AND s.status = 'subscribed'
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.duplicate_of = ${canonicalPartyId}::uuid
+      AND p.erased_at IS NULL
+    LIMIT 1
+  `.execute(ctx.trx);
+  if (dupSubscribedRes.rows[0]) {
+    return { ok: false, reason: 'merged_subscription' };
+  }
+
+  const fallbackCp = await ctx.trx
+    .selectFrom('ludy_kernel.contact_point')
+    .select(['id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('party_id', '=', canonicalPartyId)
+    .where('kind', '=', 'email')
+    .where('erased_at', 'is', null)
+    .where('value_norm', 'is not', null)
+    .orderBy('created_at', 'desc')
+    .executeTakeFirst();
+  if (!fallbackCp) return { ok: false, reason: 'no_email' };
+  return { ok: true, contactPointId: fallbackCp.id };
 }
 
 export interface MailToSend {
@@ -692,11 +1031,16 @@ function mailAccountHash(provider: string, providerAccountId: string | null, cre
 
 const BYO_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 
+export interface BeginQueuedMailOptions {
+  readonly billingSnapshot?: ResourceQuotaSnapshotReader | undefined;
+}
+
 // The worker starts one send of a queued mail (or of a transactional one whose last send is unknown, when the mailer
 // dedupes): the suppression list is read again, since an address may have bounced or been stopped since the mail was
 // queued, then the mail becomes 'sending' and the call 'started', in this transaction, before the worker calls the
 // mailer. Anything else (sent, being sent, marketing after an unknown outcome) is left as it is.
-export const beginQueuedMail = defineCommand({
+export function buildBeginQueuedMail(options?: BeginQueuedMailOptions) {
+  return defineCommand({
   name: 'kernel.mail.queue.begin',
   input: z.object({
     messageId: zId,
@@ -710,6 +1054,8 @@ export const beginQueuedMail = defineCommand({
   access: 'system',
   handler: async (ctx, input): Promise<QueuedMailBegin> => {
     requireSystem(ctx);
+    // Resolve commercial outbound email quota before acquiring FOR UPDATE or advisory locks (Section 3.5 / 4.4).
+    const emailQuota = await resolveSoftHardQuota(options?.billingSnapshot, ctx.orgId, 'outboundEmailsPerMonth');
     const mail = await ctx.trx
       .selectFrom('ludy_kernel.mail_message')
       .select(['id', 'stream', 'status', 'scheduled_at', 'attempts', 'source', 'source_id', 'template_key', 'template_version', 'to_address', 'to_hash', 'subject', 'payload', 'message_id_header'])
@@ -863,6 +1209,26 @@ export const beginQueuedMail = defineCommand({
       });
       return { action: 'suppressed' };
     }
+    // Enforce commercial monthly outbound email quota (Issue #12738 Slice 1E, Section 4.4) for non-exempt streams/templates.
+    // Security-critical system emails (stream = 'system', OTP, verification, abuse deferral) bypass commercial caps.
+    if (emailQuota !== null && !again && !isCommercialEmailQuotaExempt(mail.stream, mail.template_key, mail.source)) {
+      await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('ludy.email_quota', ctx.orgId.toLowerCase()));
+      const usedThisMonth = await countMonthlyBillableOutboundEmails(ctx.trx, ctx.orgId, ctx.now, {
+        includeQueued: false,
+        excludeMessageId: mail.id,
+      });
+      if (emailQuota.hard !== null && usedThisMonth >= emailQuota.hard) {
+        return stop(ctx, mail.id, false, 'QUOTA_EXCEEDED');
+      }
+      if (emailQuota.soft !== null && usedThisMonth + 1 >= emailQuota.soft) {
+        await notifyQuotaSoftWarning(ctx, {
+          resource: 'outbound_emails',
+          period: vietnamMonthBounds(ctx.now).period,
+          limit: emailQuota.soft,
+          current: usedThisMonth + 1,
+        });
+      }
+    }
     const attempt = mail.attempts + 1;
     const inserted = await ctx.trx
       .insertInto('ludy_kernel.external_call')
@@ -906,7 +1272,10 @@ export const beginQueuedMail = defineCommand({
       conversationToken: tenant.conversation_token,
     };
   },
-});
+  });
+}
+
+export const beginQueuedMail = buildBeginQueuedMail();
 
 // What a refusal from the mailer means for external_call.error_kind.
 const CALL_ERROR_KIND = {
@@ -1276,5 +1645,17 @@ export const mailSuppressedParties = defineQuery({
   },
 });
 
-export const mailCommands = [recordDirectMail, addMailSuppression, liftMailSuppression, recordMailEvent, beginQueuedMail, recordQueuedMail, queueRoadmapShippedMail];
+export function buildMailCommands(options?: BeginQueuedMailOptions) {
+  return [
+    recordDirectMail,
+    addMailSuppression,
+    liftMailSuppression,
+    recordMailEvent,
+    options?.billingSnapshot ? buildBeginQueuedMail(options) : beginQueuedMail,
+    recordQueuedMail,
+    queueRoadmapShippedMail,
+  ];
+}
+
+export const mailCommands = buildMailCommands();
 export const mailQueries = [directMailGet, mailSuppressedParties];

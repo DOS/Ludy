@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure KPI summary and unregistered-line counters for fixed assets (TK 211/213) and prepaid tools (TK 242) (#8105).
+// Pure KPI summary and unregistered-line counters for fixed assets (VN TK 211/213, Global 1500/1600) and prepaid costs (VN TK 242, Global 1300) (#8105, #12442).
 // All monetary totals use decimal.js via @ludy/l10n-vn; zero JS float arithmetic.
 import { Decimal, money, type Money } from '@ludy/l10n-vn';
 import { firstOfMonth, monthAmount, type ScheduledAsset } from './depreciation.ts';
@@ -129,15 +129,20 @@ export function summarizeFixedAssets(
   };
 }
 
-// Splits unregistered purchase lines into fixed assets (TK 211/213) vs prepaid tools (TK 242).
+// Splits unregistered purchase lines into fixed assets (VN TK 211/213, Global 1500/1600) vs prepaid costs (VN TK 242, Global 1300).
 export function countUnregisteredByKind(lines: readonly UnregisteredAssetCountLine[]): UnregisteredAssetKindCounts {
   let fixedAssetCount = 0;
   let prepaidCount = 0;
   for (const line of lines) {
     const account = line.account.trim();
-    if (account.startsWith('242')) {
+    if (account.startsWith('242') || account.startsWith('1300')) {
       prepaidCount += 1;
-    } else if (account.startsWith('211') || account.startsWith('213')) {
+    } else if (
+      account.startsWith('211') ||
+      account.startsWith('213') ||
+      account.startsWith('1500') ||
+      account.startsWith('1600')
+    ) {
       fixedAssetCount += 1;
     }
   }

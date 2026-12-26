@@ -20,6 +20,7 @@ import {
   zSignTemplateCreateFromEnvelopeInput,
   zSignTemplateCreateInput,
   type SignTemplateRoleLabelStyle,
+  type SignTemplateStarterConfig,
   zSignTemplateDirectLinkRotateInput,
   zSignTemplateDirectLinkSetInput,
   zSignTemplateDocumentAddInput,
@@ -32,11 +33,13 @@ import {
   zSignTemplateListStartersInput,
   zSignTemplateRolesSetInput,
   zSignSharedSummary,
+  zSignTemplateStarterConfig,
   zSignTemplateUpdateInput,
   type SignDirectIntakeField,
   type zSignTemplateDirectLinkDetail,
   type zSignTemplateDirectLinkSummary,
 } from '@ludy/kernel-contract';
+import { SIGN_QUOTA_SOFT_REACHED_EVENT, emitQuotaSoftWarning, vietnamMonthBounds } from '@ludy/kernel';
 import { tableWrite, validateSignFieldLogicGraph } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -75,12 +78,17 @@ import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   SIGN_WRITERS,
   WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   actorLabelOfCtx,
+  assertEsignQuotaForCreate,
   assertSystemCommand,
   assertSystemQuery,
+  assertQuoteDiscountApproved,
   assertUserQuery,
   assertValidEnvelopeExpiry,
+  countMonthlySentEnvelopes,
+  enforceEsignQuotaForSend,
   expireEnvelopeInTrx,
   formatSignMicroNorm,
+  getContextEsignQuota,
   normalizeNormalizedFieldBoxes,
   parseDetectedTags,
   parseFieldCondition,
@@ -104,10 +112,65 @@ import { ENVELOPE_DEPOSIT_FREEZE_WRITE,
   type IssuedSigningLink, type SignCommandList, type SignQueryList } from './shared.ts';
 import { computeSignQuoteTable } from './quote-table.ts';
 import {
+  buildA4PageDimensions,
+  buildStarterDraftVariablesFromConfig,
+  neutralizeContractInputText,
+  renderStarterContractPdf,
+} from './contract-drafter.ts';
+import {
   computeVnSmeStarterLayout,
   getVnSmeStarterTemplate,
   listVnSmeStarterTemplates,
 } from './starter-templates.ts';
+
+function parseStarterConfig(raw: unknown): SignTemplateStarterConfig | null {
+  if (raw === null || raw === undefined) return null;
+  const parsed = zSignTemplateStarterConfig.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+function sanitizeStarterConfigForWrite(config: SignTemplateStarterConfig): SignTemplateStarterConfig {
+  const cleanOpt = (v: string | null | undefined, maxLen: number): string | null => {
+    if (v === null || v === undefined) return null;
+    const cleaned = neutralizeContractInputText(v).slice(0, maxLen);
+    return cleaned.length > 0 ? cleaned : null;
+  };
+  return {
+    version: 1,
+    templateKind: config.templateKind,
+    partyA: {
+      name: neutralizeContractInputText(config.partyA.name).slice(0, 200) || 'Doanh nghiệp của bạn (Bên A)',
+      taxCode: cleanOpt(config.partyA.taxCode, 32),
+      address: cleanOpt(config.partyA.address, 300),
+      representative: cleanOpt(config.partyA.representative, 160),
+      roleTitle: cleanOpt(config.partyA.roleTitle, 120),
+    },
+    ...(config.defaultPartyB
+      ? {
+          defaultPartyB: {
+            ...(config.defaultPartyB.name
+              ? { name: neutralizeContractInputText(config.defaultPartyB.name).slice(0, 200) }
+              : {}),
+            taxCode: cleanOpt(config.defaultPartyB.taxCode, 32),
+            address: cleanOpt(config.defaultPartyB.address, 300),
+            representative: cleanOpt(config.defaultPartyB.representative, 160),
+            roleTitle: cleanOpt(config.defaultPartyB.roleTitle, 120),
+          },
+        }
+      : {}),
+    defaultScopeSummary: neutralizeContractInputText(config.defaultScopeSummary).slice(0, 3000),
+    defaultContractValue: config.defaultContractValue ?? null,
+    currency: config.currency ?? 'VND',
+    defaultExpiryMonths: config.defaultExpiryMonths ?? null,
+    customClauses: (config.customClauses ?? [])
+      .map((c) => ({
+        heading: neutralizeContractInputText(c.heading).slice(0, 200),
+        body: neutralizeContractInputText(c.body).slice(0, 3000),
+        proposedByAi: Boolean(c.proposedByAi),
+      }))
+      .filter((c) => c.heading.length > 0 && c.body.length > 0),
+  };
+}
 
 const templateTarget = (input: { templateId: string }) => ({ type: 'sign.template', id: input.templateId });
 
@@ -586,6 +649,7 @@ export const templateList = defineQuery({
         't.page_count',
         't.source_docx_file_id',
         't.merge_variables_json',
+        't.starter_config_json',
         't.version',
         't.approval_mode',
         't.archived_at',
@@ -607,42 +671,66 @@ export const templateList = defineQuery({
     const ids = rows.map((r) => r.id);
     const roleRows = await ctx.trx
       .selectFrom('ludy_sign.template_role')
-      .select(['template_id', 'signer_role'])
+      .select(['id', 'template_id', 'signer_role'])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', 'in', ids)
       .execute();
 
     const fieldRows = await ctx.trx
       .selectFrom('ludy_sign.template_field')
-      .select(['template_id'])
+      .select(['template_id', 'template_role_id', 'field_type', 'required'])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', 'in', ids)
       .execute();
 
     const docRows = await ctx.trx
       .selectFrom('ludy_sign.template_document')
-      .select(['template_id', 'source_docx_file_id'])
+      .select(['template_id', 'source_docx_file_id', 'inspect_status'])
       .where('org_id', '=', ctx.orgId)
       .where('template_id', 'in', ids)
       .execute();
 
-    const roleCountByTpl = new Map<string, { total: number; nonCc: number }>();
+    const roleCountByTpl = new Map<string, { total: number; nonCc: number; signerIds: string[] }>();
     for (const r of roleRows) {
-      const cur = roleCountByTpl.get(r.template_id) ?? { total: 0, nonCc: 0 };
+      const cur = roleCountByTpl.get(r.template_id) ?? { total: 0, nonCc: 0, signerIds: [] };
       cur.total += 1;
       if (r.signer_role !== 'cc') cur.nonCc += 1;
+      if (r.signer_role === 'signer') cur.signerIds.push(r.id);
       roleCountByTpl.set(r.template_id, cur);
     }
     const fieldCountByTpl = new Map<string, number>();
+    const fieldRolesByTpl = new Map<string, Set<string>>();
+    const requiredSigRolesByTpl = new Map<string, Set<string>>();
     for (const f of fieldRows) {
       fieldCountByTpl.set(f.template_id, (fieldCountByTpl.get(f.template_id) ?? 0) + 1);
+      let rolesWithFields = fieldRolesByTpl.get(f.template_id);
+      if (!rolesWithFields) {
+        rolesWithFields = new Set<string>();
+        fieldRolesByTpl.set(f.template_id, rolesWithFields);
+      }
+      rolesWithFields.add(f.template_role_id);
+      if (f.required && (f.field_type === 'signature' || f.field_type === 'stamp')) {
+        let sigRoles = requiredSigRolesByTpl.get(f.template_id);
+        if (!sigRoles) {
+          sigRoles = new Set<string>();
+          requiredSigRolesByTpl.set(f.template_id, sigRoles);
+        }
+        sigRoles.add(f.template_role_id);
+      }
     }
     const docCountByTpl = new Map<string, number>();
     const hasDocxByTpl = new Map<string, boolean>();
+    const anyDocInspectFailedByTpl = new Map<string, boolean>();
+    const anyDocInspectPendingByTpl = new Map<string, boolean>();
     for (const d of docRows) {
       docCountByTpl.set(d.template_id, (docCountByTpl.get(d.template_id) ?? 0) + 1);
       if (d.source_docx_file_id !== null) {
         hasDocxByTpl.set(d.template_id, true);
+      }
+      if (d.inspect_status === 'failed') {
+        anyDocInspectFailedByTpl.set(d.template_id, true);
+      } else if (d.inspect_status === 'pending') {
+        anyDocInspectPendingByTpl.set(d.template_id, true);
       }
     }
 
@@ -659,8 +747,17 @@ export const templateList = defineQuery({
 
     return {
       items: rows.map((r) => {
-        const counts = roleCountByTpl.get(r.id) ?? { total: 0, nonCc: 0 };
+        const counts = roleCountByTpl.get(r.id) ?? { total: 0, nonCc: 0, signerIds: [] };
+        const rolesWithFields = fieldRolesByTpl.get(r.id);
+        const sigRoles = requiredSigRolesByTpl.get(r.id);
+        let signerRolesWithoutFields = 0;
+        let signerRolesWithoutSignature = 0;
+        for (const signerId of counts.signerIds) {
+          if (!rolesWithFields?.has(signerId)) signerRolesWithoutFields += 1;
+          if (!sigRoles?.has(signerId)) signerRolesWithoutSignature += 1;
+        }
         const link = parseDirectLinkJson(r.direct_link_state);
+        const starterCfg = parseStarterConfig(r.starter_config_json);
         return {
           id: r.id,
           title: r.title,
@@ -668,6 +765,8 @@ export const templateList = defineQuery({
           routingMode: r.routing_mode,
           approvalMode: r.approval_mode,
           approverCount: approverCountByTpl.get(r.id) ?? 0,
+          isStarterReflow: starterCfg !== null,
+          starterKind: starterCfg ? starterCfg.templateKind : null,
           subject: r.subject,
           message: r.message,
           expiresInHours: r.expires_in_hours,
@@ -678,6 +777,11 @@ export const templateList = defineQuery({
           documentCount: docCountByTpl.get(r.id) ?? 1,
           roleCount: counts.total,
           nonCcRoleCount: counts.nonCc,
+          signerRoleCount: counts.signerIds.length,
+          signerRolesWithoutFields,
+          signerRolesWithoutSignature,
+          anyDocumentInspectFailed: anyDocInspectFailedByTpl.get(r.id) === true,
+          anyDocumentInspectPending: anyDocInspectPendingByTpl.get(r.id) === true,
           fieldCount: fieldCountByTpl.get(r.id) ?? 0,
           hasSourceDocx: r.source_docx_file_id !== null || hasDocxByTpl.get(r.id) === true,
           mergeVariables: parseMergeVariables(r.merge_variables_json),
@@ -902,6 +1006,7 @@ const templateGet = defineQuery({
         sourceDocxFileId: tpl.source_docx_file_id,
         sourceDocxSha256: tpl.source_docx_sha256,
         mergeVariables: effectiveMergeVariables,
+        starterConfig: parseStarterConfig(tpl.starter_config_json),
         pageCount: tpl.page_count,
         pageDimensions: parsePageDimensions(tpl.page_dimensions_json),
         detectedTags: parseDetectedTags(tpl.detected_tags_json, tpl.page_count),
@@ -1071,6 +1176,7 @@ export const templateCreate = defineCommand({
       'source_docx_generation',
       'source_docx_sha256',
       'merge_variables_json',
+      'starter_config_json',
       'approval_mode',
       'status',
       'created_by',
@@ -1623,6 +1729,30 @@ export const templateCreate = defineCommand({
         'Confidential HR contract or meeting minutes documents cannot be converted into organization-wide templates',
       );
       const reused = await findPassedInspectForFile(ctx, file);
+      if (input.starterConfig) {
+        const sanitizedCfg = sanitizeStarterConfigForWrite(input.starterConfig);
+        try {
+          const expectedVars = buildStarterDraftVariablesFromConfig({
+            config: sanitizedCfg,
+            todayIso: input.starterRenderDate ?? null,
+          });
+          const expectedPdf = renderStarterContractPdf(expectedVars);
+          if (expectedPdf.sha256 !== file.sha256) {
+            throw new DomainError(
+              'SIGN_INVALID_SOURCE_FILE',
+              422,
+              'Starter template PDF digest does not match deterministic starter render',
+            );
+          }
+        } catch (err) {
+          if (err instanceof DomainError) throw err;
+          throw new DomainError(
+            'VALIDATION',
+            422,
+            err instanceof Error ? err.message : 'Invalid starter template configuration',
+          );
+        }
+      }
       const seed: TemplateDocSeed = {
         docIndex: 1,
         title: cleanDocumentTitle(input.title, file.filename),
@@ -1704,6 +1834,9 @@ export const templateCreate = defineCommand({
         source_docx_generation: docxMeta.generation,
         source_docx_sha256: docxMeta.sha256,
         merge_variables_json: JSON.stringify(docxMeta.mergeVariables),
+        starter_config_json: input.starterConfig
+          ? JSON.stringify(sanitizeStarterConfigForWrite(input.starterConfig))
+          : null,
         inspect_status: sourceMeta.inspectStatus,
         page_count: sourceMeta.initialTplPageCount,
         page_dimensions_json: serializeJson(sourceMeta.initialTplPageDimensionsJson),
@@ -2407,6 +2540,7 @@ const templateUpdate = defineCommand({
       'source_docx_generation',
       'source_docx_sha256',
       'merge_variables_json',
+      'starter_config_json',
       'inspect_status',
       'inspect_error',
       'page_count',
@@ -2603,6 +2737,14 @@ const templateUpdate = defineCommand({
         subject: input.subject === undefined ? row.subject : input.subject,
         message: input.message === undefined ? row.message : input.message,
         expires_in_hours: input.expiresInHours === undefined ? row.expires_in_hours : input.expiresInHours,
+        ...(input.starterConfig !== undefined
+          ? {
+              starter_config_json:
+                input.starterConfig === null
+                  ? null
+                  : JSON.stringify(sanitizeStarterConfigForWrite(input.starterConfig)),
+            }
+          : {}),
         status: nextStatus,
         version: nextVersion,
         updated_at: ctx.now,
@@ -3833,6 +3975,8 @@ export const templateInstantiate = defineCommand({
       'generation',
       'source_sha256',
       'inspect_status',
+      'page_count',
+      'page_dimensions_json',
       'created_at',
       'updated_at',
     ]),
@@ -3895,6 +4039,7 @@ export const templateInstantiate = defineCommand({
   ],
   handler: async (ctx, input) => {
     const userId = userIdOf(ctx);
+    await assertEsignQuotaForCreate(ctx, getContextEsignQuota(ctx));
     const sourceKind = input.sourceKind ?? 'standalone';
     const sourceId = input.sourceId ?? null;
     if (sourceKind === 'standalone' && sourceId !== null) {
@@ -3903,6 +4048,7 @@ export const templateInstantiate = defineCommand({
     if (sourceKind !== 'standalone' && sourceId === null) {
       throw new DomainError('SIGN_INVALID_SOURCE', 422, 'Linked envelopes require sourceId');
     }
+    if (sourceKind === 'crm_quote') await assertQuoteDiscountApproved(ctx, sourceId as string, userId);
     assertCanCreateEnvelopeForSource(ctx, sourceKind);
     await assertCanCreateMeetingMinutesEnvelope(ctx, sourceKind, sourceId);
     await assertCanUseProjectAcceptanceSource(ctx, sourceKind, sourceId);
@@ -4260,16 +4406,116 @@ export const templateInstantiate = defineCommand({
         }
       : { ...input.mergeValues };
 
-    const docSpecs: InstantiateDocSpec[] = rawDocs.map((d) => ({
-      ...d,
-      needsDocxMerge: Boolean(
-        d.sourceDocxFileId &&
-          d.sourceDocxStorageKey &&
-          d.sourceDocxGeneration &&
-          d.sourceDocxSha256 &&
-          (d.mergeVariables.length > 0 || (rawDocs.length === 1 && (mergeEntries.length > 0 || hasQuoteItems))),
-      ),
-    }));
+    let starterReflowDoc: {
+      fileId: string;
+      storageKey: string;
+      generation: string;
+      sha256: string;
+      sizeBytes: number;
+      pageCount: number;
+      pageDimensionsJson: string;
+      preplacedByRoleAndType: Map<
+        string,
+        { pageNumber: number; xNorm: number; yNorm: number; wNorm: number; hNorm: number }
+      >;
+    } | null = null;
+
+    if (input.starterFileId) {
+      if (sourceKind === 'hr_contract' || sourceKind === 'meeting_minutes') {
+        throw new DomainError(
+          'SIGN_FORBIDDEN',
+          403,
+          'Starter dynamic reflow cannot be applied to confidential HR contract or meeting minutes envelopes',
+        );
+      }
+      const starterCfg = parseStarterConfig(tpl.starter_config_json);
+      if (!starterCfg) {
+        throw new DomainError(
+          'VALIDATION',
+          422,
+          'Template does not define a Dynamic Reflow Starter configuration',
+        );
+      }
+      const reflowFile = await requireSignSourceFile(ctx, input.starterFileId);
+      await assertNonConfidentialTemplateFile(
+        ctx,
+        reflowFile.id,
+        'Confidential HR contract or meeting minutes documents cannot be used in starter reflow',
+      );
+      const partyBRec = input.recipients.find((r) => r.roleKey === 'r2') ?? input.recipients[0];
+      let draftVars: ReturnType<typeof buildStarterDraftVariablesFromConfig>;
+      try {
+        draftVars = buildStarterDraftVariablesFromConfig({
+          config: starterCfg,
+          submittedName: partyBRec?.name ?? null,
+          values: input.starterValues ?? null,
+          todayIso: input.starterRenderDate ?? null,
+        });
+      } catch (err) {
+        throw new DomainError(
+          'VALIDATION',
+          422,
+          err instanceof Error ? err.message : 'Invalid starter reflow variable value',
+        );
+      }
+      const rendered = renderStarterContractPdf(draftVars);
+      if (reflowFile.sha256 !== rendered.sha256) {
+        throw new DomainError(
+          'SIGN_INVALID_SOURCE_FILE',
+          422,
+          'Starter reflow PDF digest does not match deterministic starter render',
+        );
+      }
+      const preplacedByRoleAndType = new Map<
+        string,
+        { pageNumber: number; xNorm: number; yNorm: number; wNorm: number; hNorm: number }
+      >();
+      for (const pf of rendered.preplacedFields) {
+        preplacedByRoleAndType.set(`${pf.roleKey}:${pf.fieldType}`, {
+          pageNumber: pf.pageNumber,
+          xNorm: pf.xNorm,
+          yNorm: pf.yNorm,
+          wNorm: pf.wNorm,
+          hNorm: pf.hNorm,
+        });
+      }
+      starterReflowDoc = {
+        fileId: reflowFile.id,
+        storageKey: reflowFile.storage_key,
+        generation: reflowFile.generation,
+        sha256: reflowFile.sha256,
+        sizeBytes: reflowFile.sizeBytes,
+        pageCount: rendered.pageCount,
+        pageDimensionsJson: JSON.stringify(buildA4PageDimensions(rendered.pageCount)),
+        preplacedByRoleAndType,
+      };
+    }
+
+    const docSpecs: InstantiateDocSpec[] = rawDocs.map((d) => {
+      if (starterReflowDoc && d.docIndex === 1) {
+        return {
+          ...d,
+          fileId: starterReflowDoc.fileId,
+          storageKey: starterReflowDoc.storageKey,
+          generation: starterReflowDoc.generation,
+          sourceSha256: starterReflowDoc.sha256,
+          inspectStatus: 'passed',
+          pageCount: starterReflowDoc.pageCount,
+          sizeBytes: starterReflowDoc.sizeBytes,
+          needsDocxMerge: false,
+        };
+      }
+      return {
+        ...d,
+        needsDocxMerge: Boolean(
+          d.sourceDocxFileId &&
+            d.sourceDocxStorageKey &&
+            d.sourceDocxGeneration &&
+            d.sourceDocxSha256 &&
+            (d.mergeVariables.length > 0 || (rawDocs.length === 1 && (mergeEntries.length > 0 || hasQuoteItems))),
+        ),
+      };
+    });
     const anyNeedsDocxMerge = docSpecs.some((d) => d.needsDocxMerge);
 
     const fields = await ctx.trx
@@ -4555,6 +4801,7 @@ export const templateInstantiate = defineCommand({
       }
     }
 
+    const roleKeyByTemplateRoleId = new Map(roles.map((r) => [r.id, r.role_key]));
     const doc1EnvDocId = envDocByIndex.get(1) ?? null;
     const fieldInsertValues = fields.flatMap((f) => {
       const signer = signerByTemplateRoleId.get(f.template_role_id);
@@ -4564,6 +4811,11 @@ export const templateInstantiate = defineCommand({
       const instFormula = parseFieldFormula(f.formula_json);
       const instValidation = parseFieldValidation(f.validation_json);
       const targetEnvDocId = envDocByIndex.get(f.doc_index ?? 1) ?? doc1EnvDocId;
+      const roleKey = roleKeyByTemplateRoleId.get(f.template_role_id);
+      const reflowMatch =
+        starterReflowDoc && (f.doc_index ?? 1) === 1 && roleKey
+          ? starterReflowDoc.preplacedByRoleAndType.get(`${roleKey}:${f.field_type}`)
+          : undefined;
       return [
         {
           org_id: ctx.orgId,
@@ -4572,11 +4824,11 @@ export const templateInstantiate = defineCommand({
           signer_id: signer.id,
           field_key: f.field_key ?? null,
           field_type: f.field_type,
-          page_number: f.page_number,
-          x_norm: formatSignMicroNorm(toSignMicroNorm(Number(f.x_norm))),
-          y_norm: formatSignMicroNorm(toSignMicroNorm(Number(f.y_norm))),
-          w_norm: formatSignMicroNorm(toSignMicroNorm(Number(f.w_norm))),
-          h_norm: formatSignMicroNorm(toSignMicroNorm(Number(f.h_norm))),
+          page_number: reflowMatch ? reflowMatch.pageNumber : f.page_number,
+          x_norm: formatSignMicroNorm(toSignMicroNorm(reflowMatch ? reflowMatch.xNorm : Number(f.x_norm))),
+          y_norm: formatSignMicroNorm(toSignMicroNorm(reflowMatch ? reflowMatch.yNorm : Number(f.y_norm))),
+          w_norm: formatSignMicroNorm(toSignMicroNorm(reflowMatch ? reflowMatch.wNorm : Number(f.w_norm))),
+          h_norm: formatSignMicroNorm(toSignMicroNorm(reflowMatch ? reflowMatch.hNorm : Number(f.h_norm))),
           label: f.label,
           required: f.required,
           proposed_by_ai: false,
@@ -4602,6 +4854,9 @@ export const templateInstantiate = defineCommand({
 
     const inheritedDocIndices = new Set<number>();
     for (const d of docSpecs) {
+      if (starterReflowDoc && d.docIndex === 1) {
+        continue;
+      }
       if (d.needsDocxMerge || d.inspectStatus !== 'passed' || d.pageCount === null) {
         continue;
       }
@@ -4672,7 +4927,9 @@ export const templateInstantiate = defineCommand({
         envelope: {
           id: env.id,
           title: env.title,
+          subject: env.subject,
           source_kind: sourceKind,
+          source_id: sourceId,
           created_by: userId,
           routing_mode: env.routing_mode,
           inspect_status: effectiveInspectStatus,
@@ -5434,6 +5691,11 @@ export const docxMergeComplete = defineCommand({
               .where('id', 'in', dueIds)
               .execute();
           }
+          // Direct-link DOCX intakes (row.direct_link_id !== null) already reserved quota as preparing drafts at
+          // intake time; never destroy an already-accepted signer intake here, only emit soft warning if crossed.
+          const mergeQuota = getContextEsignQuota(ctx);
+          const mergeQuotaCheck =
+            mergeQuota && row.direct_link_id === null ? await enforceEsignQuotaForSend(ctx, mergeQuota) : null;
           await ctx.trx
             .updateTable('ludy_sign.envelope')
             .set({
@@ -5445,6 +5707,28 @@ export const docxMergeComplete = defineCommand({
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', row.id)
             .execute();
+          if (mergeQuotaCheck && mergeQuotaCheck.soft !== null && mergeQuotaCheck.sentBefore + 1 >= mergeQuotaCheck.soft) {
+            await emitQuotaSoftWarning(ctx, {
+              resource: 'esign_envelopes',
+              period: mergeQuotaCheck.period,
+              limit: mergeQuotaCheck.soft,
+              current: mergeQuotaCheck.sentBefore + 1,
+              before: mergeQuotaCheck.sentBefore,
+              eventName: SIGN_QUOTA_SOFT_REACHED_EVENT,
+            });
+          } else if (mergeQuota && row.direct_link_id !== null && mergeQuota.soft !== null) {
+            const currentCount = await countMonthlySentEnvelopes(ctx.trx, ctx.orgId, ctx.now);
+            if (currentCount >= mergeQuota.soft) {
+              await emitQuotaSoftWarning(ctx, {
+                resource: 'esign_envelopes',
+                period: vietnamMonthBounds(ctx.now).period,
+                limit: mergeQuota.soft,
+                current: currentCount,
+                before: Math.max(0, currentCount - 1),
+                eventName: SIGN_QUOTA_SOFT_REACHED_EVENT,
+              });
+            }
+          }
           await freezeEnvelopeDepositSnapshot(ctx, {
             envelopeId: row.id,
             sourceKind: row.source_kind,

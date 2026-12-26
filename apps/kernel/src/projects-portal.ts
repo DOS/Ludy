@@ -7,6 +7,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
 import {
+  PROJECT_DRAWING_REVISION_MAX_BYTES,
   PROJECT_PORTAL_DOC_REQUEST_ALLOWED_MIMES,
   PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
   PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX,
@@ -19,6 +20,7 @@ import {
   PROJECT_PORTAL_RETAINER_ROLLOVER_MODES,
   PROJECT_PORTAL_TOKEN_PATTERN,
   PROJECT_PROOF_REVISION_MAX_BYTES,
+  PROJECT_SITE_LOG_PHOTO_MAX_BYTES,
   PROJECT_SNAG_PHOTO_ALLOWED_MIMES,
   PROJECT_SNAG_PHOTO_MAX_BYTES,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
@@ -43,7 +45,11 @@ import {
   zProjectPortalProofPinCreateInput,
   zProjectPortalProofPinCreateResult,
   zProjectPortalPublicView,
+  zProjectPortalRfiSubmittalDecideInput,
+  zProjectPortalRfiSubmittalDecideResult,
+  zProjectPortalSiteLogPhotoInput,
   type ProjectPortalChangeOrderDecideResult,
+  type ProjectPortalRfiSubmittalDecideResult,
   type ProjectPortalCsatSubmitResult,
   type ProjectPortalDefectSubmitResult,
   type ProjectPortalDocRequestDownloadMetaResult,
@@ -104,6 +110,8 @@ export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT = 16;
 export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_PER_IP_CONCURRENT = 2;
 export const PORTAL_PUBLIC_CHANGE_ORDER_DECIDES_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_RFI_SUBMITTAL_DECIDES_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_RFI_SUBMITTAL_TOKEN_DECIDES_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_CSAT_SUBMITS_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_DEFECT_SUBMITS_PER_MINUTE = 10;
@@ -120,6 +128,10 @@ export const PORTAL_PUBLIC_PROOF_PINS_PER_MINUTE = 20;
 export const PORTAL_PUBLIC_PROOF_TOKEN_PINS_PER_MINUTE = 20;
 export const PORTAL_PUBLIC_PROOF_DECIDES_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_PROOF_TOKEN_DECIDES_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_SITE_LOG_PHOTOS_PER_MINUTE = 120;
+export const PORTAL_PUBLIC_SITE_LOG_TOKEN_PHOTOS_PER_MINUTE = 120;
+export const PORTAL_PUBLIC_SITE_LOG_PHOTO_MAX_CONCURRENT = 16;
+export const PORTAL_PUBLIC_SITE_LOG_PHOTO_PER_IP_CONCURRENT = 4;
 
 export const PORTAL_SESSION_COOKIE_NAME = 'ludy_portal_session';
 export const PORTAL_SESSION_DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -863,6 +875,8 @@ export async function portalFeedbackSubmit(
 
 type SqlDeliverableDownloadRow =
   | {
+      orgId?: string;
+      kind?: 'attachment' | 'drawing_revision';
       status: 'ok';
       storageKey: string;
       filename: string;
@@ -906,11 +920,14 @@ export async function portalDeliverableDownload(
       ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
       : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
 
+  const data = input.data;
+  const isDrawingRevision = 'drawingRevisionId' in data;
+  const targetId = 'drawingRevisionId' in data ? data.drawingRevisionId : data.attachmentId;
   const res = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ result: SqlDeliverableDownloadRow }>`
       SELECT ludy_projects.portal_deliverable_download(
         ${tokenHash},
-        ${input.data.attachmentId}::uuid,
+        ${targetId}::uuid,
         ${verified?.emailHash ?? null}
       ) AS result`.execute(db);
     return rows[0]?.result ?? null;
@@ -923,12 +940,24 @@ export async function portalDeliverableDownload(
     return { status: 'validation_error', message: msg };
   }
 
+  if (isDrawingRevision) {
+    if (
+      res.kind !== 'drawing_revision' ||
+      !res.orgId ||
+      !res.storageKey.startsWith(`projects/${res.orgId}/`)
+    ) {
+      return { status: 'not_found' };
+    }
+  } else if (res.kind === 'drawing_revision') {
+    return { status: 'not_found' };
+  }
+
   let bytes: Uint8Array;
   try {
     bytes = await readVerified(
       store,
       { key: res.storageKey, generation: null, sha256: res.sha256 },
-      PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+      isDrawingRevision ? PROJECT_DRAWING_REVISION_MAX_BYTES : PROJECT_TASK_ATTACHMENT_MAX_BYTES,
     );
   } catch (error) {
     if (error instanceof BlobNotFoundError) {
@@ -1300,6 +1329,104 @@ export async function portalChangeOrderDecide(
 
   const parsed = zProjectPortalChangeOrderDecideResult.parse({
     changeOrder: res.changeOrder,
+  });
+  return { status: 'ok', result: parsed };
+}
+
+interface SqlRfiSubmittalDecideRow {
+  orgId?: string;
+  status: 'ok' | 'error';
+  code?: string;
+  httpStatus?: number;
+  message?: string;
+  rfiSubmittal?: unknown;
+  entry?: unknown;
+}
+
+export async function portalRfiSubmittalDecide(
+  runtime: Runtime,
+  token: string,
+  body: unknown,
+  cookieHeader: string | undefined,
+  sessionKey: Buffer,
+  sessionHeader?: string | undefined,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'otp_required'; message: string }
+  | { status: 'forbidden'; code: string; message: string }
+  | { status: 'conflict'; code: string; message: string }
+  | { status: 'validation_error'; code: string; message: string }
+  | { status: 'ok'; result: ProjectPortalRfiSubmittalDecideResult }
+> {
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+    return { status: 'not_found' };
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, token))) {
+    return { status: 'not_found' };
+  }
+  const input = zProjectPortalRfiSubmittalDecideInput.safeParse(body);
+  if (!input.success) {
+    return {
+      status: 'validation_error',
+      code: 'VALIDATION',
+      message: input.error.issues[0]?.message ?? 'Thông tin phản hồi RFI/trình duyệt không hợp lệ',
+    };
+  }
+
+  const tokenHash = sha256Hex(token);
+  const verified =
+    (sessionHeader !== undefined && sessionHeader.trim().length > 0
+      ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
+      : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
+
+  const externalActorEmailHash = verified
+    ? createHmac('sha256', sessionKey)
+        .update(`rfi_submittal:${verified.portalLinkId}:${verified.emailHash}`, 'utf8')
+        .digest('hex')
+    : null;
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlRfiSubmittalDecideRow | null }>`
+      WITH _cfg AS MATERIALIZED (
+        SELECT pg_catalog.set_config(
+          'ludy.portal_rfi_expected_updated_at',
+          ${input.data.expectedUpdatedAt},
+          true
+        )
+      )
+      SELECT ludy_projects.portal_rfi_submittal_decide(
+        ${tokenHash},
+        ${input.data.rfiSubmittalId}::uuid,
+        ${input.data.decision},
+        ${input.data.externalActorName},
+        ${input.data.note ?? null},
+        ${verified?.emailHash ?? null},
+        ${externalActorEmailHash}
+      ) AS result
+      FROM _cfg`.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!res) return { status: 'not_found' };
+  if (res.status === 'error') {
+    const msg = res.message ?? 'Không thể ghi nhận quyết định cho mục RFI/trình duyệt này';
+    if (res.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    if (res.code === 'PROJECT_RFI_SUBMITTAL_PORTAL_DECISION_FORBIDDEN') {
+      return { status: 'forbidden', code: res.code, message: msg };
+    }
+    if (
+      res.code === 'PROJECT_RFI_SUBMITTAL_ALREADY_DECIDED' ||
+      res.code === 'PROJECT_RFI_SUBMITTAL_IMMUTABLE' ||
+      res.code === 'PROJECT_RFI_SUBMITTAL_STALE'
+    ) {
+      return { status: 'conflict', code: res.code, message: msg };
+    }
+    return { status: 'validation_error', code: res.code ?? 'VALIDATION', message: msg };
+  }
+
+  const parsed = zProjectPortalRfiSubmittalDecideResult.parse({
+    rfiSubmittal: res.rfiSubmittal,
+    entry: res.entry,
   });
   return { status: 'ok', result: parsed };
 }
@@ -1986,4 +2113,99 @@ export async function portalProofDecide(
 
   const parsed = zProjectPortalProofDecideResult.parse({ proof: res.proof });
   return { status: 'ok', result: parsed };
+}
+
+type SqlSiteLogPhotoMetaRow =
+  | {
+      orgId: string;
+      projectId: string;
+      photoId: string;
+      status: 'ok';
+      storageKey: string;
+      filename: string;
+      contentType: string;
+      sizeBytes: number;
+      sha256: string;
+    }
+  | SqlErrorPayload
+  | null;
+
+export async function portalSiteLogPhoto(
+  runtime: Runtime,
+  store: BlobStore,
+  token: string,
+  body: unknown,
+  cookieHeader: string | undefined,
+  sessionKey: Buffer,
+  sessionHeader?: string | undefined,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'otp_required'; message: string }
+  | { status: 'validation_error'; message: string }
+  | {
+      status: 'ok';
+      bytes: Uint8Array;
+      filename: string;
+      contentType: string;
+      sizeBytes: number;
+    }
+> {
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+    return { status: 'not_found' };
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, token))) {
+    return { status: 'not_found' };
+  }
+  const input = zProjectPortalSiteLogPhotoInput.safeParse(body);
+  if (!input.success) {
+    return {
+      status: 'validation_error',
+      message: input.error.issues[0]?.message ?? 'Yêu cầu tải ảnh nhật ký công trường không hợp lệ',
+    };
+  }
+
+  const tokenHash = sha256Hex(token);
+  const verified =
+    (sessionHeader !== undefined && sessionHeader.trim().length > 0
+      ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
+      : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlSiteLogPhotoMetaRow }>`
+      SELECT ludy_projects.portal_site_log_photo_meta(
+        ${tokenHash},
+        ${input.data.photoId}::uuid,
+        ${verified?.emailHash ?? null}
+      ) AS result`.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!res) return { status: 'not_found' };
+  if (res.status === 'error') {
+    const msg = res.message ?? 'Không thể tải ảnh nhật ký công trường';
+    if (res.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    return { status: 'validation_error', message: msg };
+  }
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await readVerified(
+      store,
+      { key: res.storageKey, generation: null, sha256: res.sha256 },
+      PROJECT_SITE_LOG_PHOTO_MAX_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      return { status: 'not_found' };
+    }
+    throw error;
+  }
+
+  return {
+    status: 'ok',
+    bytes,
+    filename: res.filename,
+    contentType: res.contentType,
+    sizeBytes: bytes.byteLength,
+  };
 }

@@ -244,4 +244,44 @@ describe('GhnShippingAdapter (#6823)', () => {
       code: 'GHN_STATUS_UNMAPPED',
     });
   });
+
+  it('cancels a GHN shipment and tests connection without leaking tokens (#12305)', async () => {
+    let cancelUrl = '';
+    let cancelBody = '';
+    const cancelAdapter = createGhnShippingAdapter(async (url, init) => {
+      cancelUrl = String(url);
+      cancelBody = String(init?.body ?? '');
+      return jsonResponse({ code: 200, message: 'Success', data: [{ order_code: 'GHN-TRACK-8899', result: true }] });
+    });
+    expect(await cancelAdapter.cancelShipment({ token: SECRET_TOKEN, shopId: '123456', trackingCode: 'GHN-TRACK-8899' })).toEqual({
+      kind: 'cancelled',
+    });
+    expect(cancelUrl).toBe('https://online-gateway.ghn.vn/shiip/public-api/v2/switch-status/cancel');
+    expect(JSON.parse(cancelBody)).toEqual({ order_codes: ['GHN-TRACK-8899'] });
+
+    const cancelRefused = createGhnShippingAdapter(async () =>
+      jsonResponse({ code: 200, message: 'OK', data: [{ order_code: 'GHN-TRACK-8899', result: false }] }),
+    );
+    expect(await cancelRefused.cancelShipment({ token: SECRET_TOKEN, shopId: '123456', trackingCode: 'GHN-TRACK-8899' })).toEqual({
+      kind: 'failed',
+      code: 'GHN_CANCEL_REFUSED',
+    });
+
+    const cancelUnconfirmed = createGhnShippingAdapter(async () => jsonResponse({ code: 200, message: 'OK', data: [] }));
+    expect(await cancelUnconfirmed.cancelShipment({ token: SECRET_TOKEN, shopId: '123456', trackingCode: 'GHN-TRACK-8899' })).toEqual({
+      kind: 'unknown',
+      code: 'GHN_CANCEL_UNCONFIRMED',
+    });
+
+    const testOk = createGhnShippingAdapter(async (url) => {
+      expect(String(url)).toBe('https://online-gateway.ghn.vn/shiip/public-api/v2/shop/all');
+      return jsonResponse({ code: 200, data: { shops: [{ _id: 123456 }] } });
+    });
+    expect(await testOk.testConnection({ token: SECRET_TOKEN, shopId: '123456' })).toEqual({ status: 'ok' });
+
+    const testUnauth = createGhnShippingAdapter(async () => jsonResponse({ code: 401, message: SECRET_TOKEN }, 401));
+    const authRes = await testUnauth.testConnection({ token: SECRET_TOKEN, shopId: '123456' });
+    expect(authRes).toEqual({ status: 'auth_error', code: 'GHN_AUTH_INVALID' });
+    expect(JSON.stringify(authRes)).not.toContain(SECRET_TOKEN);
+  });
 });

@@ -27,7 +27,7 @@ import {
   SectionHeading,
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
-import { formatDateShort, type Locale } from '../approvals/format.ts';
+import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import {
   loadWeeklyDigestFacts,
@@ -59,6 +59,15 @@ import {
   type DigestStatus,
 } from './model.ts';
 import { sanitizeHermesDisplayLine } from './hermes-unicode.ts';
+import {
+  getRegisteredScorecardOfflineCache,
+  type CachedWeeklyExecutiveSnapshot,
+  type ScorecardOfflineCache,
+} from './scorecard-offline-cache.ts';
+import {
+  computeWeeklyExecutiveSummary,
+  type WeeklyExecutiveSummary,
+} from './sme-templates-scorecard-model.ts';
 import { copyOrShareQuoteText } from './transcript-search.ts';
 
 export interface WeeklyDigestViewProps {
@@ -71,6 +80,7 @@ export interface WeeklyDigestViewProps {
   isReadOnly?: boolean;
   isActiveTab?: boolean;
   sharePort?: SharePort;
+  scorecardCache?: ScorecardOfflineCache | null;
   headerContent: ReactNode;
   onOpenMeeting: (meetingId: string) => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
@@ -488,11 +498,18 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   const [recapError, setRecapError] = useState<string | null>(null);
   const [sharingDigest, setSharingDigest] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+  const [cachedWeeklySummary, setCachedWeeklySummary] =
+    useState<CachedWeeklyExecutiveSnapshot | null>(null);
+  const [sharingExecutive, setSharingExecutive] = useState(false);
+  const [executiveShareFeedback, setExecutiveShareFeedback] = useState<{
+    tone: 'info' | 'danger';
+    text: string;
+  } | null>(null);
   const [factsRetrying, setFactsRetrying] = useState(false);
   const [statusRetrying, setStatusRetrying] = useState(false);
   // Session state is not reactive: re-render on every session change so `sessionBound` (and the
   // query `enabled` flags) follow a user binding that lands after the first render.
-  const [, setSessionTick] = useState(0);
+  const [sessionTick, setSessionTick] = useState(0);
 
   const currentScope = `${serverUrl}\u001f${orgSlug}\u001f${normalizedUserId}`;
   const mountedRef = useRef(true);
@@ -514,6 +531,8 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   });
   const recapSeqRef = useRef(0);
   const shareSeqRef = useRef(0);
+  const execShareSeqRef = useRef(0);
+  const execCacheLoadSeqRef = useRef(0);
   const factsRetrySeqRef = useRef(0);
   const statusRetrySeqRef = useRef(0);
   const openTapEpochRef = useRef(0);
@@ -522,6 +541,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   // taps in the same frame would otherwise both pass a busy check.
   const recapInFlightRef = useRef(false);
   const shareInFlightRef = useRef(false);
+  const execShareInFlightRef = useRef(false);
   const factsRetryInFlightRef = useRef(false);
   const statusRetryInFlightRef = useRef(false);
   const openMeetingTapLockedRef = useRef(false);
@@ -539,9 +559,13 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   function resetShareState(updateState = true) {
     shareSeqRef.current += 1;
     shareInFlightRef.current = false;
+    execShareSeqRef.current += 1;
+    execShareInFlightRef.current = false;
     if (updateState && mountedRef.current) {
       setSharingDigest(false);
       setShareFeedback(null);
+      setSharingExecutive(false);
+      setExecutiveShareFeedback(null);
     }
   }
 
@@ -558,11 +582,29 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     }
   }
 
-  function resetAllTransientState(updateState = true) {
+  function resetAllTransientState(updateState = true, preserveOfflineSummary = false) {
     revokedErrRef.current = null;
+    if (!preserveOfflineSummary) {
+      execCacheLoadSeqRef.current += 1;
+    }
     resetVyRecapState(updateState);
     resetShareState(updateState);
     resetRetryAndTapLocks(updateState);
+    if (!preserveOfflineSummary && updateState && mountedRef.current) {
+      setCachedWeeklySummary(null);
+    }
+  }
+
+  function isSessionMatchingTenantAllowReadOnly(): boolean {
+    const cur = session.state();
+    return (
+      cur.status === 'active' &&
+      trimmedServerUrl.length > 0 &&
+      trimmedOrgSlug.length > 0 &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      isDigestBoundUser(session.boundUserId(), userId)
+    );
   }
 
   function isActiveBoundSession(): boolean {
@@ -651,13 +693,14 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
         observedEpochRef.current = curEpoch;
       }
       const stillValid = !epochChanged && isActiveBoundSession();
+      const sameTenantAllowReadOnly = !epochChanged && isSessionMatchingTenantAllowReadOnly();
       if (!stillValid) {
         purgeDigestQueries(qcRef.current, {
           serverUrl,
           orgSlug,
           userId: normalizedUserId,
         });
-        resetAllTransientState(mountedRef.current);
+        resetAllTransientState(mountedRef.current, sameTenantAllowReadOnly);
       }
       if (mountedRef.current) {
         setSessionTick((n) => n + 1);
@@ -840,6 +883,16 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     statusQueryKey,
   ]);
 
+  const activeScorecardCache =
+    props.scorecardCache !== undefined
+      ? props.scorecardCache
+      : getRegisteredScorecardOfflineCache();
+
+  const executiveSummary = useMemo<WeeklyExecutiveSummary | null>(
+    () => computeWeeklyExecutiveSummary({ facts, locale }),
+    [facts, locale],
+  );
+
   const numberedLines = useMemo(() => buildDigestNumberedLines(facts), [facts]);
   const groupedMeetings = useMemo<GroupedDigestMeeting[]>(() => {
     const map = new Map<string, GroupedDigestMeeting>();
@@ -894,6 +947,102 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   const canRetryOffline = !isReadOnly && factsErrorReason === 'offline';
   const factsRetryBusy = factsRetrying || factsQuery.isFetching;
   const statusRetryBusy = statusRetrying || statusQuery.isFetching;
+
+  useEffect(() => {
+    if (
+      !canView ||
+      !hasBoundUser ||
+      !activeScorecardCache ||
+      effectiveOffline ||
+      !sessionBound ||
+      factsQuery.isPending ||
+      factsQuery.isError ||
+      !facts
+    ) {
+      return;
+    }
+    const startScope = currentScope;
+    const startEpoch = meetingsCache.epoch();
+    const expectedCacheEpoch = activeScorecardCache.epoch();
+    if (!executiveSummary) {
+      setCachedWeeklySummary(null);
+      void activeScorecardCache
+        .clearWeeklySummary({
+          serverUrl,
+          orgSlug,
+          userId: normalizedUserId,
+          expectedEpoch: expectedCacheEpoch,
+          isSessionStillActive: () => isSameTenantMountedEpoch(startScope, startEpoch),
+        })
+        .catch(() => undefined);
+      return;
+    }
+    void activeScorecardCache
+      .saveWeeklySummary({
+        serverUrl,
+        orgSlug,
+        userId: normalizedUserId,
+        savedAt: Date.now(),
+        summary: executiveSummary,
+        expectedEpoch: expectedCacheEpoch,
+        isSessionStillActive: () => isSameTenantMountedEpoch(startScope, startEpoch),
+      })
+      .catch(() => undefined);
+  }, [
+    canView,
+    hasBoundUser,
+    activeScorecardCache,
+    effectiveOffline,
+    facts,
+    factsQuery.isPending,
+    factsQuery.isError,
+    executiveSummary,
+    sessionBound,
+    currentScope,
+    serverUrl,
+    orgSlug,
+    normalizedUserId,
+  ]);
+
+  useEffect(() => {
+    if (
+      !canView ||
+      !hasBoundUser ||
+      !activeScorecardCache ||
+      !effectiveOffline ||
+      !isSessionMatchingTenantAllowReadOnly()
+    ) {
+      return;
+    }
+    const startScope = currentScope;
+    const startEpoch = meetingsCache.epoch();
+    const seq = ++execCacheLoadSeqRef.current;
+    void activeScorecardCache
+      .loadWeeklySummary(serverUrl, orgSlug, normalizedUserId)
+      .then((snap) => {
+        if (
+          !mountedRef.current ||
+          scopeRef.current !== startScope ||
+          execCacheLoadSeqRef.current !== seq ||
+          meetingsCache.epoch() !== startEpoch ||
+          !isSessionMatchingTenantAllowReadOnly()
+        ) {
+          return;
+        }
+        setCachedWeeklySummary(snap);
+      })
+      .catch(() => undefined);
+  }, [
+    canView,
+    hasBoundUser,
+    activeScorecardCache,
+    effectiveOffline,
+    currentScope,
+    serverUrl,
+    orgSlug,
+    normalizedUserId,
+    sessionTick,
+  ]);
 
   function handleOpenMeeting(rawMeetingId: string): void {
     if (
@@ -1177,6 +1326,336 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     }
   }
 
+  async function handleShareExecutiveSummary(rawShareText: string) {
+    if (
+      !mountedRef.current ||
+      !canView ||
+      !hasBoundUser ||
+      execShareInFlightRef.current ||
+      sharingExecutive ||
+      !isSessionMatchingTenantAllowReadOnly()
+    ) {
+      return;
+    }
+    const cleanText = sanitizeDigestShareText(rawShareText);
+    if (!cleanText) return;
+
+    const startEpoch = observedEpochRef.current;
+    const activeScope = currentScope;
+    if (meetingsCache.epoch() !== startEpoch || scopeRef.current !== activeScope) {
+      return;
+    }
+
+    execShareInFlightRef.current = true;
+    const seq = ++execShareSeqRef.current;
+    setSharingExecutive(true);
+    setExecutiveShareFeedback(null);
+
+    try {
+      const outcome = await copyOrShareQuoteText(
+        cleanText,
+        activeSharePort,
+        sanitizeHermesDisplayLine(
+          locale === 'en'
+            ? '60-Second Executive Meetings Summary'
+            : 'Tóm tắt điều hành cuộc họp 60 giây',
+        ),
+      );
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        meetingsCache.epoch() !== startEpoch ||
+        !isSessionMatchingTenantAllowReadOnly() ||
+        execShareSeqRef.current !== seq
+      ) {
+        return;
+      }
+      if (outcome === 'copied') {
+        setExecutiveShareFeedback({
+          tone: 'info',
+          text:
+            locale === 'en'
+              ? 'Copied 60-second scrubbed summary.'
+              : 'Đã sao chép bản tóm tắt 60 giây (đã ẩn dữ liệu nhạy cảm).',
+        });
+      } else if (outcome === 'shared') {
+        setExecutiveShareFeedback({
+          tone: 'info',
+          text:
+            locale === 'en'
+              ? 'Shared 60-second scrubbed summary.'
+              : 'Đã chia sẻ bản tóm tắt 60 giây (đã ẩn dữ liệu nhạy cảm).',
+        });
+      } else if (outcome === 'unavailable') {
+        setExecutiveShareFeedback({
+          tone: 'danger',
+          text: t('meetings.digest.shareUnavailable'),
+        });
+      }
+    } finally {
+      if (execShareSeqRef.current === seq) {
+        execShareInFlightRef.current = false;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setSharingExecutive(false);
+        }
+      }
+    }
+  }
+
+  function renderExecutiveSummaryCard(
+    summary: WeeklyExecutiveSummary | CachedWeeklyExecutiveSnapshot,
+    offlineSavedAt: number | null,
+  ) {
+    const isEn = locale === 'en';
+    const offlineTimestampText =
+      offlineSavedAt !== null && Number.isFinite(offlineSavedAt)
+        ? sanitizeHermesDisplayLine(formatDateTimeShort(new Date(offlineSavedAt).toISOString(), locale))
+        : '';
+
+    return (
+      <View
+        testID={offlineSavedAt !== null ? 'weekly-executive-summary-offline' : 'weekly-executive-summary-online'}
+        style={[
+          styles.card,
+          { borderColor: palette.border, backgroundColor: palette.surface, gap: 10 },
+        ]}
+      >
+        <View style={styles.row}>
+          <SectionHeading>
+            {isEn ? '60-Second Owner Summary' : 'Tóm tắt điều hành 60 giây'}
+          </SectionHeading>
+          <View style={styles.actionsRow}>
+            <Badge
+              label={isEn ? `${summary.days}d` : `${summary.days} ngày`}
+              tone="info"
+            />
+            {summary.isPartial ? (
+              <Badge
+                label={isEn ? 'Partial' : 'Chưa đầy đủ'}
+                tone="warn"
+              />
+            ) : null}
+            {offlineSavedAt !== null ? (
+              <Badge
+                label={
+                  offlineTimestampText
+                    ? isEn
+                      ? `Offline · ${offlineTimestampText}`
+                      : `Ngoại tuyến · ${offlineTimestampText}`
+                    : isEn
+                      ? 'Offline snapshot'
+                      : 'Bản lưu ngoại tuyến'
+                }
+                tone="warn"
+              />
+            ) : null}
+          </View>
+        </View>
+
+        <View style={styles.actionsRow}>
+          <View
+            style={{
+              minWidth: 96,
+              padding: 10,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: palette.background,
+            }}
+          >
+            <Text style={[styles.cardTitle, { color: palette.text }]}>
+              {String(summary.meetingsCount)}
+            </Text>
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {isEn ? 'Meetings w/ outcomes' : 'Cuộc họp có quyết định/việc mở'}
+            </Text>
+          </View>
+          <View
+            style={{
+              minWidth: 96,
+              padding: 10,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: palette.background,
+            }}
+          >
+            <Text style={[styles.cardTitle, { color: palette.text }]}>
+              {summary.isPartial && summary.publishedDecisionsCount >= 30
+                ? `${summary.publishedDecisionsCount}+`
+                : String(summary.publishedDecisionsCount)}
+            </Text>
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {isEn ? 'Decisions' : 'Quyết định'}
+            </Text>
+          </View>
+          <View
+            style={{
+              minWidth: 96,
+              padding: 10,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: palette.background,
+            }}
+          >
+            <Text style={[styles.cardTitle, { color: palette.text }]}>
+              {summary.isPartial && summary.openItemsCount >= 30
+                ? `${summary.openItemsCount}+`
+                : String(summary.openItemsCount)}
+            </Text>
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {isEn ? 'Open items' : 'Việc còn mở'}
+            </Text>
+          </View>
+          <View
+            style={{
+              minWidth: 96,
+              padding: 10,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: palette.background,
+            }}
+          >
+            <Text style={[styles.cardTitle, { color: palette.text }]}>
+              {String(summary.overdueItemsCount)}
+            </Text>
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {isEn ? 'Overdue' : 'Quá hạn'}
+            </Text>
+          </View>
+          <View
+            style={{
+              minWidth: 96,
+              padding: 10,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: palette.border,
+              backgroundColor: palette.background,
+            }}
+          >
+            <Text style={[styles.cardTitle, { color: palette.text }]}>
+              {String(summary.unassignedItemsCount)}
+            </Text>
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {isEn ? 'Unassigned' : 'Chưa giao'}
+            </Text>
+          </View>
+        </View>
+
+        {summary.isPartial ? (
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {isEn
+              ? 'Partial summary: server caps at latest 30 decisions and 30 open items; actual totals may be higher.'
+              : 'Số liệu chưa đầy đủ: máy chủ giới hạn 30 quyết định và 30 việc mở gần nhất; tổng thực tế có thể cao hơn.'}
+          </Text>
+        ) : null}
+
+        {summary.topMeeting ? (
+          offlineSavedAt === null ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                isEn
+                  ? `Open top meeting ${summary.topMeeting.title}`
+                  : `Mở cuộc họp nổi bật ${summary.topMeeting.title}`
+              }
+              accessibilityState={{ disabled: !sessionBound }}
+              disabled={!sessionBound}
+              onPress={() => handleOpenMeeting(summary.topMeeting!.meetingId)}
+              style={{
+                minHeight: 48,
+                padding: 10,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: palette.border,
+                backgroundColor: palette.background,
+                justifyContent: 'center',
+                gap: 2,
+              }}
+            >
+              <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                {isEn ? 'Top meeting highlight' : 'Cuộc họp nổi bật nhất'}
+              </Text>
+              <Text style={[styles.body, { color: palette.primary, fontWeight: '600' }]}>
+                {summary.topMeeting.title}
+              </Text>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {isEn
+                  ? `${summary.topMeeting.decisionCount} decisions · ${summary.topMeeting.openItemCount} open`
+                  : `${summary.topMeeting.decisionCount} quyết định · ${summary.topMeeting.openItemCount} việc mở`}
+              </Text>
+            </Pressable>
+          ) : (
+            <View
+              style={{
+                padding: 10,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: palette.border,
+                backgroundColor: palette.background,
+                gap: 2,
+              }}
+            >
+              <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
+                {isEn ? 'Top meeting highlight' : 'Cuộc họp nổi bật nhất'}
+              </Text>
+              <Text style={[styles.body, { color: palette.text, fontWeight: '600' }]}>
+                {summary.topMeeting.title}
+              </Text>
+              <Text style={[styles.meta, { color: palette.muted }]}>
+                {isEn
+                  ? `${summary.topMeeting.decisionCount} decisions · ${summary.topMeeting.openItemCount} open`
+                  : `${summary.topMeeting.decisionCount} quyết định · ${summary.topMeeting.openItemCount} việc mở`}
+              </Text>
+            </View>
+          )
+        ) : null}
+
+        {summary.highlightLines.length > 0 ? (
+          <View style={{ gap: 4 }}>
+            {summary.highlightLines.map((line, idx) => (
+              <Text key={`exec-hl-${idx}`} style={[styles.meta, { color: palette.text }]}>
+                {`• ${line}`}
+              </Text>
+            ))}
+          </View>
+        ) : null}
+
+        {summary.shareText ? (
+          <View style={styles.actionsRow}>
+            <SecondaryButton
+              label={isEn ? 'Share 60s summary' : 'Chia sẻ tóm tắt 60 giây'}
+              accessibilityLabel={
+                isEn
+                  ? 'Copy or share 60-second scrubbed executive summary'
+                  : 'Sao chép hoặc chia sẻ bản tóm tắt điều hành 60 giây đã ẩn dữ liệu nhạy cảm'
+              }
+              busy={sharingExecutive}
+              disabled={sharingExecutive}
+              onPress={() => void handleShareExecutiveSummary(summary.shareText)}
+            />
+          </View>
+        ) : null}
+
+        {executiveShareFeedback ? (
+          <Banner
+            tone={executiveShareFeedback.tone}
+            accessibilityRole="alert"
+            accessibilityLiveRegion={
+              executiveShareFeedback.tone === 'danger' ? 'assertive' : 'polite'
+            }
+          >
+            <Body tone={executiveShareFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+              {executiveShareFeedback.text}
+            </Body>
+          </Banner>
+        ) : null}
+      </View>
+    );
+  }
+
   function handleRefresh() {
     if (!mountedRef.current || !canView || isReadOnly || !hasBoundUser) return;
     if (!isSameTenantMountedEpoch(currentScope, observedEpochRef.current)) return;
@@ -1225,6 +1704,9 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                   onPress={() => void handleRetryFacts()}
                 />
               ) : null}
+              {cachedWeeklySummary
+                ? renderExecutiveSummaryCard(cachedWeeklySummary, cachedWeeklySummary.savedAt)
+                : null}
             </View>
           ) : (
             <View style={{ gap: 12 }}>
@@ -1298,6 +1780,8 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                 </View>
               ) : facts ? (
                 <View style={{ gap: 12 }}>
+                  {executiveSummary ? renderExecutiveSummaryCard(executiveSummary, null) : null}
+
                   <View style={styles.actionsRow}>
                     <SecondaryButton
                       label={t('meetings.digest.shareButton')}

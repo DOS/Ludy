@@ -67,6 +67,7 @@ describe('quote acceptance inputs', () => {
         cancelReason: null,
         lines: [],
         deliveries: [],
+        deliveryTotals: [{ lineNo: 1, deliveredQuantity: '4', remainingQuantity: '6', reversedQuantity: '0', deliveryCount: 1, everFullyDelivered: false }],
       }).success,
     ).toBe(true);
   });
@@ -158,10 +159,20 @@ describe('direct Sales Orders from Inbox / Chat Commerce (#12121)', () => {
   it('requires messageId on the AI proposal schema and rejects extra keys', () => {
     const convId = id();
     const msgId = id();
-    expect(zSalesOrderCreateDirectProposal.safeParse({ conversationId: convId, messageId: msgId, lines: [line] }).success).toBe(true);
-    expect(zSalesOrderCreateDirectProposal.safeParse({ conversationId: convId, lines: [line] }).success).toBe(false);
-    expect(zSalesOrderCreateDirectProposal.safeParse({ conversationId: convId, messageId: 'bad', lines: [line] }).success).toBe(false);
-    expect(zSalesOrderCreateDirectProposal.safeParse({ conversationId: convId, messageId: msgId, lines: [line], idempotencyKey: id() }).success).toBe(false);
+    expect(zSalesOrderCreateDirectProposal.safeParse({ conversationId: convId, messageId: msgId, currency: 'VND', lines: [line] }).success).toBe(true);
+    expect(zSalesOrderCreateDirectProposal.safeParse({ conversationId: convId, currency: 'VND', lines: [line] }).success).toBe(false);
+    expect(zSalesOrderCreateDirectProposal.safeParse({ conversationId: convId, messageId: 'bad', currency: 'VND', lines: [line] }).success).toBe(false);
+    expect(zSalesOrderCreateDirectProposal.safeParse({ conversationId: convId, messageId: msgId, currency: 'VND', lines: [line], idempotencyKey: id() }).success).toBe(false);
+  });
+
+  it('requires an explicit currency and per-line VAT rate on the AI proposal so later org defaults cannot change the total (#12309)', () => {
+    const base = { conversationId: id(), messageId: id() };
+    const { vatRate: _vatRate, ...noVat } = line;
+    expect(zSalesOrderCreateDirectProposal.safeParse({ ...base, lines: [line] }).success).toBe(false);
+    expect(zSalesOrderCreateDirectProposal.safeParse({ ...base, currency: 'VND', lines: [noVat] }).success).toBe(false);
+    expect(zSalesOrderCreateDirectProposal.safeParse({ ...base, currency: 'VND', lines: [line, { kind: 'text', description: 'Ghi chú' }] }).success).toBe(true);
+    // A person creating the order from the screen still gets the org defaults.
+    expect(zSalesOrderCreateDirect.safeParse({ conversationId: base.conversationId, lines: [noVat] }).success).toBe(true);
   });
 
   it('supports nullable quoteId/dealId/dealTitle plus conversationId and sourceChannel on SalesOrderSummary and SalesOrder', () => {
@@ -201,6 +212,7 @@ describe('direct Sales Orders from Inbox / Chat Commerce (#12121)', () => {
         cancelReason: null,
         lines: [],
         deliveries: [],
+        deliveryTotals: [],
       }).success,
     ).toBe(true);
     expect(zSalesOrderListQuery.safeParse({ conversationId: convId }).success).toBe(true);
@@ -210,7 +222,7 @@ describe('direct Sales Orders from Inbox / Chat Commerce (#12121)', () => {
     expect(zChatOrderSuggestInput.safeParse({ conversationId: id() }).success).toBe(true);
     expect(zChatOrderSuggestInput.safeParse({ conversationId: id(), currency: 'VND' }).success).toBe(true);
     expect(zChatOrderSuggestInput.safeParse({ conversationId: 'not-a-uuid' }).success).toBe(false);
-    expect(CHAT_ORDER_PRICE_FROM).toEqual(['earlier', 'preset', 'message', 'catalog']);
+    expect(CHAT_ORDER_PRICE_FROM).toEqual(['earlier', 'preset', 'message', 'catalog', 'price_list']);
     expect(
       zChatOrderSuggested.safeParse({
         ai: 'used',

@@ -179,7 +179,7 @@ export const crmEn: CrmCopy = {
       title: 'Sales deal pipeline',
       totalBadge: '5 open',
       barLabel: 'Total pipeline value',
-      totalValue: '₫910,000,000',
+      totalValue: '₫714,000,000',
       legend: ['New · ₫18M', 'Quote · ₫120M', 'Negotiation · ₫480M', 'Won · ₫96M'],
       stages: [
         { name: 'Quote', tone: 'accent', sum: '₫120M', deal: { title: 'Winter wholesale rice', party: 'Cửa hàng Hoa Mai', amount: '₫120M', tag: '60%' } },

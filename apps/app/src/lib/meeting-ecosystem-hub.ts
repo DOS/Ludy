@@ -11,19 +11,36 @@ import {
   zDealAmount,
   type ActionItemView,
   type MeetingLink,
+  type MeetingOfTarget,
   type MeetingResults,
   type SignStarterTemplateKind,
 } from '@ludy/kernel-contract';
 import { parseDealAmountInput } from './deal-board.ts';
+import {
+  evaluateDealMeetingRisk,
+  extractMeetingPaymentPromises,
+  toVietnamCalendarDay,
+  type DealMeetingRiskResult,
+  type DealRiskMeetingSnapshot,
+  type DealRiskSnapshot,
+  type PaymentPromiseExtractionResult,
+} from './meeting-deal-finance-bridge.ts';
 import type { SignCrmAutofillContact } from './sign-crm-autofill.ts';
 
-export const ECOSYSTEM_HUB_CARD_ORDER = ['quote', 'contract', 'project_tasks', 'crm_care'] as const;
+export const ECOSYSTEM_HUB_CARD_ORDER = [
+  'quote',
+  'contract',
+  'project_tasks',
+  'crm_care',
+  'finance_payment_promise',
+] as const;
 export type EcosystemHubCardId = (typeof ECOSYSTEM_HUB_CARD_ORDER)[number];
 
 export interface EcosystemHubModules {
   crm: boolean;
   sign: boolean;
   projects: boolean;
+  finance?: boolean | undefined;
 }
 
 export interface VisibleMeetingEcosystemContext {
@@ -63,6 +80,8 @@ export interface MeetingEcosystemHubModel {
   contractSignalMatched: boolean;
   publishedQuoteNotesSuggestion: string;
   crmCarePrefill: CrmCareActivityPrefill;
+  paymentPromises: PaymentPromiseExtractionResult;
+  dealRisk: DealMeetingRiskResult | null;
   isEmpty: boolean;
 }
 
@@ -73,6 +92,11 @@ export interface MeetingEcosystemHubInput {
   isRecorder: boolean;
   role: string | null | undefined;
   modules: EcosystemHubModules;
+  meetingOccurredAt?: string | null | undefined;
+  linkedDeal?: DealRiskSnapshot | null | undefined;
+  /** Optional cached `meetings.links.byTarget` rows for the linked deal so latest-meeting and openItems stay in exact parity with the Deal banner. */
+  linkedDealMeetings?: readonly MeetingOfTarget[] | null | undefined;
+  now?: Date | undefined;
 }
 
 export interface CrmCareActivityPrefill {
@@ -153,11 +177,15 @@ export function safeReadInstalledModules(reader: () => readonly string[]): Ecosy
     if (!Array.isArray(list)) {
       return { crm: false, sign: false, projects: false };
     }
-    return {
+    const base: EcosystemHubModules = {
       crm: list.includes('crm'),
       sign: list.includes('sign'),
       projects: list.includes('projects'),
     };
+    if (list.includes('finance')) {
+      base.finance = true;
+    }
+    return base;
   } catch {
     return { crm: false, sign: false, projects: false };
   }
@@ -653,6 +681,71 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
   const projectHits = normalizedCorpus ? findMatchedPatterns(normalizedCorpus, PROJECT_SIGNAL_PATTERNS) : [];
   const careHits = normalizedCorpus ? findMatchedPatterns(normalizedCorpus, CRM_CARE_SIGNAL_PATTERNS) : [];
 
+  const paymentPromises = extractMeetingPaymentPromises({
+    results: input.results,
+    isRecorder: input.isRecorder,
+    referenceDay: toVietnamCalendarDay(input.meetingOccurredAt) ?? toVietnamCalendarDay(input.now) ?? undefined,
+  });
+
+  const fallbackOpenPublishedCount = context.publishedActionItems.filter(
+    (item) => item.status === 'suggested' || (item.status === 'accepted' && item.taskId === null),
+  ).length;
+  // When cached server rows (`linkedDealMeetings`) are present, use the exact same openItems rule as DealMeetingStalledBanner
+  // so both surfaces stay in parity (server openItems already counts open accepted tasks and drops completed ones).
+  // Only when `linkedDealMeetings` is absent (no server task status available) do accepted items with a taskId suppress
+  // a false "no next step" signal without issuing an extra RPC.
+  const hasUnverifiedAcceptedTask = context.publishedActionItems.some(
+    (item) => item.status === 'accepted' && item.taskId !== null,
+  );
+  // Require `input.results` to be loaded before evaluating deal risk so loading/failed/revoked states never emit false alerts.
+  let evaluatedDealRisk: DealMeetingRiskResult | null = null;
+  if (input.results !== undefined && input.modules.crm && targets.deal !== null && input.linkedDeal) {
+    const currentMeetingId = input.results.meetingId ?? targets.deal.meetingId;
+    const cachedList = input.linkedDealMeetings ?? [];
+    const riskMeetings: DealRiskMeetingSnapshot[] = [];
+    let sawCurrent = false;
+    for (const row of cachedList) {
+      if (row.meetingId === currentMeetingId) {
+        sawCurrent = true;
+        riskMeetings.push({
+          meetingId: row.meetingId,
+          title: row.title || input.title,
+          startedAt: row.startedAt ?? input.meetingOccurredAt ?? null,
+          openItems: row.openItems,
+          decisions: row.decisions,
+          publishedSummary: context.publishedSummary,
+          publishedDecisions: context.publishedDecisions,
+        });
+      } else {
+        riskMeetings.push({
+          meetingId: row.meetingId,
+          title: row.title,
+          startedAt: row.startedAt ?? null,
+          openItems: row.openItems,
+          decisions: row.decisions,
+        });
+      }
+    }
+    if (!sawCurrent) {
+      riskMeetings.push({
+        meetingId: currentMeetingId,
+        title: input.title,
+        startedAt: input.meetingOccurredAt ?? null,
+        openItems: fallbackOpenPublishedCount,
+        decisions: context.publishedDecisions.length,
+        hasConfirmedNextStep: hasUnverifiedAcceptedTask,
+        publishedSummary: context.publishedSummary,
+        publishedDecisions: context.publishedDecisions,
+      });
+    }
+    evaluatedDealRisk = evaluateDealMeetingRisk({
+      deal: input.linkedDeal,
+      meetings: riskMeetings,
+      now: input.now,
+    });
+  }
+  const dealRisk = evaluatedDealRisk && evaluatedDealRisk.risk !== 'none' ? evaluatedDealRisk : null;
+
   const cards: EcosystemHubCardModel[] = [];
 
   if (canWrite) {
@@ -689,6 +782,17 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
         matchedSignals: careHits,
       });
     }
+
+    if (
+      input.modules.finance === true &&
+      (paymentPromises.promises.length > 0 || paymentPromises.hasUnpublishedDraftPromises)
+    ) {
+      cards.push({
+        id: 'finance_payment_promise',
+        recommended: paymentPromises.promises.length > 0,
+        matchedSignals: paymentPromises.promises.map((p) => p.citedText),
+      });
+    }
   }
 
   // Sort recommended cards first while preserving deterministic canonical order within each tier.
@@ -722,6 +826,8 @@ export function buildMeetingEcosystemHubModel(input: MeetingEcosystemHubInput): 
     contractSignalMatched: contractMatch.matched,
     publishedQuoteNotesSuggestion,
     crmCarePrefill,
+    paymentPromises,
+    dealRisk,
     isEmpty: cards.length === 0,
   };
 }

@@ -3,11 +3,45 @@
 // average of the three months before that month. Code finds the lines that moved (both the amount and the percent threshold below), the suppliers or vouchers
 // behind them; the finance coworker only adds a possible reason per flagged line (a possibility, never a finding). Amounts are decimal strings in the book currency.
 import { z } from 'zod';
+import { ACCOUNTING_REGIMES, zAccountingRegime } from './accounting-standards.ts';
 import { zId, zLocalDate, zMoney } from './schemas.ts';
 
-// The defaults, one pair for every org (a per-org setting is a later, separate change). A line is flagged when its change against the month before, or against
-// the average, is at least BOTH: this many dong and this many percent of the basis.
+// Default minimum monthly variance amount for VND (kept unchanged for 100% Vietnam zero-regression).
+// Non-VND book currencies resolve a currency-scaled SME threshold via expenseVarianceMinAmount().
+// A line is flagged when its change against the month before, or against the average, is at least BOTH:
+// this book-currency amount and this many percent of the basis.
 export const EXPENSE_VARIANCE_MIN_AMOUNT = '5000000';
+export const EXPENSE_VARIANCE_MIN_AMOUNT_DEFAULT_GLOBAL = '200';
+export const EXPENSE_VARIANCE_MIN_AMOUNT_BY_CURRENCY: Readonly<Record<string, string>> = {
+  VND: EXPENSE_VARIANCE_MIN_AMOUNT,
+  JPY: '30000',
+  KRW: '250000',
+  USD: '200',
+  EUR: '200',
+  GBP: '150',
+  SGD: '250',
+  AUD: '300',
+  CAD: '250',
+  NZD: '300',
+  HKD: '1500',
+  AED: '750',
+  CNY: '1500',
+  THB: '7000',
+  INR: '15000',
+  KWD: '60',
+  BHD: '75',
+  CLF: '5',
+};
+
+/** Deterministic currency-aware minimum monthly expense variance threshold as a canonical decimal string. */
+export function expenseVarianceMinAmount(bookCurrency?: string): string {
+  const code = (bookCurrency ?? 'VND').trim().toUpperCase();
+  if (code === '' || code === 'VND') return EXPENSE_VARIANCE_MIN_AMOUNT;
+  return Object.hasOwn(EXPENSE_VARIANCE_MIN_AMOUNT_BY_CURRENCY, code)
+    ? EXPENSE_VARIANCE_MIN_AMOUNT_BY_CURRENCY[code]!
+    : EXPENSE_VARIANCE_MIN_AMOUNT_DEFAULT_GLOBAL;
+}
+
 export const EXPENSE_VARIANCE_MIN_PERCENT = '30';
 // The months before the month that make the average.
 export const EXPENSE_VARIANCE_AVERAGE_MONTHS = 3;
@@ -24,8 +58,8 @@ export const zExpenseVarianceMonth = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$
 export type ExpenseVarianceMonth = z.infer<typeof zExpenseVarianceMonth>;
 
 // The books an entity keeps on the last day of the month (TT133 when it has no books row).
-export const EXPENSE_VARIANCE_REGIMES = ['tt133', 'tt99'] as const;
-export const zExpenseVarianceRegime = z.enum(EXPENSE_VARIANCE_REGIMES);
+export const EXPENSE_VARIANCE_REGIMES = ACCOUNTING_REGIMES;
+export const zExpenseVarianceRegime = zAccountingRegime;
 export type ExpenseVarianceRegime = z.infer<typeof zExpenseVarianceRegime>;
 
 export const zFinanceExpenseVarianceInput = z.object({ month: zExpenseVarianceMonth, legalEntityId: zId.optional() });
@@ -65,7 +99,7 @@ export const zExpenseVarianceCompare = z.object({
 export type ExpenseVarianceCompare = z.infer<typeof zExpenseVarianceCompare>;
 
 export const zExpenseVarianceLine = z.object({
-  // The line's account code at the regime's level (4 digits for 64xx under TT133, 3 digits otherwise) and its name in the regime's chart.
+  // The line's account code at the regime's level (4 digits for international Global COA and 64xx under TT133; 3 digits otherwise) and its name in the regime's chart.
   code: z.string(),
   name: z.string().nullable(),
   amount: zMoney,

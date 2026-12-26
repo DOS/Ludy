@@ -80,6 +80,7 @@ import {
   profileDocMissingLabelKey,
   purgeSelfOnboardingQueriesForTrigger,
   resolveEmployeeCompletenessView,
+  resolveInitialSelfOnboardingFilter,
   rosterFilterLabelKey,
   selfOnboardingFailureMessageKey,
   selfOnboardingStatusBadgeTone,
@@ -163,7 +164,9 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   );
   const sharePort = props.sharePort ?? defaultSharePort;
 
-  const [rosterFilter, setRosterFilter] = useState<HrSelfOnboardingRosterFilter>('all');
+  const [rosterFilter, setRosterFilter] = useState<HrSelfOnboardingRosterFilter>(() =>
+    resolveInitialSelfOnboardingFilter(focusedFilter, focusSignal),
+  );
   const [rosterExpanded, setRosterExpanded] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [pendingInvitesTarget, setPendingInvitesTarget] = useState<{
@@ -232,7 +235,7 @@ export function HrOpsSelfOnboardingSection(props: HrOpsSelfOnboardingSectionProp
   scopeRef.current = currentScope;
   const prevScopeRef = useRef(currentScope);
   const prevActiveRef = useRef(isActive);
-  const lastFocusSignalRef = useRef(focusSignal);
+  const lastFocusSignalRef = useRef(focusSignal > 0 && focusedFilter ? focusSignal : 0);
 
   const isTenantScopeCurrent = useCallback((): boolean => {
     if (isReadOnlyRef.current) return false;

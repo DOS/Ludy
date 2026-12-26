@@ -462,6 +462,7 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
   it('leaves the rest as it was: a word no keyword holds finds nothing extra', () => {
     expect(filterPalette(vi, 'chung tu').map((e) => e.label)).toContain('Chứng từ');
     expect(Object.keys(NAV_KEYWORDS).sort()).toEqual([
+      'affiliates',
       'bank',
       'bankTemplates',
       'declarations',
@@ -469,6 +470,7 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
       'employees',
       'financeCosting',
       'financeReports',
+      'giftCards',
       'hrAttendance',
       'hrMy',
       'journal',
@@ -619,7 +621,7 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
     expect(html).toContain('Tổ chức');
   });
 
-  it('renders contextual 256px sidebar (w-64 -> w-0) alongside 72px AppRail for 328px total chrome and all 10 TAB_GROUPS submenus (#7972, #11740)', () => {
+  it('renders contextual 224px sidebar (w-56 -> w-0) alongside 76px AppRail for 300px total chrome and all 10 TAB_GROUPS submenus (#7972, #11740, #12674)', () => {
     const journalVi = shell('/acme/journal', 'vi', undefined, undefined, { mode: 'sidebar', secondaryCollapsed: false });
     expect(journalVi).not.toContain('w-16 border-r');
     expect(journalVi).toContain('Tài chính');
@@ -661,7 +663,7 @@ describe('SH-8: Persistent 48px Global Top Bar and unified 240px single-column s
     expect(adsCampaignsVi).toContain('data-testid="sidebar-engage-ads-figures"');
     expect(adsCampaignsVi).toContain('data-testid="sidebar-engage-ads-campaigns"');
 
-    // Desktop sidebar width in org-layout uses unified 256px (w-64 via DESKTOP_SUB_SIDEBAR_WIDTH_CLASS) beside 72px AppRail (328px total), collapsing cleanly to w-0 (#11740).
+    // Desktop sidebar width in org-layout uses unified 224px (w-56 via DESKTOP_SUB_SIDEBAR_WIDTH_CLASS) beside 76px AppRail (300px total), collapsing cleanly to w-0 (#11740, #12674).
     const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
     expect(orgLayout).toContain('overflow-hidden');
     expect(orgLayout).toContain('w-0 border-r-0');

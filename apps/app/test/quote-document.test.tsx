@@ -424,4 +424,32 @@ describe("a sent quote's public page (#2694)", () => {
     );
     expect(acceptedAfterRevHtml).not.toContain('data-testid="quote-customer-response-banner"');
   });
+
+  it('renders gift card credit, net amount due, and pending VietQR for a partly covered quote (#12629)', () => {
+    const html = render(
+      'vi',
+      doc({
+        currency: 'VND',
+        total: '3300000',
+        giftCardCode: 'LUDYGIFT1M',
+        giftCardAppliedAmount: '1000000',
+        vietQr: {
+          status: 'pending',
+          amount: '2300000',
+          currency: 'VND',
+          bankCode: 'VCB',
+          accountNumber: '0071001234567',
+          transferCode: 'LDQ260007',
+          qrData: '00020101021238570010A00000072701270006970436011300710012345670208QRIBFTTA5303704540723000005802VN62130809LDQ2600076304ABCD',
+          paidAt: null,
+        },
+      }),
+    );
+    expect(html).toContain('data-testid="quote-document-gift-card-credit"');
+    expect(html).toContain('LUDYGIFT1M');
+    expect(html).toContain('data-testid="quote-document-amount-due"');
+    expect(html).toMatch(/2[.,]300[.,]000/);
+    expect(html).toContain('data-testid="quote-vietqr"');
+    expect(html).toContain('data-testid="quote-vietqr-svg"');
+  });
 });

@@ -901,6 +901,65 @@ SUITE('email one-click unsubscribe and preference page (#543)', () => {
     ).rejects.toMatchObject({ code: 'OPT_IN_SUPERSEDED', status: 409 });
   });
 
+  it('lets the preference page change topics for an address whose only suppression is a followup stop (#12178, #12195)', async () => {
+    const owner = await seedOwner('E7 followup scope');
+    const topicA = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: 'Bản tin chính', preferenceText: 'Nhận bản tin chính', isDefault: true },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    const topicB = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: 'Khuyến mãi tháng', preferenceText: 'Nhận khuyến mãi tháng', isDefault: false },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    const contact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: 'fu-prefs@example.com', topicIds: [topicA.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId, idempotencyKey: randomUUID() },
+    );
+    const mail = await api.execute<{ id: string }>(
+      'email.test_marketing.enqueue',
+      { to: 'fu-prefs@example.com', contactPointId: contact.id, topicId: topicA.id, subject: 'Bản tin' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    // A reply "stop" to a follow-up email of the org: the narrow scope `followup`, reason `manual`.
+    await admin(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason) VALUES ($1, ludy_kernel.mail_address_hash($2), 'followup', 'manual')`,
+      [owner.orgId, 'fu-prefs@example.com'],
+    );
+    const { app, ring } = buildAppAndKeyRing({ key: currentKey });
+    const token = signUnsubscribeToken({ orgId: owner.orgId, contactPointId: contact.id, topicId: topicA.id, mailId: mail.id }, ring)!;
+    const getRes = await app.request(`http://api.ludy-test.example/-/u/${token}`);
+    expect(getRes.status).toBe(200);
+    const getHtml = await getRes.text();
+    const prefsVersion = /name="prefsVersion" value="([0-9a-f]{32})"/.exec(getHtml)?.[1];
+    expect(prefsVersion).toMatch(/^[0-9a-f]{32}$/);
+    // The page offers the preferences (the address is not read as suppressed) and the change is applied: topic B on, topic A off.
+    const prefRes = await app.request(`http://api.ludy-test.example/-/u/${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `action=preferences&prefsVersion=${prefsVersion}&topics=${encodeURIComponent(topicB.id)}`,
+    });
+    expect(prefRes.status).toBe(200);
+    const subs = await admin<{ topic_id: string; status: string }>(
+      `SELECT topic_id, status FROM ludy_email.subscription WHERE org_id = $1 AND contact_point_id = $2 ORDER BY topic_id`,
+      [owner.orgId, contact.id],
+    );
+    expect(new Map(subs.map((r) => [r.topic_id, r.status]))).toEqual(
+      new Map([
+        [topicA.id, 'unsubscribed'],
+        [topicB.id, 'subscribed'],
+      ]),
+    );
+    // The follow-up stop itself is untouched by the page.
+    const rows = await admin<{ scope: string; lifted_at: Date | null }>(
+      `SELECT scope, lifted_at FROM ludy_kernel.mail_suppression WHERE org_id = $1 AND to_hash = ludy_kernel.mail_address_hash($2)`,
+      [owner.orgId, 'fu-prefs@example.com'],
+    );
+    expect(rows).toEqual([{ scope: 'followup', lifted_at: null }]);
+  });
+
   it('handles 200-topic preference submissions within UNSUBSCRIBE_PREFS_MAX_BODY (#6327)', async () => {
     expect(UNSUBSCRIBE_PREFS_MAX_BODY).toBeGreaterThanOrEqual(32 * 1024);
     const owner = await seedOwner('E6 200 Topics');

@@ -4,7 +4,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { COWORKER_ROSTER } from '@ludy/kernel-contract';
+import { COWORKER_ROSTER, type SignPostSealPendingItem } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -56,6 +56,18 @@ import {
 } from '../components/sign/sign-counterparty-lineage-panel.tsx';
 import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
 import { SignMonthlyValueStrip } from '../components/sign/SignMonthlyValueStrip.tsx';
+import { OnboardingPacketDrawer, OnboardingPacketProgressStrip } from '../components/sign/onboarding-packet-drawer.tsx';
+import { SignShortcutsDialog } from '../components/sign/SignShortcutsDialog.tsx';
+import {
+  RenewalAddendumHost,
+  RenewalQuickActions,
+  buildRenewalFollowupTarget,
+} from '../components/sign/renewal-quick-actions.tsx';
+import { PendingObligationsBanner } from '../components/sign/pending-obligations-banner.tsx';
+import {
+  PostSealApprovalDrawer,
+  filterPendingPostSealItems,
+} from '../components/sign/post-seal-approval-drawer.tsx';
 import {
   SignSignerProgressPanel,
   WaitingViewToggle,
@@ -66,7 +78,7 @@ import { FormDialog } from '../components/form-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { useListPeekNav } from '../lib/list-peek-nav.ts';
+import { OVERLAY_GUARD_SELECTOR, useListPeekNav } from '../lib/list-peek-nav.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { formatIctDateTime } from '../lib/sign-business-hours.ts';
 import { buildRenewalObligationTaskInput } from '../lib/sign-obligation-tasks.ts';
@@ -101,6 +113,7 @@ import {
   type SignDocxToPdfWarning,
   type SignEnvelopeRecipientSummary,
   type SignEnvelopeSummary,
+  type SignObligationPendingProposalItem,
   type SignObligationRenewalListItem,
   type SignObligationRenewalsSummary,
   type SignPipelinePulseBriefResult,
@@ -152,6 +165,27 @@ import {
   parseEnvelopeQuickViewParam,
   type EnvelopeQuickView,
 } from '../features/sign/envelope-quick-views.ts';
+import {
+  EnvelopeSmartViewsBar,
+  computeEnvelopeSmartViewCounts,
+  filterEnvelopesBySmartView,
+  parseEnvelopeSmartViewParam,
+  type EnvelopeSmartView,
+} from '../components/sign/envelope-smart-views.tsx';
+import {
+  EnvelopeMstSearchBar,
+  EnvelopeMstSearchEmptyCard,
+} from '../components/sign/envelope-mst-search-bar.tsx';
+import {
+  classifyEnvelopeSearchQuery,
+  filterEnvelopesByMstSearch,
+  type SearchableEnvelopeMetadata,
+} from '../features/sign/envelope-mst-search.ts';
+import {
+  INITIAL_SIGN_NAV_CHORD_STATE,
+  resolveSignNavShortcut,
+  type SignNavChordState,
+} from '../features/sign/sign-nav-shortcuts.ts';
 
 const AuditDossierDialog = lazy(() =>
   import('../components/sign/audit-dossier-dialog.tsx').then((m) => ({ default: m.AuditDossierDialog })),
@@ -208,6 +242,21 @@ const BulkArchiveExternalDialog = lazy(() =>
 const SignCounterKioskQueueDialog = lazy(() =>
   import('../components/sign/sign-counter-kiosk-queue-dialog.tsx').then((m) => ({
     default: m.SignCounterKioskQueueDialog,
+  })),
+);
+const PolicyAckTrackerDialog = lazy(() =>
+  import('../components/sign/policy-ack-tracker.tsx').then((m) => ({
+    default: m.PolicyAckTrackerDialog,
+  })),
+);
+const MonthlyContractRegisterDrawer = lazy(() =>
+  import('../components/sign/monthly-contract-register.tsx').then((m) => ({
+    default: m.MonthlyContractRegisterDrawer,
+  })),
+);
+const BatchReminderDrawer = lazy(() =>
+  import('../components/sign/batch-reminder-drawer.tsx').then((m) => ({
+    default: m.BatchReminderDrawer,
   })),
 );
 
@@ -331,6 +380,9 @@ export interface SignRenewalRadarSectionProps {
   errorText?: string | undefined;
   renewalItems: readonly SignObligationRenewalListItem[];
   depositItems: readonly SignRadarDepositItem[];
+  pendingProposals?: readonly SignObligationPendingProposalItem[] | undefined;
+  pendingProposalsTotalCount?: number | undefined;
+  onOpenEnvelope?: ((envelopeId: string) => void) | undefined;
   summary?: SignObligationRenewalsSummary | undefined;
   radarFilter: RadarFilterKind;
   onFilterChange: (next: RadarFilterKind) => void;
@@ -344,6 +396,7 @@ export interface SignRenewalRadarSectionProps {
   onOpenPeek: (id: string) => void;
   canCreateFollowupFor: (item: SignEnvelopeSummary) => boolean;
   onOpenFollowup: (entry: SignObligationRenewalListItem) => void;
+  onOpenAddendum?: ((entry: SignObligationRenewalListItem) => void) | undefined;
   onDownloadSealed: (item: SignEnvelopeSummary) => void;
   pendingRowAction: { id: string; kind: string } | null;
   renderEnvelopeTitleControl: (item: SignEnvelopeSummary) => ReactNode;
@@ -357,6 +410,9 @@ export function SignRenewalRadarSection({
   errorText,
   renewalItems,
   depositItems,
+  pendingProposals = [],
+  pendingProposalsTotalCount = 0,
+  onOpenEnvelope,
   summary,
   radarFilter,
   onFilterChange,
@@ -370,6 +426,7 @@ export function SignRenewalRadarSection({
   onOpenPeek,
   canCreateFollowupFor,
   onOpenFollowup,
+  onOpenAddendum,
   onDownloadSealed,
   pendingRowAction,
   renderEnvelopeTitleControl,
@@ -416,6 +473,13 @@ export function SignRenewalRadarSection({
 
   return (
     <div className="space-y-3">
+      <PendingObligationsBanner
+        items={pendingProposals}
+        totalCount={pendingProposalsTotalCount}
+        canWriteSign={canWriteSign}
+        onOpenEnvelope={onOpenEnvelope}
+      />
+
       <div
         data-testid="sign-renewal-brief-card"
         className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3"
@@ -598,19 +662,12 @@ export function SignRenewalRadarSection({
                         />
                       ) : null}
                       {canCreateFollowupFor(item) ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="max-md:min-h-11"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onOpenFollowup(entry);
-                          }}
-                          data-testid="sign-renewal-followup-btn"
-                        >
-                          {t('followup.openButton')}
-                        </Button>
+                        <RenewalQuickActions
+                          entry={entry}
+                          onRenew={onOpenFollowup}
+                          onAddendum={onOpenAddendum}
+                          renewTestId="sign-renewal-followup-btn"
+                        />
                       ) : null}
                       <DropdownMenu>
                         <DropdownMenuTrigger
@@ -881,6 +938,7 @@ export function readInitialWorkspaceFilters(): {
   expiringSoonOnly: boolean;
   waitingView: WaitingSubView;
   quickView: EnvelopeQuickView;
+  smartView: EnvelopeSmartView;
   createRequested: boolean;
 } {
   if (typeof window === 'undefined' || !window.location) {
@@ -893,6 +951,7 @@ export function readInitialWorkspaceFilters(): {
       expiringSoonOnly: false,
       waitingView: 'envelopes',
       quickView: 'all',
+      smartView: 'all',
       createRequested: false,
     };
   }
@@ -908,6 +967,7 @@ export function readInitialWorkspaceFilters(): {
   const rawView = params.get('view');
   const waitingView: WaitingSubView = rawView === 'signers' ? 'signers' : 'envelopes';
   const quickView: EnvelopeQuickView = parseEnvelopeQuickViewParam(rawView);
+  const smartView: EnvelopeSmartView = parseEnvelopeSmartViewParam(params.get('smartView'));
   const createRequested = params.get('create') === '1' || params.get('create') === 'true';
   return {
     tab,
@@ -918,6 +978,7 @@ export function readInitialWorkspaceFilters(): {
     expiringSoonOnly,
     waitingView,
     quickView,
+    smartView,
     createRequested,
   };
 }
@@ -931,6 +992,7 @@ export function syncWorkspaceFiltersToUrl(filters: {
   expiringSoonOnly?: boolean | undefined;
   waitingView?: WaitingSubView | undefined;
   quickView?: EnvelopeQuickView | undefined;
+  smartView?: EnvelopeSmartView | undefined;
 }): void {
   if (typeof window === 'undefined' || !window.location || typeof window.history?.replaceState !== 'function') return;
   const url = new URL(window.location.href);
@@ -954,12 +1016,18 @@ export function syncWorkspaceFiltersToUrl(filters: {
   else url.searchParams.delete('stuck48h');
   const isAnalyticalTab =
     filters.tab === 'renewals' || filters.tab === 'counterparties' || filters.tab === 'receivables';
-  if (filters.tab === 'waiting' && filters.waitingView === 'signers') {
+  const isSignersSubView = filters.tab === 'waiting' && filters.waitingView === 'signers';
+  if (isSignersSubView) {
     url.searchParams.set('view', 'signers');
   } else if (!isAnalyticalTab && filters.quickView && filters.quickView !== 'all') {
     url.searchParams.set('view', filters.quickView);
   } else {
     url.searchParams.delete('view');
+  }
+  if (!isAnalyticalTab && !isSignersSubView && filters.smartView && filters.smartView !== 'all') {
+    url.searchParams.set('smartView', filters.smartView);
+  } else {
+    url.searchParams.delete('smartView');
   }
   const next = `${url.pathname}${url.search}${url.hash}`;
   const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -2680,12 +2748,17 @@ export function SignEnvelopesPage() {
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
 
   const renewalsSupported = typeof signApi.listRenewalEnvelopes === 'function';
+  const pendingProposalsSupported = typeof signApi.listPendingObligationProposals === 'function';
   const initialFilters = readInitialWorkspaceFilters();
   const [tab, setTab] = useState<EnvelopeFilterTab>(initialFilters.tab);
   const [waitingView, setWaitingView] = useState<WaitingSubView>(initialFilters.waitingView);
   const [quickView, setQuickView] = useState<EnvelopeQuickView>(
     initialFilters.quickView === 'deposit_pending' && !renewalsSupported ? 'all' : initialFilters.quickView,
   );
+  const [smartView, setSmartView] = useState<EnvelopeSmartView>(initialFilters.smartView);
+  const [postSealApprovalItem, setPostSealApprovalItem] = useState<SignPostSealPendingItem | null>(null);
+  const mountPostSealApprovalDrawer = useEverOpened(postSealApprovalItem !== null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [activeFolderId, setActiveFolderId] = useState<string | null>(initialFilters.folderId);
   const [starredOnly, setStarredOnly] = useState<boolean>(initialFilters.starredOnly);
   const [stuckOnly, setStuckOnly] = useState<boolean>(initialFilters.stuckOnly);
@@ -2695,8 +2768,17 @@ export function SignEnvelopesPage() {
   const [pulseWindowDays, setPulseWindowDays] = useState<SignPulseWindowDays>(30);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
+  const [policyTrackerOpen, setPolicyTrackerOpen] = useState(false);
+  const [monthlyRegisterOpen, setMonthlyRegisterOpen] = useState(false);
+  const [batchReminderOpen, setBatchReminderOpen] = useState(false);
+  const [batchReminderSource, setBatchReminderSource] = useState<'selection' | 'all'>('selection');
+  const [onboardingPacketOpen, setOnboardingPacketOpen] = useState(false);
   const mountAnalyticsDrawer = useEverOpened(analyticsOpen);
   const mountFieldResponsesDrawer = useEverOpened(fieldResponsesOpen);
+  const mountPolicyTracker = useEverOpened(policyTrackerOpen);
+  const mountMonthlyRegister = useEverOpened(monthlyRegisterOpen);
+  const mountBatchReminder = useEverOpened(batchReminderOpen);
+  const mountOnboardingPacketDrawer = useEverOpened(onboardingPacketOpen);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
   const toolsMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -2743,6 +2825,8 @@ export function SignEnvelopesPage() {
   const [drafterInitialKind, setDrafterInitialKind] = useState<SignStarterTemplateKind | undefined>(undefined);
   const [dossierOpen, setDossierOpen] = useState(false);
   const [teamDigestOpen, setTeamDigestOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const navShortcutChordRef = useRef<SignNavChordState>(INITIAL_SIGN_NAV_CHORD_STATE);
   const [followupTarget, setFollowupTarget] = useState<{
     parentEnvelopeId: string;
     parentTitle: string;
@@ -2752,6 +2836,7 @@ export function SignEnvelopesPage() {
     defaultContractValue?: string | null | undefined;
     defaultCurrency?: string | null | undefined;
   } | null>(null);
+  const [renewalAddendumEntry, setRenewalAddendumEntry] = useState<SignObligationRenewalListItem | null>(null);
   const [sharedLinkDialog, setSharedLinkDialog] = useState<{ title: string; url: string } | null>(null);
   const [pendingRowAction, setPendingRowAction] = useState<{
     id: string;
@@ -2792,9 +2877,12 @@ export function SignEnvelopesPage() {
     setDiffOpen(false);
     setDrafterOpen(false);
     setFollowupTarget(null);
+    setRenewalAddendumEntry(null);
     setMoveFolderTarget(null);
     setArchiveOrganizerOpen(false);
     setFieldResponsesOpen(false);
+    setShortcutsOpen(false);
+    navShortcutChordRef.current = INITIAL_SIGN_NAV_CHORD_STATE;
     setLiveAnnouncement('');
     if (slugChanged) {
       setCreateOpen(false);
@@ -2802,6 +2890,7 @@ export function SignEnvelopesPage() {
       setScheduledOnly(false);
       setExpiringSoonOnly(false);
       setQuickView('all');
+      setSmartView('all');
       pendingCreateFromUrlRef.current = false;
     }
     setBulkTargetFolderId('');
@@ -2810,6 +2899,7 @@ export function SignEnvelopesPage() {
     setArchiveFiling('all');
     setArchiveOrigin('all');
     setVoidTarget(null);
+    setPostSealApprovalItem(null);
     setSelectedEnvelopeIds(new Set());
     setBulkActionPending(null);
     setPendingRowAction(null);
@@ -3030,9 +3120,10 @@ export function SignEnvelopesPage() {
       expiringSoonOnly,
       waitingView,
       quickView,
+      smartView,
     });
     setSelectedEnvelopeIds(new Set());
-  }, [tab, activeFolderId, starredOnly, stuckOnly, scheduledOnly, expiringSoonOnly, waitingView, quickView]);
+  }, [tab, activeFolderId, starredOnly, stuckOnly, scheduledOnly, expiringSoonOnly, waitingView, quickView, smartView]);
 
   useEffect(() => {
     setDashboardNowMs(Date.now());
@@ -3066,6 +3157,7 @@ export function SignEnvelopesPage() {
       }
       setStuckOnly(false);
       setQuickView('all');
+      setSmartView('all');
       if (detail.folder) {
         setActiveFolderId(detail.folder);
         setStarredOnly(false);
@@ -3104,6 +3196,7 @@ export function SignEnvelopesPage() {
       setQuickView(
         next.quickView === 'deposit_pending' && !renewalsSupported ? 'all' : next.quickView,
       );
+      setSmartView(next.smartView);
       if (next.createRequested && canWriteSign) {
         setDroppedFile(null);
         setCreateOpen(true);
@@ -3116,6 +3209,112 @@ export function SignEnvelopesPage() {
       window.removeEventListener('popstate', onPopState);
     };
   }, [canWriteSign]);
+
+  const hasBlockingModalOpen =
+    createOpen ||
+    Boolean(inPersonModal) ||
+    Boolean(sharedLinkDialog) ||
+    diffOpen ||
+    drafterOpen ||
+    dossierOpen ||
+    teamDigestOpen ||
+    archiveExternalOpen ||
+    bulkArchiveOpen ||
+    Boolean(followupTarget) ||
+    Boolean(renewalAddendumEntry) ||
+    Boolean(moveFolderTarget) ||
+    archiveOrganizerOpen ||
+    Boolean(voidTarget) ||
+    Boolean(kioskQueueState) ||
+    analyticsOpen ||
+    fieldResponsesOpen ||
+    policyTrackerOpen ||
+    monthlyRegisterOpen ||
+    batchReminderOpen ||
+    onboardingPacketOpen;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const hasOpenDomOverlay =
+        !shortcutsOpen &&
+        typeof document !== 'undefined' &&
+        typeof document.querySelector === 'function' &&
+        Boolean(document.querySelector(OVERLAY_GUARD_SELECTOR));
+      const result = resolveSignNavShortcut(event, navShortcutChordRef.current, {
+        modalOpen: hasBlockingModalOpen || shortcutsOpen || hasOpenDomOverlay,
+        shortcutsDialogOpen: shortcutsOpen,
+      });
+      navShortcutChordRef.current = result.nextChord;
+      if (!result.action) return;
+
+      if (result.action === 'new_envelope') {
+        if (!canWriteSign) return;
+        event.preventDefault();
+        setCreateInitialSelfSign(false);
+        setDroppedFile(null);
+        setCreateOpen(true);
+        setLiveAnnouncement(t('navShortcuts.announceNewEnvelope'));
+        return;
+      }
+
+      if (result.action === 'toggle_cheatsheet') {
+        event.preventDefault();
+        setShortcutsOpen((prev) => !prev);
+        return;
+      }
+
+      if (result.action === 'focus_search') {
+        const searchInput =
+          typeof document !== 'undefined' && typeof document.getElementById === 'function'
+            ? (document.getElementById('sign-vault-question-input') as HTMLInputElement | null)
+            : null;
+        if (searchInput && typeof searchInput.focus === 'function') {
+          event.preventDefault();
+          searchInput.focus();
+          if (typeof searchInput.select === 'function') {
+            searchInput.select();
+          }
+        }
+        return;
+      }
+
+      if (result.action === 'go_envelopes') {
+        event.preventDefault();
+        setTab('all');
+        setActiveFolderId(null);
+        setStarredOnly(false);
+        setStuckOnly(false);
+        setScheduledOnly(false);
+        setExpiringSoonOnly(false);
+        setQuickView('all');
+        setSmartView('all');
+        setLiveAnnouncement(t('navShortcuts.announceGoEnvelopes'));
+        return;
+      }
+
+      if (result.action === 'go_templates') {
+        if (!slug) return;
+        event.preventDefault();
+        setLiveAnnouncement(t('navShortcuts.announceGoTemplates'));
+        void navigate({ to: '/$slug/sign/templates', params: { slug } });
+        return;
+      }
+
+      if (result.action === 'go_renewals') {
+        event.preventDefault();
+        setStuckOnly(false);
+        setScheduledOnly(false);
+        setExpiringSoonOnly(false);
+        setQuickView('all');
+        setSmartView('all');
+        setTab('renewals');
+        setLiveAnnouncement(t('navShortcuts.announceGoRenewals'));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canWriteSign, hasBlockingModalOpen, navigate, shortcutsOpen, slug, t]);
 
   const pulseSupported = typeof signApi.getEnvelopePulse === 'function';
   const pulseQuery = useQuery({
@@ -3209,6 +3408,11 @@ export function SignEnvelopesPage() {
     queryKey: ['sign', 'renewals', slug],
     queryFn: () => signApi.listRenewalEnvelopes({ limit: 100 }),
     enabled: renewalsSupported,
+  });
+  const pendingProposalsQuery = useQuery({
+    queryKey: ['sign', 'pending-proposals', slug],
+    queryFn: () => signApi.listPendingObligationProposals({ limit: 100 }),
+    enabled: pendingProposalsSupported,
   });
   const renewalBriefMutation = useMutation({
     mutationFn: ({ language }: { capturedSlug: string | undefined; language: 'vi' | 'en' }) =>
@@ -3452,6 +3656,9 @@ export function SignEnvelopesPage() {
     : filtered;
   const renewalItems: readonly SignObligationRenewalListItem[] = renewalsQuery.data?.items ?? [];
   const depositItems: readonly SignRadarDepositItem[] = renewalsQuery.data?.deposits ?? [];
+  const pendingProposalItems: readonly SignObligationPendingProposalItem[] =
+    pendingProposalsQuery.data?.items ?? [];
+  const pendingProposalsTotalCount = pendingProposalsQuery.data?.totalCount ?? pendingProposalItems.length;
   const depositPendingEnvelopeIds = useMemo(
     () => new Set(depositItems.map((dep) => dep.envelopeId)),
     [depositItems],
@@ -3467,9 +3674,53 @@ export function SignEnvelopesPage() {
     () => computeEnvelopeQuickViewCounts(baseEnvelopes, quickViewOptions),
     [baseEnvelopes, quickViewOptions],
   );
-  const displayedEnvelopes = useMemo(
+  const quickViewFiltered = useMemo(
     () => filterEnvelopesByQuickView(baseEnvelopes, quickView, quickViewOptions),
     [baseEnvelopes, quickView, quickViewOptions],
+  );
+  const pendingPostSealQuery = useQuery({
+    queryKey: ['sign', 'post-seal-pending-list', slug],
+    queryFn: () => signApi.listPendingPostSeal({ limit: 100 }),
+    enabled: Boolean(slug && typeof signApi.listPendingPostSeal === 'function'),
+    retry: false,
+  });
+  const pendingPostSealItems: readonly SignPostSealPendingItem[] = pendingPostSealQuery.data?.items ?? [];
+  const filteredPendingPostSealItems = useMemo(
+    () => filterPendingPostSealItems(pendingPostSealItems, searchQuery),
+    [pendingPostSealItems, searchQuery],
+  );
+  const pendingPostSealEnvelopeIds = useMemo(
+    () => new Set(pendingPostSealItems.map((item) => item.envelopeId)),
+    [pendingPostSealItems],
+  );
+  const smartViewOptions = useMemo(
+    () => ({ nowMs: dashboardNowMs, pendingPostSealEnvelopeIds }),
+    [dashboardNowMs, pendingPostSealEnvelopeIds],
+  );
+  const smartViewCounts = useMemo(
+    () => ({
+      ...computeEnvelopeSmartViewCounts(quickViewFiltered, smartViewOptions),
+      pending_post_seal: pendingPostSealItems.length,
+    }),
+    [quickViewFiltered, smartViewOptions, pendingPostSealItems.length],
+  );
+  const smartViewFiltered = useMemo(
+    () => filterEnvelopesBySmartView(quickViewFiltered, smartView, smartViewOptions),
+    [quickViewFiltered, smartView, smartViewOptions],
+  );
+  const renewalMetadataByEnvelopeId = useMemo(() => {
+    const map = new Map<string, SearchableEnvelopeMetadata>();
+    for (const entry of renewalItems) {
+      if (entry.obligation.counterpartyName) {
+        map.set(entry.envelope.id, { counterpartyName: entry.obligation.counterpartyName });
+      }
+    }
+    return map;
+  }, [renewalItems]);
+  const hasSearchQuery = !classifyEnvelopeSearchQuery(searchQuery).isEmpty;
+  const displayedEnvelopes = useMemo(
+    () => filterEnvelopesByMstSearch(smartViewFiltered, searchQuery, renewalMetadataByEnvelopeId),
+    [smartViewFiltered, searchQuery, renewalMetadataByEnvelopeId],
   );
   const radarSummary = renewalsQuery.data?.summary;
   const overviewEnvelopes = tab === 'all' ? items : (allEnvelopesQuery.data?.items ?? items);
@@ -3563,6 +3814,13 @@ export function SignEnvelopesPage() {
   const selectedRemindableEnvelopes = selectedEnvelopes.filter(
     (item) => (item.status === 'sent' || item.status === 'in_progress') && canActOnEnvelope(item),
   );
+  const allPendingEnvelopes = displayedEnvelopes.filter(
+    (item) => item.status === 'sent' || item.status === 'in_progress',
+  );
+  const batchReminderEnvelopes =
+    batchReminderSource === 'selection'
+      ? selectedRemindableEnvelopes
+      : allPendingEnvelopes;
   const allSelectedStarred = selectedEnvelopes.length > 0 && selectedEnvelopes.every((item) => Boolean(item.starred));
 
   const resetArchiveFilters = () => {
@@ -4033,6 +4291,17 @@ export function SignEnvelopesPage() {
         subtitle={dashboardSummary}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 min-w-11 px-2.5 font-mono"
+              aria-label={t('navShortcuts.openButtonAria')}
+              onClick={() => setShortcutsOpen(true)}
+              data-testid="sign-shortcuts-trigger-btn"
+            >
+              ?
+            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger
                 ref={toolsMenuTriggerRef}
@@ -4070,6 +4339,28 @@ export function SignEnvelopesPage() {
                   data-testid="sign-open-team-digest-btn"
                 >
                   {t('teamDigest.openButton')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setPolicyTrackerOpen(true)}
+                  data-testid="sign-open-policy-tracker-btn"
+                >
+                  {t('policyTracker.openButton')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setMonthlyRegisterOpen(true)}
+                  data-testid="sign-open-monthly-register-btn"
+                >
+                  {t('monthlyRegister.openButton')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={allPendingEnvelopes.length === 0}
+                  onClick={() => {
+                    setBatchReminderSource('all');
+                    setBatchReminderOpen(true);
+                  }}
+                  data-testid="sign-open-batch-reminder-btn"
+                >
+                  {t('batchReminder.openButton')}
                 </DropdownMenuItem>
                 {canWriteSign ? (
                   <>
@@ -4161,6 +4452,12 @@ export function SignEnvelopesPage() {
                         data-testid="sign-create-from-templates-item"
                       >
                         {t('dashboardV2.createFromTemplates')}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => setOnboardingPacketOpen(true)}
+                        data-testid="sign-create-onboarding-packet-item"
+                      >
+                        {t('dashboardV2.createOnboardingPacket')}
                       </DropdownMenuItem>
                       {slug ? (
                         <DropdownMenuItem
@@ -4294,6 +4591,7 @@ export function SignEnvelopesPage() {
                 onClick={() => {
                   setStuckOnly(false);
                   setQuickView('all');
+                  setSmartView('all');
                   if (card.key === 'scheduled') {
                     const nextScheduled = !(tab === 'actionNeeded' && scheduledOnly);
                     setExpiringSoonOnly(false);
@@ -4343,6 +4641,7 @@ export function SignEnvelopesPage() {
             const next = !prev;
             if (next) {
               setQuickView('all');
+              setSmartView('all');
               if (tab === 'renewals') setTab('all');
             }
             return next;
@@ -4381,6 +4680,13 @@ export function SignEnvelopesPage() {
         renewals={renewalItems}
         deposits={depositItems}
         envelopes={allEnvelopesQuery.data?.items}
+      />
+
+      <OnboardingPacketProgressStrip
+        envelopes={allEnvelopesQuery.data?.items ?? items}
+        slug={slug}
+        canAskVy={canAskVy}
+        onOpenDrawer={canWriteSign ? () => setOnboardingPacketOpen(true) : undefined}
       />
 
       <SignFoldersBar
@@ -4531,10 +4837,14 @@ export function SignEnvelopesPage() {
             <Tabs
               value={tab}
               onValueChange={(next) => {
+                const nextTab = next as EnvelopeFilterTab;
                 setScheduledOnly(false);
                 setExpiringSoonOnly(false);
                 setQuickView('all');
-                setTab(next as EnvelopeFilterTab);
+                if (nextTab === 'renewals' || nextTab === 'counterparties' || nextTab === 'receivables') {
+                  setSmartView('all');
+                }
+                setTab(nextTab);
               }}
             >
               <TabsList className="flex max-w-full flex-wrap items-center gap-0.5 group-data-horizontal/tabs:h-auto">
@@ -4591,6 +4901,8 @@ export function SignEnvelopesPage() {
             scheduledOnly ||
             expiringSoonOnly ||
             quickView !== 'all' ||
+            smartView !== 'all' ||
+            hasSearchQuery ||
             (isCompletedTab && hasArchiveFilter)
           }
           onClearAll={() => {
@@ -4601,6 +4913,8 @@ export function SignEnvelopesPage() {
             setScheduledOnly(false);
             setExpiringSoonOnly(false);
             setQuickView('all');
+            setSmartView('all');
+            setSearchQuery('');
             resetArchiveFilters();
             setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
           }}
@@ -4687,6 +5001,38 @@ export function SignEnvelopesPage() {
         </div>
       ) : null}
 
+      {!isRenewalsTab && !isCounterpartiesTab && !isReceivablesTab && !(isWaitingTab && waitingView === 'signers') ? (
+        <>
+          <EnvelopeSmartViewsBar
+            activeView={smartView}
+            counts={smartViewCounts}
+            countsUnavailable={
+              quickView === 'deposit_pending' &&
+              !renewalsQuery.data &&
+              (renewalsQuery.isLoading || renewalsQuery.isError)
+            }
+            onSelectView={(nextView, label) => {
+              setSmartView(nextView);
+              setLiveAnnouncement(
+                nextView === 'all'
+                  ? t('dashboardV2.announceFiltersCleared')
+                  : t('dashboardV2.announceStatusSelected', { label }),
+              );
+            }}
+          />
+          <EnvelopeMstSearchBar
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
+            matchCount={smartView === 'pending_post_seal' ? filteredPendingPostSealItems.length : displayedEnvelopes.length}
+            totalCount={smartView === 'pending_post_seal' ? pendingPostSealItems.length : smartViewFiltered.length}
+            onClear={() => {
+              setSearchQuery('');
+              setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
+            }}
+          />
+        </>
+      ) : null}
+
       <div ref={listContainerRef} className="p-4">
         {isRenewalsTab ? (
           <SignRenewalRadarSection
@@ -4697,6 +5043,13 @@ export function SignEnvelopesPage() {
             errorText={renewalsQuery.isError ? errorMessage(renewalsQuery.error) : undefined}
             renewalItems={renewalItems}
             depositItems={depositItems}
+            pendingProposals={pendingProposalItems}
+            pendingProposalsTotalCount={pendingProposalsTotalCount}
+            onOpenEnvelope={(envelopeId) => {
+              if (slug) {
+                void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              }
+            }}
             summary={radarSummary}
             radarFilter={radarFilter}
             onFilterChange={setRadarFilter}
@@ -4714,17 +5067,8 @@ export function SignEnvelopesPage() {
             onPeekRowClick={(id, event) => peek.onRowClick(id, event)}
             onOpenPeek={(id) => peek.openPeek(id)}
             canCreateFollowupFor={canCreateFollowupFor}
-            onOpenFollowup={(entry) =>
-              setFollowupTarget({
-                parentEnvelopeId: entry.envelope.id,
-                parentTitle: entry.envelope.title,
-                defaultRelationshipKind: 'renewal',
-                parentEffectiveDate: entry.obligation.effectiveDate,
-                defaultExpiryDate: entry.obligation.expiryDate,
-                defaultContractValue: entry.obligation.contractValue,
-                defaultCurrency: entry.obligation.currency,
-              })
-            }
+            onOpenFollowup={(entry) => setFollowupTarget(buildRenewalFollowupTarget(entry))}
+            onOpenAddendum={(entry) => setRenewalAddendumEntry(entry)}
             onDownloadSealed={(item) => void handleDownloadSealed(item)}
             pendingRowAction={pendingRowAction}
             renderEnvelopeTitleControl={renderEnvelopeTitleControl}
@@ -4747,7 +5091,13 @@ export function SignEnvelopesPage() {
           />
         ) : isReceivablesTab ? (
           <Suspense fallback={<TableSkeleton columns={5} rows={4} />}>
-            <SignReceivablesPanel slug={slug} canWriteSign={canWriteSign} />
+            <SignReceivablesPanel
+              slug={slug}
+              canWriteSign={canWriteSign}
+              canCreateFollowupFor={canCreateFollowupFor}
+              onOpenRenewalFollowup={(entry) => setFollowupTarget(buildRenewalFollowupTarget(entry))}
+              onOpenRenewalAddendum={(entry) => setRenewalAddendumEntry(entry)}
+            />
           </Suspense>
         ) : (
         <>
@@ -4755,7 +5105,10 @@ export function SignEnvelopesPage() {
             <WaitingViewToggle
               value={waitingView}
               onChange={(next) => {
-                if (next === 'signers') setQuickView('all');
+                if (next === 'signers') {
+                  setQuickView('all');
+                  setSmartView('all');
+                }
                 setWaitingView(next);
               }}
             />
@@ -4897,20 +5250,168 @@ export function SignEnvelopesPage() {
               />
             </Suspense>
           ) : null}
-          {envelopesQuery.isLoading || (quickView === 'deposit_pending' && renewalsQuery.isLoading) ? (
+          {smartView === 'pending_post_seal' ? (
+            <div className="space-y-4" data-testid="sign-pending-post-seal-queue">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="text-sm font-semibold text-foreground [overflow-wrap:anywhere]">
+                    {t('postSealApprovalDrawer.queueHeading', {
+                      count: String(filteredPendingPostSealItems.length),
+                    })}
+                  </h2>
+                  <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                    {t('postSealApprovalDrawer.queueSubtitle')}
+                  </p>
+                </div>
+              </div>
+              {pendingPostSealQuery.isLoading ? (
+                <TableSkeleton columns={5} rows={4} />
+              ) : pendingPostSealQuery.isError ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3">
+                  <ErrorText>{errorMessage(pendingPostSealQuery.error)}</ErrorText>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={() => void pendingPostSealQuery.refetch()}
+                  >
+                    {t('postSealApprovalDrawer.queueRetryButton')}
+                  </Button>
+                </div>
+              ) : filteredPendingPostSealItems.length === 0 ? (
+                hasSearchQuery && pendingPostSealItems.length > 0 ? (
+                  <EnvelopeMstSearchEmptyCard
+                    query={searchQuery}
+                    onReset={() => {
+                      setSearchQuery('');
+                      setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
+                    }}
+                  />
+                ) : (
+                  <Empty
+                    title={t('postSealApprovalDrawer.queueEmptyTitle')}
+                    hint={t('postSealApprovalDrawer.queueEmptyHint')}
+                  />
+                )
+              ) : (
+                <DataTable
+                  stacked
+                  head={[
+                    t('postSealApprovalDrawer.queueColContract'),
+                    t('postSealApprovalDrawer.queueColDirection'),
+                    t('postSealApprovalDrawer.queueColSealedAt'),
+                    t('postSealApprovalDrawer.queueColStatus'),
+                    t('postSealApprovalDrawer.queueColActions'),
+                  ]}
+                >
+                  {filteredPendingPostSealItems.map((entry) => {
+                    const hasPartialProgress = Boolean(
+                      entry.state.salesInvoiceDraftId ||
+                        entry.state.expenseBillRefId ||
+                        entry.state.projectId ||
+                        entry.state.crmSyncedAt,
+                    );
+                    return (
+                      <TableRow
+                        key={entry.envelopeId}
+                        data-testid={`sign-pending-post-seal-row-${entry.envelopeId}`}
+                        onClick={() => setPostSealApprovalItem(entry)}
+                        className="cursor-pointer hover:bg-muted/40"
+                      >
+                        <TableCell data-label={t('postSealApprovalDrawer.queueColContract')}>
+                          <div className="min-w-0 space-y-1">
+                            <p className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
+                              {entry.title}
+                            </p>
+                            {entry.certificateCode ? (
+                              <Badge variant="outline" className="font-mono text-xs">
+                                {entry.certificateCode}
+                              </Badge>
+                            ) : null}
+                          </div>
+                        </TableCell>
+                        <TableCell data-label={t('postSealApprovalDrawer.queueColDirection')}>
+                          <Badge variant="secondary">
+                            {t(`postSealApprovalDrawer.direction.${entry.state.contractDirection}`)}
+                          </Badge>
+                        </TableCell>
+                        <TableCell
+                          data-label={t('postSealApprovalDrawer.queueColSealedAt')}
+                          className="text-xs text-muted-foreground tabular-nums"
+                        >
+                          {entry.completedAt ? f.dateTime(entry.completedAt) : '-'}
+                        </TableCell>
+                        <TableCell data-label={t('postSealApprovalDrawer.queueColStatus')}>
+                          <Badge variant={hasPartialProgress ? 'secondary' : 'warning'}>
+                            {hasPartialProgress
+                              ? t('postSealApprovalDrawer.queueStatusPartial')
+                              : t('postSealApprovalDrawer.queueStatusPending')}
+                          </Badge>
+                        </TableCell>
+                        <TableCell
+                          data-label={t('postSealApprovalDrawer.queueColActions')}
+                          className="text-right"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 max-sm:justify-start">
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="min-h-11"
+                              onClick={() => setPostSealApprovalItem(entry)}
+                              data-testid={`sign-pending-post-seal-open-${entry.envelopeId}`}
+                            >
+                              {t('postSealApprovalDrawer.queueReviewButton')}
+                            </Button>
+                            {slug ? (
+                              <Link
+                                to="/$slug/sign/envelopes/$id"
+                                params={{ slug, id: entry.envelopeId }}
+                                className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                              >
+                                {t('postSealApprovalDrawer.queueOpenEnvelope')}
+                              </Link>
+                            ) : null}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </DataTable>
+              )}
+            </div>
+          ) : null}
+
+          {smartView !== 'pending_post_seal' &&
+          (envelopesQuery.isLoading || (quickView === 'deposit_pending' && renewalsQuery.isLoading)) ? (
             <TableSkeleton columns={5} rows={4} />
           ) : null}
-          {envelopesQuery.isError ? <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText> : null}
-          {!envelopesQuery.isError && quickView === 'deposit_pending' && renewalsQuery.isError ? (
+          {smartView !== 'pending_post_seal' && envelopesQuery.isError ? (
+            <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText>
+          ) : null}
+          {smartView !== 'pending_post_seal' &&
+          !envelopesQuery.isError &&
+          quickView === 'deposit_pending' &&
+          renewalsQuery.isError ? (
             <ErrorText>{errorMessage(renewalsQuery.error)}</ErrorText>
           ) : null}
 
-          {!envelopesQuery.isLoading &&
+          {smartView !== 'pending_post_seal' &&
+          !envelopesQuery.isLoading &&
           !(quickView === 'deposit_pending' && renewalsQuery.isLoading) &&
           !envelopesQuery.isError &&
           !(quickView === 'deposit_pending' && renewalsQuery.isError) &&
           displayedEnvelopes.length === 0 ? (
-            overviewEnvelopes.length === 0 && !hasListSubFilter && tab === 'all' && quickView === 'all' ? (
+            hasSearchQuery ? (
+              <EnvelopeMstSearchEmptyCard
+                query={searchQuery}
+                onReset={() => {
+                  setSearchQuery('');
+                  setLiveAnnouncement(t('dashboardV2.announceFiltersCleared'));
+                }}
+              />
+            ) : overviewEnvelopes.length === 0 && !hasListSubFilter && tab === 'all' && quickView === 'all' && smartView === 'all' ? (
               <SignEmptyOnboarding
                 slug={slug}
                 canWriteSign={canWriteSign}
@@ -4957,7 +5458,7 @@ export function SignEnvelopesPage() {
             )
           ) : null}
 
-          {displayedEnvelopes.length > 0 ? (
+          {smartView !== 'pending_post_seal' && displayedEnvelopes.length > 0 ? (
             <div className="space-y-4" data-testid="sign-envelope-list">
               <DataTable
                 stacked
@@ -5277,6 +5778,20 @@ export function SignEnvelopesPage() {
                     data-testid="sign-bulk-kiosk-queue-btn"
                   >
                     {t('kioskQueue.bulkButton', { count: String(selectedRemindableEnvelopes.length) })}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    className="max-md:min-h-11"
+                    disabled={bulkActionPending !== null}
+                    onClick={() => {
+                      setBatchReminderSource('selection');
+                      setBatchReminderOpen(true);
+                    }}
+                    data-testid="sign-bulk-batch-reminder-btn"
+                  >
+                    {t('batchReminder.bulkButton', { count: String(selectedRemindableEnvelopes.length) })}
                   </Button>
                   <Button
                     type="button"
@@ -5828,6 +6343,19 @@ export function SignEnvelopesPage() {
         </Suspense>
       ) : null}
 
+      <RenewalAddendumHost
+        slug={slug}
+        entry={renewalAddendumEntry}
+        onClose={() => setRenewalAddendumEntry(null)}
+        onCreated={async (newEnvelopeId) => {
+          setRenewalAddendumEntry(null);
+          await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+          if (slug) {
+            await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+          }
+        }}
+      />
+
       {moveFolderTarget ? (
         <Suspense fallback={null}>
           <MoveToFolderDialog
@@ -5907,6 +6435,86 @@ export function SignEnvelopesPage() {
           />
         </Suspense>
       ) : null}
+      {mountPolicyTracker ? (
+        <Suspense fallback={null}>
+          <PolicyAckTrackerDialog
+            open={policyTrackerOpen}
+            onOpenChange={setPolicyTrackerOpen}
+            envelopes={allEnvelopesQuery.data?.items ?? overviewEnvelopes}
+            slug={slug}
+            orgName={currentOrgInfo?.name ?? null}
+            hasMore={(allEnvelopesQuery.data?.items ?? overviewEnvelopes).length >= 100}
+            canManage={canWriteSign}
+            canCopyIndividualLink={(env) => canManageEnvelope(env) && isEnvelopeNotExpired(env)}
+            onCopyIndividualLink={handleCopyZaloReminder}
+          />
+        </Suspense>
+      ) : null}
+      {mountMonthlyRegister ? (
+        <Suspense fallback={null}>
+          <MonthlyContractRegisterDrawer
+            open={monthlyRegisterOpen}
+            onOpenChange={setMonthlyRegisterOpen}
+            slug={slug}
+            orgName={currentOrgInfo?.name ?? null}
+            orgTaxCode={orgQuery.data?.taxCode ?? null}
+            orgTaxCodeLoading={hasOrgQuery && orgQuery.isLoading}
+            orgTaxCodeUnknown={
+              hasOrgQuery &&
+              !orgQuery.isLoading &&
+              (orgQuery.isError || !orgQuery.data?.taxCode?.trim())
+            }
+            canAskVy={canAskVy}
+          />
+        </Suspense>
+      ) : null}
+      {mountBatchReminder ? (
+        <Suspense fallback={null}>
+          <BatchReminderDrawer
+            open={batchReminderOpen}
+            onOpenChange={setBatchReminderOpen}
+            envelopes={batchReminderEnvelopes}
+            slug={slug}
+            orgName={currentOrgInfo?.name ?? null}
+            canWriteSign={canWriteSign}
+            canSendEmail={(id) => {
+              const target = batchReminderEnvelopes.find((item) => item.id === id);
+              return target ? canActOnEnvelope(target) : false;
+            }}
+          />
+        </Suspense>
+      ) : null}
+      {mountOnboardingPacketDrawer ? (
+        <OnboardingPacketDrawer
+          open={onboardingPacketOpen}
+          onOpenChange={setOnboardingPacketOpen}
+          slug={slug}
+          currentUser={{
+            name: meQuery.data?.displayName ?? meQuery.data?.email ?? null,
+            email: meQuery.data?.email ?? null,
+          }}
+          teamMembers={orgQuery.data?.slug === slug ? orgQuery.data.members : undefined}
+        />
+      ) : null}
+      {slug && mountPostSealApprovalDrawer ? (
+        <PostSealApprovalDrawer
+          open={postSealApprovalItem !== null}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setPostSealApprovalItem(null);
+          }}
+          slug={slug}
+          item={postSealApprovalItem}
+          canEdit={canWriteSign}
+          onCompleted={() => {
+            setPostSealApprovalItem(null);
+          }}
+        />
+      ) : null}
+      <SignShortcutsDialog
+        open={shortcutsOpen}
+        onOpenChange={setShortcutsOpen}
+        canWriteSign={canWriteSign}
+      />
     </PageCanvas>
   );
 }

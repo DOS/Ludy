@@ -32,16 +32,43 @@ export interface OauthSignInView {
   authorizeUrl: string;
   tokenUrl: string;
   name: string | null;
+  postLogoutUrl: string | null;
 }
 
 interface OauthSettings {
   AUTH_SIGN_IN: 'form' | 'oauth';
   AUTH_OAUTH_CLIENT_ID?: string | undefined;
   AUTH_OAUTH_NAME?: string | undefined;
+  AUTH_POST_LOGOUT_URL?: string | undefined;
   PUBLIC_AUTH_URL?: string | undefined;
   AUTH_UPSTREAM_URL?: string | undefined;
   AUTH_HOSTED_LOGIN_URL?: string | undefined;
   AUTH_OAUTH_PROVIDERS: readonly string[];
+}
+
+function hasControlChar(value: string): boolean {
+  return [...value].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
+}
+
+// Public URL the browser navigates to after a local sign-out in AUTH_SIGN_IN=oauth mode (#12672).
+// Must be https (http allowed only for localhost/127.0.0.1/[::1] in local dev), with no credentials or fragment.
+export function checkPostLogoutUrl(raw: string): string | null {
+  if (raw.length > 2048 || hasControlChar(raw)) {
+    return 'AUTH_SIGN_IN=oauth: AUTH_POST_LOGOUT_URL must be a valid URL without control characters';
+  }
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return 'AUTH_SIGN_IN=oauth: AUTH_POST_LOGOUT_URL is not a URL';
+  }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname))) {
+    return 'AUTH_SIGN_IN=oauth: AUTH_POST_LOGOUT_URL must be https (http only for localhost)';
+  }
+  if (url.username !== '' || url.password !== '' || url.hash !== '' || raw.includes('#')) {
+    return 'AUTH_SIGN_IN=oauth: AUTH_POST_LOGOUT_URL must carry no credentials or fragment';
+  }
+  return null;
 }
 
 // Why AUTH_SIGN_IN=oauth cannot start, or null (also null when the mode is off).
@@ -62,6 +89,10 @@ export function oauthSignInProblems(config: OauthSettings): string | null {
   if (config.AUTH_HOSTED_LOGIN_URL) return 'AUTH_SIGN_IN=oauth cannot be combined with AUTH_HOSTED_LOGIN_URL: one way to sign in, not two';
   if (config.AUTH_OAUTH_PROVIDERS.length > 0) return 'AUTH_SIGN_IN=oauth cannot be combined with AUTH_OAUTH_PROVIDERS: the only button is the OAuth App\'s';
   if (config.AUTH_OAUTH_NAME !== undefined && oauthName(config.AUTH_OAUTH_NAME) === null) return 'AUTH_OAUTH_NAME is at most 40 characters, with no control characters, < or >';
+  if (config.AUTH_POST_LOGOUT_URL !== undefined) {
+    const postLogoutProblem = checkPostLogoutUrl(config.AUTH_POST_LOGOUT_URL);
+    if (postLogoutProblem) return postLogoutProblem;
+  }
   return null;
 }
 
@@ -69,5 +100,15 @@ export function oauthSignInProblems(config: OauthSettings): string | null {
 export function oauthSignInView(config: OauthSettings): OauthSignInView | null {
   if (config.AUTH_SIGN_IN !== 'oauth' || !config.AUTH_OAUTH_CLIENT_ID || !config.PUBLIC_AUTH_URL) return null;
   const base = config.PUBLIC_AUTH_URL.replace(/\/+$/, '');
-  return { clientId: config.AUTH_OAUTH_CLIENT_ID, authorizeUrl: `${base}/oauth/authorize`, tokenUrl: `${base}/oauth/token`, name: oauthName(config.AUTH_OAUTH_NAME) };
+  const postLogoutUrl =
+    config.AUTH_POST_LOGOUT_URL !== undefined && checkPostLogoutUrl(config.AUTH_POST_LOGOUT_URL) === null
+      ? config.AUTH_POST_LOGOUT_URL
+      : null;
+  return {
+    clientId: config.AUTH_OAUTH_CLIENT_ID,
+    authorizeUrl: `${base}/oauth/authorize`,
+    tokenUrl: `${base}/oauth/token`,
+    name: oauthName(config.AUTH_OAUTH_NAME),
+    postLogoutUrl,
+  };
 }

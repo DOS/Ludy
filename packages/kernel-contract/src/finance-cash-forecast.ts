@@ -33,6 +33,8 @@ export type CashForecastNotIncluded = z.infer<typeof zCashForecastNotIncluded>;
 // recurring_expense: an active recurring fixed-expense template occurrence projected within the horizon (#10610).
 // payroll_estimate: a monthly payroll and statutory insurance outflow derived from the latest posted payroll in ludy_finance (#10610).
 // project_inflow: an opt-in unbilled project milestone or projected retainer inflow read through the projects contract query (#10863).
+// recurring_ar: a projected upcoming customer invoice cycle from an active recurring_invoice_template, deduplicated against recurring_invoice_generation (#13049).
+// scheduled_disbursement: a queued/approved supplier disbursement batch item from ludy_finance.disbursement_batch_item (#13049).
 export const CASH_FORECAST_ITEM_KINDS = [
   'receipt',
   'payable',
@@ -44,9 +46,21 @@ export const CASH_FORECAST_ITEM_KINDS = [
   'recurring_expense',
   'payroll_estimate',
   'project_inflow',
+  'recurring_ar',
+  'scheduled_disbursement',
 ] as const;
 export const zCashForecastItemKind = z.enum(CASH_FORECAST_ITEM_KINDS);
 export type CashForecastItemKind = z.infer<typeof zCashForecastItemKind>;
+
+// Canonical source tags for toggleable forecast pills and formula-safe CSV export (#13049).
+export const CASH_FORECAST_SOURCE_TAGS = [
+  'manual',
+  'recurring_ar',
+  'scheduled_disbursement',
+  'open_ar_ap',
+] as const;
+export const zCashForecastSourceTag = z.enum(CASH_FORECAST_SOURCE_TAGS);
+export type CashForecastSourceTag = z.infer<typeof zCashForecastSourceTag>;
 
 // amount is positive; the kind says which way the money goes. Every date is derived (terms, the first day a file may go), none is stated by a document.
 export const zCashForecastItem = z.object({
@@ -184,6 +198,71 @@ export const zCashForecastProjectInflowsSummary = z.object({
 });
 export type CashForecastProjectInflowsSummary = z.infer<typeof zCashForecastProjectInflowsSummary>;
 
+// Projected upcoming customer invoice inflow from an active recurring_sales_invoice schedule (#13049, #13038). Carries no schedule name or buyer name (PII-free, #5333).
+export const zCashForecastRecurringArItem = z.object({
+  templateId: zId,
+  period: zForecastPeriodYm,
+  dueDate: zLocalDate,
+  amount: zMoney,
+  frequency: z.enum(['monthly', 'quarterly', 'yearly']),
+  source: z.literal('recurring_ar'),
+});
+export type CashForecastRecurringArItem = z.infer<typeof zCashForecastRecurringArItem>;
+
+export const zCashForecastRecurringArSummary = z.object({
+  total30: zMoney,
+  total60: zMoney,
+  total90: zMoney,
+  itemCount: z.number().int().nonnegative(),
+  excludedGeneratedCount: z.number().int().nonnegative(),
+  otherCurrenciesCount: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  items: z.array(zCashForecastRecurringArItem),
+});
+export type CashForecastRecurringArSummary = z.infer<typeof zCashForecastRecurringArSummary>;
+
+// Projected outflow from a queued/approved supplier disbursement batch item (#13049). Carries no supplier name or bank account (PII-free, #5333).
+export const zCashForecastScheduledDisbursementItem = z.object({
+  batchId: zId,
+  itemId: zId,
+  scheduledDate: zLocalDate,
+  amount: zMoney,
+  status: z.enum(['queued', 'submitting', 'submitted', 'ambiguous']),
+  provider: z.enum(['disbursement_tingee', 'disbursement_sandbox']),
+  source: z.literal('scheduled_disbursement'),
+});
+export type CashForecastScheduledDisbursementItem = z.infer<typeof zCashForecastScheduledDisbursementItem>;
+
+export const zCashForecastScheduledDisbursementSummary = z.object({
+  total30: zMoney,
+  total60: zMoney,
+  total90: zMoney,
+  itemCount: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  items: z.array(zCashForecastScheduledDisbursementItem),
+});
+export type CashForecastScheduledDisbursementSummary = z.infer<typeof zCashForecastScheduledDisbursementSummary>;
+
+// Deterministic 90-day low-cash trough warning derived from the daily cash balance series (#13049).
+export const zCashForecastTroughWarning = z.object({
+  date: zLocalDate,
+  projectedBalance: zMoney,
+  dayIndex: z.number().int().min(0).max(CASH_FORECAST_DAYS),
+  belowZero: z.boolean(),
+  shortfall: zMoney,
+  severity: z.enum(['critical', 'warning', 'healthy']),
+  primaryOutflowSource: zCashForecastSourceTag.nullable(),
+});
+export type CashForecastTroughWarning = z.infer<typeof zCashForecastTroughWarning>;
+
+export const zCashForecastSourceToggles = z.object({
+  openArAp: z.boolean(),
+  recurringAr: z.boolean(),
+  scheduledDisbursements: z.boolean(),
+  manual: z.boolean(),
+});
+export type CashForecastSourceToggles = z.infer<typeof zCashForecastSourceToggles>;
+
 // asOf is day 0 (the database's today, in Vietnam, when left out); the screen leaves it out. It lies between these days: past the year 9999 a date has no four-digit text and the forecast's own day series (addDays)
 // would answer odd dates, and no books reach so far (the same bounds as the dates of an entered item below).
 const CASH_FORECAST_AS_OF_FIRST_DAY = '2000-01-01';
@@ -194,6 +273,10 @@ export const zFinanceCashForecastInput = z.object({
   legalEntityId: zId.optional(),
   includeTaxEstimates: z.boolean().optional(),
   includeProjectInflows: z.boolean().optional(),
+  includeRecurringAr: z.boolean().optional(),
+  includeScheduledDisbursements: z.boolean().optional(),
+  includeManualItems: z.boolean().optional(),
+  includeOpenArAp: z.boolean().optional(),
 });
 export type FinanceCashForecastInput = z.infer<typeof zFinanceCashForecastInput>;
 
@@ -233,6 +316,14 @@ export const zCashForecast = z.object({
   includeProjectInflows: z.boolean().optional(),
   // PII-free summary of unbilled project inflows read via projects.cash_forecast.upcoming_inflows when opted in (#10863).
   projectInflows: zCashForecastProjectInflowsSummary.optional(),
+  // Projected 90-day recurring customer invoice inflows deduplicated against recurring_invoice_generation (#13049).
+  recurringAr: zCashForecastRecurringArSummary.optional(),
+  // Projected 90-day queued/approved Tingee supplier disbursement batch outflows (#13049).
+  scheduledDisbursements: zCashForecastScheduledDisbursementSummary.optional(),
+  // Deterministic 90-day low-cash trough warning date, balance, and primary outflow driver (#13049).
+  troughWarning: zCashForecastTroughWarning.optional(),
+  // Effective source toggle state applied to this forecast response (#13049).
+  sourceToggles: zCashForecastSourceToggles.optional(),
   // True when the entity has more customers, suppliers, invoices or approved payments than one forecast reads: the figures are then partial.
   truncated: z.boolean(),
 });
@@ -269,8 +360,11 @@ export const CASH_FORECAST_ITEM_LABEL_MAX = 80;
 export const CASH_FORECAST_ITEM_FIRST_DAY = '2000-01-01';
 export const CASH_FORECAST_ITEM_LAST_DAY = '2100-12-31';
 
-// Whole dong, above zero, at most 15 digits (the table allows up to 10^15).
-const zItemAmount = z.string().regex(/^[1-9]\d{0,14}$/, 'whole dong above zero');
+// Positive book-currency amount, at most 15 integer digits and up to 4 decimals (server enforces exact currency minor units via assertBookAmount).
+const zItemAmount = z
+  .string()
+  .regex(/^(?:0\.\d{1,4}|[1-9]\d{0,14}(?:\.\d{1,4})?)$/, 'positive book-currency amount')
+  .refine((value) => /[1-9]/.test(value), 'amount must be above zero');
 const zItemDate = zLocalDate.refine((d) => d >= CASH_FORECAST_ITEM_FIRST_DAY && d <= CASH_FORECAST_ITEM_LAST_DAY, 'between 2000-01-01 and 2100-12-31');
 const zItemLabel = z
   .string()

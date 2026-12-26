@@ -4,7 +4,7 @@
 // (Status, Follow-up, Amount range), top-level Sort by selector for both List and Board, and Board Card Fields popover.
 import { useMemo, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import type { PipelineStage, SavedViewSort } from '@ludy/kernel-contract';
+import type { CrmCustomFieldDefinition, PipelineStage, SavedViewSort } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -34,6 +34,7 @@ import {
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { normalizeAmount } from '../lib/vouchers.ts';
 import { ConditionChips } from './condition-chips.tsx';
+import { buildCustomFieldNameMap, CrmCustomFieldFilterControls } from './crm-custom-field-filter-controls.tsx';
 
 // Ordered sort options for the top-level Sort by selector (all valid in SAVED_VIEW_SCOPES['crm.deal'].sortable).
 const ORDERED_SORT_OPTIONS = [
@@ -102,6 +103,7 @@ export function DealFilterBar({
   leading,
   extra,
   onClearAll,
+  customFields = [],
 }: {
   bar: DealFilterState;
   setBar: (next: DealFilterState) => void;
@@ -120,17 +122,21 @@ export function DealFilterBar({
   extra?: ReactNode;
   // Optional override when clearing all filters should also reset sort and active saved view.
   onClearAll?: () => void;
+  customFields?: readonly CrmCustomFieldDefinition[];
 }) {
   const t = useTranslations('deals');
   const filtered = dealFilterToAst(bar).all.length > 0;
-  // The ids a stored view can name that this screen can say: its stages and its members.
+  // The ids a stored view can name that this screen can say: its stages, members, and active custom fields.
   const chipNames = useMemo(
     () =>
-      new Map<string, string>([
-        ...stages.map((s) => [s.id, s.name] as const),
-        ...members.map((m) => [m.userId, m.displayName || m.email] as const),
-      ]),
-    [stages, members],
+      buildCustomFieldNameMap(
+        customFields,
+        new Map<string, string>([
+          ...stages.map((s) => [s.id, s.name] as const),
+          ...members.map((m) => [m.userId, m.displayName || m.email] as const),
+        ]),
+      ),
+    [stages, members, customFields],
   );
   const board = view === 'board';
   const activeCardFields = cardFields ?? DEFAULT_DEAL_DISPLAY_PREFS.cardFields;
@@ -139,11 +145,13 @@ export function DealFilterBar({
   const hasHiddenFields = visibleFields < totalFields;
 
   // How many of the secondary popover controls hold a value: shown as the badge count on More filters.
+  const customFieldFilterCount = bar.rest.filter((c) => c.field.startsWith('cf:')).length;
   const moreInUse =
     (bar.status !== '' ? 1 : 0) +
     (bar.needsFollowUp !== '' ? 1 : 0) +
     (bar.amountMin.trim() !== '' ? 1 : 0) +
-    (bar.amountMax.trim() !== '' ? 1 : 0);
+    (bar.amountMax.trim() !== '' ? 1 : 0) +
+    customFieldFilterCount;
 
   const isMyDeals = bar.owner === 'me';
   const isClosingThisMonth = bar.close === 'this_month';
@@ -387,6 +395,12 @@ export function DealFilterBar({
                   {amount('amountMin', t('filters.amountMin'))}
                   {amount('amountMax', t('filters.amountMax'))}
                 </div>
+                <CrmCustomFieldFilterControls
+                  definitions={customFields}
+                  rest={bar.rest}
+                  onChange={(rest) => setBar({ ...bar, rest })}
+                  idPrefix="deal"
+                />
                 {moreInUse > 0 && (
                   <Button
                     type="button"
@@ -400,6 +414,7 @@ export function DealFilterBar({
                         needsFollowUp: '',
                         amountMin: '',
                         amountMax: '',
+                        rest: bar.rest.filter((c) => !c.field.startsWith('cf:')),
                       })
                     }
                   >

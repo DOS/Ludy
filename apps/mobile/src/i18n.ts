@@ -3,10 +3,13 @@
 // {name} is replaced by a value; text is rendered as text, never as markup. Avoid em/en dashes.
 import { HR_ATTENDANCE_EXT_MESSAGES } from './screens/hr/i18n-attendance-ext.ts';
 import { HR_ATTENDANCE_PAY_MESSAGES } from './screens/hr/i18n-attendance-pay.ts';
+import { HR_ATTENDANCE_WORKBENCH_MESSAGES } from './screens/hr/i18n-attendance-workbench.ts';
 import { HR_BUDGET_FORECAST_MESSAGES } from './screens/hr/i18n-budget-forecast.ts';
 import { HR_COMMISSION_MESSAGES } from './screens/hr/i18n-commission.ts';
 import { HR_MESSAGES_EN, HR_MESSAGES_VI } from './screens/hr/i18n-hr.ts';
+import { HR_JOB_PAY_CHANGE_MESSAGES } from './screens/hr/i18n-job-pay-change.ts';
 import { HR_KIOSK_MESSAGES } from './screens/hr/i18n-kiosk.ts';
+import { HR_LEAVE_CALENDAR_MESSAGES } from './screens/hr/i18n-leave-calendar.ts';
 import { HR_LEAVE_OT_MESSAGES } from './screens/hr/i18n-leave-ot.ts';
 import { HR_OPS_PULSE_MESSAGES } from './screens/hr/i18n-ops-pulse.ts';
 import { HR_PAYROLL_CLOSE_MESSAGES } from './screens/hr/i18n-payroll-close.ts';
@@ -19,6 +22,9 @@ import { HR_SHIFTS_MESSAGES } from './screens/hr/i18n-shifts.ts';
 import { HR_STAFF_EXPENSES_MESSAGES } from './screens/hr/i18n-staff-expenses.ts';
 import { HR_TEAM_MESSAGES } from './screens/hr/i18n-team.ts';
 import { HR_TRIPS_ADVANCE_MESSAGES } from './screens/hr/i18n-trips-advance.ts';
+import { ENGAGE_APPROVAL_MESSAGES_EN, ENGAGE_APPROVAL_MESSAGES_VI } from './screens/approvals/i18n-engage.ts';
+import { QUICK_ORDER_MESSAGES_EN, QUICK_ORDER_MESSAGES_VI } from './screens/conversations/i18n-quick-order.ts';
+import { DEALS_MESSAGES_EN, DEALS_MESSAGES_VI } from './screens/deals/i18n-deals.ts';
 import { MESSENGER_MESSAGES_EN, MESSENGER_MESSAGES_VI } from './screens/messenger/i18n-messenger.ts';
 import { TEAMWORK_BOQ_MESSAGES } from './screens/teamwork/i18n-boq.ts';
 import { TEAMWORK_MESSAGES_EN, TEAMWORK_MESSAGES_VI } from './screens/teamwork/i18n-teamwork.ts';
@@ -26,6 +32,34 @@ import {
   SNAGS_WARRANTY_MESSAGES_EN,
   SNAGS_WARRANTY_MESSAGES_VI,
 } from './screens/teamwork/i18n-snags-warranty.ts';
+import {
+  PROOFS_MESSAGES_EN,
+  PROOFS_MESSAGES_VI,
+} from './screens/teamwork/i18n-proofs.ts';
+import {
+  SITE_LOGS_MESSAGES_EN,
+  SITE_LOGS_MESSAGES_VI,
+} from './screens/teamwork/i18n-site-logs.ts';
+import {
+  SUBCONTRACTS_MESSAGES_EN,
+  SUBCONTRACTS_MESSAGES_VI,
+} from './screens/teamwork/i18n-subcontracts.ts';
+import {
+  MATERIALS_MESSAGES_EN,
+  MATERIALS_MESSAGES_VI,
+} from './screens/teamwork/i18n-materials.ts';
+import {
+  PUNCH_HANDOVER_MESSAGES_EN,
+  PUNCH_HANDOVER_MESSAGES_VI,
+} from './screens/teamwork/i18n-punch-handover.ts';
+import {
+  EQUIPMENT_MESSAGES_EN,
+  EQUIPMENT_MESSAGES_VI,
+} from './screens/teamwork/i18n-equipment.ts';
+import {
+  DRAWINGS_MESSAGES_EN,
+  DRAWINGS_MESSAGES_VI,
+} from './screens/teamwork/i18n-drawings.ts';
 import { VY_MESSAGES_EN, VY_MESSAGES_VI } from './screens/vy/i18n-vy.ts';
 
 export const LOCALES = ['vi', 'en'] as const;
@@ -651,6 +685,12 @@ const vi = {
   'meetings.record.notesHeading': 'Ghi chú nhanh & đánh dấu mốc',
   'meetings.record.bookmarkButton': 'Đánh dấu {time}',
   'meetings.record.bookmarkA11y': 'Đánh dấu mốc thời gian {time}',
+  'meetings.record.momentTag.important': 'Quan trọng',
+  'meetings.record.momentTag.action': 'Việc cần làm',
+  'meetings.record.momentTag.decision': 'Quyết định',
+  'meetings.record.momentTag.pricing': 'Giá/Chốt',
+  'meetings.record.momentTagA11y': 'Đánh dấu mốc {tag} tại {time}',
+  'meetings.record.momentSaved': 'Đã đánh dấu {time} · {tag}',
   'meetings.record.quickNoteLabel': 'Ghi chú nhanh trong cuộc họp',
   'meetings.record.quickNotePlaceholder': 'Nhập ghi chú nhanh tại thời điểm này...',
   'meetings.record.addNoteButton': 'Lưu mốc ghi chú',
@@ -2899,7 +2939,9 @@ const vi = {
   ...HR_ATTENDANCE_EXT_MESSAGES.vi,
   ...HR_BUDGET_FORECAST_MESSAGES.vi,
   ...HR_COMMISSION_MESSAGES.vi,
+  ...HR_JOB_PAY_CHANGE_MESSAGES.vi,
   ...HR_KIOSK_MESSAGES.vi,
+  ...HR_LEAVE_CALENDAR_MESSAGES.vi,
   ...HR_LEAVE_OT_MESSAGES.vi,
   ...HR_OPS_PULSE_MESSAGES.vi,
   ...HR_PAYSLIPS_MESSAGES_VI,
@@ -2913,11 +2955,22 @@ const vi = {
   ...HR_TRIPS_ADVANCE_MESSAGES.vi,
   ...HR_PAYROLL_CLOSE_MESSAGES.vi,
   ...HR_ATTENDANCE_PAY_MESSAGES.vi,
+  ...HR_ATTENDANCE_WORKBENCH_MESSAGES.vi,
   ...TEAMWORK_MESSAGES_VI,
   ...SNAGS_WARRANTY_MESSAGES_VI,
+  ...PROOFS_MESSAGES_VI,
+  ...SITE_LOGS_MESSAGES_VI,
+  ...SUBCONTRACTS_MESSAGES_VI,
+  ...MATERIALS_MESSAGES_VI,
+  ...PUNCH_HANDOVER_MESSAGES_VI,
+  ...EQUIPMENT_MESSAGES_VI,
+  ...DRAWINGS_MESSAGES_VI,
   ...TEAMWORK_BOQ_MESSAGES.vi,
   ...VY_MESSAGES_VI,
   ...MESSENGER_MESSAGES_VI,
+  ...DEALS_MESSAGES_VI,
+  ...QUICK_ORDER_MESSAGES_VI,
+  ...ENGAGE_APPROVAL_MESSAGES_VI,
 } as const;
 
 export type MessageKey = keyof typeof vi;
@@ -3541,6 +3594,12 @@ const en: Record<MessageKey, string> = {
   'meetings.record.notesHeading': 'Quick notes & bookmarks',
   'meetings.record.bookmarkButton': 'Bookmark {time}',
   'meetings.record.bookmarkA11y': 'Bookmark timestamp {time}',
+  'meetings.record.momentTag.important': 'Important',
+  'meetings.record.momentTag.action': 'Action',
+  'meetings.record.momentTag.decision': 'Decision',
+  'meetings.record.momentTag.pricing': 'Pricing/Deal',
+  'meetings.record.momentTagA11y': 'Bookmark {tag} at {time}',
+  'meetings.record.momentSaved': 'Bookmarked {time} · {tag}',
   'meetings.record.quickNoteLabel': 'Quick meeting note',
   'meetings.record.quickNotePlaceholder': 'Type a quick note at this moment...',
   'meetings.record.addNoteButton': 'Add note',
@@ -5789,7 +5848,9 @@ const en: Record<MessageKey, string> = {
   ...HR_ATTENDANCE_EXT_MESSAGES.en,
   ...HR_BUDGET_FORECAST_MESSAGES.en,
   ...HR_COMMISSION_MESSAGES.en,
+  ...HR_JOB_PAY_CHANGE_MESSAGES.en,
   ...HR_KIOSK_MESSAGES.en,
+  ...HR_LEAVE_CALENDAR_MESSAGES.en,
   ...HR_LEAVE_OT_MESSAGES.en,
   ...HR_OPS_PULSE_MESSAGES.en,
   ...HR_PAYSLIPS_MESSAGES_EN,
@@ -5803,11 +5864,22 @@ const en: Record<MessageKey, string> = {
   ...HR_TRIPS_ADVANCE_MESSAGES.en,
   ...HR_PAYROLL_CLOSE_MESSAGES.en,
   ...HR_ATTENDANCE_PAY_MESSAGES.en,
+  ...HR_ATTENDANCE_WORKBENCH_MESSAGES.en,
   ...TEAMWORK_MESSAGES_EN,
   ...SNAGS_WARRANTY_MESSAGES_EN,
+  ...PROOFS_MESSAGES_EN,
+  ...SITE_LOGS_MESSAGES_EN,
+  ...SUBCONTRACTS_MESSAGES_EN,
+  ...MATERIALS_MESSAGES_EN,
+  ...PUNCH_HANDOVER_MESSAGES_EN,
+  ...EQUIPMENT_MESSAGES_EN,
+  ...DRAWINGS_MESSAGES_EN,
   ...TEAMWORK_BOQ_MESSAGES.en,
   ...VY_MESSAGES_EN,
   ...MESSENGER_MESSAGES_EN,
+  ...DEALS_MESSAGES_EN,
+  ...QUICK_ORDER_MESSAGES_EN,
+  ...ENGAGE_APPROVAL_MESSAGES_EN,
 };
 
 export const MESSAGES: Record<Locale, Record<MessageKey, string>> = { vi, en };

@@ -2,6 +2,7 @@
 // The Email module's contract (email plan docs/plan/email.md section 3.4-3.5, issues #540, #541):
 // sender domains, block templates, immutable published template versions, sandboxed preview, and message log.
 import { z } from 'zod';
+import { LOYALTY_TIERS_MAX, zLoyaltyAmount, zLoyaltyTierCode } from './crm-loyalty.ts';
 import { EMAIL_UTM_MAX_LENGTH, EMAIL_UTM_PARAM_PATTERN } from './email-utm.ts';
 import { zMcpWakeUrl } from './mcp.ts';
 import { zId } from './schemas.ts';
@@ -1155,6 +1156,13 @@ export const zEmailSegmentFilter = z.strictObject({
   receivedWithinDays: z.number().int().min(EMAIL_SEGMENT_MIN_DAYS).max(EMAIL_SEGMENT_MAX_DAYS).optional(),
   clickedWithinDays: z.number().int().min(EMAIL_SEGMENT_MIN_DAYS).max(EMAIL_SEGMENT_MAX_DAYS).optional(),
   neverEmailed: z.boolean().optional(),
+  // Customer Loyalty Tier & repeat-buyer LTV rules (#12391, Wave F5).
+  loyaltyTiers: z.array(zLoyaltyTierCode).min(1).max(LOYALTY_TIERS_MAX).optional(),
+  minLtv: zLoyaltyAmount.optional(),
+  repeatBuyer: z.boolean().optional(),
+  // Customer Birthday Perks & Consumable Reorder Cadence rules (#12846, Wave I2).
+  birthdayMonth: z.union([z.literal('current'), z.number().int().min(1).max(12)]).optional(),
+  reorderDue: z.boolean().optional(),
 });
 export type EmailSegmentFilter = z.infer<typeof zEmailSegmentFilter>;
 
@@ -3361,6 +3369,24 @@ export const zEmailProviderWebhookSecretPayload = z.discriminatedUnion('provider
   }),
 ]);
 export type EmailProviderWebhookSecretPayload = z.infer<typeof zEmailProviderWebhookSecretPayload>;
+
+// System-only opt-in sequence enrollment from a published campaign landing page (#12123): runs only when the visitor
+// checked the explicit email marketing consent box. New or unconfirmed emails enter double opt-in (pending + confirm
+// mail) and enroll only after confirmation; already-subscribed contacts enroll idempotently per submissionId.
+export const zEmailSequenceEnrollFromLandingPageInput = z.strictObject({
+  submissionId: zId,
+  sequenceId: zId,
+  partyId: zId,
+  email: z.string().trim().min(3).max(254),
+  name: z.string().trim().max(120).nullable().optional(),
+  consentVersion: z.string().trim().min(1).max(64),
+  emailConsentTextVersion: z.string().trim().min(1).max(64).nullable().optional(),
+  consentedAt: z.iso.datetime({ offset: true }),
+  pageSlug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/),
+  pageTitle: z.string().trim().min(1).max(120),
+  reconcileOnly: z.boolean().optional(),
+});
+export type EmailSequenceEnrollFromLandingPageInput = z.infer<typeof zEmailSequenceEnrollFromLandingPageInput>;
 
 
 

@@ -320,8 +320,8 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       name: 'ludy_order_shipment_quote',
       module: 'crm',
       scope: ENGAGE,
-      title: 'Request a GHN shipping fee quote for a sales order',
-      description: `Requests a live server-side GHN (Giao Hang Nhanh) shipping fee quote for a confirmed sales order (orderId from ludy_sales_orders_list; parcel weightGrams, recipientName, recipientPhone, recipientAddress, toDistrictId, toWardCode, optional codAmountVnd as decimal string and serviceTypeId). Returns { shipmentId, status: "quoting" }; poll ludy_order_shipments until status is "quoted" to read the server-owned GHN quotedFeeVnd and quotedAt, then pass that shipmentId to ludy_order_shipment_create within 30 minutes. It does NOT create a carrier shipment or spend money. ${TAINT}${LIMIT}${NEVER}`,
+      title: 'Request a carrier shipping fee quote for a sales order',
+      description: `Requests a live server-side shipping fee quote for a confirmed sales order from an enabled carrier (carrier: "ghn" default, "ghtk", or "viettel_post"; orderId from ludy_sales_orders_list; parcel weightGrams, recipientName, recipientPhone, recipientAddress; GHN needs toDistrictId + toWardCode, GHTK needs toProvince + toDistrict, Viettel Post needs toProvince (or matching toProvinceId) + toDistrict and rejects GHN toDistrictId; optional codAmountVnd as decimal string and serviceTypeId). Returns { shipmentId, status: "quoting" }; poll ludy_order_shipments until status is "quoted" to compare server-owned fees, ETA, and deterministic recommendation, then pass the chosen shipmentId to ludy_order_shipment_create within 30 minutes. It does NOT create a carrier shipment or spend money. ${TAINT}${LIMIT}${NEVER}`,
       command: mcpOrderShipmentQuote,
       outputSchema: {
         type: 'object',

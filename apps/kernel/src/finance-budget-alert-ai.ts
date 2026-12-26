@@ -29,11 +29,19 @@ export function budgetAlertAi(reader: BudgetAlertAi['reader'], budget: DraftBudg
   return { reader, budget, kept: new Map() };
 }
 
-export function budgetAlertFacts(budgets: FinanceExpenseBudgets, language: 'vi' | 'en'): BudgetAlertFacts {
+// The org's book currency and the regime it reads its books in. A Global org with no books row of its own is reported as tt133
+// by the budgets read, so the regime given here wins over it.
+export interface BudgetAlertBooks {
+  currency?: string | undefined;
+  regime?: BudgetAlertFacts['regime'] | undefined;
+}
+
+export function budgetAlertFacts(budgets: FinanceExpenseBudgets, language: 'vi' | 'en', books: BudgetAlertBooks = {}): BudgetAlertFacts {
   return {
     language,
     month: budgets.month,
-    regime: budgets.regime,
+    regime: books.regime ?? budgets.regime,
+    ...(books.currency !== undefined ? { currency: books.currency } : {}),
     totalBudget: budgets.kpis.totalBudget,
     totalActual: budgets.kpis.totalActual,
     flaggedCategories: budgets.categories
@@ -54,8 +62,9 @@ export async function explainBudgetAlert(
   budgets: FinanceExpenseBudgets,
   language: 'vi' | 'en',
   now: () => number = Date.now,
+  books: BudgetAlertBooks = {},
 ): Promise<BudgetAlertExplanation> {
-  const facts = budgetAlertFacts(budgets, language);
+  const facts = budgetAlertFacts(budgets, language, books);
   const fallbackText = budgetAlertFallbackText(facts);
   const answer = (state: BudgetAlertExplanation['ai'], text: string | null = null): BudgetAlertExplanation => ({
     ai: state,

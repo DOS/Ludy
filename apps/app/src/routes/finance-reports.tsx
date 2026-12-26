@@ -4,7 +4,7 @@
 // live typed links to every finance report, and 1-click Excel export drawer.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   ACCOUNTING_STANDARD_META,
@@ -20,10 +20,18 @@ import { Input } from '@ludy/ui/components/input';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
-import { InternationalStatementsPanel } from '../components/finance/international-statements-panel.tsx';
+import {
+  InternationalStatementsPanel,
+  type InternationalStatementLineClick,
+} from '../components/finance/international-statements-panel.tsx';
+import {
+  StatementDrilldownSheet,
+  type StatementDrilldownTarget,
+} from '../components/finance/statement-drilldown-sheet.tsx';
 import { ReportTargetLink } from '../components/frequent-reports-card.tsx';
 import { CardSkeleton, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { GlobalFinanceInfoNote } from '../components/vn-only-guard.tsx';
+import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import {
@@ -233,6 +241,8 @@ function ReportCard({
 export function FinanceReportsPage() {
   const t = useTranslations('financeReports');
   const tg = useTranslations('globalBooks');
+  const tl = useTranslations('ledger');
+  const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const entity = useChosenEntity();
   const org = useQuery(orpc.org.get.queryOptions());
@@ -243,13 +253,22 @@ export function FinanceReportsPage() {
   const [exportDrawerOpen, setExportDrawerOpen] = useState(false);
   const [exportVoucherKind, setExportVoucherKind] = useState<ExportTemplateVoucherKind>('purchase');
   const statementsPeriod = useMemo(() => currentMonthPeriod(), []);
+  const drilldownSheetId = `finance-reports-intl-drilldown-${useId()}`;
+  const drilldownTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [activeDrilldown, setActiveDrilldown] = useState<StatementDrilldownTarget | null>(null);
 
   useEffect(() => {
     setPinnedIds(loadPinnedFinanceReports(slug));
   }, [slug]);
 
+  useEffect(() => {
+    setActiveDrilldown(null);
+    drilldownTriggerRef.current = null;
+  }, [slug, entity.legalEntityId]);
+
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
-  const isGlobalOrg = org.data?.slug === slug && isGlobalPack(org.data);
+  const orgMatchesSlug = org.data?.slug === slug;
+  const isGlobalOrg = orgMatchesSlug && isGlobalPack(org.data);
   const booksEffective = useQuery({
     ...orpc.booksRegime.effective.queryOptions({
       input: entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {},
@@ -322,6 +341,51 @@ export function FinanceReportsPage() {
   const handleOpenExport = (voucherKind: ExportTemplateVoucherKind) => {
     setExportVoucherKind(voucherKind);
     setExportDrawerOpen(true);
+  };
+
+  const handleIntlLineClick = (line: InternationalStatementLineClick, trigger: HTMLButtonElement) => {
+    const stmt = intlStatementsQuery.data;
+    if (!orgMatchesSlug || !stmt?.international) return;
+    drilldownTriggerRef.current = trigger;
+    const intlStartOfYear = stmt.comparison.startOfYear;
+    const intlLastYear = stmt.comparison.lastYear;
+    const intlIsYear = stmt.period.kind === 'year';
+    if (line.statement === 'b01') {
+      setActiveDrilldown({
+        statement: 'b01',
+        lineCode: line.lineCode,
+        lineLabel: line.lineLabel,
+        fromDate: stmt.period.from,
+        toDate: stmt.b01.asOf,
+        regime: stmt.international.regime,
+        currency: stmt.international.currency,
+        ...(intlStartOfYear
+          ? {
+              compareToDate: intlStartOfYear.asOf,
+              compareLabel: tl('columns.startOfYear', { date: f.date(intlStartOfYear.asOf) }),
+            }
+          : {}),
+      });
+    } else {
+      setActiveDrilldown({
+        statement: 'b02',
+        lineCode: line.lineCode,
+        lineLabel: line.lineLabel,
+        fromDate: stmt.b02.from,
+        toDate: stmt.b02.to,
+        regime: stmt.international.regime,
+        currency: stmt.international.currency,
+        ...(intlLastYear?.from && intlLastYear.to
+          ? {
+              compareFromDate: intlLastYear.from,
+              compareToDate: intlLastYear.to,
+              compareLabel: tl(intlIsYear ? 'columns.lastYear' : 'columns.sameLastYear', {
+                period: intlLastYear.period,
+              }),
+            }
+          : {}),
+      });
+    }
   };
 
   const canManageTemplates = org.data?.role === 'owner' || org.data?.role === 'admin';
@@ -414,11 +478,24 @@ export function FinanceReportsPage() {
           <InternationalStatementsPanel
             international={intlStatementsQuery.data.international}
             period={intlStatementsQuery.data.period}
+            slug={slug}
             orgName={chosenEntityName}
+            legalEntityId={entity.legalEntityId}
+            orgMatchesSlug={orgMatchesSlug}
             mixedCharts={intlStatementsQuery.data.mixedCharts === true}
+            comparison={intlStatementsQuery.data.comparison}
+            cashFlowLastYear={intlStatementsQuery.data.b03?.lastYear ?? null}
+            variance={intlStatementsQuery.data.variance}
             onExportExcel={() => exportIntlXlsx.mutate()}
             isExportingExcel={exportIntlXlsx.isPending}
             exportExcelError={exportIntlXlsx.error ? errorMessage(exportIntlXlsx.error) : null}
+            activeDrilldown={
+              activeDrilldown && (activeDrilldown.statement === 'b01' || activeDrilldown.statement === 'b02')
+                ? { statement: activeDrilldown.statement, lineCode: activeDrilldown.lineCode }
+                : null
+            }
+            drilldownSheetId={drilldownSheetId}
+            onLineClick={orgMatchesSlug ? handleIntlLineClick : undefined}
           />
         </section>
       )}
@@ -561,6 +638,18 @@ export function FinanceReportsPage() {
         voucherKind={exportVoucherKind}
         canManage={canManageTemplates}
         legalEntityId={entity.legalEntityId}
+      />
+
+      <StatementDrilldownSheet
+        open={orgMatchesSlug && activeDrilldown !== null}
+        orgMatchesSlug={orgMatchesSlug}
+        onClose={() => setActiveDrilldown(null)}
+        slug={slug}
+        period={statementsPeriod}
+        legalEntityId={entity.legalEntityId}
+        target={orgMatchesSlug ? activeDrilldown : null}
+        sheetId={drilldownSheetId}
+        finalFocus={() => (drilldownTriggerRef.current?.isConnected ? drilldownTriggerRef.current : true)}
       />
     </PageCanvas>
   );

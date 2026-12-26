@@ -60,6 +60,7 @@ import { isAdOAuthProvider } from '../lib/ads.ts';
 import { getConfig } from '../lib/auth.ts';
 import { YoutubeCommentsPanel } from '../components/youtube-comments-panel.tsx';
 import { CalendarFeedCard } from '../components/social-calendar-feed.tsx';
+import { WebChatWidgetCard } from '../components/web-chat-widget-card.tsx';
 import { OccasionsCard } from '../components/social-occasions-card.tsx';
 import { PlanReviewCard } from '../components/social-plan-review.tsx';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
@@ -947,6 +948,9 @@ export function SocialChannelsPage() {
                 {t('inboxSettingsCard.link')}
               </Link>
             </Card>
+            <DisclosureCard title={t('webChat.title')} summary={t('webChat.hint')} keepMounted>
+              <WebChatWidgetCard canEdit={isAdmin} embedded />
+            </DisclosureCard>
             {channels.data && (
               <DisclosureCard title={t('channelAccess.title')} summary={t('settingsHints.channelAccess')} keepMounted>
                 <ChannelAccessCard channels={channels.data} canEdit={isAdmin} />

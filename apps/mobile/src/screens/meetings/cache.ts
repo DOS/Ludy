@@ -27,6 +27,10 @@ const MAX_SUMMARY_LEN = 2000;
 const MAX_DECISIONS = 20;
 const MAX_ACTION_ITEMS = 30;
 const MAX_TEXT_LEN = 240;
+const MAX_LIST_LINKS = 10;
+const MAX_LIST_LINK_NAME_LEN = 120;
+
+type MeetingListLink = NonNullable<MeetingListItem['links']>[number];
 
 export interface CachedMeetingDetail {
   meetingId: string;
@@ -191,8 +195,41 @@ function isMeetingSummaryLike(raw: unknown): boolean {
   );
 }
 
+function isMeetingListLinkKind(raw: unknown): raw is MeetingListLink['kind'] {
+  return raw === 'party' || raw === 'deal' || raw === 'project';
+}
+
+function isMeetingListLinkLike(raw: unknown): raw is MeetingListLink {
+  return (
+    isPlainObject(raw) &&
+    isMeetingListLinkKind(raw.kind) &&
+    typeof raw.id === 'string' &&
+    raw.id.trim().length > 0 &&
+    typeof raw.name === 'string'
+  );
+}
+
 function isMeetingListItemLike(raw: unknown): boolean {
-  return isMeetingSummaryLike(raw) && isStringArray((raw as Record<string, unknown>).labels);
+  if (!isMeetingSummaryLike(raw)) return false;
+  const item = raw as Record<string, unknown>;
+  if (!isStringArray(item.labels)) return false;
+  if (
+    item.links !== undefined &&
+    (!Array.isArray(item.links) ||
+      item.links.length > MAX_LIST_LINKS ||
+      !item.links.every(isMeetingListLinkLike))
+  ) {
+    return false;
+  }
+  if (
+    item.openActionCount !== undefined &&
+    (typeof item.openActionCount !== 'number' ||
+      !Number.isSafeInteger(item.openActionCount) ||
+      item.openActionCount < 0)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function isResultViewLike(raw: unknown): boolean {
@@ -336,10 +373,34 @@ function sanitizeMeetingSummary<T extends Pick<MeetingListItem, 'title' | 'place
   };
 }
 
+function sanitizeListLinks(rawLinks: readonly unknown[]): MeetingListLink[] {
+  const out: MeetingListLink[] = [];
+  for (const entry of rawLinks) {
+    if (out.length >= MAX_LIST_LINKS) break;
+    if (!isMeetingListLinkLike(entry)) continue;
+    out.push({
+      kind: entry.kind,
+      id: entry.id.trim(),
+      name: truncateText(entry.name, MAX_LIST_LINK_NAME_LEN),
+    });
+  }
+  return out;
+}
+
+function sanitizeOpenActionCount(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  return Math.max(0, Math.min(Math.floor(raw), Number.MAX_SAFE_INTEGER));
+}
+
 function sanitizeListItem(item: MeetingListItem): MeetingListItem {
+  const { links: rawLinks, openActionCount: rawOpenActionCount, ...rest } = item;
+  const sanitizedLinks = Array.isArray(rawLinks) ? sanitizeListLinks(rawLinks) : undefined;
+  const sanitizedOpenActionCount = sanitizeOpenActionCount(rawOpenActionCount);
   return {
-    ...sanitizeMeetingSummary(item),
-    labels: item.labels.slice(0, 5).map((label) => truncateText(label, 60)),
+    ...sanitizeMeetingSummary(rest),
+    labels: rest.labels.slice(0, 5).map((label) => truncateText(label, 60)),
+    ...(sanitizedLinks !== undefined ? { links: sanitizedLinks } : {}),
+    ...(sanitizedOpenActionCount !== undefined ? { openActionCount: sanitizedOpenActionCount } : {}),
   };
 }
 
@@ -368,6 +429,8 @@ function toListItemFromDetail(detail: MeetingDetail, existing?: MeetingListItem)
     createdAt: detail.createdAt,
     updatedAt: detail.updatedAt,
     labels: existing?.labels ?? [],
+    ...(existing?.links !== undefined ? { links: existing.links } : {}),
+    ...(existing?.openActionCount !== undefined ? { openActionCount: existing.openActionCount } : {}),
   });
 }
 

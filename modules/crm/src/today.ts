@@ -17,7 +17,9 @@ import { z } from 'zod';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { bookingsOfDay, countRecentlyEndedConfirmedBookings } from './bookings.ts';
 import { queryDueBackCustomers } from './due-back.ts';
+import { queryLifecycleDueSummary } from './lifecycle.ts';
 import { countNextSteps, loadNextSteps } from './next-steps.ts';
+import { openDiscountRequests } from './quote-discount.ts';
 import { queryDueReviewAsks } from './review-asks.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -157,7 +159,7 @@ export const crmToday = defineQuery({
       });
     }
 
-    // GHN shipment alerts (#8176): failed deliveries and GHN-delivered orders that still have unmarked goods lines.
+    // Multi-carrier shipment alerts (#8176, #12305): failed deliveries and carrier-delivered orders that still have unmarked goods lines.
     // Scoped to the org for owner/admin and to the member's own deals for member; viewers see none.
     if (ctx.role !== 'viewer') {
       // Ended confirmed bookings in the last 24h (#8185): Home prompt asking whether the customer showed up.
@@ -174,6 +176,22 @@ export const crmToday = defineQuery({
         });
       }
       const isManager = ctx.role === 'owner' || ctx.role === 'admin';
+      // Discounts above the org's threshold that a member asked an owner or an admin to approve (#11936): drafts asked about as they now stand, oldest first.
+      if (isManager) {
+        const asked = await openDiscountRequests(ctx, DEAL_ITEMS);
+        for (const quote of asked) {
+          items.push({
+            kind: 'flag',
+            app: 'crm',
+            id: `quote-discount:${quote.id}`,
+            title: { key: 'crm.quoteDiscountApproval' },
+            severity: 'warn',
+            amount: quote.total,
+            currency: quote.currency,
+            href: `/deals/${quote.deal_id}?quote=${quote.id}`,
+          });
+        }
+      }
       const shipmentCounts = await sql<{ failed_orders: string; delivered_unmarked_orders: string }>`
         SELECT
           COUNT(DISTINCT CASE WHEN s.status = 'delivery_failed' THEN o.id END)::text AS failed_orders,
@@ -196,7 +214,7 @@ export const crmToday = defineQuery({
         JOIN ludy_crm.sales_order o ON o.org_id = s.org_id AND o.id = s.order_id
         LEFT JOIN ludy_crm.deal d ON d.org_id = o.org_id AND d.id = o.deal_id
         WHERE s.org_id = ${ctx.orgId}::uuid
-          AND s.carrier = 'ghn'
+          AND s.carrier IN ('ghn', 'ghtk', 'viettel_post')
           AND s.status IN ('delivery_failed', 'delivered')
           AND o.status = 'confirmed'
           AND (${isManager}::boolean OR COALESCE(d.owner_user_id, o.created_by) = ${me}::uuid)`.execute(ctx.trx);
@@ -352,6 +370,19 @@ export const crmToday = defineQuery({
             id: 'customers-due-back',
             title: { key: 'crm.customersDueBack', params: { count: dueBack.length } },
             count: dueBack.length,
+            severity: 'info',
+            href: '/deals?tab=next',
+          });
+        }
+        // Upcoming customer birthdays and consumable product reorders due (#12846, Wave I2): 100% AI-off deterministic Home flag.
+        const lifecycleSummary = await queryLifecycleDueSummary(ctx, { now, includeMailSuppression: true });
+        if (lifecycleSummary.total > 0) {
+          items.push({
+            kind: 'flag',
+            app: 'crm',
+            id: 'lifecycle-due',
+            title: { key: 'crm.lifecycleDue', params: { count: lifecycleSummary.total } },
+            count: lifecycleSummary.total,
             severity: 'info',
             href: '/deals?tab=next',
           });

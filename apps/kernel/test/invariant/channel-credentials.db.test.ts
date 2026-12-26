@@ -37,6 +37,8 @@ const suite = ADMIN ? describe : describe.skip;
 // allowance the step before it carried.
 const SEALED_STORES = [
   'ludy_ads.ad_token_seal.envelope',
+  // #13108 (Wave J1, graduated from Step 0 #13117): CredentialBroker-sealed API access token envelope per outbound Ad Conversions API destination (definer-only MACHINERY table; pinned in ads-conversions.db.test.ts).
+  'ludy_ads.conversion_destination_secret.envelope',
   // #9548 (graduated from Step 0 #9557): CredentialBroker-sealed CRM BYO enrichment connector API keys (definer-only table; pinned in enrichment-connectors.db.test.ts).
   'ludy_crm.enrichment_connector_secret.envelope',
   'ludy_email.dkim_key.envelope',
@@ -55,7 +57,13 @@ const SEALED_STORES = [
 ];
 // Stores that are allowed until a date, each with the issue and the reason. The test accepts the store being absent (the table lands in a later change) or
 // present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then.
-const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {};
+const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
+  'ludy_crm.rep_mailbox_credential.envelope': {
+    issue: '#13111',
+    expires: '2027-06-30',
+    reason: 'Wave J4 Step 0: definer-only CredentialBroker-sealed Gmail and Microsoft 365 OAuth tokens per sales rep mailbox connection; graduated to SEALED_STORES with invariant/rep-mailbox-oauth.db.test.ts in Step 1',
+  },
+};
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   const dbName = `ludy_test_channels_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;

@@ -26,7 +26,7 @@
 // security and the `org_id` filters keep other orgs out.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zMcpDealContextInput, zonedDate, zonedInstant, type DealStageKind, type DyBundleOrigin, type DyBundleSourceKind, type DyBundleStatus, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
+import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zMcpDealContextInput, zonedDate, zonedInstant, type DealStageKind, type DyBundleOrigin, type DyBundleSourceKind, type DyBundleStatus, type EventTypeAssignment, type EventTypeLocationKind, type OrderZnsNoticeType, type SalesOrderDelivery, type SalesOrderPaymentStatus, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import { computeMcpSourceSnapshotToken, resolvePartyZnsConsents } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
@@ -37,7 +37,7 @@ import { base as dealBase, loadStages, view as dealView } from './deals.ts';
 import { ERASED_PARTY_NAME } from './hygiene.ts';
 import { loadQuote, quoteBase, quoteSummaryView } from './quotes.ts';
 import { loadLastSoldPrices } from './item-prices.ts';
-import { buyerOf, loadDeliveries as loadOrderDeliveries, loadLines as loadOrderLines, orderNotFound } from './sales-orders.ts';
+import { buyerOf, loadDeliveryTotals as loadOrderDeliveryTotals, loadLines as loadOrderLines, loadRecentDeliveries as loadOrderRecentDeliveries, orderNotFound } from './sales-orders.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -469,6 +469,7 @@ export interface McpSalesOrderSummary {
   partyName: string;
   orderDate: string;
   status: SalesOrderStatus;
+  paymentStatus: SalesOrderPaymentStatus;
   subtotal: string;
   vatAmount: string;
   total: string;
@@ -529,6 +530,7 @@ interface SalesOrderBaseRow {
   order_date: Date | string;
   currency: string;
   status: string;
+  payment_status: string;
   subtotal: string;
   vat_amount: string;
   total: string;
@@ -557,6 +559,7 @@ function salesOrderBase(ctx: Pick<QueryContext, 'trx' | 'orgId'>) {
       'o.order_date',
       'o.currency',
       'o.status',
+      'o.payment_status',
       'o.subtotal',
       'o.vat_amount',
       'o.total',
@@ -587,6 +590,7 @@ function salesOrderSummaryOf(
     partyName: plainLine(row.party_name, TEXT_MAX),
     orderDate: day(row.order_date),
     status: row.status as SalesOrderStatus,
+    paymentStatus: row.payment_status as SalesOrderPaymentStatus,
     subtotal: money(row.subtotal).toFixed(),
     vatAmount: money(row.vat_amount).toFixed(),
     total: money(row.total).toFixed(),
@@ -690,8 +694,11 @@ export const mcpSalesOrder = defineQuery({
       .where('o.id', '=', input.orderId)
       .executeTakeFirst();
     if (!row) throw orderNotFound();
-    const rawLines = await loadOrderLines(ctx, row.id);
-    const deliveries = await loadOrderDeliveries(ctx, row.id);
+    const [rawLines, deliveries, deliveryTotals] = await Promise.all([
+      loadOrderLines(ctx, row.id),
+      loadOrderRecentDeliveries(ctx, row.id),
+      loadOrderDeliveryTotals(ctx, row.id),
+    ]);
     const buyer = buyerOf({ buyer_name: row.buyer_name, buyer_tax_code: row.buyer_tax_code, buyer_address: null, buyer_email: null });
     const partyRows = await sql<{ id: string; phone: string | null; erased_at: Date | string | null }>`
       SELECT p.id, p.phone, p.erased_at
@@ -723,13 +730,7 @@ export const mcpSalesOrder = defineQuery({
         createdAt: iso(s.created_at),
         settledAt: s.settled_at === null ? null : iso(s.settled_at),
       }));
-    const activeQtyByLine = new Map<number, ReturnType<typeof money>>();
-    for (const d of deliveries) {
-      if (d.reversed) continue;
-      const prev = activeQtyByLine.get(d.lineNo);
-      const qty = money(d.quantity);
-      activeQtyByLine.set(d.lineNo, prev ? prev.plus(qty) : qty);
-    }
+    const totalsByLine = new Map(deliveryTotals.map((t) => [t.lineNo, t]));
     const zero = money(0);
     const lines: McpSalesOrderLine[] = rawLines.map((l) => {
       if (l.kind !== 'item' || l.quantity === null) {
@@ -749,16 +750,15 @@ export const mcpSalesOrder = defineQuery({
         };
       }
       const ordered = money(l.quantity);
-      const delivered = activeQtyByLine.get(l.lineNo) ?? zero;
-      const remaining = ordered.minus(delivered);
+      const totals = totalsByLine.get(l.lineNo);
       return {
         lineNo: l.lineNo,
         kind: l.kind,
         description: plainLine(l.description, TEXT_MAX),
         unit: line(l.unit, 40),
         quantity: l.quantity,
-        deliveredQuantity: delivered.toFixed(),
-        remainingQuantity: (remaining.lessThan(0) ? zero : remaining).toFixed(),
+        deliveredQuantity: totals?.deliveredQuantity ?? '0',
+        remainingQuantity: totals?.remainingQuantity ?? (ordered.lessThan(0) ? zero : ordered).toFixed(),
         unitPrice: l.unitPrice,
         discountPercent: l.discountPercent,
         vatRate: l.vatRate,
@@ -812,6 +812,9 @@ export interface McpBooking {
   meetingState: string | null;
   noShowAt: string | null;
   rebookInvitedAt: string | null;
+  depositStatus: string;
+  depositExpiresAt: string | null;
+  depositRemindedAt: string | null;
   znsSends: McpBookingZnsSend[];
 }
 export interface McpBookings {
@@ -835,10 +838,10 @@ export const mcpBookings = defineQuery({
       .innerJoin('ludy_crm.event_type as e', (j) => j.onRef('e.org_id', '=', 'b.org_id').onRef('e.id', '=', 'b.event_type_id'))
       .leftJoin('ludy_crm.deal as dl', (j) => j.onRef('dl.org_id', '=', 'b.org_id').onRef('dl.id', '=', 'b.deal_id'))
       .leftJoin('ludy_crm.pipeline_stage as ds', (j) => j.onRef('ds.org_id', '=', 'dl.org_id').onRef('ds.id', '=', 'dl.stage_id'))
-      .select(['b.id', 'b.status', 'b.starts_at', 'b.ends_at', 'b.time_zone', 'b.visitor_name', 'b.email', 'b.phone', 'b.note', 'b.party_id', 'b.party_unverified', 'b.zns_consent_at', 'b.zns_consent_version', 'b.zns_consent_source', 'b.meeting_state', 'b.no_show_at', 'b.rebook_invited_at', 'b.deal_id', 'dl.title as deal_title', 'ds.name as deal_stage', 'ds.kind as deal_status', 'e.id as type_id', 'e.slug', 'e.title'])
+      .select(['b.id', 'b.status', 'b.starts_at', 'b.ends_at', 'b.time_zone', 'b.visitor_name', 'b.email', 'b.phone', 'b.note', 'b.party_id', 'b.party_unverified', 'b.zns_consent_at', 'b.zns_consent_version', 'b.zns_consent_source', 'b.meeting_state', 'b.no_show_at', 'b.rebook_invited_at', 'b.deposit_status', 'b.deposit_expires_at', 'b.deposit_reminded_at', 'b.deal_id', 'dl.title as deal_title', 'ds.name as deal_stage', 'ds.kind as deal_status', 'e.id as type_id', 'e.slug', 'e.title'])
       .where('b.org_id', '=', ctx.orgId)
-      // The bookings the screen lists: confirmed, cancelled and no_show ones (requests the worker refused are not bookings).
-      .where('b.status', 'in', ['confirmed', 'cancelled', 'no_show'])
+      // The bookings the screen lists: confirmed, awaiting_deposit, deposit_expired, cancelled and no_show ones (requests the worker refused are not bookings).
+      .where('b.status', 'in', ['confirmed', 'awaiting_deposit', 'deposit_expired', 'cancelled', 'no_show'])
       .where('b.ends_at', upcoming ? '>' : '<=', new Date());
     if (input.dealId) q = q.where('b.deal_id', '=', input.dealId);
     if (input.partyId) {
@@ -932,6 +935,9 @@ export const mcpBookings = defineQuery({
           meetingState: r.meeting_state,
           noShowAt: r.no_show_at === null ? null : iso(r.no_show_at),
           rebookInvitedAt: r.rebook_invited_at === null ? null : iso(r.rebook_invited_at),
+          depositStatus: r.deposit_status,
+          depositExpiresAt: r.deposit_expires_at === null ? null : iso(r.deposit_expires_at),
+          depositRemindedAt: r.deposit_reminded_at === null ? null : iso(r.deposit_reminded_at),
           znsSends: znsByBooking.get(r.id) ?? [],
         };
       },

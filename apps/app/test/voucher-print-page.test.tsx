@@ -71,6 +71,7 @@ const entities = [{ id: ENTITY, name: 'Cửa hàng Hoa Mai', kind: 'company', ta
 
 function render(seed: { voucher: unknown; entry?: unknown }, locale: 'vi' | 'en' = 'vi'): string {
   state.qc.clear();
+  state.qc.setQueryData(['org', 'get'], { slug: 'hoa-mai', role: 'owner', localizationPack: 'vn', baseCurrency: 'VND' });
   state.qc.setQueryData(['vouchers', 'get', { id: ID }], seed.voucher);
   if (seed.entry !== undefined) state.qc.setQueryData(['journal', 'get', { id: ENTRY }], seed.entry);
   state.qc.setQueryData(['legalEntities', 'list'], entities);

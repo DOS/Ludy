@@ -1053,7 +1053,13 @@ export const leaveRequestApproveFinal = defineCommand({
 
     const payrollRunUpdated =
       existing.kind === 'sickness_bhxh' || existing.kind === 'maternity_bhxh' || existing.kind === 'unpaid_leave'
-        ? await syncEmployeeDraftPayrollLeave(ctx, employee.legal_entity_id, existing.month, employee.id)
+        ? await syncEmployeeDraftPayrollLeave(
+            ctx,
+            employee.legal_entity_id,
+            existing.month,
+            employee.id,
+            existing.kind,
+          )
         : false;
 
     const noted = input.note !== undefined;

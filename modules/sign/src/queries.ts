@@ -22,6 +22,7 @@ import {
   evaluateSignPricingTable,
   extractSignFormulaReferences,
   parseSignPricingTableComputed,
+  sanitizeSignSellerContact,
   vietnamToday,
   zId,
   zSignDrafterRenderPdfInput,
@@ -67,6 +68,7 @@ import {
 import { formatEnvelopeDeposit, signDepositQueries } from './deposit.ts';
 import { signInstallmentQueries } from './installments.ts';
 import { signChangeRequestQueries } from './change-requests.ts';
+import { signPostSealQueries } from './post-seal.ts';
 import { signCommentQueries } from './comments.ts';
 import { signDocxConvertQueries } from './docx-convert.ts';
 import { signDriveImportQueries } from './drive-import.ts';
@@ -744,6 +746,7 @@ export const envelopeGet = defineQuery({
           'ed.page_count',
           'ed.page_dimensions_json',
           'ed.detected_tags_json',
+          'ed.packet_role',
           'ed.created_at',
           'ed.updated_at',
           'f.size_bytes',
@@ -820,6 +823,12 @@ export const envelopeGet = defineQuery({
             pageDimensions: parsePageDimensions(d.page_dimensions_json),
             detectedTags: parseDetectedTags(d.detected_tags_json, d.page_count),
             sizeBytes: Number.isFinite(Number(d.size_bytes)) ? Number(d.size_bytes) : null,
+            packetRole:
+              d.packet_role === 'intro_deck'
+                ? ('intro_deck' as const)
+                : d.packet_role === 'appendix'
+                  ? ('appendix' as const)
+                  : ('contract' as const),
             createdAt: new Date(d.created_at).toISOString(),
             updatedAt: new Date(d.updated_at).toISOString(),
           }))
@@ -836,6 +845,7 @@ export const envelopeGet = defineQuery({
               pageDimensions: parsePageDimensions(env.page_dimensions_json),
               detectedTags: parseDetectedTags(env.detected_tags_json, env.page_count),
               sizeBytes: baseFile && Number.isFinite(Number(baseFile.size_bytes)) ? Number(baseFile.size_bytes) : null,
+              packetRole: 'contract' as const,
               createdAt: new Date(env.created_at).toISOString(),
               updatedAt: new Date(env.updated_at).toISOString(),
             },
@@ -875,6 +885,7 @@ export const envelopeGet = defineQuery({
         detectedTags: parseDetectedTags(env.detected_tags_json, env.page_count),
         shareSummaryWithSigners: Boolean(env.share_summary_with_signers),
         sharedSummary: parseSharedSummary(env.shared_summary_json, docRows[0]?.page_count ?? env.page_count),
+        sellerContact: sanitizeSignSellerContact(env.seller_contact_json),
         sealedFileId: env.sealed_file_id,
         sealedSha256: env.sealed_sha256,
         sealStatus: env.seal_status,
@@ -3809,6 +3820,7 @@ export const signQueries: SignQueryList = [
   ...signSignalQueries,
   ...signDossierQueries,
   ...signChangeRequestQueries,
+  ...signPostSealQueries,
   ...signCommentQueries,
   ...signBulkQueries,
   ...signApprovalQueries,

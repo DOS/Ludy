@@ -7,13 +7,20 @@
 import { sql } from 'kysely';
 import {
   QUOTE_DEFAULT_VAT,
+  vietnamToday,
   zChatOrderSuggestInput,
   type LocalizationPack,
   type StockItem,
+  type SuggestedBundle,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import {
+  loadActiveSuggestedBundlesInTrx,
+  resolvePartyPriceListInTrx,
+  type LoadedPartyPriceList,
+} from './price-lists.ts';
 import { isFinanceActive, resolveQuoteIssuerEntityId } from './quote-stock-catalog.ts';
 import type { QuoteSuggestStockItem } from './quote-suggest.ts';
 
@@ -23,6 +30,24 @@ export const CHAT_ORDER_SUGGEST_MESSAGES_MAX = 8;
 export const CHAT_ORDER_SUGGEST_EARLIER_MAX = 30;
 export const CHAT_ORDER_SUGGEST_PRESETS_MAX = 30;
 export const CHAT_ORDER_SUGGEST_STOCK_MAX = 60;
+export const CHAT_ORDER_SUGGEST_PROMOS_MAX = 50;
+
+export interface ChatOrderSuggestPromo {
+  id: string;
+  code: string;
+  name: string;
+  discountKind: 'percent' | 'fixed';
+  discountValue: string;
+  currency: string | null;
+  minOrderAmount: string | null;
+  maxDiscountAmount: string | null;
+  startsAt: string | null;
+  expiresAt: string | null;
+  maxTotalUses: number | null;
+  maxUsesPerParty: number | null;
+  redemptionCount: number;
+  partyActiveUses: number;
+}
 
 export interface ChatOrderSuggestMessage {
   id: string;
@@ -31,6 +56,7 @@ export interface ChatOrderSuggestMessage {
 
 export interface ChatOrderSuggestSource {
   conversationId: string;
+  partyId: string | null;
   sourceChannel: string | null;
   currency: string;
   localizationPack: LocalizationPack;
@@ -39,11 +65,15 @@ export interface ChatOrderSuggestSource {
   contactPhone: string | null;
   contactAddress: string | null;
   wordsAllowed: boolean;
+  aiStopped: boolean;
   messages: ChatOrderSuggestMessage[];
   earlier: Array<{ description: string; unit: string | null; unitPrice: string; vatRate: string; stockItemId?: string }>;
-  presets: Array<{ name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }>;
+  presets: Array<{ id?: string; name: string; description: string; unit: string | null; unitPrice: string; vatRate: string }>;
   stockItems: QuoteSuggestStockItem[];
   stockCatalogTruncated: boolean;
+  activePromos: ChatOrderSuggestPromo[];
+  activePriceList?: LoadedPartyPriceList;
+  activeBundles?: SuggestedBundle[];
 }
 
 export const chatOrderSuggestSource = defineQuery({
@@ -85,7 +115,7 @@ export const chatOrderSuggestSource = defineQuery({
       throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
     }
 
-    const [tenant, quoteSetting, convSetting] = await Promise.all([
+    const [tenant, quoteSetting, convSetting, aiGateRes] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select(['base_currency', 'localization_pack'])
@@ -98,6 +128,16 @@ export const chatOrderSuggestSource = defineQuery({
         .executeTakeFirst(),
       sql<{ auto_draft: boolean }>`
         SELECT auto_draft FROM ludy_kernel.conversation_setting WHERE org_id = ${ctx.orgId}::uuid LIMIT 1`.execute(ctx.trx),
+      sql<{ ai_stopped: boolean }>`
+        SELECT (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+            WHERE k.org_id = ${ctx.orgId}::uuid
+              AND k.released_at IS NULL
+              AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'crm'))
+          )
+        ) AS ai_stopped`.execute(ctx.trx),
     ]);
 
     const orgBaseCurrency = (tenant?.base_currency ?? 'VND').trim().toUpperCase();
@@ -105,6 +145,7 @@ export const chatOrderSuggestSource = defineQuery({
     const currency = (input.currency ?? orgBaseCurrency).trim().toUpperCase();
     const defaultVat = quoteSetting?.default_vat ?? (localizationPack === 'global' ? '0%' : QUOTE_DEFAULT_VAT);
     const wordsAllowed = convSetting.rows[0]?.auto_draft ?? true;
+    const aiStopped = aiGateRes.rows[0]?.ai_stopped === true;
 
     const messages: ChatOrderSuggestMessage[] = [];
     if (wordsAllowed && conv.identity_id !== null && !conv.sender_unverified) {
@@ -168,20 +209,31 @@ export const chatOrderSuggestSource = defineQuery({
 
     const presetRows =
       currency === orgBaseCurrency
-        ? await sql<{ name: string; description: string; unit: string | null; unit_price: string; vat_rate: string }>`
-            SELECT p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate
+        ? await sql<{ id: string; name: string; description: string; unit: string | null; unit_price: string; vat_rate: string }>`
+            SELECT p.id, p.name, p.description, p.unit, p.unit_price::text AS unit_price, p.vat_rate
             FROM ludy_crm.quote_preset p
             WHERE p.org_id = ${ctx.orgId}::uuid AND p.active
             ORDER BY pg_catalog.lower(p.name) ASC, p.created_at DESC, p.id ASC
             LIMIT ${CHAT_ORDER_SUGGEST_PRESETS_MAX}`.execute(ctx.trx)
         : { rows: [] };
     const presets = presetRows.rows.map((r) => ({
+      id: r.id,
       name: r.name,
       description: r.description,
       unit: r.unit,
       unitPrice: money(r.unit_price).toFixed(),
       vatRate: r.vat_rate,
     }));
+
+    const [activePriceList, activeBundles] = await Promise.all([
+      conv.party_id
+        ? resolvePartyPriceListInTrx(ctx, conv.party_id, currency).catch((err: unknown) => {
+            if (err instanceof DomainError && err.code === 'PARTY_NOT_FOUND') return null;
+            throw err;
+          })
+        : Promise.resolve(null),
+      loadActiveSuggestedBundlesInTrx(ctx, currency),
+    ]);
 
     const stockItems: QuoteSuggestStockItem[] = [];
     let stockCatalogTruncated = false;
@@ -208,8 +260,90 @@ export const chatOrderSuggestSource = defineQuery({
       }
     }
 
+    const promoRows = await ctx.trx
+      .selectFrom('ludy_crm.promo_code')
+      .select([
+        'id',
+        'code',
+        'name',
+        'discount_kind',
+        'discount_value',
+        'currency',
+        'min_order_amount',
+        'max_discount_amount',
+        'starts_at',
+        'expires_at',
+        'max_total_uses',
+        'max_uses_per_party',
+        'redemption_count',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'active')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(CHAT_ORDER_SUGGEST_PROMOS_MAX)
+      .execute();
+
+    const todayVn = vietnamToday(new Date());
+    const expiredByPromo = new Map<string, number>();
+    const partyUsesByPromo = new Map<string, number>();
+    if (promoRows.length > 0) {
+      const promoIds = promoRows.map((p) => p.id);
+      const expiredRows = await sql<{ promo_code_id: string; n: string }>`
+        SELECT r.promo_code_id, pg_catalog.count(*)::text AS n
+        FROM ludy_crm.promo_redemption r
+        JOIN ludy_crm.quote q
+          ON q.org_id = r.org_id AND q.id = r.quote_id
+        WHERE r.org_id = ${ctx.orgId}::uuid
+          AND r.target_kind = 'quote'
+          AND r.status = 'applied'
+          AND r.promo_code_id = ANY(${promoIds}::uuid[])
+          AND q.status = 'sent'
+          AND q.valid_until < ${todayVn}::date
+        GROUP BY r.promo_code_id
+      `.execute(ctx.trx);
+      for (const r of expiredRows.rows) {
+        expiredByPromo.set(r.promo_code_id, Number(r.n));
+      }
+      if (conv.party_id) {
+        const usageRows = await sql<{ promo_code_id: string; n: string }>`
+          SELECT r.promo_code_id, pg_catalog.count(*)::text AS n
+          FROM ludy_crm.promo_redemption r
+          LEFT JOIN ludy_crm.quote q
+            ON q.org_id = r.org_id AND q.id = r.quote_id
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.party_id = ${conv.party_id}::uuid
+            AND r.status = 'applied'
+            AND r.promo_code_id = ANY(${promoIds}::uuid[])
+            AND NOT (r.target_kind = 'quote' AND q.status = 'sent' AND q.valid_until < ${todayVn}::date)
+          GROUP BY r.promo_code_id
+        `.execute(ctx.trx);
+        for (const r of usageRows.rows) {
+          partyUsesByPromo.set(r.promo_code_id, Number(r.n));
+        }
+      }
+    }
+
+    const activePromos: ChatOrderSuggestPromo[] = promoRows.map((p) => ({
+      id: p.id,
+      code: p.code,
+      name: p.name,
+      discountKind: p.discount_kind,
+      discountValue: money(p.discount_value).toFixed(),
+      currency: p.currency,
+      minOrderAmount: p.min_order_amount === null ? null : money(p.min_order_amount).toFixed(),
+      maxDiscountAmount: p.max_discount_amount === null ? null : money(p.max_discount_amount).toFixed(),
+      startsAt: p.starts_at === null ? null : new Date(p.starts_at).toISOString(),
+      expiresAt: p.expires_at === null ? null : new Date(p.expires_at).toISOString(),
+      maxTotalUses: p.max_total_uses,
+      maxUsesPerParty: p.max_uses_per_party,
+      redemptionCount: Math.max(0, p.redemption_count - (expiredByPromo.get(p.id) ?? 0)),
+      partyActiveUses: partyUsesByPromo.get(p.id) ?? 0,
+    }));
+
     return {
       conversationId: conv.id,
+      partyId: conv.party_id,
       sourceChannel: conv.provider,
       currency,
       localizationPack,
@@ -218,11 +352,15 @@ export const chatOrderSuggestSource = defineQuery({
       contactPhone: conv.party_phone ?? null,
       contactAddress: conv.party_address ?? null,
       wordsAllowed,
+      aiStopped,
       messages,
       earlier,
       presets,
       stockItems,
       stockCatalogTruncated,
+      activePromos,
+      ...(activePriceList && activePriceList.info.source !== 'default' ? { activePriceList } : {}),
+      ...(activeBundles.length > 0 ? { activeBundles } : {}),
     };
   },
 });

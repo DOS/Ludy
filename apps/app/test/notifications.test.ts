@@ -131,9 +131,9 @@ describe('notificationKinds', () => {
     expect(notificationApp('kernel.coworker_provision_stuck')).toBe('ai');
     expect(notificationTarget({ kind: 'kernel.coworker_provision_stuck', subjectId: null, detail: { action: 'remove' } })).toEqual({ to: 'agents' });
     for (const messages of [en, vi]) {
-      expect(messages.notifications.detail.titles.kernel_coworker_provision_stuck).toBeTruthy();
-      expect(messages.notifications.text.coworker_provision_stuck_provision).toBeTruthy();
-      expect(messages.notifications.text.coworker_provision_stuck_remove).toBeTruthy();
+      expect(messages.notifications.detail.titles.kernel_coworker_provision_stuck).toContain('{name}');
+      expect(messages.notifications.text.coworker_provision_stuck_provision).toContain('{name}');
+      expect(messages.notifications.text.coworker_provision_stuck_remove).toContain('{name}');
     }
     // A receiving account number recorded or changed (#6816) is a security notice to the owners: shown, named in both languages, and never muted.
     expect(isKnownKind('finance.bank_number_changed')).toBe(true);

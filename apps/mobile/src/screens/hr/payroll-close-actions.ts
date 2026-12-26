@@ -11,17 +11,24 @@ import {
   type HrActionFailureReason,
 } from './model.ts';
 import {
+  buildApprovePayrollRunInput,
   buildAttendancePayPreviewInput,
   buildBranchPayrollCostInput,
   buildGlobalPayrollBriefInput,
+  buildGuidedPayrollBriefInput,
+  buildGuidedPayrollPublishPayslipsInput,
+  buildGuidedPayrollStateInput,
+  buildGuidedPayrollSyncAllInput,
   buildPayrollCloseHubAiStatusInput,
   buildPayrollCloseHubAuditInput,
   buildPayrollCloseHubReadInput,
   buildPayrollRunIdInput,
   buildPayrollRunsListInput,
+  buildRetryFailedPayslipEmailsInput,
   buildSelfAttendancePayInput,
   canAccessPayrollClose,
   classifyPayrollCloseError,
+  extractFailedPayslipEmailEmployeeIds,
   type HrAttendancePayPreviewResult,
   type HrBankFileSummary,
   type HrBranchPayrollCostResult,
@@ -30,8 +37,15 @@ import {
   type HrPayrollCloseHubAiStatus,
   type HrPayrollCloseHubAuditResult,
   type HrPayrollCloseHubResult,
+  type HrPayrollGuidedAiStatusResult,
+  type HrPayrollGuidedBriefResult,
+  type HrPayrollGuidedPublishPayslipsResult,
+  type HrPayrollGuidedStateResult,
+  type HrPayrollGuidedSyncAllResult,
+  type HrPayrollRunApproveResult,
   type HrPayrollRunListResult,
   type HrPayrollVietQrList,
+  type HrPayslipEmailSendResult,
   type HrSelfAttendancePayResult,
   type PayrollCloseFailureReason,
 } from './payroll-close-model.ts';
@@ -252,6 +266,173 @@ export async function loadHrAttendancePayPreview(
   if (!built.ok) return { ok: false, reason: built.reason };
   try {
     const value = await deps.client.hr.payroll.attendancePay.preview(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrGuidedPayrollState(
+  deps: PayrollCloseActionDeps,
+  params?: { runId?: string | null; month?: string | null; legalEntityId?: string | null },
+  role?: OrgRole,
+): Promise<PayrollCloseActionOutcome<HrPayrollGuidedStateResult>> {
+  if (role !== undefined && !canAccessPayrollClose(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  const blocked = guardGateAndNetwork<HrPayrollGuidedStateResult>(deps);
+  if (blocked) return blocked;
+  const built = buildGuidedPayrollStateInput(params);
+  if (!built.ok) return { ok: false, reason: built.reason };
+  try {
+    const value = await deps.client.hr.payroll.guided.state(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrGuidedPayrollAiStatus(
+  deps: PayrollCloseActionDeps,
+  role?: OrgRole,
+): Promise<PayrollCloseActionOutcome<HrPayrollGuidedAiStatusResult>> {
+  if (role !== undefined && !canAccessPayrollClose(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  const blocked = guardGateAndNetwork<HrPayrollGuidedAiStatusResult>(deps);
+  if (blocked) return blocked;
+  try {
+    const value = await deps.client.hr.payroll.guided.aiStatus({});
+    return { ok: true, value };
+  } catch (error) {
+    return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export async function runHrGuidedPayrollSyncAll(
+  deps: PayrollCloseActionDeps,
+  params?: {
+    runId?: string | null;
+    month?: string | null;
+    legalEntityId?: string | null;
+    openIfMissing?: boolean;
+    workingDays?: string | null;
+  },
+  role?: OrgRole,
+): Promise<PayrollCloseActionOutcome<HrPayrollGuidedSyncAllResult>> {
+  if (role !== undefined && !canAccessPayrollClose(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  const blocked = guardGateAndNetwork<HrPayrollGuidedSyncAllResult>(deps);
+  if (blocked) return blocked;
+  const built = buildGuidedPayrollSyncAllInput(params);
+  if (!built.ok) return { ok: false, reason: built.reason };
+  try {
+    const value = await deps.client.hr.payroll.guided.syncAll(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export async function runHrGuidedPayrollBrief(
+  deps: PayrollCloseActionDeps,
+  params: { runId?: string | null; month?: string | null; legalEntityId?: string | null; lang: Locale },
+  role?: OrgRole,
+): Promise<PayrollCloseActionOutcome<HrPayrollGuidedBriefResult>> {
+  if (role !== undefined && !canAccessPayrollClose(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  const blocked = guardGateAndNetwork<HrPayrollGuidedBriefResult>(deps);
+  if (blocked) return blocked;
+  const built = buildGuidedPayrollBriefInput(params);
+  if (!built.ok) return { ok: false, reason: built.reason };
+  try {
+    const value = await deps.client.hr.payroll.guided.brief(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export async function approveHrPayrollRun(
+  deps: PayrollCloseActionDeps,
+  params: { runId: string; fingerprint: string; acceptFlags?: boolean },
+  role?: OrgRole,
+): Promise<PayrollCloseActionOutcome<HrPayrollRunApproveResult>> {
+  if (role !== undefined && !canAccessPayrollClose(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  const blocked = guardGateAndNetwork<HrPayrollRunApproveResult>(deps);
+  if (blocked) return blocked;
+  const built = buildApprovePayrollRunInput(params);
+  if (!built.ok) return { ok: false, reason: built.reason };
+  try {
+    const value = await deps.client.hr.payroll.runs.approve(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export async function publishHrGuidedPayslips(
+  deps: PayrollCloseActionDeps,
+  params: {
+    runId: string;
+    publishReceipts?: boolean;
+    sendEmails?: boolean;
+    notifyChat?: boolean;
+  },
+  role?: OrgRole,
+): Promise<PayrollCloseActionOutcome<HrPayrollGuidedPublishPayslipsResult>> {
+  if (role !== undefined && !canAccessPayrollClose(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  const blocked = guardGateAndNetwork<HrPayrollGuidedPublishPayslipsResult>(deps);
+  if (blocked) return blocked;
+  const built = buildGuidedPayrollPublishPayslipsInput(params);
+  if (!built.ok) return { ok: false, reason: built.reason };
+  try {
+    const value = await deps.client.hr.payroll.guided.publishPayslips(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export async function retryFailedHrPayslipEmails(
+  deps: PayrollCloseActionDeps,
+  runId: string,
+  role?: OrgRole,
+): Promise<PayrollCloseActionOutcome<HrPayslipEmailSendResult>> {
+  if (role !== undefined && !canAccessPayrollClose(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  const blocked = guardGateAndNetwork<HrPayslipEmailSendResult>(deps);
+  if (blocked) return blocked;
+  const runBuilt = buildPayrollRunIdInput(runId);
+  if (!runBuilt.ok) return { ok: false, reason: runBuilt.reason };
+  try {
+    const list = await deps.client.hr.payroll.payslips.emailList(runBuilt.payload);
+    const failedEmployeeIds = extractFailedPayslipEmailEmployeeIds(list.rows);
+    if (failedEmployeeIds.length === 0) {
+      return {
+        ok: true,
+        value: {
+          runId: runBuilt.payload.runId,
+          noticeKind: 'payslip',
+          queuedCount: 0,
+          skippedAlreadySentCount: 0,
+          skippedInFlightCount: 0,
+          skippedFailedCount: 0,
+          skippedNoEmailCount: 0,
+          suppressedCount: 0,
+        },
+      };
+    }
+    const built = buildRetryFailedPayslipEmailsInput(runBuilt.payload.runId, failedEmployeeIds);
+    if (!built.ok) return { ok: false, reason: built.reason };
+    const value = await deps.client.hr.payroll.payslips.emailSend(built.payload);
     return { ok: true, value };
   } catch (error) {
     return mapPayrollCloseError(error, deps.onKernelError);

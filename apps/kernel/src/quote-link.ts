@@ -5,21 +5,27 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  MILESTONE_PAYMENT_CODE_PATTERN,
   QUOTE_CUSTOMER_RESPONSE_NOTE_MAX,
   QUOTE_LOGO_MAX_BYTES,
   QUOTE_LOGO_TYPES,
   QUOTE_PAYMENT_CODE_PATTERN,
   QUOTE_TOKEN_PATTERN,
   sanitizePublicPaymentCollection,
+  zPublicMilestoneVietQr,
   zPublicQuoteVietQr,
   zQuotePublicAcceptInput,
   zQuotePublicDeclineInput,
+  zQuoteSignBridge,
+  type PublicMilestoneVietQr,
+  type PublicQuoteMilestone,
   type PublicQuoteVietQr,
   type QuoteCustomerResponseAction,
   type QuoteDeclineReasonCode,
   type QuoteDocument,
   type QuotePublicAcceptResult,
   type QuotePublicDeclineResult,
+  type QuoteSignBridge,
 } from '@ludy/kernel-contract';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
 import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
@@ -46,7 +52,7 @@ const tokenBucket = (token: string): string => createHash('sha256').update(token
 // and verified NAPAS BIN via vietQrForBank. Returns null if bank BIN is unverified or inputs fail checks.
 export function sanitizePublicQuoteVietQr(
   raw: unknown,
-  quote: { currency?: string | undefined; total: string; paymentStatus?: string | undefined },
+  quote: { currency?: string | undefined; total: string; giftCardAppliedAmount?: string | undefined; paymentStatus?: string | undefined },
 ): PublicQuoteVietQr | null {
   if ((quote.currency ?? 'VND') !== 'VND') return null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -61,7 +67,9 @@ export function sanitizePublicQuoteVietQr(
   let normalizedAmount: string;
   try {
     const parsedAmount = money(rawAmount);
-    if (parsedAmount.lessThanOrEqualTo(0) || !parsedAmount.equals(money(quote.total))) return null;
+    const rawDue = money(quote.total).minus(money(quote.giftCardAppliedAmount ?? '0'));
+    const expectedDue = rawDue.lessThan(0) ? money('0') : rawDue;
+    if (parsedAmount.lessThanOrEqualTo(0) || !parsedAmount.equals(expectedDue)) return null;
     normalizedAmount = parsedAmount.toFixed();
   } catch {
     return null;
@@ -117,24 +125,146 @@ export function sanitizePublicQuoteVietQr(
   return null;
 }
 
+// Fail-closed sanitizer for per-milestone VND VietQR on public quote, order, and customer-portal views (#12627).
+// Strictly VND only; generates EMVCo VietQR with ONLY the unique LDYM transfer code in memo (zero PII)
+// and verified NAPAS BIN via vietQrForBank. Returns null if bank BIN is unverified, order is cancelled,
+// or inputs fail checks.
+export function sanitizePublicMilestoneVietQr(
+  raw: unknown,
+  milestone: { currency?: string | undefined; amount: string; orderStatus?: string | undefined; status?: string | undefined },
+): PublicMilestoneVietQr | null {
+  if ((milestone.currency ?? 'VND') !== 'VND') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const status = obj.status === 'paid' ? 'paid' : obj.status === 'pending' ? 'pending' : null;
+  if (!status) return null;
+  const transferCode = typeof obj.transferCode === 'string' ? obj.transferCode.trim().toUpperCase() : '';
+  if (!MILESTONE_PAYMENT_CODE_PATTERN.test(transferCode)) return null;
+  if (obj.currency !== 'VND') return null;
+  const rawAmount = typeof obj.amount === 'string' ? obj.amount.trim() : '';
+  if (!/^\d{1,16}(\.\d{1,4})?$/.test(rawAmount)) return null;
+  let normalizedAmount: string;
+  try {
+    const parsedAmount = money(rawAmount);
+    if (parsedAmount.lessThanOrEqualTo(0) || !parsedAmount.equals(money(milestone.amount))) return null;
+    normalizedAmount = parsedAmount.toFixed();
+  } catch {
+    return null;
+  }
+  const paidAt = typeof obj.paidAt === 'string' && obj.paidAt.length > 0 && obj.paidAt.length <= 64 ? obj.paidAt : null;
+  if (status === 'paid') {
+    const parsed = zPublicMilestoneVietQr.safeParse({
+      status: 'paid',
+      transferCode,
+      amount: normalizedAmount,
+      currency: 'VND',
+      bankCode: null,
+      accountNumber: null,
+      qrData: null,
+      paidAt,
+    });
+    return parsed.success ? parsed.data : null;
+  }
+  if (milestone.orderStatus === 'cancelled' || milestone.status !== 'pending') return null;
+  const rawCandidates: Array<{ bankCode: string; accountNumber: string }> = [];
+  if (Array.isArray(obj.candidates)) {
+    for (const entry of obj.candidates) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const item = entry as Record<string, unknown>;
+      const bankCode = typeof item.bankCode === 'string' ? item.bankCode.trim().toUpperCase() : '';
+      const accountNumber = typeof item.accountNumber === 'string' ? item.accountNumber.replace(/\s+/g, '') : '';
+      if (bankCode && accountNumber) rawCandidates.push({ bankCode, accountNumber });
+    }
+  } else {
+    const bankCode = typeof obj.bankCode === 'string' ? obj.bankCode.trim().toUpperCase() : '';
+    const accountNumber = typeof obj.accountNumber === 'string' ? obj.accountNumber.replace(/\s+/g, '') : '';
+    if (bankCode && accountNumber) rawCandidates.push({ bankCode, accountNumber });
+  }
+  for (const candidate of rawCandidates) {
+    const qrData = vietQrForBank(candidate.bankCode, {
+      accountNumber: candidate.accountNumber,
+      amount: normalizedAmount,
+      memo: transferCode,
+    });
+    if (!qrData) continue;
+    const parsed = zPublicMilestoneVietQr.safeParse({
+      status: 'pending',
+      transferCode,
+      amount: normalizedAmount,
+      currency: 'VND',
+      bankCode: candidate.bankCode,
+      accountNumber: candidate.accountNumber,
+      qrData,
+      paidAt: null,
+    });
+    if (parsed.success) return parsed.data;
+  }
+  return null;
+}
+
 // null: a malformed body, or a token that names no live link (the same answer either way).
 export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteDocument | null> {
   const input = zView.safeParse(body);
   if (!input.success) return null;
   if (!(await publicPageAllowed(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token))) return null;
   const raw = await runtime.orgless(async (db) => {
-    const { rows } = await sql<{ page: (QuoteDocument & { paymentCollection?: unknown; vietQr?: unknown }) | null }>`
+    const { rows } = await sql<{
+      page:
+        | (Omit<QuoteDocument, 'milestones'> & {
+            paymentCollection?: unknown;
+            vietQr?: unknown;
+            milestones?: Array<Omit<PublicQuoteMilestone, 'vietQr'> & { vietQr?: unknown }>;
+          })
+        | null;
+    }>`
       SELECT ludy_crm.quote_link_view(${input.data.token}) AS page
     `.execute(db);
     return rows[0]?.page ?? null;
   });
   if (!raw) return null;
-  const { paymentCollection: rawPc, vietQr: rawVietQr, ...rest } = raw;
-  if (rawPc === undefined && rawVietQr === undefined) return rest;
+  const { paymentCollection: rawPc, vietQr: rawVietQr, milestones: rawMilestones, ...rest } = raw;
+  const hasMilestones = Array.isArray(rawMilestones) && rawMilestones.length > 0;
+  const needsFinance = rawPc !== undefined || rawVietQr !== undefined || hasMilestones;
+  const needsSignBridge = rest.status === 'accepted';
+  if (!needsFinance && !needsSignBridge) return rest;
+
   const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token);
+  let signBridge: QuoteSignBridge | undefined;
+  if (
+    needsSignBridge &&
+    orgId !== null &&
+    runtime.installed('sign') &&
+    (await runtime.appEntitled(orgId, 'sign').catch(() => false))
+  ) {
+    const rawBridge = await runtime
+      .orgless(async (db) => {
+        const { rows } = await sql<{ bridge: unknown }>`
+          SELECT ludy_sign.public_quote_sign_bridge_for_token(${orgId}::uuid, ${input.data.token}) AS bridge
+        `.execute(db);
+        return rows[0]?.bridge ?? null;
+      })
+      .catch(() => null);
+    const parsedBridge = zQuoteSignBridge.safeParse(rawBridge);
+    if (parsedBridge.success) {
+      signBridge = parsedBridge.data;
+    }
+  }
+
+  if (!needsFinance) {
+    return {
+      ...rest,
+      ...(signBridge ? { signBridge } : {}),
+    };
+  }
   const financeEntitled =
     orgId !== null && runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
-  if (!financeEntitled) return rest;
+  if (!financeEntitled) {
+    return {
+      ...rest,
+      ...(hasMilestones ? { milestones: rawMilestones.map(({ vietQr: _v, ...m }) => ({ ...m, vietQr: null })) } : {}),
+      ...(signBridge ? { signBridge } : {}),
+    };
+  }
   const rawSanitizedPc = sanitizePublicPaymentCollection(rawPc);
   const paymentCollection =
     rest.paymentStatus !== undefined && rest.paymentStatus !== 'unpaid' && rawSanitizedPc?.status === 'pending'
@@ -143,12 +273,25 @@ export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteD
   const vietQr = sanitizePublicQuoteVietQr(rawVietQr, {
     currency: rest.currency,
     total: rest.total,
+    giftCardAppliedAmount: rest.giftCardAppliedAmount,
     paymentStatus: rest.paymentStatus,
   });
+  const milestones: PublicQuoteMilestone[] | undefined = hasMilestones
+    ? rawMilestones.map(({ vietQr: mVietQr, ...m }) => ({
+        ...m,
+        vietQr: sanitizePublicMilestoneVietQr(mVietQr, {
+          currency: rest.currency,
+          amount: m.amount,
+          status: m.status,
+        }),
+      }))
+    : undefined;
   return {
     ...rest,
     ...(paymentCollection ? { paymentCollection } : {}),
     ...(vietQr ? { vietQr } : {}),
+    ...(milestones ? { milestones } : {}),
+    ...(signBridge ? { signBridge } : {}),
   };
 }
 

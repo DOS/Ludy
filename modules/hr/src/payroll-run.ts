@@ -79,7 +79,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { computeAnnualLeaveBalance } from './leave.ts';
-import { vietnamDay, workPermitAlertsFor } from './employees.ts';
+import { legalEntityScopeSql, vietnamDay, workPermitAlertsFor } from './employees.ts';
 import { loadActiveGlobalDeductionRules } from './global-deduction-rules.ts';
 import { BRANCH_ALLOCATION_WRITE_COLUMNS, hrManifest } from './manifest.ts';
 import { isoDate as iso, monthEnd, monthStart, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
@@ -482,6 +482,87 @@ export function figuresOf(
   }
 }
 
+export interface DueScheduledPayChangesResult {
+  count: number;
+  employeeIds: string[];
+}
+
+const moneyEqualNullable = (a: string | null, b: string | null): boolean =>
+  a === null || b === null ? a === b : money(a).equals(money(b));
+
+/**
+ * Matches `rowHasPayChange` in `job-pay-changes.ts`: true when a lifecycle change modifies pay basis or any pay rate.
+ */
+function scheduledRowHasPayChange(row: {
+  previous_pay_basis: string | null;
+  new_pay_basis: string | null;
+  previous_base_wage: string | null;
+  new_base_wage: string | null;
+  previous_hourly_rate: string | null;
+  new_hourly_rate: string | null;
+  previous_piece_rate: string | null;
+  new_piece_rate: string | null;
+}): boolean {
+  if (row.new_pay_basis !== null && row.new_pay_basis !== row.previous_pay_basis) return true;
+  if (row.new_base_wage !== null && !moneyEqualNullable(row.previous_base_wage, row.new_base_wage)) return true;
+  if (row.new_hourly_rate !== null && !moneyEqualNullable(row.previous_hourly_rate, row.new_hourly_rate)) return true;
+  if (row.new_piece_rate !== null && !moneyEqualNullable(row.previous_piece_rate, row.new_piece_rate)) return true;
+  return false;
+}
+
+/**
+ * Counts approved-but-unapplied scheduled pay changes whose effective date affects `month`
+ * (`effective_on <= YYYY-MM-01`, matching `termsInForceForMonth` and `resolvePayrollEffectiveMonth`),
+ * scoped to active, non-erased employees eligible for the month so ended employees cannot permanently block runs.
+ */
+export async function loadDueScheduledPayChangesForMonth(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  month: string,
+): Promise<DueScheduledPayChangesResult> {
+  const start = monthStart(month);
+  const rows = await ctx.trx
+    .selectFrom('ludy_hr.employee_lifecycle_change as c')
+    .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+      j.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
+    )
+    .leftJoin('ludy_hr.contract_addendum as a', (j) =>
+      j.onRef('a.org_id', '=', 'c.org_id').onRef('a.id', '=', 'c.contract_addendum_id'),
+    )
+    .select([
+      'c.employee_id',
+      'c.previous_pay_basis',
+      'c.new_pay_basis',
+      'c.previous_base_wage',
+      'c.new_base_wage',
+      'c.previous_hourly_rate',
+      'c.new_hourly_rate',
+      'c.previous_piece_rate',
+      'c.new_piece_rate',
+    ])
+    .where('c.org_id', '=', ctx.orgId)
+    .where('c.legal_entity_id', '=', legalEntityId)
+    .where('c.status', '=', 'scheduled')
+    .where('c.effective_on', '<=', start)
+    .where('c.applied_employment_id', 'is', null)
+    .where('a.synced_employment_id', 'is', null)
+    .where('e.erased_at', 'is', null)
+    .where((eb) =>
+      eb.or([
+        eb('e.ended_on', 'is', null),
+        eb.and([eb('e.ended_on', '>=', start), sql<boolean>`c.effective_on <= e.ended_on`]),
+      ]),
+    )
+    .where(legalEntityScopeSql('c.legal_entity_id'))
+    .execute();
+
+  const payRows = rows.filter(scheduledRowHasPayChange);
+  return {
+    count: payRows.length,
+    employeeIds: [...new Set(payRows.map((row) => row.employee_id))],
+  };
+}
+
 // The people a month pays and the terms and dependents each has on it, read in the user's context (the people tables are owner and admin only in the database).
 export async function peopleOf(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
@@ -547,7 +628,7 @@ export async function peopleOf(
 
 export const parseInputs = (value: unknown): HrPayrollInputs => zHrPayrollInputs.parse(value ?? {});
 
-function formatSyncBhxhDays(raw: string): string {
+export function formatSyncBhxhDays(raw: string): string {
   const exact = money(raw);
   const normalized = exact.toDecimalPlaces(2).toFixed();
   if (exact.isNegative() || exact.greaterThan('99.99') || !/^\d{1,2}(\.\d{1,2})?$/.test(normalized)) {
@@ -1548,13 +1629,172 @@ export async function loadRun(ctx: Ctx, runId: string) {
 // Commands
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-async function readTenantPayrollPack(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<{ base_currency: string; localization_pack: 'vn' | 'global' }> {
+export async function readTenantPayrollPack(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<{ base_currency: string; localization_pack: 'vn' | 'global' }> {
   const tenant = await ctx.trx
     .selectFrom('ludy_kernel.tenant')
     .select(['base_currency', 'localization_pack'])
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
   return tenant ?? { base_currency: 'VND', localization_pack: 'vn' };
+}
+
+export interface OpenDraftPayrollRunCoreResult {
+  runId: string;
+  legalEntityId: string;
+  month: string;
+  lines: number;
+  people: readonly { employeeId: string }[];
+  copiedFromLastMonth: number;
+}
+
+export async function openDraftPayrollRunCore(
+  ctx: Ctx,
+  input: {
+    month: string;
+    legalEntityId?: string | undefined;
+    workingDays?: string | undefined;
+    skipLock?: boolean | undefined;
+  },
+): Promise<OpenDraftPayrollRunCoreResult> {
+  const userId = userOf(ctx.actor);
+  const tenant = await readTenantPayrollPack(ctx);
+  const entity = input.legalEntityId
+    ? await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.legalEntityId).executeTakeFirst()
+    : await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('is_default', '=', true).executeTakeFirst();
+  if (!entity) throw new DomainError('HR_LEGAL_ENTITY_REQUIRED', 422, 'Hãy chọn pháp nhân của bảng lương');
+  if (!input.skipLock) {
+    await lockOvertimeRun(ctx.trx, ctx.orgId, entity.id, input.month);
+  }
+  const exists = await ctx.trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity.id)
+    .where('month', '=', input.month)
+    .executeTakeFirst();
+  if (exists) throw new DomainError('HR_RUN_EXISTS', 409, `Đã có bảng lương tháng ${input.month}`, { runId: exists.id });
+  const workingDays = input.workingDays ?? HR_DEFAULT_WORKING_DAYS;
+  const run = await ctx.trx
+    .insertInto('ludy_hr.payroll_run')
+    .values({
+      org_id: ctx.orgId,
+      legal_entity_id: entity.id,
+      month: input.month,
+      working_days: workingDays,
+      currency: tenant.base_currency,
+      localization_pack: tenant.localization_pack,
+      created_by: userId,
+      created_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  const people = await peopleOf(ctx, entity.id, input.month);
+  // Last month's pay lines of the same entity, currency, and localization pack, for what recurs.
+  const before = await ctx.trx
+    .selectFrom('ludy_hr.payroll_line as l')
+    .innerJoin('ludy_hr.payroll_run as r', (join) => join.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'))
+    .select(['l.employee_id', 'l.employment_id', 'l.inputs'])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('r.legal_entity_id', '=', entity.id)
+    .where('r.month', '=', previousMonth(input.month))
+    .where('r.currency', '=', tenant.base_currency)
+    .where('r.localization_pack', '=', tenant.localization_pack)
+    .where('l.kind', '=', 'pay')
+    .execute();
+  const lastInputs = new Map(before.map((b) => [b.employee_id, { employment_id: b.employment_id, inputs: b.inputs }]));
+  const personIds = people.map((p) => p.employeeId);
+  const bhxhByEmployee =
+    tenant.localization_pack === 'global'
+      ? new Map<string, { sicknessBhxhDays?: string; maternityBhxhDays?: string }>()
+      : await loadBhxhLeaveByEmployee(ctx, personIds, input.month);
+  const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, personIds, input.month);
+  const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, personIds, entity.id, input.month);
+  const openWorkedDaysByEmployee = new Map<string, string>(
+    personIds.map((empId) => {
+      const bhxh = bhxhByEmployee.get(empId);
+      return [
+        empId,
+        effectiveWorkedDaysForAllowances(workingDays, {
+          sicknessBhxhDays: bhxh?.sicknessBhxhDays,
+          maternityBhxhDays: bhxh?.maternityBhxhDays,
+        }),
+      ];
+    }),
+  );
+  const catalogAllowancesByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, personIds, entity.id, input.month, {
+    defaultWorkingDays: workingDays,
+    workedDaysByEmployee: openWorkedDaysByEmployee,
+    currency: tenant.base_currency,
+  });
+  const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, entity.id, input.month, {
+    currency: tenant.base_currency,
+  });
+  const globalRules = await loadGlobalRulesForRun(
+    ctx,
+    { legal_entity_id: entity.id, localization_pack: tenant.localization_pack },
+    personIds,
+  );
+  const linkedAdvIds: string[] = [];
+  const linkedAdvInstIds: string[] = [];
+  const linkedAdjIds: string[] = [];
+  const linkedTripExpIds: string[] = [];
+  const linkedStaffExpIds: string[] = [];
+  const linkedKpiIds: string[] = [];
+  for (const person of people) {
+    const stage6b = stage6bByEmployee.get(person.employeeId);
+    const approvedKpi = approvedKpiByEmployee.get(person.employeeId);
+    const inputs = initialInputsFor(
+      person,
+      lastInputs.get(person.employeeId),
+      bhxhByEmployee.get(person.employeeId),
+      overtimeByEmployee.get(person.employeeId),
+      stage6b,
+      catalogAllowancesByEmployee.get(person.employeeId),
+      approvedKpi,
+    );
+    if (stage6b) {
+      linkedAdvIds.push(...stage6b.advanceIds);
+      linkedAdvInstIds.push(...stage6b.installmentIds);
+      linkedAdjIds.push(...stage6b.retroIds, ...stage6b.offsetIds);
+      linkedTripExpIds.push(...stage6b.tripExpenseIds);
+      linkedStaffExpIds.push(...stage6b.staffExpenseIds);
+    }
+    if (approvedKpi) {
+      linkedKpiIds.push(...approvedKpi.entryIds);
+    }
+    const f = figuresOf(person, inputs, input.month, workingDays, {
+      localizationPack: tenant.localization_pack,
+      currency: tenant.base_currency,
+      globalRules: rulesForEmployee(globalRules, person.employeeId),
+    });
+    await ctx.trx
+      .insertInto('ludy_hr.payroll_line')
+      .values({
+        org_id: ctx.orgId,
+        legal_entity_id: entity.id,
+        run_id: run.id,
+        employee_id: person.employeeId,
+        employment_id: person.terms.id,
+        kind: 'pay',
+        inputs: JSON.stringify(inputs),
+        ...f,
+        created_by: userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .execute();
+  }
+  await linkSyncedStage6bRun(ctx, run.id, linkedAdvIds, linkedAdjIds, linkedTripExpIds, linkedAdvInstIds, linkedStaffExpIds);
+  await linkSyncedStage8cRun(ctx, run.id, linkedKpiIds);
+  return {
+    runId: run.id,
+    legalEntityId: entity.id,
+    month: input.month,
+    lines: people.length,
+    people,
+    copiedFromLastMonth: people.filter((p) => lastInputs.has(p.employeeId)).length,
+  };
 }
 
 export const runOpen = defineCommand({
@@ -1578,139 +1818,204 @@ export const runOpen = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['payroll_run_id', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
-    const userId = userOf(ctx.actor);
-    const tenant = await readTenantPayrollPack(ctx);
-    const entity = input.legalEntityId
-      ? await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.legalEntityId).executeTakeFirst()
-      : await ctx.trx.selectFrom('ludy_kernel.legal_entity').select('id').where('org_id', '=', ctx.orgId).where('is_default', '=', true).executeTakeFirst();
-    if (!entity) throw new DomainError('HR_LEGAL_ENTITY_REQUIRED', 422, 'Hãy chọn pháp nhân của bảng lương');
-    await lockOvertimeRun(ctx.trx, ctx.orgId, entity.id, input.month);
-    const exists = await ctx.trx
-      .selectFrom('ludy_hr.payroll_run')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', entity.id)
-      .where('month', '=', input.month)
-      .executeTakeFirst();
-    if (exists) throw new DomainError('HR_RUN_EXISTS', 409, `Đã có bảng lương tháng ${input.month}`, { runId: exists.id });
-    const workingDays = input.workingDays ?? HR_DEFAULT_WORKING_DAYS;
-    const run = await ctx.trx
-      .insertInto('ludy_hr.payroll_run')
-      .values({
-        org_id: ctx.orgId,
-        legal_entity_id: entity.id,
-        month: input.month,
-        working_days: workingDays,
-        currency: tenant.base_currency,
-        localization_pack: tenant.localization_pack,
-        created_by: userId,
-        created_at: ctx.now,
-        updated_at: ctx.now,
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    const people = await peopleOf(ctx, entity.id, input.month);
-    // Last month's pay lines of the same entity, currency, and localization pack, for what recurs.
-    const before = await ctx.trx
-      .selectFrom('ludy_hr.payroll_line as l')
-      .innerJoin('ludy_hr.payroll_run as r', (join) => join.onRef('r.org_id', '=', 'l.org_id').onRef('r.id', '=', 'l.run_id'))
-      .select(['l.employee_id', 'l.employment_id', 'l.inputs'])
-      .where('l.org_id', '=', ctx.orgId)
-      .where('r.legal_entity_id', '=', entity.id)
-      .where('r.month', '=', previousMonth(input.month))
-      .where('r.currency', '=', tenant.base_currency)
-      .where('r.localization_pack', '=', tenant.localization_pack)
-      .where('l.kind', '=', 'pay')
-      .execute();
-    const lastInputs = new Map(before.map((b) => [b.employee_id, { employment_id: b.employment_id, inputs: b.inputs }]));
-    const personIds = people.map((p) => p.employeeId);
-    const bhxhByEmployee =
-      tenant.localization_pack === 'global'
-        ? new Map<string, { sicknessBhxhDays?: string; maternityBhxhDays?: string }>()
-        : await loadBhxhLeaveByEmployee(ctx, personIds, input.month);
-    const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, personIds, input.month);
-    const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, personIds, entity.id, input.month);
-    const openWorkedDaysByEmployee = new Map<string, string>(
-      personIds.map((empId) => {
-        const bhxh = bhxhByEmployee.get(empId);
-        return [
-          empId,
-          effectiveWorkedDaysForAllowances(workingDays, {
-            sicknessBhxhDays: bhxh?.sicknessBhxhDays,
-            maternityBhxhDays: bhxh?.maternityBhxhDays,
-          }),
-        ];
-      }),
-    );
-    const catalogAllowancesByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, personIds, entity.id, input.month, {
-      defaultWorkingDays: workingDays,
-      workedDaysByEmployee: openWorkedDaysByEmployee,
-      currency: tenant.base_currency,
-    });
-    const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, entity.id, input.month, {
-      currency: tenant.base_currency,
-    });
-    const globalRules = await loadGlobalRulesForRun(
-      ctx,
-      { legal_entity_id: entity.id, localization_pack: tenant.localization_pack },
-      personIds,
-    );
-    const linkedAdvIds: string[] = [];
-    const linkedAdvInstIds: string[] = [];
-    const linkedAdjIds: string[] = [];
-    const linkedTripExpIds: string[] = [];
-    const linkedStaffExpIds: string[] = [];
-    const linkedKpiIds: string[] = [];
-    for (const person of people) {
-      const stage6b = stage6bByEmployee.get(person.employeeId);
-      const approvedKpi = approvedKpiByEmployee.get(person.employeeId);
-      const inputs = initialInputsFor(
+    const { people, ...opened } = await openDraftPayrollRunCore(ctx, input);
+    ctx.audit({ runId: opened.runId, month: opened.month, lines: people.length, copiedFromLastMonth: opened.copiedFromLastMonth });
+    return { runId: opened.runId, lines: people.length };
+  },
+});
+
+export interface RecalculateDraftPayrollRunCoreResult {
+  runId: string;
+  lines: number;
+  recalculated: number;
+  added: number;
+  removed: number;
+  workingDaysChanged: boolean;
+  skippedManualOverrideLines: number;
+}
+
+export async function recalculateDraftPayrollRunCore(
+  ctx: Ctx,
+  input: { runId: string; workingDays?: string | undefined; skipLock?: boolean | undefined },
+): Promise<RecalculateDraftPayrollRunCoreResult> {
+  const userId = userOf(ctx.actor);
+  if (!input.skipLock) {
+    const meta = await loadRunMeta(ctx, input.runId);
+    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
+  }
+  const run = await loadRun(ctx, input.runId);
+  if (run.status !== 'draft') throw notDraft();
+  const workingDays = input.workingDays ?? run.working_days;
+  if (workingDays !== run.working_days) {
+    await ctx.trx.updateTable('ludy_hr.payroll_run').set({ working_days: workingDays, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', run.id).execute();
+  }
+  const people = await peopleOf(ctx, run.legal_entity_id, run.month);
+  const lines = await ctx.trx
+    .selectFrom('ludy_hr.payroll_line')
+    .select(['id', 'employee_id', 'employment_id', 'inputs'])
+    .where('org_id', '=', ctx.orgId)
+    .where('run_id', '=', run.id)
+    .where('kind', '=', 'pay')
+    .execute();
+  const byEmployee = new Map(lines.map((l) => [l.employee_id, l]));
+  const newlyPaidIds = people.filter((p) => !byEmployee.has(p.employeeId)).map((p) => p.employeeId);
+  const personIds = people.map((p) => p.employeeId);
+  const bhxhByEmployee =
+    run.localization_pack === 'global'
+      ? new Map<string, { sicknessBhxhDays?: string; maternityBhxhDays?: string }>()
+      : await loadBhxhLeaveByEmployee(ctx, newlyPaidIds, run.month);
+  const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, personIds, run.month);
+  const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, personIds, run.legal_entity_id, run.month);
+  const recalcWorkedDaysByEmployee = new Map<string, string>(
+    personIds.map((empId) => {
+      const existingLine = byEmployee.get(empId);
+      if (existingLine) {
+        return [empId, effectiveWorkedDaysForAllowances(workingDays, parseInputs(existingLine.inputs))];
+      }
+      const bhxh = bhxhByEmployee.get(empId);
+      return [
+        empId,
+        effectiveWorkedDaysForAllowances(workingDays, {
+          sicknessBhxhDays: bhxh?.sicknessBhxhDays,
+          maternityBhxhDays: bhxh?.maternityBhxhDays,
+        }),
+      ];
+    }),
+  );
+  const catalogAllowancesByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, personIds, run.legal_entity_id, run.month, {
+    defaultWorkingDays: workingDays,
+    workedDaysByEmployee: recalcWorkedDaysByEmployee,
+    currency: run.currency,
+  });
+  const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, run.legal_entity_id, run.month, {
+    commissionRunId: run.id,
+    currency: run.currency,
+  });
+  const globalRules = await loadGlobalRulesForRun(ctx, run, personIds);
+  const linkedAdvIds: string[] = [];
+  const linkedAdvInstIds: string[] = [];
+  const linkedAdjIds: string[] = [];
+  const linkedTripExpIds: string[] = [];
+  const linkedStaffExpIds: string[] = [];
+  const linkedKpiIds: string[] = [];
+  let added = 0;
+  let skippedManualOverrideLines = 0;
+  for (const person of people) {
+    const existing = byEmployee.get(person.employeeId);
+    const approvedOt = overtimeByEmployee.get(person.employeeId) ?? [];
+    const approvedStage6b = stage6bByEmployee.get(person.employeeId);
+    const catalogAllowances = catalogAllowancesByEmployee.get(person.employeeId);
+    const approvedKpi = approvedKpiByEmployee.get(person.employeeId);
+    if (existing) {
+      const parsed = parseInputs(existing.inputs);
+      let nextInputs =
+        person.terms.termMonths !== null && existing.employment_id !== person.terms.id
+          ? { ...parsed, contractTermMonths: person.terms.termMonths }
+          : parsed;
+      const patch = syncOvertimePatch(parsed, approvedOt);
+      if (patch) {
+        nextInputs = { ...nextInputs, ...patch };
+      }
+      const s6b = syncStage6bPatch(nextInputs, approvedStage6b);
+      if (s6b.changed) {
+        nextInputs = { ...nextInputs, ...s6b.patch };
+      }
+      const s8c = syncStage8cInputs(nextInputs, catalogAllowances, approvedKpi);
+      if (s8c.changed) {
+        nextInputs = s8c.nextInputs;
+      }
+      if (s6b.skippedManualOverrideFields.length > 0 || s8c.skippedManualOverride) {
+        skippedManualOverrideLines += 1;
+      }
+      linkedAdvIds.push(...s6b.advanceIds);
+      linkedAdvInstIds.push(...s6b.installmentIds);
+      linkedAdjIds.push(...s6b.adjustmentIds);
+      linkedTripExpIds.push(...s6b.tripExpenseIds);
+      linkedStaffExpIds.push(...s6b.staffExpenseIds);
+      linkedKpiIds.push(...s8c.kpiEntryIds);
+      const f = figuresOf(person, nextInputs, run.month, workingDays, {
+        localizationPack: run.localization_pack,
+        currency: run.currency,
+        globalRules: rulesForEmployee(globalRules, person.employeeId),
+      });
+      await ctx.trx
+        .updateTable('ludy_hr.payroll_line')
+        .set({
+          employment_id: person.terms.id,
+          ...(nextInputs !== parsed ? { inputs: JSON.stringify(nextInputs) } : {}),
+          ...f,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .execute();
+    } else {
+      const freshInputs = initialInputsFor(
         person,
-        lastInputs.get(person.employeeId),
+        undefined,
         bhxhByEmployee.get(person.employeeId),
-        overtimeByEmployee.get(person.employeeId),
-        stage6b,
-        catalogAllowancesByEmployee.get(person.employeeId),
+        approvedOt,
+        approvedStage6b,
+        catalogAllowances,
         approvedKpi,
       );
-      if (stage6b) {
-        linkedAdvIds.push(...stage6b.advanceIds);
-        linkedAdvInstIds.push(...stage6b.installmentIds);
-        linkedAdjIds.push(...stage6b.retroIds, ...stage6b.offsetIds);
-        linkedTripExpIds.push(...stage6b.tripExpenseIds);
-        linkedStaffExpIds.push(...stage6b.staffExpenseIds);
+      if (approvedStage6b) {
+        linkedAdvIds.push(...approvedStage6b.advanceIds);
+        linkedAdvInstIds.push(...approvedStage6b.installmentIds);
+        linkedAdjIds.push(...approvedStage6b.retroIds, ...approvedStage6b.offsetIds);
+        linkedTripExpIds.push(...approvedStage6b.tripExpenseIds);
+        linkedStaffExpIds.push(...approvedStage6b.staffExpenseIds);
       }
       if (approvedKpi) {
         linkedKpiIds.push(...approvedKpi.entryIds);
       }
-      const f = figuresOf(person, inputs, input.month, workingDays, {
-        localizationPack: tenant.localization_pack,
-        currency: tenant.base_currency,
+      const f = figuresOf(person, freshInputs, run.month, workingDays, {
+        localizationPack: run.localization_pack,
+        currency: run.currency,
         globalRules: rulesForEmployee(globalRules, person.employeeId),
       });
       await ctx.trx
         .insertInto('ludy_hr.payroll_line')
-        .values({
-          org_id: ctx.orgId,
-          legal_entity_id: entity.id,
-          run_id: run.id,
-          employee_id: person.employeeId,
-          employment_id: person.terms.id,
-          kind: 'pay',
-          inputs: JSON.stringify(inputs),
-          ...f,
-          created_by: userId,
-          created_at: ctx.now,
-          updated_at: ctx.now,
-        })
+        .values({ org_id: ctx.orgId, legal_entity_id: run.legal_entity_id, run_id: run.id, employee_id: person.employeeId, employment_id: person.terms.id, kind: 'pay', inputs: JSON.stringify(freshInputs), ...f, created_by: userId, created_at: ctx.now, updated_at: ctx.now })
         .execute();
+      added += 1;
     }
-    await linkSyncedStage6bRun(ctx, run.id, linkedAdvIds, linkedAdjIds, linkedTripExpIds, linkedAdvInstIds, linkedStaffExpIds);
-    await linkSyncedStage8cRun(ctx, run.id, linkedKpiIds);
-    ctx.audit({ runId: run.id, month: input.month, lines: people.length, copiedFromLastMonth: people.filter((p) => lastInputs.has(p.employeeId)).length });
-    return { runId: run.id, lines: people.length };
-  },
-});
+  }
+  await linkSyncedStage6bRun(ctx, run.id, linkedAdvIds, linkedAdjIds, linkedTripExpIds, linkedAdvInstIds, linkedStaffExpIds);
+  await linkSyncedStage8cRun(ctx, run.id, linkedKpiIds);
+  const paidNow = new Set(people.map((p) => p.employeeId));
+  const gone = lines.filter((l) => !paidNow.has(l.employee_id));
+  if (gone.length > 0) {
+    await ctx.trx
+      .deleteFrom('ludy_hr.payroll_line')
+      .where('org_id', '=', ctx.orgId)
+      .where('run_id', '=', run.id)
+      .where('kind', '=', 'pay')
+      .where(
+        'id',
+        'in',
+        gone.map((l) => l.id),
+      )
+      .execute();
+    const goneEmpIds = [...new Set(gone.map((l) => l.employee_id))];
+    await unlinkStage6bRunForEmployees(
+      ctx,
+      run.id,
+      goneEmpIds,
+      { clearAdvances: true, adjustmentKinds: ['retro_pay', 'offset_deduction'], clearTripExpenses: true },
+    );
+    await unlinkStage8cRunForEmployees(ctx, run.id, goneEmpIds);
+  }
+  return {
+    runId: run.id,
+    lines: people.length,
+    recalculated: people.length - added,
+    added,
+    removed: gone.length,
+    workingDaysChanged: workingDays !== run.working_days,
+    skippedManualOverrideLines,
+  };
+}
 
 export const runRecalculate = defineCommand({
   name: 'hr.payroll.run.recalculate',
@@ -1734,187 +2039,19 @@ export const runRecalculate = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['payroll_run_id', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
-    const userId = userOf(ctx.actor);
-    const meta = await loadRunMeta(ctx, input.runId);
-    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
-    const run = await loadRun(ctx, input.runId);
-    if (run.status !== 'draft') throw notDraft();
-    const workingDays = input.workingDays ?? run.working_days;
-    if (workingDays !== run.working_days) {
-      await ctx.trx.updateTable('ludy_hr.payroll_run').set({ working_days: workingDays, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', run.id).execute();
-    }
-    const people = await peopleOf(ctx, run.legal_entity_id, run.month);
-    const lines = await ctx.trx
-      .selectFrom('ludy_hr.payroll_line')
-      .select(['id', 'employee_id', 'employment_id', 'inputs'])
-      .where('org_id', '=', ctx.orgId)
-      .where('run_id', '=', run.id)
-      .where('kind', '=', 'pay')
-      .execute();
-    const byEmployee = new Map(lines.map((l) => [l.employee_id, l]));
-    const newlyPaidIds = people.filter((p) => !byEmployee.has(p.employeeId)).map((p) => p.employeeId);
-    const personIds = people.map((p) => p.employeeId);
-    const bhxhByEmployee =
-      run.localization_pack === 'global'
-        ? new Map<string, { sicknessBhxhDays?: string; maternityBhxhDays?: string }>()
-        : await loadBhxhLeaveByEmployee(ctx, newlyPaidIds, run.month);
-    const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, personIds, run.month);
-    const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, personIds, run.legal_entity_id, run.month);
-    const recalcWorkedDaysByEmployee = new Map<string, string>(
-      personIds.map((empId) => {
-        const existingLine = byEmployee.get(empId);
-        if (existingLine) {
-          return [empId, effectiveWorkedDaysForAllowances(workingDays, parseInputs(existingLine.inputs))];
-        }
-        const bhxh = bhxhByEmployee.get(empId);
-        return [
-          empId,
-          effectiveWorkedDaysForAllowances(workingDays, {
-            sicknessBhxhDays: bhxh?.sicknessBhxhDays,
-            maternityBhxhDays: bhxh?.maternityBhxhDays,
-          }),
-        ];
-      }),
-    );
-    const catalogAllowancesByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, personIds, run.legal_entity_id, run.month, {
-      defaultWorkingDays: workingDays,
-      workedDaysByEmployee: recalcWorkedDaysByEmployee,
-      currency: run.currency,
-    });
-    const approvedKpiByEmployee = await loadApprovedKpiByEmployee(ctx, personIds, run.legal_entity_id, run.month, {
-      commissionRunId: run.id,
-      currency: run.currency,
-    });
-    const globalRules = await loadGlobalRulesForRun(ctx, run, personIds);
-    const linkedAdvIds: string[] = [];
-    const linkedAdvInstIds: string[] = [];
-    const linkedAdjIds: string[] = [];
-    const linkedTripExpIds: string[] = [];
-    const linkedStaffExpIds: string[] = [];
-    const linkedKpiIds: string[] = [];
-    let added = 0;
-    let skippedManualOverrideLines = 0;
-    for (const person of people) {
-      const existing = byEmployee.get(person.employeeId);
-      const approvedOt = overtimeByEmployee.get(person.employeeId) ?? [];
-      const approvedStage6b = stage6bByEmployee.get(person.employeeId);
-      const catalogAllowances = catalogAllowancesByEmployee.get(person.employeeId);
-      const approvedKpi = approvedKpiByEmployee.get(person.employeeId);
-      if (existing) {
-        const parsed = parseInputs(existing.inputs);
-        let nextInputs =
-          person.terms.termMonths !== null && existing.employment_id !== person.terms.id
-            ? { ...parsed, contractTermMonths: person.terms.termMonths }
-            : parsed;
-        const patch = syncOvertimePatch(parsed, approvedOt);
-        if (patch) {
-          nextInputs = { ...nextInputs, ...patch };
-        }
-        const s6b = syncStage6bPatch(nextInputs, approvedStage6b);
-        if (s6b.changed) {
-          nextInputs = { ...nextInputs, ...s6b.patch };
-        }
-        const s8c = syncStage8cInputs(nextInputs, catalogAllowances, approvedKpi);
-        if (s8c.changed) {
-          nextInputs = s8c.nextInputs;
-        }
-        if (s6b.skippedManualOverrideFields.length > 0 || s8c.skippedManualOverride) {
-          skippedManualOverrideLines += 1;
-        }
-        linkedAdvIds.push(...s6b.advanceIds);
-        linkedAdvInstIds.push(...s6b.installmentIds);
-        linkedAdjIds.push(...s6b.adjustmentIds);
-        linkedTripExpIds.push(...s6b.tripExpenseIds);
-        linkedStaffExpIds.push(...s6b.staffExpenseIds);
-        linkedKpiIds.push(...s8c.kpiEntryIds);
-        const f = figuresOf(person, nextInputs, run.month, workingDays, {
-          localizationPack: run.localization_pack,
-          currency: run.currency,
-          globalRules: rulesForEmployee(globalRules, person.employeeId),
-        });
-        await ctx.trx
-          .updateTable('ludy_hr.payroll_line')
-          .set({
-            employment_id: person.terms.id,
-            ...(nextInputs !== parsed ? { inputs: JSON.stringify(nextInputs) } : {}),
-            ...f,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', existing.id)
-          .execute();
-      } else {
-        // A person hired (or whose first terms were added) since the month was opened.
-        const freshInputs = initialInputsFor(
-          person,
-          undefined,
-          bhxhByEmployee.get(person.employeeId),
-          approvedOt,
-          approvedStage6b,
-          catalogAllowances,
-          approvedKpi,
-        );
-        if (approvedStage6b) {
-          linkedAdvIds.push(...approvedStage6b.advanceIds);
-          linkedAdvInstIds.push(...approvedStage6b.installmentIds);
-          linkedAdjIds.push(...approvedStage6b.retroIds, ...approvedStage6b.offsetIds);
-          linkedTripExpIds.push(...approvedStage6b.tripExpenseIds);
-          linkedStaffExpIds.push(...approvedStage6b.staffExpenseIds);
-        }
-        if (approvedKpi) {
-          linkedKpiIds.push(...approvedKpi.entryIds);
-        }
-        const f = figuresOf(person, freshInputs, run.month, workingDays, {
-          localizationPack: run.localization_pack,
-          currency: run.currency,
-          globalRules: rulesForEmployee(globalRules, person.employeeId),
-        });
-        await ctx.trx
-          .insertInto('ludy_hr.payroll_line')
-          .values({ org_id: ctx.orgId, legal_entity_id: run.legal_entity_id, run_id: run.id, employee_id: person.employeeId, employment_id: person.terms.id, kind: 'pay', inputs: JSON.stringify(freshInputs), ...f, created_by: userId, created_at: ctx.now, updated_at: ctx.now })
-          .execute();
-        added += 1;
-      }
-    }
-    await linkSyncedStage6bRun(ctx, run.id, linkedAdvIds, linkedAdjIds, linkedTripExpIds, linkedAdvInstIds, linkedStaffExpIds);
-    await linkSyncedStage8cRun(ctx, run.id, linkedKpiIds);
-    // A person no longer paid in this month (ended before it, erased, or left with no terms in force since it was opened) leaves the sheet: their pay line is removed from the draft.
-    // Only a draft run's lines can be deleted (the frozen_row guard), so an approved month never loses one.
-    const paidNow = new Set(people.map((p) => p.employeeId));
-    const gone = lines.filter((l) => !paidNow.has(l.employee_id));
-    if (gone.length > 0) {
-      await ctx.trx
-        .deleteFrom('ludy_hr.payroll_line')
-        .where('org_id', '=', ctx.orgId)
-        .where('run_id', '=', run.id)
-        .where('kind', '=', 'pay')
-        .where(
-          'id',
-          'in',
-          gone.map((l) => l.id),
-        )
-        .execute();
-      const goneEmpIds = [...new Set(gone.map((l) => l.employee_id))];
-      await unlinkStage6bRunForEmployees(
-        ctx,
-        run.id,
-        goneEmpIds,
-        { clearAdvances: true, adjustmentKinds: ['retro_pay', 'offset_deduction'], clearTripExpenses: true },
-      );
-      await unlinkStage8cRunForEmployees(ctx, run.id, goneEmpIds);
-    }
+    const res = await recalculateDraftPayrollRunCore(ctx, input);
     ctx.audit({
-      runId: run.id,
-      recalculated: people.length - added,
-      added,
-      removed: gone.length,
-      workingDaysChanged: workingDays !== run.working_days,
-      ...(skippedManualOverrideLines > 0 ? { skippedManualOverrideLines } : {}),
+      runId: res.runId,
+      recalculated: res.recalculated,
+      added: res.added,
+      removed: res.removed,
+      workingDaysChanged: res.workingDaysChanged,
+      ...(res.skippedManualOverrideLines > 0 ? { skippedManualOverrideLines: res.skippedManualOverrideLines } : {}),
     });
     return {
-      runId: run.id,
-      lines: people.length,
-      ...(skippedManualOverrideLines > 0 ? { skippedManualOverrideLines } : {}),
+      runId: res.runId,
+      lines: res.lines,
+      ...(res.skippedManualOverrideLines > 0 ? { skippedManualOverrideLines: res.skippedManualOverrideLines } : {}),
     };
   },
 });
@@ -1983,10 +2120,18 @@ export const lineInputsSet = defineCommand({
         ? existing.unpaidLeaveFromLedger
         : existing.unpaidLeaveDays !== '0' &&
           (await resolveLegacySyncedLineIds(ctx, run.id, run.month, run.created_at, [{ lineId: line.id, employeeId: line.employee_id }])).has(line.id);
-    const unpaidLeaveFromLedger =
-      input.inputs.unpaidLeaveDays === existing.unpaidLeaveDays
-        ? (input.inputs.unpaidLeaveFromLedger ?? existingFromLedger)
-        : false;
+    const unpaidLeaveDays = input.inputs.unpaidLeaveDays ?? existing.unpaidLeaveDays;
+    const unpaidLeaveEdited =
+      input.inputs.unpaidLeaveDays !== undefined &&
+      input.inputs.unpaidLeaveDays !== existing.unpaidLeaveDays;
+    const unpaidLeaveFromLedger = unpaidLeaveEdited
+      ? false
+      : (input.inputs.unpaidLeaveFromLedger ?? existingFromLedger);
+    const unpaidLeaveManualOverride = unpaidLeaveEdited
+      ? true
+      : unpaidLeaveFromLedger === true
+        ? undefined
+        : (input.inputs.unpaidLeaveManualOverride ?? existing.unpaidLeaveManualOverride);
     const workedHours = input.inputs.workedHours === undefined ? existing.workedHours : input.inputs.workedHours;
     const pieceCount = input.inputs.pieceCount === undefined ? existing.pieceCount : input.inputs.pieceCount;
     const contractTermMonths =
@@ -2059,7 +2204,7 @@ export const lineInputsSet = defineCommand({
         : input.inputs.attendanceWorkedDays;
     let nextAllowances = input.inputs.allowances;
     const leaveDaysChanged =
-      input.inputs.unpaidLeaveDays !== existing.unpaidLeaveDays ||
+      unpaidLeaveDays !== existing.unpaidLeaveDays ||
       input.inputs.daysNotEmployed !== existing.daysNotEmployed ||
       sicknessBhxhDays !== existing.sicknessBhxhDays ||
       maternityBhxhDays !== existing.maternityBhxhDays;
@@ -2070,7 +2215,7 @@ export const lineInputsSet = defineCommand({
     ) {
       const workedDays = effectiveWorkedDaysForAllowances(run.working_days, {
         attendanceWorkedDays,
-        unpaidLeaveDays: input.inputs.unpaidLeaveDays,
+        unpaidLeaveDays,
         daysNotEmployed: input.inputs.daysNotEmployed,
         sicknessBhxhDays,
         maternityBhxhDays,
@@ -2096,7 +2241,9 @@ export const lineInputsSet = defineCommand({
       contractTermMonths,
       leaveCategory,
       standardAnnualDays,
+      unpaidLeaveDays,
       unpaidLeaveFromLedger,
+      ...(unpaidLeaveManualOverride !== undefined ? { unpaidLeaveManualOverride } : {}),
       workedHours,
       pieceCount,
       sicknessBhxhDays,
@@ -2286,6 +2433,7 @@ export const runImportTimekeeping = defineCommand({
         allowances: nextAllowances,
         unpaidLeaveDays: row.unpaidLeaveDays,
         unpaidLeaveFromLedger: false,
+        unpaidLeaveManualOverride: true,
         daysNotEmployed: row.daysNotEmployed,
         nightHours: row.nightHours,
         overtime: row.overtime,
@@ -2451,6 +2599,313 @@ function resolveBhxhTarget(
   return { days: currentDays, fromLedger: currentFromLedger };
 }
 
+export interface GuidedSyncStepCoreResult {
+  runId: string;
+  month: string;
+  updatedLines: number;
+  skippedManualOverrides: number;
+  hasSourceEntries: boolean;
+}
+
+export async function syncLeaveForDraftRunCore(
+  ctx: Ctx,
+  runId: string,
+  options?: { skipLock?: boolean | undefined; preserveManualOverrides?: boolean | undefined },
+): Promise<GuidedSyncStepCoreResult> {
+  if (!options?.skipLock) {
+    const meta = await loadRunMeta(ctx, runId);
+    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
+  }
+  const { payRun, locked, byLineId, people } = await lockDraftLines(ctx, runId);
+  const paidEmployeeIds = [...new Set(locked.filter((l) => people.has(l.employee_id)).map((l) => l.employee_id))];
+  const entries =
+    paidEmployeeIds.length === 0
+      ? []
+      : await ctx.trx
+          .selectFrom('ludy_hr.payroll_leave_entry')
+          .select(['employee_id', 'kind', 'days', 'approved'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', 'in', paidEmployeeIds)
+          .where('month', '=', payRun.month)
+          .where('kind', 'in', ['unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'])
+          .execute();
+  const unpaidByEmployee = new Map<string, string>();
+  const sicknessByEmployee = new Map<string, string>();
+  const maternityByEmployee = new Map<string, string>();
+  for (const e of entries) {
+    if (e.kind === 'unpaid_leave') {
+      unpaidByEmployee.set(e.employee_id, formatSyncUnpaidDays(e.days));
+    } else if (payRun.localization_pack !== 'global' && e.approved && e.kind === 'sickness_bhxh') {
+      sicknessByEmployee.set(e.employee_id, formatSyncBhxhDays(e.days));
+    } else if (payRun.localization_pack !== 'global' && e.approved && e.kind === 'maternity_bhxh') {
+      maternityByEmployee.set(e.employee_id, formatSyncBhxhDays(e.days));
+    }
+  }
+  const legacyCandidates = locked
+    .filter((r) => {
+      if (!people.has(r.employee_id) || unpaidByEmployee.has(r.employee_id)) return false;
+      const parsed = parseInputs(r.inputs);
+      return parsed.unpaidLeaveFromLedger === null && parsed.unpaidLeaveDays !== '0';
+    })
+    .map((r) => ({ lineId: r.id, employeeId: r.employee_id }));
+  const legacySyncedLineIds = await resolveLegacySyncedLineIds(
+    ctx,
+    payRun.id,
+    payRun.month,
+    payRun.created_at,
+    legacyCandidates,
+  );
+  const pendingChanges: Array<{
+    line: {
+      id: string;
+      employee_id: string;
+      employment_id: string | null;
+      kind: 'pay' | 'adjustment';
+      inputs: unknown;
+    };
+    person: Person;
+    existing: HrPayrollInputs;
+    nextUnpaidDays: string;
+    nextFromLedger: boolean | null;
+    clearUnpaidManualOverride: boolean;
+    nextSickness: { days: string; fromLedger: boolean | null };
+    nextMaternity: { days: string; fromLedger: boolean | null };
+    needsPerDayRefresh: boolean;
+  }> = [];
+  const perDayRefreshWorkedDays = new Map<string, string>();
+  const perDayRefreshEmpIds: string[] = [];
+  let skippedManualOverrides = 0;
+
+  for (const row of locked) {
+    if (!people.has(row.employee_id)) continue;
+    const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.id);
+    const ledgerUnpaidDays = unpaidByEmployee.get(line.employee_id);
+    const cameFromLedger = existing.unpaidLeaveFromLedger === true || legacySyncedLineIds.has(line.id);
+    let nextUnpaidDays: string = existing.unpaidLeaveDays;
+    let nextFromLedger: boolean | null = existing.unpaidLeaveFromLedger;
+    let needsUnpaidStamp = false;
+    let manualOverrideSkipped = false;
+    // Untouched and pre-deploy lines hold `unpaidLeaveFromLedger: false, '0'` without `unpaidLeaveManualOverride`.
+    // Only explicit manual edits (`unpaidLeaveManualOverride: true`, including `'0'`) or legacy non-zero edits are preserved.
+    const hasManualUnpaidOverride =
+      options?.preserveManualOverrides === true &&
+      ledgerUnpaidDays !== undefined &&
+      existing.unpaidLeaveFromLedger === false &&
+      (existing.unpaidLeaveManualOverride === true || !money(existing.unpaidLeaveDays).isZero()) &&
+      !money(existing.unpaidLeaveDays).equals(money(ledgerUnpaidDays));
+    if (hasManualUnpaidOverride) {
+      manualOverrideSkipped = true;
+    } else if (ledgerUnpaidDays !== undefined) {
+      nextUnpaidDays = ledgerUnpaidDays;
+      nextFromLedger = true;
+    } else if (cameFromLedger) {
+      nextUnpaidDays = '0';
+      nextFromLedger = false;
+    } else if (existing.unpaidLeaveFromLedger === null && existing.unpaidLeaveDays !== '0') {
+      nextFromLedger = false;
+      needsUnpaidStamp = true;
+    }
+    const ledgerSickness = sicknessByEmployee.get(line.employee_id);
+    // BHXH flags default to `null` for untouched lines, so `false` (including `'0'`) is always a manual override.
+    const hasManualSicknessOverride =
+      options?.preserveManualOverrides === true &&
+      ledgerSickness !== undefined &&
+      existing.sicknessBhxhFromLedger === false &&
+      !money(existing.sicknessBhxhDays).equals(money(ledgerSickness));
+    const nextSickness = hasManualSicknessOverride
+      ? { days: existing.sicknessBhxhDays, fromLedger: existing.sicknessBhxhFromLedger }
+      : resolveBhxhTarget(
+          ledgerSickness,
+          existing.sicknessBhxhDays,
+          existing.sicknessBhxhFromLedger,
+        );
+    if (hasManualSicknessOverride) manualOverrideSkipped = true;
+
+    const ledgerMaternity = maternityByEmployee.get(line.employee_id);
+    const hasManualMaternityOverride =
+      options?.preserveManualOverrides === true &&
+      ledgerMaternity !== undefined &&
+      existing.maternityBhxhFromLedger === false &&
+      !money(existing.maternityBhxhDays).equals(money(ledgerMaternity));
+    const nextMaternity = hasManualMaternityOverride
+      ? { days: existing.maternityBhxhDays, fromLedger: existing.maternityBhxhFromLedger }
+      : resolveBhxhTarget(
+          ledgerMaternity,
+          existing.maternityBhxhDays,
+          existing.maternityBhxhFromLedger,
+        );
+    if (hasManualMaternityOverride) manualOverrideSkipped = true;
+    if (manualOverrideSkipped) skippedManualOverrides += 1;
+
+    const unpaidChanged = existing.unpaidLeaveDays !== nextUnpaidDays || (!hasManualUnpaidOverride && ledgerUnpaidDays !== undefined && existing.unpaidLeaveFromLedger !== nextFromLedger) || (cameFromLedger && existing.unpaidLeaveFromLedger !== nextFromLedger);
+    const bhxhChanged =
+      existing.sicknessBhxhDays !== nextSickness.days ||
+      existing.sicknessBhxhFromLedger !== nextSickness.fromLedger ||
+      existing.maternityBhxhDays !== nextMaternity.days ||
+      existing.maternityBhxhFromLedger !== nextMaternity.fromLedger;
+    if (!unpaidChanged && !bhxhChanged) {
+      if (needsUnpaidStamp) {
+        const stamped = zHrPayrollInputs.parse({ ...existing, unpaidLeaveFromLedger: false });
+        await ctx.trx
+          .updateTable('ludy_hr.payroll_line')
+          .set({ inputs: JSON.stringify(stamped), updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', line.id)
+          .execute();
+      }
+      continue;
+    }
+    const needsPerDayRefresh =
+      existing.allowancesFromCatalog === true &&
+      existing.allowances.some((a) => a.calcBasis === 'per_worked_day');
+    if (needsPerDayRefresh) {
+      perDayRefreshEmpIds.push(line.employee_id);
+      perDayRefreshWorkedDays.set(
+        line.employee_id,
+        effectiveWorkedDaysForAllowances(payRun.working_days, {
+          attendanceWorkedDays: existing.attendanceWorkedDays,
+          unpaidLeaveDays: nextUnpaidDays,
+          daysNotEmployed: existing.daysNotEmployed,
+          sicknessBhxhDays: nextSickness.days,
+          maternityBhxhDays: nextMaternity.days,
+        }),
+      );
+    }
+    const clearUnpaidManualOverride =
+      !hasManualUnpaidOverride && (ledgerUnpaidDays !== undefined || cameFromLedger);
+    pendingChanges.push({
+      line,
+      person,
+      existing,
+      nextUnpaidDays,
+      nextFromLedger,
+      clearUnpaidManualOverride,
+      nextSickness,
+      nextMaternity,
+      needsPerDayRefresh,
+    });
+  }
+
+  const refreshedAllowances =
+    perDayRefreshEmpIds.length > 0
+      ? await loadActiveRecurringAllowancesByEmployee(
+          ctx,
+          [...new Set(perDayRefreshEmpIds)],
+          payRun.legal_entity_id,
+          payRun.month,
+          {
+            defaultWorkingDays: payRun.working_days,
+            workedDaysByEmployee: perDayRefreshWorkedDays,
+            currency: payRun.currency,
+          },
+        )
+      : new Map<string, HrPayrollInputs['allowances']>();
+
+  const globalRules = await loadGlobalRulesForRun(
+    ctx,
+    payRun,
+    pendingChanges.map((c) => c.person.employeeId),
+  );
+  const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
+  for (const change of pendingChanges) {
+    const syncedAllowances = change.needsPerDayRefresh
+      ? (refreshedAllowances.get(change.line.employee_id) ?? [])
+      : change.existing.allowances;
+    const mergedRaw: Record<string, unknown> = {
+      ...change.existing,
+      allowances: syncedAllowances,
+      unpaidLeaveDays: change.nextUnpaidDays,
+      unpaidLeaveFromLedger: change.nextFromLedger,
+      sicknessBhxhDays: change.nextSickness.days,
+      sicknessBhxhFromLedger: change.nextSickness.fromLedger,
+      maternityBhxhDays: change.nextMaternity.days,
+      maternityBhxhFromLedger: change.nextMaternity.fromLedger,
+    };
+    if (change.clearUnpaidManualOverride) {
+      delete mergedRaw.unpaidLeaveManualOverride;
+    }
+    const merged = zHrPayrollInputs.parse(mergedRaw);
+    updates.push({
+      lineId: change.line.id,
+      employmentId: change.person.terms.id,
+      inputs: merged,
+      figures: figuresOf(change.person, merged, payRun.month, payRun.working_days, {
+        localizationPack: payRun.localization_pack,
+        currency: payRun.currency,
+        globalRules: rulesForEmployee(globalRules, change.person.employeeId),
+      }),
+    });
+  }
+  await applyBatchLineUpdates(ctx, payRun.id, updates);
+  const hasSourceEntries =
+    unpaidByEmployee.size > 0 || sicknessByEmployee.size > 0 || maternityByEmployee.size > 0;
+  return {
+    runId: payRun.id,
+    month: payRun.month,
+    updatedLines: updates.length,
+    skippedManualOverrides,
+    hasSourceEntries,
+  };
+}
+
+export async function syncOvertimeForDraftRunCore(
+  ctx: Ctx,
+  runId: string,
+  options?: { skipLock?: boolean | undefined },
+): Promise<GuidedSyncStepCoreResult> {
+  if (!options?.skipLock) {
+    const meta = await loadRunMeta(ctx, runId);
+    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
+  }
+  const { payRun, locked, byLineId, people } = await lockDraftLines(ctx, runId);
+  const paidEmployeeIds = [...new Set(locked.filter((l) => people.has(l.employee_id)).map((l) => l.employee_id))];
+  const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, paidEmployeeIds, payRun.month);
+  const globalRules = await loadGlobalRulesForRun(ctx, payRun, paidEmployeeIds);
+  const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
+  let skippedManualOverrides = 0;
+  for (const row of locked) {
+    if (!people.has(row.employee_id)) continue;
+    const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.id);
+    const approvedOt = overtimeByEmployee.get(line.employee_id) ?? [];
+    if (
+      approvedOt.length > 0 &&
+      !shouldSyncLineOvertimeFromRequests(existing.overtimeFromRequests, existing.overtime)
+    ) {
+      skippedManualOverrides += 1;
+      continue;
+    }
+    const patch = syncOvertimePatch(existing, approvedOt);
+    if (!patch) continue;
+    const contractTermPatch =
+      person.terms.termMonths !== null && line.employment_id !== person.terms.id
+        ? { contractTermMonths: person.terms.termMonths }
+        : {};
+    const merged = zHrPayrollInputs.parse({
+      ...existing,
+      ...contractTermPatch,
+      ...patch,
+    });
+    updates.push({
+      lineId: line.id,
+      employmentId: person.terms.id,
+      inputs: merged,
+      figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
+        localizationPack: payRun.localization_pack,
+        currency: payRun.currency,
+        globalRules: rulesForEmployee(globalRules, person.employeeId),
+      }),
+    });
+  }
+  await applyBatchLineUpdates(ctx, payRun.id, updates);
+  return {
+    runId: payRun.id,
+    month: payRun.month,
+    updatedLines: updates.length,
+    skippedManualOverrides,
+    hasSourceEntries: overtimeByEmployee.size > 0,
+  };
+}
+
 export const runSyncLeave = defineCommand({
   name: 'hr.payroll.run.sync_leave',
   input: zHrRunRef,
@@ -2465,195 +2920,9 @@ export const runSyncLeave = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     userOf(ctx.actor);
-    const meta = await loadRunMeta(ctx, input.runId);
-    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
-    const { payRun, locked, byLineId, people } = await lockDraftLines(ctx, input.runId);
-    // Skip orphaned pay lines whose employee is no longer paid in this month (e.g. terminated before `payRun.month`
-    // after the draft run was opened); `runRecalculate` prunes them and `runApprove` guards them via `HR_RUN_STALE`.
-    const paidEmployeeIds = [...new Set(locked.filter((l) => people.has(l.employee_id)).map((l) => l.employee_id))];
-    const entries =
-      paidEmployeeIds.length === 0
-        ? []
-        : await ctx.trx
-            .selectFrom('ludy_hr.payroll_leave_entry')
-            .select(['employee_id', 'kind', 'days', 'approved'])
-            .where('org_id', '=', ctx.orgId)
-            .where('employee_id', 'in', paidEmployeeIds)
-            .where('month', '=', payRun.month)
-            .where('kind', 'in', ['unpaid_leave', 'sickness_bhxh', 'maternity_bhxh'])
-            .execute();
-    const unpaidByEmployee = new Map<string, string>();
-    const sicknessByEmployee = new Map<string, string>();
-    const maternityByEmployee = new Map<string, string>();
-    for (const e of entries) {
-      if (e.kind === 'unpaid_leave') {
-        unpaidByEmployee.set(e.employee_id, formatSyncUnpaidDays(e.days));
-      } else if (payRun.localization_pack !== 'global' && e.approved && e.kind === 'sickness_bhxh') {
-        sicknessByEmployee.set(e.employee_id, formatSyncBhxhDays(e.days));
-      } else if (payRun.localization_pack !== 'global' && e.approved && e.kind === 'maternity_bhxh') {
-        maternityByEmployee.set(e.employee_id, formatSyncBhxhDays(e.days));
-      }
-    }
-    // Backward compatibility for pre-upgrade draft pay lines (`unpaidLeaveFromLedger === null`):
-    // resolve per-employee whether a prior `sync_leave` copied an `unpaid_leave` entry that has since been cleared/deleted.
-    const legacyCandidates = locked
-      .filter((r) => {
-        if (!people.has(r.employee_id) || unpaidByEmployee.has(r.employee_id)) return false;
-        const parsed = parseInputs(r.inputs);
-        return parsed.unpaidLeaveFromLedger === null && parsed.unpaidLeaveDays !== '0';
-      })
-      .map((r) => ({ lineId: r.id, employeeId: r.employee_id }));
-    const legacySyncedLineIds = await resolveLegacySyncedLineIds(
-      ctx,
-      payRun.id,
-      payRun.month,
-      payRun.created_at,
-      legacyCandidates,
-    );
-    const pendingChanges: Array<{
-      line: {
-        id: string;
-        employee_id: string;
-        employment_id: string | null;
-        kind: 'pay' | 'adjustment';
-        inputs: unknown;
-      };
-      person: Person;
-      existing: HrPayrollInputs;
-      nextUnpaidDays: string;
-      nextFromLedger: boolean | null;
-      nextSickness: { days: string; fromLedger: boolean | null };
-      nextMaternity: { days: string; fromLedger: boolean | null };
-      needsPerDayRefresh: boolean;
-    }> = [];
-    const perDayRefreshWorkedDays = new Map<string, string>();
-    const perDayRefreshEmpIds: string[] = [];
-
-    for (const row of locked) {
-      if (!people.has(row.employee_id)) continue;
-      const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.id);
-      const ledgerUnpaidDays = unpaidByEmployee.get(line.employee_id);
-      const cameFromLedger = existing.unpaidLeaveFromLedger === true || legacySyncedLineIds.has(line.id);
-      let nextUnpaidDays: string = existing.unpaidLeaveDays;
-      let nextFromLedger: boolean | null = existing.unpaidLeaveFromLedger;
-      let needsUnpaidStamp = false;
-      if (ledgerUnpaidDays !== undefined) {
-        nextUnpaidDays = ledgerUnpaidDays;
-        nextFromLedger = true;
-      } else if (cameFromLedger) {
-        // A previously synced unpaid_leave entry was cleared or deleted in the leave ledger: reset back to '0'.
-        nextUnpaidDays = '0';
-        nextFromLedger = false;
-      } else if (existing.unpaidLeaveFromLedger === null && existing.unpaidLeaveDays !== '0') {
-        nextFromLedger = false;
-        needsUnpaidStamp = true;
-      }
-      const nextSickness = resolveBhxhTarget(
-        sicknessByEmployee.get(line.employee_id),
-        existing.sicknessBhxhDays,
-        existing.sicknessBhxhFromLedger,
-      );
-      const nextMaternity = resolveBhxhTarget(
-        maternityByEmployee.get(line.employee_id),
-        existing.maternityBhxhDays,
-        existing.maternityBhxhFromLedger,
-      );
-      const unpaidChanged = existing.unpaidLeaveDays !== nextUnpaidDays || (ledgerUnpaidDays !== undefined && existing.unpaidLeaveFromLedger !== nextFromLedger) || (cameFromLedger && existing.unpaidLeaveFromLedger !== nextFromLedger);
-      const bhxhChanged =
-        existing.sicknessBhxhDays !== nextSickness.days ||
-        existing.sicknessBhxhFromLedger !== nextSickness.fromLedger ||
-        existing.maternityBhxhDays !== nextMaternity.days ||
-        existing.maternityBhxhFromLedger !== nextMaternity.fromLedger;
-      if (!unpaidChanged && !bhxhChanged) {
-        if (needsUnpaidStamp) {
-          const stamped = zHrPayrollInputs.parse({ ...existing, unpaidLeaveFromLedger: false });
-          await ctx.trx
-            .updateTable('ludy_hr.payroll_line')
-            .set({ inputs: JSON.stringify(stamped), updated_at: ctx.now })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', line.id)
-            .execute();
-        }
-        continue;
-      }
-      const needsPerDayRefresh =
-        existing.allowancesFromCatalog === true &&
-        existing.allowances.some((a) => a.calcBasis === 'per_worked_day');
-      if (needsPerDayRefresh) {
-        perDayRefreshEmpIds.push(line.employee_id);
-        perDayRefreshWorkedDays.set(
-          line.employee_id,
-          effectiveWorkedDaysForAllowances(payRun.working_days, {
-            attendanceWorkedDays: existing.attendanceWorkedDays,
-            unpaidLeaveDays: nextUnpaidDays,
-            daysNotEmployed: existing.daysNotEmployed,
-            sicknessBhxhDays: nextSickness.days,
-            maternityBhxhDays: nextMaternity.days,
-          }),
-        );
-      }
-      pendingChanges.push({
-        line,
-        person,
-        existing,
-        nextUnpaidDays,
-        nextFromLedger,
-        nextSickness,
-        nextMaternity,
-        needsPerDayRefresh,
-      });
-    }
-
-    // Batch per_worked_day catalog refresh in one pre-loop query rather than per-employee queries inside the loop.
-    const refreshedAllowances =
-      perDayRefreshEmpIds.length > 0
-        ? await loadActiveRecurringAllowancesByEmployee(
-            ctx,
-            [...new Set(perDayRefreshEmpIds)],
-            payRun.legal_entity_id,
-            payRun.month,
-            {
-              defaultWorkingDays: payRun.working_days,
-              workedDaysByEmployee: perDayRefreshWorkedDays,
-              currency: payRun.currency,
-            },
-          )
-        : new Map<string, HrPayrollInputs['allowances']>();
-
-    const globalRules = await loadGlobalRulesForRun(
-      ctx,
-      payRun,
-      pendingChanges.map((c) => c.person.employeeId),
-    );
-    const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
-    for (const change of pendingChanges) {
-      const syncedAllowances = change.needsPerDayRefresh
-        ? (refreshedAllowances.get(change.line.employee_id) ?? [])
-        : change.existing.allowances;
-      const merged = zHrPayrollInputs.parse({
-        ...change.existing,
-        allowances: syncedAllowances,
-        unpaidLeaveDays: change.nextUnpaidDays,
-        unpaidLeaveFromLedger: change.nextFromLedger,
-        sicknessBhxhDays: change.nextSickness.days,
-        sicknessBhxhFromLedger: change.nextSickness.fromLedger,
-        maternityBhxhDays: change.nextMaternity.days,
-        maternityBhxhFromLedger: change.nextMaternity.fromLedger,
-      });
-      updates.push({
-        lineId: change.line.id,
-        employmentId: change.person.terms.id,
-        inputs: merged,
-        figures: figuresOf(change.person, merged, payRun.month, payRun.working_days, {
-          localizationPack: payRun.localization_pack,
-          currency: payRun.currency,
-          globalRules: rulesForEmployee(globalRules, change.person.employeeId),
-        }),
-      });
-    }
-    await applyBatchLineUpdates(ctx, payRun.id, updates);
-    ctx.audit({ month: payRun.month, updatedLines: updates.length });
-    return { runId: payRun.id, lines: updates.length };
+    const res = await syncLeaveForDraftRunCore(ctx, input.runId);
+    ctx.audit({ month: res.month, updatedLines: res.updatedLines });
+    return { runId: res.runId, lines: res.updatedLines };
   },
 });
 
@@ -2671,41 +2940,9 @@ export const runSyncOvertime = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     userOf(ctx.actor);
-    const meta = await loadRunMeta(ctx, input.runId);
-    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
-    const { payRun, locked, byLineId, people } = await lockDraftLines(ctx, input.runId);
-    const paidEmployeeIds = [...new Set(locked.filter((l) => people.has(l.employee_id)).map((l) => l.employee_id))];
-    const overtimeByEmployee = await loadApprovedOvertimeByEmployee(ctx, paidEmployeeIds, payRun.month);
-    const globalRules = await loadGlobalRulesForRun(ctx, payRun, paidEmployeeIds);
-    const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
-    for (const row of locked) {
-      if (!people.has(row.employee_id)) continue;
-      const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.id);
-      const patch = syncOvertimePatch(existing, overtimeByEmployee.get(line.employee_id) ?? []);
-      if (!patch) continue;
-      const contractTermPatch =
-        person.terms.termMonths !== null && line.employment_id !== person.terms.id
-          ? { contractTermMonths: person.terms.termMonths }
-          : {};
-      const merged = zHrPayrollInputs.parse({
-        ...existing,
-        ...contractTermPatch,
-        ...patch,
-      });
-      updates.push({
-        lineId: line.id,
-        employmentId: person.terms.id,
-        inputs: merged,
-        figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
-          localizationPack: payRun.localization_pack,
-          currency: payRun.currency,
-          globalRules: rulesForEmployee(globalRules, person.employeeId),
-        }),
-      });
-    }
-    await applyBatchLineUpdates(ctx, payRun.id, updates);
-    ctx.audit({ month: payRun.month, updatedLines: updates.length });
-    return { runId: payRun.id, lines: updates.length };
+    const res = await syncOvertimeForDraftRunCore(ctx, input.runId);
+    ctx.audit({ month: res.month, updatedLines: res.updatedLines });
+    return { runId: res.runId, lines: res.updatedLines };
   },
 });
 
@@ -2809,6 +3046,7 @@ export async function syncEmployeeDraftPayrollLeave(
   legalEntityId: string,
   month: string,
   employeeId: string,
+  approvedKind?: 'unpaid_leave' | 'sickness_bhxh' | 'maternity_bhxh',
 ): Promise<boolean> {
   const payRun = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
@@ -2864,7 +3102,15 @@ export async function syncEmployeeDraftPayrollLeave(
   };
 
   const existing = parseInputs(line.inputs);
-  const nextUnpaid = resolveSyncedField(ledgerUnpaid, existing.unpaidLeaveDays, existing.unpaidLeaveFromLedger);
+  // Approving a non-unpaid leave request (e.g. sickness/maternity BHXH) must never undo an explicit manual unpaid-leave override.
+  // Approving a new `unpaid_leave` request explicitly applies the newly approved unpaid-leave ledger total.
+  const preserveUnpaidOverride =
+    approvedKind !== 'unpaid_leave' &&
+    existing.unpaidLeaveFromLedger === false &&
+    (existing.unpaidLeaveManualOverride === true || !money(existing.unpaidLeaveDays).isZero());
+  const nextUnpaid = preserveUnpaidOverride
+    ? { days: existing.unpaidLeaveDays, fromLedger: existing.unpaidLeaveFromLedger }
+    : resolveSyncedField(ledgerUnpaid, existing.unpaidLeaveDays, existing.unpaidLeaveFromLedger);
   const nextSickness = resolveBhxhTarget(ledgerSickness, existing.sicknessBhxhDays, existing.sicknessBhxhFromLedger);
   const nextMaternity = resolveBhxhTarget(ledgerMaternity, existing.maternityBhxhDays, existing.maternityBhxhFromLedger);
 
@@ -2908,7 +3154,7 @@ export async function syncEmployeeDraftPayrollLeave(
     );
     syncedAllowances = refreshed.get(employeeId) ?? [];
   }
-  const merged = zHrPayrollInputs.parse({
+  const mergedRaw: Record<string, unknown> = {
     ...existing,
     ...contractTermPatch,
     allowances: syncedAllowances,
@@ -2918,7 +3164,11 @@ export async function syncEmployeeDraftPayrollLeave(
     sicknessBhxhFromLedger: nextSickness.fromLedger,
     maternityBhxhDays: nextMaternity.days,
     maternityBhxhFromLedger: nextMaternity.fromLedger,
-  });
+  };
+  if (!preserveUnpaidOverride && (ledgerUnpaid !== undefined || existing.unpaidLeaveFromLedger === true)) {
+    delete mergedRaw.unpaidLeaveManualOverride;
+  }
+  const merged = zHrPayrollInputs.parse(mergedRaw);
   const globalRules = await loadGlobalRulesForRun(ctx, payRun, [employeeId]);
   const f = figuresOf(person, merged, payRun.month, payRun.working_days, {
     localizationPack: payRun.localization_pack,
@@ -2927,6 +3177,78 @@ export async function syncEmployeeDraftPayrollLeave(
   });
   await applyBatchLineUpdates(ctx, payRun.id, [{ lineId: line.id, employmentId: person.terms.id, inputs: merged, figures: f }]);
   return true;
+}
+
+export async function syncStage6bForDraftRunCore(
+  ctx: Ctx,
+  runId: string,
+  options?: { resetManualOverridesForLineId?: string | undefined; skipLock?: boolean | undefined },
+): Promise<GuidedSyncStepCoreResult> {
+  if (!options?.skipLock) {
+    const meta = await loadRunMeta(ctx, runId);
+    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
+  }
+  const { payRun, locked, byLineId, people } = await lockDraftLines(ctx, runId);
+  if (options?.resetManualOverridesForLineId !== undefined) {
+    const targetRow = byLineId.get(options.resetManualOverridesForLineId);
+    if (!targetRow) throw lineNotFound();
+    if (!people.has(targetRow.employee_id)) {
+      throw new DomainError('HR_EMPLOYEE_NOT_PAID', 409, 'Nhân viên này không có lương trong tháng này');
+    }
+  }
+  const paidEmployeeIds = [...new Set(locked.filter((l) => people.has(l.employee_id)).map((l) => l.employee_id))];
+  const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month);
+  const globalRules = await loadGlobalRulesForRun(ctx, payRun, paidEmployeeIds);
+  const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
+  const linkedAdvIds: string[] = [];
+  const linkedAdvInstIds: string[] = [];
+  const linkedAdjIds: string[] = [];
+  const linkedTripExpIds: string[] = [];
+  const linkedStaffExpIds: string[] = [];
+  let skippedManualOverrides = 0;
+  for (const row of locked) {
+    if (!people.has(row.employee_id)) continue;
+    const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.id);
+    const resetManualOverrides = options?.resetManualOverridesForLineId === line.id;
+    const s6b = syncStage6bPatch(existing, stage6bByEmployee.get(line.employee_id), { resetManualOverrides });
+    linkedAdvIds.push(...s6b.advanceIds);
+    linkedAdvInstIds.push(...s6b.installmentIds);
+    linkedAdjIds.push(...s6b.adjustmentIds);
+    linkedTripExpIds.push(...s6b.tripExpenseIds);
+    linkedStaffExpIds.push(...s6b.staffExpenseIds);
+    if (s6b.skippedManualOverrideFields.length > 0) {
+      skippedManualOverrides += 1;
+    }
+    if (!s6b.changed) continue;
+    const contractTermPatch =
+      person.terms.termMonths !== null && line.employment_id !== person.terms.id
+        ? { contractTermMonths: person.terms.termMonths }
+        : {};
+    const merged = zHrPayrollInputs.parse({
+      ...existing,
+      ...contractTermPatch,
+      ...s6b.patch,
+    });
+    updates.push({
+      lineId: line.id,
+      employmentId: person.terms.id,
+      inputs: merged,
+      figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
+        localizationPack: payRun.localization_pack,
+        currency: payRun.currency,
+        globalRules: rulesForEmployee(globalRules, person.employeeId),
+      }),
+    });
+  }
+  await applyBatchLineUpdates(ctx, payRun.id, updates);
+  await linkSyncedStage6bRun(ctx, payRun.id, linkedAdvIds, linkedAdjIds, linkedTripExpIds, linkedAdvInstIds, linkedStaffExpIds);
+  return {
+    runId: payRun.id,
+    month: payRun.month,
+    updatedLines: updates.length,
+    skippedManualOverrides,
+    hasSourceEntries: stage6bByEmployee.size > 0,
+  };
 }
 
 export const runSyncStage6b = defineCommand({
@@ -2948,72 +3270,19 @@ export const runSyncStage6b = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     userOf(ctx.actor);
-    const meta = await loadRunMeta(ctx, input.runId);
-    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
-    const { payRun, locked, byLineId, people } = await lockDraftLines(ctx, input.runId);
-    if (input.resetManualOverridesForLineId !== undefined) {
-      const targetRow = byLineId.get(input.resetManualOverridesForLineId);
-      if (!targetRow) throw lineNotFound();
-      if (!people.has(targetRow.employee_id)) {
-        throw new DomainError('HR_EMPLOYEE_NOT_PAID', 409, 'Nhân viên này không có lương trong tháng này');
-      }
-    }
-    const paidEmployeeIds = [...new Set(locked.filter((l) => people.has(l.employee_id)).map((l) => l.employee_id))];
-    const stage6bByEmployee = await loadApprovedStage6bByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month);
-    const globalRules = await loadGlobalRulesForRun(ctx, payRun, paidEmployeeIds);
-    const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
-    const linkedAdvIds: string[] = [];
-    const linkedAdvInstIds: string[] = [];
-    const linkedAdjIds: string[] = [];
-    const linkedTripExpIds: string[] = [];
-    const linkedStaffExpIds: string[] = [];
-    let skippedManualOverrideLines = 0;
-    for (const row of locked) {
-      if (!people.has(row.employee_id)) continue;
-      const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.id);
-      const resetManualOverrides = input.resetManualOverridesForLineId === line.id;
-      const s6b = syncStage6bPatch(existing, stage6bByEmployee.get(line.employee_id), { resetManualOverrides });
-      linkedAdvIds.push(...s6b.advanceIds);
-      linkedAdvInstIds.push(...s6b.installmentIds);
-      linkedAdjIds.push(...s6b.adjustmentIds);
-      linkedTripExpIds.push(...s6b.tripExpenseIds);
-      linkedStaffExpIds.push(...s6b.staffExpenseIds);
-      if (s6b.skippedManualOverrideFields.length > 0) {
-        skippedManualOverrideLines += 1;
-      }
-      if (!s6b.changed) continue;
-      const contractTermPatch =
-        person.terms.termMonths !== null && line.employment_id !== person.terms.id
-          ? { contractTermMonths: person.terms.termMonths }
-          : {};
-      const merged = zHrPayrollInputs.parse({
-        ...existing,
-        ...contractTermPatch,
-        ...s6b.patch,
-      });
-      updates.push({
-        lineId: line.id,
-        employmentId: person.terms.id,
-        inputs: merged,
-        figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
-          localizationPack: payRun.localization_pack,
-          currency: payRun.currency,
-          globalRules: rulesForEmployee(globalRules, person.employeeId),
-        }),
-      });
-    }
-    await applyBatchLineUpdates(ctx, payRun.id, updates);
-    await linkSyncedStage6bRun(ctx, payRun.id, linkedAdvIds, linkedAdjIds, linkedTripExpIds, linkedAdvInstIds, linkedStaffExpIds);
+    const res = await syncStage6bForDraftRunCore(ctx, input.runId, {
+      resetManualOverridesForLineId: input.resetManualOverridesForLineId,
+    });
     ctx.audit({
-      month: payRun.month,
-      updatedLines: updates.length,
+      month: res.month,
+      updatedLines: res.updatedLines,
       ...(input.resetManualOverridesForLineId ? { resetManualOverridesForLineId: input.resetManualOverridesForLineId } : {}),
-      ...(skippedManualOverrideLines > 0 ? { skippedManualOverrideLines } : {}),
+      ...(res.skippedManualOverrides > 0 ? { skippedManualOverrideLines: res.skippedManualOverrides } : {}),
     });
     return {
-      runId: payRun.id,
-      lines: updates.length,
-      ...(skippedManualOverrideLines > 0 ? { skippedManualOverrideLines } : {}),
+      runId: res.runId,
+      lines: res.updatedLines,
+      ...(res.skippedManualOverrides > 0 ? { skippedManualOverrideLines: res.skippedManualOverrides } : {}),
     };
   },
 });
@@ -3095,6 +3364,87 @@ export async function syncEmployeeDraftPayrollStage6b(
   };
 }
 
+export async function syncStage8cForDraftRunCore(
+  ctx: Ctx,
+  runId: string,
+  options?: { resetManualOverridesForLineId?: string | undefined; skipLock?: boolean | undefined },
+): Promise<GuidedSyncStepCoreResult> {
+  if (!options?.skipLock) {
+    const meta = await loadRunMeta(ctx, runId);
+    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
+  }
+  const { payRun, locked, byLineId, people } = await lockDraftLines(ctx, runId);
+  if (options?.resetManualOverridesForLineId !== undefined) {
+    const targetRow = byLineId.get(options.resetManualOverridesForLineId);
+    if (!targetRow) throw lineNotFound();
+    if (!people.has(targetRow.employee_id)) {
+      throw new DomainError('HR_EMPLOYEE_NOT_PAID', 409, 'Nhân viên này không có lương trong tháng này');
+    }
+  }
+  const paidEmployeeIds = [...new Set(locked.filter((l) => people.has(l.employee_id)).map((l) => l.employee_id))];
+  const syncWorkedDaysByEmployee = new Map<string, string>(
+    locked
+      .filter((l) => people.has(l.employee_id))
+      .map((l) => [l.employee_id, effectiveWorkedDaysForAllowances(payRun.working_days, parseInputs(l.inputs))]),
+  );
+  const catalogByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month, {
+    defaultWorkingDays: payRun.working_days,
+    workedDaysByEmployee: syncWorkedDaysByEmployee,
+    currency: payRun.currency,
+  });
+  const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month, {
+    commissionRunId: payRun.id,
+    currency: payRun.currency,
+  });
+  const globalRules = await loadGlobalRulesForRun(ctx, payRun, paidEmployeeIds);
+  const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
+  const linkedKpiIds: string[] = [];
+  let skippedManualOverrides = 0;
+  for (const row of locked) {
+    if (!people.has(row.employee_id)) continue;
+    const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.id);
+    const resetManualOverrides = options?.resetManualOverridesForLineId === line.id;
+    const s8c = syncStage8cInputs(
+      existing,
+      catalogByEmployee.get(line.employee_id),
+      kpiByEmployee.get(line.employee_id),
+      { resetManualOverrides },
+    );
+    linkedKpiIds.push(...s8c.kpiEntryIds);
+    if (s8c.skippedManualOverride) {
+      skippedManualOverrides += 1;
+    }
+    if (!s8c.changed) continue;
+    const contractTermPatch =
+      person.terms.termMonths !== null && line.employment_id !== person.terms.id
+        ? { contractTermMonths: person.terms.termMonths }
+        : {};
+    const merged = zHrPayrollInputs.parse({
+      ...s8c.nextInputs,
+      ...contractTermPatch,
+    });
+    updates.push({
+      lineId: line.id,
+      employmentId: person.terms.id,
+      inputs: merged,
+      figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
+        localizationPack: payRun.localization_pack,
+        currency: payRun.currency,
+        globalRules: rulesForEmployee(globalRules, person.employeeId),
+      }),
+    });
+  }
+  await applyBatchLineUpdates(ctx, payRun.id, updates);
+  await linkSyncedStage8cRun(ctx, payRun.id, linkedKpiIds);
+  return {
+    runId: payRun.id,
+    month: payRun.month,
+    updatedLines: updates.length,
+    skippedManualOverrides,
+    hasSourceEntries: catalogByEmployee.size > 0 || kpiByEmployee.size > 0,
+  };
+}
+
 export const runSyncStage8c = defineCommand({
   name: 'hr.payroll.run.sync_stage8c',
   input: zHrRunSyncStage8c,
@@ -3110,81 +3460,19 @@ export const runSyncStage8c = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     userOf(ctx.actor);
-    const meta = await loadRunMeta(ctx, input.runId);
-    await lockOvertimeRun(ctx.trx, ctx.orgId, meta.legal_entity_id, meta.month);
-    const { payRun, locked, byLineId, people } = await lockDraftLines(ctx, input.runId);
-    if (input.resetManualOverridesForLineId !== undefined) {
-      const targetRow = byLineId.get(input.resetManualOverridesForLineId);
-      if (!targetRow) throw lineNotFound();
-      if (!people.has(targetRow.employee_id)) {
-        throw new DomainError('HR_EMPLOYEE_NOT_PAID', 409, 'Nhân viên này không có lương trong tháng này');
-      }
-    }
-    const paidEmployeeIds = [...new Set(locked.filter((l) => people.has(l.employee_id)).map((l) => l.employee_id))];
-    const syncWorkedDaysByEmployee = new Map<string, string>(
-      locked
-        .filter((l) => people.has(l.employee_id))
-        .map((l) => [l.employee_id, effectiveWorkedDaysForAllowances(payRun.working_days, parseInputs(l.inputs))]),
-    );
-    const catalogByEmployee = await loadActiveRecurringAllowancesByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month, {
-      defaultWorkingDays: payRun.working_days,
-      workedDaysByEmployee: syncWorkedDaysByEmployee,
-      currency: payRun.currency,
+    const res = await syncStage8cForDraftRunCore(ctx, input.runId, {
+      resetManualOverridesForLineId: input.resetManualOverridesForLineId,
     });
-    const kpiByEmployee = await loadApprovedKpiByEmployee(ctx, paidEmployeeIds, payRun.legal_entity_id, payRun.month, {
-      commissionRunId: payRun.id,
-      currency: payRun.currency,
-    });
-    const globalRules = await loadGlobalRulesForRun(ctx, payRun, paidEmployeeIds);
-    const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
-    const linkedKpiIds: string[] = [];
-    let skippedManualOverrideLines = 0;
-    for (const row of locked) {
-      if (!people.has(row.employee_id)) continue;
-      const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.id);
-      const resetManualOverrides = input.resetManualOverridesForLineId === line.id;
-      const s8c = syncStage8cInputs(
-        existing,
-        catalogByEmployee.get(line.employee_id),
-        kpiByEmployee.get(line.employee_id),
-        { resetManualOverrides },
-      );
-      linkedKpiIds.push(...s8c.kpiEntryIds);
-      if (s8c.skippedManualOverride) {
-        skippedManualOverrideLines += 1;
-      }
-      if (!s8c.changed) continue;
-      const contractTermPatch =
-        person.terms.termMonths !== null && line.employment_id !== person.terms.id
-          ? { contractTermMonths: person.terms.termMonths }
-          : {};
-      const merged = zHrPayrollInputs.parse({
-        ...s8c.nextInputs,
-        ...contractTermPatch,
-      });
-      updates.push({
-        lineId: line.id,
-        employmentId: person.terms.id,
-        inputs: merged,
-        figures: figuresOf(person, merged, payRun.month, payRun.working_days, {
-          localizationPack: payRun.localization_pack,
-          currency: payRun.currency,
-          globalRules: rulesForEmployee(globalRules, person.employeeId),
-        }),
-      });
-    }
-    await applyBatchLineUpdates(ctx, payRun.id, updates);
-    await linkSyncedStage8cRun(ctx, payRun.id, linkedKpiIds);
     ctx.audit({
-      month: payRun.month,
-      updatedLines: updates.length,
+      month: res.month,
+      updatedLines: res.updatedLines,
       ...(input.resetManualOverridesForLineId ? { resetManualOverridesForLineId: input.resetManualOverridesForLineId } : {}),
-      ...(skippedManualOverrideLines > 0 ? { skippedManualOverrideLines } : {}),
+      ...(res.skippedManualOverrides > 0 ? { skippedManualOverrideLines: res.skippedManualOverrides } : {}),
     });
     return {
-      runId: payRun.id,
-      lines: updates.length,
-      ...(skippedManualOverrideLines > 0 ? { skippedManualOverrideLines } : {}),
+      runId: res.runId,
+      lines: res.updatedLines,
+      ...(res.skippedManualOverrides > 0 ? { skippedManualOverrideLines: res.skippedManualOverrides } : {}),
     };
   },
 });
@@ -3272,15 +3560,23 @@ export async function syncEmployeeDraftPayrollStage8c(
 // into an open draft payroll run under PIT-taxable / outside-BHXH kpiCommission, respecting
 // VN Labor Code Art. 102 zero-VND floor and refusing approved/paid/closed runs.
 // Caller MUST hold lockOvertimeRun(ctx.trx, ctx.orgId, legalEntityId, periodMonth) first.
-export async function syncDraftPayrollCommissionsForRun(
+export interface SyncDraftPayrollCommissionsCoreOutput {
+  result: HrCommissionSyncPayrollResult;
+  skippedManualOverrides: number;
+  hasApprovedLines: boolean;
+}
+
+export async function syncDraftPayrollCommissionsForRunCore(
   ctx: Ctx,
   params: {
     legalEntityId: string;
     periodMonth: string;
     runId?: string | undefined;
+    onManualOverride?: 'throw' | 'skip' | undefined;
   },
-): Promise<HrCommissionSyncPayrollResult> {
+): Promise<SyncDraftPayrollCommissionsCoreOutput> {
   const { legalEntityId, periodMonth, runId } = params;
+  const onManualOverride = params.onManualOverride ?? 'throw';
 
   const targetRun = runId
     ? await ctx.trx
@@ -3352,6 +3648,7 @@ export async function syncDraftPayrollCommissionsForRun(
 
   const eligibleUnsyncedIds: string[] = [];
   const skippedEmployeeIds = new Set<string>();
+  const manualOverrideEmployeeIds = new Set<string>();
   for (const line of unsyncedLines) {
     const draftLine = payLineByEmployeeId.get(line.employee_id);
     if (!draftLine) {
@@ -3364,6 +3661,10 @@ export async function syncDraftPayrollCommissionsForRun(
       (existingInputs.kpiCommissionFromEntries == null &&
         !money(existingInputs.kpiCommission ?? '0').isZero());
     if (isManualKpiOverride) {
+      if (onManualOverride === 'skip') {
+        manualOverrideEmployeeIds.add(line.employee_id);
+        continue;
+      }
       throw new DomainError(
         'HR_COMMISSION_PAYROLL_NOT_SYNCED',
         409,
@@ -3421,6 +3722,10 @@ export async function syncDraftPayrollCommissionsForRun(
       existing.kpiCommissionFromEntries === false ||
       (existing.kpiCommissionFromEntries == null && !money(existing.kpiCommission ?? '0').isZero());
     if (isManualKpiOverride) {
+      if (onManualOverride === 'skip') {
+        manualOverrideEmployeeIds.add(empId);
+        continue;
+      }
       throw new DomainError(
         'HR_COMMISSION_PAYROLL_NOT_SYNCED',
         409,
@@ -3489,19 +3794,35 @@ export async function syncDraftPayrollCommissionsForRun(
 
   const fmtInt = (d: Decimal): string => (d.isZero() ? '0' : d.toFixed(0));
   return {
-    runId: payRun.id,
-    legalEntityId,
-    periodMonth,
-    syncedLineCount: eligibleUnsyncedIds.length,
-    alreadySyncedCount: alreadySyncedLines.length,
-    updatedEmployeeCount: updates.length,
-    skippedEmployeeCount: skippedEmployeeIds.size,
-    totalGrossCommissionVnd: fmtInt(totalGross),
-    totalClawbackVnd: fmtInt(totalClawback),
-    totalPayableCommissionVnd: fmtInt(totalPayable),
-    totalCarryoverClawbackVnd: fmtInt(totalCarryover),
-    art102FlooredEmployees,
+    result: {
+      runId: payRun.id,
+      legalEntityId,
+      periodMonth,
+      syncedLineCount: eligibleUnsyncedIds.length,
+      alreadySyncedCount: alreadySyncedLines.length,
+      updatedEmployeeCount: updates.length,
+      skippedEmployeeCount: skippedEmployeeIds.size,
+      totalGrossCommissionVnd: fmtInt(totalGross),
+      totalClawbackVnd: fmtInt(totalClawback),
+      totalPayableCommissionVnd: fmtInt(totalPayable),
+      totalCarryoverClawbackVnd: fmtInt(totalCarryover),
+      art102FlooredEmployees,
+    },
+    skippedManualOverrides: manualOverrideEmployeeIds.size,
+    hasApprovedLines: approvedLines.length > 0,
   };
+}
+
+export async function syncDraftPayrollCommissionsForRun(
+  ctx: Ctx,
+  params: {
+    legalEntityId: string;
+    periodMonth: string;
+    runId?: string | undefined;
+  },
+): Promise<HrCommissionSyncPayrollResult> {
+  const { result } = await syncDraftPayrollCommissionsForRunCore(ctx, params);
+  return result;
 }
 
 // A signed correction of an approved month, carried in a draft run of a later month. The differences are typed; net and the employer's cost follow from them. A correction is never
@@ -3805,7 +4126,7 @@ function canonicalAppliedDeductionRulesKey(breakdown: unknown): readonly [string
 
 // The fingerprint of the figures a person looks at: the run's month and working days, and every line's identity, inputs, figures and rules. If any of it changes after the sheet was
 // shown, an approval that names the old fingerprint is refused and the person looks again.
-function fingerprintOf(
+export function fingerprintOf(
   run: { id: string; month: string; working_days: string },
   lines: readonly (StoredLine & { breakdown?: unknown })[],
 ): string {
@@ -3847,13 +4168,68 @@ const ruleView = (row: (typeof PAYROLL_RULES)[number]): HrRuleView => ({
 });
 
 // The rules the lines used, from the rule set as it is now (a row the accountant has since confirmed no longer blocks), and the ones still `commentary`.
-function rulesOfLines(lines: readonly StoredLine[]): { used: HrRuleView[]; blocking: HrRuleView[] } {
+export function rulesOfLines(lines: readonly StoredLine[]): { used: HrRuleView[]; blocking: HrRuleView[] } {
   const calculations = lines.filter((l) => l.kind === 'pay' && l.status === 'calculated').map((l) => ({ rulesUsed: refsOf(l.rules_used) }));
   const result = listRulesUsed(calculations, PAYROLL_RULES);
   return { used: result.used.map(ruleView), blocking: result.commentary.map(ruleView) };
 }
 
-const failedChecks = (lines: readonly StoredLine[]): number => lines.filter((l) => checksOf(l.checks).some((c) => !c.ok)).length;
+export const failedChecks = (lines: readonly StoredLine[]): number => lines.filter((l) => checksOf(l.checks).some((c) => !c.ok)).length;
+
+export async function computeDraftRunStalenessCore(
+  ctx: ReadCtx,
+  run: {
+    id: string;
+    legal_entity_id: string;
+    month: string;
+    working_days: string;
+    currency: string;
+    localization_pack: 'vn' | 'global';
+  },
+  lines: readonly (StoredLine & { breakdown: unknown })[],
+): Promise<{ staleCount: number; paidEmployeeIds: string[] }> {
+  const people = await peopleOf(ctx, run.legal_entity_id, run.month);
+  const globalRules = await loadGlobalRulesForRun(
+    ctx,
+    run,
+    people.map((p) => p.employeeId),
+  );
+  const payLines = new Map(lines.filter((l) => l.kind === 'pay').map((l) => [l.employee_id, l]));
+  const stale = people.filter((person) => {
+    const l = payLines.get(person.employeeId);
+    if (!l) return true;
+    if (l.employment_id !== person.terms.id) return true;
+    const f = figuresOf(person, parseInputs(l.inputs), run.month, run.working_days, {
+      localizationPack: run.localization_pack,
+      currency: run.currency,
+      globalRules: rulesForEmployee(globalRules, person.employeeId),
+    });
+    const same = (a: string | null, b: string | null) => (a === null || b === null ? a === b : money(a).equals(money(b)));
+    const freshChecks = JSON.parse(f.checks) as HrCheck[];
+    const freshRules = JSON.parse(f.rules_used) as RuleRef[];
+    return !(
+      f.status === l.status &&
+      f.refusal === l.refusal &&
+      same(f.gross, l.gross) &&
+      same(f.employee_insurance, l.employee_insurance) &&
+      same(f.employer_insurance, l.employer_insurance) &&
+      same(f.union_fee, l.union_fee) &&
+      same(f.taxable_income, l.taxable_income) &&
+      same(f.pit, l.pit) &&
+      same(f.net, l.net) &&
+      same(f.employer_cost, l.employer_cost) &&
+      sameChecks(checksOf(l.checks), freshChecks) &&
+      sameRuleIds(refsOf(l.rules_used), freshRules) &&
+      sameAppliedDeductionRules(l.breakdown, f.breakdown)
+    );
+  });
+  const paidNow = new Set(people.map((p) => p.employeeId));
+  const orphaned = [...payLines.keys()].filter((employeeId) => !paidNow.has(employeeId));
+  return {
+    staleCount: stale.length + orphaned.length,
+    paidEmployeeIds: [...paidNow],
+  };
+}
 
 export const runApprove = defineCommand({
   name: 'hr.payroll.run.approve',
@@ -3879,6 +4255,14 @@ export const runApprove = defineCommand({
     if (lines.length === 0) throw new DomainError('HR_RUN_EMPTY', 422, 'Bảng lương chưa có dòng nào để duyệt');
     const refused = lines.filter((l) => l.status === 'refused').length;
     if (refused > 0) throw new DomainError('HR_RUN_HAS_REFUSED', 422, `${refused} dòng chưa tính được; sửa số liệu của các dòng đó rồi mới duyệt`, { refused });
+    // Read due scheduled pay changes BEFORE `peopleOf` so a concurrent `apply_due` commit under READ COMMITTED
+    // is guaranteed to trigger either `HR_PAYROLL_SCHEDULED_PAY_CHANGES_DUE` (if still scheduled here)
+    // or `HR_RUN_STALE` (if already applied before this query, since `peopleOf` will see the new employment row).
+    const dueScheduledPayChanges = await loadDueScheduledPayChangesForMonth(
+      ctx,
+      run.legal_entity_id,
+      run.month,
+    );
     // The lines must still be what the calculator gives for the people, terms, dependents and rules as they are now (and rest on the terms in force): a raise, a new function, a dependent or a hire added since the month was opened,
     // or a rule that moved, would otherwise be frozen into the month unseen. The person recalculates and looks again.
     const people = await peopleOf(ctx, run.legal_entity_id, run.month);
@@ -3957,6 +4341,14 @@ export const runApprove = defineCommand({
         409,
         `Còn ${unsyncedCommissionCount} dòng hoa hồng đã duyệt chưa được đồng bộ vào kỳ lương nháp; hãy đồng bộ hoa hồng trước khi duyệt bảng lương`,
         { unsyncedCommissionCount },
+      );
+    }
+    if (dueScheduledPayChanges.count > 0) {
+      throw new DomainError(
+        'HR_PAYROLL_SCHEDULED_PAY_CHANGES_DUE',
+        409,
+        `Còn ${dueScheduledPayChanges.count} điều chỉnh lương đã hẹn ngày hiệu lực từ đầu kỳ lương ${run.month} trở về trước nhưng chưa được áp dụng; hãy áp dụng (hoặc hủy nếu kỳ hiệu lực cũ đã chốt) các thay đổi lương đến hạn rồi tính lại bảng lương trước khi duyệt`,
+        { scheduledPayChangesDue: dueScheduledPayChanges.count },
       );
     }
     const totals = totalsOf(lines);

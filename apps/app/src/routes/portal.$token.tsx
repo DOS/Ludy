@@ -32,12 +32,15 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { PortalBrandHeader } from '../components/projects/portal-brand-header.tsx';
 import { PortalChangeOrdersCard } from '../components/projects/portal-change-orders-card.tsx';
 import { PortalDeliverableCard } from '../components/projects/portal-deliverable-card.tsx';
+import { PortalDrawingsSection } from '../components/projects/portal-drawings-section.tsx';
 import { PortalDocumentRequestsChecklist } from '../components/projects/portal-document-requests-checklist.tsx';
 import { PortalHandoverCsatCard } from '../components/projects/portal-handover-csat-card.tsx';
 import { PortalMilestoneProgressStrip } from '../components/projects/portal-milestone-progress-strip.tsx';
 import { PortalPaymentStripCard } from '../components/projects/portal-payment-strip-card.tsx';
 import { PortalProofingSection } from '../components/projects/portal-proofing-section.tsx';
+import { PortalPunchHandoverSection } from '../components/projects/portal-punch-handover-section.tsx';
 import { PortalRetainerStatementCard } from '../components/projects/portal-retainer-statement-card.tsx';
+import { ProjectPortalSiteLogs } from '../components/projects/project-portal-site-logs.tsx';
 import { PortalWarrantyCard } from '../components/projects/portal-warranty-card.tsx';
 import { PortalWikiGuideCard } from '../components/projects/portal-wiki-guide-card.tsx';
 import { SafeRoadmapMarkdown } from '../components/roadmap-markdown.tsx';
@@ -890,6 +893,15 @@ export function PublicPortalView({
             </section>
           )}
 
+          {(openView.drawings?.length ?? 0) > 0 && (
+            <PortalDrawingsSection
+              drawings={openView.drawings ?? []}
+              token={token}
+              onOtpRequired={onRetry}
+              onInvalidLink={onRetry}
+            />
+          )}
+
           {(openView.proofs?.length ?? 0) > 0 && (
             <PortalProofingSection
               proofs={openView.proofs ?? []}
@@ -902,6 +914,22 @@ export function PublicPortalView({
               onOtpRequired={onRetry}
               onInvalidLink={onRetry}
               onRefresh={onRetry}
+            />
+          )}
+
+          {(Boolean(openView.punchReadiness) || (openView.handovers?.length ?? 0) > 0) && (
+            <PortalPunchHandoverSection
+              punchReadiness={openView.punchReadiness}
+              handovers={openView.handovers}
+            />
+          )}
+
+          {(openView.siteLogs?.length ?? 0) > 0 && (
+            <ProjectPortalSiteLogs
+              siteLogs={openView.siteLogs ?? []}
+              token={token}
+              onOtpRequired={onRetry}
+              onInvalidLink={onRetry}
             />
           )}
 

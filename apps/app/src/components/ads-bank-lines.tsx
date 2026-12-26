@@ -14,7 +14,7 @@ import type { AdAccountView } from '@ludy/kernel-contract';
 import { BANK_PLATFORM_LINES_LIMIT } from '@ludy/kernel-contract';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Skeleton } from '@ludy/ui/components/skeleton';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { AD_PLATFORM_SELLER_NAMES, bankLineSearch, bankLinesByMonth, documentsRange } from '../lib/ads.ts';
 import { monthLabel } from '../lib/period-lock.ts';
@@ -40,6 +40,7 @@ export function AdsBankLines({
 }) {
   const t = useTranslations('ads');
   const f = useFormat();
+  const book = useOrgCurrency();
   const headingId = useId();
   const terms = AD_PLATFORM_SELLER_NAMES[account.provider];
   const range = terms ? documentsRange(rows) : null;
@@ -49,7 +50,7 @@ export function AdsBankLines({
     staleTime: 60_000,
   });
   if (!range) return null;
-  const inDong = account.currency === 'VND';
+  const inBookCurrency = account.currency === book;
   const canOpen = shellEntityId === account.legalEntityId;
   // A full page may have left lines out, so no month is called empty from it.
   const truncated = lines.data !== undefined && lines.data.truncated;
@@ -71,7 +72,7 @@ export function AdsBankLines({
         </div>
       ) : (
         <>
-          <p className="text-sm text-muted-foreground">{inDong ? t('bankLines.caption') : t('bankLines.captionForeign', { currency: account.currency ?? '' })}</p>
+          <p className="text-sm text-muted-foreground">{inBookCurrency ? t('bankLines.caption') : t(book === 'VND' ? 'bankLines.captionForeign' : 'bankLines.captionForeignBook', { currency: account.currency ?? '', book })}</p>
           <ul className="space-y-2">
             {rows.map((row) => {
               const month = months.get(row.month);
@@ -89,9 +90,9 @@ export function AdsBankLines({
                       summary={
                         <>
                           {truncated
-                            ? t('bankLines.summaryPartial', { count: month.lines.length, paid: f.money(month.paid, 'VND') })
-                            : t('bankLines.summary', { count: month.lines.length, paid: f.money(month.paid, 'VND') })}
-                          {inDong && !truncated && ` ${t('bankLines.platform', { spend: f.money(row.spend, 'VND') })}`}
+                            ? t('bankLines.summaryPartial', { count: month.lines.length, paid: f.money(month.paid) })
+                            : t('bankLines.summary', { count: month.lines.length, paid: f.money(month.paid) })}
+                          {inBookCurrency && !truncated && ` ${t('bankLines.platform', { spend: f.money(row.spend) })}`}
                         </>
                       }
                     >
@@ -107,7 +108,7 @@ export function AdsBankLines({
                             ) : (
                               <span>{line.description}</span>
                             )}
-                            <span className="ml-auto tabular-nums">{f.money(line.amount, 'VND')}</span>
+                            <span className="ml-auto tabular-nums">{f.money(line.amount)}</span>
                           </li>
                         ))}
                       </ul>
@@ -117,7 +118,7 @@ export function AdsBankLines({
               );
             })}
           </ul>
-          {!inDong && <p className="text-xs text-muted-foreground">{t('bankLines.foreignNote', { currency: account.currency ?? '' })}</p>}
+          {!inBookCurrency && <p className="text-xs text-muted-foreground">{t(book === 'VND' ? 'bankLines.foreignNote' : 'bankLines.foreignNoteBook', { currency: account.currency ?? '', book })}</p>}
           {!canOpen && months.size > 0 && <p className="text-xs text-muted-foreground">{t('bankLines.otherEntity')}</p>}
           {truncated && (
             <p className="text-xs text-muted-foreground" role="status">

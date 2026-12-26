@@ -168,6 +168,7 @@ services:
       AUTH_OAUTH_CLIENT_ID: ${AUTH_OAUTH_CLIENT_ID:-}
       AUTH_SIGN_IN: ${AUTH_SIGN_IN:-}
       AUTH_OAUTH_NAME: ${AUTH_OAUTH_NAME:-}
+      AUTH_POST_LOGOUT_URL: ${AUTH_POST_LOGOUT_URL:-}
       # External OIDC/JWT organization sync (ADR-0068, #9821): off by default so self-hosted stacks stay standalone; set to jwt when the identity provider emits verified organizations claims.
       EXTERNAL_ORG_SYNC_MODE: ${EXTERNAL_ORG_SYNC_MODE:-off}
       # R3 (approve, membership changes) needs MFA in the last 5 minutes; the app asks for a code, or to enable
@@ -200,6 +201,16 @@ services:
       AGENT_GATEWAY_CLIENT_ID: ${AGENT_GATEWAY_CLIENT_ID:-}
       AGENT_GATEWAY_KEY_ID: ${AGENT_GATEWAY_KEY_ID:-}
       AGENT_GATEWAY_PRIVATE_KEY_PEM: ${AGENT_GATEWAY_PRIVATE_KEY_PEM:-}
+      # Let Vy see images attached to a chat (#13114): true sends them, metadata removed, to the gateway. Off by default; needs a gateway with a vision model.
+      AGENT_GATEWAY_VISION_ENABLED: ${AGENT_GATEWAY_VISION_ENABLED:-}
+      # Vendor-neutral signed HTTP billing entitlements and usage reporting (#12738): off by default when unset (selfHostBilling).
+      BILLING_ENTITLEMENTS_URL: ${BILLING_ENTITLEMENTS_URL:-}
+      BILLING_ENTITLEMENTS_KEY_ID: ${BILLING_ENTITLEMENTS_KEY_ID:-}
+      BILLING_ENTITLEMENTS_SECRET: ${BILLING_ENTITLEMENTS_SECRET:-}
+      BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID: ${BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID:-}
+      BILLING_ENTITLEMENTS_PREVIOUS_SECRET: ${BILLING_ENTITLEMENTS_PREVIOUS_SECRET:-}
+      BILLING_AI_CURRENCY: ${BILLING_AI_CURRENCY:-}
+      BILLING_USAGE_REPORT_URL: ${BILLING_USAGE_REPORT_URL:-}
       # Speech to text for meeting notes (#2578): off unless MEETINGS_TRANSCRIBE=on with a provider; the meetings module works without it.
       MEETINGS_TRANSCRIBE: ${MEETINGS_TRANSCRIBE:-off}
       # The recorder's Vy summarizing a meeting (#2580), and any reader's Vy translating the summary they read (#3184): off unless MEETINGS_SUMMARY=on; the meetings module works without it.
@@ -422,6 +433,16 @@ services:
       BANK_FEED_TINGEE_UAT: ${BANK_FEED_TINGEE_UAT:-false}
       BANK_FEED_SEPAY: ${BANK_FEED_SEPAY:-false}
       BANK_FEED_SEPAY_SANDBOX: ${BANK_FEED_SEPAY_SANDBOX:-false}
+      BANK_FEED_WISE: ${BANK_FEED_WISE:-false}
+      BANK_FEED_WISE_SANDBOX: ${BANK_FEED_WISE_SANDBOX:-false}
+      BANK_FEED_STRIPE: ${BANK_FEED_STRIPE:-false}
+      BANK_FEED_PLAID: ${BANK_FEED_PLAID:-false}
+      BANK_FEED_PLAID_SANDBOX: ${BANK_FEED_PLAID_SANDBOX:-false}
+      BANK_FEED_PLAID_CLIENT_ID: ${BANK_FEED_PLAID_CLIENT_ID:-}
+      BANK_FEED_PLAID_SECRET: ${BANK_FEED_PLAID_SECRET:-}
+      BANK_FEED_GOCARDLESS: ${BANK_FEED_GOCARDLESS:-false}
+      BANK_FEED_GOCARDLESS_SECRET_ID: ${BANK_FEED_GOCARDLESS_SECRET_ID:-}
+      BANK_FEED_GOCARDLESS_SECRET_KEY: ${BANK_FEED_GOCARDLESS_SECRET_KEY:-}
       ADS_SANDBOX: ${ADS_SANDBOX:-}
       BANK_FEED_SANDBOX_WEBHOOK_SECRET: ${BANK_FEED_SANDBOX_WEBHOOK_SECRET:-}
       CHANNEL_BLUESKY: ${CHANNEL_BLUESKY:-true}

@@ -765,6 +765,423 @@ function evaluateSection(
   };
 }
 
+const APIC_PREFIXES = ['301', '302', '303', '304', '305', '306', '307', '308', '309'] as const;
+const CURRENT_ASSET_CLASS_PREFIXES = ['10', '11', '12', '13', '14'] as const;
+const NON_CURRENT_ASSET_CLASS_PREFIXES = ['15', '16', '17', '18', '19'] as const;
+const CURRENT_LIABILITY_CLASS_PREFIXES = ['20', '21', '22', '23', '24'] as const;
+const NON_CURRENT_LIABILITY_CLASS_PREFIXES = ['25', '26', '27', '28', '29'] as const;
+const PNL_CLASS_PREFIXES = ['4', '5', '6', '7', '8'] as const;
+
+function balanceSheetRoleCodes(regime: InternationalAccountingRegime) {
+  return {
+    arCodes: roleCodes(regime, ['accounts_receivable']),
+    apCodes: roleCodes(regime, ['accounts_payable']),
+    cashCodes: roleCodes(regime, ['cash_on_hand', 'bank_account', 'cash_in_transit']),
+    shortTermInvCodes: roleCodes(regime, ['short_term_investments']),
+    allowanceArCodes: roleCodes(regime, ['allowance_doubtful_accounts']),
+    otherReceivablesCodes: roleCodes(regime, ['other_receivables', 'employee_advances']),
+    vatInputCodes: roleCodes(regime, ['vat_input']),
+    inventoryCodes: roleCodes(regime, [
+      'inventory_merchandise',
+      'inventory_raw_materials',
+      'inventory_wip',
+      'inventory_finished_goods',
+    ]),
+    inventoryProvCodes: roleCodes(regime, ['inventory_provision']),
+    prepaidDepositCodes: roleCodes(regime, ['prepaid_expenses', 'security_deposits_paid']),
+    fixedAssetCodes: roleCodes(regime, ['fixed_assets']),
+    accumDepCodes: roleCodes(regime, ['accumulated_depreciation']),
+    intangibleCodes: roleCodes(regime, ['intangible_assets']),
+    accumAmortCodes: roleCodes(regime, ['accumulated_amortization']),
+    cipCodes: roleCodes(regime, ['construction_in_progress']),
+    accruedCodes: roleCodes(regime, ['accrued_expenses']),
+    payrollCodes: roleCodes(regime, ['payroll_payable', 'social_insurance_payable']),
+    taxPayableCodes: roleCodes(regime, ['vat_output', 'income_tax_payable', 'withholding_tax_payable']),
+    unearnedCodes: roleCodes(regime, ['unearned_revenue']),
+    custDepositCodes: roleCodes(regime, ['security_deposits_received']),
+    otherPayableCodes: roleCodes(regime, ['other_payables']),
+    stLoanCodes: roleCodes(regime, ['short_term_loans']),
+    ltLoanCodes: roleCodes(regime, ['long_term_loans']),
+    shareCapitalCodes: roleCodes(regime, ['owner_equity']),
+    retainedEarningsCodes: roleCodes(regime, ['retained_earnings']),
+    currentYearEarningsCodes: roleCodes(regime, ['current_year_earnings']),
+    fxReserveCodes: roleCodes(regime, ['fx_translation_reserve']),
+  };
+}
+
+export interface IntlStatementDrilldownRule {
+  readonly prefixes: readonly string[];
+  readonly exclude?: readonly string[] | undefined;
+  readonly take: 'netDebit' | 'netCredit' | 'debit' | 'credit';
+  readonly effectiveSign: 1 | -1;
+  readonly byParty?: true | undefined;
+}
+
+export interface ResolvedIntlStatementLine {
+  readonly code: string;
+  readonly labelEn: string;
+  readonly labelVi: string;
+  readonly contra?: boolean | undefined;
+  readonly total?: boolean | undefined;
+  readonly rules: readonly IntlStatementDrilldownRule[];
+}
+
+function negateIntlRules(rules: readonly IntlStatementDrilldownRule[]): IntlStatementDrilldownRule[] {
+  return rules.map((r) => ({
+    ...r,
+    effectiveSign: r.effectiveSign === 1 ? -1 : 1,
+  }));
+}
+
+/**
+ * Pure line-rule resolver for International Financial Statement drilldown (Refs #12511).
+ * Maps every US GAAP / UK GAAP / IFRS for SMEs Balance Sheet (b01) and Income Statement (b02)
+ * leaf and summary/total line code to the exact account prefixes, normal side, contra/party rules,
+ * and bilingual labels used by buildInternationalBalanceSheet and buildInternationalIncomeStatement.
+ */
+export function resolveInternationalStatementLine(
+  regime: InternationalAccountingRegime,
+  statement: 'b01' | 'b02',
+  lineCode: string,
+): ResolvedIntlStatementLine | null {
+  assertInternationalRegime(regime);
+  const code = lineCode.trim();
+  if (!code) return null;
+
+  if (statement === 'b01') {
+    const labels = INTL_STATEMENT_LABELS[regime].balanceSheet;
+    const seedNames = seedNameMap(regime);
+    const c = balanceSheetRoleCodes(regime);
+
+    const leaf = (
+      key: keyof IntlStatementLabels['balanceSheet']['lines'],
+      rules: readonly IntlStatementDrilldownRule[],
+      extra?: { contra?: boolean; seedRoleForEnLabel?: AccountRole },
+    ): ResolvedIntlStatementLine => {
+      const label = labels.lines[key];
+      const enLabel = extra?.seedRoleForEnLabel ? (seedNames.get(extra.seedRoleForEnLabel) ?? label.en) : label.en;
+      return {
+        code: key,
+        labelEn: enLabel,
+        labelVi: label.vi,
+        ...(extra?.contra ? { contra: true } : {}),
+        rules,
+      };
+    };
+
+    const currentAssetLeaves: ResolvedIntlStatementLine[] = [
+      leaf('cash_and_equivalents', [{ prefixes: c.cashCodes, take: 'netDebit', effectiveSign: 1 }]),
+      leaf('short_term_investments', [{ prefixes: c.shortTermInvCodes, take: 'netDebit', effectiveSign: 1 }], {
+        seedRoleForEnLabel: 'short_term_investments',
+      }),
+      leaf('accounts_receivable', [{ prefixes: c.arCodes, take: 'debit', effectiveSign: 1, byParty: true }], {
+        seedRoleForEnLabel: 'accounts_receivable',
+      }),
+      leaf('allowance_doubtful_accounts', [{ prefixes: c.allowanceArCodes, take: 'netDebit', effectiveSign: 1 }], {
+        contra: true,
+        seedRoleForEnLabel: 'allowance_doubtful_accounts',
+      }),
+      leaf('other_receivables', [{ prefixes: c.otherReceivablesCodes, take: 'netDebit', effectiveSign: 1 }]),
+      leaf('vat_input', [{ prefixes: c.vatInputCodes, take: 'netDebit', effectiveSign: 1 }], {
+        seedRoleForEnLabel: 'vat_input',
+      }),
+      leaf('inventory', [{ prefixes: c.inventoryCodes, take: 'netDebit', effectiveSign: 1 }]),
+      leaf('inventory_provision', [{ prefixes: c.inventoryProvCodes, take: 'netDebit', effectiveSign: 1 }], {
+        contra: true,
+        seedRoleForEnLabel: 'inventory_provision',
+      }),
+      leaf('prepaid_and_deposits', [
+        { prefixes: c.prepaidDepositCodes, take: 'netDebit', effectiveSign: 1 },
+        { prefixes: c.apCodes, take: 'debit', effectiveSign: 1, byParty: true },
+      ]),
+      leaf('other_current_assets', [
+        {
+          prefixes: CURRENT_ASSET_CLASS_PREFIXES,
+          exclude: [
+            ...c.cashCodes,
+            ...c.shortTermInvCodes,
+            ...c.arCodes,
+            ...c.allowanceArCodes,
+            ...c.otherReceivablesCodes,
+            ...c.vatInputCodes,
+            ...c.inventoryCodes,
+            ...c.inventoryProvCodes,
+            ...c.prepaidDepositCodes,
+          ],
+          take: 'netDebit',
+          effectiveSign: 1,
+        },
+      ]),
+    ];
+
+    const nonCurrentAssetLeaves: ResolvedIntlStatementLine[] = [
+      leaf('fixed_assets', [{ prefixes: c.fixedAssetCodes, take: 'netDebit', effectiveSign: 1 }], {
+        seedRoleForEnLabel: 'fixed_assets',
+      }),
+      leaf('accumulated_depreciation', [{ prefixes: c.accumDepCodes, take: 'netDebit', effectiveSign: 1 }], {
+        contra: true,
+        seedRoleForEnLabel: 'accumulated_depreciation',
+      }),
+      leaf('intangible_assets', [{ prefixes: c.intangibleCodes, take: 'netDebit', effectiveSign: 1 }], {
+        seedRoleForEnLabel: 'intangible_assets',
+      }),
+      leaf('accumulated_amortization', [{ prefixes: c.accumAmortCodes, take: 'netDebit', effectiveSign: 1 }], {
+        contra: true,
+        seedRoleForEnLabel: 'accumulated_amortization',
+      }),
+      leaf('construction_in_progress', [{ prefixes: c.cipCodes, take: 'netDebit', effectiveSign: 1 }], {
+        seedRoleForEnLabel: 'construction_in_progress',
+      }),
+      leaf('other_non_current_assets', [
+        {
+          prefixes: NON_CURRENT_ASSET_CLASS_PREFIXES,
+          exclude: [...c.fixedAssetCodes, ...c.accumDepCodes, ...c.intangibleCodes, ...c.accumAmortCodes, ...c.cipCodes],
+          take: 'netDebit',
+          effectiveSign: 1,
+        },
+      ]),
+    ];
+
+    const currentLiabilityLeaves: ResolvedIntlStatementLine[] = [
+      leaf('accounts_payable', [{ prefixes: c.apCodes, take: 'credit', effectiveSign: 1, byParty: true }], {
+        seedRoleForEnLabel: 'accounts_payable',
+      }),
+      leaf('accrued_expenses', [{ prefixes: c.accruedCodes, take: 'netCredit', effectiveSign: 1 }], {
+        seedRoleForEnLabel: 'accrued_expenses',
+      }),
+      leaf('payroll_and_benefits_payable', [{ prefixes: c.payrollCodes, take: 'netCredit', effectiveSign: 1 }]),
+      leaf('tax_payable', [{ prefixes: c.taxPayableCodes, take: 'netCredit', effectiveSign: 1 }]),
+      leaf('unearned_revenue', [{ prefixes: c.unearnedCodes, take: 'netCredit', effectiveSign: 1 }], {
+        seedRoleForEnLabel: 'unearned_revenue',
+      }),
+      leaf(
+        'customer_deposits',
+        [
+          { prefixes: c.custDepositCodes, take: 'netCredit', effectiveSign: 1 },
+          { prefixes: c.arCodes, take: 'credit', effectiveSign: 1, byParty: true },
+        ],
+        { seedRoleForEnLabel: 'security_deposits_received' },
+      ),
+      leaf('short_term_loans', [{ prefixes: c.stLoanCodes, take: 'netCredit', effectiveSign: 1 }], {
+        seedRoleForEnLabel: 'short_term_loans',
+      }),
+      leaf('other_current_liabilities', [
+        {
+          prefixes: [...CURRENT_LIABILITY_CLASS_PREFIXES, ...c.otherPayableCodes],
+          exclude: [
+            ...c.apCodes,
+            ...c.accruedCodes,
+            ...c.payrollCodes,
+            ...c.taxPayableCodes,
+            ...c.unearnedCodes,
+            ...c.custDepositCodes,
+            ...c.stLoanCodes,
+          ],
+          take: 'netCredit',
+          effectiveSign: 1,
+        },
+      ]),
+    ];
+
+    const nonCurrentLiabilityLeaves: ResolvedIntlStatementLine[] = [
+      leaf('long_term_loans', [{ prefixes: c.ltLoanCodes, take: 'netCredit', effectiveSign: 1 }], {
+        seedRoleForEnLabel: 'long_term_loans',
+      }),
+      leaf('other_non_current_liabilities', [
+        {
+          prefixes: NON_CURRENT_LIABILITY_CLASS_PREFIXES,
+          exclude: c.ltLoanCodes,
+          take: 'netCredit',
+          effectiveSign: 1,
+        },
+      ]),
+    ];
+
+    const equityLeaves: ResolvedIntlStatementLine[] = [
+      leaf('share_capital', [{ prefixes: c.shareCapitalCodes, take: 'netCredit', effectiveSign: 1 }]),
+      leaf('additional_paid_in_capital', [{ prefixes: APIC_PREFIXES, take: 'netCredit', effectiveSign: 1 }]),
+      leaf('retained_earnings', [{ prefixes: c.retainedEarningsCodes, take: 'netCredit', effectiveSign: 1 }], {
+        seedRoleForEnLabel: 'retained_earnings',
+      }),
+      leaf('current_period_net_income', [
+        { prefixes: [...c.currentYearEarningsCodes, ...PNL_CLASS_PREFIXES], take: 'netCredit', effectiveSign: 1 },
+      ]),
+      leaf('reserves_and_drawings', [
+        {
+          prefixes: ['3', ...c.fxReserveCodes],
+          exclude: [
+            ...c.shareCapitalCodes,
+            ...APIC_PREFIXES,
+            ...c.retainedEarningsCodes,
+            ...c.currentYearEarningsCodes,
+          ],
+          take: 'netCredit',
+          effectiveSign: 1,
+        },
+      ]),
+    ];
+
+    const rulesOf = (items: readonly ResolvedIntlStatementLine[]): IntlStatementDrilldownRule[] =>
+      items.flatMap((item) => item.rules);
+
+    const currentAssetsRules = rulesOf(currentAssetLeaves);
+    const nonCurrentAssetsRules = rulesOf(nonCurrentAssetLeaves);
+    const currentLiabilitiesRules = rulesOf(currentLiabilityLeaves);
+    const nonCurrentLiabilitiesRules = rulesOf(nonCurrentLiabilityLeaves);
+    const equityRules = rulesOf(equityLeaves);
+
+    const totals: ResolvedIntlStatementLine[] = [
+      {
+        code: 'current_assets_total',
+        labelEn: `Total ${labels.currentAssets.en}`,
+        labelVi: `Cộng ${labels.currentAssets.vi}`,
+        total: true,
+        rules: currentAssetsRules,
+      },
+      {
+        code: 'non_current_assets_total',
+        labelEn: `Total ${labels.nonCurrentAssets.en}`,
+        labelVi: `Cộng ${labels.nonCurrentAssets.vi}`,
+        total: true,
+        rules: nonCurrentAssetsRules,
+      },
+      {
+        code: 'total_assets',
+        labelEn: labels.totalAssets.en,
+        labelVi: labels.totalAssets.vi,
+        total: true,
+        rules: [...currentAssetsRules, ...nonCurrentAssetsRules],
+      },
+      {
+        code: 'current_liabilities_total',
+        labelEn: `Total ${labels.currentLiabilities.en}`,
+        labelVi: `Cộng ${labels.currentLiabilities.vi}`,
+        total: true,
+        rules: currentLiabilitiesRules,
+      },
+      {
+        code: 'non_current_liabilities_total',
+        labelEn: `Total ${labels.nonCurrentLiabilities.en}`,
+        labelVi: `Cộng ${labels.nonCurrentLiabilities.vi}`,
+        total: true,
+        rules: nonCurrentLiabilitiesRules,
+      },
+      {
+        code: 'total_liabilities',
+        labelEn: labels.totalLiabilities.en,
+        labelVi: labels.totalLiabilities.vi,
+        total: true,
+        rules: [...currentLiabilitiesRules, ...nonCurrentLiabilitiesRules],
+      },
+      {
+        code: 'equity_total',
+        labelEn: `Total ${labels.equity.en}`,
+        labelVi: `Cộng ${labels.equity.vi}`,
+        total: true,
+        rules: equityRules,
+      },
+      {
+        code: 'total_equity',
+        labelEn: labels.totalEquity.en,
+        labelVi: labels.totalEquity.vi,
+        total: true,
+        rules: equityRules,
+      },
+      {
+        code: 'total_liabilities_and_equity',
+        labelEn: labels.totalLiabilitiesAndEquity.en,
+        labelVi: labels.totalLiabilitiesAndEquity.vi,
+        total: true,
+        rules: [...currentLiabilitiesRules, ...nonCurrentLiabilitiesRules, ...equityRules],
+      },
+    ];
+
+    const allBs: readonly ResolvedIntlStatementLine[] = [
+      ...currentAssetLeaves,
+      ...nonCurrentAssetLeaves,
+      ...currentLiabilityLeaves,
+      ...nonCurrentLiabilityLeaves,
+      ...equityLeaves,
+      ...totals,
+    ];
+    return allBs.find((item) => item.code === code) ?? null;
+  }
+
+  // Income Statement (b02)
+  const labels = INTL_STATEMENT_LABELS[regime].incomeStatement.lines;
+  const roleRule = (role: AccountRole, take: 'netCredit' | 'netDebit'): IntlStatementDrilldownRule => ({
+    prefixes: [accountFor(regime, role)],
+    take,
+    effectiveSign: 1,
+  });
+
+  const revenueRules = [roleRule('operating_revenue', 'netCredit')];
+  const salesDeductionsRules = [roleRule('sales_deductions', 'netCredit')];
+  const netRevenueRules = [...revenueRules, ...salesDeductionsRules];
+  const cogsRules = [roleRule('cost_of_goods_sold', 'netDebit')];
+  const grossProfitRules = [...netRevenueRules, ...negateIntlRules(cogsRules)];
+  const sellingRules = [roleRule('selling_expense', 'netDebit')];
+  const adminRules = [roleRule('admin_expense', 'netDebit')];
+  const otherOpRules = [roleRule('operating_expense', 'netDebit')];
+  const totalOpExRules = [...sellingRules, ...adminRules, ...otherOpRules];
+  const operatingIncomeRules = [...grossProfitRules, ...negateIntlRules(totalOpExRules)];
+  const financeIncomeRules = [roleRule('finance_income', 'netCredit')];
+  const fxGainRules = [roleRule('fx_gain', 'netCredit')];
+  const financeExpenseRules = [roleRule('finance_expense', 'netDebit')];
+  const fxLossRules = [roleRule('fx_loss', 'netDebit')];
+  const netFinanceAndFxRules = [
+    ...financeIncomeRules,
+    ...fxGainRules,
+    ...negateIntlRules(financeExpenseRules),
+    ...negateIntlRules(fxLossRules),
+  ];
+  const otherIncomeRules = [roleRule('other_income', 'netCredit')];
+  const otherExpenseRules = [roleRule('other_expense', 'netDebit')];
+  const netOtherIncomeRules = [...otherIncomeRules, ...negateIntlRules(otherExpenseRules)];
+  const profitBeforeTaxRules = [...operatingIncomeRules, ...netFinanceAndFxRules, ...netOtherIncomeRules];
+  const incomeTaxRules = [roleRule('income_tax_expense', 'netDebit')];
+  const netIncomeRules = [...profitBeforeTaxRules, ...negateIntlRules(incomeTaxRules)];
+
+  const isLine = (
+    key: keyof IntlStatementLabels['incomeStatement']['lines'],
+    rules: readonly IntlStatementDrilldownRule[],
+    extra?: { contra?: boolean; total?: boolean },
+  ): ResolvedIntlStatementLine => ({
+    code: key,
+    labelEn: labels[key].en,
+    labelVi: labels[key].vi,
+    ...(extra?.contra ? { contra: true } : {}),
+    ...(extra?.total ? { total: true } : {}),
+    rules,
+  });
+
+  const allIs: readonly ResolvedIntlStatementLine[] = [
+    isLine('revenue', revenueRules),
+    isLine('sales_deductions', salesDeductionsRules, { contra: true }),
+    isLine('net_revenue', netRevenueRules, { total: true }),
+    isLine('cost_of_goods_sold', cogsRules),
+    isLine('gross_profit', grossProfitRules, { total: true }),
+    isLine('selling_expense', sellingRules),
+    isLine('admin_expense', adminRules),
+    isLine('other_operating_expense', otherOpRules),
+    isLine('total_operating_expenses', totalOpExRules, { total: true }),
+    isLine('operating_income', operatingIncomeRules, { total: true }),
+    isLine('finance_income', financeIncomeRules),
+    isLine('fx_gain', fxGainRules),
+    isLine('finance_expense', financeExpenseRules),
+    isLine('fx_loss', fxLossRules),
+    isLine('net_finance_and_fx', netFinanceAndFxRules, { total: true }),
+    isLine('other_income', otherIncomeRules),
+    isLine('other_expense', otherExpenseRules),
+    isLine('net_other_income', netOtherIncomeRules, { total: true }),
+    isLine('profit_before_tax', profitBeforeTaxRules, { total: true }),
+    isLine('income_tax_expense', incomeTaxRules),
+    isLine('net_income', netIncomeRules, { total: true }),
+  ];
+
+  return allIs.find((item) => item.code === code) ?? null;
+}
+
 /**
  * Builds an International Balance Sheet / Statement of Financial Position for US GAAP, UK GAAP, or IFRS for SMEs.
  *
@@ -786,44 +1203,37 @@ export function buildInternationalBalanceSheet(
   const currency = normalizeCurrency(options.currency);
   const labels = INTL_STATEMENT_LABELS[regime].balanceSheet;
   const seedNames = seedNameMap(regime);
-  const arCodes = roleCodes(regime, ['accounts_receivable']);
-  const apCodes = roleCodes(regime, ['accounts_payable']);
+  const {
+    arCodes,
+    apCodes,
+    cashCodes,
+    shortTermInvCodes,
+    allowanceArCodes,
+    otherReceivablesCodes,
+    vatInputCodes,
+    inventoryCodes,
+    inventoryProvCodes,
+    prepaidDepositCodes,
+    fixedAssetCodes,
+    accumDepCodes,
+    intangibleCodes,
+    accumAmortCodes,
+    cipCodes,
+    accruedCodes,
+    payrollCodes,
+    taxPayableCodes,
+    unearnedCodes,
+    custDepositCodes,
+    otherPayableCodes,
+    stLoanCodes,
+    ltLoanCodes,
+    shareCapitalCodes,
+    retainedEarningsCodes,
+    currentYearEarningsCodes,
+    fxReserveCodes,
+  } = balanceSheetRoleCodes(regime);
   const aggregated = aggregateBalances(balances, [...arCodes, ...apCodes]);
   const consumed = new Set<string>();
-
-  const cashCodes = roleCodes(regime, ['cash_on_hand', 'bank_account', 'cash_in_transit']);
-  const shortTermInvCodes = roleCodes(regime, ['short_term_investments']);
-  const allowanceArCodes = roleCodes(regime, ['allowance_doubtful_accounts']);
-  const otherReceivablesCodes = roleCodes(regime, ['other_receivables', 'employee_advances']);
-  const vatInputCodes = roleCodes(regime, ['vat_input']);
-  const inventoryCodes = roleCodes(regime, [
-    'inventory_merchandise',
-    'inventory_raw_materials',
-    'inventory_wip',
-    'inventory_finished_goods',
-  ]);
-  const inventoryProvCodes = roleCodes(regime, ['inventory_provision']);
-  const prepaidDepositCodes = roleCodes(regime, ['prepaid_expenses', 'security_deposits_paid']);
-
-  const fixedAssetCodes = roleCodes(regime, ['fixed_assets']);
-  const accumDepCodes = roleCodes(regime, ['accumulated_depreciation']);
-  const intangibleCodes = roleCodes(regime, ['intangible_assets']);
-  const accumAmortCodes = roleCodes(regime, ['accumulated_amortization']);
-  const cipCodes = roleCodes(regime, ['construction_in_progress']);
-
-  const accruedCodes = roleCodes(regime, ['accrued_expenses']);
-  const payrollCodes = roleCodes(regime, ['payroll_payable', 'social_insurance_payable']);
-  const taxPayableCodes = roleCodes(regime, ['vat_output', 'income_tax_payable', 'withholding_tax_payable']);
-  const unearnedCodes = roleCodes(regime, ['unearned_revenue']);
-  const custDepositCodes = roleCodes(regime, ['security_deposits_received']);
-  const otherPayableCodes = roleCodes(regime, ['other_payables']);
-  const stLoanCodes = roleCodes(regime, ['short_term_loans']);
-  const ltLoanCodes = roleCodes(regime, ['long_term_loans']);
-
-  const shareCapitalCodes = roleCodes(regime, ['owner_equity']);
-  const retainedEarningsCodes = roleCodes(regime, ['retained_earnings']);
-  const currentYearEarningsCodes = roleCodes(regime, ['current_year_earnings']);
-  const fxReserveCodes = roleCodes(regime, ['fx_translation_reserve']);
 
   const currentAssetSpecs: BalanceSheetLineSpec[] = [
     { key: 'cash_and_equivalents', match: (b) => matchesAnyPrefix(b.accountCode, cashCodes), side: 'netDebit', accountCodes: cashCodes },

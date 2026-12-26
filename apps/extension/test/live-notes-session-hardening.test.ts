@@ -12,6 +12,7 @@ import {
   cleanQuickNoteText,
   detectLiveNoteQuickTagId,
   formatElapsedStamp,
+  formatMomentBookmarkPayload,
   formatSessionLiveNotesForCopy,
   loadSessionLiveNotes,
   readSessionLiveNotes,
@@ -61,9 +62,13 @@ describe('live-notes-session quick-tag lang validation and invisible-char stripp
       expect(result).not.toContain('function');
     }
 
+    expect(applyLiveNoteQuickTagPrefix('Key milestone', 'important', 'en')).toBe('[Important] Key milestone');
     expect(applyLiveNoteQuickTagPrefix('Finalize quote', 'decision', 'en')).toBe('[Decision] Finalize quote');
     expect(applyLiveNoteQuickTagPrefix('Send invoice', 'action', 'en')).toBe('[Action] Send invoice');
-    expect(applyLiveNoteQuickTagPrefix('Due date?', 'question', 'en')).toBe('[Question] Due date?');
+    expect(applyLiveNoteQuickTagPrefix('15M/month', 'pricing', 'en')).toBe('[Pricing/Deal] 15M/month');
+    expect(formatMomentBookmarkPayload('pricing', 'en')).toBe('[Pricing/Deal]');
+    expect(formatMomentBookmarkPayload('important', 'fr' as LiveNoteQuickTagLang)).toBe('[Quan trọng]');
+    expect(formatMomentBookmarkPayload('important', 'vi', '[Quan trọng] Điểm nhấn')).toBe('Điểm nhấn');
   });
 
   it('strips Cc, Cf/bidi, invisible fillers, and lone surrogates from quick-tag body', () => {
@@ -91,9 +96,14 @@ describe('live-notes-session quick-tag lang validation and invisible-char stripp
 
     // Still requires whitespace or end-of-string after closing bracket.
     expect(detectLiveNoteQuickTagId('[\u200BQuyết định]\u0007Chốt', 'vi')).toBeNull();
-    expect(applyLiveNoteQuickTagPrefix('[Sprint 12] Chốt giá', 'question', 'vi')).toBe(
-      '[Câu hỏi] [Sprint 12] Chốt giá',
+    expect(applyLiveNoteQuickTagPrefix('[Sprint 12] Chốt giá', 'pricing', 'vi')).toBe(
+      '[Giá/Chốt] [Sprint 12] Chốt giá',
     );
+    // Legacy [Câu hỏi] / [Question] prefixes strip cleanly when applying a canonical Moment Tag.
+    expect(applyLiveNoteQuickTagPrefix('[\u200BCâu hỏi] Khi nào giao?', 'important', 'vi')).toBe(
+      '[Quan trọng] Khi nào giao?',
+    );
+    expect(formatMomentBookmarkPayload('decision', 'en', '[Question] Timeline?')).toBe('[Decision] Timeline?');
   });
 });
 
