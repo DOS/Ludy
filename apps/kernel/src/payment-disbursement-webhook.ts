@@ -10,8 +10,8 @@ import type { RateLimiter } from './rate-limit.ts';
 
 export const MAX_DISBURSEMENT_HOOK_BYTES = 16 * 1024;
 export const DISBURSEMENT_WEBHOOKS_PER_MINUTE = 120;
-export const DISBURSEMENT_HOOKS_PER_MINUTE = 60;
-export const DISBURSEMENT_HOOK_CLAIM_LIMIT = 100;
+export const DISBURSEMENT_HOOKS_PER_MINUTE = 120;
+export const DISBURSEMENT_HOOK_CLAIM_LIMIT = 120;
 
 const HOOK_KEY_PATTERN = /^[A-Za-z0-9_-]{22}$/;
 const hasControl = (text: string): boolean =>

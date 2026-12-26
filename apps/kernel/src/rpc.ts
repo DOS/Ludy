@@ -9677,6 +9677,26 @@ export function createRpcHandler(
       disconnect: os.channels.disconnect.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
+          // Fail-closed: exact primary-key + provider lookup via kernel.channel.list (never truncated by 500-row cap
+          // and never depends on finance MODULE_OFF) so disbursement_tingee always routes through owner-only + fresh-MFA + in-flight checks.
+          const connections = await runtime.query<Array<{ id: string; provider: string }> | null>(
+            'kernel.channel.list',
+            { provider: 'disbursement_tingee', connectionId: rest.connectionId },
+            { actor, orgId },
+          );
+          const target = Array.isArray(connections)
+            ? connections.find((c) => c.id.toLowerCase() === rest.connectionId.toLowerCase())
+            : undefined;
+          if (target?.provider === 'disbursement_tingee') {
+            if (!runtime.installed('finance')) {
+              throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Tài chính chưa được bật trên hệ thống');
+            }
+            return runtime.execute<{ connectionId: string; status: 'revoked' }>(
+              'finance.disbursement.disconnect_tingee',
+              { connectionId: rest.connectionId },
+              { actor, orgId, idempotencyKey },
+            );
+          }
           const done = await runtime.execute<{ connectionId: string; status: 'revoked' }>('kernel.channel.disconnect', rest, { actor, orgId, idempotencyKey });
           await pruneBankFeedListedBestEffort(runtime, { actor, orgId }, done.connectionId);
           return done;
@@ -12539,6 +12559,65 @@ export function createRpcHandler(
       ),
       batchCancel: os.disbursement.batchCancel.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_batch.cancel', input, { actor, orgId })),
+      ),
+      itemResolveAmbiguous: os.disbursement.itemResolveAmbiguous.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_item.resolve_ambiguous', input, { actor, orgId })),
+      ),
+      connectionGet: os.disbursement.connectionGet.handler(({ context }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.disbursement.connection_get', {}, { actor, orgId })),
+      ),
+      connectTingee: os.disbursement.connectTingee.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới kết nối được kênh chi hộ Tingee');
+          }
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối chi hộ Tingee');
+          }
+          if (!channels || channels.broker.id === 'none') {
+            throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          }
+          const hasControl = (text: string) => [...text].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f);
+          if (hasControl(input.clientId) || hasControl(input.secretToken)) {
+            throw new DomainError('VALIDATION', 422, 'Thông tin kết nối Tingee chứa ký tự không hợp lệ');
+          }
+          // Query via finance module first so Runtime enforces org-level finance MODULE_OFF / entitlement
+          // and prevents connecting a second competing Tingee clientId while another is active.
+          const existing = await runtime.query<{ connectionId: string; externalAccountId: string } | null>(
+            'finance.disbursement.connection_get',
+            {},
+            { actor, orgId },
+          );
+          if (existing && existing.externalAccountId !== input.clientId) {
+            throw new DomainError(
+              'DISBURSEMENT_CONNECTION_EXISTS',
+              409,
+              'Tổ chức đã có kết nối chi hộ Tingee đang hoạt động với Client ID khác; hãy ngắt kết nối cũ trước khi kết nối tài khoản mới',
+            );
+          }
+          const secret = JSON.stringify({ clientId: input.clientId, secretToken: input.secretToken });
+          const sealed = channels.broker.seal(secret, { orgId, provider: 'disbursement_tingee', externalAccountId: input.clientId });
+          const command: ChannelConnectInput = {
+            provider: 'disbursement_tingee',
+            externalAccountId: input.clientId,
+            displayName: input.displayName ?? 'Tingee Chi hộ',
+            scopes: [],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
+      disconnectTingee: os.disbursement.disconnectTingee.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<{ connectionId: string; status: 'revoked' }>(
+            'finance.disbursement.disconnect_tingee',
+            input,
+            { actor, orgId },
+          ),
+        ),
       ),
       suggestBatch: os.disbursement.suggestBatch.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.disbursement.suggest_batch', input ?? {}, { actor, orgId })),

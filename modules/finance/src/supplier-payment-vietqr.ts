@@ -235,7 +235,10 @@ export const supplierPaymentVietQrGet = defineQuery({
                SELECT 1 FROM ludy_finance.disbursement_batch_item i
                WHERE i.org_id = p.org_id
                  AND (i.supplier_payment_id = p.id OR i.purchase_document_id = p.purchase_document_id)
-                 AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                 AND (
+                   i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                   OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+                 )
              ) AS in_disbursement,
              (q.payload ->> 'amount') AS frozen,
              p.export_count, p.exported_at,
@@ -313,6 +316,14 @@ export const supplierPaymentVietQrConfirmHandover = defineCommand({
     const paymentId = input.paymentId.toLowerCase();
     const reexport = input.reexport === true;
 
+    // Acquire row lock FIRST in its own statement so READ COMMITTED snapshots after lock wakeup
+    // always observe committed disbursement_batch_item changes from racing reconcile_status/approve_dispatch.
+    await sql`
+      SELECT p.id FROM ludy_finance.supplier_payment p
+       WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${paymentId}::uuid
+       FOR UPDATE OF p
+    `.execute(ctx.trx);
+
     const { rows } = await sql<VietQrCandidate>`
       SELECT p.id, p.legal_entity_id, p.party_id, p.status, p.currency, p.amount::text AS amount,
              coalesce(
@@ -329,7 +340,10 @@ export const supplierPaymentVietQrConfirmHandover = defineCommand({
                SELECT 1 FROM ludy_finance.disbursement_batch_item i
                WHERE i.org_id = p.org_id
                  AND (i.supplier_payment_id = p.id OR i.purchase_document_id = p.purchase_document_id)
-                 AND i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                 AND (
+                   i.status IN ('queued', 'submitting', 'submitted', 'succeeded', 'ambiguous')
+                   OR i.provider_code IN ('LATE_SUCCESS_DUPLICATE', 'LATE_MISMATCH_DUPLICATE', 'LATE_IN_FLIGHT_DUPLICATE')
+                 )
              ) AS in_disbursement,
              (q.payload ->> 'amount') AS frozen,
              p.export_count, p.exported_at,
