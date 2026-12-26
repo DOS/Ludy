@@ -306,6 +306,27 @@ describe('SSRF host pinning and vendor payload builders (#13108)', () => {
     expect(
       parseConversionVendorResponse('meta_capi', 200, JSON.stringify({ error: { message: 'Invalid OAuth' } })),
     ).toEqual({ ok: false, errorCode: 'META_API_ERROR', retryable: false });
+    expect(
+      parseConversionVendorResponse(
+        'meta_capi',
+        400,
+        JSON.stringify({ error: { code: 17, message: 'User request limit reached', is_transient: true } }),
+      ),
+    ).toEqual({ ok: false, errorCode: 'META_TRANSIENT_17', retryable: true });
+    expect(
+      parseConversionVendorResponse(
+        'meta_capi',
+        400,
+        JSON.stringify({ error: { code: 80004, message: 'Too many calls' } }),
+      ),
+    ).toEqual({ ok: false, errorCode: 'META_TRANSIENT_80004', retryable: true });
+    expect(
+      parseConversionVendorResponse(
+        'meta_capi',
+        400,
+        JSON.stringify({ error: { code: 100, message: 'Invalid parameter', is_transient: false } }),
+      ),
+    ).toEqual({ ok: false, errorCode: 'HTTP_400', retryable: false });
     expect(parseConversionVendorResponse('meta_capi', 200, '<html>bad gateway</html>')).toEqual({
       ok: false,
       errorCode: 'UNPARSEABLE_RESPONSE',

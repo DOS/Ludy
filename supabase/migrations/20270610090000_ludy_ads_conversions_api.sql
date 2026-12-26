@@ -745,6 +745,138 @@ BEGIN
   END IF;
 END $$;
 
+-- Restate attribution_touch_immutable_guard so click_id and click_id_kind cannot be mutated
+-- on immutable first-touch or deal-snapshot rows and must be NULL during PDPL erasure scrubbing.
+-- migration-lint: cross-module #13108 include click_id and click_id_kind in ludy_crm.attribution_touch_immutable_guard()
+CREATE OR REPLACE FUNCTION ludy_crm.attribution_touch_immutable_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_pdpl_org text := nullif(pg_catalog.current_setting('ludy.pdpl_erase', true), '');
+  v_purge_org text := nullif(pg_catalog.current_setting('ludy.org_purge', true), '');
+  v_purge_owner name;
+  v_is_pdpl_scrub boolean := false;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.touch_role = 'first' OR OLD.deal_id IS NOT NULL THEN
+      IF v_purge_org = OLD.org_id::text THEN
+        SELECT r.rolname
+          INTO v_purge_owner
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+          JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
+         WHERE n.nspname = 'ludy_kernel'
+           AND p.proname = 'org_purge'
+         LIMIT 1;
+        IF current_user = v_purge_owner THEN
+          RETURN OLD;
+        END IF;
+      END IF;
+      IF OLD.deal_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM ludy_crm.deal d WHERE d.org_id = OLD.org_id AND d.id = OLD.deal_id
+      ) THEN
+        RETURN OLD;
+      END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM ludy_kernel.party p WHERE p.org_id = OLD.org_id AND p.id = OLD.party_id
+      ) THEN
+        RETURN OLD;
+      END IF;
+      RAISE EXCEPTION 'ATTRIBUTION_TOUCH_DELETE_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+    RETURN OLD;
+  END IF;
+
+  IF NEW.org_id IS DISTINCT FROM OLD.org_id
+     AND ludy_kernel.ctx_org_id() IS NOT NULL
+     AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+    RETURN NEW;
+  END IF;
+
+  IF OLD.touch_role = 'first' OR OLD.deal_id IS NOT NULL THEN
+    IF NEW.org_id IS NOT DISTINCT FROM OLD.org_id
+       AND NEW.id IS NOT DISTINCT FROM OLD.id
+       AND NEW.party_id IS NOT DISTINCT FROM OLD.party_id
+       AND NEW.deal_id IS NOT DISTINCT FROM OLD.deal_id
+       AND NEW.touch_role IS NOT DISTINCT FROM OLD.touch_role
+       AND NEW.source_kind IS NOT DISTINCT FROM OLD.source_kind
+       AND NEW.source_ref_id IS NOT DISTINCT FROM OLD.source_ref_id
+       AND NEW.utm_source IS NOT DISTINCT FROM OLD.utm_source
+       AND NEW.utm_medium IS NOT DISTINCT FROM OLD.utm_medium
+       AND NEW.utm_campaign IS NOT DISTINCT FROM OLD.utm_campaign
+       AND NEW.utm_content IS NOT DISTINCT FROM OLD.utm_content
+       AND NEW.referrer_host IS NOT DISTINCT FROM OLD.referrer_host
+       AND NEW.click_id IS NOT DISTINCT FROM OLD.click_id
+       AND NEW.click_id_kind IS NOT DISTINCT FROM OLD.click_id_kind
+       AND NEW.touched_at IS NOT DISTINCT FROM OLD.touched_at THEN
+      RETURN NEW;
+    END IF;
+
+    v_is_pdpl_scrub :=
+      v_pdpl_org = OLD.org_id::text
+      AND ludy_kernel.ctx_actor_type() = 'user'
+      AND ludy_kernel.ctx_agent_id() IS NULL
+      AND ludy_kernel.ctx_org_id() = OLD.org_id
+      AND EXISTS (
+        SELECT 1
+          FROM ludy_kernel.tenant_member m
+         WHERE m.org_id = OLD.org_id
+           AND m.user_id = ludy_kernel.ctx_user_id()
+           AND m.role = 'owner'
+      )
+      AND NEW.org_id IS NOT DISTINCT FROM OLD.org_id
+      AND NEW.id IS NOT DISTINCT FROM OLD.id
+      AND NEW.party_id IS NOT DISTINCT FROM OLD.party_id
+      AND NEW.deal_id IS NOT DISTINCT FROM OLD.deal_id
+      AND NEW.touch_role IS NOT DISTINCT FROM OLD.touch_role
+      AND NEW.source_kind IS NOT DISTINCT FROM OLD.source_kind
+      AND NEW.touched_at IS NOT DISTINCT FROM OLD.touched_at
+      AND NEW.source_ref_id IS NULL
+      AND NEW.utm_source IS NULL
+      AND NEW.utm_medium IS NULL
+      AND NEW.utm_campaign IS NULL
+      AND NEW.utm_content IS NULL
+      AND NEW.referrer_host IS NULL
+      AND NEW.click_id IS NULL
+      AND NEW.click_id_kind IS NULL;
+
+    IF v_is_pdpl_scrub THEN
+      RETURN NEW;
+    END IF;
+
+    IF OLD.deal_id IS NOT NULL THEN
+      RAISE EXCEPTION 'ATTRIBUTION_DEAL_SNAPSHOT_IMMUTABLE' USING ERRCODE = '42501';
+    END IF;
+    RAISE EXCEPTION 'ATTRIBUTION_FIRST_TOUCH_IMMUTABLE' USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.org_id IS DISTINCT FROM OLD.org_id
+     OR NEW.party_id IS DISTINCT FROM OLD.party_id
+     OR NEW.deal_id IS DISTINCT FROM OLD.deal_id
+     OR NEW.touch_role IS DISTINCT FROM OLD.touch_role THEN
+    RAISE EXCEPTION 'ATTRIBUTION_TOUCH_IDENTITY_IMMUTABLE' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END $$;
+
+-- migration-lint: cross-module #13108 restated attribution_touch_immutable_guard EXECUTE matrix: revoke from PUBLIC
+REVOKE ALL ON FUNCTION ludy_crm.attribution_touch_immutable_guard() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    -- migration-lint: cross-module #13108 restated attribution_touch_immutable_guard EXECUTE matrix: revoke from non-owner roles
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.attribution_touch_immutable_guard() FROM %I', v_role);
+  END LOOP;
+END $$;
+
 -- ============================================================================
 -- 6. pg-boss queues for outbound Ad Conversions API pipeline
 -- ============================================================================

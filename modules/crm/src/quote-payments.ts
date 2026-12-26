@@ -425,6 +425,13 @@ export const quoteConfirmPayment = defineCommand({
           userId,
         });
         await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: linkedOrder.id, userId });
+        ctx.emit('crm.sales_order.paid', {
+          order_id: linkedOrder.id,
+          party_id: quote.party_id,
+          value_amount: money(paidAmount).toFixed(),
+          currency: linkedOrder.currency,
+          paid_at: ctx.now.toISOString(),
+        });
       }
     }
     return loadQuote(ctx, quote.id, ctx.now);

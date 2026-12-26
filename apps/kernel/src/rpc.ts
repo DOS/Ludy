@@ -253,7 +253,7 @@ import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/m
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AdsConversionHealthAdvisorInput, type AdsConversionHealthCheckResult, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
 import { runAdsConversionHealthAdvisor } from './ads-conversion-health-ai.ts';
-import { sealAdsConversionToken } from './ads-conversions.ts';
+import { deriveConversionDestinationId, sealAdsConversionToken } from './ads-conversions.ts';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
 import { loyaltyAi, suggestLoyaltyCampaignForOrg, suggestLoyaltyMessageForParty } from './loyalty-ai.ts';
 import { referralAi, suggestReferralCampaignForOrg, suggestReferralMessageForParty } from './referral-ai.ts';
@@ -16197,20 +16197,64 @@ export function createRpcHandler(
             throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới cấu hình được đích Conversion API');
           }
           const { idempotencyKey, accessToken, ...rest } = input;
-          const destinationId = rest.destinationId ?? randomUUID();
+          const destinationId =
+            rest.destinationId ??
+            (idempotencyKey ? deriveConversionDestinationId(orgId, idempotencyKey) : randomUUID());
           const sealed =
             accessToken !== undefined
               ? sealAdsConversionToken(channels?.broker, orgId, destinationId, accessToken)
               : null;
-          return runtime.execute(
-            'ads.conversion.destination_save',
-            {
-              ...rest,
-              destinationId,
-              ...sealed,
-            },
-            { actor, orgId, idempotencyKey },
-          );
+          try {
+            return await runtime.execute(
+              'ads.conversion.destination_save',
+              {
+                ...rest,
+                destinationId,
+                ...sealed,
+              },
+              { actor, orgId, idempotencyKey },
+            );
+          } catch (err) {
+            if (err instanceof DomainError && err.code === 'IDEMPOTENCY_MISMATCH' && sealed !== null && idempotencyKey) {
+              const existingList = await runtime.query<
+                ReadonlyArray<{
+                  id: string;
+                  adAccountId: string | null;
+                  platform: string;
+                  label: string;
+                  pixelOrDatasetId: string;
+                  conversionActionId: string | null;
+                  hasSecret: boolean;
+                  maskedTokenSuffix: string | null;
+                  testMode: boolean;
+                  testEventCode: string | null;
+                  enabled: boolean;
+                  triggerSalesOrderPaid: boolean;
+                  triggerDealWon: boolean;
+                  triggerBookingScheduled: boolean;
+                }>
+              >('ads.conversion.destinations', {}, { actor, orgId });
+              const matched = existingList.find(
+                (d) =>
+                  d.id === destinationId &&
+                  d.platform === rest.platform &&
+                  d.label === rest.label &&
+                  d.pixelOrDatasetId === rest.pixelOrDatasetId &&
+                  (d.conversionActionId ?? null) === (rest.conversionActionId ?? null) &&
+                  (d.adAccountId ?? null) === (rest.adAccountId ?? null) &&
+                  d.testMode === rest.testMode &&
+                  (d.testEventCode ?? null) === (rest.testEventCode ?? null) &&
+                  d.enabled === rest.enabled &&
+                  d.triggerSalesOrderPaid === rest.triggerSalesOrderPaid &&
+                  d.triggerDealWon === rest.triggerDealWon &&
+                  d.triggerBookingScheduled === rest.triggerBookingScheduled &&
+                  d.hasSecret &&
+                  d.maskedTokenSuffix === sealed.maskedTokenSuffix,
+              );
+              if (matched) return matched as never;
+            }
+            throw err;
+          }
         }),
       ),
       conversionsDeleteDestination: os.ads.conversionsDeleteDestination.handler(({ context, input }) =>

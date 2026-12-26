@@ -389,12 +389,36 @@ export interface ParsedConversionVendorResponse {
  * - TikTok Events API returns HTTP 200 with numeric `code !== 0` on auth, validation, or rate-limit errors.
  * - Meta CAPI returns `error` on application failures.
  */
+const META_RETRYABLE_ERROR_CODES = new Set([4, 17, 613, 80004]);
+
 export function parseConversionVendorResponse(
   platform: AdsConversionPlatform,
   status: number,
   rawBody: string,
 ): ParsedConversionVendorResponse {
   if (status < 200 || status >= 300) {
+    if (platform === 'meta_capi' && status >= 400 && status < 500) {
+      try {
+        const candidate: unknown = JSON.parse(rawBody.trim());
+        const err =
+          candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+            ? (candidate as { error?: unknown }).error
+            : null;
+        if (err && typeof err === 'object') {
+          const code = (err as { code?: unknown }).code;
+          const isTransient = (err as { is_transient?: unknown }).is_transient === true;
+          if (isTransient || (typeof code === 'number' && META_RETRYABLE_ERROR_CODES.has(code))) {
+            return {
+              ok: false,
+              errorCode: typeof code === 'number' ? `META_TRANSIENT_${code}` : `HTTP_${status}`,
+              retryable: true,
+            };
+          }
+        }
+      } catch {
+        // Fall through to status-based classification.
+      }
+    }
     return { ok: false, errorCode: `HTTP_${status}`, retryable: isRetryableHttpStatus(status) };
   }
   const trimmed = rawBody.trim();

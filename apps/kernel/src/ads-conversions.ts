@@ -9,6 +9,7 @@
 //   - Pinned HTTPS `test_event` or `live` mode via `assertPinnedVendorUrl` + `egressFetch` (no redirects,
 //     no custom ports, no private IPs, max 4 KB response read), opening the sealed API token exclusively
 //     via worker-only `ludy_ads.conversion_destination_secret_worker_get`.
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import {
@@ -57,6 +58,14 @@ export interface SealedConversionToken {
   secretKeyId: string;
   secretEnvelopeBase64: string;
   maskedTokenSuffix: string;
+}
+
+export function deriveConversionDestinationId(orgId: string, idempotencyKey: string): string {
+  const hash = createHash('sha256').update(`ludy:ads-conversion-dest:${orgId}:${idempotencyKey}`).digest();
+  hash[6] = (hash[6]! & 0x0f) | 0x40;
+  hash[8] = (hash[8]! & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 export function sealAdsConversionToken(

@@ -118,6 +118,8 @@ interface QuoteForDecision {
   party_id: string;
   status: string;
   payment_status: string;
+  payment_paid_amount: string | null;
+  payment_paid_at: Date | null;
   version: number;
   valid_until: Date | string;
   currency: string;
@@ -144,7 +146,7 @@ interface QuoteForDecision {
 async function loadQuoteForDecision(ctx: Pick<CommandContext, 'trx' | 'orgId'>, quoteId: string): Promise<QuoteForDecision> {
   const quote = await ctx.trx
     .selectFrom('ludy_crm.quote')
-    .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'version', 'valid_until', 'currency', 'subtotal', 'vat_amount', 'total', 'promo_code_id', 'promo_code', 'promo_discount_amount', 'gift_card_id', 'gift_card_code', 'gift_card_applied_amount', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
+    .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'payment_paid_amount', 'payment_paid_at', 'version', 'valid_until', 'currency', 'subtotal', 'vat_amount', 'total', 'promo_code_id', 'promo_code', 'promo_discount_amount', 'gift_card_id', 'gift_card_code', 'gift_card_applied_amount', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', quoteId)
     .forUpdate()
@@ -405,6 +407,14 @@ export const quoteAccept = defineCommand({
         userId,
       });
       await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: orderId, userId });
+      const quoteNetPaid = quote.payment_paid_amount ?? money(quote.total).minus(money(quote.gift_card_applied_amount)).toFixed();
+      ctx.emit('crm.sales_order.paid', {
+        order_id: orderId,
+        party_id: quote.party_id,
+        value_amount: money(quoteNetPaid).toFixed(),
+        currency: quote.currency,
+        paid_at: (quote.payment_paid_at ?? ctx.now).toISOString(),
+      });
     }
     await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId, newOrderId: orderId });
     // Internal zero-egress trigger for optional automatic Zalo ZNS order confirmation (#8178); feeds crm-order-zns-auto (egress: 'none').
@@ -480,6 +490,8 @@ interface SelfAcceptedQuoteRow {
   party_id: string;
   status: string;
   payment_status: string;
+  payment_paid_amount: string | null;
+  payment_paid_at: Date | null;
   issuer_entity_id: string | null;
   buyer_name: string | null;
   buyer_tax_code: string | null;
@@ -717,6 +729,14 @@ async function ensurePublicAcceptedSalesOrder(
       userId: ownerUserId,
     });
     await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: orderId, userId: ownerUserId });
+    const publicNetPaid = quote.payment_paid_amount ?? expectedTotal.minus(orderGiftCardApplied).toFixed();
+    ctx.emit('crm.sales_order.paid', {
+      order_id: orderId,
+      party_id: quote.party_id,
+      value_amount: money(publicNetPaid).toFixed(),
+      currency: quote.currency,
+      paid_at: (quote.payment_paid_at ?? ctx.now).toISOString(),
+    });
   }
   await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId: ownerUserId, newOrderId: orderId });
   await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
@@ -764,6 +784,8 @@ export const quotePublicAcceptFinalize = defineCommand({
         'party_id',
         'status',
         'payment_status',
+        'payment_paid_amount',
+        'payment_paid_at',
         'issuer_entity_id',
         'buyer_name',
         'buyer_tax_code',
@@ -999,6 +1021,8 @@ export const quotePublicAcceptRecover = defineCommand({
         'q.party_id',
         'q.status',
         'q.payment_status',
+        'q.payment_paid_amount',
+        'q.payment_paid_at',
         'q.issuer_entity_id',
         'q.buyer_name',
         'q.buyer_tax_code',

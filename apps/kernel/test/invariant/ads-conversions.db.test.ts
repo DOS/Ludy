@@ -588,6 +588,126 @@ suite('outbound Ad Conversions API security invariants (#13108)', () => {
     expect(afterAccountDelete.rows[0]?.ad_account_id).toBeNull();
   });
 
+  it('propagates consent revocation across merged duplicate_of contact clusters and emits crm.sales_order.paid on quote-paid orders', async () => {
+    const partyKeeper = randomUUID();
+    const partyDup = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone, address)
+       VALUES ($1, $2, 'person', 'Canonical Contact', 'keeper@example.com', '0900000001', '12 Le Loi, Q1'),
+              ($1, $3, 'person', 'Duplicate Contact', 'dup@example.com', '0900000002', '12 Le Loi, Q1')`,
+      [orgA, partyKeeper, partyDup],
+    );
+    await runtime.execute(
+      'ads.conversion.consent_set',
+      { partyId: partyDup, consentStatus: 'granted', consentSource: 'checkout' },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await sqlAdmin(
+      `UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2`,
+      [orgA, partyDup, partyKeeper],
+    );
+
+    const dupOrder1 = randomUUID();
+    const enq1 = await workerRuntime.execute<{ enqueued: number }>(
+      'ads.conversion.enqueue_from_event',
+      { sourceType: 'sales_order', sourceId: dupOrder1, partyId: partyDup, valueAmount: '300000', currency: 'VND' },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(enq1.enqueued).toBe(1);
+
+    // Revoking on keeper MUST scrub the duplicate's queued event and block future enqueues on the duplicate.
+    await runtime.execute(
+      'ads.conversion.consent_set',
+      { partyId: partyKeeper, consentStatus: 'revoked', consentSource: 'crm_manual' },
+      { actor: asUser('member'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const dupRow = await sqlAdmin<{ status: string; email_sha256: string | null }>(
+      `SELECT status, email_sha256 FROM ludy_ads.conversion_event_log WHERE org_id = $1 AND source_id = $2`,
+      [orgA, dupOrder1],
+    );
+    expect(dupRow.rows[0]).toEqual({ status: 'skipped_no_consent', email_sha256: null });
+
+    const dupOrder2 = randomUUID();
+    const enq2 = await workerRuntime.execute<{ enqueued: number; skippedNoConsent: number }>(
+      'ads.conversion.enqueue_from_event',
+      { sourceType: 'sales_order', sourceId: dupOrder2, partyId: partyDup, valueAmount: '350000', currency: 'VND' },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(enq2.enqueued).toBe(0);
+    expect(enq2.skippedNoConsent).toBe(1);
+
+    // Quote-paid orders MUST emit crm.sales_order.paid both when paid after acceptance and when paid before acceptance.
+    await runtime.execute('crm.pipeline.setup', {}, { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() });
+    const makeSentQuote = async (title: string) => {
+      const deal = await runtime.execute<{ id: string }>(
+        'crm.deal.create',
+        { partyId: partyKeeper, title, amount: '1100000', expectedClose: '2026-12-31' },
+        { actor: asUser('member'), orgId: orgA, idempotencyKey: randomUUID() },
+      );
+      const q0 = await runtime.execute<{ id: string; version: number }>(
+        'crm.quote.save',
+        { dealId: deal.id, currency: 'VND', lines: [] },
+        { actor: asUser('member'), orgId: orgA, idempotencyKey: randomUUID() },
+      );
+      const q1 = await runtime.execute<{ id: string; version: number }>(
+        'crm.quote.save',
+        {
+          quoteId: q0.id,
+          version: q0.version,
+          currency: 'VND',
+          lines: [{ kind: 'item', description: 'Service pack', unit: 'pack', quantity: '1', unitPrice: '1000000', vatRate: '10%' }],
+        },
+        { actor: asUser('member'), orgId: orgA, idempotencyKey: randomUUID() },
+      );
+      const sent = await runtime.execute<{ quote: { id: string; version: number } }>(
+        'crm.quote.send',
+        { quoteId: q1.id, version: q1.version, via: 'link' },
+        { actor: asUser('member'), orgId: orgA, idempotencyKey: randomUUID() },
+      );
+      return sent.quote;
+    };
+
+    // Path A: accept quote first, then confirm quote payment -> emits crm.sales_order.paid for linked order.
+    const qAfter = await makeSentQuote('Quote Paid After Accept');
+    const acceptedA = await runtime.execute<{ orderId: string }>(
+      'crm.quote.accept',
+      { quoteId: qAfter.id, version: qAfter.version },
+      { actor: asUser('member'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await runtime.execute(
+      'crm.quote.confirm_payment',
+      { quoteId: qAfter.id, version: qAfter.version + 1, mode: 'manual' },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const paidEventA = await sqlAdmin<{ payload: { order_id: string; value_amount: string } }>(
+      `SELECT payload FROM ludy_kernel.outbox_event
+        WHERE org_id = $1 AND type = 'crm.sales_order.paid' AND payload ->> 'order_id' = $2`,
+      [orgA, acceptedA.orderId],
+    );
+    expect(paidEventA.rows).toHaveLength(1);
+    expect(paidEventA.rows[0]?.payload.value_amount).toBe('1100000');
+
+    // Path B: confirm quote payment first, then accept quote -> emits crm.sales_order.paid on acceptance.
+    const qBefore = await makeSentQuote('Quote Paid Before Accept');
+    const paidBefore = await runtime.execute<{ id: string; version: number }>(
+      'crm.quote.confirm_payment',
+      { quoteId: qBefore.id, version: qBefore.version, mode: 'manual' },
+      { actor: asUser('owner'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const acceptedB = await runtime.execute<{ orderId: string }>(
+      'crm.quote.accept',
+      { quoteId: paidBefore.id, version: paidBefore.version },
+      { actor: asUser('member'), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const paidEventB = await sqlAdmin<{ payload: { order_id: string; value_amount: string } }>(
+      `SELECT payload FROM ludy_kernel.outbox_event
+        WHERE org_id = $1 AND type = 'crm.sales_order.paid' AND payload ->> 'order_id' = $2`,
+      [orgA, acceptedB.orderId],
+    );
+    expect(paidEventB.rows).toHaveLength(1);
+    expect(paidEventB.rows[0]?.payload.value_amount).toBe('1100000');
+  });
+
   it('enforces zero-PII MCP health access gates and R2 proposal-only destination action approval', async () => {
     const ownerGrant = await insertGrant(orgA, users.owner, 'company', ['ludy.read', 'ludy.ads.draft']);
     const memberGrant = await insertGrant(orgA, users.member, 'company', ['ludy.read']);

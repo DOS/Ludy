@@ -452,7 +452,107 @@ export const adsConversionDestinationApplyAction = defineCommand({
 });
 
 // Grants or revokes VN PDPL marketing/analytics ad-conversion consent for a CRM party.
-// Revoking consent immediately scrubs hashes/click IDs from any unsent queued conversion events for that party.
+// Resolves every party id connected to `partyId` through `duplicate_of` (multi-hop keeper and duplicates)
+// so PDPL consent revocation and erasure apply uniformly across merged contact clusters.
+async function resolvePartyClusterIds(trx: CommandContext['trx'], orgId: string, partyId: string): Promise<string[]> {
+  const { rows } = await sql<{ id: string }>`
+    WITH RECURSIVE cluster(id) AS (
+      SELECT p.id
+        FROM ludy_kernel.party p
+       WHERE p.org_id = ${orgId}::uuid
+         AND p.id = ${partyId}::uuid
+      UNION
+      SELECT p.duplicate_of
+        FROM ludy_kernel.party p
+        JOIN cluster c ON p.id = c.id
+       WHERE p.org_id = ${orgId}::uuid
+         AND p.duplicate_of IS NOT NULL
+      UNION
+      SELECT p.id
+        FROM ludy_kernel.party p
+        JOIN cluster c ON p.duplicate_of = c.id
+       WHERE p.org_id = ${orgId}::uuid
+    )
+    SELECT id FROM cluster
+  `.execute(trx);
+  return rows.map((r) => r.id);
+}
+
+interface ClusterConsentState {
+  clusterIds: string[];
+  anyErased: boolean;
+  anyRevoked: boolean;
+  anyGranted: boolean;
+  effectiveStatus: AdsConversionConsentStatus | null;
+  latestRevokedRow: {
+    consent_source: string;
+    granted_at: Date | string | null;
+    revoked_at: Date | string | null;
+    updated_at: Date | string;
+  } | null;
+  latestGrantedRow: {
+    consent_source: string;
+    granted_at: Date | string | null;
+    revoked_at: Date | string | null;
+    updated_at: Date | string;
+  } | null;
+}
+
+async function loadPartyClusterConsent(
+  trx: CommandContext['trx'],
+  orgId: string,
+  partyId: string,
+): Promise<ClusterConsentState> {
+  const clusterIds = await resolvePartyClusterIds(trx, orgId, partyId);
+  if (clusterIds.length === 0) {
+    return {
+      clusterIds: [],
+      anyErased: true,
+      anyRevoked: false,
+      anyGranted: false,
+      effectiveStatus: null,
+      latestRevokedRow: null,
+      latestGrantedRow: null,
+    };
+  }
+  const [parties, consents] = await Promise.all([
+    trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'erased_at'])
+      .where('org_id', '=', orgId)
+      .where('id', 'in', clusterIds)
+      .execute(),
+    trx
+      .selectFrom('ludy_ads.party_conversion_consent')
+      .select(['party_id', 'consent_status', 'consent_source', 'granted_at', 'revoked_at', 'updated_at'])
+      .where('org_id', '=', orgId)
+      .where('party_id', 'in', clusterIds)
+      .orderBy('updated_at', 'desc')
+      .execute(),
+  ]);
+  const anyErased = parties.length === 0 || parties.some((p) => p.erased_at !== null);
+  const latestRevokedRow = consents.find((c) => c.consent_status === 'revoked') ?? null;
+  const latestGrantedRow = consents.find((c) => c.consent_status === 'granted') ?? null;
+  const anyRevoked = latestRevokedRow !== null;
+  const anyGranted = latestGrantedRow !== null;
+  const effectiveStatus: AdsConversionConsentStatus | null = anyRevoked
+    ? 'revoked'
+    : anyGranted
+      ? 'granted'
+      : null;
+  return {
+    clusterIds,
+    anyErased,
+    anyRevoked,
+    anyGranted,
+    effectiveStatus,
+    latestRevokedRow,
+    latestGrantedRow,
+  };
+}
+
+// Revoking consent immediately scrubs hashes/click IDs from any unsent queued or failed conversion events
+// across the entire duplicate-merged contact cluster.
 export const adsConversionConsentSet = defineCommand({
   name: 'ads.conversion.consent_set',
   input: zAdsConversionConsentSetInput,
@@ -461,16 +561,11 @@ export const adsConversionConsentSet = defineCommand({
   access: EDITORS,
   target: (input) => ({ type: 'kernel.party', id: input.partyId }),
   handler: async (ctx, input): Promise<AdsConversionConsentView> => {
-    const party = await ctx.trx
-      .selectFrom('ludy_kernel.party')
-      .select(['id', 'erased_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.partyId)
-      .executeTakeFirst();
-    if (!party) {
+    const cluster = await loadPartyClusterConsent(ctx.trx, ctx.orgId, input.partyId);
+    if (cluster.clusterIds.length === 0) {
       throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
     }
-    if (party.erased_at !== null && input.consentStatus === 'granted') {
+    if (cluster.anyErased && input.consentStatus === 'granted') {
       throw new DomainError('PARTY_ERASED', 409, 'Liên hệ này đã được xóa theo PDPL nên không thể bật đồng ý chia sẻ quảng cáo');
     }
 
@@ -478,24 +573,28 @@ export const adsConversionConsentSet = defineCommand({
     const grantedAt = input.consentStatus === 'granted' ? ctx.now : null;
     const revokedAt = input.consentStatus === 'revoked' ? ctx.now : null;
 
-    await sql`
-      INSERT INTO ludy_ads.party_conversion_consent (
-        org_id, party_id, consent_status, consent_source, recorded_by,
-        granted_at, revoked_at, created_at, updated_at
-      )
-      VALUES (
-        ${ctx.orgId}::uuid, ${input.partyId}::uuid, ${input.consentStatus}, ${input.consentSource},
-        ${recordedBy}::uuid, ${grantedAt}, ${revokedAt}, ${ctx.now}, ${ctx.now}
-      )
-      ON CONFLICT (org_id, party_id)
-      DO UPDATE SET
-        consent_status = EXCLUDED.consent_status,
-        consent_source = EXCLUDED.consent_source,
-        recorded_by = EXCLUDED.recorded_by,
-        granted_at = CASE WHEN EXCLUDED.consent_status = 'granted' THEN EXCLUDED.granted_at ELSE ludy_ads.party_conversion_consent.granted_at END,
-        revoked_at = CASE WHEN EXCLUDED.consent_status = 'revoked' THEN EXCLUDED.revoked_at ELSE NULL END,
-        updated_at = EXCLUDED.updated_at
-    `.execute(ctx.trx);
+    // Apply consent state across the full merged cluster so revoking on a keeper immediately revokes
+    // duplicates (and an explicit re-grant clears prior cluster revocations when not erased).
+    for (const targetPartyId of cluster.clusterIds) {
+      await sql`
+        INSERT INTO ludy_ads.party_conversion_consent (
+          org_id, party_id, consent_status, consent_source, recorded_by,
+          granted_at, revoked_at, created_at, updated_at
+        )
+        VALUES (
+          ${ctx.orgId}::uuid, ${targetPartyId}::uuid, ${input.consentStatus}, ${input.consentSource},
+          ${recordedBy}::uuid, ${grantedAt}, ${revokedAt}, ${ctx.now}, ${ctx.now}
+        )
+        ON CONFLICT (org_id, party_id)
+        DO UPDATE SET
+          consent_status = EXCLUDED.consent_status,
+          consent_source = EXCLUDED.consent_source,
+          recorded_by = EXCLUDED.recorded_by,
+          granted_at = CASE WHEN EXCLUDED.consent_status = 'granted' THEN EXCLUDED.granted_at ELSE ludy_ads.party_conversion_consent.granted_at END,
+          revoked_at = CASE WHEN EXCLUDED.consent_status = 'revoked' THEN EXCLUDED.revoked_at ELSE NULL END,
+          updated_at = EXCLUDED.updated_at
+      `.execute(ctx.trx);
+    }
 
     if (input.consentStatus === 'revoked') {
       await ctx.trx
@@ -514,7 +613,7 @@ export const adsConversionConsentSet = defineCommand({
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
-        .where('party_id', '=', input.partyId)
+        .where('party_id', 'in', cluster.clusterIds)
         .where('status', 'in', ['queued', 'failed'])
         .execute();
     }
@@ -620,22 +719,17 @@ export const adsConversionEnqueueFromEvent = defineCommand({
     let partyPhoneRaw: string | null = null;
 
     if (resolvedPartyId) {
-      const [party, consent] = await Promise.all([
+      const [party, cluster] = await Promise.all([
         ctx.trx
           .selectFrom('ludy_kernel.party')
           .select(['id', 'email', 'phone', 'erased_at'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', resolvedPartyId)
           .executeTakeFirst(),
-        ctx.trx
-          .selectFrom('ludy_ads.party_conversion_consent')
-          .select(['consent_status'])
-          .where('org_id', '=', ctx.orgId)
-          .where('party_id', '=', resolvedPartyId)
-          .executeTakeFirst(),
+        loadPartyClusterConsent(ctx.trx, ctx.orgId, resolvedPartyId),
       ]);
 
-      if (party && party.erased_at === null && consent?.consent_status === 'granted') {
+      if (party && !cluster.anyErased && !cluster.anyRevoked && cluster.anyGranted) {
         consentGranted = true;
         emailSha256 = hashEmailForCapi(party.email);
         partyPhoneRaw = party.phone;
@@ -843,21 +937,8 @@ export const adsConversionRetry = defineCommand({
       if (!row.party_id) {
         throw new DomainError('CONVERSION_NO_CONSENT', 409, 'Sự kiện thiếu liên hệ có đồng ý PDPL nên không thể gửi lại');
       }
-      const [party, consent] = await Promise.all([
-        ctx.trx
-          .selectFrom('ludy_kernel.party')
-          .select(['erased_at'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', row.party_id)
-          .executeTakeFirst(),
-        ctx.trx
-          .selectFrom('ludy_ads.party_conversion_consent')
-          .select(['consent_status'])
-          .where('org_id', '=', ctx.orgId)
-          .where('party_id', '=', row.party_id)
-          .executeTakeFirst(),
-      ]);
-      if (!party || party.erased_at !== null || consent?.consent_status !== 'granted') {
+      const cluster = await loadPartyClusterConsent(ctx.trx, ctx.orgId, row.party_id);
+      if (cluster.anyErased || cluster.anyRevoked || !cluster.anyGranted) {
         throw new DomainError(
           'CONVERSION_NO_CONSENT',
           409,
@@ -1289,13 +1370,14 @@ export const adsConversionConsentGet = defineQuery({
   input: z.strictObject({ partyId: zId }),
   access: ALL,
   handler: async (ctx, input): Promise<AdsConversionConsentView> => {
-    const row = await ctx.trx
-      .selectFrom('ludy_ads.party_conversion_consent')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('party_id', '=', input.partyId)
-      .executeTakeFirst();
-    if (!row) {
+    const cluster = await loadPartyClusterConsent(ctx.trx, ctx.orgId, input.partyId);
+    const chosen =
+      cluster.effectiveStatus === 'revoked'
+        ? cluster.latestRevokedRow
+        : cluster.effectiveStatus === 'granted'
+          ? cluster.latestGrantedRow
+          : null;
+    if (!chosen || !cluster.effectiveStatus) {
       return {
         partyId: input.partyId,
         consentStatus: null,
@@ -1306,12 +1388,12 @@ export const adsConversionConsentGet = defineQuery({
       };
     }
     return {
-      partyId: row.party_id,
-      consentStatus: row.consent_status as AdsConversionConsentStatus,
-      consentSource: row.consent_source as AdsConversionConsentSource,
-      grantedAt: iso(row.granted_at),
-      revokedAt: iso(row.revoked_at),
-      updatedAt: iso(row.updated_at),
+      partyId: input.partyId,
+      consentStatus: cluster.effectiveStatus,
+      consentSource: chosen.consent_source as AdsConversionConsentSource,
+      grantedAt: iso(chosen.granted_at),
+      revokedAt: iso(chosen.revoked_at),
+      updatedAt: iso(chosen.updated_at),
     };
   },
 });
@@ -1390,22 +1472,9 @@ export const adsConversionDeliveryLoad = defineQuery({
     let consentActive = row.source_type === 'test_event';
     let partyErased = false;
     if (row.source_type !== 'test_event' && row.party_id) {
-      const [party, consent] = await Promise.all([
-        ctx.trx
-          .selectFrom('ludy_kernel.party')
-          .select(['erased_at'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', row.party_id)
-          .executeTakeFirst(),
-        ctx.trx
-          .selectFrom('ludy_ads.party_conversion_consent')
-          .select(['consent_status'])
-          .where('org_id', '=', ctx.orgId)
-          .where('party_id', '=', row.party_id)
-          .executeTakeFirst(),
-      ]);
-      partyErased = !party || party.erased_at !== null;
-      consentActive = !partyErased && consent?.consent_status === 'granted';
+      const cluster = await loadPartyClusterConsent(ctx.trx, ctx.orgId, row.party_id);
+      partyErased = cluster.anyErased;
+      consentActive = !cluster.anyErased && !cluster.anyRevoked && cluster.anyGranted;
     }
 
     return {
