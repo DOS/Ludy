@@ -701,25 +701,48 @@ export const dealMove = defineCommand({
     if (before.stage_kind === 'won' && stage.kind !== 'won') {
       await revokeReferralRewardOnDealReopenInTrx(ctx, { dealId: input.dealId, userId });
     }
-    if (!sameClosedKind && stage.kind === 'won' && before.amount !== null && money(before.amount).gt(0)) {
-      const linkedOrder = await ctx.trx
-        .selectFrom('ludy_crm.sales_order')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('deal_id', '=', input.dealId)
-        .where('status', '=', 'confirmed')
-        .limit(1)
-        .executeTakeFirst();
-      if (!linkedOrder) {
-        await evaluateAndIssueReferralRewardInTrx(ctx, {
-          sourceKind: 'deal',
-          dealId: input.dealId,
-          partyId: before.party_id,
-          amount: money(before.amount).toFixed(),
+    if (!sameClosedKind && stage.kind === 'won') {
+      // Won deals always emit a non-purchase Lead milestone (value 0) so actual collected revenue
+      // is attributed solely by `crm.sales_order.paid` without ever double-counting Purchase (#13108).
+      // Emit only for human browser or system actors: MCP/extension/memberVy contexts cannot write outbox_event.
+      const canEmitWonEvent =
+        ctx.actor.type === 'system' ||
+        (ctx.actor.type === 'user' &&
+          !ctx.actor.mcp &&
+          !ctx.actor.extension &&
+          !ctx.actor.bot &&
+          !ctx.agent &&
+          !ctx.memberVy &&
+          !ctx.memberBriefing);
+      if (canEmitWonEvent) {
+        await ctx.emit('crm.deal.won', {
+          deal_id: input.dealId,
+          party_id: before.party_id,
+          value_amount: '0',
           currency: before.currency,
-          referredByPartyId: before.referred_by_party_id,
-          userId,
+          won_at: ctx.now.toISOString(),
         });
+      }
+      if (before.amount !== null && money(before.amount).gt(0)) {
+        const linkedOrder = await ctx.trx
+          .selectFrom('ludy_crm.sales_order')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('deal_id', '=', input.dealId)
+          .where('status', '=', 'confirmed')
+          .limit(1)
+          .executeTakeFirst();
+        if (!linkedOrder) {
+          await evaluateAndIssueReferralRewardInTrx(ctx, {
+            sourceKind: 'deal',
+            dealId: input.dealId,
+            partyId: before.party_id,
+            amount: money(before.amount).toFixed(),
+            currency: before.currency,
+            referredByPartyId: before.referred_by_party_id,
+            userId,
+          });
+        }
       }
     }
     return loadView(ctx, input.dealId);

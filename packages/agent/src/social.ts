@@ -26,6 +26,11 @@ import {
   type CampaignQrCopyAiDraftInput,
 } from './social-campaign-qr-copy.ts';
 import {
+  analyzeAdsConversionHealthWithUy,
+  type AdsConversionHealthAdvisorInput,
+  type AdsConversionHealthCheckResult,
+} from './ads-conversion-health.ts';
+import {
   draftMarketingCampaignKitWithUy,
   summarizeMarketingCampaignRoiWithUy,
   type MarketingCampaignKitAiInput,
@@ -627,6 +632,18 @@ export class SocialWriter {
     onUsage?: AiUsageSink,
   ): Promise<MarketingCampaignRoiBriefCheckResult> {
     return summarizeMarketingCampaignRoiWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  // Uy's zero-PII outbound Conversions API signal-health & EMQ advisor (#13108, Wave J1):
+  // metered under ads.conversion_signal_health, strictly figure-grounded, deterministic AI-off fallback.
+  analyzeAdsConversionHealth(
+    input: AdsConversionHealthAdvisorInput,
+    onUsage?: AiUsageSink,
+  ): Promise<AdsConversionHealthCheckResult> {
+    return analyzeAdsConversionHealthWithUy(
+      { config: this.aiConfig, ...(onUsage ? { sink: onUsage } : {}) },
+      input,
+    );
   }
 
   // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1): strictly outside DB transactions, metered

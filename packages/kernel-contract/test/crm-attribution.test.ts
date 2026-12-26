@@ -94,6 +94,37 @@ describe('CRM attribution UTM sanitization (#12390)', () => {
       referrer_host: 'l.facebook.com',
     });
     expect(serializePublicUtmGuc(sanitizePublicUtmPayload(null))).toBe('');
+
+    const fbUrl = extractUtmFromUrl('https://ludy.vn/p/sale?fbclid=IwAR0abc_123-XYZ');
+    expect(fbUrl).toEqual({
+      utmSource: null,
+      utmMedium: null,
+      utmCampaign: null,
+      utmContent: null,
+      referrerHost: null,
+      clickId: 'IwAR0abc_123-XYZ',
+      clickIdKind: 'fbclid',
+    });
+    expect(JSON.parse(serializePublicUtmGuc(fbUrl))).toEqual({
+      utm_source: null,
+      utm_medium: null,
+      utm_campaign: null,
+      utm_content: null,
+      referrer_host: null,
+      click_id: 'IwAR0abc_123-XYZ',
+      click_id_kind: 'fbclid',
+    });
+
+    const gclidUrl = extractUtmFromUrl('https://ludy.vn/book/shop/tu-van?gclid=Cj0KCQiA123');
+    expect(gclidUrl.clickId).toBe('Cj0KCQiA123');
+    expect(gclidUrl.clickIdKind).toBe('gclid');
+
+    const ttclidMerged = mergePublicUtm(
+      sanitizePublicUtmPayload({ utm_source: 'tiktok' }),
+      extractUtmFromUrl('https://ludy.vn/b/shop?ttclid=E.C.P.tt_999'),
+    );
+    expect(ttclidMerged.clickId).toBe('E.C.P.tt_999');
+    expect(ttclidMerged.clickIdKind).toBe('ttclid');
   });
 });
 
