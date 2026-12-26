@@ -509,7 +509,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   const [statusRetrying, setStatusRetrying] = useState(false);
   // Session state is not reactive: re-render on every session change so `sessionBound` (and the
   // query `enabled` flags) follow a user binding that lands after the first render.
-  const [, setSessionTick] = useState(0);
+  const [sessionTick, setSessionTick] = useState(0);
 
   const currentScope = `${serverUrl}\u001f${orgSlug}\u001f${normalizedUserId}`;
   const mountedRef = useRef(true);
@@ -582,13 +582,15 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     }
   }
 
-  function resetAllTransientState(updateState = true) {
+  function resetAllTransientState(updateState = true, preserveOfflineSummary = false) {
     revokedErrRef.current = null;
-    execCacheLoadSeqRef.current += 1;
+    if (!preserveOfflineSummary) {
+      execCacheLoadSeqRef.current += 1;
+    }
     resetVyRecapState(updateState);
     resetShareState(updateState);
     resetRetryAndTapLocks(updateState);
-    if (updateState && mountedRef.current) {
+    if (!preserveOfflineSummary && updateState && mountedRef.current) {
       setCachedWeeklySummary(null);
     }
   }
@@ -691,13 +693,14 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
         observedEpochRef.current = curEpoch;
       }
       const stillValid = !epochChanged && isActiveBoundSession();
+      const sameTenantAllowReadOnly = !epochChanged && isSessionMatchingTenantAllowReadOnly();
       if (!stillValid) {
         purgeDigestQueries(qcRef.current, {
           serverUrl,
           orgSlug,
           userId: normalizedUserId,
         });
-        resetAllTransientState(mountedRef.current);
+        resetAllTransientState(mountedRef.current, sameTenantAllowReadOnly);
       }
       if (mountedRef.current) {
         setSessionTick((n) => n + 1);
@@ -1020,6 +1023,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     serverUrl,
     orgSlug,
     normalizedUserId,
+    sessionTick,
   ]);
 
   function handleOpenMeeting(rawMeetingId: string): void {
@@ -1307,6 +1311,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   async function handleShareExecutiveSummary(rawShareText: string) {
     if (
       !mountedRef.current ||
+      !canView ||
       !hasBoundUser ||
       execShareInFlightRef.current ||
       sharingExecutive ||

@@ -1380,9 +1380,9 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       const carriedDraft =
         recoveredDraft.length > 0 && preInsertedDraft.trim().length > 0
           ? recoveredDraft.includes(preInsertedDraft.trim())
-            ? recoveredDraft
-            : truncateCodePointsSafe(`${recoveredDraft}\n\n${preInsertedDraft}`, NOTES_BODY_MAX)
-          : recoveredDraft || preInsertedDraft;
+            ? truncateCodePointsSafe(recoveredDraft, NOTES_APPEND_TEXT_MAX)
+            : truncateCodePointsSafe(`${recoveredDraft}\n\n${preInsertedDraft}`, NOTES_APPEND_TEXT_MAX)
+          : truncateCodePointsSafe(recoveredDraft || preInsertedDraft, NOTES_APPEND_TEXT_MAX);
       const startedAtMs = Date.now();
       localNotesMutationSeqRef.current += 1;
       rehydrateReqSeqRef.current += 1;
@@ -2417,7 +2417,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
       existingDraft: noteDraftRef.current,
       templateId,
       locale,
-      maxChars: NOTES_BODY_MAX,
+      maxChars: NOTES_APPEND_TEXT_MAX,
     });
     const label = smeQuickTemplateLabel(tpl, locale);
     if (outcome.alreadyPresent) {
@@ -2435,8 +2435,8 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
         tone: 'warn',
         text:
           locale === 'en'
-            ? `Draft notes reached the ${NOTES_BODY_MAX}-character limit.`
-            : `Bản nháp ghi chú đã gần đủ ${NOTES_BODY_MAX} ký tự, không thể chèn thêm.`,
+            ? `Draft notes reached the ${NOTES_APPEND_TEXT_MAX}-character limit.`
+            : `Bản nháp ghi chú đã gần đủ ${NOTES_APPEND_TEXT_MAX} ký tự, không thể chèn thêm.`,
       });
       return;
     }
@@ -3028,7 +3028,11 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
                     label={label}
                     accessibilityLabel={`${t('meetings.record.templateLabel')}: ${label}`}
                     selected={summaryTemplate === tpl}
-                    onPress={() => setSummaryTemplate(tpl)}
+                    onPress={() => {
+                      setSummaryTemplate(tpl);
+                      setSelectedSmeTemplateId(null);
+                      setSmeScaffoldFeedback(null);
+                    }}
                   />
                 );
               })}
@@ -3044,6 +3048,7 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             selectedTemplateId={selectedSmeTemplateId}
             activeBuiltInTemplate={summaryTemplate}
             noteDraftLength={countCodePoints(noteDraft)}
+            maxDraftChars={NOTES_APPEND_TEXT_MAX}
             locale={locale}
             disabled={busyAction !== null}
             scaffoldFeedback={smeScaffoldFeedback}

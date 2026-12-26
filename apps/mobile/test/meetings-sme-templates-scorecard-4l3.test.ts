@@ -405,29 +405,35 @@ describe('Deterministic 0-100 Call Quality Scorecard (#13009)', () => {
   const sampleSegments: MeetingTranscriptSegment[] = [
     {
       id: '00000000-0000-4000-8000-000000000601',
-      speaker: 'Minh (Sales)',
+      speakerLabel: 'Minh (Sales)',
       text: 'Nhu cầu hiện tại của bên anh là giảm thời gian lập biên bản sau họp.',
-      startMs: 15_000,
-      endMs: 22_000,
+      startSeconds: 15,
+      endSeconds: 22,
       stage: 'published',
+      corrected: false,
+      source: 'ludy',
     },
     {
       id: '00000000-0000-4000-8000-000000000602',
-      speaker: 'Anh Hùng (Khách)',
+      speakerLabel: 'Anh Hùng (Khách)',
       text: 'Ngân sách dự kiến khoảng 50 triệu/năm, anh sẽ trình giám đốc phê duyệt tuần sau.',
-      startMs: 75_000,
-      endMs: 88_000,
+      startSeconds: 75,
+      endSeconds: 88,
       stage: 'published',
+      corrected: false,
+      source: 'ludy',
     },
     {
       id: '00000000-0000-4000-8000-000000000603',
-      speaker: 'Minh (Sales)',
+      speakerLabel: 'Minh (Sales)',
       text: `Bước tiếp theo em gửi báo giá qua hung@khachhang.example.com hoặc ${['090', '123', '4567'].join('')} trước thứ 6.`,
-      startMs: 135_000,
-      endMs: 145_000,
+      startSeconds: 135,
+      endSeconds: 145,
       stage: 'published',
+      corrected: false,
+      source: 'ludy',
     },
-  ] as unknown as MeetingTranscriptSegment[];
+  ];
 
   it('auto-selects rubric from CRM links and meeting title', () => {
     expect(
@@ -586,6 +592,29 @@ describe('Tenant-scoped scorecardOfflineCache (#13009)', () => {
       coachingNote: 'Ghi chú trước khi ẩn nội dung',
       savedAt: baseNow,
     });
+
+    // Unloaded transcript ('none') online returns null WITHOUT evicting persisted entry
+    const whileLoading = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'none',
+      now: baseNow + 2000,
+    });
+    expect(whileLoading).toBeNull();
+
+    // Offline read with allowUnloadedTranscript returns saved entry without eviction
+    const offlineLoaded = await cache.loadMeetingScorecard({
+      serverUrl: SERVER_A,
+      orgSlug: ORG_A,
+      userId: USER_A,
+      meetingId: MEETING_1,
+      transcriptSignature: 'none',
+      allowUnloadedTranscript: true,
+      now: baseNow + 3000,
+    });
+    expect(offlineLoaded?.coachingNote).toBe('Ghi chú trước khi ẩn nội dung');
 
     // After transcript redaction -> signature changes -> returns null AND evicts stale entry
     const afterRedaction = await cache.loadMeetingScorecard({
@@ -1092,13 +1121,15 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
       transcriptSegments: [
         {
           id: '00000000-0000-4000-8000-000000000701',
-          speaker: 'Sales',
-          text: 'Nhu cầu khách là đồng bộ báo giá 0909123456',
-          startMs: 42_000,
-          endMs: 50_000,
+          speakerLabel: 'Sales',
+          text: `Nhu cầu khách là đồng bộ báo giá ${['090', '912', '3456'].join('')}`,
+          startSeconds: 42,
+          endSeconds: 50,
           stage: 'published',
+          corrected: false,
+          source: 'ludy',
         },
-      ] as unknown as MeetingTranscriptSegment[],
+      ],
       results: null as MeetingResults | null,
       links: [{ kind: 'deal', name: 'Deal A' }],
       transcriptSignature: 'sig-live-1',
@@ -1156,7 +1187,7 @@ describe('MobileSmeTemplatePickerCard & MobileCallScorecardCard UI behavior (#13
     expect(sharePort.copyText).toHaveBeenCalledTimes(1);
     const sharedText = (sharePort.copyText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as string;
     expect(sharedText).not.toContain('an@khach.example.com');
-    expect(sharedText).not.toContain('0909123456');
+    expect(sharedText).not.toContain(['090', '912', '3456'].join(''));
     expect(sharedText).toContain('[00:42]');
   });
 });

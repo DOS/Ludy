@@ -104,6 +104,7 @@ export interface LoadMeetingScorecardInput {
   userId: string | null;
   meetingId: string;
   transcriptSignature: string;
+  allowUnloadedTranscript?: boolean;
   now?: number;
 }
 
@@ -297,7 +298,15 @@ function sanitizeOverrides(raw: unknown): Record<string, ScorecardManualOverride
   for (const [key, value] of Object.entries(raw)) {
     if (count >= MAX_OVERRIDE_KEYS) break;
     const cleanKey = sanitizeHermesDisplayLine(key);
-    if (!cleanKey || cleanKey.length > 48) continue;
+    if (
+      !cleanKey ||
+      cleanKey.length > 48 ||
+      cleanKey === '__proto__' ||
+      cleanKey === 'constructor' ||
+      cleanKey === 'prototype'
+    ) {
+      continue;
+    }
     if (value === 'pass' || value === 'needs_work') {
       out[cleanKey] = value;
       count += 1;
@@ -816,14 +825,22 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
       }
       const userId = params.userId;
       const expectedSig = normalizeSignature(params.transcriptSignature);
+      const startEpoch = clearEpoch;
       const nowMs =
         typeof params.now === 'number' && Number.isFinite(params.now) ? params.now : Date.now();
 
       return serialize(async () => {
+        if (clearEpoch !== startEpoch) return null;
         const existing = await loadUnlocked(params.serverUrl, params.orgSlug, userId, nowMs);
         if (!existing) return null;
         const entry = existing.meetings[meetingId];
         if (!entry) return null;
+
+        // Transcript not yet loaded online or unavailable offline ('none'): never evict
+        // previously persisted overrides/notes; return them only when offline read is requested.
+        if (expectedSig === '' || expectedSig === 'none') {
+          return params.allowUnloadedTranscript === true ? entry : null;
+        }
 
         if (entry.transcriptSignature !== expectedSig) {
           const nextMeetings = { ...existing.meetings };
@@ -837,7 +854,7 @@ export function createScorecardOfflineCache(store: KeyValue): ScorecardOfflineCa
               weeklySummary: existing.weeklySummary,
               meetings: nextMeetings,
             },
-            {},
+            { expectedEpoch: startEpoch },
           );
           return null;
         }

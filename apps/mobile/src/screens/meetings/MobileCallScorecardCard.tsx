@@ -152,8 +152,11 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   } | null>(null);
 
   const currentScopeKey = `${serverUrl}\u001f${orgSlug}\u001f${normalizedUserId}\u001f${meetingId}\u001f${transcriptSignature}`;
+  const tenantMeetingKey = `${serverUrl}\u001f${orgSlug}\u001f${normalizedUserId}\u001f${meetingId}`;
   const mountedRef = useRef(true);
   const scopeKeyRef = useRef(currentScopeKey);
+  const tenantMeetingKeyRef = useRef(tenantMeetingKey);
+  const loadedSignatureRef = useRef<string | null>(null);
   const loadSeqRef = useRef(0);
   const saveSeqRef = useRef(0);
   const shareSeqRef = useRef(0);
@@ -174,6 +177,11 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
   // Reset state and rehydrate offline overrides/notes whenever scope or transcriptSignature changes
   // (transcript redaction alters transcriptSignature, invalidating stale overrides & coaching note).
   useEffect(() => {
+    const meetingChanged = tenantMeetingKeyRef.current !== tenantMeetingKey;
+    tenantMeetingKeyRef.current = tenantMeetingKey;
+    if (meetingChanged) {
+      loadedSignatureRef.current = null;
+    }
     scopeKeyRef.current = currentScopeKey;
     loadSeqRef.current += 1;
     saveSeqRef.current += 1;
@@ -203,6 +211,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
         userId: normalizedUserId,
         meetingId,
         transcriptSignature,
+        allowUnloadedTranscript: isReadOnly,
       })
       .then((entry) => {
         if (
@@ -215,6 +224,9 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           return;
         }
         if (entry) {
+          if (entry.transcriptSignature && entry.transcriptSignature !== 'none') {
+            loadedSignatureRef.current = entry.transcriptSignature;
+          }
           setSelectedRubricId(entry.rubricId);
           setOverrides({ ...entry.overrides });
           setCoachingNote(entry.coachingNote);
@@ -223,6 +235,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       .catch(() => undefined);
   }, [
     currentScopeKey,
+    tenantMeetingKey,
     eligible,
     activeCache,
     serverUrl,
@@ -231,6 +244,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     normalizedUserId,
     meetingId,
     transcriptSignature,
+    isReadOnly,
   ]);
 
   // Immediately clear local state on sign-out, org switch, user switch, or epoch bump.
@@ -241,6 +255,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
       const epochChanged = curEpoch !== observedEpochRef.current;
       observedEpochRef.current = curEpoch;
       if (epochChanged || !isSessionMatchingScope(serverUrl, orgSlug, userId)) {
+        loadedSignatureRef.current = null;
         loadSeqRef.current += 1;
         saveSeqRef.current += 1;
         shareSeqRef.current += 1;
@@ -298,6 +313,10 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
     const startMeetingsEpoch = readMeetingsEpoch();
     const expectedCacheEpoch = activeCache.epoch();
     const seq = ++saveSeqRef.current;
+    const effectiveSignature =
+      transcriptSignature && transcriptSignature !== 'none'
+        ? transcriptSignature
+        : (loadedSignatureRef.current ?? transcriptSignature);
 
     void activeCache
       .saveMeetingScorecard({
@@ -305,7 +324,7 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
         orgSlug,
         userId: normalizedUserId,
         meetingId,
-        transcriptSignature,
+        transcriptSignature: effectiveSignature,
         rubricId: nextRubricId,
         overrides: nextOverrides,
         coachingNote: nextNote,
@@ -317,15 +336,20 @@ export function MobileCallScorecardCard(props: MobileCallScorecardCardProps) {
           readMeetingsEpoch() === startMeetingsEpoch &&
           isSessionMatchingScope(serverUrl, orgSlug, userId),
       })
-      .then(() => {
+      .then((savedEntry) => {
         if (
           !mountedRef.current ||
           scopeKeyRef.current !== startScope ||
-          saveSeqRef.current !== seq
+          saveSeqRef.current !== seq ||
+          readMeetingsEpoch() !== startMeetingsEpoch ||
+          !isSessionMatchingScope(serverUrl, orgSlug, userId)
         ) {
           return;
         }
-        if (announceSaved) {
+        if (savedEntry && savedEntry.transcriptSignature && savedEntry.transcriptSignature !== 'none') {
+          loadedSignatureRef.current = savedEntry.transcriptSignature;
+        }
+        if (announceSaved && savedEntry) {
           setSaveFeedback({
             tone: 'info',
             text: isEn

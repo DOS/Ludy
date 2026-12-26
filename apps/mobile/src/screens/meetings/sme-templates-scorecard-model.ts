@@ -1349,7 +1349,7 @@ const SCORECARD_RUBRICS: Readonly<Record<ScorecardRubricId, ScorecardRubricDefin
         labelEn: 'Balanced participation',
         hintVi: 'Có sự tham gia đóng góp từ nhiều thành viên thay vì độc thoại.',
         hintEn: 'Multiple participants contribute instead of a single monologue.',
-        keywords: ['y kien', 'de xuat', 'góp ý', 'gop y', 'thao luan', 'feedback'],
+        keywords: ['y kien', 'de xuat', 'gop y', 'thao luan', 'feedback'],
         fallbackKind: 'balanced_speakers',
       },
       {
@@ -1527,8 +1527,12 @@ function gradeForScore(score: number, locale: Locale): { grade: ScorecardGrade; 
 }
 
 function segmentStartSeconds(seg: MeetingTranscriptSegment): number | null {
-  if (typeof seg.startMs === 'number' && Number.isFinite(seg.startMs) && seg.startMs >= 0) {
-    return Math.floor(seg.startMs / 1000);
+  if (
+    typeof seg.startSeconds === 'number' &&
+    Number.isFinite(seg.startSeconds) &&
+    seg.startSeconds >= 0
+  ) {
+    return Math.floor(seg.startSeconds);
   }
   return null;
 }
@@ -1577,7 +1581,7 @@ export function computeCallScorecard(input: {
 
   const speakerCounts = new Map<string, number>();
   for (const seg of segments) {
-    const speaker = sanitizeHermesDisplayLine(seg.speaker || '');
+    const speaker = sanitizeHermesDisplayLine(seg.speakerLabel || '');
     if (speaker) {
       speakerCounts.set(speaker, (speakerCounts.get(speaker) ?? 0) + 1);
     }

@@ -34,6 +34,7 @@ export interface MobileSmeTemplatePickerCardProps {
   selectedTemplateId: SmeQuickTemplateId | null;
   activeBuiltInTemplate: BuiltInSummaryTemplate;
   noteDraftLength: number;
+  maxDraftChars?: number;
   locale: Locale;
   disabled?: boolean;
   scaffoldFeedback?: { tone: 'info' | 'warn'; text: string } | null;
@@ -69,6 +70,7 @@ export function MobileSmeTemplatePickerCard(props: MobileSmeTemplatePickerCardPr
     selectedTemplateId,
     activeBuiltInTemplate,
     noteDraftLength,
+    maxDraftChars = NOTES_BODY_MAX,
     locale,
     disabled = false,
     scaffoldFeedback = null,
@@ -271,8 +273,8 @@ export function MobileSmeTemplatePickerCard(props: MobileSmeTemplatePickerCardPr
         {noteDraftLength > 0 ? (
           <Text style={[styles.meta, { color: palette.muted }]}>
             {isEn
-              ? `Prepared draft notes: ${noteDraftLength}/${NOTES_BODY_MAX} chars`
-              : `Bản nháp ghi chú sẵn sàng: ${noteDraftLength}/${NOTES_BODY_MAX} ký tự`}
+              ? `Prepared draft notes: ${noteDraftLength}/${maxDraftChars} chars`
+              : `Bản nháp ghi chú sẵn sàng: ${noteDraftLength}/${maxDraftChars} ký tự`}
           </Text>
         ) : null}
       </View>
