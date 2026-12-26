@@ -332,12 +332,22 @@ const PUBLIC: Record<string, string> = {
     'offline-to-online campaign QR redirect (#12630, Wave H4, graduated from Step 0 #12636): GET only, rate limited per IP, no-store and no-referrer headers, gates via publicPageAllowedOrg (org_app_on(social) + billing entitlement, plus crm entitlement for booking_page targets) -> uniform opaque 404, increments zero-PII daily scan counter via ludy_social.campaign_qr_resolve, and redirects strictly to verified internal org routes (/p/<slug>, /b/<slug>, /-/b/<org>/<slug>) with sanitized utm_source=qr&utm_medium=offline&utm_campaign=<slug> (zero external URLs, zero open redirects)',
   '/api/gift-card/view':
     'public digital gift card and prepaid store credit balance view (#12629, Wave H3, graduated from Step 0 #12638): POST JSON with 43-char 256-bit capability token in body only (never URL), 1 KB body cap, per-IP and per-token-hash rate limits, publicPageAllowed (org_app_on(crm) + billing entitlement) -> uniform opaque 404, Referrer-Policy: no-referrer, Cache-Control: no-store, noindex, and zero cross-org/PII/UUID leakage',
+  '/api/payment-collection/:provider/webhook/:hookKey':
+    'Wave 25-1 (#12908, graduated from Step 0 #12907): Tingee live payment collection signed webhook at per-connection :hookKey address (mirrors /api/bank-feed/:provider/webhook/:hookKey: per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window and files pending finance.voucher.record proposal)',
+  '/api/payment-collection/:provider/webhook/:orgId':
+    'Wave 25-1 (#12908, graduated from Step 0 #12907): sandbox-only payment collection webhook route (dev/tests only, raw-body HMAC-SHA512 + +/-5 min replay window, per-IP rate limit, 16 KB cap, never opens live org credentials)',
+  '/api/payment-disbursement/:provider/webhook/:hookKey':
+    'Wave 26-1 (#12946, graduated from Step 0 #12945, docs/plan/tingee-disbursement.md): Tingee supplier batch payout signed webhook at per-connection :hookKey address (per-IP rate limit, 16 KB cap, SHA-256 hookKey lookup via API-only definer checking org_app_on(finance) -> opaque 404, zero broker.open in API edge; worker verifies HMAC-SHA512 + +/-5 min replay window and queues only pending finance.voucher.record proposals)',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/p/:slug/restock-waitlist':
+    'public landing page "tell me when it is back" waitlist form for a sold-out mini-catalog item (#12849, Wave I5, Step 0): POST only, validates slug before per-IP/per-slug rate limits and body cap, checks honeypot, optional Turnstile when configured, required PDPL consent, and dual-module publicPageAllowed + landingPageCheckoutAllowed (org_app_on(social) + org_app_on(crm) + billing entitlement for both) -> uniform opaque 404, stores one waitlist row via ludy_social.landing_page_restock_waitlist_join, and answers the same body for a new and an already waiting contact (no PII, UUID or membership disclosure) with Cache-Control: no-store and Referrer-Policy: no-referrer',
+  '/api/internal/billing/invalidate':
+    'optional signed internal billing cache-invalidation route (#12738, Slice 1D Step 0): returns opaque 404 when BILLING_ENTITLEMENTS_URL is unset (default self-host); when enabled, enforces per-IP rate limit, 4 KB body cap, active/previous kid HMAC-SHA256 signature verification, +-300s replay window, and canonical UUID orgId before emitting PG NOTIFY ludy_billing_invalidate',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -368,6 +378,9 @@ function app(authenticate: HttpDeps['authenticate']) {
     // An adapter that takes signed notices, so the bank feed route is registered and listed (ADR-0039, #2044).
     bankFeedWebhooks: { bank_sandbox: { id: 'bank_sandbox', hosts: [], verifyWebhook: () => [] } } as unknown as NonNullable<HttpDeps['bankFeedWebhooks']>,
     bankFeedHooks: { bank_tingee: { id: 'bank_tingee', hosts: [], hookTimestampFresh: () => true, verifyHook: () => 'ok' } } as unknown as NonNullable<HttpDeps['bankFeedHooks']>,
+    disbursementHooks: { disbursement_tingee: { id: 'disbursement_tingee', hosts: [], isTimestampFresh: () => true, verifyWebhook: () => ({ ok: false, reason: 'signature' }) } } as unknown as NonNullable<HttpDeps['disbursementHooks']>,
+    paymentCollectionLiveHooks: { tingee: { id: 'tingee', hosts: [], isTimestampFresh: () => true, verifyWebhook: () => ({ ok: false, reason: 'malformed' }) } } as unknown as NonNullable<HttpDeps['paymentCollectionLiveHooks']>,
+    paymentCollectionHooks: { sandbox: { provider: { id: 'sandbox', hosts: [], isTimestampFresh: () => true, verifyWebhook: () => ({ ok: false, reason: 'malformed' }) }, resolveSecret: async () => null } } as unknown as NonNullable<HttpDeps['paymentCollectionHooks']>,
     // A marketplace that takes signed pushes, so its route is registered and listed (#4346).
     // And Ludy's own partner app for it (#5491), so the app-level route without a hook key is registered and listed too.
     marketplacePush: { adapters: ['shopee'], apps: { shopee: { publicField: 'partnerId', publicId: '1000012', fill: { partnerId: '1000012', partnerKey: 'route-coverage-partner-key' } } } },
@@ -447,6 +460,11 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     expect(Object.keys(PUBLIC).filter((path) => !paths.has(path))).toEqual([]);
     // A pending route leaves PENDING when it moves into PUBLIC.
     expect(Object.keys(PENDING).filter((path) => Object.hasOwn(PUBLIC, path))).toEqual([]);
+  });
+
+  it('keeps /p/:slug/restock-waitlist POST-only once registered (#12849)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/p/:slug/restock-waitlist');
+    for (const route of registered) expect(route.method, `/p/:slug/restock-waitlist must be POST-only, found ${route.method}`).toBe('POST');
   });
 
   it('keeps /-/c/:token GET-only once registered (#545)', () => {
@@ -786,6 +804,22 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/projects/handovers/sign'],
       ['POST', '/api/rpc/projects/handovers/void'],
       ['POST', '/api/rpc/projects/handovers/delete'],
+      // Projects Equipment, Machinery & Shared Tool Check-Out / Return Log (Wave 43B Slice 1, #12912): authenticated photo upload/download and RPCs stay closed to extension tokens.
+      ['POST', `/api/projects/${UUID}/equipment-checkouts/${UUID}/photos`],
+      ['GET', `/api/projects/equipment-checkouts/photos/${UUID}`],
+      ['POST', '/api/rpc/projects/equipmentAssets/list'],
+      ['POST', '/api/rpc/projects/equipmentAssets/get'],
+      ['POST', '/api/rpc/projects/equipmentAssets/create'],
+      ['POST', '/api/rpc/projects/equipmentAssets/update'],
+      ['POST', '/api/rpc/projects/equipmentAssets/delete'],
+      ['POST', '/api/rpc/projects/equipmentCheckouts/list'],
+      ['POST', '/api/rpc/projects/equipmentCheckouts/get'],
+      ['POST', '/api/rpc/projects/equipmentCheckouts/summary'],
+      ['POST', '/api/rpc/projects/equipmentCheckouts/create'],
+      ['POST', '/api/rpc/projects/equipmentCheckouts/update'],
+      ['POST', '/api/rpc/projects/equipmentCheckouts/returnCheckout'],
+      ['POST', '/api/rpc/projects/equipmentCheckouts/cancel'],
+      ['POST', '/api/rpc/projects/equipmentCheckouts/deletePhoto'],
       ['GET', `/api/meetings/${UUID}/audio`],
       ['GET', `/api/meetings/${UUID}/video`],
       ['GET', `/api/files/${UUID}`],

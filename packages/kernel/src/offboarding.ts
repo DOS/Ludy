@@ -230,6 +230,8 @@ export const EXPORT_TABLES = {
   'finance.tax_risk_explanation': { from: 'ludy_finance.tax_risk_explanation', omit: [] },
   'finance.owner_tax_confirmation': { from: 'ludy_finance.owner_tax_confirmation', omit: [] },
   'finance.period_carry_forward': { from: 'ludy_finance.period_carry_forward', omit: [] },
+  'finance.period_review_query': { from: 'ludy_finance.period_review_query', omit: [] },
+  'finance.period_review_signoff': { from: 'ludy_finance.period_review_signoff', omit: [] },
   'finance.vat_return_filed': { from: 'ludy_finance.vat_return_filed', omit: [] },
   'finance.purchase_document_void': { from: 'ludy_finance.purchase_document_void', omit: [] },
   'finance.period_lock': { from: 'ludy_finance.period_lock', omit: [] },
@@ -244,6 +246,9 @@ export const EXPORT_TABLES = {
   'finance.expense_budget': { from: 'ludy_finance.expense_budget', omit: [] },
   'finance.recurring_expense_template': { from: 'ludy_finance.recurring_expense_template', omit: [] },
   'finance.recurring_expense_generation': { from: 'ludy_finance.recurring_expense_generation', omit: [] },
+  // Recurring customer invoice templates and append-only period generation log (#12904, Wave 25-5).
+  'finance.recurring_invoice_template': { from: 'ludy_finance.recurring_invoice_template', omit: [] },
+  'finance.recurring_invoice_generation': { from: 'ludy_finance.recurring_invoice_generation', omit: [] },
   // What a person told Ludy about an entity and tax year for the CIT estimate (#6774): the founding date, the revenue of a filed return, an expected revenue and a related-company flag. Planning input, no names.
   'finance.cit_year_input': { from: 'ludy_finance.cit_year_input', omit: [] },
   // Per-line human confirm/override decisions on flagged non-deductible expenses in 02/CNKD-TNCN-QTT (#6782).
@@ -258,6 +263,11 @@ export const EXPORT_TABLES = {
   'finance.payment_collection_intent': { from: 'ludy_finance.payment_collection_intent', omit: [] },
   'finance.virtual_account_assignment': { from: 'ludy_finance.virtual_account_assignment', omit: [] },
   'finance.payment_collection_webhook_event': { from: 'ludy_finance.payment_collection_webhook_event', omit: ['signature_sha512'] },
+  // Isolated supplier batch payout / disbursement (Wave 26-1, #12946): caps, batches, items, and verified webhook log (omitting signature hash).
+  'finance.disbursement_limit_policy': { from: 'ludy_finance.disbursement_limit_policy', omit: [] },
+  'finance.disbursement_batch': { from: 'ludy_finance.disbursement_batch', omit: [] },
+  'finance.disbursement_batch_item': { from: 'ludy_finance.disbursement_batch_item', omit: [] },
+  'finance.disbursement_webhook_event': { from: 'ludy_finance.disbursement_webhook_event', omit: ['signature_sha512'] },
   // The crm module's event types (#1314).
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.
@@ -277,6 +287,9 @@ export const EXPORT_TABLES = {
   // Digital gift cards, store credit wallets, and append-only ledger (#12629, Wave H3); token_sha256 is a public credential hash and stays out.
   'crm.gift_card': { from: 'ludy_crm.gift_card', omit: ['token_sha256'] },
   'crm.gift_card_ledger': { from: 'ludy_crm.gift_card_ledger', omit: [] },
+  // External collaborator (CTV / KOC) affiliate partners and append-only VND commission ledger (#12847, Wave I3).
+  'crm.affiliate_partner': { from: 'ludy_crm.affiliate_partner', omit: [] },
+  'crm.affiliate_commission_ledger': { from: 'ludy_crm.affiliate_commission_ledger', omit: [] },
   'crm.party_profile': { from: 'ludy_crm.party_profile', omit: [] },
   'crm.price_list': { from: 'ludy_crm.price_list', omit: [] },
   'crm.price_list_item': { from: 'ludy_crm.price_list_item', omit: [] },
@@ -433,6 +446,8 @@ export const EXPORT_TABLES = {
   'social.landing_page': { from: 'ludy_social.landing_page', omit: [] },
   'social.landing_page_catalog_item': { from: 'ludy_social.landing_page_catalog_item', omit: [] },
   'social.landing_page_submission': { from: 'ludy_social.landing_page_submission', omit: [] },
+  'social.marketing_campaign': { from: 'ludy_social.marketing_campaign', omit: [] },
+  'social.marketing_campaign_item': { from: 'ludy_social.marketing_campaign_item', omit: [] },
   'social.brand_voice': { from: 'ludy_social.brand_voice', omit: [] },
   'social.calendar_note': { from: 'ludy_social.calendar_note', omit: [] },
   'social.channel_option': { from: 'ludy_social.channel_option', omit: [] },
@@ -531,6 +546,9 @@ export const EXPORT_TABLES = {
   'projects.project_deliverable_proof': { from: 'ludy_projects.project_deliverable_proof', omit: ['decided_by_email_hash'] },
   'projects.project_deliverable_proof_pin': { from: 'ludy_projects.project_deliverable_proof_pin', omit: ['author_email_hash'] },
   'projects.project_deliverable_proof_revision': { from: 'ludy_projects.project_deliverable_proof_revision', omit: [] },
+  'projects.project_equipment_assets': { from: 'ludy_projects.project_equipment_assets', omit: [] },
+  'projects.project_equipment_checkouts': { from: 'ludy_projects.project_equipment_checkouts', omit: [] },
+  'projects.project_equipment_photos': { from: 'ludy_projects.project_equipment_photos', omit: [] },
   'projects.project_goal_link': { from: 'ludy_projects.project_goal_link', omit: [] },
   'projects.project_handover_pack': { from: 'ludy_projects.project_handover_pack', omit: [] },
   'projects.project_handovers': { from: 'ludy_projects.project_handovers', omit: [] },

@@ -529,6 +529,20 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_group_sessions_waitlist.sql',
       // #12629 (Wave H3 digital gift cards & prepaid store credit wallets VND): org_purge restates the full table list adding ludy_crm.gift_card_ledger and ludy_crm.gift_card ahead of ludy_crm.sales_order/quote, preserving the meetings translation policy intact.
       'ludy_crm_gift_cards_store_credit.sql',
+      // #12912 (Projects Wave 43B Slice 1): org_purge restates the full table list adding ludy_projects.project_equipment_photos, project_equipment_checkouts, and project_equipment_assets ahead of project_expense and project, preserving the meetings translation policy intact.
+      'ludy_projects_equipment.sql',
+      // #12904 (Wave 25-5 recurring customer invoices): org_purge restates the full table list adding ludy_finance.recurring_invoice_generation and ludy_finance.recurring_invoice_template ahead of ludy_finance.einvoice_draft, preserving the meetings translation policy intact.
+      'ludy_finance_recurring_invoices.sql',
+      // #12908 (Wave 25-1 Tingee live payment collection & VA worker wiring): org_purge restates the full table list adding ludy_finance.payment_collection_webhook_notice and ludy_finance.payment_collection_hook ahead of payment_collection_webhook_event, preserving the meetings translation policy intact.
+      'ludy_finance_payment_collection_live.sql',
+      // #12848 (Wave I4 Unified Multi-Channel Campaign Workspace): org_purge restates the full table list adding ludy_social.marketing_campaign_item and ludy_social.marketing_campaign ahead of ludy_social.campaign_qr_scan_daily, preserving the meetings translation policy intact.
+      'ludy_social_marketing_campaigns.sql',
+      // #12946 (Wave 26-1 Tingee supplier batch payout): org_purge restates the full table list adding the 6 ludy_finance.disbursement_* tables ahead of supplier_payment, preserving the meetings translation policy intact.
+      'ludy_finance_supplier_disbursement.sql',
+      // #12738 (Slice 1B open-core AiMeter commercial overage): org_purge restates the full table list adding ludy_kernel.ai_overage_event in v_kernel_first ahead of ludy_kernel.ai_step, preserving the meetings translation policy intact.
+      'ludy_kernel_billing_ai_overage.sql',
+      // #12847 (Wave I3 external CTV / KOC affiliate tracking links & monthly commission statements): org_purge restates the full table list adding ludy_crm.affiliate_commission_ledger and ludy_crm.affiliate_partner ahead of ludy_crm.sales_order/quote, preserving the meetings translation policy intact.
+      'ludy_crm_affiliate_ctv_commissions.sql',
     ]);
   });
 });

@@ -897,7 +897,7 @@ export const bankFeeSettlementCandidates = defineQuery({
 
     let lineQuery = ctx.trx
       .selectFrom('ludy_finance.bank_line as bl')
-      .select(['bl.id', 'bl.bank_account', 'bl.value_date', 'bl.description', 'bl.amount'])
+      .select(['bl.id', 'bl.bank_account', 'bl.value_date', 'bl.description', 'bl.bank_ref', 'bl.amount'])
       .where('bl.org_id', '=', ctx.orgId)
       .where('bl.legal_entity_id', '=', legalEntityId)
       .where(openBankLine('bl', BANK_LINE_PENDING_COMMANDS));
@@ -1165,9 +1165,10 @@ export const bankFeeSettlementCandidates = defineQuery({
     }
 
     const candidates: BankFeeSettlementCandidate[] = rawMatches.map(({ line, isSale, doc, plan, lineMatchCount }) => {
-      const hasLdyTagMatch = isSale && matchesInvoiceTransferTag(line.description, { series: doc.series, number: doc.number });
+      const searchText = [line.description, line.bank_ref ?? ''].filter(Boolean).join(' ');
+      const hasLdyTagMatch = isSale && matchesInvoiceTransferTag(searchText, { series: doc.series, number: doc.number });
       const scored = scoreFeeSettlementCandidate({
-        bankDescription: line.description,
+        bankDescription: searchText,
         invoiceNumber: doc.number,
         invoiceSeries: doc.series,
         partyTaxCode: doc.partyTaxCode,

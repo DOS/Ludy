@@ -1,31 +1,40 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-# Ludy eSign Benchmark vs Top 4 Vietnam & Top 7 Global Platforms (2026-12-25, v34)
+# Ludy eSign Benchmark vs Top 4 Vietnam & Top 7 Global Platforms (2026-12-26, v36)
 
-Status: updated competitive capability benchmark and **honest gap analysis** as of `2026-12-25` (Epic [#3318](https://github.com/DOS/Ludy/issues/3318), Plan [#3319](https://github.com/DOS/Ludy/issues/3319), Issue [#12913](https://github.com/DOS/Ludy/issues/12913); Vietnamese edition: [esign-competitors-and-ai-2026.vi.md](esign-competitors-and-ai-2026.vi.md); Vietnam legal reference: [esign-vietnam-legal-2026.md](esign-vietnam-legal-2026.md)). Supersedes `v33` (PR [#12885](https://github.com/DOS/Ludy/pull/12885), `e87429a3a7`), preserving the clean two-matrix format separating **Top 4 Vietnam** and **Top 7 Global** competitors while recording all 6/6 Wave 50 shipped slices (`#12858`-`#12863`).
+Status: updated competitive capability benchmark and **honest gap analysis** as of `2026-12-26` (Epic [#3318](https://github.com/DOS/Ludy/issues/3318), Plan [#3319](https://github.com/DOS/Ludy/issues/3319), Issue [#12997](https://github.com/DOS/Ludy/issues/12997); Vietnamese edition: [esign-competitors-and-ai-2026.vi.md](esign-competitors-and-ai-2026.vi.md); Vietnam legal reference: [esign-vietnam-legal-2026.md](esign-vietnam-legal-2026.md); prioritized Wave 52-55 IAM roadmap: [esign.md](../plan/esign.md#wave-52-55-prioritized-intelligent-agreement-management-iam-roadmap-post-wave-51)). Supersedes `v35` (PR [#12971](https://github.com/DOS/Ludy/pull/12971), `3474c41c57`), `v34` (PR [#12925](https://github.com/DOS/Ludy/pull/12925), `78861565fc`), and `v33` (PR [#12885](https://github.com/DOS/Ludy/pull/12885), `e87429a3a7`), preserving the clean two-matrix format separating **Top 4 Vietnam** and **Top 7 Global** competitors while recording Batch 99 (`v0.3.99`, `6d7eadac45`) LIVE on Production, Wave 51 (6/6 merged), and Wave 52 Pillar 1 (6/6 merged to `dev`, `ready-for-prod`).
 
 ---
 
-## 1. Current Shipped Position of Ludy eSign (`2026-12-25`)
+## 1. Current Shipped Position of Ludy eSign (`2026-12-26`)
 
-- **100% LIVE on Production (`v0.3.98` / Batch 98, `api.ludy.vn/version` `48e022105d`, `/readyz` `ready: true`, `migrationsMissing: []`, `ludy.vn/esign` HTTP 200):** all of **Waves 1 through 47 (Slices `1-158`)**, backed by `48` `ludy_sign.*` tables and `28` metered `Vy` AI capabilities with 100% AI-off deterministic parity.
-- **Merged to `dev` (`ready-for-prod`, awaiting Batch 99):** full **Wave 48 (Slices `159-163`, `#12779`-`#12783`)**, **Wave 49 (Slices `164-168`, `#12809`-`#12814`)**, and all **6/6 of Wave 50 (Slices `169-173`)**:
-  - [#12858](https://github.com/DOS/Ludy/issues/12858) (PR [#12868](https://github.com/DOS/Ludy/pull/12868), `65ab4fc4f0`): Wave 49 `v32` Docs Sync (followed by `v33` matrix refresh PR [#12885](https://github.com/DOS/Ludy/pull/12885), `e87429a3a7`)
-  - [#12859](https://github.com/DOS/Ludy/issues/12859) (PR [#12875](https://github.com/DOS/Ludy/pull/12875), `5c87061a83`): Wave 50A Signer Contact Book CSV/TSV Import & Vietnam MST Bulk Validator
-  - [#12860](https://github.com/DOS/Ludy/issues/12860) (PR [#12869](https://github.com/DOS/Ludy/pull/12869), `5a92ceb16a`): Wave 50B Completed Envelope Post-Sign Handover Checklist & Email/Zalo Composer
-  - [#12861](https://github.com/DOS/Ludy/issues/12861) (PR [#12867](https://github.com/DOS/Ludy/pull/12867), `9cbbe782bc`): Wave 50C Per-Signer Delivery Channel & Signing Link Health Card
-  - [#12862](https://github.com/DOS/Ludy/issues/12862) (PR [#12866](https://github.com/DOS/Ludy/pull/12866), `d41c17238f`): Wave 50D Prepare Studio Field Duplication & Copy-to-Next-Page Helper
-  - [#12863](https://github.com/DOS/Ludy/issues/12863) (PR [#12871](https://github.com/DOS/Ludy/pull/12871), `39f81cff1c`): Wave 50E Wave 49 Cross-Feature Regression & `375px` Mobile QA Suite
+- **100% LIVE on Production (`v0.3.99` / Batch 99, `api.ludy.vn/version` `6d7eadac45`, full SHA `6d7eadac45bd799fbfd81a464b51b4a3df2aebe0`, `/readyz` `ready: true`, `migrationsMissing: []`, `ludy.vn/esign` HTTP 200):** all of **Waves 1 through 50 (Slices `1-173`, including `#12779`-`#12783`, `#12809`-`#12814`, `#12858`-`#12863`, and `v33` benchmark PR [#12885](https://github.com/DOS/Ludy/pull/12885))** plus **Wave 51 LIVE items**:
+  - [#12913](https://github.com/DOS/Ludy/issues/12913) (PR [#12925](https://github.com/DOS/Ludy/pull/12925), `78861565fc`): Wave 50 `v34` Docs Sync
+  - [#12915](https://github.com/DOS/Ludy/issues/12915) (PR [#12931](https://github.com/DOS/Ludy/pull/12931), `938d9d03cc`): Wave 51B Session-Safe Ceremony Field Autosave & Resume Banner
+  - [#12918](https://github.com/DOS/Ludy/issues/12918) (PR [#12933](https://github.com/DOS/Ludy/pull/12933), `b8cd7dc478`): Wave 51E Wave 50 Cross-Feature Regression & `375px` Mobile QA Suite
+  Backed by `48` `ludy_sign.*` tables and `28` metered `Vy` AI capabilities with 100% AI-off deterministic parity.
+- **Merged to `dev` (`ready-for-prod`, awaiting Batch 100) - Wave 51 completion (6/6 merged):**
+  - [#12914](https://github.com/DOS/Ludy/issues/12914) (PR [#12934](https://github.com/DOS/Ludy/pull/12934), `de95624a85`): Wave 51A Quarterly Accountant Pack Preview & Printable A4 Index Sheet
+  - [#12916](https://github.com/DOS/Ludy/issues/12916) (PR [#12929](https://github.com/DOS/Ludy/pull/12929), `d8bb9766d9`): Wave 51C Template Library Usage Insights & Stale-Template Advisor Strip
+  - [#12917](https://github.com/DOS/Ludy/issues/12917) (PR [#12937](https://github.com/DOS/Ludy/pull/12937), `dbda33749f`): Wave 51D Envelope Counterparty History Drawer
+  - PR [#12936](https://github.com/DOS/Ludy/pull/12936) (`dc202a6273`, Refs `#3318`): Prioritized Wave 52-55 Intelligent Agreement Management (IAM) Roadmap
+- **Merged to `dev` (`ready-for-prod`, awaiting Batch 100) - Wave 52 Pillar 1 Complete (6/6 merged):**
+  - [#12960](https://github.com/DOS/Ludy/issues/12960) (PR [#12975](https://github.com/DOS/Ludy/pull/12975), `d1c78658a1`): Wave 52A Structured Counterparty MST on Obligations & Atomic Batch Confirm
+  - [#12961](https://github.com/DOS/Ludy/issues/12961) (PR [#13000](https://github.com/DOS/Ludy/pull/13000), `0bd3818826`): Wave 52B 1-Screen Batch Review Table & Renewal Radar Pending Banner
+  - [#12962](https://github.com/DOS/Ludy/issues/12962) (PR [#12973](https://github.com/DOS/Ludy/pull/12973), `e3867070e0`): Wave 52C Red-Stamp Scan Vision (`<= 3` PNGs) & Multi-Photo-to-A4-PDF in Bulk Archive
+  - [#12963](https://github.com/DOS/Ludy/issues/12963) (PR [#12972](https://github.com/DOS/Ludy/pull/12972), `148edef285`): Wave 52D Google Drive Multi-File Import into Bulk Archive
+  - [#12964](https://github.com/DOS/Ludy/issues/12964) (PR [#12971](https://github.com/DOS/Ludy/pull/12971), `3474c41c57`): Wave 52E `v35` Docs Sync
+  - [#12965](https://github.com/DOS/Ludy/issues/12965) (PR [#12974](https://github.com/DOS/Ludy/pull/12974), `fc5d6e679c`): Wave 52F Wave 51 Cross-Feature Regression & `375px` Mobile QA Suite
 - **Two-Layer Signing Architecture for Vietnam SMEs:**
   1. **Default Free Personal Layer (`0 VND`/seat):** every Ludy member has a built-in Ludy eSign personal signature profile (drawn/uploaded signature, 1-click initial all pages, saved title and department), sealed with tamper-evident `SHA-256`, timestamps, and a full audit certificate (equivalent to DocuSign/Documenso).
   2. **Optional Public CA Layer (Remote Signing):** supports both organization-level CA (`Slice 2c`) and per-member personal Remote Signing CA (`Wave 43-CA`, `#12483`, `ludy_sign.member_ca_connection`), currently LIVE in Sandbox mode and ready to flip live once official CA partner contracts and legal review ([#62](https://github.com/DOS/Ludy/issues/62)) are signed off.
 
 ---
 
-## 2. Matrix 1: Ludy eSign vs Top 4 Vietnam Platforms (`2026-12-25`)
+## 2. Matrix 1: Ludy eSign vs Top 4 Vietnam Platforms (`2026-12-26`)
 
 Legend: **Yes** = LIVE on Production or merged to `dev` (`ready-for-prod`) / supported natively by competitor; **Partial** = Sandbox mode, paid add-on/higher tier, or gated on external partner/legal sign-off (`#62`); **No** = not supported or deliberately kept in Icebox ([scope.md](../product/scope.md)).
 
-| Criterion | Ludy eSign (Batch 98 LIVE + Wave 48-50 `dev`) | MISA AMIS WeSign | FPT.eContract | VNPT eContract | Viettel vContract |
+| Criterion | Ludy eSign (Batch 99 LIVE + Waves 51-52 `dev`) | MISA AMIS WeSign | FPT.eContract | VNPT eContract | Viettel vContract |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **1. Reference Pricing (`2026`)** | **`0 VND`/seat (`AGPL-3.0`)** | `~1-12.5M VND/yr` (`300-5,000` docs; `~4.8-5M` yr 1 w/ CA) | **Lite `0 VND`** (basic) / Pro custom quote | Annual volume / enterprise quote (w/ VNPT-CA) | `~594k` (`100` docs) to `21.6M VND` (`5,000` docs/yr) |
 | **2. Free Personal eSign (DocuSign-grade `SHA-256` + audit trail, no CA needed)** | **Yes** (tamper-evident seal, title/dept, 1-click initials) | **Partial** (CA-centric bundles) | **Yes** (Lite tier) | **Partial** | **Partial** |
@@ -45,7 +54,7 @@ Legend: **Yes** = LIVE on Production or merged to `dev` (`ready-for-prod`) / sup
 
 ---
 
-## 3. Matrix 2: Ludy eSign vs Top 7 Global Platforms (`2026-12-25`)
+## 3. Matrix 2: Ludy eSign vs Top 7 Global Platforms (`2026-12-26`)
 
 | Criterion | Ludy eSign | DocuSign (`+ IAM/Iris`) | PandaDoc | SignNow | Adobe Acrobat Sign | Dropbox Sign | eSign.com | Documenso / DocuSeal |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -67,7 +76,7 @@ Legend: **Yes** = LIVE on Production or merged to `dev` (`ready-for-prod`) / sup
 
 ---
 
-## 4. Honest Gap Summary (`2026-12-25`)
+## 4. Honest Gap Summary (`2026-12-26`)
 
 ### 4.1 Where Ludy eSign Strongly Leads for Vietnam SMEs
 1. **`0 VND`/seat Open Source (`AGPL-3.0`):** matches DocuSign Business Pro / PandaDoc Business (`$40-$49/user/mo`) while running self-hosted via `docker compose up`.

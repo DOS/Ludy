@@ -428,6 +428,14 @@ function createStubRuntime() {
       output: { headline: 'Tang the qua tang dien tu tinh te', bodyLead: 'Lua chon qua tang thiet thuc, de su dung trong dip dac biet.', cta: 'Nhan tin dat the ngay' },
       usage: zeroUsage,
     }),
+    affiliatePromoKit: async () => ({
+      output: { headline: 'Bo noi dung gioi thieu san pham thang moi', bodyLead: 'Chia se trai nghiem thuc te va duong dan dat hang chinh thuc den ban be.', cta: 'Bam vao duong dan ben duoi de dat hang ngay.' },
+      usage: zeroUsage,
+    }),
+    affiliateSettlement: async () => ({
+      output: { lead: 'Da em gui anh/chi bang doi soat hoa hong cong tac vien ky nay a.', closing: 'Cam on anh/chi da dong hanh cung ben em a.' },
+      usage: zeroUsage,
+    }),
     customerPortalSuggest: async () => ({
       output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,
@@ -1204,6 +1212,32 @@ function createStubRuntime() {
           'MISSING_VERIFICATION_PHOTO',
           'HANDOVER_READY_WITH_OPEN_CRITICAL',
         ],
+      },
+      usage: zeroUsage,
+    }),
+    projectEquipmentAdvisor: async () => ({
+      output: {
+        summary:
+          'Rủi ro thiết bị ở mức cao: có 1 phiếu mượn quá hạn và 1 thiết bị thuê đang tích lũy 7500000.00 VND cần quản lý rà soát.',
+        highlights: [
+          'EQC-001 (EQ-001) đã quá hạn 5 ngày và đang chạy chi phí thuê nhàn rỗi 7500000.00 VND sau 25 ngày.',
+        ],
+        auditChecklistDraft:
+          'Danh mục kiểm kê thiết bị (2026-12-25): xác minh phiếu quá hạn EQC-001 (EQ-001) và đối chiếu chi phí thuê 7500000.00 VND để quản lý quyết định.',
+        proposals: [
+          {
+            kind: 'create_followup_task',
+            priority: 'high',
+            checkoutId: '01900000-0000-7000-8000-000000000991',
+            assetId: '01900000-0000-7000-8000-000000000992',
+            title: 'Đôn đốc thu hồi thiết bị EQ-001 cho phiếu EQC-001 quá hạn',
+            description:
+              'Kiểm tra tình trạng thực tế và xác nhận lịch trả thiết bị EQ-001 cho phiếu EQC-001 để quản lý xem xét.',
+            rationale: 'EQC-001 đã quá hạn 5 ngày và đang ở trạng thái thiết bị thuê chờ sử dụng.',
+            categories: ['overdue_checkout', 'idle_rental_burn'],
+          },
+        ],
+        verifiedCategories: ['overdue_checkout', 'idle_rental_burn'],
       },
       usage: zeroUsage,
     }),
@@ -2105,6 +2139,14 @@ function createStubRuntime() {
         summary: 'From 2026-10-01 to 2026-10-14, D1 drops to 50% coverage on 2026-10-05 with 2 of 4 teammates out.',
         highlights: ['E1 in D1 has waited 54h and starts on 2026-10-03.'],
         nextActions: ['Review pending request for E1 and arrange backup coverage in D1.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrAttendanceWorkbenchBrief: async () => ({
+      output: {
+        summary: 'For 2026-10, 2 blockers remain open before timesheet lock, including 1 missing check-out for E1 on 2026-10-05.',
+        highlights: ['E1 in D1 has 1 missing check-out and 1 pending overtime request of 4h on 2026-10-06.'],
+        nextActions: ['Close the missing check-out for E1 and review the pending overtime request before lock.'],
       },
       usage: zeroUsage,
     }),

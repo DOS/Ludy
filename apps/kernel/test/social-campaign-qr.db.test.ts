@@ -140,7 +140,11 @@ suite('offline-to-online campaign QR studio end-to-end attribution (#12630)', ()
       },
       { actor: asUser(owner), orgId },
     );
-    await rt.execute('social.landing_page.publish', { id: lp.id, publish: true }, { actor: asUser(owner), orgId });
+    const publishedLp = await rt.execute<LandingPageDetail>(
+      'social.landing_page.publish',
+      { id: lp.id, publish: true },
+      { actor: asUser(owner), orgId },
+    );
 
     const targets = await rt.query<CampaignQrTargetsOutput>(
       'social.campaign_qr.targets',
@@ -299,6 +303,7 @@ suite('offline-to-online campaign QR studio end-to-end attribution (#12630)', ()
       },
       body: JSON.stringify({
         pageId: lp.id,
+        pageUpdatedAt: publishedLp.updatedAt,
         name: 'Anh Minh QR',
         email: `minh-${randomUUID().slice(0, 6)}@cqr-e2e.test`,
         phone: '0900000003',

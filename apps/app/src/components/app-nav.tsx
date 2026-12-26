@@ -640,14 +640,15 @@ export function ShellNav({
         ] as const
       ).filter((entry) => isPathVisible(entry.to));
       const engageSocialItems: ReadonlyArray<{
-        key: 'calendar' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'landingPages' | 'qrStudio' | 'feeds';
-        to: '/$slug/social' | '/$slug/social/notifications' | '/$slug/social/channels' | '/$slug/social/ideas' | '/$slug/social/bio' | '/$slug/social/landing-pages' | '/$slug/social/qr-studio' | '/$slug/social/feeds';
+        key: 'calendar' | 'campaigns' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'landingPages' | 'qrStudio' | 'feeds';
+        to: '/$slug/social' | '/$slug/social/campaigns' | '/$slug/social/notifications' | '/$slug/social/channels' | '/$slug/social/ideas' | '/$slug/social/bio' | '/$slug/social/landing-pages' | '/$slug/social/qr-studio' | '/$slug/social/feeds';
         label: string;
         icon: 'calendar' | 'alerts' | 'link' | 'sparkles' | 'file' | 'list';
         badge?: string | number | null | undefined;
       }> = (
         [
           { key: 'calendar', to: '/$slug/social', label: t('engageSidebar.socialCalendar'), icon: 'calendar' },
+          { key: 'campaigns', to: '/$slug/social/campaigns', label: t('engageSidebar.socialCampaigns'), icon: 'sparkles' },
           { key: 'notifications', to: '/$slug/social/notifications', label: t('engageSidebar.socialNotifications'), icon: 'alerts', badge: badges.socialNotifications },
           { key: 'channels', to: '/$slug/social/channels', label: t('engageSidebar.socialChannels'), icon: 'link' },
           { key: 'ideas', to: '/$slug/social/ideas', label: t('engageSidebar.socialIdeas'), icon: 'sparkles' },
@@ -656,7 +657,7 @@ export function ShellNav({
           { key: 'qrStudio', to: '/$slug/social/qr-studio', label: t('engageSidebar.socialQrStudio'), icon: 'link' },
           { key: 'feeds', to: '/$slug/social/feeds', label: t('engageSidebar.socialFeeds'), icon: 'list' },
         ] as const
-      ).filter((entry) => entry.key === 'calendar' || entry.key === 'channels' || entry.key === 'ideas' || entry.key === 'bio' || entry.key === 'landingPages' || entry.key === 'qrStudio' || entry.key === 'feeds' || isPathVisible(entry.to));
+      ).filter((entry) => entry.key === 'calendar' || entry.key === 'campaigns' || entry.key === 'channels' || entry.key === 'ideas' || entry.key === 'bio' || entry.key === 'landingPages' || entry.key === 'qrStudio' || entry.key === 'feeds' || isPathVisible(entry.to));
       const engageAdsItems: ReadonlyArray<{
         key: 'figures' | 'campaigns';
         to: '/$slug/ads' | '/$slug/ads/campaigns';

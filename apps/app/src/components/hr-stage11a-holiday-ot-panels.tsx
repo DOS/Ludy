@@ -2,13 +2,14 @@
 // Stage 11A (S11-1, #6513): Org holiday & compensatory workday calendar panel and
 // annual 200h/300h overtime cap setting + employee YTD tracker rendered inside /hr/attendance.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_HOLIDAY_OVERRIDE_KINDS,
   HR_OVERTIME_ANNUAL_CAP_OPTIONS,
   isGlobalPack as isGlobalPackOrg,
-  vietnamToday,
+  localDateInTimeZone,
+  resolveOrgTimezone,
   type HrHolidayOverrideKind,
   type HrOvertimeAnnualCapHours,
 } from '@ludy/kernel-contract';
@@ -93,6 +94,7 @@ export interface HrHolidayCalendarPanelProps {
   legalEntityId: string;
   year: number;
   isGlobalPack?: boolean | undefined;
+  orgTimezone?: string | undefined;
   onChanged?: () => void;
 }
 
@@ -100,21 +102,31 @@ export function HrHolidayCalendarPanel({
   legalEntityId,
   year,
   isGlobalPack: isGlobalPackProp,
+  orgTimezone: orgTimezoneProp,
   onChanged,
 }: HrHolidayCalendarPanelProps) {
   const t = useTranslations('hrAttendance.holidayCalendar');
   const f = useFormat();
-  const [overrideDate, setOverrideDate] = useState(() => vietnamToday(new Date()));
-  const [kind, setKind] = useState<HrHolidayOverrideKind>('holiday');
-  const [label, setLabel] = useState('');
-  const [note, setNote] = useState('');
-
   const orgDetailQ = useQuery({
     ...orpc.org.get.queryOptions(),
-    enabled: isGlobalPackProp === undefined,
+    enabled: isGlobalPackProp === undefined || orgTimezoneProp === undefined,
     ...ONCE,
   });
   const isGlobal = isGlobalPackProp ?? (orgDetailQ.data !== undefined && isGlobalPackOrg(orgDetailQ.data));
+  const activeTimeZone =
+    orgTimezoneProp ??
+    (orgDetailQ.data !== undefined ? resolveOrgTimezone(orgDetailQ.data) : 'Asia/Ho_Chi_Minh');
+
+  const [overrideDate, setOverrideDate] = useState(() => localDateInTimeZone(new Date(), activeTimeZone));
+  const overrideDateTouchedRef = useRef(false);
+  useEffect(() => {
+    if (!overrideDateTouchedRef.current) {
+      setOverrideDate(localDateInTimeZone(new Date(), activeTimeZone));
+    }
+  }, [activeTimeZone]);
+  const [kind, setKind] = useState<HrHolidayOverrideKind>('holiday');
+  const [label, setLabel] = useState('');
+  const [note, setNote] = useState('');
 
   const q = useQuery({
     ...orpc.hr.attendance.holidays.list.queryOptions({
@@ -208,7 +220,10 @@ export function HrHolidayCalendarPanel({
             id="hr-holiday-date"
             type="date"
             value={overrideDate}
-            onChange={(ev) => setOverrideDate(ev.target.value)}
+            onChange={(ev) => {
+              overrideDateTouchedRef.current = true;
+              setOverrideDate(ev.target.value);
+            }}
             className={PHONE_INPUT_TARGET}
             data-testid="hr-holiday-date"
           />
@@ -328,14 +343,29 @@ export function HrHolidayCalendarPanel({
 export interface HrAnnualOvertimeCapPanelProps {
   legalEntityId: string;
   year: number;
+  isGlobalPack?: boolean | undefined;
   onChanged?: () => void;
 }
 
-export function HrAnnualOvertimeCapPanel({ legalEntityId, year, onChanged }: HrAnnualOvertimeCapPanelProps) {
+export function HrAnnualOvertimeCapPanel({
+  legalEntityId,
+  year,
+  isGlobalPack: isGlobalPackProp,
+  onChanged,
+}: HrAnnualOvertimeCapPanelProps) {
   const t = useTranslations('hrAttendance.annualOvertimeCap');
+
+  const orgDetailQ = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: isGlobalPackProp === undefined,
+    ...ONCE,
+  });
+  // Suppress VN Labor Code Art. 107 (200h/300h) statutory OT cap tracker completely for Global (ludy.so) orgs.
+  const isGlobal = isGlobalPackProp ?? (orgDetailQ.data !== undefined && isGlobalPackOrg(orgDetailQ.data));
 
   const settingsQ = useQuery({
     ...orpc.hr.overtimeRequests.settings.get.queryOptions({ input: {} }),
+    enabled: !isGlobal,
     ...ONCE,
   });
 
@@ -343,6 +373,7 @@ export function HrAnnualOvertimeCapPanel({ legalEntityId, year, onChanged }: HrA
     ...orpc.hr.overtimeRequests.ytdSummary.queryOptions({
       input: { year: String(year), ...(legalEntityId ? { legalEntityId } : {}) },
     }),
+    enabled: !isGlobal,
     ...ONCE,
   });
 
@@ -365,6 +396,10 @@ export function HrAnnualOvertimeCapPanel({ legalEntityId, year, onChanged }: HrA
       toast(errorMessage(err), 'error');
     },
   });
+
+  if (isGlobal) {
+    return null;
+  }
 
   const activeCap: HrOvertimeAnnualCapHours =
     ytdQ.data?.annualCapHours ?? settingsQ.data?.annualCapHours ?? 200;

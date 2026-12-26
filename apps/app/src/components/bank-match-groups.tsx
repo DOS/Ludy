@@ -10,9 +10,10 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { BankMatchLine, ConfidenceTier } from '@ludy/kernel-contract';
+import type { BankMatchLine, ConfidenceTier, OpenBankingMatchHint } from '@ludy/kernel-contract';
 import { highValueThresholdForCurrency } from '@ludy/l10n-vn';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -268,6 +269,15 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
   const clearLabel = t('clearSelection');
   const selectedTotalFormatted = f.money(selection.selectedTotal, bookCurrency);
 
+  const openBankingLabel = (hint: OpenBankingMatchHint): string => {
+    const ruleLabel = t(`openBankingRules.${hint.rule}`);
+    if (!hint.provider) return t('openBankingBadgeNoProvider', { rule: ruleLabel });
+    return t('openBankingBadge', {
+      provider: t(`openBankingProviders.${hint.provider}`),
+      rule: ruleLabel,
+    });
+  };
+
   const renderEvidencePanel = (item: BankMatchLine, panelId: string) => {
     const evidence = bankMatchEvidenceOf(item);
     const ruleText = item.suggested
@@ -296,6 +306,14 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
             <dt className="font-medium text-subtle-foreground">{t('evidenceRule')}</dt>
             <dd className="text-foreground">{ruleText}</dd>
           </div>
+          {item.openBankingHint && (
+            <div>
+              <dt className="font-medium text-subtle-foreground">{t('evidenceOpenBanking')}</dt>
+              <dd className="text-foreground" data-testid={`match-evidence-open-banking-${item.line.id}`}>
+                {openBankingLabel(item.openBankingHint)} ({item.openBankingHint.currency})
+              </dd>
+            </div>
+          )}
           <div>
             <dt className="font-medium text-subtle-foreground">{t('evidenceRef')}</dt>
             <dd className="font-mono text-foreground">{refs.length > 0 ? refs.join(' · ') : t('evidenceNone')}</dd>
@@ -463,6 +481,15 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
                         score={item.confidenceScore}
                       />
                     )}
+                    {item.openBankingHint && (
+                      <Badge
+                        variant="outline"
+                        className="max-w-full whitespace-normal text-left"
+                        data-testid={`open-banking-hint-${item.openBankingHint.rule}`}
+                      >
+                        {openBankingLabel(item.openBankingHint)}
+                      </Badge>
+                    )}
                     <ConfidenceReasonChips reasons={item.confidenceReasons} bookCurrency={bookCurrency} />
                     <Button
                       type="button"
@@ -547,6 +574,15 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
                           tier={item.confidenceTier}
                           score={item.confidenceScore}
                         />
+                      )}
+                      {item.openBankingHint && (
+                        <Badge
+                          variant="outline"
+                          className="max-w-full whitespace-normal text-left"
+                          data-testid={`open-banking-hint-${item.openBankingHint.rule}`}
+                        >
+                          {openBankingLabel(item.openBankingHint)}
+                        </Badge>
                       )}
                       <ConfidenceReasonChips reasons={item.confidenceReasons} bookCurrency={bookCurrency} />
                       <Button

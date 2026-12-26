@@ -15,6 +15,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { memberLabel } from './meeting-results.tsx';
+import { MeetingWeeklyDigestPanel } from './meeting-weekly-digest-panel.tsx';
 import { Empty, ListSkeleton, LoadError } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
@@ -603,6 +604,18 @@ function MeetingTeamInsightsDashboardInner({
             >
               {copy.truncationNotice(truncationReasons.join(', '))}
             </div>
+          )}
+
+          {meetingsFailed ? null : (
+            <MeetingWeeklyDigestPanel
+              slug={slug}
+              meetings={safeMeetings}
+              decisions={safeDecisions}
+              openActions={safeActions}
+              trackerWeek={safeTracker}
+              loadWeek={safeLoad}
+              disabled={isInitialLoading || isAnyExportSourcePending || allFailed || meetingsFailed}
+            />
           )}
 
           {meetingsFailed ? null : kpis.meetingCount === 0 ? (

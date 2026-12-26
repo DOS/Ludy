@@ -7,5 +7,10 @@
   },
   "include": [
     "src"
+  ],
+  "references": [
+    {
+      "path": "../../packages/l10n-vn/tsconfig.dts.json"
+    }
   ]
 }

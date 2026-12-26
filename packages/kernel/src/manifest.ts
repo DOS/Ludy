@@ -16,6 +16,7 @@ export const kernelManifest = defineModule({
       agent_template: columns(['key', 'module', 'title', 'role_key', 'max_risk', 'job_description', 'subscribes', 'daily_run_cap']),
       agent_wakeup: columns(['org_id', 'id', 'agent_id', 'status', 'reasons', 'request_count', 'tainted', 'request_depth', 'run_id', 'created_at', 'updated_at']),
       ai_budget_reservation: columns(['org_id', 'id', 'module', 'agent_id', 'actor_user_id', 'feature', 'amount', 'expires_at', 'created_at']),
+      ai_overage_event: columns(['org_id', 'id', 'usage_id', 'billing_period', 'currency', 'amount', 'monthly_cap', 'feature', 'module', 'reported_at', 'attempts', 'next_attempt_at', 'last_error', 'created_at', 'updated_at']),
       ai_run: columns(['org_id', 'id', 'agent_id', 'module', 'status', 'tainted', 'request_depth', 'cost', 'started_at', 'expires_at', 'finished_at', 'error', 'private_read', 'feature']),
       ai_step: columns(['org_id', 'id', 'feature', 'module', 'agent_id', 'member_run_id', 'outcome', 'input_tokens', 'output_tokens', 'audio_seconds', 'cost', 'model_id', 'gateway_request_id', 'created_at', 'prompt_hash', 'toolset_hash']),
       api_key: columns(['org_id', 'id', 'name', 'key_prefix', 'scopes', 'created_by', 'expires_at', 'revoked_at', 'last_used_at', 'request_count', 'rotated_from_id', 'created_at', 'updated_at'], { key_sha256: 'sensitive' }),

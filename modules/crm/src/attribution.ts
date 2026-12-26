@@ -2113,5 +2113,301 @@ export const crmAttributionQrCampaigns = defineQuery({
   },
 });
 
+export interface CrmCampaignWorkspacePromoItem {
+  id: string;
+  code: string;
+  name: string;
+  status: string;
+  discountKind: string;
+  discountValue: string;
+  currency: string | null;
+  startsAt: string | null;
+  expiresAt: string | null;
+  redemptionCount: number;
+  maxTotalUses: number | null;
+}
+
+export interface CrmCampaignWorkspaceRoiResult {
+  leads: number;
+  bookings: number;
+  deals: number;
+  wonDeals: number;
+  confirmedOrders: number;
+  promoRedemptions: number;
+  revenueByCurrency: Array<{ currency: string; amount: string; count: number }>;
+  promoCodes: CrmCampaignWorkspacePromoItem[];
+  pickerPromoCodes: CrmCampaignWorkspacePromoItem[];
+}
+
+export const crmCampaignWorkspaceRoi = defineQuery({
+  name: 'crm.campaign.workspace_roi',
+  input: z.strictObject({
+    utmCampaign: z.string().trim().min(1).max(80).optional(),
+    landingPageIds: z.array(z.uuid()).max(100).default([]),
+    promoCodeIds: z.array(z.uuid()).max(100).default([]),
+    fromDay: z.iso.date(),
+    toDay: z.iso.date(),
+    includePicker: z.boolean().optional(),
+  }),
+  access: ALL,
+  handler: async (ctx, input): Promise<CrmCampaignWorkspaceRoiResult> => {
+    if (
+      input.fromDay > input.toDay ||
+      (Date.parse(`${input.toDay}T00:00:00Z`) - Date.parse(`${input.fromDay}T00:00:00Z`)) / 86_400_000 >= 366
+    ) {
+      throw new DomainError('CRM_RANGE_INVALID', 422, 'Khoảng ngày báo cáo chiến dịch không hợp lệ');
+    }
+
+    const utm = input.utmCampaign ? input.utmCampaign.trim().toLowerCase() : null;
+    const lpIds = [...new Set(input.landingPageIds)];
+    const promoIds = [...new Set(input.promoCodeIds)];
+
+    const mapPromo = (r: {
+      id: string;
+      code: string;
+      name: string;
+      status: string;
+      discount_kind: string;
+      discount_value: string;
+      currency: string | null;
+      starts_at: Date | null;
+      expires_at: Date | null;
+      redemption_count: number;
+      max_total_uses: number | null;
+    }): CrmCampaignWorkspacePromoItem => ({
+      id: r.id,
+      code: r.code,
+      name: r.name,
+      status: r.status,
+      discountKind: r.discount_kind,
+      discountValue: money(r.discount_value).toFixed(),
+      currency: r.currency,
+      startsAt: r.starts_at ? r.starts_at.toISOString() : null,
+      expiresAt: r.expires_at ? r.expires_at.toISOString() : null,
+      redemptionCount: r.redemption_count,
+      maxTotalUses: r.max_total_uses,
+    });
+
+    const promoPromise =
+      promoIds.length === 0
+        ? Promise.resolve([])
+        : ctx.trx
+            .selectFrom('ludy_crm.promo_code')
+            .select([
+              'id',
+              'code',
+              'name',
+              'status',
+              'discount_kind',
+              'discount_value',
+              'currency',
+              'starts_at',
+              'expires_at',
+              'redemption_count',
+              'max_total_uses',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', 'in', promoIds)
+            .execute();
+
+    const pickerPromoPromise = !input.includePicker
+      ? Promise.resolve([])
+      : ctx.trx
+          .selectFrom('ludy_crm.promo_code')
+          .select([
+            'id',
+            'code',
+            'name',
+            'status',
+            'discount_kind',
+            'discount_value',
+            'currency',
+            'starts_at',
+            'expires_at',
+            'redemption_count',
+            'max_total_uses',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .orderBy('updated_at', 'desc')
+          .limit(100)
+          .execute();
+
+    if (!utm && lpIds.length === 0 && promoIds.length === 0) {
+      const [promoRows, pickerRows] = await Promise.all([promoPromise, pickerPromoPromise]);
+      return {
+        leads: 0,
+        bookings: 0,
+        deals: 0,
+        wonDeals: 0,
+        confirmedOrders: 0,
+        promoRedemptions: 0,
+        revenueByCurrency: [],
+        promoCodes: promoRows.map(mapPromo),
+        pickerPromoCodes: pickerRows.map(mapPromo),
+      };
+    }
+
+    const [leadRes, bookingRes, dealRes, orderRes, promoRows, pickerRows, promoRedemptionRes] = await Promise.all([
+      utm
+        ? sql<{ leads: number }>`
+            SELECT pg_catalog.count(DISTINCT coalesce(p.duplicate_of, p.id))::int AS leads
+            FROM ludy_crm.attribution_touch t
+            JOIN ludy_kernel.party p
+              ON p.org_id = t.org_id
+             AND p.id = t.party_id
+            WHERE t.org_id = ${ctx.orgId}::uuid
+              AND t.deal_id IS NULL
+              AND pg_catalog.lower(t.utm_campaign) = ${utm}
+              AND t.touched_at >= (${input.fromDay}::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+              AND t.touched_at < ((${input.toDay}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+          `.execute(ctx.trx)
+        : Promise.resolve({ rows: [{ leads: 0 }] }),
+      utm
+        ? sql<{ bookings: number }>`
+            WITH attributed_parties AS (
+              SELECT DISTINCT coalesce(p.duplicate_of, p.id) AS canonical_id
+              FROM ludy_crm.attribution_touch t
+              JOIN ludy_kernel.party p
+                ON p.org_id = t.org_id
+               AND p.id = t.party_id
+              WHERE t.org_id = ${ctx.orgId}::uuid
+                AND t.deal_id IS NULL
+                AND pg_catalog.lower(t.utm_campaign) = ${utm}
+                AND t.touched_at >= (${input.fromDay}::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+                AND t.touched_at < ((${input.toDay}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+            )
+            SELECT pg_catalog.count(DISTINCT b.id)::int AS bookings
+            FROM ludy_crm.booking b
+            LEFT JOIN ludy_kernel.party p
+              ON p.org_id = b.org_id
+             AND p.id = b.party_id
+            WHERE b.org_id = ${ctx.orgId}::uuid
+              AND b.status NOT IN ('cancelled', 'refused')
+              AND b.created_at >= (${input.fromDay}::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+              AND b.created_at < ((${input.toDay}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+              AND (
+                pg_catalog.lower(coalesce(b.attribution ->> 'utmCampaign', '')) = ${utm}
+                OR pg_catalog.lower(coalesce(b.attribution -> 'last' ->> 'utmCampaign', '')) = ${utm}
+                OR (
+                  b.party_id IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1 FROM attributed_parties ap
+                    WHERE ap.canonical_id = coalesce(p.duplicate_of, p.id)
+                  )
+                )
+              )
+          `.execute(ctx.trx)
+        : Promise.resolve({ rows: [{ bookings: 0 }] }),
+      utm
+        ? sql<{ deals: number; won_deals: number }>`
+            SELECT
+              pg_catalog.count(DISTINCT d.id)::int AS deals,
+              pg_catalog.count(DISTINCT CASE WHEN s.kind = 'won' THEN d.id END)::int AS won_deals
+            FROM ludy_crm.deal d
+            JOIN ludy_crm.pipeline_stage s
+              ON s.org_id = d.org_id
+             AND s.id = d.stage_id
+            JOIN ludy_crm.attribution_touch t
+              ON t.org_id = d.org_id
+             AND t.deal_id = d.id
+            WHERE d.org_id = ${ctx.orgId}::uuid
+              AND pg_catalog.lower(t.utm_campaign) = ${utm}
+              AND d.created_at >= (${input.fromDay}::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+              AND d.created_at < ((${input.toDay}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+          `.execute(ctx.trx)
+        : Promise.resolve({ rows: [{ deals: 0, won_deals: 0 }] }),
+      sql<{ currency: string; revenue: string; order_count: number }>`
+        WITH matched_orders AS (
+          SELECT DISTINCT so.id, so.currency, so.total
+          FROM ludy_crm.sales_order so
+          WHERE so.org_id = ${ctx.orgId}::uuid
+            AND so.status = 'confirmed'
+            AND so.order_date >= ${input.fromDay}::date
+            AND so.order_date <= ${input.toDay}::date
+            AND (
+              (
+                ${utm}::text IS NOT NULL
+                AND so.deal_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM ludy_crm.attribution_touch t
+                  WHERE t.org_id = so.org_id
+                    AND t.deal_id = so.deal_id
+                    AND pg_catalog.lower(t.utm_campaign) = ${utm}::text
+                )
+              )
+              OR (
+                ${lpIds.length > 0}
+                AND so.landing_page_id = ANY(${lpIds}::uuid[])
+              )
+              OR (
+                ${promoIds.length > 0}
+                AND so.promo_code_id = ANY(${promoIds}::uuid[])
+              )
+            )
+        )
+        SELECT
+          mo.currency,
+          coalesce(pg_catalog.sum(mo.total), 0)::text AS revenue,
+          pg_catalog.count(*)::int AS order_count
+        FROM matched_orders mo
+        GROUP BY mo.currency
+        ORDER BY mo.currency ASC
+      `.execute(ctx.trx),
+      promoPromise,
+      pickerPromoPromise,
+      promoIds.length > 0
+        ? sql<{ cnt: number }>`
+            SELECT pg_catalog.count(*)::int AS cnt
+            FROM ludy_crm.promo_redemption pr
+            WHERE pr.org_id = ${ctx.orgId}::uuid
+              AND pr.promo_code_id = ANY(${promoIds}::uuid[])
+              AND pr.status = 'applied'
+              AND pr.applied_at >= (${input.fromDay}::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+              AND pr.applied_at < ((${input.toDay}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+          `.execute(ctx.trx)
+        : Promise.resolve({ rows: [{ cnt: 0 }] }),
+    ]);
+
+    const revenueMap = new Map<string, { amount: DecimalValue; count: number }>();
+    let confirmedOrders = 0;
+    for (const r of orderRes.rows) {
+      const curr = r.currency || 'VND';
+      const existing = revenueMap.get(curr) ?? { amount: money('0'), count: 0 };
+      existing.amount = existing.amount.plus(money(r.revenue));
+      existing.count += r.order_count;
+      revenueMap.set(curr, existing);
+      confirmedOrders += r.order_count;
+    }
+
+    const revenueByCurrency = [...revenueMap.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([currency, data]) => ({
+        currency,
+        amount: formatDecimalFixed(data.amount),
+        count: data.count,
+      }));
+
+    const mappedPromos = promoRows.map(mapPromo);
+    const promoRedemptions = promoRedemptionRes.rows[0]?.cnt ?? 0;
+
+    return {
+      leads: leadRes.rows[0]?.leads ?? 0,
+      bookings: bookingRes.rows[0]?.bookings ?? 0,
+      deals: dealRes.rows[0]?.deals ?? 0,
+      wonDeals: dealRes.rows[0]?.won_deals ?? 0,
+      confirmedOrders,
+      promoRedemptions,
+      revenueByCurrency,
+      promoCodes: mappedPromos,
+      pickerPromoCodes: pickerRows.map(mapPromo),
+    };
+  },
+});
+
 export const attributionCommands = [crmAttributionRecord, crmAttributionRecordFromConversation];
-export const attributionQueries = [crmAttributionReport, crmAttributionBriefSource, crmAttributionQrCampaigns];
+export const attributionQueries = [
+  crmAttributionReport,
+  crmAttributionBriefSource,
+  crmAttributionQrCampaigns,
+  crmCampaignWorkspaceRoi,
+];

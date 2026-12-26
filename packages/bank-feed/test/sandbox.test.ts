@@ -2,7 +2,7 @@
 // The offline sandbox bank feed (ADR-0039): its logins, accounts and pulls, the same transactions for a day every time,
 // pages and the cursor, and the refusals.
 import { describe, expect, it } from 'vitest';
-import { BANK_FEED_PROVIDERS, BankFeedWebhookRejected, WEBHOOK_WINDOW_MS, allowlistedFetch, bankFeedProviders, isBankFeedProvider, sandboxBankFeed, signSandboxWebhook } from '../src/index.ts';
+import { BANK_FEED_PROVIDERS, BankFeedWebhookRejected, WEBHOOK_WINDOW_MS, allowlistedFetch, bankFeedProviders, firstDayStillFetched, isBankFeedProvider, sandboxBankFeed, signSandboxWebhook } from '../src/index.ts';
 
 const at = (iso: string) => () => new Date(iso);
 
@@ -161,5 +161,24 @@ describe('the sandbox notice (ADR-0039)', () => {
     // A timestamp in seconds, or padded, is not the 13 digits the provider sends.
     expect(reason(notice(body, { timestamp: Math.floor(NOW / 1000) }))).toBe('signature');
     expect(reason(notice(body))).toBe('accepted');
+  });
+});
+
+describe('firstDayStillFetched', () => {
+  it('reads each provider\'s own cursor, and gives null for a provider that is not here, an inherited name included', () => {
+    const own: Record<(typeof BANK_FEED_PROVIDERS)[number], { cursor: string; expected: string | null }> = {
+      bank_sandbox: { cursor: '2026-11-18', expected: '2026-11-19' },
+      bank_tingee: { cursor: '20261118083000', expected: '2026-11-19' },
+      bank_sepay: { cursor: '20261118083000', expected: '2026-11-19' },
+      bank_wise: { cursor: '2026-11-18T08:30:00.000Z', expected: '2026-11-19' },
+      bank_stripe: { cursor: '2026-11-18|txn_1', expected: '2026-11-19' },
+      bank_plaid: { cursor: 'opaque-cursor-1', expected: null },
+      bank_gocardless: { cursor: '2026-11-19', expected: '2026-11-19' },
+    };
+    for (const [provider, { cursor, expected }] of Object.entries(own)) {
+      expect(firstDayStillFetched(provider, cursor), provider).toBe(expected);
+      expect(firstDayStillFetched(provider, 'garbage'), provider).toBeNull();
+    }
+    for (const provider of ['bank_other', 'toString', '__proto__', '']) expect(firstDayStillFetched(provider, '2026-11-18'), provider).toBeNull();
   });
 });

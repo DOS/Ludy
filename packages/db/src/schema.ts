@@ -389,6 +389,12 @@ export type PositionStatus = (typeof POSITION_STATUSES)[number];
 
 export type PositionTable = Refine<G.KernelPositionTable, { status: Generated<PositionStatus> }>;
 
+// Currencies accepted by ludy_kernel.ai_overage_event (#12738 Slice 1B).
+export const BILLING_AI_CURRENCIES = ['VND', 'USD'] as const;
+export type BillingAiCurrency = (typeof BILLING_AI_CURRENCIES)[number];
+
+export type AiOverageEventTable = Refine<G.KernelAiOverageEventTable, { currency: BillingAiCurrency }>;
+
 export const AI_RUN_STATUSES = ['running', 'succeeded', 'failed', 'expired', 'cancelled'] as const;
 export type AiRunStatus = (typeof AI_RUN_STATUSES)[number];
 
@@ -731,6 +737,17 @@ export type RecurringExpenseTemplateTable = Refine<
 >;
 export type RecurringExpenseGenerationTable = G.FinanceRecurringExpenseGenerationTable;
 
+// Recurring customer invoice templates and idempotent period generation log (#12904, Wave 25-5).
+export const RECURRING_INVOICE_FREQUENCIES = ['monthly', 'quarterly'] as const;
+export type RecurringInvoiceFrequency = (typeof RECURRING_INVOICE_FREQUENCIES)[number];
+export type RecurringInvoiceTemplateTable = Refine<
+  G.FinanceRecurringInvoiceTemplateTable,
+  {
+    frequency: ColumnType<RecurringInvoiceFrequency, RecurringInvoiceFrequency, RecurringInvoiceFrequency>;
+  }
+>;
+export type RecurringInvoiceGenerationTable = G.FinanceRecurringInvoiceGenerationTable;
+
 // Recurring sales invoice schedules and idempotent period run log (#10100, Wave 5C-A1; Refs #10099).
 export const RECURRING_SALES_INVOICE_STATUSES = ['active', 'paused', 'ended'] as const;
 export type RecurringSalesInvoiceStatus = (typeof RECURRING_SALES_INVOICE_STATUSES)[number];
@@ -816,6 +833,25 @@ export type PeriodCarryForwardTable = Refine<
   {
     item_kind: ColumnType<PeriodCarryForwardItemKind, PeriodCarryForwardItemKind, PeriodCarryForwardItemKind>;
     status: ColumnType<PeriodCarryForwardStatus, PeriodCarryForwardStatus | undefined, PeriodCarryForwardStatus>;
+  }
+>;
+
+// External accountant period review queries and sign-offs (Wave 25-6, #12905).
+export const PERIOD_REVIEW_QUERY_STATUSES = ['open', 'answered', 'resolved'] as const;
+export type PeriodReviewQueryStatus = (typeof PERIOD_REVIEW_QUERY_STATUSES)[number];
+export type PeriodReviewQueryTable = Refine<
+  G.FinancePeriodReviewQueryTable,
+  {
+    status: ColumnType<PeriodReviewQueryStatus, PeriodReviewQueryStatus | undefined, PeriodReviewQueryStatus>;
+  }
+>;
+
+export const PERIOD_REVIEW_SIGNOFF_STATUSES = ['in_review', 'needs_changes', 'ready_for_filing'] as const;
+export type PeriodReviewSignoffStatus = (typeof PERIOD_REVIEW_SIGNOFF_STATUSES)[number];
+export type PeriodReviewSignoffTable = Refine<
+  G.FinancePeriodReviewSignoffTable,
+  {
+    status: ColumnType<PeriodReviewSignoffStatus, PeriodReviewSignoffStatus | undefined, PeriodReviewSignoffStatus>;
   }
 >;
 
@@ -1020,6 +1056,9 @@ export type VirtualAccountStatus = (typeof VIRTUAL_ACCOUNT_STATUSES)[number];
 export const PAYMENT_COLLECTION_WEBHOOK_STATUSES = ['received', 'matched', 'unmatched', 'ignored', 'needs_review'] as const;
 export type PaymentCollectionWebhookStatus = (typeof PAYMENT_COLLECTION_WEBHOOK_STATUSES)[number];
 
+export const PAYMENT_COLLECTION_DISPATCH_STATUSES = ['queued', 'ready', 'failed'] as const;
+export type PaymentCollectionDispatchStatus = (typeof PAYMENT_COLLECTION_DISPATCH_STATUSES)[number];
+
 export type PaymentCollectionIntentTable = Refine<
   G.FinancePaymentCollectionIntentTable,
   {
@@ -1028,6 +1067,7 @@ export type PaymentCollectionIntentTable = Refine<
     reference_kind: PaymentCollectionReferenceKind;
     currency: Generated<PaymentCollectionCurrencyDb>;
     status: Generated<PaymentCollectionIntentStatus>;
+    dispatch_status: Generated<PaymentCollectionDispatchStatus>;
   },
   'legal_entity_id'
 >;
@@ -1040,6 +1080,7 @@ export type VirtualAccountAssignmentTable = Refine<
     scope_kind: VirtualAccountScopeKindDb;
     currency: Generated<PaymentCollectionCurrencyDb>;
     status: Generated<VirtualAccountStatus>;
+    dispatch_status: Generated<PaymentCollectionDispatchStatus>;
   },
   'legal_entity_id'
 >;
@@ -1054,6 +1095,64 @@ export type PaymentCollectionWebhookEventTable = Refine<
   },
   'legal_entity_id'
 >;
+export const DISBURSEMENT_PROVIDERS = ['disbursement_tingee', 'disbursement_sandbox'] as const;
+export type DisbursementProviderDb = (typeof DISBURSEMENT_PROVIDERS)[number];
+export const DISBURSEMENT_CURRENCIES = ['VND'] as const;
+export type DisbursementCurrency = (typeof DISBURSEMENT_CURRENCIES)[number];
+export const DISBURSEMENT_BATCH_STATUSES = [
+  'queued',
+  'submitting',
+  'submitted',
+  'partial',
+  'succeeded',
+  'failed',
+  'ambiguous',
+  'cancelled',
+] as const;
+export type DisbursementBatchStatus = (typeof DISBURSEMENT_BATCH_STATUSES)[number];
+export const DISBURSEMENT_ITEM_STATUSES = [
+  'queued',
+  'submitting',
+  'submitted',
+  'succeeded',
+  'failed',
+  'ambiguous',
+  'cancelled',
+] as const;
+export type DisbursementItemStatus = (typeof DISBURSEMENT_ITEM_STATUSES)[number];
+export const DISBURSEMENT_WEBHOOK_STATUSES = ['received', 'processed', 'ignored', 'failed'] as const;
+export type DisbursementWebhookStatus = (typeof DISBURSEMENT_WEBHOOK_STATUSES)[number];
+
+export type DisbursementLimitPolicyTable = G.FinanceDisbursementLimitPolicyTable;
+
+export type DisbursementBatchTable = Refine<
+  G.FinanceDisbursementBatchTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    provider: DisbursementProviderDb;
+    currency: Generated<DisbursementCurrency>;
+    status: Generated<DisbursementBatchStatus>;
+  },
+  'legal_entity_id'
+>;
+
+export type DisbursementBatchItemTable = Refine<
+  G.FinanceDisbursementBatchItemTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    status: Generated<DisbursementItemStatus>;
+  },
+  'legal_entity_id'
+>;
+
+export type DisbursementWebhookEventTable = Refine<
+  G.FinanceDisbursementWebhookEventTable,
+  {
+    provider: DisbursementProviderDb;
+    processing_status: Generated<DisbursementWebhookStatus>;
+  }
+>;
+
 export type StockCostingPolicyTable = Refine<
   G.FinanceStockCostingPolicyTable,
   { method: StockCostingMethod; legal_entity_id: LegalEntityColumn },
@@ -1507,6 +1606,34 @@ export const SOCIAL_CAMPAIGN_QR_STATUSES = ['active', 'archived'] as const;
 export type SocialCampaignQrPlacement = (typeof SOCIAL_CAMPAIGN_QR_PLACEMENTS)[number];
 export type SocialCampaignQrTargetKind = (typeof SOCIAL_CAMPAIGN_QR_TARGET_KINDS)[number];
 export type SocialCampaignQrStatus = (typeof SOCIAL_CAMPAIGN_QR_STATUSES)[number];
+// Unified multi-channel marketing campaign workspace (#12848).
+export const SOCIAL_MARKETING_CAMPAIGN_STATUSES = ['draft', 'ready', 'active', 'completed', 'archived'] as const;
+export const SOCIAL_MARKETING_CAMPAIGN_PRESETS = [
+  'tet',
+  'valentine',
+  'women_day',
+  'reunification',
+  'mid_autumn',
+  'sale_9_9',
+  'sale_10_10',
+  'vietnam_women_day',
+  'sale_11_11',
+  'black_friday',
+  'sale_12_12',
+  'product_launch',
+  'custom',
+] as const;
+export const SOCIAL_MARKETING_CAMPAIGN_ASSET_KINDS = [
+  'social_post',
+  'email_campaign',
+  'ads_campaign',
+  'landing_page',
+  'campaign_qr',
+  'promo_code',
+] as const;
+export type SocialMarketingCampaignStatus = (typeof SOCIAL_MARKETING_CAMPAIGN_STATUSES)[number];
+export type SocialMarketingCampaignPreset = (typeof SOCIAL_MARKETING_CAMPAIGN_PRESETS)[number];
+export type SocialMarketingCampaignAssetKind = (typeof SOCIAL_MARKETING_CAMPAIGN_ASSET_KINDS)[number];
 // BYO social listening & review connector enums (#9894).
 export const SOCIAL_LISTENING_SOURCE_KINDS = ['webhook', 'mcp', 'rss', 'owned_mentions'] as const;
 export const SOCIAL_LISTENING_INGEST_CHANNELS = ['webhook', 'mcp_external', 'rss', 'owned_scan', 'manual'] as const;
@@ -1597,6 +1724,19 @@ export type SocialCampaignQrTable = Refine<
     placement: SocialCampaignQrPlacement;
     target_kind: SocialCampaignQrTargetKind;
     status: Generated<SocialCampaignQrStatus>;
+  }
+>;
+export type SocialMarketingCampaignTable = Refine<
+  G.SocialMarketingCampaignTable,
+  {
+    status: Generated<SocialMarketingCampaignStatus>;
+    occasion_preset: SocialMarketingCampaignPreset | null;
+  }
+>;
+export type SocialMarketingCampaignItemTable = Refine<
+  G.SocialMarketingCampaignItemTable,
+  {
+    asset_kind: SocialMarketingCampaignAssetKind;
   }
 >;
 export type SocialLandingPageTable = Refine<
@@ -2102,6 +2242,46 @@ export type CrmGiftCardLedgerTable = Refine<
     entry_kind: ColumnType<
       (typeof CRM_GIFT_CARD_LEDGER_ENTRY_KINDS)[number],
       (typeof CRM_GIFT_CARD_LEDGER_ENTRY_KINDS)[number],
+      G.NotGranted
+    >;
+  }
+>;
+// External Collaborator (CTV / KOC) Affiliate Tracking & Monthly Commissions (#12847, Wave I3).
+export const CRM_AFFILIATE_RATE_KINDS = ['percent', 'fixed_vnd'] as const;
+export const CRM_AFFILIATE_PARTNER_STATUSES = ['active', 'paused'] as const;
+export const CRM_AFFILIATE_LEDGER_ENTRY_KINDS = [
+  'accrual',
+  'clawback',
+  'clawback_reversal',
+  'carry_forward_out',
+  'carry_forward_in',
+  'settlement',
+] as const;
+export const CRM_AFFILIATE_CURRENCIES = ['VND'] as const;
+export type CrmAffiliatePartnerTable = Refine<
+  G.CrmAffiliatePartnerTable,
+  {
+    rate_kind: (typeof CRM_AFFILIATE_RATE_KINDS)[number];
+    status: Generated<(typeof CRM_AFFILIATE_PARTNER_STATUSES)[number]>;
+    currency: Generated<(typeof CRM_AFFILIATE_CURRENCIES)[number]>;
+  }
+>;
+export type CrmAffiliateCommissionLedgerTable = Refine<
+  G.CrmAffiliateCommissionLedgerTable,
+  {
+    entry_kind: ColumnType<
+      (typeof CRM_AFFILIATE_LEDGER_ENTRY_KINDS)[number],
+      (typeof CRM_AFFILIATE_LEDGER_ENTRY_KINDS)[number],
+      G.NotGranted
+    >;
+    rate_kind: ColumnType<
+      (typeof CRM_AFFILIATE_RATE_KINDS)[number] | null,
+      (typeof CRM_AFFILIATE_RATE_KINDS)[number] | null,
+      G.NotGranted
+    >;
+    currency: ColumnType<
+      (typeof CRM_AFFILIATE_CURRENCIES)[number],
+      (typeof CRM_AFFILIATE_CURRENCIES)[number] | undefined,
       G.NotGranted
     >;
   }
@@ -4755,6 +4935,78 @@ export type ProjectsProjectHandoversTable = Refine<
   }
 >;
 
+export const PROJECT_EQUIPMENT_ASSET_CATEGORIES = [
+  'machinery',
+  'power_tool',
+  'measuring',
+  'vehicle',
+  'scaffolding',
+  'av_event',
+  'other',
+] as const;
+export type ProjectEquipmentAssetCategory = (typeof PROJECT_EQUIPMENT_ASSET_CATEGORIES)[number];
+
+export const PROJECT_EQUIPMENT_ASSET_OWNERSHIP_KINDS = ['owned', 'rented'] as const;
+export type ProjectEquipmentAssetOwnershipKind =
+  (typeof PROJECT_EQUIPMENT_ASSET_OWNERSHIP_KINDS)[number];
+
+export const PROJECT_EQUIPMENT_ASSET_STATUSES = [
+  'available',
+  'checked_out',
+  'maintenance',
+  'retired',
+] as const;
+export type ProjectEquipmentAssetStatus = (typeof PROJECT_EQUIPMENT_ASSET_STATUSES)[number];
+
+export type ProjectsProjectEquipmentAssetsTable = Refine<
+  G.ProjectsProjectEquipmentAssetsTable,
+  {
+    category: Generated<ProjectEquipmentAssetCategory>;
+    ownership_kind: Generated<ProjectEquipmentAssetOwnershipKind>;
+    status: Generated<ProjectEquipmentAssetStatus>;
+  }
+>;
+
+export const PROJECT_EQUIPMENT_CHECKOUT_STATUSES = [
+  'checked_out',
+  'returned',
+  'lost_damaged',
+  'cancelled',
+] as const;
+export type ProjectEquipmentCheckoutStatus =
+  (typeof PROJECT_EQUIPMENT_CHECKOUT_STATUSES)[number];
+
+export const PROJECT_EQUIPMENT_CONDITIONS = ['good', 'fair', 'damaged'] as const;
+export type ProjectEquipmentCondition = (typeof PROJECT_EQUIPMENT_CONDITIONS)[number];
+
+export type ProjectsProjectEquipmentCheckoutsTable = Refine<
+  G.ProjectsProjectEquipmentCheckoutsTable,
+  {
+    status: Generated<ProjectEquipmentCheckoutStatus>;
+    checkout_condition: Generated<ProjectEquipmentCondition>;
+    return_condition: ProjectEquipmentCondition | null;
+  }
+>;
+
+export const PROJECT_EQUIPMENT_PHOTO_KINDS = ['checkout', 'return', 'damage'] as const;
+export type ProjectEquipmentPhotoKind = (typeof PROJECT_EQUIPMENT_PHOTO_KINDS)[number];
+
+export const PROJECT_EQUIPMENT_PHOTO_MIME_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+] as const;
+export type ProjectEquipmentPhotoMimeType =
+  (typeof PROJECT_EQUIPMENT_PHOTO_MIME_TYPES)[number];
+
+export type ProjectsProjectEquipmentPhotosTable = Refine<
+  G.ProjectsProjectEquipmentPhotosTable,
+  {
+    kind: Generated<ProjectEquipmentPhotoKind>;
+    mime_type: ProjectEquipmentPhotoMimeType;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -5551,6 +5803,8 @@ type Refined = Tables<{
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
   'ludy_crm.activity_log': CrmActivityLogTable;
+  'ludy_crm.affiliate_commission_ledger': CrmAffiliateCommissionLedgerTable;
+  'ludy_crm.affiliate_partner': CrmAffiliatePartnerTable;
   'ludy_crm.booking': CrmBookingTable;
   'ludy_crm.booking_zns_send': CrmBookingZnsSendTable;
   'ludy_crm.company_dossier': CrmCompanyDossierTable;
@@ -5750,6 +6004,9 @@ type Refined = Tables<{
   'ludy_projects.project_deliverable_proof': ProjectsProjectDeliverableProofTable;
   'ludy_projects.project_deliverable_proof_pin': ProjectsProjectDeliverableProofPinTable;
   'ludy_projects.project_deliverable_proof_revision': ProjectsProjectDeliverableProofRevisionTable;
+  'ludy_projects.project_equipment_assets': ProjectsProjectEquipmentAssetsTable;
+  'ludy_projects.project_equipment_checkouts': ProjectsProjectEquipmentCheckoutsTable;
+  'ludy_projects.project_equipment_photos': ProjectsProjectEquipmentPhotosTable;
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;
@@ -5851,6 +6108,7 @@ type Refined = Tables<{
   'ludy_kernel.agent_template': AgentTemplateTable;
   'ludy_kernel.agent': AgentTable;
   'ludy_kernel.position': PositionTable;
+  'ludy_kernel.ai_overage_event': AiOverageEventTable;
   'ludy_kernel.ai_run': AiRunTable;
   'ludy_kernel.ai_step': AiStepTable;
   'ludy_kernel.task': TaskTable;
@@ -5934,6 +6192,8 @@ type Refined = Tables<{
   'ludy_finance.expense_claim_line': ExpenseClaimLineTable;
   'ludy_finance.recurring_expense_template': RecurringExpenseTemplateTable;
   'ludy_finance.recurring_expense_generation': RecurringExpenseGenerationTable;
+  'ludy_finance.recurring_invoice_template': RecurringInvoiceTemplateTable;
+  'ludy_finance.recurring_invoice_generation': RecurringInvoiceGenerationTable;
   'ludy_finance.recurring_sales_invoice': RecurringSalesInvoiceTable;
   'ludy_finance.recurring_sales_invoice_run': RecurringSalesInvoiceRunTable;
   'ludy_finance.household_profile': HouseholdProfileTable;
@@ -5951,6 +6211,10 @@ type Refined = Tables<{
   'ludy_finance.collection_setting': CollectionSettingTable;
   'ludy_finance.payment_collection_intent': PaymentCollectionIntentTable;
   'ludy_finance.payment_collection_webhook_event': PaymentCollectionWebhookEventTable;
+  'ludy_finance.disbursement_batch': DisbursementBatchTable;
+  'ludy_finance.disbursement_batch_item': DisbursementBatchItemTable;
+  'ludy_finance.disbursement_limit_policy': DisbursementLimitPolicyTable;
+  'ludy_finance.disbursement_webhook_event': DisbursementWebhookEventTable;
   'ludy_finance.payment_reminder_log': PaymentReminderLogTable;
   'ludy_finance.virtual_account_assignment': VirtualAccountAssignmentTable;
   'ludy_finance.stock_costing_policy': StockCostingPolicyTable;
@@ -5982,6 +6246,8 @@ type Refined = Tables<{
   'ludy_finance.owner_tax_confirmation': OwnerTaxConfirmationTable;
   'ludy_finance.partner_access_audit': PartnerAccessAuditTable;
   'ludy_finance.period_carry_forward': PeriodCarryForwardTable;
+  'ludy_finance.period_review_query': PeriodReviewQueryTable;
+  'ludy_finance.period_review_signoff': PeriodReviewSignoffTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
@@ -6003,6 +6269,8 @@ type Refined = Tables<{
   'ludy_social.account_snapshot': SocialAccountSnapshotTable;
   'ludy_social.external_import': SocialExternalImportTable;
   'ludy_social.campaign_qr': SocialCampaignQrTable;
+  'ludy_social.marketing_campaign': SocialMarketingCampaignTable;
+  'ludy_social.marketing_campaign_item': SocialMarketingCampaignItemTable;
   'ludy_social.landing_page': SocialLandingPageTable;
   'ludy_social.landing_page_catalog_item': SocialLandingPageCatalogItemTable;
   'ludy_social.landing_page_submission': SocialLandingPageSubmissionTable;

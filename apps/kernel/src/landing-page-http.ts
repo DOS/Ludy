@@ -16,6 +16,7 @@ import {
   LANDING_PAGE_EMAIL_CONSENT_DEFAULT_VI,
   LANDING_PAGE_SLUG,
   WEB_CHAT_WIDGET_KEY,
+  sanitizeAffiliateCode,
   sanitizeReferralCode,
   zPublicVerifiedTestimonial,
   type LandingPageAccent,
@@ -76,7 +77,7 @@ const zCatalogSelectionItem = z.strictObject({
 
 const zLandingSubmitBody = z.strictObject({
   pageId: z.string().trim().regex(UUID),
-  pageUpdatedAt: zOptionalClean(64),
+  pageUpdatedAt: z.string().trim().min(1).max(64).refine(noNul, 'invalid text'),
   name: zOptionalClean(120),
   email: zOptionalClean(254),
   phone: zOptionalClean(30),
@@ -122,6 +123,8 @@ const zLandingCheckoutBody = z.strictObject({
   giftCardCode: zOptionalClean(32),
   referralCode: zOptionalClean(32),
   ref: zOptionalClean(32),
+  affiliateCode: zOptionalClean(32),
+  ctv: zOptionalClean(32),
   consent: z.union([z.literal(true), z.literal('on'), z.literal('true'), z.literal('1')]),
   consentVersion: z.literal(LANDING_PAGE_CONSENT_VERSION),
   utm_source: zOptionalClean(120),
@@ -242,7 +245,23 @@ export interface LandingPageRenderState {
   readonly utms?: LandingPageUtms | undefined;
   readonly referrerHost?: string | null | undefined;
   readonly referralCode?: string | null | undefined;
+  readonly affiliateCode?: string | null | undefined;
   readonly turnstileSiteKey?: string | null | undefined;
+}
+
+// What a re-rendered form may give back. Values typed into another page (the slug was reassigned, or the
+// submission names no page) are all dropped. Consent was given to one page version, so a changed or
+// missing version clears both checkboxes.
+export function landingValuesForView(
+  values: LandingPageRenderValues,
+  submitted: { readonly pageId?: unknown; readonly pageUpdatedAt?: unknown },
+  view: Pick<LandingPagePublicView, 'pageId' | 'pageUpdatedAt'>,
+): LandingPageRenderValues {
+  if (typeof submitted.pageId !== 'string' || submitted.pageId.trim() !== view.pageId) return {};
+  const version = typeof submitted.pageUpdatedAt === 'string' ? Date.parse(submitted.pageUpdatedAt) : Number.NaN;
+  if (version === Date.parse(view.pageUpdatedAt)) return values;
+  const { consent: _consent, emailMarketingConsent: _emailMarketingConsent, ...typed } = values;
+  return typed;
 }
 
 export function isValidLandingSlug(slug: string): boolean {
@@ -460,15 +479,13 @@ export async function landingPageSubmit(
   if (r.pageId !== view.pageId) {
     throw new DomainError('LANDING_PAGE_STALE', 409, 'Trang vừa được cập nhật, vui lòng kiểm tra lại thông tin và gửi lại');
   }
-  if (r.pageUpdatedAt) {
-    const expectedMs = Date.parse(r.pageUpdatedAt);
-    const currentMs = Date.parse(view.pageUpdatedAt);
-    if (!Number.isFinite(expectedMs)) {
-      throw new DomainError('VALIDATION', 422, 'Thông tin phiên bản trang không hợp lệ');
-    }
-    if (!Number.isFinite(currentMs) || expectedMs !== currentMs) {
-      throw new DomainError('LANDING_PAGE_STALE', 409, 'Trang vừa được cập nhật, vui lòng kiểm tra lại thông tin và gửi lại');
-    }
+  const expectedMs = Date.parse(r.pageUpdatedAt);
+  const currentMs = Date.parse(view.pageUpdatedAt);
+  if (!Number.isFinite(expectedMs)) {
+    throw new DomainError('VALIDATION', 422, 'Thông tin phiên bản trang không hợp lệ');
+  }
+  if (!Number.isFinite(currentMs) || expectedMs !== currentMs) {
+    throw new DomainError('LANDING_PAGE_STALE', 409, 'Trang vừa được cập nhật, vui lòng kiểm tra lại thông tin và gửi lại');
   }
 
   const fields = view.formFields ?? LANDING_PAGE_DEFAULT_FORM_FIELDS;
@@ -489,7 +506,7 @@ export async function landingPageSubmit(
 
   const payload = {
     pageId: r.pageId,
-    pageUpdatedAt: r.pageUpdatedAt || view.pageUpdatedAt,
+    pageUpdatedAt: r.pageUpdatedAt,
     name: clean.name,
     email: clean.email,
     phone: clean.phone,
@@ -678,6 +695,7 @@ export async function landingPageCheckout(
     promoCode: rawPromoCode,
     giftCardCode: rawGiftCardCode,
     referralCode: sanitizeReferralCode(r.referralCode ?? r.ref),
+    affiliateCode: sanitizeAffiliateCode(r.affiliateCode ?? r.ctv),
     consentVersion: r.consentVersion,
     utmSource: sanitizeUtmToken(r.utmSource || r.utm_source),
     utmMedium: sanitizeUtmToken(r.utmMedium || r.utm_medium),
@@ -947,6 +965,10 @@ ${item.comment ? `<p class="testimonial-quote">${escapeHtml(item.comment)}</p>` 
   const hiddenReferralCode = sanitizedRef
     ? `<input type="hidden" name="referralCode" value="${escapeHtml(sanitizedRef)}">`
     : '';
+  const sanitizedCtv = sanitizeAffiliateCode(state.affiliateCode);
+  const hiddenAffiliateCode = sanitizedCtv
+    ? `<input type="hidden" name="affiliateCode" value="${escapeHtml(sanitizedCtv)}">`
+    : '';
 
   const promoCodeFieldHtml = view.allowPromoCode
     ? `<div class="field"><label for="lp-promo-code">Mã ưu đãi (tùy chọn)</label><input id="lp-promo-code" name="promoCode" type="text" maxlength="32" autocomplete="off" value="${escapeHtml((values.promoCode ?? '').slice(0, 32))}"></div>`
@@ -1027,6 +1049,7 @@ ${state.error ? `<p class="error" role="alert">${escapeHtml(state.error)}</p>` :
 ${hiddenUtms}
 ${hiddenReferrer}
 ${hiddenReferralCode}
+${hiddenAffiliateCode}
 ${catalogListHtml}
 ${
   view.allowPromoCode
