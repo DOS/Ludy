@@ -108,6 +108,18 @@ export function hrOpsTodayAttendanceWatchesQueryKey(
   return ['hr', 'ops-today-attendance-watches', serverUrl, orgSlug, userId ?? ''] as const;
 }
 
+export function hrOpsTodayRecruitingWatchesScopeKey(serverUrl: string, orgSlug: string) {
+  return ['hr', 'ops-today-recruiting-watches', serverUrl, orgSlug] as const;
+}
+
+export function hrOpsTodayRecruitingWatchesQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+) {
+  return ['hr', 'ops-today-recruiting-watches', serverUrl, orgSlug, userId ?? ''] as const;
+}
+
 export function hrOpsActionFeedQueryKey(
   serverUrl: string,
   orgSlug: string,
@@ -354,12 +366,20 @@ export const HR_ATTENDANCE_WORKBENCH_WATCH_IDS = [
 ] as const;
 export type HrAttendanceWorkbenchWatchId = (typeof HR_ATTENDANCE_WORKBENCH_WATCH_IDS)[number];
 
+export const HR_RECRUITING_PIPELINE_WATCH_IDS = [
+  'hr-recruiting-sla-bottleneck',
+  'hr-recruiting-offer-ready-to-hire',
+] as const;
+export type HrRecruitingPipelineWatchId = (typeof HR_RECRUITING_PIPELINE_WATCH_IDS)[number];
+export type HrRecruitingWatchFocus = 'bottleneck' | 'offer_ready';
+
 export type HrActionFeedDisplayItemId =
   | HrActionFeedItemId
   | HrGuidedPayrollWatchId
   | HrJobPayChangeWatchId
   | HrLeaveCalendarWatchId
-  | HrAttendanceWorkbenchWatchId;
+  | HrAttendanceWorkbenchWatchId
+  | HrRecruitingPipelineWatchId;
 
 export type HrActionFeedDisplayItem = Omit<HrActionFeedItem, 'id' | 'category'> & {
   id: HrActionFeedDisplayItemId;
@@ -526,6 +546,52 @@ export function projectAttendanceWorkbenchTodayWatches(
   return watches;
 }
 
+/**
+ * Projects the two Stage 46 recruiting watches emitted by `hr.today` (`today.list`) into Action Feed
+ * display rows. They hold counts only, never a candidate name, and leave `HR_OPS_PILLS` unchanged.
+ */
+export function projectRecruitingPipelineTodayWatches(
+  todayItems: readonly HrTodayWatchSourceItem[] | null | undefined,
+): HrActionFeedDisplayItem[] {
+  if (!todayItems || todayItems.length === 0) return [];
+  const watches: HrActionFeedDisplayItem[] = [];
+  for (const raw of todayItems) {
+    if (
+      raw.id !== 'hr-recruiting-sla-bottleneck' &&
+      raw.id !== 'hr-recruiting-offer-ready-to-hire'
+    ) {
+      continue;
+    }
+    const count =
+      typeof raw.count === 'number' && Number.isFinite(raw.count) && raw.count > 0
+        ? Math.trunc(raw.count)
+        : 0;
+    if (count <= 0) continue;
+    const severity: HrActionFeedSeverity =
+      raw.severity === 'block' ? 'critical' : raw.severity === 'info' ? 'info' : 'warn';
+    const bucket: HrActionFeedBucket =
+      raw.id === 'hr-recruiting-sla-bottleneck'
+        ? 'attention'
+        : severity === 'critical'
+          ? 'overdue'
+          : 'within_7d';
+    watches.push({
+      id: raw.id,
+      bucket,
+      severity,
+      count,
+      dueDate: null,
+      daysRemaining: null,
+      href:
+        raw.href ??
+        (raw.id === 'hr-recruiting-sla-bottleneck'
+          ? '/hr/recruiting?view=board&focus=bottleneck'
+          : '/hr/recruiting?view=board&stage=offer'),
+    });
+  }
+  return watches;
+}
+
 export function mergeActionFeedWithJobPayWatches(
   feedItems: readonly HrActionFeedItem[],
   bucketCounts: HrActionFeedResult['bucketCounts'] | null | undefined,
@@ -648,6 +714,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedDisplayItemId): MessageKe
       return 'hr.ops.feed.items.hr-attendance-exceptions-pending';
     case 'hr-attendance-pre-payroll-unfrozen':
       return 'hr.ops.feed.items.hr-attendance-pre-payroll-unfrozen';
+    case 'hr-recruiting-sla-bottleneck':
+      return 'hr.ops.feed.items.hr-recruiting-sla-bottleneck';
+    case 'hr-recruiting-offer-ready-to-hire':
+      return 'hr.ops.feed.items.hr-recruiting-offer-ready-to-hire';
   }
 }
 
@@ -789,6 +859,12 @@ export type ActionFeedNavigationTarget =
       month: string | null;
       buttonLabelKey: MessageKey;
     }
+  | {
+      kind: 'in-app-section';
+      section: 'recruiting';
+      recruitingFocus: HrRecruitingWatchFocus;
+      buttonLabelKey: MessageKey;
+    }
   | { kind: 'web-only'; guidanceKey: MessageKey };
 
 const GUIDED_PAYROLL_UUID_RE =
@@ -901,6 +977,22 @@ export function resolveActionFeedNavigation(
       focus: 'freeze',
       month: extractAttendanceWorkbenchMonthFromHref(item.href),
       buttonLabelKey: 'hr.ops.feed.actions.openAttendanceFreeze',
+    };
+  }
+  if (item.id === 'hr-recruiting-sla-bottleneck') {
+    return {
+      kind: 'in-app-section',
+      section: 'recruiting',
+      recruitingFocus: 'bottleneck',
+      buttonLabelKey: 'hr.ops.feed.actions.openRecruitingBottleneck',
+    };
+  }
+  if (item.id === 'hr-recruiting-offer-ready-to-hire') {
+    return {
+      kind: 'in-app-section',
+      section: 'recruiting',
+      recruitingFocus: 'offer_ready',
+      buttonLabelKey: 'hr.ops.feed.actions.openRecruitingOfferReady',
     };
   }
   if (item.id === 'hr-leave-overlap-risk' || item.id === 'hr-leave-pending-overdue') {

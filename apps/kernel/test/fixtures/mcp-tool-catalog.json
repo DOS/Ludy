@@ -384,6 +384,26 @@
       "outputSchemaSha256": "b5039bbd3d66c1e30b837d03f5c47e8f099fd1386d2799cb3eb8e358d0362382"
     },
     {
+      "name": "ludy_crm_restock_waitlist",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "catalogItemId",
+        "limit",
+        "pageId",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "09815c5691e2d59f9896185c720fc58052e4855145c59f555c6c2390258fb95e",
+      "outputSchemaSha256": "ee52037aaf6ea3cc7338c153d7623225e6625adeb088cd2fc64a64f6923ddda5"
+    },
+    {
       "name": "ludy_crm_service_packs",
       "module": "crm",
       "writeScope": null,
@@ -2522,6 +2542,47 @@
       ],
       "inputSchemaSha256": "6be435380595511d60a75cd9b8c5c927cd393ed9ec35bd5d4f696f3e39019c47",
       "outputSchemaSha256": "b5039bbd3d66c1e30b837d03f5c47e8f099fd1386d2799cb3eb8e358d0362382"
+    },
+    {
+      "name": "ludy_crm_restock_waitlist",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "catalogItemId",
+        "limit",
+        "pageId",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "09815c5691e2d59f9896185c720fc58052e4855145c59f555c6c2390258fb95e",
+      "outputSchemaSha256": "ee52037aaf6ea3cc7338c153d7623225e6625adeb088cd2fc64a64f6923ddda5"
+    },
+    {
+      "name": "ludy_crm_restock_waitlist_send_notice",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "bodyText",
+        "subject",
+        "waitlistId"
+      ],
+      "required": [
+        "waitlistId"
+      ],
+      "inputSchemaSha256": "6c46d2e759732bea5983abdefaa7c1534791f5be8b3ec64dc3ada3a077476ea2",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
       "name": "ludy_crm_service_pack_send_renewal",
@@ -5004,6 +5065,26 @@
       "outputSchemaSha256": "b5039bbd3d66c1e30b837d03f5c47e8f099fd1386d2799cb3eb8e358d0362382"
     },
     {
+      "name": "ludy_crm_restock_waitlist",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "catalogItemId",
+        "limit",
+        "pageId",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "09815c5691e2d59f9896185c720fc58052e4855145c59f555c6c2390258fb95e",
+      "outputSchemaSha256": "ee52037aaf6ea3cc7338c153d7623225e6625adeb088cd2fc64a64f6923ddda5"
+    },
+    {
       "name": "ludy_crm_service_packs",
       "module": "crm",
       "writeScope": null,
@@ -5495,6 +5576,26 @@
       ],
       "inputSchemaSha256": "6be435380595511d60a75cd9b8c5c927cd393ed9ec35bd5d4f696f3e39019c47",
       "outputSchemaSha256": "b5039bbd3d66c1e30b837d03f5c47e8f099fd1386d2799cb3eb8e358d0362382"
+    },
+    {
+      "name": "ludy_crm_restock_waitlist",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "catalogItemId",
+        "limit",
+        "pageId",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "09815c5691e2d59f9896185c720fc58052e4855145c59f555c6c2390258fb95e",
+      "outputSchemaSha256": "ee52037aaf6ea3cc7338c153d7623225e6625adeb088cd2fc64a64f6923ddda5"
     },
     {
       "name": "ludy_crm_service_packs",

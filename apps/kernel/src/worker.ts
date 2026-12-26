@@ -4,7 +4,7 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
@@ -125,6 +125,7 @@ import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS,
 import { WAKE_JOB_EXPIRE_SECONDS, WAKE_RETRY_DELAY_SECONDS, WAKE_RETRY_LIMIT, runWakeDelivery, type WakeJob } from './mcp-wake.ts';
 import { wakeMinutesPublished } from './mcp-wake-minutes.ts';
 import { wakeDossierRequested } from './mcp-wake-dossier.ts';
+import { wakeCatalogRestocked } from './mcp-wake-restock.ts';
 import { finalizeQuotePublicDeclineAndWake, finalizeQuoteSelfAcceptAndWake } from './mcp-wake-quote.ts';
 import { wakeProposalDecided } from './mcp-wake-proposal.ts';
 import { MCP_WAKE_SWEEP_CRON, MCP_WAKE_SWEEP_EXPIRE_SECONDS, runWakeSweep } from './mcp-wake-sweep.ts';
@@ -5139,6 +5140,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (done.stored > 0 || done.dropped) console.log(`[mcp-wake-dossier] ${job.data.eventId.slice(0, 8)} stored ${done.stored}, handed over ${done.handedOver}${done.dropped ? ', dropped (older than 24 hours or dossier missing)' : ''}`);
       return;
     }
+    // Zero-PII MCP wake when a sold-out mini-catalog item is restocked (#12849, Wave I5): page_id + catalog_item_id + restocked_on only.
+    if (job.data.type === SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT) {
+      if (!deps.runtime.installed('crm') || !wakeBroker || wakeBroker.id === 'none') return;
+      const done = await wakeCatalogRestocked({ runtime: deps.runtime, send: sendWake }, { orgId: job.data.orgId, eventId: job.data.eventId });
+      if (done.stored > 0 || done.dropped) console.log(`[mcp-wake-restock] ${job.data.eventId.slice(0, 8)} stored ${done.stored}, handed over ${done.handedOver}${done.dropped ? ', dropped (older than 24 hours or no waiting contacts)' : ''}`);
+      return;
+    }
     // Payment-collection webhook for a CRM quote (#6822) or sales order (#12303):
     // stages deterministic `proposed` match (never `paid`), works with AI off.
     if (job.data.type === PAYMENT_COLLECTION_RECEIVED_EVENT) {
@@ -7504,6 +7512,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               // Tier 2 MCP deep research wake for a partner company dossier (#9552): zero-PII dossier_id + requested_on only.
               if (row.type === CRM_DOSSIER_REQUESTED_EVENT && deps.runtime.installed('crm') && wakeBroker && wakeBroker.id !== 'none') {
+                await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
+                  retryLimit: NOTIFY_RETRY_LIMIT,
+                  retryDelay: 20,
+                  retryBackoff: true,
+                });
+              }
+              // Zero-PII MCP wake when a sold-out mini-catalog item is restocked (#12849, Wave I5): page_id + catalog_item_id + restocked_on only.
+              if (row.type === SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT && deps.runtime.installed('crm') && wakeBroker && wakeBroker.id !== 'none') {
                 await boss.send(QUEUES.notify, { orgId: row.org_id, eventId: row.event_id, type: row.type } satisfies AgentDispatchJob & { type: string }, {
                   singletonKey: jobKey(row.org_id, QUEUES.notify, row.event_id),
                   retryLimit: NOTIFY_RETRY_LIMIT,

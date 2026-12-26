@@ -362,6 +362,7 @@ export const quoteAccept = defineCommand({
             stock_item_id: l.stock_item_id,
             quote_preset_id: l.quote_preset_id,
             warranty_months: l.warranty_months,
+            catalog_item_id: null,
           })),
         )
         .execute();
@@ -683,6 +684,7 @@ async function ensurePublicAcceptedSalesOrder(
           stock_item_id: l.stock_item_id,
           quote_preset_id: l.quote_preset_id,
           warranty_months: l.warranty_months,
+          catalog_item_id: null,
         })),
       )
       .execute();
@@ -1474,6 +1476,7 @@ export const salesOrderCreateDirect = defineCommand({
           stock_item_id: l.stock_item_id,
           quote_preset_id: l.quote_preset_id,
           warranty_months: l.warranty_months,
+          catalog_item_id: null,
         })),
       )
       .execute();
@@ -2189,7 +2192,7 @@ export const salesOrderCancel = defineCommand({
 
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
-      .select(['id', 'quote_id', 'deal_id', 'party_id', 'status', 'payment_status', 'total', 'version', 'gift_card_id', 'gift_card_applied_amount'])
+      .select(['id', 'quote_id', 'deal_id', 'party_id', 'landing_page_id', 'status', 'payment_status', 'total', 'version', 'gift_card_id', 'gift_card_applied_amount'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.orderId)
       .forUpdate()
@@ -2246,6 +2249,45 @@ export const salesOrderCancel = defineCommand({
     // A delivery nobody took back means goods left: the order is kept (the database guard says the same).
     if (await hasActiveDelivery(ctx, order.id)) throw new DomainError('ORDER_DELIVERED', 409, 'Đơn hàng đã giao hàng nên không hủy được');
     await assertOrderNotInvoiced(ctx, order.id);
+    // Release reserved limited-drop catalog slots BEFORE locking promo_code and gift_card so lock order
+    // matches the Social landing-page checkout RPC (catalog items ASC -> promo_code -> gift_card) with zero AB-BA deadlock (#12849).
+    if (order.landing_page_id !== null && ctx.installed('social')) {
+      const reservedLines = await ctx.trx
+        .selectFrom('ludy_crm.sales_order_line')
+        .select(['catalog_item_id', 'quantity'])
+        .where('org_id', '=', ctx.orgId)
+        .where('order_id', '=', order.id)
+        .where('catalog_item_id', 'is not', null)
+        .execute();
+      const releaseItems: { catalogItemId: string; quantity: number }[] = [];
+      for (const line of reservedLines) {
+        if (!line.catalog_item_id || !line.quantity) continue;
+        const qtyDec = money(line.quantity);
+        if (qtyDec.isInteger() && qtyDec.gt(0) && qtyDec.lte(1_000_000)) {
+          releaseItems.push({
+            catalogItemId: line.catalog_item_id,
+            quantity: qtyDec.toNumber(),
+          });
+        }
+      }
+      if (releaseItems.length > 0) {
+        try {
+          await ctx.run('social.catalog_item.release_reservation', {
+            pageId: order.landing_page_id,
+            items: releaseItems,
+          });
+        } catch (error) {
+          if (
+            !(
+              error instanceof DomainError &&
+              (error.code === 'MODULE_OFF' || error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED')
+            )
+          ) {
+            throw error;
+          }
+        }
+      }
+    }
     await releasePromoRedemption(ctx, {
       targetKind: 'sales_order',
       targetId: order.id,
