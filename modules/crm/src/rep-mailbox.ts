@@ -318,9 +318,10 @@ interface ConnectionRow {
 
 interface MessageRow {
   id: string;
-  connection_id: string;
+  connection_id: string | null;
   member_id: string;
   provider_message_id: string;
+  reply_to_provider_message_id?: string | null;
   thread_id: string;
   contact_id: string;
   deal_id: string | null;
@@ -433,7 +434,7 @@ function toProposalView(row: ProposalRow, viewerUserId: string | null): RepMailb
 }
 
 async function loadInternalFenceSets(
-  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor'>,
 ): Promise<{ emails: Set<string>; customDomains: Set<string> }> {
   const emails = new Set<string>();
   const customDomains = new Set<string>();
@@ -448,7 +449,7 @@ async function loadInternalFenceSets(
     }
   };
 
-  const [tenantRow, connRows, inviteRows, memberEmailRows] = await Promise.all([
+  const [tenantRow, connRows, inviteRows, memberIdRows] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_kernel.tenant')
       .select('contact_email')
@@ -464,18 +465,36 @@ async function loadInternalFenceSets(
       .select('email')
       .where('org_id', '=', ctx.orgId)
       .execute(),
-    sql<{ email: string }>`
-      SELECT u.email
-        FROM ludy_kernel.tenant_member m
-        JOIN ludy_kernel.user_account u ON u.id = m.user_id
-       WHERE m.org_id = ${ctx.orgId}::uuid
-         AND u.email IS NOT NULL`.execute(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('user_id')
+      .where('org_id', '=', ctx.orgId)
+      .execute(),
   ]);
 
   register(tenantRow?.contact_email);
   for (const c of connRows) register(c.mailbox_email);
   for (const inv of inviteRows) register(inv.email);
-  for (const m of memberEmailRows.rows) register(m.email);
+
+  // Resolve member emails solely through the sanctioned control-plane definers
+  // (`ludy_kernel.member_emails` for system worker, `ludy_kernel.member_profiles` for app user)
+  // because direct SELECT on `ludy_kernel.user_account` is revoked from tenant roles.
+  const memberIds = [...new Set(memberIdRows.map((m) => m.user_id))];
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < memberIds.length; i += CHUNK_SIZE) {
+    const chunk = memberIds.slice(i, i + CHUNK_SIZE);
+    const { rows } =
+      ctx.actor.type === 'system'
+        ? await sql<{ email: string | null }>`
+            SELECT email
+              FROM ludy_kernel.member_emails(${chunk}::uuid[])
+             WHERE email IS NOT NULL`.execute(ctx.trx)
+        : await sql<{ email: string | null }>`
+            SELECT email
+              FROM ludy_kernel.member_profiles(${chunk}::uuid[])
+             WHERE email IS NOT NULL`.execute(ctx.trx);
+    for (const row of rows) register(row.email);
+  }
 
   return { emails, customDomains };
 }
@@ -785,11 +804,23 @@ export const repMailboxFinishDisconnect = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     requireSystem(ctx);
+    const { rows } = await sql<{ status: RepMailboxStatus }>`
+      SELECT status
+        FROM ludy_crm.rep_mailbox_connection
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${input.connectionId}::uuid
+       FOR UPDATE`.execute(ctx.trx);
+    const current = rows[0];
+    if (!current || current.status !== 'disconnecting') {
+      ctx.audit({ connectionId: input.connectionId, deleted: false, skippedStatus: current?.status ?? 'missing' });
+      return { connectionId: input.connectionId, deleted: false };
+    }
     await sql`SELECT ludy_crm.rep_mailbox_credential_drop(${input.connectionId}::uuid)`.execute(ctx.trx);
     const deleted = await ctx.trx
       .deleteFrom('ludy_crm.rep_mailbox_connection')
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
+      .where('status', '=', 'disconnecting')
       .returning('id')
       .executeTakeFirst();
     ctx.audit({ connectionId: input.connectionId, deleted: Boolean(deleted) });
@@ -818,6 +849,18 @@ export const repMailboxMarkConnection = defineCommand({
   access: 'system',
   handler: async (ctx, input) => {
     requireSystem(ctx);
+    const { rows } = await sql<{ status: RepMailboxStatus }>`
+      SELECT status
+        FROM ludy_crm.rep_mailbox_connection
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${input.connectionId}::uuid
+       FOR UPDATE`.execute(ctx.trx);
+    const current = rows[0];
+    // Never overwrite a connection that has already transitioned to paused, expired, or disconnecting.
+    if (!current || current.status !== 'active') {
+      ctx.audit({ connectionId: input.connectionId, status: input.status ?? null, skippedStatus: current?.status ?? 'missing' });
+      return { connectionId: input.connectionId, updated: false };
+    }
     if (input.credential) {
       await sql`
         SELECT ludy_crm.rep_mailbox_credential_put(
@@ -838,10 +881,11 @@ export const repMailboxMarkConnection = defineCommand({
       .set(patch)
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
+      .where('status', '=', 'active')
       .execute();
 
-    ctx.audit({ connectionId: input.connectionId, status: input.status ?? null });
-    return { connectionId: input.connectionId };
+    ctx.audit({ connectionId: input.connectionId, status: input.status ?? null, updated: true });
+    return { connectionId: input.connectionId, updated: true };
   },
 });
 
@@ -1033,7 +1077,7 @@ export const repMailboxIngestBatch = defineCommand({
           ${ctx.now},
           ${ctx.now}
         )
-        ON CONFLICT (org_id, connection_id, provider_message_id) DO NOTHING
+        ON CONFLICT (org_id, member_id, provider_message_id) DO NOTHING
         RETURNING id`.execute(ctx.trx);
 
       const insertedId = insertedRows[0]?.id;
@@ -1123,10 +1167,11 @@ export const repMailboxReplySend = defineCommand({
     }
 
     let threadId = `ludy-thread-${ctx.now.getTime()}`;
+    let replyToProviderMessageId: string | null = null;
     if (input.replyToMessageId) {
       const prev = await ctx.trx
         .selectFrom('ludy_crm.rep_mailbox_message')
-        .select(['thread_id', 'deal_id', 'connection_id'])
+        .select(['thread_id', 'deal_id', 'connection_id', 'provider_message_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.replyToMessageId)
         .where('contact_id', '=', input.contactId)
@@ -1136,6 +1181,9 @@ export const repMailboxReplySend = defineCommand({
       }
       if (prev.connection_id === conn.id) {
         threadId = prev.thread_id;
+        if (!prev.provider_message_id.startsWith('pending:')) {
+          replyToProviderMessageId = prev.provider_message_id;
+        }
       }
       if (dealId === null && prev.deal_id !== null) dealId = prev.deal_id;
     }
@@ -1150,7 +1198,7 @@ export const repMailboxReplySend = defineCommand({
 
     const { rows } = await sql<MessageRow>`
       INSERT INTO ludy_crm.rep_mailbox_message (
-        org_id, connection_id, member_id, provider_message_id, thread_id,
+        org_id, connection_id, member_id, provider_message_id, reply_to_provider_message_id, thread_id,
         contact_id, deal_id, direction, from_email, to_emails,
         subject, snippet, body_text, sent_at, visibility, delivery_status, created_at, updated_at
       )
@@ -1159,6 +1207,7 @@ export const repMailboxReplySend = defineCommand({
         ${conn.id}::uuid,
         ${userId}::uuid,
         'pending:' || ludy_kernel.uuid_v7()::text,
+        ${replyToProviderMessageId},
         ${threadId},
         ${contact.id}::uuid,
         ${dealId}::uuid,
@@ -1197,6 +1246,30 @@ export const repMailboxReplySend = defineCommand({
   },
 });
 
+export const repMailboxReplyClaim = defineCommand({
+  name: 'crm.rep_mailbox.reply_claim',
+  input: z.strictObject({
+    messageId: zId,
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input) => {
+    requireSystem(ctx);
+    const { rows } = await sql<{ id: string }>`
+      UPDATE ludy_crm.rep_mailbox_message
+         SET delivery_status = 'sending',
+             updated_at = ${ctx.now}
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND id = ${input.messageId}::uuid
+         AND delivery_status = 'pending_send'
+      RETURNING id`.execute(ctx.trx);
+    const claimed = Boolean(rows[0]);
+    ctx.audit({ messageId: input.messageId, claimed });
+    return { claimed };
+  },
+});
+
 export const repMailboxReplyMark = defineCommand({
   name: 'crm.rep_mailbox.reply_mark',
   input: z.strictObject({
@@ -1224,7 +1297,7 @@ export const repMailboxReplyMark = defineCommand({
       .set(patch)
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.messageId)
-      .where('delivery_status', '=', 'pending_send')
+      .where('delivery_status', 'in', ['sending', 'pending_send'])
       .execute();
 
     ctx.audit({ messageId: input.messageId, deliveryStatus: input.deliveryStatus });
@@ -1618,24 +1691,13 @@ export const repMailboxWorkerContext = defineQuery({
 
     let cred: { key_id: string; envelope: Buffer } | null = null;
     if (!conn.sandbox_mode && (conn.status === 'active' || conn.status === 'disconnecting')) {
-      try {
-        const { rows: credRows } = await sql<{ key_id: string; envelope: Buffer }>`
-          SELECT key_id, envelope FROM ludy_crm.rep_mailbox_credential_get(${conn.id}::uuid)`.execute(ctx.trx);
-        cred = credRows[0] ?? null;
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        if (
-          !msg.includes('REP_MAILBOX_NOT_FOUND') &&
-          !msg.includes('REP_MAILBOX_OWNER_LEFT') &&
-          !msg.includes('REP_MAILBOX_NOT_ACTIVE')
-        ) {
-          throw error;
-        }
-      }
+      const { rows: credRows } = await sql<{ key_id: string; envelope: Buffer }>`
+        SELECT key_id, envelope FROM ludy_crm.rep_mailbox_credential_get(${conn.id}::uuid)`.execute(ctx.trx);
+      cred = credRows[0] ?? null;
     }
 
     const { rows: pendingRows } = await sql<MessageRow>`
-      SELECT id, connection_id, member_id, provider_message_id, thread_id,
+      SELECT id, connection_id, member_id, provider_message_id, reply_to_provider_message_id, thread_id,
              contact_id, deal_id, direction, from_email, to_emails,
              subject, snippet, body_text, sent_at, visibility, delivery_status,
              send_error, created_at
@@ -1682,6 +1744,7 @@ export const repMailboxWorkerContext = defineQuery({
       pendingReplies: pendingRows.map((r) => ({
         id: r.id,
         threadId: r.thread_id,
+        replyToProviderMessageId: r.reply_to_provider_message_id ?? null,
         fromEmail: r.from_email,
         toEmails: r.to_emails,
         subject: r.subject,
@@ -1768,6 +1831,7 @@ export const repMailboxCommands = [
   repMailboxMarkConnection,
   repMailboxIngestBatch,
   repMailboxReplySend,
+  repMailboxReplyClaim,
   repMailboxReplyMark,
   repMailboxSetVisibility,
   repMailboxProposalStage,

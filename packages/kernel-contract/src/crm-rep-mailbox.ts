@@ -19,7 +19,7 @@ export type RepMailboxStatus = (typeof REP_MAILBOX_STATUSES)[number];
 export const REP_MAILBOX_DIRECTIONS = ['inbound', 'outbound'] as const;
 export type RepMailboxDirection = (typeof REP_MAILBOX_DIRECTIONS)[number];
 
-export const REP_MAILBOX_DELIVERY_STATUSES = ['synced', 'pending_send', 'sent', 'send_failed'] as const;
+export const REP_MAILBOX_DELIVERY_STATUSES = ['synced', 'pending_send', 'sending', 'sent', 'send_failed'] as const;
 export type RepMailboxDeliveryStatus = (typeof REP_MAILBOX_DELIVERY_STATUSES)[number];
 
 export const REP_MAILBOX_PROPOSAL_KINDS = ['follow_up_task', 'deal_stage_change', 'commitment'] as const;
@@ -132,7 +132,7 @@ export type RepMailboxDisconnectResult = z.infer<typeof zRepMailboxDisconnectRes
 
 export const zRepMailboxMessageView = z.strictObject({
   id: zId,
-  connectionId: zId,
+  connectionId: zId.nullable(),
   memberId: zId,
   isOwn: z.boolean(),
   providerMessageId: z.string().min(1).max(256),

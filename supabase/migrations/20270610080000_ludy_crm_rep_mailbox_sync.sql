@@ -129,9 +129,11 @@ CREATE TABLE IF NOT EXISTS ludy_crm.rep_mailbox_message (
   -- migration-lint: cross-module #13111 tenant root foreign key on rep_mailbox_message
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
   id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
-  connection_id uuid NOT NULL,
+  -- Nullable so disconnecting a mailbox or removing a rep preserves already-synced CRM customer history.
+  connection_id uuid,
   member_id uuid NOT NULL,
   provider_message_id text NOT NULL CHECK (pg_catalog.length(provider_message_id) BETWEEN 1 AND 256),
+  reply_to_provider_message_id text CHECK (reply_to_provider_message_id IS NULL OR pg_catalog.length(reply_to_provider_message_id) BETWEEN 1 AND 256),
   thread_id text NOT NULL CHECK (pg_catalog.length(thread_id) BETWEEN 1 AND 256),
   contact_id uuid NOT NULL,
   deal_id uuid,
@@ -146,22 +148,22 @@ CREATE TABLE IF NOT EXISTS ludy_crm.rep_mailbox_message (
   visibility text NOT NULL DEFAULT 'shared_with_crm'
     CHECK (visibility IN ('shared_with_crm', 'private_to_rep')),
   delivery_status text NOT NULL DEFAULT 'synced'
-    CHECK (delivery_status IN ('synced', 'pending_send', 'sent', 'send_failed')),
+    CHECK (delivery_status IN ('synced', 'pending_send', 'sending', 'sent', 'send_failed')),
   send_error text CHECK (send_error IS NULL OR pg_catalog.length(send_error) <= 500),
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   PRIMARY KEY (org_id, id),
   CONSTRAINT rep_mailbox_message_connection_fk FOREIGN KEY (org_id, connection_id)
-    REFERENCES ludy_crm.rep_mailbox_connection (org_id, id) ON DELETE CASCADE,
+    REFERENCES ludy_crm.rep_mailbox_connection (org_id, id) ON DELETE SET NULL (connection_id),
   -- migration-lint: cross-module #13111 matched CRM contact foreign key on ludy_kernel.party
   CONSTRAINT rep_mailbox_message_contact_fk FOREIGN KEY (org_id, contact_id)
     REFERENCES ludy_kernel.party (org_id, id) ON DELETE CASCADE,
   CONSTRAINT rep_mailbox_message_deal_fk FOREIGN KEY (org_id, deal_id)
-    REFERENCES ludy_crm.deal (org_id, id) ON DELETE SET NULL
+    REFERENCES ludy_crm.deal (org_id, id) ON DELETE SET NULL (deal_id)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS rep_mailbox_message_provider_uq
-  ON ludy_crm.rep_mailbox_message (org_id, connection_id, provider_message_id);
+  ON ludy_crm.rep_mailbox_message (org_id, member_id, provider_message_id);
 CREATE INDEX IF NOT EXISTS rep_mailbox_message_contact_idx
   ON ludy_crm.rep_mailbox_message (org_id, contact_id, sent_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS rep_mailbox_message_deal_idx
@@ -257,9 +259,9 @@ CREATE TABLE IF NOT EXISTS ludy_crm.rep_mailbox_proposal (
   CONSTRAINT rep_mailbox_proposal_contact_fk FOREIGN KEY (org_id, contact_id)
     REFERENCES ludy_kernel.party (org_id, id) ON DELETE CASCADE,
   CONSTRAINT rep_mailbox_proposal_deal_fk FOREIGN KEY (org_id, deal_id)
-    REFERENCES ludy_crm.deal (org_id, id) ON DELETE SET NULL,
+    REFERENCES ludy_crm.deal (org_id, id) ON DELETE SET NULL (deal_id),
   CONSTRAINT rep_mailbox_proposal_stage_fk FOREIGN KEY (org_id, proposed_stage_id)
-    REFERENCES ludy_crm.pipeline_stage (org_id, id) ON DELETE SET NULL
+    REFERENCES ludy_crm.pipeline_stage (org_id, id) ON DELETE SET NULL (proposed_stage_id)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS rep_mailbox_proposal_message_kind_uq
@@ -540,16 +542,16 @@ BEGIN
   FROM ludy_crm.rep_mailbox_connection c
   WHERE c.org_id = v_org AND c.id = p_connection_id;
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'REP_MAILBOX_NOT_FOUND' USING ERRCODE = 'P0002';
+    RETURN;
   END IF;
   IF v_conn.status NOT IN ('active', 'disconnecting') THEN
-    RAISE EXCEPTION 'REP_MAILBOX_NOT_ACTIVE' USING ERRCODE = '55000';
+    RETURN;
   END IF;
   IF v_conn.status = 'active' AND NOT EXISTS (
     SELECT 1 FROM ludy_kernel.tenant t
     WHERE t.org_id = v_org AND t.status = 'active' AND ludy_kernel.org_app_on(t.org_id, 'crm')
   ) THEN
-    RAISE EXCEPTION 'REP_MAILBOX_FORBIDDEN' USING ERRCODE = '42501';
+    RETURN;
   END IF;
   IF v_conn.status = 'active' AND NOT EXISTS (
     SELECT 1 FROM ludy_kernel.tenant_member m
@@ -557,15 +559,12 @@ BEGIN
     WHERE m.org_id = v_org AND m.user_id = v_conn.member_id
       AND m.role IN ('owner', 'admin', 'member') AND u.disabled_at IS NULL
   ) THEN
-    RAISE EXCEPTION 'REP_MAILBOX_OWNER_LEFT' USING ERRCODE = '42501';
+    RETURN;
   END IF;
   RETURN QUERY
     SELECT k.key_id, k.envelope, v_conn.provider, v_conn.mailbox_email, v_conn.status, v_conn.sandbox_mode
     FROM ludy_crm.rep_mailbox_credential k
     WHERE k.org_id = v_org AND k.id = p_connection_id;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'REP_MAILBOX_NOT_FOUND' USING ERRCODE = 'P0002';
-  END IF;
 END $$;
 
 -- Lists active or disconnecting connections in active orgs for the worker sweep. Worker-only.
@@ -608,7 +607,7 @@ AS $$
       )
     )
   ORDER BY c.org_id, c.id
-  LIMIT pg_catalog.least(pg_catalog.greatest(p_limit, 1), 1000)
+  LIMIT LEAST(GREATEST(p_limit, 1), 1000)
 $$;
 
 -- Retires connections whose owning member left the org, became a viewer, or was disabled. Worker-only.
@@ -633,7 +632,7 @@ BEGIN
           AND m.role IN ('owner', 'admin', 'member') AND u.disabled_at IS NULL
       )
     ORDER BY c.org_id, c.id
-    LIMIT pg_catalog.least(pg_catalog.greatest(p_limit, 1), 500)
+    LIMIT LEAST(GREATEST(p_limit, 1), 500)
     FOR UPDATE SKIP LOCKED
   )
   UPDATE ludy_crm.rep_mailbox_connection c

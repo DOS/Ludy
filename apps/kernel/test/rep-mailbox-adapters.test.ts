@@ -201,24 +201,43 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
         status: 200,
         json: { mail: 'rep@company.example', displayName: 'Tran Sales' },
       },
-      'https://graph.microsoft.com/v1.0/me/messages': {
+      'https://graph.microsoft.com/v1.0/me/messages/ms-msg-1/createReply': {
+        status: 201,
+        json: { id: 'ms-reply-draft-1', conversationId: 'ms-conv-1' },
+      },
+      'https://graph.microsoft.com/v1.0/me/messages/ms-reply-draft-1/send': { status: 202 },
+      'https://graph.microsoft.com/v1.0/me/messages/ms-reply-draft-1': {
+        status: 200,
+        json: { id: 'ms-reply-draft-1', conversationId: 'ms-conv-1' },
+      },
+      'https://graph.microsoft.com/v1.0/me/messages?': {
         status: 200,
         json: {
           value: [
             {
+              id: 'ms-draft-skip',
+              conversationId: 'ms-conv-draft',
+              isDraft: true,
+              subject: 'Draft should be skipped',
+              lastModifiedDateTime: '2026-12-26T09:10:00Z',
+              from: { emailAddress: { address: 'rep@company.example' } },
+              toRecipients: [{ emailAddress: { address: 'lead@client.example' } }],
+              body: { contentType: 'text', content: 'Unfinished draft' },
+            },
+            {
               id: 'ms-msg-1',
               conversationId: 'ms-conv-1',
+              isDraft: false,
               subject: 'Hop dong nam 2026',
               sentDateTime: '2026-12-26T09:15:00Z',
+              lastModifiedDateTime: '2026-12-26T09:15:00Z',
               from: { emailAddress: { address: 'lead@client.example' } },
               toRecipients: [{ emailAddress: { address: 'rep@company.example' } }],
               body: { contentType: 'text', content: 'Ben em da nhan duoc du thao.' },
             },
           ],
-          '@odata.deltaLink': 'https://graph.microsoft.com/v1.0/me/messages/delta?$deltatoken=abc',
         },
       },
-      'https://graph.microsoft.com/v1.0/me/sendMail': { status: 202 },
     });
 
     const adapter = new OutlookMailboxAdapter({
@@ -252,6 +271,9 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     });
     expect(synced.messages).toHaveLength(1);
     expect(synced.messages[0]?.threadId).toBe('ms-conv-1');
+    expect(synced.nextCursor).toBe('2026-12-26T09:15:00.000Z');
+    const syncCall = calls.find((c) => c.url.startsWith('https://graph.microsoft.com/v1.0/me/messages?'));
+    expect(syncCall?.headers?.Prefer).toContain('IdType="ImmutableId"');
 
     const sent = await adapter.sendReply({
       accessToken: exchanged.secret.accessToken,
@@ -260,13 +282,117 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
       subject: 'Re: Hop dong nam 2026',
       bodyText: 'Cam on ben ban da phan hoi.',
       threadId: 'ms-conv-1',
+      replyToProviderMessageId: 'ms-msg-1',
     });
+    expect(sent.providerMessageId).toBe('ms-reply-draft-1');
     expect(sent.threadId).toBe('ms-conv-1');
+    expect(calls.some((c) => c.method === 'PATCH' && c.url.endsWith('/ms-reply-draft-1'))).toBe(true);
+    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/ms-reply-draft-1/send'))).toBe(true);
 
     for (const c of calls) {
       expect(c.egress?.httpsOnly).toBe(true);
       expect(c.egress?.maxRedirects).toBe(0);
     }
+  });
+
+  it('skips Gmail DRAFT/SPAM/TRASH messages, falls back to metadata on oversized email, and throws on retryable fetch error', async () => {
+    const oversizedCallTracker: string[] = [];
+    const customRequestFn: RepMailboxRequestFn = async (url) => {
+      oversizedCallTracker.push(url);
+      if (url.includes('/history?')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              historyId: '500',
+              history: [
+                {
+                  id: '499',
+                  messagesAdded: [
+                    { message: { id: 'gm-draft', labelIds: ['DRAFT'] } },
+                    { message: { id: 'gm-huge', labelIds: ['INBOX'] } },
+                  ],
+                },
+              ],
+            }),
+          ),
+          truncated: false,
+        };
+      }
+      if (url.includes('/messages/gm-huge?format=full')) {
+        throw new Error('Response exceeded maxBytes limit');
+      }
+      if (url.includes('/messages/gm-huge?format=metadata')) {
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              id: 'gm-huge',
+              threadId: 'th-huge',
+              labelIds: ['INBOX'],
+              snippet: 'Short snippet from metadata fallback',
+              internalDate: String(Date.parse('2026-12-26T10:00:00.000Z')),
+              payload: {
+                headers: [
+                  { name: 'From', value: 'buyer@customer.example' },
+                  { name: 'To', value: 'rep@sales.example' },
+                  { name: 'Subject', value: 'Big attachment' },
+                ],
+              },
+            }),
+          ),
+          truncated: false,
+        };
+      }
+      return {
+        url,
+        status: 500,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from('{}'),
+        truncated: false,
+      };
+    };
+
+    const adapter = new GmailMailboxAdapter({
+      clientId: 'gmail-cid',
+      clientSecret: 'gmail-secret',
+      requestFn: customRequestFn,
+    });
+
+    const res = await adapter.syncDelta({
+      accessToken: 'ya29.test',
+      mailboxEmail: 'rep@sales.example',
+      cursor: '400',
+    });
+    expect(res.messages).toHaveLength(1);
+    expect(res.messages[0]?.providerMessageId).toBe('gm-huge');
+    expect(res.messages[0]?.bodyText).toBe('Short snippet from metadata fallback');
+    expect(res.nextCursor).toBe('500');
+    expect(oversizedCallTracker.some((u) => u.includes('gm-draft'))).toBe(false);
+
+    // Retryable 500 on message detail fetch must throw so cursor never skips failed messages.
+    const { requestFn: failingReq } = makeMockRequest({
+      'https://gmail.googleapis.com/gmail/v1/users/me/history?': {
+        status: 200,
+        json: { historyId: '600', history: [{ id: '599', messagesAdded: [{ message: { id: 'gm-err' } }] }] },
+      },
+      'https://gmail.googleapis.com/gmail/v1/users/me/messages/gm-err': { status: 500 },
+    });
+    const failingAdapter = new GmailMailboxAdapter({
+      clientId: 'gmail-cid',
+      clientSecret: 'gmail-secret',
+      requestFn: failingReq,
+    });
+    await expect(
+      failingAdapter.syncDelta({ accessToken: 'ya29.test', mailboxEmail: 'rep@sales.example', cursor: '500' }),
+    ).rejects.toThrow(/Gmail message fetch failed/);
   });
 
   it('operates SandboxMailboxAdapter completely offline for docker compose up', async () => {

@@ -101,6 +101,7 @@ export interface RepMailboxAdapter {
     subject: string;
     bodyText: string;
     threadId: string;
+    replyToProviderMessageId?: string | null;
   }): Promise<RepMailboxSendResult>;
 }
 
@@ -165,11 +166,31 @@ export function assertAllowedMailboxUrl(provider: RepMailboxProvider, rawUrl: st
 
 const MAX_PROVIDER_BYTES = 1_500_000;
 const PROVIDER_TIMEOUT_MS = 15_000;
+const MAX_SYNC_MESSAGES = 50;
+const MAX_HISTORY_PAGES = 10;
+const MAX_ADAPTER_SUBJECT_CHARS = 500;
+const MAX_ADAPTER_BODY_CHARS = 100_000;
+const GMAIL_EXCLUDED_LABELS = new Set(['DRAFT', 'SPAM', 'TRASH']);
+
+function boundText(raw: string | null | undefined, maxChars: number): string {
+  if (!raw) return '';
+  return raw.length > maxChars ? raw.slice(0, maxChars) : raw;
+}
+
+function boundNullableText(raw: string | null | undefined, maxChars: number): string | null {
+  if (raw === null || raw === undefined) return null;
+  return raw.length > maxChars ? raw.slice(0, maxChars) : raw;
+}
+
+function isEgressSizeLimitError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return msg.includes('maxbytes') || msg.includes('max_bytes') || msg.includes('too large') || msg.includes('size limit') || msg.includes('byte limit') || msg.includes('exceeded');
+}
 
 async function providerJsonRequest<T>(
   provider: RepMailboxProvider,
   rawUrl: string,
-  req: { method: 'GET' | 'POST'; headers?: Readonly<Record<string, string>>; body?: Buffer },
+  req: { method: 'GET' | 'POST' | 'PATCH'; headers?: Readonly<Record<string, string>>; body?: Buffer },
   requestFn: RepMailboxRequestFn = guardedRequest,
   egressOverrides?: Partial<EgressOptions>,
 ): Promise<{ status: number; data: T | null }> {
@@ -402,33 +423,77 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
     cursor: string | null;
   }): Promise<RepMailboxSyncResult> {
     const authHeader = { authorization: `Bearer ${args.accessToken}` };
-    const messageIds = new Set<string>();
+    const seenIds = new Set<string>();
+    const orderedIds: string[] = [];
+    const addMessageId = (id: string | undefined) => {
+      if (!id || seenIds.has(id)) return;
+      seenIds.add(id);
+      orderedIds.push(id);
+    };
+
     let nextCursor = args.cursor;
 
     if (args.cursor && /^\d{1,32}$/.test(args.cursor)) {
-      const histRes = await providerJsonRequest<{
-        historyId?: string;
-        history?: Array<{ messagesAdded?: Array<{ message?: { id?: string } }> }>;
-      }>(
-        'gmail',
-        `https://gmail.googleapis.com/gmail/v1/users/me/history?startHistoryId=${encodeURIComponent(args.cursor)}&historyTypes=messageAdded&maxResults=25`,
-        { method: 'GET', headers: authHeader },
-        this.requestFn,
-        this.egressOverrides,
-      );
-      if (histRes.status === 200 && histRes.data) {
-        if (histRes.data.historyId) nextCursor = histRes.data.historyId;
+      let pageToken: string | undefined;
+      let lastProcessedHistoryId: string | null = null;
+      let latestMailboxHistoryId: string | null = null;
+      let capped = false;
+      let historyExpired = false;
+
+      for (let page = 0; page < MAX_HISTORY_PAGES; page += 1) {
+        const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+        const histRes = await providerJsonRequest<{
+          historyId?: string;
+          nextPageToken?: string;
+          history?: Array<{ id?: string; messagesAdded?: Array<{ message?: { id?: string; labelIds?: string[] } }> }>;
+        }>(
+          'gmail',
+          `https://gmail.googleapis.com/gmail/v1/users/me/history?startHistoryId=${encodeURIComponent(args.cursor)}&historyTypes=messageAdded&maxResults=50${pageParam}`,
+          { method: 'GET', headers: authHeader },
+          this.requestFn,
+          this.egressOverrides,
+        );
+        if (histRes.status === 404) {
+          historyExpired = true;
+          break;
+        }
+        if (histRes.status === 401) {
+          throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+        }
+        if (histRes.status !== 200 || !histRes.data) {
+          throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail history sync failed (HTTP ${histRes.status})`);
+        }
+        if (histRes.data.historyId) latestMailboxHistoryId = histRes.data.historyId;
+
         for (const h of histRes.data.history ?? []) {
           for (const added of h.messagesAdded ?? []) {
-            if (added.message?.id) messageIds.add(added.message.id);
+            const labels = added.message?.labelIds ?? [];
+            if (labels.some((lbl) => GMAIL_EXCLUDED_LABELS.has(lbl))) continue;
+            addMessageId(added.message?.id);
+          }
+          if (h.id) lastProcessedHistoryId = h.id;
+          if (orderedIds.length >= MAX_SYNC_MESSAGES) {
+            capped = true;
+            break;
           }
         }
-      } else if (histRes.status === 404) {
+        if (capped) break;
+        if (!histRes.data.nextPageToken) {
+          pageToken = undefined;
+          break;
+        }
+        pageToken = histRes.data.nextPageToken;
+      }
+
+      if (historyExpired) {
+        seenIds.clear();
+        orderedIds.length = 0;
         nextCursor = null;
-      } else if (histRes.status === 401) {
-        throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+      } else if (capped || pageToken) {
+        // Never advance past unprocessed history records when capped or paginated beyond MAX_HISTORY_PAGES.
+        nextCursor = lastProcessedHistoryId ?? args.cursor;
       } else {
-        throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail history sync failed (HTTP ${histRes.status})`);
+        nextCursor = latestMailboxHistoryId ?? lastProcessedHistoryId ?? args.cursor;
       }
     }
 
@@ -441,38 +506,79 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         this.egressOverrides,
       );
       if (profileRes.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+      if (profileRes.status < 200 || profileRes.status >= 300) {
+        throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail profile read failed (HTTP ${profileRes.status})`);
+      }
       if (profileRes.data?.historyId) nextCursor = profileRes.data.historyId;
 
-      const listRes = await providerJsonRequest<{ messages?: Array<{ id?: string }> }>(
-        'gmail',
-        'https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=20',
-        { method: 'GET', headers: authHeader },
-        this.requestFn,
-        this.egressOverrides,
-      );
-      for (const m of listRes.data?.messages ?? []) {
-        if (m.id) messageIds.add(m.id);
+      const listQuery = encodeURIComponent('-in:drafts -in:spam -in:trash');
+      let listPageToken: string | undefined;
+      for (let page = 0; page < 2 && orderedIds.length < MAX_SYNC_MESSAGES; page += 1) {
+        const pageParam = listPageToken ? `&pageToken=${encodeURIComponent(listPageToken)}` : '';
+        const listRes = await providerJsonRequest<{ messages?: Array<{ id?: string }>; nextPageToken?: string }>(
+          'gmail',
+          `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${MAX_SYNC_MESSAGES}&q=${listQuery}${pageParam}`,
+          { method: 'GET', headers: authHeader },
+          this.requestFn,
+          this.egressOverrides,
+        );
+        if (listRes.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+        if (listRes.status < 200 || listRes.status >= 300) {
+          throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail message list failed (HTTP ${listRes.status})`);
+        }
+        for (const m of listRes.data?.messages ?? []) {
+          addMessageId(m.id);
+          if (orderedIds.length >= MAX_SYNC_MESSAGES) break;
+        }
+        listPageToken = listRes.data?.nextPageToken;
+        if (!listPageToken) break;
       }
     }
 
+    type GmailMessageDetail = {
+      id?: string;
+      threadId?: string;
+      labelIds?: string[];
+      internalDate?: string;
+      snippet?: string;
+      payload?: GmailPart & { headers?: Array<{ name?: string; value?: string }> };
+    };
+
     const ownEmail = args.mailboxEmail.trim().toLowerCase();
     const out: RepMailboxNormalizedMessage[] = [];
-    for (const id of [...messageIds].slice(0, 20)) {
-      const detailRes = await providerJsonRequest<{
-        id?: string;
-        threadId?: string;
-        internalDate?: string;
-        snippet?: string;
-        payload?: GmailPart & { headers?: Array<{ name?: string; value?: string }> };
-      }>(
-        'gmail',
-        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=full`,
-        { method: 'GET', headers: authHeader },
-        this.requestFn,
-        this.egressOverrides,
-      );
+    for (const id of orderedIds.slice(0, MAX_SYNC_MESSAGES)) {
+      let detailRes: { status: number; data: GmailMessageDetail | null };
+      try {
+        detailRes = await providerJsonRequest<GmailMessageDetail>(
+          'gmail',
+          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=full`,
+          { method: 'GET', headers: authHeader },
+          this.requestFn,
+          this.egressOverrides,
+        );
+      } catch (error) {
+        if (!isEgressSizeLimitError(error)) throw error;
+        // One oversized email (for example inline base64 images > 1.5 MB) must never block the sync cursor;
+        // fall back cleanly to headers + Gmail snippet via format=metadata.
+        detailRes = await providerJsonRequest<GmailMessageDetail>(
+          'gmail',
+          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject`,
+          { method: 'GET', headers: authHeader },
+          this.requestFn,
+          this.egressOverrides,
+        );
+      }
+
+      if (detailRes.status === 404) continue;
+      if (detailRes.status === 401) {
+        throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+      }
+      if (detailRes.status !== 200 || !detailRes.data) {
+        throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail message fetch failed (HTTP ${detailRes.status})`);
+      }
       const d = detailRes.data;
-      if (detailRes.status !== 200 || !d?.id || !d.threadId) continue;
+      if (!d.id || !d.threadId) continue;
+      if ((d.labelIds ?? []).some((lbl) => GMAIL_EXCLUDED_LABELS.has(lbl))) continue;
 
       const header = (name: string): string =>
         d.payload?.headers?.find((h) => h.name?.toLowerCase() === name)?.value ?? '';
@@ -491,9 +597,9 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         direction,
         fromEmail,
         toEmails,
-        subject: header('subject') || '',
-        bodyHtml: bodies.html,
-        bodyText: bodies.text ?? d.snippet ?? '',
+        subject: boundText(header('subject'), MAX_ADAPTER_SUBJECT_CHARS),
+        bodyHtml: boundNullableText(bodies.html, MAX_ADAPTER_BODY_CHARS),
+        bodyText: boundNullableText(bodies.text ?? d.snippet ?? '', MAX_ADAPTER_BODY_CHARS),
         sentAt,
       });
     }
@@ -700,20 +806,29 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     mailboxEmail: string;
     cursor: string | null;
   }): Promise<RepMailboxSyncResult> {
-    const defaultDeltaUrl =
-      'https://graph.microsoft.com/v1.0/me/messages/delta?$top=20&$select=id,conversationId,from,toRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime';
-    let targetUrl = defaultDeltaUrl;
-    if (args.cursor && args.cursor.startsWith('https://graph.microsoft.com/')) {
-      const parsedCursor = assertAllowedMailboxUrl('outlook', args.cursor);
-      if (parsedCursor.pathname === '/v1.0/me/messages/delta') {
-        targetUrl = parsedCursor.toString();
-      }
-    }
+    // Query /v1.0/me/messages ordered by lastModifiedDateTime asc across Inbox + Sent Items
+    // (Graph does not support root /me/messages/delta across folders). Request plain-text bodies
+    // and immutable message IDs so responses stay compact and dedupe cleanly with outbound replies.
+    const isoCursor =
+      args.cursor && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(args.cursor) && !Number.isNaN(Date.parse(args.cursor))
+        ? args.cursor
+        : null;
 
-    type GraphDeltaBody = {
+    const params = new URLSearchParams({
+      $top: '25',
+      $select: 'id,conversationId,isDraft,from,toRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime,lastModifiedDateTime',
+      $orderby: 'lastModifiedDateTime asc',
+    });
+    if (isoCursor) {
+      params.set('$filter', `lastModifiedDateTime gt ${isoCursor}`);
+    }
+    const targetUrl = `https://graph.microsoft.com/v1.0/me/messages?${params.toString()}`;
+
+    type GraphMessagesBody = {
       value?: Array<{
         id?: string;
         conversationId?: string;
+        isDraft?: boolean;
         from?: { emailAddress?: { address?: string } };
         toRecipients?: Array<{ emailAddress?: { address?: string } }>;
         subject?: string;
@@ -721,27 +836,23 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
         bodyPreview?: string;
         receivedDateTime?: string;
         sentDateTime?: string;
+        lastModifiedDateTime?: string;
       }>;
-      '@odata.deltaLink'?: string;
-      '@odata.nextLink'?: string;
     };
 
-    const fetchDelta = (url: string) =>
-      providerJsonRequest<GraphDeltaBody>(
-        'outlook',
-        url,
-        {
-          method: 'GET',
-          headers: { authorization: `Bearer ${args.accessToken}` },
+    const res = await providerJsonRequest<GraphMessagesBody>(
+      'outlook',
+      targetUrl,
+      {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${args.accessToken}`,
+          Prefer: 'outlook.body-content-type="text", IdType="ImmutableId"',
         },
-        this.requestFn,
-        this.egressOverrides,
-      );
-
-    let res = await fetchDelta(targetUrl);
-    if (res.status === 410 && targetUrl !== defaultDeltaUrl) {
-      res = await fetchDelta(defaultDeltaUrl);
-    }
+      },
+      this.requestFn,
+      this.egressOverrides,
+    );
     if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft 365 access token expired');
     if (res.status < 200 || res.status >= 300 || !res.data) {
       throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Microsoft Graph sync failed (HTTP ${res.status})`);
@@ -749,8 +860,14 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
 
     const ownEmail = args.mailboxEmail.trim().toLowerCase();
     const out: RepMailboxNormalizedMessage[] = [];
+    let latestCursor = isoCursor;
     for (const m of (res.data.value ?? []).slice(0, 25)) {
-      if (!m.id) continue;
+      const modRaw = m.lastModifiedDateTime ?? m.sentDateTime ?? m.receivedDateTime;
+      if (modRaw && !Number.isNaN(Date.parse(modRaw))) {
+        const modIso = new Date(modRaw).toISOString();
+        if (!latestCursor || modIso > latestCursor) latestCursor = modIso;
+      }
+      if (!m.id || m.isDraft === true) continue;
       const fromEmail = extractBareEmail(m.from?.emailAddress?.address);
       const toEmails = (m.toRecipients ?? [])
         .map((r) => extractBareEmail(r.emailAddress?.address))
@@ -769,23 +886,14 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
         direction,
         fromEmail,
         toEmails,
-        subject: m.subject ?? '',
-        bodyHtml: isHtml ? rawContent : null,
-        bodyText: isHtml ? null : rawContent,
+        subject: boundText(m.subject, MAX_ADAPTER_SUBJECT_CHARS),
+        bodyHtml: isHtml ? boundNullableText(rawContent, MAX_ADAPTER_BODY_CHARS) : null,
+        bodyText: isHtml ? null : boundNullableText(rawContent, MAX_ADAPTER_BODY_CHARS),
         sentAt,
       });
     }
 
-    const rawNext = res.data['@odata.deltaLink'] ?? res.data['@odata.nextLink'] ?? args.cursor;
-    let nextCursor: string | null = null;
-    if (rawNext && rawNext.length <= 4096) {
-      try {
-        nextCursor = assertAllowedMailboxUrl('outlook', rawNext).toString();
-      } catch {
-        nextCursor = null;
-      }
-    }
-    return { messages: out, nextCursor };
+    return { messages: out, nextCursor: latestCursor };
   }
 
   async sendReply(args: {
@@ -795,37 +903,123 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     subject: string;
     bodyText: string;
     threadId: string;
+    replyToProviderMessageId?: string | null;
   }): Promise<RepMailboxSendResult> {
-    const res = await providerJsonRequest<Record<string, unknown>>(
+    const immutableHeaders = {
+      authorization: `Bearer ${args.accessToken}`,
+      'content-type': 'application/json',
+      Prefer: 'IdType="ImmutableId"',
+    };
+    const safeSubject = sanitizeHeaderValue(args.subject);
+    const safeTo = sanitizeHeaderValue(args.toEmail);
+    const replyTarget =
+      args.replyToProviderMessageId &&
+      !args.replyToProviderMessageId.startsWith('pending:') &&
+      !args.replyToProviderMessageId.startsWith('outlook-sent-')
+        ? args.replyToProviderMessageId
+        : null;
+
+    let draftId: string;
+    let conversationId: string = args.threadId;
+
+    if (replyTarget) {
+      const createReplyRes = await providerJsonRequest<{ id?: string; conversationId?: string }>(
+        'outlook',
+        `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(replyTarget)}/createReply`,
+        {
+          method: 'POST',
+          headers: immutableHeaders,
+          body: Buffer.from('{}', 'utf8'),
+        },
+        this.requestFn,
+        this.egressOverrides,
+      );
+      if (createReplyRes.status < 200 || createReplyRes.status >= 300 || !createReplyRes.data?.id) {
+        throw new DomainError(
+          'MAILBOX_SEND_FAILED',
+          createReplyRes.status === 401 ? 401 : 502,
+          `Microsoft Graph createReply failed (HTTP ${createReplyRes.status})`,
+        );
+      }
+      draftId = createReplyRes.data.id;
+      if (createReplyRes.data.conversationId) conversationId = createReplyRes.data.conversationId;
+
+      const patchRes = await providerJsonRequest<Record<string, unknown>>(
+        'outlook',
+        `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(draftId)}`,
+        {
+          method: 'PATCH',
+          headers: immutableHeaders,
+          body: Buffer.from(
+            JSON.stringify({
+              subject: safeSubject,
+              body: { contentType: 'Text', content: args.bodyText },
+              toRecipients: [{ emailAddress: { address: safeTo } }],
+            }),
+            'utf8',
+          ),
+        },
+        this.requestFn,
+        this.egressOverrides,
+      );
+      if (patchRes.status < 200 || patchRes.status >= 300) {
+        throw new DomainError(
+          'MAILBOX_SEND_FAILED',
+          patchRes.status === 401 ? 401 : 502,
+          `Microsoft Graph draft update failed (HTTP ${patchRes.status})`,
+        );
+      }
+    } else {
+      const draftRes = await providerJsonRequest<{ id?: string; conversationId?: string }>(
+        'outlook',
+        'https://graph.microsoft.com/v1.0/me/messages',
+        {
+          method: 'POST',
+          headers: immutableHeaders,
+          body: Buffer.from(
+            JSON.stringify({
+              subject: safeSubject,
+              body: { contentType: 'Text', content: args.bodyText },
+              toRecipients: [{ emailAddress: { address: safeTo } }],
+            }),
+            'utf8',
+          ),
+        },
+        this.requestFn,
+        this.egressOverrides,
+      );
+      if (draftRes.status < 200 || draftRes.status >= 300 || !draftRes.data?.id) {
+        throw new DomainError(
+          'MAILBOX_SEND_FAILED',
+          draftRes.status === 401 ? 401 : 502,
+          `Microsoft Graph draft creation failed (HTTP ${draftRes.status})`,
+        );
+      }
+      draftId = draftRes.data.id;
+      if (draftRes.data.conversationId) conversationId = draftRes.data.conversationId;
+    }
+
+    const sendRes = await providerJsonRequest<Record<string, unknown>>(
       'outlook',
-      'https://graph.microsoft.com/v1.0/me/sendMail',
+      `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(draftId)}/send`,
       {
         method: 'POST',
-        headers: {
-          authorization: `Bearer ${args.accessToken}`,
-          'content-type': 'application/json',
-        },
-        body: Buffer.from(
-          JSON.stringify({
-            message: {
-              subject: sanitizeHeaderValue(args.subject),
-              body: { contentType: 'Text', content: args.bodyText },
-              toRecipients: [{ emailAddress: { address: sanitizeHeaderValue(args.toEmail) } }],
-            },
-            saveToSentItems: true,
-          }),
-          'utf8',
-        ),
+        headers: { authorization: `Bearer ${args.accessToken}` },
       },
       this.requestFn,
       this.egressOverrides,
     );
-    if (res.status < 200 || res.status >= 300) {
-      throw new DomainError('MAILBOX_SEND_FAILED', res.status === 401 ? 401 : 502, `Microsoft Graph sendMail failed (HTTP ${res.status})`);
+    if (sendRes.status < 200 || sendRes.status >= 300) {
+      throw new DomainError(
+        'MAILBOX_SEND_FAILED',
+        sendRes.status === 401 ? 401 : 502,
+        `Microsoft Graph draft send failed (HTTP ${sendRes.status})`,
+      );
     }
+
     return {
-      providerMessageId: `outlook-sent-${randomUUID()}`,
-      threadId: args.threadId,
+      providerMessageId: draftId,
+      threadId: conversationId,
     };
   }
 }

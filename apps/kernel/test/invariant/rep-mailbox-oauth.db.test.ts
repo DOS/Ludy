@@ -492,7 +492,7 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
       { actor: asUser(owner), orgId },
     );
 
-    const ingested = await worker.execute<{ insertedIds: string[] }>(
+    const ingested = await worker.execute<{ ingested: number; dropped: number; queuedExtract: number }>(
       'crm.rep_mailbox.ingest_batch',
       {
         connectionId: conn.id,
@@ -513,23 +513,26 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
       },
       { actor: system, orgId },
     );
-    const msgId = ingested.insertedIds[0]!;
+    expect(ingested.ingested).toBe(1);
+    const rep1MsgRows = await asMemberSql<{ id: string }>(
+      rep1,
+      orgId,
+      'SELECT id FROM ludy_crm.rep_mailbox_message WHERE contact_id = $1::uuid',
+      [contactId],
+    );
+    const msgId = rep1MsgRows.rows[0]!.id;
 
     await worker.execute(
       'crm.rep_mailbox.proposal_stage',
       {
         messageId: msgId,
-        proposals: [
-          {
-            kind: 'follow_up_task',
-            summary: 'Send revised quote tomorrow',
-            proposedTaskTitle: 'Send revised quote',
-            proposedDueDate: '2026-12-27',
-            proposedStageId: null,
-            confidence: 'high',
-            actorOrigin: 'ai',
-          },
-        ],
+        kind: 'follow_up_task',
+        summary: 'Send revised quote tomorrow',
+        proposedTaskTitle: 'Send revised quote',
+        proposedDueDate: '2026-12-27',
+        proposedStageId: null,
+        confidence: 'high',
+        actorOrigin: 'ai',
       },
       { actor: system, orgId },
     );

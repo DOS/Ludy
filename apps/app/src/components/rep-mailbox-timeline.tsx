@@ -166,7 +166,7 @@ function MessageRow({
             <Badge variant="outline">
               {message.visibility === 'shared_with_crm' ? t('visibilityShared') : t('visibilityPrivate')}
             </Badge>
-            {message.deliveryStatus === 'pending_send' && (
+            {(message.deliveryStatus === 'pending_send' || message.deliveryStatus === 'sending') && (
               <Badge variant="outline">{t('deliveryPending')}</Badge>
             )}
             {message.deliveryStatus === 'send_failed' && (

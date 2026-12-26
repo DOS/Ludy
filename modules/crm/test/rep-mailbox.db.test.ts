@@ -348,6 +348,20 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(reply.deliveryStatus).toBe('pending_send');
     expect(reply.direction).toBe('outbound');
 
+    // Worker atomically claims pending reply exactly once before marking sent.
+    const firstClaim = await worker.execute<{ claimed: boolean }>(
+      'crm.rep_mailbox.reply_claim',
+      { messageId: reply.id },
+      { actor: systemActor, orgId },
+    );
+    const secondClaim = await worker.execute<{ claimed: boolean }>(
+      'crm.rep_mailbox.reply_claim',
+      { messageId: reply.id },
+      { actor: systemActor, orgId },
+    );
+    expect(firstClaim.claimed).toBe(true);
+    expect(secondClaim.claimed).toBe(false);
+
     await worker.execute(
       'crm.rep_mailbox.reply_mark',
       { messageId: reply.id, deliveryStatus: 'sent', providerMessageId: 'gm-sent-99' },
@@ -429,6 +443,27 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       { actor: asUser(repA), orgId },
     );
     expect(disc.status).toBe('disconnected');
+
+    // Disconnecting a mailbox preserves synced CRM history with connectionId = null (ON DELETE SET NULL (connection_id)).
+    const afterDisconnect = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId },
+      { actor: asUser(repA), orgId },
+    );
+    expect(afterDisconnect.messages.length).toBeGreaterThanOrEqual(2);
+    expect(afterDisconnect.messages.every((m) => m.connectionId === null)).toBe(true);
+
+    // Deleting a linked deal preserves synced messages & proposals with deal_id = NULL while keeping org_id intact.
+    await adminPool.query('DELETE FROM ludy_crm.deal WHERE org_id = $1 AND id = $2', [orgId, deal.id]);
+    const afterDealDelete = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId },
+      { actor: asUser(repA), orgId },
+    );
+    expect(afterDealDelete.messages.length).toBeGreaterThanOrEqual(2);
+    expect(afterDealDelete.messages.every((m) => m.dealId === null)).toBe(true);
+    expect(afterDealDelete.proposals.length).toBeGreaterThanOrEqual(2);
+    expect(afterDealDelete.proposals.every((p) => p.dealId === null)).toBe(true);
 
     // Re-create a sandbox connection to verify ludy_kernel.org_purge cleans up all 4 rep_mailbox tables.
     await api.execute<RepMailboxConnectionView>(

@@ -2443,9 +2443,10 @@ export interface CrmRepMailboxConnectionTable {
 export interface CrmRepMailboxMessageTable {
   org_id: ColumnType<string, string, NotGranted>;
   id: ColumnType<string, string | undefined, NotGranted>;
-  connection_id: ColumnType<string, string, NotGranted>;
+  connection_id: ColumnType<string | null, string | null, NotGranted>;
   member_id: ColumnType<string, string, NotGranted>;
   provider_message_id: string;
+  reply_to_provider_message_id: ColumnType<string | null, string | null, NotGranted>;
   thread_id: string;
   contact_id: ColumnType<string, string, NotGranted>;
   deal_id: string | null;

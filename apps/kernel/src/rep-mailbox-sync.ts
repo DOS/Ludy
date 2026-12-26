@@ -50,6 +50,7 @@ interface WorkerContextResult {
   pendingReplies: Array<{
     id: string;
     threadId: string;
+    replyToProviderMessageId: string | null;
     fromEmail: string;
     toEmails: string[];
     subject: string;
@@ -107,6 +108,7 @@ export async function runRepMailboxSyncJob(
     adapters?: Partial<Record<RepMailboxProvider, RepMailboxAdapter>>;
   },
   job: RepMailboxSyncJob,
+  options?: { skipOutboundReplies?: boolean },
 ): Promise<{ synced: boolean; sent: number; ingested: number; disconnected: boolean }> {
   const ctxData = await deps.runtime.query<WorkerContextResult | null>(
     'crm.rep_mailbox.worker_context',
@@ -189,52 +191,72 @@ export async function runRepMailboxSyncJob(
     }
   }
 
-  // 3. Deliver queued human-initiated outbound CRM replies first.
+  // 3. Deliver queued human-initiated outbound CRM replies first (atomic pending_send -> sending claim prevents double sends).
   let sentCount = 0;
-  for (const reply of pendingReplies) {
-    const toEmail = reply.toEmails[0];
-    if (!toEmail) {
-      await deps.runtime.execute(
-        'crm.rep_mailbox.reply_mark',
-        { messageId: reply.id, deliveryStatus: 'send_failed', sendError: 'Missing recipient email' },
+  if (!options?.skipOutboundReplies) {
+    for (const reply of pendingReplies) {
+      const claim = await deps.runtime.execute<{ claimed: boolean }>(
+        'crm.rep_mailbox.reply_claim',
+        { messageId: reply.id },
         { actor: SYSTEM, orgId: job.orgId },
       );
-      continue;
-    }
-    try {
-      const sent = await adapter.sendReply({
-        accessToken,
-        fromEmail: reply.fromEmail,
-        toEmail,
-        subject: reply.subject,
-        bodyText: reply.bodyText,
-        threadId: reply.threadId,
-      });
-      await deps.runtime.execute(
-        'crm.rep_mailbox.reply_mark',
-        {
-          messageId: reply.id,
-          deliveryStatus: 'sent',
-          providerMessageId: sent.providerMessageId,
-          threadId: sent.threadId,
-        },
-        { actor: SYSTEM, orgId: job.orgId },
-      );
-      sentCount += 1;
-    } catch (error) {
-      const reason = error instanceof Error ? error.message.slice(0, 480) : 'Send failed';
-      await deps.runtime.execute(
-        'crm.rep_mailbox.reply_mark',
-        { messageId: reply.id, deliveryStatus: 'send_failed', sendError: reason },
-        { actor: SYSTEM, orgId: job.orgId },
-      );
-      if (error instanceof DomainError && error.status === 401) {
+      if (!claim.claimed) continue;
+
+      const toEmail = reply.toEmails[0];
+      if (!toEmail) {
         await deps.runtime.execute(
-          'crm.rep_mailbox.mark_connection',
-          { connectionId: connection.id, status: 'expired', statusReason: 'Mailbox token expired while sending' },
+          'crm.rep_mailbox.reply_mark',
+          { messageId: reply.id, deliveryStatus: 'send_failed', sendError: 'Missing recipient email' },
           { actor: SYSTEM, orgId: job.orgId },
         );
-        return { synced: false, sent: sentCount, ingested: 0, disconnected: false };
+        continue;
+      }
+
+      let sent: { providerMessageId: string; threadId: string };
+      try {
+        sent = await adapter.sendReply({
+          accessToken,
+          fromEmail: reply.fromEmail,
+          toEmail,
+          subject: reply.subject,
+          bodyText: reply.bodyText,
+          threadId: reply.threadId,
+          replyToProviderMessageId: reply.replyToProviderMessageId,
+        });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message.slice(0, 480) : 'Send failed';
+        await deps.runtime.execute(
+          'crm.rep_mailbox.reply_mark',
+          { messageId: reply.id, deliveryStatus: 'send_failed', sendError: reason },
+          { actor: SYSTEM, orgId: job.orgId },
+        );
+        if (error instanceof DomainError && error.status === 401) {
+          await deps.runtime.execute(
+            'crm.rep_mailbox.mark_connection',
+            { connectionId: connection.id, status: 'expired', statusReason: 'Mailbox token expired while sending' },
+            { actor: SYSTEM, orgId: job.orgId },
+          );
+          return { synced: false, sent: sentCount, ingested: 0, disconnected: false };
+        }
+        continue;
+      }
+
+      // Provider send succeeded: persist 'sent' in its own block so a transient DB error never flips
+      // an already-sent customer email to 'send_failed' (leaves row in 'sending', preventing duplicate sends).
+      try {
+        await deps.runtime.execute(
+          'crm.rep_mailbox.reply_mark',
+          {
+            messageId: reply.id,
+            deliveryStatus: 'sent',
+            providerMessageId: sent.providerMessageId,
+            threadId: sent.threadId,
+          },
+          { actor: SYSTEM, orgId: job.orgId },
+        );
+        sentCount += 1;
+      } catch {
+        // Leave row in 'sending' state so a subsequent retry never re-sends to the customer.
       }
     }
   }
@@ -297,7 +319,7 @@ export async function runRepMailboxExtractJob(
   };
 
   let actorOrigin: 'ai' | 'system' = 'system';
-  let proposal = buildFallbackRepMailboxProposal(facts);
+  let proposal: ReturnType<typeof buildFallbackRepMailboxProposal> | null = null;
 
   if (deps.dyBundleWriter?.extractMailboxNextStep && deps.meter) {
     try {
@@ -307,10 +329,18 @@ export async function runRepMailboxExtractJob(
       if (aiRes.kind === 'proposal') {
         proposal = aiRes.proposal;
         actorOrigin = 'ai';
+      } else if (aiRes.reason === 'EMPTY') {
+        // AI succeeded and found no actionable next step or commitment: do not stage a fallback proposal.
+        return { staged: false, origin: 'skipped' };
+      } else {
+        proposal = buildFallbackRepMailboxProposal(facts);
       }
     } catch {
       // Fall back cleanly to deterministic AI-off proposal on budget exhaustion or transient AI failure.
+      proposal = buildFallbackRepMailboxProposal(facts);
     }
+  } else {
+    proposal = buildFallbackRepMailboxProposal(facts);
   }
 
   await deps.runtime.execute(
@@ -360,6 +390,7 @@ export async function syncDueRepMailboxes(deps: {
         const res = await runRepMailboxSyncJob(
           { runtime: deps.runtime, broker: deps.broker, ...(deps.adapters ? { adapters: deps.adapters } : {}) },
           { orgId: row.org_id, connectionId: row.connection_id },
+          { skipOutboundReplies: true },
         );
         if (res.disconnected) disconnected += 1;
         else if (res.synced) synced += 1;
