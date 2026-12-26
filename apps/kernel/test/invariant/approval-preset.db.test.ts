@@ -359,7 +359,12 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'crm.gift_card.send_expiry_reminder_approved')).toBe(true);
     const hasAffiliateSettlementNoticeProposal = registeredPolicies.some((p) => p.command === 'crm.affiliate.send_settlement_notice_approved');
     const hasLifecycleReminderProposal = registeredPolicies.some((p) => p.command === 'crm.lifecycle.send_reminder_approved');
-    const expectedPolicyVersion = 49 + Number(hasAffiliateSettlementNoticeProposal) + Number(hasLifecycleReminderProposal);
+    const hasDisbursementBatchApproveProposal = registeredPolicies.some((p) => p.command === 'finance.disbursement_batch.approve_dispatch');
+    const expectedPolicyVersion =
+      49 +
+      Number(hasAffiliateSettlementNoticeProposal) +
+      Number(hasLifecycleReminderProposal) +
+      Number(hasDisbursementBatchApproveProposal);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

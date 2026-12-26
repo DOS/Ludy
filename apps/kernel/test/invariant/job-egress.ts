@@ -105,6 +105,14 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // The bank feed adapters that reach a host (ADR-0039, #2045): a real adapter (Tingee, `bank_tingee`) calls its provider through a host-bound allowlisted fetch, so the field is
   // classified for what it can reach: the providers of @ludy/bank-feed. Only the sync job reaches the field. The sandbox stays in channels.bankFeeds, which reaches nothing.
   'channels.bankFeedHosted': ['provider:bank_feed'],
+  // The payment collection adapters that reach a host (Wave 25-1, #12908, Step 0 #12907): a real adapter (Tingee) calls its provider through a host-bound allowlisted fetch, so the field is
+  // classified for what it can reach: the providers of @ludy/payment-collection. Only the payment-collection worker job reaches the field. Classified before the field exists (Step 0).
+  'channels.paymentCollectionHosted': ['provider:payment_collection'],
+  // The payment disbursement sandbox adapter (Wave 26-1, Step 0 #12945, docs/plan/tingee-disbursement.md): offline local sandbox reaches no external host. Classified before the field exists (Step 0).
+  'channels.paymentDisbursementSandbox': [],
+  // The hosted payment disbursement adapters (Wave 26-1, Step 0 #12945, docs/plan/tingee-disbursement.md): Tingee Chi ho adapter calls open-api.tingee.vn / uat-open-api.tingee.vn through a
+  // host-bound allowlisted fetch, reachable only by finance-disbursement-dispatch and finance-disbursement-reconcile. Classified before the field exists (Step 0).
+  'channels.paymentDisbursement': ['provider:payment_disbursement'],
   // The ad platform adapters (ADR-0040, #2217, #2218): the offline sandbox reaches nothing, the Meta adapter reaches the
   // Graph API host, and later adapters their own hosts, each bound to them by its allowlisted fetch, so the field is
   // classified for what it can reach: the platforms of @ludy/ad-platform.
