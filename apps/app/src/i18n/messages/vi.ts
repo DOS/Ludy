@@ -58122,6 +58122,7 @@ export const vi = {
       DISBURSEMENT_ITEM_NOT_AMBIGUOUS: 'Chỉ có thể xử lý thủ công khoản chi hộ đang ở trạng thái cần đối soát lại.',
       DISBURSEMENT_BATCH_STILL_SUBMITTING: 'Lô chi hộ vẫn đang trong quá trình gửi ngân hàng; hãy đợi hoàn tất trước khi xác nhận thất bại.',
       DISBURSEMENT_AMOUNT_MISMATCH_MANUAL_REQUIRED: 'Số tiền ngân hàng thực chi không khớp; hãy giữ nguyên trạng thái khóa và xử lý điều chỉnh kế toán thủ công.',
+      DISBURSEMENT_VOUCHER_ALREADY_POSTED: 'Khoản chi này đã có phiếu chi được duyệt hoặc ghi sổ; hãy hạch toán đảo phiếu chi trước khi xác nhận thất bại.',
       DISBURSEMENT_CONNECTION_EXISTS: 'Tổ chức đã có kết nối chi hộ Tingee đang hoạt động với Client ID khác; hãy ngắt kết nối cũ trước.',
       INVALID_BENEFICIARY_BANK_CODE: 'Ngân hàng thụ hưởng của nhà cung cấp chưa nằm trong danh mục hỗ trợ chi hộ.',
       PROPOSAL_REQUIRED: 'Cần phê duyệt đề xuất trước khi thực hiện thao tác này.',

@@ -58088,6 +58088,7 @@ export const en = {
       DISBURSEMENT_ITEM_NOT_AMBIGUOUS: 'Only ambiguous disbursement items can be manually resolved.',
       DISBURSEMENT_BATCH_STILL_SUBMITTING: 'This disbursement batch is still submitting to the bank; wait for submission to finish before marking failed.',
       DISBURSEMENT_AMOUNT_MISMATCH_MANUAL_REQUIRED: 'Confirmed bank amount does not match the item; keep the item locked and record a manual accounting adjustment.',
+      DISBURSEMENT_VOUCHER_ALREADY_POSTED: 'A settlement voucher has already been approved or posted for this item; reverse the voucher before marking failed.',
       DISBURSEMENT_CONNECTION_EXISTS: 'Another Tingee disbursement connection is already active; disconnect it before connecting a different client ID.',
       INVALID_BENEFICIARY_BANK_CODE: 'Beneficiary bank is not mapped to a supported Vietnamese bank code for disbursement.',
       PROPOSAL_REQUIRED: 'An approved proposal is required before running this action.',

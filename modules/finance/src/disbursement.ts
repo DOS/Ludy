@@ -1018,6 +1018,7 @@ export const disbursementBatchMarkSubmitting = defineCommand({
           (i.status IN ('submitting', 'submitted', 'succeeded', 'ambiguous') AND i.cap_date = ${today}::date)
           OR (
             i.status = 'queued'
+            AND ob.total_amount <= ${policy.maxDailyAmountVnd}::numeric
             AND (ob.created_at < ${batch.created_at}::timestamptz OR (ob.created_at = ${batch.created_at}::timestamptz AND ob.id < ${batch.id}::uuid))
           )
         )
@@ -1050,6 +1051,27 @@ export const disbursementBatchMarkSubmitting = defineCommand({
       .execute();
 
     return { ready: true as const, capDate: today };
+  },
+});
+
+export const disbursementItemClaimForSubmit = defineCommand({
+  name: 'finance.disbursement_item.claim_for_submit',
+  input: z.strictObject({
+    idempotencyKey: z.string().regex(/^LUDY-[0-9a-f]{24}$/),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: SYSTEM_ONLY,
+  handler: async (ctx, input) => {
+    const { rows } = await sql<{ id: string }>`
+      UPDATE ludy_finance.disbursement_batch_item
+      SET submitting_at = pg_catalog.now(), updated_at = pg_catalog.now()
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND idempotency_key = ${input.idempotencyKey}
+        AND status = 'submitting'
+      RETURNING id
+    `.execute(ctx.trx);
+    return { claimed: rows.length > 0 };
   },
 });
 
@@ -1454,6 +1476,36 @@ export const disbursementItemResolveAmbiguous = defineCommand({
     let effectiveProviderTxId = item.provider_tx_id;
     let settledAt: Date | null = item.settled_at ? new Date(item.settled_at) : null;
 
+    if (input.resolution === 'failed' && voucherProposalId) {
+      const existingVoucher = await ctx.trx
+        .selectFrom('ludy_finance.cash_voucher')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('proposal_id', '=', voucherProposalId)
+        .executeTakeFirst();
+      const proposal = await ctx.trx
+        .selectFrom('ludy_kernel.proposal')
+        .select(['id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', voucherProposalId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (existingVoucher || proposal?.status === 'approved') {
+        throw new DomainError(
+          'DISBURSEMENT_VOUCHER_ALREADY_POSTED',
+          409,
+          'Khoản chi này đã có phiếu chi được duyệt hoặc ghi sổ; hãy hạch toán đảo phiếu chi trước khi xác nhận thất bại',
+        );
+      }
+      if (proposal?.status === 'pending') {
+        await ctx.run('kernel.proposal.reject', {
+          id: voucherProposalId,
+          reason: `Hủy đề xuất phiếu chi do xác nhận chi hộ thất bại: ${input.reason}`.slice(0, 500),
+        });
+      }
+      voucherProposalId = null;
+    }
+
     if (input.resolution === 'succeeded') {
       effectiveProviderTxId = input.providerTxId ?? item.provider_tx_id ?? null;
       settledAt = input.settledAt ? new Date(input.settledAt) : (settledAt ?? ctx.now);
@@ -1851,6 +1903,7 @@ export const disbursementCommands = [
   disbursementBatchApproveDispatch,
   disbursementBatchCancel,
   disbursementBatchMarkSubmitting,
+  disbursementItemClaimForSubmit,
   disbursementSweepStaleSubmitting,
   disbursementReconcileStatus,
   disbursementItemResolveAmbiguous,

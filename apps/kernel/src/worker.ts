@@ -1267,6 +1267,15 @@ export async function runDisbursementDispatch(
   const FATAL_BATCH_CODES = new Set(['90', '91', '92', '97']);
   for (let idx = 0; idx < dispatchItems.length; idx++) {
     const single = dispatchItems[idx]!;
+    // Re-claim under row lock immediately before each outbound HTTP call and refresh submitting_at
+    // so an item swept to ambiguous or manually resolved to failed mid-batch can NEVER be double-paid.
+    const claim = await deps.runtime.execute<{ claimed: boolean }>(
+      'finance.disbursement_item.claim_for_submit',
+      { idempotencyKey: single.idempotencyKey },
+      { actor: DISBURSEMENT_SYSTEM, orgId },
+    );
+    if (!claim.claimed) continue;
+
     const results = await provider.submitBatch(secret, { batchId, items: [single] });
     const res = results[0] ?? {
       idempotencyKey: single.idempotencyKey,

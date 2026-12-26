@@ -1002,6 +1002,82 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       return Number(r.rows[0]?.n ?? '0');
     });
     expect(postedVoucherCount).toBe(0);
+
+    // Resolving an AMOUNT_MISMATCH item with a pending voucher proposal as failed rejects that pending proposal cleanly.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_batch_item
+         SET status = 'ambiguous', provider_code = 'AMOUNT_MISMATCH'
+         WHERE org_id = $1 AND id = $2`,
+        [org.orgId, itemSucceededId],
+      ),
+    );
+    const failedWithPending = (await rt.execute(
+      'finance.disbursement_item.resolve_ambiguous',
+      {
+        itemId: itemSucceededId,
+        resolution: 'failed',
+        reason: 'Confirmed zero debit after pending voucher was queued',
+        confirmedAmountVnd: '0',
+      },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { status: string; voucherProposalId: string | null };
+    expect(failedWithPending).toMatchObject({ status: 'failed', voucherProposalId: null });
+
+    const pendingPropStatus = await admin(async (c) => {
+      const r = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+        [org.orgId, succeededRes.voucherProposalId],
+      );
+      return r.rows[0]?.status;
+    });
+    expect(pendingPropStatus).toBe('rejected');
+
+    // Per-item claim_for_submit prevents double payout: if item 2 is swept/resolved to failed while item 1 is submitting,
+    // item 2 is NEVER sent to submitBatch.
+    const { paymentId: racePay1 } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '200000',
+    });
+    const { paymentId: racePay2 } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'ACB',
+      amountVnd: '250000',
+    });
+    const { batchId: raceBatchId } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [
+      racePay1,
+      racePay2,
+    ]);
+    const raceItems = await admin(async (c) => {
+      const r = await c.query<{ id: string; idempotency_key: string }>(
+        'SELECT id, idempotency_key FROM ludy_finance.disbursement_batch_item WHERE org_id = $1 AND batch_id = $2 ORDER BY created_at ASC',
+        [org.orgId, raceBatchId],
+      );
+      return r.rows;
+    });
+    const sentKeys: string[] = [];
+    const raceProvider: PaymentDisbursementProvider = {
+      ...createSandboxDisbursementProvider(),
+      async submitBatch(_secret, req) {
+        const current = req.items[0]!;
+        sentKeys.push(current.idempotencyKey);
+        if (current.idempotencyKey === raceItems[0]!.idempotency_key) {
+          // Simulate sweep + manual failed resolution on item 2 while item 1 is in-flight.
+          await admin((c) =>
+            c.query(
+              `UPDATE ludy_finance.disbursement_batch_item SET status = 'failed', provider_code = 'MANUAL_RESOLVED_FAILED'
+               WHERE org_id = $1 AND id = $2`,
+              [org.orgId, raceItems[1]!.id],
+            ),
+          );
+        }
+        return [{ idempotencyKey: current.idempotencyKey, status: 'submitted', providerTxId: 'SBX-RACE-1' }];
+      },
+    };
+    await runDisbursementDispatch(
+      { workerDb, runtime: workerRt, broker: vault, providers: { disbursement_sandbox: raceProvider } },
+      { orgId: org.orgId, batchId: raceBatchId },
+    );
+    expect(sentKeys).toEqual([raceItems[0]!.idempotency_key]);
   });
 
   it('Gates 2, 3, & 4 (#13037): due queued batch re-enqueue, 120-notice webhook backlog capacity, and owner-only disbursement_limit_policy UPDATE RLS', async () => {
