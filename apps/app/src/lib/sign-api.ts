@@ -2852,6 +2852,8 @@ export interface SignTemplateSummary {
   fieldCount: number;
   hasSourceDocx?: boolean;
   mergeVariables?: string[];
+  isStarterReflow?: boolean | undefined;
+  starterKind?: string | null | undefined;
   directLink: {
     enabled: boolean;
     requireEmailOtp: boolean;
@@ -2887,6 +2889,7 @@ export interface SignTemplateDetail {
     sourceDocxFileId?: string | null;
     sourceDocxSha256?: string | null;
     mergeVariables?: string[];
+    starterConfig?: unknown;
     pageCount: number | null;
     pageDimensions: Array<{ page: number; widthPt: number; heightPt: number; rotation: number }> | null;
     detectedTags?: SignDetectedTag[];

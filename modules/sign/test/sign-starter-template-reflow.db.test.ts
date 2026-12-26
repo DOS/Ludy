@@ -98,41 +98,37 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
     adminPool = createPool({ connectionString: adminUrl, max: 2 });
     appPool = createPool({ connectionString: loginUrl('ludy_app', 'w53c-app-pw'), max: 6 });
 
-    const db = createDb(appPool);
-    runtime = new Runtime({
-      db,
-      modules: [kernelManifest, signManifest],
-      commands: [...kernelCommands, ...signCommands],
-      queries: [...kernelQueries, ...signQueries],
-    });
+    const manifests = [kernelManifest.tables, signManifest.tables];
+    const appDb = createDb(appPool);
+    runtime = new Runtime(appDb, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
 
-    const owner = await upsertIdentity(db, {
-      provider: 'dev',
+    ownerId = await upsertIdentity(appDb, {
+      issuer: 'https://auth.example.com',
       subject: `sign-w53c-owner-${randomUUID()}`,
       email: `w53c-owner-${randomUUID().slice(0, 8)}@example.com`,
-      displayName: 'Nguyễn Minh Quân',
+      name: 'Nguyễn Minh Quân',
     });
-    ownerId = owner.id;
-    const org = await createOrg(db, {
-      slug: `sign-w53c-${randomUUID().slice(0, 8)}`,
-      name: 'Công ty TNHH Công nghệ Ludy Việt Nam',
-      ownerUserId: ownerId,
-    });
-    orgId = org.orgId;
+    orgId = (await createOrg(runtime, asUser(ownerId), 'Công ty TNHH Công nghệ Ludy Việt Nam')).orgId;
+    await runtime.execute(
+      'kernel.org.set_app',
+      { module: 'sign', enabled: true },
+      { actor: asUser(ownerId), orgId },
+    );
 
-    const otherOwner = await upsertIdentity(db, {
-      provider: 'dev',
+    otherOwnerId = await upsertIdentity(appDb, {
+      issuer: 'https://auth.example.com',
       subject: `sign-w53c-other-${randomUUID()}`,
       email: `w53c-other-${randomUUID().slice(0, 8)}@example.com`,
-      displayName: 'Trần Quốc Bảo',
+      name: 'Trần Quốc Bảo',
     });
-    otherOwnerId = otherOwner.id;
-    const otherOrg = await createOrg(db, {
-      slug: `sign-w53c-other-${randomUUID().slice(0, 8)}`,
-      name: 'Công ty TNHH Khác',
-      ownerUserId: otherOwnerId,
-    });
-    otherOrgId = otherOrg.orgId;
+    otherOrgId = (await createOrg(runtime, asUser(otherOwnerId), 'Công ty TNHH Khác')).orgId;
+    await runtime.execute(
+      'kernel.org.set_app',
+      { module: 'sign', enabled: true },
+      { actor: asUser(otherOwnerId), orgId: otherOrgId },
+    );
   }, 60_000);
 
   afterAll(async () => {
@@ -307,15 +303,13 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
     expect(linkRes.token).toBeTruthy();
     const tokenHash = hashSigningToken(linkRes.token);
 
-    // 4. Verify public_direct_starter_config returns starterConfig when org_app_on('sign') is active
-    const starterMeta = await runtime.orgless(async (db) => {
-      const { rows } = await sql<{ cfg: { orgId: string; templateId: string; starterConfig: unknown } | null }>`
-        SELECT ludy_sign.public_direct_starter_config(${tokenHash}) AS cfg
-      `.execute(db);
-      return rows[0]?.cfg ?? null;
-    });
-    expect(starterMeta?.orgId).toBe(orgId);
-    expect(starterMeta?.templateId).toBe(created.templateId);
+    // 4. Verify system query sign.template.starter_config_get returns starterConfig for active template
+    const starterMeta = await runtime.query<{ starterConfig: { templateKind: string } | null }>(
+      'sign.template.starter_config_get',
+      { templateId: created.templateId },
+      { actor: asSystem('sign.starter_reflow'), orgId },
+    );
+    expect(starterMeta.starterConfig?.templateKind).toBe('service_agreement');
 
     // 5. Simulate /-/sign/d submission with long Vietnamese address + {{signature, r1}} injection attempt + decimal value
     const longAddress =
@@ -507,17 +501,17 @@ suite('eSign Wave 53C Zero-Word Starter Template -> Public Web Form A4 PDF Auto-
       ),
     ).rejects.toMatchObject({ status: 403 });
 
-    // 8. Security invariant: org_app_on(org_id, 'sign') disabled -> public_direct_starter_config returns NULL (opaque 404)
+    // 8. Security invariant: org_app_on(org_id, 'sign') disabled -> public_direct_resolve returns NULL (opaque 404)
     await runtime.execute(
-      'kernel.org.app.set',
-      { app: 'sign', enabled: false },
+      'kernel.org.set_app',
+      { module: 'sign', enabled: false },
       { actor: asUser(ownerId), orgId },
     );
     const disabledMeta = await runtime.orgless(async (db) => {
-      const { rows } = await sql<{ cfg: unknown }>`
-        SELECT ludy_sign.public_direct_starter_config(${tokenHash}) AS cfg
+      const { rows } = await sql<{ resolved: unknown }>`
+        SELECT ludy_sign.public_direct_resolve(${tokenHash}, ${null}) AS resolved
       `.execute(db);
-      return rows[0]?.cfg ?? null;
+      return rows[0]?.resolved ?? null;
     });
     expect(disabledMeta).toBeNull();
   }, 60_000);

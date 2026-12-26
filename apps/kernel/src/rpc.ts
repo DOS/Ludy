@@ -19537,7 +19537,7 @@ export function createRpcHandler(
             const enableDynamicReflow = Boolean(input.enableDynamicReflow);
             if (enableDynamicReflow && !isDynamicReflowStarterKind(input.kind)) {
               throw new DomainError(
-                'SIGN_INVALID_STARTER_KIND',
+                'VALIDATION',
                 422,
                 'Dynamic A4 PDF auto-reflow is supported for service, freelancer, lease, NDA, goods purchase, and business cooperation starters',
               );

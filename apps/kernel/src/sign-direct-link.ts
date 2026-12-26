@@ -618,28 +618,29 @@ export async function runSignDirectStart(
   // Wave 53C (#12995): Synchronous zero-Word A4 PDF auto-reflow for Dynamic Reflow Starter templates.
   // Runs strictly after OTP, rate-limiting, org_app_on('sign'), intake validation, and max_uses checks passed.
   if (store) {
-    const starterMeta = await runtime.orgless(async (db) => {
-      const { rows } = await sql<{
-        cfg: {
-          orgId: string;
-          templateId: string;
-          orgName: string;
-          starterConfig: unknown;
-        } | null;
-      }>`
-        SELECT ludy_sign.public_direct_starter_config(${tokenHash}) AS cfg
-      `.execute(db);
-      return rows[0]?.cfg ?? null;
-    });
+    const starterMeta = await runtime.query<{ starterConfig: unknown }>(
+      'sign.template.starter_config_get',
+      { templateId: res.templateId },
+      { actor: STARTER_REFLOW_SYSTEM, orgId: res.orgId },
+    );
 
-    if (starterMeta && starterMeta.orgId === res.orgId && starterMeta.templateId === res.templateId) {
+    if (starterMeta.starterConfig) {
       const parsedConfig = zSignTemplateStarterConfig.safeParse(starterMeta.starterConfig);
       if (parsedConfig.success) {
-        const draftVars = buildStarterDraftVariablesFromConfig({
-          config: parsedConfig.data,
-          submittedName: parsed.data.name,
-          values: parsed.data.intakeValues ?? null,
-        });
+        let draftVars: ReturnType<typeof buildStarterDraftVariablesFromConfig>;
+        try {
+          draftVars = buildStarterDraftVariablesFromConfig({
+            config: parsedConfig.data,
+            submittedName: parsed.data.name,
+            values: parsed.data.intakeValues ?? null,
+          });
+        } catch (err) {
+          throw new DomainError(
+            'SIGN_INVALID_INTAKE_VALUE',
+            422,
+            err instanceof Error ? err.message : 'Invalid starter contract intake value',
+          );
+        }
         const rendered = renderStarterContractPdf(draftVars);
         const storageKey = fileKey(res.orgId, rendered.sha256);
         const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);

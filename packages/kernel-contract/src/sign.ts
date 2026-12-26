@@ -3159,11 +3159,11 @@ export const zSignTemplateStarterPartyPartialConfig = z.strictObject({
 export const zSignTemplateStarterClauseConfig = z.strictObject({
   heading: z.string().trim().min(1).max(200),
   body: z.string().trim().min(1).max(3000),
-  proposedByAi: z.boolean().default(false),
+  proposedByAi: z.boolean(),
 });
 
 export const zSignTemplateStarterConfig = z.strictObject({
-  version: z.literal(1).default(1),
+  version: z.literal(1),
   templateKind: zSignDynamicReflowStarterKind,
   partyA: zSignTemplateStarterPartyConfig,
   defaultPartyB: zSignTemplateStarterPartyPartialConfig.optional(),
@@ -3174,9 +3174,9 @@ export const zSignTemplateStarterConfig = z.strictObject({
     .regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/, 'Contract value must be a non-negative decimal string')
     .nullable()
     .optional(),
-  currency: z.enum(['VND', 'USD']).default('VND'),
+  currency: z.enum(['VND', 'USD']),
   defaultExpiryMonths: z.number().int().min(1).max(120).nullable().optional(),
-  customClauses: z.array(zSignTemplateStarterClauseConfig).max(15).default([]),
+  customClauses: z.array(zSignTemplateStarterClauseConfig).max(15),
 });
 export type SignTemplateStarterConfig = z.infer<typeof zSignTemplateStarterConfig>;
 

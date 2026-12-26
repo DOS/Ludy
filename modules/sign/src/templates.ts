@@ -7221,7 +7221,7 @@ export const templateApplyStarterReflow = defineCommand({
       );
     }
     if (env.status !== 'draft' && env.status !== 'sent') {
-      throw new DomainError('SIGN_INVALID_STATE', 409, 'Only draft or sent envelopes can receive starter reflow');
+      throw new DomainError('SIGN_ENVELOPE_NOT_DRAFT', 409, 'Only draft or sent envelopes can receive starter reflow');
     }
 
     const signedSigner = await ctx.trx
@@ -7233,7 +7233,7 @@ export const templateApplyStarterReflow = defineCommand({
       .limit(1)
       .executeTakeFirst();
     if (signedSigner) {
-      throw new DomainError('SIGN_INVALID_STATE', 409, 'Cannot reflow PDF after a signer has already signed');
+      throw new DomainError('SIGN_ENVELOPE_NOT_DRAFT', 409, 'Cannot reflow PDF after a signer has already signed');
     }
 
     const file = await requireSignSourceFile(ctx, input.fileId);
@@ -7363,10 +7363,30 @@ export const signTemplateCommands: SignCommandList = [
   docxMergeComplete,
 ];
 
+export const templateStarterConfigGet = defineQuery({
+  name: 'sign.template.starter_config_get',
+  input: z.strictObject({ templateId: zId }),
+  access: 'system',
+  handler: async (ctx, input) => {
+    assertSystemQuery(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.template')
+      .select(['id', 'status', 'starter_config_json'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.templateId)
+      .executeTakeFirst();
+    if (!row || row.status !== 'active') {
+      return { starterConfig: null };
+    }
+    return { starterConfig: parseStarterConfig(row.starter_config_json) };
+  },
+});
+
 export const signTemplateQueries: SignQueryList = [
   templateList,
   templateListStarters,
   templateGet,
   templateInspectJobData,
+  templateStarterConfigGet,
   docxMergePayload,
 ];
