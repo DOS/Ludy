@@ -246,6 +246,44 @@ const signPostSealRecordAction = defineCommand({
       env.source_kind === 'crm_quote' || env.source_kind === 'crm_order'
         ? 'revenue'
         : (input.contractDirection ?? existing?.contract_direction ?? defaultDirection);
+
+    if (
+      input.salesInvoiceDraftId !== undefined &&
+      input.salesInvoiceDraftId !== null &&
+      existing?.sales_invoice_draft_id &&
+      existing.sales_invoice_draft_id !== input.salesInvoiceDraftId
+    ) {
+      throw new DomainError(
+        'SIGN_POST_SEAL_INVOICE_ALREADY_RECORDED',
+        409,
+        'A sales e-invoice draft is already recorded for this envelope; clear it explicitly before recording another',
+      );
+    }
+    if (
+      input.expenseBillRefId !== undefined &&
+      input.expenseBillRefId !== null &&
+      existing?.expense_bill_ref_id &&
+      existing.expense_bill_ref_id !== input.expenseBillRefId
+    ) {
+      throw new DomainError(
+        'SIGN_POST_SEAL_EXPENSE_ALREADY_RECORDED',
+        409,
+        'An expense bill reference is already recorded for this envelope; clear it explicitly before recording another',
+      );
+    }
+    if (
+      input.projectId !== undefined &&
+      input.projectId !== null &&
+      existing?.project_id &&
+      existing.project_id !== input.projectId
+    ) {
+      throw new DomainError(
+        'SIGN_POST_SEAL_PROJECT_ALREADY_RECORDED',
+        409,
+        'A kickoff project is already recorded for this envelope; clear it explicitly before recording another',
+      );
+    }
+
     const nextSalesInvoiceDraftId =
       input.salesInvoiceDraftId !== undefined
         ? input.salesInvoiceDraftId
@@ -316,98 +354,141 @@ const signPostSealPendingList = defineQuery({
     const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
     const includeSkipped = input.includeSkipped === true;
 
-    let query = ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .leftJoin('ludy_sign.envelope_post_seal_state as s', (join) =>
-        join.onRef('s.org_id', '=', 'e.org_id').onRef('s.envelope_id', '=', 'e.id'),
-      )
-      .select([
-        'e.id as envelope_id',
-        'e.title',
-        'e.source_kind',
-        'e.source_id',
-        'e.certificate_code',
-        'e.completed_at',
-        's.envelope_id as state_envelope_id',
-        's.contract_direction',
-        's.sales_invoice_draft_id',
-        's.expense_bill_ref_id',
-        's.project_id',
-        's.crm_synced_at',
-        's.ops_status',
-        's.updated_by',
-        's.updated_at',
-      ])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', '=', 'completed')
-      .where('e.seal_status', '=', 'sealed')
-      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes']);
+    const buildBaseQuery = () => {
+      let query = ctx.trx
+        .selectFrom('ludy_sign.envelope as e')
+        .leftJoin('ludy_sign.envelope_post_seal_state as s', (join) =>
+          join.onRef('s.org_id', '=', 'e.org_id').onRef('s.envelope_id', '=', 'e.id'),
+        )
+        .select([
+          'e.id as envelope_id',
+          'e.title',
+          'e.source_kind',
+          'e.source_id',
+          'e.certificate_code',
+          'e.completed_at',
+          's.envelope_id as state_envelope_id',
+          's.contract_direction',
+          's.sales_invoice_draft_id',
+          's.expense_bill_ref_id',
+          's.project_id',
+          's.crm_synced_at',
+          's.ops_status',
+          's.updated_by',
+          's.updated_at',
+        ])
+        .where('e.org_id', '=', ctx.orgId)
+        .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+        .where('e.status', '=', 'completed')
+        .where('e.seal_status', '=', 'sealed')
+        .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes']);
 
-    query = applyEnvelopeVisibilityFilter(ctx, query, 'e');
-    query = applyMeetingMinutesVisibilityFilter(ctx, query, 'e');
+      query = applyEnvelopeVisibilityFilter(ctx, query, 'e');
+      query = applyMeetingMinutesVisibilityFilter(ctx, query, 'e');
 
-    if (includeSkipped) {
-      query = query.where((eb) =>
-        eb.or([
-          eb('s.ops_status', 'is', null),
-          eb('s.ops_status', 'in', ['pending', 'skipped']),
-        ]),
-      );
-    } else {
-      query = query.where((eb) =>
-        eb.or([eb('s.ops_status', 'is', null), eb('s.ops_status', '=', 'pending')]),
-      );
-    }
+      if (includeSkipped) {
+        query = query.where((eb) =>
+          eb.or([
+            eb('s.ops_status', 'is', null),
+            eb('s.ops_status', 'in', ['pending', 'skipped']),
+          ]),
+        );
+      } else {
+        query = query.where((eb) =>
+          eb.or([eb('s.ops_status', 'is', null), eb('s.ops_status', '=', 'pending')]),
+        );
+      }
 
-    const fetchLimit = input.contractDirection ? Math.min(limit * 3, 300) : limit;
-    const rows = await query
-      .orderBy(sql`e.completed_at DESC NULLS LAST`)
-      .orderBy('e.id', 'desc')
-      .limit(fetchLimit)
-      .execute();
+      if (input.contractDirection) {
+        query = query.where((eb) =>
+          eb.or([
+            eb('s.contract_direction', 'is', null),
+            eb('s.contract_direction', '=', input.contractDirection!),
+          ]),
+        );
+      }
+      return query;
+    };
 
     const items: SignPostSealPendingItem[] = [];
-    for (const row of rows) {
-      const state: SignPostSealStateRecord =
-        row.state_envelope_id !== null &&
-        row.contract_direction !== null &&
-        row.ops_status !== null &&
-        row.updated_at !== null
-          ? formatPersistedState({
-              envelope_id: row.state_envelope_id,
-              contract_direction: row.contract_direction,
-              sales_invoice_draft_id: row.sales_invoice_draft_id,
-              expense_bill_ref_id: row.expense_bill_ref_id,
-              project_id: row.project_id,
-              crm_synced_at: row.crm_synced_at,
-              ops_status: row.ops_status,
-              updated_by: row.updated_by,
-              updated_at: row.updated_at,
-            })
-          : formatDefaultState({
-              id: row.envelope_id,
-              source_kind: row.source_kind,
-              title: row.title,
-            });
+    const batchSize = input.contractDirection ? Math.min(Math.max(limit * 2, 50), 100) : limit;
+    const maxBatches = input.contractDirection ? 10 : 1;
+    let cursorCompletedAt: Date | string | null = null;
+    let cursorId: string | null = null;
+    let hasCursor = false;
 
-      if (input.contractDirection && state.contractDirection !== input.contractDirection) {
-        continue;
+    for (let batch = 0; batch < maxBatches && items.length < limit; batch += 1) {
+      let query = buildBaseQuery();
+      if (hasCursor && cursorId !== null) {
+        if (cursorCompletedAt !== null) {
+          const cursorIso = toIsoOrNull(cursorCompletedAt);
+          query = query.where(
+            sql<boolean>`(e.completed_at IS NULL OR e.completed_at < ${cursorIso}::timestamptz OR (e.completed_at = ${cursorIso}::timestamptz AND e.id < ${cursorId}::uuid))`,
+          );
+        } else {
+          query = query.where(sql<boolean>`(e.completed_at IS NULL AND e.id < ${cursorId}::uuid)`);
+        }
       }
 
-      items.push({
-        envelopeId: row.envelope_id,
-        title: row.title,
-        sourceKind: row.source_kind,
-        sourceId: row.source_id,
-        certificateCode: row.certificate_code,
-        completedAt: toIsoOrNull(row.completed_at),
-        state,
-      });
+      const rows = await query
+        .orderBy(sql`e.completed_at DESC NULLS LAST`)
+        .orderBy('e.id', 'desc')
+        .limit(batchSize)
+        .execute();
 
-      if (items.length >= limit) {
+      if (rows.length === 0) {
         break;
       }
+
+      for (const row of rows) {
+        const state: SignPostSealStateRecord =
+          row.state_envelope_id !== null &&
+          row.contract_direction !== null &&
+          row.ops_status !== null &&
+          row.updated_at !== null
+            ? formatPersistedState({
+                envelope_id: row.state_envelope_id,
+                contract_direction: row.contract_direction,
+                sales_invoice_draft_id: row.sales_invoice_draft_id,
+                expense_bill_ref_id: row.expense_bill_ref_id,
+                project_id: row.project_id,
+                crm_synced_at: row.crm_synced_at,
+                ops_status: row.ops_status,
+                updated_by: row.updated_by,
+                updated_at: row.updated_at,
+              })
+            : formatDefaultState({
+                id: row.envelope_id,
+                source_kind: row.source_kind,
+                title: row.title,
+              });
+
+        if (input.contractDirection && state.contractDirection !== input.contractDirection) {
+          continue;
+        }
+
+        items.push({
+          envelopeId: row.envelope_id,
+          title: row.title,
+          sourceKind: row.source_kind,
+          sourceId: row.source_id,
+          certificateCode: row.certificate_code,
+          completedAt: toIsoOrNull(row.completed_at),
+          state,
+        });
+
+        if (items.length >= limit) {
+          break;
+        }
+      }
+
+      if (rows.length < batchSize) {
+        break;
+      }
+      const last = rows[rows.length - 1]!;
+      cursorCompletedAt = last.completed_at;
+      cursorId = last.envelope_id;
+      hasCursor = true;
     }
 
     return { items };

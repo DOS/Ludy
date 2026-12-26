@@ -71220,6 +71220,8 @@ export const vi = {
       opsSkipButton: 'Bỏ qua',
       opsReopenButton: 'Mở lại',
       opsStatusUpdatedToast: 'Đã cập nhật trạng thái xử lý sau ký.',
+      stateRetryButton: 'Thử lại',
+      resetHandoffLinkButton: 'Đặt lại để tạo mới',
     },
     completionKit: {
       sectionTitle: 'Chứng nhận xác thực và bàn giao',

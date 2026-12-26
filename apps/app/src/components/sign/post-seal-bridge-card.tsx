@@ -962,10 +962,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       return { moved, syncFailed: null };
     },
     onSuccess: (res) => {
-      recordPostSealMutation.mutate({ crmSyncedAt: new Date().toISOString() });
       if (res.syncFailed) {
         toast(t('moveSucceededSyncFailedToast'), 'error');
       } else {
+        recordPostSealMutation.mutate({ crmSyncedAt: new Date().toISOString() });
         toast(t('dealWonToast'));
       }
     },
@@ -1003,6 +1003,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       return updated;
     },
     onSuccess: async () => {
+      recordPostSealMutation.mutate({ crmSyncedAt: new Date().toISOString() });
       toast(t('dealAmountSyncedToast'));
       await queryClient.invalidateQueries({ queryKey: orpc.crm.deals.key() });
     },
@@ -1083,11 +1084,13 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
 
   const protocolCurrencyUnsupported = contractCurrency !== 'VND';
   const protocolCurrencyNoteId = `${idPrefix}-protocol-currency-unsupported-note`;
+  const postSealStateUnavailable = postSealStateQuery.isPending || postSealStateQuery.isError;
   const isExpenseContract = isStandalone && contractDirection === 'expense';
   const invoiceAlreadyCreated = Boolean(persistedInvoiceDraftId);
   const projectAlreadyCreated = Boolean(persistedProjectId || createdProject);
   const resolvedProjectId = persistedProjectId ?? createdProject?.projectId ?? null;
   const invoiceButtonDisabled =
+    postSealStateUnavailable ||
     invoiceAlreadyCreated ||
     isExpenseContract ||
     sourceStateLoadingOrMissing ||
@@ -1099,10 +1102,12 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const crmDisabledNoteId = `${idPrefix}-crm-disabled-note`;
   const orderCancelledNoteId = `${idPrefix}-order-cancelled-note`;
   const currencyUnsupportedNoteId = `${idPrefix}-currency-unsupported-note`;
+  const expenseHintNoteId = `${idPrefix}-expense-finance-hint`;
   const invoiceDescribedByIds: string[] = [];
   if (showCrmDisabledNote) invoiceDescribedByIds.push(crmDisabledNoteId);
   if (showOrderCancelledNote) invoiceDescribedByIds.push(orderCancelledNoteId);
   if (showCurrencyUnsupportedNote) invoiceDescribedByIds.push(currencyUnsupportedNoteId);
+  if (isExpenseContract) invoiceDescribedByIds.push(expenseHintNoteId);
   const invoiceDescribedBy =
     invoiceButtonDisabled && invoiceDescribedByIds.length > 0 ? invoiceDescribedByIds.join(' ') : undefined;
 
@@ -1128,6 +1133,25 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
       </CardHeader>
 
       <CardContent className="space-y-3 text-xs">
+        {postSealStateQuery.isError ? (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-2.5"
+            data-testid="post-seal-state-error-box"
+          >
+            <ErrorText>{errorMessage(postSealStateQuery.error)}</ErrorText>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => void postSealStateQuery.refetch()}
+              data-testid="post-seal-state-retry-btn"
+            >
+              {t('stateRetryButton')}
+            </Button>
+          </div>
+        ) : null}
+
         {isStandalone ? (
           <div
             className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/10 p-2"
@@ -1254,7 +1278,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
             ) : null}
 
             {isExpenseContract ? (
-              <p className="text-muted-foreground" data-testid="post-seal-expense-finance-hint">
+              <p id={expenseHintNoteId} className="text-muted-foreground" data-testid="post-seal-expense-finance-hint">
                 {t('directionExpenseFinanceHint')}
               </p>
             ) : null}
@@ -1277,14 +1301,32 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                     {t('skippedLinesNote', { lines: invoiceNotice.skippedLines.join(', ') })}
                   </p>
                 ) : null}
-                <Link
-                  to="/$slug/sales-invoices"
-                  params={{ slug }}
-                  className="mt-1 inline-flex min-h-11 items-center font-medium text-link underline"
-                  data-testid="post-seal-open-invoices-link"
-                >
-                  {t('openSalesInvoicesLink')}
-                </Link>
+                <div className="mt-1 flex flex-wrap items-center gap-3">
+                  <Link
+                    to="/$slug/sales-invoices"
+                    params={{ slug }}
+                    className="inline-flex min-h-11 items-center font-medium text-link underline"
+                    data-testid="post-seal-open-invoices-link"
+                  >
+                    {t('openSalesInvoicesLink')}
+                  </Link>
+                  {persistedInvoiceDraftId && canEdit ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="min-h-11 text-xs text-muted-foreground"
+                      disabled={recordPostSealMutation.isPending}
+                      onClick={() => {
+                        setInvoiceNotice(null);
+                        recordPostSealMutation.mutate({ salesInvoiceDraftId: null });
+                      }}
+                      data-testid="post-seal-reset-invoice-btn"
+                    >
+                      {t('resetHandoffLinkButton')}
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             ) : null}
 
@@ -1392,7 +1434,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 size="sm"
                 variant={hasFinance ? 'outline' : 'default'}
                 className="min-h-11"
-                disabled={projectAlreadyCreated}
+                disabled={postSealStateUnavailable || projectAlreadyCreated}
                 onClick={() => setProjectDialogOpen(true)}
                 data-testid="post-seal-create-project-btn"
               >
@@ -1410,14 +1452,32 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                       })
                     : t('persistedProjectCreatedNote')}
                 </p>
-                <Link
-                  to="/$slug/projects/$id"
-                  params={{ slug, id: resolvedProjectId }}
-                  className="mt-1 inline-flex min-h-11 items-center font-medium text-link underline"
-                  data-testid="post-seal-open-project-link"
-                >
-                  {t('openCreatedProjectLink')}
-                </Link>
+                <div className="mt-1 flex flex-wrap items-center gap-3">
+                  <Link
+                    to="/$slug/projects/$id"
+                    params={{ slug, id: resolvedProjectId }}
+                    className="inline-flex min-h-11 items-center font-medium text-link underline"
+                    data-testid="post-seal-open-project-link"
+                  >
+                    {t('openCreatedProjectLink')}
+                  </Link>
+                  {persistedProjectId && canEdit ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="min-h-11 text-xs text-muted-foreground"
+                      disabled={recordPostSealMutation.isPending}
+                      onClick={() => {
+                        setCreatedProject(null);
+                        recordPostSealMutation.mutate({ projectId: null });
+                      }}
+                      data-testid="post-seal-reset-project-btn"
+                    >
+                      {t('resetHandoffLinkButton')}
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             ) : null}
 

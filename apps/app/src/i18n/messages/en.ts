@@ -71187,6 +71187,8 @@ export const en = {
       opsSkipButton: 'Skip',
       opsReopenButton: 'Reopen',
       opsStatusUpdatedToast: 'Updated post-seal handoff status.',
+      stateRetryButton: 'Retry',
+      resetHandoffLinkButton: 'Reset to create again',
     },
     completionKit: {
       sectionTitle: 'Verification certificate and handoff',

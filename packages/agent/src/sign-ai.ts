@@ -9155,7 +9155,7 @@ function inferDeterministicPostSealDirection(request: SignPostSealDraftRequest):
       directionRationale:
         lang === 'en'
           ? 'Linked to a CRM quote or sales order (revenue contract).'
-          : 'Lien ket voi bao gia hoac don hang CRM (hop dong thu / ban ra).',
+          : 'Liên kết với báo giá hoặc đơn hàng CRM (hợp đồng thu / bán ra).',
     };
   }
   const folded = request.envelopeTitle
@@ -9191,7 +9191,7 @@ function inferDeterministicPostSealDirection(request: SignPostSealDraftRequest):
       directionRationale:
         lang === 'en'
           ? 'Title indicates a supplier, lease, or purchase agreement (expense contract).'
-          : 'Tieu de the hien hop dong mua hang, thue hoac nha cung cap (hop dong chi / mua vao).',
+          : 'Tiêu đề thể hiện hợp đồng mua hàng, thuê hoặc nhà cung cấp (hợp đồng chi / mua vào).',
     };
   }
   const internalPatterns = [/\bnoi bo\b/, /\bquyet dinh\b/, /\bbo nhiem\b/, /\bquy che\b/, /\binternal\b/];
@@ -9201,7 +9201,7 @@ function inferDeterministicPostSealDirection(request: SignPostSealDraftRequest):
       directionRationale:
         lang === 'en'
           ? 'Title indicates an internal governance document.'
-          : 'Tieu de the hien van ban noi bo.',
+          : 'Tiêu đề thể hiện văn bản nội bộ.',
     };
   }
   return {
@@ -9209,7 +9209,7 @@ function inferDeterministicPostSealDirection(request: SignPostSealDraftRequest):
     directionRationale:
       lang === 'en'
         ? 'Defaulted to revenue (sales) contract; switch to Expense if this is a supplier bill.'
-        : 'Mac dinh la hop dong thu (ban ra); chuyen sang Chi (mua vao) neu la hop dong nha cung cap.',
+        : 'Mặc định là hợp đồng thu (bán ra); chuyển sang Chi (mua vào) nếu là hợp đồng nhà cung cấp.',
   };
 }
 
@@ -9537,7 +9537,6 @@ export function checkSignPostSealDraft(
     ...obligationChunks,
     ...pricingChunks,
     ...(request.parties ?? []).map((p) => `${p.name} ${p.roleLabel ?? ''}`),
-    ...(request.pages ?? []).slice(0, 3).map((p) => p.text.slice(0, 3000)),
   ];
   const sourceRaw = sourceChunks.join('\n');
   const sourceAddresses = new Set(extractAddressTokens(normalizeAddressText(sourceRaw)));
@@ -9590,6 +9589,29 @@ export function checkSignPostSealDraft(
 
   const suggestedDueDate = sanitizeGroundedDate(raw.suggestedDueDate);
 
+  const pageChunks = (request.pages ?? []).slice(0, 3).map((p) => p.text.slice(0, 3000));
+  const directionSourceRaw = [...sourceChunks, ...pageChunks].join('\n');
+  const directionSourceAddresses = new Set(extractAddressTokens(normalizeAddressText(directionSourceRaw)));
+  const directionSourceNumbers = buildSourceNumberContext(directionSourceRaw);
+  const isUnsafeDirectionText = createSignOutputTextChecker([directionSourceRaw]);
+  const sanitizeDirectionField = (val: string | null | undefined, maxLen: number): string | null => {
+    if (typeof val !== 'string' || val.trim().length === 0) return null;
+    const cleaned = neutralizeSignTagBraces(oneLine(val, maxLen))
+      .replace(/[\u2013\u2014]/g, '-')
+      .trim();
+    if (
+      !cleaned ||
+      hasPromptMarkupLeak(val) ||
+      hasUnsourcedLinkOrEmail(cleaned, directionSourceAddresses) ||
+      hasInventedNumbers(cleaned, directionSourceNumbers, 0) ||
+      isUnsafeDirectionText(cleaned)
+    ) {
+      droppedCount += 1;
+      return null;
+    }
+    return cleaned;
+  };
+
   let contractDirection: SignPostSealDraftContractDirection | null = null;
   let directionRationale: string | null = null;
   let directionQuoteExcerpt: string | null = null;
@@ -9602,17 +9624,21 @@ export function checkSignPostSealDraft(
     raw.contractDirection === 'internal'
   ) {
     contractDirection = raw.contractDirection;
-    directionRationale = sanitizeField(raw.directionRationale, 300);
-    const candidateQuote = sanitizeField(raw.directionQuoteExcerpt, 240);
+    directionRationale = sanitizeDirectionField(raw.directionRationale, 300);
+    const candidateQuote = sanitizeDirectionField(raw.directionQuoteExcerpt, 240);
     if (candidateQuote && (request.pages?.length ?? 0) > 0) {
       const normQuote = candidateQuote.replace(/\s+/g, ' ').trim().toLowerCase();
-      const matchedPage = (request.pages ?? []).find((p) => {
-        if (raw.directionPageNumber && p.page !== raw.directionPageNumber) return false;
-        return p.text.replace(/\s+/g, ' ').toLowerCase().includes(normQuote);
-      });
-      if (matchedPage) {
-        directionQuoteExcerpt = candidateQuote;
-        directionPageNumber = matchedPage.page;
+      if (normQuote.length >= 6) {
+        const matchedPage = (request.pages ?? []).find((p) => {
+          if (raw.directionPageNumber && p.page !== raw.directionPageNumber) return false;
+          return p.text.replace(/\s+/g, ' ').toLowerCase().includes(normQuote);
+        });
+        if (matchedPage) {
+          directionQuoteExcerpt = candidateQuote;
+          directionPageNumber = matchedPage.page;
+        } else {
+          droppedCount += 1;
+        }
       } else {
         droppedCount += 1;
       }

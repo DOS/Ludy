@@ -3035,6 +3035,11 @@ export async function draftEnvelopePostSealSummary(
       };
     }
 
+    const resolvedDirection = aiRes.contractDirection ?? fallback.contractDirection;
+    const resolvedRationale =
+      aiRes.directionRationale ??
+      (resolvedDirection === fallback.contractDirection ? fallback.directionRationale : null);
+
     return {
       ai: 'used',
       invoiceDescription: aiRes.invoiceDescription ?? fallback.invoiceDescription,
@@ -3042,8 +3047,8 @@ export async function draftEnvelopePostSealSummary(
       paymentMemo: aiRes.paymentMemo ?? fallback.paymentMemo,
       suggestedDueDate: aiRes.suggestedDueDate ?? fallback.suggestedDueDate,
       projectKickoff: aiRes.projectKickoff ?? fallback.projectKickoff,
-      contractDirection: aiRes.contractDirection ?? fallback.contractDirection,
-      directionRationale: aiRes.directionRationale ?? fallback.directionRationale,
+      contractDirection: resolvedDirection,
+      directionRationale: resolvedRationale,
       directionQuoteExcerpt: aiRes.directionQuoteExcerpt ?? fallback.directionQuoteExcerpt,
       directionPageNumber: aiRes.directionPageNumber ?? fallback.directionPageNumber,
       proposedByAi: true,

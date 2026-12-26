@@ -317,6 +317,39 @@ suite('eSign Wave 54A persistent envelope_post_seal_state ledger on PostgreSQL 1
     expect(afterInvoice.state.crmSyncedAt).toBe(crmSyncedAt);
     expect(afterInvoice.state.updatedBy).toBe(ownerA);
 
+    // 5b. Concurrent/stale overwrite with a DIFFERENT project or invoice ID fails with 409; explicit null clear succeeds
+    await expect(
+      runtime.execute(
+        'sign.post_seal.record_action',
+        { envelopeId: envRevenue, projectId: randomUUID() },
+        { actor: asUser(memberA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_POST_SEAL_PROJECT_ALREADY_RECORDED', status: 409 });
+
+    await expect(
+      runtime.execute(
+        'sign.post_seal.record_action',
+        { envelopeId: envRevenue, salesInvoiceDraftId: randomUUID() },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_POST_SEAL_INVOICE_ALREADY_RECORDED', status: 409 });
+
+    const clearedInvoice = await runtime.execute<SignPostSealRecordActionResult>(
+      'sign.post_seal.record_action',
+      { envelopeId: envRevenue, salesInvoiceDraftId: null },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(clearedInvoice.state.salesInvoiceDraftId).toBeNull();
+    expect(clearedInvoice.state.projectId).toBe(projectId);
+
+    const replacementInvoiceId = randomUUID();
+    const reRecordedInvoice = await runtime.execute<SignPostSealRecordActionResult>(
+      'sign.post_seal.record_action',
+      { envelopeId: envRevenue, salesInvoiceDraftId: replacementInvoiceId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(reRecordedInvoice.state.salesInvoiceDraftId).toBe(replacementInvoiceId);
+
     // 6. pending_list excludes hr_contract & meeting_minutes and supports direction/status filters
     const pendingAll = await runtime.query<SignPostSealPendingListResult>(
       'sign.post_seal.pending_list',
