@@ -308,9 +308,12 @@ describe('Vy chat attachment validation, framing, and i18n helpers (#13114)', ()
     expect(nextAttachmentPollDelayMs(1)).toBe(1500);
     expect(nextAttachmentPollDelayMs(20)).toBe(5000);
 
+    expect(filterAvailableWorkflows(['finance_inbox', 'esign_draft', 'crm_dossier', 'hr_cv'], ['finance', 'crm', 'hr'])).toEqual([
+      'finance_inbox',
+      'crm_dossier',
+    ]);
     expect(filterAvailableWorkflows(['finance_inbox', 'esign_draft', 'crm_dossier', 'hr_cv'], ['finance', 'hr'])).toEqual([
       'finance_inbox',
-      'hr_cv',
     ]);
   });
 
@@ -676,11 +679,13 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
     expect(removeBtn.className).toContain('min-h-11');
     expect(removeBtn.className).toContain('min-w-11');
 
-    // Open workflow menu and dispatch to Finance Inbox.
+    // Open workflow menu: only Phase 1 end-to-end wired targets (finance_inbox, crm_dossier) appear; dispatch to Finance Inbox.
     const workflowToggle = findByTestId(container, `coworker-attachment-workflow-toggle-${ATT_PDF_ID}`)!;
     await act(async () => {
       clickNode(workflowToggle);
     });
+    expect(findByTestId(container, `coworker-attachment-dispatch-${ATT_PDF_ID}-esign_draft`)).toBeUndefined();
+    expect(findByTestId(container, `coworker-attachment-dispatch-${ATT_PDF_ID}-hr_cv`)).toBeUndefined();
     const financeDispatchBtn = findByTestId(container, `coworker-attachment-dispatch-${ATT_PDF_ID}-finance_inbox`)!;
     await act(async () => {
       clickNode(financeDispatchBtn);
@@ -1200,7 +1205,8 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
     expect(sentPayloads[0]?.['text']).toBe('So sánh báo giá này');
     expect(textarea.value).toBe('');
 
-    // When Vy relay is off / AI unavailable, attach button degrades calmly to disabled.
+    // When Vy relay is off / AI unavailable, attach button degrades calmly to disabled,
+    // and file dragover still calls preventDefault() with dropEffect='none' so the browser never navigates away.
     relayEnabled = false;
     apiState.queryClient.clear();
     await act(async () => {
@@ -1224,5 +1230,27 @@ describe('Vy chat attachments mounted DOM behavior (#13114)', () => {
       );
     });
     await waitUntil(() => findByTestId(container, 'coworker-chat-attach')?.disabled === true, 'drawer attach disabled when Vy off');
+
+    const drawerComposer = findByTestId(container, 'vy-drawer-composer-form')!;
+    let dragOverPrevented = false;
+    const disabledDataTransfer = {
+      files: [makeFile('blocked.pdf', 'application/pdf', 512)],
+      types: ['Files'],
+      dropEffect: 'copy',
+    };
+    await act(async () => {
+      drawerComposer.dispatchEvent({
+        type: 'dragover',
+        bubbles: true,
+        cancelable: true,
+        preventDefault: () => {
+          dragOverPrevented = true;
+        },
+        dataTransfer: disabledDataTransfer,
+      });
+    });
+    expect(dragOverPrevented).toBe(true);
+    expect(disabledDataTransfer.dropEffect).toBe('none');
+    expect(findByTestId(container, 'coworker-chat-drop-overlay')).toBeUndefined();
   });
 });

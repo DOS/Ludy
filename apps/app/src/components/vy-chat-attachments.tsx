@@ -529,15 +529,27 @@ export function VyChatComposer({
   const attachButtonDisabled = !attachmentsEnabled || isStreaming || atLimit;
 
   const handleDragEnter = (event: DragEvent<HTMLElement>) => {
-    if (!attachmentsEnabled || isStreaming || !hasFileDragData(event)) return;
+    if (!hasFileDragData(event)) return;
     event.preventDefault();
+    if (!attachmentsEnabled || isStreaming) {
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+      return;
+    }
     dragDepthRef.current += 1;
     setDragActive(true);
   };
 
   const handleDragOver = (event: DragEvent<HTMLElement>) => {
-    if (!attachmentsEnabled || isStreaming || !hasFileDragData(event)) return;
+    if (!hasFileDragData(event)) return;
     event.preventDefault();
+    if (!attachmentsEnabled || isStreaming) {
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+      if (dragActive) {
+        dragDepthRef.current = 0;
+        setDragActive(false);
+      }
+      return;
+    }
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect = 'copy';
     }

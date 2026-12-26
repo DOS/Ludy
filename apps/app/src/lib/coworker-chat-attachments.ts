@@ -239,13 +239,22 @@ export function moduleForAttachmentWorkflow(target: CoworkerAttachmentWorkflowTa
   }
 }
 
+// Phase 1 UI exposes only targets whose destination screens complete the handoff without extra query wiring:
+// `finance_inbox` persists directly into Finance Inbox (/$slug/documents) and `crm_dossier` links to /$slug/companies.
+// `esign_draft` and `hr_cv` stay hidden until Sign and Recruiting screens resume fileId/jobId handoffs.
+const PHASE1_WIRED_WORKFLOWS: ReadonlySet<CoworkerAttachmentWorkflowTarget> = new Set([
+  'finance_inbox',
+  'crm_dossier',
+]);
+
 export function filterAvailableWorkflows(
   suggested: readonly CoworkerAttachmentWorkflowTarget[],
   installedModules: readonly string[],
 ): CoworkerAttachmentWorkflowTarget[] {
-  if (installedModules.length === 0) return [...suggested];
+  const wired = suggested.filter((target) => PHASE1_WIRED_WORKFLOWS.has(target));
+  if (installedModules.length === 0) return wired;
   const installed = new Set(installedModules);
-  return suggested.filter((target) => installed.has(moduleForAttachmentWorkflow(target)));
+  return wired.filter((target) => installed.has(moduleForAttachmentWorkflow(target)));
 }
 
 const FRAMED_NOTICE_MARKER =

@@ -54,7 +54,7 @@ async function installVyAttachmentMocks(page: Page): Promise<MockState> {
     });
   });
 
-  await page.route('**/api/orgs/*/coworkers/gm/threads*', async (route) => {
+  await page.route(/\/api\/orgs\/[^/]+\/coworkers\/gm\/threads(?:\/.*|\?.*)?$/, async (route) => {
     const url = route.request().url();
     const method = route.request().method();
 

@@ -237,6 +237,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const streamAbortRef = useRef<AbortController | null>(null);
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
   const removedLocalIdsRef = useRef<Set<string>>(new Set());
+  const pollAttemptsByIdRef = useRef<Map<string, number>>(new Map());
   const uploadQueueRef = useRef<Array<() => Promise<void>>>([]);
   const activeUploadCountRef = useRef(0);
   const previewUrlsRef = useRef<Map<string, string>>(new Map());
@@ -262,6 +263,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   const resetPendingAttachmentResources = useCallback(() => {
     uploadQueueRef.current = [];
     removedLocalIdsRef.current.clear();
+    pollAttemptsByIdRef.current.clear();
     for (const controller of uploadControllersRef.current.values()) {
       controller.abort();
     }
@@ -490,30 +492,28 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   useEffect(() => {
     if (!hasExtractingAttachment || !activeThreadId || !open) return;
     let cancelled = false;
-    let attempt = 0;
     let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
     const pollScopeVersion = scopeVersionRef.current;
 
-    const failRemainingPending = (timeoutMsg: string) => {
-      setPendingAttachments((prev) =>
-        prev.map((item) =>
-          item.status === 'pending'
-            ? {
-                ...item,
-                status: 'failed',
-                errorText: timeoutMsg,
-              }
-            : item,
-        ),
-      );
-      setAttachmentErrorText(timeoutMsg);
-      setAttachmentLiveAnnouncement(timeoutMsg);
-    };
-
     const tick = async () => {
       if (cancelled || scopeVersionRef.current !== pollScopeVersion) return;
-      attempt += 1;
-      const reachedLimit = attempt >= VY_ATTACHMENT_POLL_MAX_ATTEMPTS;
+      const pendingBefore = pendingAttachmentsRef.current.filter(
+        (item): item is PendingVyAttachment & { serverId: string } =>
+          item.status === 'pending' && item.serverId !== null,
+      );
+      if (pendingBefore.length === 0) return;
+
+      const nextAttempts = new Map<string, number>();
+      for (const item of pendingBefore) {
+        const count = (pollAttemptsByIdRef.current.get(item.serverId) ?? 0) + 1;
+        pollAttemptsByIdRef.current.set(item.serverId, count);
+        nextAttempts.set(item.serverId, count);
+      }
+
+      const timeoutMsg = errorMessage(new ApiError('ATTACHMENT_EXTRACTING', 409, null));
+      const missingMsg = errorMessage(new ApiError('ATTACHMENT_FILE_MISSING', 404, null));
+      const invalidMsg = errorMessage(new ApiError('ATTACHMENT_INVALID', 422, null));
+
       try {
         const res = await listCoworkerAttachments({
           orgId,
@@ -522,25 +522,46 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         });
         if (cancelled || scopeVersionRef.current !== pollScopeVersion) return;
         const byId = new Map(res.attachments.map((att) => [att.id, att]));
-        const currentPending = pendingAttachmentsRef.current;
-        const stillPending = currentPending.some((item) => {
-          if (!item.serverId || item.status !== 'pending') return false;
+        // Kernel lists up to 50 oldest rows; if the list is saturated, avoid falsely marking newer rows missing.
+        const listSaturated = res.attachments.length >= 50;
+
+        let minRemainingAttempt = Number.POSITIVE_INFINITY;
+        let timedOutAny = false;
+        for (const item of pendingBefore) {
           const latest = byId.get(item.serverId);
-          return latest !== undefined && latest.extractionStatus === 'pending';
-        });
-        const timeoutMsg = errorMessage(new ApiError('ATTACHMENT_EXTRACTING', 409, null));
-        const missingMsg = errorMessage(new ApiError('ATTACHMENT_FILE_MISSING', 404, null));
-        const invalidMsg = errorMessage(new ApiError('ATTACHMENT_INVALID', 422, null));
+          const itemAttempt = nextAttempts.get(item.serverId) ?? 1;
+          const reachedLimit = itemAttempt >= VY_ATTACHMENT_POLL_MAX_ATTEMPTS;
+          if (!latest) {
+            if (listSaturated && !reachedLimit) {
+              minRemainingAttempt = Math.min(minRemainingAttempt, itemAttempt);
+            } else {
+              pollAttemptsByIdRef.current.delete(item.serverId);
+              if (listSaturated) timedOutAny = true;
+            }
+          } else if (latest.extractionStatus === 'pending') {
+            if (reachedLimit) {
+              pollAttemptsByIdRef.current.delete(item.serverId);
+              timedOutAny = true;
+            } else {
+              minRemainingAttempt = Math.min(minRemainingAttempt, itemAttempt);
+            }
+          } else {
+            pollAttemptsByIdRef.current.delete(item.serverId);
+          }
+        }
 
         setPendingAttachments((prev) =>
           prev.map((item) => {
             if (!item.serverId || item.status !== 'pending') return item;
             const latest = byId.get(item.serverId);
+            const itemAttempt = nextAttempts.get(item.serverId) ?? 0;
+            const reachedLimit = itemAttempt >= VY_ATTACHMENT_POLL_MAX_ATTEMPTS;
             if (!latest) {
+              if (listSaturated && !reachedLimit) return item;
               return {
                 ...item,
                 status: 'failed',
-                errorText: missingMsg,
+                errorText: listSaturated ? timeoutMsg : missingMsg,
               };
             }
             if (latest.extractionStatus === 'pending') {
@@ -562,18 +583,39 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           }),
         );
 
-        if (stillPending && !reachedLimit) {
-          timer = globalThis.setTimeout(() => void tick(), nextAttachmentPollDelayMs(attempt));
-        } else if (stillPending && reachedLimit) {
+        if (timedOutAny) {
           setAttachmentErrorText(timeoutMsg);
           setAttachmentLiveAnnouncement(timeoutMsg);
         }
+        if (Number.isFinite(minRemainingAttempt)) {
+          timer = globalThis.setTimeout(() => void tick(), nextAttachmentPollDelayMs(minRemainingAttempt));
+        }
       } catch {
         if (cancelled || scopeVersionRef.current !== pollScopeVersion) return;
-        if (!reachedLimit) {
-          timer = globalThis.setTimeout(() => void tick(), nextAttachmentPollDelayMs(attempt));
-        } else {
-          failRemainingPending(errorMessage(new ApiError('ATTACHMENT_EXTRACTING', 409, null)));
+        let minRemainingAttempt = Number.POSITIVE_INFINITY;
+        const timedOutIds = new Set<string>();
+        for (const item of pendingBefore) {
+          const itemAttempt = nextAttempts.get(item.serverId) ?? 1;
+          if (itemAttempt >= VY_ATTACHMENT_POLL_MAX_ATTEMPTS) {
+            timedOutIds.add(item.serverId);
+            pollAttemptsByIdRef.current.delete(item.serverId);
+          } else {
+            minRemainingAttempt = Math.min(minRemainingAttempt, itemAttempt);
+          }
+        }
+        if (timedOutIds.size > 0) {
+          setPendingAttachments((prev) =>
+            prev.map((item) =>
+              item.serverId && timedOutIds.has(item.serverId) && item.status === 'pending'
+                ? { ...item, status: 'failed', errorText: timeoutMsg }
+                : item,
+            ),
+          );
+          setAttachmentErrorText(timeoutMsg);
+          setAttachmentLiveAnnouncement(timeoutMsg);
+        }
+        if (Number.isFinite(minRemainingAttempt)) {
+          timer = globalThis.setTimeout(() => void tick(), nextAttachmentPollDelayMs(minRemainingAttempt));
         }
       }
     };
@@ -971,13 +1013,19 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       setDispatchingKey(key);
       setAttachmentErrorText(null);
       try {
-        await dispatchCoworkerAttachment({
+        const dispatchResponse = await dispatchCoworkerAttachment({
           orgId,
           orgSlug: slug,
           threadId,
           attachmentId,
           target,
         });
+        if (dispatchResponse.result.status === 'pending' && !dispatchResponse.result.fileId) {
+          const pendingNotice = errorMessage(new ApiError('ATTACHMENT_EXTRACTING', 409, null));
+          setAttachmentErrorText(pendingNotice);
+          setAttachmentLiveAnnouncement(pendingNotice);
+          return;
+        }
         setDispatchedTargets((prev) => ({ ...prev, [attachmentId]: target }));
         const targetLabel = t(`attachments.workflowTargets.${target}`);
         const matching =
