@@ -4486,6 +4486,8 @@ export const en = {
     or: 'or',
     continueWith: 'Continue with {provider}',
     continueHosted: 'Continue with your sign-in provider',
+    oauthSignupNote: '{brand} signs you up and in with {provider}. If you do not have an account yet, choose Sign up on the next screen.',
+    oauthSignupNoteGeneric: '{brand} uses your sign-in provider to create and verify your account on the next screen.',
     emailRequired: 'Enter your email.',
     emailInvalid: 'Enter an email address such as name@company.vn.',
     passwordRequired: 'Enter your password.',
