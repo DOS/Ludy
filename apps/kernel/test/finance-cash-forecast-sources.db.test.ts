@@ -202,23 +202,18 @@ suite('cash-flow forecast recurring AR & scheduled disbursement sources (#13049)
     }
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
-    await migrate(adminUrl, MIGRATIONS);
-    await setRolePasswords(adminUrl, { app: 'app_pw', worker: 'worker_pw' });
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
-    appUrl.password = 'app_pw';
-    pool = createPool(appUrl.toString());
+    appUrl.password = 'test-app-pw';
+    pool = createPool({ connectionString: appUrl.toString(), max: 4 });
     db = createDb(pool);
-    const subjectVault = new SubjectVault(root, SUBJECT_WRAP_INFO);
-    const vault = new CredentialVault(root);
-    rt = new Runtime(db, {
-      manifests: TEST_MANIFESTS,
+    const subjectVault = new SubjectVault(new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO));
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS, subjectVault, keyedHashRoots: [hashRoot] }).register({
       commands: [...kernelCommands, ...financeCommands],
-      queries: [...kernelQueries, ...financeQueries],
-      vault,
-      subjectVault,
-      hashKey: hashRoot,
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
   }, 60_000);
 

@@ -16,7 +16,7 @@ import type { CashForecast, CashForecastItemView } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider, OrgCurrencyProvider } from '../src/i18n/provider.tsx';
-import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import {
   CASH_FORECAST_CSV_UTF8_BOM,
   buildCashForecastBaselineCsv,
@@ -176,13 +176,13 @@ describe('CashForecastView sources, trough warning, CSV tags & i18n parity (#130
       setActiveLocale(locale);
       const html = renderToStaticMarkup(
         <QueryClientProvider client={qc}>
-          <IntlProvider locale={locale} messages={locale === 'vi' ? viMessages : enMessages}>
-            <I18nProvider>
-              <OrgCurrencyProvider value="VND">
+          <OrgCurrencyProvider currency="VND">
+            <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+              <I18nProvider>
                 <CashForecastView data={makeForecast()} slug="demo" />
-              </OrgCurrencyProvider>
-            </I18nProvider>
-          </IntlProvider>
+              </I18nProvider>
+            </IntlProvider>
+          </OrgCurrencyProvider>
         </QueryClientProvider>,
       );
 
