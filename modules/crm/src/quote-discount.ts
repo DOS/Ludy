@@ -5,7 +5,7 @@
 import type { MemberRole } from '@ludy/db';
 import type { QuoteDiscountApproval } from '@ludy/kernel-contract';
 import type { QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { sql } from 'kysely';
 
 export interface DiscountLine {
@@ -25,14 +25,14 @@ const HUNDRED = money(100);
 
 function maxLinePercent(
   lines: readonly DiscountLine[],
-  thresholdDec: Decimal,
-  rateOf: (line: DiscountLine) => Decimal,
-  fixedBonus: Decimal,
+  thresholdDec: DecimalValue,
+  rateOf: (line: DiscountLine) => DecimalValue,
+  fixedBonus: DecimalValue,
 ): string | null {
   const bonusWeighted = fixedBonus.times(HUNDRED);
   let gross = money(0);
   let off = money(0);
-  const add = (line: DiscountLine, rate: Decimal) => {
+  const add = (line: DiscountLine, rate: DecimalValue) => {
     const price = money(line.quantity).times(line.unitPrice);
     if (price.lessThanOrEqualTo(0)) return;
     gross = gross.plus(price);
