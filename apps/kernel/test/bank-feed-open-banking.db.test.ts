@@ -69,6 +69,7 @@ suite('Global Open Banking connect flows (#12947)', () => {
   let wiseStatementStatus = 200;
   let wiseFailBalanceId: string | null = null;
   let wiseConnectionId = '';
+  let plaidSyncPhase: 'initial' | 'removed' = 'initial';
   const stripeAccountId = 'acct_1TestGlobal01';
 
   const owner: Account = { subject: randomUUID(), email: 'owner@open-banking.test', session: randomUUID(), userId: '' };
@@ -153,6 +154,59 @@ suite('Global Open Banking connect flows (#12947)', () => {
     }
     if (url === 'https://sandbox.plaid.com/item/public_token/exchange') {
       return jsonResponse({ access_token: 'access-sandbox-tok-1', item_id: 'item-sandbox-1' });
+    }
+    if (url === 'https://sandbox.plaid.com/accounts/get') {
+      return jsonResponse({
+        accounts: [
+          {
+            account_id: 'plaid_acc_vnd',
+            name: 'Plaid VND Operating',
+            mask: '9988',
+            balances: { iso_currency_code: 'VND' },
+          },
+        ],
+      });
+    }
+    if (url === 'https://sandbox.plaid.com/transactions/sync') {
+      if (plaidSyncPhase === 'initial') {
+        return jsonResponse({
+          added: [
+            {
+              account_id: 'plaid_acc_vnd',
+              transaction_id: 'plaid-tx-open',
+              date: '2026-12-20',
+              amount: -300000,
+              name: 'Unmatched inflow',
+              pending: false,
+              iso_currency_code: 'VND',
+            },
+            {
+              account_id: 'plaid_acc_vnd',
+              transaction_id: 'plaid-tx-matched',
+              date: '2026-12-20',
+              amount: -700000,
+              name: 'Matched inflow',
+              pending: false,
+              iso_currency_code: 'VND',
+            },
+          ],
+          modified: [],
+          removed: [],
+          next_cursor: 'plaid-cursor-1',
+          has_more: false,
+        });
+      }
+      return jsonResponse({
+        added: [],
+        modified: [],
+        removed: [
+          { account_id: 'plaid_acc_vnd', transaction_id: 'plaid-tx-open' },
+          { account_id: 'plaid_acc_vnd', transaction_id: 'plaid-tx-matched' },
+          { account_id: 'plaid_acc_other', transaction_id: 'plaid-tx-other' },
+        ],
+        next_cursor: 'plaid-cursor-2',
+        has_more: false,
+      });
     }
     if (url === 'https://bankaccountdata.gocardless.com/api/v2/token/new/') {
       return jsonResponse({ access: 'gc-jwt-1' });
@@ -405,6 +459,97 @@ suite('Global Open Banking connect flows (#12947)', () => {
     // Replay of the same CSRF state is refused.
     const replay = await rpc('bankFeeds/plaidLinkComplete', owner, { state, publicToken: 'public-sandbox-1' });
     expect(replay.status).toBe(409);
+
+    // Sync Plaid account, settle one line with a posted voucher, then process a /transactions/sync `removed` batch (#13072).
+    const plaidConnId = String(done.body.connectionId);
+    plaidSyncPhase = 'initial';
+    await runBankFeedSync({ runtime: workerRuntime, broker: vault, providers: hostedProviders }, { orgId, connectionId: plaidConnId });
+
+    const mapPlaid = await rpc('bankFeeds/map', owner, {
+      connectionId: plaidConnId,
+      externalAccountId: 'plaid_acc_vnd',
+      bankAccount: '1121',
+      idempotencyKey: randomUUID(),
+    });
+    expect(mapPlaid.status).toBe(200);
+
+    await runBankFeedSync({ runtime: workerRuntime, broker: vault, providers: hostedProviders }, { orgId, connectionId: plaidConnId });
+
+    const linesBefore = await rpc('bank/lines', owner, { bankAccount: '1121', period: '2026-12' });
+    expect(linesBefore.status).toBe(200);
+    const beforeArr = (linesBefore.body as { lines: Array<{ id: string; reference: string | null; state: { status: string } }> }).lines;
+    const openLine = beforeArr.find((l) => l.reference === 'plaid-tx-open');
+    const matchedLine = beforeArr.find((l) => l.reference === 'plaid-tx-matched');
+    expect(openLine?.state.status).toBe('open');
+    expect(matchedLine?.state.status).toBe('open');
+
+    // Settle plaid-tx-matched with a posted voucher + journal entry so it is matched/posted.
+    const adminClient = new pg.Client({ connectionString: adminUrl });
+    await adminClient.connect();
+    try {
+      const entityRes = await adminClient.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true`,
+        [orgId],
+      );
+      const legalEntityId = entityRes.rows[0]?.id as string;
+      const voucherId = randomUUID();
+      const entryId = randomUUID();
+      await adminClient.query('BEGIN');
+      try {
+        await adminClient.query('SET LOCAL session_replication_role = replica');
+        await adminClient.query(
+          `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, description, amount, bank_line_id, legal_entity_id)
+           VALUES ($1, $2, 'bank_credit', 1 + (SELECT count(*) FROM ludy_finance.cash_voucher WHERE org_id = $1), '2026-12-20', '1121', 'Plaid matched receipt', 700000, $3, $4)`,
+          [orgId, voucherId, matchedLine!.id, legalEntityId],
+        );
+        await adminClient.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2026-12-20', 'Plaid matched receipt', 'finance.cash_voucher', $3, $4)`,
+          [orgId, entryId, voucherId, legalEntityId],
+        );
+        await adminClient.query('COMMIT');
+      } catch (err) {
+        await adminClient.query('ROLLBACK');
+        throw err;
+      }
+
+      // Now pull a Plaid sync page that removes both transactions.
+      plaidSyncPhase = 'removed';
+      await runBankFeedSync({ runtime: workerRuntime, broker: vault, providers: hostedProviders }, { orgId, connectionId: plaidConnId });
+
+      // Cursor advanced to plaid-cursor-2, unmatched line dismissed, matched line preserved untouched.
+      const feedRow = await adminClient.query<{ cursor: string | null; removed_line_ids: string[] }>(
+        `SELECT cursor, removed_line_ids FROM ludy_finance.bank_feed_account WHERE org_id = $1 AND channel_connection_id = $2`,
+        [orgId, plaidConnId],
+      );
+      expect(feedRow.rows[0]?.cursor).toBe('plaid-cursor-2');
+      expect(feedRow.rows[0]?.removed_line_ids).toEqual([openLine!.id]);
+
+      // Underlying append-only bank_line row still exists in DB (immutability preserved).
+      const rawLines = await adminClient.query<{ bank_ref: string }>(
+        `SELECT bank_ref FROM ludy_finance.bank_line WHERE org_id = $1 AND bank_ref IN ('plaid-tx-open', 'plaid-tx-matched')`,
+        [orgId],
+      );
+      expect(rawLines.rows).toHaveLength(2);
+
+      // finance.bank.lines hides the dismissed unmatched line and keeps the matched line intact.
+      const linesAfter = await rpc('bank/lines', owner, { bankAccount: '1121', period: '2026-12' });
+      expect(linesAfter.status).toBe(200);
+      const afterArr = (linesAfter.body as { lines: Array<{ id: string; reference: string | null; state: { status: string } }> }).lines;
+      expect(afterArr.find((l) => l.reference === 'plaid-tx-open')).toBeUndefined();
+      expect(afterArr.find((l) => l.reference === 'plaid-tx-matched')?.state.status).toBe('matched');
+
+      // Audit event records the dismissed count and surfaces the matched removed reference for accountant review.
+      const auditRes = await adminClient.query<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.bank_feed.record_pull' ORDER BY occurred_at DESC LIMIT 1`,
+        [orgId],
+      );
+      expect(auditRes.rows[0]?.detail.removedLinesDismissed).toBe(1);
+      expect(auditRes.rows[0]?.detail.removedProtectedReferences).toEqual(['plaid-tx-matched']);
+      expect(auditRes.rows[0]?.detail.removedNeedsReview).toBe(true);
+    } finally {
+      await adminClient.end();
+    }
   });
 
   it('enforces CSRF state + server-bound requisitionId on GoCardless OAuth flow', async () => {

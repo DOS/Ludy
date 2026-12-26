@@ -48,6 +48,7 @@ export const zCollectionPositiveAmount = z
 export const zCreatePaymentCollectionIntentInput = z.strictObject({
   legalEntityId: zId.optional(),
   provider: zPaymentCollectionProvider.default('sandbox'),
+  connectionId: zId.optional(),
   referenceKind: zPaymentCollectionReferenceKind,
   referenceId: z.string().trim().min(1).max(128),
   partyId: zId.optional(),
@@ -78,6 +79,7 @@ export type CancelPaymentCollectionIntentInput = z.infer<typeof zCancelPaymentCo
 export const zAssignVirtualAccountInput = z.strictObject({
   legalEntityId: zId.optional(),
   provider: zPaymentCollectionProvider.default('sandbox'),
+  connectionId: zId.optional(),
   scopeKind: zVirtualAccountScopeKind,
   referenceId: z.string().trim().min(1).max(128),
   partyId: zId.optional(),
@@ -112,6 +114,7 @@ export type RecordWebhookPaymentInput = z.infer<typeof zRecordWebhookPaymentInpu
 export const zPaymentCollectionIntentView = z.object({
   id: zId,
   legalEntityId: zId.optional(),
+  connectionId: zId.nullable().optional(),
   provider: zPaymentCollectionProvider,
   referenceKind: zPaymentCollectionReferenceKind,
   referenceId: z.string(),
@@ -138,6 +141,7 @@ export type PaymentCollectionIntentView = z.infer<typeof zPaymentCollectionInten
 export const zVirtualAccountAssignmentView = z.object({
   id: zId,
   legalEntityId: zId.optional(),
+  connectionId: zId.nullable().optional(),
   provider: zPaymentCollectionProvider,
   scopeKind: zVirtualAccountScopeKind,
   referenceId: z.string(),
@@ -180,6 +184,7 @@ export const PAYMENT_COLLECTION_DISPATCH_EVENT = 'finance.payment_collection.dis
 
 export const zRequestLivePaymentLinkInput = z.strictObject({
   legalEntityId: zId.optional(),
+  connectionId: zId.optional(),
   referenceKind: zPaymentCollectionReferenceKind,
   referenceId: z.string().trim().min(1).max(128),
   partyId: zId.optional(),
@@ -193,6 +198,7 @@ export type RequestLivePaymentLinkInput = z.infer<typeof zRequestLivePaymentLink
 
 export const zRequestLiveVirtualAccountInput = z.strictObject({
   legalEntityId: zId.optional(),
+  connectionId: zId.optional(),
   scopeKind: zVirtualAccountScopeKind,
   referenceId: z.string().trim().min(1).max(128),
   partyId: zId.optional(),

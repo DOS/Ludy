@@ -81,7 +81,7 @@ import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { loadOpenForeignInvoices } from './fx-settlement.ts';
 import { payoutVouchersOfLines } from './marketplace-payout-line.ts';
-import { openBankLine } from './bank-open-line.ts';
+import { notFeedRemovedBankLine, openBankLine } from './bank-open-line.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { payrollPaymentMention } from './domain/bank-payroll.ts';
 import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
@@ -135,10 +135,11 @@ export interface StoredBankLine {
 export async function findBankLines(ctx: QueryContext, ids: readonly string[]): Promise<StoredBankLine[]> {
   if (ids.length === 0) return [];
   const rows = await ctx.trx
-    .selectFrom('ludy_finance.bank_line')
-    .select(['id', 'bank_account', 'value_date', 'description', 'amount', 'running_balance', 'bank_ref', 'counterparty_account', 'ambiguous', 'import_id', 'legal_entity_id'])
-    .where('org_id', '=', ctx.orgId)
-    .where('id', 'in', ids)
+    .selectFrom('ludy_finance.bank_line as l')
+    .select(['l.id', 'l.bank_account', 'l.value_date', 'l.description', 'l.amount', 'l.running_balance', 'l.bank_ref', 'l.counterparty_account', 'l.ambiguous', 'l.import_id', 'l.legal_entity_id'])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.id', 'in', ids)
+    .where(notFeedRemovedBankLine('l'))
     .execute();
   return rows.map((row) => ({
     id: row.id,

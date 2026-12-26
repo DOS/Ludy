@@ -120,6 +120,32 @@ describe('plaidBankFeed', () => {
       },
     ]);
     expect(firstDayStillFetched('bank_plaid', pull.cursor)).toBeNull();
+    expect(pull.removedReferences).toBeUndefined();
+  });
+
+  it('extracts sanitized, deduplicated removedReferences from /transactions/sync answer.removed (#13072)', async () => {
+    const rawJson = `{
+      "added": [],
+      "modified": [],
+      "removed": [
+        {"account_id": "acc_1", "transaction_id": "tx_del_b"},
+        {"account_id": "acc_1", "transaction_id": "tx_del_a"},
+        {"account_id": "acc_1", "transaction_id": "tx_del_a"},
+        {"transaction_id": "tx_del_no_acct"},
+        {"account_id": "acc_other", "transaction_id": "tx_del_other"},
+        {"account_id": "acc_1", "transaction_id": "   "},
+        "not-an-object"
+      ],
+      "next_cursor": "opaque-cursor-page-3",
+      "has_more": false
+    }`;
+    const fetchImpl: Fetch = async () => jsonResponse(rawJson);
+    const adapter = plaidBankFeed({ fetch: allowlistedFetch([PLAID_PRODUCTION_HOST], fetchImpl) });
+    const pull = await adapter.pull(SECRET, 'acc_1', 'opaque-cursor-page-2');
+    expect(pull.cursor).toBe('opaque-cursor-page-3');
+    expect(pull.more).toBe(false);
+    expect(pull.transactions).toEqual([]);
+    expect(pull.removedReferences).toEqual(['tx_del_a', 'tx_del_b', 'tx_del_no_acct']);
   });
 
   it('classifies ITEM_LOGIN_REQUIRED as credentials, 429 as rate_limited, and never leaks secrets in errors', async () => {
