@@ -1092,4 +1092,393 @@ suite('HR Stage 45 S45-1 Exception-First Attendance Workbench & Batch Approve Cl
       { kind: 'pending_overtime', id: otB.requestId, reason: 'not_found' },
     ]);
   }, 60_000);
+
+  it('enforces #12939 follow-ups: dispute payroll-lock & terminated-employee canAct hints, correction-only pending_final lock order, exact orgTimezone kiosk month bounds + uncapped count, and unlinked hr_operational delegate payroll-lock flow', async () => {
+    const o = await setupOrg('s45-followups');
+
+    const deptA = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      name: 'Phong Ke Hoach',
+      code: 'PLAN',
+      payFunction: 'admin',
+    });
+    await o.exec(o.owner, 'hr.department.set_manager', {
+      departmentId: deptA.departmentId,
+      managerUserId: o.mgrA,
+    });
+
+    // Note: o.delegateA is intentionally NOT added as a payroll_employee, NOT a dept manager,
+    // and NOT a work_location manager, testing the pure unlinked hr_operational delegate path.
+    const empA1 = await o.addEmp({
+      name: 'Staff Active A1',
+      userId: o.staffA1,
+      departmentId: deptA.departmentId,
+    });
+    const empA2 = await o.addEmp({
+      name: 'Staff Terminated A2',
+      userId: o.staffA2,
+      departmentId: deptA.departmentId,
+    });
+
+    const todayVn = vietnamToday(new Date());
+    await o.exec<{ id: string }>(o.owner, 'hr.approvals.delegation.create', {
+      legalEntityId: o.legalEntityId,
+      delegatorUserId: o.mgrA,
+      delegateUserId: o.delegateA,
+      startsOn: addDaysIso(todayVn, -1),
+      endsOn: addDaysIso(todayVn, 2),
+      note: 'Pure unlinked hr_operational delegate test',
+    });
+
+    // 1 & 2. Timesheet disputes in published period 2026-04:
+    // Both empA1 (active) and empA2 (later terminated) dispute their timesheet confirmation.
+    await o.exec<HrTimesheetPeriodPublishResult>(o.owner, 'hr.timesheet_period.publish', {
+      legalEntityId: o.legalEntityId,
+      month: '2026-04',
+      notifyEmployees: false,
+    });
+    const aprGet = await o.query<HrTimesheetPeriodGetResult>(o.owner, 'hr.timesheet_period.get', {
+      legalEntityId: o.legalEntityId,
+      month: '2026-04',
+    });
+    const confA1 = aprGet.rows.find((r) => r.employeeId === empA1)!;
+    const confA2 = aprGet.rows.find((r) => r.employeeId === empA2)!;
+    await o.exec(
+      o.staffA1,
+      'hr.self.timesheet.dispute',
+      { confirmationId: confA1.id, reason: 'Thieu 0.5 cong active' },
+      asUser(o.staffA1),
+    );
+    await o.exec(
+      o.staffA2,
+      'hr.self.timesheet.dispute',
+      { confirmationId: confA2.id, reason: 'Thieu cong truoc nghi viec' },
+      asUser(o.staffA2),
+    );
+
+    // End empA2 employment after dispute (not erased).
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee
+          SET status = 'ended', ended_on = '2026-04-30'
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, empA2],
+    );
+
+    // Unlocked payroll: non-admin L1 manager sees canAct: true for active empA1, canAct: false for terminated empA2.
+    const mgrUnlocked = await o.query<HrAttendanceExceptionWorkbenchReadResult>(
+      o.mgrA,
+      'hr.attendance.exception_workbench.read',
+      { month: '2026-04', legalEntityId: o.legalEntityId, bucket: 'timesheet_dispute' },
+    );
+    const mgrA1Dispute = mgrUnlocked.items.find((i) => i.sourceId === confA1.id);
+    const mgrA2Dispute = mgrUnlocked.items.find((i) => i.sourceId === confA2.id);
+    expect(mgrA1Dispute?.canAct).toBe(true);
+    expect(mgrA2Dispute?.canAct).toBe(false);
+
+    // Unlocked payroll: admin can still resolve both active and non-erased terminated disputes.
+    const adminUnlocked = await o.query<HrAttendanceExceptionWorkbenchReadResult>(
+      o.admin,
+      'hr.attendance.exception_workbench.read',
+      { month: '2026-04', legalEntityId: o.legalEntityId, bucket: 'timesheet_dispute' },
+    );
+    expect(adminUnlocked.items.find((i) => i.sourceId === confA1.id)?.canAct).toBe(true);
+    expect(adminUnlocked.items.find((i) => i.sourceId === confA2.id)?.canAct).toBe(true);
+
+    // 3. Correction-only pending_final batch approval: verify lockOvertimeRun is acquired BEFORE
+    //    lockEmployeeErasure even when overtimeIds is empty, and approval succeeds cleanly.
+    const pendingFinalCorr = await o.exec<HrAttendanceCorrectionActionResult>(
+      o.staffA1,
+      'hr.self.attendance.corrections.submit',
+      {
+        attendanceDate: '2026-04-08',
+        kind: 'missed_checkout',
+        requestedCheckIn: '2026-04-08T08:00:00+07:00',
+        requestedCheckOut: '2026-04-08T17:30:00+07:00',
+        reason: 'Correction-only pending_final lock order check',
+      },
+      asUser(o.staffA1),
+    );
+    await o.exec(
+      o.mgrA,
+      'hr.attendance.corrections.approve_l1',
+      { requestId: pendingFinalCorr.requestId },
+      asUser(o.mgrA),
+    );
+
+    const adminDb = createDb(adminPool);
+    const lockOrder: string[] = [];
+    const ROLLBACK_LOCK_PROBE = new Error('rollback_lock_probe');
+    await expect(
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.admin}::uuid,
+          'role', 'admin', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+
+        const realExecutor = trx.getExecutor();
+        const wrappedExecutor = new Proxy(realExecutor, {
+          get(target, prop) {
+            if (prop === 'executeQuery') {
+              return (
+                compiledQuery: Parameters<typeof realExecutor.executeQuery>[0],
+                options?: Parameters<typeof realExecutor.executeQuery>[1],
+              ) => {
+                if (compiledQuery.sql.includes('pg_advisory_xact_lock')) {
+                  const keyParam = compiledQuery.parameters.find((p) => typeof p === 'string');
+                  if (typeof keyParam === 'string') lockOrder.push(keyParam);
+                }
+                return target.executeQuery(compiledQuery, options);
+              };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        const wrappedTrx = new Proxy(trx, {
+          get(target, prop) {
+            if (prop === 'getExecutor') return () => wrappedExecutor;
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+
+        const directCtx = {
+          trx: wrappedTrx,
+          orgId: o.orgId,
+          actor: asMfa(o.admin),
+          role: 'admin' as const,
+          query: async () => ({ status: 'not_installed' as const, module: 'finance' }),
+          run: async () => ({}),
+          reviserOf: () => null,
+          agent: null,
+          memberVy: null,
+          installed: () => false,
+          command: () => null,
+          audit: () => undefined,
+          emit: async () => randomUUID(),
+          activity: async () => undefined,
+          permissionEntity: () => undefined,
+          now: new Date(),
+        };
+
+        const dryBatch = await attendanceExceptionWorkbenchBatchApproveClean.handler(
+          directCtx as unknown as Parameters<typeof attendanceExceptionWorkbenchBatchApproveClean.handler>[0],
+          {
+            month: '2026-04',
+            legalEntityId: o.legalEntityId,
+            correctionIds: [pendingFinalCorr.requestId],
+            overtimeIds: [],
+          },
+        );
+        expect(dryBatch.approvedCorrectionIds).toEqual([pendingFinalCorr.requestId]);
+        throw ROLLBACK_LOCK_PROBE;
+      }),
+    ).rejects.toBe(ROLLBACK_LOCK_PROBE);
+
+    const firstRunLockIdx = lockOrder.findIndex((k) => k.startsWith('hr_ot_run:'));
+    const firstEraseLockIdx = lockOrder.findIndex((k) => k.startsWith('hr_emp_erase:'));
+    expect(firstRunLockIdx).toBeGreaterThanOrEqual(0);
+    expect(firstEraseLockIdx).toBeGreaterThan(firstRunLockIdx);
+
+    // Also run the real correction-only pending_final batch through Runtime.execute() and verify approval persisted.
+    const realCorrBatch = await o.exec<HrAttendanceExceptionWorkbenchBatchApproveCleanResult>(
+      o.admin,
+      'hr.attendance.exception_workbench.batch_approve_clean',
+      {
+        month: '2026-04',
+        legalEntityId: o.legalEntityId,
+        correctionIds: [pendingFinalCorr.requestId],
+        overtimeIds: [],
+        note: 'Batch approve pending_final correction only',
+      },
+    );
+    expect(realCorrBatch.approvedCorrectionIds).toEqual([pendingFinalCorr.requestId]);
+    expect(realCorrBatch.approvedOvertimeIds).toEqual([]);
+    expect(realCorrBatch.skipped).toEqual([]);
+
+    // 5. Unlinked hr_operational delegate payroll-lock flow (direct SQL authorization invariants live in
+    //    test/invariant/hr-stage45-attendance-workbench.db.test.ts) AND 1. timesheet_dispute canAct gated on !payrollLocked.
+    const l1CorrForLock = await o.exec<HrAttendanceCorrectionActionResult>(
+      o.staffA1,
+      'hr.self.attendance.corrections.submit',
+      {
+        attendanceDate: '2026-04-09',
+        kind: 'missed_checkout',
+        requestedCheckOut: '2026-04-09T17:30:00+07:00',
+        reason: 'Pending L1 correction when payroll locks',
+      },
+      asUser(o.staffA1),
+    );
+    const l1OtForLock = await o.exec<HrSelfOvertimeSubmitResult>(
+      o.staffA1,
+      'hr.self.overtime.submit',
+      { workDate: '2026-04-11', hours: '2', dayType: 'weekend', isNight: false, reason: 'Pending L1 OT when payroll locks' },
+      asUser(o.staffA1),
+    );
+
+    // Before finalized payroll run, pure unlinked delegate sees unlocked payroll and actionable L1 items.
+    const delegateUnlockedRead = await o.query<HrAttendanceExceptionWorkbenchReadResult>(
+      o.delegateA,
+      'hr.attendance.exception_workbench.read',
+      { month: '2026-04', legalEntityId: o.legalEntityId },
+    );
+    expect(delegateUnlockedRead.viewerCapability).toBe('operational_delegate');
+    expect(delegateUnlockedRead.prePayrollReadiness.payrollRunStatus).toBe('none');
+    expect(delegateUnlockedRead.items.find((i) => i.sourceId === l1CorrForLock.requestId)).toMatchObject({
+      canAct: true,
+      batchEligible: true,
+    });
+    expect(delegateUnlockedRead.items.find((i) => i.sourceId === l1OtForLock.requestId)).toMatchObject({
+      canAct: true,
+      batchEligible: true,
+    });
+
+    // Finalize 2026-04 payroll run (`status = 'approved'`).
+    const finalizedRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days)
+       VALUES ($1, $2, $3, '2026-04', 'draft', 22)`,
+      [o.orgId, finalizedRunId, o.legalEntityId],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run
+          SET status = 'approved', approved_by = $3, approved_at = now()
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, finalizedRunId, o.owner],
+    );
+
+    // Item 1: timesheet_dispute canAct is now FALSE for both admin and L1 manager when payroll is locked.
+    const adminLocked = await o.query<HrAttendanceExceptionWorkbenchReadResult>(
+      o.admin,
+      'hr.attendance.exception_workbench.read',
+      { month: '2026-04', legalEntityId: o.legalEntityId, bucket: 'timesheet_dispute' },
+    );
+    expect(adminLocked.items.find((i) => i.sourceId === confA1.id)?.canAct).toBe(false);
+    expect(adminLocked.items.find((i) => i.sourceId === confA2.id)?.canAct).toBe(false);
+
+    const mgrLocked = await o.query<HrAttendanceExceptionWorkbenchReadResult>(
+      o.mgrA,
+      'hr.attendance.exception_workbench.read',
+      { month: '2026-04', legalEntityId: o.legalEntityId, bucket: 'timesheet_dispute' },
+    );
+    expect(mgrLocked.items.find((i) => i.sourceId === confA1.id)?.canAct).toBe(false);
+
+    // Item 5: pure unlinked delegate workbench read reflects payrollLocked (`payrollRunStatus: 'approved'`,
+    // `canAct: false`, `batchEligible: false`) and batch_approve_clean skips L1 items with `period_or_payroll_locked`.
+    const delegateLockedRead = await o.query<HrAttendanceExceptionWorkbenchReadResult>(
+      o.delegateA,
+      'hr.attendance.exception_workbench.read',
+      { month: '2026-04', legalEntityId: o.legalEntityId },
+    );
+    expect(delegateLockedRead.viewerCapability).toBe('operational_delegate');
+    expect(delegateLockedRead.prePayrollReadiness.payrollRunStatus).toBe('approved');
+    expect(delegateLockedRead.items.find((i) => i.sourceId === l1CorrForLock.requestId)).toMatchObject({
+      canAct: false,
+      batchEligible: false,
+    });
+    expect(delegateLockedRead.items.find((i) => i.sourceId === l1OtForLock.requestId)).toMatchObject({
+      canAct: false,
+      batchEligible: false,
+    });
+
+    const delegateLockedBatch = await o.exec<HrAttendanceExceptionWorkbenchBatchApproveCleanResult>(
+      o.delegateA,
+      'hr.attendance.exception_workbench.batch_approve_clean',
+      {
+        month: '2026-04',
+        legalEntityId: o.legalEntityId,
+        correctionIds: [l1CorrForLock.requestId],
+        overtimeIds: [l1OtForLock.requestId],
+      },
+      asUser(o.delegateA),
+    );
+    expect(delegateLockedBatch.approvedCorrectionIds).toEqual([]);
+    expect(delegateLockedBatch.approvedOvertimeIds).toEqual([]);
+    expect(delegateLockedBatch.skipped).toEqual([
+      { kind: 'attendance_correction', id: l1CorrForLock.requestId, reason: 'period_or_payroll_locked' },
+      { kind: 'pending_overtime', id: l1OtForLock.requestId, reason: 'period_or_payroll_locked' },
+    ]);
+
+    // 4. Exact orgTimezone month bounds BEFORE LIMIT 200 + uncapped entityMonthKioskPendingCount.
+    //    Use VN org (Asia/Ho_Chi_Minh = UTC+7) for month 2026-06:
+    //    - 2026-05-31T16:59:00Z = 2026-05-31 23:59 VN (May -> excluded)
+    //    - 2026-05-31T17:00:00Z = 2026-06-01 00:00 VN (June -> included)
+    //    - 2026-06-30T16:59:00Z = 2026-06-30 23:59 VN (June -> included)
+    //    - 2026-06-30T17:00:00Z = 2026-07-01 00:00 VN (July -> excluded)
+    //    Plus 205 pending punches on 2026-07-01 (within end+2d UTC, must NOT crowd out June rows!)
+    //    and 203 more punches in June (total 205 in June -> items capped at 200, readiness count = 205).
+    const kioskDeviceId = (
+      await adminPool.query<{ id: string }>(
+        `INSERT INTO ludy_hr.kiosk_device (
+           org_id, legal_entity_id, device_name, token_sha256, status
+         ) VALUES ($1, $2, 'Kiosk Bounds Test', $3, 'active')
+         RETURNING id`,
+        [o.orgId, o.legalEntityId, randomBytes(32).toString('hex')],
+      )
+    ).rows[0]!.id;
+
+    // Seed May boundary (excluded), June start & end boundaries (included), July boundary (excluded).
+    await adminPool.query(
+      `INSERT INTO ludy_hr.kiosk_offline_punch (
+         org_id, legal_entity_id, kiosk_device_id, employee_id, client_punch_id,
+         punch_kind, device_recorded_at, server_received_at, clock_skew_seconds, pin_verified, review_status
+       ) VALUES
+         ($1, $2, $3, $4, $5, 'check_in', '2026-05-31T16:59:00Z', '2026-05-31T17:05:00Z', 0, true, 'pending'),
+         ($1, $2, $3, $4, $6, 'check_in', '2026-05-31T17:00:00Z', '2026-05-31T17:05:00Z', 0, true, 'pending'),
+         ($1, $2, $3, $4, $7, 'check_in', '2026-06-30T16:59:00Z', '2026-06-30T17:05:00Z', 0, true, 'pending'),
+         ($1, $2, $3, $4, $8, 'check_in', '2026-06-30T17:00:00Z', '2026-06-30T17:05:00Z', 0, true, 'pending')`,
+      [o.orgId, o.legalEntityId, kioskDeviceId, empA1, randomUUID(), randomUUID(), randomUUID(), randomUUID()],
+    );
+
+    // Seed 205 pending punches on 2026-07-01 (July in VN, inside old kioskEndUtc = end + 2d).
+    await adminPool.query(
+      `INSERT INTO ludy_hr.kiosk_offline_punch (
+         org_id, legal_entity_id, kiosk_device_id, employee_id, client_punch_id,
+         punch_kind, device_recorded_at, server_received_at, clock_skew_seconds, pin_verified, review_status
+       )
+       SELECT $1, $2, $3, $4, gen_random_uuid()::text,
+              'check_in',
+              timestamptz '2026-07-01T01:00:00Z' + (gs * interval '1 minute'),
+              timestamptz '2026-07-01T06:00:00Z',
+              0, true, 'pending'
+         FROM generate_series(1, 205) AS gs`,
+      [o.orgId, o.legalEntityId, kioskDeviceId, empA1],
+    );
+
+    // Before adding >200 June rows, verify the 2 June boundary rows are returned cleanly and 205 July rows never crowd them out.
+    const juneBoundsRead = await o.query<HrAttendanceExceptionWorkbenchReadResult>(
+      o.admin,
+      'hr.attendance.exception_workbench.read',
+      { month: '2026-06', legalEntityId: o.legalEntityId, bucket: 'geofence_kiosk_anomaly' },
+    );
+    expect(juneBoundsRead.items).toHaveLength(2);
+    expect(juneBoundsRead.items.map((i) => i.workDate).sort()).toEqual(['2026-06-01', '2026-06-30']);
+    expect(juneBoundsRead.prePayrollReadiness.geofenceKioskAnomalyCount).toBe(2);
+
+    // Now seed 203 more pending punches in 2026-06 (total 205 in June) -> items capped at 200,
+    // while uncapped prePayrollReadiness.geofenceKioskAnomalyCount reports exact 205.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.kiosk_offline_punch (
+         org_id, legal_entity_id, kiosk_device_id, employee_id, client_punch_id,
+         punch_kind, device_recorded_at, server_received_at, clock_skew_seconds, pin_verified, review_status
+       )
+       SELECT $1, $2, $3, $4, gen_random_uuid()::text,
+              'check_in',
+              timestamptz '2026-06-15T01:00:00Z' + (gs * interval '1 minute'),
+              timestamptz '2026-06-15T06:00:00Z',
+              0, true, 'pending'
+         FROM generate_series(1, 203) AS gs`,
+      [o.orgId, o.legalEntityId, kioskDeviceId, empA1],
+    );
+
+    const juneUncappedRead = await o.query<HrAttendanceExceptionWorkbenchReadResult>(
+      o.admin,
+      'hr.attendance.exception_workbench.read',
+      { month: '2026-06', legalEntityId: o.legalEntityId, bucket: 'geofence_kiosk_anomaly' },
+    );
+    expect(juneUncappedRead.items).toHaveLength(200);
+    expect(juneUncappedRead.counts.geofence_kiosk_anomaly).toBe(200);
+    expect(juneUncappedRead.prePayrollReadiness.geofenceKioskAnomalyCount).toBe(205);
+    expect(juneUncappedRead.prePayrollReadiness.canLockTimesheet).toBe(false);
+  }, 60_000);
 });
