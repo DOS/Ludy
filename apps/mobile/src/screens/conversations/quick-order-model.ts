@@ -22,7 +22,7 @@ export interface QuickOrderCatalogEntry {
   name: string;
   description: string;
   unit: string | null;
-  unitPrice: string;
+  unitPrice: string | null;
   vatRate: string;
   onHand: string | null;
   currency: string | null;
@@ -120,9 +120,30 @@ function formatScaledBigInt(value: bigint, scale: number, stripTrailingZeros: bo
   return fracPart.length > 0 ? `${sign}${intPart}.${fracPart}` : `${sign}${intPart}`;
 }
 
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  'VND',
+  'JPY',
+  'KRW',
+  'CLP',
+  'PYG',
+  'UGX',
+  'RWF',
+  'GNF',
+  'BIF',
+  'DJF',
+  'KMF',
+  'VUV',
+  'XAF',
+  'XOF',
+  'XPF',
+]);
+const THREE_DECIMAL_CURRENCIES = new Set(['KWD', 'BHD', 'OMR', 'JOD', 'TND']);
+
 export function currencyMinorDecimals(currency: string | null | undefined): number {
   const normalized = (currency ?? 'VND').trim().toUpperCase();
-  if (normalized === 'VND' || normalized === 'JPY' || normalized === 'KRW') return 0;
+  if (ZERO_DECIMAL_CURRENCIES.has(normalized)) return 0;
+  if (THREE_DECIMAL_CURRENCIES.has(normalized)) return 3;
+  if (normalized === 'CLF') return 4;
   return 2;
 }
 
@@ -265,12 +286,15 @@ export function validateQuickOrderDraft(input: {
 
 /**
  * Merges CRM quote presets and Finance stock catalog items into one selectable list.
+ * Never copies a foreign-currency stock `lastSoldPrice` or fabricates `'0'` when unpriced in `targetCurrency`.
  */
 export function mergeQuickOrderCatalog(
   presets: readonly QuickOrderPreset[],
   stockItems: readonly QuickOrderStockItem[],
   defaultVat = '10%',
+  targetCurrency = 'VND',
 ): QuickOrderCatalogEntry[] {
+  const normalizedTarget = targetCurrency.trim().toUpperCase() || 'VND';
   const out: QuickOrderCatalogEntry[] = [];
   for (const preset of presets) {
     if (!preset.active) continue;
@@ -290,6 +314,8 @@ export function mergeQuickOrderCatalog(
     });
   }
   for (const item of stockItems) {
+    const itemCurrency = item.currency ? item.currency.trim().toUpperCase() : null;
+    const currencyMatches = itemCurrency === null || itemCurrency === normalizedTarget;
     out.push({
       id: `stock:${item.id}`,
       source: 'stock',
@@ -297,10 +323,10 @@ export function mergeQuickOrderCatalog(
       name: item.name,
       description: item.name,
       unit: item.unit,
-      unitPrice: item.lastSoldPrice ?? '0',
+      unitPrice: item.lastSoldPrice !== null && currencyMatches ? item.lastSoldPrice : null,
       vatRate: defaultVat,
       onHand: item.onHand,
-      currency: item.currency,
+      currency: itemCurrency,
       stockItemId: item.id,
       quotePresetId: null,
     });

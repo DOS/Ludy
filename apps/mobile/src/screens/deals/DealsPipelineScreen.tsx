@@ -97,6 +97,7 @@ export function DealsPipelineScreen(props: DealsPipelineScreenProps) {
   const [partySearch, setPartySearch] = useState('');
   const [partyResults, setPartyResults] = useState<DealPartyChoice[]>([]);
   const [partySearching, setPartySearching] = useState(false);
+  const [partySearchError, setPartySearchError] = useState(false);
   const [selectedParty, setSelectedParty] = useState<DealPartyChoice | null>(null);
   const [createTitle, setCreateTitle] = useState('');
   const [createAmount, setCreateAmount] = useState('');
@@ -171,6 +172,9 @@ export function DealsPipelineScreen(props: DealsPipelineScreenProps) {
     queryFn: async ({ pageParam, signal }) => {
       const startEpoch = dealsCache.epoch();
       const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+      const existingStages = pageParam
+        ? qc.getQueryData<InfiniteData<DealsPipelineData>>(queryKey)?.pages[0]?.stages
+        : undefined;
       const outcome = await loadDealsPipeline(
         {
           client,
@@ -178,7 +182,7 @@ export function DealsPipelineScreen(props: DealsPipelineScreenProps) {
           onKernelError: (err) => void session.reportKernelError(err),
         },
         {
-          ...(pageParam ? { cursor: pageParam } : {}),
+          ...(pageParam ? { cursor: pageParam, existingStages } : {}),
           limit: DEAL_PAGE_LIMIT,
         },
       );
@@ -241,8 +245,13 @@ export function DealsPipelineScreen(props: DealsPipelineScreenProps) {
 
   // Search parties when create modal is open
   useEffect(() => {
-    if (!createOpen || isReadOnly) return;
+    if (!createOpen || isReadOnly) {
+      setPartySearching(false);
+      setPartySearchError(false);
+      return;
+    }
     let cancelled = false;
+    setPartySearchError(false);
     const timer = setTimeout(() => {
       setPartySearching(true);
       void searchDealParties(
@@ -255,7 +264,13 @@ export function DealsPipelineScreen(props: DealsPipelineScreenProps) {
       )
         .then((res) => {
           if (!cancelled && mountedRef.current) {
-            setPartyResults(res.ok ? res.value : []);
+            if (res.ok) {
+              setPartyResults(res.value);
+              setPartySearchError(false);
+            } else {
+              setPartyResults([]);
+              setPartySearchError(true);
+            }
           }
         })
         .finally(() => {
@@ -678,6 +693,8 @@ export function DealsPipelineScreen(props: DealsPipelineScreenProps) {
                   />
                   {partySearching ? (
                     <Body tone="muted">{t('deals.create.contactSearching')}</Body>
+                  ) : partySearchError ? (
+                    <Body tone="danger">{t('deals.error.generic')}</Body>
                   ) : partyResults.length === 0 ? (
                     <Body tone="muted">{t('deals.create.contactEmpty')}</Body>
                   ) : (

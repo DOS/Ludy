@@ -90,6 +90,13 @@ describe('Quick Order exact BigInt decimal math & validation', () => {
       'VND',
     );
     expect(huge.total).toBe('9007199254740995');
+
+    // 3-decimal ISO currency (KWD) preserves 3 minor digits
+    const kwdTotals = computeQuickOrderTotals(
+      [makeLine({ quantity: '1', unitPrice: '12.345', vatRate: '0%' })],
+      'KWD',
+    );
+    expect(kwdTotals).toEqual({ subtotal: '12.345', vatAmount: '0.000', total: '12.345' });
   });
 
   it('steps quantities cleanly with exact decimal floor at 1 and validates drafts strictly', () => {
@@ -259,9 +266,41 @@ describe('Quick Order RPC actions, Finance-off graceful fallback, and i18n/UX ch
           currency: 'VND',
           provisional: true,
         },
+        {
+          id: '00000000-0000-4000-8000-000000000405',
+          sku: 'SKU-USD',
+          name: 'Máy pha nhập khẩu',
+          unit: 'máy',
+          onHand: '3',
+          lastSoldPrice: '100',
+          currency: 'USD',
+          provisional: true,
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000406',
+          sku: 'SKU-NONE',
+          name: 'Hàng mới chưa bán',
+          unit: 'cái',
+          onHand: '10',
+          lastSoldPrice: null,
+          currency: null,
+          provisional: true,
+        },
       ],
+      '10%',
+      'VND',
     );
-    expect(merged[0]).toMatchObject({ source: 'stock', sku: 'SKU-01', onHand: '42', stockItemId: STOCK_ID });
+    expect(merged[0]).toMatchObject({
+      source: 'stock',
+      sku: 'SKU-01',
+      onHand: '42',
+      unitPrice: '250000',
+      stockItemId: STOCK_ID,
+    });
+    // Cross-currency USD item in VND org must NEVER copy '100' as 100 VND
+    expect(merged[1]?.unitPrice).toBeNull();
+    // Unpriced stock item must NEVER fabricate '0'
+    expect(merged[2]?.unitPrice).toBeNull();
   });
 
   it('creates direct order with idempotencyKey and fetches VietQR paymentInfo + public link (works with AI off)', async () => {
@@ -355,6 +394,10 @@ describe('Quick Order RPC actions, Finance-off graceful fallback, and i18n/UX ch
       'utf8',
     );
     expect(sheetSrc).toContain('minHeight: 48');
+    expect(sheetSrc).toContain('SafeAreaView');
+    expect(sheetSrc).toContain('sessionTokenRef');
+    expect(sheetSrc).toContain('if (!submitting) onClose();');
+    expect(sheetSrc).not.toContain('replace(/[,\\s]/g');
     expect(sheetSrc).not.toMatch(/Hỏi Dy|Hỏi Uy|Ask Dy|Ask Uy/i);
   });
 });

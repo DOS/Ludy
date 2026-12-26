@@ -145,9 +145,21 @@ export function groupDealsByStage(
   options: { statusFilter?: DealStatusFilter } = {},
 ): StageDealGroup[] {
   const statusFilter = options.statusFilter ?? 'all';
+  const pipelineOrder = new Map<string, number>();
+  for (const stage of stages) {
+    const key = stage.pipelineId ?? '';
+    if (!pipelineOrder.has(key)) {
+      pipelineOrder.set(key, pipelineOrder.size);
+    }
+  }
   const sortedStages = [...stages]
     .filter((stage) => statusFilter === 'all' || stage.kind === statusFilter)
-    .sort((a, b) => a.position - b.position);
+    .sort((a, b) => {
+      const pa = pipelineOrder.get(a.pipelineId ?? '') ?? 0;
+      const pb = pipelineOrder.get(b.pipelineId ?? '') ?? 0;
+      if (pa !== pb) return pa - pb;
+      return a.position - b.position;
+    });
 
   const byStage = new Map<string, DealRecord[]>();
   for (const deal of deals) {
@@ -229,7 +241,7 @@ export function validateDealCreateInput(input: {
   if (title.length === 0) return { ok: false, reason: 'missing-title' };
   if (title.length > DEAL_TITLE_MAX) return { ok: false, reason: 'title-too-long' };
 
-  const normalizedAmount = input.amount.trim().replace(/,/g, '');
+  const normalizedAmount = input.amount.trim();
   if (!DEAL_AMOUNT_RE.test(normalizedAmount)) {
     return { ok: false, reason: 'invalid-amount' };
   }

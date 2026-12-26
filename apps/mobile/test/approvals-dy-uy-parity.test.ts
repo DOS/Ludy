@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Wave F-I Dy & Uy Engage proposal approval parity on mobile: full kind coverage, typed VI/EN cards, UUID redaction, decimal money formatting, and blocking safety gates (issue #13112, Wave J5).
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   CRM_RETAINER_RENEWAL_KIND,
   EMAIL_REPLY_SUPPRESS_KIND,
@@ -222,6 +224,16 @@ describe('Typed VI/EN Engage proposal detail cards & blocking safety gates', () 
     expect(linesRow?.value).toContain('250.000 ₫');
     expect(linesRow?.value).toContain('[CF-01: kg != gói]');
     expect(view!.warnings.some((w) => w.id === 'stock-link-issue' && w.severity === 'danger')).toBe(true);
+    expect(isEngageBlockingWarning(detail)).toBe(true);
+    expect(view!.blocksApprove).toBe(true);
+    const guards = resolveInboxActionGuards(detail, {
+      isOffline: false,
+      editingAccounts: false,
+      acceptFailedChecks: false,
+      acceptUnverifiedSig: false,
+    });
+    expect(guards.hasEngageBlockingFlag).toBe(true);
+    expect(guards.canApproveNow).toBe(false);
   });
 
   it('blocks one-tap mobile approval when conversationMoved, itemFiguresCheck mismatch, or stockPromiseFlag is present', () => {
@@ -284,7 +296,7 @@ describe('Typed VI/EN Engage proposal detail cards & blocking safety gates', () 
     expect(cleanGuards.canApproveNow).toBe(true);
   });
 
-  it('maintains VI/EN i18n parity and zero em/en dashes in engage approval strings', () => {
+  it('maintains VI/EN i18n parity, zero em/en dashes, and enforces hasEngageBlockingFlag in ApprovalDetailScreen', () => {
     expect(Object.keys(ENGAGE_APPROVAL_MESSAGES_EN).sort()).toEqual(
       Object.keys(ENGAGE_APPROVAL_MESSAGES_VI).sort(),
     );
@@ -294,5 +306,13 @@ describe('Typed VI/EN Engage proposal detail cards & blocking safety gates', () 
     ]) {
       expect(value).not.toMatch(/[\u2014\u2013]/);
     }
+
+    const mobileRoot = join(import.meta.dirname, '..');
+    const detailSrc = readFileSync(
+      join(mobileRoot, 'src', 'screens', 'approvals', 'ApprovalDetailScreen.tsx'),
+      'utf8',
+    );
+    expect(detailSrc).toContain('if (inboxGuards.hasEngageBlockingFlag) return;');
+    expect(detailSrc).toContain('!inboxGuards.hasEngageBlockingFlag');
   });
 });

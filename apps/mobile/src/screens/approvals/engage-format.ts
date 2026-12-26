@@ -425,12 +425,49 @@ export function formatEngageKindLabel(kind: string, t: Translate): string {
   return messageKey ? t(messageKey) : humanizeKey(kind);
 }
 
+function hasEngageOrderStockLinkIssue(detail: InboxDetail | null): boolean {
+  if (!detail?.engage || detail.kind !== 'crm.sales_order_create_direct' || detail.status !== 'pending') {
+    return false;
+  }
+  const orderStockLinks = parseOrderStockLinks(
+    detail.engage.about.find((a) => a.label === 'orderStockLinks')?.value,
+  );
+  for (const link of orderStockLinks.values()) {
+    if (link.status !== 'ok') {
+      return true;
+    }
+  }
+  const linesRaw = detail.engage.fields.find((f) => f.key === 'lines')?.value;
+  if (!linesRaw) return false;
+  try {
+    const parsed: unknown = JSON.parse(linesRaw);
+    if (!Array.isArray(parsed)) return false;
+    for (let i = 0; i < parsed.length; i += 1) {
+      const row = parsed[i];
+      if (typeof row === 'object' && row !== null) {
+        const stockId = (row as Record<string, unknown>).stockItemId;
+        if (typeof stockId === 'string' && stockId.trim() !== '') {
+          const link = orderStockLinks.get(i + 1);
+          if (!link || link.status !== 'ok') {
+            return true;
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed JSON.
+  }
+  return false;
+}
+
 /**
  * Returns true when a pending Engage proposal carries a deterministic safety red flag
- * (`conversationMoved`, ungrounded/mismatched `itemFiguresCheck`, or `stockPromiseFlag`) that blocks one-tap mobile approval.
+ * (`conversationMoved`, ungrounded/mismatched `itemFiguresCheck`, `stockPromiseFlag`,
+ * or an invalid/mismatched `orderStockLinks` reference) that blocks one-tap mobile approval.
  */
 export function isEngageBlockingWarning(detail: InboxDetail | null): boolean {
   if (!detail?.engage || detail.status !== 'pending') return false;
+  if (hasEngageOrderStockLinkIssue(detail)) return true;
   return detail.engage.about.some(
     (entry) =>
       entry.label === 'conversationMoved' ||
@@ -620,40 +657,7 @@ export function buildEngageProposalCardView(
     });
   }
 
-  let hasOrderStockLinkIssue = false;
-  if (kind === 'crm.sales_order_create_direct' && status === 'pending') {
-    for (const link of orderStockLinks.values()) {
-      if (link.status !== 'ok') {
-        hasOrderStockLinkIssue = true;
-        break;
-      }
-    }
-    if (!hasOrderStockLinkIssue) {
-      const linesRaw = engage.fields.find((f) => f.key === 'lines')?.value;
-      if (linesRaw) {
-        try {
-          const parsed: unknown = JSON.parse(linesRaw);
-          if (Array.isArray(parsed)) {
-            for (let i = 0; i < parsed.length; i += 1) {
-              const row = parsed[i];
-              if (typeof row === 'object' && row !== null) {
-                const stockId = (row as Record<string, unknown>).stockItemId;
-                if (typeof stockId === 'string' && stockId.trim() !== '') {
-                  const link = orderStockLinks.get(i + 1);
-                  if (!link || link.status !== 'ok') {
-                    hasOrderStockLinkIssue = true;
-                    break;
-                  }
-                }
-              }
-            }
-          }
-        } catch {
-          // Ignore malformed JSON.
-        }
-      }
-    }
-  }
+  const hasOrderStockLinkIssue = hasEngageOrderStockLinkIssue(detail);
   if (hasOrderStockLinkIssue) {
     warnings.push({
       id: 'stock-link-issue',

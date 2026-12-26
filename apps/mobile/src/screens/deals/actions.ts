@@ -72,12 +72,21 @@ export async function loadDealsPipeline(
   params: {
     cursor?: DealPage['next'];
     limit?: number;
+    existingStages?: PipelineStageRecord[];
   } = {},
 ): Promise<DealsActionOutcome<DealsPipelineData>> {
   if (deps.isOffline) {
     return { ok: false, reason: 'offline', code: null, message: '' };
   }
   try {
+    const reuseStages = Boolean(params.cursor && params.existingStages && params.existingStages.length > 0);
+    if (reuseStages) {
+      const page = await deps.client.crm.deals.list({
+        limit: params.limit ?? DEAL_PAGE_LIMIT,
+        ...(params.cursor ? { cursor: params.cursor } : {}),
+      });
+      return { ok: true, value: { stages: params.existingStages!, page } };
+    }
     const [stages, page] = await Promise.all([
       deps.client.crm.pipeline.stages({}),
       deps.client.crm.deals.list({

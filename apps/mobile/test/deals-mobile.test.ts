@@ -34,6 +34,8 @@ import {
 } from '../src/screens/deals/model.ts';
 import { memoryStore, SERVER } from './helpers.ts';
 
+const PIPELINE_1 = '11111111-1111-4111-8111-111111111100';
+const PIPELINE_2 = '11111111-1111-4111-8111-111111111199';
 const STAGE_OPEN_1 = '11111111-1111-4111-8111-111111111101';
 const STAGE_OPEN_2 = '11111111-1111-4111-8111-111111111102';
 const STAGE_WON = '11111111-1111-4111-8111-111111111103';
@@ -45,17 +47,17 @@ const PARTY_1 = '33333333-3333-4333-8333-333333333301';
 
 function makeStages(): PipelineStageRecord[] {
   return [
-    { id: STAGE_OPEN_1, name: 'Tiếp nhận', position: 1, kind: 'open', staleDays: 7 },
-    { id: STAGE_OPEN_2, name: 'Báo giá', position: 2, kind: 'open', staleDays: 14 },
-    { id: STAGE_WON, name: 'Thắng', position: 3, kind: 'won', staleDays: null },
-    { id: STAGE_LOST, name: 'Thua', position: 4, kind: 'lost', staleDays: null },
+    { id: STAGE_OPEN_1, pipelineId: PIPELINE_1, name: 'Tiếp nhận', position: 1, kind: 'open', winProbability: 20 },
+    { id: STAGE_OPEN_2, pipelineId: PIPELINE_1, name: 'Báo giá', position: 2, kind: 'open', winProbability: 50 },
+    { id: STAGE_WON, pipelineId: PIPELINE_1, name: 'Thắng', position: 3, kind: 'won', winProbability: 100 },
+    { id: STAGE_LOST, pipelineId: PIPELINE_1, name: 'Thua', position: 4, kind: 'lost', winProbability: 0 },
   ] as unknown as PipelineStageRecord[];
 }
 
 function makeDeal(overrides: Partial<DealRecord> = {}): DealRecord {
   return {
     id: DEAL_1,
-    pipelineId: null,
+    pipelineId: PIPELINE_1,
     partyId: PARTY_1,
     partyName: 'Công ty TNHH Minh An',
     title: 'Gói bảo trì máy lạnh 12 tháng',
@@ -67,7 +69,9 @@ function makeDeal(overrides: Partial<DealRecord> = {}): DealRecord {
     ownerUserId: null,
     version: 1,
     lostReason: null,
-    needsFollowUp: false,
+    followUp: null,
+    actorOrigin: 'human',
+    tainted: false,
     updatedAt: '2026-12-20T09:00:00Z',
     createdAt: '2026-12-10T09:00:00Z',
     ...overrides,
@@ -122,6 +126,22 @@ describe('Mobile Deals Pipeline model & exact decimal arithmetic', () => {
     expect(openGroups[0]?.totals).toEqual([{ currency: 'VND', total: '15000000' }]);
     expect(openGroups[1]?.count).toBe(0);
 
+    // Multi-pipeline stages keep pipeline grouping instead of interleaving by position
+    const secondPipelineStage = {
+      id: '11111111-1111-4111-8111-111111111109',
+      pipelineId: PIPELINE_2,
+      name: 'B2B Lead',
+      position: 1,
+      kind: 'open',
+      winProbability: 10,
+    } as unknown as PipelineStageRecord;
+    const multiGroups = groupDealsByStage([...stages, secondPipelineStage], deals, { statusFilter: 'open' });
+    expect(multiGroups.map((g) => g.stage.id)).toEqual([
+      STAGE_OPEN_1,
+      STAGE_OPEN_2,
+      secondPipelineStage.id,
+    ]);
+
     expect(mergeDealPages([{ items: [deals[0]!, deals[1]!], next: null }, { items: [deals[1]!, deals[2]!], next: null }]).map((d) => d.id)).toEqual([
       DEAL_1,
       DEAL_2,
@@ -144,6 +164,15 @@ describe('Mobile Deals Pipeline model & exact decimal arithmetic', () => {
         expectedClose: '',
       }),
     ).toEqual({ ok: false, reason: 'missing-party' });
+
+    expect(
+      validateDealCreateInput({
+        partyId: PARTY_1,
+        title: 'Hợp đồng thiết kế',
+        amount: '100,50',
+        expectedClose: '',
+      }),
+    ).toEqual({ ok: false, reason: 'invalid-amount' });
 
     expect(
       validateDealCreateInput({
@@ -246,9 +275,10 @@ describe('Mobile Deals cache isolation & RPC actions', () => {
     const moveMock = vi.fn(async () => movedDeal);
     const activityCreateMock = vi.fn(async () => ({ id: 'act-1' }));
 
+    const stagesMock = vi.fn(async () => stages);
     const client = {
       crm: {
-        pipeline: { stages: vi.fn(async () => stages) },
+        pipeline: { stages: stagesMock },
         deals: {
           list: vi.fn(async () => ({ items: [deal], next: null })),
           get: vi.fn(async () => deal),
@@ -263,6 +293,15 @@ describe('Mobile Deals cache isolation & RPC actions', () => {
 
     const pipeRes = await loadDealsPipeline({ client, isOffline: false });
     expect(pipeRes.ok).toBe(true);
+    expect(stagesMock).toHaveBeenCalledTimes(1);
+
+    // Cursor pagination reuses existingStages without redundantly fetching crm.pipeline.stages
+    const nextRes = await loadDealsPipeline(
+      { client, isOffline: false },
+      { cursor: 'cursor-2' as unknown as { updatedAt: string; id: string }, existingStages: stages },
+    );
+    expect(nextRes.ok).toBe(true);
+    expect(stagesMock).toHaveBeenCalledTimes(1);
 
     const detailRes = await loadDealDetail({ client, isOffline: false }, { dealId: DEAL_1 });
     expect(detailRes.ok).toBe(true);

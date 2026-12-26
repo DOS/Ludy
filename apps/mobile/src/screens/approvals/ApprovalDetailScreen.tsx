@@ -386,6 +386,7 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
 
   async function onApproveInbox() {
     if (!inboxDetail) return;
+    if (inboxGuards.hasEngageBlockingFlag) return;
     if (inboxGuards.needsFailedAck && !acceptFailedChecks) {
       setFeedback({ tone: 'warn', text: t('approvals.outcome.checksAckRequired') });
       return;
@@ -1222,8 +1223,10 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
               </View>
             ) : null}
 
-            <Banner tone="warn">
-              <Body tone="warning">{engageCard.statusNotice}</Body>
+            <Banner tone={inboxDetail?.status === 'pending' ? 'warn' : 'info'}>
+              <Body tone={inboxDetail?.status === 'pending' ? 'warning' : 'muted'}>
+                {engageCard.statusNotice}
+              </Body>
             </Banner>
           </View>
         ) : null}
@@ -1483,6 +1486,7 @@ export function ApprovalDetailScreen(props: ApprovalDetailScreenProps) {
             {inboxDetail.canApprove &&
             inboxGuards.payloadReady &&
             !inboxGuards.hasBlockingChecks &&
+            !inboxGuards.hasEngageBlockingFlag &&
             !inboxGuards.hasUnclassifiedLines &&
             !inboxGuards.missingForeignRate ? (
               <PrimaryButton

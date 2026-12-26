@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
   Modal,
   Pressable,
+  SafeAreaView,
   ScrollView,
   Share,
   Text,
@@ -95,6 +96,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
   const [customPrice, setCustomPrice] = useState('');
   const [customUnit, setCustomUnit] = useState('');
   const [customVat, setCustomVat] = useState<QuickOrderVatRate>('10%');
+  const [pendingStockItemId, setPendingStockItemId] = useState<string | null>(null);
 
   const [lines, setLines] = useState<QuickOrderDraftLine[]>([]);
   const [buyerName, setBuyerName] = useState(initialBuyerName);
@@ -108,14 +110,26 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
 
   const lineCounterRef = useRef(0);
   const pendingIdempotencyKeyRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const sessionTokenRef = useRef(0);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionTokenRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    sessionTokenRef.current += 1;
     if (!visible) return;
     setCatalogSearch('');
     setCustomDesc('');
     setCustomPrice('');
     setCustomUnit('');
     setCustomVat('10%');
+    setPendingStockItemId(null);
     setLines([]);
     setBuyerName(initialBuyerName);
     setBuyerPhone('');
@@ -171,6 +185,20 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
   }
 
   function handleAddCatalogEntry(entry: QuickOrderCatalogEntry) {
+    if (entry.unitPrice === null) {
+      setCustomDesc(entry.description);
+      setCustomUnit(entry.unit ?? '');
+      setCustomPrice('');
+      setPendingStockItemId(entry.stockItemId);
+      setErrorText(
+        t('conversations.quickOrder.catalogNeedsPriceHint', {
+          name: entry.name,
+          currency,
+        }),
+      );
+      return;
+    }
+    const resolvedUnitPrice = entry.unitPrice;
     setErrorText(null);
     invalidateSubmitKey();
     setLines((prev) => {
@@ -194,7 +222,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
           description: entry.description,
           unit: entry.unit,
           quantity: '1',
-          unitPrice: entry.unitPrice,
+          unitPrice: resolvedUnitPrice,
           vatRate: entry.vatRate || '10%',
           stockItemId: entry.stockItemId,
           quotePresetId: entry.quotePresetId,
@@ -205,7 +233,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
 
   function handleAddCustomLine() {
     const desc = customDesc.trim();
-    const price = customPrice.trim().replace(/[,\s]/g, '');
+    const price = customPrice.trim().replace(/\s+/g, '');
     if (!desc || !/^\d{1,16}(?:\.\d{1,8})?$/.test(price)) {
       setErrorText(t('conversations.quickOrder.error.invalidLine'));
       return;
@@ -222,13 +250,14 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
         quantity: '1',
         unitPrice: price,
         vatRate: customVat,
-        stockItemId: null,
+        stockItemId: pendingStockItemId,
         quotePresetId: null,
       },
     ]);
     setCustomDesc('');
     setCustomPrice('');
     setCustomUnit('');
+    setPendingStockItemId(null);
   }
 
   function handleStepQuantity(localId: string, delta: 1 | -1) {
@@ -251,6 +280,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
 
   async function handleSubmit() {
     if (submitting) return;
+    const token = sessionTokenRef.current;
     setErrorText(null);
     setSubmitting(true);
     try {
@@ -271,6 +301,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
           idempotencyKey: pendingIdempotencyKeyRef.current,
         },
       );
+      if (!mountedRef.current || sessionTokenRef.current !== token) return;
       if (!outcome.ok) {
         if (outcome.reason === 'auth') return;
         if (outcome.reason === 'viewer') {
@@ -307,16 +338,20 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
       pendingIdempotencyKeyRef.current = null;
       setCreated(outcome.value);
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current && sessionTokenRef.current === token) {
+        setSubmitting(false);
+      }
     }
   }
 
   async function handleShareSummary() {
     if (!created || !formattedSummary) return;
+    const token = sessionTokenRef.current;
     const status = await sharePort.shareText({
       title: t('conversations.quickOrder.summaryHeader', { number: created.order.number }),
       message: formattedSummary,
     });
+    if (!mountedRef.current || sessionTokenRef.current !== token) return;
     if (status === 'shared') {
       setShareFeedback({ tone: 'info', text: t('conversations.quickOrder.sharedSuccess') });
     } else if (status === 'unavailable') {
@@ -325,8 +360,14 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
   }
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <View style={[styles.scrollContainer, { backgroundColor: palette.background, paddingTop: 16 }]}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      onRequestClose={() => {
+        if (!submitting) onClose();
+      }}
+    >
+      <SafeAreaView style={[styles.scrollContainer, { backgroundColor: palette.background }]}>
         <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
           <View style={styles.row}>
             <View style={{ flex: 1 }}>
@@ -409,7 +450,9 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                   </View>
                 ) : null}
 
-                {created.paymentInfo?.vietQr?.transferCode || created.paymentInfo?.paymentCode ? (
+                {created.paymentInfo?.vietQr?.transferCode ||
+                created.paymentInfo?.paymentCode ||
+                created.order.paymentCode ? (
                   <View style={styles.row}>
                     <Text style={[styles.meta, { color: palette.muted }]}>
                       {t('conversations.quickOrder.transferCode')}
@@ -418,6 +461,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                       label={
                         created.paymentInfo?.vietQr?.transferCode ??
                         created.paymentInfo?.paymentCode ??
+                        created.order.paymentCode ??
                         ''
                       }
                       tone="info"
@@ -519,9 +563,10 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                             {entry.name}
                           </Text>
                           <View style={styles.actionsRow}>
-                            <Text style={[styles.meta, { color: palette.text }]}>
-                              {formatMoney(entry.unitPrice, entry.currency ?? currency, locale)}
-                              {entry.unit ? ` / ${entry.unit}` : ''}
+                            <Text style={[styles.meta, { color: entry.unitPrice === null ? palette.muted : palette.text }]}>
+                              {entry.unitPrice === null
+                                ? t('conversations.quickOrder.catalogNoPrice', { currency })
+                                : `${formatMoney(entry.unitPrice, entry.currency ?? currency, locale)}${entry.unit ? ` / ${entry.unit}` : ''}`}
                             </Text>
                             {entry.source === 'preset' ? (
                               <Badge label={t('conversations.quickOrder.catalogPresetBadge')} tone="info" />
@@ -565,7 +610,10 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                 <TextInput
                   accessibilityLabel={t('conversations.quickOrder.customDescPlaceholder')}
                   value={customDesc}
-                  onChangeText={setCustomDesc}
+                  onChangeText={(next) => {
+                    setCustomDesc(next);
+                    if (next.trim() === '') setPendingStockItemId(null);
+                  }}
                   placeholder={t('conversations.quickOrder.customDescPlaceholder')}
                   placeholderTextColor={palette.muted}
                   style={[
@@ -807,7 +855,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
             </View>
           )}
         </ScrollView>
-      </View>
+      </SafeAreaView>
     </Modal>
   );
 }

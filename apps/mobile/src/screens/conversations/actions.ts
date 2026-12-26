@@ -257,7 +257,7 @@ export interface QuickOrderCatalogResult {
 
 export async function loadQuickOrderCatalog(
   deps: ConversationActionDeps,
-  input: { search?: string; partyId?: string | null } = {},
+  input: { search?: string; partyId?: string | null; currency?: string } = {},
 ): Promise<QuickOrderActionOutcome<QuickOrderCatalogResult>> {
   if (deps.isOffline) return { ok: false, reason: 'offline' };
   const query = input.search?.trim() ?? '';
@@ -269,6 +269,7 @@ export async function loadQuickOrderCatalog(
     deps.client.crm.quotes.stockCatalog({
       ...(query ? { search: query } : {}),
       ...(input.partyId ? { partyId: input.partyId } : {}),
+      ...(input.currency ? { currency: input.currency } : {}),
       limit: 25,
     }),
   ]);
@@ -291,13 +292,13 @@ export async function loadQuickOrderCatalog(
 
   const presets = presetsRes.status === 'fulfilled' ? presetsRes.value : [];
   const stockItems = stockRes.status === 'fulfilled' ? stockRes.value.items : [];
-  const orgBaseCurrency = stockRes.status === 'fulfilled' ? stockRes.value.orgBaseCurrency : 'VND';
+  const orgBaseCurrency = stockRes.status === 'fulfilled' ? stockRes.value.orgBaseCurrency : (input.currency ?? 'VND');
   const financeEnabled = stockRes.status === 'fulfilled' ? stockRes.value.financeEnabled : false;
 
   return {
     ok: true,
     value: {
-      entries: mergeQuickOrderCatalog(presets, stockItems),
+      entries: mergeQuickOrderCatalog(presets, stockItems, '10%', orgBaseCurrency),
       orgBaseCurrency,
       financeEnabled,
     },

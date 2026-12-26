@@ -201,7 +201,17 @@ export function DealDetailScreen(props: DealDetailScreenProps) {
               }
             })
             .catch(() => undefined);
-        } else if (outcome.reason === 'not-found' || outcome.reason === 'auth') {
+        } else if (outcome.reason === 'module-disabled') {
+          void dealsCache.clearScope({ serverUrl, orgSlug, userId });
+          qc.removeQueries({ queryKey: ['deals', 'pipeline', serverUrl, orgSlug] });
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCachedDetail(null);
+          }
+        } else if (
+          outcome.reason === 'not-found' ||
+          outcome.reason === 'forbidden' ||
+          outcome.reason === 'auth'
+        ) {
           void dealsCache.evictDeal({
             serverUrl,
             orgSlug,
@@ -226,11 +236,21 @@ export function DealDetailScreen(props: DealDetailScreenProps) {
   const liveOutcome = !isReadOnly ? detailQuery.data : undefined;
   const liveDetail = liveOutcome && liveOutcome.ok ? liveOutcome.value : null;
   const isOfflineMode = isReadOnly || (liveOutcome !== undefined && !liveOutcome.ok && liveOutcome.reason === 'offline');
-  const isNotFound = liveOutcome !== undefined && !liveOutcome.ok && liveOutcome.reason === 'not-found';
+  const isModuleDisabled = liveOutcome !== undefined && !liveOutcome.ok && liveOutcome.reason === 'module-disabled';
+  const isNotFound =
+    liveOutcome !== undefined &&
+    !liveOutcome.ok &&
+    (liveOutcome.reason === 'not-found' || liveOutcome.reason === 'forbidden');
   const isLoadFailure =
-    liveOutcome !== undefined && !liveOutcome.ok && liveOutcome.reason !== 'offline' && liveOutcome.reason !== 'not-found';
+    liveOutcome !== undefined &&
+    !liveOutcome.ok &&
+    liveOutcome.reason !== 'offline' &&
+    liveOutcome.reason !== 'not-found' &&
+    liveOutcome.reason !== 'forbidden' &&
+    liveOutcome.reason !== 'module-disabled';
 
-  const deal: DealRecord | null = liveDetail?.deal ?? cachedDetail?.deal ?? initialDeal ?? null;
+  const deal: DealRecord | null =
+    isModuleDisabled || isNotFound ? null : (liveDetail?.deal ?? cachedDetail?.deal ?? initialDeal ?? null);
   const stages: PipelineStageRecord[] =
     liveDetail && liveDetail.stages.length > 0
       ? liveDetail.stages
@@ -363,7 +383,8 @@ export function DealDetailScreen(props: DealDetailScreenProps) {
     }
   }
 
-  const isLoading = !deal && !isOfflineMode && !isNotFound && !isLoadFailure && (detailQuery.isPending || !cacheLoaded);
+  const isLoading =
+    !deal && !isOfflineMode && !isModuleDisabled && !isNotFound && !isLoadFailure && (detailQuery.isPending || !cacheLoaded);
 
   return (
     <ScrollView
@@ -412,7 +433,20 @@ export function DealDetailScreen(props: DealDetailScreenProps) {
         </Banner>
       ) : null}
 
-      {isNotFound ? (
+      {isLoadFailure && deal ? (
+        <Banner tone="danger">
+          <Body tone="danger">{t('deals.error.generic')}</Body>
+          {!isReadOnly ? (
+            <SecondaryButton label={t('home.retry')} onPress={() => void detailQuery.refetch()} />
+          ) : null}
+        </Banner>
+      ) : null}
+
+      {isModuleDisabled ? (
+        <Banner tone="info">
+          <Body>{t('deals.moduleDisabled')}</Body>
+        </Banner>
+      ) : isNotFound ? (
         <Banner tone="danger">
           <Body tone="danger">{t('deals.error.notFound')}</Body>
         </Banner>
