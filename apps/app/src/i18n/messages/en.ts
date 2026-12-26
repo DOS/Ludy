@@ -59642,6 +59642,7 @@ export const en = {
       SIGN_INVALID_FIELD_VALUE: 'One or more submitted form field values are missing or invalid.',
       SIGN_INVALID_INTAKE_VALUE: 'One or more submitted intake values are missing or invalid.',
       SIGN_INVALID_PARENT: 'Follow-up documents require a completed non-meeting-minutes parent contract.',
+      SIGN_INVALID_SELLER_CONTACT: 'Invalid seller contact details: provide a valid role, phone, email, or https://zalo.me/ URL.',
       SIGN_INVALID_SIGNER: 'This recipient setting is not valid for the chosen role.',
       SIGN_INVALID_SOURCE: 'The linked source record does not match the chosen envelope source type.',
       SIGN_INVALID_SOURCE_FILE: 'This file was not uploaded for signing or is missing its storage generation.',

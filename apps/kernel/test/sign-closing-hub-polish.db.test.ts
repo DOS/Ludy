@@ -72,7 +72,7 @@ suite('eSign Wave 55C closing hub polish (#13136)', () => {
     targetUrl.pathname = `/${dbName}`;
     adminUrl = targetUrl.toString();
 
-    await migrate(adminUrl, MIGRATIONS);
+    await migrate({ adminUrl, dir: MIGRATIONS });
     await setRolePasswords(adminUrl, {
       ludy_app: 'test-app-pw',
       ludy_worker: 'test-worker-pw',
@@ -89,14 +89,9 @@ suite('eSign Wave 55C closing hub polish (#13136)', () => {
     workerPool = createPool({ connectionString: roleUrl('ludy_worker', 'test-worker-pw'), max: 4 });
     const appDb: Db = createDb(appPool);
 
-    app = new Runtime({
-      app: appDb,
-      worker: createDb(workerPool),
-      manifests: TEST_MANIFESTS,
-      commands: [...kernelCommands, ...signCommands],
-      queries: [...kernelQueries, ...signQueries],
-      installed: ['kernel', 'crm', 'sign'],
-    });
+    app = new Runtime(appDb, { manifests: TEST_MANIFESTS })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
 
     userA = await upsertIdentity(appDb, {
       issuer: 'test',
@@ -114,18 +109,11 @@ suite('eSign Wave 55C closing hub polish (#13136)', () => {
     ({ orgId: orgB } = await createOrg(app, asUser(userB), 'Other Org'));
 
     await admin(async (c) => {
-      for (const [orgId, userId] of [
-        [orgA, userA],
-        [orgB, userB],
-      ] as const) {
-        for (const appId of ['crm', 'sign']) {
-          await c.query(
-            `INSERT INTO ludy_kernel.org_app (org_id, app_id, enabled, updated_by)
-             VALUES ($1, $2, true, $3)
-             ON CONFLICT (org_id, app_id) DO UPDATE SET enabled = true`,
-            [orgId, appId, userId],
-          );
-        }
+      for (const orgId of [orgA, orgB]) {
+        await c.query(
+          `UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[], apps_version = apps_version + 1 WHERE org_id = $1`,
+          [orgId],
+        );
       }
 
       for (const [fid, sha] of [

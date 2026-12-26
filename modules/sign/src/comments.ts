@@ -1027,9 +1027,7 @@ const envelopeCreateRevision = defineCommand({
               ? JSON.stringify(parent.shared_summary_json)
               : null,
           seller_contact_json:
-            childSourceKind !== 'hr_contract' &&
-            childSourceKind !== 'meeting_minutes' &&
-            parent.seller_contact_json
+            childSourceKind !== 'hr_contract' && parent.seller_contact_json
               ? JSON.stringify(parent.seller_contact_json)
               : null,
           auto_remind_before_expiry: parent.auto_remind_before_expiry,

@@ -1253,11 +1253,13 @@ const envelopeUpdate = defineCommand({
       const rawPhone = typeof input.sellerContact.phone === 'string' ? input.sellerContact.phone.trim() : '';
       const rawZalo = typeof input.sellerContact.zaloUrl === 'string' ? input.sellerContact.zaloUrl.trim() : '';
       const rawEmail = typeof input.sellerContact.email === 'string' ? input.sellerContact.email.trim() : '';
+      const checked = sanitizedSellerContact;
       if (
-        sanitizedSellerContact === null ||
-        (rawPhone && !sanitizedSellerContact.phone) ||
-        (rawZalo && !sanitizedSellerContact.zaloUrl) ||
-        (rawEmail && !sanitizedSellerContact.email)
+        checked === undefined ||
+        checked === null ||
+        (rawPhone && !checked.phone) ||
+        (rawZalo && !checked.zaloUrl) ||
+        (rawEmail && !checked.email)
       ) {
         throw new DomainError(
           'SIGN_INVALID_SELLER_CONTACT',

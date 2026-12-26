@@ -397,6 +397,7 @@ export function safeSignZaloHref(zaloOrPhone: string | null | undefined): string
 
   if (/^https?:\/\//i.test(cleaned) || cleaned.startsWith('//')) {
     if (!cleaned.toLowerCase().startsWith('https://')) return null;
+    if (cleaned.includes('..') || /%2e/i.test(cleaned)) return null;
     try {
       const parsed = new URL(cleaned);
       if (parsed.protocol !== 'https:') return null;

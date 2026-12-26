@@ -563,7 +563,7 @@ describe('Quote-to-sign non-token bridge (#13136)', () => {
     const viHubHtml = renderVi(<QuoteDocumentPage />, apiState.current);
     expect(viHubHtml).toContain('data-testid="quote-to-sign-bridge"');
     expect(viHubHtml).toContain('href="/-/sign/p/hoa-mai"');
-    expect(viHubHtml).toContain('referrerpolicy="no-referrer"');
+    expect(viHubHtml).toContain('referrerPolicy="no-referrer"');
     expect(viHubHtml).toContain('min-h-11');
     expect(viHubHtml).toContain('Mở trang ký hợp đồng');
 

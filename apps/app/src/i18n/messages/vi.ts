@@ -59675,6 +59675,7 @@ export const vi = {
       SIGN_INVALID_FIELD_VALUE: 'Một hoặc nhiều giá trị biểu mẫu đã gửi chưa hợp lệ hoặc còn thiếu',
       SIGN_INVALID_INTAKE_VALUE: 'Một hoặc nhiều thông tin đầu vào đã gửi chưa hợp lệ hoặc còn thiếu',
       SIGN_INVALID_PARENT: 'Hồ sơ gốc phải là hợp đồng đã hoàn tất và không phải biên bản cuộc họp',
+      SIGN_INVALID_SELLER_CONTACT: 'Thông tin liên hệ người gửi chưa hợp lệ: hãy nhập vai trò, số điện thoại, email hoặc đường dẫn https://zalo.me/ đúng định dạng',
       SIGN_INVALID_SIGNER: 'Thiết lập người nhận không hợp lệ với vai trò đã chọn',
       SIGN_INVALID_SOURCE: 'Nguồn liên kết không khớp với loại nguồn của hồ sơ ký',
       SIGN_INVALID_SOURCE_FILE: 'Tệp này không được tải lên cho mục đích ký hoặc thiếu phiên bản lưu trữ',

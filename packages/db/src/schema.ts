@@ -5538,6 +5538,8 @@ export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination', 'r
 export type SignRelationshipKind = (typeof SIGN_RELATIONSHIP_KINDS)[number];
 export const SIGN_INSPECT_STATUSES = ['pending', 'passed', 'failed'] as const;
 export type SignInspectStatus = (typeof SIGN_INSPECT_STATUSES)[number];
+export const SIGN_PACKET_ROLES = ['contract', 'intro_deck', 'appendix'] as const;
+export type SignPacketRole = (typeof SIGN_PACKET_ROLES)[number];
 export const SIGN_SEAL_STATUSES = ['pending', 'sealed', 'failed'] as const;
 export type SignSealStatus = (typeof SIGN_SEAL_STATUSES)[number];
 export const SIGN_SIGNER_ROLES = ['signer', 'approver', 'cc'] as const;
@@ -5771,6 +5773,7 @@ export type SignEnvelopeDocumentTable = Refine<
   G.SignEnvelopeDocumentTable,
   {
     inspect_status: Generated<SignInspectStatus>;
+    packet_role: Generated<SignPacketRole>;
   }
 >;
 
