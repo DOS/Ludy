@@ -457,8 +457,9 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
       ),
     ).rejects.toMatchObject({ code: 'TEST_EVENT_REQUIRES_TEST_MODE' });
 
-    // 3. Real order queued in live mode must NOT be permanently demoted to test_event if an
-    // attempt fails while the destination is temporarily toggled to testMode for debugging.
+    // 3. Real order queued in live mode must NOT be demoted, sent as test/stub, or scrubbed while
+    // the destination is temporarily toggled to testMode for debugging, and must deliver live once
+    // restored to live mode.
     const liveRecoveryDestId = randomUUID();
     const sealedLiveRecovery = sealAdsConversionToken(vaultOld, orgId, liveRecoveryDestId, 'LIVE-TOKEN-RECOVERY-13108');
     await runtime.execute<AdsConversionDestinationView>(
@@ -500,7 +501,8 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
     expect(liveOrderEvent).toBeDefined();
     expect(liveOrderEvent?.transportMode).toBe('live');
 
-    // Temporarily toggle destination to testMode without a testEventCode -> attempt fails deterministically.
+    // Temporarily toggle destination to testMode with a valid testEventCode -> worker skips the
+    // live-queued row without sending a test_event/stub or scrubbing its hashes.
     await runtime.execute<AdsConversionDestinationView>(
       'ads.conversion.destination_save',
       {
@@ -509,6 +511,7 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
         label: 'Live Recovery Pixel',
         pixelOrDatasetId: '777888999',
         testMode: true,
+        testEventCode: 'TEST_RECOVERY_13108',
         enabled: true,
         triggerSalesOrderPaid: true,
         triggerDealWon: false,
@@ -516,12 +519,46 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
       },
       { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
     );
-    const debugFailOutcome = await runAdsConversionDeliver(
-      { runtime: workerRuntime, workerDb, broker: vaultOld },
+    let debugTestModeVendorCalls = 0;
+    const debugSkipOutcome = await runAdsConversionDeliver(
+      {
+        runtime: workerRuntime,
+        workerDb,
+        broker: vaultOld,
+        egress: {
+          resolve: async () => {
+            debugTestModeVendorCalls += 1;
+            throw new Error('live-queued order must be skipped while destination is in testMode');
+          },
+        },
+      },
       { orgId, eventLogId: liveOrderEvent!.id, destinationId: liveRecoveryDestId },
     );
-    expect(debugFailOutcome).toBe('failed');
+    expect(debugSkipOutcome).toBe('skipped');
+    expect(debugTestModeVendorCalls).toBe(0);
 
+    const liveLogsWhileTest = await runtime.query<AdsConversionEventLogView[]>(
+      'ads.conversion.event_log',
+      { destinationId: liveRecoveryDestId, limit: 5 },
+      { actor: asOwner(), orgId },
+    );
+    const liveRowWhileTest = liveLogsWhileTest.find((row) => row.id === liveOrderEvent!.id);
+    expect(liveRowWhileTest?.status).toBe('queued');
+    expect(liveRowWhileTest?.transportMode).toBe('live');
+
+    // Defense-in-depth: recording a failed non-live attempt must never overwrite the queued 'live' transportMode.
+    await workerRuntime.execute(
+      'ads.conversion.delivery_record',
+      {
+        eventLogId: liveOrderEvent!.id,
+        destinationId: liveRecoveryDestId,
+        outcome: 'failed',
+        transportMode: 'test_event',
+        errorCode: 'SIMULATED_DEBUG_FAILURE',
+        responseSummary: 'simulated_debug_failure',
+      },
+      { actor: { type: 'system', component: 'ads.conversions' }, orgId },
+    );
     const liveLogsAfterFail = await runtime.query<AdsConversionEventLogView[]>(
       'ads.conversion.event_log',
       { destinationId: liveRecoveryDestId, limit: 5 },

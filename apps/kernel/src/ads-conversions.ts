@@ -220,6 +220,11 @@ export async function runAdsConversionDeliver(
   if (!loaded.enabled && loaded.sourceType !== 'test_event') {
     return 'skipped';
   }
+  if (loaded.transportMode === 'live' && loaded.testMode) {
+    // Keep live-queued orders untouched in the queue while a destination is temporarily in testMode
+    // so they are never demoted to test_event/stub or scrubbed before returning to live delivery.
+    return 'skipped';
+  }
   if (transportMode === 'test_event' && !loaded.testMode) {
     await deps.runtime.execute(
       'ads.conversion.delivery_record',
