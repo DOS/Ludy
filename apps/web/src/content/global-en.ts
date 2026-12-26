@@ -106,6 +106,10 @@ export const globalEn: Dictionary = {
       ...en.pricing.platformStrip,
       note: `Operational apps and ${N.gm} unlock immediately at signup; non-VND book-currency Ludy Finance is rolling out next.`,
     },
+    billing: {
+      ...en.pricing.billing,
+      pilotNotice: `Pilot notice: automatic billing is not live yet for paid plans, AI coworker add-ons, or top-ups. New accounts created today start free with all operational apps plus Inbox, Messenger, and ${N.gm} within a pilot AI allowance (non-VND book-currency Ludy Finance is rolling out next).`,
+    },
     coworkers: {
       ...en.pricing.coworkers,
       items: en.pricing.coworkers.items.map((item) =>

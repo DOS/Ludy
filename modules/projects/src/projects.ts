@@ -891,6 +891,7 @@ export const projectTaskRemove = defineCommand({
     tableWrite(TABLES, 'ludy_projects', 'project_snag', ['linked_task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_deliverable_proof_pin', ['linked_task_id']),
     tableWrite(TABLES, 'ludy_projects', 'project_punch_items', ['task_id']),
+    tableWrite(TABLES, 'ludy_projects', 'project_rfi_submittal', ['task_id']),
   ],
   target: projectTarget,
   handler: async (ctx, input): Promise<{ projectId: string; taskId: string; removed: boolean }> => {
@@ -916,6 +917,14 @@ export const projectTaskRemove = defineCommand({
 
     let removed = false;
     if (existing) {
+      await ctx.trx
+        .updateTable('ludy_projects.project_rfi_submittal')
+        .set({ task_id: null })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', row.id)
+        .where('task_id', '=', input.taskId)
+        .where('status', 'not in', ['closed', 'void'])
+        .execute();
       await ctx.trx
         .deleteFrom('ludy_projects.project_task')
         .where('org_id', '=', ctx.orgId)

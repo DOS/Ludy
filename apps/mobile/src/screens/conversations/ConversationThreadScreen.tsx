@@ -37,6 +37,7 @@ import {
   type ConversationActionOutcome,
 } from './actions.ts';
 import type { CachedConversationThread } from './cache.ts';
+import { QuickOrderSheet } from './QuickOrderSheet.tsx';
 import {
   buildConversationWebPath,
   evaluateReplyWindow,
@@ -146,6 +147,7 @@ export function ConversationThreadScreen(props: ConversationThreadScreenProps) {
   const [composerText, setComposerText] = useState('');
   const [replySource, setReplySource] = useState<{ draftId?: string; savedReplyId?: string }>({});
   const [busyAction, setBusyAction] = useState<'send' | 'draft_ask' | 'draft_discard' | null>(null);
+  const [quickOrderOpen, setQuickOrderOpen] = useState(false);
   const [movedNotice, setMovedNotice] = useState(false);
   const [accessDeniedError, setAccessDeniedError] = useState<unknown>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string; showWeb?: boolean } | null>(null);
@@ -172,6 +174,7 @@ export function ConversationThreadScreen(props: ConversationThreadScreenProps) {
     setSeenSeq(null);
     setComposerText('');
     setReplySource({});
+    setQuickOrderOpen(false);
     setMovedNotice(false);
     setAccessDeniedError(null);
     setFeedback(null);
@@ -886,6 +889,20 @@ export function ConversationThreadScreen(props: ConversationThreadScreenProps) {
         </Banner>
       ) : null}
 
+      {canWrite && liveDetail && !isNetworkOffline ? (
+        <View style={{ marginTop: 4 }}>
+          <SecondaryButton
+            label={t('conversations.quickOrder.openButton')}
+            accessibilityLabel={t('conversations.quickOrder.openButtonA11y')}
+            disabled={busyAction !== null}
+            onPress={() => {
+              setFeedback(null);
+              setQuickOrderOpen(true);
+            }}
+          />
+        </View>
+      ) : null}
+
       {canWrite && windowState?.allowed ? (
         <View style={{ gap: 12, marginTop: 4 }}>
           {effectiveAiEnabled && (activeDetail.draft || canRequestAiDraft) ? (
@@ -1232,6 +1249,36 @@ export function ConversationThreadScreen(props: ConversationThreadScreenProps) {
           );
         }}
       />
+
+      {liveDetail ? (
+        <QuickOrderSheet
+          visible={quickOrderOpen}
+          client={client}
+          serverUrl={serverUrl}
+          conversationId={liveDetail.conversation.id}
+          partyId={liveDetail.conversation.contact.partyId ?? null}
+          initialBuyerName={
+            liveDetail.conversation.contact.partyName ??
+            liveDetail.conversation.contact.displayName ??
+            ''
+          }
+          role={role}
+          locale={locale}
+          isOffline={isNetworkOffline}
+          canInsertReply={Boolean(windowState?.allowed)}
+          onKernelError={onKernelError}
+          onClose={() => setQuickOrderOpen(false)}
+          onInsertSummary={(summaryText, orderNumber) => {
+            setComposerText((prev) => (prev.trim() ? `${prev.trim()}\n\n${summaryText}` : summaryText));
+            setReplySource({});
+            setQuickOrderOpen(false);
+            setFeedback({
+              tone: 'info',
+              text: t('conversations.quickOrder.insertedNotice', { number: orderNumber }),
+            });
+          }}
+        />
+      ) : null}
     </View>
   );
 }

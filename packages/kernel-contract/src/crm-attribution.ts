@@ -44,6 +44,9 @@ export const ATTRIBUTION_UTM_MAX = 120;
 export const ATTRIBUTION_SOURCE_REF_MAX = 120;
 export const ATTRIBUTION_REFERRER_HOST_MAX = 253;
 export const ATTRIBUTION_REPORT_MAX_ROWS = 200;
+export const ATTRIBUTION_CLICK_ID_MAX = 256;
+export const ATTRIBUTION_CLICK_ID_KINDS = ['fbclid', 'gclid', 'ttclid'] as const;
+export type AttributionClickIdKind = (typeof ATTRIBUTION_CLICK_ID_KINDS)[number];
 
 const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const FORMULA_PREFIX_RE = /^[\t\r ]*[=+\-@\t\r]/;
@@ -118,6 +121,8 @@ export interface PublicUtmFields {
   utmCampaign: string | null;
   utmContent: string | null;
   referrerHost: string | null;
+  clickId?: string | null;
+  clickIdKind?: AttributionClickIdKind | null;
 }
 
 export function sanitizePublicUtmPayload(input?: {
@@ -132,6 +137,13 @@ export function sanitizePublicUtmPayload(input?: {
   utm_content?: unknown;
   referrer_host?: unknown;
   referrer?: unknown;
+  clickId?: unknown;
+  clickIdKind?: unknown;
+  click_id?: unknown;
+  click_id_kind?: unknown;
+  fbclid?: unknown;
+  gclid?: unknown;
+  ttclid?: unknown;
 } | null): PublicUtmFields {
   if (!input || typeof input !== 'object') {
     return {
@@ -142,23 +154,32 @@ export function sanitizePublicUtmPayload(input?: {
       referrerHost: null,
     };
   }
+  const click = sanitizeClickIdPair(input);
   return {
     utmSource: sanitizeUtmValue(input.utmSource ?? input.utm_source),
     utmMedium: sanitizeUtmValue(input.utmMedium ?? input.utm_medium),
     utmCampaign: sanitizeUtmValue(input.utmCampaign ?? input.utm_campaign),
     utmContent: sanitizeUtmValue(input.utmContent ?? input.utm_content),
     referrerHost: sanitizeReferrerHost(input.referrerHost ?? input.referrer_host ?? input.referrer),
+    ...(click.clickId && click.clickIdKind ? { clickId: click.clickId, clickIdKind: click.clickIdKind } : {}),
   };
 }
 
 export function hasAnyPublicUtm(utm: PublicUtmFields): boolean {
-  return Boolean(utm.utmSource || utm.utmMedium || utm.utmCampaign || utm.utmContent || utm.referrerHost);
+  return Boolean(
+    utm.utmSource ||
+      utm.utmMedium ||
+      utm.utmCampaign ||
+      utm.utmContent ||
+      utm.referrerHost ||
+      (utm.clickId && utm.clickIdKind),
+  );
 }
 
 /**
- * Extracts sanitized UTM parameters from a URL's query string and an optional Referer header.
- * Ignores same-origin Referer headers (matching `ownHost` or the request URL's hostname) so form POSTs
- * never overwrite external referral attribution with the app's own host.
+ * Extracts sanitized UTM parameters and ad click IDs (`fbclid`, `gclid`, `ttclid`) from a URL's query string
+ * and an optional Referer header. Ignores same-origin Referer headers (matching `ownHost` or the request URL's
+ * hostname) so form POSTs never overwrite external referral attribution with the app's own host.
  */
 export function extractUtmFromUrl(
   url: string | null | undefined,
@@ -190,25 +211,37 @@ export function extractUtmFromUrl(
     utmCampaign: params?.get('utm_campaign'),
     utmContent: params?.get('utm_content'),
     referrerHost: effectiveRef ?? params?.get('referrer'),
+    clickId: params?.get('click_id'),
+    clickIdKind: params?.get('click_id_kind'),
+    fbclid: params?.get('fbclid'),
+    gclid: params?.get('gclid'),
+    ttclid: params?.get('ttclid'),
   });
 }
 
 /**
- * Merges primary UTM fields (e.g. body/hidden form inputs) with fallback fields (e.g. URL query / Referer header).
+ * Merges primary UTM/click-ID fields (e.g. body/hidden form inputs) with fallback fields (e.g. URL query / Referer header).
  */
 export function mergePublicUtm(primary: PublicUtmFields, fallback: PublicUtmFields): PublicUtmFields {
+  const click =
+    primary.clickId && primary.clickIdKind
+      ? { clickId: primary.clickId, clickIdKind: primary.clickIdKind }
+      : fallback.clickId && fallback.clickIdKind
+        ? { clickId: fallback.clickId, clickIdKind: fallback.clickIdKind }
+        : null;
   return {
     utmSource: primary.utmSource ?? fallback.utmSource,
     utmMedium: primary.utmMedium ?? fallback.utmMedium,
     utmCampaign: primary.utmCampaign ?? fallback.utmCampaign,
     utmContent: primary.utmContent ?? fallback.utmContent,
     referrerHost: primary.referrerHost ?? fallback.referrerHost,
+    ...(click ? click : {}),
   };
 }
 
 /**
- * Serializes sanitized UTM fields (and optional validated referral code) for the transaction-local `ludy.public_utm` SQL GUC.
- * Returns an empty string when no UTM, referrer host, or referral code is present.
+ * Serializes sanitized UTM/click-ID fields (and optional validated referral code) for the transaction-local `ludy.public_utm` SQL GUC.
+ * Returns an empty string when no UTM, click ID, referrer host, or referral code is present.
  */
 export function serializePublicUtmGuc(utm: PublicUtmFields, referralCode?: string | null): string {
   const safeRef = sanitizeReferralCode(referralCode);
@@ -219,6 +252,7 @@ export function serializePublicUtmGuc(utm: PublicUtmFields, referralCode?: strin
     utm_campaign: utm.utmCampaign,
     utm_content: utm.utmContent,
     referrer_host: utm.referrerHost,
+    ...(utm.clickId && utm.clickIdKind ? { click_id: utm.clickId, click_id_kind: utm.clickIdKind } : {}),
     ...(safeRef ? { referral_code: safeRef } : {}),
   });
 }
@@ -237,6 +271,47 @@ export function neutralizeCsvCell(value: string | number | null | undefined): st
   return safe;
 }
 
+export function sanitizeClickId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .normalize('NFC')
+    .replace(/\p{Cc}+/gu, '')
+    .replace(/\s+/g, '')
+    .trim();
+  if (cleaned.length === 0 || cleaned.length > ATTRIBUTION_CLICK_ID_MAX) return null;
+  return /^[A-Za-z0-9._:/-]+$/.test(cleaned) ? cleaned : null;
+}
+
+export function sanitizeClickIdPair(input?: {
+  clickId?: unknown;
+  clickIdKind?: unknown;
+  click_id?: unknown;
+  click_id_kind?: unknown;
+  fbclid?: unknown;
+  gclid?: unknown;
+  ttclid?: unknown;
+} | null): { clickId: string | null; clickIdKind: AttributionClickIdKind | null } {
+  if (!input || typeof input !== 'object') {
+    return { clickId: null, clickIdKind: null };
+  }
+  const explicitKind = input.clickIdKind ?? input.click_id_kind;
+  const explicitId = sanitizeClickId(input.clickId ?? input.click_id);
+  if (
+    explicitId &&
+    typeof explicitKind === 'string' &&
+    (ATTRIBUTION_CLICK_ID_KINDS as readonly string[]).includes(explicitKind)
+  ) {
+    return { clickId: explicitId, clickIdKind: explicitKind as AttributionClickIdKind };
+  }
+  const fb = sanitizeClickId(input.fbclid);
+  if (fb) return { clickId: fb, clickIdKind: 'fbclid' };
+  const g = sanitizeClickId(input.gclid);
+  if (g) return { clickId: g, clickIdKind: 'gclid' };
+  const tt = sanitizeClickId(input.ttclid);
+  if (tt) return { clickId: tt, clickIdKind: 'ttclid' };
+  return { clickId: null, clickIdKind: null };
+}
+
 export const zPublicUtmInputShape = {
   utmSource: z.string().max(300).nullable().optional(),
   utmMedium: z.string().max(300).nullable().optional(),
@@ -248,6 +323,13 @@ export const zPublicUtmInputShape = {
   utm_campaign: z.string().max(300).nullable().optional(),
   utm_content: z.string().max(300).nullable().optional(),
   referrer_host: z.string().max(512).nullable().optional(),
+  clickId: z.string().max(256).nullable().optional(),
+  clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
+  click_id: z.string().max(256).nullable().optional(),
+  click_id_kind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
+  fbclid: z.string().max(256).nullable().optional(),
+  gclid: z.string().max(256).nullable().optional(),
+  ttclid: z.string().max(256).nullable().optional(),
 } as const;
 
 export const zAttributionRecordFromConversationInput = z.strictObject({

@@ -112,6 +112,8 @@ vi.mock('../src/lib/api.ts', async () => {
     client: { inbox: { request: vi.fn() } },
     queryClient: testState.qc,
     apiFetch: () => undefined,
+    fetchFile: () => Promise.reject(new Error('not fetched in test')),
+    uploadFiles: () => Promise.reject(new Error('not uploaded in test')),
     getCurrentOrg: () => null,
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
   };

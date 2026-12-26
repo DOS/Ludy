@@ -14,6 +14,7 @@ import {
   emailCampaignMailTemplate,
   emailCampaignTestMailTemplate,
 } from './email-campaign-mail.ts';
+import { EMAIL_JOURNEY_TEMPLATE, emailJourneyMailTemplate } from './email-journey-mail.ts';
 import { EMAIL_SEQUENCE_TEMPLATE, emailSequenceMailTemplate } from './email-sequence-mail.ts';
 import { EMAIL_WELCOME_TEMPLATE, emailWelcomeMailTemplate } from './email-welcome-mail.ts';
 import { EMAIL_API_V1_TEMPLATE, emailApiV1MailTemplate } from './email-api-v1-mail.ts';
@@ -131,6 +132,8 @@ export const MAIL_TEMPLATES: MailTemplates = {
   [EMAIL_WELCOME_TEMPLATE]: emailWelcomeMailTemplate,
   // Multi-step drip email automation sequence step (#8770).
   [EMAIL_SEQUENCE_TEMPLATE]: emailSequenceMailTemplate,
+  // Multi-branch customer journey email action node (#13110).
+  [EMAIL_JOURNEY_TEMPLATE]: emailJourneyMailTemplate,
   // External transactional Email API v1 structured send (#10368).
   [EMAIL_API_V1_TEMPLATE]: emailApiV1MailTemplate,
   // Public eSign invitation, reminder, OTP verification, and completed document notifications (#3324).

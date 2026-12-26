@@ -285,6 +285,9 @@ export const EXPORT_TABLES = {
   'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
   'crm.loyalty_tier': { from: 'ludy_crm.loyalty_tier', omit: [] },
   'crm.party_loyalty': { from: 'ludy_crm.party_loyalty', omit: [] },
+  // Deterministic CRM lead scoring rules and per-party snapshots (#13109, Wave J2).
+  'crm.lead_score_rule': { from: 'ludy_crm.lead_score_rule', omit: [] },
+  'crm.lead_score_snapshot': { from: 'ludy_crm.lead_score_snapshot', omit: [] },
   // Prepaid service packages and append-only session credit ledger (#12506, Wave G2).
   'crm.service_pack_template': { from: 'ludy_crm.service_pack_template', omit: [] },
   'crm.customer_service_pack': { from: 'ludy_crm.customer_service_pack', omit: [] },
@@ -389,6 +392,9 @@ export const EXPORT_TABLES = {
   'email.sequence': { from: 'ludy_email.sequence', omit: [] },
   'email.sequence_step': { from: 'ludy_email.sequence_step', omit: [] },
   'email.sequence_enrollment': { from: 'ludy_email.sequence_enrollment', omit: [] },
+  'email.journey': { from: 'ludy_email.journey', omit: [] },
+  'email.journey_enrollment': { from: 'ludy_email.journey_enrollment', omit: [] },
+  'email.journey_step_log': { from: 'ludy_email.journey_step_log', omit: [] },
   // Analytics V1 (#9060, docs/plan/analytics-v1.md): configured sources, daily rollups, cohort retention, saved views, live-query usage caps, and anomaly alerts.
   'analytics.data_source': { from: 'ludy_analytics.data_source', omit: [] },
   'analytics.metric_daily': { from: 'ludy_analytics.metric_daily', omit: [] },
@@ -506,6 +512,10 @@ export const EXPORT_TABLES = {
   'ads.ad_org_setting': { from: 'ludy_ads.ad_org_setting', omit: [] },
   'ads.ad_spend_cap': { from: 'ludy_ads.ad_spend_cap', omit: [] },
   'ads.ad_style_profile': { from: 'ludy_ads.ad_style_profile', omit: [] },
+  // Outbound Ad Conversions API destinations, hashed delivery log, and explicit VN PDPL party consent state (#13108, Wave J1); sealed API tokens stay out in conversion_destination_secret.
+  'ads.conversion_destination': { from: 'ludy_ads.conversion_destination', omit: [] },
+  'ads.conversion_event_log': { from: 'ludy_ads.conversion_event_log', omit: [] },
+  'ads.party_conversion_consent': { from: 'ludy_ads.party_conversion_consent', omit: [] },
   // Meetings (#3367, #3388): the chat channels' settings. Published transcript segments, results, action items, readers, and links of shared, unexpired meetings are exported above; drafts, notes, expired rows, attendees-only meetings, and recordings stay out.
   'meetings.chat_channel': { from: 'ludy_meetings.chat_channel', omit: [] },
   // Meetings (#3578): the minutes templates the org wrote, its own layout text (a name and sections; no personal data), archived ones included.
@@ -573,6 +583,8 @@ export const EXPORT_TABLES = {
   'projects.project_milestone': { from: 'ludy_projects.project_milestone', omit: [] },
   'projects.project_punch_item_photos': { from: 'ludy_projects.project_punch_item_photos', omit: [] },
   'projects.project_punch_items': { from: 'ludy_projects.project_punch_items', omit: [] },
+  'projects.project_rfi_submittal': { from: 'ludy_projects.project_rfi_submittal', omit: [] },
+  'projects.project_rfi_submittal_entry': { from: 'ludy_projects.project_rfi_submittal_entry', omit: ['external_actor_email_hash'] },
   'projects.project_saved_view': { from: '(SELECT v.* FROM ludy_projects.project_saved_view v WHERE v.shared)', omit: [] },
   'projects.project_site_log': { from: 'ludy_projects.project_site_log', omit: [] },
   'projects.project_site_log_photo': { from: 'ludy_projects.project_site_log_photo', omit: [] },

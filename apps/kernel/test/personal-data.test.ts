@@ -235,9 +235,16 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(189);
+    expect(personal.length).toBe(196);
     expect(personal).toEqual(
       expect.arrayContaining([
+        'ludy_projects.project_rfi_submittal.title',
+        'ludy_projects.project_rfi_submittal.description',
+        'ludy_projects.project_rfi_submittal.spec_section',
+        'ludy_projects.project_rfi_submittal.location',
+        'ludy_projects.project_rfi_submittal.decided_by_name',
+        'ludy_projects.project_rfi_submittal_entry.body',
+        'ludy_projects.project_rfi_submittal_entry.external_actor_name',
         'ludy_projects.project_drawings.title',
         'ludy_projects.project_drawings.description',
         'ludy_projects.project_drawing_revisions.filename',
@@ -453,7 +460,11 @@ describe('personal-data registry: projects (#2591)', () => {
         key === 'ludy_projects.portal_zns_consent.phone_last3'
       ) {
         expect(entries[key]).toMatchObject({ kind: 'other', handling: 'erase' });
-      } else if (key === 'ludy_projects.project_handovers.signed_by_client_name') {
+      } else if (
+        key === 'ludy_projects.project_handovers.signed_by_client_name' ||
+        key === 'ludy_projects.project_rfi_submittal_entry.body' ||
+        key === 'ludy_projects.project_rfi_submittal_entry.external_actor_name'
+      ) {
         expect(entries[key]).toMatchObject({ kind: 'free_text', handling: 'keep_record' });
       } else {
         expect(entries[key]).toMatchObject({ kind: 'free_text', handling: 'erase' });
@@ -469,6 +480,7 @@ describe('personal-data registry: projects (#2591)', () => {
     expect(entries['ludy_projects.project_work_order.token_hash']).toMatchObject({ kind: 'other', handling: 'hashed', machinery: true });
     expect(entries['ludy_projects.project_work_order_submission.ip_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
     expect(entries['ludy_projects.project_work_order_attachment.uploader_ip_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
+    expect(entries['ludy_projects.project_rfi_submittal_entry.external_actor_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
   });
 });
 

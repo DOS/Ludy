@@ -124,6 +124,8 @@ type PendingCompanyReadPolicyEntry = CompanyReadPolicyEntry & {
   expires: string;
 };
 const COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
+  { t: "ludy_ads.conversion_destination", n: "conversion_destination_select", allowRoleList: false },
+  { t: "ludy_ads.conversion_event_log", n: "conversion_event_log_select", allowRoleList: false },
   { t: "ludy_kernel.conversation", n: "conversation_scope_read", allowRoleList: false },
   { t: "ludy_kernel.conversation_comment_log", n: "conversation_comment_log_select", allowRoleList: false },
   { t: "ludy_kernel.conversation_comment_opt_out", n: "conversation_comment_opt_out_select", allowRoleList: false },
@@ -137,9 +139,7 @@ const COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
 // Two-step pending company-read policies for tables whose Step 0 registration precedes their migration:
 // skipped while absent (to_regclass(...) IS NULL), and strictly enforced once the table exists (graduated into COMPANY_READ_POLICIES in Step 1).
 const PENDING_COMPANY_READ_POLICIES: readonly PendingCompanyReadPolicyEntry[] = [
-  // #13108 (Wave J1, Step 0): whole-org mcp_company read policies for outbound Ad Conversions API destinations and hashed delivery logs.
-  { t: "ludy_ads.conversion_destination", n: "conversion_destination_select", allowRoleList: false, expires: "2027-07-31" },
-  { t: "ludy_ads.conversion_event_log", n: "conversion_event_log_select", allowRoleList: false, expires: "2027-07-31" },
+  // #13108 (Wave J1, graduated from Step 0 #13117): conversion_destination_select and conversion_event_log_select graduated to COMPANY_READ_POLICIES above.
 ];
 const ALL_COMPANY_READ_POLICIES: readonly CompanyReadPolicyEntry[] = [
   ...COMPANY_READ_POLICIES,
@@ -213,6 +213,10 @@ const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyE
   // #11135 (Stage 39D, Step 0 #11143 -> S39D-1): ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #11624 (Stage 40, Step 0 #11639 -> S40-1): ludy_hr.global_deduction_rule graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #12517 (Stage 43, Step 0 -> #12518 S43-1): ludy_hr.employee_lifecycle_change graduated to MCP_SEALED_CLOSED_POLICIES above in #12522 (S43-5).
+  // #13111 (CRM Wave J4): 2-way sales rep mailbox sync tables enforce mcp_sealed_closed alongside member_vy_sealed_closed.
+  { t: "ludy_crm.rep_mailbox_connection", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-06-30" },
+  { t: "ludy_crm.rep_mailbox_message", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-06-30" },
+  { t: "ludy_crm.rep_mailbox_proposal", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-06-30" },
 ];
 const ALL_MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   ...MCP_SEALED_CLOSED_POLICIES,
@@ -312,6 +316,8 @@ const BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[
   { t: "ludy_projects.project_equipment_photos", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_drawing_revisions", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.project_drawings", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_rfi_submittal", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_projects.project_rfi_submittal_entry", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.sop_playbook", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_projects.sop_playbook_run", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
 ];
@@ -331,9 +337,7 @@ const PENDING_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPoli
   // #12670 (Projects Wave 42B Slice 1, graduated from Step 0 #12626): ludy_projects.project_handovers, project_punch_item_photos, and project_punch_items graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #12912 (Projects Wave 43B Slice 1, graduated from Step 0 #12883): ludy_projects.project_equipment_assets, project_equipment_checkouts, and project_equipment_photos graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
   // #13028 (Projects Wave 44B Slice 1, graduated from Step 0 #13006): ludy_projects.project_drawing_revisions and project_drawings graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
-  // #13133 (Projects Wave 45B Step 0): project RFI & submittal register and append-only entry log under briefing_sealed_closed; Batch 101 graduates both into BRIEFING_SEALED_CLOSED_POLICIES above.
-  { t: "ludy_projects.project_rfi_submittal", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
-  { t: "ludy_projects.project_rfi_submittal_entry", n: "briefing_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  // #13145 (Projects Wave 45B Slice 1, graduated from Step 0 #13133): ludy_projects.project_rfi_submittal and project_rfi_submittal_entry graduated to BRIEFING_SEALED_CLOSED_POLICIES above.
 ];
 const ALL_BRIEFING_SEALED_CLOSED_POLICIES: readonly BriefingSealedClosedPolicyEntry[] = [
   ...BRIEFING_SEALED_CLOSED_POLICIES,
@@ -400,6 +404,9 @@ const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedCl
   // #11135 (Stage 39D, Step 0 #11143 -> S39D-1): ludy_hr.headcount_budget_line and ludy_hr.payroll_budget_plan graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #11624 (Stage 40, Step 0 #11639 -> S40-1): ludy_hr.global_deduction_rule graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #12517 (Stage 43, Step 0 -> #12518 S43-1): ludy_hr.employee_lifecycle_change graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above in #12522 (S43-5).
+  { t: "ludy_crm.rep_mailbox_connection", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-06-30" },
+  { t: "ludy_crm.rep_mailbox_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-06-30" },
+  { t: "ludy_crm.rep_mailbox_proposal", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-06-30" },
 ];
 const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   ...MEMBER_VY_SEALED_CLOSED_POLICIES,

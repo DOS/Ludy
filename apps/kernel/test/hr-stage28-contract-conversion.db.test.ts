@@ -20,10 +20,14 @@ import {
 import {
   vietnamToday,
   type HrAddendumWriteResult,
+  type HrCandidateHireResult,
+  type HrCandidateWritten,
   type HrContractConversionAiAuditResult,
   type HrContractConversionAiStatusResult,
   type HrContractConversionHubResult,
   type HrContractOneClickConvertResult,
+  type HrJobOfferWritten,
+  type HrOpeningWritten,
   type HrProbationRoleTier,
   type HrWritten,
 } from '@ludy/kernel-contract';
@@ -105,7 +109,9 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
     await dropTestDatabase(ADMIN, dbName);
   });
 
-  async function setupOrg() {
+  async function setupOrg(
+    locale?: { countryCode: string; localizationPack: 'vn' | 'global'; baseCurrency: string },
+  ) {
     const tag = randomUUID().slice(0, 8);
     const db = createDb(appPool);
     const person = (role: string, name: string) =>
@@ -129,6 +135,15 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
               ($1, $4, 'viewer')`,
       [orgId, admin, member, viewer],
     );
+
+    if (locale) {
+      await adminPool.query(
+        `UPDATE ludy_kernel.tenant
+         SET country_code = $2, localization_pack = $3, base_currency = $4
+         WHERE org_id = $1`,
+        [orgId, locale.countryCode, locale.localizationPack, locale.baseCurrency],
+      );
+    }
 
     const exec = <T>(
       userId: string,
@@ -1006,5 +1021,405 @@ suite('HR Stage 28A S28-1 Art. 20/25 Probation & Contract Conversion Hub (#8748)
     expect(convertAuditJson).not.toContain('Trần Chuyển Chính Thức');
     expect(convertAuditJson).not.toContain('GP-2026-8749');
     expect(convertAuditJson).not.toContain('Gia hạn trong trần');
+  });
+
+  it('preserves Global Mode parity for null probation_role_tier without VN Art. 25 6-day cap while keeping VN cap behavior (#13078)', async () => {
+    const today = vietnamToday();
+    const globalOrg = await setupOrg({
+      countryCode: 'US',
+      localizationPack: 'global',
+      baseCurrency: 'USD',
+    });
+    const vnOrg = await setupOrg({
+      countryCode: 'VN',
+      localizationPack: 'vn',
+      baseCurrency: 'VND',
+    });
+
+    // 1. Hire a Global Mode employee with a 3-month (90-day) probation and null probation_role_tier
+    // via the canonical recruiting handover flow.
+    const globalStart = addCalendarDaysIso(today, -45)!;
+    const expectedProbationEndOn = addCalendarDaysIso(globalStart, 89)!;
+    const globalOpening = await globalOrg.exec<HrOpeningWritten>(globalOrg.owner, 'hr.recruiting.opening.add', {
+      title: 'Staff Engineer Global',
+      departmentName: 'Engineering',
+      contractType: 'indefinite',
+      region: 'I',
+    });
+    const globalCandidate = await globalOrg.exec<HrCandidateWritten>(globalOrg.admin, 'hr.recruiting.candidate.add', {
+      openingId: globalOpening.openingId,
+      displayName: 'Alex Global Probation',
+      email: 'alex.global@example.test',
+    });
+    const globalOffer = await globalOrg.exec<HrJobOfferWritten>(globalOrg.admin, 'hr.recruiting.offer.create', {
+      candidateId: globalCandidate.candidateId,
+      jobTitle: 'Staff Engineer Global',
+      departmentName: 'Engineering',
+      contractType: 'indefinite',
+      offeredBaseWage: '9000.00',
+      probationWage: '7500.00',
+      probationMonths: 3,
+      startOn: globalStart,
+    });
+    await globalOrg.exec(globalOrg.owner, 'hr.recruiting.offer.approve', { offerId: globalOffer.offerId });
+    await globalOrg.exec(globalOrg.admin, 'hr.recruiting.offer.mark_status', {
+      offerId: globalOffer.offerId,
+      status: 'sent',
+    });
+    await globalOrg.exec(globalOrg.admin, 'hr.recruiting.offer.mark_status', {
+      offerId: globalOffer.offerId,
+      status: 'accepted',
+    });
+    const globalHire = await globalOrg.exec<HrCandidateHireResult>(globalOrg.admin, 'hr.recruiting.candidate.hire', {
+      candidateId: globalCandidate.candidateId,
+    });
+
+    const { rows: globalInitialTerms } = await adminPool.query<{
+      probation_role_tier: string | null;
+      probation_end_on: string | null;
+    }>(
+      `SELECT probation_role_tier, probation_end_on::text
+         FROM ludy_hr.payroll_employment
+        WHERE org_id = $1 AND employee_id = $2
+        ORDER BY effective_from DESC, created_at DESC
+        LIMIT 1`,
+      [globalOrg.orgId, globalHire.employeeId],
+    );
+    expect(globalInitialTerms[0]).toEqual({
+      probation_role_tier: null,
+      probation_end_on: expectedProbationEndOn,
+    });
+
+    // (a1) Future probation_end_on outside horizonDays (day 20 of 90-day probation -> 69 days left):
+    // must NOT be prematurely flagged as probation_overdue by VN Art. 25 'other' (6-day cap).
+    const globalHubEarly = await globalOrg.query<HrContractConversionHubResult>(
+      globalOrg.admin,
+      'hr.contract.conversion_hub',
+      { asOf: addCalendarDaysIso(globalStart, 20)!, horizonDays: 30 },
+    );
+    expect(globalHubEarly.hasOverdueViolations).toBe(false);
+    expect(globalHubEarly.summary.totalActionable).toBe(0);
+    expect(globalHubEarly.summary.probationOverdueCount).toBe(0);
+    expect(globalHubEarly.summary.probationExceedsCapCount).toBe(0);
+
+    // (a2) Future probation_end_on within horizonDays (10 days before probation_end_on):
+    // classified strictly as probation_ending with null VN cap fields and probationExceedsCap = false.
+    const globalHubEnding = await globalOrg.query<HrContractConversionHubResult>(
+      globalOrg.admin,
+      'hr.contract.conversion_hub',
+      { asOf: addCalendarDaysIso(expectedProbationEndOn, -10)!, horizonDays: 30 },
+    );
+    expect(globalHubEnding.hasOverdueViolations).toBe(false);
+    expect(globalHubEnding.summary.probationEndingCount).toBe(1);
+    expect(globalHubEnding.summary.probationOverdueCount).toBe(0);
+    expect(globalHubEnding.summary.probationExceedsCapCount).toBe(0);
+    expect(globalHubEnding.items[0]).toMatchObject({
+      employeeId: globalHire.employeeId,
+      bucket: 'probation_ending',
+      daysDelta: 10,
+      probationRoleTier: null,
+      probationEndOn: expectedProbationEndOn,
+      probationCapDays: null,
+      probationUsedDays: null,
+      probationRemainingCapDays: null,
+      maxProbationExtendedUntil: null,
+      probationExceedsCap: false,
+      recommendedAction: 'review_probation',
+    });
+    expect(globalHubEnding.items[0]!.statutoryReason).not.toContain('BLLĐ');
+
+    // (a3) Past probation_end_on (5 days overdue):
+    // flagged as probation_overdue strictly against probation_end_on with review_probation still allowed.
+    const globalHubOverdue = await globalOrg.query<HrContractConversionHubResult>(
+      globalOrg.admin,
+      'hr.contract.conversion_hub',
+      { asOf: addCalendarDaysIso(expectedProbationEndOn, 5)!, horizonDays: 30 },
+    );
+    expect(globalHubOverdue.hasOverdueViolations).toBe(true);
+    expect(globalHubOverdue.summary.probationOverdueCount).toBe(1);
+    expect(globalHubOverdue.summary.probationExceedsCapCount).toBe(0);
+    expect(globalHubOverdue.items[0]).toMatchObject({
+      employeeId: globalHire.employeeId,
+      bucket: 'probation_overdue',
+      daysDelta: -5,
+      probationRoleTier: null,
+      probationEndOn: expectedProbationEndOn,
+      probationCapDays: null,
+      probationUsedDays: null,
+      probationRemainingCapDays: null,
+      maxProbationExtendedUntil: null,
+      probationExceedsCap: false,
+      recommendedAction: 'review_probation',
+    });
+    expect(globalHubOverdue.items[0]!.statutoryReason).not.toContain('BLLĐ');
+
+    // (b1) Probation extension still enforces strict probation_end_on ordering in Global Mode.
+    await expect(
+      globalOrg.exec(globalOrg.admin, 'hr.contract.one_click_convert', {
+        items: [
+          {
+            employeeId: globalHire.employeeId,
+            mode: 'extend_probation',
+            extendedUntil: expectedProbationEndOn,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_PROBATION_PERIOD_INVALID', status: 422 });
+
+    // (b2) Probation extension to 120 total days succeeds cleanly without hitting VN Art. 25 6-day 'other' cap,
+    // and keeps probation_role_tier = NULL in payroll_employment.
+    const globalExtendedUntil = addCalendarDaysIso(expectedProbationEndOn, 30)!;
+    const globalExtendRes = await globalOrg.exec<HrContractOneClickConvertResult>(
+      globalOrg.admin,
+      'hr.contract.one_click_convert',
+      {
+        items: [
+          {
+            employeeId: globalHire.employeeId,
+            mode: 'extend_probation',
+            extendedUntil: globalExtendedUntil,
+            note: 'Extend Global probation by 30 days',
+          },
+        ],
+      },
+    );
+    expect(globalExtendRes.convertedCount).toBe(1);
+    expect(globalExtendRes.results[0]).toMatchObject({
+      employeeId: globalHire.employeeId,
+      mode: 'extend_probation',
+      extendedUntil: globalExtendedUntil,
+      art20Override: false,
+    });
+
+    const { rows: globalExtendedTerms } = await adminPool.query<{
+      probation_role_tier: string | null;
+      probation_end_on: string | null;
+    }>(
+      `SELECT probation_role_tier, probation_end_on::text
+         FROM ludy_hr.payroll_employment
+        WHERE org_id = $1 AND id = $2`,
+      [globalOrg.orgId, globalExtendRes.results[0]!.employmentId],
+    );
+    expect(globalExtendedTerms[0]).toEqual({
+      probation_role_tier: null,
+      probation_end_on: globalExtendedUntil,
+    });
+
+    const { rows: globalExtendAddendums } = await adminPool.query<{ change_summary: string }>(
+      `SELECT change_summary FROM ludy_hr.contract_addendum WHERE org_id = $1 AND id = $2`,
+      [globalOrg.orgId, globalExtendRes.results[0]!.addendumId],
+    );
+    expect(globalExtendAddendums[0]!.change_summary).toContain(globalExtendedUntil);
+    expect(globalExtendAddendums[0]!.change_summary).not.toContain('Điều 25');
+
+    // After extension, evaluating before globalExtendedUntil shows probation_ending (not overdue),
+    // and evaluating past globalExtendedUntil flags probation_overdue with convert_to_official.
+    const globalHubAfterExtend = await globalOrg.query<HrContractConversionHubResult>(
+      globalOrg.admin,
+      'hr.contract.conversion_hub',
+      { asOf: addCalendarDaysIso(expectedProbationEndOn, 5)!, horizonDays: 30 },
+    );
+    expect(globalHubAfterExtend.hasOverdueViolations).toBe(false);
+    expect(globalHubAfterExtend.items[0]).toMatchObject({
+      employeeId: globalHire.employeeId,
+      bucket: 'probation_ending',
+      daysDelta: 25,
+      probationRoleTier: null,
+      probationEndOn: globalExtendedUntil,
+      probationExceedsCap: false,
+    });
+
+    const globalHubPastExtend = await globalOrg.query<HrContractConversionHubResult>(
+      globalOrg.admin,
+      'hr.contract.conversion_hub',
+      { asOf: addCalendarDaysIso(globalExtendedUntil, 2)!, horizonDays: 30 },
+    );
+    expect(globalHubPastExtend.hasOverdueViolations).toBe(true);
+    expect(globalHubPastExtend.items[0]).toMatchObject({
+      employeeId: globalHire.employeeId,
+      bucket: 'probation_overdue',
+      daysDelta: -2,
+      probationRoleTier: null,
+      probationEndOn: globalExtendedUntil,
+      probationExceedsCap: false,
+      recommendedAction: 'convert_to_official',
+    });
+
+    // Converting the Global probation employee to official clears probation_end_on and exits the live Hub.
+    const globalConvertRes = await globalOrg.exec<HrContractOneClickConvertResult>(
+      globalOrg.admin,
+      'hr.contract.one_click_convert',
+      {
+        items: [
+          {
+            employeeId: globalHire.employeeId,
+            mode: 'convert_probation',
+            note: 'Completed Global probation',
+          },
+        ],
+      },
+    );
+    expect(globalConvertRes.convertedCount).toBe(1);
+    expect(globalConvertRes.results[0]!.contractType).toBe('indefinite');
+    const { rows: globalConvertAddendums } = await adminPool.query<{ change_summary: string }>(
+      `SELECT change_summary FROM ludy_hr.contract_addendum WHERE org_id = $1 AND id = $2`,
+      [globalOrg.orgId, globalConvertRes.results[0]!.addendumId],
+    );
+    expect(globalConvertAddendums[0]!.change_summary).toContain('Converted to official employment');
+    expect(globalConvertAddendums[0]!.change_summary).not.toContain('Chuyển sang hợp đồng');
+    const globalHubCleared = await globalOrg.query<HrContractConversionHubResult>(
+      globalOrg.admin,
+      'hr.contract.conversion_hub',
+      { horizonDays: 30 },
+    );
+    expect(globalHubCleared.summary.totalActionable).toBe(0);
+
+    // Global renew_contract and convert_contract addenda also store English summaries without VN Art. 20 copy.
+    const globalFixedEmp = await globalOrg.exec<HrWritten>(globalOrg.owner, 'hr.payroll.employee.add', {
+      displayName: 'Sam Global Fixed',
+      jobTitle: 'Product Designer',
+      employment: {
+        effectiveFrom: addCalendarDaysIso(today, -370)!,
+        contractType: 'fixed_term',
+        contractEndOn: addCalendarDaysIso(today, -5)!,
+        fixedTermSequence: 1,
+        region: 'I',
+        baseWage: '7000.00',
+        payFunction: 'admin',
+      },
+    });
+    const globalRenewRes = await globalOrg.exec<HrContractOneClickConvertResult>(
+      globalOrg.admin,
+      'hr.contract.one_click_convert',
+      {
+        items: [
+          {
+            employeeId: globalFixedEmp.employeeId!,
+            mode: 'renew_contract',
+            contractType: 'fixed_term',
+            termMonths: 12,
+          },
+        ],
+      },
+    );
+    const { rows: globalRenewAddendums } = await adminPool.query<{ change_summary: string }>(
+      `SELECT change_summary FROM ludy_hr.contract_addendum WHERE org_id = $1 AND id = $2`,
+      [globalOrg.orgId, globalRenewRes.results[0]!.addendumId],
+    );
+    expect(globalRenewAddendums[0]!.change_summary).toContain('Renewed fixed-term contract');
+    expect(globalRenewAddendums[0]!.change_summary).not.toContain('Gia hạn hợp đồng');
+
+    const globalIndefRes = await globalOrg.exec<HrContractOneClickConvertResult>(
+      globalOrg.admin,
+      'hr.contract.one_click_convert',
+      {
+        items: [
+          {
+            employeeId: globalFixedEmp.employeeId!,
+            mode: 'convert_contract',
+            effectiveFrom: addCalendarDaysIso(today, 1)!,
+          },
+        ],
+      },
+    );
+    const { rows: globalIndefAddendums } = await adminPool.query<{ change_summary: string }>(
+      `SELECT change_summary FROM ludy_hr.contract_addendum WHERE org_id = $1 AND id = $2`,
+      [globalOrg.orgId, globalIndefRes.results[0]!.addendumId],
+    );
+    expect(globalIndefAddendums[0]!.change_summary).toContain('Converted to indefinite-term contract');
+    expect(globalIndefAddendums[0]!.change_summary).not.toContain('Điều 20');
+
+    // (c) VN org with probation_role_tier = NULL still enforces existing VN Art. 25 'other' 6-day cap (no regression).
+    // payroll_employment is append-only, so append a newer employment row with probation_role_tier = NULL.
+    const vnInitialEffective = addCalendarDaysIso(today, -25)!;
+    const vnStart = addCalendarDaysIso(today, -20)!;
+    const vnProbationEndOn = addCalendarDaysIso(today, 9)!;
+    const vnEmp = await vnOrg.exec<HrWritten>(vnOrg.owner, 'hr.payroll.employee.add', {
+      displayName: 'Nguyễn Văn VN Null Tier',
+      jobTitle: 'Nhân viên VN',
+      employment: {
+        effectiveFrom: vnInitialEffective,
+        contractType: 'fixed_term',
+        contractEndOn: addCalendarDaysIso(today, 344)!,
+        fixedTermSequence: 1,
+        region: 'I',
+        baseWage: '18000000',
+        payFunction: 'admin',
+      },
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment (
+         org_id,
+         legal_entity_id,
+         employee_id,
+         effective_from,
+         contract_type,
+         region,
+         base_wage,
+         pay_function,
+         contract_form,
+         term_months,
+         contract_end_on,
+         fixed_term_sequence,
+         probation_role_tier,
+         probation_end_on,
+         probation_wage,
+         pay_basis,
+         tax_resident,
+         created_by
+       )
+       SELECT
+         org_id,
+         legal_entity_id,
+         employee_id,
+         $3::date,
+         contract_type,
+         region,
+         base_wage,
+         pay_function,
+         contract_form,
+         term_months,
+         contract_end_on,
+         fixed_term_sequence,
+         NULL,
+         $4::date,
+         16000000,
+         pay_basis,
+         tax_resident,
+         created_by
+       FROM ludy_hr.payroll_employment
+       WHERE org_id = $1 AND id = $2`,
+      [vnOrg.orgId, vnEmp.employmentId!, vnStart, vnProbationEndOn],
+    );
+
+    const vnHub = await vnOrg.query<HrContractConversionHubResult>(
+      vnOrg.admin,
+      'hr.contract.conversion_hub',
+      { asOf: today, horizonDays: 30 },
+    );
+    expect(vnHub.hasOverdueViolations).toBe(true);
+    expect(vnHub.summary.probationOverdueCount).toBe(1);
+    expect(vnHub.summary.probationExceedsCapCount).toBe(1);
+    expect(vnHub.items[0]).toMatchObject({
+      employeeId: vnEmp.employeeId,
+      bucket: 'probation_overdue',
+      probationRoleTier: null,
+      probationCapDays: 6,
+      probationRemainingCapDays: 0,
+      probationExceedsCap: true,
+      recommendedAction: 'convert_to_official',
+    });
+
+    await expect(
+      vnOrg.exec(vnOrg.admin, 'hr.contract.one_click_convert', {
+        items: [
+          {
+            employeeId: vnEmp.employeeId!,
+            mode: 'extend_probation',
+            extendedUntil: addCalendarDaysIso(vnProbationEndOn, 5)!,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_PROBATION_CAP_EXCEEDED', status: 422 });
   });
 });

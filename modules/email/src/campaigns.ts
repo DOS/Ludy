@@ -7,10 +7,13 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
   batchCreateMailMessages,
+  countMonthlyBillableOutboundEmails,
   kernelManifest,
   mailAddressHash,
   mailAddressHashes,
   notifyMembers,
+  outboundEmailQuotaExceededError,
+  type SoftHardQuota,
 } from '@ludy/kernel';
 import {
   EMAIL_AB_DEFAULT_SPLIT_PERCENT,
@@ -664,7 +667,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome')
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
        AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
        AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}`.execute(ctx.trx);
 
@@ -676,7 +679,7 @@ async function computeGuardMetrics(
       JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
      WHERE e.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome')
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
        AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}
        AND e.occurred_at >= ${windowStart}
        AND e.kind IN ('complaint', 'bounce_hard')`.execute(ctx.trx);
@@ -687,7 +690,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome')
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
        AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
        AND (m.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = ${todayStr}::date`.execute(ctx.trx);
 
@@ -698,7 +701,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence')
+       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey')
        AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
        AND m.created_at >= ${monthStart}
        AND m.created_at < ${nextMonthStart}`.execute(ctx.trx);
@@ -738,6 +741,18 @@ async function computeGuardMetrics(
     breached: evalResult.breached,
     pauseReason: evalResult.reason,
   };
+}
+
+// Per-invocation WeakMap carrying pre-resolved commercial outbound email quota into email commands without holding
+// DB locks during network fetches, avoiding global mutable state and AsyncLocalStorage.
+const contextEmailQuotas = new WeakMap<CommandContext, SoftHardQuota | null>();
+
+export function setContextEmailQuota(ctx: CommandContext, quota: SoftHardQuota | null): void {
+  contextEmailQuotas.set(ctx, quota);
+}
+
+export function getContextEmailQuota(ctx: CommandContext): SoftHardQuota | null {
+  return contextEmailQuotas.get(ctx) ?? null;
 }
 
 export async function enforceMarketingGuardInTx(
@@ -2229,6 +2244,13 @@ export const emailCampaignSchedule = defineCommand({
       );
     }
     const { metrics: scheduleQuota } = await computeGuardMetrics(ctx, setting, ctx.now);
+    const commercialScheduleQuota = getContextEmailQuota(ctx);
+    if (commercialScheduleQuota && commercialScheduleQuota.hard !== null) {
+      const commercialUsed = await countMonthlyBillableOutboundEmails(ctx.trx, ctx.orgId, ctx.now, { includeQueued: true });
+      if (commercialUsed >= commercialScheduleQuota.hard) {
+        throw outboundEmailQuotaExceededError(commercialScheduleQuota.hard, commercialUsed);
+      }
+    }
     if (scheduleQuota.sentThisMonth >= scheduleQuota.effectiveMonthlyCap) {
       throw new DomainError(
         'MONTHLY_SEND_CAP_EXCEEDED',
@@ -2406,6 +2428,13 @@ export const emailCampaignResume = defineCommand({
       }
     }
     const { metrics: resumeQuota } = await computeGuardMetrics(ctx, setting, ctx.now);
+    const commercialResumeQuota = getContextEmailQuota(ctx);
+    if (commercialResumeQuota && commercialResumeQuota.hard !== null) {
+      const commercialUsed = await countMonthlyBillableOutboundEmails(ctx.trx, ctx.orgId, ctx.now, { includeQueued: true });
+      if (commercialUsed >= commercialResumeQuota.hard) {
+        throw outboundEmailQuotaExceededError(commercialResumeQuota.hard, commercialUsed);
+      }
+    }
     if (resumeQuota.sentThisMonth >= resumeQuota.effectiveMonthlyCap) {
       throw new DomainError(
         'MONTHLY_SEND_CAP_EXCEEDED',
@@ -3278,10 +3307,15 @@ export const emailCampaignDispatch = defineCommand({
 
     const dailyLimit = Math.min(effectiveWarmupCap, settingRow.max_daily_cap);
     const remainingDaily = Math.max(0, dailyLimit - guardCheck.status.metrics.sentToday);
-    const remainingMonthly = Math.max(
+    let remainingMonthly = Math.max(
       0,
       guardCheck.status.metrics.effectiveMonthlyCap - guardCheck.status.metrics.sentThisMonth,
     );
+    const commercialDispatchQuota = getContextEmailQuota(ctx);
+    if (commercialDispatchQuota && commercialDispatchQuota.hard !== null) {
+      const commercialUsed = await countMonthlyBillableOutboundEmails(ctx.trx, ctx.orgId, ctx.now, { includeQueued: true });
+      remainingMonthly = Math.min(remainingMonthly, Math.max(0, commercialDispatchQuota.hard - commercialUsed));
+    }
     if (remainingMonthly === 0 || remainingDaily === 0) {
       let pendingProbe = ctx.trx
         .selectFrom('ludy_email.campaign_recipient')

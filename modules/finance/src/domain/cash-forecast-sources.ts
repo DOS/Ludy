@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure domain logic for 90-day cash flow forecast source projections (Wave 28-3; Refs #13049):
-// - Projects upcoming 90-day inflows from active recurring_invoice_template schedules, clamping calendar days
-//   and strictly deduplicating against recurring_invoice_generation so already-billed months are never double-counted.
+// - Projects upcoming 90-day inflows from active recurring_sales_invoice schedules, clamping calendar days
+//   and strictly deduplicating against recurring_sales_invoice_run so already-billed periods are never double-counted.
 // - Projects upcoming 90-day outflows from queued/approved disbursement_batch_item rows.
 // - Computes the 90-day low-cash trough warning date, severity, and primary outflow source tag.
 // - Generates formula-safe RFC 4180 CRLF CSV rows with explicit source tags (manual, recurring_ar, scheduled_disbursement, open_ar_ap).
@@ -17,12 +17,13 @@ import {
   type CashForecastScheduledDisbursementSummary,
   type CashForecastSourceTag,
   type CashForecastTroughWarning,
-  type RecurringInvoiceFrequency,
+  type RecurringSalesInvoiceCadence,
 } from '@ludy/kernel-contract';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 import { addDays, daysBetween } from './payment-reminder.ts';
 import { clampDayToMonth, isDueInPeriod } from './recurring-invoices.ts';
+import { billingPeriodForDate, runWindowsOverlap } from './recurring-sales.ts';
 
 const ZERO = new Decimal(0);
 const LOW_CASH_BUFFER_RATIO = new Decimal('0.2');
@@ -39,16 +40,26 @@ const LEADING_WHITESPACE_AND_INVISIBLE_RE =
 
 export interface RecurringInvoiceScheduleInput {
   id: string;
-  frequency: RecurringInvoiceFrequency;
+  frequency: RecurringSalesInvoiceCadence;
   dayOfMonth: number;
+  startDate?: string | null;
+  endDate?: string | null;
   currency: string;
-  /** Precomputed decimal string total (subtotal + vatAmount) from recurring-invoices domain logic. */
+  /** Precomputed decimal string total (subtotal + vatAmount) from recurring-sales domain logic. */
   total: string;
 }
 
+export interface RecurringInvoiceDedupRun {
+  templateId: string;
+  billingPeriod: string;
+  runDate: string;
+}
+
 export interface RecurringInvoiceDedupInput {
-  /** Set of `${templateId}:${periodYm}` keys already recorded in recurring_invoice_generation with a draft/invoice. */
+  /** Set of `${scheduleId}:${billingPeriod}` (or `${scheduleId}:${periodYm}`) keys already recorded in recurring_sales_invoice_run with a draft/invoice. */
   generatedTemplatePeriods: ReadonlySet<string>;
+  /** Optional run records with runDate for start_date-anchored cross-cadence coverage window overlap checks. */
+  generatedRuns?: readonly RecurringInvoiceDedupRun[];
 }
 
 const EMPTY_RECURRING_AR_DEDUP: RecurringInvoiceDedupInput = {
@@ -92,6 +103,59 @@ function monthsInWindow(today: string, days: number): string[] {
   return months;
 }
 
+function monthIndex(ym: string): number {
+  return Number(ym.slice(0, 4)) * 12 + (Number(ym.slice(5, 7)) - 1);
+}
+
+function yearMonthFromIndex(idx: number): string {
+  const year = Math.floor(idx / 12);
+  const month = (idx % 12) + 1;
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
+}
+
+function quarterFromIndex(idx: number): string {
+  const year = Math.floor(idx / 12);
+  const quarter = Math.floor((idx % 12) / 3) + 1;
+  return `${String(year).padStart(4, '0')}-Q${quarter}`;
+}
+
+/**
+ * Computes the minimal set of recurring_sales_invoice_run.billing_period keys that can overlap
+ * the forecast window `months` under runWindowsOverlap(). Excludes prior monthly periods (< min(months))
+ * so historical monthly runs never crowd out current-window dedup rows.
+ */
+export function recurringInvoiceDedupPeriods(
+  months: readonly string[],
+  templates: ReadonlyArray<Pick<RecurringInvoiceScheduleInput, 'frequency'>>,
+): string[] {
+  if (months.length === 0 || templates.length === 0) return [];
+  const indices = months.map(monthIndex);
+  const minIdx = Math.min(...indices);
+  const maxIdx = Math.max(...indices);
+  const maxCadenceMonths = templates.reduce(
+    (max, t) => Math.max(max, t.frequency === 'yearly' ? 12 : t.frequency === 'quarterly' ? 3 : 1),
+    1,
+  );
+  const maxCoverageEnd = maxIdx + (maxCadenceMonths - 1);
+
+  const periods = new Set<string>();
+  // Monthly runs cover [aStart, aStart]; only [minIdx, maxCoverageEnd] can overlap.
+  for (let idx = minIdx; idx <= maxCoverageEnd; idx += 1) {
+    periods.add(yearMonthFromIndex(idx));
+  }
+  // Quarterly runs cover [aStart, aStart + 2]; only quarters with aStart in [minIdx - 2, maxCoverageEnd] can overlap.
+  for (let idx = minIdx - 2; idx <= maxCoverageEnd; idx += 1) {
+    periods.add(quarterFromIndex(idx));
+  }
+  // Yearly runs cover [aStart, aStart + 11]; only years with aStart in [minIdx - 11, maxCoverageEnd] can overlap.
+  const minYearlyYear = Math.floor((minIdx - 11) / 12);
+  const maxYearlyYear = Math.floor(maxCoverageEnd / 12);
+  for (let y = minYearlyYear; y <= maxYearlyYear; y += 1) {
+    periods.add(String(y).padStart(4, '0'));
+  }
+  return [...periods];
+}
+
 /**
  * Projects upcoming 90-day inflows from active recurring_invoice_template schedules.
  * Clamps day_of_month to each calendar month (e.g., 31 -> Feb 28/29, Mar 31) and strictly
@@ -117,6 +181,13 @@ export function projectRecurringInvoiceInflows(
   let otherCurrenciesCount = 0;
   const items: CashForecastRecurringArItem[] = [];
 
+  const runsByTemplate = new Map<string, RecurringInvoiceDedupRun[]>();
+  for (const run of dedup.generatedRuns ?? []) {
+    const list = runsByTemplate.get(run.templateId);
+    if (list) list.push(run);
+    else runsByTemplate.set(run.templateId, [run]);
+  }
+
   const ordered = [...templates].sort((a, b) => a.dayOfMonth - b.dayOfMonth || a.id.localeCompare(b.id));
   for (const tpl of ordered) {
     if (tpl.currency.trim().toUpperCase() !== normalizedCurrency) {
@@ -127,11 +198,32 @@ export function projectRecurringInvoiceInflows(
     if (!amount.isFinite() || amount.lessThanOrEqualTo(0)) continue;
 
     for (const period of months) {
-      if (!isDueInPeriod(period, tpl.frequency)) continue;
+      const periodMonth = Number(period.slice(5, 7));
+      if (tpl.frequency === 'yearly') {
+        const expectedMonth = tpl.startDate ? Number(tpl.startDate.slice(5, 7)) : 1;
+        if (periodMonth !== expectedMonth) continue;
+      } else if (tpl.frequency === 'quarterly') {
+        if (tpl.startDate) {
+          const startMonth = Number(tpl.startDate.slice(5, 7));
+          if (((periodMonth - startMonth) % 3 + 3) % 3 !== 0) continue;
+        } else if (!isDueInPeriod(period, tpl.frequency)) {
+          continue;
+        }
+      } else if (!isDueInPeriod(period, tpl.frequency)) {
+        continue;
+      }
       const dueDate = clampDayToMonth(period, tpl.dayOfMonth);
       if (dueDate < today || dueDate > last) continue;
+      if (tpl.startDate && dueDate < tpl.startDate) continue;
+      if (tpl.endDate && dueDate > tpl.endDate) continue;
 
-      if (dedup.generatedTemplatePeriods.has(`${tpl.id}:${period}`)) {
+      const canonicalPeriod = billingPeriodForDate(dueDate, tpl.frequency);
+      const existingRuns = runsByTemplate.get(tpl.id);
+      if (
+        dedup.generatedTemplatePeriods.has(`${tpl.id}:${period}`) ||
+        dedup.generatedTemplatePeriods.has(`${tpl.id}:${canonicalPeriod}`) ||
+        (existingRuns?.some((r) => runWindowsOverlap(r.runDate, r.billingPeriod, dueDate, tpl.frequency)) ?? false)
+      ) {
         excludedGeneratedCount += 1;
         continue;
       }

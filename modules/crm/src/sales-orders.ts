@@ -22,6 +22,7 @@ import {
   loadOrderMilestoneSummariesMap,
 } from './payment-milestones.ts';
 import {
+  ATTRIBUTION_CLICK_ID_KINDS,
   CRM_QUOTE_PUBLIC_DECLINED_EVENT,
   CRM_QUOTE_SELF_ACCEPTED_EVENT,
   CRM_SALES_ORDER_COMMISSION_FACTS_MAX,
@@ -118,6 +119,8 @@ interface QuoteForDecision {
   party_id: string;
   status: string;
   payment_status: string;
+  payment_paid_amount: string | null;
+  payment_paid_at: Date | null;
   version: number;
   valid_until: Date | string;
   currency: string;
@@ -144,7 +147,7 @@ interface QuoteForDecision {
 async function loadQuoteForDecision(ctx: Pick<CommandContext, 'trx' | 'orgId'>, quoteId: string): Promise<QuoteForDecision> {
   const quote = await ctx.trx
     .selectFrom('ludy_crm.quote')
-    .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'version', 'valid_until', 'currency', 'subtotal', 'vat_amount', 'total', 'promo_code_id', 'promo_code', 'promo_discount_amount', 'gift_card_id', 'gift_card_code', 'gift_card_applied_amount', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
+    .select(['id', 'deal_id', 'party_id', 'status', 'payment_status', 'payment_paid_amount', 'payment_paid_at', 'version', 'valid_until', 'currency', 'subtotal', 'vat_amount', 'total', 'promo_code_id', 'promo_code', 'promo_discount_amount', 'gift_card_id', 'gift_card_code', 'gift_card_applied_amount', 'issuer_entity_id', 'sent_at', 'sent_pdf_sha256', 'seller_logo_file_id', 'seller_logo_frozen', 'buyer_name', 'buyer_tax_code', 'buyer_address', 'buyer_email'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', quoteId)
     .forUpdate()
@@ -405,6 +408,14 @@ export const quoteAccept = defineCommand({
         userId,
       });
       await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: orderId, userId });
+      const quoteNetPaid = quote.payment_paid_amount ?? money(quote.total).minus(money(quote.gift_card_applied_amount)).toFixed();
+      await ctx.emit('crm.sales_order.paid', {
+        order_id: orderId,
+        party_id: quote.party_id,
+        value_amount: money(quoteNetPaid).toFixed(),
+        currency: quote.currency,
+        paid_at: (quote.payment_paid_at ?? ctx.now).toISOString(),
+      });
     }
     await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId, newOrderId: orderId });
     // Internal zero-egress trigger for optional automatic Zalo ZNS order confirmation (#8178); feeds crm-order-zns-auto (egress: 'none').
@@ -480,6 +491,8 @@ interface SelfAcceptedQuoteRow {
   party_id: string;
   status: string;
   payment_status: string;
+  payment_paid_amount: string | null;
+  payment_paid_at: Date | null;
   issuer_entity_id: string | null;
   buyer_name: string | null;
   buyer_tax_code: string | null;
@@ -717,6 +730,14 @@ async function ensurePublicAcceptedSalesOrder(
       userId: ownerUserId,
     });
     await accrueAffiliateCommissionInTrx(ctx, { salesOrderId: orderId, userId: ownerUserId });
+    const publicNetPaid = quote.payment_paid_amount ?? expectedTotal.minus(orderGiftCardApplied).toFixed();
+    await ctx.emit('crm.sales_order.paid', {
+      order_id: orderId,
+      party_id: quote.party_id,
+      value_amount: money(publicNetPaid).toFixed(),
+      currency: quote.currency,
+      paid_at: (quote.payment_paid_at ?? ctx.now).toISOString(),
+    });
   }
   await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId: ownerUserId, newOrderId: orderId });
   await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
@@ -764,6 +785,8 @@ export const quotePublicAcceptFinalize = defineCommand({
         'party_id',
         'status',
         'payment_status',
+        'payment_paid_amount',
+        'payment_paid_at',
         'issuer_entity_id',
         'buyer_name',
         'buyer_tax_code',
@@ -999,6 +1022,8 @@ export const quotePublicAcceptRecover = defineCommand({
         'q.party_id',
         'q.status',
         'q.payment_status',
+        'q.payment_paid_amount',
+        'q.payment_paid_at',
         'q.issuer_entity_id',
         'q.buyer_name',
         'q.buyer_tax_code',
@@ -2069,6 +2094,8 @@ const zSalesOrderFinalizeSelfService = z.strictObject({
   utmContent: z.string().max(120).nullable().optional(),
   utmTerm: z.string().max(120).nullable().optional(),
   referrerHost: z.string().max(253).nullable().optional(),
+  clickId: z.string().max(256).nullable().optional(),
+  clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
 });
 
 // System worker command triggered after public landing-page checkout (#12504, Wave G1):
@@ -2102,6 +2129,8 @@ export const salesOrderFinalizeSelfService = defineCommand({
       utmCampaign: input.utmCampaign ?? null,
       utmContent: input.utmContent ?? null,
       referrerHost: input.referrerHost ?? null,
+      clickId: input.clickId ?? null,
+      clickIdKind: input.clickIdKind ?? null,
     });
     await recordPartyAttributionTouch(ctx, {
       partyId: order.party_id,
@@ -2112,6 +2141,8 @@ export const salesOrderFinalizeSelfService = defineCommand({
       utmCampaign: utm.utmCampaign,
       utmContent: utm.utmContent,
       referrerHost: utm.referrerHost,
+      clickId: utm.clickId ?? null,
+      clickIdKind: utm.clickIdKind ?? null,
       touchedAt: new Date(order.created_at),
     });
 

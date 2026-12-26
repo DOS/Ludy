@@ -10,6 +10,7 @@ import { isEnvelopeExpiringSoon } from '../../lib/sign-dashboard-layout.ts';
 
 export const ENVELOPE_SMART_VIEWS = [
   'all',
+  'pending_post_seal',
   'awaiting_customer',
   'awaiting_internal',
   'expiring_soon',
@@ -23,6 +24,7 @@ const VALID_SMART_VIEWS: ReadonlySet<string> = new Set<string>(ENVELOPE_SMART_VI
 
 export interface EnvelopeSmartViewCounts {
   all: number;
+  pending_post_seal: number;
   awaiting_customer: number;
   awaiting_internal: number;
   expiring_soon: number;
@@ -35,6 +37,8 @@ export interface EnvelopeSmartViewOptions {
   nowMs?: number | null | undefined;
   /** Optional free-text search query combined deterministically with Smart View matching. */
   searchQuery?: string | null | undefined;
+  /** Optional set of sealed commercial envelope IDs with ops_status = pending from sign.post_seal.pending_list. */
+  pendingPostSealEnvelopeIds?: ReadonlySet<string> | undefined;
 }
 
 const HR_TITLE_PATTERNS: readonly RegExp[] = [
@@ -170,10 +174,13 @@ function matchesSmartViewCategory(
   item: SignEnvelopeSummary,
   view: EnvelopeSmartView,
   nowMs: number | null,
+  pendingPostSealEnvelopeIds?: ReadonlySet<string> | undefined,
 ): boolean {
   switch (view) {
     case 'all':
       return true;
+    case 'pending_post_seal':
+      return Boolean(pendingPostSealEnvelopeIds?.has(item.id));
     case 'awaiting_customer':
       return isAwaitingCustomerSignature(item);
     case 'awaiting_internal':
@@ -194,7 +201,7 @@ export function matchesEnvelopeSmartView(
 ): boolean {
   const normalizedQuery = normalizeForMatch(options?.searchQuery);
   if (!matchesNormalizedSearchQuery(item, normalizedQuery)) return false;
-  return matchesSmartViewCategory(item, view, resolveNowMs(options));
+  return matchesSmartViewCategory(item, view, resolveNowMs(options), options?.pendingPostSealEnvelopeIds);
 }
 
 /**
@@ -207,8 +214,10 @@ export function computeEnvelopeSmartViewCounts(
 ): EnvelopeSmartViewCounts {
   const nowMs = resolveNowMs(options);
   const normalizedQuery = normalizeForMatch(options?.searchQuery);
+  const pendingPostSealIds = options?.pendingPostSealEnvelopeIds;
 
   let all = 0;
+  let pendingPostSeal = 0;
   let awaitingCustomer = 0;
   let awaitingInternal = 0;
   let expiringSoon = 0;
@@ -218,6 +227,9 @@ export function computeEnvelopeSmartViewCounts(
   for (const item of envelopes) {
     if (!matchesNormalizedSearchQuery(item, normalizedQuery)) continue;
     all += 1;
+    if (pendingPostSealIds?.has(item.id)) {
+      pendingPostSeal += 1;
+    }
     if (isAwaitingInternalSignature(item)) {
       awaitingInternal += 1;
     } else if (item.status === 'sent' || item.status === 'in_progress') {
@@ -236,6 +248,7 @@ export function computeEnvelopeSmartViewCounts(
 
   return {
     all,
+    pending_post_seal: pendingPostSeal,
     awaiting_customer: awaitingCustomer,
     awaiting_internal: awaitingInternal,
     expiring_soon: expiringSoon,
@@ -255,11 +268,14 @@ export function filterEnvelopesBySmartView(
 ): SignEnvelopeSummary[] {
   const nowMs = resolveNowMs(options);
   const normalizedQuery = normalizeForMatch(options?.searchQuery);
+  const pendingPostSealIds = options?.pendingPostSealEnvelopeIds;
   if (view === 'all' && !normalizedQuery) {
     return [...envelopes];
   }
   return envelopes.filter(
-    (item) => matchesNormalizedSearchQuery(item, normalizedQuery) && matchesSmartViewCategory(item, view, nowMs),
+    (item) =>
+      matchesNormalizedSearchQuery(item, normalizedQuery) &&
+      matchesSmartViewCategory(item, view, nowMs, pendingPostSealIds),
   );
 }
 
@@ -282,6 +298,7 @@ export function EnvelopeSmartViewsBar({
 
   const pills: ReadonlyArray<{ key: EnvelopeSmartView; label: string }> = [
     { key: 'all', label: t('smartViews.all') },
+    { key: 'pending_post_seal', label: t('smartViews.pendingPostSeal') },
     { key: 'awaiting_customer', label: t('smartViews.awaitingCustomer') },
     { key: 'awaiting_internal', label: t('smartViews.awaitingInternal') },
     { key: 'expiring_soon', label: t('smartViews.expiringSoon') },

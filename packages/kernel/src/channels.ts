@@ -28,7 +28,14 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { acquireChannelLocks, acquireChannelLocksForStoredRow, acquireHubGrantLock, acquireOrgChannelHubLock } from './advisory-lock.ts';
+import {
+  acquireAdvisoryXactLock,
+  acquireChannelLocks,
+  acquireChannelLocksForStoredRow,
+  acquireHubGrantLock,
+  acquireOrgChannelHubLock,
+  advisoryLockKey,
+} from './advisory-lock.ts';
 import { eraseConnectionConversations } from './conversation-erase.ts';
 import { notifyMembers, ownersAndAdmins, TELEGRAM_CHAT_DISPLACED } from './notifications.ts';
 
@@ -149,6 +156,27 @@ export const channelConnect = defineCommand({
       await acquireHubGrantLock(ctx.trx, input.oauthHub.slug, input.oauthHub.connectionId);
     }
     await acquireChannelLocks(ctx.trx, ctx.orgId, input.provider, input.externalAccountId);
+    if (input.provider === 'disbursement_tingee') {
+      // Serialize concurrent Tingee disbursement connects per org inside the write transaction so two different
+      // clientIds cannot both pass the active-connection check and coexist in ludy_kernel.channel_connection.
+      await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('ludy.disbursement_tingee', ctx.orgId.toLowerCase()));
+      const activeOther = await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select(['id', 'external_account_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('provider', '=', 'disbursement_tingee')
+        .where('status', '=', 'active')
+        .where('external_account_id', '<>', input.externalAccountId)
+        .limit(1)
+        .executeTakeFirst();
+      if (activeOther) {
+        throw new DomainError(
+          'DISBURSEMENT_CONNECTION_EXISTS',
+          409,
+          'Tổ chức đã có kết nối chi hộ Tingee đang hoạt động với Client ID khác; hãy ngắt kết nối cũ trước khi kết nối tài khoản mới',
+        );
+      }
+    }
     // Reconnecting a live connection of the same account keeps its row; a revoked one is history and stays. The
     // member who reconnects becomes its connector, so the credential lives on their membership from now on.
     const existing = await ctx.trx
@@ -951,7 +979,13 @@ const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOS
 // The org's connections, live ones first. Never a credential: the columns are listed, not selected with *.
 export const channelsList = defineQuery({
   name: 'kernel.channel.list',
-  input: z.object({ includeRevoked: z.boolean().optional(), includeEmail: z.boolean().optional(), includeMessaging: z.boolean().optional(), provider: zProvider.optional() }),
+  input: z.object({
+    includeRevoked: z.boolean().optional(),
+    includeEmail: z.boolean().optional(),
+    includeMessaging: z.boolean().optional(),
+    provider: zProvider.optional(),
+    connectionId: zId.optional(),
+  }),
   access: ALL,
   handler: async (ctx: QueryContext, input): Promise<ChannelConnectionView[]> => {
     let q = ctx.trx
@@ -959,6 +993,7 @@ export const channelsList = defineQuery({
       .select(['id', 'provider', 'external_account_id', 'display_name', 'scopes', 'status', 'status_reason', 'connected_by', 'expires_at', 'connected_at', 'chat_state', 'chat_error', 'chat_changed_at', 'chat_business', 'refresh_last_error', 'refresh_failures', 'refresh_next_at'])
       .where('org_id', '=', ctx.orgId);
     if (input.provider) q = q.where('provider', '=', input.provider);
+    if (input.connectionId) q = q.where('id', '=', input.connectionId);
     // Social and messaging channels only: the connections of other modules are left out before the limit, so they never crowd a channel out (the one list of their provider prefixes, with the reason for each, is
     // OTHER_MODULE_PROVIDER_PREFIXES in @ludy/kernel-contract, shared with Social's own channel lists).
     for (const prefix of OTHER_MODULE_PROVIDER_PREFIXES) q = q.where('provider', 'not like', likePattern(prefix));

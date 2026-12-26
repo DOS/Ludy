@@ -105,6 +105,7 @@ export interface WipeLocalDataDeps {
   clearApprovalsCache: () => Promise<void>;
   clearContactsCache: () => Promise<void>;
   clearConversationsCache: () => Promise<void>;
+  clearDealsCache?: () => Promise<void>;
   clearMeetingsCache: () => Promise<void>;
   clearMeetingRecordingQueue?: () => Promise<void>;
   clearCaptureQueue: () => Promise<void>;
@@ -123,6 +124,8 @@ export interface WipeLocalDataDeps {
   clearTeamworkMaterialsQueue?: () => Promise<void>;
   clearTeamworkPunchHandoverQueue?: () => Promise<void>;
   clearTeamworkEquipmentQueue?: () => Promise<void>;
+  clearTeamworkDrawingsCache?: () => Promise<void>;
+  clearTeamworkDrawingsQueue?: () => Promise<void>;
   clearTeamworkPhotoQueue?: () => Promise<void>;
   clearTeamworkSiteLogPhotoQueue?: () => Promise<void>;
   clearTeamworkTimeQueue?: () => Promise<void>;
@@ -140,6 +143,7 @@ export async function wipeLocalMobileData(deps: WipeLocalDataDeps): Promise<void
     deps.clearApprovalsCache(),
     deps.clearContactsCache(),
     deps.clearConversationsCache(),
+    ...(deps.clearDealsCache ? [deps.clearDealsCache()] : []),
     deps.clearMeetingsCache(),
     ...(deps.clearMeetingRecordingQueue ? [deps.clearMeetingRecordingQueue()] : []),
     deps.clearCaptureQueue(),
@@ -158,6 +162,8 @@ export async function wipeLocalMobileData(deps: WipeLocalDataDeps): Promise<void
     ...(deps.clearTeamworkMaterialsQueue ? [deps.clearTeamworkMaterialsQueue()] : []),
     ...(deps.clearTeamworkPunchHandoverQueue ? [deps.clearTeamworkPunchHandoverQueue()] : []),
     ...(deps.clearTeamworkEquipmentQueue ? [deps.clearTeamworkEquipmentQueue()] : []),
+    ...(deps.clearTeamworkDrawingsCache ? [deps.clearTeamworkDrawingsCache()] : []),
+    ...(deps.clearTeamworkDrawingsQueue ? [deps.clearTeamworkDrawingsQueue()] : []),
     ...(deps.clearTeamworkPhotoQueue ? [deps.clearTeamworkPhotoQueue()] : []),
     ...(deps.clearTeamworkSiteLogPhotoQueue ? [deps.clearTeamworkSiteLogPhotoQueue()] : []),
     ...(deps.clearTeamworkTimeQueue ? [deps.clearTeamworkTimeQueue()] : []),

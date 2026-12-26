@@ -412,6 +412,8 @@ import {
   zRecurringSalesInvoiceCreateInput,
   zRecurringSalesInvoiceDeleteInput,
   zRecurringSalesInvoiceDetail,
+  zRecurringSalesInvoiceGenerateForMonthInput,
+  zRecurringSalesInvoiceGenerateForMonthResult,
   zRecurringSalesInvoiceGetInput,
   zRecurringSalesInvoiceList,
   zRecurringSalesInvoiceListInput,
@@ -560,16 +562,6 @@ import {
   zFinanceRecurringExpenseTemplatesList,
   zFinanceRecurringExpenseTemplatesListInput,
 } from './finance-expense-budgets.ts';
-import {
-  zFinanceRecurringInvoiceGenerateDraftsInput,
-  zFinanceRecurringInvoiceGenerateDraftsResult,
-  zFinanceRecurringInvoiceTemplateRemoveInput,
-  zFinanceRecurringInvoiceTemplateRemoved,
-  zFinanceRecurringInvoiceTemplateSaved,
-  zFinanceRecurringInvoiceTemplateSetInput,
-  zFinanceRecurringInvoiceTemplatesList,
-  zFinanceRecurringInvoiceTemplatesListInput,
-} from './recurring-invoices.ts';
 import {
   zFinanceUnusualEntries,
   zFinanceUnusualEntriesExplainAsk,
@@ -1057,6 +1049,51 @@ export const financeContractParts = {
     batchCancel: oc
       .input(z.strictObject({ batchId: zId, reason: z.string().trim().min(1).max(300) }))
       .output(z.object({ batchId: zId, status: z.literal('cancelled') })),
+    itemResolveAmbiguous: oc
+      .input(
+        z.strictObject({
+          itemId: zId,
+          resolution: z.enum(['failed', 'succeeded']),
+          reason: z.string().trim().min(1).max(300),
+          confirmedAmountVnd: z.string().trim().min(1).max(32).optional(),
+          providerTxId: z.string().trim().min(1).max(128).optional(),
+          settledAt: z.string().trim().min(1).max(64).optional(),
+        }),
+      )
+      .output(
+        z.object({
+          itemId: zId,
+          batchId: zId,
+          status: z.enum(['failed', 'succeeded']),
+          batchStatus: z.enum(['queued', 'submitting', 'submitted', 'partial', 'succeeded', 'failed', 'ambiguous', 'cancelled']),
+          voucherProposalId: zId.nullable(),
+        }),
+      ),
+    connectionGet: oc
+      .input(z.strictObject({}))
+      .output(
+        z
+          .object({
+            connectionId: zId,
+            displayName: z.string(),
+            externalAccountId: z.string(),
+            connectedAt: z.string(),
+            inFlightCount: z.number().int().nonnegative(),
+          })
+          .nullable(),
+      ),
+    connectTingee: oc
+      .input(
+        z.strictObject({
+          clientId: z.string().trim().min(1).max(200),
+          secretToken: z.string().trim().min(1).max(200),
+          displayName: z.string().trim().min(1).max(200).optional(),
+        }),
+      )
+      .output(z.object({ connectionId: zId })),
+    disconnectTingee: oc
+      .input(z.strictObject({ connectionId: zId }))
+      .output(z.object({ connectionId: zId, status: z.literal('revoked') })),
     suggestBatch: oc
       .input(z.strictObject({ legalEntityId: zId.optional() }).optional())
       .output(
@@ -1280,6 +1317,7 @@ export const financeContractParts = {
       setStatus: oc.input(zRecurringSalesInvoiceSetStatusInput).output(zRecurringSalesInvoice),
       delete: oc.input(zRecurringSalesInvoiceDeleteInput).output(z.object({ deleted: z.literal(true) })),
       runPeriod: oc.input(zRecurringSalesInvoiceRunPeriodInput).output(zRecurringSalesInvoiceRunResult),
+      generateForMonth: oc.input(zRecurringSalesInvoiceGenerateForMonthInput).output(zRecurringSalesInvoiceGenerateForMonthResult),
     },
   },
   // Marketplace order reports (#2515, ADR-0045): a Shopee, TikTok Shop or Lazada report read from a file waits, staged, for a member; nothing is stored as an order until the member confirms.
@@ -1788,16 +1826,6 @@ export const financeContractParts = {
     templateSet: oc.input(zFinanceRecurringExpenseTemplateSetInput).output(zFinanceRecurringExpenseTemplateSaved),
     templateRemove: oc.input(zFinanceRecurringExpenseTemplateRemoveInput).output(zFinanceRecurringExpenseTemplateRemoved),
     generateDrafts: oc.input(zFinanceRecurringExpenseGenerateDraftsInput).output(zFinanceRecurringExpenseGenerateDraftsResult),
-  },
-  // Recurring customer invoice templates and idempotent draft generator (Wave 25-5; Refs #12904):
-  // templatesList is read-only for all roles; templateSet/templateRemove are R1 user-only writes for owners/admins;
-  // generateDrafts creates unissued sales invoice drafts and optional pending payment-collection intent drafts idempotently
-  // per (template_id, period_ym) and NEVER auto-issues e-invoices or auto-posts journal entries.
-  financeRecurringInvoices: {
-    templatesList: oc.input(zFinanceRecurringInvoiceTemplatesListInput).output(zFinanceRecurringInvoiceTemplatesList),
-    templateSet: oc.input(zFinanceRecurringInvoiceTemplateSetInput).output(zFinanceRecurringInvoiceTemplateSaved),
-    templateRemove: oc.input(zFinanceRecurringInvoiceTemplateRemoveInput).output(zFinanceRecurringInvoiceTemplateRemoved),
-    generateDrafts: oc.input(zFinanceRecurringInvoiceGenerateDraftsInput).output(zFinanceRecurringInvoiceGenerateDraftsResult),
   },
   // The monthly review of posted entries that look unusual (#5182) on the Tổng quan: get answers the entries of one ended month that five rules flag (a second copy of an invoice, a manual voucher on a control
   // account, an amount far outside the usual range, an account never used with this party or kind of voucher, an entry typed on a day off), ranked and capped in SQL, every role, read only; explain is the finance

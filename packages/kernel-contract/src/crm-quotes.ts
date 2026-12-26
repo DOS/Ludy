@@ -393,7 +393,16 @@ export interface QuoteDocument {
   // Optional 2..4 payment milestone schedule (#12627).
   milestones?: PublicQuoteMilestone[] | undefined;
   milestoneSummary?: MilestoneSummary | null | undefined;
+  // Optional read-only eSign status bridge for accepted quotes (Wave 55C #13136; ZERO bearer signer tokens).
+  signBridge?: QuoteSignBridge | null | undefined;
 }
+
+export const zQuoteSignBridge = z.strictObject({
+  envelopeTitle: z.string().min(1).max(300),
+  status: z.enum(['sent', 'in_progress', 'completed']),
+  directSignPath: z.string().regex(/^\/-\/sign\/p\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/).nullable(),
+});
+export type QuoteSignBridge = z.infer<typeof zQuoteSignBridge>;
 
 export const zPublicQuoteVietQr = z.strictObject({
   status: z.enum(['pending', 'paid']),

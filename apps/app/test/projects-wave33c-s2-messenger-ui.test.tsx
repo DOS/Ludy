@@ -174,6 +174,43 @@ vi.mock('@tanstack/react-router', () => ({
   },
 }));
 
+vi.mock('@ludy/ui/components/dropdown-menu', () => {
+  const pass = (tag: string) => (p: {
+    children?: ReactNode;
+    'data-testid'?: string;
+    className?: string;
+    onClick?: () => void;
+    render?: React.ReactElement;
+  }) => {
+    if (p.render) {
+      return createElement(
+        p.render.type as string,
+        {
+          ...(p.render.props as Record<string, unknown>),
+          ...(p['data-testid'] ? { 'data-testid': p['data-testid'] } : {}),
+        },
+        p.children,
+      );
+    }
+    return createElement(
+      tag,
+      {
+        ...(p['data-testid'] ? { 'data-testid': p['data-testid'] } : {}),
+        ...(p.className ? { className: p.className } : {}),
+        ...(p.onClick ? { onClick: p.onClick } : {}),
+      },
+      p.children,
+    );
+  };
+  return {
+    DropdownMenu: pass('div'),
+    DropdownMenuTrigger: pass('span'),
+    DropdownMenuContent: pass('div'),
+    DropdownMenuItem: pass('button'),
+    DropdownMenuSeparator: () => createElement('hr'),
+  };
+});
+
 vi.mock('@ludy/ui/components/dialog', () => {
   const pass = (tag: string) => (p: { children?: ReactNode; 'data-testid'?: string; className?: string }) =>
     createElement(
@@ -1067,6 +1104,7 @@ describe('Wave 33C Slice 2 MessengerPage batching, empty object CTA & module-off
     );
     expect(state.cardPreviewCalls).toHaveLength(1);
     expect(state.cardPreviewCalls[0]?.items).toHaveLength(2);
+    expect(container.querySelector('[data-testid="messenger-channel-actions-menu-trigger"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="messenger-channel-save-note-trigger"]')).not.toBeNull();
   });
 

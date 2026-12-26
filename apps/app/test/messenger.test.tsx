@@ -17,6 +17,8 @@ import {
   groupMessagesByDate,
   insertVyMention,
   isOptimisticMessageId,
+  normalizeChannelNameKey,
+  normalizeChannelSearchText,
   objectRecordPath,
   partitionChannels,
   resolveMessengerVyStatus,
@@ -143,6 +145,52 @@ describe('messenger pure helpers (#9639)', () => {
     const filtered = partitionChannels(all, 'lan');
     expect(filtered.channels).toHaveLength(0);
     expect(filtered.dms.map((c) => c.id)).toEqual([CHANNEL_DM.id]);
+  });
+
+  it('supports accent-insensitive Vietnamese channel search and case-insensitive trimmed duplicate keys (#13119)', () => {
+    const chKeToan: MessengerChannelView = {
+      ...CHANNEL_GENERAL,
+      id: '01950000-0000-7000-8000-000000000011',
+      name: 'Kế toán',
+      slug: null,
+      description: 'Báo cáo tài chính',
+      isDefault: false,
+    };
+    const chDonHang: MessengerChannelView = {
+      ...CHANNEL_GENERAL,
+      id: '01950000-0000-7000-8000-000000000012',
+      name: 'Đơn hàng',
+      slug: null,
+      description: 'Xử lý giao nhận',
+      isDefault: false,
+    };
+    const chBd: MessengerChannelView = {
+      ...CHANNEL_GENERAL,
+      id: '01950000-0000-7000-8000-000000000013',
+      name: 'BD',
+      slug: null,
+      description: 'Business development',
+      isDefault: false,
+    };
+    const chDuAnA: MessengerChannelView = {
+      ...CHANNEL_GENERAL,
+      id: '01950000-0000-7000-8000-000000000014',
+      name: 'Dự án A',
+      slug: null,
+      description: '',
+      isDefault: false,
+    };
+    const channels = [chKeToan, chDonHang, chBd, chDuAnA];
+
+    expect(normalizeChannelSearchText('Kế toán')).toBe('ke toan');
+    expect(normalizeChannelSearchText('Đơn hàng')).toBe('don hang');
+    expect(partitionChannels(channels, 'ke toan').channels.map((c) => c.name)).toEqual(['Kế toán']);
+    expect(partitionChannels(channels, 'don hang').channels.map((c) => c.name)).toEqual(['Đơn hàng']);
+    expect(partitionChannels(channels, 'du an a').channels.map((c) => c.name)).toEqual(['Dự án A']);
+    expect(partitionChannels(channels, 'bd').channels.map((c) => c.name)).toEqual(['BD']);
+
+    expect(normalizeChannelNameKey('BD')).toBe(normalizeChannelNameKey('  bd  '));
+    expect(normalizeChannelNameKey('Kế toán')).toBe(normalizeChannelNameKey('  kế   toán '));
   });
 
   it('builds optimistic messages and groups chronologically by date', () => {
@@ -285,5 +333,18 @@ describe('messenger UI components & WCAG 2.2 AA / Vy-only invariants (#9639)', (
     expect(routeSrc).toContain("useAiAvailability('messenger')");
     expect(routeSrc).toContain('aria-live="polite"');
     expect(routeSrc).toContain('messenger-mobile-back-channels');
+    expect(routeSrc).toContain('messenger-channel-actions-menu-trigger');
+    expect(routeSrc).toContain('<DropdownMenu>');
+
+    const viMessenger = catalog('vi').messenger;
+    expect(viMessenger.vyPackager.trigger).toBe('Tóm tắt thành công việc');
+    expect(viMessenger.vyPackager.titleChannel).toBe('Tóm tắt tin nhắn thành công việc');
+
+    const globalsCss = readFileSync(
+      new URL('../../../packages/ui/src/styles/globals.css', import.meta.url),
+      'utf8',
+    );
+    expect(globalsCss).toContain('scrollbar-gutter: stable;');
+    expect(globalsCss).not.toContain('scrollbar-gutter: auto;');
   });
 });

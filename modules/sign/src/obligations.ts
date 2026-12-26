@@ -491,6 +491,12 @@ function parseStoredProposal(raw: unknown): SignObligationProposalContract | nul
     }
   }
 
+  const depositParsed =
+    rec.depositProposal && typeof rec.depositProposal === 'object'
+      ? zSignDepositProposal.safeParse(rec.depositProposal)
+      : null;
+  const depositProposal = depositParsed?.success ? depositParsed.data : undefined;
+
   return {
     counterpartyName,
     counterpartyTaxCode,
@@ -502,6 +508,7 @@ function parseStoredProposal(raw: unknown): SignObligationProposalContract | nul
     currency,
     citations,
     obligations,
+    ...(depositProposal ? { depositProposal } : {}),
     proposedByAi: true,
   };
 }
@@ -794,11 +801,21 @@ function sanitizeIncomingProposal(
           raw.depositProposal.dueDays <= 365
             ? raw.depositProposal.dueDays
             : null;
+        const rawDepPct = raw.depositProposal.depositPercent;
+        const depPercentGrounded =
+          typeof rawDepPct === 'number' &&
+          Number.isInteger(rawDepPct) &&
+          rawDepPct >= 1 &&
+          rawDepPct <= 100 &&
+          isDepositPercentGroundedInObligationQuote(rawDepPct, depNorm)
+            ? rawDepPct
+            : null;
         if (depAmount !== null && new Decimal(depAmount).gt(0)) {
           depositProposal = {
             amount: depAmount,
             currency: 'VND',
             dueDays: depDueDays,
+            ...(depPercentGrounded !== null ? { depositPercent: depPercentGrounded } : {}),
             pageNumber: depPage,
             quoteExcerpt: depQuote,
             proposedByAi: true,
@@ -824,6 +841,49 @@ function sanitizeIncomingProposal(
     ...(depositProposal ? { depositProposal } : {}),
     proposedByAi: true,
   };
+}
+
+const OBLIGATION_DEPOSIT_PERCENT_QUOTE_RE = /(?<![\p{L}\p{N}.,+\-\u2212])([1-9]\d{0,2})\s*%/gu;
+const OBLIGATION_DEPOSIT_CLAUSE_SPLIT_RE = /[;。\n]|,(?!\d)|(?<!\d)\.(?!\d)/u;
+const OBLIGATION_DEPOSIT_TERM_RE =
+  /(?<![\p{L}\p{N}])(?:đặt\s+cọc|tạm\s+ứng|cọc|dat\s+coc|tam\s+ung|coc|advance\s+payment|deposit)(?![\p{L}\p{N}])/giu;
+const OBLIGATION_NON_DEPOSIT_PERCENT_TERM_RE =
+  /(?<![\p{L}\p{N}])(?:phạt|vi\s+phạm|bồi\s+thường|lãi(?:\s+suất)?|thuế|gtgt|vat|chiết\s+khấu|giảm(?:\s+giá)?|thanh\s+toán|còn\s+lại|quyết\s+toán|phat|vi\s+pham|boi\s+thuong|lai(?:\s+suat)?|thue|chiet\s+khau|giam(?:\s+gia)?|thanh\s+toan|con\s+lai|quyet\s+toan|penalty|penalties|interest|tax|discount|fine|late\s+fee|remaining|balance|final\s+payment|payment)(?![\p{L}\p{N}])/giu;
+const OBLIGATION_IMMEDIATE_NON_DEPOSIT_AFTER_RE =
+  /^\s*(?:phạt|vi\s+phạm|bồi\s+thường|lãi(?:\s+suất)?|thuế|gtgt|vat|chiết\s+khấu|giảm(?:\s+giá)?|thanh\s+toán|còn\s+lại|quyết\s+toán|phat|vi\s+pham|boi\s+thuong|lai(?:\s+suat)?|thue|chiet\s+khau|giam(?:\s+gia)?|thanh\s+toan|con\s+lai|quyet\s+toan|penalty|penalties|interest|tax|discount|fine|late\s+fee|remaining|balance|final\s+payment|payment)(?![\p{L}\p{N}])/iu;
+
+function isDepositPercentGroundedInObligationQuote(percent: number, normalizedQuote: string): boolean {
+  for (const clause of normalizedQuote.split(OBLIGATION_DEPOSIT_CLAUSE_SPLIT_RE)) {
+    for (const m of clause.matchAll(OBLIGATION_DEPOSIT_PERCENT_QUOTE_RE)) {
+      const parsed = Number.parseInt(m[1]!, 10);
+      if (parsed !== percent) continue;
+      const start = m.index ?? 0;
+      const end = start + m[0].length;
+      const before = clause.slice(Math.max(0, start - 64), start);
+      const after = clause.slice(end, Math.min(clause.length, end + 32));
+      let lastDepositBefore = -1;
+      for (const dm of before.matchAll(OBLIGATION_DEPOSIT_TERM_RE)) {
+        lastDepositBefore = (dm.index ?? 0) + dm[0].length;
+      }
+      let lastNonDepositBefore = -1;
+      for (const nm of before.matchAll(OBLIGATION_NON_DEPOSIT_PERCENT_TERM_RE)) {
+        lastNonDepositBefore = (nm.index ?? 0) + nm[0].length;
+      }
+      if (OBLIGATION_IMMEDIATE_NON_DEPOSIT_AFTER_RE.test(after)) continue;
+      if (lastNonDepositBefore > lastDepositBefore) continue;
+      if (lastDepositBefore >= 0) return true;
+      let firstDepositAfter = Number.POSITIVE_INFINITY;
+      for (const dm of after.matchAll(OBLIGATION_DEPOSIT_TERM_RE)) {
+        firstDepositAfter = Math.min(firstDepositAfter, dm.index ?? 0);
+      }
+      let firstNonDepositAfter = Number.POSITIVE_INFINITY;
+      for (const nm of after.matchAll(OBLIGATION_NON_DEPOSIT_PERCENT_TERM_RE)) {
+        firstNonDepositAfter = Math.min(firstNonDepositAfter, nm.index ?? 0);
+      }
+      if (firstDepositAfter < firstNonDepositAfter) return true;
+    }
+  }
+  return false;
 }
 
 const obligationPropose = defineCommand({
@@ -2599,7 +2659,12 @@ const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  */
 export function signObligationsTodayItemsOf(
   rows: readonly SignObligationTodayRow[],
-  options: { role: MemberRole | null; now: Date; totalCount?: number | undefined },
+  options: {
+    role: MemberRole | null;
+    now: Date;
+    totalCount?: number | undefined;
+    pendingPostSealCount?: number | undefined;
+  },
 ): TodayItem[] {
   if (options.role === null || options.role === 'viewer') return [];
   const todayVn = vietnamToday(options.now);
@@ -2613,6 +2678,29 @@ export function signObligationsTodayItemsOf(
   }
 
   const prioritized: PrioritizedSignItem[] = [];
+  const pendingPostSealCount =
+    typeof options.pendingPostSealCount === 'number' &&
+    Number.isInteger(options.pendingPostSealCount) &&
+    options.pendingPostSealCount > 0
+      ? options.pendingPostSealCount
+      : 0;
+
+  if (pendingPostSealCount > 0) {
+    prioritized.push({
+      priority: 2,
+      dayEpoch: todayEpoch,
+      envelopeId: '00000000-0000-0000-0000-000000000000',
+      item: {
+        kind: 'proposal',
+        app: 'sign',
+        id: 'post-seal:pending',
+        title: { key: 'sign.postSealPendingCount', params: { count: pendingPostSealCount } },
+        count: pendingPostSealCount,
+        severity: 'info',
+        href: '/sign/envelopes?smartView=pending_post_seal',
+      },
+    });
+  }
 
   for (const row of rows) {
     const href = `/sign/envelopes/${row.envelopeId}`;
@@ -2817,7 +2905,26 @@ const signObligationsToday = defineQuery({
       .limit(OBLIGATION_TODAY_ROW_LIMIT)
       .execute();
 
-    if (rows.length === 0) return [];
+    // Content-free count of sealed commercial contracts still awaiting post-seal ops (Wave 54C, #13041).
+    // Strictly excludes hr_contract and meeting_minutes so confidential records never surface in Vy Home Today.
+    const pendingPostSealRow = await ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .leftJoin('ludy_sign.envelope_post_seal_state as s', (join) =>
+        join.onRef('s.org_id', '=', 'e.org_id').onRef('s.envelope_id', '=', 'e.id'),
+      )
+      .select(sql<string>`pg_catalog.count(*)::text`.as('total'))
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '=', 'completed')
+      .where('e.seal_status', '=', 'sealed')
+      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+      .where((eb) =>
+        eb.or([eb('s.ops_status', 'is', null), eb('s.ops_status', '=', 'pending')]),
+      )
+      .executeTakeFirst();
+    const pendingPostSealCount = Math.max(0, Number.parseInt(pendingPostSealRow?.total ?? '0', 10) || 0);
+
+    if (rows.length === 0 && pendingPostSealCount === 0) return [];
 
     let totalCount: number | undefined;
     if (rows.length === OBLIGATION_TODAY_ROW_LIMIT) {
@@ -2862,7 +2969,7 @@ const signObligationsToday = defineQuery({
           ), 0)::text`.as('total'),
         )
         .executeTakeFirst();
-      totalCount = Number(countRow?.total ?? 0);
+      totalCount = Number(countRow?.total ?? 0) + (pendingPostSealCount > 0 ? 1 : 0);
     }
 
     const todayRows: SignObligationTodayRow[] = [];
@@ -2887,6 +2994,7 @@ const signObligationsToday = defineQuery({
     return signObligationsTodayItemsOf(todayRows, {
       role: ctx.role,
       now,
+      pendingPostSealCount,
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },

@@ -131,7 +131,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceRecurringInvoiceTemplatesList, FinanceRecurringInvoiceTemplateSaved, FinanceRecurringInvoiceTemplateRemoved, FinanceRecurringInvoiceGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
@@ -248,10 +248,12 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, SignTemplateStarterConfig, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, buildOrderShipmentRecommendation, readLogoImage, renderQuotePdf, selectFreshShippingQuoteCandidates, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectPunchHandoverAdvisorSource, ProjectEquipmentAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectPunchHandoverAdvisorSource, ProjectEquipmentAdvisorSource, ProjectDrawingAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
-import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
+import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AdsConversionHealthAdvisorInput, type AdsConversionHealthCheckResult, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
+import { runAdsConversionHealthAdvisor } from './ads-conversion-health-ai.ts';
+import { deriveConversionDestinationId, sealAdsConversionToken } from './ads-conversions.ts';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
 import { loyaltyAi, suggestLoyaltyCampaignForOrg, suggestLoyaltyMessageForParty } from './loyalty-ai.ts';
 import { referralAi, suggestReferralCampaignForOrg, suggestReferralMessageForParty } from './referral-ai.ts';
@@ -553,6 +555,10 @@ import {
   suggestLifecycleBirthdayCampaignForOrg,
   suggestLifecycleMessageForParty,
 } from './lifecycle-ai.ts';
+import {
+  leadScoringAi,
+  suggestLeadScoreFollowupForParty,
+} from './lead-scoring-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
 import { crmCustomFieldsAi, suggestCrmCustomFieldsWithDy } from './crm-custom-fields-ai.ts';
 import type { AttributionBriefSourceOutput, CrmCustomFieldSuggestSource, PromoAiStatusResult } from '@ludy/mod-crm';
@@ -616,6 +622,10 @@ import {
   prepareProjectEquipmentAdvisor,
   projectEquipmentAdvisorAi,
 } from './project-equipment-advisor-ai.ts';
+import {
+  prepareProjectDrawingAdvisor,
+  projectDrawingAdvisorAi,
+} from './project-drawing-advisor-ai.ts';
 import {
   prepareProjectImportAssist,
   projectImportAssistAi,
@@ -1072,6 +1082,7 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     draftMarketingCampaignKit?: (input: MarketingCampaignKitAiInput) => Promise<MarketingCampaignKitCheckResult>;
     // Uy's zero-PII post-campaign combined ROI brief (#12848, Wave I4).
     summarizeMarketingCampaignRoi?: (input: MarketingCampaignRoiBriefInput) => Promise<MarketingCampaignRoiBriefCheckResult>;
+    analyzeAdsConversionHealth?: (input: AdsConversionHealthAdvisorInput) => Promise<AdsConversionHealthCheckResult>;
     // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
     draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
     // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4).
@@ -1323,7 +1334,7 @@ export interface RpcChannels {
   bitbucket?: BitbucketClient;
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
   emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> &
-    Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel'>>;
+    Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel' | 'recommendJourneys' | 'draftJourneyStepCopy'>>;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -2474,6 +2485,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const leadScoringCoworker = leadScoringAi(
+    conversationReader?.leadScoreFollowupWords
+      ? { leadScoreFollowupWords: conversationReader.leadScoreFollowupWords.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const restockWaitlistCoworker = restockWaitlistAi(
     conversationReader?.draftRestockWaitlistNotice
       ? { draftRestockWaitlistNotice: conversationReader.draftRestockWaitlistNotice.bind(conversationReader) }
@@ -2801,6 +2818,15 @@ export function createRpcHandler(
       ? {
           projectEquipmentAdvisor:
             conversationReader.projectEquipmentAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectDrawingAdvisorCoworker = projectDrawingAdvisorAi(
+    conversationReader?.projectDrawingAdvisor
+      ? {
+          projectDrawingAdvisor:
+            conversationReader.projectDrawingAdvisor.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -7109,6 +7135,28 @@ export function createRpcHandler(
           crmCommand('crm.affiliate.send_settlement_notice'),
         ),
       },
+      leadScoring: {
+        rulesList: os.crm.leadScoring.rulesList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.lead_scoring.rules.list', input, { actor, orgId })),
+        ),
+        rulesSave: os.crm.leadScoring.rulesSave.handler(crmCommand('crm.lead_scoring.rules.save')),
+        rulesReset: os.crm.leadScoring.rulesReset.handler(crmCommand('crm.lead_scoring.rules.reset')),
+        queueList: os.crm.leadScoring.queueList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.lead_scoring.queue.list', input, { actor, orgId })),
+        ),
+        partyGet: os.crm.leadScoring.partyGet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.lead_scoring.party.get', input, { actor, orgId })),
+        ),
+        recompute: os.crm.leadScoring.recompute.handler(crmCommand('crm.lead_scoring.recompute')),
+        suggestFollowup: os.crm.leadScoring.suggestFollowup.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            suggestLeadScoreFollowupForParty(runtime, leadScoringCoworker, orgId, actor, input),
+          ),
+        ),
+        createFollowupTask: os.crm.leadScoring.createFollowupTask.handler(
+          crmCommand('crm.lead_scoring.create_followup_task'),
+        ),
+      },
       lifecycle: {
         dueList: os.crm.lifecycle.dueList.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.lifecycle.due_list', input, { actor, orgId })),
@@ -9664,6 +9712,26 @@ export function createRpcHandler(
       disconnect: os.channels.disconnect.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
+          // Fail-closed: exact primary-key + provider lookup via kernel.channel.list (never truncated by 500-row cap
+          // and never depends on finance MODULE_OFF) so disbursement_tingee always routes through owner-only + fresh-MFA + in-flight checks.
+          const connections = await runtime.query<Array<{ id: string; provider: string }> | null>(
+            'kernel.channel.list',
+            { provider: 'disbursement_tingee', connectionId: rest.connectionId },
+            { actor, orgId },
+          );
+          const target = Array.isArray(connections)
+            ? connections.find((c) => c.id.toLowerCase() === rest.connectionId.toLowerCase())
+            : undefined;
+          if (target?.provider === 'disbursement_tingee') {
+            if (!runtime.installed('finance')) {
+              throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Tài chính chưa được bật trên hệ thống');
+            }
+            return runtime.execute<{ connectionId: string; status: 'revoked' }>(
+              'finance.disbursement.disconnect_tingee',
+              { connectionId: rest.connectionId },
+              { actor, orgId, idempotencyKey },
+            );
+          }
           const done = await runtime.execute<{ connectionId: string; status: 'revoked' }>('kernel.channel.disconnect', rest, { actor, orgId, idempotencyKey });
           await pruneBankFeedListedBestEffort(runtime, { actor, orgId }, done.connectionId);
           return done;
@@ -12186,20 +12254,6 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringExpenseGenerateDraftsResult>('finance.recurring_expense.generate_drafts', input, { actor, orgId })),
       ),
     },
-    financeRecurringInvoices: {
-      templatesList: os.financeRecurringInvoices.templatesList.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.query<FinanceRecurringInvoiceTemplatesList>('finance.recurring_invoice_templates.list', input, { actor, orgId })),
-      ),
-      templateSet: os.financeRecurringInvoices.templateSet.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringInvoiceTemplateSaved>('finance.recurring_invoice_template.set', input, { actor, orgId })),
-      ),
-      templateRemove: os.financeRecurringInvoices.templateRemove.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringInvoiceTemplateRemoved>('finance.recurring_invoice_template.remove', input, { actor, orgId })),
-      ),
-      generateDrafts: os.financeRecurringInvoices.generateDrafts.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringInvoiceGenerateDraftsResult>('finance.recurring_invoice.generate_drafts', input, { actor, orgId })),
-      ),
-    },
     financeUnusualEntries: {
       get: os.financeUnusualEntries.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceUnusualEntries>('finance.unusual_entries.list', input, { actor, orgId }))),
       // The notes are asked of the model outside any transaction, from the hits the review read in the member's own one (their legal entities only).
@@ -12540,6 +12594,65 @@ export function createRpcHandler(
       ),
       batchCancel: os.disbursement.batchCancel.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_batch.cancel', input, { actor, orgId })),
+      ),
+      itemResolveAmbiguous: os.disbursement.itemResolveAmbiguous.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.disbursement_item.resolve_ambiguous', input, { actor, orgId })),
+      ),
+      connectionGet: os.disbursement.connectionGet.handler(({ context }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.disbursement.connection_get', {}, { actor, orgId })),
+      ),
+      connectTingee: os.disbursement.connectTingee.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới kết nối được kênh chi hộ Tingee');
+          }
+          if (!hasFreshMfa(actor)) {
+            throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để kết nối chi hộ Tingee');
+          }
+          if (!channels || channels.broker.id === 'none') {
+            throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+          }
+          const hasControl = (text: string) => [...text].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f);
+          if (hasControl(input.clientId) || hasControl(input.secretToken)) {
+            throw new DomainError('VALIDATION', 422, 'Thông tin kết nối Tingee chứa ký tự không hợp lệ');
+          }
+          // Query via finance module first so Runtime enforces org-level finance MODULE_OFF / entitlement
+          // and prevents connecting a second competing Tingee clientId while another is active.
+          const existing = await runtime.query<{ connectionId: string; externalAccountId: string } | null>(
+            'finance.disbursement.connection_get',
+            {},
+            { actor, orgId },
+          );
+          if (existing && existing.externalAccountId !== input.clientId) {
+            throw new DomainError(
+              'DISBURSEMENT_CONNECTION_EXISTS',
+              409,
+              'Tổ chức đã có kết nối chi hộ Tingee đang hoạt động với Client ID khác; hãy ngắt kết nối cũ trước khi kết nối tài khoản mới',
+            );
+          }
+          const secret = JSON.stringify({ clientId: input.clientId, secretToken: input.secretToken });
+          const sealed = channels.broker.seal(secret, { orgId, provider: 'disbursement_tingee', externalAccountId: input.clientId });
+          const command: ChannelConnectInput = {
+            provider: 'disbursement_tingee',
+            externalAccountId: input.clientId,
+            displayName: input.displayName ?? 'Tingee Chi hộ',
+            scopes: [],
+            expiresAt: null,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          };
+          const { connectionId } = await runtime.execute<{ connectionId: string }>('kernel.channel.connect', command, { actor, orgId });
+          return { connectionId };
+        }),
+      ),
+      disconnectTingee: os.disbursement.disconnectTingee.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<{ connectionId: string; status: 'revoked' }>(
+            'finance.disbursement.disconnect_tingee',
+            input,
+            { actor, orgId },
+          ),
+        ),
       ),
       suggestBatch: os.disbursement.suggestBatch.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.disbursement.suggest_batch', input ?? {}, { actor, orgId })),
@@ -12931,6 +13044,9 @@ export function createRpcHandler(
         ),
         runPeriod: os.einvoice.recurringSales.runPeriod.handler(({ context, input }) =>
           inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.run_period', input, { actor, orgId })),
+        ),
+        generateForMonth: os.einvoice.recurringSales.generateForMonth.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.generate_for_month', input, { actor, orgId })),
         ),
       },
     },
@@ -15726,6 +15842,264 @@ export function createRpcHandler(
           return summaryResult.summary;
         }),
       ),
+      journeys: os.email.journeys.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.journey.list', input, { actor, orgId })),
+      ),
+      journey: os.email.journey.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.journey.get', input, { actor, orgId })),
+      ),
+      journeyTemplates: os.email.journeyTemplates.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.journey.templates', input, { actor, orgId })),
+      ),
+      createJourney: os.email.createJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.create', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      updateJourney: os.email.updateJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.update', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      submitJourney: os.email.submitJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.submit', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      decideJourney: os.email.decideJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.decide', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      pauseJourney: os.email.pauseJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.pause', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      resumeJourney: os.email.resumeJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.resume', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      archiveJourney: os.email.archiveJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.archive', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      enrollJourney: os.email.enrollJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.enroll', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      stopJourneyEnrollment: os.email.stopJourneyEnrollment.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.journey.stop_enrollment', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      dryRunJourney: os.email.dryRunJourney.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.journey.dry_run', input, { actor, orgId })),
+      ),
+      recommendJourneysWithAi: os.email.recommendJourneysWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Viewer role cannot request journey recommendations');
+          }
+          const snapshot = await runtime.query<{
+            subscribedContacts: number;
+            activeJourneys: number;
+            activeTemplateKeys: Array<'welcome_new_customer' | 'abandoned_quote_48h' | 'post_purchase_vip' | 'winback_30d'>;
+            activeEnrollments: number;
+            completedEnrollments: number;
+            exitedUnsubscribed: number;
+          }>('email.journey.funnel_snapshot', {}, { actor, orgId });
+
+          const fallback = () => {
+            const activeSet = new Set(snapshot.activeTemplateKeys);
+            const isVi = input.language === 'vi';
+            const candidates: Array<{
+              templateKey: 'welcome_new_customer' | 'abandoned_quote_48h' | 'post_purchase_vip' | 'winback_30d';
+              priority: 'high' | 'medium';
+              reason: string;
+              metricHint: string;
+            }> = [];
+            if (!activeSet.has('welcome_new_customer')) {
+              candidates.push({
+                templateKey: 'welcome_new_customer',
+                priority: 'high',
+                reason: isVi
+                  ? 'Chưa bật kịch bản chào mừng tự động cho khách mới đăng ký.'
+                  : 'No active welcome journey for newly subscribed contacts yet.',
+                metricHint: isVi
+                  ? `${snapshot.subscribedContacts} liên hệ đã đăng ký`
+                  : `${snapshot.subscribedContacts} subscribed contacts`,
+              });
+            }
+            if (!activeSet.has('abandoned_quote_48h')) {
+              candidates.push({
+                templateKey: 'abandoned_quote_48h',
+                priority: 'high',
+                reason: isVi
+                  ? 'Tự động nhắc nhẹ báo giá quá 48h chưa chốt và tạo việc gọi chăm sóc.'
+                  : 'Follow up politely on quotes open for 48h and assign a CRM call task.',
+                metricHint: isVi ? 'Nhắc sau 48h' : '48h follow-up window',
+              });
+            }
+            if (!activeSet.has('post_purchase_vip')) {
+              candidates.push({
+                templateKey: 'post_purchase_vip',
+                priority: 'medium',
+                reason: isVi
+                  ? 'Xin góp ý sau mua và tự động gắn thẻ khách hàng VIP.'
+                  : 'Collect post-purchase feedback and automatically tag repeat VIP buyers.',
+                metricHint: isVi ? 'Chăm sóc sau mua' : 'Post-purchase retention',
+              });
+            }
+            if (!activeSet.has('winback_30d')) {
+              candidates.push({
+                templateKey: 'winback_30d',
+                priority: 'medium',
+                reason: isVi
+                  ? 'Kéo lại khách hàng im lặng trên 30 ngày qua Email và Zalo ZNS.'
+                  : 'Re-engage contacts quiet for 30+ days via Email and Zalo ZNS.',
+                metricHint: isVi ? 'Khách im lặng 30 ngày' : '30-day win-back',
+              });
+            }
+            if (candidates.length === 0) {
+              candidates.push({
+                templateKey: 'welcome_new_customer',
+                priority: 'medium',
+                reason: isVi
+                  ? 'Cả 4 kịch bản mẫu đã hoạt động. Kiểm tra tỷ lệ hoàn thành và chạy thử khi cập nhật nhánh.'
+                  : 'All 4 core templates are active. Review completion rates and dry-run edits safely.',
+                metricHint: isVi
+                  ? `${snapshot.activeEnrollments} đang chạy, ${snapshot.completedEnrollments} hoàn thành`
+                  : `${snapshot.activeEnrollments} active, ${snapshot.completedEnrollments} completed`,
+              });
+            }
+            return {
+              source: 'deterministic_fallback' as const,
+              tainted: false,
+              recommendations: candidates.slice(0, 4),
+            };
+          };
+
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.recommendJourneys) {
+            return fallback();
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            return fallback();
+          }
+          try {
+            const res = await emailWriter.recommendJourneys({
+              language: input.language,
+              ...snapshot,
+            });
+            if (res.kind === 'recommendations' && res.items.length > 0) {
+              return {
+                source: 'ai' as const,
+                tainted: true,
+                recommendations: res.items,
+              };
+            }
+            return fallback();
+          } catch (error) {
+            console.error('[email-ai] journey recommend fallback', error instanceof Error ? error.name : typeof error);
+            return fallback();
+          } finally {
+            ticket.release();
+          }
+        }),
+      ),
+      draftJourneyStepCopyWithAi: os.email.draftJourneyStepCopyWithAi.handler(({ context, input }) =>
+        inEmail(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+            throw new DomainError('FORBIDDEN', 403, 'Viewer role cannot draft journey step copy');
+          }
+          const isVi = input.language === 'vi';
+          const fallback = () => {
+            if (input.channel === 'zns') {
+              return {
+                channel: 'zns' as const,
+                source: 'deterministic_fallback' as const,
+                tainted: true as const,
+                subject: null,
+                preheader: null,
+                blocks: null,
+                znsPreviewText: isVi
+                  ? `Xin chào, gửi bạn cập nhật cho bước "${input.stepLabel}": ${input.goal.slice(0, 200)}`
+                  : `Hello, quick update for "${input.stepLabel}": ${input.goal.slice(0, 200)}`,
+              };
+            }
+            return {
+              channel: 'email' as const,
+              source: 'deterministic_fallback' as const,
+              tainted: true as const,
+              subject: isVi
+                ? `${input.stepLabel} từ {{brand_name}}`
+                : `${input.stepLabel} from {{brand_name}}`,
+              preheader: isVi ? 'Cập nhật nhanh dành cho bạn' : 'Quick update for you',
+              blocks: [
+                {
+                  type: 'heading' as const,
+                  level: 2 as const,
+                  text: isVi ? 'Xin chào {{recipient_name}}' : 'Hello {{recipient_name}}',
+                },
+                {
+                  type: 'text' as const,
+                  text: input.goal.trim().slice(0, 1200),
+                },
+              ],
+              znsPreviewText: null,
+            };
+          };
+
+          const emailWriter = aiEnabled ? channels?.emailWriter : undefined;
+          if (!emailWriter?.draftJourneyStepCopy) {
+            return fallback();
+          }
+          const ticket = emailDrafts.take(orgId, actor.userId);
+          if (!ticket.allowed) {
+            return fallback();
+          }
+          try {
+            const res = await emailWriter.draftJourneyStepCopy({
+              channel: input.channel,
+              journeyName: input.journeyName,
+              stepLabel: input.stepLabel,
+              goal: input.goal,
+              language: input.language,
+            });
+            if (res.kind !== 'draft') return fallback();
+            return {
+              channel: res.channel,
+              source: 'ai' as const,
+              tainted: true as const,
+              subject: res.subject,
+              preheader: res.preheader,
+              blocks: (res.blocks as EmailBlock[] | null) ?? null,
+              znsPreviewText: res.znsPreviewText,
+            };
+          } catch (error) {
+            console.error('[email-ai] journey step copy fallback', error instanceof Error ? error.name : typeof error);
+            return fallback();
+          } finally {
+            ticket.release();
+          }
+        }),
+      ),
       webhooks: {
         list: os.email.webhooks.list.handler(({ context, input }) =>
           inEmail(context, async (orgId, actor) => {
@@ -16102,6 +16476,132 @@ export function createRpcHandler(
       invoices: os.ads.invoices.handler(({ context, input }) => inAds(context, (orgId, actor) => runtime.query('ads.invoices.list', input, { actor, orgId }))),
       invoicePostingSource: os.ads.invoicePostingSource.handler(({ context, input }) =>
         inAds(context, (orgId, actor) => runtime.query('ads.invoice.posting_source', input, { actor, orgId })),
+      ),
+      conversionsDestinations: os.ads.conversionsDestinations.handler(({ context }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.conversion.destinations', {}, { actor, orgId })),
+      ),
+      conversionsSaveDestination: os.ads.conversionsSaveDestination.handler(({ context, input }) =>
+        inAds(context, async (orgId, actor) => {
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role !== 'owner' && role !== 'admin') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới cấu hình được đích Conversion API');
+          }
+          const { idempotencyKey, accessToken, ...rest } = input;
+          const isExplicitUpdate = rest.destinationId !== undefined;
+          const destinationId =
+            rest.destinationId ??
+            (idempotencyKey ? deriveConversionDestinationId(orgId, idempotencyKey) : randomUUID());
+          const sealed =
+            accessToken !== undefined
+              ? sealAdsConversionToken(channels?.broker, orgId, destinationId, accessToken)
+              : null;
+          try {
+            return await runtime.execute(
+              'ads.conversion.destination_save',
+              {
+                ...rest,
+                destinationId,
+                ...(isExplicitUpdate ? { requireExisting: true } : {}),
+                ...sealed,
+              },
+              { actor, orgId, idempotencyKey },
+            );
+          } catch (err) {
+            if (err instanceof DomainError && err.code === 'IDEMPOTENCY_MISMATCH' && sealed !== null && idempotencyKey) {
+              const existingList = await runtime.query<
+                ReadonlyArray<{
+                  id: string;
+                  adAccountId: string | null;
+                  platform: string;
+                  label: string;
+                  pixelOrDatasetId: string;
+                  conversionActionId: string | null;
+                  hasSecret: boolean;
+                  maskedTokenSuffix: string | null;
+                  testMode: boolean;
+                  testEventCode: string | null;
+                  enabled: boolean;
+                  triggerSalesOrderPaid: boolean;
+                  triggerDealWon: boolean;
+                  triggerBookingScheduled: boolean;
+                }>
+              >('ads.conversion.destinations', {}, { actor, orgId });
+              const matched = existingList.find(
+                (d) =>
+                  d.id === destinationId &&
+                  d.platform === rest.platform &&
+                  d.label === rest.label &&
+                  d.pixelOrDatasetId === rest.pixelOrDatasetId &&
+                  (d.conversionActionId ?? null) === (rest.conversionActionId ?? null) &&
+                  (d.adAccountId ?? null) === (rest.adAccountId ?? null) &&
+                  d.testMode === rest.testMode &&
+                  (d.testEventCode ?? null) === (rest.testEventCode ?? null) &&
+                  d.enabled === rest.enabled &&
+                  d.triggerSalesOrderPaid === rest.triggerSalesOrderPaid &&
+                  d.triggerDealWon === rest.triggerDealWon &&
+                  d.triggerBookingScheduled === rest.triggerBookingScheduled &&
+                  d.hasSecret &&
+                  d.maskedTokenSuffix === sealed.maskedTokenSuffix,
+              );
+              if (matched) return matched as never;
+            }
+            throw err;
+          }
+        }),
+      ),
+      conversionsDeleteDestination: os.ads.conversionsDeleteDestination.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.conversion.destination_delete', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      conversionsApplyDestinationAction: os.ads.conversionsApplyDestinationAction.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.conversion.destination_apply_action', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      conversionsSendTest: os.ads.conversionsSendTest.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.conversion.send_test', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      conversionsRetryEvent: os.ads.conversionsRetryEvent.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.conversion.retry', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      conversionsEvents: os.ads.conversionsEvents.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.conversion.event_log', input, { actor, orgId })),
+      ),
+      conversionsHealth: os.ads.conversionsHealth.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.conversion.health', input, { actor, orgId })),
+      ),
+      conversionsAdvisor: os.ads.conversionsAdvisor.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) =>
+          runAdsConversionHealthAdvisor(
+            {
+              runtime,
+              ...(socialWriter?.analyzeAdsConversionHealth
+                ? { analyze: socialWriter.analyzeAdsConversionHealth }
+                : {}),
+              takeDraft: () => drafts.take(orgId, actor.userId),
+            },
+            { orgId, actor },
+            input,
+          ),
+        ),
+      ),
+      conversionsPartyConsentGet: os.ads.conversionsPartyConsentGet.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.conversion.consent_get', input, { actor, orgId })),
+      ),
+      conversionsPartyConsentSet: os.ads.conversionsPartyConsentSet.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.conversion.consent_set', rest, { actor, orgId, idempotencyKey });
+        }),
       ),
     },
     // AI agents (ADR-0029). The kernel module owns them; a template of a module that is off answers MODULE_DISABLED.
@@ -19072,6 +19572,50 @@ export function createRpcHandler(
         ),
         deleteRevision: os.projects.drawings.deleteRevision.handler(
           projectsCommand('projects.drawing_revision.delete'),
+        ),
+      },
+      drawingAdvisor: {
+        analyze: os.projects.drawingAdvisor.analyze.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectDrawingAdvisorSource>(
+              'projects.drawing_advisor.source',
+              {
+                projectId: input.projectId,
+                ...(input.drawingId ? { drawingId: input.drawingId } : {}),
+                ...(input.locale ? { locale: input.locale } : {}),
+              },
+              { actor, orgId },
+            );
+            return prepareProjectDrawingAdvisor(
+              projectDrawingAdvisorCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+      },
+      rfiSubmittals: {
+        list: os.projects.rfiSubmittals.list.handler(projectsQuery('projects.rfi_submittal.list')),
+        get: os.projects.rfiSubmittals.get.handler(projectsQuery('projects.rfi_submittal.get')),
+        create: os.projects.rfiSubmittals.create.handler(
+          projectsCommand('projects.rfi_submittal.create'),
+        ),
+        update: os.projects.rfiSubmittals.update.handler(
+          projectsCommand('projects.rfi_submittal.update'),
+        ),
+        handoff: os.projects.rfiSubmittals.handoff.handler(
+          projectsCommand('projects.rfi_submittal.handoff'),
+        ),
+        entryAdd: os.projects.rfiSubmittals.entryAdd.handler(
+          projectsCommand('projects.rfi_submittal.entry_add'),
+        ),
+        close: os.projects.rfiSubmittals.close.handler(
+          projectsCommand('projects.rfi_submittal.close'),
+        ),
+        void: os.projects.rfiSubmittals.void.handler(
+          projectsCommand('projects.rfi_submittal.void'),
         ),
       },
       costControl: {

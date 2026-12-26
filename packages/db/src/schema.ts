@@ -384,6 +384,20 @@ export type MemberCoworkerThreadTable = Refine<
   }
 >;
 
+export const COWORKER_ATTACHMENT_KEYS = ['gm'] as const;
+export type CoworkerAttachmentKey = (typeof COWORKER_ATTACHMENT_KEYS)[number];
+
+export const COWORKER_ATTACHMENT_EXTRACTION_STATUSES = ['pending', 'ready', 'image_no_text', 'failed'] as const;
+export type CoworkerAttachmentExtractionStatus = (typeof COWORKER_ATTACHMENT_EXTRACTION_STATUSES)[number];
+
+export type MemberCoworkerAttachmentTable = Refine<
+  G.KernelMemberCoworkerAttachmentTable,
+  {
+    coworker_key: CoworkerAttachmentKey;
+    extraction_status: CoworkerAttachmentExtractionStatus;
+  }
+>;
+
 export const POSITION_STATUSES = ['active', 'paused', 'archived'] as const;
 export type PositionStatus = (typeof POSITION_STATUSES)[number];
 
@@ -1900,6 +1914,7 @@ export type CrmAttributionTouchTable = Refine<
   {
     touch_role: CrmAttributionTouchRole;
     source_kind: CrmAttributionSourceKind;
+    click_id_kind: AdsConversionClickIdKind | null;
   }
 >;
 // A quote of a deal (#2693): a draft until a person sends it (crm.quote.send, #2694); the status, the number and the sent columns change only through the guard trigger's transitions.
@@ -2255,6 +2270,32 @@ export type CrmGiftCardLedgerTable = Refine<
   }
 >;
 // Customer Birthday Perks and Product Consumable Reorder Cadence (#12846, Wave I2).
+export const CRM_LEAD_SCORE_SIGNAL_TYPES = [
+  'inbox_reply',
+  'catalog_checkout',
+  'restock_waitlist',
+  'booking_scheduled',
+  'email_engagement',
+  'quote_viewed',
+  'quote_requested',
+  'repeat_paid_order',
+  'email_bounced',
+] as const;
+export type CrmLeadScoreSignalType = (typeof CRM_LEAD_SCORE_SIGNAL_TYPES)[number];
+export const CRM_LEAD_SCORE_TIERS = ['hot', 'warm', 'cold'] as const;
+export type CrmLeadScoreTier = (typeof CRM_LEAD_SCORE_TIERS)[number];
+export type CrmLeadScoreRuleTable = Refine<
+  G.CrmLeadScoreRuleTable,
+  {
+    signal_type: CrmLeadScoreSignalType;
+  }
+>;
+export type CrmLeadScoreSnapshotTable = Refine<
+  G.CrmLeadScoreSnapshotTable,
+  {
+    tier: CrmLeadScoreTier;
+  }
+>;
 export const LIFECYCLE_REMINDER_KINDS = ['birthday', 'reorder'] as const;
 export const LIFECYCLE_ACTION_KINDS = [
   'voucher_issued',
@@ -2973,6 +3014,96 @@ export const EMAIL_SEQUENCE_ENROLLMENT_STATUSES = [
   'paused',
 ] as const;
 export type EmailSequenceEnrollmentStatus = (typeof EMAIL_SEQUENCE_ENROLLMENT_STATUSES)[number];
+export const EMAIL_JOURNEY_TEMPLATE_KEYS = [
+  'welcome_new_customer',
+  'abandoned_quote_48h',
+  'post_purchase_vip',
+  'winback_30d',
+] as const;
+export type EmailJourneyTemplateKey = (typeof EMAIL_JOURNEY_TEMPLATE_KEYS)[number];
+export const EMAIL_JOURNEY_TRIGGER_KINDS = [
+  'topic_subscribed',
+  'contact_created',
+  'quote_unaccepted',
+  'order_completed',
+  'tag_added',
+  'inactive_30d',
+  'manual',
+] as const;
+export type EmailJourneyTriggerKind = (typeof EMAIL_JOURNEY_TRIGGER_KINDS)[number];
+export const EMAIL_JOURNEY_STATUSES = ['draft', 'pending_approval', 'active', 'paused', 'archived'] as const;
+export type EmailJourneyStatus = (typeof EMAIL_JOURNEY_STATUSES)[number];
+export const EMAIL_JOURNEY_ENROLLMENT_STATUSES = [
+  'active',
+  'waiting',
+  'completed',
+  'exited',
+  'paused',
+  'failed',
+] as const;
+export type EmailJourneyEnrollmentStatus = (typeof EMAIL_JOURNEY_ENROLLMENT_STATUSES)[number];
+export const EMAIL_JOURNEY_EXIT_REASONS = [
+  'completed_exit_node',
+  'unsubscribed',
+  'suppressed',
+  'zns_no_consent',
+  'manual_stop',
+  'journey_paused',
+  'journey_archived',
+  'max_steps_exceeded',
+  'node_missing',
+  'contact_erased',
+  'guard_paused',
+] as const;
+export type EmailJourneyExitReason = (typeof EMAIL_JOURNEY_EXIT_REASONS)[number];
+export const EMAIL_JOURNEY_NODE_TYPES = [
+  'trigger',
+  'wait',
+  'condition',
+  'action_email',
+  'action_zns',
+  'action_tag',
+  'action_crm_task',
+  'exit',
+] as const;
+export type EmailJourneyNodeType = (typeof EMAIL_JOURNEY_NODE_TYPES)[number];
+export const EMAIL_JOURNEY_STEP_OUTCOMES = [
+  'entered',
+  'scheduled_wait',
+  'branch_yes',
+  'branch_no',
+  'executed',
+  'skipped_consent',
+  'skipped_freq_cap',
+  'deferred_quiet_hours',
+  'deferred_cap',
+  'deferred_domain',
+  'exited',
+  'failed',
+] as const;
+export type EmailJourneyStepOutcome = (typeof EMAIL_JOURNEY_STEP_OUTCOMES)[number];
+export type EmailJourneyTable = Refine<
+  G.EmailJourneyTable,
+  {
+    template_key: EmailJourneyTemplateKey | null;
+    trigger_kind: Generated<EmailJourneyTriggerKind>;
+    status: Generated<EmailJourneyStatus>;
+  }
+>;
+export type EmailJourneyEnrollmentTable = Refine<
+  G.EmailJourneyEnrollmentTable,
+  {
+    status: Generated<EmailJourneyEnrollmentStatus>;
+    exit_reason: EmailJourneyExitReason | null;
+  }
+>;
+export type EmailJourneyStepLogTable = Refine<
+  G.EmailJourneyStepLogTable,
+  {
+    node_type: EmailJourneyNodeType;
+    outcome: EmailJourneyStepOutcome;
+  }
+>;
 export type EmailAudienceTable = Refine<G.EmailAudienceTable, { kind: ColumnType<EmailAudienceKind, EmailAudienceKind, G.NotGranted> }>;
 export type EmailAudienceMemberTable = G.EmailAudienceMemberTable;
 export type EmailSequenceTable = Refine<
@@ -3095,6 +3226,47 @@ export type AdsAdStyleProfileTable = Refine<
     tone: Generated<(typeof AD_STYLE_TONES)[number]>;
     headline_length: Generated<(typeof AD_STYLE_HEADLINE_LENGTHS)[number]>;
     cta_style: Generated<(typeof AD_STYLE_CTA_STYLES)[number]>;
+  }
+>;
+
+// Outbound Ad Conversions API Feedback Loop (#13108, Wave J1): Meta CAPI, Google Offline Conversions, and TikTok Events API.
+export const ADS_CONVERSION_PLATFORMS = ['meta_capi', 'google_offline', 'tiktok_events'] as const;
+export type AdsConversionPlatform = (typeof ADS_CONVERSION_PLATFORMS)[number];
+export const ADS_CONVERSION_SOURCE_TYPES = ['sales_order', 'deal', 'booking', 'test_event'] as const;
+export type AdsConversionSourceType = (typeof ADS_CONVERSION_SOURCE_TYPES)[number];
+export const ADS_CONVERSION_EVENT_NAMES = ['Purchase', 'Lead', 'Schedule', 'CompleteRegistration'] as const;
+export type AdsConversionEventName = (typeof ADS_CONVERSION_EVENT_NAMES)[number];
+export const ADS_CONVERSION_CLICK_ID_KINDS = ['fbclid', 'gclid', 'ttclid'] as const;
+export type AdsConversionClickIdKind = (typeof ADS_CONVERSION_CLICK_ID_KINDS)[number];
+export const ADS_CONVERSION_STATUSES = ['queued', 'sent', 'skipped_no_consent', 'failed'] as const;
+export type AdsConversionStatus = (typeof ADS_CONVERSION_STATUSES)[number];
+export const ADS_CONVERSION_TRANSPORT_MODES = ['stub', 'test_event', 'live'] as const;
+export type AdsConversionTransportMode = (typeof ADS_CONVERSION_TRANSPORT_MODES)[number];
+export const ADS_CONVERSION_CONSENT_STATUSES = ['granted', 'revoked'] as const;
+export type AdsConversionConsentStatus = (typeof ADS_CONVERSION_CONSENT_STATUSES)[number];
+export const ADS_CONVERSION_CONSENT_SOURCES = ['crm_manual', 'landing_form', 'checkout', 'booking_form', 'pdpl_erasure'] as const;
+export type AdsConversionConsentSource = (typeof ADS_CONVERSION_CONSENT_SOURCES)[number];
+export type AdsConversionDestinationTable = Refine<
+  G.AdsConversionDestinationTable,
+  {
+    platform: AdsConversionPlatform;
+  }
+>;
+export type AdsConversionEventLogTable = Refine<
+  G.AdsConversionEventLogTable,
+  {
+    source_type: AdsConversionSourceType;
+    event_name: AdsConversionEventName;
+    click_id_kind: AdsConversionClickIdKind | null;
+    status: Generated<AdsConversionStatus>;
+    transport_mode: Generated<AdsConversionTransportMode>;
+  }
+>;
+export type AdsPartyConversionConsentTable = Refine<
+  G.AdsPartyConversionConsentTable,
+  {
+    consent_status: AdsConversionConsentStatus;
+    consent_source: AdsConversionConsentSource;
   }
 >;
 
@@ -5119,6 +5291,104 @@ export type ProjectsProjectDrawingRevisionsTable = Refine<
   }
 >;
 
+export const PROJECT_RFI_SUBMITTAL_KINDS = ['rfi', 'submittal'] as const;
+export type ProjectRfiSubmittalKind = (typeof PROJECT_RFI_SUBMITTAL_KINDS)[number];
+
+export const PROJECT_RFI_SUBMITTAL_DISCIPLINES = [
+  'architectural',
+  'structural',
+  'mep',
+  'interior',
+  'civil',
+  'landscape',
+  'shop_drawing',
+  'other',
+] as const;
+export type ProjectRfiSubmittalDiscipline = (typeof PROJECT_RFI_SUBMITTAL_DISCIPLINES)[number];
+
+export const PROJECT_RFI_SUBMITTAL_BALL_IN_COURT = [
+  'internal',
+  'design',
+  'consultant',
+  'subcontractor',
+  'client',
+  'closed',
+] as const;
+export type ProjectRfiSubmittalBallInCourt = (typeof PROJECT_RFI_SUBMITTAL_BALL_IN_COURT)[number];
+
+export const PROJECT_RFI_SUBMITTAL_STATUSES = [
+  'draft',
+  'open',
+  'in_review',
+  'answered',
+  'approved',
+  'approved_with_comments',
+  'revise_resubmit',
+  'rejected',
+  'closed',
+  'void',
+] as const;
+export type ProjectRfiSubmittalStatus = (typeof PROJECT_RFI_SUBMITTAL_STATUSES)[number];
+
+export const PROJECT_RFI_SUBMITTAL_PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const;
+export type ProjectRfiSubmittalPriority = (typeof PROJECT_RFI_SUBMITTAL_PRIORITIES)[number];
+
+export const PROJECT_RFI_SUBMITTAL_COST_CURRENCIES = ['VND', 'USD', 'EUR', 'SGD', 'JPY'] as const;
+export type ProjectRfiSubmittalCostCurrency = (typeof PROJECT_RFI_SUBMITTAL_COST_CURRENCIES)[number];
+
+export type ProjectsProjectRfiSubmittalTable = Refine<
+  G.ProjectsProjectRfiSubmittalTable,
+  {
+    kind: ProjectRfiSubmittalKind;
+    discipline: Generated<ProjectRfiSubmittalDiscipline>;
+    ball_in_court: Generated<ProjectRfiSubmittalBallInCourt>;
+    status: Generated<ProjectRfiSubmittalStatus>;
+    priority: Generated<ProjectRfiSubmittalPriority>;
+    cost_impact_currency: ProjectRfiSubmittalCostCurrency | null;
+  }
+>;
+
+export const PROJECT_RFI_SUBMITTAL_ENTRY_KINDS = [
+  'question',
+  'clarification',
+  'response',
+  'handoff',
+  'internal_note',
+  'portal_decision',
+  'status_change',
+] as const;
+export type ProjectRfiSubmittalEntryKind = (typeof PROJECT_RFI_SUBMITTAL_ENTRY_KINDS)[number];
+
+export const PROJECT_RFI_SUBMITTAL_DECISIONS = [
+  'approved',
+  'approved_with_comments',
+  'revise_resubmit',
+  'rejected',
+] as const;
+export type ProjectRfiSubmittalDecision = (typeof PROJECT_RFI_SUBMITTAL_DECISIONS)[number];
+
+export type ProjectsProjectRfiSubmittalEntryTable = Refine<
+  G.ProjectsProjectRfiSubmittalEntryTable,
+  {
+    entry_kind: ColumnType<ProjectRfiSubmittalEntryKind, ProjectRfiSubmittalEntryKind, G.NotGranted>;
+    from_ball_in_court: ColumnType<
+      ProjectRfiSubmittalBallInCourt | null,
+      ProjectRfiSubmittalBallInCourt | null,
+      G.NotGranted
+    >;
+    to_ball_in_court: ColumnType<
+      ProjectRfiSubmittalBallInCourt | null,
+      ProjectRfiSubmittalBallInCourt | null,
+      G.NotGranted
+    >;
+    decision: ColumnType<
+      ProjectRfiSubmittalDecision | null,
+      ProjectRfiSubmittalDecision | null,
+      G.NotGranted
+    >;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -5408,6 +5678,8 @@ export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination', 'r
 export type SignRelationshipKind = (typeof SIGN_RELATIONSHIP_KINDS)[number];
 export const SIGN_INSPECT_STATUSES = ['pending', 'passed', 'failed'] as const;
 export type SignInspectStatus = (typeof SIGN_INSPECT_STATUSES)[number];
+export const SIGN_PACKET_ROLES = ['contract', 'intro_deck', 'appendix'] as const;
+export type SignPacketRole = (typeof SIGN_PACKET_ROLES)[number];
 export const SIGN_SEAL_STATUSES = ['pending', 'sealed', 'failed'] as const;
 export type SignSealStatus = (typeof SIGN_SEAL_STATUSES)[number];
 export const SIGN_SIGNER_ROLES = ['signer', 'approver', 'cc'] as const;
@@ -5641,6 +5913,7 @@ export type SignEnvelopeDocumentTable = Refine<
   G.SignEnvelopeDocumentTable,
   {
     inspect_status: Generated<SignInspectStatus>;
+    packet_role: Generated<SignPacketRole>;
   }
 >;
 
@@ -5901,6 +6174,9 @@ type Refined = Tables<{
   'ludy_email.campaign_link': EmailCampaignLinkTable;
   'ludy_email.campaign_recipient': EmailCampaignRecipientTable;
   'ludy_email.consent_event': EmailConsentEventTable;
+  'ludy_email.journey': EmailJourneyTable;
+  'ludy_email.journey_enrollment': EmailJourneyEnrollmentTable;
+  'ludy_email.journey_step_log': EmailJourneyStepLogTable;
   'ludy_email.marketing_setting': EmailMarketingSettingTable;
   'ludy_email.provider_account': EmailProviderAccountTable;
   'ludy_email.sender_domain': EmailSenderDomainTable;
@@ -5926,6 +6202,9 @@ type Refined = Tables<{
   'ludy_ads.ad_style_profile': AdsAdStyleProfileTable;
   'ludy_ads.ad_sync_run': AdsAdSyncRunTable;
   'ludy_ads.ad_token_revoke': AdsAdTokenRevokeTable;
+  'ludy_ads.conversion_destination': AdsConversionDestinationTable;
+  'ludy_ads.conversion_event_log': AdsConversionEventLogTable;
+  'ludy_ads.party_conversion_consent': AdsPartyConversionConsentTable;
   'ludy_crm.activity_log': CrmActivityLogTable;
   'ludy_crm.affiliate_commission_ledger': CrmAffiliateCommissionLedgerTable;
   'ludy_crm.affiliate_partner': CrmAffiliatePartnerTable;
@@ -5954,6 +6233,8 @@ type Refined = Tables<{
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.item_bundle': CrmItemBundleTable;
   'ludy_crm.item_bundle_line': CrmItemBundleLineTable;
+  'ludy_crm.lead_score_rule': CrmLeadScoreRuleTable;
+  'ludy_crm.lead_score_snapshot': CrmLeadScoreSnapshotTable;
   'ludy_crm.lifecycle_reminder': CrmLifecycleReminderTable;
   'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_return_claim': CrmOrderReturnClaimTable;
@@ -6149,6 +6430,8 @@ type Refined = Tables<{
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_punch_item_photos': ProjectsProjectPunchItemPhotosTable;
   'ludy_projects.project_punch_items': ProjectsProjectPunchItemsTable;
+  'ludy_projects.project_rfi_submittal': ProjectsProjectRfiSubmittalTable;
+  'ludy_projects.project_rfi_submittal_entry': ProjectsProjectRfiSubmittalEntryTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_site_log': ProjectsProjectSiteLogTable;
   'ludy_projects.project_site_log_photo': ProjectsProjectSiteLogPhotoTable;
@@ -6280,6 +6563,7 @@ type Refined = Tables<{
   'ludy_kernel.mail_suppression': MailSuppressionTable;
   'ludy_kernel.mail_event': MailEventTable;
   'ludy_kernel.native_push_device': NativePushDeviceTable;
+  'ludy_kernel.member_coworker_attachment': MemberCoworkerAttachmentTable;
   'ludy_kernel.member_coworker_thread': MemberCoworkerThreadTable;
   'ludy_kernel.org_coworker_entitlement': OrgCoworkerEntitlementTable;
   'ludy_kernel.org_external_link': OrgExternalLinkTable;

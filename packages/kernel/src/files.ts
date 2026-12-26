@@ -4,6 +4,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { ACCEPTED_ARCHIVE_TYPES, zId } from '@ludy/kernel-contract';
 import { DomainError, GENERATION_PATTERN, contentGeneration, fileKey, type CommandContext } from '@ludy/kernel-runtime';
+import { releaseOrgStorageReservation } from './billing-quotas.ts';
 
 // A file reference is the triple (storageKey, generation, sha256) of plan §7.6 (ADR-0013): generation is what the
 // store's put returned for the bytes it wrote.
@@ -108,6 +109,7 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
     .onConflict((oc) => oc.columns(['org_id', 'sha256']).doNothing())
     .returning('id')
     .executeTakeFirst();
+  await releaseOrgStorageReservation(ctx.trx, ctx.orgId, input.sha256);
   if (!inserted) {
     // The row that blocked the insert is read back under row-level security. A meeting media row (source meeting_audio, meeting_video) is hidden from everyone but
     // the meeting's readers (#2874), so this read cannot see one. That is harmless: meeting media is ciphertext sealed in the browser, so a user's bytes never share

@@ -36,8 +36,10 @@ import {
   zEngageWakeOffsetInput,
   zId,
   zLocalDate,
+  zMcpAdsConversionsHealthInput,
   type AdsAttributionReport,
   type AdsAutoboostActionableRefusal,
+  type AdsConversionHealthSummary,
   type AdsFlag,
   type AdsSummary,
   type EngageWakeAdsAutoboostRefusals,
@@ -45,6 +47,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { loadMetaAttribution } from './attribution.ts';
+import { loadAdsConversionHealth } from './conversions.ts';
 import { contextBase, planOf, rows, type ContextBase } from './campaign-draft.ts';
 import { validatePlan, type PlanContext } from './campaign-plan.ts';
 import { todayIn } from './domain.ts';
@@ -477,4 +480,36 @@ export const wakeAdsAutoboostRefusals = defineQuery({
   },
 });
 
-export const mcpAdsQueries = [mcpAdsSpend, mcpAdsFlags, mcpAdsToday, mcpAdsLaunches, mcpAdsPages, mcpAdsDrafts, mcpAdsAttribution, wakeAdsAutoboostRefusals];
+// `ludy_ads_conversions_health` (#13108): zero-PII outbound Conversions API delivery & EMQ health aggregates
+// across configured Meta CAPI, Google Offline, and TikTok Events destinations. Company grant of owner/admin only.
+export const mcpAdsConversionsHealth = defineQuery({
+  name: 'ads.mcp.conversions_health',
+  input: zMcpAdsConversionsHealthInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<AdsConversionHealthSummary & { tainted: true }> => {
+    requireMcpGrant(ctx, { companyOnly: true });
+    const summary = await loadAdsConversionHealth(ctx, input.days);
+    return {
+      ...summary,
+      destinations: summary.destinations.map((d) => ({
+        ...d,
+        label: plainLine(d.label, NAME_MAX),
+      })),
+      alerts: summary.alerts.map((a) => plainLine(a, NAME_MAX)),
+      tainted: true,
+    };
+  },
+});
+
+export const mcpAdsQueries = [
+  mcpAdsSpend,
+  mcpAdsFlags,
+  mcpAdsToday,
+  mcpAdsLaunches,
+  mcpAdsPages,
+  mcpAdsDrafts,
+  mcpAdsAttribution,
+  mcpAdsConversionsHealth,
+  wakeAdsAutoboostRefusals,
+];

@@ -63,6 +63,8 @@ export const REQUIRED_NOTIFICATION_KINDS = [
   'kernel.mcp_engage_reads',
   // The org's default Vy could not be made at, or ended by, the AI gateway after several tries (#7660): told to the owners and admins, once, never muted; it goes when the sweep succeeds.
   'kernel.coworker_provision_stuck',
+  // Commercial monthly/storage soft quota warning (#12738 Slice 1E, Section 4.4): told once per month to owners and admins, never muted.
+  'kernel.quota_warning',
   'kernel.telegram_chat_displaced',
   'email.guard_paused',
   'email.api_guard_paused',
@@ -312,6 +314,10 @@ export function notificationTarget(item: {
     // A stuck Vy (#7660) opens the same page, where the org's coworkers and their state are.
     case 'kernel.coworker_provision_stuck':
       return { to: 'agents' };
+    case 'kernel.quota_warning':
+      if (item.detail.resource === 'esign_envelopes') return { to: 'signEnvelopes' };
+      if (item.detail.resource === 'outbound_emails') return { to: 'email' };
+      return { to: 'overview' };
     // Another org enabled the same Telegram bot, so receiving messages turned off here (#3150 item 2).
     case 'kernel.telegram_chat_displaced':
       return { to: 'channels' };

@@ -39,6 +39,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.today_mail': "private to its member: a member's own daily mail setting is readable by that member alone",
   'ludy_kernel.member_home_layout': "private to its member: a member's own Global Home layout preference is readable by that member alone",
   'ludy_kernel.member_nav_prefs': "private to its member: a member's own pinned AppRail sub-apps preference is readable by that member alone (#12196)",
+  'ludy_kernel.member_coworker_attachment': "private to its member: a member's own Vy chat file and image attachments are readable by that member alone in a user context (#13114)",
   'ludy_kernel.member_coworker_thread': "private to its member: a member's own external coworker chat threads are readable by that member alone in a user context (#5681)",
   'ludy_messenger.channel': 'private channels and 1:1 DMs carry member-scoped visibility; excluded from system-context org snapshot export to prevent exposing other members private DMs (#9580)',
   'ludy_messenger.channel_member': 'private channel and DM memberships carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
@@ -64,6 +65,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_finance.payment_collection_webhook_notice': "a signed payment collection provider notice waiting for the worker (a raw body: personal data), deleted when the worker claims it and, when older than ten minutes, by the next claim or the nightly sweep: machinery, definer-only (#12908)",
   // Credentials: sealed or hashed, useless outside this deployment.
   'ludy_ads.ad_token_seal': 'sealed ad platform tokens: a credential',
+  'ludy_ads.conversion_destination_secret': 'sealed outbound Ad Conversions API destination access tokens (envelope): definer-only credentials (#13108)',
   'ludy_crm.enrichment_connector_secret': 'sealed CRM BYO enrichment connector keys (envelope): definer-only credentials (#9548)',
   'ludy_email.api_daily_usage': 'per-org UTC daily transactional API send counter (#10368): definer-only rate-limit machinery',
   'ludy_email.dkim_key': 'sealed DKIM private keys: a credential, definer-only',
@@ -178,6 +180,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.inbound_drop': 'drop counts of an inbound address: machinery',
   'ludy_kernel.meeting_platform_recording': "a meeting platform's recording list and staging keys: an import queue; the meeting it became is in meetings.meeting",
   'ludy_kernel.org_usage': 'the raw AI and usage metering rows the budget is computed from: machinery, not tenant records',
+  'ludy_kernel.org_storage_reservation': 'short-TTL upload byte reservations in flight: runtime machinery, no personal data (#12738)',
   'ludy_kernel.coworker_agent_end': 'the worker hand-off queue of gateway agent ids still to be ended after a purge (#7291): an id and retry state, no personal data, machinery',
   'ludy_kernel.coworker_provision_retry': "the org provisioning sweep's retry state (a try count and the next try time per org, #7659): no personal data, machinery",
   'ludy_kernel.org_coworker_entitlement': 'external coworker provisioning and gateway entitlement state (external_agent_id, external_grant_id): runtime machinery, ended when the org closes (#5681)',

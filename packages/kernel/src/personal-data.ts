@@ -106,6 +106,11 @@ import {
   PROJECT_DRAWING_REVISION_FILENAME_MAX,
   PROJECT_DRAWING_REVISION_REVIEW_NOTE_MAX,
   PROJECT_DRAWING_TITLE_MAX,
+  PROJECT_RFI_SUBMITTAL_DECIDED_BY_NAME_MAX,
+  PROJECT_RFI_SUBMITTAL_DESCRIPTION_MAX,
+  PROJECT_RFI_SUBMITTAL_LOCATION_MAX,
+  PROJECT_RFI_SUBMITTAL_SPEC_SECTION_MAX,
+  PROJECT_RFI_SUBMITTAL_TITLE_MAX,
   PROJECT_EQUIPMENT_ASSET_NAME_MAX,
   PROJECT_EQUIPMENT_ASSET_NOTES_MAX,
   PROJECT_EQUIPMENT_ASSET_SERIAL_MAX,
@@ -558,6 +563,27 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Optional org brand-voice tagline in Uy ad-draft style preferences that may hold a person name, phone, or email (#2474)',
+  },
+  // Outbound Ad Conversions API hashed delivery log (#13108, Wave J1): SHA-256 hex digests of normalized email/phone only, never raw PII; scrubbed on PDPL erasure.
+  'ludy_ads.conversion_event_log.email_sha256': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'SHA-256 hex digest of lowercase trimmed email for outbound Ad Conversions API match quality; never stores raw email (#13108)',
+  },
+  'ludy_ads.conversion_event_log.phone_sha256': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'SHA-256 hex digest of normalized E.164 phone for outbound Ad Conversions API match quality; never stores raw phone (#13108)',
+  },
+  'ludy_ads.conversion_event_log.has_email_hash': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Boolean coverage flag indicating whether a hashed email signal was attached for Event Match Quality metrics (#13108)',
+  },
+  'ludy_ads.conversion_event_log.has_phone_hash': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Boolean coverage flag indicating whether a hashed phone signal was attached for Event Match Quality metrics (#13108)',
   },
   // Zalo OA follower broadcast opt-outs (#8182): org-scoped keyed hash only, never raw follower IDs or names.
   'ludy_kernel.zalo_broadcast_opt_out.external_user_id_hash': {
@@ -2499,6 +2525,46 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Internal review note on a project drawing revision (#13028) which may mention a person; draft and in_review revisions are redacted in place while approved_ifc and superseded revisions remain immutable until org purge',
   },
+  'ludy_projects.project_rfi_submittal.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Title on a project RFI or submittal register entry (#13145) which may mention a person; active entries are redacted in place while closed and void entries remain immutable until org purge',
+  },
+  'ludy_projects.project_rfi_submittal.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Description on a project RFI or submittal register entry (#13145) which may mention a person; active entries are redacted in place while closed and void entries remain immutable until org purge',
+  },
+  'ludy_projects.project_rfi_submittal.spec_section': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Specification section reference on a project RFI or submittal register entry (#13145) which may mention a person; active entries are redacted in place while closed and void entries remain immutable until org purge',
+  },
+  'ludy_projects.project_rfi_submittal.location': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Site location text on a project RFI or submittal register entry (#13145) which may mention a person; active entries are redacted in place while closed and void entries remain immutable until org purge',
+  },
+  'ludy_projects.project_rfi_submittal.decided_by_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Reviewer display name recorded on a project RFI or submittal sign-off (#13145); active entries are redacted in place while closed and void entries remain immutable until org purge',
+  },
+  'ludy_projects.project_rfi_submittal_entry.body': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Append-only RFI/submittal Q&A, handoff, and client decision log body (#13145); immutable audit record preserved until org purge',
+  },
+  'ludy_projects.project_rfi_submittal_entry.external_actor_name': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Client reviewer display name on an append-only RFI/submittal decision log entry (#13145); immutable audit record preserved until org purge',
+  },
+  'ludy_projects.project_rfi_submittal_entry.external_actor_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Server-keyed HMAC-SHA256 hash when OTP-verified on a client portal RFI/submittal decision entry without storing an address (#13145)',
+  },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
     handling: 'erase',
@@ -2958,6 +3024,11 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'keep_org',
     reason: 'Sender-configured reminder note attached to an eSign envelope (#6519); purged on org deletion',
+  },
+  'ludy_sign.envelope.seller_contact_json': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Opt-in public seller contact snapshot (name, role, phone, Zalo URL, email) shown to external signers on a commercial eSign envelope (#13136); retained with the envelope record and purged on org deletion',
   },
   'ludy_sign.envelope_deposit.snapshot_bank_code': {
     kind: 'other',
@@ -6689,6 +6760,11 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_drawing_revisions.filename',
   'ludy_projects.project_drawing_revisions.change_summary',
   'ludy_projects.project_drawing_revisions.review_note',
+  'ludy_projects.project_rfi_submittal.title',
+  'ludy_projects.project_rfi_submittal.description',
+  'ludy_projects.project_rfi_submittal.spec_section',
+  'ludy_projects.project_rfi_submittal.location',
+  'ludy_projects.project_rfi_submittal.decided_by_name',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -7307,6 +7383,11 @@ export const personalDataErase = defineCommand({
            AND contact_point_id = ANY(${cpIds}::uuid[])
            AND operator_note IS NOT NULL`.execute(ctx.trx);
       clearedEmailSubNotes += Number(clearedCpResult.numAffectedRows ?? 0);
+      await ctx.trx
+        .deleteFrom('ludy_email.journey_enrollment')
+        .where('org_id', '=', ctx.orgId)
+        .where('contact_point_id', 'in', cpIds)
+        .execute();
       await ctx.trx
         .deleteFrom('ludy_email.sequence_enrollment')
         .where('org_id', '=', ctx.orgId)
@@ -8103,11 +8184,26 @@ export const personalDataErase = defineCommand({
            AND pc.status <> 'archived'
            AND pc.redemption_count = 0
            AND pc.restricted_party_id IN (SELECT id FROM cluster)`.execute(ctx.trx);
-      // Cross-channel attribution (#12390): scrub optional UTM/source_ref_id/referrer_host on attribution_touch rows
+      // Cross-channel attribution (#12390, click IDs #13108): scrub optional UTM/source_ref_id/referrer_host/click_id on attribution_touch rows
       // belonging to erased person parties while preserving source_kind and structural keys for aggregate funnel counts.
       await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', ${ctx.orgId}, true)`.execute(ctx.trx);
       try {
         const { rows: clearedAttributionTouches } = await sql<{ id: string }>`
+          WITH RECURSIVE cluster(id) AS (
+            SELECT p.id
+              FROM ludy_kernel.party p
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND p.id = ANY(${linkedPartyIds}::uuid[])
+               AND p.kind = 'person'
+            UNION
+            SELECT cand.id
+              FROM ludy_kernel.party p
+              JOIN cluster c ON p.id = c.id OR p.duplicate_of = c.id
+              CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS cand(id)
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND cand.id IS NOT NULL
+               AND p.kind = 'person'
+          )
           UPDATE ludy_crm.attribution_touch t
              SET source_ref_id = NULL,
                  utm_source = NULL,
@@ -8115,6 +8211,9 @@ export const personalDataErase = defineCommand({
                  utm_campaign = NULL,
                  utm_content = NULL,
                  referrer_host = NULL,
+                 click_id = NULL,
+                 click_id_kind = NULL,
+                 click_touched_at = NULL,
                  updated_at = ${ctx.now}
            WHERE t.org_id = ${ctx.orgId}::uuid
              AND (
@@ -8124,16 +8223,97 @@ export const personalDataErase = defineCommand({
                OR t.utm_campaign IS NOT NULL
                OR t.utm_content IS NOT NULL
                OR t.referrer_host IS NOT NULL
+               OR t.click_id IS NOT NULL
+               OR t.click_id_kind IS NOT NULL
+               OR t.click_touched_at IS NOT NULL
              )
              AND t.party_id IN (
                SELECT lp.id
                  FROM ludy_kernel.party lp
+                 JOIN cluster c ON lp.id = c.id
                 WHERE lp.org_id = t.org_id
-                  AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
                   AND lp.kind = 'person'
              )
            RETURNING t.id`.execute(ctx.trx);
         add('ludy_crm.attribution_touch.utm_source', clearedAttributionTouches.length);
+        // Outbound Ad Conversions API (#13108, Wave J1): revoke ad-conversion consent and scrub hashed signals/click IDs
+        // on conversion_event_log rows across the full multi-hop duplicate_of merge cluster, skipping queued/failed rows.
+        await sql`
+          WITH RECURSIVE cluster(id) AS (
+            SELECT p.id
+              FROM ludy_kernel.party p
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND p.id = ANY(${linkedPartyIds}::uuid[])
+               AND p.kind = 'person'
+            UNION
+            SELECT cand.id
+              FROM ludy_kernel.party p
+              JOIN cluster c ON p.id = c.id OR p.duplicate_of = c.id
+              CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS cand(id)
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND cand.id IS NOT NULL
+               AND p.kind = 'person'
+          )
+          UPDATE ludy_ads.party_conversion_consent c
+             SET consent_status = 'revoked',
+                 consent_source = 'pdpl_erasure',
+                 revoked_at = ${ctx.now},
+                 updated_at = ${ctx.now}
+           WHERE c.org_id = ${ctx.orgId}::uuid
+             AND c.consent_status <> 'revoked'
+             AND c.party_id IN (
+               SELECT lp.id
+                 FROM ludy_kernel.party lp
+                 JOIN cluster cl ON lp.id = cl.id
+                WHERE lp.org_id = c.org_id
+                  AND lp.kind = 'person'
+             )`.execute(ctx.trx);
+        await sql`
+          WITH RECURSIVE cluster(id) AS (
+            SELECT p.id
+              FROM ludy_kernel.party p
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND p.id = ANY(${linkedPartyIds}::uuid[])
+               AND p.kind = 'person'
+            UNION
+            SELECT cand.id
+              FROM ludy_kernel.party p
+              JOIN cluster c ON p.id = c.id OR p.duplicate_of = c.id
+              CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS cand(id)
+             WHERE p.org_id = ${ctx.orgId}::uuid
+               AND cand.id IS NOT NULL
+               AND p.kind = 'person'
+          )
+          UPDATE ludy_ads.conversion_event_log l
+             SET email_sha256 = NULL,
+                 phone_sha256 = NULL,
+                 click_id = NULL,
+                 click_id_kind = NULL,
+                 has_email_hash = false,
+                 has_phone_hash = false,
+                 has_click_id = false,
+                 status = CASE WHEN l.status IN ('queued', 'failed') THEN 'skipped_no_consent' ELSE l.status END,
+                 next_attempt_at = CASE WHEN l.status IN ('queued', 'failed') THEN NULL ELSE l.next_attempt_at END,
+                 last_error_code = CASE WHEN l.status IN ('queued', 'failed') THEN 'PDPL_ERASED' ELSE l.last_error_code END,
+                 response_summary = CASE WHEN l.status IN ('queued', 'failed') THEN 'erased_by_pdpl' ELSE l.response_summary END,
+                 updated_at = ${ctx.now}
+           WHERE l.org_id = ${ctx.orgId}::uuid
+             AND (
+               l.email_sha256 IS NOT NULL
+               OR l.phone_sha256 IS NOT NULL
+               OR l.click_id IS NOT NULL
+               OR l.has_email_hash = true
+               OR l.has_phone_hash = true
+               OR l.has_click_id = true
+               OR l.status IN ('queued', 'failed')
+             )
+             AND l.party_id IN (
+               SELECT lp.id
+                 FROM ludy_kernel.party lp
+                 JOIN cluster cl ON lp.id = cl.id
+                WHERE lp.org_id = l.org_id
+                  AND lp.kind = 'person'
+             )`.execute(ctx.trx);
         // Post-order/post-booking CSAT feedback (#12508, Wave G4): immediately scrub text, revoke active links,
         // unpublish approved testimonials (public_consent = false, moderation_status = 'hidden'), close recovery,
         // and stamp erased_at across the full multi-hop canonical merge cluster.
@@ -8279,8 +8459,24 @@ export const personalDataErase = defineCommand({
       } finally {
         await sql`SELECT pg_catalog.set_config('ludy.pdpl_erase', '', true)`.execute(ctx.trx);
       }
-      // Cross-channel attribution (#12390): also scrub raw UTM/referrer JSON stored on conversations linked to erased person parties.
+      // Cross-channel attribution (#12390, click IDs #13108): also scrub raw UTM/click-ID/referrer JSON stored on
+      // conversations and bookings linked to erased person parties across the full multi-hop duplicate_of cluster.
       const { rows: clearedConversationAttribution } = await sql<{ id: string }>`
+        WITH RECURSIVE cluster(id) AS (
+          SELECT p.id
+            FROM ludy_kernel.party p
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND p.id = ANY(${linkedPartyIds}::uuid[])
+             AND p.kind = 'person'
+          UNION
+          SELECT cand.id
+            FROM ludy_kernel.party p
+            JOIN cluster c ON p.id = c.id OR p.duplicate_of = c.id
+            CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS cand(id)
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND cand.id IS NOT NULL
+             AND p.kind = 'person'
+        )
         UPDATE ludy_kernel.conversation c
            SET attribution = NULL,
                updated_at = ${ctx.now}
@@ -8289,12 +8485,41 @@ export const personalDataErase = defineCommand({
            AND c.party_id IN (
              SELECT lp.id
                FROM ludy_kernel.party lp
+               JOIN cluster cl ON lp.id = cl.id
               WHERE lp.org_id = c.org_id
-                AND (lp.id = ANY(${linkedPartyIds}::uuid[]) OR lp.duplicate_of = ANY(${linkedPartyIds}::uuid[]))
                 AND lp.kind = 'person'
            )
          RETURNING c.id`.execute(ctx.trx);
       add('ludy_kernel.conversation.attribution', clearedConversationAttribution.length);
+      const { rows: clearedPartyBookingAttribution } = await sql<{ id: string }>`
+        WITH RECURSIVE cluster(id) AS (
+          SELECT p.id
+            FROM ludy_kernel.party p
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND p.id = ANY(${linkedPartyIds}::uuid[])
+             AND p.kind = 'person'
+          UNION
+          SELECT cand.id
+            FROM ludy_kernel.party p
+            JOIN cluster c ON p.id = c.id OR p.duplicate_of = c.id
+            CROSS JOIN LATERAL (VALUES (p.id), (p.duplicate_of)) AS cand(id)
+           WHERE p.org_id = ${ctx.orgId}::uuid
+             AND cand.id IS NOT NULL
+             AND p.kind = 'person'
+        )
+        UPDATE ludy_crm.booking b
+           SET attribution = NULL
+         WHERE b.org_id = ${ctx.orgId}::uuid
+           AND b.attribution IS NOT NULL
+           AND b.party_id IN (
+             SELECT lp.id
+               FROM ludy_kernel.party lp
+               JOIN cluster cl ON lp.id = cl.id
+              WHERE lp.org_id = b.org_id
+                AND lp.kind = 'person'
+           )
+         RETURNING b.id`.execute(ctx.trx);
+      add('ludy_crm.booking.attribution', clearedPartyBookingAttribution.length);
     }
     // The calendar events a cleared booking holds are titled "<event type>: <visitor name>": the title goes back to the event type's alone (the booking's own name column may be cleared already, so every
     // cleared booking's events are looked at, not only those that held a name just now).
@@ -11377,6 +11602,76 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_drawing_revisions.filename', drawingRevRows.filter((r) => r.filename).length);
       add('ludy_projects.project_drawing_revisions.change_summary', drawingRevRows.filter((r) => r.change_summary).length);
       add('ludy_projects.project_drawing_revisions.review_note', drawingRevRows.filter((r) => r.review_note).length);
+
+      // Closed and void RFI/submittal rows are strictly immutable per DB trigger
+      // project_rfi_submittal_immutable (#13145), so in-place redaction skips them (removed on org purge).
+      const rfiTitleMatch = freeTextMatch(probe, sql.ref('r.title'));
+      const rfiDescMatch = freeTextMatch(probe, sql.ref('r.description'));
+      const rfiSpecMatch = freeTextMatch(probe, sql.ref('r.spec_section'));
+      const rfiLocationMatch = freeTextMatch(probe, sql.ref('r.location'));
+      const rfiDecidedByMatch = freeTextMatch(probe, sql.ref('r.decided_by_name'));
+      const { rows: rfiRows } = await sql<{
+        title: boolean;
+        description: boolean;
+        spec_section: boolean;
+        location: boolean;
+        decided_by_name: boolean;
+      }>`
+        UPDATE ludy_projects.project_rfi_submittal r
+           SET title = CASE
+                         WHEN ${rfiTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('r.title'), REDACTED_MARK)}, ${PROJECT_RFI_SUBMITTAL_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE r.title
+                       END,
+               description = CASE
+                               WHEN ${rfiDescMatch}
+                                 THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('r.description'), REDACTED_MARK)}, ${PROJECT_RFI_SUBMITTAL_DESCRIPTION_MAX}::int)
+                               ELSE r.description
+                             END,
+               spec_section = CASE
+                                WHEN ${rfiSpecMatch}
+                                  THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('r.spec_section'), REDACTED_MARK)}, ${PROJECT_RFI_SUBMITTAL_SPEC_SECTION_MAX}::int)
+                                ELSE r.spec_section
+                              END,
+               location = CASE
+                            WHEN ${rfiLocationMatch}
+                              THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('r.location'), REDACTED_MARK)}, ${PROJECT_RFI_SUBMITTAL_LOCATION_MAX}::int)
+                            ELSE r.location
+                          END,
+               decided_by_name = CASE
+                                   WHEN ${rfiDecidedByMatch}
+                                     THEN COALESCE(
+                                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('r.decided_by_name'), REDACTED_MARK)}, ${PROJECT_RFI_SUBMITTAL_DECIDED_BY_NAME_MAX}::int)), ''),
+                                       ${REDACTED_MARK}
+                                     )
+                                   ELSE r.decided_by_name
+                                 END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_rfi_submittal o
+         WHERE o.org_id = r.org_id
+           AND o.id = r.id
+           AND r.org_id = ${ctx.orgId}::uuid
+           AND r.status NOT IN ('closed', 'void')
+           AND (
+             ${rfiTitleMatch}
+             OR ${rfiDescMatch}
+             OR ${rfiSpecMatch}
+             OR ${rfiLocationMatch}
+             OR ${rfiDecidedByMatch}
+           )
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   ${freeTextMatch(probe, sql.ref('o.description'))} AS description,
+                   ${freeTextMatch(probe, sql.ref('o.spec_section'))} AS spec_section,
+                   ${freeTextMatch(probe, sql.ref('o.location'))} AS location,
+                   ${freeTextMatch(probe, sql.ref('o.decided_by_name'))} AS decided_by_name`.execute(ctx.trx);
+      add('ludy_projects.project_rfi_submittal.title', rfiRows.filter((r) => r.title).length);
+      add('ludy_projects.project_rfi_submittal.description', rfiRows.filter((r) => r.description).length);
+      add('ludy_projects.project_rfi_submittal.spec_section', rfiRows.filter((r) => r.spec_section).length);
+      add('ludy_projects.project_rfi_submittal.location', rfiRows.filter((r) => r.location).length);
+      add('ludy_projects.project_rfi_submittal.decided_by_name', rfiRows.filter((r) => r.decided_by_name).length);
 
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));

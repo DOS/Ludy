@@ -10,11 +10,13 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   CredentialVault,
+  defineCommand,
   parseVaultKey,
   Runtime,
   SUBJECT_WRAP_INFO,
   SubjectVault,
 } from '@ludy/kernel-runtime';
+import { z } from 'zod';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import {
   createSandboxDisbursementProvider,
@@ -535,14 +537,36 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
     const owner = await seedIdentity('p1-fix45');
     const org = await createOrg(rt, asUser(owner), `Fix45 Org ${randomUUID().slice(0, 6)}`);
 
-    // Fix 4: unmapped bank name fails closed before mark_submitting and never calls submitBatch.
+    // Fix 4: unmapped bank name fails fast at prepare AND fails closed before mark_submitting if legacy row exists.
     const { paymentId: badBankPayId } = await seedSupplierAndDoc(org.orgId, owner, {
       bankName: 'Unknown Imaginary Bank 999',
       amountVnd: '500000',
     });
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.disbursement_batch.approve_dispatch',
+          input: { provider: 'disbursement_sandbox', supplierPaymentIds: [badBankPayId] },
+        },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_BENEFICIARY_BANK_CODE' });
+
+    // Worker defense-in-depth: if an already-queued legacy batch has an unmapped bank name, dispatch fails closed.
+    const { paymentId: legacyBadPayId, supplierId: legacyBadSupplierId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '500000',
+    });
     const { batchId: badBankBatchId } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [
-      badBankPayId,
+      legacyBadPayId,
     ]);
+    await unguarded((c) =>
+      c.query(
+        `UPDATE ludy_finance.supplier_bank_account SET bank_name = 'Unknown Imaginary Bank 999' WHERE org_id = $1 AND party_id = $2`,
+        [org.orgId, legacyBadSupplierId],
+      ),
+    );
 
     let submitCalled = false;
     const spyProvider: PaymentDisbursementProvider = {
@@ -640,14 +664,47 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
     });
     expect(shreddedState).toEqual({ status: 'failed', provider_code: 'SUBJECT_KEY_SHREDDED' });
 
-    // Fix 5: disbursement_tingee batch with no active connection fails cleanly with NO_ACTIVE_CONNECTION.
+    // Fix 5: disbursement_tingee fails fast at prepare when no active connection exists;
+    // and if disconnected between approval and dispatch, worker fails cleanly with NO_ACTIVE_CONNECTION.
     const { paymentId: noConnPayId } = await seedSupplierAndDoc(org.orgId, owner, {
       bankName: 'Vietcombank',
       amountVnd: '500000',
     });
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.disbursement_batch.approve_dispatch',
+          input: { provider: 'disbursement_tingee', supplierPaymentIds: [noConnPayId] },
+        },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_CONNECTION_NOT_FOUND' });
+
+    const sealedTemp = vault.seal(
+      JSON.stringify({ clientId: 'tingee-temp-client', secretToken: 'tingee-temp-secret' }),
+      { orgId: org.orgId, provider: 'disbursement_tingee', externalAccountId: 'tingee-temp-client' },
+    );
+    const { connectionId: tempConnId } = (await rt.execute(
+      'kernel.channel.connect',
+      {
+        provider: 'disbursement_tingee',
+        externalAccountId: 'tingee-temp-client',
+        displayName: 'Tingee Temp',
+        scopes: [],
+        expiresAt: null,
+        credential: { keyId: sealedTemp.keyId, envelope: sealedTemp.envelope.toString('base64') },
+      },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { connectionId: string };
     const { batchId: noConnBatchId } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_tingee', [
       noConnPayId,
     ]);
+    await rt.execute(
+      'kernel.channel.disconnect',
+      { connectionId: tempConnId },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
     await runDisbursementDispatch(
       {
         workerDb,
@@ -816,6 +873,660 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
       return r.rows[0]?.last_polled_at ?? null;
     });
     expect(orgBLastPolled).not.toBeNull();
+  });
+
+  it('Gate 1 (#13037): R3 fresh-MFA resolve_ambiguous settles ambiguous items as failed (unlocking payment) or succeeded (queuing voucher proposal without auto-posting)', async () => {
+    const owner = await seedIdentity('p2-gate1');
+    const org = await createOrg(rt, asUser(owner), `Gate1 Org ${randomUUID().slice(0, 6)}`);
+
+    const { paymentId: payFailedId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '450000',
+    });
+    const { paymentId: paySucceededId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'ACB',
+      amountVnd: '550000',
+    });
+    const { batchId: batchFailedId } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [
+      payFailedId,
+    ]);
+    const { batchId: batchSucceededId } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [
+      paySucceededId,
+    ]);
+
+    const itemFailedId = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `UPDATE ludy_finance.disbursement_batch_item
+         SET status = 'ambiguous', provider_code = 'AMOUNT_MISMATCH'
+         WHERE org_id = $1 AND batch_id = $2
+         RETURNING id`,
+        [org.orgId, batchFailedId],
+      );
+      await c.query(
+        `UPDATE ludy_finance.disbursement_batch SET status = 'ambiguous' WHERE org_id = $1 AND id = $2`,
+        [org.orgId, batchFailedId],
+      );
+      return r.rows[0]!.id;
+    });
+
+    const itemSucceededId = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `UPDATE ludy_finance.disbursement_batch_item
+         SET status = 'ambiguous', provider_code = 'NETWORK_AMBIGUOUS'
+         WHERE org_id = $1 AND batch_id = $2
+         RETURNING id`,
+        [org.orgId, batchSucceededId],
+      );
+      await c.query(
+        `UPDATE ludy_finance.disbursement_batch SET status = 'ambiguous' WHERE org_id = $1 AND id = $2`,
+        [org.orgId, batchSucceededId],
+      );
+      return r.rows[0]!.id;
+    });
+
+    // Reject without fresh MFA.
+    await expect(
+      rt.execute(
+        'finance.disbursement_item.resolve_ambiguous',
+        { itemId: itemFailedId, resolution: 'failed', reason: 'Checked bank statement' },
+        { orgId: org.orgId, actor: { ...asUser(owner), mfaAt: 1 }, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED' });
+
+    // AMOUNT_MISMATCH requires confirmedAmountVnd = '0' for failed, and rejects non-zero debit on failed.
+    await expect(
+      rt.execute(
+        'finance.disbursement_item.resolve_ambiguous',
+        { itemId: itemFailedId, resolution: 'failed', reason: 'Missing confirmed amount' },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_AMOUNT_MISMATCH_MANUAL_REQUIRED' });
+
+    await expect(
+      rt.execute(
+        'finance.disbursement_item.resolve_ambiguous',
+        { itemId: itemFailedId, resolution: 'failed', reason: 'Partial bank debit', confirmedAmountVnd: '100000' },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_AMOUNT_MISMATCH_MANUAL_REQUIRED' });
+
+    // Resolve as failed with confirmedAmountVnd = '0' -> marks item failed, recomputes batch failed, unlocks supplier payment.
+    const failedRes = (await rt.execute(
+      'finance.disbursement_item.resolve_ambiguous',
+      {
+        itemId: itemFailedId,
+        resolution: 'failed',
+        reason: 'Confirmed with VCB: no transfer debited',
+        confirmedAmountVnd: '0',
+      },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { status: string; batchStatus: string; voucherProposalId: string | null };
+    expect(failedRes).toMatchObject({ status: 'failed', batchStatus: 'failed', voucherProposalId: null });
+
+    // Payment is now unlocked and can be cancelled cleanly.
+    await rt.execute(
+      'finance.supplier_payment.cancel',
+      { paymentId: payFailedId, reason: 'Unlocked after manual failed resolution' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+
+    // Non-ambiguous item is rejected.
+    await expect(
+      rt.execute(
+        'finance.disbursement_item.resolve_ambiguous',
+        { itemId: itemFailedId, resolution: 'succeeded', reason: 'Double resolve attempt' },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_ITEM_NOT_AMBIGUOUS' });
+
+    // Resolve as succeeded -> marks item succeeded, queues settlement voucher proposal, zero auto-posted cash_voucher.
+    const succeededRes = (await rt.execute(
+      'finance.disbursement_item.resolve_ambiguous',
+      {
+        itemId: itemSucceededId,
+        resolution: 'succeeded',
+        reason: 'Confirmed with ACB statement ref FT26120001',
+        providerTxId: 'FT26120001',
+      },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { status: string; batchStatus: string; voucherProposalId: string | null };
+    expect(succeededRes.status).toBe('succeeded');
+    expect(succeededRes.batchStatus).toBe('succeeded');
+    expect(succeededRes.voucherProposalId).not.toBeNull();
+
+    const postedVoucherCount = await admin(async (c) => {
+      const r = await c.query<{ n: string }>(
+        'SELECT count(*)::text AS n FROM ludy_finance.cash_voucher WHERE org_id = $1 AND proposal_id = $2',
+        [org.orgId, succeededRes.voucherProposalId],
+      );
+      return Number(r.rows[0]?.n ?? '0');
+    });
+    expect(postedVoucherCount).toBe(0);
+
+    // Resolving an AMOUNT_MISMATCH item with a pending voucher proposal as failed rejects that pending proposal cleanly.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_batch_item
+         SET status = 'ambiguous', provider_code = 'AMOUNT_MISMATCH'
+         WHERE org_id = $1 AND id = $2`,
+        [org.orgId, itemSucceededId],
+      ),
+    );
+    const failedWithPending = (await rt.execute(
+      'finance.disbursement_item.resolve_ambiguous',
+      {
+        itemId: itemSucceededId,
+        resolution: 'failed',
+        reason: 'Confirmed zero debit after pending voucher was queued',
+        confirmedAmountVnd: '0',
+      },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { status: string; voucherProposalId: string | null };
+    expect(failedWithPending).toMatchObject({ status: 'failed', voucherProposalId: null });
+
+    const pendingPropStatus = await admin(async (c) => {
+      const r = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+        [org.orgId, succeededRes.voucherProposalId],
+      );
+      return r.rows[0]?.status;
+    });
+    expect(pendingPropStatus).toBe('rejected');
+
+    // If an ambiguous item is still linked to a rejected proposal and later resolved as succeeded with matching amount,
+    // resolve_ambiguous queues a fresh pending voucher proposal instead of keeping the dead proposal id.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_batch_item
+         SET status = 'ambiguous', provider_code = 'AMOUNT_MISMATCH', voucher_proposal_id = $3
+         WHERE org_id = $1 AND id = $2`,
+        [org.orgId, itemSucceededId, succeededRes.voucherProposalId],
+      ),
+    );
+    const recoveredSucceeded = (await rt.execute(
+      'finance.disbursement_item.resolve_ambiguous',
+      {
+        itemId: itemSucceededId,
+        resolution: 'succeeded',
+        reason: 'Bank confirmed exact 550000 debit after prior proposal was rejected',
+        confirmedAmountVnd: '550000',
+      },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { status: string; voucherProposalId: string | null };
+    expect(recoveredSucceeded.status).toBe('succeeded');
+    expect(recoveredSucceeded.voucherProposalId).not.toBeNull();
+    expect(recoveredSucceeded.voucherProposalId).not.toBe(succeededRes.voucherProposalId);
+
+    // Per-item claim_for_submit prevents double payout: if item 2 is swept/resolved to failed while item 1 is submitting,
+    // item 2 is NEVER sent to submitBatch.
+    const { paymentId: racePay1 } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '200000',
+    });
+    const { paymentId: racePay2 } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'ACB',
+      amountVnd: '250000',
+    });
+    const { batchId: raceBatchId } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [
+      racePay1,
+      racePay2,
+    ]);
+    const raceItems = await admin(async (c) => {
+      const r = await c.query<{ id: string; idempotency_key: string }>(
+        'SELECT id, idempotency_key FROM ludy_finance.disbursement_batch_item WHERE org_id = $1 AND batch_id = $2 ORDER BY created_at ASC',
+        [org.orgId, raceBatchId],
+      );
+      return r.rows;
+    });
+    const sentKeys: string[] = [];
+    const raceProvider: PaymentDisbursementProvider = {
+      ...createSandboxDisbursementProvider(),
+      async submitBatch(_secret, req) {
+        const current = req.items[0]!;
+        sentKeys.push(current.idempotencyKey);
+        if (current.idempotencyKey === raceItems[0]!.idempotency_key) {
+          // Simulate sweep + manual failed resolution on item 2 while item 1 is in-flight.
+          await admin((c) =>
+            c.query(
+              `UPDATE ludy_finance.disbursement_batch_item SET status = 'failed', provider_code = 'MANUAL_RESOLVED_FAILED'
+               WHERE org_id = $1 AND id = $2`,
+              [org.orgId, raceItems[1]!.id],
+            ),
+          );
+        }
+        return [{ idempotencyKey: current.idempotencyKey, status: 'submitted', providerTxId: 'SBX-RACE-1' }];
+      },
+    };
+    await runDisbursementDispatch(
+      { workerDb, runtime: workerRt, broker: vault, providers: { disbursement_sandbox: raceProvider } },
+      { orgId: org.orgId, batchId: raceBatchId },
+    );
+    expect(sentKeys).toEqual([raceItems[0]!.idempotency_key]);
+
+    // Late succeeded webhook after manual failed + re-batch (still queued):
+    // cancels/fails the queued second batch (SUPERSEDED_BY_LATE_SUCCESS) so the second payout is NEVER sent,
+    // and promotes the original item to succeeded with a voucher proposal.
+    const { paymentId: latePayId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '320000',
+    });
+    const { batchId: lateBatch1, idempotencyKey: lateKey1 } = await approveDisbursementBatch(
+      org.orgId,
+      owner,
+      'disbursement_sandbox',
+      [latePayId],
+    );
+    const lateItem1Id = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `UPDATE ludy_finance.disbursement_batch_item SET status = 'ambiguous', provider_code = 'NETWORK_AMBIGUOUS'
+         WHERE org_id = $1 AND batch_id = $2 RETURNING id`,
+        [org.orgId, lateBatch1],
+      );
+      return r.rows[0]!.id;
+    });
+    await rt.execute(
+      'finance.disbursement_item.resolve_ambiguous',
+      { itemId: lateItem1Id, resolution: 'failed', reason: 'Verified no debit, re-batching' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+    // Re-batch the same supplier payment into a second live queued batch.
+    const { batchId: lateBatch2 } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [latePayId]);
+    const lateRes = (await workerRt.execute(
+      'finance.disbursement.reconcile_status',
+      {
+        provider: 'disbursement_sandbox',
+        idempotencyKey: lateKey1,
+        status: 'succeeded',
+        providerTxId: 'LATE-DUP-TX-1',
+        externalTxId: 'LATE-DUP-TX-1',
+        signatureSha512: 'c'.repeat(128),
+      },
+      { orgId: org.orgId, actor: { type: 'system', component: 'finance.disbursement.worker' } },
+    )) as { status: string; voucherProposalId: string | null };
+    expect(lateRes.status).toBe('succeeded');
+    expect(lateRes.voucherProposalId).not.toBeNull();
+    const secondBatchState = await admin(async (c) => {
+      const r = await c.query<{ status: string; provider_code: string | null }>(
+        'SELECT status, provider_code FROM ludy_finance.disbursement_batch_item WHERE org_id = $1 AND batch_id = $2',
+        [org.orgId, lateBatch2],
+      );
+      return r.rows[0];
+    });
+    expect(secondBatchState).toEqual({
+      status: 'failed',
+      provider_code: 'SUPERSEDED_BY_LATE_SUCCESS',
+    });
+
+    // Late succeeded webhook against an ALREADY submitted sibling preserves LATE_SUCCESS_DUPLICATE,
+    // blocks resolve_ambiguous('succeeded') with DISBURSEMENT_DUPLICATE_CONFLICT while sibling is live,
+    // and blocks supplier_payment.cancel on the payment.
+    const { paymentId: dupPayId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'ACB',
+      amountVnd: '360000',
+    });
+    const { batchId: dupBatch1, idempotencyKey: dupKey1 } = await approveDisbursementBatch(
+      org.orgId,
+      owner,
+      'disbursement_sandbox',
+      [dupPayId],
+    );
+    const dupItem1Id = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `UPDATE ludy_finance.disbursement_batch_item SET status = 'ambiguous', provider_code = 'NETWORK_AMBIGUOUS'
+         WHERE org_id = $1 AND batch_id = $2 RETURNING id`,
+        [org.orgId, dupBatch1],
+      );
+      return r.rows[0]!.id;
+    });
+    await rt.execute(
+      'finance.disbursement_item.resolve_ambiguous',
+      { itemId: dupItem1Id, resolution: 'failed', reason: 'Unlocking for re-batch' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+    const { batchId: dupBatch2 } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [dupPayId]);
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_batch_item SET status = 'submitted' WHERE org_id = $1 AND batch_id = $2`,
+        [org.orgId, dupBatch2],
+      ),
+    );
+    const dupLate = (await workerRt.execute(
+      'finance.disbursement.reconcile_status',
+      {
+        provider: 'disbursement_sandbox',
+        idempotencyKey: dupKey1,
+        status: 'succeeded',
+        providerTxId: 'LATE-DUP-SUBMITTED-1',
+        externalTxId: 'LATE-DUP-SUBMITTED-1',
+        signatureSha512: 'd'.repeat(128),
+      },
+      { orgId: org.orgId, actor: { type: 'system', component: 'finance.disbursement.worker' } },
+    )) as { status: string };
+    expect(dupLate.status).toBe('failed');
+    // Out-of-order submitted/ambiguous notice MUST NOT downgrade LATE_SUCCESS_DUPLICATE to LATE_IN_FLIGHT_DUPLICATE.
+    await workerRt.execute(
+      'finance.disbursement.reconcile_status',
+      {
+        provider: 'disbursement_sandbox',
+        idempotencyKey: dupKey1,
+        status: 'submitted',
+        providerTxId: 'LATE-DUP-SUBMITTED-OLD',
+      },
+      { orgId: org.orgId, actor: { type: 'system', component: 'finance.disbursement.worker' } },
+    );
+    const preservedCode = await admin(async (c) => {
+      const r = await c.query<{ provider_code: string | null }>(
+        'SELECT provider_code FROM ludy_finance.disbursement_batch_item WHERE org_id = $1 AND id = $2',
+        [org.orgId, dupItem1Id],
+      );
+      return r.rows[0]?.provider_code;
+    });
+    expect(preservedCode).toBe('LATE_SUCCESS_DUPLICATE');
+    await expect(
+      rt.execute(
+        'finance.disbursement_item.resolve_ambiguous',
+        {
+          itemId: dupItem1Id,
+          resolution: 'succeeded',
+          reason: 'Trying to mark succeeded while sibling is still submitted',
+          confirmedAmountVnd: '360000',
+        },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_DUPLICATE_CONFLICT' });
+    await expect(
+      rt.execute(
+        'finance.supplier_payment.cancel',
+        { paymentId: dupPayId, reason: 'Should remain locked by LATE_SUCCESS_DUPLICATE' },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'SUPPLIER_PAYMENT_IN_DISBURSEMENT' });
+  });
+
+  it('Gates 2, 3, & 4 (#13037): due queued batch re-enqueue, 120-notice webhook backlog capacity, and owner-only disbursement_limit_policy UPDATE RLS', async () => {
+    const owner = await seedIdentity('p2-gates234-owner');
+    const adminUser = await seedIdentity('p2-gates234-admin');
+    const org = await createOrg(rt, asUser(owner), `Gates234 Org ${randomUUID().slice(0, 6)}`);
+
+    // Gate 2: carry-over queued batch (ready vs still held) returned by disbursement_due_queued_batches.
+    const { paymentId: duePayId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '300000',
+    });
+    const { paymentId: heldPayId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'ACB',
+      amountVnd: '300000',
+    });
+    const { batchId: dueBatchId } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [
+      duePayId,
+    ]);
+    const { batchId: heldBatchId } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [
+      heldPayId,
+    ]);
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_batch SET hold_until = pg_catalog.now() + interval '6 hours' WHERE org_id = $1 AND id = $2`,
+        [org.orgId, heldBatchId],
+      ),
+    );
+
+    const dispatchedKeys: string[] = [];
+    const carryOverProvider: PaymentDisbursementProvider = {
+      ...createSandboxDisbursementProvider(),
+      async submitBatch(_secret, req) {
+        for (const item of req.items) dispatchedKeys.push(item.idempotencyKey);
+        return req.items.map((item) => ({
+          idempotencyKey: item.idempotencyKey,
+          status: 'submitted' as const,
+          providerTxId: `SBX-CO-${item.idempotencyKey.slice(-6)}`,
+        }));
+      },
+    };
+    const carryOverDeps = {
+      workerDb,
+      runtime: workerRt,
+      broker: vault,
+      providers: { disbursement_sandbox: carryOverProvider },
+    };
+    const enqueuedBatchIds: string[] = [];
+    const { hadError: sweepErr } = await enqueueDueQueuedDisbursementBatches(
+      workerDb,
+      async (data) => {
+        enqueuedBatchIds.push(data.batchId);
+      },
+      50,
+      { disbursement_sandbox: carryOverProvider },
+    );
+    expect(sweepErr).toBe(false);
+    expect(enqueuedBatchIds).toContain(dueBatchId);
+    expect(enqueuedBatchIds).not.toContain(heldBatchId);
+
+    // Running the dispatch worker for dueBatchId and heldBatchId dispatches only dueBatchId.
+    await runDisbursementDispatch(carryOverDeps, { orgId: org.orgId, batchId: dueBatchId });
+    await runDisbursementDispatch(carryOverDeps, { orgId: org.orgId, batchId: heldBatchId });
+    const [dueStatus, heldStatus] = await admin(async (c) => {
+      const r1 = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_finance.disbursement_batch WHERE org_id = $1 AND id = $2',
+        [org.orgId, dueBatchId],
+      );
+      const r2 = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_finance.disbursement_batch WHERE org_id = $1 AND id = $2',
+        [org.orgId, heldBatchId],
+      );
+      return [r1.rows[0]?.status, r2.rows[0]?.status];
+    });
+    expect(dueStatus).toBe('submitted');
+    expect(heldStatus).toBe('queued');
+
+    // Two-batch carry-over under tightened daily cap: earlier batch dispatches without deadlocking against later batch.
+    const { paymentId: capPay1 } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '40000000',
+    });
+    const { paymentId: capPay2 } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'ACB',
+      amountVnd: '40000000',
+    });
+    const { batchId: capBatch1 } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [capPay1]);
+    const { batchId: capBatch2 } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [capPay2]);
+    // Lower daily cap to 50M after both 40M batches are queued.
+    await rt.execute(
+      'finance.disbursement_limit.update',
+      { maxBatchAmountVnd: '50000000', maxDailyAmountVnd: '50000000' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+    await runDisbursementDispatch(carryOverDeps, { orgId: org.orgId, batchId: capBatch1 });
+    await runDisbursementDispatch(carryOverDeps, { orgId: org.orgId, batchId: capBatch2 });
+    const [cap1Status, cap2Status] = await admin(async (c) => {
+      const r1 = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_finance.disbursement_batch WHERE org_id = $1 AND id = $2',
+        [org.orgId, capBatch1],
+      );
+      const r2 = await c.query<{ status: string }>(
+        'SELECT status FROM ludy_finance.disbursement_batch WHERE org_id = $1 AND id = $2',
+        [org.orgId, capBatch2],
+      );
+      return [r1.rows[0]?.status, r2.rows[0]?.status];
+    });
+    expect(cap1Status).toBe('submitted');
+    expect(cap2Status).toBe('queued');
+
+    // Gate 3: per-hook waiting notice capacity accepts 105 notices (>= 100-item batch) and returns busy at 121.
+    const sealed = vault.seal(
+      JSON.stringify({ clientId: 'tingee-backlog-client', secretToken: 'tingee-backlog-secret' }),
+      { orgId: org.orgId, provider: 'disbursement_tingee', externalAccountId: 'tingee-backlog-client' },
+    );
+    const { connectionId } = (await rt.execute(
+      'kernel.channel.connect',
+      {
+        provider: 'disbursement_tingee',
+        externalAccountId: 'tingee-backlog-client',
+        displayName: 'Tingee Backlog Test',
+        scopes: [],
+        expiresAt: null,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { connectionId: string };
+
+    const connMeta = await rt.query<{ connectionId: string; externalAccountId: string } | null>(
+      'finance.disbursement.connection_get',
+      {},
+      { orgId: org.orgId, actor: asUser(owner) },
+    );
+    expect(connMeta?.connectionId).toBe(connectionId);
+    expect(connMeta?.externalAccountId).toBe('tingee-backlog-client');
+
+    const { key: hookKey } = (await rt.execute(
+      'finance.disbursement.hook_set',
+      { connectionId },
+      { orgId: org.orgId, actor: asUser(owner) },
+    )) as { key: string };
+    const keySha = createHash('sha256').update(hookKey, 'utf8').digest('hex');
+    const hookRow = await rt.orgless(async (trx) => {
+      const { rows } = await sql<{ hook_id: string }>`
+        SELECT hook_id FROM ludy_finance.disbursement_hook_lookup('disbursement_tingee', ${keySha})
+      `.execute(trx);
+      return rows[0]!;
+    });
+
+    const stamp = vietnamTimestamp(new Date(), true);
+    const sig = 'a'.repeat(128);
+    for (let i = 0; i < 120; i++) {
+      const status = await rt.orgless(async (trx) => {
+        const { rows } = await sql<{ s: string }>`
+          SELECT ludy_finance.disbursement_hook_put_notice(
+            ${hookRow.hook_id}::uuid, ${keySha}, ${`req-backlog-${i}`}, ${stamp}, ${sig}, '{"ok":true}'
+          ) AS s
+        `.execute(trx);
+        return rows[0]?.s;
+      });
+      expect(status).toBe('accepted');
+    }
+    const overCap = await rt.orgless(async (trx) => {
+      const { rows } = await sql<{ s: string }>`
+        SELECT ludy_finance.disbursement_hook_put_notice(
+          ${hookRow.hook_id}::uuid, ${keySha}, 'req-backlog-120', ${stamp}, ${sig}, '{"ok":true}'
+        ) AS s
+      `.execute(trx);
+      return rows[0]?.s;
+    });
+    expect(overCap).toBe('busy');
+
+    // Gate 4: disbursement_limit_policy UPDATE RLS strictly admits owner and blocks admin
+    // (even when bypassing command-level access via a raw SQL UPDATE under real ludy_app user context).
+    await rt.execute(
+      'finance.disbursement_limit.update',
+      { maxBatchAmountVnd: '40000000', maxDailyAmountVnd: '90000000' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+
+    const { paymentId: tingeeInFlightPay } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '200000',
+    });
+    const { batchId: tingeeInFlightBatch } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_tingee', [
+      tingeeInFlightPay,
+    ]);
+
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`,
+        [org.orgId, adminUser],
+      ),
+    );
+
+    const rawPolicyUpdate = defineCommand({
+      name: 'finance.test_disbursement_limit_raw_update',
+      input: z.strictObject({ maxBatch: z.string() }),
+      risk: 'R1',
+      sideEffect: 'internal',
+      access: ['owner', 'admin'],
+      handler: async (ctx, input) => {
+        const { rows } = await sql<{ id: string }>`
+          UPDATE ludy_finance.disbursement_limit_policy
+          SET max_batch_amount_vnd = ${input.maxBatch}::numeric
+          WHERE org_id = ${ctx.orgId}::uuid
+          RETURNING id
+        `.execute(ctx.trx);
+        return { updated: rows.length };
+      },
+    });
+    const probeRt = new Runtime(db, {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      stepUp: 'required' as const,
+    }).register({ commands: [rawPolicyUpdate], queries: [] });
+
+    await expect(
+      probeRt.execute(
+        'finance.test_disbursement_limit_raw_update',
+        { maxBatch: '10000000' },
+        { orgId: org.orgId, actor: asUser(adminUser), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const ownerRes = (await probeRt.execute(
+      'finance.test_disbursement_limit_raw_update',
+      { maxBatch: '35000000' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { updated: number };
+    expect(ownerRes.updated).toBe(1);
+
+    // Atomic disconnect_tingee enforces owner-only, fresh MFA, and DISBURSEMENT_IN_FLIGHT checks.
+    await expect(
+      rt.execute(
+        'finance.disbursement.disconnect_tingee',
+        { connectionId },
+        { orgId: org.orgId, actor: asUser(adminUser), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    await expect(
+      rt.execute(
+        'finance.disbursement.disconnect_tingee',
+        { connectionId },
+        { orgId: org.orgId, actor: { ...asUser(owner), mfaAt: 1 }, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED' });
+
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.disbursement_batch_item SET status = 'submitted' WHERE org_id = $1 AND batch_id = $2`,
+        [org.orgId, tingeeInFlightBatch],
+      ),
+    );
+    await expect(
+      rt.execute(
+        'finance.disbursement.disconnect_tingee',
+        { connectionId },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_IN_FLIGHT' });
+
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.disbursement_batch_item SET status = 'failed' WHERE org_id = $1 AND batch_id = $2`,
+        [org.orgId, tingeeInFlightBatch],
+      );
+      await c.query(
+        `UPDATE ludy_finance.disbursement_batch SET status = 'failed' WHERE org_id = $1 AND id = $2`,
+        [org.orgId, tingeeInFlightBatch],
+      );
+    });
+    const disconnected = (await rt.execute(
+      'finance.disbursement.disconnect_tingee',
+      { connectionId },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { connectionId: string; status: string };
+    expect(disconnected).toEqual({ connectionId, status: 'revoked' });
+
+    // Clean up leftover queued batches in this org so subsequent cross-org fairness tests see a clean queue.
+    await rt.execute(
+      'finance.disbursement_batch.cancel',
+      { batchId: capBatch2, reason: 'Cleanup after Gate 2 carry-over test' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
   });
 
   it('Issue #13093: aligns approval-time carryover queued cap, prevents mutual deadlock of two queued batches under reduced cap, and sweeps deferred batch once cap clears', async () => {
@@ -991,5 +1702,180 @@ suite('Tingee supplier disbursement P1 hardening (#13071)', () => {
     expect(dueBatchIds.has(aBatchHeld)).toBe(false);
     expect(dueBatchIds.has(offBatch)).toBe(false);
     expect(dueBatchIds.has(appOffBatch)).toBe(false);
+  });
+
+  it('Batch 101 P1-1 (#13037): disconnect_tingee blocks while queued Tingee batches exist and succeeds once cancelled', async () => {
+    const owner = await seedIdentity('p1-queued-disconnect');
+    const org = await createOrg(rt, asUser(owner), `Queued Disconnect Org ${randomUUID().slice(0, 6)}`);
+
+    const sealed = vault.seal(
+      JSON.stringify({ clientId: 'tingee-queued-client', secretToken: 'tingee-queued-secret' }),
+      { orgId: org.orgId, provider: 'disbursement_tingee', externalAccountId: 'tingee-queued-client' },
+    );
+    const { connectionId } = (await rt.execute(
+      'kernel.channel.connect',
+      {
+        provider: 'disbursement_tingee',
+        externalAccountId: 'tingee-queued-client',
+        displayName: 'Tingee Queued Guard',
+        scopes: [],
+        expiresAt: null,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { connectionId: string };
+
+    // A queued sandbox batch alone must NOT block disconnecting Tingee.
+    const { paymentId: sbxPayId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'Vietcombank',
+      amountVnd: '200000',
+    });
+    const { batchId: sbxBatchId } = await approveDisbursementBatch(org.orgId, owner, 'disbursement_sandbox', [
+      sbxPayId,
+    ]);
+
+    // Approve a Tingee batch so it sits in 'queued' state.
+    const { paymentId: tingeePayId } = await seedSupplierAndDoc(org.orgId, owner, {
+      bankName: 'ACB',
+      amountVnd: '350000',
+    });
+    const { batchId: tingeeQueuedBatchId } = await approveDisbursementBatch(
+      org.orgId,
+      owner,
+      'disbursement_tingee',
+      [tingeePayId],
+    );
+
+    const connBefore = await rt.query<{ connectionId: string; inFlightCount: number } | null>(
+      'finance.disbursement.connection_get',
+      {},
+      { orgId: org.orgId, actor: asUser(owner) },
+    );
+    expect(connBefore?.connectionId).toBe(connectionId);
+    expect(connBefore?.inFlightCount).toBe(1);
+
+    await expect(
+      rt.execute(
+        'finance.disbursement.disconnect_tingee',
+        { connectionId },
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_IN_FLIGHT', status: 409 });
+
+    // Cancel the queued Tingee batch; disconnect_tingee must now succeed (even though sandbox batch is still queued).
+    await rt.execute(
+      'finance.disbursement_batch.cancel',
+      { batchId: tingeeQueuedBatchId, reason: 'Cancel before disconnecting Tingee' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+
+    const connAfterCancel = await rt.query<{ connectionId: string; inFlightCount: number } | null>(
+      'finance.disbursement.connection_get',
+      {},
+      { orgId: org.orgId, actor: asUser(owner) },
+    );
+    expect(connAfterCancel?.inFlightCount).toBe(0);
+
+    const disconnected = (await rt.execute(
+      'finance.disbursement.disconnect_tingee',
+      { connectionId },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { connectionId: string; status: string };
+    expect(disconnected).toEqual({ connectionId, status: 'revoked' });
+
+    // Clean up sandbox queued batch so subsequent suites see a clean queue.
+    await rt.execute(
+      'finance.disbursement_batch.cancel',
+      { batchId: sbxBatchId, reason: 'Cleanup sandbox batch' },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+  });
+
+  it('Batch 101 P1-2 (#13037): kernel.channel.connect atomically enforces a single active disbursement_tingee connection per org', async () => {
+    const owner = await seedIdentity('p1-single-tingee');
+    const org = await createOrg(rt, asUser(owner), `Single Tingee Org ${randomUUID().slice(0, 6)}`);
+
+    const makeConnectInput = (clientId: string, secretToken: string) => {
+      const sealed = vault.seal(JSON.stringify({ clientId, secretToken }), {
+        orgId: org.orgId,
+        provider: 'disbursement_tingee',
+        externalAccountId: clientId,
+      });
+      return {
+        provider: 'disbursement_tingee',
+        externalAccountId: clientId,
+        displayName: `Tingee ${clientId}`,
+        scopes: [] as string[],
+        expiresAt: null,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      };
+    };
+
+    // Concurrent connects with two distinct clientIds: strictly one succeeds and the other fails with 409 DISBURSEMENT_CONNECTION_EXISTS.
+    const results = await Promise.allSettled([
+      rt.execute<{ connectionId: string; reconnected: boolean }>(
+        'kernel.channel.connect',
+        makeConnectInput('tingee-race-a', 'secret-a'),
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+      rt.execute<{ connectionId: string; reconnected: boolean }>(
+        'kernel.channel.connect',
+        makeConnectInput('tingee-race-b', 'secret-b'),
+        { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+      ),
+    ]);
+
+    const fulfilled = results.filter(
+      (r): r is PromiseFulfilledResult<{ connectionId: string; reconnected: boolean }> => r.status === 'fulfilled',
+    );
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]!.reason).toMatchObject({ code: 'DISBURSEMENT_CONNECTION_EXISTS', status: 409 });
+
+    const activeRows = await admin(async (c) => {
+      const r = await c.query<{ id: string; external_account_id: string }>(
+        `SELECT id, external_account_id
+         FROM ludy_kernel.channel_connection
+         WHERE org_id = $1 AND provider = 'disbursement_tingee' AND status = 'active'`,
+        [org.orgId],
+      );
+      return r.rows;
+    });
+    expect(activeRows).toHaveLength(1);
+    const winnerId = activeRows[0]!.id;
+    const winnerClientId = activeRows[0]!.external_account_id;
+    const loserClientId = winnerClientId === 'tingee-race-a' ? 'tingee-race-b' : 'tingee-race-a';
+
+    // Sequential attempt with a different clientId must also fail with 409 DISBURSEMENT_CONNECTION_EXISTS.
+    await expect(
+      rt.execute('kernel.channel.connect', makeConnectInput(loserClientId, 'secret-other'), {
+        orgId: org.orgId,
+        actor: asUser(owner),
+        idempotencyKey: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: 'DISBURSEMENT_CONNECTION_EXISTS', status: 409 });
+
+    // Reconnecting/rotating credentials for the SAME clientId succeeds on the same connection row.
+    const rotated = (await rt.execute(
+      'kernel.channel.connect',
+      makeConnectInput(winnerClientId, 'secret-rotated-v2'),
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { connectionId: string; reconnected: boolean };
+    expect(rotated).toEqual({ connectionId: winnerId, reconnected: true });
+
+    // After disconnecting, connecting the other clientId succeeds cleanly.
+    await rt.execute(
+      'finance.disbursement.disconnect_tingee',
+      { connectionId: winnerId },
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    );
+    const switched = (await rt.execute(
+      'kernel.channel.connect',
+      makeConnectInput(loserClientId, 'secret-switched'),
+      { orgId: org.orgId, actor: asUser(owner), idempotencyKey: randomUUID() },
+    )) as { connectionId: string; reconnected: boolean };
+    expect(switched.reconnected).toBe(false);
+    expect(switched.connectionId).not.toBe(winnerId);
   });
 });

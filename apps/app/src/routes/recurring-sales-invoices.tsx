@@ -23,6 +23,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -188,6 +189,7 @@ export function RecurringSalesInvoicesPage() {
   const [cadenceFilter, setCadenceFilter] = useState<RecurringSalesCadenceFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [exportAnnouncement, setExportAnnouncement] = useState<string | null>(null);
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => vietnamToday().slice(0, 7));
 
   // Create / Edit PeekSheet state
   const [formOpen, setFormOpen] = useState(false);
@@ -201,7 +203,11 @@ export function RecurringSalesInvoicesPage() {
   const [deleteTarget, setDeleteTarget] = useState<RecurringSalesInvoice | null>(null);
 
   // Action feedback banners (with scroll + focus)
-  const [feedbackNotice, setFeedbackNotice] = useState<{ text: string; showDraftsLink?: boolean } | null>(null);
+  const [feedbackNotice, setFeedbackNotice] = useState<{
+    text: string;
+    showDraftsLink?: boolean;
+    failedDetails?: readonly { scheduleName: string; message: string }[];
+  } | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [busyScheduleId, setBusyScheduleId] = useState<string | null>(null);
 
@@ -215,6 +221,7 @@ export function RecurringSalesInvoicesPage() {
   const filterGroupId = useId();
   const cadenceFilterGroupId = useId();
   const searchInputId = useId();
+  const generateMonthInputId = useId();
   const formId = useId();
   const nameId = useId();
   const nameErrId = useId();
@@ -226,6 +233,7 @@ export function RecurringSalesInvoicesPage() {
   const endDateId = useId();
   const endDateErrId = useId();
   const seriesId = useId();
+  const attachPaymentLinkId = useId();
   const customerPickId = useId();
   const buyerKindId = useId();
   const buyerNameId = useId();
@@ -387,17 +395,52 @@ export function RecurringSalesInvoicesPage() {
     },
   });
 
+  const generateForMonthMutation = useMutation({
+    mutationFn: async (month: string) =>
+      client.einvoice.recurringSales.generateForMonth({
+        month,
+        ...entityScopeInput,
+      }),
+    onSuccess: async (result) => {
+      setFeedbackError(null);
+      const nameById = new Map((listQuery.data?.items ?? EMPTY_SCHEDULES).map((s) => [s.id, s.name]));
+      setFeedbackNotice({
+        text: t('feedback.generateForMonthSummary', {
+          month: result.month,
+          created: String(result.created.length),
+          skipped: String(result.skipped.length),
+          failed: String(result.failed.length),
+        }),
+        showDraftsLink: result.created.length > 0,
+        ...(result.failed.length > 0
+          ? {
+              failedDetails: result.failed.map((fItem) => ({
+                scheduleName: nameById.get(fItem.scheduleId) ?? fItem.scheduleId,
+                message: fItem.message,
+              })),
+            }
+          : {}),
+      });
+      await invalidateAll();
+    },
+    onError: (err) => {
+      setFeedbackError(errorMessage(err));
+    },
+  });
+
   const resetMutationsRef = useRef(() => {
     saveMutation.reset();
     statusMutation.reset();
     runNowMutation.reset();
     deleteMutation.reset();
+    generateForMonthMutation.reset();
   });
   resetMutationsRef.current = () => {
     saveMutation.reset();
     statusMutation.reset();
     runNowMutation.reset();
     deleteMutation.reset();
+    generateForMonthMutation.reset();
   };
 
   // Clean state reset whenever the org slug or chosen legal entity changes.
@@ -633,6 +676,15 @@ export function RecurringSalesInvoicesPage() {
                 </Link>
               )}
             </div>
+            {feedbackNotice.failedDetails && feedbackNotice.failedDetails.length > 0 && (
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-destructive" data-testid="recurring-sales-generate-failed-list">
+                {feedbackNotice.failedDetails.map((item, idx) => (
+                  <li key={idx}>
+                    <span className="font-medium">{item.scheduleName}:</span> {item.message}
+                  </li>
+                ))}
+              </ul>
+            )}
           </Notice>
         </div>
       )}
@@ -887,6 +939,36 @@ export function RecurringSalesInvoicesPage() {
                 )}
               </div>
 
+              {canWrite && items.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
+                  <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                    <Label htmlFor={generateMonthInputId} className="text-xs font-medium text-muted-foreground">
+                      {t('actions.generateMonthLabel')}
+                    </Label>
+                    <Input
+                      id={generateMonthInputId}
+                      type="month"
+                      value={selectedMonth}
+                      onChange={(e) => setSelectedMonth(e.target.value)}
+                      className="min-h-11 pointer-coarse:min-h-11 w-full sm:w-44 tabular-nums"
+                      data-testid="recurring-sales-generate-month"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11 pointer-coarse:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                      disabled={!/^20\d{2}-(0[1-9]|1[0-2])$/.test(selectedMonth) || generateForMonthMutation.isPending}
+                      loading={generateForMonthMutation.isPending}
+                      onClick={() => generateForMonthMutation.mutate(selectedMonth)}
+                      data-testid="recurring-sales-generate-for-month"
+                    >
+                      {t('actions.generateForMonth')}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
               {items.length > 0 && (
                 <div
                   data-testid="recurring-sales-summary-strip"
@@ -1018,7 +1100,14 @@ export function RecurringSalesInvoicesPage() {
                   <TableRow key={schedule.id} data-testid={`recurring-sales-row-${schedule.id}`}>
                     <TableCell data-label={t('table.scheduleBuyer')}>
                       <div className="min-w-0">
-                        <p className="font-medium text-foreground">{schedule.name}</p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-medium text-foreground">{schedule.name}</p>
+                          {schedule.attachPaymentLink && !isGlobalOrg && (
+                            <Badge variant="secondary" className="text-xs" data-testid="recurring-sales-payment-link-badge">
+                              {t('table.paymentLinkBadge')}
+                            </Badge>
+                          )}
+                        </div>
                         <p className="text-xs text-muted-foreground">
                           {schedule.buyer.name ?? t('buyer.consumerFallback')}
                           {schedule.buyer.taxCode ? ` · ${schedule.buyer.taxCode}` : ''}
@@ -1291,6 +1380,25 @@ export function RecurringSalesInvoicesPage() {
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
+              </div>
+            )}
+
+            {!isGlobalOrg && (
+              <div className="space-y-1 pt-1">
+                <div className="flex min-h-11 items-center gap-2.5">
+                  <Checkbox
+                    id={attachPaymentLinkId}
+                    checked={formState.attachPaymentLink}
+                    onCheckedChange={(checked) =>
+                      setFormState((prev) => ({ ...prev, attachPaymentLink: checked === true }))
+                    }
+                    data-testid="recurring-sales-input-attach-payment-link"
+                  />
+                  <Label htmlFor={attachPaymentLinkId} className="cursor-pointer text-sm font-normal text-foreground">
+                    {t('form.attachPaymentLinkLabel')}
+                  </Label>
+                </div>
+                <p className="pl-6.5 text-xs text-muted-foreground">{t('form.attachPaymentLinkHint')}</p>
               </div>
             )}
           </div>

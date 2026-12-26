@@ -73,7 +73,7 @@ export const SIGN_ENVELOPE_TABLE = columns([
   'created_by',
   'created_at',
   'updated_at',
-]);
+], { seller_contact_json: 'contact' });
 
 export const SIGN_SIGNER_PAGE_VIEW_TABLE = columns([
   'org_id',
@@ -200,6 +200,7 @@ export const SIGN_ENVELOPE_DOCUMENT_TABLE = columns([
   'page_count',
   'page_dimensions_json',
   'detected_tags_json',
+  'packet_role',
   'created_at',
   'updated_at',
 ]);

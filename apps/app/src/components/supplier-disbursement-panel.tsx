@@ -16,6 +16,22 @@ import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts
 import { parseOrgPathname } from '../lib/org-path.ts';
 import { useFormat } from '../i18n/provider.tsx';
 
+const LATE_DUPLICATE_CODES = new Set([
+  'LATE_SUCCESS_DUPLICATE',
+  'LATE_MISMATCH_DUPLICATE',
+  'LATE_IN_FLIGHT_DUPLICATE',
+]);
+const CONFIRMED_AMOUNT_CODES = new Set([
+  'AMOUNT_MISMATCH',
+  'LATE_MISMATCH_DUPLICATE',
+  'LATE_SUCCESS_DUPLICATE',
+]);
+const isResolvableItem = (item: { status: string; providerCode: string | null }): boolean =>
+  item.status === 'ambiguous' ||
+  (item.status === 'failed' && item.providerCode !== null && LATE_DUPLICATE_CODES.has(item.providerCode));
+const requiresConfirmedAmount = (providerCode: string | null): boolean =>
+  providerCode !== null && CONFIRMED_AMOUNT_CODES.has(providerCode);
+
 const STATUS_TONE: Record<string, 'default' | 'secondary' | 'destructive' | 'outline'> = {
   queued: 'secondary',
   submitting: 'secondary',
@@ -56,8 +72,13 @@ export function SupplierDisbursementPanel({
   const [editingCaps, setEditingCaps] = useState(false);
   const [batchCapInput, setBatchCapInput] = useState('');
   const [dailyCapInput, setDailyCapInput] = useState('');
-  const [stepUpAction, setStepUpAction] = useState<'caps' | null>(null);
+  const [stepUpAction, setStepUpAction] = useState<'caps' | 'resolve' | null>(null);
   const [preparedNotice, setPreparedNotice] = useState<string | null>(null);
+  const [resolvingItemId, setResolvingItemId] = useState<string | null>(null);
+  const [resolveOutcome, setResolveOutcome] = useState<'failed' | 'succeeded'>('failed');
+  const [resolveReason, setResolveReason] = useState('');
+  const [resolveConfirmedAmount, setResolveConfirmedAmount] = useState('');
+  const [resolveProviderTxId, setResolveProviderTxId] = useState('');
 
   const policy = limitQuery.data;
   const provider: 'disbursement_tingee' | 'disbursement_sandbox' | null = policy?.liveEnabled
@@ -99,7 +120,7 @@ export function SupplierDisbursementPanel({
         await queryClient.invalidateQueries({ queryKey: orpc.disbursement.key() });
       },
       onError: (err) => {
-        if (isStepUpRequired(err)) setStepUpAction('caps');
+        setStepUpAction(isStepUpRequired(err) ? 'caps' : null);
       },
     }),
   );
@@ -111,6 +132,38 @@ export function SupplierDisbursementPanel({
       },
     }),
   );
+
+  const resolveAmbiguous = useMutation(
+    orpc.disbursement.itemResolveAmbiguous.mutationOptions({
+      onSuccess: async () => {
+        setResolvingItemId(null);
+        setResolveReason('');
+        setResolveConfirmedAmount('');
+        setResolveProviderTxId('');
+        setStepUpAction(null);
+        await queryClient.invalidateQueries({ queryKey: orpc.disbursement.key() });
+      },
+      onError: (err) => {
+        setStepUpAction(isStepUpRequired(err) ? 'resolve' : null);
+      },
+    }),
+  );
+
+  const submitResolveAmbiguous = (isAmountMismatch: boolean) => {
+    if (!resolvingItemId) return;
+    const reason = resolveReason.trim();
+    if (!reason) return;
+    const confirmedAmount = isAmountMismatch ? resolveConfirmedAmount.trim() : '';
+    if (isAmountMismatch && !confirmedAmount) return;
+    const txId = resolveOutcome === 'succeeded' ? resolveProviderTxId.trim() : '';
+    resolveAmbiguous.mutate({
+      itemId: resolvingItemId,
+      resolution: resolveOutcome,
+      reason,
+      ...(confirmedAmount ? { confirmedAmountVnd: confirmedAmount } : {}),
+      ...(txId ? { providerTxId: txId } : {}),
+    });
+  };
 
   const advisor = advisorQuery.data;
   const suggestedIds = useMemo(
@@ -584,6 +637,199 @@ export function SupplierDisbursementPanel({
                     </Button>
                   )}
                 </div>
+                {batch.items.some(isResolvableItem) && (
+                  <ul className="space-y-2 pt-2 border-t border-border" data-testid="disbursement-ambiguous-items">
+                    {batch.items
+                      .filter(isResolvableItem)
+                      .map((item) => {
+                        const isOpen = resolvingItemId === item.id;
+                        const needsConfirmedAmount = requiresConfirmedAmount(item.providerCode);
+                        const isLateDuplicate =
+                          item.providerCode !== null && LATE_DUPLICATE_CODES.has(item.providerCode);
+                        return (
+                          <li
+                            key={item.id}
+                            className="rounded-md border border-border bg-muted/20 p-2.5 sm:p-3 space-y-2.5"
+                            data-testid="disbursement-ambiguous-item"
+                          >
+                            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-sm font-semibold tabular-nums text-foreground">
+                                    {fmt.money(item.amount, 'VND')}
+                                  </span>
+                                  <Badge variant="destructive">
+                                    {isLateDuplicate ? t('resolveAmbiguous.lateDuplicateBadge') : t('status.ambiguous')}
+                                  </Badge>
+                                  {item.providerCode === 'AMOUNT_MISMATCH' && (
+                                    <Badge variant="outline">{t('resolveAmbiguous.amountMismatchBadge')}</Badge>
+                                  )}
+                                </div>
+                                <div className="text-xs text-muted-foreground break-all">
+                                  {item.idempotencyKey}
+                                  {item.providerCode ? ` · ${item.providerCode}` : ''}
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="min-h-11 min-w-11 shrink-0"
+                                onClick={() => {
+                                  if (isOpen) {
+                                    setResolvingItemId(null);
+                                    resolveAmbiguous.reset();
+                                  } else {
+                                    setResolvingItemId(item.id);
+                                    setResolveOutcome(
+                                      item.providerCode === 'LATE_SUCCESS_DUPLICATE' ? 'succeeded' : 'failed',
+                                    );
+                                    setResolveReason('');
+                                    setResolveConfirmedAmount('');
+                                    setResolveProviderTxId(item.providerTxId ?? '');
+                                    setStepUpAction(null);
+                                    resolveAmbiguous.reset();
+                                  }
+                                }}
+                                data-testid={`disbursement-resolve-toggle-${item.id}`}
+                              >
+                                {isOpen ? t('resolveAmbiguous.cancel') : t('resolveAmbiguous.action')}
+                              </Button>
+                            </div>
+
+                            {isOpen && (
+                              <form
+                                className="rounded-md border border-border bg-card p-3 space-y-3"
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  submitResolveAmbiguous(needsConfirmedAmount);
+                                }}
+                                data-testid="disbursement-resolve-form"
+                              >
+                                <div className="space-y-1">
+                                  <div className="text-sm font-medium text-foreground">
+                                    {t('resolveAmbiguous.title')}
+                                  </div>
+                                  <p className="text-xs text-muted-foreground">{t('resolveAmbiguous.hint')}</p>
+                                </div>
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={resolveOutcome === 'failed' ? 'default' : 'outline'}
+                                    className="min-h-11 justify-start text-left h-auto py-2 whitespace-normal"
+                                    aria-pressed={resolveOutcome === 'failed'}
+                                    onClick={() => setResolveOutcome('failed')}
+                                    data-testid="disbursement-resolve-failed"
+                                  >
+                                    {t('resolveAmbiguous.outcomeFailed')}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={resolveOutcome === 'succeeded' ? 'default' : 'outline'}
+                                    className="min-h-11 justify-start text-left h-auto py-2 whitespace-normal"
+                                    aria-pressed={resolveOutcome === 'succeeded'}
+                                    onClick={() => setResolveOutcome('succeeded')}
+                                    data-testid="disbursement-resolve-succeeded"
+                                  >
+                                    {t('resolveAmbiguous.outcomeSucceeded')}
+                                  </Button>
+                                </div>
+                                <Field label={t('resolveAmbiguous.reasonLabel')}>
+                                  {(control) => (
+                                    <Input
+                                      {...control}
+                                      className="min-h-11"
+                                      required
+                                      maxLength={300}
+                                      placeholder={t('resolveAmbiguous.reasonPlaceholder')}
+                                      value={resolveReason}
+                                      onChange={(e) => setResolveReason(e.target.value)}
+                                      data-testid="disbursement-resolve-reason"
+                                    />
+                                  )}
+                                </Field>
+                                {needsConfirmedAmount && (
+                                  <Field label={t('resolveAmbiguous.confirmedAmountLabel')}>
+                                    {(control) => (
+                                      <Input
+                                        {...control}
+                                        className="min-h-11 tabular-nums"
+                                        inputMode="numeric"
+                                        required
+                                        maxLength={32}
+                                        placeholder={t('resolveAmbiguous.confirmedAmountPlaceholder')}
+                                        value={resolveConfirmedAmount}
+                                        onChange={(e) => setResolveConfirmedAmount(e.target.value)}
+                                        data-testid="disbursement-resolve-confirmed-amount"
+                                      />
+                                    )}
+                                  </Field>
+                                )}
+                                {resolveOutcome === 'succeeded' && (
+                                  <Field label={t('resolveAmbiguous.providerTxIdLabel')}>
+                                    {(control) => (
+                                      <Input
+                                        {...control}
+                                        className="min-h-11"
+                                        maxLength={128}
+                                        placeholder={t('resolveAmbiguous.providerTxIdPlaceholder')}
+                                        value={resolveProviderTxId}
+                                        onChange={(e) => setResolveProviderTxId(e.target.value)}
+                                        data-testid="disbursement-resolve-txid"
+                                      />
+                                    )}
+                                  </Field>
+                                )}
+                                <div className="flex flex-wrap gap-2">
+                                  <Button
+                                    type="submit"
+                                    size="sm"
+                                    className="min-h-11 min-w-11"
+                                    loading={resolveAmbiguous.isPending}
+                                    disabled={
+                                      resolveReason.trim().length === 0 ||
+                                      (needsConfirmedAmount && resolveConfirmedAmount.trim().length === 0)
+                                    }
+                                    data-testid="disbursement-resolve-submit"
+                                  >
+                                    {t('resolveAmbiguous.submit')}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="min-h-11 min-w-11"
+                                    onClick={() => {
+                                      setResolvingItemId(null);
+                                      setStepUpAction(null);
+                                      resolveAmbiguous.reset();
+                                    }}
+                                  >
+                                    {t('resolveAmbiguous.cancel')}
+                                  </Button>
+                                </div>
+                                {stepUpAction === 'resolve' && (
+                                  <StepUpPrompt
+                                    action={t('resolveAmbiguous.stepUp')}
+                                    onVerified={() => submitResolveAmbiguous(needsConfirmedAmount)}
+                                    onCancel={() => {
+                                      setStepUpAction(null);
+                                      resolveAmbiguous.reset();
+                                    }}
+                                  />
+                                )}
+                                {resolveAmbiguous.error && stepUpAction !== 'resolve' && (
+                                  <ErrorText>{errorMessage(resolveAmbiguous.error)}</ErrorText>
+                                )}
+                              </form>
+                            )}
+                          </li>
+                        );
+                      })}
+                  </ul>
+                )}
                 {batch.items.some((i) => i.voucherProposalId !== null) && slug && (
                   <div className="text-xs text-muted-foreground">
                     <a

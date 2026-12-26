@@ -526,6 +526,8 @@ import {
   PORTAL_PUBLIC_PROOF_TOKEN_DECIDES_PER_MINUTE,
   PORTAL_PUBLIC_PROOF_TOKEN_FILES_PER_MINUTE,
   PORTAL_PUBLIC_PROOF_TOKEN_PINS_PER_MINUTE,
+  PORTAL_PUBLIC_RFI_SUBMITTAL_DECIDES_PER_MINUTE,
+  PORTAL_PUBLIC_RFI_SUBMITTAL_TOKEN_DECIDES_PER_MINUTE,
   PORTAL_PUBLIC_SITE_LOG_PHOTO_MAX_CONCURRENT,
   PORTAL_PUBLIC_SITE_LOG_PHOTO_PER_IP_CONCURRENT,
   PORTAL_PUBLIC_SITE_LOG_PHOTOS_PER_MINUTE,
@@ -557,6 +559,7 @@ import {
   portalProofDecide,
   portalProofFile,
   portalProofPinCreate,
+  portalRfiSubmittalDecide,
   portalSiteLogPhoto,
   portalView,
   verifyPortalSessionForBody,
@@ -832,7 +835,15 @@ import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extrac
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
-import type { SeatCeilingSnapshotReader } from '@ludy/kernel';
+import type { CoworkerBillingSnapshotPort } from '@ludy/kernel';
+import {
+  BILLING_INVALIDATE_CHANNEL,
+  BILLING_INVALIDATE_MAX_BYTES,
+  BILLING_INVALIDATE_PATH,
+  BILLING_INVALIDATE_PER_MINUTE,
+  verifyBillingInvalidateRequest,
+  type BillingInvalidateKeyConfig,
+} from './billing-invalidate.ts';
 import { createRpcHandler, resolveMembership, resolveOrg, type BookingReader, type RpcChannels, type SocialDrafter } from './rpc.ts';
 import {
   EXTERNAL_ORG_WEBHOOK_MAX_BYTES,
@@ -992,6 +1003,16 @@ export interface HttpDeps {
   zoomWebhookLimit?: RateLimiter;
   // The notices that route has answered lately (replay guard); unset: its own, one per process.
   zoomReplays?: ZoomReplayCache;
+  // Vendor-neutral optional signed internal billing cache-invalidation route (#12738 Slice 1D, Section 4.5).
+  // Unset (default self-host when BILLING_ENTITLEMENTS_URL is unset): POST /api/internal/billing/invalidate returns 404.
+  billingInvalidate?: {
+    keys: BillingInvalidateKeyConfig;
+    onInvalidate?: ((orgId: string) => void) | undefined;
+    limit?: RateLimiter | undefined;
+    now?: (() => number) | undefined;
+  };
+  // Server-side billing snapshot reader for Cloud paid coworker manual-enable gating (#12738 Slice 1D).
+  billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
   // Vendor-neutral optional signed webhook port for external OIDC org lifecycle events (ADR-0068 Step 2, #8037).
   // Unset (default self-host) or EXTERNAL_ORG_SYNC_MODE=off: POST /api/internal/external-org/webhook returns 404.
   externalOrgWebhook?: {
@@ -1097,7 +1118,7 @@ export interface HttpDeps {
   giftCardLimit?: RateLimiter;
   giftCardTokenLimit?: RateLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
-  billing?: SignBilling & { snapshot?: SeatCeilingSnapshotReader | undefined };
+  billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
   signLimits?: Partial<{
     views: RateLimiter;
@@ -1187,6 +1208,8 @@ export interface HttpDeps {
     docRequestUploadSlots: ConcurrencyLimiter;
     changeOrderDecides: RateLimiter;
     changeOrderTokenDecides: RateLimiter;
+    rfiSubmittalDecides: RateLimiter;
+    rfiSubmittalTokenDecides: RateLimiter;
     csatSubmit: RateLimiter;
     csatTokenSubmit: RateLimiter;
     defectSubmit: RateLimiter;
@@ -2008,7 +2031,30 @@ export function createHttpApp(deps: HttpDeps) {
     drafts.replicas,
     config.EXTERNAL_ORG_SYNC_MODE === 'jwt' && deps.db ? { mode: 'jwt', db: deps.db } : undefined,
     dealBookingBroker,
-    deps.billing?.snapshot ? (orgId) => deps.billing!.snapshot!(orgId) : undefined,
+    deps.billing?.snapshot
+      ? async (orgId) => {
+          const res = await deps.billing!.snapshot!(orgId);
+          if (res.kind === 'fresh') {
+            return {
+              kind: 'fresh' as const,
+              snapshot: {
+                ...res.snapshot,
+                quotas: { ...res.snapshot.quotas, seats: res.snapshot.quotas.seats ?? { hard: null } },
+              },
+            };
+          }
+          if (res.kind === 'stale') {
+            return {
+              kind: 'stale' as const,
+              snapshot: {
+                ...res.snapshot,
+                quotas: { ...res.snapshot.quotas, seats: res.snapshot.quotas.seats ?? { hard: null } },
+              },
+            };
+          }
+          return res;
+        }
+      : undefined,
   );
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
@@ -3407,6 +3453,76 @@ export function createHttpApp(deps: HttpDeps) {
           { headers, rawBody },
         );
         return c.json(outcome.body, outcome.status);
+      } catch (error) {
+        return problem(c, error);
+      }
+    },
+  );
+
+  // Vendor-neutral optional signed internal billing cache-invalidation route (#12738 Slice 1D, Section 4.5).
+  // Mounted unconditionally (POST only) so route-coverage invariants verify it; returns opaque 404 whenever
+  // BILLING_ENTITLEMENTS_URL is unset and no billingInvalidate config is injected (default standalone self-host).
+  const billingInvalidateKeys: BillingInvalidateKeyConfig | null =
+    deps.billingInvalidate?.keys ??
+    (config.BILLING_ENTITLEMENTS_URL &&
+    config.BILLING_ENTITLEMENTS_KEY_ID &&
+    config.BILLING_ENTITLEMENTS_SECRET
+      ? {
+          keyId: config.BILLING_ENTITLEMENTS_KEY_ID,
+          secret: config.BILLING_ENTITLEMENTS_SECRET,
+          ...(config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID && config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET
+            ? {
+                previousKeyId: config.BILLING_ENTITLEMENTS_PREVIOUS_KEY_ID,
+                previousSecret: config.BILLING_ENTITLEMENTS_PREVIOUS_SECRET,
+              }
+            : {}),
+        }
+      : null);
+  const billingInvalidateLimit =
+    deps.billingInvalidate?.limit ?? new RateLimiter({ perMinute: BILLING_INVALIDATE_PER_MINUTE });
+  const billingInvalidateNow = deps.billingInvalidate?.now ?? Date.now;
+  app.post(
+    BILLING_INVALIDATE_PATH,
+    async (c, next) => {
+      c.header('cache-control', 'no-store');
+      if (!billingInvalidateKeys) {
+        return c.json({ code: 'NOT_FOUND' }, 404);
+      }
+      const decision = billingInvalidateLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        c.header('connection', 'close');
+        return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      await next();
+    },
+    bodyLimit({ maxSize: BILLING_INVALIDATE_MAX_BYTES }),
+    async (c) => {
+      c.header('cache-control', 'no-store');
+      if (!billingInvalidateKeys) {
+        return c.json({ code: 'NOT_FOUND' }, 404);
+      }
+      try {
+        const headers: Record<string, string | undefined> = {};
+        c.req.raw.headers.forEach((value, key) => {
+          headers[key.toLowerCase()] = value;
+        });
+        const rawBody = new Uint8Array(await c.req.arrayBuffer());
+        const verified = verifyBillingInvalidateRequest(
+          billingInvalidateKeys,
+          { headers, rawBody },
+          billingInvalidateNow(),
+        );
+        if (!verified.ok) {
+          return c.json({ code: verified.code }, verified.status);
+        }
+        await deps.pool.query('SELECT pg_catalog.pg_notify($1, $2)', [
+          BILLING_INVALIDATE_CHANNEL,
+          verified.orgId,
+        ]);
+        deps.billingInvalidate?.onInvalidate?.(verified.orgId);
+        return c.json({ ok: true, orgId: verified.orgId }, 200);
       } catch (error) {
         return problem(c, error);
       }
@@ -6309,6 +6425,12 @@ export function createHttpApp(deps: HttpDeps) {
     const portalChangeOrderTokenDecideLimit =
       deps.portalLimits?.changeOrderTokenDecides ??
       new RateLimiter({ perMinute: PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE });
+    const portalRfiSubmittalDecideLimit =
+      deps.portalLimits?.rfiSubmittalDecides ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_RFI_SUBMITTAL_DECIDES_PER_MINUTE });
+    const portalRfiSubmittalTokenDecideLimit =
+      deps.portalLimits?.rfiSubmittalTokenDecides ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_RFI_SUBMITTAL_TOKEN_DECIDES_PER_MINUTE });
     const portalCsatSubmitLimit =
       deps.portalLimits?.csatSubmit ??
       new RateLimiter({ perMinute: PORTAL_PUBLIC_CSAT_SUBMITS_PER_MINUTE });
@@ -6803,6 +6925,61 @@ export function createHttpApp(deps: HttpDeps) {
           }
           if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
           if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 200);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal RFI & Submittal sign-off decision (#13145, Wave 45B Slice 1):
+    // 256-bit capability token strictly in x-portal-token header (never URL query), per-IP +
+    // per-token-hash rate limits BEFORE bodyLimit(16384), optional OTP session, tainted = true only.
+    const portalRfiSubmittalPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+        return portalOpaqueInvalid(c);
+      }
+      const decision = portalRfiSubmittalTokenDecideLimit.take(sha256Hex(headerToken));
+      if (!decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      await next();
+    };
+
+    app.post(
+      '/api/projects/portal/rfi-submittal/decide',
+      portalEdgeGuard(portalRfiSubmittalDecideLimit),
+      portalRfiSubmittalPreBodyTokenGuard,
+      portalBodyLimit(16384),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await portalRfiSubmittalDecide(
+            runtime,
+            headerToken,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'validation_error') return c.json({ code: res.code, message: res.message }, 422);
           return c.json(res.result, 200);
         } catch (error) {
           return problem(c, error);
@@ -9118,6 +9295,11 @@ export function createHttpApp(deps: HttpDeps) {
           utm_campaign: c.req.query('utm_campaign'),
           utm_content: c.req.query('utm_content'),
           utm_term: c.req.query('utm_term'),
+          click_id: c.req.query('click_id'),
+          click_id_kind: c.req.query('click_id_kind'),
+          fbclid: c.req.query('fbclid'),
+          gclid: c.req.query('gclid'),
+          ttclid: c.req.query('ttclid'),
         };
         const submitted = c.req.query('submitted') === '1';
         const waitlistSubmitted = c.req.query('waitlist') === '1';
@@ -9212,6 +9394,19 @@ export function createHttpApp(deps: HttpDeps) {
             sanitizeReferralCode(c.req.query('ref')) ?? extractReferralCodeFromUrl(c.req.header('referer'));
           if (headerRefCode) payloadObj.referralCode = headerRefCode;
         }
+        if (
+          (typeof payloadObj.click_id !== 'string' || !payloadObj.click_id.trim()) &&
+          (typeof payloadObj.fbclid !== 'string' || !payloadObj.fbclid.trim()) &&
+          (typeof payloadObj.gclid !== 'string' || !payloadObj.gclid.trim()) &&
+          (typeof payloadObj.ttclid !== 'string' || !payloadObj.ttclid.trim())
+        ) {
+          const qFbclid = c.req.query('fbclid');
+          const qGclid = c.req.query('gclid');
+          const qTtclid = c.req.query('ttclid');
+          if (qFbclid) payloadObj.fbclid = qFbclid;
+          else if (qGclid) payloadObj.gclid = qGclid;
+          else if (qTtclid) payloadObj.ttclid = qTtclid;
+        }
         const safeValues: LandingPageRenderValues = {
           ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
           ...(typeof rawPayload?.email === 'string' ? { email: rawPayload.email } : {}),
@@ -9236,6 +9431,11 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
           ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
           ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+          ...(typeof rawPayload?.click_id === 'string' ? { click_id: rawPayload.click_id } : {}),
+          ...(typeof rawPayload?.click_id_kind === 'string' ? { click_id_kind: rawPayload.click_id_kind } : {}),
+          ...(typeof rawPayload?.fbclid === 'string' ? { fbclid: rawPayload.fbclid } : {}),
+          ...(typeof rawPayload?.gclid === 'string' ? { gclid: rawPayload.gclid } : {}),
+          ...(typeof rawPayload?.ttclid === 'string' ? { ttclid: rawPayload.ttclid } : {}),
         };
         if (landingTurnstile) {
           const ip = clientIp(c, config.TRUSTED_PROXY_HOPS);
@@ -9394,6 +9594,11 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
           ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
           ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+          ...(typeof rawPayload?.click_id === 'string' ? { click_id: rawPayload.click_id } : {}),
+          ...(typeof rawPayload?.click_id_kind === 'string' ? { click_id_kind: rawPayload.click_id_kind } : {}),
+          ...(typeof rawPayload?.fbclid === 'string' ? { fbclid: rawPayload.fbclid } : {}),
+          ...(typeof rawPayload?.gclid === 'string' ? { gclid: rawPayload.gclid } : {}),
+          ...(typeof rawPayload?.ttclid === 'string' ? { ttclid: rawPayload.ttclid } : {}),
         };
         const referrerHost =
           typeof normalized.referrerHost === 'string' && normalized.referrerHost.trim()
@@ -9550,6 +9755,19 @@ export function createHttpApp(deps: HttpDeps) {
           const headerRefHost = extractReferrerHost(c.req.header('referer'));
           if (headerRefHost) payloadObj.referrerHost = headerRefHost;
         }
+        if (
+          (typeof payloadObj.click_id !== 'string' || !payloadObj.click_id.trim()) &&
+          (typeof payloadObj.fbclid !== 'string' || !payloadObj.fbclid.trim()) &&
+          (typeof payloadObj.gclid !== 'string' || !payloadObj.gclid.trim()) &&
+          (typeof payloadObj.ttclid !== 'string' || !payloadObj.ttclid.trim())
+        ) {
+          const qFbclid = c.req.query('fbclid');
+          const qGclid = c.req.query('gclid');
+          const qTtclid = c.req.query('ttclid');
+          if (qFbclid) payloadObj.fbclid = qFbclid;
+          else if (qGclid) payloadObj.gclid = qGclid;
+          else if (qTtclid) payloadObj.ttclid = qTtclid;
+        }
         const safeValues: LandingPageRenderValues = {
           ...(typeof rawPayload?.buyerName === 'string' ? { buyerName: rawPayload.buyerName } : {}),
           ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
@@ -9570,6 +9788,11 @@ export function createHttpApp(deps: HttpDeps) {
           ...(typeof rawPayload?.utm_campaign === 'string' ? { utm_campaign: rawPayload.utm_campaign } : {}),
           ...(typeof rawPayload?.utm_content === 'string' ? { utm_content: rawPayload.utm_content } : {}),
           ...(typeof rawPayload?.utm_term === 'string' ? { utm_term: rawPayload.utm_term } : {}),
+          ...(typeof rawPayload?.click_id === 'string' ? { click_id: rawPayload.click_id } : {}),
+          ...(typeof rawPayload?.click_id_kind === 'string' ? { click_id_kind: rawPayload.click_id_kind } : {}),
+          ...(typeof rawPayload?.fbclid === 'string' ? { fbclid: rawPayload.fbclid } : {}),
+          ...(typeof rawPayload?.gclid === 'string' ? { gclid: rawPayload.gclid } : {}),
+          ...(typeof rawPayload?.ttclid === 'string' ? { ttclid: rawPayload.ttclid } : {}),
         };
         const checkoutReferralCode =
           typeof payloadObj.referralCode === 'string'
@@ -11005,8 +11228,13 @@ export function createHttpApp(deps: HttpDeps) {
     runtime,
     externalAgentChat,
     agentProvisioning,
+    billingSnapshot: deps.billingSnapshot,
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
+    store,
+    extract: deps.extract,
+    requireAppOn,
+    ingestFile: ingest,
     problem,
   });
   const externalAgentConnectors =

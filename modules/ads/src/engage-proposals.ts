@@ -6,6 +6,7 @@
 // The twins declare no `runsWhenOff` (the app gate's pinned list): with Ads switched off an approval is refused like any Ads command, and a person's own stop still runs.
 import { zApprovedCall } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { adsConversionDestinationApplyAction } from './conversions.ts';
 import { adsLaunchStop } from './launch-pause.ts';
 import { adsBudgetLower, adsManageCancel, adsObjectArchive, adsObjectPause, adsScheduleShorten } from './manage.ts';
 import { OPENING_KINDS } from './manage-rules.ts';
@@ -139,4 +140,32 @@ export const adsManageCancelApproved = defineCommand({
   },
 });
 
-export const adsEngageProposalCommands = [adsLaunchStopApproved, adsPauseAllApproved, adsObjectPauseApproved, adsObjectArchiveApproved, adsBudgetLowerApproved, adsScheduleShortenApproved, adsManageCancelApproved];
+// Uy's proposal-only twin for adjusting an outbound Conversion API destination (pause, resume, or update milestone triggers; #13108).
+// Never runs directly from an MCP grant; always awaits human owner/admin approval in Ludy.
+export const adsConversionDestinationActionApproved = defineCommand({
+  name: 'ads.conversion.destination_action_approved',
+  input: zApprovedCall(adsConversionDestinationApplyAction.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'ads.conversion_action',
+  mcp: { scope: 'ludy.ads.draft', mode: 'proposal' },
+  target: (input) => ({ type: 'ads.conversion_destination', id: input.payload.destinationId.toLowerCase() }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const updated = await ctx.run<Record<string, unknown>>('ads.conversion.destination_apply_action', input.payload);
+    ctx.audit({ approved_command: 'ads.conversion.destination_apply_action' });
+    return updated;
+  },
+});
+
+export const adsEngageProposalCommands = [
+  adsLaunchStopApproved,
+  adsPauseAllApproved,
+  adsObjectPauseApproved,
+  adsObjectArchiveApproved,
+  adsBudgetLowerApproved,
+  adsScheduleShortenApproved,
+  adsManageCancelApproved,
+  adsConversionDestinationActionApproved,
+];
