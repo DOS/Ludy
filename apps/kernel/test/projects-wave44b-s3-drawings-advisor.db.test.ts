@@ -485,7 +485,7 @@ suite(
           'vi',
         ),
       );
-      heldTicket.release();
+      if (heldTicket.allowed) heldTicket.release();
       expect(busyRes.aiState).toBe('busy');
 
       const refusedReader = new InboxReader(stubAiConfig, {
