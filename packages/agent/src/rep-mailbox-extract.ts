@@ -155,8 +155,11 @@ export function checkRepMailboxExtractOutput(
 
   let proposedDueDate: string | null = null;
   if (output.proposedDueDate && ISO_DATE_RE.test(output.proposedDueDate.trim())) {
-    const parsed = Date.parse(`${output.proposedDueDate.trim()}T00:00:00Z`);
-    if (!Number.isNaN(parsed)) proposedDueDate = output.proposedDueDate.trim();
+    const candidate = output.proposedDueDate.trim();
+    const parsed = Date.parse(`${candidate}T00:00:00Z`);
+    if (!Number.isNaN(parsed) && new Date(parsed).toISOString().slice(0, 10) === candidate) {
+      proposedDueDate = candidate;
+    }
   }
 
   const allowedStageIds = new Set(facts.candidateStages.map((s) => s.id));

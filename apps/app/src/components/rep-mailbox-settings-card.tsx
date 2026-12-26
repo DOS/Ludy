@@ -257,7 +257,7 @@ export function RepMailboxSettingsCard({
   const connectError = startOAuth.error ?? connectSandbox.error;
 
   return (
-    <Card id="rep-mailbox" padding="md" className="block min-w-0 space-y-4" data-testid="rep-mailbox-settings-card">
+    <Card padding="md" className="block min-w-0 space-y-4" data-testid="rep-mailbox-settings-card">
       <div className="space-y-1">
         <h3 className="text-sm font-semibold text-foreground">{t('cardTitle')}</h3>
         <p className="text-sm text-muted-foreground">{t('cardDescription')}</p>

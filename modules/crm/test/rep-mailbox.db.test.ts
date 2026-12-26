@@ -9,7 +9,7 @@
 // - Human 2-way reply queueing (`pending_send` -> `sent`/`send_failed`).
 // - Tainted Dy proposals: Approve creates CRM follow-up task or moves deal stage; Dismiss closes proposal.
 // - Pause/resume, one-click disconnect, PDPL personal-data erasure, and `ludy_kernel.org_purge` cleanup.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -21,7 +21,6 @@ import type {
   RepMailboxConnectionView,
   RepMailboxMessageView,
   RepMailboxProposalDecisionResult,
-  RepMailboxProposalView,
   RepMailboxTimelineResult,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type Actor, type UserActor } from '@ludy/kernel-runtime';
@@ -76,9 +75,10 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       orgId,
       'hello@acme.example',
     ]);
+    const inviteSha = createHash('sha256').update(randomUUID(), 'utf8').digest('hex');
     await adminPool.query(
-      "INSERT INTO ludy_kernel.member_invite (id, org_id, email, role, token_hash, invited_by, expires_at) VALUES ($1, $2, $3, 'member', $4, $5, now() + interval '7 days')",
-      [randomUUID(), orgId, consumerEmail('colleague'), randomUUID(), owner],
+      "INSERT INTO ludy_kernel.member_invite (id, org_id, email, role, token_sha256, invited_by, expires_at) VALUES ($1, $2, $3, 'member', $4, $5, now() + interval '7 days')",
+      [randomUUID(), orgId, consumerEmail('colleague'), inviteSha, owner],
     );
     return { orgId, owner, repA, repB, viewer };
   }
@@ -132,16 +132,12 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     const firstStage = stages[0]!;
     const secondStage = stages[1]!;
 
-    const { id: contactId } = await api.execute<{ id: string }>(
+    const { partyId: contactId } = await api.execute<{ partyId: string }>(
       'kernel.party.create',
       {
         kind: 'person',
         name: 'Chi Huong Customer',
         email: consumerEmail('huong.buyer'),
-        phone: null,
-        taxCode: null,
-        address: null,
-        notes: null,
       },
       { actor: asUser(owner), orgId },
     );
@@ -205,16 +201,12 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(updated.defaultVisibility).toBe('private_to_rep');
 
     // Also create a second contact on an excluded domain to prove excluded list drops even known contacts.
-    await api.execute<{ id: string }>(
+    await api.execute<{ partyId: string }>(
       'kernel.party.create',
       {
         kind: 'person',
         name: 'Blocked Partner',
         email: 'ceo@blocked-partner.example',
-        phone: null,
-        taxCode: null,
-        address: null,
-        notes: null,
       },
       { actor: asUser(owner), orgId },
     );
@@ -225,11 +217,11 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     // 3. Internal company domain (@acme.example) -> DROPPED
     // 4. Exact internal colleague on consumer domain -> DROPPED
     // 5. Excluded domain (ceo@blocked-partner.example) -> DROPPED
-    const ingest = await worker.execute<{ ingestedIds: string[]; skippedCount: number }>(
+    const ingest = await worker.execute<{ ingested: number; dropped: number; queuedExtract: number }>(
       'crm.rep_mailbox.ingest_batch',
       {
         connectionId: conn.id,
-        syncCursor: 'cursor-1',
+        nextSyncCursor: 'cursor-1',
         messages: [
           {
             providerMessageId: 'msg-customer-1',
@@ -291,9 +283,9 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       { actor: systemActor, orgId },
     );
 
-    expect(ingest.ingestedIds).toHaveLength(1);
-    expect(ingest.skippedCount).toBe(4);
-    const msgId = ingest.ingestedIds[0]!;
+    expect(ingest.ingested).toBe(1);
+    expect(ingest.dropped).toBe(4);
+    expect(ingest.queuedExtract).toBe(1);
 
     // Rep A sees the sanitized message in Contact and Deal timelines; Rep B sees 0 (private_to_rep).
     const repATimeline = await api.query<RepMailboxTimelineResult>(
@@ -302,6 +294,7 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       { actor: asUser(repA), orgId },
     );
     expect(repATimeline.messages).toHaveLength(1);
+    const msgId = repATimeline.messages[0]!.id;
     expect(repATimeline.messages[0]?.bodyText).toContain('Vui long gui bao gia trong tuan nay');
     expect(repATimeline.messages[0]?.bodyText).not.toContain('alert("xss")');
     expect(repATimeline.messages[0]?.bodyText).not.toContain('javascript:');
@@ -357,12 +350,12 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
 
     await worker.execute(
       'crm.rep_mailbox.reply_mark',
-      { messageId: reply.id, status: 'sent', providerMessageId: 'gm-sent-99' },
+      { messageId: reply.id, deliveryStatus: 'sent', providerMessageId: 'gm-sent-99' },
       { actor: systemActor, orgId },
     );
 
     // Stage 2 Dy proposals (one follow-up task, one deal stage change) and test Approve & Dismiss.
-    const taskProp = await worker.execute<RepMailboxProposalView>(
+    const taskProp = await worker.execute<{ proposalId: string | null }>(
       'crm.rep_mailbox.proposal_stage',
       {
         messageId: msgId,
@@ -376,17 +369,18 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       },
       { actor: systemActor, orgId },
     );
-    expect(taskProp.tainted).toBe(true);
+    expect(taskProp.proposalId).toBeTruthy();
 
     const approvedTask = await api.execute<RepMailboxProposalDecisionResult>(
       'crm.rep_mailbox.proposal_approve',
-      { proposalId: taskProp.id },
+      { proposalId: taskProp.proposalId! },
       { actor: asUser(repA), orgId },
     );
+    expect(approvedTask.proposal.tainted).toBe(true);
     expect(approvedTask.proposal.status).toBe('approved');
     expect(approvedTask.appliedTaskId).toBeTruthy();
 
-    const stageProp = await worker.execute<RepMailboxProposalView>(
+    const stageProp = await worker.execute<{ proposalId: string | null }>(
       'crm.rep_mailbox.proposal_stage',
       {
         messageId: reply.id,
@@ -402,12 +396,26 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     const approvedStage = await api.execute<RepMailboxProposalDecisionResult>(
       'crm.rep_mailbox.proposal_approve',
-      { proposalId: stageProp.id },
+      { proposalId: stageProp.proposalId! },
       { actor: asUser(repA), orgId },
     );
     expect(approvedStage.movedDealId).toBe(deal.id);
 
-    // Pause, resume, and disconnect mailbox.
+    // PDPL personal-data erasure scrubs synced message content for the erased contact.
+    await api.execute(
+      'kernel.personal_data.erase',
+      { value: consumerEmail('huong.buyer') },
+      { actor: asUser(owner), orgId },
+    );
+    const afterErase = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId },
+      { actor: asUser(repA), orgId },
+    );
+    expect(afterErase.messages[0]?.fromEmail).toBe('[đã xoá]');
+    expect(afterErase.messages[0]?.bodyText).toBe('[đã xoá]');
+
+    // Pause and disconnect sandbox mailbox (sandbox disconnects immediately).
     const paused = await api.execute<RepMailboxConnectionView>(
       'crm.rep_mailbox.set_paused',
       { connectionId: conn.id, paused: true },
@@ -420,16 +428,38 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       { connectionId: conn.id },
       { actor: asUser(repA), orgId },
     );
-    expect(disc.status).toBe('disconnecting');
+    expect(disc.status).toBe('disconnected');
 
-    await worker.execute(
-      'crm.rep_mailbox.finish_disconnect',
-      { connectionId: conn.id },
-      { actor: systemActor, orgId },
+    // Re-create a sandbox connection to verify ludy_kernel.org_purge cleans up all 4 rep_mailbox tables.
+    await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'outlook',
+        mailboxEmail: consumerEmail('repa.outlook'),
+        displayName: 'Rep A Outlook',
+        scopes: ['sandbox'],
+        expiresAt: null,
+        sandboxMode: true,
+        credential: null,
+      },
+      { actor: asUser(repA), orgId },
     );
 
-    // Org purge cleans up all 4 rep_mailbox tables cleanly.
-    await adminPool.query('SELECT ludy_kernel.org_purge($1::uuid)', [orgId]);
+    await adminPool.query(
+      "UPDATE ludy_kernel.tenant SET status = 'deleting', delete_requested_at = now() - interval '31 days' WHERE org_id = $1",
+      [orgId],
+    );
+    const wc = await workerPool.connect();
+    try {
+      await wc.query('BEGIN');
+      await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+      const r = await wc.query<{ outcome: string }>('SELECT outcome FROM ludy_kernel.org_purge(30)');
+      expect(r.rows[0]?.outcome).toBe('ok');
+      await wc.query('COMMIT');
+    } finally {
+      wc.release();
+    }
+
     for (const tbl of [
       'ludy_crm.rep_mailbox_connection',
       'ludy_crm.rep_mailbox_credential',

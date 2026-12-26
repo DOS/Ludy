@@ -64,6 +64,11 @@ REVOKE UPDATE ON ludy_crm.rep_mailbox_connection FROM ludy_tenant;
 GRANT UPDATE (display_name, scopes, excluded_domains, default_visibility, sync_cursor, status, status_reason, expires_at, last_synced_at, updated_at)
   ON ludy_crm.rep_mailbox_connection TO ludy_tenant;
 
+DROP POLICY IF EXISTS mcp_sealed_closed ON ludy_crm.rep_mailbox_connection;
+CREATE POLICY mcp_sealed_closed ON ludy_crm.rep_mailbox_connection AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> 'kind'), 4) IS DISTINCT FROM 'mcp_')
+  WITH CHECK (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> 'kind'), 4) IS DISTINCT FROM 'mcp_');
+
 DROP POLICY IF EXISTS member_vy_sealed_closed ON ludy_crm.rep_mailbox_connection;
 CREATE POLICY member_vy_sealed_closed ON ludy_crm.rep_mailbox_connection AS RESTRICTIVE FOR ALL TO ludy_tenant
   USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
@@ -154,6 +159,11 @@ REVOKE UPDATE ON ludy_crm.rep_mailbox_message FROM ludy_tenant;
 GRANT UPDATE (deal_id, visibility, delivery_status, send_error, provider_message_id, thread_id, from_email, to_emails, subject, snippet, body_text, updated_at)
   ON ludy_crm.rep_mailbox_message TO ludy_tenant;
 
+DROP POLICY IF EXISTS mcp_sealed_closed ON ludy_crm.rep_mailbox_message;
+CREATE POLICY mcp_sealed_closed ON ludy_crm.rep_mailbox_message AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> 'kind'), 4) IS DISTINCT FROM 'mcp_')
+  WITH CHECK (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> 'kind'), 4) IS DISTINCT FROM 'mcp_');
+
 DROP POLICY IF EXISTS member_vy_sealed_closed ON ludy_crm.rep_mailbox_message;
 CREATE POLICY member_vy_sealed_closed ON ludy_crm.rep_mailbox_message AS RESTRICTIVE FOR ALL TO ludy_tenant
   USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
@@ -233,12 +243,18 @@ REVOKE UPDATE ON ludy_crm.rep_mailbox_proposal FROM ludy_tenant;
 GRANT UPDATE (visibility, summary, proposed_task_title, proposed_due_date, proposed_stage_id, confidence, status, decided_by, decided_at, applied_task_id, updated_at)
   ON ludy_crm.rep_mailbox_proposal TO ludy_tenant;
 
+DROP POLICY IF EXISTS mcp_sealed_closed ON ludy_crm.rep_mailbox_proposal;
+CREATE POLICY mcp_sealed_closed ON ludy_crm.rep_mailbox_proposal AS RESTRICTIVE FOR ALL TO ludy_tenant
+  USING (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> 'kind'), 4) IS DISTINCT FROM 'mcp_')
+  WITH CHECK (pg_catalog.left(((SELECT ludy_kernel.ctx_verified()) ->> 'kind'), 4) IS DISTINCT FROM 'mcp_');
+
 DROP POLICY IF EXISTS member_vy_sealed_closed ON ludy_crm.rep_mailbox_proposal;
 CREATE POLICY member_vy_sealed_closed ON ludy_crm.rep_mailbox_proposal AS RESTRICTIVE FOR ALL TO ludy_tenant
   USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 
 DROP POLICY IF EXISTS rep_mailbox_proposal_visibility ON ludy_crm.rep_mailbox_proposal;
+-- migration-lint: cross-module #13111 rep_mailbox_proposal_visibility verifies editor role in ludy_kernel.tenant_member for shared_with_crm writes
 CREATE POLICY rep_mailbox_proposal_visibility ON ludy_crm.rep_mailbox_proposal AS RESTRICTIVE FOR ALL TO ludy_tenant
   USING (
     (visibility = 'shared_with_crm' AND (SELECT ludy_kernel.ctx_user_id()) IS NOT NULL)
@@ -246,7 +262,15 @@ CREATE POLICY rep_mailbox_proposal_visibility ON ludy_crm.rep_mailbox_proposal A
     OR ((SELECT ludy_kernel.ctx_user_id()) IS NULL AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL)
   )
   WITH CHECK (
-    (visibility = 'shared_with_crm' AND (SELECT ludy_kernel.ctx_user_id()) IS NOT NULL)
+    (
+      visibility = 'shared_with_crm'
+      AND EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = rep_mailbox_proposal.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin', 'member')
+      )
+    )
     OR member_id = (SELECT ludy_kernel.ctx_user_id())
     OR ((SELECT ludy_kernel.ctx_user_id()) IS NULL AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL)
   );
@@ -486,7 +510,10 @@ SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT c.org_id, c.id, c.member_id, c.provider, c.status, c.sandbox_mode
   FROM ludy_crm.rep_mailbox_connection c
-  JOIN ludy_kernel.tenant t ON t.org_id = c.org_id AND t.status = 'active'
+  JOIN ludy_kernel.tenant t
+    ON t.org_id = c.org_id
+   AND t.status = 'active'
+   AND ludy_kernel.org_app_on(t.org_id, 'crm')
   WHERE (p_after_org IS NULL OR (c.org_id, c.id) > (p_after_org, p_after_id))
     AND (
       c.status = 'disconnecting'

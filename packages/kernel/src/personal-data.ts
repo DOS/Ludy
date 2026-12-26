@@ -13747,6 +13747,7 @@ export const personalDataErase = defineCommand({
     // erased contact(s), email address, or free-text mentions. RLS keeps private_to_rep rows of other reps isolated.
     {
       const mailboxPartyIds = parties.map((p) => p.id);
+      const probeEmail = probe.kind === 'email' ? probe.email : null;
       const msgPartyPred =
         mailboxPartyIds.length > 0 ? sql<boolean>`m.contact_id = ANY(${mailboxPartyIds}::uuid[])` : sql<boolean>`false`;
       const msgFromPred = columnMatch('email', probe, sql.ref('m.from_email')) ?? sql<boolean>`false`;
@@ -13777,9 +13778,9 @@ export const personalDataErase = defineCommand({
            SET from_email = CASE WHEN x.from_matched THEN ${REDACTED_MARK} ELSE m.from_email END,
                to_emails = CASE
                  WHEN x.to_matched AND ${msgPartyPred} THEN ARRAY[]::text[]
-                 WHEN x.to_matched AND ${probe.email !== null} THEN ARRAY(
+                 WHEN x.to_matched AND ${probeEmail !== null} THEN ARRAY(
                    SELECT e FROM pg_catalog.unnest(m.to_emails) AS e
-                    WHERE pg_catalog.lower(e) <> ${probe.email ?? ''}
+                    WHERE pg_catalog.lower(e) <> ${probeEmail ?? ''}
                  )
                  ELSE m.to_emails
                END,

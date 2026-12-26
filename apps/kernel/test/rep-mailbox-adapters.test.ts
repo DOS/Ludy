@@ -27,6 +27,7 @@ function makeMockRequest(
   routes: Record<string, { status: number; json?: unknown }>,
 ): { requestFn: RepMailboxRequestFn; calls: RecordedCall[] } {
   const calls: RecordedCall[] = [];
+  const sortedRoutes = Object.entries(routes).sort(([a], [b]) => b.length - a.length);
   const requestFn: RepMailboxRequestFn = async (url, req, egress) => {
     calls.push({
       url,
@@ -35,15 +36,25 @@ function makeMockRequest(
       body: req.body ? req.body.toString('utf8') : '',
       egress,
     });
-    const matched = Object.entries(routes).find(([pattern]) => url.startsWith(pattern));
+    const matched = sortedRoutes.find(([pattern]) => url.startsWith(pattern));
     if (!matched) {
-      return { status: 404, headers: {}, body: Buffer.from('{}') };
+      return {
+        url,
+        status: 404,
+        contentType: 'application/json',
+        headers: { 'content-type': 'application/json' },
+        body: Buffer.from('{}'),
+        truncated: false,
+      };
     }
     const [, res] = matched;
     return {
+      url,
       status: res.status,
+      contentType: 'application/json',
       headers: { 'content-type': 'application/json' },
       body: Buffer.from(res.json === undefined ? '' : JSON.stringify(res.json)),
+      truncated: false,
     };
   };
   return { requestFn, calls };

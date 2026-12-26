@@ -339,26 +339,35 @@ export async function syncDueRepMailboxes(deps: {
   adapters?: Partial<Record<RepMailboxProvider, RepMailboxAdapter>>;
 }): Promise<{ orphansDropped: number; synced: number; disconnected: number; failed: number }> {
   const { rows: orphanRows } = await sql<{ dropped: number }>`
-    SELECT ludy_crm.rep_mailbox_drop_orphans() AS dropped`.execute(deps.workerDb);
+    SELECT ludy_crm.rep_mailbox_drop_orphans(200) AS dropped`.execute(deps.workerDb);
   const orphansDropped = Number(orphanRows[0]?.dropped ?? 0);
-
-  const { rows: dueRows } = await sql<{ org_id: string; connection_id: string }>`
-    SELECT org_id, connection_id FROM ludy_crm.rep_mailbox_sync_due(50)`.execute(deps.workerDb);
 
   let synced = 0;
   let disconnected = 0;
   let failed = 0;
-  for (const row of dueRows) {
-    try {
-      const res = await runRepMailboxSyncJob(
-        { runtime: deps.runtime, broker: deps.broker, ...(deps.adapters ? { adapters: deps.adapters } : {}) },
-        { orgId: row.org_id, connectionId: row.connection_id },
-      );
-      if (res.disconnected) disconnected += 1;
-      else if (res.synced) synced += 1;
-    } catch {
-      failed += 1;
+  let afterOrg: string | null = null;
+  let afterId: string | null = null;
+  const pageSize = 50;
+  for (let page = 0; page < 4; page += 1) {
+    const { rows: dueRows } = await sql<{ org_id: string; connection_id: string }>`
+      SELECT org_id, connection_id
+        FROM ludy_crm.rep_mailbox_sync_due(${afterOrg}::uuid, ${afterId}::uuid, ${pageSize})`.execute(deps.workerDb);
+    if (dueRows.length === 0) break;
+    for (const row of dueRows) {
+      afterOrg = row.org_id;
+      afterId = row.connection_id;
+      try {
+        const res = await runRepMailboxSyncJob(
+          { runtime: deps.runtime, broker: deps.broker, ...(deps.adapters ? { adapters: deps.adapters } : {}) },
+          { orgId: row.org_id, connectionId: row.connection_id },
+        );
+        if (res.disconnected) disconnected += 1;
+        else if (res.synced) synced += 1;
+      } catch {
+        failed += 1;
+      }
     }
+    if (dueRows.length < pageSize) break;
   }
   return { orphansDropped, synced, disconnected, failed };
 }

@@ -279,8 +279,8 @@ function mapOAuthDbError(error: unknown): never {
   if (message.includes('OAUTH_TOO_MANY')) {
     throw new DomainError('OAUTH_TOO_MANY', 429, 'Bạn tạo quá nhiều lượt kết nối hộp thư, hãy thử lại sau vài phút');
   }
-  if (message.includes('OAUTH_STATE_UNKNOWN')) {
-    throw new DomainError('OAUTH_STATE_UNKNOWN', 409, 'Lượt kết nối hộp thư không hợp lệ hoặc không thuộc tài khoản của bạn');
+  if (message.includes('OAUTH_STATE_UNKNOWN') || message.includes('OAUTH_STATE_INVALID')) {
+    throw new DomainError('OAUTH_STATE_INVALID', 409, 'Lượt kết nối hộp thư không hợp lệ hoặc không thuộc tài khoản của bạn');
   }
   if (message.includes('OAUTH_STATE_USED')) {
     throw new DomainError('OAUTH_STATE_USED', 409, 'Lượt kết nối hộp thư này đã được dùng, hãy kết nối lại');
@@ -288,7 +288,11 @@ function mapOAuthDbError(error: unknown): never {
   if (message.includes('OAUTH_STATE_EXPIRED')) {
     throw new DomainError('OAUTH_STATE_EXPIRED', 409, 'Lượt kết nối hộp thư đã hết hạn, hãy bắt đầu lại');
   }
-  if (message.includes('OAUTH_FORBIDDEN') || message.includes('CREDENTIAL_FORBIDDEN')) {
+  if (
+    message.includes('OAUTH_FORBIDDEN') ||
+    message.includes('CREDENTIAL_FORBIDDEN') ||
+    message.includes('REP_MAILBOX_FORBIDDEN')
+  ) {
     throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền thao tác kết nối hộp thư này');
   }
   throw error;
@@ -445,7 +449,7 @@ async function loadInternalFenceSets(
     }
   };
 
-  const [tenantRow, connRows, inviteRows] = await Promise.all([
+  const [tenantRow, connRows, inviteRows, memberEmailRows] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_kernel.tenant')
       .select('contact_email')
@@ -461,11 +465,18 @@ async function loadInternalFenceSets(
       .select('email')
       .where('org_id', '=', ctx.orgId)
       .execute(),
+    sql<{ email: string }>`
+      SELECT u.email
+        FROM ludy_kernel.tenant_member m
+        JOIN ludy_kernel.user_account u ON u.id = m.user_id
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND u.email IS NOT NULL`.execute(ctx.trx),
   ]);
 
   register(tenantRow?.contact_email);
   for (const c of connRows) register(c.mailbox_email);
   for (const inv of inviteRows) register(inv.email);
+  for (const m of memberEmailRows.rows) register(m.email);
 
   return { emails, customDomains };
 }
@@ -599,7 +610,6 @@ export const repMailboxConnect = defineCommand({
             scopes = EXCLUDED.scopes,
             status = 'active',
             status_reason = NULL,
-            sandbox_mode = EXCLUDED.sandbox_mode,
             expires_at = EXCLUDED.expires_at,
             updated_at = EXCLUDED.updated_at
       RETURNING id, member_id, provider, mailbox_email, display_name, scopes,
@@ -871,59 +881,34 @@ export const repMailboxIngestBatch = defineCommand({
       return { ingested: 0, dropped: input.messages.length, queuedExtract: 0 };
     }
 
+    if (input.messages.length === 0) {
+      await ctx.trx
+        .updateTable('ludy_crm.rep_mailbox_connection')
+        .set({
+          ...(input.nextSyncCursor !== undefined ? { sync_cursor: input.nextSyncCursor } : {}),
+          last_synced_at: ctx.now,
+          status_reason: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', conn.id)
+        .execute();
+      ctx.audit({ connectionId: conn.id, ingested: 0, dropped: 0, queuedExtract: 0 });
+      return { ingested: 0, dropped: 0, queuedExtract: 0 };
+    }
+
     const excludedEntries = parseExcludedJson(conn.excluded_domains);
     const internalFence = await loadInternalFenceSets(ctx);
 
-    // Load all non-erased, non-duplicate CRM contact email mappings (party.email + contact_point email).
-    const contactEmailMap = new Map<string, { partyId: string; isPerson: boolean }>();
-    const [partyRows, cpRows] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_kernel.party')
-        .select(['id', 'kind', 'email'])
-        .where('org_id', '=', ctx.orgId)
-        .where('erased_at', 'is', null)
-        .where('duplicate_of', 'is', null)
-        .where('email', 'is not', null)
-        .execute(),
-      sql<{ party_id: string; kind: string; value_norm: string | null }>`
-        SELECT cp.party_id, p.kind, cp.value_norm
-          FROM ludy_kernel.contact_point cp
-          JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
-         WHERE cp.org_id = ${ctx.orgId}::uuid
-           AND cp.kind = 'email'
-           AND cp.erased_at IS NULL
-           AND cp.value_norm IS NOT NULL
-           AND p.erased_at IS NULL
-           AND p.duplicate_of IS NULL`.execute(ctx.trx),
-    ]);
-
-    const registerContact = (emailRaw: string | null, partyId: string, kind: string) => {
-      const norm = normalizeEmailAddress(emailRaw);
-      if (!norm) return;
-      const isPerson = kind === 'person';
-      const existing = contactEmailMap.get(norm);
-      if (!existing || (!existing.isPerson && isPerson)) {
-        contactEmailMap.set(norm, { partyId, isPerson });
-      }
-    };
-    for (const p of partyRows) registerContact(p.email, p.id, p.kind);
-    for (const cp of cpRows.rows) registerContact(cp.value_norm, cp.party_id, cp.kind);
-
-    // Load latest open deal per party so matched emails link cleanly into Deal Timeline.
-    const openDealRows = await sql<{ party_id: string; deal_id: string }>`
-      SELECT DISTINCT ON (d.party_id) d.party_id, d.id AS deal_id
-        FROM ludy_crm.deal d
-        JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
-       WHERE d.org_id = ${ctx.orgId}::uuid
-         AND d.closed_at IS NULL
-         AND s.kind = 'open'
-       ORDER BY d.party_id, d.updated_at DESC, d.id DESC`.execute(ctx.trx);
-    const openDealByParty = new Map<string, string>();
-    for (const r of openDealRows.rows) openDealByParty.set(r.party_id, r.deal_id);
-
-    let ingested = 0;
+    // Pre-filter candidate counterparty emails through the privacy fence so DB lookups stay strictly bounded.
+    const candidateEmailSet = new Set<string>();
+    const preparedMessages: Array<{
+      msg: z.infer<typeof zIncomingMailboxMessage>;
+      fromEmail: string;
+      toEmails: string[];
+      counterparties: string[];
+    }> = [];
     let dropped = 0;
-    let queuedExtract = 0;
 
     for (const msg of input.messages) {
       const fromEmail = normalizeEmailAddress(msg.fromEmail);
@@ -932,9 +917,7 @@ export const repMailboxIngestBatch = defineCommand({
         dropped += 1;
         continue;
       }
-
       const counterparties = msg.direction === 'inbound' ? [fromEmail] : toEmails;
-      // Privacy fence: if ANY counterparty is excluded or internal, drop before storage.
       if (
         counterparties.some((addr) =>
           isEmailExcludedByPrivacyFence(addr, internalFence.emails, internalFence.customDomains, excludedEntries),
@@ -943,7 +926,67 @@ export const repMailboxIngestBatch = defineCommand({
         dropped += 1;
         continue;
       }
+      for (const addr of counterparties) candidateEmailSet.add(addr);
+      preparedMessages.push({ msg, fromEmail, toEmails, counterparties });
+    }
 
+    const candidateEmails = [...candidateEmailSet];
+    const contactEmailMap = new Map<string, { partyId: string; isPerson: boolean }>();
+    const openDealByParty = new Map<string, string>();
+
+    if (candidateEmails.length > 0) {
+      const [partyRows, cpRows] = await Promise.all([
+        sql<{ id: string; kind: string; email: string | null }>`
+          SELECT id, kind, email
+            FROM ludy_kernel.party
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND erased_at IS NULL
+             AND duplicate_of IS NULL
+             AND email IS NOT NULL
+             AND pg_catalog.lower(email) = ANY(${candidateEmails}::text[])`.execute(ctx.trx),
+        sql<{ party_id: string; kind: string; value_norm: string | null }>`
+          SELECT cp.party_id, p.kind, cp.value_norm
+            FROM ludy_kernel.contact_point cp
+            JOIN ludy_kernel.party p ON p.org_id = cp.org_id AND p.id = cp.party_id
+           WHERE cp.org_id = ${ctx.orgId}::uuid
+             AND cp.kind = 'email'
+             AND cp.erased_at IS NULL
+             AND cp.value_norm = ANY(${candidateEmails}::text[])
+             AND p.erased_at IS NULL
+             AND p.duplicate_of IS NULL`.execute(ctx.trx),
+      ]);
+
+      const registerContact = (emailRaw: string | null, partyId: string, kind: string) => {
+        const norm = normalizeEmailAddress(emailRaw);
+        if (!norm) return;
+        const isPerson = kind === 'person';
+        const existing = contactEmailMap.get(norm);
+        if (!existing || (!existing.isPerson && isPerson)) {
+          contactEmailMap.set(norm, { partyId, isPerson });
+        }
+      };
+      for (const p of partyRows.rows) registerContact(p.email, p.id, p.kind);
+      for (const cp of cpRows.rows) registerContact(cp.value_norm, cp.party_id, cp.kind);
+
+      const matchedPartyIds = [...new Set([...contactEmailMap.values()].map((v) => v.partyId))];
+      if (matchedPartyIds.length > 0) {
+        const openDealRows = await sql<{ party_id: string; deal_id: string }>`
+          SELECT DISTINCT ON (d.party_id) d.party_id, d.id AS deal_id
+            FROM ludy_crm.deal d
+            JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+           WHERE d.org_id = ${ctx.orgId}::uuid
+             AND d.party_id = ANY(${matchedPartyIds}::uuid[])
+             AND d.closed_at IS NULL
+             AND s.kind = 'open'
+           ORDER BY d.party_id, d.updated_at DESC, d.id DESC`.execute(ctx.trx);
+        for (const r of openDealRows.rows) openDealByParty.set(r.party_id, r.deal_id);
+      }
+    }
+
+    let ingested = 0;
+    let queuedExtract = 0;
+
+    for (const { msg, fromEmail, toEmails, counterparties } of preparedMessages) {
       // Contact-only ingestion: must match an existing non-erased CRM Contact.
       let matchedContactId: string | null = null;
       for (const addr of counterparties) {
@@ -1084,14 +1127,17 @@ export const repMailboxReplySend = defineCommand({
     if (input.replyToMessageId) {
       const prev = await ctx.trx
         .selectFrom('ludy_crm.rep_mailbox_message')
-        .select(['thread_id', 'deal_id'])
+        .select(['thread_id', 'deal_id', 'connection_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.replyToMessageId)
+        .where('contact_id', '=', input.contactId)
         .executeTakeFirst();
       if (!prev) {
         throw new DomainError('MESSAGE_NOT_FOUND', 404, 'Không tìm thấy email gốc để phản hồi');
       }
-      threadId = prev.thread_id;
+      if (prev.connection_id === conn.id) {
+        threadId = prev.thread_id;
+      }
       if (dealId === null && prev.deal_id !== null) dealId = prev.deal_id;
     }
 
@@ -1188,7 +1234,7 @@ export const repMailboxReplyMark = defineCommand({
 });
 
 export const repMailboxSetVisibility = defineCommand({
-  name: 'crm.rep_mailbox.set_visibility',
+  name: 'crm.rep_mailbox.visibility_set',
   input: zRepMailboxSetVisibilityInput,
   risk: 'R1',
   sideEffect: 'internal',
@@ -1296,7 +1342,6 @@ export const repMailboxProposalStage = defineCommand({
             proposed_due_date = EXCLUDED.proposed_due_date,
             proposed_stage_id = EXCLUDED.proposed_stage_id,
             confidence = EXCLUDED.confidence,
-            actor_origin = EXCLUDED.actor_origin,
             updated_at = EXCLUDED.updated_at
         WHERE ludy_crm.rep_mailbox_proposal.status = 'pending'
       RETURNING id`.execute(ctx.trx);
@@ -1346,6 +1391,7 @@ export const repMailboxProposalApprove = defineCommand({
       const created = await ctx.run<{ taskId: string }>('kernel.task.create', {
         title,
         description: row.summary,
+        assigneePositionId: null,
         ...(dueIso ? { due: dueIso } : {}),
       });
       appliedTaskId = created.taskId;
@@ -1571,9 +1617,23 @@ export const repMailboxWorkerContext = defineQuery({
     const conn = connRows[0];
     if (!conn) return null;
 
-    const { rows: credRows } = await sql<{ key_id: string; envelope: Buffer }>`
-      SELECT key_id, envelope FROM ludy_crm.rep_mailbox_credential_get(${conn.id}::uuid)`.execute(ctx.trx);
-    const cred = credRows[0] ?? null;
+    let cred: { key_id: string; envelope: Buffer } | null = null;
+    if (!conn.sandbox_mode && (conn.status === 'active' || conn.status === 'disconnecting')) {
+      try {
+        const { rows: credRows } = await sql<{ key_id: string; envelope: Buffer }>`
+          SELECT key_id, envelope FROM ludy_crm.rep_mailbox_credential_get(${conn.id}::uuid)`.execute(ctx.trx);
+        cred = credRows[0] ?? null;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (
+          !msg.includes('REP_MAILBOX_NOT_FOUND') &&
+          !msg.includes('REP_MAILBOX_OWNER_LEFT') &&
+          !msg.includes('REP_MAILBOX_NOT_ACTIVE')
+        ) {
+          throw error;
+        }
+      }
+    }
 
     const { rows: pendingRows } = await sql<MessageRow>`
       SELECT id, connection_id, member_id, provider_message_id, thread_id,
@@ -1655,7 +1715,7 @@ export const repMailboxExtractContext = defineQuery({
       sent_at: Date | string;
     }>`
       SELECT m.id, m.contact_id, p.name AS contact_name, m.deal_id,
-             d.title AS deal_title, d.pipeline_id, d.stage_id, s.name AS stage_name,
+             d.title AS deal_title, s.pipeline_id, d.stage_id, s.name AS stage_name,
              m.direction, m.subject, m.body_text, m.sent_at
         FROM ludy_crm.rep_mailbox_message m
         JOIN ludy_kernel.party p ON p.org_id = m.org_id AND p.id = m.contact_id

@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { RepMailboxProvider } from '@ludy/kernel-contract';
-import { DomainError, guardedRequest, type EgressOptions } from '@ludy/kernel-runtime';
+import { DomainError, guardedRequest, type CredentialBinding, type EgressOptions } from '@ludy/kernel-runtime';
 
 export const GMAIL_OAUTH_SCOPES = [
   'openid',
@@ -106,8 +106,12 @@ export interface RepMailboxAdapter {
 
 export type RepMailboxRequestFn = typeof guardedRequest;
 
-export function repMailboxBinding(orgId: string, provider: RepMailboxProvider, mailboxEmail: string): string {
-  return `crm-rep-mailbox:${orgId}:${provider}:${mailboxEmail.trim().toLowerCase()}`;
+export function repMailboxBinding(orgId: string, provider: RepMailboxProvider, mailboxEmail: string): CredentialBinding {
+  return {
+    orgId,
+    provider: repMailboxOAuthProviderOf(provider),
+    externalAccountId: mailboxEmail.trim().toLowerCase(),
+  };
 }
 
 export function repMailboxRedirectUri(publicOrAppUrl: string, provider: RepMailboxProvider): string {
@@ -136,7 +140,7 @@ export function repMailboxConfigFromEnv(env: NodeJS.ProcessEnv = process.env): R
       ? true
       : explicitSandbox === 'false'
         ? false
-        : !isProd || (!gmail && !outlook);
+        : !isProd;
 
   return { gmail, outlook, sandboxAvailable };
 }
@@ -423,6 +427,8 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         nextCursor = null;
       } else if (histRes.status === 401) {
         throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+      } else {
+        throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail history sync failed (HTTP ${histRes.status})`);
       }
     }
 
@@ -471,7 +477,7 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
       const header = (name: string): string =>
         d.payload?.headers?.find((h) => h.name?.toLowerCase() === name)?.value ?? '';
       const fromEmail = extractBareEmail(header('from'));
-      const toEmails = extractEmailList(header('to'));
+      const toEmails = extractEmailList([header('to'), header('cc')].filter(Boolean).join(', '));
       if (!fromEmail || toEmails.length === 0) continue;
 
       const direction: 'inbound' | 'outbound' = fromEmail === ownEmail ? 'outbound' : 'inbound';
@@ -683,17 +689,10 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
     });
   }
 
-  async revokeToken(accessToken: string): Promise<void> {
-    await providerJsonRequest(
-      'outlook',
-      'https://graph.microsoft.com/v1.0/me/revokeSignInSessions',
-      {
-        method: 'POST',
-        headers: { authorization: `Bearer ${accessToken}` },
-      },
-      this.requestFn,
-      this.egressOverrides,
-    ).catch(() => undefined);
+  async revokeToken(_accessToken: string): Promise<void> {
+    // Microsoft Graph has no app-scoped OAuth token revoke endpoint; /v1.0/me/revokeSignInSessions
+    // would sign the user out of all Microsoft 365 apps across devices. Local disconnect drops
+    // the sealed credential envelope immediately.
   }
 
   async syncDelta(args: {
@@ -703,12 +702,15 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
   }): Promise<RepMailboxSyncResult> {
     const defaultDeltaUrl =
       'https://graph.microsoft.com/v1.0/me/messages/delta?$top=20&$select=id,conversationId,from,toRecipients,subject,body,bodyPreview,receivedDateTime,sentDateTime';
-    const targetUrl =
-      args.cursor && args.cursor.startsWith('https://graph.microsoft.com/')
-        ? assertAllowedMailboxUrl('outlook', args.cursor).toString()
-        : defaultDeltaUrl;
+    let targetUrl = defaultDeltaUrl;
+    if (args.cursor && args.cursor.startsWith('https://graph.microsoft.com/')) {
+      const parsedCursor = assertAllowedMailboxUrl('outlook', args.cursor);
+      if (parsedCursor.pathname === '/v1.0/me/messages/delta') {
+        targetUrl = parsedCursor.toString();
+      }
+    }
 
-    const res = await providerJsonRequest<{
+    type GraphDeltaBody = {
       value?: Array<{
         id?: string;
         conversationId?: string;
@@ -722,16 +724,24 @@ export class OutlookMailboxAdapter implements RepMailboxAdapter {
       }>;
       '@odata.deltaLink'?: string;
       '@odata.nextLink'?: string;
-    }>(
-      'outlook',
-      targetUrl,
-      {
-        method: 'GET',
-        headers: { authorization: `Bearer ${args.accessToken}` },
-      },
-      this.requestFn,
-      this.egressOverrides,
-    );
+    };
+
+    const fetchDelta = (url: string) =>
+      providerJsonRequest<GraphDeltaBody>(
+        'outlook',
+        url,
+        {
+          method: 'GET',
+          headers: { authorization: `Bearer ${args.accessToken}` },
+        },
+        this.requestFn,
+        this.egressOverrides,
+      );
+
+    let res = await fetchDelta(targetUrl);
+    if (res.status === 410 && targetUrl !== defaultDeltaUrl) {
+      res = await fetchDelta(defaultDeltaUrl);
+    }
     if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft 365 access token expired');
     if (res.status < 200 || res.status >= 300 || !res.data) {
       throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Microsoft Graph sync failed (HTTP ${res.status})`);

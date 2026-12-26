@@ -30,23 +30,29 @@ function readMailboxCallback(): CallbackState {
   return { kind: 'finish', slug, state, code };
 }
 
+function isRepMailboxProvider(value: string | undefined): value is RepMailboxProvider {
+  return value === 'gmail' || value === 'outlook';
+}
+
 export function RepMailboxOAuthCallbackPage() {
-  const { provider } = useParams({ strict: false }) as { provider: string };
+  const { provider } = useParams({ strict: false }) as { provider?: string };
+  const validProvider = isRepMailboxProvider(provider) ? provider : null;
   const t = useTranslations('repMailbox');
   const readRef = useRef<CallbackState | null>(null);
   const [callback, setCallback] = useState<CallbackState | null>(null);
 
   useEffect(() => {
-    readRef.current ??= readMailboxCallback();
+    readRef.current ??= validProvider ? readMailboxCallback() : { kind: 'lost' };
     setCallback(readRef.current);
-  }, [provider]);
+  }, [validProvider]);
 
   const started = useRef(false);
   const finish = useMutation({
     mutationFn: (c: Extract<CallbackState, { kind: 'finish' }>) => {
+      if (!validProvider) throw new Error('Invalid mailbox provider');
       setCurrentOrg(c.slug);
       return client.crm.repMailbox.finishOAuth({
-        provider: provider as RepMailboxProvider,
+        provider: validProvider,
         state: c.state,
         code: c.code,
       });

@@ -90,12 +90,6 @@ import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mail
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
 import { ExportSealer } from './export-seal.ts';
 import {
-  REP_MAILBOX_DISCONNECT_REQUESTED_EVENT,
-  REP_MAILBOX_MESSAGE_INGESTED_EVENT,
-  REP_MAILBOX_REPLY_REQUESTED_EVENT,
-  REP_MAILBOX_SYNC_REQUESTED_EVENT,
-} from '@ludy/mod-crm';
-import {
   runRepMailboxExtractJob,
   runRepMailboxSyncJob,
   syncDueRepMailboxes,
@@ -7544,9 +7538,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               if (
                 crm &&
-                (row.type === REP_MAILBOX_SYNC_REQUESTED_EVENT ||
-                  row.type === REP_MAILBOX_DISCONNECT_REQUESTED_EVENT ||
-                  row.type === REP_MAILBOX_REPLY_REQUESTED_EVENT)
+                (row.type === 'crm.rep_mailbox.sync_requested' ||
+                  row.type === 'crm.rep_mailbox.disconnect_requested' ||
+                  row.type === 'crm.rep_mailbox.reply_requested')
               ) {
                 const connectionId = typeof row.payload.connectionId === 'string' ? row.payload.connectionId : '';
                 if (!connectionId) return null;
@@ -7561,7 +7555,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   },
                 );
               }
-              if (crm && row.type === REP_MAILBOX_MESSAGE_INGESTED_EVENT) {
+              if (crm && row.type === 'crm.rep_mailbox.message_ingested') {
                 const messageId = typeof row.payload.messageId === 'string' ? row.payload.messageId : '';
                 if (!messageId) return null;
                 return boss.send(

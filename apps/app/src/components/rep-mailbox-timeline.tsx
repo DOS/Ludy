@@ -175,7 +175,7 @@ function MessageRow({
               </Badge>
             )}
           </div>
-          <h4 className="text-sm font-semibold text-foreground break-words">{message.subject || '(no subject)'}</h4>
+          <h4 className="text-sm font-semibold text-foreground break-words">{message.subject || t('noSubject')}</h4>
           <p className="text-xs text-muted-foreground break-all">
             {message.fromEmail} &rarr; {message.toEmails.join(', ')}
           </p>
@@ -477,7 +477,7 @@ export function RepMailboxTimeline(props: RepMailboxTimelineProps) {
               disabled={sendReply.isPending}
               onClick={() => setComposerOpen(false)}
             >
-              {t('proposalDismiss')}
+              {t('composerCancel')}
             </Button>
           </div>
         </form>

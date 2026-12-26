@@ -12,6 +12,7 @@ import {
   type PartnerGrantListItem,
   type PartnerGrantRevokedOutput,
   type PartnerInboxResponse,
+  type RepMailboxConnectionView,
   type TaxAuditDossierExportOut,
   type TaxAuditDossierPreviewOut,
   type TbSupportingRollForwardOut,
@@ -8153,7 +8154,7 @@ export function createRpcHandler(
             const cfg = channels?.repMailbox?.config ?? repMailboxConfigFromEnv();
             const adapters = { ...createRepMailboxAdapters(cfg), ...channels?.repMailbox?.adapters };
             const canSeal = Boolean(channels?.broker && channels.broker.id !== 'none');
-            const connections = await runtime.query('crm.rep_mailbox.list', {}, { actor, orgId });
+            const connections = await runtime.query<RepMailboxConnectionView[]>('crm.rep_mailbox.list', {}, { actor, orgId });
             return {
               gmailConfigured: canSeal && Boolean(adapters.gmail),
               outlookConfigured: canSeal && Boolean(adapters.outlook),
@@ -8223,7 +8224,7 @@ export function createRpcHandler(
               redirectUri,
               codeVerifier,
             });
-            const sealed = broker.seal(account.secret, repMailboxBinding(orgId, input.provider, account.mailboxEmail));
+            const sealed = broker.seal(JSON.stringify(account.secret), repMailboxBinding(orgId, input.provider, account.mailboxEmail));
             return runtime.execute(
               'crm.rep_mailbox.connect',
               {

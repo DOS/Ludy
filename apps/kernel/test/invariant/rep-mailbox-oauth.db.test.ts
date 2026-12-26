@@ -10,7 +10,8 @@
 //   or outbox_event; owner-only credential_put/drop; worker-system-only credential_get (rejects
 //   ludy_app and rejects ludy_worker inside agent context).
 // - Restrictive RLS on rep_mailbox_message / rep_mailbox_proposal hides private_to_rep rows from
-//   other members/owners in the same org and across orgs, and member_vy sees 0 rows everywhere.
+//   other members/owners in the same org and across orgs, and both mcp_sealed_closed and
+//   member_vy_sealed_closed are enforced on all 3 tenant tables.
 // Part of the invariant suite: self-contained under apps/kernel/test/invariant/.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -41,8 +42,8 @@ const SECRET = JSON.stringify({
   expiresAt: null,
 });
 
-function sha256Hex(raw: string): string {
-  return createHash('sha256').update(raw, 'utf8').digest('hex');
+function sha256StateHash(raw: string): string {
+  return `sha256:${createHash('sha256').update(raw, 'utf8').digest('hex')}`;
 }
 
 suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)', () => {
@@ -200,7 +201,7 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
              'ludy_crm.rep_mailbox_credential_drop(uuid)',
              'ludy_crm.rep_mailbox_credential_get(uuid)',
              'ludy_crm.rep_mailbox_sync_due(uuid, uuid, integer)',
-             'ludy_crm.rep_mailbox_drop_orphans(uuid)'
+             'ludy_crm.rep_mailbox_drop_orphans(integer)'
            ]) f,
            unnest($1::text[]) r
           WHERE has_function_privilege(r, f, 'EXECUTE')
@@ -210,12 +211,36 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
     );
     expect(execute.rows).toEqual([
       { fn: 'ludy_crm.rep_mailbox_credential_drop(uuid)', role: 'ludy_app' },
+      { fn: 'ludy_crm.rep_mailbox_credential_drop(uuid)', role: 'ludy_worker' },
       { fn: 'ludy_crm.rep_mailbox_credential_get(uuid)', role: 'ludy_worker' },
       { fn: 'ludy_crm.rep_mailbox_credential_put(uuid, text, bytea)', role: 'ludy_app' },
-      { fn: 'ludy_crm.rep_mailbox_drop_orphans(uuid)', role: 'ludy_worker' },
+      { fn: 'ludy_crm.rep_mailbox_credential_put(uuid, text, bytea)', role: 'ludy_worker' },
+      { fn: 'ludy_crm.rep_mailbox_drop_orphans(integer)', role: 'ludy_worker' },
       { fn: 'ludy_crm.rep_mailbox_oauth_begin(text, text, text, integer)', role: 'ludy_app' },
       { fn: 'ludy_crm.rep_mailbox_oauth_consume(text, text)', role: 'ludy_app' },
       { fn: 'ludy_crm.rep_mailbox_sync_due(uuid, uuid, integer)', role: 'ludy_worker' },
+    ]);
+
+    const sealedPolicies = await admin((cl) =>
+      cl.query<{ tbl: string; pol: string }>(
+        `SELECT format('%I.%I', n.nspname, c.relname) AS tbl, p.polname::text AS pol
+           FROM pg_policy p
+           JOIN pg_class c ON c.oid = p.polrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'ludy_crm'
+            AND c.relname IN ('rep_mailbox_connection', 'rep_mailbox_message', 'rep_mailbox_proposal')
+            AND p.polname IN ('mcp_sealed_closed', 'member_vy_sealed_closed')
+            AND NOT p.polpermissive
+          ORDER BY 1, 2`,
+      ),
+    );
+    expect(sealedPolicies.rows).toEqual([
+      { tbl: 'ludy_crm.rep_mailbox_connection', pol: 'mcp_sealed_closed' },
+      { tbl: 'ludy_crm.rep_mailbox_connection', pol: 'member_vy_sealed_closed' },
+      { tbl: 'ludy_crm.rep_mailbox_message', pol: 'mcp_sealed_closed' },
+      { tbl: 'ludy_crm.rep_mailbox_message', pol: 'member_vy_sealed_closed' },
+      { tbl: 'ludy_crm.rep_mailbox_proposal', pol: 'mcp_sealed_closed' },
+      { tbl: 'ludy_crm.rep_mailbox_proposal', pol: 'member_vy_sealed_closed' },
     ]);
   });
 
@@ -227,7 +252,7 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
     const viewer = orgA.others[2]!;
     const otherOrgRep = orgB.others[0]!;
 
-    const stateHash = sha256Hex('state-secret-nonce-1');
+    const stateHash = sha256StateHash('state-secret-nonce-1');
     const verifier = 'pkce-verifier-value-1234567890abcdefghijklmnop';
 
     // Viewer cannot start OAuth.
@@ -291,7 +316,7 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
     ).rejects.toBeInstanceOf(DomainError);
   });
 
-  it('seals credentials, enforces owner-only put/drop & worker-system-only get, and isolates member_vy & private_to_rep', async () => {
+  it('seals credentials, enforces owner-only put/drop & worker-system-only get, and isolates private_to_rep', async () => {
     const { orgId, owner, others } = await orgWith(['member', 'member']);
     const rep1 = others[0]!;
     const rep2 = others[1]!;
@@ -299,8 +324,8 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
     const mailboxEmail = `rep1-${randomUUID().slice(0, 6)}@sales.example`;
     const sealed = vault.seal(SECRET, {
       orgId,
-      provider: 'crm-rep-mailbox',
-      externalAccountId: `gmail:${mailboxEmail}`,
+      provider: 'rep_mailbox_gmail',
+      externalAccountId: mailboxEmail,
     });
 
     const conn = await api.execute<{ id: string }>(
@@ -320,7 +345,7 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
     // Raw tokens never appear in DB rows, audit_event, or outbox_event.
     const credRow = await admin((cl) =>
       cl.query<{ envelope: Buffer }>(
-        'SELECT envelope FROM ludy_crm.rep_mailbox_credential WHERE org_id = $1 AND connection_id = $2',
+        'SELECT envelope FROM ludy_crm.rep_mailbox_credential WHERE org_id = $1 AND id = $2',
         [orgId, conn.id],
       ),
     );
@@ -342,10 +367,10 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
         sealed.keyId,
         sealed.envelope,
       ]),
-    ).rejects.toThrow(/REP_MAILBOX_NOT_OWNED/);
+    ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
     await expect(
       asMemberSql(rep2, orgId, 'SELECT ludy_crm.rep_mailbox_credential_drop($1::uuid)', [conn.id]),
-    ).rejects.toThrow(/REP_MAILBOX_NOT_OWNED/);
+    ).rejects.toThrow(/REP_MAILBOX_FORBIDDEN/);
 
     // ludy_app cannot call rep_mailbox_credential_get.
     await expect(
@@ -359,7 +384,7 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
       asWorkerAgentSql(orgId, fakeAgentId, fakeRunId, 'SELECT * FROM ludy_crm.rep_mailbox_credential_get($1::uuid)', [
         conn.id,
       ]),
-    ).rejects.toThrow(/system context required|invalid_authorization_specification/i);
+    ).rejects.toThrow(/NO_CONTEXT/);
 
     // Worker in system context retrieves sealed credential cleanly.
     const workerCtx = await worker.query<{ credential: { keyId: string; envelope: string } | null }>(
@@ -370,16 +395,12 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
     expect(workerCtx.credential?.keyId).toBe(sealed.keyId);
 
     // Create contact & ingest one private_to_rep message.
-    const { id: contactId } = await api.execute<{ id: string }>(
+    const { partyId: contactId } = await api.execute<{ partyId: string }>(
       'kernel.party.create',
       {
         kind: 'person',
         name: 'Private Contact',
         email: 'vip@client.example',
-        phone: null,
-        taxCode: null,
-        address: null,
-        notes: null,
       },
       { actor: asUser(owner), orgId },
     );
@@ -394,7 +415,7 @@ suite('CRM Wave J4 rep mailbox OAuth, credentials, and RLS invariants (#13111)',
       'crm.rep_mailbox.ingest_batch',
       {
         connectionId: conn.id,
-        syncCursor: 'c1',
+        nextSyncCursor: 'c1',
         messages: [
           {
             providerMessageId: 'priv-1',
