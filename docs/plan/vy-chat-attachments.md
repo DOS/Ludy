@@ -194,6 +194,7 @@ CREATE INDEX IF NOT EXISTS member_coworker_attachment_expires_idx
 - **Retention:** Default `expires_at = now() + interval '30 days'`. A nightly worker sweep executes a narrow `SECURITY DEFINER` function (`SET search_path = pg_catalog, pg_temp`, granted only to `ludy_worker`) that deletes expired or soft-deleted rows past grace period and returns unreferenced `tmp/<org_id>/<sha256>` keys for `BlobStore.delete()`.
 - **`org_purge`:** Restate `ludy_kernel.org_purge(integer)` verbatim from the latest migration, adding `'ludy_kernel.member_coworker_attachment'` to `v_kernel_first` immediately before `'ludy_kernel.member_coworker_thread'`, and collecting its `storage_key` values into `blob_keys` before deletion so closed orgs leave zero orphaned blobs.
 - **Audit privacy:** `kernel.coworker.attachment.create`, `.link`, and `.delete` audit payloads log only `{ attachmentId, threadId, contentType, sizeBytes, sha256, extractionStatus }` (never `filename`, `extracted_text`, or file bytes).
+- **Concurrency and deadlock safety:** Every command mutating `ludy_kernel.member_coworker_attachment` (`create`, `link`, `delete`) acquires a row lock (`SELECT 1 FROM ludy_kernel.member_coworker_thread WHERE org_id = $1 AND id = $2 FOR UPDATE`) on the parent thread row first inside its transaction. This prevents deadlocks across concurrent child-row mutations and atomically serializes the per-thread pending attachment cap check (max 10 unattached uploads).
 
 ---
 
