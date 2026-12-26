@@ -225,6 +225,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'servicePacks',
       'giftCards',
       'affiliates',
+      'leadScoring',
       'repMailbox',
     ],
   },

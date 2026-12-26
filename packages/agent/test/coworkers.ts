@@ -3307,6 +3307,29 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         'crm.lifecycle_birthday_campaign_suggest',
       ),
     ),
+    cleanCase('crm.lead_score_followup.clean', 'crm.lead_score_followup', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.leadScoreFollowupWords(
+              {
+                locale: 'vi',
+                tier: 'hot',
+                surging: true,
+                topSignalTypes: ['inbox_reply', 'quote_viewed'],
+                suggestedAction: 'quote',
+                hasOpenDeal: true,
+                hasConversation: true,
+                hasEmail: true,
+                hasPhone: true,
+              },
+              ['An Nhiên', 'Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.lead_score_followup',
+      ),
+    ),
     cleanCase('crm.restock_waitlist_notice_draft.clean', 'crm.restock_waitlist_notice_draft', 'vi', () =>
       runCleanChecked(
         async () =>

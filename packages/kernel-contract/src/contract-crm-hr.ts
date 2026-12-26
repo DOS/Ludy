@@ -475,6 +475,24 @@ import {
   zSalesWeekSummaryInput,
 } from './crm-sales-week.ts';
 import {
+  zLeadScoreCreateFollowupTaskInput,
+  zLeadScoreCreateFollowupTaskResult,
+  zLeadScorePartyGetInput,
+  zLeadScorePartyGetResult,
+  zLeadScoreQueueListInput,
+  zLeadScoreQueueListResult,
+  zLeadScoreRecomputeInput,
+  zLeadScoreRecomputeResult,
+  zLeadScoreRulesListInput,
+  zLeadScoreRulesListResult,
+  zLeadScoreRulesResetInput,
+  zLeadScoreRulesResetResult,
+  zLeadScoreRulesSaveInput,
+  zLeadScoreRulesSaveResult,
+  zLeadScoreSuggestFollowupInput,
+  zLeadScoreSuggestFollowupResult,
+} from './crm-lead-scoring.ts';
+import {
   zLifecycleDueListInput,
   zLifecycleDueListResult,
   zLifecycleEnrollSequenceInput,
@@ -2204,6 +2222,17 @@ export const crmContract = {
     draftExpiryReminder: oc.input(zGiftCardExpiryDraftInput).output(zGiftCardExpiryDraftResult),
     sendExpiryReminder: oc.input(zGiftCardSendExpiryReminderInput).output(zGiftCardSendExpiryReminderResult),
     draftPromoCopy: oc.input(zGiftCardPromoDraftInput).output(zGiftCardPromoDraftResult),
+  },
+  // Deterministic + AI Lead Scoring Rules and Hot-Lead Priority Queue (#13109, Wave J2).
+  leadScoring: {
+    rulesList: oc.input(zLeadScoreRulesListInput).output(zLeadScoreRulesListResult),
+    rulesSave: oc.input(zLeadScoreRulesSaveInput).output(zLeadScoreRulesSaveResult),
+    rulesReset: oc.input(zLeadScoreRulesResetInput).output(zLeadScoreRulesResetResult),
+    queueList: oc.input(zLeadScoreQueueListInput).output(zLeadScoreQueueListResult),
+    partyGet: oc.input(zLeadScorePartyGetInput).output(zLeadScorePartyGetResult),
+    recompute: oc.input(zLeadScoreRecomputeInput).output(zLeadScoreRecomputeResult),
+    suggestFollowup: oc.input(zLeadScoreSuggestFollowupInput).output(zLeadScoreSuggestFollowupResult),
+    createFollowupTask: oc.input(zLeadScoreCreateFollowupTaskInput).output(zLeadScoreCreateFollowupTaskResult),
   },
   // Customer Birthday Perks and Product Consumable Reorder Cadence (#12846, Wave I2).
   lifecycle: {
