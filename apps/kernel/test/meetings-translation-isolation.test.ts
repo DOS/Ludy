@@ -555,6 +555,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_social_flash_sales_restock_waitlist.sql',
       // #13109 (Wave J2 deterministic + AI lead scoring rules and hot-lead priority queue): org_purge restates the full table list adding ludy_crm.lead_score_snapshot and ludy_crm.lead_score_rule ahead of ludy_kernel.party, preserving the meetings translation policy intact.
       'ludy_crm_lead_scoring.sql',
+      // #13114 (Vy chat attachments Slice 1b): org_purge restates the full table list adding ludy_kernel.member_coworker_attachment ahead of member_coworker_thread and collecting coworker/<org_id>/<sha256> blob keys, preserving the meetings translation policy intact.
+      'ludy_kernel_member_coworker_attachment.sql',
       // #13111 (Wave J4 2-way sales rep mailbox sync): org_purge restates the full table list adding ludy_crm.rep_mailbox_proposal, rep_mailbox_message, rep_mailbox_credential, and rep_mailbox_connection ahead of rep_style_profile, preserving the meetings translation policy intact.
       'ludy_crm_rep_mailbox_sync.sql',
     ]);

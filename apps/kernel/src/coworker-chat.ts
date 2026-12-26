@@ -25,29 +25,62 @@ import {
   type ExternalAgentStreamEvent,
   withAiScope,
 } from '@ludy/agent';
-import { COWORKER_ROSTER, plainLine, zId } from '@ludy/kernel-contract';
+import { ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
 import {
+  COWORKER_ATTACHMENT_MAX_PER_TURN,
   COWORKER_EXTERNAL_ID_MAX_LEN,
   PAID_COWORKER_KEYS,
   assertPaidCoworkerBillingEntitled,
   resolveCoworkerBillingSnapshot,
   sanitizeCoworkerThreadTitle,
   zBoundedExternalId,
+  zCoworkerAttachmentWorkflowTarget,
   zCoworkerEntitlementStatus,
   zCoworkerExternalGrantMode,
   zCoworkerKey,
+  type CoworkerAttachmentForDispatch,
+  type CoworkerAttachmentForTurn,
+  type CoworkerAttachmentView,
   type CoworkerBillingSnapshotPort,
   type CoworkerChatPreflightResult,
   type CoworkerEntitlementView,
   type CoworkerThreadView,
 } from '@ludy/kernel';
-import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { COWORKER_ROSTER, HR_CV_MAX_BYTES, plainLine, zId, type UploadPurpose } from '@ludy/kernel-contract';
+import {
+  DomainError,
+  coworkerAttachmentKey,
+  putFile,
+  readVerified,
+  sha256Hex,
+  type BlobStore,
+  type Runtime,
+  type UserActor,
+} from '@ludy/kernel-runtime';
+import { hrCvBlobKey } from '@ludy/mod-hr';
+import { signDocxBlobKey } from '@ludy/mod-sign';
 import { z } from 'zod';
 import { guardAiMeter } from './ai-meter.ts';
 import { actorOf, type AuthUser } from './auth.ts';
 import { ConcurrencyLimiter } from './concurrency.ts';
 import { isAllowedAppOrigin, type Config } from './config.ts';
+import {
+  ATTACHMENT_TURN_USER_TEXT_MAX_BYTES,
+  ATTACHMENT_UPLOAD_MAX_BODY_BYTES,
+  assertWorkflowMimeAllowed,
+  buildFramedTurnMessage,
+  extractCoworkerAttachment,
+  moduleForWorkflowTarget,
+  validateCoworkerAttachmentUpload,
+} from './coworker-chat-attachments.ts';
+import {
+  analyzeCompanyDossier,
+  getSharedTaxLookupLimiter,
+  getSharedWebsiteProbe,
+} from './crm-company-dossier.ts';
 import { RateLimiter } from './rate-limit.ts';
+import { getRuntimeExtractClient } from './hr-id-ocr.ts';
+import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 
 const SUBJECT_MAX_LEN = 256;
 const STEALTH_AND_CF_RE = /(?![\t\n\r])\p{Cc}|\p{Cf}|[\u{E0000}-\u{E007F}]/gu;
@@ -69,6 +102,9 @@ const DEFINITIVE_PROVISION_REFUSAL_CODES = new Set(['provision_limit_reached', '
 // 5 weighted tokens/min (burst + refill <= 10 calls/min) keeps total app traffic within 30 calls/min.
 const DEFAULT_PROVISION_PER_ORG_PER_MINUTE = 4;
 const DEFAULT_PROVISION_APP_PER_MINUTE = 5;
+const DEFAULT_ATTACHMENT_UPLOADS_PER_MEMBER_PER_MINUTE = 15;
+const DEFAULT_CONCURRENT_ATTACHMENT_EXTRACTIONS_TOTAL = 16;
+const DEFAULT_CONCURRENT_ATTACHMENT_EXTRACTIONS_PER_MEMBER = 2;
 
 const SSE_HEADERS = {
   'content-type': 'text/event-stream; charset=utf-8',
@@ -88,16 +124,46 @@ const zCreateThreadBody = z.object({
   title: z.string().max(1000).nullable().optional(),
 });
 
-const zSendMessageBody = z.object({
-  text: z
-    .string()
-    .refine((value) => {
-      const bytes = Buffer.byteLength(value, 'utf8');
-      return bytes >= 1 && bytes <= EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES;
-    }, `Message text must be between 1 and ${EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES} UTF-8 bytes`),
-  idempotencyKey: z
-    .string()
-    .regex(EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE, 'invalid idempotencyKey')
+const zSendMessageBody = z
+  .object({
+    text: z
+      .string()
+      .refine((value) => Buffer.byteLength(value, 'utf8') <= EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES, `Message text must be at most ${EXTERNAL_AGENT_MESSAGE_TEXT_MAX_BYTES} UTF-8 bytes`)
+      .optional(),
+    attachmentIds: z.array(zId).max(COWORKER_ATTACHMENT_MAX_PER_TURN).optional(),
+    idempotencyKey: z
+      .string()
+      .regex(EXTERNAL_AGENT_IDEMPOTENCY_KEY_RE, 'invalid idempotencyKey')
+      .optional(),
+  })
+  .superRefine((val, issueCtx) => {
+    const hasAttachments = (val.attachmentIds?.length ?? 0) > 0;
+    const textBytes = Buffer.byteLength(val.text ?? '', 'utf8');
+    if (!hasAttachments && textBytes < 1) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['text'],
+        message: 'Message text is required when no attachments are provided',
+      });
+    }
+    if (hasAttachments && textBytes > ATTACHMENT_TURN_USER_TEXT_MAX_BYTES) {
+      issueCtx.addIssue({
+        code: 'custom',
+        path: ['text'],
+        message: `Message text must be at most ${ATTACHMENT_TURN_USER_TEXT_MAX_BYTES} UTF-8 bytes when attachments are included`,
+      });
+    }
+  });
+
+const zDispatchAttachmentBody = z.strictObject({
+  target: zCoworkerAttachmentWorkflowTarget,
+  targetParams: z
+    .strictObject({
+      partyId: zId.optional(),
+      dealId: zId.optional(),
+      legalEntityId: zId.optional(),
+      openingId: zId.optional(),
+    })
     .optional(),
 });
 
@@ -115,6 +181,20 @@ export interface CoworkerChatRouteDeps {
   turnSlots?: ConcurrencyLimiter | undefined;
   provisionOrgLimiter?: RateLimiter | undefined;
   provisionAppLimiter?: RateLimiter | undefined;
+  store?: BlobStore | undefined;
+  extract?: ExtractClient | undefined;
+  requireAppOn?: ((orgId: string, module: string) => Promise<boolean>) | undefined;
+  ingestFile?: (
+    user: AuthUser,
+    orgId: string,
+    name: string,
+    bytes: Uint8Array,
+    sha256?: string,
+    purpose?: UploadPurpose,
+    legalEntityId?: string,
+  ) => Promise<{ fileId: string; duplicate: boolean }>;
+  attachmentUploadLimiter?: RateLimiter | undefined;
+  attachmentExtractSlots?: ConcurrencyLimiter | undefined;
   problem: (c: Context, error: unknown) => Response;
 }
 
@@ -208,6 +288,22 @@ function requireParamThreadId(c: Context): string {
     throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
   }
   return parsed.data;
+}
+
+function requireParamAttachmentId(c: Context): string {
+  const parsed = zId.safeParse(c.req.param('attachmentId'));
+  if (!parsed.success) {
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+  }
+  return parsed.data;
+}
+
+function requireVyAttachmentCoworkerKey(c: Context): 'gm' {
+  const key = requireParamCoworkerKey(c);
+  if (key !== 'gm') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ trợ lý Vy mới hỗ trợ đính kèm tệp trong cuộc trò chuyện');
+  }
+  return key;
 }
 
 async function readOptionalJsonBody(c: Context): Promise<unknown> {
@@ -373,6 +469,15 @@ export function mountCoworkerChatRoutes(
     deps.provisionOrgLimiter ?? new RateLimiter({ perMinute: DEFAULT_PROVISION_PER_ORG_PER_MINUTE, maxKeys: 10_000 });
   const provisionAppLimiter =
     deps.provisionAppLimiter ?? new RateLimiter({ perMinute: DEFAULT_PROVISION_APP_PER_MINUTE, maxKeys: 1 });
+  const attachmentUploadLimiter =
+    deps.attachmentUploadLimiter ??
+    new RateLimiter({ perMinute: DEFAULT_ATTACHMENT_UPLOADS_PER_MEMBER_PER_MINUTE, maxKeys: 10_000 });
+  const attachmentExtractSlots =
+    deps.attachmentExtractSlots ??
+    new ConcurrencyLimiter({
+      total: DEFAULT_CONCURRENT_ATTACHMENT_EXTRACTIONS_TOTAL,
+      perKey: DEFAULT_CONCURRENT_ATTACHMENT_EXTRACTIONS_PER_MEMBER,
+    });
   const tryProvisionRateLimit = (
     orgId: string,
     weight: 1 | 2,
@@ -799,6 +904,23 @@ export function mountCoworkerChatRoutes(
           throw new AiMeterMissingError('kernel.coworker_chat');
         }
 
+        const uniqueAttachmentIds =
+          parsed.data.attachmentIds && parsed.data.attachmentIds.length > 0
+            ? [...new Set(parsed.data.attachmentIds)]
+            : [];
+        if (uniqueAttachmentIds.length > 0 && coworkerKey !== 'gm') {
+          throw new DomainError('FORBIDDEN', 403, 'Chỉ trợ lý Vy mới hỗ trợ đính kèm tệp trong cuộc trò chuyện');
+        }
+        let messageText = parsed.data.text ?? '';
+        if (uniqueAttachmentIds.length > 0) {
+          const resolved = await runtime.query<{ attachments: CoworkerAttachmentForTurn[] }>(
+            'kernel.coworker.attachment.resolve_for_turn',
+            { threadId, attachmentIds: uniqueAttachmentIds },
+            { actor, orgId },
+          );
+          messageText = buildFramedTurnMessage(parsed.data.text, resolved.attachments);
+        }
+
         const slotKey = `${orgId}:${user.userId}`;
         const releaseSlot = turnSlots.tryAcquire(slotKey);
         if (!releaseSlot) {
@@ -861,14 +983,18 @@ export function mountCoworkerChatRoutes(
                 { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
                 verified,
               ),
-              text: parsed.data.text,
+              text: messageText,
               idempotencyKey,
               signal: turnAbort.signal,
             })[Symbol.asyncIterator]();
 
           const first = await withAiScope({ orgId, meter: trackedMeter }, () => iterator.next());
           let observedUsage: { inputTokens: number; outputTokens: number } | null = null;
+          let observedMessageId: string | null = null;
           const trackUsage = (event: ExternalAgentStreamEvent) => {
+            if (event.type === 'agent.message' && event.messageId) {
+              observedMessageId = event.messageId;
+            }
             if ((event.type === 'agent.message' || event.type === 'session.status_idle') && event.usage) {
               observedUsage = {
                 inputTokens: event.usage.inputTokens ?? 0,
@@ -877,6 +1003,22 @@ export function mountCoworkerChatRoutes(
             }
           };
           if (!first.done) trackUsage(first.value);
+
+          // Link attachments as soon as the gateway accepts the turn (first event received), so interrupted
+          // or aborted streams do not leave already-sent files stuck in the 10-pending thread cap.
+          if (uniqueAttachmentIds.length > 0) {
+            await runtime
+              .execute(
+                'kernel.coworker.attachment.link',
+                {
+                  threadId: thread.id,
+                  attachmentIds: uniqueAttachmentIds,
+                  messageId: observedMessageId ?? idempotencyKey,
+                },
+                { actor, orgId },
+              )
+              .catch(() => {});
+          }
 
           let firstPending = first.done ? null : first.value;
           let streamFinished = first.done;
@@ -1066,6 +1208,419 @@ export function mountCoworkerChatRoutes(
           signal: c.req.raw.signal,
         });
         return c.json(result);
+      } catch (error) {
+        return respondError(c, problem, error);
+      }
+    },
+  );
+
+  // Vy chat attachment routes (#13114, docs/plan/vy-chat-attachments.md):
+  // Mounted after global /api/* bearer authentication middleware; restricted to coworkerKey === 'gm' (Vy).
+  app.post(
+    '/api/orgs/:orgId/coworkers/:key/threads/:threadId/attachments',
+    bodyLimit({ maxSize: ATTACHMENT_UPLOAD_MAX_BODY_BYTES }),
+    async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('x-content-type-options', 'nosniff');
+      try {
+        const user = c.get('user');
+        assertAllowedBrowserOrigin(c, config);
+        resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
+        const orgId = requireParamOrgId(c);
+        const coworkerKey = requireVyAttachmentCoworkerKey(c);
+        const threadId = requireParamThreadId(c);
+        const actor = actorOf(user);
+
+        await runtime.query<CoworkerChatPreflightResult>(
+          'kernel.coworker.chat.preflight',
+          {
+            coworkerKey,
+            threadId,
+            mode: 'send_message',
+            requireConfigured: externalAgentEnabled,
+          },
+          { actor, orgId },
+        );
+
+        const rateKey = `${orgId}:${user.userId}`;
+        const rateDecision = attachmentUploadLimiter.take(rateKey);
+        if (!rateDecision.allowed) {
+          c.header('retry-after', String(rateDecision.retryAfterSeconds));
+          throw new DomainError('RATE_LIMITED', 429, 'Bạn tải lên tệp đính kèm quá nhanh, hãy thử lại sau');
+        }
+
+        const releaseExtractSlot = attachmentExtractSlots.tryAcquire(rateKey);
+        if (!releaseExtractSlot) {
+          c.header('retry-after', String(TURN_BUSY_RETRY_SECONDS));
+          throw new DomainError('RATE_LIMITED', 429, 'Đang xử lý tệp đính kèm khác của bạn, hãy chờ trong giây lát');
+        }
+
+        let bytes: Uint8Array | null = null;
+        try {
+          if (!deps.store) {
+            throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+          }
+          let form: FormData;
+          try {
+            form = await c.req.raw.formData();
+          } catch {
+            throw new DomainError('INVALID', 400, 'Yêu cầu tải lên phải là multipart/form-data hợp lệ');
+          }
+          const entry = form.get('file');
+          if (!(entry instanceof File)) {
+            throw new DomainError('ATTACHMENT_FILE_MISSING', 400, 'Chưa chọn tệp đính kèm');
+          }
+          if (entry.size === 0) {
+            throw new DomainError('ATTACHMENT_INVALID', 422, 'Tệp đính kèm rỗng');
+          }
+          if (entry.size > ATTACHMENT_UPLOAD_MAX_BODY_BYTES) {
+            throw new DomainError('ATTACHMENT_TOO_LARGE', 413, 'Tệp vượt quá giới hạn kích thước cho phép');
+          }
+
+          bytes = new Uint8Array(await entry.arrayBuffer());
+          const validated = validateCoworkerAttachmentUpload({
+            filename: entry.name || '',
+            declaredMime: entry.type || '',
+            bytes,
+          });
+          const sha256 = sha256Hex(bytes);
+          const extractClient = deps.extract ?? getRuntimeExtractClient(runtime);
+          const storageKey = coworkerAttachmentKey(orgId, sha256);
+
+          if (extractClient) {
+            // Single-process / direct-extract path: extract in sandbox BEFORE admitting quota or writing to
+            // BlobStore so corrupt/encrypted files or extractor outages never leave orphaned blobs behind.
+            const extracted = await extractCoworkerAttachment(extractClient, validated, bytes);
+            await runtime.execute<{ counted: boolean }>(
+              'kernel.file.upload.admit',
+              { sizeBytes: bytes.byteLength },
+              { actor, orgId },
+            );
+            const generation = await putFile(deps.store, storageKey, bytes, validated.contentType, sha256);
+            const attachment = await runtime.execute<CoworkerAttachmentView>(
+              'kernel.coworker.attachment.create',
+              {
+                threadId,
+                storageKey,
+                generation,
+                sha256,
+                filename: validated.filename,
+                contentType: validated.contentType,
+                sizeBytes: bytes.byteLength,
+                extractionKind: extracted.extractionKind,
+                extractionStatus: extracted.extractionStatus,
+                extractedText: extracted.extractedText,
+                extractedMeta: extracted.extractedMeta,
+              },
+              { actor, orgId },
+            );
+            return c.json({ attachment }, 201);
+          }
+
+          // Split API/worker topology (EXTRACT_URL is null on the API container, set only on the worker):
+          // store verified bytes, create a pending row (emitting kernel.coworker.attachment.extract_queued),
+          // and poll briefly for fast completion before returning 202 Accepted if still extracting.
+          await runtime.execute<{ counted: boolean }>(
+            'kernel.file.upload.admit',
+            { sizeBytes: bytes.byteLength },
+            { actor, orgId },
+          );
+          const generation = await putFile(deps.store, storageKey, bytes, validated.contentType, sha256);
+          let attachment = await runtime.execute<CoworkerAttachmentView>(
+            'kernel.coworker.attachment.create',
+            {
+              threadId,
+              storageKey,
+              generation,
+              sha256,
+              filename: validated.filename,
+              contentType: validated.contentType,
+              sizeBytes: bytes.byteLength,
+              extractionKind: validated.extractKind,
+              extractionStatus: 'pending',
+              extractedText: null,
+              extractedMeta: {},
+            },
+            { actor, orgId },
+          );
+          const pollDeadline = Date.now() + 1_500;
+          while (attachment.extractionStatus === 'pending' && Date.now() < pollDeadline) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            attachment = await runtime.query<CoworkerAttachmentView>(
+              'kernel.coworker.attachment.get',
+              { threadId, attachmentId: attachment.id },
+              { actor, orgId },
+            );
+          }
+          if (attachment.extractionStatus === 'failed') {
+            await runtime
+              .execute(
+                'kernel.coworker.attachment.delete',
+                { threadId, attachmentId: attachment.id },
+                { actor, orgId },
+              )
+              .catch(() => {});
+            throw new DomainError(
+              'ATTACHMENT_INVALID',
+              422,
+              'Tệp đính kèm bị hỏng, có mật khẩu bảo vệ hoặc vượt giới hạn xử lý',
+            );
+          }
+          return c.json({ attachment }, attachment.extractionStatus === 'pending' ? 202 : 201);
+        } finally {
+          bytes?.fill(0);
+          releaseExtractSlot();
+        }
+      } catch (error) {
+        return respondError(c, problem, error);
+      }
+    },
+  );
+
+  app.get('/api/orgs/:orgId/coworkers/:key/threads/:threadId/attachments', async (c) => {
+    c.header('cache-control', 'no-store');
+    c.header('x-content-type-options', 'nosniff');
+    try {
+      const user = c.get('user');
+      resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
+      const orgId = requireParamOrgId(c);
+      requireVyAttachmentCoworkerKey(c);
+      const threadId = requireParamThreadId(c);
+      const actor = actorOf(user);
+      const { attachments } = await runtime.query<{ attachments: CoworkerAttachmentView[] }>(
+        'kernel.coworker.attachment.list',
+        { threadId },
+        { actor, orgId },
+      );
+      return c.json({ attachments });
+    } catch (error) {
+      return respondError(c, problem, error);
+    }
+  });
+
+  app.delete('/api/orgs/:orgId/coworkers/:key/threads/:threadId/attachments/:attachmentId', async (c) => {
+    c.header('cache-control', 'no-store');
+    c.header('x-content-type-options', 'nosniff');
+    try {
+      const user = c.get('user');
+      assertAllowedBrowserOrigin(c, config);
+      resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
+      const orgId = requireParamOrgId(c);
+      requireVyAttachmentCoworkerKey(c);
+      const threadId = requireParamThreadId(c);
+      const attachmentId = requireParamAttachmentId(c);
+      const actor = actorOf(user);
+      await runtime.execute(
+        'kernel.coworker.attachment.delete',
+        { threadId, attachmentId },
+        { actor, orgId },
+      );
+      return c.body(null, 204);
+    } catch (error) {
+      return respondError(c, problem, error);
+    }
+  });
+
+  app.post(
+    '/api/orgs/:orgId/coworkers/:key/threads/:threadId/attachments/:attachmentId/dispatch',
+    bodyLimit({ maxSize: 16 * 1024 }),
+    async (c) => {
+      c.header('cache-control', 'no-store');
+      c.header('x-content-type-options', 'nosniff');
+      try {
+        const user = c.get('user');
+        assertAllowedBrowserOrigin(c, config);
+        resolveVerifiedMemberSubject(user, config.AUTH_ISSUER);
+        const orgId = requireParamOrgId(c);
+        requireVyAttachmentCoworkerKey(c);
+        const threadId = requireParamThreadId(c);
+        const attachmentId = requireParamAttachmentId(c);
+        const rawBody: unknown = await c.req.json().catch(() => null);
+        const parsed = zDispatchAttachmentBody.safeParse(rawBody);
+        if (!parsed.success) {
+          throw new DomainError('INVALID', 422, 'Thông tin chuyển tệp sang quy trình không hợp lệ');
+        }
+        const actor = actorOf(user);
+        const attachment = await runtime.query<CoworkerAttachmentForDispatch>(
+          'kernel.coworker.attachment.get_for_dispatch',
+          { threadId, attachmentId },
+          { actor, orgId },
+        );
+        const target = parsed.data.target;
+        const targetParams = parsed.data.targetParams ?? {};
+        assertWorkflowMimeAllowed(target, attachment.contentType);
+
+        const targetModule = moduleForWorkflowTarget(target);
+        if (deps.requireAppOn) {
+          const enabled = await deps.requireAppOn(orgId, targetModule);
+          if (!enabled) {
+            throw new DomainError('NOT_FOUND', 404, 'Ứng dụng đích chưa được bật cho tổ chức này');
+          }
+        }
+        if (!deps.store) {
+          throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+        }
+
+        const rateKey = `${orgId}:${user.userId}`;
+        const rateDecision = attachmentUploadLimiter.take(rateKey);
+        if (!rateDecision.allowed) {
+          c.header('retry-after', String(rateDecision.retryAfterSeconds));
+          throw new DomainError('RATE_LIMITED', 429, 'Bạn thực hiện quá nhiều thao tác tệp đính kèm, hãy thử lại sau');
+        }
+        const releaseDispatchSlot = attachmentExtractSlots.tryAcquire(rateKey);
+        if (!releaseDispatchSlot) {
+          c.header('retry-after', String(TURN_BUSY_RETRY_SECONDS));
+          throw new DomainError('RATE_LIMITED', 429, 'Đang xử lý tệp đính kèm khác của bạn, hãy chờ trong giây lát');
+        }
+
+        let bytes: Uint8Array | null = null;
+        try {
+          bytes = await readVerified(
+            deps.store,
+            {
+              key: attachment.storageKey,
+              generation: attachment.generation,
+              sha256: attachment.sha256,
+            },
+            attachment.sizeBytes,
+          );
+          if (target === 'finance_inbox') {
+            if (!deps.ingestFile) {
+              throw new DomainError('SERVICE_UNAVAILABLE', 503, 'Chức năng nạp tệp vào Tài chính chưa sẵn sàng');
+            }
+            const ingested = await deps.ingestFile(
+              user,
+              orgId,
+              attachment.filename,
+              bytes,
+              attachment.sha256,
+              'document',
+              targetParams.legalEntityId,
+            );
+            return c.json({ target, result: ingested }, 201);
+          }
+
+          if (target === 'esign_draft') {
+            if (!deps.ingestFile) {
+              throw new DomainError('SERVICE_UNAVAILABLE', 503, 'Chức năng nạp tệp vào Ký điện tử chưa sẵn sàng');
+            }
+            if (attachment.contentType === 'application/pdf') {
+              const ingested = await deps.ingestFile(
+                user,
+                orgId,
+                attachment.filename,
+                bytes,
+                attachment.sha256,
+                'sign_document',
+              );
+              return c.json({ target, result: ingested }, 201);
+            }
+            await runtime.query('sign.docx_convert.authorize', {}, { actor, orgId });
+            const extractClient = deps.extract ?? getRuntimeExtractClient(runtime);
+            if (!extractClient) {
+              // Split API/worker topology (EXTRACT_URL is null on api): relay through worker sign.docx_convert job.
+              const jobId = randomUUID();
+              const inputStorageKey = signDocxBlobKey(orgId, attachment.sha256);
+              await runtime.execute(
+                'kernel.file.upload.admit',
+                { sizeBytes: bytes.byteLength },
+                { actor, orgId },
+              );
+              await deps.store.put(inputStorageKey, bytes, attachment.contentType);
+              await runtime.execute(
+                'sign.docx_convert.request',
+                { jobId, sha256: attachment.sha256, sizeBytes: bytes.byteLength },
+                { actor, orgId },
+              );
+              return c.json({ target, result: { status: 'pending', jobId } }, 202);
+            }
+            let converted: Awaited<ReturnType<ExtractClient['extract']>>;
+            try {
+              converted = await extractClient.extract('docx_to_pdf', bytes);
+            } catch (error) {
+              if (error instanceof ExtractServiceError) {
+                throw new DomainError('EXTRACT_UNAVAILABLE', 503, 'Dịch vụ chuyển đổi Word sang PDF tạm thời không phản hồi');
+              }
+              throw error;
+            }
+            if (!converted.ok || converted.kind !== 'docx_to_pdf') {
+              throw new DomainError('ATTACHMENT_INVALID', 422, 'Không chuyển được tệp Word sang PDF để tạo bản nháp ký');
+            }
+            const pdfBytes = Buffer.from(converted.pdfBase64, 'base64');
+            try {
+              const pdfSha = sha256Hex(pdfBytes);
+              const pdfName = attachment.filename.replace(/\.docx$/i, '.pdf');
+              const ingested = await deps.ingestFile(user, orgId, pdfName, pdfBytes, pdfSha, 'sign_document');
+              return c.json({ target, result: ingested }, 201);
+            } finally {
+              pdfBytes.fill(0);
+            }
+          }
+
+          if (target === 'crm_dossier') {
+            if (!targetParams.partyId && !targetParams.dealId) {
+              throw new DomainError('INVALID', 422, 'Cần chọn công ty (partyId) hoặc cơ hội (dealId) cho hồ sơ CRM');
+            }
+            const dossier = await analyzeCompanyDossier({
+              runtime,
+              orgId,
+              actor,
+              partyId: targetParams.partyId,
+              dealId: targetParams.dealId,
+              filename: attachment.filename,
+              mimeType: attachment.contentType as
+                | 'application/pdf'
+                | 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+              bytes,
+              locale: 'vi',
+              requestExternalResearch: false,
+              extract: deps.extract,
+              taxLookupAdapter: getPartyTaxLookupAdapter(runtime),
+              defaultTaxLookupLimiter: getSharedTaxLookupLimiter(runtime),
+              websiteProbe: getSharedWebsiteProbe(runtime),
+            });
+            return c.json({ target, result: { dossier } }, 201);
+          }
+
+          // target === 'hr_cv'
+          if (bytes.byteLength > HR_CV_MAX_BYTES) {
+            throw new DomainError('ATTACHMENT_TOO_LARGE', 413, 'Tệp CV vượt quá giới hạn 10 MB của phân hệ Tuyển dụng');
+          }
+          await runtime.query(
+            'hr.recruiting.cv_extract.authorize',
+            {
+              ...(targetParams.legalEntityId ? { legalEntityId: targetParams.legalEntityId } : {}),
+              ...(targetParams.openingId ? { openingId: targetParams.openingId } : {}),
+            },
+            { actor, orgId },
+          );
+          const jobId = randomUUID();
+          const kind = attachment.contentType === 'application/pdf' ? 'pdf_text' : 'docx_text';
+          const stagingKey = hrCvBlobKey(orgId, attachment.sha256);
+          await runtime.execute(
+            'kernel.file.upload.admit',
+            { sizeBytes: bytes.byteLength },
+            { actor, orgId },
+          );
+          await deps.store.put(stagingKey, bytes, attachment.contentType);
+          await runtime.execute(
+            'hr.recruiting.cv_extract.request',
+            {
+              jobId,
+              kind,
+              ...(targetParams.legalEntityId ? { legalEntityId: targetParams.legalEntityId } : {}),
+              ...(targetParams.openingId ? { openingId: targetParams.openingId } : {}),
+              sizeBytes: bytes.byteLength,
+              sha256: attachment.sha256,
+              useAi: false,
+            },
+            { actor, orgId },
+          );
+          return c.json({ target, result: { status: 'pending', jobId } }, 202);
+        } finally {
+          bytes?.fill(0);
+          releaseDispatchSlot();
+        }
       } catch (error) {
         return respondError(c, problem, error);
       }

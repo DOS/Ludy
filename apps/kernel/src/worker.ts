@@ -117,7 +117,7 @@ import { runPushJob, type PushSender } from './web-push.ts';
 import { NATIVE_PUSH_SWEEP_MS, enqueueNativePushes, runNativePushJob, type NativePushJob, type NativePushSender } from './native-push.ts';
 import { DEFAULT_EXPORT_RETENTION_DAYS, runOrgExport } from './org-export.ts';
 import { archiveOutbox } from './outbox-retention.ts';
-import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
+import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepCoworkerOrphanBlobs, sweepExpiredCoworkerAttachments, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
 import {
   FINANCE_RECURRING_SALES_CRON,
   FINANCE_RECURRING_SALES_TZ,
@@ -166,6 +166,7 @@ import { MEETING_CHAT_SWEEP_CRON, MEETING_CHAT_SWEEP_EXPIRE_SECONDS, runMeetingC
 import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, queueNotesTodoFeedRevoke, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, runNotesTodoFeedRevoke, sweepNoteAttachmentBlobs, sweepNoteShareOtpCleanup, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob, type NotesTodoFeedRevokeJob } from './notes-worker.ts';
 import { sweepProjectTaskAttachmentBlobs } from './projects-attachments-worker.ts';
 import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-cv-worker.ts';
+import { runCoworkerAttachmentExtractJob, type CoworkerAttachmentExtractJob } from './coworker-chat-attachments.ts';
 import { MEETINGS_TRANSCRIPT_EXTRACT_RETRY_LIMIT, runMeetingsTranscriptExtractJob, type MeetingsTranscriptExtractJob } from './meeting-transcript-extract-worker.ts';
 import {
   SIGN_DOCX_RETRY_LIMIT,
@@ -2511,6 +2512,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await sweepStaging(deps.store);
       await sweepInboundBlobs(deps.store, deps.workerDb);
       await sweepTmpBlobs(deps.store);
+      await sweepExpiredCoworkerAttachments(deps.store, deps.workerDb).catch((error: unknown) => {
+        opsAlert('[retention] ALERT coworker attachment expiry sweep failed; the error is in the worker log', error);
+      });
+      await sweepCoworkerOrphanBlobs(deps.store, deps.workerDb);
       await sweepOrgOrphanBlobs(deps.store, deps.workerDb);
       await expireExports(deps.store, deps.runtime, exportRetentionDays);
       // Outbox events past their keep period (#997): archived to the WORM store, then deleted. Needs the archive.
@@ -3312,6 +3317,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   }
 
   // HR (#4446 Stage 5D): sandboxed CV PDF/DOCX extraction through crove-extract in the worker process (T12).
+  const coworkerAttachmentExtractConcurrency = extractWorkers(deps.extract);
+  await boss.work<CoworkerAttachmentExtractJob>(
+    QUEUES.coworkerAttachmentExtract,
+    { batchSize: 1, localConcurrency: coworkerAttachmentExtractConcurrency, pollingIntervalSeconds: EXTRACT_POLL_SECONDS },
+    async ([job]) => {
+      if (!job) return;
+      await runCoworkerAttachmentExtractJob({
+        runtime: deps.runtime,
+        workerDb: deps.workerDb,
+        store: deps.store,
+        extract: deps.extract,
+        orgId: job.data.orgId,
+        attachmentId: job.data.attachmentId,
+      });
+    },
+  );
+
   if (hr) {
     const hrCvConcurrency = extractWorkers(deps.extract);
     await boss.work<HrCvExtractJob>(
@@ -6690,6 +6712,19 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               if (notes) {
                 await queueNotesMemberPurge(boss, row);
                 await queueNotesTodoFeedRevoke(boss, row);
+              }
+              if (row.type === 'kernel.coworker.attachment.extract_queued') {
+                const attachmentId = String(row.payload.attachmentId);
+                await boss.send(
+                  QUEUES.coworkerAttachmentExtract,
+                  { orgId: row.org_id, attachmentId },
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.coworkerAttachmentExtract, attachmentId),
+                    retryLimit: 3,
+                    retryDelay: 5,
+                    retryBackoff: true,
+                  },
+                );
               }
               if (notes && row.type === 'notes.attachment.extract_queued') {
                 await queueNoteAttachmentExtract(boss, row);
