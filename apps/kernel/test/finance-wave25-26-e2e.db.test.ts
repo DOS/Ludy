@@ -19,13 +19,13 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type {
   CashBasisPnl,
   FinanceOverview,
-  FinanceRecurringInvoiceGenerateDraftsResult,
-  FinanceRecurringInvoiceTemplateSaved,
-  FinanceRecurringInvoiceTemplatesList,
   PaymentCollectionIntentView,
   PeriodReviewQueryRow,
   PeriodReviewSignoffView,
   PeriodReviewSummaryOut,
+  RecurringSalesInvoice,
+  RecurringSalesInvoiceGenerateForMonthResult,
+  RecurringSalesInvoiceList,
   VirtualAccountAssignmentView,
 } from '@ludy/kernel-contract';
 import {
@@ -959,45 +959,46 @@ suite('Waves 25-26 offline sandbox E2E integration (#13003)', () => {
     );
     expect(overviewOrgB.empty).toBe(true);
 
-    // 4b. Recurring Customer Invoice draft generation (unissued drafts, idempotent, zero auto-post)
-    const tpl = await rt.execute<FinanceRecurringInvoiceTemplateSaved>(
-      'finance.recurring_invoice_template.set',
+    // 4b. Recurring Sales Invoice draft generation (unissued drafts, idempotent, zero auto-post; unified #13038)
+    const tpl = await rt.execute<RecurringSalesInvoice>(
+      'finance.recurring_sales_invoice.create',
       {
-        partyId: customerPartyId,
-        label: 'Monthly Retainer Package',
-        frequency: 'monthly',
+        name: 'Monthly Retainer Package',
+        cadence: 'monthly',
         dayOfMonth: 15,
+        startDate: '2026-01-01',
         currency: 'VND',
-        autoPaymentLink: true,
+        attachPaymentLink: true,
+        buyer: { kind: 'business', partyId: customerPartyId, name: 'Khach hang A' },
         lines: [{ description: 'Advisory retainer', quantity: '1', unitPrice: '8000000', vatRate: '10%' }],
       },
       { orgId: orgA.orgId, actor: asUser(ownerA), idempotencyKey: randomUUID() },
     );
 
-    const gen1 = await rt.execute<FinanceRecurringInvoiceGenerateDraftsResult>(
-      'finance.recurring_invoice.generate_drafts',
-      { month: '2026-10', templateIds: [tpl.id] },
+    const gen1 = await rt.execute<RecurringSalesInvoiceGenerateForMonthResult>(
+      'finance.recurring_sales_invoice.generate_for_month',
+      { month: '2026-10', scheduleIds: [tpl.id] },
       { orgId: orgA.orgId, actor: asUser(ownerA), idempotencyKey: randomUUID() },
     );
     expect(gen1.created).toHaveLength(1);
     expect(gen1.created[0]?.total).toBe('8800000');
 
     // Re-running the same month is strictly idempotent.
-    const gen2 = await rt.execute<FinanceRecurringInvoiceGenerateDraftsResult>(
-      'finance.recurring_invoice.generate_drafts',
-      { month: '2026-10', templateIds: [tpl.id] },
+    const gen2 = await rt.execute<RecurringSalesInvoiceGenerateForMonthResult>(
+      'finance.recurring_sales_invoice.generate_for_month',
+      { month: '2026-10', scheduleIds: [tpl.id] },
       { orgId: orgA.orgId, actor: asUser(ownerA), idempotencyKey: randomUUID() },
     );
     expect(gen2.created).toHaveLength(0);
     expect(gen2.skipped[0]?.reason).toBe('already_generated');
 
-    // Org B cannot see Org A's recurring invoice templates.
-    const listB = await rt.query<FinanceRecurringInvoiceTemplatesList>(
-      'finance.recurring_invoice_templates.list',
-      { month: '2026-10' },
+    // Org B cannot see Org A's recurring sales invoice schedules.
+    const listB = await rt.query<RecurringSalesInvoiceList>(
+      'finance.recurring_sales_invoice.list',
+      {},
       { orgId: orgB.orgId, actor: asUser(ownerB) },
     );
-    expect(listB.templates).toEqual([]);
+    expect(listB.items).toEqual([]);
 
     // 4c. External Accountant Period Review Hub query & sign-off lifecycle
     const reviewQuery = await rt.execute<PeriodReviewQueryRow>(

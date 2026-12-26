@@ -4852,6 +4852,7 @@ export interface FinanceRecurringSalesInvoiceRunTable {
   error_code: string | null;
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  payment_collection_intent_id: string | null;
 }
 
 /** ludy_finance.recurring_sales_invoice */
@@ -4880,6 +4881,7 @@ export interface FinanceRecurringSalesInvoiceTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  attach_payment_link: Generated<boolean>;
 }
 
 /** ludy_finance.stock_alias */

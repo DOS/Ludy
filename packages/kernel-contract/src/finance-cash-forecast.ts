@@ -198,13 +198,13 @@ export const zCashForecastProjectInflowsSummary = z.object({
 });
 export type CashForecastProjectInflowsSummary = z.infer<typeof zCashForecastProjectInflowsSummary>;
 
-// Projected upcoming customer invoice inflow from an active recurring_invoice_template (#13049). Carries no template label or party name (PII-free, #5333).
+// Projected upcoming customer invoice inflow from an active recurring_sales_invoice schedule (#13049, #13038). Carries no schedule name or buyer name (PII-free, #5333).
 export const zCashForecastRecurringArItem = z.object({
   templateId: zId,
   period: zForecastPeriodYm,
   dueDate: zLocalDate,
   amount: zMoney,
-  frequency: z.enum(['monthly', 'quarterly']),
+  frequency: z.enum(['monthly', 'quarterly', 'yearly']),
   source: z.literal('recurring_ar'),
 });
 export type CashForecastRecurringArItem = z.infer<typeof zCashForecastRecurringArItem>;

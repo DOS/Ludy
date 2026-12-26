@@ -1484,6 +1484,7 @@ export const vi = {
       frequency: {
         monthly: 'Hằng tháng',
         quarterly: 'Hằng quý',
+        yearly: 'Hằng năm',
       },
       dedupNote: 'Đã loại trừ {count, plural, other {# kỳ đã tạo hóa đơn nháp}} để tránh tính trùng với công nợ phải thu mở.',
       otherCurrenciesNote: 'Có {count, plural, other {# mẫu bằng ngoại tệ khác}} không được cộng vào dự báo này.',
@@ -56872,7 +56873,6 @@ export const vi = {
       HOUSEHOLD_CNKD_MONTH_OPEN: 'Tháng này chưa kết thúc nên chưa xuất được tờ khai 01/CNKD; xuất được từ ngày hôm sau ngày cuối tháng',
       CASH_FORECAST_ITEM_LIMIT: 'Mỗi pháp nhân chỉ nhập được tối đa 100 khoản dự kiến; hãy xóa bớt một khoản trước khi thêm khoản mới.',
       RECURRING_EXPENSE_TEMPLATE_LIMIT: 'Mỗi pháp nhân chỉ lưu được tối đa 100 mẫu chi phí định kỳ; hãy xóa bớt một mẫu trước khi thêm mới.',
-      RECURRING_INVOICE_TEMPLATE_LIMIT: 'Mỗi pháp nhân chỉ lưu được tối đa 100 mẫu hóa đơn định kỳ; hãy xóa bớt một mẫu trước khi thêm mới.',
       PERIOD_ALREADY_COLLECTED: 'Kỳ hóa đơn này đã ghi nhận thanh toán từ nháp trước đó, không thể tạo lại yêu cầu thu tiền mới.',
       RECURRING_SALES_DATE_RANGE: 'Ngày lập hoặc ngày kết thúc của lịch hóa đơn định kỳ không hợp lệ.',
       RECURRING_SALES_ENDED: 'Lịch hóa đơn bán ra định kỳ đã kết thúc, không thể tạo thêm bản nháp.',
@@ -61651,22 +61651,13 @@ export const vi = {
         set: 'Tạo hoặc cập nhật một mẫu chứng từ chi phí định kỳ',
         remove: 'Xóa một mẫu chứng từ chi phí định kỳ',
       },
-      recurring_invoice_templates: {
-        list: 'Xem danh sách mẫu hóa đơn khách hàng định kỳ và trạng thái bản nháp trong tháng',
-      },
-      recurring_invoice_template: {
-        set: 'Tạo hoặc cập nhật một mẫu hóa đơn khách hàng định kỳ',
-        remove: 'Xóa một mẫu hóa đơn khách hàng định kỳ',
-      },
-      recurring_invoice: {
-        generate_drafts: 'Tạo bản nháp hóa đơn khách hàng định kỳ chưa phát hành và nháp link thu tiền (nếu bật) cho tháng',
-      },
       recurring_sales_invoice: {
         create: 'Tạo lịch lập bản nháp hóa đơn bán ra định kỳ',
         update: 'Cập nhật lịch lập bản nháp hóa đơn bán ra định kỳ',
         set_status: 'Đổi trạng thái hoạt động, tạm dừng hoặc kết thúc của lịch hóa đơn bán ra định kỳ',
         delete: 'Xóa một lịch hóa đơn bán ra định kỳ',
         run_period: 'Tạo bản nháp hóa đơn bán ra chưa phát hành cho một kỳ của lịch định kỳ',
+        generate_for_month: 'Tạo hàng loạt bản nháp hóa đơn bán ra chưa phát hành (và nháp link thu tiền nếu bật) cho tháng đã chọn',
         list: 'Xem danh sách lịch hóa đơn bán ra định kỳ',
         get: 'Xem chi tiết và lịch sử chạy của một lịch hóa đơn bán ra định kỳ',
         summary: 'Xem tổng hợp lịch hóa đơn bán ra định kỳ sắp đến hạn và bản nháp chờ phát hành',
@@ -77830,6 +77821,7 @@ export const vi = {
       nextRun: 'Kế tiếp: {date}',
       noNextRun: 'Không còn kỳ chạy tới',
       lastRun: 'Gần nhất: {date}',
+      paymentLinkBadge: 'Đính kèm link thu tiền',
     },
     cadence: {
       monthly: 'Hàng tháng',
@@ -77864,6 +77856,8 @@ export const vi = {
       delete: 'Xóa',
       scopedLabel: '{action}: {target}',
       viewGeneratedDraft: 'Mở bản nháp hóa đơn',
+      generateMonthLabel: 'Tạo nháp cho tháng',
+      generateForMonth: 'Tạo nháp tháng đã chọn',
     },
     form: {
       createTitle: 'Tạo lịch hóa đơn định kỳ',
@@ -77878,6 +77872,8 @@ export const vi = {
       endDateLabel: 'Ngày kết thúc (tùy chọn)',
       seriesLabel: 'Ký hiệu hóa đơn',
       seriesDefaultOption: 'Dùng ký hiệu mặc định',
+      attachPaymentLinkLabel: 'Tự động đính kèm nháp link thanh toán thu tiền (VND)',
+      attachPaymentLinkHint: 'Khi tạo bản nháp hóa đơn, hệ thống tạo thêm yêu cầu thu tiền ở trạng thái chờ duyệt; người dùng vẫn phải duyệt trước khi phát hành.',
       sectionBuyer: 'Thông tin người mua',
       pickCustomerLabel: 'Chọn nhanh từ danh sách khách hàng',
       pickCustomerPlaceholder: 'Tự nhập hoặc chọn khách hàng...',
@@ -77953,6 +77949,7 @@ export const vi = {
       deleted: 'Đã xóa lịch định kỳ.',
       runCreated: 'Đã tạo bản nháp hóa đơn cho kỳ {period}.',
       runAlreadyExists: 'Kỳ {period} đã có bản nháp hóa đơn từ trước.',
+      generateForMonthSummary: 'Tháng {month}: đã tạo {created} bản nháp (bỏ qua {skipped}, lỗi {failed}).',
       exportFailed: 'Không thể xuất tệp CSV. Vui lòng thử lại.',
     },
     empty: {

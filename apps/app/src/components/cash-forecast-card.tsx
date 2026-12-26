@@ -997,7 +997,12 @@ export function CashForecastView({
         recurringArItem: (period, frequency) =>
           tBaselineCsv('rows.recurringArItem', {
             period,
-            frequency: frequency === 'quarterly' ? t('recurringAr.frequency.quarterly') : t('recurringAr.frequency.monthly'),
+            frequency:
+              frequency === 'yearly'
+                ? t('recurringAr.frequency.yearly')
+                : frequency === 'quarterly'
+                  ? t('recurringAr.frequency.quarterly')
+                  : t('recurringAr.frequency.monthly'),
           }),
         scheduledDisbursementItem: (status) =>
           tBaselineCsv('rows.scheduledDisbursementItem', {

@@ -1454,6 +1454,7 @@ export const en = {
       frequency: {
         monthly: 'Monthly',
         quarterly: 'Quarterly',
+        yearly: 'Yearly',
       },
       dedupNote: 'Excluded {count, plural, one {# already-generated invoice draft} other {# already-generated invoice drafts}} to avoid double-counting with open AR.',
       otherCurrenciesNote: '{count, plural, one {# template in another currency is} other {# templates in other currencies are}} excluded from this forecast.',
@@ -56839,7 +56840,6 @@ export const en = {
       HOUSEHOLD_CNKD_MONTH_OPEN: 'This month has not ended yet, so the 01/CNKD file cannot be made; it is available the day after the month ends',
       CASH_FORECAST_ITEM_LIMIT: 'An entity holds at most 100 expected items; remove one before adding another.',
       RECURRING_EXPENSE_TEMPLATE_LIMIT: 'An entity holds at most 100 recurring fixed-expense templates; remove one before adding another.',
-      RECURRING_INVOICE_TEMPLATE_LIMIT: 'An entity holds at most 100 recurring customer invoice templates; remove one before adding another.',
       PERIOD_ALREADY_COLLECTED: 'This billing period already has a recorded payment from an earlier draft and cannot generate a duplicate collection intent.',
       RECURRING_SALES_DATE_RANGE: 'The recurring sales invoice schedule date range is invalid.',
       RECURRING_SALES_ENDED: 'This recurring sales invoice schedule has ended and cannot generate new drafts.',
@@ -61618,22 +61618,13 @@ export const en = {
         set: 'Create or update a recurring fixed-expense voucher template',
         remove: 'Remove a recurring fixed-expense voucher template',
       },
-      recurring_invoice_templates: {
-        list: 'View recurring customer invoice templates and monthly draft status',
-      },
-      recurring_invoice_template: {
-        set: 'Create or update a recurring customer invoice template',
-        remove: 'Remove a recurring customer invoice template',
-      },
-      recurring_invoice: {
-        generate_drafts: 'Generate unissued recurring customer invoice drafts and optional pending payment-link drafts for a month',
-      },
       recurring_sales_invoice: {
         create: 'Create a recurring sales e-invoice draft schedule',
         update: 'Update a recurring sales e-invoice draft schedule',
         set_status: 'Change status of a recurring sales e-invoice schedule (active, paused, or ended)',
         delete: 'Delete a recurring sales e-invoice schedule',
         run_period: 'Generate an unissued sales e-invoice draft for one billing period',
+        generate_for_month: 'Batch-generate unissued sales e-invoice drafts (and optional pending payment-link drafts) for a chosen month',
         list: 'List recurring sales e-invoice schedules',
         get: 'View recurring sales e-invoice schedule details and run history',
         summary: 'View recurring sales e-invoice upcoming billing and unissued draft summary',
@@ -77824,6 +77815,7 @@ export const en = {
       nextRun: 'Next: {date}',
       noNextRun: 'No upcoming run',
       lastRun: 'Last: {date}',
+      paymentLinkBadge: 'Payment link attached',
     },
     cadence: {
       monthly: 'Monthly',
@@ -77858,6 +77850,8 @@ export const en = {
       delete: 'Delete',
       scopedLabel: '{action}: {target}',
       viewGeneratedDraft: 'Open invoice draft',
+      generateMonthLabel: 'Generate drafts for month',
+      generateForMonth: 'Generate for month',
     },
     form: {
       createTitle: 'Create recurring invoice schedule',
@@ -77872,6 +77866,8 @@ export const en = {
       endDateLabel: 'End date (optional)',
       seriesLabel: 'Invoice series',
       seriesDefaultOption: 'Use default series',
+      attachPaymentLinkLabel: 'Attach pending payment link draft (VND)',
+      attachPaymentLinkHint: 'Creates a pending payment-collection intent alongside each generated draft; a person still approves before issuing.',
       sectionBuyer: 'Buyer details',
       pickCustomerLabel: 'Quick-pick existing customer',
       pickCustomerPlaceholder: 'Enter manually or select a customer...',
@@ -77947,6 +77943,7 @@ export const en = {
       deleted: 'Recurring schedule deleted.',
       runCreated: 'Generated unissued invoice draft for period {period}.',
       runAlreadyExists: 'An invoice draft already exists for period {period}.',
+      generateForMonthSummary: 'Month {month}: created {created} drafts ({skipped} skipped, {failed} failed).',
       exportFailed: 'Could not export CSV. Please try again.',
     },
     empty: {
