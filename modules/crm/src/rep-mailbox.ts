@@ -13,6 +13,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
+import { FREE_MAIL_DOMAINS } from './company-suggest.ts';
 import {
   REP_MAILBOX_DIRECTIONS,
   REP_MAILBOX_EXCLUDED_MAX,
@@ -69,22 +70,10 @@ export const REP_MAILBOX_DISCONNECT_REQUESTED_EVENT = 'crm.rep_mailbox.disconnec
 export const REP_MAILBOX_REPLY_REQUESTED_EVENT = 'crm.rep_mailbox.reply_requested';
 export const REP_MAILBOX_MESSAGE_INGESTED_EVENT = 'crm.rep_mailbox.message_ingested';
 
-// Public consumer mailbox domains: an org member signing up with @gmail.com must not cause every
-// customer @gmail.com email to be dropped as "internal", though the exact colleague email is always excluded.
-const FREE_CONSUMER_DOMAINS = new Set([
-  'gmail.com',
-  'googlemail.com',
-  'outlook.com',
-  'hotmail.com',
-  'live.com',
-  'msn.com',
-  'yahoo.com',
-  'yahoo.com.vn',
-  'icloud.com',
-  'me.com',
-  'proton.me',
-  'protonmail.com',
-]);
+// Public consumer mailbox domains (reusing the CRM module's canonical list including Vietnamese providers
+// such as vnn.vn and outlook.com.vn): an org member using a public provider must not cause every customer
+// on that domain to be dropped as "internal", though the exact colleague email is always excluded.
+const FREE_CONSUMER_DOMAINS = new Set(FREE_MAIL_DOMAINS);
 
 const EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
 const DOMAIN_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;

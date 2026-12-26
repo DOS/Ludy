@@ -380,8 +380,11 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     expect(pilotOff['api']?.environment?.['MEETINGS_DESKTOP_CAPTURE']).toBe('off');
   });
 
-  it('enables CRM_MAILBOX_SANDBOX only in local docker-compose.yml and forces it false on pilot api and worker (#13111)', () => {
-    expect(config(['docker-compose.yml'])['ludy']?.environment?.['CRM_MAILBOX_SANDBOX']).toBe('true');
+  it('defaults CRM_MAILBOX_SANDBOX to false in docker-compose.yml, forwards explicit true locally, and forces it false on pilot api and worker (#13111)', () => {
+    expect(config(['docker-compose.yml'])['ludy']?.environment?.['CRM_MAILBOX_SANDBOX']).toBe('false');
+    expect(
+      config(['docker-compose.yml'], { CRM_MAILBOX_SANDBOX: 'true' })['ludy']?.environment?.['CRM_MAILBOX_SANDBOX'],
+    ).toBe('true');
 
     const pilotDefault = config(['docker-compose.yml', 'compose.pilot.yml']);
     expect(pilotDefault['api']?.environment?.['CRM_MAILBOX_SANDBOX']).toBe('false');

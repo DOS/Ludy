@@ -1579,5 +1579,192 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     });
     expect(ovSync.messages).toHaveLength(1);
     expect(ovSync.nextCursor).toBe('2026-12-26T16:00:00.000Z');
+
+    // 14. Gmail backfill restarts cleanly from page 1 on HTTP 400 (stale saved pageToken).
+    const staleBackfillCalls: string[] = [];
+    const staleBackfillAdapter = new GmailMailboxAdapter({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      requestFn: async (url) => {
+        staleBackfillCalls.push(url);
+        if (url.includes('pageToken=stale-tok')) {
+          return {
+            url,
+            status: 400,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from('{"error":"invalid pageToken"}'),
+            truncated: false,
+          };
+        }
+        if (url.includes('/messages?')) {
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ messages: [{ id: 'recovered-1' }] })),
+            truncated: false,
+          };
+        }
+        return {
+          url,
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(
+            JSON.stringify({
+              id: 'recovered-1',
+              threadId: 'th-rec-1',
+              labelIds: ['INBOX'],
+              internalDate: String(Date.parse('2026-12-26T10:00:00Z')),
+              payload: {
+                headers: [
+                  { name: 'From', value: 'buyer@client.example' },
+                  { name: 'To', value: 'rep@sales.example' },
+                  { name: 'Subject', value: 'Recovered after stale token' },
+                ],
+                mimeType: 'text/plain',
+                body: { data: Buffer.from('Recovered body').toString('base64url') },
+              },
+            }),
+          ),
+          truncated: false,
+        };
+      },
+    });
+    const recSync = await staleBackfillAdapter.syncDelta({
+      accessToken: 'at',
+      mailboxEmail: 'rep@sales.example',
+      cursor: 'backfill:88888:1766000000:stale-tok',
+    });
+    expect(recSync.messages).toHaveLength(1);
+    expect(recSync.nextCursor).toBe('88888');
+    expect(staleBackfillCalls.some((u) => u.includes('pageToken=stale-tok'))).toBe(true);
+    expect(staleBackfillCalls.some((u) => u.includes('/messages?') && !u.includes('pageToken='))).toBe(true);
+
+    // 15. Worker refreshes once and retries on 401 during send or sync before marking mailbox expired.
+    let refreshCount = 0;
+    let sendCount = 0;
+    let deltaCount = 0;
+    const execCalls: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const retry401Runtime = {
+      query: async () => ({
+        connection: {
+          id: '00000000-0000-4000-8000-000000000020',
+          memberId: '00000000-0000-4000-8000-000000000021',
+          provider: 'gmail' as const,
+          mailboxEmail: 'rep@sales.example',
+          displayName: 'Rep',
+          syncCursor: '12345',
+          status: 'active' as const,
+          sandboxMode: false,
+          expiresAt: '2026-12-27T12:00:00.000Z',
+          lastSyncedAt: '2026-12-26T10:00:00.000Z',
+          connectedAt: '2026-12-20T00:00:00.000Z',
+          updatedAt: '2026-12-26T10:00:00.000Z',
+        },
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed').toString('base64') },
+        pendingReplies: [
+          {
+            id: '00000000-0000-4000-8000-000000000099',
+            threadId: 'th-1',
+            replyToProviderMessageId: null,
+            fromEmail: 'rep@sales.example',
+            toEmails: ['buyer@client.example'],
+            subject: 'Re: Quote',
+            bodyText: 'Hello',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+        sampleContacts: [],
+      }),
+      execute: async (name: string, input: Record<string, unknown>) => {
+        execCalls.push({ name, input });
+        if (name === 'crm.rep_mailbox.reply_claim') {
+          return {
+            claimed: true,
+            message: {
+              id: '00000000-0000-4000-8000-000000000099',
+              threadId: 'th-1',
+              replyToProviderMessageId: null,
+              fromEmail: 'rep@sales.example',
+              toEmails: ['buyer@client.example'],
+              subject: 'Re: Quote',
+              bodyText: 'Hello',
+              createdAt: new Date().toISOString(),
+            },
+          };
+        }
+        if (name === 'crm.rep_mailbox.ingest_batch') return { ingested: 0 };
+        return {};
+      },
+    } as unknown as Runtime;
+    const retry401Broker = {
+      id: 'k1',
+      open: () =>
+        JSON.stringify({
+          accessToken: 'early-invalidated-token',
+          refreshToken: 'valid-refresh',
+          scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        }),
+      seal: () => ({ keyId: 'k1', envelope: Buffer.from('sealed-new') }),
+    } as unknown as CredentialBroker;
+    const retry401Adapter = new GmailMailboxAdapter({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      requestFn: async (url, req) => {
+        if (url === 'https://oauth2.googleapis.com/token') {
+          refreshCount += 1;
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(
+              JSON.stringify({ access_token: 'fresh-token', expires_in: 3600, scope: 'https://www.googleapis.com/auth/gmail.readonly' }),
+            ),
+            truncated: false,
+          };
+        }
+        const auth = req.headers?.authorization;
+        if (url.endsWith('/messages/send')) {
+          sendCount += 1;
+          if (auth === 'Bearer early-invalidated-token') {
+            return { url, status: 401, contentType: 'application/json', headers: {}, body: Buffer.from('{}'), truncated: false };
+          }
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ id: 'sent-after-refresh', threadId: 'th-1' })),
+            truncated: false,
+          };
+        }
+        if (url.includes('/history?')) {
+          deltaCount += 1;
+          return {
+            url,
+            status: 200,
+            contentType: 'application/json',
+            headers: { 'content-type': 'application/json' },
+            body: Buffer.from(JSON.stringify({ historyId: '12346', history: [] })),
+            truncated: false,
+          };
+        }
+        return { url, status: 404, contentType: 'application/json', headers: {}, body: Buffer.from('{}'), truncated: false };
+      },
+    });
+    const retryRes = await runRepMailboxSyncJob(
+      { runtime: retry401Runtime, broker: retry401Broker, adapters: { gmail: retry401Adapter } },
+      { orgId: '00000000-0000-4000-8000-000000000001', connectionId: '00000000-0000-4000-8000-000000000020' },
+    );
+    expect(retryRes).toEqual({ synced: true, sent: 1, ingested: 0, disconnected: false });
+    expect(refreshCount).toBe(1);
+    expect(sendCount).toBe(2);
+    expect(deltaCount).toBe(1);
+    expect(execCalls.some((c) => c.name === 'crm.rep_mailbox.mark_connection' && c.input.status === 'expired')).toBe(false);
   });
 });

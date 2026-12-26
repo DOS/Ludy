@@ -633,6 +633,11 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
         this.egressOverrides,
       );
       if (listRes.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+      if (listRes.status === 400 && pageToken) {
+        // Stale or invalid saved backfill pageToken (for example after a pause mid-backfill): restart the
+        // time-bounded backfill cleanly from page 1; ingestion deduplicates by provider_message_id.
+        return runBackfillPage(targetHistoryId, afterEpochSec);
+      }
       if (listRes.status < 200 || listRes.status >= 300) {
         throw new DomainError('MAILBOX_SYNC_FAILED', 502, `Gmail backfill list failed (HTTP ${listRes.status})`);
       }

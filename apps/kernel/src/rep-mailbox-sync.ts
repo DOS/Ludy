@@ -211,6 +211,43 @@ export async function runRepMailboxSyncJob(
 
   // 2. Open and refresh access token if live connection.
   let accessToken = 'sandbox-token';
+  let currentRefreshToken: string | null = null;
+  let refreshedThisJob = false;
+
+  const tryRefreshAccessToken = async (): Promise<'refreshed' | 'expired' | 'no_refresh_token'> => {
+    if (connection.sandboxMode || !currentRefreshToken || refreshedThisJob) {
+      return 'no_refresh_token';
+    }
+    refreshedThisJob = true;
+    try {
+      const refreshed = await adapter.refreshToken(currentRefreshToken);
+      accessToken = refreshed.accessToken;
+      currentRefreshToken = refreshed.refreshToken ?? currentRefreshToken;
+      if (deps.broker && deps.broker.id !== 'none') {
+        const sealed = deps.broker.seal(
+          JSON.stringify(refreshed),
+          repMailboxBinding(job.orgId, connection.provider, connection.mailboxEmail),
+        );
+        await deps.runtime.execute(
+          'crm.rep_mailbox.mark_connection',
+          {
+            connectionId: connection.id,
+            expectedConnectedAt: connection.connectedAt,
+            expiresAt: refreshed.expiresAt,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+          },
+          { actor: SYSTEM, orgId: job.orgId },
+        );
+      }
+      return 'refreshed';
+    } catch (error) {
+      if (error instanceof DomainError && error.status === 401) {
+        return 'expired';
+      }
+      throw error;
+    }
+  };
+
   if (!connection.sandboxMode) {
     const opened = openMailboxSecret(deps.broker, job.orgId, connection.provider, connection.mailboxEmail, credential);
     if (opened.kind === 'operator_error') {
@@ -232,44 +269,23 @@ export async function runRepMailboxSyncJob(
     }
     const secret = opened.secret;
     accessToken = secret.accessToken;
+    currentRefreshToken = secret.refreshToken ?? null;
 
     const expMs = secret.expiresAt ? Date.parse(secret.expiresAt) : Number.NaN;
-    if (secret.refreshToken && !Number.isNaN(expMs) && expMs - Date.now() < REFRESH_MARGIN_MS) {
-      try {
-        const refreshed = await adapter.refreshToken(secret.refreshToken);
-        accessToken = refreshed.accessToken;
-        if (deps.broker && deps.broker.id !== 'none') {
-          const sealed = deps.broker.seal(
-            JSON.stringify(refreshed),
-            repMailboxBinding(job.orgId, connection.provider, connection.mailboxEmail),
-          );
-          await deps.runtime.execute(
-            'crm.rep_mailbox.mark_connection',
-            {
-              connectionId: connection.id,
-              expectedConnectedAt: connection.connectedAt,
-              expiresAt: refreshed.expiresAt,
-              credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
-            },
-            { actor: SYSTEM, orgId: job.orgId },
-          );
-        }
-      } catch (error) {
-        const isExpired = error instanceof DomainError && error.status === 401;
-        if (isExpired) {
-          await deps.runtime.execute(
-            'crm.rep_mailbox.mark_connection',
-            {
-              connectionId: connection.id,
-              expectedConnectedAt: connection.connectedAt,
-              status: 'expired',
-              statusReason: 'OAuth refresh rejected; reconnect mailbox',
-            },
-            { actor: SYSTEM, orgId: job.orgId },
-          );
-          return { synced: false, sent: 0, ingested: 0, disconnected: false };
-        }
-        throw error;
+    if (currentRefreshToken && !Number.isNaN(expMs) && expMs - Date.now() < REFRESH_MARGIN_MS) {
+      const outcome = await tryRefreshAccessToken();
+      if (outcome === 'expired') {
+        await deps.runtime.execute(
+          'crm.rep_mailbox.mark_connection',
+          {
+            connectionId: connection.id,
+            expectedConnectedAt: connection.connectedAt,
+            status: 'expired',
+            statusReason: 'OAuth refresh rejected; reconnect mailbox',
+          },
+          { actor: SYSTEM, orgId: job.orgId },
+        );
+        return { synced: false, sent: 0, ingested: 0, disconnected: false };
       }
     }
   }
@@ -324,15 +340,51 @@ export async function runRepMailboxSyncJob(
 
       let sent: { providerMessageId: string; threadId: string };
       try {
-        sent = await adapter.sendReply({
-          accessToken,
-          fromEmail: claimedMsg.fromEmail,
-          toEmail,
-          subject: claimedMsg.subject,
-          bodyText: claimedMsg.bodyText,
-          threadId: claimedMsg.threadId,
-          replyToProviderMessageId: claimedMsg.replyToProviderMessageId,
-        });
+        try {
+          sent = await adapter.sendReply({
+            accessToken,
+            fromEmail: claimedMsg.fromEmail,
+            toEmail,
+            subject: claimedMsg.subject,
+            bodyText: claimedMsg.bodyText,
+            threadId: claimedMsg.threadId,
+            replyToProviderMessageId: claimedMsg.replyToProviderMessageId,
+          });
+        } catch (firstErr) {
+          if (firstErr instanceof DomainError && firstErr.status === 401) {
+            let refreshOutcome: 'refreshed' | 'expired' | 'no_refresh_token';
+            try {
+              refreshOutcome = await tryRefreshAccessToken();
+            } catch {
+              // Transient refresh outage: fail the claimed reply cleanly without falsely expiring the connection.
+              await deps.runtime.execute(
+                'crm.rep_mailbox.reply_mark',
+                {
+                  messageId: reply.id,
+                  deliveryStatus: 'send_failed',
+                  sendError: 'Mailbox token refresh failed temporarily; please resend',
+                },
+                { actor: SYSTEM, orgId: job.orgId },
+              );
+              continue;
+            }
+            if (refreshOutcome === 'refreshed') {
+              sent = await adapter.sendReply({
+                accessToken,
+                fromEmail: claimedMsg.fromEmail,
+                toEmail,
+                subject: claimedMsg.subject,
+                bodyText: claimedMsg.bodyText,
+                threadId: claimedMsg.threadId,
+                replyToProviderMessageId: claimedMsg.replyToProviderMessageId,
+              });
+            } else {
+              throw firstErr;
+            }
+          } else {
+            throw firstErr;
+          }
+        }
       } catch (error) {
         // Definite provider 4xx rejection reports the error directly; ambiguous transport, timeout, 5xx, or
         // unparseable 2xx outcomes (MAILBOX_SEND_UNKNOWN) warn the rep to check Sent before resending.
@@ -383,13 +435,33 @@ export async function runRepMailboxSyncJob(
 
   // 4. Incremental delta sync from provider -> CRM privacy-fenced ingestion command.
   try {
-    const delta = await adapter.syncDelta({
-      accessToken,
-      mailboxEmail: connection.mailboxEmail,
-      cursor: connection.syncCursor,
-      lastSyncedAt: connection.lastSyncedAt,
-      ...(connection.sandboxMode ? { sampleContacts } : {}),
-    });
+    let delta: Awaited<ReturnType<RepMailboxAdapter['syncDelta']>>;
+    try {
+      delta = await adapter.syncDelta({
+        accessToken,
+        mailboxEmail: connection.mailboxEmail,
+        cursor: connection.syncCursor,
+        lastSyncedAt: connection.lastSyncedAt,
+        ...(connection.sandboxMode ? { sampleContacts } : {}),
+      });
+    } catch (firstErr) {
+      if (firstErr instanceof DomainError && firstErr.status === 401) {
+        const refreshOutcome = await tryRefreshAccessToken();
+        if (refreshOutcome === 'refreshed') {
+          delta = await adapter.syncDelta({
+            accessToken,
+            mailboxEmail: connection.mailboxEmail,
+            cursor: connection.syncCursor,
+            lastSyncedAt: connection.lastSyncedAt,
+            ...(connection.sandboxMode ? { sampleContacts } : {}),
+          });
+        } else {
+          throw firstErr;
+        }
+      } else {
+        throw firstErr;
+      }
+    }
     const batch = await deps.runtime.execute<{ ingested: number }>(
       'crm.rep_mailbox.ingest_batch',
       {

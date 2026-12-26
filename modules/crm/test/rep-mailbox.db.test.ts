@@ -1135,6 +1135,66 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(invFenceIngest.ingested).toBe(1);
     expect(invFenceIngest.dropped).toBe(1);
 
+    // (b3) Public Vietnamese consumer domain (vnn.vn) from FREE_MAIL_DOMAINS is NOT treated as an internal
+    //      company domain when a rep uses @vnn.vn: a @vnn.vn customer still ingests and accepts replies.
+    const vnnDomain = ['vnn', 'vn'].join('.');
+    const vnnCustomerEmail = `customer.vnn@${vnnDomain}`;
+    const vnnRepEmail = `rep.sales@${vnnDomain}`;
+    const vnnCustomer = await api.execute<{ id: string }>(
+      'kernel.party.create',
+      { name: 'Khach VNN', kind: 'person', roles: ['customer'], email: vnnCustomerEmail },
+      { actor: asUser(repA), orgId },
+    );
+    const vnnConn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: vnnRepEmail,
+        displayName: 'Rep VNN Mailbox',
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+        expiresAt: '2026-12-27T12:00:00.000Z',
+        sandboxMode: false,
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed-vnn-token').toString('base64') },
+      },
+      { actor: asUser(repA), orgId },
+    );
+    const vnnIngest = await worker.execute<{ ingested: number; dropped: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: vnnConn.id,
+        nextSyncCursor: 'vnn-c1',
+        messages: [
+          {
+            providerMessageId: 'msg-vnn-customer-1',
+            threadId: 'th-vnn-1',
+            direction: 'inbound',
+            fromEmail: vnnCustomerEmail,
+            toEmails: [vnnRepEmail],
+            subject: 'VNN customer inquiry',
+            bodyHtml: null,
+            bodyText: 'Should ingest even though rep also uses vnn.vn.',
+            sentAt: '2026-12-26T09:27:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    expect(vnnIngest.ingested).toBe(1);
+    const vnnReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: vnnConn.id,
+        contactId: vnnCustomer.id,
+        toEmail: vnnCustomerEmail,
+        subject: 'Re: VNN customer inquiry',
+        bodyText: 'Reply to vnn.vn customer succeeds.',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    expect(vnnReply.deliveryStatus).toBe('pending_send');
+    await api.execute('crm.rep_mailbox.disconnect', { connectionId: vnnConn.id }, { actor: asUser(repA), orgId });
+    await worker.execute('crm.rep_mailbox.finish_disconnect', { connectionId: vnnConn.id }, { actor: systemActor, orgId });
+
     // (c) Reconnecting a mailbox while an async disconnect/revocation is in flight ('disconnecting') is rejected with 409.
     await adminPool.query(
       "UPDATE ludy_crm.rep_mailbox_connection SET status = 'disconnecting' WHERE org_id = $1 AND id = $2",
