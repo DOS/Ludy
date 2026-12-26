@@ -588,11 +588,11 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
     expect(state.rpcCalls.some((c) => c.route === 'meetings.links.projectCard')).toBe(true);
   });
 
-  it('renders fail-closed destructive Alert when queries fail and renders English copy cleanly in EN locale', async () => {
+  it('renders fail-closed destructive Alert when byTarget or all secondary queries fail, handles partial error cleanly, avoids premature empty while pending, and avoids false-zero party decisions', async () => {
+    // 1. Primary byTarget failure -> fail-closed alert + 0 secondary RPCs
     state.byTargetImpl = async () => {
       throw new Error('backend unavailable');
     };
-
     const errMount = await mount(
       <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
       'en',
@@ -601,7 +601,117 @@ describe('<MeetingMemoryTimelineCard /> mounted DOM & integration (#13104)', () 
     expect(alert).not.toBeNull();
     expect(alert?.getAttribute('role')).toBe('alert');
     expect(alert?.textContent).toContain('Unable to load meeting memory');
-    // Secondary queries stay disabled when primary link fetch fails.
     expect(state.rpcCalls.map((c) => c.route)).toEqual(['meetings.links.byTarget']);
+    await domHarness.teardownScopedDom();
+
+    // 2. All secondary queries fail -> fail-closed alert, KPI hides unloaded 0s, footer links remain
+    state.queryClient.clear();
+    state.rpcCalls = [];
+    state.byTargetImpl = async () => [
+      makeTargetMeeting(MEETING_1, 'Họp chốt điều khoản', '2026-12-20T03:00:00.000Z'),
+    ];
+    state.listReelImpl = async () => {
+      throw new Error('reel failed');
+    };
+    state.openListImpl = async () => {
+      throw new Error('open failed');
+    };
+    state.decisionsListImpl = async () => {
+      throw new Error('decisions failed');
+    };
+    const allErrMount = await mount(
+      <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
+    );
+    expect(allErrMount.container.querySelector('[data-testid="meeting-memory-error"]')?.getAttribute('role')).toBe('alert');
+    expect(allErrMount.container.querySelector('[data-testid="meeting-memory-kpi-open"]')).toBeNull();
+    expect(allErrMount.container.querySelector('[data-testid="meeting-memory-latest-meeting-link"]')).not.toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // 3. Partial secondary failure (highlightReel fails, openActions succeeds): renders commitments + partial notice,
+    // and switching to pricing suppresses contradictory empty text.
+    state.queryClient.clear();
+    state.rpcCalls = [];
+    seedDealFixtures();
+    state.listReelImpl = async () => {
+      throw new Error('reel partial failure');
+    };
+    const partialMount = await mount(
+      <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
+    );
+    expect(partialMount.container.querySelector('[data-testid="meeting-memory-partial-error"]')).not.toBeNull();
+    expect(partialMount.container.querySelectorAll('[data-testid="meeting-memory-item-open"]')).toHaveLength(1);
+    await click(partialMount.container.querySelector('[data-testid="meeting-memory-filter-pricing"]'));
+    expect(partialMount.container.querySelector('[data-testid="meeting-memory-empty"]')).toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // 4. Pending secondary query while another returns empty -> shows loading instead of premature empty
+    state.queryClient.clear();
+    state.rpcCalls = [];
+    let resolvePendingReel!: (v: HighlightReel) => void;
+    state.byTargetImpl = async () => [
+      makeTargetMeeting(MEETING_1, 'Họp tuần', '2026-12-20T03:00:00.000Z'),
+    ];
+    state.listReelImpl = () =>
+      new Promise<HighlightReel>((resolve) => {
+        resolvePendingReel = resolve;
+      });
+    state.openListImpl = async () => ({
+      rows: [],
+      hasMore: false,
+      totalOpen: 0,
+      overdueCount: 0,
+      partyOptions: [],
+      dealOptions: [],
+      projectOptions: [],
+    });
+    state.decisionsListImpl = async () => ({
+      rows: [],
+      hasMore: false,
+      series: [],
+      deals: [],
+      projects: [],
+      dealOptions: [],
+      projectOptions: [],
+    });
+    const pendingMount = await mount(
+      <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="deal" targetId={DEAL_1} />,
+    );
+    expect(pendingMount.container.querySelector('[data-testid="meeting-memory-loading"]')).not.toBeNull();
+    expect(pendingMount.container.querySelector('[data-testid="meeting-memory-empty"]')).toBeNull();
+    await act(async () => {
+      resolvePendingReel({ items: [], truncated: true });
+      await flush(4);
+    });
+    expect(pendingMount.container.querySelector('[data-testid="meeting-memory-empty"]')).not.toBeNull();
+    expect(pendingMount.container.querySelector('[data-testid="meeting-memory-truncated-notice"]')).not.toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // 5. Party target with published decisions in linkedMeetings[].decisions (0 decision highlights)
+    // must NOT show false "Quyết định: 0" or "Chưa có quyết định nào được ghi nhận."
+    state.queryClient.clear();
+    state.rpcCalls = [];
+    state.byTargetImpl = async () => [
+      { ...makeTargetMeeting(MEETING_1, 'Họp khách hàng', '2026-12-20T03:00:00.000Z'), decisions: 2, openItems: 0 },
+    ];
+    state.listReelImpl = async () => ({ items: [], truncated: false });
+    state.openListImpl = async () => ({
+      rows: [],
+      hasMore: false,
+      totalOpen: 0,
+      overdueCount: 0,
+      partyOptions: [],
+      dealOptions: [],
+      projectOptions: [],
+    });
+    const partyDecisionsMount = await mount(
+      <MeetingMemoryTimelineCard slug="acme" orgId="org-acme" orgRole="member" kind="party" targetId={PARTY_1} />,
+    );
+    expect(partyDecisionsMount.container.querySelector('[data-testid="meeting-memory-kpi-decision"]')?.textContent).toContain(
+      'Quyết định: 2',
+    );
+    await click(partyDecisionsMount.container.querySelector('[data-testid="meeting-memory-filter-decision"]'));
+    expect(partyDecisionsMount.container.querySelector('[data-testid="meeting-memory-empty"]')?.textContent).toContain(
+      'Có 2 quyết định đã công bố',
+    );
   });
 });

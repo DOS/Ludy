@@ -63,10 +63,62 @@ const VALID_TASK_STATUSES: ReadonlySet<string> = new Set([
   'in_review',
 ]);
 
-// Accent-folded space-delimited keyword tables (unambiguous multi-word VI phrases + EN terms,
-// strictly matched with O(n) substring lookup so everyday VI words like "tham gia", "chăm sóc",
-// and "Anh Huy" never false-match).
-const PRICING_FOLDED_KEYWORDS: readonly string[] = [
+// Vietnamese accented phrases matched on NFC-lowercased tokens whenever the quote contains
+// Vietnamese diacritics, avoiding false-positive collisions from diacritic stripping (e.g.
+// "tham gia ban chỉ đạo", "chuyên gia bán hàng", "chuyên gia gọi lại", "đợi thư", "trao đổi thử").
+const PRICING_ACCENTED_PHRASES: readonly string[] = [
+  ' giá ',
+  ' báo giá ',
+  ' bảng giá ',
+  ' đơn giá ',
+  ' giảm giá ',
+  ' mức giá ',
+  ' giá bán ',
+  ' giá dịch vụ ',
+  ' giá gói ',
+  ' giá hợp đồng ',
+  ' chiết khấu ',
+  ' thanh toán ',
+  ' đặt cọc ',
+  ' ngân sách ',
+];
+const PRICING_ACCENTED_EXCLUSIONS: readonly string[] = [' đánh giá ', ' giá trị '];
+
+const RISK_ACCENTED_PHRASES: readonly string[] = [
+  ' rủi ro ',
+  ' chậm ',
+  ' trễ ',
+  ' vướng ',
+  ' từ chối ',
+  ' đối thủ ',
+  ' hủy ',
+  ' huỷ ',
+  ' phát sinh ',
+];
+
+const DECISION_ACCENTED_PHRASES: readonly string[] = [
+  ' chốt ',
+  ' thống nhất ',
+  ' đồng ý ',
+  ' phê duyệt ',
+  ' quyết định ',
+];
+
+const DECISION_ACCENTED_NEGATIONS: readonly string[] = [
+  ' không đồng ý ',
+  ' chưa đồng ý ',
+  ' không thống nhất ',
+  ' chưa thống nhất ',
+  ' không phê duyệt ',
+  ' chưa phê duyệt ',
+  ' không quyết định ',
+  ' chưa quyết định ',
+  ' chưa chốt ',
+  ' không chốt ',
+];
+
+// Unaccented Vietnamese multi-word phrases (used ONLY when the quote has no Vietnamese diacritics).
+const PRICING_UNACCENTED_VI_PHRASES: readonly string[] = [
   ' bao gia ',
   ' bang gia ',
   ' don gia ',
@@ -80,6 +132,50 @@ const PRICING_FOLDED_KEYWORDS: readonly string[] = [
   ' thanh toan ',
   ' dat coc ',
   ' ngan sach ',
+];
+
+const RISK_UNACCENTED_VI_PHRASES: readonly string[] = [
+  ' rui ro ',
+  ' cham tien do ',
+  ' cham ban giao ',
+  ' tre han ',
+  ' tre tien do ',
+  ' vuong mac ',
+  ' tu choi ',
+  ' doi thu ',
+  ' huy don ',
+  ' huy hop dong ',
+  ' huy du an ',
+  ' huy lich ',
+  ' phat sinh ',
+];
+
+const DECISION_UNACCENTED_VI_PHRASES: readonly string[] = [
+  ' thong nhat ',
+  ' dong y ',
+  ' phe duyet ',
+  ' quyet dinh ',
+  ' chot hop dong ',
+  ' chot phuong an ',
+  ' chot lo trinh ',
+  ' chot gia ',
+];
+
+const DECISION_UNACCENTED_VI_NEGATIONS: readonly string[] = [
+  ' khong dong y ',
+  ' chua dong y ',
+  ' khong thong nhat ',
+  ' chua thong nhat ',
+  ' khong phe duyet ',
+  ' chua phe duyet ',
+  ' khong quyet dinh ',
+  ' chua quyet dinh ',
+  ' chua chot ',
+  ' khong chot ',
+];
+
+// English keywords (always matched on ASCII-folded tokens).
+const PRICING_EN_KEYWORDS: readonly string[] = [
   ' price ',
   ' prices ',
   ' pricing ',
@@ -96,20 +192,7 @@ const PRICING_FOLDED_KEYWORDS: readonly string[] = [
   ' deposits ',
 ];
 
-const RISK_FOLDED_KEYWORDS: readonly string[] = [
-  ' rui ro ',
-  ' cham tien do ',
-  ' cham ban giao ',
-  ' tre han ',
-  ' tre tien do ',
-  ' vuong mac ',
-  ' tu choi ',
-  ' doi thu ',
-  ' huy don ',
-  ' huy hop dong ',
-  ' huy du an ',
-  ' huy lich ',
-  ' phat sinh ',
+const RISK_EN_KEYWORDS: readonly string[] = [
   ' risk ',
   ' risks ',
   ' risky ',
@@ -125,15 +208,7 @@ const RISK_FOLDED_KEYWORDS: readonly string[] = [
   ' competitors ',
 ];
 
-const DECISION_FOLDED_KEYWORDS: readonly string[] = [
-  ' thong nhat ',
-  ' dong y ',
-  ' phe duyet ',
-  ' quyet dinh ',
-  ' chot hop dong ',
-  ' chot phuong an ',
-  ' chot lo trinh ',
-  ' chot gia ',
+const DECISION_EN_KEYWORDS: readonly string[] = [
   ' agreed ',
   ' agree ',
   ' approved ',
@@ -144,18 +219,35 @@ const DECISION_FOLDED_KEYWORDS: readonly string[] = [
   ' decisions ',
 ];
 
-// Single-syllable Vietnamese keywords matched on NFC-lowercased accented tokens (O(n)) to
-// preserve diacritic precision while avoiding false positives on unrelated unaccented words.
-const PRICING_ACCENTED_KEYWORDS: readonly string[] = [' giá '];
-const PRICING_ACCENTED_EXCLUSIONS: readonly string[] = [' đánh giá ', ' giá trị '];
-const RISK_ACCENTED_KEYWORDS: readonly string[] = [
-  ' chậm ',
-  ' trễ ',
-  ' vướng ',
-  ' hủy ',
-  ' huỷ ',
+const DECISION_EN_NEGATIONS: readonly string[] = [
+  ' not agreed ',
+  ' not agree ',
+  ' never agreed ',
+  ' did not agree ',
+  ' didn t agree ',
+  ' don t agree ',
+  ' do not agree ',
+  ' havent agreed ',
+  ' haven t agreed ',
+  ' hasn t agreed ',
+  ' not approved ',
+  ' not approve ',
+  ' never approved ',
+  ' haven t approved ',
+  ' havent approved ',
+  ' hasn t approved ',
+  ' wasn t approved ',
+  ' won t approve ',
+  ' cannot approve ',
+  ' can t approve ',
+  ' not decided ',
+  ' not decide ',
+  ' never decided ',
+  ' haven t decided ',
+  ' havent decided ',
+  ' hasn t decided ',
+  ' no decision ',
 ];
-const DECISION_ACCENTED_KEYWORDS: readonly string[] = [' chốt '];
 
 export interface MeetingMemoryMomentEntry {
   readonly entryKind: 'moment';
@@ -201,6 +293,7 @@ export interface MeetingMemoryLatestMeeting {
 
 export interface MeetingMemoryCounts {
   readonly linkedMeetings: number;
+  readonly linkedDecisionsCount: number;
   readonly openCommitments: number;
   readonly loadedOpenCommitments: number;
   readonly overdueCommitments: number;
@@ -214,6 +307,7 @@ export interface MeetingMemoryTimelineModel {
   readonly counts: MeetingMemoryCounts;
   readonly entries: readonly MeetingMemoryTimelineEntry[];
   readonly latestMeetings: readonly MeetingMemoryLatestMeeting[];
+  readonly highlightReelTruncated: boolean;
   readonly todayVietnam: string;
 }
 
@@ -248,6 +342,8 @@ export interface MeetingMemoryCopy {
   readonly loading: string;
   readonly emptyAll: string;
   readonly emptyFilter: Readonly<Record<Exclude<MeetingMemoryFilter, 'all'>, string>>;
+  readonly linkedDecisionsPointer: (count: number) => string;
+  readonly truncatedNotice: string;
   readonly errorFull: string;
   readonly errorPartial: string;
   readonly showMore: (remaining: number) => string;
@@ -298,6 +394,9 @@ export const MEETING_MEMORY_COPY: Readonly<Record<MeetingMemoryLocale, MeetingMe
       decision: 'Chưa có quyết định nào được ghi nhận.',
       open: 'Không có cam kết mở nào cần theo sát.',
     },
+    linkedDecisionsPointer: (count) =>
+      `Có ${count} quyết định đã công bố trong các cuộc họp bên dưới (chưa có đoạn nổi bật đánh dấu). Mở từng cuộc họp để xem chi tiết.`,
+    truncatedNotice: 'Chỉ phân tích các đoạn nổi bật gần nhất; mở Tuyển tập nổi bật để xem đầy đủ.',
     errorFull: 'Không thể tải ký ức cuộc họp lúc này. Vui lòng thử lại sau hoặc mở trực tiếp cuộc họp bên dưới.',
     errorPartial: 'Một phần dữ liệu ký ức cuộc họp tạm thời chưa tải được.',
     showMore: (remaining) => `Xem thêm (${remaining})`,
@@ -346,6 +445,9 @@ export const MEETING_MEMORY_COPY: Readonly<Record<MeetingMemoryLocale, MeetingMe
       decision: 'No decisions recorded yet.',
       open: 'No open commitments remaining.',
     },
+    linkedDecisionsPointer: (count) =>
+      `${count} published decision(s) exist in the linked meetings below (none marked as highlights). Open a meeting below to inspect.`,
+    truncatedNotice: 'Showing signals from the latest highlights only; open Highlight reel to view all.',
     errorFull: 'Unable to load meeting memory right now. Try again later or open a linked meeting below.',
     errorPartial: 'Some meeting memory data could not be loaded right now.',
     showMore: (remaining) => `Show more (${remaining})`,
@@ -494,22 +596,60 @@ function stripExcludedPhrases(paddedText: string, exclusions: readonly string[])
   return cleaned;
 }
 
+function hasVietnameseDiacritics(raw: string): boolean {
+  const nfc = raw.normalize('NFC');
+  for (let i = 0; i < nfc.length; i += 1) {
+    const code = nfc.charCodeAt(i);
+    if ((code >= 0x00c0 && code <= 0x024f) || (code >= 0x1e00 && code <= 0x1eff)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Returns all matched signals for a quote in priority order (`risk`, `pricing`, `decision`). */
 export function matchHighlightSignals(quote: string | null | undefined): readonly MeetingMemorySignalKind[] {
+  if (typeof quote !== 'string' || quote === '') return [];
   const folded = foldVietnameseForMatch(quote);
   if (folded === '') return [];
-  const accented = tokenizeNfcLower(quote);
-  const pricingAccented = stripExcludedPhrases(accented, PRICING_ACCENTED_EXCLUSIONS);
+
+  const accentedMode = hasVietnameseDiacritics(quote);
+  const accented = accentedMode ? tokenizeNfcLower(quote) : '';
+
+  const pricingAccented = accentedMode
+    ? stripExcludedPhrases(accented, PRICING_ACCENTED_EXCLUSIONS)
+    : '';
+  const decisionAccented = accentedMode
+    ? stripExcludedPhrases(accented, DECISION_ACCENTED_NEGATIONS)
+    : '';
+  const decisionFoldedVi = !accentedMode
+    ? stripExcludedPhrases(folded, DECISION_UNACCENTED_VI_NEGATIONS)
+    : '';
+  const decisionFoldedEn = stripExcludedPhrases(folded, DECISION_EN_NEGATIONS);
+
   const out: MeetingMemorySignalKind[] = [];
-  if (hasAnyKeyword(folded, RISK_FOLDED_KEYWORDS) || hasAnyKeyword(accented, RISK_ACCENTED_KEYWORDS)) {
-    out.push('risk');
-  }
-  if (hasAnyKeyword(folded, PRICING_FOLDED_KEYWORDS) || hasAnyKeyword(pricingAccented, PRICING_ACCENTED_KEYWORDS)) {
-    out.push('pricing');
-  }
-  if (hasAnyKeyword(folded, DECISION_FOLDED_KEYWORDS) || hasAnyKeyword(accented, DECISION_ACCENTED_KEYWORDS)) {
-    out.push('decision');
-  }
+
+  const matchesRisk =
+    hasAnyKeyword(folded, RISK_EN_KEYWORDS) ||
+    (accentedMode
+      ? hasAnyKeyword(accented, RISK_ACCENTED_PHRASES)
+      : hasAnyKeyword(folded, RISK_UNACCENTED_VI_PHRASES));
+  if (matchesRisk) out.push('risk');
+
+  const matchesPricing =
+    hasAnyKeyword(folded, PRICING_EN_KEYWORDS) ||
+    (accentedMode
+      ? hasAnyKeyword(pricingAccented, PRICING_ACCENTED_PHRASES)
+      : hasAnyKeyword(folded, PRICING_UNACCENTED_VI_PHRASES));
+  if (matchesPricing) out.push('pricing');
+
+  const matchesDecision =
+    hasAnyKeyword(decisionFoldedEn, DECISION_EN_KEYWORDS) ||
+    (accentedMode
+      ? hasAnyKeyword(decisionAccented, DECISION_ACCENTED_PHRASES)
+      : hasAnyKeyword(decisionFoldedVi, DECISION_UNACCENTED_VI_PHRASES));
+  if (matchesDecision) out.push('decision');
+
   return out;
 }
 
@@ -592,11 +732,17 @@ export function buildMeetingMemoryTimeline(
 
   const linkedIds = new Set<string>();
   const meetingTitleById = new Map<string, string>();
+  let linkedDecisionsCount = 0;
   if (Array.isArray(input.meetings)) {
     for (const m of input.meetings) {
       if (!m || !isUuid(m.meetingId)) continue;
       const id = m.meetingId.trim().toLowerCase();
-      linkedIds.add(id);
+      if (!linkedIds.has(id)) {
+        linkedIds.add(id);
+        if (typeof m.decisions === 'number' && Number.isFinite(m.decisions) && m.decisions > 0) {
+          linkedDecisionsCount += Math.floor(m.decisions);
+        }
+      }
       const safeTitle = sanitizeSafeLabel(m.title, TITLE_MAX_CHARS);
       if (safeTitle !== null && !meetingTitleById.has(id)) {
         meetingTitleById.set(id, safeTitle);
@@ -820,9 +966,13 @@ export function buildMeetingMemoryTimeline(
     else decisionCount += 1;
   }
 
+  const highlightReelTruncated =
+    isPlainRecord(input.highlightReel) && input.highlightReel.truncated === true;
+
   return {
     counts: {
       linkedMeetings: linkedIds.size,
+      linkedDecisionsCount,
       openCommitments: openTotal,
       loadedOpenCommitments: commitmentEntries.length,
       overdueCommitments: overdueTotal,
@@ -833,6 +983,7 @@ export function buildMeetingMemoryTimeline(
     },
     entries,
     latestMeetings,
+    highlightReelTruncated,
     todayVietnam,
   };
 }

@@ -289,14 +289,6 @@ export function MeetingMemoryTimelineCard({
   ];
   const allSecondaryFailed = secondaryErrors.every(Boolean);
   const partialSecondaryError = !allSecondaryFailed && secondaryErrors.some(Boolean);
-  const anySecondaryLoading =
-    highlightReelQuery.isLoading ||
-    openActionsQuery.isLoading ||
-    (decisionsEnabled && decisionsQuery.isLoading);
-  const hasAnySecondarySuccess =
-    highlightReelQuery.isSuccess ||
-    openActionsQuery.isSuccess ||
-    (decisionsEnabled && decisionsQuery.isSuccess);
 
   const filteredEntries = filterMeetingMemoryEntries(model.entries, activeFilter);
   const visibleEntries = expanded
@@ -304,13 +296,42 @@ export function MeetingMemoryTimelineCard({
     : filteredEntries.slice(0, MEETING_MEMORY_VISIBLE_LIMIT);
   const remainingCount = Math.max(0, filteredEntries.length - visibleEntries.length);
 
-  const filterCountFor = (filter: MeetingMemoryFilter): number => {
-    if (filter === 'all') return model.counts.all;
-    if (filter === 'open') return model.counts.loadedOpenCommitments;
-    if (filter === 'pricing') return model.counts.pricing;
-    if (filter === 'risk') return model.counts.risk;
-    return model.counts.decision;
+  // On party targets where meetings.decisions.list is unavailable by contract, never present a false
+  // zero when linkedMeetings[].decisions already confirms published decisions exist.
+  const kpiDecisionCount = decisionsEnabled
+    ? model.counts.decision
+    : Math.max(model.counts.decision, model.counts.linkedDecisionsCount);
+  const showOpenKpi = openActionsQuery.isSuccess;
+  const showHighlightKpis = highlightReelQuery.isSuccess;
+  const showDecisionKpi =
+    highlightReelQuery.isSuccess ||
+    (decisionsEnabled && decisionsQuery.isSuccess) ||
+    (!decisionsEnabled && model.counts.linkedDecisionsCount > 0);
+
+  const filterCountFor = (filter: MeetingMemoryFilter): number | null => {
+    if (filter === 'all') {
+      const settledAny =
+        highlightReelQuery.isSuccess ||
+        openActionsQuery.isSuccess ||
+        (decisionsEnabled && decisionsQuery.isSuccess);
+      return settledAny ? model.counts.all : null;
+    }
+    if (filter === 'open') return openActionsQuery.isSuccess ? model.counts.loadedOpenCommitments : null;
+    if (filter === 'pricing') return highlightReelQuery.isSuccess ? model.counts.pricing : null;
+    if (filter === 'risk') return highlightReelQuery.isSuccess ? model.counts.risk : null;
+    return showDecisionKpi ? model.counts.decision : null;
   };
+
+  const activeFilterLoading =
+    activeFilter === 'open'
+      ? openActionsQuery.isLoading
+      : activeFilter === 'pricing' || activeFilter === 'risk'
+        ? highlightReelQuery.isLoading
+        : activeFilter === 'decision'
+          ? highlightReelQuery.isLoading || (decisionsEnabled && decisionsQuery.isLoading)
+          : highlightReelQuery.isLoading ||
+            openActionsQuery.isLoading ||
+            (decisionsEnabled && decisionsQuery.isLoading);
 
   const activeFilterQueryFailed =
     activeFilter === 'open'
@@ -321,30 +342,43 @@ export function MeetingMemoryTimelineCard({
           ? highlightReelQuery.isError && (!decisionsEnabled || decisionsQuery.isError)
           : partialSecondaryError;
 
+  const showPartyDecisionsPointer =
+    !decisionsEnabled &&
+    model.counts.linkedDecisionsCount > 0 &&
+    (activeFilter === 'decision' || activeFilter === 'all');
+
   const body = (
     <div className="space-y-3">
-      {/* Compact KPI strip */}
+      {/* Compact KPI strip (only renders settled metrics so unloaded/failed queries never show false 0) */}
       <div className="flex flex-wrap items-center gap-1.5" data-testid="meeting-memory-kpis">
         <Badge variant="secondary" className="tabular-nums" data-testid="meeting-memory-kpi-meetings">
           {copy.kpiMeetings(model.counts.linkedMeetings)}
         </Badge>
-        <Badge variant="outline" className="tabular-nums" data-testid="meeting-memory-kpi-open">
-          {copy.kpiOpen(model.counts.openCommitments)}
-        </Badge>
-        {model.counts.overdueCommitments > 0 && (
+        {showOpenKpi && (
+          <Badge variant="outline" className="tabular-nums" data-testid="meeting-memory-kpi-open">
+            {copy.kpiOpen(model.counts.openCommitments)}
+          </Badge>
+        )}
+        {showOpenKpi && model.counts.overdueCommitments > 0 && (
           <Badge variant="destructive" className="tabular-nums" data-testid="meeting-memory-kpi-overdue">
             {copy.kpiOverdue(model.counts.overdueCommitments)}
           </Badge>
         )}
-        <Badge variant="warning" className="tabular-nums" data-testid="meeting-memory-kpi-pricing">
-          {copy.kpiSignal.pricing(model.counts.pricing)}
-        </Badge>
-        <Badge variant="destructive" className="tabular-nums" data-testid="meeting-memory-kpi-risk">
-          {copy.kpiSignal.risk(model.counts.risk)}
-        </Badge>
-        <Badge variant="brand" className="tabular-nums" data-testid="meeting-memory-kpi-decision">
-          {copy.kpiSignal.decision(model.counts.decision)}
-        </Badge>
+        {showHighlightKpis && (
+          <Badge variant="warning" className="tabular-nums" data-testid="meeting-memory-kpi-pricing">
+            {copy.kpiSignal.pricing(model.counts.pricing)}
+          </Badge>
+        )}
+        {showHighlightKpis && (
+          <Badge variant="destructive" className="tabular-nums" data-testid="meeting-memory-kpi-risk">
+            {copy.kpiSignal.risk(model.counts.risk)}
+          </Badge>
+        )}
+        {showDecisionKpi && (
+          <Badge variant="brand" className="tabular-nums" data-testid="meeting-memory-kpi-decision">
+            {copy.kpiSignal.decision(kpiDecisionCount)}
+          </Badge>
+        )}
       </div>
 
       {/* Accessible filter pills (>= 44px on phone via PHONE_TARGET) */}
@@ -356,6 +390,7 @@ export function MeetingMemoryTimelineCard({
       >
         {MEETING_MEMORY_FILTERS.map((filter) => {
           const pressed = activeFilter === filter;
+          const count = filterCountFor(filter);
           return (
             <Button
               key={filter}
@@ -370,7 +405,7 @@ export function MeetingMemoryTimelineCard({
               }}
               data-testid={`meeting-memory-filter-${filter}`}
             >
-              {copy.filters[filter]} ({filterCountFor(filter)})
+              {count !== null ? `${copy.filters[filter]} (${count})` : copy.filters[filter]}
             </Button>
           );
         })}
@@ -381,7 +416,7 @@ export function MeetingMemoryTimelineCard({
         <Alert variant="destructive" role="alert" data-testid="meeting-memory-error">
           <AlertDescription className="text-xs">{copy.errorFull}</AlertDescription>
         </Alert>
-      ) : anySecondaryLoading && !hasAnySecondarySuccess ? (
+      ) : visibleEntries.length === 0 && activeFilterLoading ? (
         <p
           role="status"
           aria-live="polite"
@@ -393,7 +428,11 @@ export function MeetingMemoryTimelineCard({
       ) : visibleEntries.length === 0 ? (
         activeFilterQueryFailed ? null : (
           <p className="text-xs text-muted-foreground" data-testid="meeting-memory-empty">
-            {activeFilter === 'all' ? copy.emptyAll : copy.emptyFilter[activeFilter]}
+            {showPartyDecisionsPointer
+              ? copy.linkedDecisionsPointer(model.counts.linkedDecisionsCount)
+              : activeFilter === 'all'
+                ? copy.emptyAll
+                : copy.emptyFilter[activeFilter]}
           </p>
         )
       ) : (
@@ -419,6 +458,13 @@ export function MeetingMemoryTimelineCard({
           )}
         </ul>
       )}
+
+      {model.highlightReelTruncated &&
+        (activeFilter === 'all' || activeFilter === 'pricing' || activeFilter === 'risk' || activeFilter === 'decision') && (
+          <p className="text-xs text-muted-foreground" data-testid="meeting-memory-truncated-notice">
+            {copy.truncatedNotice}
+          </p>
+        )}
 
       {partialSecondaryError && (
         <Alert variant="default" role="status" data-testid="meeting-memory-partial-error">

@@ -121,10 +121,23 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     expect(classifyHighlightSignal('Chào anh chị, hôm nay trời khá mát')).toBeNull();
     expect(classifyHighlightSignal('Chúng tôi sẽ giao hàng và chuyển hồ sơ sớm')).toBeNull();
     expect(classifyHighlightSignal('Cảm ơn anh chị đã tham gia cuộc họp hôm nay')).toBeNull();
+    expect(classifyHighlightSignal('Mời anh tham gia ban chỉ đạo dự án')).toBeNull();
+    expect(classifyHighlightSignal('Chuyên gia bán hàng sẽ hỗ trợ đào tạo')).toBeNull();
+    expect(classifyHighlightSignal('Chuyên gia gọi lại vào chiều thứ năm')).toBeNull();
+    expect(classifyHighlightSignal('Đang đợi thư xác nhận từ khách hàng')).toBeNull();
+    expect(classifyHighlightSignal('Trao đổi thử phương án mới trong tuần này')).toBeNull();
     expect(classifyHighlightSignal('Chuyên gia đánh giá cao giá trị giải pháp này')).toBeNull();
     expect(classifyHighlightSignal('Đội ngũ chăm sóc khách hàng sẽ liên hệ lại')).toBeNull();
     expect(classifyHighlightSignal('Anh Huy sẽ phát huy tinh thần hỗ trợ nhóm')).toBeNull();
     expect(classifyHighlightSignal('Khách chốt giá 50 triệu')).toBe('pricing');
+
+    // Negated agreements must NEVER be classified as decisions.
+    expect(classifyHighlightSignal('Khách không đồng ý phương án này')).toBeNull();
+    expect(classifyHighlightSignal('Hai bên chưa thống nhất lịch bàn giao')).toBeNull();
+    expect(classifyHighlightSignal('Ban giám đốc chưa phê duyệt hồ sơ')).toBeNull();
+    expect(classifyHighlightSignal('Khach khong dong y va chua chot hop dong')).toBeNull();
+    expect(classifyHighlightSignal('Proposal was not approved by finance yet')).toBeNull();
+    expect(classifyHighlightSignal('Team has not agreed on final scope')).toBeNull();
   });
 
   it('returns all matched signals and prioritizes risk > pricing > decision deterministically', () => {
@@ -266,6 +279,7 @@ describe('meeting-memory-timeline pure classifier & synthesizer (#13104)', () =>
     expect(model.todayVietnam).toBe('2026-12-26');
     expect(model.counts).toEqual({
       linkedMeetings: 4,
+      linkedDecisionsCount: 0,
       openCommitments: 2,
       loadedOpenCommitments: 2,
       overdueCommitments: 1,
