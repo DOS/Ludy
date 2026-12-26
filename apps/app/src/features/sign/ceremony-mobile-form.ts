@@ -183,9 +183,8 @@ export function groupMobileFormFields(params: {
     } else if (field.fieldType === 'pricing_table') {
       pricingFields.push(field);
     } else if (field.fieldType === 'formula' && pricingKeys.size > 0 && field.formula?.expression) {
-      const refsPricing = Array.from(pricingKeys).some((key) =>
-        new RegExp(`\\b${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(field.formula!.expression),
-      );
+      const exprTokens = new Set(field.formula.expression.split(/[^a-zA-Z0-9_]+/).filter(Boolean));
+      const refsPricing = Array.from(pricingKeys).some((key) => exprTokens.has(key));
       if (refsPricing) {
         pricingFields.push(field);
       } else {

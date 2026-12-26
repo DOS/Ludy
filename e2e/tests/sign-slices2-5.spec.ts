@@ -197,6 +197,8 @@ test.describe('eSign Slices 2-5 E2E', () => {
 
       await expect(publicPage.getByTestId('sign-ceremony-ready')).toBeVisible({ timeout: 30_000 });
       await expect.poll(() => new URL(publicPage.url()).hash).toBe('');
+      await expect(publicPage.getByTestId('ceremony-mobile-mode-toggle')).toBeVisible({ timeout: 15_000 });
+      await publicPage.getByTestId('ceremony-mode-toggle-pdf').click();
       await expect(publicPage.getByTestId('pdf-canvas-viewer').locator('canvas').first()).toBeVisible({
         timeout: 30_000,
       });

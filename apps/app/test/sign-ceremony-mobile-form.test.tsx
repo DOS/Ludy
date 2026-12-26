@@ -2,6 +2,7 @@
 // Unit, bilingual SSR, and mounted DOM tests for Wave 53A Auto-Derived 375px Mobile Form-First Ceremony Mode (#12993).
 import { act, useState, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { enterpriseCheckDigit } from '@ludy/l10n-vn';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -55,6 +56,10 @@ function renderLocale(element: ReactElement, locale: 'vi' | 'en' = 'vi'): string
 function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
   return container.querySelector(`[data-testid="${testId}"]`);
 }
+
+const SYNTHETIC_MST_PREFIX = '990000001';
+const SYNTHETIC_VALID_MST = `${SYNTHETIC_MST_PREFIX}${enterpriseCheckDigit(SYNTHETIC_MST_PREFIX)}`;
+const SYNTHETIC_VALID_BRANCH_MST = `${SYNTHETIC_VALID_MST}-001`;
 
 const PRICING_CONFIG = {
   currency: 'VND',
@@ -157,8 +162,8 @@ const MULTI_FIELD_CEREMONY_FIELDS: PublicSignField[] = [
     label: 'Email nhận hóa đơn VAT',
     required: true,
     condition: {
-      fieldKey: 'need_vat_invoice',
-      operator: 'is_checked',
+      mode: 'all',
+      rules: [{ fieldKey: 'need_vat_invoice', op: 'is_checked' }],
     },
   },
   {
@@ -315,7 +320,7 @@ describe('Wave 53A: ceremony-mobile-form deterministic helpers (#12993)', () => 
     const grouped = groupMobileFormFields({
       visibleFields: MULTI_FIELD_CEREMONY_FIELDS.filter((f) => f.id !== 'f-conditional-email'),
       answers: {
-        'f-mst': { valueText: '0123456787' },
+        'f-mst': { valueText: SYNTHETIC_VALID_MST },
         'f-qty': { valueText: '3' },
       },
     });
@@ -367,8 +372,8 @@ describe('Wave 53A: ceremony-mobile-form deterministic helpers (#12993)', () => 
 
     // Label-inferred (lenient) hints
     expect(evaluateVietnamFormatHint('mst', '').hintCode).toBe('mst_hint');
-    expect(evaluateVietnamFormatHint('mst', '0123456787').status).toBe('valid');
-    expect(evaluateVietnamFormatHint('mst', '0123456787-001').status).toBe('valid');
+    expect(evaluateVietnamFormatHint('mst', SYNTHETIC_VALID_MST).status).toBe('valid');
+    expect(evaluateVietnamFormatHint('mst', SYNTHETIC_VALID_BRANCH_MST).status).toBe('valid');
     expect(evaluateVietnamFormatHint('mst', '12345').status).toBe('invalid');
 
     expect(evaluateVietnamFormatHint('cccd', '').hintCode).toBe('cccd_hint');
@@ -385,8 +390,8 @@ describe('Wave 53A: ceremony-mobile-form deterministic helpers (#12993)', () => 
     // Preset-strict parity: vn_cccd requires 12 digits starting with 0; vn_mst requires hyphen for 13-digit branch
     expect(evaluateVietnamFormatHint('cccd', '025123456', { preset: 'vn_cccd' }).status).toBe('invalid');
     expect(evaluateVietnamFormatHint('cccd', '079095001234', { preset: 'vn_cccd' }).status).toBe('valid');
-    expect(evaluateVietnamFormatHint('mst', '0123456787001', { preset: 'vn_mst' }).status).toBe('invalid');
-    expect(evaluateVietnamFormatHint('mst', '0123456787-001', { preset: 'vn_mst' }).status).toBe('valid');
+    expect(evaluateVietnamFormatHint('mst', `${SYNTHETIC_VALID_MST}001`, { preset: 'vn_mst' }).status).toBe('invalid');
+    expect(evaluateVietnamFormatHint('mst', SYNTHETIC_VALID_BRANCH_MST, { preset: 'vn_mst' }).status).toBe('valid');
   });
 });
 
@@ -493,7 +498,7 @@ describe('Wave 53A: SignCeremonyReadyView bilingual SSR & mounted DOM interactio
 
     function StatefulCeremonyHarness() {
       const [answers, setAnswers] = useState<Record<string, CeremonyFieldAnswer>>({
-        'f-mst': { valueText: '0123456787' },
+        'f-mst': { valueText: SYNTHETIC_VALID_MST },
         'f-qty': { valueText: '2' },
       });
       return (
@@ -553,7 +558,7 @@ describe('Wave 53A: SignCeremonyReadyView bilingual SSR & mounted DOM interactio
     expect(byTestId(container, 'ceremony-mobile-form-sheet')).toBeNull();
     expect(byTestId(container, 'mock-pdf-viewer')).not.toBeNull();
     expect(byTestId(container, 'ceremony-mobile-step2-sign-bar')).not.toBeNull();
-    expect(byTestId(container, 'ceremony-overlay-field-f-mst')?.textContent).toContain('0123456787');
+    expect(byTestId(container, 'ceremony-overlay-field-f-mst')?.textContent).toContain(SYNTHETIC_VALID_MST);
 
     // Toggle back to Form view -> answers and conditional visibility remain preserved
     await act(async () => {
@@ -642,7 +647,7 @@ describe('Wave 53A: SignCeremonyReadyView bilingual SSR & mounted DOM interactio
             viewportWidth={375}
             viewState={dataOnlyView}
             answers={{
-              'f-mst': { valueText: '0123456787' },
+              'f-mst': { valueText: SYNTHETIC_VALID_MST },
               'f-cccd': { valueText: '079095001234' },
             }}
             consentChecked={true}
