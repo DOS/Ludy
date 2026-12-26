@@ -63230,6 +63230,9 @@ export const en = {
         connect_start: 'Start external AI connector OAuth',
         disconnect: 'Disconnect external AI connector',
       },
+      quota: {
+        warn: 'Send plan quota soft-limit warning notification',
+      },
       api_key: {
         create: 'Create a unified organization API key',
         list: 'List organization API keys',

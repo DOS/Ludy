@@ -552,9 +552,10 @@ export function moduleDefinitions(
     ),
     slug: config.GITHUB_APP_SLUG ?? null,
   });
-  const billingSnapshot = billing.snapshot
+  const billingSnapshotReader = billing.snapshot
     ? (orgId: string) => billing.snapshot!(orgId)
-    : SELF_HOST_BILLING_SNAPSHOT;
+    : undefined;
+  const billingSnapshot = billingSnapshotReader ?? SELF_HOST_BILLING_SNAPSHOT;
   const all: Record<ModuleId, () => ModuleDefinitions> = {
     kernel: () => {
       // Share one 60s ADR-0053 entitlement reader cache between homeLayoutGetQuery and homeLayoutSaveCommand.
@@ -597,12 +598,12 @@ export function moduleDefinitions(
     finance: () => ({ commands: financeCommands, queries: financeQueries }),
     social: () => ({ commands: socialCommands, queries: socialQueries }),
     ads: () => ({ commands: adsCommands, queries: adsQueries }),
-    email: () => ({ commands: buildEmailCommands({ billingSnapshot }), queries: emailQueries }),
+    email: () => ({ commands: buildEmailCommands({ billingSnapshot: billingSnapshotReader }), queries: emailQueries }),
     crm: () => ({ commands: crmCommands, queries: crmQueries }),
     notes: () => ({ commands: notesCommands, queries: notesQueries }),
     meetings: () => ({ commands: meetingsCommands, queries: meetingsQueries }),
     projects: () => ({ commands: projectsCommands, queries: projectsQueries }),
-    sign: () => ({ commands: [...buildSignCommands({ billingSnapshot }), ...signAiCommands], queries: [...signQueries, ...signAiQueries] }),
+    sign: () => ({ commands: [...buildSignCommands({ billingSnapshot: billingSnapshotReader }), ...signAiCommands], queries: [...signQueries, ...signAiQueries] }),
     hr: () => ({ commands: hrCommands, queries: hrQueries }),
     analytics: () => ({ commands: analyticsCommands, queries: [...analyticsQueries] }),
     messenger: () => ({ commands: messengerCommands, queries: [...messengerQueries] }),

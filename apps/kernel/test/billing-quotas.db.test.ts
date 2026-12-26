@@ -124,8 +124,8 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
     workerUrl.username = 'ludy_worker';
     workerUrl.password = 'worker_pw';
 
-    pool = createPool(appUrl.toString());
-    workerPool = createPool(workerUrl.toString());
+    pool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     db = createDb(pool);
 
     const commands = [

@@ -63263,6 +63263,9 @@ export const vi = {
         connect_start: 'Bắt đầu kết nối connector đồng nghiệp AI',
         disconnect: 'Ngắt kết nối connector đồng nghiệp AI',
       },
+      quota: {
+        warn: 'Gửi cảnh báo chạm ngưỡng hạn mức gói dịch vụ',
+      },
       api_key: {
         create: 'Tạo khóa API thống nhất của tổ chức',
         list: 'Xem danh sách khóa API của tổ chức',

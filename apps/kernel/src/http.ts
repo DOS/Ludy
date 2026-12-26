@@ -832,7 +832,11 @@ import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extrac
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
-import type { CoworkerBillingSnapshotPort, SeatCeilingSnapshotReader } from '@ludy/kernel';
+import type {
+  CoworkerBillingSnapshotPort,
+  ResourceQuotasSnapshot,
+  SeatCeilingSnapshot,
+} from '@ludy/kernel';
 import {
   BILLING_INVALIDATE_CHANNEL,
   BILLING_INVALIDATE_MAX_BYTES,
@@ -1115,7 +1119,16 @@ export interface HttpDeps {
   giftCardLimit?: RateLimiter;
   giftCardTokenLimit?: RateLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
-  billing?: SignBilling & { snapshot?: SeatCeilingSnapshotReader | undefined };
+  billing?: Omit<SignBilling, 'snapshot'> & {
+    snapshot?:
+      | ((orgId: string) => Promise<
+          | { readonly kind: 'self_host' }
+          | { readonly kind: 'fresh'; readonly snapshot: SeatCeilingSnapshot & ResourceQuotasSnapshot }
+          | { readonly kind: 'stale'; readonly snapshot: SeatCeilingSnapshot & ResourceQuotasSnapshot }
+          | { readonly kind: 'unavailable'; readonly reason?: string | undefined }
+        >)
+      | undefined;
+  };
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
   signLimits?: Partial<{
     views: RateLimiter;

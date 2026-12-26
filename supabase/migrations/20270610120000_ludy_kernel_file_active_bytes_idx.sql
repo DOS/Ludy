@@ -70,6 +70,7 @@ DECLARE
   v_soft_raw text := pg_catalog.current_setting('ludy_billing.email_quota_soft', true);
   v_hard bigint;
   v_soft bigint;
+  v_ref_at timestamptz;
   v_period text;
   v_month_start timestamptz;
   v_next_month_start timestamptz;
@@ -114,7 +115,8 @@ BEGIN
     pg_catalog.hashtextextended('ludy.email_quota:' || pg_catalog.lower(NEW.org_id::text), 0)
   );
 
-  v_period := pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM');
+  v_ref_at := COALESCE(NEW.sent_at, NEW.scheduled_at, pg_catalog.now());
+  v_period := pg_catalog.to_char(v_ref_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM');
   v_month_start := (v_period || '-01 00:00:00+07:00')::timestamptz;
   v_next_month_start := ((pg_catalog.to_date(v_period || '-01', 'YYYY-MM-DD') + INTERVAL '1 month')::date::text || ' 00:00:00+07:00')::timestamptz;
 
@@ -125,8 +127,8 @@ BEGIN
      AND m.stream IN ('transactional', 'marketing')
      AND m.status IN ('queued', 'scheduled', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
      AND m.template_key <> ALL(v_exempt)
-     AND m.created_at >= v_month_start
-     AND m.created_at < v_next_month_start;
+     AND COALESCE(m.sent_at, m.scheduled_at, m.created_at) >= v_month_start
+     AND COALESCE(m.sent_at, m.scheduled_at, m.created_at) < v_next_month_start;
 
   IF v_hard IS NOT NULL AND v_used >= v_hard THEN
     RAISE EXCEPTION 'QUOTA_EXCEEDED'

@@ -283,8 +283,8 @@ export async function countMonthlyBillableOutboundEmails(
        AND stream IN ('transactional', 'marketing')
        AND status = ANY(${statuses}::text[])
        AND template_key <> ALL(${exemptTemplates}::text[])
-       AND created_at >= ${start}
-       AND created_at < ${nextStart}
+       AND COALESCE(sent_at, scheduled_at, created_at) >= ${start}
+       AND COALESCE(sent_at, scheduled_at, created_at) < ${nextStart}
        ${options.excludeMessageId ? sql`AND id <> ${options.excludeMessageId}::uuid` : sql``}
   `.execute(trx);
   return Number(rows[0]?.cnt ?? 0);
@@ -313,12 +313,17 @@ export async function emitQuotaSoftWarning(
   if (input.before !== undefined && input.before >= input.limit && !(input.limit === 0 && input.before === 0)) {
     return false;
   }
-  await ctx.emit(input.eventName ?? QUOTA_SOFT_REACHED_EVENT, {
+  const payload = {
     resource: input.resource,
     period: input.period,
     limit: String(input.limit),
     current: String(input.current),
-  });
+  };
+  if (input.eventName === SIGN_QUOTA_SOFT_REACHED_EVENT) {
+    await ctx.emit('sign.quota.soft_reached', payload);
+  } else {
+    await ctx.emit('kernel.quota.soft_reached', payload);
+  }
   return true;
 }
 
