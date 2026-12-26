@@ -235,6 +235,7 @@ const FIELD_I18N_MAP: Readonly<Record<string, MessageKey>> = {
   renewalDate: 'approvals.engage.field.renewalDate',
   validUntil: 'approvals.engage.field.validUntil',
   createQuote: 'approvals.engage.field.createQuote',
+  checkinDraft: 'approvals.engage.field.checkinDraft',
   hidden: 'approvals.engage.field.hidden',
 };
 
@@ -558,6 +559,7 @@ function formatLinesField(
   orderCurrency: string,
   stockLinks: Map<number, OrderStockLinkEntry>,
   locale: Locale,
+  t: Translate,
 ): string | null {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -579,6 +581,22 @@ function formatLinesField(
             ? ` (-${row.discountPercent.trim()}%)`
             : '';
         const vat = typeof row.vatRate === 'string' && row.vatRate.trim() !== '' ? ` | ${row.vatRate.trim()}` : '';
+        let warrantyMonths: string | null = null;
+        if (
+          typeof row.warrantyMonths === 'number' &&
+          Number.isInteger(row.warrantyMonths) &&
+          row.warrantyMonths > 0
+        ) {
+          warrantyMonths = String(row.warrantyMonths);
+        } else if (
+          typeof row.warrantyMonths === 'string' &&
+          /^[1-9]\d*$/.test(row.warrantyMonths.trim())
+        ) {
+          warrantyMonths = row.warrantyMonths.trim();
+        }
+        const warranty = warrantyMonths
+          ? ` | ${t('approvals.engage.field.warrantyMonths', { months: warrantyMonths })}`
+          : '';
         let stock = '';
         if (
           kind === 'crm.sales_order_create_direct' &&
@@ -595,7 +613,7 @@ function formatLinesField(
           }
         }
         const head = qty ? `${qty}${unit} x ${desc}` : desc;
-        return `- ${head}${price ? ` | ${price}` : ''}${discount}${vat}${stock}`;
+        return `- ${head}${price ? ` | ${price}` : ''}${discount}${vat}${warranty}${stock}`;
       })
       .join('\n');
   } catch {
@@ -734,6 +752,7 @@ export function buildEngageProposalCardView(
     });
   }
 
+  const renewalCheckinValue = engage.about.find((a) => a.label === 'renewalCheckin')?.value;
   const fieldRows: EngageCardRow[] = [];
   for (const field of engage.fields) {
     if (field.key === 'detector' && aboutLabels.has('suppressionDetector')) continue;
@@ -741,7 +760,9 @@ export function buildEngageProposalCardView(
       kind === 'crm.retainer_renewal' &&
       ((field.key === 'cadence' && aboutLabels.has('retainerCadence')) ||
         (field.key === 'renewalDate' && aboutLabels.has('renewalDate')) ||
-        (field.key === 'checkinDraft' && aboutLabels.has('renewalCheckin')))
+        (field.key === 'checkinDraft' &&
+          renewalCheckinValue !== undefined &&
+          renewalCheckinValue === field.value))
     ) {
       continue;
     }
@@ -757,7 +778,7 @@ export function buildEngageProposalCardView(
 
     let value = field.value;
     if (field.key === 'lines' && (kind === 'crm.sales_order_create_direct' || kind === 'crm.retainer_renewal')) {
-      value = formatLinesField(field.value, kind, orderCurrency, orderStockLinks, locale) ?? field.value;
+      value = formatLinesField(field.value, kind, orderCurrency, orderStockLinks, locale, t) ?? field.value;
     } else if (DONG_FIELDS.has(field.key) && DECIMAL_RE.test(field.value)) {
       value = formatMoney(field.value, 'VND', locale);
     } else if (field.key === 'dailyBudget' && DECIMAL_RE.test(field.value)) {
@@ -800,7 +821,7 @@ export function buildEngageProposalCardView(
       key: field.key,
       label: labelKey ? t(labelKey) : humanizeKey(field.key),
       value,
-      long: field.long || field.key === 'lines',
+      long: field.long || field.key === 'lines' || field.key === 'checkinDraft',
     });
   }
 

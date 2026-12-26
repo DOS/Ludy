@@ -43,6 +43,7 @@ import {
   buildDealsListWebPath,
   DEAL_PAGE_LIMIT,
   DEAL_TITLE_MAX,
+  filterActiveOpenStages,
   filterDeals,
   formatCurrencyTotals,
   groupDealsByStage,
@@ -172,8 +173,8 @@ export function DealsPipelineScreen(props: DealsPipelineScreenProps) {
     queryFn: async ({ pageParam, signal }) => {
       const startEpoch = dealsCache.epoch();
       const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
-      const existingStages = pageParam
-        ? qc.getQueryData<InfiniteData<DealsPipelineData>>(queryKey)?.pages[0]?.stages
+      const existingPage0 = pageParam
+        ? qc.getQueryData<InfiniteData<DealsPipelineData>>(queryKey)?.pages[0]
         : undefined;
       const outcome = await loadDealsPipeline(
         {
@@ -182,7 +183,13 @@ export function DealsPipelineScreen(props: DealsPipelineScreenProps) {
           onKernelError: (err) => void session.reportKernelError(err),
         },
         {
-          ...(pageParam ? { cursor: pageParam, existingStages } : {}),
+          ...(pageParam
+            ? {
+                cursor: pageParam,
+                existingStages: existingPage0?.stages,
+                existingActivePipelineIds: existingPage0?.activePipelineIds,
+              }
+            : {}),
           limit: DEAL_PAGE_LIMIT,
         },
       );
@@ -313,9 +320,10 @@ export function DealsPipelineScreen(props: DealsPipelineScreenProps) {
     return groups;
   }, [stages, filteredDeals, statusFilter, stageFilterId]);
 
+  const activePipelineIds = dealsQuery.data?.pages[0]?.activePipelineIds ?? null;
   const openStages = useMemo(
-    () => stages.filter((s) => s.kind === 'open').sort((a, b) => a.position - b.position),
-    [stages],
+    () => filterActiveOpenStages(stages, activePipelineIds),
+    [stages, activePipelineIds],
   );
 
   async function handleOpenWeb() {

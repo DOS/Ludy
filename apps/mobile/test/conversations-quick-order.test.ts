@@ -456,6 +456,8 @@ describe('Quick Order RPC actions, Finance-off graceful fallback, and i18n/UX ch
     expect(sheetSrc).toContain('SafeAreaView');
     expect(sheetSrc).toContain('sessionTokenRef');
     expect(sheetSrc).toContain('orgConfigReady');
+    expect(sheetSrc).toContain('catalogReloadTick');
+    expect(sheetSrc).toContain('conversations.quickOrder.error.currencyUnavailable');
     expect(sheetSrc).toContain('if (submitting || !orgConfigReady) return;');
     expect(sheetSrc).toContain('if (!submitting) onClose();');
     expect(sheetSrc).not.toContain('replace(/[,\\s]/g');

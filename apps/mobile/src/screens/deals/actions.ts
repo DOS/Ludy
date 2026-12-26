@@ -40,6 +40,7 @@ export type DealsActionOutcome<T> =
 
 export interface DealsPipelineData {
   stages: PipelineStageRecord[];
+  activePipelineIds: string[] | null;
   page: DealPage;
 }
 
@@ -73,6 +74,7 @@ export async function loadDealsPipeline(
     cursor?: DealPage['next'];
     limit?: number;
     existingStages?: PipelineStageRecord[];
+    existingActivePipelineIds?: string[] | null;
   } = {},
 ): Promise<DealsActionOutcome<DealsPipelineData>> {
   if (deps.isOffline) {
@@ -85,16 +87,44 @@ export async function loadDealsPipeline(
         limit: params.limit ?? DEAL_PAGE_LIMIT,
         ...(params.cursor ? { cursor: params.cursor } : {}),
       });
-      return { ok: true, value: { stages: params.existingStages!, page } };
+      return {
+        ok: true,
+        value: {
+          stages: params.existingStages!,
+          activePipelineIds: params.existingActivePipelineIds ?? null,
+          page,
+        },
+      };
     }
-    const [stages, page] = await Promise.all([
+    const activePipelinesPromise =
+      typeof deps.client.crm.pipeline.list === 'function'
+        ? deps.client.crm.pipeline
+            .list({ includeArchived: false })
+            .then((pipelines) =>
+              [...pipelines]
+                .filter((p) => !p.archivedAt)
+                .sort((a, b) =>
+                  a.isDefault === b.isDefault ? a.position - b.position : a.isDefault ? -1 : 1,
+                )
+                .map((p) => p.id),
+            )
+            .catch((error: unknown) => {
+              if (classifyDealsError(error).reason === 'auth') {
+                deps.onKernelError?.(error);
+              }
+              return null;
+            })
+        : Promise.resolve<string[] | null>(null);
+
+    const [stages, page, activePipelineIds] = await Promise.all([
       deps.client.crm.pipeline.stages({}),
       deps.client.crm.deals.list({
         limit: params.limit ?? DEAL_PAGE_LIMIT,
         ...(params.cursor ? { cursor: params.cursor } : {}),
       }),
+      activePipelinesPromise,
     ]);
-    return { ok: true, value: { stages, page } };
+    return { ok: true, value: { stages, activePipelineIds, page } };
   } catch (error) {
     return handleActionError(deps, error);
   }

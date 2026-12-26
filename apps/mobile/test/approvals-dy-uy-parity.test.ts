@@ -68,7 +68,7 @@ describe('Wave A-I Dy & Uy Engage proposal coverage and coworker attribution', (
     const expectedWaveKinds = [
       'kernel.conversation_reply',
       'kernel.conversation_follow_up',
-      'kernel.conversation_assign',
+      'crm.order_payment_link_send',
       'kernel.zalo_broadcast_send',
       'kernel.party_fill_contact',
       'crm.quote_send',
@@ -197,8 +197,9 @@ describe('Typed VI/EN Engage proposal detail cards & blocking safety gates', () 
     expect(rsEn!.fieldRows).toHaveLength(0);
   });
 
-  it('formats direct sales order lines without raw JSON blobs and flags stock link mismatches', () => {
+  it('formats direct sales order lines with warrantyMonths without raw JSON blobs and flags stock link mismatches', () => {
     const tVi = createTranslator('vi');
+    const tEn = createTranslator('en');
     const detail = makeEngageDetail(
       'crm.sales_order_create_direct',
       [
@@ -223,6 +224,7 @@ describe('Typed VI/EN Engage proposal detail cards & blocking safety gates', () 
               quantity: '2',
               unitPrice: '250000',
               vatRate: '8%',
+              warrantyMonths: 12,
               stockItemId: SAMPLE_UUID,
             },
           ]),
@@ -237,7 +239,10 @@ describe('Typed VI/EN Engage proposal detail cards & blocking safety gates', () 
     const linesRow = view!.fieldRows.find((r) => r.key === 'lines');
     expect(linesRow?.value).toContain('2 gói x Cà phê Arabica');
     expect(linesRow?.value).toContain('250.000 ₫');
+    expect(linesRow?.value).toContain('Bảo hành 12 tháng');
     expect(linesRow?.value).toContain('[CF-01: kg != gói]');
+    const viewEn = buildEngageProposalCardView(detail, { locale: 'en', t: tEn });
+    expect(viewEn!.fieldRows.find((r) => r.key === 'lines')?.value).toContain('Warranty 12 mo');
     expect(view!.warnings.some((w) => w.id === 'stock-link-issue' && w.severity === 'danger')).toBe(true);
     expect(isEngageBlockingWarning(detail)).toBe(true);
     expect(view!.blocksApprove).toBe(true);
@@ -249,6 +254,43 @@ describe('Typed VI/EN Engage proposal detail cards & blocking safety gates', () 
     });
     expect(guards.hasEngageBlockingFlag).toBe(true);
     expect(guards.canApproveNow).toBe(false);
+  });
+
+  it('preserves full checkinDraft on crm.retainer_renewal when about.renewalCheckin is truncated', () => {
+    const tVi = createTranslator('vi');
+    const tEn = createTranslator('en');
+    const shortDraft = 'Cảm ơn anh đã đồng hành quý này.';
+    const identicalDetail = makeEngageDetail(
+      'crm.retainer_renewal',
+      [
+        { label: 'retainerTitle', value: 'Hợp đồng bảo trì năm' },
+        { label: 'renewalCheckin', value: shortDraft },
+      ],
+      [{ key: 'checkinDraft', value: shortDraft, long: true }],
+    );
+    const identicalView = buildEngageProposalCardView(identicalDetail, { locale: 'vi', t: tVi });
+    expect(identicalView!.fieldRows.some((r) => r.key === 'checkinDraft')).toBe(false);
+
+    const fullDraft = `${'A'.repeat(1000)} phần nội dung cam kết ở cuối cần người duyệt xem đủ.`;
+    const truncatedAbout = `${'A'.repeat(999)}...`;
+    const truncatedDetail = makeEngageDetail(
+      'crm.retainer_renewal',
+      [
+        { label: 'retainerTitle', value: 'Hợp đồng bảo trì năm' },
+        { label: 'renewalCheckin', value: truncatedAbout },
+      ],
+      [{ key: 'checkinDraft', value: fullDraft, long: true }],
+    );
+    const truncatedVi = buildEngageProposalCardView(truncatedDetail, { locale: 'vi', t: tVi });
+    const draftRowVi = truncatedVi!.fieldRows.find((r) => r.key === 'checkinDraft');
+    expect(draftRowVi?.label).toBe('Nội dung trao đổi gia hạn');
+    expect(draftRowVi?.value).toBe(fullDraft);
+    expect(draftRowVi?.long).toBe(true);
+
+    const truncatedEn = buildEngageProposalCardView(truncatedDetail, { locale: 'en', t: tEn });
+    expect(truncatedEn!.fieldRows.find((r) => r.key === 'checkinDraft')?.label).toBe(
+      'Renewal check-in draft',
+    );
   });
 
   it('blocks one-tap mobile approval when conversationMoved, itemFiguresCheck mismatch, or stockPromiseFlag is present', () => {

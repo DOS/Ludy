@@ -138,6 +138,43 @@ export function formatCurrencyTotals(totals: readonly CurrencyTotal[], locale: L
   return totals.map((entry) => formatMoney(entry.total, entry.currency, locale)).join(' | ');
 }
 
+/**
+ * Returns open stages eligible for creating a new deal, excluding archived pipelines when activePipelineIds is known.
+ */
+export function filterActiveOpenStages(
+  stages: readonly PipelineStageRecord[],
+  activePipelineIds: readonly string[] | null,
+): PipelineStageRecord[] {
+  const open = stages.filter((s) => s.kind === 'open');
+  if (activePipelineIds !== null) {
+    const activeOrder = new Map<string, number>();
+    for (let i = 0; i < activePipelineIds.length; i += 1) {
+      activeOrder.set(activePipelineIds[i]!, i);
+    }
+    return open
+      .filter((s) => (s.pipelineId ? activeOrder.has(s.pipelineId) : activeOrder.size > 0))
+      .sort((a, b) => {
+        const pa = activeOrder.get(a.pipelineId ?? '') ?? Number.MAX_SAFE_INTEGER;
+        const pb = activeOrder.get(b.pipelineId ?? '') ?? Number.MAX_SAFE_INTEGER;
+        if (pa !== pb) return pa - pb;
+        return a.position - b.position;
+      });
+  }
+  const pipelineOrder = new Map<string, number>();
+  for (const stage of open) {
+    const key = stage.pipelineId ?? '';
+    if (!pipelineOrder.has(key)) {
+      pipelineOrder.set(key, pipelineOrder.size);
+    }
+  }
+  return [...open].sort((a, b) => {
+    const pa = pipelineOrder.get(a.pipelineId ?? '') ?? 0;
+    const pb = pipelineOrder.get(b.pipelineId ?? '') ?? 0;
+    if (pa !== pb) return pa - pb;
+    return a.position - b.position;
+  });
+}
+
 /** Groups deals into ordered pipeline stages with exact per-stage counts and decimal totals. */
 export function groupDealsByStage(
   stages: readonly PipelineStageRecord[],

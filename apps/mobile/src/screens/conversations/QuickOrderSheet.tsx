@@ -89,6 +89,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
   const [catalogSearch, setCatalogSearch] = useState('');
   const [catalogEntries, setCatalogEntries] = useState<QuickOrderCatalogEntry[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogReloadTick, setCatalogReloadTick] = useState(0);
   const [currency, setCurrency] = useState('VND');
   const [orgConfigReady, setOrgConfigReady] = useState(false);
 
@@ -167,6 +168,13 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
             if (!customVatTouchedRef.current) {
               setCustomVat(res.value.defaultVat || '10%');
             }
+            if (!res.value.currencyResolved) {
+              setErrorText(t('conversations.quickOrder.error.currencyUnavailable'));
+            } else {
+              setErrorText((prev) =>
+                prev === t('conversations.quickOrder.error.currencyUnavailable') ? null : prev,
+              );
+            }
           } else if (res.reason !== 'auth') {
             setCatalogEntries([]);
             setErrorText(
@@ -185,7 +193,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [visible, isOffline, created, catalogSearch, client, partyId, onKernelError]);
+  }, [visible, isOffline, created, catalogSearch, catalogReloadTick, client, partyId, onKernelError]);
 
   const totals = useMemo(() => computeQuickOrderTotals(lines, currency), [lines, currency]);
 
@@ -408,6 +416,15 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
           {errorText ? (
             <Banner tone="danger">
               <Body tone="danger">{errorText}</Body>
+              {!created && !orgConfigReady && !catalogLoading && !isOffline ? (
+                <SecondaryButton
+                  label={t('home.retry')}
+                  onPress={() => {
+                    setErrorText(null);
+                    setCatalogReloadTick((n) => n + 1);
+                  }}
+                />
+              ) : null}
             </Banner>
           ) : null}
 

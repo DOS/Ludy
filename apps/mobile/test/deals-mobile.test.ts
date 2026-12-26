@@ -17,6 +17,7 @@ import { DEALS_MESSAGES_EN, DEALS_MESSAGES_VI } from '../src/screens/deals/i18n-
 import {
   buildDealDetailWebPath,
   buildDealsListWebPath,
+  filterActiveOpenStages,
   filterDeals,
   foldVietnameseText,
   formatCurrencyTotals,
@@ -141,6 +142,18 @@ describe('Mobile Deals Pipeline model & exact decimal arithmetic', () => {
       STAGE_OPEN_2,
       secondPipelineStage.id,
     ]);
+
+    // Create-deal stage options exclude archived pipelines while keeping active open stages ordered
+    expect(
+      filterActiveOpenStages([...stages, secondPipelineStage], [PIPELINE_1]).map((s) => s.id),
+    ).toEqual([STAGE_OPEN_1, STAGE_OPEN_2]);
+    expect(
+      filterActiveOpenStages([...stages, secondPipelineStage], [PIPELINE_2, PIPELINE_1]).map((s) => s.id),
+    ).toEqual([secondPipelineStage.id, STAGE_OPEN_1, STAGE_OPEN_2]);
+    expect(filterActiveOpenStages([...stages, secondPipelineStage], [])).toEqual([]);
+    expect(
+      filterActiveOpenStages([...stages, secondPipelineStage], null).map((s) => s.id),
+    ).toEqual([STAGE_OPEN_1, STAGE_OPEN_2, secondPipelineStage.id]);
 
     expect(mergeDealPages([{ items: [deals[0]!, deals[1]!], next: null }, { items: [deals[1]!, deals[2]!], next: null }]).map((d) => d.id)).toEqual([
       DEAL_1,
@@ -288,9 +301,13 @@ describe('Mobile Deals cache isolation & RPC actions', () => {
     const activityCreateMock = vi.fn(async () => ({ id: 'act-1' }));
 
     const stagesMock = vi.fn(async () => stages);
+    const listPipelinesMock = vi.fn(async () => [
+      { id: PIPELINE_2, name: 'Old B2B', isDefault: false, position: 2, archivedAt: '2026-11-01T00:00:00Z' },
+      { id: PIPELINE_1, name: 'Quy trình bán hàng', isDefault: true, position: 1, archivedAt: null },
+    ]);
     const client = {
       crm: {
-        pipeline: { stages: stagesMock },
+        pipeline: { stages: stagesMock, list: listPipelinesMock },
         deals: {
           list: vi.fn(async () => ({ items: [deal], next: null })),
           get: vi.fn(async () => deal),
@@ -306,14 +323,26 @@ describe('Mobile Deals cache isolation & RPC actions', () => {
     const pipeRes = await loadDealsPipeline({ client, isOffline: false });
     expect(pipeRes.ok).toBe(true);
     expect(stagesMock).toHaveBeenCalledTimes(1);
+    expect(listPipelinesMock).toHaveBeenCalledWith({ includeArchived: false });
+    if (pipeRes.ok) {
+      expect(pipeRes.value.activePipelineIds).toEqual([PIPELINE_1]);
+    }
 
-    // Cursor pagination reuses existingStages without redundantly fetching crm.pipeline.stages
+    // Cursor pagination reuses existingStages and existingActivePipelineIds without redundant RPC calls
     const nextRes = await loadDealsPipeline(
       { client, isOffline: false },
-      { cursor: { createdAt: '2026-12-20T09:00:00Z', id: DEAL_1 }, existingStages: stages },
+      {
+        cursor: { createdAt: '2026-12-20T09:00:00Z', id: DEAL_1 },
+        existingStages: stages,
+        existingActivePipelineIds: [PIPELINE_1],
+      },
     );
     expect(nextRes.ok).toBe(true);
     expect(stagesMock).toHaveBeenCalledTimes(1);
+    expect(listPipelinesMock).toHaveBeenCalledTimes(1);
+    if (nextRes.ok) {
+      expect(nextRes.value.activePipelineIds).toEqual([PIPELINE_1]);
+    }
 
     const detailRes = await loadDealDetail({ client, isOffline: false }, { dealId: DEAL_1 });
     expect(detailRes.ok).toBe(true);
