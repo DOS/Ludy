@@ -738,6 +738,136 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       keeperContactId,
     );
 
+    // Private thread visibility inheritance: when Rep A marks th-merge-2 private on a shared_with_crm mailbox,
+    // a new customer reply on th-merge-2 inherits private_to_rep and stays hidden from owner.
+    const postMergeMsgId = keeperTimeline.messages.find((m) => m.providerMessageId === 'msg-post-merge')!.id;
+    await api.execute(
+      'crm.rep_mailbox.visibility_set',
+      { messageId: postMergeMsgId, visibility: 'private_to_rep' },
+      { actor: asUser(repA), orgId },
+    );
+    await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c3',
+        messages: [
+          {
+            providerMessageId: 'msg-private-thread-reply',
+            threadId: 'th-merge-2',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.keeper'),
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Re: After merge',
+            bodyHtml: null,
+            bodyText: 'Quoted private terms on th-merge-2',
+            sentAt: '2026-12-26T09:10:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const ownerAfterPrivateReply = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(owner), orgId },
+    );
+    expect(ownerAfterPrivateReply.messages.some((m) => m.providerMessageId === 'msg-private-thread-reply')).toBe(false);
+    const repAAfterPrivateReply = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(repA), orgId },
+    );
+    expect(
+      repAAfterPrivateReply.messages.find((m) => m.providerMessageId === 'msg-private-thread-reply')?.visibility,
+    ).toBe('private_to_rep');
+
+    // Unresolved private outbound reply reconciliation: when a private_to_rep new-thread reply hits send_failed
+    // after provider acceptance (keeping pending:* provider ID and ludy-thread-*), the next Sent sync reconciles
+    // in-place as private_to_rep without creating a duplicate shared row, and future replies on the real thread stay private.
+    const timedOutPrivateReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: mergeConn.id,
+        contactId: keeperContactId,
+        toEmail: consumerEmail('minh.keeper'),
+        subject: 'Confidential Pricing Proposal',
+        bodyText: 'Special private discount approved for Anh Minh only',
+        visibility: 'private_to_rep',
+      },
+      { actor: asUser(repA), orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.reply_claim',
+      { messageId: timedOutPrivateReply.id },
+      { actor: systemActor, orgId },
+    );
+    await worker.execute(
+      'crm.rep_mailbox.reply_mark',
+      {
+        messageId: timedOutPrivateReply.id,
+        status: 'send_failed',
+        errorMessage: 'Delivery status unknown after timeout',
+      },
+      { actor: systemActor, orgId },
+    );
+    await worker.execute<{ ingested: number }>(
+      'crm.rep_mailbox.ingest_batch',
+      {
+        connectionId: mergeConn.id,
+        nextSyncCursor: 'merge-c4',
+        messages: [
+          {
+            providerMessageId: 'msg-reconciled-private-sent',
+            threadId: 'th-provider-private-99',
+            direction: 'outbound',
+            fromEmail: consumerEmail('repa.outlook'),
+            toEmails: [consumerEmail('minh.keeper')],
+            subject: 'Confidential Pricing Proposal',
+            bodyHtml: null,
+            bodyText: 'Special private discount approved for Anh Minh only',
+            sentAt: '2026-12-26T09:12:00.000Z',
+          },
+          {
+            providerMessageId: 'msg-reconciled-private-customer-reply',
+            threadId: 'th-provider-private-99',
+            direction: 'inbound',
+            fromEmail: consumerEmail('minh.keeper'),
+            toEmails: [consumerEmail('repa.outlook')],
+            subject: 'Re: Confidential Pricing Proposal',
+            bodyHtml: null,
+            bodyText: 'Thank you for the special private discount',
+            sentAt: '2026-12-26T09:15:00.000Z',
+          },
+        ],
+      },
+      { actor: systemActor, orgId },
+    );
+    const ownerAfterReconcile = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(owner), orgId },
+    );
+    expect(ownerAfterReconcile.messages.some((m) => m.threadId === 'th-provider-private-99')).toBe(false);
+    const repAAfterReconcile = await api.query<RepMailboxTimelineResult>(
+      'crm.rep_mailbox.contact_emails',
+      { contactId: keeperContactId },
+      { actor: asUser(repA), orgId },
+    );
+    const reconciledSentRows = repAAfterReconcile.messages.filter(
+      (m) => m.subject === 'Confidential Pricing Proposal',
+    );
+    expect(reconciledSentRows).toHaveLength(1);
+    expect(reconciledSentRows[0]?.id).toBe(timedOutPrivateReply.id);
+    expect(reconciledSentRows[0]?.providerMessageId).toBe('msg-reconciled-private-sent');
+    expect(reconciledSentRows[0]?.threadId).toBe('th-provider-private-99');
+    expect(reconciledSentRows[0]?.visibility).toBe('private_to_rep');
+    expect(reconciledSentRows[0]?.deliveryStatus).toBe('synced');
+    expect(
+      repAAfterReconcile.messages.find((m) => m.providerMessageId === 'msg-reconciled-private-customer-reply')
+        ?.visibility,
+    ).toBe('private_to_rep');
+
     // 1. Stale 'sending' reply (>15 min) is recovered to 'send_failed' without auto-resending via rep_mailbox_fail_stale_sending.
     const stuckReply = await api.execute<RepMailboxMessageView>(
       'crm.rep_mailbox.reply_send',

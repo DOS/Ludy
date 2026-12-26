@@ -1020,23 +1020,35 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(synced.messages[0]?.bodyText).toBe('Full hydrated body for normal message');
     expect(synced.messages[1]?.bodyText).toBe('Fallback preview for oversized message');
 
-    // 4. Gmail single history record with 60 added messages advances via :skip:50 without infinite loop.
+    // 4. HTML sanitizer keeps UTF-16 tag offsets aligned after non-ASCII uppercase characters (e.g. Turkish İ).
+    const turkishHtml = '<p>İstanbul</p><STYLE>.secret{display:none}</STYLE><SCRIPT>alert(1)</SCRIPT><p>Visible</p>';
+    const sanitizedTurkish = sanitizeEmailHtmlToText(turkishHtml);
+    expect(sanitizedTurkish).toContain('İstanbul');
+    expect(sanitizedTurkish).toContain('Visible');
+    expect(sanitizedTurkish).not.toContain('display:none');
+    expect(sanitizedTurkish).not.toContain('alert(1)');
+
+    // 5. Gmail draft-only history record before a 60-message record anchors cursor to '901:skip:50' without stalling.
     const bigHistory = Array.from({ length: 60 }, (_, idx) => ({
       message: { id: `gm-bulk-${idx}`, labelIds: ['INBOX'] },
     }));
     const gmailReq: RepMailboxRequestFn = async (url) => {
       if (url.includes('/history?')) {
+        const startMatch = /startHistoryId=([^&]+)/.exec(url);
+        const startId = startMatch?.[1] ?? '';
+        const history =
+          startId === '901'
+            ? [{ id: '998', messagesAdded: bigHistory }]
+            : [
+                { id: '901', messagesAdded: [{ message: { id: 'gm-draft-ignored', labelIds: ['DRAFT'] } }] },
+                { id: '998', messagesAdded: bigHistory },
+              ];
         return {
           url,
           status: 200,
           contentType: 'application/json',
           headers: { 'content-type': 'application/json' },
-          body: Buffer.from(
-            JSON.stringify({
-              historyId: '999',
-              history: [{ id: '998', messagesAdded: bigHistory }],
-            }),
-          ),
+          body: Buffer.from(JSON.stringify({ historyId: '999', history })),
           truncated: false,
         };
       }
@@ -1073,7 +1085,7 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     });
     const batch1 = await gmail.syncDelta({ accessToken: 't', mailboxEmail: 'rep@sales.example', cursor: '900' });
     expect(batch1.messages).toHaveLength(50);
-    expect(batch1.nextCursor).toBe('900:skip:50');
+    expect(batch1.nextCursor).toBe('901:skip:50');
 
     const batch2 = await gmail.syncDelta({
       accessToken: 't',

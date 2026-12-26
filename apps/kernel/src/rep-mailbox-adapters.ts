@@ -570,8 +570,9 @@ export class GmailMailboxAdapter implements RepMailboxAdapter {
             for (const id of remainingIds.slice(0, MAX_SYNC_MESSAGES)) {
               addMessageId(id);
             }
-            // Persist exact skip offset within this large atomic history record so the next run continues cleanly.
-            overflowCursor = `${startHistoryId}:skip:${skipOffset + MAX_SYNC_MESSAGES}`;
+            // Persist exact skip offset anchored to the last completed history record so leading
+            // empty (draft/spam/trash-only) records are not replayed and cannot stall pagination.
+            overflowCursor = `${lastProcessedHistoryId ?? startHistoryId}:skip:${skipOffset + MAX_SYNC_MESSAGES}`;
             capped = true;
             break;
           }

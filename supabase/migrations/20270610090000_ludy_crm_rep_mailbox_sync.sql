@@ -172,6 +172,15 @@ CREATE INDEX IF NOT EXISTS rep_mailbox_message_deal_idx
 CREATE INDEX IF NOT EXISTS rep_mailbox_message_pending_send_idx
   ON ludy_crm.rep_mailbox_message (org_id, connection_id, created_at ASC)
   WHERE delivery_status = 'pending_send';
+CREATE INDEX IF NOT EXISTS rep_mailbox_message_sending_stale_idx
+  ON ludy_crm.rep_mailbox_message (updated_at ASC, org_id, id)
+  WHERE delivery_status = 'sending';
+CREATE INDEX IF NOT EXISTS rep_mailbox_message_private_thread_idx
+  ON ludy_crm.rep_mailbox_message (org_id, member_id, thread_id)
+  WHERE visibility = 'private_to_rep';
+CREATE INDEX IF NOT EXISTS rep_mailbox_message_unresolved_outbound_idx
+  ON ludy_crm.rep_mailbox_message (org_id, member_id, connection_id, created_at ASC)
+  WHERE direction = 'outbound' AND delivery_status IN ('sending', 'send_failed');
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_crm.rep_mailbox_message');
 REVOKE UPDATE ON ludy_crm.rep_mailbox_message FROM ludy_tenant;
