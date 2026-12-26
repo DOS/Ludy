@@ -63875,8 +63875,6 @@ export const vi = {
         },
         fields_set: 'Lưu danh sách ô ký trên mẫu tài liệu',
         install_starter: 'Cài đặt mẫu hợp đồng SME Việt Nam vào thư viện mẫu của tổ chức',
-        apply_starter_reflow: 'Áp dụng tệp PDF A4 tự động dàn trang cho hồ sơ ký (hệ thống)',
-        starter_config_get: 'Đọc cấu hình tự động dàn trang A4 của mẫu hợp đồng (hệ thống)',
         list_starters: 'Xem danh sách 10 mẫu hợp đồng SME Việt Nam chạy ngoại tuyến',
         get: 'Xem chi tiết mẫu tài liệu, vai trò và các ô ký',
         inspect_complete: 'Ghi kết quả kiểm tra tệp PDF của mẫu tài liệu (hệ thống)',

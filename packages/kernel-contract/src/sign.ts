@@ -3180,20 +3180,6 @@ export const zSignTemplateStarterConfig = z.strictObject({
 });
 export type SignTemplateStarterConfig = z.infer<typeof zSignTemplateStarterConfig>;
 
-export const zSignStarterPreplacedField = z.strictObject({
-  roleKey: z.enum(['r1', 'r2']),
-  fieldType: z.enum(['signature', 'date', 'text']),
-  pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES),
-  xNorm: z.number().min(0).max(1),
-  yNorm: z.number().min(0).max(1),
-  wNorm: z.number().gt(0).max(1),
-  hNorm: z.number().gt(0).max(1),
-  label: z.string().trim().min(1).max(160),
-  required: z.boolean(),
-  fontSizePt: z.number().int().min(6).max(36).optional(),
-});
-export type SignStarterPreplacedField = z.infer<typeof zSignStarterPreplacedField>;
-
 export const zSignStarterReflowValues = z
   .record(
     z.string().regex(/^[a-z0-9_]{1,64}$/, 'Invalid starter variable key'),
@@ -3301,6 +3287,7 @@ export const zSignTemplateCreateInput = z
     copyRolesAndFields: z.boolean().default(true),
     copyFieldLogic: z.boolean().optional(),
     starterConfig: zSignTemplateStarterConfig.nullable().optional(),
+    starterRenderDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     status: z.enum(['draft', 'active']).optional(),
     idempotencyKey: zId.optional(),
   })
@@ -3647,6 +3634,8 @@ export const zSignTemplateInstantiateInput = z.strictObject({
   quoteItems: z.array(zSignQuoteTableRowInput).max(SIGN_QUOTE_TABLE_MAX_ROWS).optional(),
   quoteCurrency: z.string().trim().regex(/^[A-Z]{3}$/, 'ISO 4217 currency code').optional(),
   starterValues: zSignStarterReflowValues.optional(),
+  starterFileId: zId.optional(),
+  starterRenderDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
 export const SIGN_TEMPLATE_PREFILL_STATUSES = ['used', 'off', 'budget', 'busy', 'no_vars', 'failed'] as const;

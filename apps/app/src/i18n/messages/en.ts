@@ -63842,8 +63842,6 @@ export const en = {
         },
         fields_set: 'Save normalized field placeholders on a signing template',
         install_starter: 'Install a Vietnam SME starter contract into the organization template library',
-        apply_starter_reflow: 'Apply a synchronously reflowed A4 starter PDF to an envelope (system)',
-        starter_config_get: 'Read dynamic A4 starter reflow configuration for a template (system)',
         list_starters: 'List the 10 offline Vietnam SME starter contract templates',
         get: 'Read a signing template with roles, fields, and direct link status',
         inspect_complete: 'Record PDF inspection results for a signing template (system)',

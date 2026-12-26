@@ -33,6 +33,7 @@ import {
   type Runtime,
 } from '@ludy/kernel-runtime';
 import {
+  buildA4PageDimensions,
   buildStarterDraftVariablesFromConfig,
   generateRawSigningToken,
   hashSigningToken,
@@ -42,8 +43,6 @@ import {
   renderStarterContractPdf,
   sanitizeSignUserAgent,
 } from '@ludy/mod-sign';
-
-const STARTER_REFLOW_SYSTEM = { type: 'system' as const, component: 'sign.starter_reflow' };
 import {
   parsePublicBranding,
   signIpHash,
@@ -108,6 +107,7 @@ type SqlDirectResolveRow =
       mergeVariables?: unknown;
       formFields?: unknown;
       intakeSchema?: unknown;
+      starterConfig?: unknown;
       hasCountersigner?: boolean;
       countersignerRoleLabel?: string | null;
       sharedSummary?: unknown;
@@ -472,7 +472,10 @@ export async function runSignDirectStart(
     return { status: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds };
   }
 
-  const resolved = await resolvePublicDirectLink(runtime, billing, tokenHash, null);
+  const rawClaimToken =
+    typeof body === 'object' && body !== null ? (body as Record<string, unknown>).otpSessionToken : undefined;
+  const earlyClaimHash = zSignToken.safeParse(rawClaimToken).success ? hashSigningToken(rawClaimToken as string) : null;
+  const resolved = await resolvePublicDirectLink(runtime, billing, tokenHash, earlyClaimHash);
   if (!resolved) return { status: 'not_found' };
 
   const parsed = zSignDirectStartInput.safeParse(body);
@@ -525,6 +528,54 @@ export async function runSignDirectStart(
   const fieldValuesJson = parsed.data.fieldValues !== undefined ? JSON.stringify(parsed.data.fieldValues) : null;
   const intakeValuesJson = parsed.data.intakeValues !== undefined ? JSON.stringify(parsed.data.intakeValues) : null;
 
+  // Wave 53C (#12995): Validate & synchronously render wrapped multi-page A4 PDF BEFORE public_direct_start
+  // so invalid values return 422 before creating any envelope or consuming max_uses, and attachment is 100% atomic.
+  let starterReflowJson: string | null = null;
+  if (store && resolved.state === 'ready' && resolved.starterConfig) {
+    const parsedConfig = zSignTemplateStarterConfig.safeParse(resolved.starterConfig);
+    if (parsedConfig.success) {
+      let draftVars: ReturnType<typeof buildStarterDraftVariablesFromConfig>;
+      try {
+        draftVars = buildStarterDraftVariablesFromConfig({
+          config: parsedConfig.data,
+          submittedName: parsed.data.name,
+          values: parsed.data.intakeValues ?? null,
+        });
+      } catch (err) {
+        return {
+          status: 'validation_error',
+          message: err instanceof Error ? err.message : 'Invalid starter contract intake value',
+        };
+      }
+      const rendered = renderStarterContractPdf(draftVars);
+      const storageKey = fileKey(resolved.orgId, rendered.sha256);
+      const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);
+      const preplacedFieldsMap: Record<
+        string,
+        { pageNumber: number; xNorm: number; yNorm: number; wNorm: number; hNorm: number }
+      > = {};
+      for (const f of rendered.preplacedFields) {
+        preplacedFieldsMap[`${f.roleKey}:${f.fieldType}`] = {
+          pageNumber: f.pageNumber,
+          xNorm: f.xNorm,
+          yNorm: f.yNorm,
+          wNorm: f.wNorm,
+          hNorm: f.hNorm,
+        };
+      }
+      starterReflowJson = JSON.stringify({
+        filename: rendered.filename,
+        sizeBytes: rendered.bytes.byteLength,
+        storageKey,
+        generation,
+        sha256: rendered.sha256,
+        pageCount: rendered.pageCount,
+        pageDimensions: buildA4PageDimensions(rendered.pageCount),
+        preplacedFields: preplacedFieldsMap,
+      });
+    }
+  }
+
   type SqlDirectStartRow =
     | { status: 'not_found' }
     | SqlErrorPayload
@@ -542,10 +593,12 @@ export async function runSignDirectStart(
     | null;
 
   const res = await runtime.orgless(async (db) => {
-    if (intakeValuesJson !== null) {
+    if (intakeValuesJson !== null || starterReflowJson !== null) {
       const { rows } = await sql<{ result: SqlDirectStartRow }>`
         WITH _cfg AS MATERIALIZED (
-          SELECT pg_catalog.set_config('ludy_sign.direct_intake_values', ${intakeValuesJson}, true) AS _v
+          SELECT
+            pg_catalog.set_config('ludy_sign.direct_intake_values', ${intakeValuesJson ?? ''}, true) AS _v1,
+            pg_catalog.set_config('ludy_sign.direct_starter_reflow', ${starterReflowJson ?? ''}, true) AS _v2
         )
         SELECT ludy_sign.public_direct_start(
           ${tokenHash},
@@ -613,73 +666,6 @@ export async function runSignDirectStart(
       return { status: 'rate_limited', retryAfterSeconds: 60 };
     }
     throwSqlDomainError(res);
-  }
-
-  // Wave 53C (#12995): Synchronous zero-Word A4 PDF auto-reflow for Dynamic Reflow Starter templates.
-  // Runs strictly after OTP, rate-limiting, org_app_on('sign'), intake validation, and max_uses checks passed.
-  if (store) {
-    const starterMeta = await runtime.query<{ starterConfig: unknown }>(
-      'sign.template.starter_config_get',
-      { templateId: res.templateId },
-      { actor: STARTER_REFLOW_SYSTEM, orgId: res.orgId },
-    );
-
-    if (starterMeta.starterConfig) {
-      const parsedConfig = zSignTemplateStarterConfig.safeParse(starterMeta.starterConfig);
-      if (parsedConfig.success) {
-        let draftVars: ReturnType<typeof buildStarterDraftVariablesFromConfig>;
-        try {
-          draftVars = buildStarterDraftVariablesFromConfig({
-            config: parsedConfig.data,
-            submittedName: parsed.data.name,
-            values: parsed.data.intakeValues ?? null,
-          });
-        } catch (err) {
-          throw new DomainError(
-            'SIGN_INVALID_INTAKE_VALUE',
-            422,
-            err instanceof Error ? err.message : 'Invalid starter contract intake value',
-          );
-        }
-        const rendered = renderStarterContractPdf(draftVars);
-        const storageKey = fileKey(res.orgId, rendered.sha256);
-        const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);
-        const ingested = await runtime.execute<{ fileId: string }>(
-          'kernel.file.ingest',
-          {
-            filename: rendered.filename,
-            contentType: 'application/pdf',
-            sizeBytes: rendered.bytes.byteLength,
-            sha256: rendered.sha256,
-            storageKey,
-            generation,
-            source: 'sign_document',
-          },
-          { actor: STARTER_REFLOW_SYSTEM, orgId: res.orgId },
-        );
-        await runtime.execute(
-          'sign.template.apply_starter_reflow',
-          {
-            envelopeId: res.envelopeId,
-            fileId: ingested.fileId,
-            pageCount: rendered.pageCount,
-            preplacedFields: rendered.preplacedFields.map((f) => ({
-              roleKey: f.roleKey,
-              fieldType: f.fieldType,
-              pageNumber: f.pageNumber,
-              xNorm: f.xNorm,
-              yNorm: f.yNorm,
-              wNorm: f.wNorm,
-              hNorm: f.hNorm,
-              label: f.label,
-              required: f.required,
-              ...(f.fontSizePt !== undefined ? { fontSizePt: f.fontSizePt } : {}),
-            })),
-          },
-          { actor: STARTER_REFLOW_SYSTEM, orgId: res.orgId },
-        );
-      }
-    }
   }
 
   return {
