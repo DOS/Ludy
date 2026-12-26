@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Translated, TranslationSegment, TranslationStatus, TranslationTarget, Translations } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { catalog } from '../src/i18n/runtime.ts';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const api = vi.hoisted(() => ({
@@ -88,6 +88,8 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
+// useFormat() reads the active locale when provider.tsx loads. Pin it: Bun has no navigator.languages (#2872).
+setActiveLocale('en');
 const { MeetingTranslation, TranslationTargetPicker, translateBlocked } = await import('../src/components/meeting-translation.tsx');
 
 const ITEM_ID = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';

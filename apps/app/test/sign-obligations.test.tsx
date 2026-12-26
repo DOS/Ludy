@@ -9,7 +9,7 @@ import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
-import { catalog, translatorFor } from '../src/i18n/runtime.ts';
+import { catalog, setActiveLocale, translatorFor } from '../src/i18n/runtime.ts';
 import type { SignEnvelopeObligationRecordContract, SignObligationRenewalListItem } from '../src/lib/sign-api.ts';
 
 const routerState = vi.hoisted(() => ({
@@ -73,6 +73,8 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+// useFormat() reads the active locale when provider.tsx loads. Pin it: Bun has no navigator.languages (#2872).
+setActiveLocale('en');
 const {
   EnvelopeObligationsCard,
   hasVisibleObligationProposalFields,

@@ -2,7 +2,6 @@
 // Unit tests for Desktop Home view-model hardening: signed-out wipe, strict ISO/Gregorian parsing,
 // event/tray sanitization, and prep copy/count defensive guards (#10616).
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
@@ -22,6 +21,7 @@ import {
   type HomeUpcomingEvent,
 } from '../src/capture/ui/home-model.ts';
 import { describeTray, type ShellModel, type TraySpec } from '../src/tray-model.ts';
+import { stripTypes } from './support/strip-types.ts';
 
 const AGENDA_UUID = '11111111-1111-4111-8111-111111111111';
 const PREV_MEETING_UUID = '22222222-2222-4222-8222-222222222222';
@@ -526,7 +526,7 @@ describe('home-model prep summary/copy parity and defensive array guards (#10616
 
   it('keeps home-model.ts free of runtime ES imports and em dashes', () => {
     const src = readFileSync(fileURLToPath(new URL('../src/capture/ui/home-model.ts', import.meta.url)), 'utf8');
-    expect(stripTypeScriptTypes(src, { mode: 'strip' })).not.toMatch(/^\s*import\b/m);
+    expect(stripTypes(src)).not.toMatch(/^\s*import\b/m);
     expect(src).not.toContain('\u2014');
   });
 });

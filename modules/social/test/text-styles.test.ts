@@ -112,8 +112,9 @@ describe('foldMathAlphanumerics', () => {
       const plain = foldMathAlphanumerics(ch);
       expect([...plain]).toHaveLength(1);
       expect(isFoldable(cp)).toBe(true);
-      // A reserved code point (a hole) stays itself; an assigned one leaves the block.
-      if (/\p{Cn}/u.test(ch)) expect(plain).toBe(ch);
+      // An assigned code point leaves the block; a reserved one (a hole) is what normalize() makes of it. That is itself, unless
+      // the runtime's normalize() knows a newer Unicode than its regular expressions (Bun on Linux, #2872).
+      if (/\p{Cn}/u.test(ch)) expect(plain).toBe(ch.normalize('NFKC'));
       else expect(plain.codePointAt(0)).toBeLessThan(0x1d400);
     }
   });

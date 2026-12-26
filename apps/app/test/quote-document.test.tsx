@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QuoteDocument } from '@ludy/kernel-contract';
-import { catalog } from '../src/i18n/runtime.ts';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -24,6 +24,8 @@ vi.mock('../src/lib/screen-title.ts', async (importOriginal) => ({
   useScreenTitle: (name: string | null | undefined) => void titles.push(name),
 }));
 
+// useFormat() reads the active locale when provider.tsx loads. Pin it: Bun has no navigator.languages (#2872).
+setActiveLocale('en');
 const { QuoteDocumentPage } = await import('../src/routes/quote-document.tsx');
 
 // A text as React writes it into markup: every character with a meaning in HTML escaped, the ampersand first.
