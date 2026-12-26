@@ -11,7 +11,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { FinanceExpenseBudgetResetDefaultsResult, FinanceExpenseBudgetSaved, FinanceExpenseBudgets } from '@ludy/kernel-contract';
+import type {
+  FinanceExpenseBudgetResetDefaultsResult,
+  FinanceExpenseBudgetSaved,
+  FinanceExpenseBudgets,
+  FinanceExpenseBudgetsRollup,
+} from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -102,7 +107,22 @@ suite('monthly operating expense budgets (#7929, Wave 65a)', () => {
   const getBudgets = (o: Org, month: string, opts?: { legalEntityId?: string; user?: string }) =>
     rt.query<FinanceExpenseBudgets>('finance.expense_budgets.get', { month, ...(opts?.legalEntityId ? { legalEntityId: opts.legalEntityId } : {}) }, { actor: asUser(opts?.user ?? o.owner), orgId: o.orgId });
 
-  const setBudget = (o: Org, input: { month: string; category: string; budgetAmount: string; legalEntityId?: string }, user = o.owner) =>
+  const getRollup = (o: Org, period: string, opts?: { legalEntityId?: string; asOf?: string; user?: string }) =>
+    rt.query<FinanceExpenseBudgetsRollup>(
+      'finance.expense_budgets.rollup',
+      {
+        period,
+        ...(opts?.legalEntityId ? { legalEntityId: opts.legalEntityId } : {}),
+        ...(opts?.asOf ? { asOf: opts.asOf } : {}),
+      },
+      { actor: asUser(opts?.user ?? o.owner), orgId: o.orgId },
+    );
+
+  const setBudget = (
+    o: Org,
+    input: { month: string; category: string; budgetAmount: string; warningPct?: number; legalEntityId?: string },
+    user = o.owner,
+  ) =>
     rt.execute<FinanceExpenseBudgetSaved>('finance.expense_budget.set', input, { actor: asUser(user), orgId: o.orgId, idempotencyKey: randomUUID() });
 
   const resetBudgets = (o: Org, input: { month: string; category?: string; legalEntityId?: string }, user = o.owner) =>
@@ -224,5 +244,118 @@ suite('monthly operating expense budgets (#7929, Wave 65a)', () => {
     await expect(setBudget(o, { month: '2026-05', category: 'rent', budgetAmount: '1000000' }, o.member)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(setBudget(o, { month: '2026-05', category: 'rent', budgetAmount: '1000000' }, o.viewer)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(resetBudgets(o, { month: '2026-05' }, o.member)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('persists revenue_target, cogs_target, custom warning_pct, and rolls up Quarterly/YTD Budget vs Actual (#13189)', async () => {
+    const o = await makeOrg();
+
+    const postRevenue = async (date: string, amount: string) => {
+      await admin(async (c) => {
+        const entry = randomUUID();
+        await c.query('BEGIN');
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3, 'Doanh thu bán hàng', 'finance.journal_voucher', $4, $5)`,
+          [o.orgId, entry, date, randomUUID(), o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+           VALUES ($1, $2, 1, '112', $3, 0, $4), ($1, $2, 2, '511', 0, $3, $4)`,
+          [o.orgId, entry, amount, o.entity],
+        );
+        await c.query('COMMIT');
+      });
+    };
+
+    // Set Revenue, COGS, and Ads with custom warning_pct across Q1 2026
+    for (const m of ['2026-01', '2026-02', '2026-03']) {
+      await setBudget(o, { month: m, category: 'revenue_target', budgetAmount: '100000000', warningPct: 85 });
+      await setBudget(o, { month: m, category: 'cogs_target', budgetAmount: '40000000', warningPct: 75 });
+      await setBudget(o, { month: m, category: 'ads', budgetAmount: '10000000', warningPct: 70 });
+    }
+
+    // Post Q1 ledger activity + a 911 closing entry (must be excluded)
+    await postRevenue('2026-01-10', '70000000');
+    await postRevenue('2026-02-10', '80000000');
+    await postRevenue('2026-03-10', '60000000'); // Total rev = 210M vs 300M (70% < 85% -> shortfall)
+    await postExpense(o, '2026-01-15', '632', '35000000');
+    await postExpense(o, '2026-02-15', '632', '35000000');
+    await postExpense(o, '2026-03-15', '632', '30000000'); // Total COGS = 100M vs 120M (83.3% >= 75% -> warning)
+    await postExpense(o, '2026-01-20', '6421', '12000000');
+    await postExpense(o, '2026-02-20', '6421', '12000000');
+    await postExpense(o, '2026-03-20', '6421', '12000000'); // Total Ads = 36M vs 30M (120% -> over)
+    await postClosingEntry(o, '2026-03-31', '632', '100000000');
+
+    // Out-of-range warning_pct rejected at DB level
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_finance.expense_budget (org_id, legal_entity_id, period_ym, category, budget_amount, warning_pct)
+           VALUES ($1, $2, '2026-04', 'rent', 1000000, 40)`,
+          [o.orgId, o.entity],
+        ),
+      ),
+    ).rejects.toThrow();
+
+    // Viewer can read quarterly rollup
+    const q1 = await getRollup(o, '2026-Q1', { asOf: '2026-04-15', user: o.viewer });
+    expect(q1.granularity).toBe('quarter');
+    expect(q1.periodState).toBe('closed');
+    expect(q1.summary.revenue.budget).toBe('300000000');
+    expect(q1.summary.revenue.actual).toBe('210000000');
+    expect(q1.summary.revenue.warningPct).toBe(85);
+    expect(q1.summary.revenue.status).toBe('over');
+    expect(q1.summary.cogs.budget).toBe('120000000');
+    expect(q1.summary.cogs.actual).toBe('100000000');
+    expect(q1.summary.cogs.warningPct).toBe(75);
+    expect(q1.summary.cogs.status).toBe('warning');
+    expect(q1.summary.grossProfit.actual).toBe('110000000');
+    expect(q1.summary.netProfit.actual).toBe('74000000');
+    expect(q1.alerts.some((a) => a.category === 'revenue_target' && a.kind === 'revenue_shortfall')).toBe(true);
+    expect(q1.alerts.some((a) => a.category === 'ads' && a.kind === 'over_budget')).toBe(true);
+
+    // Monthly get ignores revenue_target / cogs_target and reflects custom warning_pct on ads
+    const jan = await getBudgets(o, '2026-01');
+    expect(jan.categories).toHaveLength(7);
+    expect(jan.categories.find((c) => c.category === 'ads')!.warningPct).toBe(70);
+
+    // YTD rollup returns Jan..Apr when asOf is 2026-04-15
+    const ytd = await getRollup(o, '2026', { asOf: '2026-04-15' });
+    expect(ytd.granularity).toBe('year');
+    expect(ytd.months).toEqual(['2026-01', '2026-02', '2026-03', '2026-04']);
+    expect(ytd.periodState).toBe('active');
+    expect(ytd.summary.revenue.actual).toBe('210000000');
+
+    // Audit recorded warning_pct on set
+    const audit = await admin(async (c) =>
+      (
+        await c.query<{ detail: Record<string, unknown> }>(
+          `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.expense_budget.set' AND detail->>'category' = 'revenue_target' ORDER BY occurred_at LIMIT 1`,
+          [o.orgId],
+        )
+      ).rows[0],
+    );
+    expect(audit?.detail.warning_pct).toBe(85);
+    expect(audit?.detail.previous_warning_pct).toBeNull();
+
+    // Second entity sees zero revenue/COGS (strict le_scope isolation)
+    const otherEntity = await getRollup(o, '2026-Q1', { legalEntityId: o.secondEntity, asOf: '2026-04-15' });
+    expect(otherEntity.summary.revenue.budget).toBe('0');
+    expect(otherEntity.summary.revenue.actual).toBe('0');
+
+    // Historical asOf inside an active quarter excludes later postings in the same month and later months
+    const midQuarter = await getRollup(o, '2026-Q1', { asOf: '2026-02-15' });
+    expect(midQuarter.periodState).toBe('active');
+    expect(midQuarter.toDate).toBe('2026-02-15');
+    expect(midQuarter.summary.revenue.actual).toBe('150000000'); // Jan 70M + Feb 10 80M; excludes Mar 10 60M
+    expect(midQuarter.summary.cogs.actual).toBe('70000000'); // Jan 35M + Feb 15 35M; excludes Mar 15 30M
+    expect(midQuarter.summary.opexTotal.actual).toBe('12000000'); // Jan 20 12M; excludes Feb 20 12M & Mar 20 12M
+
+    // Month-wide reset_defaults clears OpEx defaults only and preserves revenue_target & cogs_target
+    const resetRes = await resetBudgets(o, { month: '2026-01' });
+    expect(resetRes.categoriesReset).toEqual(['ads']);
+    const afterJanReset = await getRollup(o, '2026-01', { asOf: '2026-04-15' });
+    expect(afterJanReset.summary.revenue.budget).toBe('100000000');
+    expect(afterJanReset.summary.cogs.budget).toBe('40000000');
   });
 });
