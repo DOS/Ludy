@@ -1290,5 +1290,13 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(loadConfig({ ...baseEnv, CRM_MAILBOX_SANDBOX: '' }).CRM_MAILBOX_SANDBOX).toBeUndefined();
     expect(loadConfig({ ...baseEnv, CRM_MAILBOX_SANDBOX: 'false' }).CRM_MAILBOX_SANDBOX).toBe('false');
     expect(loadConfig({ ...baseEnv, CRM_MAILBOX_SANDBOX: 'true' }).CRM_MAILBOX_SANDBOX).toBe('true');
+
+    // 10. Linear-time RFC 5322 address extraction resists quadratic backtracking on adversarial headers.
+    const startMs = Date.now();
+    expect(extractBareEmail('a'.repeat(40_000))).toBeNull();
+    expect(extractBareEmail('<@@@@'.repeat(8_000))).toBeNull();
+    expect(extractBareEmail(`${'a'.repeat(5_000)} <buyer@client.example>`)).toBe('buyer@client.example');
+    expect(extractBareEmail('Contact buyer@client.example.')).toBe('buyer@client.example');
+    expect(Date.now() - startMs).toBeLessThan(200);
   });
 });

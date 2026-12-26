@@ -1187,6 +1187,14 @@ BEGIN
              WHEN c.body_text_matched THEN pg_catalog.left(ludy_kernel.text_redact(m.body_text, p_kind, p_value, v_mark), 20000)
              ELSE m.body_text
            END,
+           delivery_status = CASE
+             WHEN m.delivery_status = 'pending_send' THEN 'send_failed'
+             ELSE m.delivery_status
+           END,
+           send_error = CASE
+             WHEN m.delivery_status = 'pending_send' THEN 'Reply cancelled because referenced personal data was erased.'
+             ELSE m.send_error
+           END,
            updated_at = pg_catalog.now()
       FROM classified c
      WHERE m.org_id = c.org_id AND m.id = c.id

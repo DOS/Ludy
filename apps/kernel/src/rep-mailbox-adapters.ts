@@ -269,34 +269,114 @@ function stripRfc5322QuotesAndComments(header: string): string {
   return out;
 }
 
-const ADDR_SPEC_RE = /[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/i;
+const MAX_HEADER_PARSE_CHARS = 32_768;
+const MAX_ADDR_SPEC_LEN = 254;
+const LOCAL_PART_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i;
+const DOMAIN_PART_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+
+function isLocalPartCharCode(code: number): boolean {
+  if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+    return true;
+  }
+  switch (code) {
+    case 33: // !
+    case 35: // #
+    case 36: // $
+    case 37: // %
+    case 38: // &
+    case 39: // '
+    case 42: // *
+    case 43: // +
+    case 45: // -
+    case 46: // .
+    case 47: // /
+    case 61: // =
+    case 63: // ?
+    case 94: // ^
+    case 95: // _
+    case 96: // `
+    case 123: // {
+    case 124: // |
+    case 125: // }
+    case 126: // ~
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isDomainCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 45 || // -
+    code === 46 // .
+  );
+}
+
+function validateAddrSpec(candidate: string): string | null {
+  if (candidate.length < 3 || candidate.length > MAX_ADDR_SPEC_LEN) return null;
+  const at = candidate.indexOf('@');
+  if (at <= 0 || at !== candidate.lastIndexOf('@') || at >= candidate.length - 1) return null;
+  const local = candidate.slice(0, at);
+  const domain = candidate.slice(at + 1);
+  if (!LOCAL_PART_RE.test(local) || !DOMAIN_PART_RE.test(domain)) return null;
+  return candidate.toLowerCase();
+}
 
 function extractSingleMailbox(cleanedSegment: string): string | null {
   const seg = cleanedSegment.trim();
   if (!seg) return null;
-  // Take the FINAL angle-addr in the segment (RFC 5322 mailbox form `display-name <addr-spec>`).
-  let lastAngle: string | null = null;
-  const angleRe = /<([^<>\s]+@[^<>\s]+)>/g;
-  for (let m = angleRe.exec(seg); m !== null; m = angleRe.exec(seg)) {
-    lastAngle = m[1] ?? null;
+  // Take the FINAL angle-addr in the segment (RFC 5322 mailbox form `display-name <addr-spec>`) in linear O(n) time.
+  let close = seg.lastIndexOf('>');
+  while (close > 0) {
+    const open = seg.lastIndexOf('<', close - 1);
+    if (open < 0) break;
+    const innerLen = close - open - 1;
+    if (innerLen >= 3 && innerLen <= MAX_ADDR_SPEC_LEN + 16) {
+      const inner = seg.slice(open + 1, close).trim();
+      if (!inner.includes('>')) {
+        const valid = validateAddrSpec(inner);
+        if (valid) return valid;
+      }
+    }
+    close = seg.lastIndexOf('>', open - 1);
   }
-  const candidate = (lastAngle ?? seg).trim().toLowerCase();
-  const tokenMatch = ADDR_SPEC_RE.exec(candidate);
-  if (!tokenMatch) return null;
-  const normalized = tokenMatch[0].toLowerCase();
-  return normalized.length >= 3 && normalized.length <= 254 ? normalized : null;
+  // Linear-time fallback for bare addr-spec without angle brackets: disjoint scans around each '@'.
+  for (let at = seg.indexOf('@'); at !== -1; at = seg.indexOf('@', at + 1)) {
+    let left = at - 1;
+    while (left >= 0 && isLocalPartCharCode(seg.charCodeAt(left))) {
+      left -= 1;
+    }
+    let right = at + 1;
+    while (right < seg.length && isDomainCharCode(seg.charCodeAt(right))) {
+      right += 1;
+    }
+    while (right > at + 1 && seg.charCodeAt(right - 1) === 46) {
+      right -= 1;
+    }
+    const candidateLen = right - (left + 1);
+    if (candidateLen >= 3 && candidateLen <= MAX_ADDR_SPEC_LEN) {
+      const valid = validateAddrSpec(seg.slice(left + 1, right));
+      if (valid) return valid;
+    }
+  }
+  return null;
 }
 
 export function extractBareEmail(headerValue: string | null | undefined): string | null {
   if (!headerValue) return null;
-  const stripped = stripRfc5322QuotesAndComments(headerValue);
+  const bounded = headerValue.length > MAX_HEADER_PARSE_CHARS ? headerValue.slice(0, MAX_HEADER_PARSE_CHARS) : headerValue;
+  const stripped = stripRfc5322QuotesAndComments(bounded);
   const firstSegment = stripped.split(',')[0] ?? stripped;
   return extractSingleMailbox(firstSegment);
 }
 
 export function extractEmailList(headerValue: string | null | undefined): string[] {
   if (!headerValue) return [];
-  const stripped = stripRfc5322QuotesAndComments(headerValue);
+  const bounded = headerValue.length > MAX_HEADER_PARSE_CHARS ? headerValue.slice(0, MAX_HEADER_PARSE_CHARS) : headerValue;
+  const stripped = stripRfc5322QuotesAndComments(bounded);
   const out: string[] = [];
   const seen = new Set<string>();
   for (const segment of stripped.split(',')) {

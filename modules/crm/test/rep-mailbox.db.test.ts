@@ -515,6 +515,22 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     expect(approvedTask.proposal.status).toBe('approved');
     expect(approvedTask.appliedTaskId).toBeTruthy();
 
+    // Approved task from a shared AI/email proposal MUST stay tainted with source_ref pointing to the message.
+    const approvedTaskRow = await adminPool.query<{
+      tainted: boolean;
+      source_ref: { type?: string; id?: string; noteFromSource?: boolean; titleFromSource?: boolean } | null;
+    }>(
+      'SELECT tainted, source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2',
+      [orgId, approvedTask.appliedTaskId],
+    );
+    expect(approvedTaskRow.rows[0]?.tainted).toBe(true);
+    expect(approvedTaskRow.rows[0]?.source_ref).toMatchObject({
+      type: 'crm.rep_mailbox_message',
+      id: msgId,
+      noteFromSource: true,
+      titleFromSource: true,
+    });
+
     const stageProp = await worker.execute<{ proposalId: string | null }>(
       'crm.rep_mailbox.proposal_stage',
       {
@@ -1034,6 +1050,21 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     );
     expect(ccProp.proposalId).toBeTruthy();
 
+    // Also queue a pending_send reply to customer B mentioning the erased person; PDPL erasure MUST cancel it so
+    // the worker never emails customer B with `[đã xoá]` inserted.
+    const pendingMentionReply = await api.execute<RepMailboxMessageView>(
+      'crm.rep_mailbox.reply_send',
+      {
+        connectionId: mergeConn.id,
+        contactId: customDomainContactId,
+        toEmail: 'trang@partner-client.example',
+        subject: 'Follow-up on delivery',
+        bodyText: `We will coordinate with ${ccVictim} tomorrow.`,
+      },
+      { actor: asUser(repA), orgId },
+    );
+    expect(pendingMentionReply.deliveryStatus).toBe('pending_send');
+
     await api.execute(
       'kernel.personal_data.erase',
       { value: ccVictim },
@@ -1051,6 +1082,13 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
     const erasedCcProp = trangAfterCcErase.proposals.find((p) => p.id === ccProp.proposalId);
     expect(erasedCcProp?.summary).not.toContain(ccVictim);
     expect(erasedCcProp?.proposedTaskTitle ?? '').not.toContain(ccVictim);
+    const cancelledPendingMention = await adminPool.query<{ delivery_status: string; send_error: string | null; body_text: string }>(
+      'SELECT delivery_status, send_error, body_text FROM ludy_crm.rep_mailbox_message WHERE org_id = $1 AND id = $2',
+      [orgId, pendingMentionReply.id],
+    );
+    expect(cancelledPendingMention.rows[0]?.delivery_status).toBe('send_failed');
+    expect(cancelledPendingMention.rows[0]?.send_error).toContain('personal data');
+    expect(cancelledPendingMention.rows[0]?.body_text).not.toContain(ccVictim);
 
     // (c) Reconnecting a mailbox while an async disconnect/revocation is in flight ('disconnecting') is rejected with 409.
     await adminPool.query(

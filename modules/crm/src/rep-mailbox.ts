@@ -2028,13 +2028,28 @@ export const repMailboxProposalApprove = defineCommand({
       }
       const dueDate = input.dueDate !== undefined ? input.dueDate : dateOnlyOf(row.proposed_due_date);
       const dueIso = toTaskDueIso(dueDate);
-      const created = await ctx.run<{ taskId: string }>('kernel.task.create', {
-        title,
-        ...(isPrivate ? {} : { description: row.summary }),
-        assigneePositionId: null,
-        ...(dueIso ? { due: dueIso } : {}),
-      });
-      appliedTaskId = created.taskId;
+      if (isPrivate) {
+        // Fixed neutral title or rep-typed title with no AI description stays untainted and leaks no private text.
+        const created = await ctx.run<{ taskId: string }>('kernel.task.create', {
+          title,
+          assigneePositionId: null,
+          ...(dueIso ? { due: dueIso } : {}),
+        });
+        appliedTaskId = created.taskId;
+      } else {
+        // Shared proposals carry AI/email-derived text and MUST stay tainted via kernel.task.create_from_source
+        // so later assignment to an agent-held position preserves taint isolation.
+        const created = await ctx.run<{ taskId: string }>('kernel.task.create_from_source', {
+          sourceType: 'crm.rep_mailbox_message',
+          sourceId: row.message_id,
+          title,
+          description: row.summary,
+          ...(input.taskTitle === undefined ? { titleFromSource: true } : {}),
+          positionId: null,
+          due: dueIso ?? null,
+        });
+        appliedTaskId = created.taskId;
+      }
     } else if (row.kind === 'deal_stage_change') {
       const targetStageId = input.stageId ?? row.proposed_stage_id;
       if (!row.deal_id || !targetStageId) {
