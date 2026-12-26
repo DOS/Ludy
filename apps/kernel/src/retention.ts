@@ -310,6 +310,97 @@ export async function sweepOrgOrphanBlobs(
 }
 
 /**
+ * Purges expired or soft-deleted Vy chat attachments past their grace window and deletes any unreferenced
+ * coworker/<org_id>/<sha256> blobs (#13114). Loops in bounded batches so large backlogs drain safely.
+ */
+export async function sweepExpiredCoworkerAttachments(
+  store: BlobStore,
+  workerDb: Db,
+  log: Pick<Console, 'log' | 'error'> = console,
+  limits: { batchSize?: number; maxBatches?: number } = {},
+): Promise<{ deletedRows: number; deletedBlobs: number; failedBlobs: number }> {
+  const batchSize = limits.batchSize ?? 500;
+  const maxBatches = limits.maxBatches ?? 20;
+  let deletedRows = 0;
+  let deletedBlobs = 0;
+  let failedBlobs = 0;
+
+  for (let i = 0; i < maxBatches; i += 1) {
+    const { rows } = await sql<{ deleted_rows: string; blob_keys: string[] | null }>`
+      SELECT deleted_rows::text AS deleted_rows, blob_keys
+      FROM ludy_kernel.coworker_attachment_purge_expired(${batchSize}::int)
+    `.execute(workerDb);
+    const batchDeleted = Number(rows[0]?.deleted_rows ?? 0);
+    const keys = rows[0]?.blob_keys ?? [];
+    deletedRows += batchDeleted;
+
+    const stillReferenced = keys.length > 0 ? await referencedCoworkerBlobs(workerDb, keys) : new Set<string>();
+    const cutoff = new Date(Date.now() - ORG_ORPHAN_MAX_AGE_HOURS * 3_600_000);
+    for (const key of keys) {
+      if (stillReferenced.has(key)) continue;
+      try {
+        if (store.deleteIfUnmodifiedBefore) {
+          const removed = await store.deleteIfUnmodifiedBefore(key, cutoff, { retention: 'expire' });
+          if (removed) deletedBlobs += 1;
+        } else {
+          await store.delete(key, { retention: 'expire' });
+          deletedBlobs += 1;
+        }
+      } catch (error) {
+        failedBlobs += 1;
+        log.error(`[retention] failed to delete coworker attachment blob ${key}:`, error);
+      }
+    }
+    if (batchDeleted < batchSize) break;
+  }
+
+  if (deletedRows > 0 || deletedBlobs > 0) {
+    log.log(`[retention] coworker attachments purged=${deletedRows} blobs_deleted=${deletedBlobs} blobs_failed=${failedBlobs}`);
+  }
+  return { deletedRows, deletedBlobs, failedBlobs };
+}
+
+/**
+ * Of the given coworker/<org_id>/<sha256> blobs, the keys still referenced by a row in
+ * ludy_kernel.member_coworker_attachment (via worker-only definer ludy_kernel.coworker_referenced_blobs).
+ */
+export async function referencedCoworkerBlobs(workerDb: Db, keys: readonly string[]): Promise<Set<string>> {
+  const keep = new Set<string>();
+  for (let i = 0; i < keys.length; i += ORG_REFERENCED_BATCH) {
+    const batch = keys.slice(i, i + ORG_REFERENCED_BATCH);
+    const { rows } = await sql<{ key: string }>`
+      SELECT ludy_kernel.coworker_referenced_blobs(${batch}::text[]) AS key
+    `.execute(workerDb);
+    for (const row of rows) keep.add(row.key);
+  }
+  return keep;
+}
+
+/**
+ * Deletes unreferenced content-addressed coworker/<org_id>/<sha256> orphan blobs older than ORG_ORPHAN_MAX_AGE_HOURS
+ * (#13114): covers blobs left behind by rejected uploads, member removal ON DELETE CASCADE, or transient delete failures.
+ */
+export async function sweepCoworkerOrphanBlobs(
+  store: BlobStore,
+  workerDb: Db,
+  now: Date = new Date(),
+  log: Pick<Console, 'log' | 'error'> = console,
+  limits: { pageSize?: number; maxPages?: number; maxAgeHours?: number } = {},
+): Promise<BlobSweep | null> {
+  return sweepPrefix(store, {
+    prefix: 'coworker/',
+    label: 'orphan coworker attachment blobs',
+    cutoff: new Date(now.getTime() - (limits.maxAgeHours ?? ORG_ORPHAN_MAX_AGE_HOURS) * 3_600_000),
+    referenced: (blobs) => referencedCoworkerBlobs(workerDb, blobs.map((b) => b.key)),
+    log,
+    pageSize: limits.pageSize ?? BLOB_SWEEP_PAGE,
+    maxPages: limits.maxPages ?? BLOB_SWEEP_MAX_PAGES,
+    deleteOptions: { retention: 'expire' },
+    recheckBeforeDelete: true,
+  });
+}
+
+/**
  * Deletes org export blobs (export/<org_id>/...) once no export record that has not expired lists them (plan §7.9:
  * 35 to 90 days). Each org's live keys come from its records (kernel.org.export.live_keys), so the expiry date the
  * owner was shown decides, plus a day of grace, whatever EXPORT_RETENTION_DAYS is now; blobs of failed attempts go

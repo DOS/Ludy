@@ -25,6 +25,14 @@ const NOT_SHOWN: Record<string, string> = {
   PROJECT_AUTOMATION_DEPTH_EXCEEDED: 'projects automation',
   // Accounting Partner Connect Slice 1 (#11699, ADR-0070): backend-only slice; Settings -> Accounting Partner UI (Slice 3) will word this code.
   PARTNER_GRANT_NOT_FOUND: 'accounting partner connect slice 1',
+  // Vy chat attachments Slice 1b (#13114): backend-only slice; Slice 2 (Web UI composer) will word these codes in the SPA.
+  ATTACHMENT_EXTRACTING: 'vy chat attachments slice 1b',
+  ATTACHMENT_FILE_MISSING: 'vy chat attachments slice 1b',
+  ATTACHMENT_INVALID: 'vy chat attachments slice 1b',
+  ATTACHMENT_LIMIT_EXCEEDED: 'vy chat attachments slice 1b',
+  ATTACHMENT_TOO_LARGE: 'vy chat attachments slice 1b',
+  ATTACHMENT_UNSUPPORTED_TYPE: 'vy chat attachments slice 1b',
+  EXTRACT_UNAVAILABLE: 'vy chat attachments slice 1b',
   // Messenger Incoming Webhook public HTTP ingress (#11757): external callers only, never returned to SPA screens.
   INVALID_PAYLOAD: 'messenger incoming webhook http ingress',
   UNAUTHORIZED: 'messenger incoming webhook http ingress',

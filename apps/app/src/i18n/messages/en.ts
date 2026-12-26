@@ -63449,6 +63449,16 @@ export const en = {
         },
       },
       coworker: {
+        attachment: {
+          create: 'Upload and save an AI coworker chat attachment',
+          delete: 'Delete an AI coworker chat attachment',
+          extract_complete: 'Record AI coworker chat attachment extraction result',
+          get: 'View an AI coworker chat attachment',
+          get_for_dispatch: 'Load an AI coworker chat attachment for workflow dispatch',
+          link: 'Link attachments to an AI coworker chat message turn',
+          list: 'List attachments in an AI coworker chat thread',
+          resolve_for_turn: 'Resolve attachments for an AI coworker chat message turn',
+        },
         chat: {
           preflight: 'Check entitlement, kill switches, and thread before chatting with an AI coworker',
         },

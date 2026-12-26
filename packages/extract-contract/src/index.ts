@@ -20,7 +20,7 @@ import { z } from 'zod';
 // docx_merge_to_pdf: merges validated {{var_key}} placeholders inside a .docx template and renders a tagged A4 PDF (#5436).
 // marketplace_columns: the same kind of file when no platform profile fits its headers (#4035, #3850 slice 1b). The request is a JSON envelope (the file as base64, and with it the platform the person
 // picked and the column mapping to check); the answer is the masked sheet (header texts and the SHAPES of a few values, never a value, buyer columns blanked) or the result of checking the mapping on the real file.
-export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'xlsx_text', 'pptx_pages_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_transform', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr'] as const;
+export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'xlsx_text', 'csv_text', 'pptx_pages_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_transform', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr'] as const;
 export type ExtractKind = (typeof EXTRACT_KINDS)[number];
 export const zExtractKind = z.enum(EXTRACT_KINDS);
 
@@ -182,7 +182,7 @@ export function maxRequestBytes(kind: ExtractKind): number {
   if (kind === 'feed') return EXTRACT_LIMITS.maxFeedBytes;
   if (kind === 'hr_id_ocr') return EXTRACT_LIMITS.maxIdOcrBytes;
   if (kind === 'hr_receipt_ocr') return EXTRACT_LIMITS.maxReceiptOcrBytes;
-  if (kind === 'xlsx_text') return EXTRACT_LIMITS.maxXlsxTextBytes;
+  if (kind === 'xlsx_text' || kind === 'csv_text') return EXTRACT_LIMITS.maxXlsxTextBytes;
   return EXTRACT_LIMITS.maxFileBytes;
 }
 
@@ -1433,6 +1433,14 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
     kind: z.literal('xlsx_text'),
     text: z.string().max(EXTRACT_LIMITS.maxTextChars),
     sheets: z.number().int().min(0).max(EXTRACT_LIMITS.maxXlsxTextSheets),
+    truncated: z.boolean().optional(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    kind: z.literal('csv_text'),
+    text: z.string().max(EXTRACT_LIMITS.maxTextChars),
+    sheets: z.number().int().min(0).max(1),
+    truncated: z.boolean().optional(),
   }),
   z.strictObject({
     ok: z.literal(true),
