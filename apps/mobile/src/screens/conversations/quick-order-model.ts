@@ -13,7 +13,6 @@ export type QuickOrderPreset = Awaited<ReturnType<LudyClient['crm']['quotes']['p
 export type QuickOrderStockItem = Awaited<ReturnType<LudyClient['crm']['quotes']['stockCatalog']>>['items'][number];
 
 export const QUICK_ORDER_VAT_RATES = ['KCT', 'KKKNT', '0%', '5%', '8%', '10%'] as const;
-export type QuickOrderVatRate = (typeof QUICK_ORDER_VAT_RATES)[number];
 
 export interface QuickOrderCatalogEntry {
   id: string;

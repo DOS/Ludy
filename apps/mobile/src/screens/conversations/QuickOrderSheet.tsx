@@ -90,6 +90,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
   const [catalogEntries, setCatalogEntries] = useState<QuickOrderCatalogEntry[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [currency, setCurrency] = useState('VND');
+  const [orgConfigReady, setOrgConfigReady] = useState(false);
 
   const [customDesc, setCustomDesc] = useState('');
   const [customPrice, setCustomPrice] = useState('');
@@ -128,6 +129,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
     sessionTokenRef.current += 1;
     if (!visible) return;
     setCatalogSearch('');
+    setOrgConfigReady(false);
     setCustomDesc('');
     setCustomPrice('');
     setCustomUnit('');
@@ -160,6 +162,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
           if (res.ok) {
             setCatalogEntries(res.value.entries);
             setCurrency(res.value.orgBaseCurrency || 'VND');
+            setOrgConfigReady(res.value.currencyResolved);
             setDefaultVat(res.value.defaultVat || '10%');
             if (!customVatTouchedRef.current) {
               setCustomVat(res.value.defaultVat || '10%');
@@ -201,6 +204,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
   }
 
   function handleAddCatalogEntry(entry: QuickOrderCatalogEntry) {
+    if (submitting || !orgConfigReady) return;
     if (entry.unitPrice === null) {
       setCustomDesc(entry.description);
       setCustomUnit(entry.unit ?? '');
@@ -248,6 +252,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
   }
 
   function handleAddCustomLine() {
+    if (submitting || !orgConfigReady) return;
     const desc = customDesc.trim();
     const price = customPrice.trim().replace(/\s+/g, '');
     if (!desc || !/^\d{1,16}(?:\.\d{1,8})?$/.test(price)) {
@@ -277,6 +282,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
   }
 
   function handleStepQuantity(localId: string, delta: 1 | -1) {
+    if (submitting) return;
     setErrorText(null);
     invalidateSubmitKey();
     setLines((prev) =>
@@ -289,13 +295,14 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
   }
 
   function handleRemoveLine(localId: string) {
+    if (submitting) return;
     setErrorText(null);
     invalidateSubmitKey();
     setLines((prev) => prev.filter((line) => line.localId !== localId));
   }
 
   async function handleSubmit() {
-    if (submitting) return;
+    if (submitting || !orgConfigReady) return;
     const token = sessionTokenRef.current;
     setErrorText(null);
     setSubmitting(true);
@@ -541,6 +548,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                   accessibilityLabel={t('conversations.quickOrder.catalogSearchPlaceholder')}
                   value={catalogSearch}
                   onChangeText={setCatalogSearch}
+                  editable={!submitting}
                   placeholder={t('conversations.quickOrder.catalogSearchPlaceholder')}
                   placeholderTextColor={palette.muted}
                   style={[
@@ -597,6 +605,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel={`${t('conversations.quickOrder.catalogAdd')} ${entry.name}`}
+                          disabled={submitting || !orgConfigReady}
                           onPress={() => handleAddCatalogEntry(entry)}
                           style={{
                             minHeight: 48,
@@ -626,6 +635,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                 <TextInput
                   accessibilityLabel={t('conversations.quickOrder.customDescPlaceholder')}
                   value={customDesc}
+                  editable={!submitting && orgConfigReady}
                   onChangeText={(next) => {
                     setCustomDesc(next);
                     if (next.trim() === '') setPendingStockItemId(null);
@@ -641,6 +651,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                   <TextInput
                     accessibilityLabel={t('conversations.quickOrder.customPricePlaceholder')}
                     value={customPrice}
+                    editable={!submitting && orgConfigReady}
                     onChangeText={setCustomPrice}
                     keyboardType="decimal-pad"
                     placeholder={t('conversations.quickOrder.customPricePlaceholder')}
@@ -658,6 +669,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                   <TextInput
                     accessibilityLabel={t('conversations.quickOrder.customUnitPlaceholder')}
                     value={customUnit}
+                    editable={!submitting && orgConfigReady}
                     onChangeText={setCustomUnit}
                     placeholder={t('conversations.quickOrder.customUnitPlaceholder')}
                     placeholderTextColor={palette.muted}
@@ -681,6 +693,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                       key={rate}
                       label={rate}
                       selected={customVat === rate}
+                      disabled={submitting || !orgConfigReady}
                       onPress={() => {
                         customVatTouchedRef.current = true;
                         setCustomVat(rate);
@@ -690,6 +703,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                 </View>
                 <SecondaryButton
                   label={t('conversations.quickOrder.customAddButton')}
+                  disabled={submitting || !orgConfigReady}
                   onPress={handleAddCustomLine}
                 />
               </View>
@@ -736,6 +750,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                               accessibilityLabel={t('conversations.quickOrder.qtyDecreaseA11y', {
                                 name: line.description,
                               })}
+                              disabled={submitting}
                               onPress={() => handleStepQuantity(line.localId, -1)}
                               style={{
                                 minHeight: 48,
@@ -758,6 +773,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                               accessibilityLabel={t('conversations.quickOrder.qtyIncreaseA11y', {
                                 name: line.description,
                               })}
+                              disabled={submitting}
                               onPress={() => handleStepQuantity(line.localId, 1)}
                               style={{
                                 minHeight: 48,
@@ -776,6 +792,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                           <LinkButton
                             label={t('conversations.quickOrder.removeLine')}
                             accessibilityLabel={`${t('conversations.quickOrder.removeLine')} ${line.description}`}
+                            disabled={submitting}
                             onPress={() => handleRemoveLine(line.localId)}
                           />
                         </View>
@@ -791,7 +808,9 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                 <TextInput
                   accessibilityLabel={t('conversations.quickOrder.buyerNamePlaceholder')}
                   value={buyerName}
+                  editable={!submitting}
                   onChangeText={(next) => {
+                    if (submitting) return;
                     setBuyerName(next);
                     invalidateSubmitKey();
                   }}
@@ -805,7 +824,9 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                 <TextInput
                   accessibilityLabel={t('conversations.quickOrder.buyerPhonePlaceholder')}
                   value={buyerPhone}
+                  editable={!submitting}
                   onChangeText={(next) => {
+                    if (submitting) return;
                     setBuyerPhone(next);
                     invalidateSubmitKey();
                   }}
@@ -820,7 +841,9 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                 <TextInput
                   accessibilityLabel={t('conversations.quickOrder.buyerAddressPlaceholder')}
                   value={buyerAddress}
+                  editable={!submitting}
                   onChangeText={(next) => {
+                    if (submitting) return;
                     setBuyerAddress(next);
                     invalidateSubmitKey();
                   }}
@@ -868,7 +891,7 @@ export function QuickOrderSheet(props: QuickOrderSheetProps) {
                     : t('conversations.quickOrder.submit')
                 }
                 busy={submitting}
-                disabled={submitting || isOffline || role === 'viewer' || lines.length === 0}
+                disabled={!orgConfigReady || submitting || isOffline || role === 'viewer' || lines.length === 0}
                 onPress={() => void handleSubmit()}
               />
             </View>

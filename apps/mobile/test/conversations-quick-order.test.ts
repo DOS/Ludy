@@ -272,6 +272,7 @@ describe('Quick Order RPC actions, Finance-off graceful fallback, and i18n/UX ch
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.value.financeEnabled).toBe(false);
+      expect(res.value.currencyResolved).toBe(true);
       expect(res.value.defaultVat).toBe('8%');
       expect(res.value.entries).toHaveLength(1);
       expect(res.value.entries[0]?.quotePresetId).toBe(PRESET_ID);
@@ -454,6 +455,8 @@ describe('Quick Order RPC actions, Finance-off graceful fallback, and i18n/UX ch
     expect(sheetSrc).toContain('minHeight: 48');
     expect(sheetSrc).toContain('SafeAreaView');
     expect(sheetSrc).toContain('sessionTokenRef');
+    expect(sheetSrc).toContain('orgConfigReady');
+    expect(sheetSrc).toContain('if (submitting || !orgConfigReady) return;');
     expect(sheetSrc).toContain('if (!submitting) onClose();');
     expect(sheetSrc).not.toContain('replace(/[,\\s]/g');
     expect(sheetSrc).not.toMatch(/Hỏi Dy|Hỏi Uy|Ask Dy|Ask Uy/i);

@@ -252,6 +252,7 @@ export type QuickOrderActionOutcome<T> =
 export interface QuickOrderCatalogResult {
   entries: QuickOrderCatalogEntry[];
   orgBaseCurrency: string;
+  currencyResolved: boolean;
   defaultVat: string;
   financeEnabled: boolean;
 }
@@ -312,11 +313,12 @@ export async function loadQuickOrderCatalog(
   const stockItems = stockRes.status === 'fulfilled' ? stockRes.value.items : [];
   const quoteSetting = settingRes.status === 'fulfilled' ? settingRes.value : null;
   const orgDetail = orgRes.status === 'fulfilled' ? orgRes.value : null;
-  const orgBaseCurrency =
+  const resolvedCurrency =
     orgDetail?.baseCurrency ||
     (stockRes.status === 'fulfilled' ? stockRes.value.orgBaseCurrency : null) ||
-    input.currency ||
-    'VND';
+    null;
+  const orgBaseCurrency = resolvedCurrency || input.currency || 'VND';
+  const currencyResolved = resolvedCurrency !== null;
   const defaultVat =
     quoteSetting?.defaultVat || (orgDetail?.localizationPack === 'global' ? '0%' : '10%');
   const financeEnabled = stockRes.status === 'fulfilled' ? stockRes.value.financeEnabled : false;
@@ -326,6 +328,7 @@ export async function loadQuickOrderCatalog(
     value: {
       entries: mergeQuickOrderCatalog(presets, stockItems, defaultVat, orgBaseCurrency),
       orgBaseCurrency,
+      currencyResolved,
       defaultVat,
       financeEnabled,
     },
