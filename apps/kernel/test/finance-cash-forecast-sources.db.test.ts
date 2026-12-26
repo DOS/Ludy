@@ -161,26 +161,26 @@ suite('cash-flow forecast recurring AR & scheduled disbursement sources (#13049)
       const idempotencyKey = `LUDY-${randomBytes(12).toString('hex')}`;
       await c.query(
         `INSERT INTO ludy_finance.supplier_bank_account
-          (org_id, id, party_id, bank_name, account_holder_sealed, number_sealed, number_hash, hash_key_id, last4, status, created_by)
-         VALUES ($1, $2, $3, 'VCB', 'crove:s1:test-holder', 'crove:s1:test-number', $4, $5, '1234', 'active', $6)`,
+          (org_id, id, party_id, bank_name, account_holder_sealed, number_sealed, number_hash, hash_key_id, last4, status, created_by, created_at)
+         VALUES ($1, $2, $3, 'VCB', 'crove:s1:test-holder', 'crove:s1:test-number', $4, $5, '1234', 'active', $6, '2026-01-01T00:00:00Z'::timestamptz)`,
         [o.orgId, bankAccountId, o.supplierId, numberHash, hashRoot.id, o.owner],
       );
       await c.query(
         `INSERT INTO ludy_finance.supplier_bank_account_change
           (org_id, id, party_id, account_id, kind, new_number_hash, changed_by, step_up_at)
-         VALUES ($1, $2, $3, $4, 'added', $5, $6, now())`,
+         VALUES ($1, $2, $3, $4, 'added', $5, $6, '2026-01-01T00:00:00Z'::timestamptz)`,
         [o.orgId, randomUUID(), o.supplierId, bankAccountId, numberHash, o.owner],
       );
       await c.query(
         `INSERT INTO ludy_finance.supplier_payment
           (org_id, id, legal_entity_id, party_id, purchase_document_id, bank_account_id, number_hash, hash_key_id, proposal_id, amount, currency, status, approved_by, approver_step_up_at, approved_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, 'VND', 'approved', $11, now(), now())`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, 'VND', 'approved', $11, '2026-01-10T00:00:00Z'::timestamptz, '2026-01-10T00:00:00Z'::timestamptz)`,
         [o.orgId, paymentId, entity, o.supplierId, documentId, bankAccountId, numberHash, hashRoot.id, proposalId, opts.amount, o.owner],
       );
       await c.query(
         `INSERT INTO ludy_finance.disbursement_batch
           (org_id, id, legal_entity_id, provider, proposal_id, approved_by, approver_step_up_at, total_amount, currency, status)
-         VALUES ($1, $2, $3, 'disbursement_sandbox', $4, $5, now(), $6::numeric, 'VND', 'queued')`,
+         VALUES ($1, $2, $3, 'disbursement_sandbox', $4, $5, '2026-01-10T00:00:00Z'::timestamptz, $6::numeric, 'VND', 'queued')`,
         [o.orgId, batchId, entity, batchProposalId, o.owner, opts.amount],
       );
       await c.query(
