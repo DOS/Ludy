@@ -50,8 +50,8 @@ function gh(args) {
   return execFileSync('gh', args, { encoding: 'utf8' }).trim();
 }
 
-function openPrs(repo, baseBranch) {
-  const out = gh(['api', '--paginate', `repos/${repo}/pulls?state=open&base=${encodeURIComponent(baseBranch)}&per_page=100`, '--jq', '.[] | "\\(.number) \\(.head.sha)"']);
+function openPrs(repo, baseBranch, runGh = gh) {
+  const out = runGh(['api', '--paginate', `repos/${repo}/pulls?state=open&base=${encodeURIComponent(baseBranch)}&per_page=100`, '--jq', '.[] | "\\(.number) \\(.head.sha)"']);
   return out
     .split('\n')
     .filter(Boolean)
@@ -62,15 +62,15 @@ function openPrs(repo, baseBranch) {
     });
 }
 
-function latestRun(repo, sha) {
-  const out = gh(['api', `repos/${repo}/actions/workflows/${WORKFLOW}/runs?event=pull_request&head_sha=${sha}&per_page=1`, '--jq', '.workflow_runs[0] // empty | {id, status, conclusion}']);
+function latestRun(repo, sha, runGh = gh) {
+  const out = runGh(['api', `repos/${repo}/actions/workflows/${WORKFLOW}/runs?event=pull_request&head_sha=${sha}&per_page=1`, '--jq', '.workflow_runs[0] // empty | {id, status, conclusion}']);
   return out ? JSON.parse(out) : undefined;
 }
 
 // Whether the run's job has the Migration order step: 'yes', 'no', or 'unknown' when the job recorded no steps
 // (for example a run cancelled before it started), in which case a re-run is worth trying.
-function orderStep(repo, runId) {
-  return gh(['api', `repos/${repo}/actions/runs/${runId}/jobs`, '--jq', `[.jobs[].steps[]?.name] | if length == 0 then "unknown" elif any(. == "${ORDER_STEP}") then "yes" else "no" end`]);
+function orderStep(repo, runId, runGh = gh) {
+  return runGh(['api', `repos/${repo}/actions/runs/${runId}/jobs`, '--jq', `[.jobs[].steps[]?.name] | if length == 0 then "unknown" elif any(. == "${ORDER_STEP}") then "yes" else "no" end`]);
 }
 
 // Pure: the summary of the fallback check run for a stale PR whose Docs check cannot be re-run usefully.
@@ -81,62 +81,132 @@ export function staleSummary(pr) {
 
 // Whether the newest "Docs check" check run on the commit is already this script's failing fallback, so later pushes
 // to main do not stack more copies of it.
-function hasFallback(repo, sha) {
+function hasFallback(repo, sha, runGh = gh) {
   const query = `repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(REQUIRED_CHECK)}&filter=latest`;
   const jq = `[.check_runs[] | select(.app.slug == "github-actions")] | sort_by(.started_at) | last | (.conclusion == "failure" and .output.title == "${FALLBACK_TITLE}")`;
-  return gh(['api', query, '--jq', jq]) === 'true';
+  return runGh(['api', query, '--jq', jq]) === 'true';
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function main() {
-  const args = process.argv.slice(2);
-  const dryRun = args[0] === '--dry-run';
-  const [baseBranch, baseRef = 'HEAD'] = dryRun ? args.slice(1) : args;
-  const repo = process.env.GITHUB_REPOSITORY;
-  if (!baseBranch || !repo) throw new Error('usage: GITHUB_REPOSITORY=owner/repo node tools/ci/migration-recheck.mjs [--dry-run] <base-branch> [base-ref]');
-
-  const prs = openPrs(repo, baseBranch);
-  if (prs.length > 0) {
-    git(['fetch', '--no-tags', '--quiet', 'origin', ...prs.map(({ number }) => `+refs/pull/${number}/head:refs/remotes/pull/${number}/head`)]);
+/**
+ * Fetches pull/<n>/head refs for open PRs. Tries a single batch fetch first and falls back to
+ * per-PR fetches when the batch fails (for example when one just-opened PR has no remote ref yet).
+ * Returns the set of PR numbers whose head ref could not be fetched.
+ *
+ * @param {Array<{ number: number }>} prs
+ * @param {(args: string[]) => string[]} [runGit]
+ * @returns {Set<number>}
+ */
+export function fetchPrHeads(prs, runGit = git) {
+  const unavailable = new Set();
+  if (prs.length === 0) return unavailable;
+  const refspec = (number) => `+refs/pull/${number}/head:refs/remotes/pull/${number}/head`;
+  try {
+    runGit(['fetch', '--no-tags', '--quiet', 'origin', ...prs.map(({ number }) => refspec(number))]);
+    return unavailable;
+  } catch {
+    if (prs.length === 1) {
+      unavailable.add(prs[0].number);
+      return unavailable;
+    }
   }
+  for (const { number } of prs) {
+    try {
+      runGit(['fetch', '--no-tags', '--quiet', 'origin', refspec(number)]);
+    } catch {
+      unavailable.add(number);
+    }
+  }
+  return unavailable;
+}
+
+/**
+ * @param {{
+ *   baseBranch: string,
+ *   baseRef?: string,
+ *   repo: string,
+ *   dryRun?: boolean,
+ *   runUrl?: string,
+ *   runGit?: (args: string[]) => string[],
+ *   runGh?: (args: string[]) => string,
+ *   listBaseMigrations?: (ref: string) => string[],
+ *   listAddedMigrations?: (since: string, head: string) => string[],
+ *   sleepFn?: (ms: number) => Promise<void>,
+ *   now?: () => number,
+ * }} options
+ */
+export async function runRecheck({
+  baseBranch,
+  baseRef = 'HEAD',
+  repo,
+  dryRun = false,
+  runUrl,
+  runGit = git,
+  runGh = gh,
+  listBaseMigrations = migrationPaths,
+  listAddedMigrations = addedMigrations,
+  sleepFn = sleep,
+  now = Date.now,
+}) {
+  const prs = openPrs(repo, baseBranch, runGh);
+  const unavailable = fetchPrHeads(prs, runGit);
   const withAdded = [];
   const skipped = [];
   for (const { number, sha } of prs) {
+    if (unavailable.has(number)) {
+      skipped.push(`- PR #${number}: head ref unavailable; skipped.`);
+      continue;
+    }
     const ref = `refs/remotes/pull/${number}/head`;
+    let headSha;
+    try {
+      headSha = runGit(['rev-parse', '--verify', ref])[0];
+    } catch {
+      skipped.push(`- PR #${number}: head ref unavailable; skipped.`);
+      continue;
+    }
+    if (!headSha) {
+      skipped.push(`- PR #${number}: head ref unavailable; skipped.`);
+      continue;
+    }
     // The head moved after the PR list was read: that push gets its own Docs check run against the live base.
-    if (git(['rev-parse', ref])[0] !== sha) continue;
+    if (headSha !== sha) continue;
     let since;
     try {
-      since = git(['merge-base', baseRef, ref])[0];
+      since = runGit(['merge-base', baseRef, ref])[0];
     } catch {
       skipped.push(`- PR #${number}: no merge base with ${baseBranch}; skipped.`);
       continue;
     }
-    withAdded.push({ number, sha, added: addedMigrations(since, ref) });
+    if (!since) {
+      skipped.push(`- PR #${number}: no merge base with ${baseBranch}; skipped.`);
+      continue;
+    }
+    withAdded.push({ number, sha, added: listAddedMigrations(since, ref) });
   }
 
-  const stale = stalePrs(migrationPaths(baseRef), withAdded);
+  const stale = stalePrs(listBaseMigrations(baseRef), withAdded);
   const lines = [`${prs.length} open PR(s) into ${baseBranch}; ${stale.length} add a migration that is not newer than ${baseBranch}.`, ...skipped];
   let failed = false;
-  const deadline = Date.now() + WAIT_TOTAL_MS;
-  const runUrl = process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}` : undefined;
+  const deadline = now() + WAIT_TOTAL_MS;
   // One POST; returns whether it went through (always true in a dry run) and a note for the summary.
   const post = (args, what) => {
     if (dryRun) return [true, `; dry run, no ${what} sent`];
     try {
-      gh(['api', '-X', 'POST', ...args]);
+      runGh(['api', '-X', 'POST', ...args]);
       return [true, `; ${what} sent`];
     } catch (error) {
-      return [false, `; ${what} FAILED: ${error.message.split('\n')[0]}`];
+      const message = error instanceof Error ? error.message : String(error);
+      return [false, `; ${what} FAILED: ${message.split('\n')[0]}`];
     }
   };
   for (const pr of stale) {
-    let run = latestRun(repo, pr.sha);
+    let run = latestRun(repo, pr.sha, runGh);
     let decision = rerunDecision(run);
-    while (decision.action === 'wait' && Date.now() < deadline) {
-      await sleep(POLL_MS);
-      run = latestRun(repo, pr.sha);
+    while (decision.action === 'wait' && now() < deadline) {
+      await sleepFn(POLL_MS);
+      run = latestRun(repo, pr.sha, runGh);
       decision = rerunDecision(run);
     }
     let note = decision.reason;
@@ -144,7 +214,7 @@ async function main() {
     if (decision.action === 'wait') {
       note += ' and did not finish in time';
       needFallback = true;
-    } else if (decision.action === 'rerun' && orderStep(repo, run.id) === 'no') {
+    } else if (decision.action === 'rerun' && orderStep(repo, run.id, runGh) === 'no') {
       note += `, but it predates the ${ORDER_STEP} step, so a re-run would pass again`;
       needFallback = true;
     } else if (decision.action === 'rerun') {
@@ -154,7 +224,7 @@ async function main() {
     }
     // Fallback when the Docs check run cannot be made to fail: a failing check run under the same required name on
     // the PR head. GITHUB_TOKEN creates it as the GitHub Actions app, the app the required check is bound to.
-    if (needFallback && hasFallback(repo, pr.sha)) {
+    if (needFallback && hasFallback(repo, pr.sha, runGh)) {
       note += `; the failing "${REQUIRED_CHECK}" check run from an earlier re-check is still there`;
     } else if (needFallback) {
       const fields = [`name=${REQUIRED_CHECK}`, `head_sha=${pr.sha}`, 'status=completed', 'conclusion=failure', `output[title]=${FALLBACK_TITLE}`, `output[summary]=${staleSummary(pr)}`, ...(runUrl ? [`details_url=${runUrl}`] : [])];
@@ -164,6 +234,19 @@ async function main() {
     }
     lines.push(`- PR #${pr.number}: ${pr.stale.join(', ')} not newer than ${pr.newest}. ${note}.`);
   }
+
+  return { lines, failed, skipped, stale };
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const dryRun = args[0] === '--dry-run';
+  const [baseBranch, baseRef = 'HEAD'] = dryRun ? args.slice(1) : args;
+  const repo = process.env.GITHUB_REPOSITORY;
+  if (!baseBranch || !repo) throw new Error('usage: GITHUB_REPOSITORY=owner/repo node tools/ci/migration-recheck.mjs [--dry-run] <base-branch> [base-ref]');
+
+  const runUrl = process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}` : undefined;
+  const { lines, failed } = await runRecheck({ baseBranch, baseRef, repo, dryRun, runUrl });
 
   console.log(lines.join('\n'));
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Migration re-check\n\n${lines.join('\n')}\n`);
