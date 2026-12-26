@@ -29,7 +29,7 @@ const WEB_AFFECTING = [
   /^patches(?:\/|$)/, // apps/web/Dockerfile copies patches/ for pnpm patchedDependencies
   /^tools\/install-git-hooks\.mjs$/, // apps/web/Dockerfile copies the root prepare script
   /^\.github\/workflows\/ci\.yml$/,
-  /^tools\/ci\/(?:docker-hub-mirror\.sh|path-fast-paths\.mjs|docs-only\.mjs)$/,
+  /^tools\/ci\/(?:docker-hub-mirror\.sh|path-fast-paths\.mjs|docs-only\.mjs|ci-scope\.mjs)$/,
 ];
 
 // A path with no control characters, whitespace, backslashes, leading/trailing slashes, or dot-segments.

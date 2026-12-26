@@ -21,7 +21,8 @@ import { fileURLToPath } from 'node:url';
 export const READ_BY_CODE = [
   // Agent policy and authority: read by sessions at run time and the security review, so never "just docs"
   // (docs/product-owner-config.md says so in its header). protected.yml still runs on them; the full matrix does too.
-  /^(?:AGENTS|CLAUDE|CLA)\.md$/,
+  /^(?:AGENTS|CLAUDE|CLA|GEMINI)\.md$/,
+  /(?:^|\/)agent-autonomy\.md$/,
   /^docs\/product-owner-config\.md$/,
   /^docs\/security\//, // security docs (including invariant-suite.md) never skip full CI
   /^DESIGN\.md$/, // tools/test/design-tokens.test.ts checks every token rule against its text
