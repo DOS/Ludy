@@ -832,11 +832,7 @@ import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extrac
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
-import type {
-  CoworkerBillingSnapshotPort,
-  ResourceQuotasSnapshot,
-  SeatCeilingSnapshot,
-} from '@ludy/kernel';
+import type { CoworkerBillingSnapshotPort } from '@ludy/kernel';
 import {
   BILLING_INVALIDATE_CHANNEL,
   BILLING_INVALIDATE_MAX_BYTES,
@@ -1119,16 +1115,7 @@ export interface HttpDeps {
   giftCardLimit?: RateLimiter;
   giftCardTokenLimit?: RateLimiter;
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
-  billing?: Omit<SignBilling, 'snapshot'> & {
-    snapshot?:
-      | ((orgId: string) => Promise<
-          | { readonly kind: 'self_host' }
-          | { readonly kind: 'fresh'; readonly snapshot: SeatCeilingSnapshot & ResourceQuotasSnapshot }
-          | { readonly kind: 'stale'; readonly snapshot: SeatCeilingSnapshot & ResourceQuotasSnapshot }
-          | { readonly kind: 'unavailable'; readonly reason?: string | undefined }
-        >)
-      | undefined;
-  };
+  billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
   signLimits?: Partial<{
     views: RateLimiter;
@@ -2039,7 +2026,18 @@ export function createHttpApp(deps: HttpDeps) {
     drafts.replicas,
     config.EXTERNAL_ORG_SYNC_MODE === 'jwt' && deps.db ? { mode: 'jwt', db: deps.db } : undefined,
     dealBookingBroker,
-    deps.billing?.snapshot ? (orgId) => deps.billing!.snapshot!(orgId) : undefined,
+    deps.billing?.snapshot
+      ? async (orgId) => {
+          const res = await deps.billing!.snapshot!(orgId);
+          if (res.kind === 'fresh' || res.kind === 'stale') {
+            return {
+              kind: res.kind,
+              snapshot: { quotas: { seats: res.snapshot.quotas.seats ?? { hard: null } } },
+            };
+          }
+          return res;
+        }
+      : undefined,
   );
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
