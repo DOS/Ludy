@@ -65,6 +65,7 @@ import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
 import { refuseSecondBadDebtProvision } from './bad-debt-provision-entry.ts';
 import { bankLineStates, bankVoucherType, lockBankLine } from './bank-match.ts';
+import { notFeedRemovedBankLine } from './bank-open-line.ts';
 import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
 import { stampBooks } from './books-stamp.ts';
 import { booksOn, regimeOf } from './books.ts';
@@ -650,6 +651,7 @@ export const partnerBankLinesList = defineQuery({
           bl.created_at
         FROM ludy_finance.bank_line bl
         WHERE bl.org_id = ${ctx.orgId}::uuid
+          AND ${notFeedRemovedBankLine('bl')}
           AND (${input.fromDate ?? null}::date IS NULL OR bl.value_date >= ${input.fromDate ?? null}::date)
           AND (${input.toDate ?? null}::date IS NULL OR bl.value_date <= ${input.toDate ?? null}::date)
           AND (${cursor?.date ?? null}::date IS NULL OR (bl.value_date, bl.id) < (${cursor?.date ?? null}::date, ${cursor?.id ?? null}::uuid))
@@ -1611,10 +1613,11 @@ export const partnerReconciliationProposalCreate = defineCommand({
 
     await lockBankLine(ctx, input.bankLineId);
     const bankLine = await ctx.trx
-      .selectFrom('ludy_finance.bank_line')
-      .select(['id', 'legal_entity_id', 'bank_account', 'value_date', 'amount', 'description'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.bankLineId)
+      .selectFrom('ludy_finance.bank_line as l')
+      .select(['l.id', 'l.legal_entity_id', 'l.bank_account', 'l.value_date', 'l.amount', 'l.description'])
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.id', '=', input.bankLineId)
+      .where(notFeedRemovedBankLine('l'))
       .executeTakeFirst();
 
     if (!bankLine) {

@@ -10,13 +10,13 @@ import { unreversedPayoutForLine } from './marketplace-payout-line.ts';
 import { latestRevision } from './source-entry.ts';
 
 // True when the bank line `lineAlias` has not been dismissed by a bank feed sync removal (e.g. Plaid /transactions/sync `removed`, #13072).
+// Scoped by (org_id, legal_entity_id) rather than bank_account so remapping a bank_feed_account preserves dismissals.
 export function notFeedRemovedBankLine(lineAlias: string): RawBuilder<SqlBool> {
   const col = (name: string) => sql.ref(`${lineAlias}.${name}`);
   return sql<SqlBool>`NOT EXISTS (
     SELECT 1 FROM ludy_finance.bank_feed_account bfa
     WHERE bfa.org_id = ${col('org_id')}
       AND bfa.legal_entity_id = ${col('legal_entity_id')}
-      AND bfa.bank_account = ${col('bank_account')}
       AND ${col('id')} = ANY (bfa.removed_line_ids)
   )`;
 }

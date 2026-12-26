@@ -1420,15 +1420,16 @@ export async function internalTransferMatchesForLines(
     const amountList = [...counterAmounts];
 
     const rawCandidates = await ctx.trx
-      .selectFrom('ludy_finance.bank_line')
-      .select(['id', 'bank_account', 'value_date', 'description', 'amount', 'running_balance', 'bank_ref', 'counterparty_account', 'ambiguous', 'import_id', 'legal_entity_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('value_date', '>=', windowFrom)
-      .where('value_date', '<=', windowTo)
-      .where(sql<boolean>`amount = ANY(${amountList}::numeric[])`)
-      .orderBy('value_date')
-      .orderBy('id')
+      .selectFrom('ludy_finance.bank_line as l')
+      .select(['l.id', 'l.bank_account', 'l.value_date', 'l.description', 'l.amount', 'l.running_balance', 'l.bank_ref', 'l.counterparty_account', 'l.ambiguous', 'l.import_id', 'l.legal_entity_id'])
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.legal_entity_id', '=', legalEntityId)
+      .where('l.value_date', '>=', windowFrom)
+      .where('l.value_date', '<=', windowTo)
+      .where(notFeedRemovedBankLine('l'))
+      .where(sql<boolean>`l.amount = ANY(${amountList}::numeric[])`)
+      .orderBy('l.value_date')
+      .orderBy('l.id')
       .limit(INTERNAL_TRANSFER_CANDIDATE_ROWS)
       .execute();
 

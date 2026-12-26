@@ -315,7 +315,7 @@ export function plaidBankFeed(options: PlaidOptions): BankFeedProvider & {
         const ref = cleanText(item.transaction_id);
         if (ref === '' || ref.length > 100) continue;
         removedSet.add(ref);
-        if (removedSet.size >= MAX_REMOVED_REFS) break;
+        if (removedSet.size > MAX_REMOVED_REFS) break;
       }
       const removedReferences = removedSet.size > 0 ? [...removedSet].sort() : undefined;
       return {
