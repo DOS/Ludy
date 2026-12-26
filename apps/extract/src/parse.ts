@@ -231,7 +231,13 @@ async function parseKind(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractS
       return { ok: true, kind, text: readDocxText(bytes) };
     case 'xlsx_text': {
       const sheetText = readXlsxText(bytes);
-      return { ok: true, kind, text: sheetText.text, sheets: sheetText.sheets };
+      return {
+        ok: true,
+        kind,
+        text: sheetText.text,
+        sheets: sheetText.sheets,
+        ...(sheetText.truncated ? { truncated: true } : {}),
+      };
     }
     case 'csv_text': {
       const csvText = readCsvText(bytes);

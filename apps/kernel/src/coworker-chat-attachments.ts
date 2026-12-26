@@ -229,11 +229,14 @@ export function validateCoworkerAttachmentUpload(input: {
   }
 
   if (ext === '.csv') {
+    // Windows browsers with Excel installed often report .csv files as application/vnd.ms-excel;
+    // the NUL-byte and strict UTF-8 checks below still reject real binary .xls files.
     if (
       declared !== '' &&
       declared !== 'text/csv' &&
       declared !== 'application/csv' &&
-      declared !== 'text/plain'
+      declared !== 'text/plain' &&
+      declared !== 'application/vnd.ms-excel'
     ) {
       throw new DomainError('ATTACHMENT_UNSUPPORTED_TYPE', 415, 'Định dạng MIME không khớp với tệp CSV');
     }
@@ -466,7 +469,7 @@ export async function extractCoworkerAttachment(
     const finalized = finalizeExtractedText(
       res.text,
       { sheets: res.sheets },
-      res.kind === 'csv_text' && res.truncated ? { alreadyTruncated: true } : {},
+      res.truncated ? { alreadyTruncated: true } : {},
     );
     return {
       extractionKind: res.kind,

@@ -12,6 +12,7 @@ const XLSX_TEXT_LIMITS: XlsxLimits = {
   maxRows: 500,
   maxColumns: 32,
   maxCellChars: 500,
+  truncateRows: true,
 };
 
 function formatCell(cell: SheetCell, date1904: boolean): string {
@@ -77,15 +78,17 @@ export function readCsvText(bytes: Uint8Array): { text: string; sheets: number; 
   return { text, sheets: 1, truncated: truncated || nonEmptyRows > renderedRows };
 }
 
-export function readXlsxText(bytes: Uint8Array): { text: string; sheets: number } {
+export function readXlsxText(bytes: Uint8Array): { text: string; sheets: number; truncated: boolean } {
   const sections: string[] = [];
   let totalChars = 0;
   let sheets = 0;
+  let truncated = false;
   const maxChars = EXTRACT_LIMITS.maxTextChars;
   for (let idx = 0; idx < EXTRACT_LIMITS.maxXlsxTextSheets; idx++) {
     const sheet = readSheetAt(bytes, idx, XLSX_TEXT_LIMITS);
     if (!sheet) break;
     sheets++;
+    if (sheet.truncated) truncated = true;
     const lines: string[] = [];
     const header = sheet.name.trim() ? `[Sheet: ${sheet.name.replace(/\s+/g, ' ').trim()}]` : `[Sheet ${idx + 1}]`;
     lines.push(header);
@@ -108,14 +111,22 @@ export function readXlsxText(bytes: Uint8Array): { text: string; sheets: number 
     if (lines.length <= 1) continue;
     const block = lines.join('\n');
     const remaining = maxChars - totalChars - (sections.length > 0 ? 2 : 0);
-    if (remaining <= 0) break;
+    if (remaining <= 0) {
+      truncated = true;
+      break;
+    }
     if (block.length > remaining) {
       sections.push(block.slice(0, remaining));
       totalChars = maxChars;
+      truncated = true;
       break;
     }
     sections.push(block);
     totalChars += block.length + (sections.length > 1 ? 2 : 0);
   }
-  return { text: sections.join('\n\n').slice(0, maxChars), sheets };
+  if (!truncated && sheets === EXTRACT_LIMITS.maxXlsxTextSheets) {
+    const extraSheet = readSheetAt(bytes, EXTRACT_LIMITS.maxXlsxTextSheets, { ...XLSX_TEXT_LIMITS, maxRows: 1 });
+    if (extraSheet) truncated = true;
+  }
+  return { text: sections.join('\n\n').slice(0, maxChars), sheets, truncated };
 }

@@ -60,6 +60,15 @@ describe('validateCoworkerAttachmentUpload (#13114)', () => {
       }),
     ).toMatchObject({ contentType: 'text/csv', extractKind: 'csv_text' });
 
+    // Windows browsers with Excel installed report .csv as application/vnd.ms-excel
+    expect(
+      validateCoworkerAttachmentUpload({
+        filename: 'windows-export.csv',
+        declaredMime: 'application/vnd.ms-excel',
+        bytes: new TextEncoder().encode('date,amount\n2026-12-01,100000\n'),
+      }),
+    ).toMatchObject({ contentType: 'text/csv', extractKind: 'csv_text' });
+
     expect(
       validateCoworkerAttachmentUpload({ filename: 'receipt.png', declaredMime: 'image/png', bytes: PNG_BYTES }),
     ).toMatchObject({ contentType: 'image/png', extractKind: 'hr_receipt_ocr' });
