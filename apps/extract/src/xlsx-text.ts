@@ -61,7 +61,9 @@ export function readCsvText(bytes: Uint8Array): { text: string; sheets: number; 
     let hasValue = false;
     for (let col = 0; col <= lastCol; col += 1) {
       const cell = cells.get(col);
-      const text = cell ? cell.value.replace(/\s+/g, ' ').trim().slice(0, XLSX_TEXT_LIMITS.maxCellChars) : '';
+      const normalized = cell ? cell.value.replace(/\s+/g, ' ').trim() : '';
+      if (normalized.length > XLSX_TEXT_LIMITS.maxCellChars) truncated = true;
+      const text = normalized.slice(0, XLSX_TEXT_LIMITS.maxCellChars);
       if (text !== '') hasValue = true;
       rendered.push(text);
     }

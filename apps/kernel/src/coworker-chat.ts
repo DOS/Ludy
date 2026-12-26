@@ -58,6 +58,7 @@ import {
   type UserActor,
 } from '@ludy/kernel-runtime';
 import { hrCvBlobKey } from '@ludy/mod-hr';
+import { signDocxBlobKey } from '@ludy/mod-sign';
 import { z } from 'zod';
 import { guardAiMeter } from './ai-meter.ts';
 import { actorOf, type AuthUser } from './auth.ts';
@@ -1517,7 +1518,21 @@ export function mountCoworkerChatRoutes(
             await runtime.query('sign.docx_convert.authorize', {}, { actor, orgId });
             const extractClient = deps.extract ?? getRuntimeExtractClient(runtime);
             if (!extractClient) {
-              throw new DomainError('EXTRACT_UNAVAILABLE', 503, 'Dịch vụ chuyển đổi Word sang PDF chưa sẵn sàng');
+              // Split API/worker topology (EXTRACT_URL is null on api): relay through worker sign.docx_convert job.
+              const jobId = randomUUID();
+              const inputStorageKey = signDocxBlobKey(orgId, attachment.sha256);
+              await runtime.execute(
+                'kernel.file.upload.admit',
+                { sizeBytes: bytes.byteLength },
+                { actor, orgId },
+              );
+              await deps.store.put(inputStorageKey, bytes, attachment.contentType);
+              await runtime.execute(
+                'sign.docx_convert.request',
+                { jobId, sha256: attachment.sha256, sizeBytes: bytes.byteLength },
+                { actor, orgId },
+              );
+              return c.json({ target, result: { status: 'pending', jobId } }, 202);
             }
             let converted: Awaited<ReturnType<ExtractClient['extract']>>;
             try {
