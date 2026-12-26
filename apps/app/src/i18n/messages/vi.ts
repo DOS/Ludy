@@ -68927,6 +68927,10 @@ export const vi = {
           invoice: 'VAT/PC',
           bank_proof: 'NH',
         },
+        sourceHint: {
+          post_seal_sales_invoice_draft: 'Nháp',
+          paid_installment_unverified: 'Đã ghi thu',
+        },
       },
     },
     accountingHandover: {

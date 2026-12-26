@@ -589,6 +589,12 @@ function formatTaxPieceLabel(
   if (piece.status === 'present') {
     return locale === 'en' ? 'Present' : 'Có';
   }
+  if (piece.source === 'post_seal_sales_invoice_draft') {
+    return locale === 'en' ? 'Missing (draft)' : 'Thiếu (nháp)';
+  }
+  if (piece.source === 'paid_installment_unverified') {
+    return locale === 'en' ? 'Missing (paid, no file)' : 'Thiếu (đã ghi thu, chưa có tệp)';
+  }
   return locale === 'en' ? 'Missing' : 'Thiếu';
 }
 

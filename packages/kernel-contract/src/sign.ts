@@ -7276,10 +7276,12 @@ export const SIGN_DOSSIER_TAX_AUDIT_EVIDENCE_SOURCES = [
   'parent_envelope',
   'child_acceptance',
   'post_seal_sales_invoice',
+  'post_seal_sales_invoice_draft',
   'post_seal_expense_bill',
   'attachment_invoice',
   'deposit_proof',
   'paid_installment',
+  'paid_installment_unverified',
   'attachment_bank_proof',
   'none',
 ] as const;

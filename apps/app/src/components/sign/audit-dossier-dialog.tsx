@@ -624,20 +624,32 @@ export function AuditDossierDialog({
                                     {TAX_PIECE_FIELDS.map(({ key, prop }) => {
                                       const piece = matrix[prop];
                                       const present = piece.status === 'present';
+                                      const isDraftInvoice =
+                                        piece.source === 'post_seal_sales_invoice_draft';
+                                      const isUnverifiedPaid =
+                                        piece.source === 'paid_installment_unverified';
+                                      const hintKey = isDraftInvoice
+                                        ? 'taxMatrix.sourceHint.post_seal_sales_invoice_draft'
+                                        : isUnverifiedPaid
+                                          ? 'taxMatrix.sourceHint.paid_installment_unverified'
+                                          : null;
                                       const fullLabel = t(`taxMatrix.pieces.${key}`);
-                                      const statusLabel = present
-                                        ? t('taxMatrix.statusPresent')
-                                        : t('taxMatrix.statusMissing');
+                                      const statusLabel = hintKey
+                                        ? t(hintKey)
+                                        : present
+                                          ? t('taxMatrix.statusPresent')
+                                          : t('taxMatrix.statusMissing');
+                                      const shortText = hintKey
+                                        ? `${t(`taxMatrix.short.${key}`)} · ${t(hintKey)}`
+                                        : `${present ? '✓' : '○'} ${t(`taxMatrix.short.${key}`)}`;
                                       return (
                                         <Badge
                                           key={key}
-                                          variant={present ? 'success' : 'outline'}
+                                          variant={present ? 'success' : hintKey ? 'warning' : 'outline'}
                                           className="text-xs"
                                           data-testid={`sign-dossier-piece-${item.envelopeId}-${key}`}
                                         >
-                                          <span aria-hidden="true">
-                                            {`${present ? '✓' : '○'} ${t(`taxMatrix.short.${key}`)}`}
-                                          </span>
+                                          <span aria-hidden="true">{shortText}</span>
                                           <span className="sr-only">
                                             {`${fullLabel}: ${statusLabel}`}
                                           </span>

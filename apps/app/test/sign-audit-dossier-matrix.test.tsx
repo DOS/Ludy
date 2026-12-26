@@ -263,8 +263,8 @@ describe('sign-audit-dossier-matrix: filtering, CSV export, and SSR UI (#13134)'
         isComplete: false,
         contract: { status: 'present', source: 'sealed_envelope' },
         acceptance: { status: 'present', source: 'child_acceptance' },
-        invoice: { status: 'missing', source: 'none' },
-        bankProof: { status: 'missing', source: 'none' },
+        invoice: { status: 'missing', source: 'post_seal_sales_invoice_draft' },
+        bankProof: { status: 'missing', source: 'paid_installment_unverified' },
         missingPieces: ['invoice', 'bank_proof'],
       },
     });
@@ -304,6 +304,8 @@ describe('sign-audit-dossier-matrix: filtering, CSV export, and SSR UI (#13134)'
     expect(html).toContain('data-testid="sign-dossier-matrix-score-11111111-1111-4111-8111-111111111111"');
     expect(html).toContain('4/4');
     expect(html).toContain('2/4');
+    expect(html).toContain('Nháp');
+    expect(html).toContain('Đã ghi thu');
     expect(html).toContain('Không áp dụng');
     expect(html).toContain('min-h-11');
     expect(html).toContain('[overflow-wrap:anywhere]');

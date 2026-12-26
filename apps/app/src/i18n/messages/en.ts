@@ -68894,6 +68894,10 @@ export const en = {
           invoice: 'VAT/Bill',
           bank_proof: 'Bank',
         },
+        sourceHint: {
+          post_seal_sales_invoice_draft: 'Draft',
+          paid_installment_unverified: 'Paid (no file)',
+        },
       },
     },
     accountingHandover: {

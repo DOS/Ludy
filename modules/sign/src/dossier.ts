@@ -176,6 +176,8 @@ const SIGN_DOSSIER_CSV_HEADERS = [
 
 function formatTaxPieceCsvValue(piece: SignDossierTaxAuditPieceItem | undefined): string {
   if (!piece || piece.status === 'not_applicable') return 'N/A';
+  if (piece.source === 'post_seal_sales_invoice_draft') return 'missing (draft)';
+  if (piece.source === 'paid_installment_unverified') return 'missing (paid unverified)';
   return piece.status;
 }
 
@@ -379,10 +381,12 @@ function parseKycCheckEvidence(findingsJson: unknown): {
 
 export interface ComputeTaxAuditMatrixInput {
   readonly sourceKind: string;
+  readonly title?: string | undefined;
   readonly status: SignDossierEnvelopeReadiness['status'];
   readonly sealStatus: SignDossierEnvelopeReadiness['sealStatus'];
   readonly restrictedCoreFiles?: boolean | undefined;
   readonly parentEnvelopeId: string | null;
+  readonly relationshipKind?: string | null | undefined;
   readonly hasChildAcceptance: boolean;
   readonly postSealState: {
     readonly salesInvoiceDraftId: string | null;
@@ -410,40 +414,52 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
     };
   }
 
+  const isSignedContract =
+    input.status === 'completed' &&
+    input.restrictedCoreFiles !== true &&
+    (input.sourceKind === 'external_archived' || input.sealStatus === 'sealed');
+
   let contract: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
-  if (input.status === 'completed' && input.restrictedCoreFiles !== true) {
-    if (input.sourceKind === 'external_archived') {
-      contract = { status: 'present', source: 'external_archived' };
-    } else if (input.sealStatus === 'sealed') {
-      contract = { status: 'present', source: 'sealed_envelope' };
-    }
+  if (isSignedContract) {
+    contract =
+      input.sourceKind === 'external_archived'
+        ? { status: 'present', source: 'external_archived' }
+        : { status: 'present', source: 'sealed_envelope' };
   }
 
+  const isSelfAcceptanceParent =
+    Boolean(input.parentEnvelopeId) &&
+    (input.relationshipKind === 'termination' ||
+      (input.relationshipKind === 'addendum' &&
+        ACCEPTANCE_TITLE_RE.test(normalizeLabelText(input.title))));
+
   let acceptance: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
-  if (input.sourceKind === 'project_acceptance') {
+  if (isSignedContract && input.sourceKind === 'project_acceptance') {
     acceptance = { status: 'present', source: 'project_acceptance' };
-  } else if (input.parentEnvelopeId) {
+  } else if (isSignedContract && isSelfAcceptanceParent) {
     acceptance = { status: 'present', source: 'parent_envelope' };
   } else if (input.hasChildAcceptance) {
     acceptance = { status: 'present', source: 'child_acceptance' };
   }
 
   let invoice: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
-  if (input.postSealState?.salesInvoiceDraftId) {
-    invoice = { status: 'present', source: 'post_seal_sales_invoice' };
+  if (input.hasReadableInvoiceAttachment) {
+    invoice = { status: 'present', source: 'attachment_invoice' };
   } else if (input.postSealState?.expenseBillRefId) {
     invoice = { status: 'present', source: 'post_seal_expense_bill' };
-  } else if (input.hasReadableInvoiceAttachment) {
-    invoice = { status: 'present', source: 'attachment_invoice' };
+  } else if (input.postSealState?.salesInvoiceDraftId) {
+    // Only an unissued draft ID is recorded in post_seal_state; keep missing so it never yields a false 4/4.
+    invoice = { status: 'missing', source: 'post_seal_sales_invoice_draft' };
   }
 
   let bankProof: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
   if (input.hasReadableDepositProof) {
     bankProof = { status: 'present', source: 'deposit_proof' };
-  } else if (input.hasPaidInstallment) {
-    bankProof = { status: 'present', source: 'paid_installment' };
   } else if (input.hasReadableBankProofAttachment) {
     bankProof = { status: 'present', source: 'attachment_bank_proof' };
+  } else if (input.hasPaidInstallment) {
+    // Manual mark_paid requires no bank receipt file; keep missing until proof is attached.
+    bankProof = { status: 'missing', source: 'paid_installment_unverified' };
   }
 
   const missingPieces: SignDossierTaxAuditPiece[] = [];
@@ -474,6 +490,7 @@ interface ComputeDossierReadinessInput {
   readonly certificateCode: string | null;
   readonly sourceKind: string;
   readonly parentEnvelopeId: string | null;
+  readonly relationshipKind?: string | null | undefined;
   readonly sentAt: string | null;
   readonly completedAt: string | null;
   readonly obligation: {
@@ -698,10 +715,12 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
 
   const taxAuditMatrix = computeTaxAuditMatrix({
     sourceKind: input.sourceKind,
+    title: input.title,
     status: input.status,
     sealStatus: input.sealStatus,
     restrictedCoreFiles: input.restrictedCoreFiles,
     parentEnvelopeId: input.parentEnvelopeId,
+    relationshipKind: input.relationshipKind,
     hasChildAcceptance: input.hasChildAcceptance ?? input.hasChildFollowup,
     postSealState: input.postSealState ?? null,
     hasReadableInvoiceAttachment: input.hasReadableInvoiceAttachment ?? false,
@@ -853,11 +872,10 @@ async function hydrateDossierEnvelopes(
       .execute(),
     ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['parent_envelope_id', 'relationship_kind', 'status', 'title'])
+      .select(['parent_envelope_id', 'relationship_kind', 'status', 'title', 'source_kind'])
       .where('org_id', '=', ctx.orgId)
       .where('parent_envelope_id', 'in', envIds)
       .where('status', '=', 'completed')
-      .where('source_kind', 'not in', [...CONFIDENTIAL_SOURCE_KINDS])
       .where('relationship_kind', 'in', ['termination', 'addendum'])
       .execute(),
     nonConfidentialIds.length > 0
@@ -948,10 +966,15 @@ async function hydrateDossierEnvelopes(
   const acceptanceParents = new Set<string>();
   for (const child of childFollowups) {
     if (!child.parent_envelope_id) continue;
+    const isConfidentialChild = isConfidentialSourceKind(child.source_kind);
     if (child.relationship_kind === 'termination') {
+      // Preserve existing hasChildFollowup behavior for confidential HR/meeting envelopes.
       followupParents.add(child.parent_envelope_id);
-      acceptanceParents.add(child.parent_envelope_id);
+      if (!isConfidentialChild) {
+        acceptanceParents.add(child.parent_envelope_id);
+      }
     } else if (
+      !isConfidentialChild &&
       child.relationship_kind === 'addendum' &&
       ACCEPTANCE_TITLE_RE.test(normalizeLabelText(child.title))
     ) {
@@ -1090,6 +1113,7 @@ async function hydrateDossierEnvelopes(
       certificateCode: env.certificate_code,
       sourceKind: env.source_kind,
       parentEnvelopeId: env.parent_envelope_id,
+      relationshipKind: env.relationship_kind,
       sentAt: isoOrNull(env.sent_at),
       completedAt: isoOrNull(env.completed_at),
       obligation: ob

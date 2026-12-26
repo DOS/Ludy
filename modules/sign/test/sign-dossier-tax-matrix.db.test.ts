@@ -42,7 +42,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 const suite = ADMIN ? describe : describe.skip;
 
 describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () => {
-  it('scores 4/4 for sealed commercial contract with acceptance, post-seal sales invoice, and deposit proof', () => {
+  it('scores 4/4 only when signed contract, acceptance, verified invoice, and readable bank proof exist', () => {
     const matrix = computeTaxAuditMatrix({
       sourceKind: 'crm_order',
       status: 'completed',
@@ -54,7 +54,7 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
         salesInvoiceDraftId: '11111111-1111-4111-8111-111111111111',
         expenseBillRefId: null,
       },
-      hasReadableInvoiceAttachment: false,
+      hasReadableInvoiceAttachment: true,
       hasReadableDepositProof: true,
       hasPaidInstallment: false,
       hasReadableBankProofAttachment: false,
@@ -67,13 +67,114 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       isComplete: true,
       contract: { status: 'present', source: 'sealed_envelope' },
       acceptance: { status: 'present', source: 'child_acceptance' },
-      invoice: { status: 'present', source: 'post_seal_sales_invoice' },
+      invoice: { status: 'present', source: 'attachment_invoice' },
       bankProof: { status: 'present', source: 'deposit_proof' },
       missingPieces: [],
     });
   });
 
-  it('recognizes external_archived, project_acceptance, post_seal expense bill, and paid installment', () => {
+  it('keeps sales invoice draft and unverified manual paid installment missing (no false 4/4)', () => {
+    const matrix = computeTaxAuditMatrix({
+      sourceKind: 'crm_order',
+      status: 'completed',
+      sealStatus: 'sealed',
+      restrictedCoreFiles: false,
+      parentEnvelopeId: null,
+      hasChildAcceptance: true,
+      postSealState: {
+        salesInvoiceDraftId: '11111111-1111-4111-8111-111111111111',
+        expenseBillRefId: null,
+      },
+      hasReadableInvoiceAttachment: false,
+      hasReadableDepositProof: false,
+      hasPaidInstallment: true,
+      hasReadableBankProofAttachment: false,
+    });
+
+    expect(matrix.completeCount).toBe(2);
+    expect(matrix.isComplete).toBe(false);
+    expect(matrix.invoice).toEqual({ status: 'missing', source: 'post_seal_sales_invoice_draft' });
+    expect(matrix.bankProof).toEqual({ status: 'missing', source: 'paid_installment_unverified' });
+    expect(matrix.missingPieces).toEqual(['invoice', 'bank_proof']);
+  });
+
+  it('requires completed sealed status and acceptance relationship for self-acceptance credit', () => {
+    for (const status of ['draft', 'declined', 'voided'] as const) {
+      const proj = computeTaxAuditMatrix({
+        sourceKind: 'project_acceptance',
+        title: 'Biên bản nghiệm thu dự án',
+        status,
+        sealStatus: null,
+        parentEnvelopeId: null,
+        hasChildAcceptance: false,
+        postSealState: null,
+        hasReadableInvoiceAttachment: false,
+        hasReadableDepositProof: false,
+        hasPaidInstallment: false,
+        hasReadableBankProofAttachment: false,
+      });
+      expect(proj.acceptance).toEqual({ status: 'missing', source: 'none' });
+
+      const term = computeTaxAuditMatrix({
+        sourceKind: 'standalone',
+        title: 'Biên bản thanh lý',
+        status,
+        sealStatus: null,
+        parentEnvelopeId: '11111111-1111-4111-8111-111111111111',
+        relationshipKind: 'termination',
+        hasChildAcceptance: false,
+        postSealState: null,
+        hasReadableInvoiceAttachment: false,
+        hasReadableDepositProof: false,
+        hasPaidInstallment: false,
+        hasReadableBankProofAttachment: false,
+      });
+      expect(term.acceptance).toEqual({ status: 'missing', source: 'none' });
+    }
+
+    for (const [relationshipKind, title] of [
+      ['renewal', 'Gia hạn hợp đồng 2027'],
+      ['revision', 'Sửa đổi điều khoản giá'],
+      ['addendum', 'Phụ lục điều chỉnh nhân sự'],
+    ] as const) {
+      const nonAcceptance = computeTaxAuditMatrix({
+        sourceKind: 'standalone',
+        title,
+        status: 'completed',
+        sealStatus: 'sealed',
+        parentEnvelopeId: '11111111-1111-4111-8111-111111111111',
+        relationshipKind,
+        hasChildAcceptance: false,
+        postSealState: null,
+        hasReadableInvoiceAttachment: false,
+        hasReadableDepositProof: false,
+        hasPaidInstallment: false,
+        hasReadableBankProofAttachment: false,
+      });
+      expect(nonAcceptance.acceptance).toEqual({ status: 'missing', source: 'none' });
+    }
+
+    const signedAddendumAcceptance = computeTaxAuditMatrix({
+      sourceKind: 'standalone',
+      title: 'Biên bản nghiệm thu đợt 1',
+      status: 'completed',
+      sealStatus: 'sealed',
+      parentEnvelopeId: '11111111-1111-4111-8111-111111111111',
+      relationshipKind: 'addendum',
+      hasChildAcceptance: false,
+      postSealState: null,
+      hasReadableInvoiceAttachment: false,
+      hasReadableDepositProof: false,
+      hasPaidInstallment: false,
+      hasReadableBankProofAttachment: false,
+    });
+    expect(signedAddendumAcceptance.acceptance).toEqual({
+      status: 'present',
+      source: 'parent_envelope',
+    });
+  });
+
+  it('recognizes external_archived, project_acceptance, post_seal expense bill, and bank-proof attachment', () => {
     const matrix = computeTaxAuditMatrix({
       sourceKind: 'project_acceptance',
       status: 'completed',
@@ -86,15 +187,15 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
       },
       hasReadableInvoiceAttachment: false,
       hasReadableDepositProof: false,
-      hasPaidInstallment: true,
-      hasReadableBankProofAttachment: false,
+      hasPaidInstallment: false,
+      hasReadableBankProofAttachment: true,
     });
 
     expect(matrix.completeCount).toBe(4);
     expect(matrix.isComplete).toBe(true);
     expect(matrix.acceptance).toEqual({ status: 'present', source: 'project_acceptance' });
     expect(matrix.invoice).toEqual({ status: 'present', source: 'post_seal_expense_bill' });
-    expect(matrix.bankProof).toEqual({ status: 'present', source: 'paid_installment' });
+    expect(matrix.bankProof).toEqual({ status: 'present', source: 'attachment_bank_proof' });
 
     const paperOnly = computeTaxAuditMatrix({
       sourceKind: 'external_archived',
@@ -258,7 +359,7 @@ describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () =>
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain('Tax Audit Score (4/4),Tax: Contract,Tax: Acceptance,Tax: VAT Invoice / Bill,Tax: Bank Proof,Tax: Missing Pieces');
     expect(csv).toContain(`"'=HYPERLINK(""https://evil.example"",""HD"")"`);
-    expect(csv).toContain('2/4,present,missing,present,present,acceptance');
+    expect(csv).toContain('2/4,present,missing,missing (draft),present,acceptance; invoice');
   });
 });
 
@@ -446,6 +547,11 @@ suite('eSign Wave 55A tax audit matrix on PostgreSQL 17 (#13134)', () => {
     const hrEnv = await createSealedEnvelope(ownerA, orgA, 'Hợp đồng lao động mật', {
       sourceKind: 'hr_contract',
     });
+    await createSealedEnvelope(ownerA, orgA, 'Thanh lý hợp đồng lao động mật', {
+      sourceKind: 'hr_contract',
+      parentEnvelopeId: hrEnv,
+      relationshipKind: 'termination',
+    });
 
     await runtime.execute(
       'sign.post_seal.record_action',
@@ -474,14 +580,14 @@ suite('eSign Wave 55A tax audit matrix on PostgreSQL 17 (#13134)', () => {
     const completeItem = resA.items.find((i) => i.envelopeId === completeEnv);
     expect(completeItem?.taxAuditMatrix).toMatchObject({
       applicable: true,
-      completeCount: 4,
+      completeCount: 2,
       totalCount: 4,
-      isComplete: true,
+      isComplete: false,
       contract: { status: 'present', source: 'sealed_envelope' },
       acceptance: { status: 'present', source: 'child_acceptance' },
-      invoice: { status: 'present', source: 'post_seal_sales_invoice' },
-      bankProof: { status: 'present', source: 'paid_installment' },
-      missingPieces: [],
+      invoice: { status: 'missing', source: 'post_seal_sales_invoice_draft' },
+      bankProof: { status: 'missing', source: 'paid_installment_unverified' },
+      missingPieces: ['invoice', 'bank_proof'],
     });
 
     const partialItem = resA.items.find((i) => i.envelopeId === partialEnv);
@@ -494,7 +600,10 @@ suite('eSign Wave 55A tax audit matrix on PostgreSQL 17 (#13134)', () => {
       missingPieces: ['acceptance', 'invoice', 'bank_proof'],
     });
 
+    // HR contract keeps hasChildFollowup: true for its completed hr_contract termination child,
+    // while taxAuditMatrix stays excluded (applicable: false).
     const hrItem = resA.items.find((i) => i.envelopeId === hrEnv);
+    expect(hrItem?.hasChildFollowup).toBe(true);
     expect(hrItem?.taxAuditMatrix).toMatchObject({
       applicable: false,
       completeCount: 0,
