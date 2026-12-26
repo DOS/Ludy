@@ -5065,6 +5065,52 @@ export type ProjectsProjectEquipmentPhotosTable = Refine<
   }
 >;
 
+export const PROJECT_DRAWING_DISCIPLINES = [
+  'architectural',
+  'structural',
+  'mep',
+  'interior',
+  'civil',
+  'shop_drawing',
+  'other',
+] as const;
+export type ProjectDrawingDiscipline = (typeof PROJECT_DRAWING_DISCIPLINES)[number];
+
+export const PROJECT_DRAWING_STATUSES = ['active', 'archived'] as const;
+export type ProjectDrawingStatus = (typeof PROJECT_DRAWING_STATUSES)[number];
+
+export type ProjectsProjectDrawingsTable = Refine<
+  G.ProjectsProjectDrawingsTable,
+  {
+    discipline: Generated<ProjectDrawingDiscipline>;
+    status: Generated<ProjectDrawingStatus>;
+  }
+>;
+
+export const PROJECT_DRAWING_REVISION_STATUSES = [
+  'draft',
+  'in_review',
+  'approved_ifc',
+  'superseded',
+] as const;
+export type ProjectDrawingRevisionStatus = (typeof PROJECT_DRAWING_REVISION_STATUSES)[number];
+
+export const PROJECT_DRAWING_REVISION_MIME_TYPES = [
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+] as const;
+export type ProjectDrawingRevisionMimeType = (typeof PROJECT_DRAWING_REVISION_MIME_TYPES)[number];
+
+export type ProjectsProjectDrawingRevisionsTable = Refine<
+  G.ProjectsProjectDrawingRevisionsTable,
+  {
+    status: Generated<ProjectDrawingRevisionStatus>;
+    mime_type: ProjectDrawingRevisionMimeType;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -6063,6 +6109,8 @@ type Refined = Tables<{
   'ludy_projects.project_deliverable_proof': ProjectsProjectDeliverableProofTable;
   'ludy_projects.project_deliverable_proof_pin': ProjectsProjectDeliverableProofPinTable;
   'ludy_projects.project_deliverable_proof_revision': ProjectsProjectDeliverableProofRevisionTable;
+  'ludy_projects.project_drawing_revisions': ProjectsProjectDrawingRevisionsTable;
+  'ludy_projects.project_drawings': ProjectsProjectDrawingsTable;
   'ludy_projects.project_equipment_assets': ProjectsProjectEquipmentAssetsTable;
   'ludy_projects.project_equipment_checkouts': ProjectsProjectEquipmentCheckoutsTable;
   'ludy_projects.project_equipment_photos': ProjectsProjectEquipmentPhotosTable;

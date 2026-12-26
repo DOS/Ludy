@@ -18907,6 +18907,26 @@ export function createRpcHandler(
           projectsCommand('projects.equipment_advisor.apply_proposal'),
         ),
       },
+      drawings: {
+        list: os.projects.drawings.list.handler(projectsQuery('projects.drawing.list')),
+        get: os.projects.drawings.get.handler(projectsQuery('projects.drawing.get')),
+        create: os.projects.drawings.create.handler(projectsCommand('projects.drawing.create')),
+        update: os.projects.drawings.update.handler(projectsCommand('projects.drawing.update')),
+        archive: os.projects.drawings.archive.handler(projectsCommand('projects.drawing.archive')),
+        delete: os.projects.drawings.delete.handler(projectsCommand('projects.drawing.delete')),
+        listRevisions: os.projects.drawings.listRevisions.handler(
+          projectsQuery('projects.drawing_revision.list'),
+        ),
+        approveIfc: os.projects.drawings.approveIfc.handler(
+          projectsCommand('projects.drawing_revision.approve_ifc'),
+        ),
+        supersede: os.projects.drawings.supersede.handler(
+          projectsCommand('projects.drawing_revision.supersede'),
+        ),
+        deleteRevision: os.projects.drawings.deleteRevision.handler(
+          projectsCommand('projects.drawing_revision.delete'),
+        ),
+      },
       costControl: {
         summary: os.projects.costControl.summary.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
