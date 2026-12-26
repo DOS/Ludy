@@ -75092,6 +75092,9 @@ export const vi = {
       defaultHint: 'Gợi ý trung bình 3 tháng gần nhất: {amount}',
       save: 'Lưu hạn mức',
       resetCategory: 'Dùng TB 3 tháng',
+      removeTarget: 'Xóa mục tiêu',
+      removeTargetTitle: 'Xóa mục tiêu tháng?',
+      removeTargetDesc: 'Xóa mục tiêu đã lưu cho {category} trong tháng {month}. Cảnh báo sẽ tạm dừng cho đến khi bạn đặt lại mục tiêu.',
       saved: 'Đã lưu hạn mức cho nhóm {category}.',
     },
     rollup: {

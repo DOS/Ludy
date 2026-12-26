@@ -310,17 +310,38 @@ export function BudgetEditDialog({
           {save.error ? <ErrorText>{errorMessage(save.error)}</ErrorText> : null}
           {resetOne.error ? <ErrorText>{errorMessage(resetOne.error)}</ErrorText> : null}
           <DialogFooter className="flex flex-wrap items-center justify-between gap-2">
-            {!isTargetLine && row.source === 'manual' ? (
-              <Button
-                type="button"
-                variant="outline"
-                className="max-md:min-h-11"
-                disabled={resetOne.isPending || save.isPending}
-                onClick={() => resetOne.mutate()}
-                data-testid="budget-edit-reset-one"
-              >
-                {t('editDialog.resetCategory')}
-              </Button>
+            {row.source === 'manual' ? (
+              isTargetLine ? (
+                <ConfirmDialog
+                  destructive
+                  title={t('editDialog.removeTargetTitle')}
+                  description={t('editDialog.removeTargetDesc', { category: categoryName, month })}
+                  confirm={t('editDialog.removeTarget')}
+                  onConfirm={() => resetOne.mutate()}
+                  render={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="text-destructive hover:text-destructive max-md:min-h-11"
+                      disabled={resetOne.isPending || save.isPending}
+                      data-testid="budget-edit-remove-target"
+                    />
+                  }
+                >
+                  {t('editDialog.removeTarget')}
+                </ConfirmDialog>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={resetOne.isPending || save.isPending}
+                  onClick={() => resetOne.mutate()}
+                  data-testid="budget-edit-reset-one"
+                >
+                  {t('editDialog.resetCategory')}
+                </Button>
+              )
             ) : <span />}
             <div className="flex flex-wrap items-center gap-2">
               <Button

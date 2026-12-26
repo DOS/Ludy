@@ -327,7 +327,7 @@ describe('expense-budgets domain engine', () => {
       period: '2026-Q1',
       today: '2026-04-15',
       books,
-      booksStart: '2026-01-01',
+      booksStart: '2025-10-01',
       bookCurrency: 'USD',
       manualEntries: [
         { periodYm: '2026-01', category: 'revenue_target', budgetAmount: '10000.00', warningPct: 85 },
@@ -368,5 +368,38 @@ describe('expense-budgets domain engine', () => {
       'revenue_target:revenue_shortfall',
       'ads:over_budget',
     ]);
+  });
+
+  it('guards OpEx status, alerts, and operating profit budget when booksStart falls inside the period', () => {
+    const books = [{ regime: 'tt133', chartVersion: '2026.1', effectiveFrom: '2025-01-01' }];
+    const out = buildBudgetRollup({
+      period: '2026-Q1',
+      today: '2026-04-15',
+      books,
+      booksStart: '2026-01-01',
+      manualEntries: [
+        { periodYm: '2026-01', category: 'revenue_target', budgetAmount: '100000000', warningPct: 80 },
+        { periodYm: '2026-02', category: 'revenue_target', budgetAmount: '100000000', warningPct: 80 },
+        { periodYm: '2026-03', category: 'revenue_target', budgetAmount: '100000000', warningPct: 80 },
+        { periodYm: '2026-01', category: 'cogs_target', budgetAmount: '40000000', warningPct: 80 },
+        { periodYm: '2026-02', category: 'cogs_target', budgetAmount: '40000000', warningPct: 80 },
+        { periodYm: '2026-03', category: 'cogs_target', budgetAmount: '40000000', warningPct: 80 },
+      ],
+      monthlyLedger: [
+        { month: '2026-01', revenue: '100000000', cogs: '40000000', opexRows: [{ accountCode: '64227', net: '10000000' }] },
+        { month: '2026-02', revenue: '100000000', cogs: '40000000', opexRows: [{ accountCode: '64227', net: '10000000' }] },
+        { month: '2026-03', revenue: '100000000', cogs: '40000000', opexRows: [{ accountCode: '64227', net: '10000000' }] },
+      ],
+    });
+    const rent = out.opexCategories.find((c) => c.category === 'rent')!;
+    expect(rent.coveredMonths).toBe(2);
+    expect(rent.status).toBe('ok');
+    expect(rent.percentUsed).toBeNull();
+    expect(out.summary.opexTotal.status).toBe('ok');
+    expect(out.summary.opexTotal.percentUsed).toBeNull();
+    expect(out.summary.grossProfit.budget).toBe('180000000');
+    expect(out.summary.netProfit.budget).toBeNull();
+    expect(out.summary.netProfit.variance).toBeNull();
+    expect(out.alerts).toHaveLength(0);
   });
 });

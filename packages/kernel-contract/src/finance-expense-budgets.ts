@@ -183,6 +183,7 @@ export const zBudgetRollupLine = z.object({
   source: zExpenseBudgetSource,
   monthsWithManual: z.number().int().nonnegative(),
   monthsInPeriod: z.number().int().positive(),
+  coveredMonths: z.number().int().nonnegative().optional(),
   accountPrefixes: z.array(z.string()),
 });
 export type BudgetRollupLine = z.infer<typeof zBudgetRollupLine>;

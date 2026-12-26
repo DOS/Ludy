@@ -75059,6 +75059,9 @@ export const en = {
       defaultHint: 'Trailing 3-month average suggestion: {amount}',
       save: 'Save cap',
       resetCategory: 'Use 3m default',
+      removeTarget: 'Remove target',
+      removeTargetTitle: 'Remove monthly target?',
+      removeTargetDesc: 'Remove the saved target for {category} in {month}. Status checks will pause until a new target is set.',
       saved: 'Saved monthly budget cap for {category}.',
     },
     rollup: {

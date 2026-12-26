@@ -627,9 +627,15 @@ export function BudgetRollupOpexTable({
                 {`>= ${String(row.warningPct)}%`}
               </TableCell>
               <TableCell>
-                <Badge variant={statusBadgeVariant(row.status)} className="accounting-status-badge">
-                  {t(`status.${row.status}`)}
-                </Badge>
+                {(row.coveredMonths ?? row.monthsInPeriod) < row.monthsInPeriod ? (
+                  <Badge variant="outline" className="accounting-status-badge">
+                    {row.coveredMonths === 0 ? t('source.none') : t('rollup.partialTarget')}
+                  </Badge>
+                ) : (
+                  <Badge variant={statusBadgeVariant(row.status)} className="accounting-status-badge">
+                    {t(`status.${row.status}`)}
+                  </Badge>
+                )}
               </TableCell>
             </TableRow>
           );
@@ -1225,7 +1231,15 @@ export function FinanceBudgetsPage() {
           </p>
           <BudgetKpiStrip kpis={data.kpis} currency={bookCurrency} />
 
-          {rollupData ? (
+          {rollupQuery.isError ? (
+            <div className="mb-6">
+              <LoadError
+                error={rollupQuery.error}
+                refetch={() => void rollupQuery.refetch()}
+                isFetching={rollupQuery.isFetching}
+              />
+            </div>
+          ) : rollupData ? (
             <BudgetRollupSummaryPanel
               rollup={rollupData}
               canEditTargets={canManage}

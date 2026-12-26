@@ -897,11 +897,13 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
 
   let opexBudgetTotal = ZERO;
   let opexActualTotal = ZERO;
+  let allOpexFullyCovered = true;
 
   const opexCategories: BudgetRollupLine[] = EXPENSE_BUDGET_CATEGORIES.map((category) => {
     let catBudget = ZERO;
     let catActual = ZERO;
     let manualMonths = 0;
+    let coveredMonths = 0;
     let usedDefault = false;
 
     for (const m of resolved.months) {
@@ -912,6 +914,7 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
       if (manual) {
         catBudget = catBudget.plus(manual.budgetAmount);
         manualMonths += 1;
+        coveredMonths += 1;
       } else {
         const dMonths = defaultsFor(m);
         if (dMonths.length > 0) {
@@ -919,12 +922,21 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
           const avg = sum.dividedBy(dMonths.length).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
           if (avg.greaterThan(ZERO)) catBudget = catBudget.plus(avg);
           usedDefault = true;
+          coveredMonths += 1;
         }
       }
     }
 
+    const catFullyCovered = coveredMonths === resolved.months.length;
+    if (!catFullyCovered) allOpexFullyCovered = false;
     const warningPct = latestWarningPct(category);
-    const ev = evaluateBudgetStatus(catActual, catBudget, warningPct);
+    const ev = catFullyCovered
+      ? evaluateBudgetStatus(catActual, catBudget, warningPct)
+      : {
+          remaining: text(catBudget.minus(catActual)),
+          percentUsed: null,
+          status: 'ok' as ExpenseBudgetStatus,
+        };
     opexBudgetTotal = opexBudgetTotal.plus(catBudget);
     opexActualTotal = opexActualTotal.plus(catActual);
 
@@ -940,21 +952,31 @@ export function buildBudgetRollup(input: BuildBudgetRollupInput): BuildBudgetRol
       source: resolveSource(manualMonths, usedDefault),
       monthsWithManual: manualMonths,
       monthsInPeriod: resolved.months.length,
+      coveredMonths,
       accountPrefixes: categoryAccountPrefixes(category, regime),
     };
-    maybePushExpenseAlert(line, catActual, catBudget);
+    if (catFullyCovered) {
+      maybePushExpenseAlert(line, catActual, catBudget);
+    }
     return line;
   });
 
-  const opexTotalEval = evaluateBudgetStatus(opexActualTotal, opexBudgetTotal, EXPENSE_BUDGET_WARNING_PCT_DEFAULT);
-  const profitTargetsComplete = revFullCoverage && cogsFullCoverage;
+  const opexTotalEval = allOpexFullyCovered
+    ? evaluateBudgetStatus(opexActualTotal, opexBudgetTotal, EXPENSE_BUDGET_WARNING_PCT_DEFAULT)
+    : {
+        remaining: text(opexBudgetTotal.minus(opexActualTotal)),
+        percentUsed: null,
+        status: 'ok' as ExpenseBudgetStatus,
+      };
+  const grossTargetsComplete = revFullCoverage && cogsFullCoverage;
+  const netTargetsComplete = grossTargetsComplete && allOpexFullyCovered;
   const grossProfit = profitBlock(
-    profitTargetsComplete ? revBudget.minus(cogsBudget) : null,
+    grossTargetsComplete ? revBudget.minus(cogsBudget) : null,
     revActual.minus(cogsActual),
     revActual,
   );
   const netProfit = profitBlock(
-    profitTargetsComplete ? revBudget.minus(cogsBudget).minus(opexBudgetTotal) : null,
+    netTargetsComplete ? revBudget.minus(cogsBudget).minus(opexBudgetTotal) : null,
     revActual.minus(cogsActual).minus(opexActualTotal),
     revActual,
   );
