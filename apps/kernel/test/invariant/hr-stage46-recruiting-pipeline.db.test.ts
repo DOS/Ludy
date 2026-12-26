@@ -1749,7 +1749,9 @@ suite('Stage 46 S46-5 Part 1 Recruiting Pipeline Board, Candidate 360 & AI Secur
     );
     expect(selfOpenSpy).not.toHaveBeenCalled();
     expect(selfUnwrapSpy).not.toHaveBeenCalled();
-    expect(hiredDetail360.preboarding).toMatchObject({
+    expect(hiredDetail360.preboarding).toBeNull();
+    expect(hiredDetail360.missingOnboarding).toBe(false);
+    expect(hiredDetail360.selfOnboardingInvite).toMatchObject({
       inviteId: selfInvite.inviteId,
       inviteKind: 'employee_self_onboarding',
       status: 'submitted',
