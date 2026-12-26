@@ -46291,7 +46291,6 @@ export const vi = {
           all: 'Tất cả IFC',
           has_ifc: 'Đã có bản IFC',
           missing_ifc: 'Chưa có bản IFC',
-          pending_review: 'Có phiên bản chờ duyệt',
         },
         portalLabel: 'Cổng khách hàng',
         portal: {

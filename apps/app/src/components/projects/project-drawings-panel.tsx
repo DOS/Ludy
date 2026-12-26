@@ -144,8 +144,22 @@ const IFC_FILTER_OPTIONS: ReadonlyArray<ProjectDrawingIfcFilter> = [
   'all',
   'has_ifc',
   'missing_ifc',
-  'pending_review',
 ];
+
+function queryKeyMatchesProjectId(
+  queryKey: readonly unknown[] | undefined,
+  projectId: string,
+): boolean {
+  if (!queryKey) return false;
+  return queryKey.some(
+    (part) =>
+      typeof part === 'object' &&
+      part !== null &&
+      'input' in part &&
+      typeof (part as { input?: { projectId?: unknown } }).input?.projectId === 'string' &&
+      (part as { input: { projectId: string } }).input.projectId === projectId,
+  );
+}
 
 const PORTAL_FILTER_OPTIONS: ReadonlyArray<ProjectDrawingPortalFilter> = [
   'all',
@@ -327,6 +341,8 @@ export function ProjectDrawingsPanel({
   const listQuery = useQuery({
     ...orpc.projects.drawings.list.queryOptions({ input: listInput }),
     enabled: Boolean(projectId) && !isTemplate,
+    placeholderData: (prev, prevQuery) =>
+      prev && queryKeyMatchesProjectId(prevQuery?.queryKey, projectId) ? prev : undefined,
     ...(initialListData && !hasActiveFilters && effectiveLimit === PROJECT_DRAWING_INITIAL_LIMIT
       ? { initialData: initialListData }
       : {}),
@@ -351,13 +367,9 @@ export function ProjectDrawingsPanel({
   );
   const effectiveCanManage = effectiveCanManageDrawings(gateOpts);
 
-  // Auto-select first visible drawing if current selection is absent or cleared
-  const effectiveSelectedDrawingId = useMemo(() => {
-    if (selectedDrawingId && filteredItems.some((d) => d.id === selectedDrawingId)) {
-      return selectedDrawingId;
-    }
-    return filteredItems[0]?.id ?? null;
-  }, [selectedDrawingId, filteredItems]);
+  // Preserve explicit selection even when a newly created drawing sorts past the loaded page;
+  // fall back to the first visible item only when nothing is explicitly selected.
+  const effectiveSelectedDrawingId = selectedDrawingId ?? filteredItems[0]?.id ?? null;
 
   const detailQuery = useQuery({
     ...orpc.projects.drawings.get.queryOptions({
@@ -527,6 +539,13 @@ export function ProjectDrawingsPanel({
       setArchiveTarget(null);
       setArchiveError(null);
       setStaleNotice(null);
+      if (
+        selectedDrawingId === vars.drawing.id &&
+        ((statusFilter === 'active' && vars.nextStatus === 'archived') ||
+          (statusFilter === 'archived' && vars.nextStatus === 'active'))
+      ) {
+        setSelectedDrawingId(null);
+      }
       await invalidateAll();
       toast(
         vars.nextStatus === 'archived'
@@ -578,8 +597,8 @@ export function ProjectDrawingsPanel({
         doApiFetch,
       });
     },
-    onSuccess: async (res) => {
-      setUploadTarget(null);
+    onSuccess: async (res, vars) => {
+      setUploadTarget((prev) => (prev?.id === vars.drawingId ? null : prev));
       setUploadForm(EMPTY_UPLOAD_FORM);
       setUploadFormError(null);
       if (uploadFileInputRef.current) {
@@ -797,6 +816,7 @@ export function ProjectDrawingsPanel({
     setStatusFilter('active');
     setIfcFilter('all');
     setPortalFilter('all');
+    setSelectedDrawingId(null);
   };
 
   // Reserved Wave 44B Slice 3 advisorSlot context (zero AI calls in Slice 2)
@@ -995,7 +1015,10 @@ export function ProjectDrawingsPanel({
                 id={`${idPrefix}-search`}
                 value={searchInput}
                 maxLength={120}
-                onChange={(e) => setSearchInput(e.target.value)}
+                onChange={(e) => {
+                  setSearchInput(e.target.value);
+                  setSelectedDrawingId(null);
+                }}
                 placeholder={t('filters.searchPlaceholder')}
                 className="min-h-11"
                 data-testid="drawings-filter-search"
@@ -1009,11 +1032,12 @@ export function ProjectDrawingsPanel({
               <NativeSelect
                 id={`${idPrefix}-discipline`}
                 value={disciplineFilter}
-                onChange={(e) =>
+                onChange={(e) => {
                   setDisciplineFilter(
                     e.target.value as 'all' | ProjectDrawingDisciplineContract,
-                  )
-                }
+                  );
+                  setSelectedDrawingId(null);
+                }}
                 className="w-full [&>select]:min-h-11"
                 data-testid="drawings-filter-discipline"
               >
@@ -1033,9 +1057,10 @@ export function ProjectDrawingsPanel({
               <NativeSelect
                 id={`${idPrefix}-status`}
                 value={statusFilter}
-                onChange={(e) =>
-                  setStatusFilter(e.target.value as 'all' | ProjectDrawingStatusContract)
-                }
+                onChange={(e) => {
+                  setStatusFilter(e.target.value as 'all' | ProjectDrawingStatusContract);
+                  setSelectedDrawingId(null);
+                }}
                 className="w-full [&>select]:min-h-11"
                 data-testid="drawings-filter-status"
               >
@@ -1054,7 +1079,10 @@ export function ProjectDrawingsPanel({
               <NativeSelect
                 id={`${idPrefix}-ifc`}
                 value={ifcFilter}
-                onChange={(e) => setIfcFilter(e.target.value as ProjectDrawingIfcFilter)}
+                onChange={(e) => {
+                  setIfcFilter(e.target.value as ProjectDrawingIfcFilter);
+                  setSelectedDrawingId(null);
+                }}
                 className="w-full [&>select]:min-h-11"
                 data-testid="drawings-filter-ifc"
               >
@@ -1073,7 +1101,10 @@ export function ProjectDrawingsPanel({
               <NativeSelect
                 id={`${idPrefix}-portal`}
                 value={portalFilter}
-                onChange={(e) => setPortalFilter(e.target.value as ProjectDrawingPortalFilter)}
+                onChange={(e) => {
+                  setPortalFilter(e.target.value as ProjectDrawingPortalFilter);
+                  setSelectedDrawingId(null);
+                }}
                 className="w-full [&>select]:min-h-11"
                 data-testid="drawings-filter-portal"
               >
@@ -1891,7 +1922,7 @@ export function ProjectDrawingsPanel({
       <Dialog
         open={Boolean(uploadTarget)}
         onOpenChange={(open) => {
-          if (!open) setUploadTarget(null);
+          if (!open && !uploadRevisionMutation.isPending) setUploadTarget(null);
         }}
       >
         <DialogContent
@@ -2006,6 +2037,7 @@ export function ProjectDrawingsPanel({
                 type="button"
                 variant="outline"
                 className="min-h-11"
+                disabled={uploadRevisionMutation.isPending}
                 onClick={() => setUploadTarget(null)}
               >
                 {t('actions.cancel')}

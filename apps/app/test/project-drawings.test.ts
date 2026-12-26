@@ -199,24 +199,21 @@ describe('project-drawings RBAC, lifecycle guards, and filters', () => {
     const withIfc = {
       status: 'active' as const,
       currentRevision: fakeRev('approved_ifc'),
-      latestRevision: fakeRev('approved_ifc'),
     };
-    const missingIfcInReview = {
+    const missingIfcActive = {
       status: 'active' as const,
       currentRevision: null,
-      latestRevision: fakeRev('in_review'),
     };
     const archivedNoIfc = {
       status: 'archived' as const,
       currentRevision: null,
-      latestRevision: null,
     };
 
     expect(matchesDrawingIfcFilter(withIfc, 'all')).toBe(true);
     expect(matchesDrawingIfcFilter(withIfc, 'has_ifc')).toBe(true);
     expect(matchesDrawingIfcFilter(withIfc, 'missing_ifc')).toBe(false);
-    expect(matchesDrawingIfcFilter(missingIfcInReview, 'missing_ifc')).toBe(true);
-    expect(matchesDrawingIfcFilter(missingIfcInReview, 'pending_review')).toBe(true);
+    expect(matchesDrawingIfcFilter(missingIfcActive, 'has_ifc')).toBe(false);
+    expect(matchesDrawingIfcFilter(missingIfcActive, 'missing_ifc')).toBe(true);
     expect(matchesDrawingIfcFilter(archivedNoIfc, 'missing_ifc')).toBe(false);
 
     expect(drawingStatusBadgeVariant('active')).toBe('success');

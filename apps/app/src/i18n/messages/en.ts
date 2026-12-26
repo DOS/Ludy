@@ -46259,7 +46259,6 @@ export const en = {
           all: 'All IFC states',
           has_ifc: 'Has IFC revision',
           missing_ifc: 'Missing IFC revision',
-          pending_review: 'Has revision in review',
         },
         portalLabel: 'Client Portal',
         portal: {

@@ -63,7 +63,7 @@ const BLOCKED_MIME_SET = new Set<string>([
   'application/javascript',
 ]);
 
-export type ProjectDrawingIfcFilter = 'all' | 'has_ifc' | 'missing_ifc' | 'pending_review';
+export type ProjectDrawingIfcFilter = 'all' | 'has_ifc' | 'missing_ifc';
 export type ProjectDrawingPortalFilter = 'all' | 'visible' | 'hidden';
 
 export type ProjectDrawingFileValidationReason =
@@ -196,13 +196,12 @@ export function drawingRevisionStatusBadgeVariant(
 }
 
 export function matchesDrawingIfcFilter(
-  drawing: Pick<ProjectDrawingView, 'status' | 'currentRevision' | 'latestRevision'>,
+  drawing: Pick<ProjectDrawingView, 'status' | 'currentRevision'>,
   filter: ProjectDrawingIfcFilter,
 ): boolean {
   if (filter === 'all') return true;
   if (filter === 'has_ifc') return drawing.currentRevision !== null;
-  if (filter === 'missing_ifc') return drawing.status === 'active' && drawing.currentRevision === null;
-  return drawing.latestRevision?.status === 'in_review';
+  return drawing.status === 'active' && drawing.currentRevision === null;
 }
 
 // ---------------------------------------------------------------------------
