@@ -489,13 +489,13 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
       await c.query(
         `INSERT INTO ludy_finance.virtual_account_assignment
          (org_id, id, legal_entity_id, provider, scope_kind, reference_id, party_id, account_number, account_name, bank_code, status, dispatch_status, created_by)
-         VALUES ($1, $2, $3, 'tingee', 'partner', $4, $4, '888877776666', 'CONG TY DINH KY', 'MB', 'active', 'ready', $5)`,
+         VALUES ($1, $2, $3, 'tingee', 'partner', $4::text, $4::uuid, '888877776666', 'CONG TY DINH KY', 'MB', 'active', 'ready', $5)`,
         [o.orgId, randomUUID(), o.entity, cUpcoming, o.owner],
       );
       await c.query(
         `INSERT INTO ludy_finance.payment_collection_intent
          (org_id, id, legal_entity_id, provider, reference_kind, reference_id, party_id, amount, currency, status, dispatch_status, payment_url, bank_code, description, created_by)
-         VALUES ($1, $2, $3, 'tingee', 'manual', $4, $4, 1000000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/upcoming201', 'MB', 'Thu tien HD 201', $5)`,
+         VALUES ($1, $2, $3, 'tingee', 'manual', $4::text, $4::uuid, 1000000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/upcoming201', 'MB', 'Thu tien HD 201', $5)`,
         [o.orgId, randomUUID(), o.entity, cUpcoming, o.owner],
       );
 
@@ -505,22 +505,22 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
         `INSERT INTO ludy_finance.virtual_account_assignment
          (org_id, id, legal_entity_id, provider, scope_kind, reference_id, party_id, account_number, account_name, bank_code, status, dispatch_status, created_by)
          VALUES
-           ($1, $2, $3, 'tingee', 'partner', $4, $4, 'PENDING-001', 'CONG TY QUA HAN', 'MB', 'active', 'queued', $5),
-           ($1, $6, $3, 'tingee', 'partner', $4, $4, '888811112222', 'CONG TY QUA HAN', 'MB', 'active', 'failed', $5),
-           ($1, $7, $3, 'tingee', 'partner', $4, $4, 'PENDING-READY', 'CONG TY QUA HAN', 'MB', 'active', 'ready', $5),
-           ($1, $8, $3, 'sandbox', 'partner', $4, $4, '888899990000', 'CONG TY QUA HAN', 'MB', 'active', 'ready', $5),
-           ($1, $9, $3, 'tingee', 'invoice', $10, $4, '888855556666', 'UNRELATED INVOICE VA', 'MB', 'active', 'ready', $5)`,
+           ($1, $2, $3, 'tingee', 'partner', $4::text, $4::uuid, 'PENDING-001', 'CONG TY QUA HAN', 'MB', 'active', 'queued', $5),
+           ($1, $6, $3, 'tingee', 'partner', $4::text, $4::uuid, '888811112222', 'CONG TY QUA HAN', 'MB', 'active', 'failed', $5),
+           ($1, $7, $3, 'tingee', 'partner', $4::text, $4::uuid, 'PENDING-READY', 'CONG TY QUA HAN', 'MB', 'active', 'ready', $5),
+           ($1, $8, $3, 'sandbox', 'partner', $4::text, $4::uuid, '888899990000', 'CONG TY QUA HAN', 'MB', 'active', 'ready', $5),
+           ($1, $9, $3, 'tingee', 'invoice', $10::text, $4::uuid, '888855556666', 'UNRELATED INVOICE VA', 'MB', 'active', 'ready', $5)`,
         [o.orgId, randomUUID(), o.entity, cOver7, o.owner, randomUUID(), randomUUID(), randomUUID(), randomUUID(), unrelatedRefId],
       );
       await c.query(
         `INSERT INTO ludy_finance.payment_collection_intent
          (org_id, id, legal_entity_id, provider, reference_kind, reference_id, party_id, amount, currency, status, dispatch_status, payment_url, bank_code, expires_at, description, created_by)
          VALUES
-           ($1, $2, $3, 'tingee', 'manual', $4, $4, 2500000, 'VND', 'pending', 'queued', 'https://pay.tingee.vn/i/queued202', 'MB', NULL, 'Queued', $5),
-           ($1, $6, $3, 'sandbox', 'manual', $4, $4, 2500000, 'VND', 'pending', 'ready', 'https://sandbox.tingee.ludy.local/pay/sbx', 'MB', NULL, 'Sandbox', $5),
-           ($1, $7, $3, 'tingee', 'manual', $4, $4, 2500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/expired202', 'MB', now() - interval '1 hour', 'Expired', $5),
-           ($1, $8, $3, 'tingee', 'quote', $9, $4, 2500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/quote202', 'MB', NULL, 'Unrelated quote', $5),
-           ($1, $10, $3, 'tingee', 'manual', $4, $4, 999000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/wrongamount202', 'MB', NULL, 'Mismatched amount', $5)`,
+           ($1, $2, $3, 'tingee', 'manual', $4::text, $4::uuid, 2500000, 'VND', 'pending', 'queued', 'https://pay.tingee.vn/i/queued202', 'MB', NULL, 'Queued', $5),
+           ($1, $6, $3, 'sandbox', 'manual', $4::text, $4::uuid, 2500000, 'VND', 'pending', 'ready', 'https://sandbox.tingee.ludy.local/pay/sbx', 'MB', NULL, 'Sandbox', $5),
+           ($1, $7, $3, 'tingee', 'manual', $4::text, $4::uuid, 2500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/expired202', 'MB', now() - interval '1 hour', 'Expired', $5),
+           ($1, $8, $3, 'tingee', 'quote', $9::text, $4::uuid, 2500000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/quote202', 'MB', NULL, 'Unrelated quote', $5),
+           ($1, $10, $3, 'tingee', 'manual', $4::text, $4::uuid, 999000, 'VND', 'pending', 'ready', 'https://pay.tingee.vn/i/wrongamount202', 'MB', NULL, 'Mismatched amount', $5)`,
         [o.orgId, randomUUID(), o.entity, cOver7, o.owner, randomUUID(), randomUUID(), randomUUID(), unrelatedRefId, randomUUID()],
       );
 
@@ -528,7 +528,7 @@ suite('Wave 63b smart payment reminders (#7985)', () => {
       await c.query(
         `INSERT INTO ludy_finance.virtual_account_assignment
          (org_id, id, legal_entity_id, provider, scope_kind, reference_id, party_id, account_number, account_name, bank_code, status, dispatch_status, created_by)
-         VALUES ($1, $2, $3, 'tingee', 'partner', $4, $4, '888833334444', 'BRANCH VA', 'VCB', 'active', 'ready', $5)`,
+         VALUES ($1, $2, $3, 'tingee', 'partner', $4::text, $4::uuid, '888833334444', 'BRANCH VA', 'VCB', 'active', 'ready', $5)`,
         [o.orgId, randomUUID(), branchId, cOver30, o.owner],
       );
     });
