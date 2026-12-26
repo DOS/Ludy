@@ -18,6 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AdsProposalCard } from './ads-proposal-card.tsx';
 import { AdvanceRefundProposalCard, AdvanceRequestProposalCard, ExpenseClaimProposalCard } from './employee-advance-proposal-cards.tsx';
+import { CostObjectTagBadge } from './finance/cost-object-tag-input.tsx';
 import { MarketplaceProposalNote } from './marketplace-proposal-note.tsx';
 import { ENGAGE_ITEM_FLAG_NOTE_ID, ENGAGE_MOVED_NOTE_ID, EngageProposalCard, EngageProposalHiddenCard, engageApproveKey, isEngageItemFlagged } from './engage-proposal-card.tsx';
 import { LiveShipmentFeeQuote } from './order-shipping-card.tsx';
@@ -462,6 +463,14 @@ export function VoucherCard({
             <p className="mt-1 text-sm text-foreground">{voucher.personName}</p>
           </div>
         )}
+        {voucher.costObject && (
+          <div>
+            <p className="text-xs text-subtle-foreground">{t('voucherCostObject')}</p>
+            <div className="mt-1">
+              <CostObjectTagBadge tag={voucher.costObject} testId="voucher-cost-object" />
+            </div>
+          </div>
+        )}
       </div>
       {feeSettlement && feeFormula && (
         <div className="space-y-2 rounded-md border border-border/60 bg-muted/30 p-3 text-xs" data-testid="voucher-fee-settlement">
@@ -546,6 +555,11 @@ export function VoucherCard({
                 <TableCell className="py-2 px-0 text-foreground">
                   <span className="font-mono">{j.accountCode}</span> <span className="text-subtle-foreground">{accountName(j.accountCode)}</span>
                   {j.memo && <p className="text-xs text-subtle-foreground">{j.memo}</p>}
+                  {j.costObject && (
+                    <div className="mt-1">
+                      <CostObjectTagBadge tag={j.costObject} testId={`voucher-line-cost-object-${i + 1}`} />
+                    </div>
+                  )}
                 </TableCell>
                 <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(j.debit) ? '' : f.money(j.debit)}</TableCell>
                 <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(j.credit) ? '' : f.money(j.credit)}</TableCell>
@@ -621,6 +635,11 @@ export function JournalVoucherCard({
                   <span className="font-mono">{l.account}</span> <span className="text-subtle-foreground">{accountName(l.account)}</span>
                   {l.party && <p className="text-xs text-muted-foreground">{l.party.taxCode ? `${l.party.name} (${l.party.taxCode})` : l.party.name}</p>}
                   <p className="text-xs text-subtle-foreground">{l.memo ?? voucher.description}</p>
+                  {l.costObject && (
+                    <div className="mt-1">
+                      <CostObjectTagBadge tag={l.costObject} testId={`journal-voucher-line-cost-object-${i + 1}`} />
+                    </div>
+                  )}
                 </TableCell>
                 <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(l.debit) ? '' : f.money(l.debit)}</TableCell>
                 <TableCell className="py-2 px-0 text-right text-foreground tabular-nums">{isZeroAmount(l.credit) ? '' : f.money(l.credit)}</TableCell>
