@@ -214,6 +214,41 @@ describe('Wave 54B post-seal expense eligibility & subtype detection (#13040)', 
       kind: 'vendor_contract',
       isIndividualContractor: false,
     });
+
+    // Enterprise MST must never trigger individual 10% PIT even when title contains "thuê ngoài" / "contractor"
+    expect(
+      detectPostSealExpenseKind({
+        title: 'Hợp đồng thuê ngoài IT',
+        vendorTaxCode: '0312345678',
+      }),
+    ).toMatchObject({
+      kind: 'vendor_contract',
+      isIndividualContractor: false,
+    });
+
+    // "cho thuê văn phòng" with individual landlord CCCD must classify as office_lease, not freelancer
+    expect(
+      detectPostSealExpenseKind({
+        title: 'Hợp đồng cho thuê văn phòng Quận 3',
+        vendorTaxCode: '079095001234',
+      }),
+    ).toMatchObject({
+      kind: 'office_lease',
+      isIndividualContractor: false,
+      isRecurringRentOrRetainer: true,
+    });
+
+    // Real starter template kind office_house_lease matches office_lease
+    expect(
+      detectPostSealExpenseKind({
+        title: 'Hợp đồng mặt bằng',
+        templateKind: 'office_house_lease',
+      }),
+    ).toMatchObject({
+      kind: 'office_lease',
+      isIndividualContractor: false,
+      isRecurringRentOrRetainer: true,
+    });
   });
 
   it('resolves vendor tax code from buyerTaxCode or obligation.counterpartyTaxCode', () => {
@@ -225,6 +260,11 @@ describe('Wave 54B post-seal expense eligibility & subtype detection (#13040)', 
     expect(resolveVendorTaxCode({ buyerTaxCode: '0312345678', obligation: ob })).toEqual({
       taxCode: '0312345678',
       kind: 'enterprise',
+    });
+    // Prefers valid parsed code from later candidate over invalid raw string
+    expect(resolveVendorTaxCode({ buyerTaxCode: 'N/A', obligation: ob })).toEqual({
+      taxCode: '079095001234',
+      kind: 'individual',
     });
   });
 });
@@ -311,8 +351,27 @@ describe('Wave 54B exact decimal.js 10% PIT withholding preview (#13040)', () =>
 });
 
 describe('Wave 54B payment due date, reminder task, and clipboard prefill (#13040)', () => {
-  it('resolves due date from payment obligation and builds idempotent recurring reminder task input', () => {
-    const ob = makeObligation();
+  it('resolves due date from payment obligation (not tax reporting) and builds reminder task input', () => {
+    const ob = makeObligation({
+      obligations: [
+        {
+          id: 'ob-tax-1',
+          title: 'Nộp báo cáo thuế quý 4',
+          dueDate: '2026-12-30',
+          status: 'pending',
+          quoteExcerpt: null,
+          pageNumber: null,
+        },
+        {
+          id: 'ob-pay-1',
+          title: 'Thanh toán tiền thuê tháng 01/2027',
+          dueDate: '2027-01-05',
+          status: 'pending',
+          quoteExcerpt: 'Thanh toán trước ngày 05 hàng tháng',
+          pageNumber: 2,
+        },
+      ],
+    });
     const dueDate = resolveExpensePaymentDueDate({
       obligation: ob,
       createdAt: '2026-12-26T00:00:00.000Z',
@@ -350,6 +409,7 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
     expect(prefill.pitPreview.netTransferVnd).toBe('13500000');
     expect(prefill.deterministicVoucherMemo).toContain('TT 111/2013/TT-BTC');
 
+    const fixedKey = '01900000-0000-7000-8000-000000000999';
     const task1 = buildExpenseReminderTaskInput({
       envelopeId: '01900000-0000-7000-8000-000000000201',
       envelopeTitle: 'Hợp đồng cộng tác viên thiết kế UI',
@@ -357,18 +417,10 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
       slug: 'acme',
       timeZone: 'Asia/Ho_Chi_Minh',
       locale: 'vi',
-    });
-    const task2 = buildExpenseReminderTaskInput({
-      envelopeId: '01900000-0000-7000-8000-000000000201',
-      envelopeTitle: 'Hợp đồng cộng tác viên thiết kế UI',
-      prefill,
-      slug: 'acme',
-      timeZone: 'Asia/Ho_Chi_Minh',
-      locale: 'vi',
+      idempotencyKey: fixedKey,
     });
 
-    expect(task1.idempotencyKey).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    expect(task1.idempotencyKey).toBe(task2.idempotencyKey);
+    expect(task1.idempotencyKey).toBe(fixedKey);
     expect(task1.title).toContain('10% TNCN');
     expect(task1.description).toContain('1500000 VND');
     expect(task1.description).toContain('13500000 VND');
@@ -379,6 +431,37 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
     expect(clip).toContain('CCCD: 079095001234');
     expect(clip).toContain('1500000 VND');
     expect(clip).toContain('13500000 VND');
+
+    // Recurring freelancer retainer: task & clipboard state per-payout 10% rule rather than whole-contract withhold
+    const retainerPrefill = buildPostSealExpensePrefill({
+      envelope: {
+        id: '01900000-0000-7000-8000-000000000202',
+        title: 'Hợp đồng cộng tác viên hàng tháng',
+        templateKind: 'freelancer_contract',
+        createdAt: '2026-12-26T00:00:00.000Z',
+      },
+      obligation: null,
+      vendorName: 'Nguyễn Minh Anh',
+      vendorTaxCode: '079095001234',
+      contractAmount: '120000000',
+      contractCurrency: 'VND',
+      depositDueDays: null,
+      locale: 'vi',
+    });
+    expect(retainerPrefill.isRecurringRentOrRetainer).toBe(true);
+    const retainerTask = buildExpenseReminderTaskInput({
+      envelopeId: '01900000-0000-7000-8000-000000000202',
+      envelopeTitle: 'Hợp đồng cộng tác viên hàng tháng',
+      prefill: retainerPrefill,
+      slug: 'acme',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      locale: 'vi',
+    });
+    expect(retainerTask.description).not.toContain('12000000 VND');
+    expect(retainerTask.description).toContain('từng đợt chi trả');
+    const retainerClip = formatExpensePrefillClipboardText(retainerPrefill, 'vi');
+    expect(retainerClip).not.toContain('12000000 VND');
+    expect(retainerClip).toContain('từng đợt chi trả');
   });
 });
 
@@ -519,6 +602,44 @@ describe('Wave 54B PostSealBridgeCard & PostSealExpenseCard SSR rendering (#1304
     expect(aiOnHtml).toContain('post-seal-expense-vy-surface');
     expect(aiOnHtml).toContain('post-seal-expense-vy-badge');
     expect(aiOnHtml).toContain('Chi phí dịch vụ lập trình cộng tác viên Trần Quốc Bảo');
+
+    // Non-AI sales fallback (proposedByAi: false) must NOT override deterministic AP voucher memo
+    const fallbackDraft: SignPostSealDraftResult = {
+      ai: 'budget',
+      invoiceDescription: 'Thu tien hop dong ban hang',
+      summaryNote: 'Con phai thu du kien',
+      proposedByAi: false,
+    };
+    const fallbackHtml = renderWithIntl(
+      <PostSealExpenseCard
+        slug="acme"
+        envelope={{
+          id: envId,
+          title: 'Hợp đồng cộng tác viên lập trình',
+          templateKind: 'freelancer_contract',
+          createdAt: '2026-12-26T00:00:00.000Z',
+          completedAt: '2026-12-26T01:00:00.000Z',
+        }}
+        obligation={ob}
+        kycItems={[]}
+        vendorName="Trần Quốc Bảo"
+        vendorTaxCode="079092008899"
+        contractAmount="10000000"
+        contractCurrency="VND"
+        depositDueDays={null}
+        persistedExpenseBillRefId={null}
+        canEdit
+        disabled={false}
+        aiDraft={fallbackDraft}
+        vyPending={false}
+        onRequestVyDraft={vi.fn()}
+      />,
+      'vi',
+    );
+    expect(fallbackHtml).not.toContain('post-seal-expense-vy-surface');
+    expect(fallbackHtml).not.toContain('Thu tien hop dong ban hang');
+    expect(fallbackHtml).not.toContain('Con phai thu du kien');
+    expect(fallbackHtml).toContain('Chi phí dịch vụ cộng tác viên');
   });
 
   it('renders below-threshold note for freelancer < 2M VND and excludes hr_contract/meeting_minutes', () => {
@@ -590,18 +711,22 @@ describe('Wave 54B PostSealBridgeCard & PostSealExpenseCard SSR rendering (#1304
       'expenseEntryHintLabel',
       'expenseValueMissing',
       'expensePitTitle',
+      'expensePitRecurringTitle',
       'expensePitCircularBadge',
       'expensePitGrossLabel',
       'expensePitWithholdingLabel',
       'expensePitNetLabel',
       'expensePitNote',
+      'expensePitRecurringNote',
       'expensePitBelowThresholdNote',
       'expenseVoucherMemoLabel',
       'expenseVyMemoButton',
       'expenseCreateRentReminderButton',
       'expenseCreatePitReminderButton',
       'expenseCreateRecurringReminderButton',
+      'expenseCreatePaymentReminderButton',
       'expenseReminderCreatedToast',
+      'expenseReminderRecurringCreatedToast',
       'expenseReminderDuplicateToast',
       'expenseReminderAlreadyTrackedBadge',
       'expenseOpenReminderTaskLink',

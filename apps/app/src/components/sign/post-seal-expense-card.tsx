@@ -5,7 +5,7 @@
 // Works 100% deterministically with AI off; optional metered Vy (sign.post_seal_draft) drafts voucher memos.
 import { useMutation } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -56,6 +56,13 @@ export interface PostSealExpenseCardProps {
   onResetExpenseBillRef?: (() => void) | undefined;
 }
 
+function keyForPayload(
+  prev: { payload: string; key: string } | null,
+  payload: string,
+): { payload: string; key: string } {
+  return prev !== null && prev.payload === payload ? prev : { payload, key: crypto.randomUUID() };
+}
+
 export function PostSealExpenseCard({
   slug,
   envelope,
@@ -82,6 +89,16 @@ export function PostSealExpenseCard({
   const [reminderTaskId, setReminderTaskId] = useState<string | null>(null);
   const [reminderWasDuplicate, setReminderWasDuplicate] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const taskAttemptRef = useRef<{ payload: string; key: string } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const prefill = useMemo(
     () =>
@@ -99,31 +116,41 @@ export function PostSealExpenseCard({
     [envelope, obligation, kycItems, vendorName, vendorTaxCode, contractAmount, contractCurrency, depositDueDays, locale],
   );
 
-  const activeVoucherMemo = aiDraft?.invoiceDescription?.trim() || prefill.deterministicVoucherMemo;
+  // Only adopt the Vy AI draft description when proposedByAi is true so a sales-oriented
+  // deterministic fallback (when AI is busy/over-budget) never overrides the AP voucher memo.
+  const aiProposedMemo = aiDraft?.proposedByAi ? aiDraft.invoiceDescription.trim() || null : null;
+  const activeVoucherMemo = aiProposedMemo ?? prefill.deterministicVoucherMemo;
 
   const reminderTaskMutation = useMutation({
     mutationFn: async () => {
-      const taskInput = buildExpenseReminderTaskInput({
+      const baseInput = buildExpenseReminderTaskInput({
         envelopeId: envelope.id,
         envelopeTitle: envelope.title,
         prefill,
         slug,
         timeZone: browserTimeZone(),
         locale,
-        voucherMemoOverride: aiDraft?.invoiceDescription ?? null,
+        voucherMemoOverride: aiProposedMemo,
       });
       const existing = await client.tasks.list({ status: [...OPEN_TASK_STATUSES] });
-      if (isDuplicateOpenObligationTask(existing, taskInput.title)) {
-        const normalizedTarget = taskInput.title.trim().replace(/\s+/g, ' ').toLowerCase();
+      if (isDuplicateOpenObligationTask(existing, baseInput.title)) {
+        const normalizedTarget = baseInput.title.trim().replace(/\s+/g, ' ').toLowerCase();
         const match = existing.find(
           (item) => item.title.trim().replace(/\s+/g, ' ').toLowerCase() === normalizedTarget,
         );
         return { duplicate: true as const, taskId: match?.id ?? null };
       }
-      const created = await client.tasks.create(taskInput);
+      const { idempotencyKey: _unused, ...payloadFields } = baseInput;
+      const attempt = keyForPayload(taskAttemptRef.current, JSON.stringify(payloadFields));
+      taskAttemptRef.current = attempt;
+      const created = await client.tasks.create({
+        ...payloadFields,
+        idempotencyKey: attempt.key,
+      });
       return { duplicate: false as const, taskId: created.taskId };
     },
     onSuccess: async (res) => {
+      taskAttemptRef.current = null;
       setReminderWasDuplicate(res.duplicate);
       if (res.taskId) {
         setReminderTaskId(res.taskId);
@@ -131,7 +158,11 @@ export function PostSealExpenseCard({
       if (res.duplicate) {
         toast(t('expenseReminderDuplicateToast'));
       } else {
-        toast(t('expenseReminderCreatedToast'));
+        toast(
+          prefill.isRecurringRentOrRetainer
+            ? t('expenseReminderRecurringCreatedToast')
+            : t('expenseReminderCreatedToast'),
+        );
         await queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
       }
     },
@@ -141,13 +172,16 @@ export function PostSealExpenseCard({
   });
 
   const handleCopyPrefill = async () => {
-    const text = formatExpensePrefillClipboardText(prefill, locale, aiDraft?.invoiceDescription ?? null);
+    const text = formatExpensePrefillClipboardText(prefill, locale, aiProposedMemo);
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
         setCopied(true);
         toast(t('expenseCopiedToast'));
-        window.setTimeout(() => setCopied(false), 2500);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => setCopied(false), 2500);
       } else {
         toast(t('expenseCopyUnavailableToast'), 'error');
       }
@@ -168,7 +202,9 @@ export function PostSealExpenseCard({
       ? t('expenseCreateRentReminderButton')
       : prefill.pitPreview.applicable
         ? t('expenseCreatePitReminderButton')
-        : t('expenseCreateRecurringReminderButton');
+        : prefill.isRecurringRentOrRetainer
+          ? t('expenseCreateRecurringReminderButton')
+          : t('expenseCreatePaymentReminderButton');
 
   return (
     <div
@@ -251,7 +287,9 @@ export function PostSealExpenseCard({
           data-testid="post-seal-expense-pit-preview"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="min-w-0 font-semibold text-foreground [overflow-wrap:anywhere]">{t('expensePitTitle')}</p>
+            <p className="min-w-0 font-semibold text-foreground [overflow-wrap:anywhere]">
+              {prefill.isRecurringRentOrRetainer ? t('expensePitRecurringTitle') : t('expensePitTitle')}
+            </p>
             <Badge variant="outline" data-testid="post-seal-expense-pit-circular-badge">
               {t('expensePitCircularBadge')}
             </Badge>
@@ -285,7 +323,9 @@ export function PostSealExpenseCard({
               </dd>
             </div>
           </dl>
-          <p className="text-muted-foreground [overflow-wrap:anywhere]">{t('expensePitNote')}</p>
+          <p className="text-muted-foreground [overflow-wrap:anywhere]">
+            {prefill.isRecurringRentOrRetainer ? t('expensePitRecurringNote') : t('expensePitNote')}
+          </p>
         </div>
       ) : prefill.pitPreview.reason === 'below_threshold' ? (
         <p
@@ -317,28 +357,22 @@ export function PostSealExpenseCard({
           </AiActionButton>
         </div>
 
-        {aiDraft ? (
+        {aiDraft?.proposedByAi && aiProposedMemo ? (
           <ProposalSurface
-            proposed={aiDraft.proposedByAi}
+            proposed={true}
             className="min-w-0 space-y-1 p-2.5"
             data-testid="post-seal-expense-vy-surface"
           >
             <CoworkerAttribution
               coworker="gm"
-              badgeLabel={aiDraft.proposedByAi ? t('proposedBadge') : t('deterministicBadge')}
-              badgeVariant={aiDraft.proposedByAi ? 'proposal' : 'secondary'}
+              badgeLabel={t('proposedBadge')}
+              badgeVariant="proposal"
               badgeTestId="post-seal-expense-vy-badge"
-              tag={aiDraft.proposedByAi ? 'ai' : null}
+              tag="ai"
             />
             <p className="font-medium text-foreground [overflow-wrap:anywhere]" data-testid="post-seal-expense-memo-text">
               {activeVoucherMemo}
             </p>
-            {aiDraft.summaryNote ? (
-              <p className="text-muted-foreground [overflow-wrap:anywhere]">{aiDraft.summaryNote}</p>
-            ) : null}
-            {aiDraft.paymentMemo ? (
-              <p className="text-muted-foreground [overflow-wrap:anywhere]">{aiDraft.paymentMemo}</p>
-            ) : null}
           </ProposalSurface>
         ) : (
           <p className="text-foreground [overflow-wrap:anywhere]" data-testid="post-seal-expense-memo-text">

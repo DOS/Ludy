@@ -72,12 +72,14 @@ const FREELANCER_TITLE_PATTERNS = [
   /\bchuyen gia doc lap\b/,
 ];
 
+// Direction is already 'expense' here, so both "Hợp đồng thuê văn phòng" and
+// "Hợp đồng cho thuê văn phòng" represent a lease the org is paying for.
 const OFFICE_LEASE_TITLE_PATTERNS = [
-  /(?<!\bcho )\bthue van phong\b/,
-  /(?<!\bcho )\bthue mat bang\b/,
-  /(?<!\bcho )\bthue kho\b/,
-  /(?<!\bcho )\bthue nha\b/,
-  /(?<!\bcho )\bthue phong\b/,
+  /\bthue van phong\b/,
+  /\bthue mat bang\b/,
+  /\bthue kho\b/,
+  /\bthue nha\b/,
+  /\bthue phong\b/,
   /\boffice lease\b/,
   /\blease\b/,
   /\brent(?:al)?\b/,
@@ -93,13 +95,15 @@ const RECURRING_PAYMENT_PATTERNS = [
   /\bmaintenance\b/,
 ];
 
+// Avoid matching bare "thue" (which folds both "thuê" rent and "thuế" tax).
 const PAYMENT_OBLIGATION_PATTERNS = [
   /\bthanh toan\b/,
   /\btra tien\b/,
   /\bchuyen khoan\b/,
   /\bpayment\b/,
   /\brent\b/,
-  /\bthue\b/,
+  /\btien thue\b/,
+  /\bthue (?:nha|van phong|mat bang|kho|phong)\b/,
   /\bfee\b/,
   /\bphi\b/,
 ];
@@ -119,29 +123,6 @@ function truncateText(value: string, max: number): string {
   const trimmed = value.trim();
   if (trimmed.length <= max) return trimmed;
   return `${trimmed.slice(0, Math.max(1, max - 3)).trimEnd()}...`;
-}
-
-function fnv1a32(input: string, seed: number): number {
-  let hash = seed >>> 0;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash >>> 0;
-}
-
-function deterministicUuid(seed: string): string {
-  const h1 = fnv1a32(`a:${seed}`, 0x811c9dc5);
-  const h2 = fnv1a32(`b:${seed}`, 0x9e3779b9);
-  const h3 = fnv1a32(`c:${seed}`, 0x85ebca6b);
-  const h4 = fnv1a32(`d:${seed}`, 0xc2b2ae35);
-
-  const p1 = h1.toString(16).padStart(8, '0');
-  const p2 = ((h2 >>> 16) & 0xffff).toString(16).padStart(4, '0');
-  const p3 = (0x5000 | (h2 & 0x0fff)).toString(16).padStart(4, '0');
-  const p4 = (0x8000 | ((h3 >>> 16) & 0x3fff)).toString(16).padStart(4, '0');
-  const p5 = ((h3 & 0xffff).toString(16).padStart(4, '0') + h4.toString(16).padStart(8, '0')).slice(0, 12);
-  return `${p1}-${p2}-${p3}-${p4}-${p5}`;
 }
 
 function parsePositiveDecimal(raw: string | null | undefined): InstanceType<typeof Decimal> | null {
@@ -184,7 +165,8 @@ export function isPostSealExpenseEligible(
 
 /**
  * Resolves the vendor's tax code (enterprise 10/13-digit MST or 12-digit individual CCCD)
- * using @ludy/l10n-vn parseTaxCode.
+ * using @ludy/l10n-vn parseTaxCode. Prefers the first valid parsed MST/CCCD across candidates
+ * before falling back to an unparsed raw string.
  */
 export function resolveVendorTaxCode(input: {
   buyerTaxCode?: string | null | undefined;
@@ -202,21 +184,26 @@ export function resolveVendorTaxCode(input: {
       candidates.push(extracted);
     }
   }
+
+  let firstRawFallback: string | null = null;
   for (const raw of candidates) {
     const trimmed = typeof raw === 'string' ? raw.trim() : '';
     if (!trimmed) continue;
     const parsed = parseTaxCode(trimmed);
     if (parsed) {
-      return { taxCode: parsed.code, kind: parsed.kind };
+      return { taxCode: parsed.normalized, kind: parsed.kind };
     }
-    return { taxCode: trimmed, kind: null };
+    if (firstRawFallback === null) {
+      firstRawFallback = trimmed;
+    }
   }
-  return { taxCode: null, kind: null };
+  return { taxCode: firstRawFallback, kind: null };
 }
 
 /**
  * Deterministically classifies an expense contract into freelancer_contract, office_lease,
  * or vendor_contract, and detects individual CCCD contractors & recurring rent/retainer terms.
+ * Enterprise/branch MSTs (10 or 13 digits) never trigger individual 10% PIT withholding.
  */
 export function detectPostSealExpenseKind(input: {
   title: string;
@@ -248,15 +235,7 @@ export function detectPostSealExpenseKind(input: {
   const titleMatchesLease = OFFICE_LEASE_TITLE_PATTERNS.some((re) => re.test(foldedTitle));
   const titleMatchesRecurring = RECURRING_PAYMENT_PATTERNS.some((re) => re.test(foldedTitle));
 
-  if (input.templateKind === 'freelancer_contract') {
-    return {
-      kind: 'freelancer_contract',
-      isIndividualContractor: true,
-      detectedCccd,
-      isRecurringRentOrRetainer: titleMatchesRecurring,
-    };
-  }
-  if (input.templateKind === 'office_lease') {
+  if (input.templateKind === 'office_lease' || input.templateKind === 'office_house_lease') {
     return {
       kind: 'office_lease',
       isIndividualContractor: false,
@@ -264,7 +243,7 @@ export function detectPostSealExpenseKind(input: {
       isRecurringRentOrRetainer: true,
     };
   }
-  if (titleMatchesFreelancer) {
+  if (input.templateKind === 'freelancer_contract' && !isEnterpriseMst) {
     return {
       kind: 'freelancer_contract',
       isIndividualContractor: true,
@@ -280,7 +259,23 @@ export function detectPostSealExpenseKind(input: {
       isRecurringRentOrRetainer: true,
     };
   }
-  if (detectedCccd && !isEnterpriseMst) {
+  if (isEnterpriseMst) {
+    return {
+      kind: 'vendor_contract',
+      isIndividualContractor: false,
+      detectedCccd: false,
+      isRecurringRentOrRetainer: titleMatchesRecurring,
+    };
+  }
+  if (titleMatchesFreelancer) {
+    return {
+      kind: 'freelancer_contract',
+      isIndividualContractor: true,
+      detectedCccd,
+      isRecurringRentOrRetainer: titleMatchesRecurring,
+    };
+  }
+  if (detectedCccd) {
     return {
       kind: 'freelancer_contract',
       isIndividualContractor: true,
@@ -555,8 +550,11 @@ function envelopePath(slug: string, envelopeId: string): string {
 }
 
 /**
- * Builds an idempotent recurring payment / rent / PIT withholding reminder task payload
- * for client.tasks.create (explicit human click, 100% AI-off deterministic).
+ * Builds a payment / rent / PIT withholding reminder task payload for client.tasks.create
+ * (explicit human click, 100% AI-off deterministic).
+ *
+ * Callers supply a payload-scoped `idempotencyKey` (reused only when retrying the exact same payload)
+ * so Runtime idempotency checks never hit IDEMPOTENCY_MISMATCH on edited memos or locale switches.
  */
 export function buildExpenseReminderTaskInput(params: {
   envelopeId: string;
@@ -566,6 +564,7 @@ export function buildExpenseReminderTaskInput(params: {
   timeZone: string;
   locale: SignObligationTaskLocale;
   voucherMemoOverride?: string | null | undefined;
+  idempotencyKey?: string | undefined;
 }): SignObligationTaskInput {
   const { envelopeId, envelopeTitle, prefill, slug, timeZone, locale, voucherMemoOverride } = params;
   const cleanTitle = envelopeTitle.trim() || prefill.vendorName || envelopeId;
@@ -573,21 +572,21 @@ export function buildExpenseReminderTaskInput(params: {
   let titlePrefix: string;
   if (locale === 'en') {
     if (prefill.contractKind === 'office_lease') {
-      titlePrefix = '[Recurring Rent] Pay lease payable: ';
+      titlePrefix = '[Next Rent] Pay lease payable: ';
     } else if (prefill.pitPreview.applicable) {
       titlePrefix = '[AP + 10% PIT] Pay contractor & withhold PIT: ';
     } else if (prefill.isRecurringRentOrRetainer) {
-      titlePrefix = '[Recurring AP] Pay retainer / vendor bill: ';
+      titlePrefix = '[Next Period AP] Pay retainer / vendor bill: ';
     } else {
       titlePrefix = '[AP Payable] Record & pay vendor bill: ';
     }
   } else {
     if (prefill.contractKind === 'office_lease') {
-      titlePrefix = '[Thanh toán định kỳ] Trả tiền thuê theo HĐ: ';
+      titlePrefix = '[Tiền thuê kỳ tới] Trả tiền thuê theo HĐ: ';
     } else if (prefill.pitPreview.applicable) {
       titlePrefix = '[Chi phí + 10% TNCN] Thanh toán CTV & khấu trừ thuế: ';
     } else if (prefill.isRecurringRentOrRetainer) {
-      titlePrefix = '[Thanh toán định kỳ] Thanh toán phí duy trì: ';
+      titlePrefix = '[Chi phí kỳ tới] Thanh toán phí duy trì: ';
     } else {
       titlePrefix = '[Công nợ phải trả] Ghi nhận & thanh toán NCC: ';
     }
@@ -614,11 +613,19 @@ export function buildExpenseReminderTaskInput(params: {
     );
   }
   if (prefill.pitPreview.applicable && prefill.pitPreview.pitWithholdingVnd && prefill.pitPreview.netTransferVnd) {
-    lines.push(
-      locale === 'en'
-        ? `Circular 111/2013/TT-BTC 10% PIT: withhold ${prefill.pitPreview.pitWithholdingVnd} VND, net transfer ${prefill.pitPreview.netTransferVnd} VND`
-        : `Khấu trừ 10% thuế TNCN (TT 111/2013/TT-BTC): giữ lại ${prefill.pitPreview.pitWithholdingVnd} VND, thực chuyển ${prefill.pitPreview.netTransferVnd} VND`,
-    );
+    if (prefill.isRecurringRentOrRetainer) {
+      lines.push(
+        locale === 'en'
+          ? 'Circular 111/2013/TT-BTC: withhold 10% PIT on each individual payout >= 2,000,000 VND.'
+          : 'TT 111/2013/TT-BTC: khấu trừ 10% thuế TNCN trên từng đợt chi trả >= 2.000.000 VND.',
+      );
+    } else {
+      lines.push(
+        locale === 'en'
+          ? `Circular 111/2013/TT-BTC 10% PIT: withhold ${prefill.pitPreview.pitWithholdingVnd} VND, net transfer ${prefill.pitPreview.netTransferVnd} VND`
+          : `Khấu trừ 10% thuế TNCN (TT 111/2013/TT-BTC): giữ lại ${prefill.pitPreview.pitWithholdingVnd} VND, thực chuyển ${prefill.pitPreview.netTransferVnd} VND`,
+      );
+    }
   }
   if (prefill.paymentDueDate) {
     lines.push(
@@ -646,11 +653,17 @@ export function buildExpenseReminderTaskInput(params: {
             'Attach bank transfer receipt to the accounting voucher',
           ]
         : prefill.pitPreview.applicable
-          ? [
-              'Verify contractor CCCD and service acceptance record',
-              `Withhold 10% PIT (${prefill.pitPreview.pitWithholdingVnd} VND) per Circular 111/2013/TT-BTC`,
-              `Transfer 90% net payable (${prefill.pitPreview.netTransferVnd} VND) and issue PIT withholding certificate`,
-            ]
+          ? prefill.isRecurringRentOrRetainer
+            ? [
+                'Verify contractor CCCD and service acceptance record for this period',
+                'Check payout amount: withhold 10% PIT per Circular 111/2013/TT-BTC if payout >= 2,000,000 VND',
+                'Transfer net payable and issue PIT withholding certificate',
+              ]
+            : [
+                'Verify contractor CCCD and service acceptance record',
+                `Withhold 10% PIT (${prefill.pitPreview.pitWithholdingVnd} VND) per Circular 111/2013/TT-BTC`,
+                `Transfer 90% net payable (${prefill.pitPreview.netTransferVnd} VND) and issue PIT withholding certificate`,
+              ]
           : [
               'Collect valid input VAT invoice / supporting receipt from vendor',
               'Record vendor bill (AP) in Finance',
@@ -663,11 +676,17 @@ export function buildExpenseReminderTaskInput(params: {
             'Đính kèm ủy nhiệm chi ngân hàng vào chứng từ kế toán',
           ]
         : prefill.pitPreview.applicable
-          ? [
-              'Kiểm tra CCCD cá nhân và biên bản nghiệm thu bàn giao dịch vụ',
-              `Khấu trừ 10% thuế TNCN (${prefill.pitPreview.pitWithholdingVnd} VND) theo TT 111/2013/TT-BTC`,
-              `Chuyển khoản 90% thực nhận (${prefill.pitPreview.netTransferVnd} VND) và lập chứng từ khấu trừ thuế TNCN`,
-            ]
+          ? prefill.isRecurringRentOrRetainer
+            ? [
+                'Kiểm tra CCCD cá nhân và biên bản nghiệm thu dịch vụ kỳ này',
+                'Kiểm tra giá trị chi trả đợt này: khấu trừ 10% thuế TNCN theo TT 111/2013/TT-BTC nếu từ 2.000.000 VND trở lên',
+                'Chuyển khoản phần thực nhận và lập chứng từ khấu trừ thuế TNCN',
+              ]
+            : [
+                'Kiểm tra CCCD cá nhân và biên bản nghiệm thu bàn giao dịch vụ',
+                `Khấu trừ 10% thuế TNCN (${prefill.pitPreview.pitWithholdingVnd} VND) theo TT 111/2013/TT-BTC`,
+                `Chuyển khoản 90% thực nhận (${prefill.pitPreview.netTransferVnd} VND) và lập chứng từ khấu trừ thuế TNCN`,
+              ]
           : [
               'Thu thập hóa đơn GTGT đầu vào hợp lệ từ nhà cung cấp',
               'Ghi nhận chứng từ mua hàng / công nợ phải trả (TK 331) bên Kế toán',
@@ -679,21 +698,13 @@ export function buildExpenseReminderTaskInput(params: {
     done: false,
   }));
 
-  const idempotencySeed = [
-    'post-seal-expense-reminder',
-    envelopeId,
-    prefill.contractKind,
-    prefill.paymentDueDate ?? 'none',
-    prefill.pitPreview.applicable ? 'pit10' : 'std',
-  ].join('|');
-
   return {
     title,
     description: truncateText(lines.join('\n'), TASK_DESCRIPTION_MAX),
     assigneePositionId: null,
     ...(due ? { due } : {}),
     checklist,
-    idempotencyKey: deterministicUuid(idempotencySeed),
+    idempotencyKey: params.idempotencyKey ?? crypto.randomUUID(),
   };
 }
 
@@ -710,14 +721,20 @@ export function formatExpensePrefillClipboardText(
   if (locale === 'en') {
     lines.push(`Vendor: ${prefill.vendorName ?? 'Pending'}`);
     if (prefill.vendorTaxCode) {
-      lines.push(`${prefill.vendorTaxCodeKind === 'individual' ? 'National ID (CCCD)' : 'Tax code'}: ${prefill.vendorTaxCode}`);
+      lines.push(
+        `${prefill.vendorTaxCodeKind === 'individual' ? 'National ID (CCCD)' : 'Tax code'}: ${prefill.vendorTaxCode}`,
+      );
     }
     if (prefill.amount) {
       lines.push(`Amount: ${prefill.amount} ${prefill.currency}`);
     }
     if (prefill.pitPreview.applicable && prefill.pitPreview.pitWithholdingVnd && prefill.pitPreview.netTransferVnd) {
-      lines.push(`10% PIT withholding (Circular 111/2013/TT-BTC): ${prefill.pitPreview.pitWithholdingVnd} VND`);
-      lines.push(`90% Net transfer: ${prefill.pitPreview.netTransferVnd} VND`);
+      if (prefill.isRecurringRentOrRetainer) {
+        lines.push('10% PIT rule (Circular 111/2013/TT-BTC): apply 10% withholding per payout >= 2,000,000 VND');
+      } else {
+        lines.push(`10% PIT withholding (Circular 111/2013/TT-BTC): ${prefill.pitPreview.pitWithholdingVnd} VND`);
+        lines.push(`90% Net transfer: ${prefill.pitPreview.netTransferVnd} VND`);
+      }
     }
     if (prefill.paymentDueDate) {
       lines.push(`Payment due date: ${prefill.paymentDueDate}`);
@@ -733,8 +750,12 @@ export function formatExpensePrefillClipboardText(
       lines.push(`Số tiền: ${prefill.amount} ${prefill.currency}`);
     }
     if (prefill.pitPreview.applicable && prefill.pitPreview.pitWithholdingVnd && prefill.pitPreview.netTransferVnd) {
-      lines.push(`Khấu trừ 10% thuế TNCN (TT 111/2013/TT-BTC): ${prefill.pitPreview.pitWithholdingVnd} VND`);
-      lines.push(`Thực chuyển 90%: ${prefill.pitPreview.netTransferVnd} VND`);
+      if (prefill.isRecurringRentOrRetainer) {
+        lines.push('Thuế TNCN 10% (TT 111/2013/TT-BTC): khấu trừ 10% trên từng đợt chi trả >= 2.000.000 VND');
+      } else {
+        lines.push(`Khấu trừ 10% thuế TNCN (TT 111/2013/TT-BTC): ${prefill.pitPreview.pitWithholdingVnd} VND`);
+        lines.push(`Thực chuyển 90%: ${prefill.pitPreview.netTransferVnd} VND`);
+      }
     }
     if (prefill.paymentDueDate) {
       lines.push(`Hạn thanh toán: ${prefill.paymentDueDate}`);
