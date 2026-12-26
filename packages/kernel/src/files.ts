@@ -172,13 +172,13 @@ export async function ingestFileRow(ctx: CommandContext, input: IngestFile, crea
       if (!received) {
         if (input.legalEntityId !== undefined && existing.upload_entity_id === null) {
           await sql`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '1', true)`.execute(ctx.trx);
-          await ctx.trx
-            .updateTable('ludy_kernel.file')
-            .set({ upload_entity_id: input.legalEntityId })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', existing.id)
-            .where('upload_entity_id', 'is', null)
-            .execute();
+          await sql`
+            UPDATE ludy_kernel.file
+               SET upload_entity_id = ${input.legalEntityId}::uuid
+             WHERE org_id = ${ctx.orgId}::uuid
+               AND id = ${existing.id}::uuid
+               AND upload_entity_id IS NULL
+          `.execute(ctx.trx);
           await sql`SELECT pg_catalog.set_config('ludy.file_promotion_entity_set', '', true)`.execute(ctx.trx);
         }
         await ctx.activity('kernel.file', existing.id, 'file.received', 'Nhận chứng từ');
