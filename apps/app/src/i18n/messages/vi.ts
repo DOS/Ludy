@@ -61810,6 +61810,7 @@ export const vi = {
           add: 'Thêm ứng viên mới vào quy trình tuyển dụng',
           cancel_interview: 'Hủy lịch phỏng vấn đã đặt trên lịch của người phỏng vấn (giữ nguyên giai đoạn ứng viên)',
           cv_meta: 'Đọc thông tin tệp CV đính kèm của ứng viên',
+          detail360: 'Xem hồ sơ ứng viên 360 độ (lịch sử giai đoạn, phỏng vấn, phiếu chấm, thư mời và tiếp nhận)',
           edit: 'Sửa thông tin hoặc ghi chú của ứng viên',
           erase: 'Xóa vĩnh viễn dữ liệu cá nhân của ứng viên đã nhận việc hoặc đã từ chối',
           get: 'Xem chi tiết hồ sơ một ứng viên',
@@ -61850,6 +61851,9 @@ export const vi = {
           close: 'Đóng hoặc mở lại vị trí tuyển dụng',
           edit: 'Sửa thông tin vị trí tuyển dụng',
           list: 'Xem danh sách vị trí tuyển dụng',
+        },
+        pipeline: {
+          board: 'Xem bảng tuyển dụng trực quan theo 6 giai đoạn và chỉ số tồn đọng',
         },
         scorecard: {
           create: 'Ghi nhận phiếu đánh giá phỏng vấn chuẩn hóa (3-5 tiêu chí)',

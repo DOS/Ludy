@@ -61777,6 +61777,7 @@ export const en = {
           add: 'Add a candidate to the recruiting pipeline',
           cancel_interview: 'Cancel a scheduled candidate interview on the interviewer calendar without changing stage',
           cv_meta: 'Read attached candidate CV metadata',
+          detail360: 'View candidate 360 profile (stage history, interviews, scorecards, offers, and masked preboarding)',
           edit: 'Edit candidate profile or interview notes',
           erase: 'Permanently erase personal data of a hired or rejected candidate',
           get: 'View candidate profile details',
@@ -61817,6 +61818,9 @@ export const en = {
           close: 'Close or reopen a job opening',
           edit: 'Edit a recruiting job opening',
           list: 'List recruiting job openings',
+        },
+        pipeline: {
+          board: 'View the 6-stage recruiting pipeline board and bottleneck metrics',
         },
         scorecard: {
           create: 'Record a standardized 3-to-5-criterion interview scorecard',

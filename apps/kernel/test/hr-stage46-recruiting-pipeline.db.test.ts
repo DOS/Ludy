@@ -325,21 +325,24 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
     });
 
     // 1. Applied candidate: SLA breached (> 7 days in stage).
-    const cApplied = await o.exec<HrCandidateWritten>(o.admin, 'hr.recruiting.candidate.add', {
-      openingId: openRole.openingId,
-      displayName: 'Tran Applied SLA',
-      email: 'applied.sla@hr46.test',
-      source: 'direct',
-      expectedWage: '24000000',
-    });
+    //    Insert directly with a 10-day-old append-only stage transition row.
     const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000).toISOString();
-    await adminPool.query(
-      `UPDATE ludy_hr.candidate SET created_at = $2 WHERE org_id = $1 AND id = $3`,
-      [o.orgId, tenDaysAgo, cApplied.candidateId],
+    const cAppliedRow = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_hr.candidate (
+        org_id, legal_entity_id, opening_id, display_name, email, stage,
+        source, matched_skills, expected_wage, created_by, created_at, updated_at
+      )
+      VALUES ($1, $2, $3, 'Tran Applied SLA', 'applied.sla@hr46.test', 'applied', 'direct', '{}', '24000000', $4, $5, $5)
+      RETURNING id`,
+      [o.orgId, o.defaultLeId, openRole.openingId, o.admin, tenDaysAgo],
     );
+    const cApplied = { candidateId: cAppliedRow.rows[0]!.id };
     await adminPool.query(
-      `UPDATE ludy_hr.candidate_stage_transition SET occurred_at = $2 WHERE org_id = $1 AND candidate_id = $3`,
-      [o.orgId, tenDaysAgo, cApplied.candidateId],
+      `INSERT INTO ludy_hr.candidate_stage_transition (
+        org_id, legal_entity_id, candidate_id, from_stage, to_stage, occurred_at, created_by
+      )
+      VALUES ($1, $2, $3, NULL, 'applied', $4, $5)`,
+      [o.orgId, o.defaultLeId, cApplied.candidateId, tenDaysAgo, o.admin],
     );
 
     // 2. Screening candidate: fresh (not SLA breached).
@@ -764,8 +767,11 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
       legalEntityId: o1.defaultLeId,
       name: 'Phong Kinh Doanh',
       payFunction: 'sales',
-      managerUserId: o1.l1Manager,
     });
+    await adminPool.query(
+      `UPDATE ludy_hr.department SET manager_user_id = $2 WHERE org_id = $1 AND id = $3`,
+      [o1.orgId, o1.l1Manager, dept.departmentId],
+    );
     const l1Emp = await o1.exec<HrWritten>(o1.owner, 'hr.payroll.employee.add', {
       legalEntityId: o1.defaultLeId,
       departmentId: dept.departmentId,
@@ -1037,7 +1043,7 @@ suite('HR Stage 46 S46-1 Visual Recruiting Pipeline Board, Candidate 360 Read & 
       'hr.job_pay_change.create',
       {
         employeeId: globalHired.employeeId,
-        changeKind: 'salary_adjustment',
+        changeKind: 'pay_adjustment',
         effectiveOn: '2026-08-01',
         newBaseWage: '9200.00',
         reasonCode: 'probation_adjustment',

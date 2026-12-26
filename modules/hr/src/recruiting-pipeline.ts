@@ -1021,10 +1021,11 @@ export const recruitingCandidateDetail360 = defineQuery({
         .select(['id', 'from_stage', 'to_stage', 'occurred_at', 'created_by'])
         .where('org_id', '=', ctx.orgId)
         .where('candidate_id', '=', candRow.id)
-        .orderBy('occurred_at', 'asc')
-        .orderBy('id', 'asc')
+        .orderBy('occurred_at', 'desc')
+        .orderBy('id', 'desc')
         .limit(100)
-        .execute(),
+        .execute()
+        .then((rows) => rows.reverse()),
       erased
         ? Promise.resolve([])
         : ctx.trx
