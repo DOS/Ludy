@@ -135,7 +135,7 @@ suite('eSign Wave 55C closing hub polish (#13136)', () => {
       ] as const) {
         await c.query(
           `INSERT INTO ludy_kernel.file (org_id, id, source, filename, storage_key, generation, sha256, content_type, size_bytes, created_by)
-           VALUES ($1, $2, 'sign_source', 'doc.pdf', $3, 'gen-1', $4, 'application/pdf', 1024, $5)`,
+           VALUES ($1, $2, 'sign_document', 'doc.pdf', $3, 'gen-1', $4, 'application/pdf', 1024, $5)`,
           [orgA, fid, `org/${orgA}/${fid}.pdf`, sha, userA],
         );
       }
