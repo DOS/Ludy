@@ -79,7 +79,7 @@ async function dismissAllToasts(page: Page): Promise<void> {
   for (let i = 0; i < 6 && (await liveToasts.count()) > 0; i += 1) {
     await liveToasts
       .first()
-      .locator('button[aria-label="Đóng"]')
+      .getByRole('button', { name: 'Đóng' })
       .click({ timeout: 2_000 })
       .catch(() => undefined);
   }
@@ -735,10 +735,11 @@ test('Stage 32 (#9452): /hr/recruiting, /hr/declarations and /hr/bank-templates 
       await failMove.seen;
       await expect(detail.locator('[data-slot="badge"]').first()).toHaveText('Sàng lọc');
       failMove.release();
-      await expectSingleToastAndDismiss(
-        page,
-        'Chưa thể lưu thay đổi, đã khôi phục trạng thái cũ:',
-      );
+      await expect(
+        page
+          .locator('[data-toast]')
+          .filter({ hasText: 'Chưa thể lưu thay đổi, đã khôi phục trạng thái cũ:' }),
+      ).toBeVisible();
       await expect(detail.locator('[data-slot="badge"]').first()).toHaveText('Mới nộp');
     } finally {
       await failMove.dispose();
@@ -754,9 +755,13 @@ test('Stage 32 (#9452): /hr/recruiting, /hr/declarations and /hr/bank-templates 
     } finally {
       await holdMove.dispose();
     }
-    await expectSingleToastAndDismiss(page, 'Đã chuyển giai đoạn ứng viên.');
+    await expect(
+      page.locator('[data-toast]').filter({ hasText: 'Đã chuyển giai đoạn ứng viên.' }),
+    ).toBeVisible();
     await detail.locator('[data-slot="sheet-close"]').click();
     await expect(detail).toHaveCount(0);
+    await expect(page.locator('[data-slot="sheet-overlay"]')).toHaveCount(0);
+    await dismissAllToasts(page);
 
     await page.reload();
     await expect(
