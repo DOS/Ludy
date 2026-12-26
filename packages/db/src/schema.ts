@@ -2246,6 +2246,22 @@ export type CrmGiftCardLedgerTable = Refine<
     >;
   }
 >;
+// Customer Birthday Perks and Product Consumable Reorder Cadence (#12846, Wave I2).
+export const LIFECYCLE_REMINDER_KINDS = ['birthday', 'reorder'] as const;
+export const LIFECYCLE_ACTION_KINDS = [
+  'voucher_issued',
+  'sequence_enrolled',
+  'message_sent',
+  'snoozed',
+  'dismissed',
+] as const;
+export type CrmLifecycleReminderTable = Refine<
+  G.CrmLifecycleReminderTable,
+  {
+    kind: (typeof LIFECYCLE_REMINDER_KINDS)[number];
+    action_kind: (typeof LIFECYCLE_ACTION_KINDS)[number];
+  }
+>;
 // External Collaborator (CTV / KOC) Affiliate Tracking & Monthly Commissions (#12847, Wave I3).
 export const CRM_AFFILIATE_RATE_KINDS = ['percent', 'fixed_vnd'] as const;
 export const CRM_AFFILIATE_PARTNER_STATUSES = ['active', 'paused'] as const;
@@ -5842,6 +5858,7 @@ type Refined = Tables<{
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.item_bundle': CrmItemBundleTable;
   'ludy_crm.item_bundle_line': CrmItemBundleLineTable;
+  'ludy_crm.lifecycle_reminder': CrmLifecycleReminderTable;
   'ludy_crm.loyalty_tier': CrmLoyaltyTierTable;
   'ludy_crm.order_return_claim': CrmOrderReturnClaimTable;
   'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;

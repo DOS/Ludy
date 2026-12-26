@@ -543,6 +543,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_billing_ai_overage.sql',
       // #12847 (Wave I3 external CTV / KOC affiliate tracking links & monthly commission statements): org_purge restates the full table list adding ludy_crm.affiliate_commission_ledger and ludy_crm.affiliate_partner ahead of ludy_crm.sales_order/quote, preserving the meetings translation policy intact.
       'ludy_crm_affiliate_ctv_commissions.sql',
+      // #12846 (Wave I2 customer birthday perks and product consumable reorder cadence): org_purge restates the full table list adding ludy_crm.lifecycle_reminder ahead of ludy_crm.party_profile, preserving the meetings translation policy intact.
+      'ludy_crm_birthday_reorder_cadence.sql',
       // #13039 (eSign Wave 54A Slice 189): org_purge restates the full table list adding ludy_sign.envelope_post_seal_state ahead of ludy_sign.envelope, preserving the meetings translation policy intact.
       'ludy_kernel_org_purge_post_seal_state.sql',
     ]);
