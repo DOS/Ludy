@@ -16,6 +16,7 @@ import {
   zPublicQuoteVietQr,
   zQuotePublicAcceptInput,
   zQuotePublicDeclineInput,
+  zQuoteSignBridge,
   type PublicMilestoneVietQr,
   type PublicQuoteMilestone,
   type PublicQuoteVietQr,
@@ -24,6 +25,7 @@ import {
   type QuoteDocument,
   type QuotePublicAcceptResult,
   type QuotePublicDeclineResult,
+  type QuoteSignBridge,
 } from '@ludy/kernel-contract';
 import { money, vietQrForBank } from '@ludy/l10n-vn';
 import { DomainError, readVerified, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
@@ -222,14 +224,45 @@ export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteD
   if (!raw) return null;
   const { paymentCollection: rawPc, vietQr: rawVietQr, milestones: rawMilestones, ...rest } = raw;
   const hasMilestones = Array.isArray(rawMilestones) && rawMilestones.length > 0;
-  if (rawPc === undefined && rawVietQr === undefined && !hasMilestones) return rest;
+  const needsFinance = rawPc !== undefined || rawVietQr !== undefined || hasMilestones;
+  const needsSignBridge = rest.status === 'accepted';
+  if (!needsFinance && !needsSignBridge) return rest;
+
   const orgId = await publicPageAllowedOrg(runtime, { module: 'crm', kind: 'quote_link' }, input.data.token);
+  let signBridge: QuoteSignBridge | undefined;
+  if (
+    needsSignBridge &&
+    orgId !== null &&
+    runtime.installed('sign') &&
+    (await runtime.appEntitled(orgId, 'sign').catch(() => false))
+  ) {
+    const rawBridge = await runtime
+      .orgless(async (db) => {
+        const { rows } = await sql<{ bridge: unknown }>`
+          SELECT ludy_sign.public_quote_sign_bridge_for_token(${orgId}::uuid, ${input.data.token}) AS bridge
+        `.execute(db);
+        return rows[0]?.bridge ?? null;
+      })
+      .catch(() => null);
+    const parsedBridge = zQuoteSignBridge.safeParse(rawBridge);
+    if (parsedBridge.success) {
+      signBridge = parsedBridge.data;
+    }
+  }
+
+  if (!needsFinance) {
+    return {
+      ...rest,
+      ...(signBridge ? { signBridge } : {}),
+    };
+  }
   const financeEntitled =
     orgId !== null && runtime.installed('finance') && (await runtime.appEntitled(orgId, 'finance').catch(() => false));
   if (!financeEntitled) {
     return {
       ...rest,
       ...(hasMilestones ? { milestones: rawMilestones.map(({ vietQr: _v, ...m }) => ({ ...m, vietQr: null })) } : {}),
+      ...(signBridge ? { signBridge } : {}),
     };
   }
   const rawSanitizedPc = sanitizePublicPaymentCollection(rawPc);
@@ -258,6 +291,7 @@ export async function quoteView(runtime: Runtime, body: unknown): Promise<QuoteD
     ...(paymentCollection ? { paymentCollection } : {}),
     ...(vietQr ? { vietQr } : {}),
     ...(milestones ? { milestones } : {}),
+    ...(signBridge ? { signBridge } : {}),
   };
 }
 

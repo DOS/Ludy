@@ -165,3 +165,23 @@ One issue, one worktree, one PR each, end to end. Each step's acceptance says wh
 | P8 | Icebox items of section 7 | One P3 issue each (#2599 to #2610), picked only when a real user asks or a milestone needs it | none | none | Icebox, P3 | n/a |
 
 Dependencies: P0 before P2; P1 before P2's edit on the card; P3, P4 and P5 after P2; P6 after P2; P7 after P2, P4 and the acceptance of ADR-0049.
+
+## 10. Wave 43 to 45 delivery status and PO consolidation handoff (2026-12-26)
+
+- **Verified LIVE on Production (`v0.3.100`, `020dfb5a12`, Batch 100 [PR #13129](https://github.com/DOS/Ludy/pull/13129)):**
+  - Wave 43B Complete (Project Equipment Register backend, web UI, and click-only `@Vy` Equipment Advisor): [#12912](https://github.com/DOS/Ludy/issues/12912), [#12957](https://github.com/DOS/Ludy/issues/12957), and [#12977](https://github.com/DOS/Ludy/issues/12977), all closed with `done:`.
+  - Wave 44A Complete (Mobile Equipment Register, Field Photos, Offline Queue, and click-only `@Vy` Advisor): [#13005](https://github.com/DOS/Ludy/issues/13005), closed with `done:`.
+  - Wave 44B Step 0, Slice 1, and Slice 2 (Drawing Revision Register invariants, backend/migration, Web Drawing Studio, and latest-only Client Portal): [#13006](https://github.com/DOS/Ludy/issues/13006), [#13028](https://github.com/DOS/Ludy/issues/13028), and [#13082](https://github.com/DOS/Ludy/issues/13082), all closed with `done:`.
+- **Merged to `dev` (`ready-for-prod`, queued for Batch 101 / `v0.3.101`, kept OPEN until live verified on `api.ludy.vn/version`):**
+  - Wave 44B S3 Metered Click-Only `@Vy` Drawing Revision Checklist & Outdated/Unapproved IFC Advisor ([#13100](https://github.com/DOS/Ludy/issues/13100), [PR #13107](https://github.com/DOS/Ludy/pull/13107), `146bfa49c3`; completes Wave 44 100%).
+  - Wave 45A S1 Mobile Project Drawing Revision Viewer, Offline Field Upload Queue & Click-Only `@Vy` IFC Advisor ([#13132](https://github.com/DOS/Ludy/issues/13132), [PR #13144](https://github.com/DOS/Ludy/pull/13144), `5fb4529e59`; completes Wave 45A 100%).
+  - Wave 45B Step 0 Pre-Register Security Invariants for Project RFI & Submittal Register ([#13133](https://github.com/DOS/Ludy/issues/13133), [PR #13140](https://github.com/DOS/Ludy/pull/13140), `a0bfe7dca4`).
+  - Wave 45B S1 Project RFI & Submittal Register Backend, Migration (`20270610130000_ludy_projects_rfi_submittals.sql`), Kernel Commands, oRPC & Client Portal Official Decision API ([#13145](https://github.com/DOS/Ludy/issues/13145), [PR #13154](https://github.com/DOS/Ludy/pull/13154), `dececebc49`).
+- **PO ownership handoff ([PR #13141](https://github.com/DOS/Ludy/pull/13141), owner decisions 2026-12-26):**
+  - `line:projects` (Project #8 option `d8c18cec`) is folded into **Growth & Teamwork Product Owner** (`line:crm-marketing` + `line:projects` + `line:meetings`), and the standalone `Projects & Notes Product Owner` session is retired with zero active sub-sessions, zero open PRs, and zero active `projects-*` worktrees.
+  - **Planned next slices to pick up (owner-approved Wave 45B roadmap, not yet opened as issues):**
+    1. **Wave 45B S2:** Web RFI & Submittal Studio + Client Portal Official Response UI + reserved `advisorSlot` + 1440px/375px Playwright Axe WCAG 2.2 AA (`apps/app/**` only, 0 migrations, 0 `shared-core`).
+    2. **Wave 45B S3:** Metered Click-Only `@Vy` RFI & Submittal Blocker / Ball-in-Court Advisor mounted in S2's `advisorSlot`.
+  - Per owner policy ([PR #13141](https://github.com/DOS/Ludy/pull/13141)), after Wave 45B S2/S3 (if picked up under the approved Wave 45 roadmap) no new P2/P3 wave opens automatically without explicit owner popup approval.
+  - Open Icebox P3 `review-followup` issues handed over (5): [#12332](https://github.com/DOS/Ludy/issues/12332), [#12992](https://github.com/DOS/Ludy/issues/12992), [#13033](https://github.com/DOS/Ludy/issues/13033), [#13099](https://github.com/DOS/Ludy/issues/13099), and [#13152](https://github.com/DOS/Ludy/issues/13152).
+

@@ -83,6 +83,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_milestone',
       'project_punch_item_photos',
       'project_punch_items',
+      'project_rfi_submittal',
+      'project_rfi_submittal_entry',
       'project_saved_view',
       'project_site_log',
       'project_site_log_photo',
@@ -323,6 +325,16 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_drawing_revisions.change_summary).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_drawing_revisions.review_note).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_drawing_revisions.storage_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_rfi_submittal.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_rfi_submittal.description).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_rfi_submittal.spec_section).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_rfi_submittal.location).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_rfi_submittal.decided_by_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_rfi_submittal.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_rfi_submittal_entry.body).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_rfi_submittal_entry.external_actor_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_rfi_submittal_entry.external_actor_email_hash).toBe('sensitive');
+    expect(projectsManifest.tables.ludy_projects.project_rfi_submittal_entry.tainted).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_csat_rating', table: 'portal_csat_rating', legalEntityScoped: false, audit: 'command' },
@@ -366,6 +378,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_meta_field_value', table: 'project_meta_field_value', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_punch_item_photos', table: 'project_punch_item_photos', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_punch_items', table: 'project_punch_items', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_rfi_submittal', table: 'project_rfi_submittal', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_rfi_submittal_entry', table: 'project_rfi_submittal_entry', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_saved_view', table: 'project_saved_view', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_site_log', table: 'project_site_log', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_site_log_photo', table: 'project_site_log_photo', legalEntityScoped: false, audit: 'command' },
@@ -388,7 +402,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 264 commands and 170 queries with consistent module prefix', () => {
+  it('exports all 270 commands and 172 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -618,6 +632,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.retainer.batch_spawn_next_month_tasks',
       'projects.retainer.rollover_cycle',
       'projects.retainer.update_config',
+      'projects.rfi_submittal.close',
+      'projects.rfi_submittal.create',
+      'projects.rfi_submittal.entry_add',
+      'projects.rfi_submittal.handoff',
+      'projects.rfi_submittal.update',
+      'projects.rfi_submittal.void',
       'projects.roadmap.announcement.create',
       'projects.roadmap.announcement.delete',
       'projects.roadmap.announcement.publish',
@@ -884,6 +904,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.retainer.month_end_brief_inputs',
       'projects.retainer.month_end_console',
       'projects.retainer.status',
+      'projects.rfi_submittal.get',
+      'projects.rfi_submittal.list',
       'projects.roadmap.ai_changelog_source',
       'projects.roadmap.ai_dedupe_source',
       'projects.roadmap.ai_signal_match_source',

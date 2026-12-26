@@ -5291,6 +5291,104 @@ export type ProjectsProjectDrawingRevisionsTable = Refine<
   }
 >;
 
+export const PROJECT_RFI_SUBMITTAL_KINDS = ['rfi', 'submittal'] as const;
+export type ProjectRfiSubmittalKind = (typeof PROJECT_RFI_SUBMITTAL_KINDS)[number];
+
+export const PROJECT_RFI_SUBMITTAL_DISCIPLINES = [
+  'architectural',
+  'structural',
+  'mep',
+  'interior',
+  'civil',
+  'landscape',
+  'shop_drawing',
+  'other',
+] as const;
+export type ProjectRfiSubmittalDiscipline = (typeof PROJECT_RFI_SUBMITTAL_DISCIPLINES)[number];
+
+export const PROJECT_RFI_SUBMITTAL_BALL_IN_COURT = [
+  'internal',
+  'design',
+  'consultant',
+  'subcontractor',
+  'client',
+  'closed',
+] as const;
+export type ProjectRfiSubmittalBallInCourt = (typeof PROJECT_RFI_SUBMITTAL_BALL_IN_COURT)[number];
+
+export const PROJECT_RFI_SUBMITTAL_STATUSES = [
+  'draft',
+  'open',
+  'in_review',
+  'answered',
+  'approved',
+  'approved_with_comments',
+  'revise_resubmit',
+  'rejected',
+  'closed',
+  'void',
+] as const;
+export type ProjectRfiSubmittalStatus = (typeof PROJECT_RFI_SUBMITTAL_STATUSES)[number];
+
+export const PROJECT_RFI_SUBMITTAL_PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const;
+export type ProjectRfiSubmittalPriority = (typeof PROJECT_RFI_SUBMITTAL_PRIORITIES)[number];
+
+export const PROJECT_RFI_SUBMITTAL_COST_CURRENCIES = ['VND', 'USD', 'EUR', 'SGD', 'JPY'] as const;
+export type ProjectRfiSubmittalCostCurrency = (typeof PROJECT_RFI_SUBMITTAL_COST_CURRENCIES)[number];
+
+export type ProjectsProjectRfiSubmittalTable = Refine<
+  G.ProjectsProjectRfiSubmittalTable,
+  {
+    kind: ProjectRfiSubmittalKind;
+    discipline: Generated<ProjectRfiSubmittalDiscipline>;
+    ball_in_court: Generated<ProjectRfiSubmittalBallInCourt>;
+    status: Generated<ProjectRfiSubmittalStatus>;
+    priority: Generated<ProjectRfiSubmittalPriority>;
+    cost_impact_currency: ProjectRfiSubmittalCostCurrency | null;
+  }
+>;
+
+export const PROJECT_RFI_SUBMITTAL_ENTRY_KINDS = [
+  'question',
+  'clarification',
+  'response',
+  'handoff',
+  'internal_note',
+  'portal_decision',
+  'status_change',
+] as const;
+export type ProjectRfiSubmittalEntryKind = (typeof PROJECT_RFI_SUBMITTAL_ENTRY_KINDS)[number];
+
+export const PROJECT_RFI_SUBMITTAL_DECISIONS = [
+  'approved',
+  'approved_with_comments',
+  'revise_resubmit',
+  'rejected',
+] as const;
+export type ProjectRfiSubmittalDecision = (typeof PROJECT_RFI_SUBMITTAL_DECISIONS)[number];
+
+export type ProjectsProjectRfiSubmittalEntryTable = Refine<
+  G.ProjectsProjectRfiSubmittalEntryTable,
+  {
+    entry_kind: ColumnType<ProjectRfiSubmittalEntryKind, ProjectRfiSubmittalEntryKind, G.NotGranted>;
+    from_ball_in_court: ColumnType<
+      ProjectRfiSubmittalBallInCourt | null,
+      ProjectRfiSubmittalBallInCourt | null,
+      G.NotGranted
+    >;
+    to_ball_in_court: ColumnType<
+      ProjectRfiSubmittalBallInCourt | null,
+      ProjectRfiSubmittalBallInCourt | null,
+      G.NotGranted
+    >;
+    decision: ColumnType<
+      ProjectRfiSubmittalDecision | null,
+      ProjectRfiSubmittalDecision | null,
+      G.NotGranted
+    >;
+  }
+>;
+
 export const PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type PortalUpdateStatus = (typeof PORTAL_UPDATE_STATUSES)[number];
 
@@ -5580,6 +5678,8 @@ export const SIGN_RELATIONSHIP_KINDS = ['renewal', 'addendum', 'termination', 'r
 export type SignRelationshipKind = (typeof SIGN_RELATIONSHIP_KINDS)[number];
 export const SIGN_INSPECT_STATUSES = ['pending', 'passed', 'failed'] as const;
 export type SignInspectStatus = (typeof SIGN_INSPECT_STATUSES)[number];
+export const SIGN_PACKET_ROLES = ['contract', 'intro_deck', 'appendix'] as const;
+export type SignPacketRole = (typeof SIGN_PACKET_ROLES)[number];
 export const SIGN_SEAL_STATUSES = ['pending', 'sealed', 'failed'] as const;
 export type SignSealStatus = (typeof SIGN_SEAL_STATUSES)[number];
 export const SIGN_SIGNER_ROLES = ['signer', 'approver', 'cc'] as const;
@@ -5813,6 +5913,7 @@ export type SignEnvelopeDocumentTable = Refine<
   G.SignEnvelopeDocumentTable,
   {
     inspect_status: Generated<SignInspectStatus>;
+    packet_role: Generated<SignPacketRole>;
   }
 >;
 
@@ -6329,6 +6430,8 @@ type Refined = Tables<{
   'ludy_projects.project_milestone': ProjectsProjectMilestoneTable;
   'ludy_projects.project_punch_item_photos': ProjectsProjectPunchItemPhotosTable;
   'ludy_projects.project_punch_items': ProjectsProjectPunchItemsTable;
+  'ludy_projects.project_rfi_submittal': ProjectsProjectRfiSubmittalTable;
+  'ludy_projects.project_rfi_submittal_entry': ProjectsProjectRfiSubmittalEntryTable;
   'ludy_projects.project_saved_view': ProjectsProjectSavedViewTable;
   'ludy_projects.project_site_log': ProjectsProjectSiteLogTable;
   'ludy_projects.project_site_log_photo': ProjectsProjectSiteLogPhotoTable;

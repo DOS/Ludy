@@ -607,6 +607,8 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project_milestone',
           'project_punch_item_photos',
           'project_punch_items',
+          'project_rfi_submittal',
+          'project_rfi_submittal_entry',
           'project_saved_view',
           'project_site_log',
           'project_site_log_photo',

@@ -1500,6 +1500,8 @@ interface SignAuditReadinessCandidateInput {
   hasChildFollowup: boolean;
   readinessStatus: 'ready' | 'incomplete' | 'attention';
   missingItems: readonly string[];
+  taxAuditScore?: string | null;
+  taxAuditMissingPieces?: readonly string[];
 }
 
 export interface SignAuditReadinessRequest {
@@ -9827,6 +9829,13 @@ export function signAuditReadinessPrompt(request: SignAuditReadinessRequest): st
       c.missingItems.length > 0
         ? c.missingItems.map((m) => `<<<${fenced(oneLine(m, 160), 160)}>>>`).join(', ')
         : '(none)';
+    const taxMatrixLine = c.taxAuditScore
+      ? `  taxAudit4Piece=${c.taxAuditScore} missingTaxPieces=${
+          c.taxAuditMissingPieces && c.taxAuditMissingPieces.length > 0
+            ? c.taxAuditMissingPieces.join(', ')
+            : '(none)'
+        }`
+      : null;
     return [
       `#${idx + 1} envelopeId=${c.envelopeId}`,
       `  title: <<<${fenced(oneLine(c.title, 200), 200)}>>>`,
@@ -9837,6 +9846,7 @@ export function signAuditReadinessPrompt(request: SignAuditReadinessRequest): st
       `  contractValue=${c.contractValue ? `${c.contractValue} ${c.currency}` : '(none)'} formulaTotal=${c.formulaTotal ? `${c.formulaTotal} ${c.currency}` : '(none)'}`,
       `  deposit=${c.depositAmount ? `${c.depositAmount} ${c.depositCurrency ?? 'VND'}` : '(none)'} memo=${c.depositMemo ?? '(none)'}`,
       `  kycStatus=${c.kycStatus ?? 'missing'} hasChildFollowup=${String(c.hasChildFollowup)} hasDepositProof=${String(c.hasDepositProof)}`,
+      ...(taxMatrixLine ? [taxMatrixLine] : []),
       `  missingItems: ${missingLine}`,
     ].join('\n');
   });
@@ -9903,6 +9913,8 @@ export function checkSignAuditReadiness(
       c.depositMemo ?? '',
       c.depositCurrency ?? '',
       c.kycStatus ?? '',
+      c.taxAuditScore ?? '',
+      ...(c.taxAuditMissingPieces ?? []),
       ...c.missingItems,
     ];
     appendDecimalVariants(perCandidateChunks, c.contractValue, c.currency);

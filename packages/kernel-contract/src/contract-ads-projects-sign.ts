@@ -158,6 +158,20 @@ import {
   zProjectDrawingUpdateInput,
 } from './projects-drawings.ts';
 import {
+  zProjectRfiSubmittalCloseInput,
+  zProjectRfiSubmittalCreateRpcInput,
+  zProjectRfiSubmittalDetail,
+  zProjectRfiSubmittalEntryAddRpcInput,
+  zProjectRfiSubmittalEntryMutateResult,
+  zProjectRfiSubmittalGetInput,
+  zProjectRfiSubmittalHandoffInput,
+  zProjectRfiSubmittalListInput,
+  zProjectRfiSubmittalListResult,
+  zProjectRfiSubmittalMutateResult,
+  zProjectRfiSubmittalUpdateInput,
+  zProjectRfiSubmittalVoidInput,
+} from './projects-rfi-submittals.ts';
+import {
   zProjectMessengerCardPreviewInput,
   zProjectMessengerCardPreviewResult,
   zProjectMessengerThreadActionsInput,
@@ -2978,6 +2992,28 @@ export const projectsContract = {
     analyze: oc
       .input(zProjectDrawingAdvisorAnalyzeInput)
       .output(zProjectDrawingAdvisorResult),
+  },
+  rfiSubmittals: {
+    list: oc.input(zProjectRfiSubmittalListInput).output(zProjectRfiSubmittalListResult),
+    get: oc.input(zProjectRfiSubmittalGetInput).output(zProjectRfiSubmittalDetail),
+    create: oc
+      .input(zProjectRfiSubmittalCreateRpcInput)
+      .output(zProjectRfiSubmittalMutateResult),
+    update: oc
+      .input(zProjectRfiSubmittalUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRfiSubmittalMutateResult),
+    handoff: oc
+      .input(zProjectRfiSubmittalHandoffInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRfiSubmittalEntryMutateResult),
+    entryAdd: oc
+      .input(zProjectRfiSubmittalEntryAddRpcInput)
+      .output(zProjectRfiSubmittalEntryMutateResult),
+    close: oc
+      .input(zProjectRfiSubmittalCloseInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRfiSubmittalEntryMutateResult),
+    void: oc
+      .input(zProjectRfiSubmittalVoidInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRfiSubmittalEntryMutateResult),
   },
   costControl: {
     summary: oc
