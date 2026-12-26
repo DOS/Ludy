@@ -1971,6 +1971,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       if (!URL.canParse(origin) || new URL(origin).origin !== origin) throw new Error('MCP_ALLOWED_ORIGINS lists origins only (scheme, host, optional port), comma separated');
     }
   }
+  // Wave J4 (#13111): the offline rep mailbox sandbox lets a member log synthetic emails and mark them sent
+  // without contacting Gmail or Microsoft 365, so refuse CRM_MAILBOX_SANDBOX=true on any non-local deployment URL.
+  if (
+    config.CRM_MAILBOX_SANDBOX === 'true' &&
+    (!isLocalUrl(config.PUBLIC_URL) || (config.APP_URL !== undefined && !isLocalUrl(config.APP_URL)))
+  ) {
+    throw new Error(
+      'CRM_MAILBOX_SANDBOX=true simulates mailbox sync and outbound replies without a provider; it is for local development only: set CRM_MAILBOX_SANDBOX=false',
+    );
+  }
   if (!isLocalUrl(config.PUBLIC_URL)) {
     // A hosted login on this machine would send every visitor to their own localhost.
     for (const [name, value] of [['AUTH_HOSTED_LOGIN_URL', config.AUTH_HOSTED_LOGIN_URL], ['AUTH_HOSTED_LOGIN_TOKEN_URL', config.AUTH_HOSTED_LOGIN_TOKEN_URL]] as const) {

@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { RepMailboxProvider } from '@ludy/kernel-contract';
 import { DomainError, guardedRequest, type CredentialBinding, type EgressOptions } from '@ludy/kernel-runtime';
+import { isLocalUrl } from './config.ts';
 
 export const GMAIL_OAUTH_SCOPES = [
   'openid',
@@ -140,10 +141,17 @@ export function repMailboxConfigFromEnv(env: NodeJS.ProcessEnv = process.env): R
   const gmail = gmailId && gmailSecret ? { clientId: gmailId, clientSecret: gmailSecret } : null;
   const outlook = outlookId && outlookSecret ? { clientId: outlookId, clientSecret: outlookSecret, tenant: outlookTenant } : null;
 
+  const publicUrl = env.PUBLIC_URL?.trim();
+  const appUrl = env.APP_URL?.trim();
+  const isPublicDeployment =
+    (publicUrl !== undefined && publicUrl !== '' && !isLocalUrl(publicUrl))
+    || (appUrl !== undefined && appUrl !== '' && !isLocalUrl(appUrl));
+
   const explicitSandbox = env.CRM_MAILBOX_SANDBOX?.trim().toLowerCase();
   const isProd = env.NODE_ENV === 'production';
-  const sandboxAvailable =
-    explicitSandbox === 'true'
+  const sandboxAvailable = isPublicDeployment
+    ? false
+    : explicitSandbox === 'true'
       ? true
       : explicitSandbox === 'false'
         ? false

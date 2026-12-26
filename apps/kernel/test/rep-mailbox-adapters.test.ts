@@ -1292,7 +1292,8 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     ).rejects.toMatchObject({ code: 'MAILBOX_SEND_FAILED' });
     expect(deleteCalls).toContain('https://graph.microsoft.com/v1.0/me/messages/draft-400');
 
-    // 9. Kernel config accepts blank CRM_MAILBOX_SANDBOX='' from .env.example without throwing.
+    // 9. Kernel config accepts blank CRM_MAILBOX_SANDBOX='' from .env.example without throwing,
+    //    and refuses CRM_MAILBOX_SANDBOX=true on any non-local PUBLIC_URL or APP_URL.
     const baseEnv = {
       DATABASE_URL: 'postgres://localhost/x',
       AUTH_JWT_SECRET: 'x'.repeat(32),
@@ -1302,6 +1303,39 @@ describe('CRM Wave J4 SSRF-locked mailbox adapters (#13111)', () => {
     expect(loadConfig({ ...baseEnv, CRM_MAILBOX_SANDBOX: '' }).CRM_MAILBOX_SANDBOX).toBeUndefined();
     expect(loadConfig({ ...baseEnv, CRM_MAILBOX_SANDBOX: 'false' }).CRM_MAILBOX_SANDBOX).toBe('false');
     expect(loadConfig({ ...baseEnv, CRM_MAILBOX_SANDBOX: 'true' }).CRM_MAILBOX_SANDBOX).toBe('true');
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        PUBLIC_URL: 'https://api.example.com',
+        PUBLIC_AUTH_URL: 'https://auth.example.com/auth/v1',
+        CRM_MAILBOX_SANDBOX: 'true',
+      }),
+    ).toThrow(/CRM_MAILBOX_SANDBOX/);
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        APP_URL: 'https://app.example.com',
+        CORS_ALLOWED_ORIGINS: 'https://app.example.com',
+        CRM_MAILBOX_SANDBOX: 'true',
+      }),
+    ).toThrow(/CRM_MAILBOX_SANDBOX/);
+    expect(
+      loadConfig({
+        ...baseEnv,
+        PUBLIC_URL: 'https://api.example.com',
+        PUBLIC_AUTH_URL: 'https://auth.example.com/auth/v1',
+        CRM_MAILBOX_SANDBOX: 'false',
+      }).CRM_MAILBOX_SANDBOX,
+    ).toBe('false');
+    expect(
+      repMailboxConfigFromEnv({ CRM_MAILBOX_SANDBOX: 'true', PUBLIC_URL: 'https://api.example.com' }).sandboxAvailable,
+    ).toBe(false);
+    expect(
+      repMailboxConfigFromEnv({ CRM_MAILBOX_SANDBOX: 'true', APP_URL: 'https://app.example.com' }).sandboxAvailable,
+    ).toBe(false);
+    expect(
+      repMailboxConfigFromEnv({ CRM_MAILBOX_SANDBOX: 'true', PUBLIC_URL: 'http://localhost:8080' }).sandboxAvailable,
+    ).toBe(true);
 
     // 10. Linear-time RFC 5322 address extraction resists quadratic backtracking on adversarial headers.
     const startMs = Date.now();

@@ -1363,47 +1363,6 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
       [orgId],
     );
 
-    // (g) Org offboarding trigger moves active live connections to 'disconnecting' synchronously and rep_mailbox_sync_due
-    //     lists them in 'offboarding' orgs so OAuth revocation finishes before org_purge.
-    const offboardConn = await api.execute<RepMailboxConnectionView>(
-      'crm.rep_mailbox.connect',
-      {
-        provider: 'gmail',
-        mailboxEmail: consumerEmail('repa.offboard'),
-        displayName: 'Rep A Offboard Gmail',
-        scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
-        expiresAt: '2026-12-27T12:00:00.000Z',
-        sandboxMode: false,
-        credential: { keyId: 'k1', envelope: Buffer.from('sealed-offboard-token').toString('base64') },
-      },
-      { actor: asUser(repA), orgId },
-    );
-    await adminPool.query(
-      "UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1",
-      [orgId],
-    );
-    const offboardDue = await workerPool.query<{ connection_id: string; status: string }>(
-      'SELECT connection_id, status FROM ludy_crm.rep_mailbox_sync_due(NULL, NULL, 100) WHERE org_id = $1',
-      [orgId],
-    );
-    expect(offboardDue.rows.some((r) => r.connection_id === offboardConn.id && r.status === 'disconnecting')).toBe(
-      true,
-    );
-    await worker.execute<{ deleted: boolean }>(
-      'crm.rep_mailbox.finish_disconnect',
-      { connectionId: offboardConn.id },
-      { actor: systemActor, orgId },
-    );
-    await adminPool.query(
-      "UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1",
-      [orgId],
-    );
-    // Restore mergeConn back to active for the remaining tests below.
-    await adminPool.query(
-      "UPDATE ludy_crm.rep_mailbox_connection SET status = 'active' WHERE org_id = $1 AND id = $2",
-      [orgId, mergeConn.id],
-    );
-
     // 1. Stale 'sending' reply (>15 min) is listed by rep_mailbox_stale_sending_due and recovered to 'send_failed'
     //    via Runtime.execute('crm.rep_mailbox.reply_mark') with an audit_event row (never bypassing the runtime).
     const stuckReply = await api.execute<RepMailboxMessageView>(
@@ -1656,6 +1615,43 @@ suite('CRM Wave J4 2-way sales rep mailbox sync on PostgreSQL (#13111)', () => {
         credential: null,
       },
       { actor: asUser(repA), orgId },
+    );
+
+    // (g) Org offboarding via kernel.org.offboard moves active live connections to 'disconnecting' synchronously
+    //     and rep_mailbox_sync_due lists them in 'offboarding' orgs so OAuth revocation finishes before org_purge.
+    const offboardConn = await api.execute<RepMailboxConnectionView>(
+      'crm.rep_mailbox.connect',
+      {
+        provider: 'gmail',
+        mailboxEmail: consumerEmail('repa.offboard'),
+        displayName: 'Rep A Offboard Gmail',
+        scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+        expiresAt: '2026-12-27T12:00:00.000Z',
+        sandboxMode: false,
+        credential: { keyId: 'k1', envelope: Buffer.from('sealed-offboard-token').toString('base64') },
+      },
+      { actor: asUser(repA), orgId },
+    );
+    const slugRow = await adminPool.query<{ slug: string }>(
+      'SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1',
+      [orgId],
+    );
+    await api.execute(
+      'kernel.org.offboard',
+      { confirmSlug: slugRow.rows[0]!.slug },
+      { actor: { ...asUser(owner), sessionId: randomUUID() }, orgId },
+    );
+    const offboardDue = await workerPool.query<{ connection_id: string; status: string }>(
+      'SELECT connection_id, status FROM ludy_crm.rep_mailbox_sync_due(NULL, NULL, 100) WHERE org_id = $1',
+      [orgId],
+    );
+    expect(offboardDue.rows.some((r) => r.connection_id === offboardConn.id && r.status === 'disconnecting')).toBe(
+      true,
+    );
+    await worker.execute<{ deleted: boolean }>(
+      'crm.rep_mailbox.finish_disconnect',
+      { connectionId: offboardConn.id },
+      { actor: systemActor, orgId },
     );
 
     await adminPool.query(
