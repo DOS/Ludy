@@ -648,19 +648,27 @@ export async function recordVoucherPayload(
     ];
   });
 
-  let disbursementItem: { supplier_payment_id: string; amount: string; legal_entity_id: string } | undefined;
+  let disbursementItem:
+    | { supplier_payment_id: string; amount: string; legal_entity_id: string; status: string; provider_code: string | null }
+    | undefined;
   if (ctx.proposalId && !supplierPaymentId) {
-    // Wave 26-1 (#12946): when a human approves a disbursement-reconciled voucher proposal, verify exact amount & legal entity
-    // before posting; cash_voucher.supplier_payment_id stays NULL per docs/plan/tingee-disbursement.md Section 4.2
-    // (linked via disbursement_batch_item.voucher_proposal_id = cash_voucher.proposal_id).
+    // Wave 26-1 (#12946) + #13071: look up any linked disbursement_batch_item regardless of status so
+    // an item flagged ambiguous / AMOUNT_MISMATCH after proposal creation cannot be approved as an ordinary voucher.
     disbursementItem = await ctx.trx
       .selectFrom('ludy_finance.disbursement_batch_item')
-      .select(['supplier_payment_id', 'amount', 'legal_entity_id'])
+      .select(['supplier_payment_id', 'amount', 'legal_entity_id', 'status', 'provider_code'])
       .where('org_id', '=', ctx.orgId)
       .where('voucher_proposal_id', '=', ctx.proposalId)
-      .where('status', '=', 'succeeded')
       .executeTakeFirst();
     if (disbursementItem) {
+      if (disbursementItem.status !== 'succeeded' || disbursementItem.provider_code === 'AMOUNT_MISMATCH') {
+        throw new DomainError(
+          'DISBURSEMENT_SETTLEMENT_BLOCKED',
+          409,
+          'Khoản chi hộ này đang ở trạng thái cần đối chiếu hoặc sai lệch số tiền; không thể duyệt phiếu chi tự động',
+          { paymentId: disbursementItem.supplier_payment_id },
+        );
+      }
       if (!money(total).eq(money(disbursementItem.amount)) || disbursementItem.legal_entity_id !== legalEntityId) {
         throw new DomainError(
           'SUPPLIER_PAYMENT_SETTLE_MISMATCH',

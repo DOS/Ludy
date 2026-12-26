@@ -958,6 +958,8 @@ export const en = {
         leavePendingOverdue: '{count, plural, one {# pending leave request has waited 48h+ or starts within 3 days} other {# pending leave requests have waited 48h+ or start within 3 days}}',
         attendanceExceptionsPending: '{count, plural, one {# attendance or overtime exception is waiting for review} other {# attendance and overtime exceptions are waiting for review}}',
         attendancePrePayrollUnfrozen: '{count, plural, one {Timesheet for {month} has # open blocker or unfrozen period before payroll} other {Timesheet for {month} has # open blockers or unfrozen periods before payroll}}',
+        recruitingSlaBottleneck: '{count, plural, one {# candidate is past stage SLA or has an overdue interview scorecard} other {# candidates are past stage SLA or have overdue interview scorecards}}',
+        recruitingOfferReadyToHire: '{count, plural, one {# offer is expiring or ready to hire, or a new hire is missing onboarding} other {# offers are expiring or ready to hire, or new hires are missing onboarding}}',
       },
       meetings: {
         draftsWaiting: '{count, plural, one {# set of draft minutes is waiting for you to publish} other {# sets of draft minutes are waiting for you to publish}}',
@@ -39942,6 +39944,7 @@ export const en = {
       hr_job_pay_change_brief: 'Summarize the risk checks of one job or pay change (aliases E1..En, D1..Dn, L1..Ln only)',
       hr_leave_calendar_brief: 'Summarize the 4 leave calendar coverage, SLA, balance, and pack guard checks (aliases E1..En, D1..Dn only)',
       hr_attendance_workbench_brief: 'Summarize the 4 attendance exception, overtime cap, and pre-payroll freeze checks (aliases E1..En, D1..Dn only)',
+      hr_recruiting_pipeline_brief: 'Summarize the 4 recruiting SLA, overdue scorecard, offer readiness, and onboarding checks (aliases C1..Cn, O1..On, D1..Dn only)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -58310,6 +58313,8 @@ export const en = {
       DISBURSEMENT_PAYLOAD_MISMATCH: 'Disbursement batch details no longer match the approved proposal.',
       DISBURSEMENT_BATCH_NOT_FOUND: 'Disbursement batch not found.',
       DISBURSEMENT_ALREADY_SUBMITTED: 'This disbursement batch has already started submission and cannot be cancelled.',
+      DISBURSEMENT_SETTLEMENT_BLOCKED: 'This disbursement item requires reconciliation or has an amount mismatch and cannot be settled automatically.',
+      PRE_DISPATCH_GUARD: 'This invoice has already been paid or exceeds the remaining accounts payable balance.',
       DISBURSEMENT_CONNECTION_NOT_FOUND: 'Disbursement connection not found.',
       DISBURSEMENT_CONNECTION_INACTIVE: 'Disbursement connection is not active.',
       PROPOSAL_REQUIRED: 'An approved proposal is required before running this action.',
@@ -60847,6 +60852,7 @@ export const en = {
       disbursement: {
         sweep_stale_submitting: 'Sweep stale submitting disbursement items',
         reconcile_status: 'Reconcile disbursement item status',
+        touch_polled: 'Record disbursement polling timestamp',
         hook_set: 'Set or rotate disbursement webhook key',
         hook: 'View disbursement webhook status',
         active_connection: 'Read active disbursement connection',
@@ -62643,7 +62649,10 @@ export const en = {
           list: 'List recruiting job openings',
         },
         pipeline: {
+          ai_status: 'Check AI kill-switch and budget availability for recruiting pipeline checks',
           board: 'View the 6-stage recruiting pipeline board and bottleneck metrics',
+          brief_audit: 'Record that a recruiting pipeline brief was generated (counts and AI mode only, zero PII)',
+          brief_read: 'Read pseudonymized facts (C1..Cn, O1..On, D1..Dn) for the 4 recruiting pipeline checks',
         },
         scorecard: {
           create: 'Record a standardized 3-to-5-criterion interview scorecard',

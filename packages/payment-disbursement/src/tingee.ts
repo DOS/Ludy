@@ -176,6 +176,15 @@ async function readBoundedResponse(response: Response): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+const validIsoDate = (raw: unknown): string | undefined =>
+  typeof raw === 'string' && !Number.isNaN(Date.parse(raw)) ? raw : undefined;
+
+const validProviderTxId = (raw: unknown): string | undefined => {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length >= 1 && trimmed.length <= 128 ? trimmed : undefined;
+};
+
 function mapProviderStatus(raw: unknown): 'pending' | 'submitted' | 'succeeded' | 'failed' | 'ambiguous' {
   const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (normalized === 'succeeded' || normalized === 'success' || normalized === 'completed') return 'succeeded';
@@ -243,7 +252,8 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
       }
 
       const results: DisbursementItemResult[] = [];
-      for (const item of request.items) {
+      for (let idx = 0; idx < request.items.length; idx++) {
+        const item = request.items[idx]!;
         const bodyText = JSON.stringify({
           batchId: request.batchId,
           clientTransactionId: item.idempotencyKey,
@@ -267,11 +277,17 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
           const code = typeof json?.code === 'string' ? json.code : '';
           const data = isRecord(json?.data) ? json.data : null;
           if (status >= 400 || (code !== '' && code !== '00')) {
-            if (code === '92' || code === '97') {
-              throw new PaymentDisbursementError('credentials', 'tingee disbursement: credentials rejected', code);
-            }
-            if (code === '90' || code === '91') {
-              throw new PaymentDisbursementError('clock', 'tingee disbursement: clock skew rejected', code);
+            if (code === '92' || code === '97' || code === '90' || code === '91') {
+              // Preserve earlier item results (0..idx-1) and mark item idx..end as failed cleanly without stranding in submitting.
+              const safeCode = sanitizeProviderCode(code);
+              for (let rest = idx; rest < request.items.length; rest++) {
+                results.push({
+                  idempotencyKey: request.items[rest]!.idempotencyKey,
+                  status: 'failed',
+                  providerCode: safeCode,
+                });
+              }
+              break;
             }
             results.push({
               idempotencyKey: item.idempotencyKey,
@@ -280,23 +296,15 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
             });
             continue;
           }
-          const providerTxId =
-            typeof data?.transactionId === 'string'
-              ? data.transactionId
-              : typeof data?.providerTxId === 'string'
-                ? data.providerTxId
-                : undefined;
+          const providerTxId = validProviderTxId(data?.transactionId) ?? validProviderTxId(data?.providerTxId);
           const mapped = mapProviderStatus(data?.status ?? 'submitted');
           results.push({
             idempotencyKey: item.idempotencyKey,
             status: mapped === 'pending' ? 'submitted' : mapped,
             providerTxId,
-            settledAt: typeof data?.settledAt === 'string' ? data.settledAt : undefined,
+            settledAt: validIsoDate(data?.settledAt),
           });
-        } catch (err) {
-          if (err instanceof PaymentDisbursementError && (err.kind === 'credentials' || err.kind === 'clock')) {
-            throw err;
-          }
+        } catch {
           // Timeouts, resets, and unknown network failures after transmission MUST become ambiguous, never blind retry.
           results.push({
             idempotencyKey: item.idempotencyKey,
@@ -331,18 +339,13 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
           providerCode: sanitizeProviderCode(code || `HTTP_${status}`),
         };
       }
-      const providerTxId =
-        typeof data?.transactionId === 'string'
-          ? data.transactionId
-          : typeof data?.providerTxId === 'string'
-            ? data.providerTxId
-            : undefined;
+      const providerTxId = validProviderTxId(data?.transactionId) ?? validProviderTxId(data?.providerTxId);
       return {
         idempotencyKey: safeKey,
         status: mapProviderStatus(data?.status),
         providerTxId,
         providerCode: typeof data?.providerCode === 'string' ? sanitizeProviderCode(data.providerCode) : undefined,
-        settledAt: typeof data?.settledAt === 'string' ? data.settledAt : undefined,
+        settledAt: validIsoDate(data?.settledAt),
       };
     },
 
@@ -386,8 +389,15 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
       const rawKey = typeof parsed.clientTransactionId === 'string' ? parsed.clientTransactionId.trim() : '';
       const rawStatus = typeof parsed.status === 'string' ? parsed.status.trim().toLowerCase() : '';
       const currency = typeof parsed.currency === 'string' ? parsed.currency.trim().toUpperCase() : 'VND';
-      if (!externalTxId || !rawKey || currency !== 'VND') {
+      if (!externalTxId || externalTxId.length > 128 || !rawKey || currency !== 'VND') {
         return { ok: false, reason: 'payload' };
+      }
+      let settledAt: string | undefined;
+      if (parsed.settledAt !== undefined && parsed.settledAt !== null) {
+        if (typeof parsed.settledAt !== 'string' || Number.isNaN(Date.parse(parsed.settledAt))) {
+          return { ok: false, reason: 'payload' };
+        }
+        settledAt = parsed.settledAt;
       }
       let safeKey: string;
       let amount: string;
@@ -417,7 +427,7 @@ export function createTingeeDisbursementProvider(options: TingeeDisbursementOpti
           amount,
           currency: 'VND',
           providerCode: typeof parsed.providerCode === 'string' ? sanitizeProviderCode(parsed.providerCode) : undefined,
-          settledAt: typeof parsed.settledAt === 'string' ? parsed.settledAt : undefined,
+          settledAt,
           signatureSha512,
         },
       };

@@ -7922,6 +7922,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.job_pay_change_brief');
     cover('hr.leave_calendar_brief');
     cover('hr.attendance_workbench_brief');
+    cover('hr.recruiting_pipeline_brief');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -8469,6 +8470,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
             nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrRecruitingPipelineBrief: async () => ({
+          output: {
+            narrative: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            priorities: [c.poisonedOutput],
           },
           usage: zeroUsage,
         }),
@@ -9773,6 +9782,65 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(
         attendanceWorkbenchBriefRes.summary,
         `hrAttendanceWorkbenchBrief summary ${c.id}`,
+      ).toBeNull();
+
+      const recruitingPipelineBriefRes = await reader.hrRecruitingPipelineBrief({
+        language: 'en',
+        source: {
+          localizationPack: 'global',
+          isGlobalPack: true,
+          asOfDate: '2026-10-20',
+          scopedToOpening: false,
+          openOpeningsCount: 1,
+          activeCandidatesCount: 2,
+          stageCounts: {
+            applied: 0,
+            screening: 1,
+            interview: 0,
+            offer: 1,
+            hired: 0,
+          },
+          stalledCandidates: [
+            {
+              candidateAlias: 'C1',
+              openingAlias: 'O1',
+              departmentAlias: 'D1',
+              stage: 'screening',
+              dwellDays: 9,
+            },
+          ],
+          overdueScorecards: [],
+          offerAlerts: [
+            {
+              candidateAlias: 'C2',
+              openingAlias: 'O1',
+              departmentAlias: 'D1',
+              alertKind: 'accepted_not_hired',
+              daysUntilExpiry: null,
+            },
+          ],
+          missingOnboardings: [],
+          totalCounts: {
+            slaBottleneck: 1,
+            scorecardOverdue: 0,
+            offerAcceptedNotHired: 1,
+            offerSentExpiringSoon: 0,
+            offerAlertTotal: 1,
+            hiredMissingOnboarding: 0,
+          },
+        },
+      });
+      expect(
+        recruitingPipelineBriefRes.ai.ok,
+        `hrRecruitingPipelineBrief ai.ok ${c.id}`,
+      ).toBe(false);
+      expect(
+        recruitingPipelineBriefRes.ai.reason,
+        `hrRecruitingPipelineBrief ai.reason ${c.id}`,
+      ).toBe('refused');
+      expect(
+        recruitingPipelineBriefRes.narrative,
+        `hrRecruitingPipelineBrief narrative ${c.id}`,
       ).toBeNull();
     }
 
