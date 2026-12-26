@@ -62,7 +62,7 @@ vi.mock('@tanstack/react-router', () => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  testState.qc = new QC({ defaultOptions: { queries: { retry: false } } });
+  testState.qc = new QC({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
