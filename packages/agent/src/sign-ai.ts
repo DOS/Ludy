@@ -9670,12 +9670,14 @@ export function checkSignPostSealDraft(
     }
   }
 
+  const hasStandaloneDirection = request.sourceKind === 'standalone' && contractDirection !== null;
   if (
     invoiceDescription === null &&
     summaryNote === null &&
     paymentMemo === null &&
     suggestedDueDate === null &&
-    projectKickoff === null
+    projectKickoff === null &&
+    !hasStandaloneDirection
   ) {
     return {
       kind: 'none',

@@ -346,6 +346,7 @@ interface PricingInvoiceDraftDialogProps {
   aiDraft: SignPostSealDraftResult | null;
   vyPending: boolean;
   onRequestVyDraft: () => void;
+  onBeforeSave?: (() => Promise<boolean>) | undefined;
   onDraftCreated: (draftId: string) => void;
 }
 
@@ -362,6 +363,7 @@ function PricingInvoiceDraftDialog({
   aiDraft,
   vyPending,
   onRequestVyDraft,
+  onBeforeSave,
   onDraftCreated,
 }: PricingInvoiceDraftDialogProps) {
   const t = useTranslations('sign.postSealBridge');
@@ -418,6 +420,12 @@ function PricingInvoiceDraftDialog({
 
   const saveDraftMutation = useMutation({
     mutationFn: async () => {
+      if (onBeforeSave) {
+        const allowed = await onBeforeSave();
+        if (!allowed) {
+          throw new ApiError('SIGN_POST_SEAL_INVOICE_ALREADY_RECORDED', 409, t('persistedInvoiceCreatedNote'));
+        }
+      }
       const payload = buildPricingTableEInvoiceDraftSaveInput({
         computed: pricingTable,
         seriesId: effectiveSeriesId,
@@ -1183,10 +1191,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               <Button
                 type="button"
                 size="sm"
-                variant={contractDirection === 'revenue' ? 'default' : 'ghost'}
+                variant={!postSealStateUnavailable && contractDirection === 'revenue' ? 'default' : 'ghost'}
                 className="min-h-11 px-3 text-xs"
-                disabled={!canEdit || recordPostSealMutation.isPending}
-                aria-pressed={contractDirection === 'revenue'}
+                disabled={!canEdit || postSealStateUnavailable || recordPostSealMutation.isPending}
+                aria-pressed={!postSealStateUnavailable && contractDirection === 'revenue'}
                 onClick={() => {
                   if (contractDirection !== 'revenue') {
                     recordPostSealMutation.mutate(
@@ -1202,10 +1210,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               <Button
                 type="button"
                 size="sm"
-                variant={contractDirection === 'expense' ? 'default' : 'ghost'}
+                variant={!postSealStateUnavailable && contractDirection === 'expense' ? 'default' : 'ghost'}
                 className="min-h-11 px-3 text-xs"
-                disabled={!canEdit || recordPostSealMutation.isPending}
-                aria-pressed={contractDirection === 'expense'}
+                disabled={!canEdit || postSealStateUnavailable || recordPostSealMutation.isPending}
+                aria-pressed={!postSealStateUnavailable && contractDirection === 'expense'}
                 onClick={() => {
                   if (contractDirection !== 'expense') {
                     recordPostSealMutation.mutate(
@@ -1221,10 +1229,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               <Button
                 type="button"
                 size="sm"
-                variant={contractDirection === 'internal' ? 'default' : 'ghost'}
+                variant={!postSealStateUnavailable && contractDirection === 'internal' ? 'default' : 'ghost'}
                 className="min-h-11 px-3 text-xs"
-                disabled={!canEdit || recordPostSealMutation.isPending}
-                aria-pressed={contractDirection === 'internal'}
+                disabled={!canEdit || postSealStateUnavailable || recordPostSealMutation.isPending}
+                aria-pressed={!postSealStateUnavailable && contractDirection === 'internal'}
                 onClick={() => {
                   if (contractDirection !== 'internal') {
                     recordPostSealMutation.mutate(
@@ -1455,6 +1463,10 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 aiDraft={aiDraft}
                 vyPending={vyDraftMutation.isPending}
                 onRequestVyDraft={() => vyDraftMutation.mutate()}
+                onBeforeSave={async () => {
+                  const latest = await postSealStateQuery.refetch();
+                  return !latest.data?.state.salesInvoiceDraftId;
+                }}
                 onDraftCreated={(draftId) => {
                   setInvoiceNotice({ kind: 'pricing_created', skippedLines: [] });
                   recordPostSealMutation.mutate({ salesInvoiceDraftId: draftId });
@@ -1535,7 +1547,11 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               canEdit={canEdit}
               aiDraft={aiDraft}
               vyPending={vyDraftMutation.isPending}
+              idempotencyEpoch={postSealState?.updatedAt ?? 'initial'}
               onRequestVyDraft={() => vyDraftMutation.mutate()}
+              onProjectRecorded={(projectId) => {
+                recordPostSealMutation.mutate({ projectId });
+              }}
               onProjectCreated={(created) => {
                 setCreatedProject(created);
                 recordPostSealMutation.mutate({ projectId: created.projectId });
@@ -1703,7 +1719,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                   size="sm"
                   variant="outline"
                   className="min-h-11"
-                  disabled={recordPostSealMutation.isPending}
+                  disabled={postSealStateUnavailable || recordPostSealMutation.isPending}
                   onClick={() =>
                     recordPostSealMutation.mutate(
                       { opsStatus: 'completed' },
@@ -1719,7 +1735,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                   size="sm"
                   variant="ghost"
                   className="min-h-11"
-                  disabled={recordPostSealMutation.isPending}
+                  disabled={postSealStateUnavailable || recordPostSealMutation.isPending}
                   onClick={() =>
                     recordPostSealMutation.mutate(
                       { opsStatus: 'skipped' },
@@ -1737,7 +1753,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 size="sm"
                 variant="outline"
                 className="min-h-11"
-                disabled={recordPostSealMutation.isPending}
+                disabled={postSealStateUnavailable || recordPostSealMutation.isPending}
                 onClick={() =>
                   recordPostSealMutation.mutate(
                     { opsStatus: 'pending' },

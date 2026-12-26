@@ -185,6 +185,7 @@ describe('SalesInvoiceHandoffSearch & prefill helpers (#5964)', () => {
       buyerName: 'Cong ty TNHH An Phat',
       buyerTaxCode: '0312345678',
       sourceKind: 'crm_quote',
+      envelopeId: '01900000-0000-7000-8000-000000000012',
     });
     expect(built.reference).toContain('CK-7C1ABC');
 
@@ -193,11 +194,13 @@ describe('SalesInvoiceHandoffSearch & prefill helpers (#5964)', () => {
       unitPrice: 'not-a-number',
       buyerTaxCode: 'abc!@#',
       vatRate: '99%',
+      envelopeId: 'not-a-uuid',
     });
     expect(invalid.description).toBe('HD');
     expect(invalid.unitPrice).toBeUndefined();
     expect(invalid.buyerTaxCode).toBeUndefined();
     expect(invalid.vatRate).toBeUndefined();
+    expect(invalid.envelopeId).toBeUndefined();
   });
 
   it('normalizes and validates custom KHAC:x% VAT rates while rejecting invalid KHAC inputs (#6128)', () => {

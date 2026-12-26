@@ -449,7 +449,7 @@ export function LateSaleNotice({ id, reason, error, onChange }: { id: string; re
   );
 }
 
-function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPrefill, quickRetail = false, isInternational = false, onClose }: { initial: FormState; originalNumber: string | null; series: Array<{ id: string; templateNo: string; symbol: string; description: string; isDefault: boolean }>; legalEntityId: string | undefined; handoffPrefill?: { active: boolean; reference: string | null; sourceKind?: string | null }; quickRetail?: boolean; isInternational?: boolean | undefined; onClose: () => void }) {
+function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPrefill, quickRetail = false, isInternational = false, onClose }: { initial: FormState; originalNumber: string | null; series: Array<{ id: string; templateNo: string; symbol: string; description: string; isDefault: boolean }>; legalEntityId: string | undefined; handoffPrefill?: { active: boolean; reference: string | null; sourceKind?: string | null; envelopeId?: string | null }; quickRetail?: boolean; isInternational?: boolean | undefined; onClose: () => void }) {
   const t = useTranslations('salesInvoices');
   const tSeries = useTranslations('einvoiceSeries');
   const f = useFormat();
@@ -477,7 +477,17 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
   const formatDraftMoney = (amount: string) => (draftCurrency ? f.money(amount, draftCurrency) : f.money(amount));
   const save = useMutation({
     mutationFn: () => client.einvoice.drafts.save({ ...toInput(form, locale), draftId: form.draftId, legalEntityId: legalEntityId ?? null }),
-    onSuccess: async () => {
+    onSuccess: async (saved) => {
+      if (handoffPrefill?.envelopeId && !form.draftId && saved?.id) {
+        await client.sign.post_seal
+          .record_action({
+            envelopeId: handoffPrefill.envelopeId,
+            salesInvoiceDraftId: saved.id,
+            idempotencyKey: `post-seal-invoice:${handoffPrefill.envelopeId}:${saved.id}`,
+          })
+          .catch(() => {});
+        void queryClient.invalidateQueries({ queryKey: ['sign', 'post-seal-state', handoffPrefill.envelopeId] });
+      }
       await refresh();
       onClose();
     },
@@ -1941,6 +1951,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                   active: true,
                   reference: prefill?.reference?.trim() || null,
                   sourceKind: prefill?.sourceKind ?? null,
+                  envelopeId: prefill?.envelopeId ?? null,
                 },
               }
             : {})}
