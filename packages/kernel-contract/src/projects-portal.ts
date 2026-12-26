@@ -38,6 +38,11 @@ import {
   type ProjectPortalPublicHandover,
   type ProjectPortalPublicPunchReadiness,
 } from './projects-punch-handover.ts';
+import {
+  PROJECT_DRAWING_PORTAL_LIST_MAX,
+  zProjectPortalPublicDrawing,
+  type ProjectPortalPublicDrawing,
+} from './projects-drawings.ts';
 import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
 
 type PortalTaskStatus = z.infer<typeof zTaskStatus>;
@@ -406,10 +411,16 @@ export const zProjectPortalPublicDeliverable: z.ZodType<
   sizeBytes: z.number().int().positive(),
 });
 
-export const zProjectPortalDeliverableDownloadInput = z.strictObject({
-  token: z.string().regex(PROJECT_PORTAL_TOKEN_PATTERN),
-  attachmentId: zId,
-});
+export const zProjectPortalDeliverableDownloadInput = z.union([
+  z.strictObject({
+    token: z.string().regex(PROJECT_PORTAL_TOKEN_PATTERN),
+    attachmentId: zId,
+  }),
+  z.strictObject({
+    token: z.string().regex(PROJECT_PORTAL_TOKEN_PATTERN),
+    drawingRevisionId: zId,
+  }),
+]);
 export type ProjectPortalDeliverableDownloadInput = z.infer<typeof zProjectPortalDeliverableDownloadInput>;
 
 export interface ProjectIntakeAllowedFields {
@@ -1015,6 +1026,7 @@ export interface ProjectPortalPublicViewOpen {
   siteLogs?: ProjectPortalPublicSiteLog[] | undefined;
   handovers?: ProjectPortalPublicHandover[] | undefined;
   punchReadiness?: ProjectPortalPublicPunchReadiness | null | undefined;
+  drawings?: ProjectPortalPublicDrawing[] | undefined;
 }
 
 export interface ProjectPortalPublicViewOpenInput {
@@ -1045,6 +1057,7 @@ export interface ProjectPortalPublicViewOpenInput {
   siteLogs?: ProjectPortalPublicSiteLog[] | undefined;
   handovers?: ProjectPortalPublicHandover[] | undefined;
   punchReadiness?: ProjectPortalPublicPunchReadiness | null | undefined;
+  drawings?: ProjectPortalPublicDrawing[] | undefined;
 }
 
 export const zProjectPortalPublicViewOpen: z.ZodType<
@@ -1081,6 +1094,7 @@ export const zProjectPortalPublicViewOpen: z.ZodType<
   siteLogs: z.array(zProjectPortalPublicSiteLog).max(PROJECT_SITE_LOG_PORTAL_LIST_MAX).optional(),
   handovers: z.array(zProjectPortalPublicHandover).max(PROJECT_HANDOVER_PORTAL_LIST_MAX).optional(),
   punchReadiness: zProjectPortalPublicPunchReadiness.nullable().optional(),
+  drawings: z.array(zProjectPortalPublicDrawing).max(PROJECT_DRAWING_PORTAL_LIST_MAX).optional(),
 });
 
 export type ProjectPortalPublicView = ProjectPortalPublicViewOtpRequired | ProjectPortalPublicViewOpen;

@@ -4,6 +4,7 @@
 //   ('a' | 'b' | 'c' | null) live in ludy_crm.party_profile (never altering ludy_kernel.party).
 // - Monthly/quarterly org and member revenue targets live in ludy_crm.sales_target in the org's base_currency decimal strings (#11193).
 import { z } from 'zod';
+import { isValidBirthdayParts } from './crm-lifecycle.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 const zTargetCurrency = z.string().regex(/^[A-Z]{3}$/, 'ISO 4217 currency code');
@@ -64,6 +65,9 @@ export const zPartyProfile = z.strictObject({
   targetNotes: z.string().nullable(),
   tags: z.array(z.string()).optional(),
   priceListId: zId.nullable().optional(),
+  birthMonth: z.number().int().min(1).max(12).nullable().optional(),
+  birthDay: z.number().int().min(1).max(31).nullable().optional(),
+  birthYear: z.number().int().min(1900).max(2100).nullable().optional(),
   archivedAt: z.string().nullable().optional(),
   updatedAt: z.string(),
 });
@@ -74,14 +78,29 @@ export const zPartyProfileGetInput = z.strictObject({
 });
 export type PartyProfileGetInput = z.infer<typeof zPartyProfileGetInput>;
 
-export const zPartyProfileSetInput = z.strictObject({
-  partyId: zId,
-  lifecycleStage: zPartyLifecycleStage,
-  targetTier: zTargetAccountTier.nullable().optional(),
-  targetOwnerUserId: zId.nullable().optional(),
-  targetNotes: z.string().max(PARTY_PROFILE_NOTES_MAX).nullable().optional(),
-  tags: z.array(z.string().max(PARTY_TAG_MAX_LENGTH)).max(PARTY_TAGS_MAX_PER_PARTY).optional(),
-});
+export const zPartyProfileSetInput = z
+  .strictObject({
+    partyId: zId,
+    lifecycleStage: zPartyLifecycleStage,
+    targetTier: zTargetAccountTier.nullable().optional(),
+    targetOwnerUserId: zId.nullable().optional(),
+    targetNotes: z.string().max(PARTY_PROFILE_NOTES_MAX).nullable().optional(),
+    tags: z.array(z.string().max(PARTY_TAG_MAX_LENGTH)).max(PARTY_TAGS_MAX_PER_PARTY).optional(),
+    birthMonth: z.number().int().min(1).max(12).nullable().optional(),
+    birthDay: z.number().int().min(1).max(31).nullable().optional(),
+    birthYear: z.number().int().min(1900).max(2100).nullable().optional(),
+  })
+  .superRefine((v, ctx) => {
+    const anyProvided = v.birthMonth !== undefined || v.birthDay !== undefined || v.birthYear !== undefined;
+    if (!anyProvided) return;
+    if (!isValidBirthdayParts(v.birthMonth ?? null, v.birthDay ?? null, v.birthYear ?? null)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['birthDay'],
+        message: 'Invalid birth date',
+      });
+    }
+  });
 export type PartyProfileSetInput = z.infer<typeof zPartyProfileSetInput>;
 
 const zPartyBulkIds = z.array(zId).min(1).max(PARTY_BULK_MAX);

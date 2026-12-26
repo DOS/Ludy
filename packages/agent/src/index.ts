@@ -15,10 +15,12 @@ const cleanOptionalInvoiceText = (value: string | null): string | null => (value
 export * from './ads-campaign.ts';
 export * from './conversation.ts';
 export * from './inbox-faq-mining.ts';
+export * from './inbox-comment-mining.ts';
 export * from './crm-custom-fields.ts';
 export * from './crm-csat-recovery.ts';
 export * from './crm-order-return-triage.ts';
 export * from './crm-loyalty.ts';
+export * from './crm-lifecycle.ts';
 export * from './crm-referral.ts';
 export * from './social-campaign-qr-copy.ts';
 export * from './social-marketing-campaign-ai.ts';

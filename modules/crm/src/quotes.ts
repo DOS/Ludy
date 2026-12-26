@@ -491,7 +491,7 @@ function summary(r: SummaryRow, now: Date, maskGiftCard = false): QuoteSummary {
 async function loadLines(ctx: Reader, quoteId: string, acceptedLineNos?: readonly number[] | null): Promise<QuoteLine[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_crm.quote_line')
-    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected', 'warranty_months'])
+    .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'quote_preset_id', 'optional', 'selected', 'warranty_months'])
     .where('org_id', '=', ctx.orgId)
     .where('quote_id', '=', quoteId)
     .orderBy('line_no')
@@ -509,6 +509,7 @@ async function loadLines(ctx: Reader, quoteId: string, acceptedLineNos?: readonl
     amount: money(l.amount).toFixed(),
     vatAmount: money(l.vat_amount).toFixed(),
     stockItemId: l.stock_item_id,
+    quotePresetId: l.quote_preset_id,
     optional: l.optional,
     selected: locked ? l.kind === 'text' || locked.has(l.line_no) : l.selected,
     warrantyMonths: l.warranty_months,
@@ -645,6 +646,7 @@ interface LineRow {
   amount: string;
   vat_amount: string;
   stock_item_id: string | null;
+  quote_preset_id: string | null;
   optional: boolean;
   selected: boolean;
   warranty_months: number | null;
@@ -659,7 +661,7 @@ function computeRows(lines: readonly QuoteLineInput[], currency: string = 'VND')
   const rows: LineRow[] = lines.map((line, i): LineRow => {
     const lineNo = i + 1;
     if (line.kind === 'text') {
-      return { line_no: lineNo, kind: 'text', description: line.description, unit: null, quantity: null, unit_price: null, discount_percent: '0', vat_rate: null, amount: '0', vat_amount: '0', stock_item_id: null, optional: false, selected: true, warranty_months: null };
+      return { line_no: lineNo, kind: 'text', description: line.description, unit: null, quantity: null, unit_price: null, discount_percent: '0', vat_rate: null, amount: '0', vat_amount: '0', stock_item_id: null, quote_preset_id: null, optional: false, selected: true, warranty_months: null };
     }
     if (money(line.quantity).lessThanOrEqualTo(0) || money(line.unitPrice).lessThanOrEqualTo(0)) {
       throw new DomainError('QUOTE_LINE_INVALID', 422, `Dòng ${lineNo}: số lượng và đơn giá phải lớn hơn 0`);
@@ -687,6 +689,7 @@ function computeRows(lines: readonly QuoteLineInput[], currency: string = 'VND')
       amount: totals.amount,
       vat_amount: totals.vatAmount,
       stock_item_id: line.stockItemId ?? null,
+      quote_preset_id: line.quotePresetId ?? null,
       optional,
       selected,
       warranty_months: line.warrantyMonths ?? null,
@@ -700,6 +703,18 @@ function computeRows(lines: readonly QuoteLineInput[], currency: string = 'VND')
 
 async function insertLines(ctx: CommandContext, quoteId: string, rows: readonly LineRow[]): Promise<void> {
   if (rows.length === 0) return;
+  const presetIds = [...new Set(rows.map((r) => r.quote_preset_id).filter((id): id is string => id !== null))];
+  if (presetIds.length > 0) {
+    const found = await ctx.trx
+      .selectFrom('ludy_crm.quote_preset')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', presetIds)
+      .execute();
+    if (found.length !== presetIds.length) {
+      throw new DomainError('QUOTE_PRESET_NOT_FOUND', 422, 'Không tìm thấy mục hàng mẫu đã chọn trong danh mục của tổ chức');
+    }
+  }
   await ctx.trx
     .insertInto('ludy_crm.quote_line')
     .values(rows.map((r) => ({ org_id: ctx.orgId, quote_id: quoteId, ...r })))
@@ -1079,7 +1094,7 @@ export const quoteRevise = defineCommand({
     const setting = await loadSetting(ctx);
     const lines = await ctx.trx
       .selectFrom('ludy_crm.quote_line')
-      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'optional', 'selected', 'warranty_months'])
+      .select(['line_no', 'kind', 'description', 'unit', 'quantity', 'unit_price', 'discount_percent', 'vat_rate', 'amount', 'vat_amount', 'stock_item_id', 'quote_preset_id', 'optional', 'selected', 'warranty_months'])
       .where('org_id', '=', ctx.orgId)
       .where('quote_id', '=', source.id)
       .orderBy('line_no')

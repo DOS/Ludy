@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { ORDER_MILESTONE_URGENCY_KEY_IDS, SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, contactShareItems, conversationItems, crmAffiliateSettlementItems, crmDueBackItems, crmGiftCardItems, crmGroupSessionItems, crmItems, crmLoyaltyItems, crmOrderMilestoneItems, crmReferralItems, crmReferralRewardItems, crmReviewAskItems, crmServicePackItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { ORDER_MILESTONE_URGENCY_KEY_IDS, SHIPMENT_STATUS_KEY_IDS, adsAutoboostRefusalItems, adsItems, channelItems, commentLeadItems, contactShareItems, conversationItems, crmAffiliateSettlementItems, crmDueBackItems, crmGiftCardItems, crmGroupSessionItems, crmItems, crmLoyaltyItems, crmOrderMilestoneItems, crmReferralItems, crmReferralRewardItems, crmReviewAskItems, crmServicePackItems, crmShipmentItems, crmSignalItems, crmZnsUnknownItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
@@ -315,6 +315,23 @@ describe('Engage wake feed helpers', () => {
     expect(Object.hasOwn(LINE_WAKE_EVENTS, items[0]!.type)).toBe(true);
     expect(() => wakeBody({ ...head(items[0]!.type), data: items[0]!.data })).not.toThrow();
     expect(contactShareItems({ shares: [] })).toEqual([]);
+  });
+
+  it('turns auto-hidden phone comment leads into engage.comment_phone_lead events with ids and Vietnam calendar day only (#12845)', () => {
+    const [logId, conversationId] = [randomUUID(), randomUUID()];
+    // 18:00 UTC is 01:00 the next day in Vietnam.
+    const items = commentLeadItems({ leads: [{ logId, conversationId, detectedAt: '2026-12-12T18:00:00.000Z' }] });
+    expect(items).toEqual([
+      {
+        type: 'engage.comment_phone_lead',
+        key: `engage_comment_phone_lead:${logId}:2026-12-13`,
+        data: { conversation_id: conversationId, log_id: logId, on: '2026-12-13' },
+      },
+    ]);
+    expect(items[0]!.key).toMatch(KEY);
+    expect(Object.hasOwn(LINE_WAKE_EVENTS, items[0]!.type)).toBe(true);
+    expect(() => wakeBody({ ...head(items[0]!.type), data: items[0]!.data })).not.toThrow();
+    expect(commentLeadItems({ leads: [] })).toEqual([]);
   });
 
   it('turns Google review ask rows into engage.review_ask_due events keyed by party and completion day (#8180)', () => {

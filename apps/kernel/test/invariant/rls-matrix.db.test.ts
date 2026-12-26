@@ -229,8 +229,7 @@ const PENDING_TABLES = new Set<string>([
   // #12631 (Wave H5, graduated from Step 0 #12635): ludy_crm.order_return_claim graduated to active RLS checks.
   // #12627 (Wave H1, graduated from Step 0 #12639): ludy_crm.quote_payment_milestone and ludy_crm.sales_order_payment_milestone graduated to active RLS checks.
   // #12847 (Wave I3, graduated from Step 0 #12853): ludy_crm.affiliate_partner and append-only ludy_crm.affiliate_commission_ledger graduated to active RLS checks.
-  // #12846 (Wave I2, Step 0): CRM birthday perks & consumable reorder cadence reminder log/dedupe table.
-  'ludy_crm.lifecycle_reminder',
+  // #12846 (Wave I2, graduated from Step 0 #12856): ludy_crm.lifecycle_reminder graduated to active RLS checks.
   // #12849 (Wave I5, Step 0): opted-in contacts waiting for a sold-out mini-catalog item. Lands before its table.
   'ludy_crm.restock_waitlist',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
@@ -296,11 +295,7 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
-  // #12845 (Wave I1, Step 0): org-scoped Facebook/Instagram comment anti-sniping auto-hide and keyword comment-to-DM funnel tables (user, system, or whole-org mcp_company read; owner/admin or system write). Land before their migration.
-  'ludy_kernel.conversation_comment_log',
-  'ludy_kernel.conversation_comment_opt_out',
-  'ludy_kernel.conversation_comment_rule',
-  'ludy_kernel.conversation_comment_suggestion',
+  // #12845 (Wave I1, Step 0 #12857 -> Step 1): ludy_kernel.conversation_comment_log, conversation_comment_opt_out, conversation_comment_rule, and conversation_comment_suggestion graduated to active RLS checks.
   // #12306 (Wave E4, Step 0 #12319 -> Step 1): ludy_kernel.conversation_faq_hit, ludy_kernel.conversation_faq_rule, and ludy_kernel.conversation_faq_suggestion graduated to active RLS checks.
   // #12307 (Wave E5, graduated from Step 0 #12324): ludy_kernel.web_chat_session (MACHINERY) and ludy_kernel.web_chat_widget graduated to active RLS checks.
   // #12196 (Phase A2, Step 0 #12197 -> Step 1): ludy_kernel.member_nav_prefs graduated to active RLS checks.
@@ -344,13 +339,13 @@ const PENDING_TABLES = new Set<string>([
   // #12551 Step 0 (#12510) -> Slice 1 (Wave 41B): ludy_projects.project_material_receipt graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #12670 Step 0 (#12626) -> Slice 1 (Wave 42B): ludy_projects.project_punch_items, project_punch_item_photos, and project_handovers graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed (plus project_owner_write_allowed on project_handovers).
   // #12912 Step 0 (#12883) -> Slice 1 (Wave 43B): ludy_projects.project_equipment_assets, project_equipment_checkouts, and project_equipment_photos graduated to active RLS checks under user/system read + briefing_sealed_closed (plus #2604 project_visibility on checkouts and photos).
-  // #13006 (Projects Wave 44B Step 0): per-project drawing register and revision register under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed. Lands before their tables.
-  'ludy_projects.project_drawing_revisions',
-  'ludy_projects.project_drawings',
+  // #13028 Step 0 (#13006) -> Slice 1 (Wave 44B): ludy_projects.project_drawings and project_drawing_revisions graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
   // #12482 Step 0 -> #12483 (eSign Wave 43-CA Step 1): ludy_sign.member_ca_connection graduated to active MACHINERY RLS checks.
+  // #13039 (eSign Wave 54A Slice 189 Step 0): persistent post-seal handoff state ledger; user or system context only, agent reads none. Lands before its migration.
+  'ludy_sign.envelope_post_seal_state',
   // #11871 Step 0 -> Step 1 (eSign Wave 38B Slice 108): ludy_sign.envelope_change_request graduated to active RLS checks.
   // #11262 (eSign Wave 37 Step 0 -> 37A-2): opt-in external template catalog sources. Lands before its table.
   // #11262 Step 0 -> #11285 (eSign Wave 37C Slice 105): ludy_sign.signer_page_view graduated to active RLS checks.
@@ -685,6 +680,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_sign.envelope_folder', () => 'false'], // Envelope-to-folder assignment (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.envelope_installment', () => 'false'], // Multi-installment payment schedule row (#7829 Wave 4 Slice 30); user or system context only, agent reads none.
   ['ludy_sign.envelope_page_text', () => 'false'], // Per-page extracted PDF/DOCX text for Contract Vault FTS (#6023 Slice 7c-4); user or system context only, agent reads none.
+  ['ludy_sign.envelope_post_seal_state', () => 'false'], // Persistent post-seal handoff state ledger (#13039 Wave 54A Slice 189 Step 0); user or system context only, agent reads none.
   ['ludy_sign.envelope_star', () => 'false'], // Per-member starred envelope state (#7358 / #7353 Slice 15a); read in a user context only, agent reads none.
   ['ludy_sign.folder', () => 'false'], // Per-org eSign folder (#7358 / #7353 Slice 15a); user or system context only, agent reads none.
   ['ludy_sign.member_signature', () => 'false'], // A member's own saved signature and initials (#3817); read in a user context only.
@@ -9230,7 +9226,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12845 (Wave I1, Step 0): idempotent per-(org_id, action_kind, comment_external_id) log for FB/IG comment phone auto-hide and keyword private-reply actions plus hidden-phone lead follow-up queue (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12845 (Wave I1, graduated from Step 0 #12857): idempotent per-(org_id, action_kind, comment_external_id) log for FB/IG comment phone auto-hide and keyword private-reply actions plus hidden-phone lead follow-up queue (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_kernel.conversation_comment_log': {
     make: (o) => {
       const connection = channelConnectionRow(o);
@@ -9252,7 +9248,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12845 (Wave I1, Step 0): keyed-hash opt-out ledger for FB/IG comment-to-DM automation (no raw external user IDs; user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12845 (Wave I1, graduated from Step 0 #12857): keyed-hash opt-out ledger for FB/IG comment-to-DM automation (no raw external user IDs; user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_kernel.conversation_comment_opt_out': {
     make: (o) => {
       const connection = channelConnectionRow(o);
@@ -9268,7 +9264,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #12845 (Wave I1, Step 0): org-scoped deterministic owner-approved fixed keyword comment-to-DM rules (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12845 (Wave I1, graduated from Step 0 #12857): org-scoped deterministic owner-approved fixed keyword comment-to-DM rules (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_kernel.conversation_comment_rule': {
     make: (o) => ({
       row: {
@@ -9285,7 +9281,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #12845 (Wave I1, Step 0): org-scoped tainted Dy weekly uncaptured high-intent comment rule suggestions awaiting owner/admin approval (user/system read; owner/admin or system write). Lands in PENDING_TABLES before its migration.
+  // #12845 (Wave I1, graduated from Step 0 #12857): org-scoped tainted Dy weekly uncaptured high-intent comment rule suggestions awaiting owner/admin approval (user, system, or whole-org mcp_company read; owner/admin or system write).
   'ludy_kernel.conversation_comment_suggestion': {
     make: (o) => ({
       row: {
@@ -13209,6 +13205,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // eSign Wave 54A Slice 189 (#13039 Step 0): persistent post-seal handoff ledger row bound to an envelope; user or system context only, agent reads none. Lands in PENDING_TABLES before its migration.
+  'ludy_sign.envelope_post_seal_state': {
+    make: (o) => {
+      const envelope = signEnvelopeRow(o);
+      return {
+        setup: [{ table: 'ludy_sign.envelope', values: envelope }],
+        row: {
+          org_id: o.id,
+          envelope_id: envelope.id,
+          contract_direction: 'revenue',
+          ops_status: 'pending',
+          updated_by: o.owner,
+        },
+      };
+    },
+  },
   // eSign Slice 15a (#7358 / #7353, step 0): per-member starred envelope state (AUTHOR_ONLY); read and written by that member alone in a user context.
   'ludy_sign.envelope_star': {
     make: (o) => {
@@ -16265,8 +16277,6 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('server_url' in baseRow ? { server_url: `https://mcp-${tag()}.example.com/v1` } : {}),
               ...('run_key' in baseRow ? { run_key: `rls-run-${tag()}` } : {}),
               ...('cluster_key' in baseRow ? { cluster_key: `cluster-${tag()}` } : {}),
-              ...('comment_external_id' in baseRow ? { comment_external_id: `cmt-${tag()}` } : {}),
-              ...('external_user_id_hash' in baseRow ? { external_user_id_hash: hex64() } : {}),
               ...('seq_no' in baseRow
                 ? (() => {
                     const nextSeq = ++freshSeqNo;

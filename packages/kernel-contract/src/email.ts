@@ -1160,6 +1160,9 @@ export const zEmailSegmentFilter = z.strictObject({
   loyaltyTiers: z.array(zLoyaltyTierCode).min(1).max(LOYALTY_TIERS_MAX).optional(),
   minLtv: zLoyaltyAmount.optional(),
   repeatBuyer: z.boolean().optional(),
+  // Customer Birthday Perks & Consumable Reorder Cadence rules (#12846, Wave I2).
+  birthdayMonth: z.union([z.literal('current'), z.number().int().min(1).max(12)]).optional(),
+  reorderDue: z.boolean().optional(),
 });
 export type EmailSegmentFilter = z.infer<typeof zEmailSegmentFilter>;
 

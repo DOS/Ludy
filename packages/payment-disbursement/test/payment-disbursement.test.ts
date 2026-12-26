@@ -179,4 +179,81 @@ describe('@ludy/payment-disbursement', () => {
     const resolved = await sandbox.getDisbursementStatus('', 'LUDY-333333333333333333333333');
     expect(resolved.status).toBe('succeeded');
   });
+
+  it('preserves earlier item results and fails remaining items on mid-batch credentials (92/97) or clock (90/91) rejection', async () => {
+    for (const rejectCode of ['92', '97', '90', '91']) {
+      let callCount = 0;
+      const provider = createTingeeDisbursementProvider({
+        allowlistedFetch: async () => {
+          callCount++;
+          if (callCount === 1) {
+            return new Response(
+              JSON.stringify({ code: '00', data: { transactionId: 'TG-OK-1', status: 'submitted' } }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+          }
+          return new Response(JSON.stringify({ code: rejectCode, message: 'rejected' }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+        host: TINGEE_DISBURSEMENT_UAT_HOST,
+        now: () => new Date('2026-12-25T10:00:00.000Z'),
+      });
+
+      const results = await provider.submitBatch(SECRET, {
+        batchId: `batch-${rejectCode}`,
+        items: [
+          {
+            idempotencyKey: 'LUDY-111111111111111111111111',
+            amount: '1000000.0000',
+            currency: 'VND',
+            beneficiaryBankCode: 'VCB',
+            beneficiaryAccountNumber: '0123456789',
+            beneficiaryAccountName: 'NCC A',
+            description: 'HD 1',
+          },
+          {
+            idempotencyKey: 'LUDY-222222222222222222222222',
+            amount: '2000000.0000',
+            currency: 'VND',
+            beneficiaryBankCode: 'ACB',
+            beneficiaryAccountNumber: '9876543210',
+            beneficiaryAccountName: 'NCC B',
+            description: 'HD 2',
+          },
+          {
+            idempotencyKey: 'LUDY-333333333333333333333333',
+            amount: '3000000.0000',
+            currency: 'VND',
+            beneficiaryBankCode: 'TCB',
+            beneficiaryAccountNumber: '5555666677',
+            beneficiaryAccountName: 'NCC C',
+            description: 'HD 3',
+          },
+        ],
+      });
+
+      // Must stop after item 2 fails (no HTTP call for item 3) and return all 3 results.
+      expect(callCount).toBe(2);
+      expect(results).toEqual([
+        {
+          idempotencyKey: 'LUDY-111111111111111111111111',
+          status: 'submitted',
+          providerTxId: 'TG-OK-1',
+          settledAt: undefined,
+        },
+        {
+          idempotencyKey: 'LUDY-222222222222222222222222',
+          status: 'failed',
+          providerCode: rejectCode,
+        },
+        {
+          idempotencyKey: 'LUDY-333333333333333333333333',
+          status: 'failed',
+          providerCode: rejectCode,
+        },
+      ]);
+    }
+  });
 });

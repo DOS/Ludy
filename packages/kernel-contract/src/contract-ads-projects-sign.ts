@@ -125,6 +125,25 @@ import {
   zProjectEquipmentPhotoDeleteResult,
 } from './projects-equipment.ts';
 import {
+  zProjectDrawingArchiveInput,
+  zProjectDrawingCreateInput,
+  zProjectDrawingDeleteInput,
+  zProjectDrawingDeleteResult,
+  zProjectDrawingDetail,
+  zProjectDrawingGetInput,
+  zProjectDrawingListInput,
+  zProjectDrawingListResult,
+  zProjectDrawingMutateResult,
+  zProjectDrawingRevisionApproveIfcInput,
+  zProjectDrawingRevisionDeleteInput,
+  zProjectDrawingRevisionDeleteResult,
+  zProjectDrawingRevisionListInput,
+  zProjectDrawingRevisionListResult,
+  zProjectDrawingRevisionMutateResult,
+  zProjectDrawingRevisionSupersedeInput,
+  zProjectDrawingUpdateInput,
+} from './projects-drawings.ts';
+import {
   zProjectMessengerCardPreviewInput,
   zProjectMessengerCardPreviewResult,
   zProjectMessengerThreadActionsInput,
@@ -2839,6 +2858,34 @@ export const projectsContract = {
     applyProposal: oc
       .input(zProjectEquipmentApplyProposalInput.extend({ idempotencyKey: zId }))
       .output(zProjectEquipmentApplyProposalResult),
+  },
+  drawings: {
+    list: oc.input(zProjectDrawingListInput).output(zProjectDrawingListResult),
+    get: oc.input(zProjectDrawingGetInput).output(zProjectDrawingDetail),
+    create: oc
+      .input(zProjectDrawingCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectDrawingMutateResult),
+    update: oc
+      .input(zProjectDrawingUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectDrawingMutateResult),
+    archive: oc
+      .input(zProjectDrawingArchiveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectDrawingMutateResult),
+    delete: oc
+      .input(zProjectDrawingDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectDrawingDeleteResult),
+    listRevisions: oc
+      .input(zProjectDrawingRevisionListInput)
+      .output(zProjectDrawingRevisionListResult),
+    approveIfc: oc
+      .input(zProjectDrawingRevisionApproveIfcInput.extend({ idempotencyKey: zId }))
+      .output(zProjectDrawingRevisionMutateResult),
+    supersede: oc
+      .input(zProjectDrawingRevisionSupersedeInput.extend({ idempotencyKey: zId }))
+      .output(zProjectDrawingRevisionMutateResult),
+    deleteRevision: oc
+      .input(zProjectDrawingRevisionDeleteInput.extend({ idempotencyKey: zId }))
+      .output(zProjectDrawingRevisionDeleteResult),
   },
   costControl: {
     summary: oc

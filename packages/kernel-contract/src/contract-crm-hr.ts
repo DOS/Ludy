@@ -56,6 +56,12 @@ import {
   zQuietCustomerSettingSet,
 } from './crm-pre-meeting-brief.ts';
 import {
+  zHrRecruitingCandidateDetail360Input,
+  zHrRecruitingCandidateDetail360Result,
+  zHrRecruitingPipelineBoardInput,
+  zHrRecruitingPipelineBoardResult,
+} from './hr-stage46.ts';
+import {
   zHrAttendanceBonusPolicyActionResult,
   zHrAttendanceBonusPolicyCreate,
   zHrAttendanceBonusPolicyList,
@@ -431,6 +437,22 @@ import {
   zSalesWeekSummary,
   zSalesWeekSummaryInput,
 } from './crm-sales-week.ts';
+import {
+  zLifecycleDueListInput,
+  zLifecycleDueListResult,
+  zLifecycleEnrollSequenceInput,
+  zLifecycleEnrollSequenceResult,
+  zLifecycleIssueVoucherInput,
+  zLifecycleIssueVoucherResult,
+  zLifecycleSendReminderInput,
+  zLifecycleSendReminderResult,
+  zLifecycleSnoozeInput,
+  zLifecycleSnoozeResult,
+  zLifecycleSuggestBirthdayCampaignInput,
+  zLifecycleSuggestBirthdayCampaignResult,
+  zLifecycleSuggestMessageInput,
+  zLifecycleSuggestMessageResult,
+} from './crm-lifecycle.ts';
 import {
   zLoyaltyCampaignSuggestInput,
   zLoyaltyCampaignSuggestOutput,
@@ -2129,6 +2151,16 @@ export const crmContract = {
     sendExpiryReminder: oc.input(zGiftCardSendExpiryReminderInput).output(zGiftCardSendExpiryReminderResult),
     draftPromoCopy: oc.input(zGiftCardPromoDraftInput).output(zGiftCardPromoDraftResult),
   },
+  // Customer Birthday Perks and Product Consumable Reorder Cadence (#12846, Wave I2).
+  lifecycle: {
+    dueList: oc.input(zLifecycleDueListInput).output(zLifecycleDueListResult),
+    issueVoucher: oc.input(zLifecycleIssueVoucherInput).output(zLifecycleIssueVoucherResult),
+    enrollSequence: oc.input(zLifecycleEnrollSequenceInput).output(zLifecycleEnrollSequenceResult),
+    snooze: oc.input(zLifecycleSnoozeInput).output(zLifecycleSnoozeResult),
+    sendReminder: oc.input(zLifecycleSendReminderInput).output(zLifecycleSendReminderResult),
+    suggestMessage: oc.input(zLifecycleSuggestMessageInput).output(zLifecycleSuggestMessageResult),
+    suggestBirthdayCampaign: oc.input(zLifecycleSuggestBirthdayCampaignInput).output(zLifecycleSuggestBirthdayCampaignResult),
+  },
   // External Collaborator (CTV / KOC) Affiliate Tracking Links & Monthly Commission Statements (#12847, Wave I3).
   affiliates: {
     partnerList: oc.input(zAffiliatePartnerListInput).output(zAffiliatePartnerListResult),
@@ -3039,6 +3071,9 @@ export const hrContract = {
   // Lightweight recruiting (#3425, Stage 3 slice 3b-2): openings, candidate pipeline, calendar interviews,
   // 1-click hire to payroll employee + initial employment, and Ly pseudonymized screening brief.
   recruiting: {
+    pipeline: {
+      board: oc.input(zHrRecruitingPipelineBoardInput).output(zHrRecruitingPipelineBoardResult),
+    },
     openings: {
       list: oc.input(zHrOpeningList).output(z.array(zHrOpeningView)),
       add: oc.input(zHrOpeningAdd).output(zHrOpeningWritten),
@@ -3048,6 +3083,7 @@ export const hrContract = {
     candidates: {
       list: oc.input(zHrCandidateList).output(z.array(zHrCandidateView)),
       get: oc.input(zHrCandidateRef).output(zHrCandidateView),
+      detail360: oc.input(zHrRecruitingCandidateDetail360Input).output(zHrRecruitingCandidateDetail360Result),
       add: oc.input(zHrCandidateAdd).output(zHrCandidateWritten),
       edit: oc.input(zHrCandidateEdit).output(zHrCandidateWritten),
       moveStage: oc.input(zHrCandidateMoveStage).output(zHrCandidateWritten),

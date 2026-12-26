@@ -11,7 +11,7 @@ import {
   type DisbursementItemStatus,
   type DisbursementProviderDb,
 } from '@ludy/db';
-import { money } from '@ludy/l10n-vn';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import {
   DomainError,
   defineCommand,
@@ -19,8 +19,14 @@ import {
   hasFreshMfa,
   type CommandContext,
 } from '@ludy/kernel-runtime';
+import { prefixConditionSql } from './account-prefix-sql.ts';
+import { assertUsableAccounts } from './accounts.ts';
+import { booksOn, regimeOf } from './books.ts';
+import { accountFor, isInternationalRegime } from './domain/account-map.ts';
+import { lockFxPartyBalance } from './fx-settlement.ts';
+import { validateVoucherInvoiceAllocations } from './invoice-allocations.ts';
+import { namedPaymentsByDocument } from './named-receipts.ts';
 const VOUCHER_COMMAND = 'finance.voucher.record';
-import { HOLDER_PLACE, NUMBER_PLACE, supplierSubject } from './supplier-bank-account.ts';
 import {
   suggestDisbursementBatch,
   type DisbursementBatchSuggestion,
@@ -156,6 +162,216 @@ interface LockedPaymentRow {
   entity_allowed: boolean;
 }
 
+function disbursementVoucherAccounts(regime: ReturnType<typeof regimeOf>): { cashAccount: string; apAccount: string } | null {
+  if (regime === 'tt133') return { cashAccount: '1121', apAccount: '331' };
+  if (regime === 'tt99') return { cashAccount: '112', apAccount: '331' };
+  if (isInternationalRegime(regime)) {
+    return {
+      cashAccount: accountFor(regime, 'bank_account'),
+      apAccount: accountFor(regime, 'accounts_payable'),
+    };
+  }
+  return null;
+}
+
+async function hasSufficientOpenApBalance(
+  ctx: CommandContext,
+  items: ReadonlyArray<{ purchaseDocumentId: string; amount: string }>,
+  excludeBatchId?: string,
+): Promise<boolean> {
+  if (items.length === 0) return false;
+  const docIds = [...new Set(items.map((i) => i.purchaseDocumentId.toLowerCase()))].sort();
+  const { rows: docs } = await sql<{
+    id: string;
+    legal_entity_id: string;
+    kept_party_id: string;
+    total: string;
+  }>`
+    SELECT d.id,
+           d.legal_entity_id,
+           coalesce(pa.duplicate_of, pa.id) AS kept_party_id,
+           d.total::text AS total
+    FROM ludy_finance.purchase_document d
+    JOIN ludy_kernel.party pa ON pa.org_id = d.org_id AND pa.id = d.party_id
+    WHERE d.org_id = ${ctx.orgId}::uuid
+      AND d.id = ANY(${docIds}::uuid[])
+      AND d.direction = 'purchase'
+      AND d.total > 0
+  `.execute(ctx.trx);
+
+  const docById = new Map(docs.map((d) => [d.id.toLowerCase(), d]));
+  if (docById.size !== docIds.length) return false;
+
+  const today = await vietnamToday(ctx.trx);
+  const accountsByEntity = new Map<string, { cashAccount: string; apAccount: string }>();
+  const docIdsByPrefix = new Map<string, string[]>();
+  for (const doc of docs) {
+    let accts = accountsByEntity.get(doc.legal_entity_id);
+    if (!accts) {
+      const regime = regimeOf(await booksOn(ctx, doc.legal_entity_id, today));
+      const resolved = disbursementVoucherAccounts(regime);
+      if (!resolved) return false;
+      try {
+        await assertUsableAccounts(ctx, [resolved.cashAccount, resolved.apAccount], {
+          legalEntityId: doc.legal_entity_id,
+          date: today,
+        });
+      } catch (err) {
+        if (err instanceof DomainError && (err.code === 'UNKNOWN_ACCOUNT' || err.code === 'ACCOUNT_INACTIVE')) {
+          return false;
+        }
+        throw err;
+      }
+      accts = resolved;
+      accountsByEntity.set(doc.legal_entity_id, accts);
+    }
+    const list = docIdsByPrefix.get(accts.apAccount) ?? [];
+    list.push(doc.id);
+    docIdsByPrefix.set(accts.apAccount, list);
+  }
+
+  const namedPaid = new Map<string, DecimalValue>();
+  for (const [apPrefix, prefixDocIds] of docIdsByPrefix) {
+    const partial = await namedPaymentsByDocument(ctx, prefixDocIds, undefined, apPrefix);
+    for (const [k, v] of partial) namedPaid.set(k, v);
+  }
+
+  const batchByDoc = new Map<string, DecimalValue>();
+  const batchByParty = new Map<
+    string,
+    {
+      legalEntityId: string;
+      keptPartyId: string;
+      total: DecimalValue;
+      docTotals: Map<string, DecimalValue>;
+    }
+  >();
+
+  for (const item of items) {
+    const docId = item.purchaseDocumentId.toLowerCase();
+    const doc = docById.get(docId);
+    if (!doc) return false;
+    const itemAmt = money(item.amount);
+    const paid = namedPaid.get(docId) ?? money('0');
+    const remainingOpen = Decimal.max(money('0'), money(doc.total).minus(paid));
+    if (remainingOpen.lt(itemAmt)) return false;
+
+    const nextDocSum = (batchByDoc.get(docId) ?? money('0')).plus(itemAmt);
+    if (nextDocSum.gt(remainingOpen)) return false;
+    batchByDoc.set(docId, nextDocSum);
+
+    const partyKey = `${doc.legal_entity_id}:${doc.kept_party_id}`;
+    const existingParty = batchByParty.get(partyKey);
+    if (existingParty) {
+      existingParty.total = existingParty.total.plus(itemAmt);
+      existingParty.docTotals.set(docId, (existingParty.docTotals.get(docId) ?? money('0')).plus(itemAmt));
+    } else {
+      batchByParty.set(partyKey, {
+        legalEntityId: doc.legal_entity_id,
+        keptPartyId: doc.kept_party_id,
+        total: itemAmt,
+        docTotals: new Map([[docId, itemAmt]]),
+      });
+    }
+  }
+
+  // Verify net AP control ledger balance (331 / international AP) per (legalEntityId, keptPartyId)
+  // minus any other live disbursement items for that supplier whose voucher is not yet posted
+  // (capped per item at its invoice's remaining open amount so an item settled via a separate
+  // manual allocated voucher is never subtracted twice).
+  for (const group of batchByParty.values()) {
+    const apPrefix = accountsByEntity.get(group.legalEntityId)?.apAccount ?? '331';
+    const partyGroupIdsSql = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${group.keptPartyId}::uuid OR pg.duplicate_of = ${group.keptPartyId}::uuid)`;
+    const { rows: balRows } = await sql<{ balance: string }>`
+      SELECT coalesce(pg_catalog.sum(l.credit - l.debit), 0)::text AS balance
+      FROM ludy_finance.journal_line l
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.legal_entity_id = ${group.legalEntityId}::uuid
+        AND ${prefixConditionSql(sql.ref('l.account_code'), apPrefix)}
+        AND l.party_id IN (${partyGroupIdsSql})
+    `.execute(ctx.trx);
+    const { rows: unpostedItems } = await sql<{
+      purchase_document_id: string;
+      amount: string;
+      doc_total: string;
+    }>`
+      SELECT i.purchase_document_id, i.amount::text AS amount, d.total::text AS doc_total
+      FROM ludy_finance.disbursement_batch_item i
+      JOIN ludy_finance.supplier_payment sp
+        ON sp.org_id = i.org_id AND sp.id = i.supplier_payment_id
+      JOIN ludy_finance.purchase_document d
+        ON d.org_id = i.org_id AND d.id = i.purchase_document_id
+      WHERE i.org_id = ${ctx.orgId}::uuid
+        AND i.legal_entity_id = ${group.legalEntityId}::uuid
+        AND sp.party_id IN (${partyGroupIdsSql})
+        AND i.status IN ('queued', 'submitting', 'submitted', 'ambiguous', 'succeeded')
+        ${excludeBatchId ? sql`AND i.batch_id <> ${excludeBatchId}::uuid` : sql``}
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.cash_voucher cv
+          WHERE cv.org_id = i.org_id
+            AND i.voucher_proposal_id IS NOT NULL
+            AND cv.proposal_id = i.voucher_proposal_id
+        )
+    `.execute(ctx.trx);
+    let otherUnposted = money('0');
+    if (unpostedItems.length > 0) {
+      const otherDocIds = [...new Set(unpostedItems.map((u) => u.purchase_document_id.toLowerCase()))];
+      const otherNamedPaid = await namedPaymentsByDocument(ctx, otherDocIds, undefined, apPrefix);
+      for (const u of unpostedItems) {
+        const paid = otherNamedPaid.get(u.purchase_document_id.toLowerCase()) ?? money('0');
+        const remainingOpen = Decimal.max(money('0'), money(u.doc_total).minus(paid));
+        otherUnposted = otherUnposted.plus(Decimal.min(money(u.amount), remainingOpen));
+      }
+    }
+    const availableBalance = money(balRows[0]?.balance ?? '0').minus(otherUnposted);
+    if (availableBalance.lt(group.total)) return false;
+
+    // Also run the exact FIFO voucher invoice allocation validator that reconcile_status will use
+    // so plain unallocated manual 331 vouchers on multi-invoice suppliers fail closed before wiring funds.
+    const allocations = [...group.docTotals.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([documentId, amt]) => ({ documentId, amount: amt.toDecimalPlaces(0).toFixed(0) }));
+    const allocLineTotal = allocations.reduce((sum, a) => sum.plus(money(a.amount)), money('0'));
+    try {
+      await validateVoucherInvoiceAllocations(ctx, {
+        type: 'bank_debit',
+        date: today,
+        legalEntityId: group.legalEntityId,
+        partyGroupId: group.keptPartyId,
+        lines: [{ account: apPrefix, amount: allocLineTotal.toFixed(0) }],
+        invoiceAllocations: allocations,
+      });
+    } catch (err) {
+      if (
+        err instanceof DomainError &&
+        (err.code.startsWith('INVOICE_ALLOCATION_') || err.code === 'INVOICE_FEE_SETTLEMENT_PENDING')
+      ) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  return true;
+}
+
+async function lockPartyApBalancesForPayments(
+  ctx: CommandContext,
+  paymentIds: readonly string[],
+): Promise<void> {
+  if (paymentIds.length === 0) return;
+  const { rows } = await sql<{ legal_entity_id: string; kept_party_id: string }>`
+    SELECT DISTINCT p.legal_entity_id, coalesce(pa.duplicate_of, pa.id) AS kept_party_id
+    FROM ludy_finance.supplier_payment p
+    JOIN ludy_kernel.party pa ON pa.org_id = p.org_id AND pa.id = p.party_id
+    WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY(${paymentIds}::uuid[])
+    ORDER BY p.legal_entity_id ASC, kept_party_id ASC
+  `.execute(ctx.trx);
+  for (const r of rows) {
+    await lockFxPartyBalance(ctx, r.legal_entity_id, 'purchase', r.kept_party_id);
+  }
+}
+
 async function lockAndVerifyPaymentsForDisbursement(
   ctx: CommandContext,
   rawIds: readonly string[],
@@ -164,6 +380,10 @@ async function lockAndVerifyPaymentsForDisbursement(
   if (ids.length === 0) {
     throw new DomainError('DISBURSEMENT_EMPTY', 422, 'Cần chọn ít nhất một khoản chi nhà cung cấp');
   }
+
+  // Acquire party AP locks in sorted (legal_entity_id, kept_party_id) order BEFORE supplier_payment row locks
+  // to match cash-voucher.ts lock ordering and serialize AP balance reads with concurrent manual vouchers.
+  await lockPartyApBalancesForPayments(ctx, ids);
 
   // Acquire the deterministic ascending-id row lock FIRST in its own statement so READ COMMITTED snapshots
   // always observe concurrent bank_file.export / approve_dispatch commits cleanly.
@@ -278,6 +498,18 @@ async function lockAndVerifyPaymentsForDisbursement(
       });
     }
     total = total.plus(money(p.amount));
+  }
+
+  const apOpenOk = await hasSufficientOpenApBalance(
+    ctx,
+    chosen.map((p) => ({ purchaseDocumentId: p.purchase_document_id, amount: p.amount })),
+  );
+  if (!apOpenOk) {
+    throw new DomainError(
+      'PRE_DISPATCH_GUARD',
+      409,
+      'Hóa đơn đã được thanh toán hoặc vượt số dư công nợ phải trả còn lại',
+    );
   }
 
   return { payments: chosen, legalEntityId, totalAmount: total.toFixed(4) };
@@ -427,6 +659,8 @@ export const disbursementBatchPrepare = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới tạo được đề xuất chi hộ');
     }
     assertDisbursementProviderEnabled(input.provider);
+    // Lock org disbursement cap BEFORE party AP and supplier_payment locks to match mark_submitting lock order.
+    await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
     const { payments, legalEntityId, totalAmount } = await lockAndVerifyPaymentsForDisbursement(
       ctx,
       input.supplierPaymentIds,
@@ -502,6 +736,8 @@ export const disbursementBatchApproveDispatch = defineCommand({
       );
     }
 
+    // Lock org disbursement cap BEFORE party AP and supplier_payment locks to match mark_submitting lock order.
+    await lockOrgDisbursementCap(ctx.trx, ctx.orgId);
     const { payments, legalEntityId, totalAmount } = await lockAndVerifyPaymentsForDisbursement(
       ctx,
       input.supplierPaymentIds,
@@ -668,6 +904,8 @@ export const disbursementBatchMarkSubmitting = defineCommand({
     // P1 TOCTOU guard: re-verify every linked supplier_payment, pinned bank account hash, 24h hold,
     // non-voided purchase document, and frozen proposal amount under FOR UPDATE OF p before submitting.
     const paymentIds = [...new Set(items.map((i) => i.supplier_payment_id))].sort();
+    // Serialize with concurrent manual voucher posting in cash-voucher.ts lock order (party lock before supplier_payment).
+    await lockPartyApBalancesForPayments(ctx, paymentIds);
     const { rows: guardRows } = await sql<{
       id: string;
       status: string;
@@ -694,13 +932,19 @@ export const disbursementBatchMarkSubmitting = defineCommand({
     const anyHeld = items.some((i) => guardById.get(i.supplier_payment_id)?.payable_ready === false);
     if (anyHeld) return { ready: false as const, reason: 'HELD' };
 
-    const anyInvalid = items.some((i) => {
-      const g = guardById.get(i.supplier_payment_id);
-      if (!g) return true;
-      if (g.status !== 'approved' || !g.account_ok || g.voided) return true;
-      if (g.frozen_amount !== null && !money(g.frozen_amount).eq(money(i.amount))) return true;
-      return false;
-    });
+    const anyInvalid =
+      items.some((i) => {
+        const g = guardById.get(i.supplier_payment_id);
+        if (!g) return true;
+        if (g.status !== 'approved' || !g.account_ok || g.voided) return true;
+        if (g.frozen_amount !== null && !money(g.frozen_amount).eq(money(i.amount))) return true;
+        return false;
+      }) ||
+      !(await hasSufficientOpenApBalance(
+        ctx,
+        items.map((i) => ({ purchaseDocumentId: i.purchase_document_id, amount: i.amount })),
+        batch.id,
+      ));
     if (anyInvalid) {
       await ctx.trx
         .updateTable('ludy_finance.disbursement_batch_item')
@@ -809,13 +1053,20 @@ const zDisbursementReconcileStatus = z.strictObject({
   settledAt: z.string().optional(),
   externalTxId: z.string().min(1).max(128).optional(),
   signatureSha512: z.string().regex(/^[0-9a-f]{128}$/).optional(),
+  onlyIfQueued: z.boolean().optional(),
 });
 
 const RECOVERABLE_VOUCHER_PROPOSAL_ERRORS = new Set([
   'PERIOD_LOCKED',
   'BOOKS_NOT_CONFIGURED',
   'ACCOUNT_NOT_FOUND',
+  'UNKNOWN_ACCOUNT',
+  'ACCOUNT_INACTIVE',
   'VALIDATION',
+  'INVOICE_ALLOCATION_OVERSETTLED',
+  'INVOICE_ALLOCATION_INVALID',
+  'INVOICE_FEE_SETTLEMENT_PENDING',
+  'VOUCHER_INVALID',
 ]);
 
 export const disbursementReconcileStatus = defineCommand({
@@ -854,11 +1105,13 @@ export const disbursementReconcileStatus = defineCommand({
       purchase_document_id: string;
       amount: string;
       status: DisbursementItemStatus;
+      provider_tx_id: string | null;
       provider_code: string | null;
+      settled_at: Date | string | null;
       voucher_proposal_id: string | null;
     }>`
       SELECT i.id, i.batch_id, i.legal_entity_id, i.supplier_payment_id, i.purchase_document_id,
-             i.amount::text AS amount, i.status, i.provider_code, i.voucher_proposal_id
+             i.amount::text AS amount, i.status, i.provider_tx_id, i.provider_code, i.settled_at, i.voucher_proposal_id
       FROM ludy_finance.disbursement_batch_item i
       INNER JOIN ludy_finance.disbursement_batch b
         ON b.org_id = i.org_id AND b.id = i.batch_id
@@ -873,32 +1126,46 @@ export const disbursementReconcileStatus = defineCommand({
       return { duplicate: false, found: false, voucherProposalId: null as string | null };
     }
 
+    if (item.status === 'cancelled') {
+      return { duplicate: false, found: true, status: item.status, voucherProposalId: item.voucher_proposal_id };
+    }
+
+    if (input.onlyIfQueued && item.status !== 'queued') {
+      return { duplicate: false, found: true, status: item.status, voucherProposalId: item.voucher_proposal_id };
+    }
+
+    // P1 guard: evaluate AMOUNT_MISMATCH BEFORE the succeeded early return so a signed webhook reporting
+    // a mismatched amount on an already-succeeded item (even with voucher_proposal_id !== null) flags
+    // ambiguous + AMOUNT_MISMATCH while preserving voucher_proposal_id for audit trail.
+    const amountMismatch =
+      input.reportedAmount !== undefined && !money(input.reportedAmount).eq(money(item.amount));
+
     // P1 guard: once a webhook flagged AMOUNT_MISMATCH, a subsequent status poll (without reportedAmount)
     // must NEVER clear ambiguous -> succeeded or create a voucher proposal.
-    if (item.provider_code === 'AMOUNT_MISMATCH') {
+    if (!amountMismatch && item.provider_code === 'AMOUNT_MISMATCH') {
       return { duplicate: false, found: true, status: 'ambiguous' as const, voucherProposalId: item.voucher_proposal_id };
     }
 
     // P1 guard: allow retry when succeeded item still has voucher_proposal_id === null (e.g. after PERIOD_LOCKED),
-    // while keeping already-settled succeeded items and cancelled items strictly terminal.
-    if (item.status === 'cancelled' || (item.status === 'succeeded' && item.voucher_proposal_id !== null)) {
+    // while keeping already-settled succeeded items terminal unless amountMismatch was detected above.
+    if (!amountMismatch && item.status === 'succeeded' && item.voucher_proposal_id !== null) {
       return { duplicate: false, found: true, status: item.status, voucherProposalId: item.voucher_proposal_id };
     }
 
-    // P1 guard: if a verified webhook reports an amount that differs from the approved item amount,
-    // mark the item ambiguous with AMOUNT_MISMATCH and do NOT create a voucher proposal.
-    const amountMismatch =
-      input.reportedAmount !== undefined && !money(input.reportedAmount).eq(money(item.amount));
     const effectiveStatus: DisbursementItemStatus = amountMismatch
       ? 'ambiguous'
       : item.status === 'succeeded'
         ? 'succeeded'
         : input.status;
-    const effectiveProviderCode = amountMismatch ? 'AMOUNT_MISMATCH' : (input.providerCode ?? item.provider_code ?? null);
+    let effectiveProviderCode = amountMismatch ? 'AMOUNT_MISMATCH' : (input.providerCode ?? item.provider_code ?? null);
 
     let voucherProposalId = item.voucher_proposal_id;
-    const settledAt =
-      effectiveStatus === 'succeeded' ? (input.settledAt ? new Date(input.settledAt) : ctx.now) : null;
+    const existingSettledAt = item.settled_at ? new Date(item.settled_at) : null;
+    const settledAt = amountMismatch
+      ? existingSettledAt
+      : effectiveStatus === 'succeeded'
+        ? (input.settledAt ? new Date(input.settledAt) : (existingSettledAt ?? ctx.now))
+        : null;
 
     // Layer 3: reconciliation routes through kernel.proposal.request_system (finance.voucher.prepare ->
     // stamped zCashVoucherProposal, eligible_approvers, authors, activity, kernel.proposal.created) and
@@ -915,30 +1182,39 @@ export const disbursementReconcileStatus = defineCommand({
         .executeTakeFirst();
 
       if (payment) {
-        const txRef = input.providerTxId ?? input.externalTxId ?? input.idempotencyKey;
+        const txRef = input.providerTxId ?? input.externalTxId ?? item.provider_tx_id ?? input.idempotencyKey;
         const entryDate = await vietnamToday(ctx.trx);
-        const wholeVnd = money(item.amount).toDecimalPlaces(0).toFixed(0);
-        const description = `Chi hộ Tingee thanh toán NCC (HĐ ${payment.invoice_number ?? ''}, ref ${txRef}, sp ${item.supplier_payment_id})`.slice(
-          0,
-          300,
-        );
-        const voucherRequest = {
-          type: 'bank_debit' as const,
-          legalEntityId: payment.legal_entity_id,
-          date: entryDate,
-          cashAccount: '1121',
-          partyId: payment.party_id,
-          description,
-          lines: [{ account: '331', amount: wholeVnd }],
-          invoiceAllocations: [{ documentId: item.purchase_document_id, amount: wholeVnd }],
-        };
-        const attempt = await ctx.tryRun<{ proposalId: string }>(
-          'kernel.proposal.request_system',
-          { command: VOUCHER_COMMAND, input: voucherRequest },
-          { recover: (refusal) => RECOVERABLE_VOUCHER_PROPOSAL_ERRORS.has(refusal.code) },
-        );
-        if (attempt.status === 'ok') {
-          voucherProposalId = attempt.value.proposalId;
+        const regime = regimeOf(await booksOn(ctx, payment.legal_entity_id, entryDate));
+        const voucherAccounts = disbursementVoucherAccounts(regime);
+        if (voucherAccounts) {
+          const wholeVnd = money(item.amount).toDecimalPlaces(0).toFixed(0);
+          const description = `Chi hộ Tingee thanh toán NCC (HĐ ${payment.invoice_number ?? ''}, ref ${txRef}, sp ${item.supplier_payment_id})`.slice(
+            0,
+            300,
+          );
+          const voucherRequest = {
+            type: 'bank_debit' as const,
+            legalEntityId: payment.legal_entity_id,
+            date: entryDate,
+            cashAccount: voucherAccounts.cashAccount,
+            partyId: payment.party_id,
+            description,
+            lines: [{ account: voucherAccounts.apAccount, amount: wholeVnd }],
+            invoiceAllocations: [{ documentId: item.purchase_document_id, amount: wholeVnd }],
+          };
+          const attempt = await ctx.tryRun<{ proposalId: string }>(
+            'kernel.proposal.request_system',
+            { command: VOUCHER_COMMAND, input: voucherRequest },
+            { recover: (refusal) => RECOVERABLE_VOUCHER_PROPOSAL_ERRORS.has(refusal.code) },
+          );
+          if (attempt.status === 'ok') {
+            voucherProposalId = attempt.value.proposalId;
+          } else if (
+            attempt.refusal.code === 'INVOICE_ALLOCATION_OVERSETTLED' ||
+            attempt.refusal.code === 'INVOICE_ALLOCATION_INVALID'
+          ) {
+            effectiveProviderCode = 'MANUAL_RECONCILE_REQUIRED';
+          }
         }
       }
     }
@@ -947,7 +1223,7 @@ export const disbursementReconcileStatus = defineCommand({
       .updateTable('ludy_finance.disbursement_batch_item')
       .set({
         status: effectiveStatus,
-        provider_tx_id: input.providerTxId ?? input.externalTxId ?? null,
+        provider_tx_id: input.providerTxId ?? input.externalTxId ?? item.provider_tx_id ?? null,
         provider_code: effectiveProviderCode,
         settled_at: settledAt,
         voucher_proposal_id: voucherProposalId,
@@ -1196,8 +1472,6 @@ export const disbursementDispatchContext = defineQuery({
   name: 'finance.disbursement.dispatch_context',
   input: z.strictObject({ batchId: zUuid }),
   access: SYSTEM_ONLY,
-  sensitive: true,
-  auditDetail: () => ({ kind: 'finance_disbursement_dispatch' }),
   handler: async (ctx, input) => {
     const { rows: batchRows } = await sql<{
       id: string;
@@ -1255,16 +1529,6 @@ export const disbursementDispatchContext = defineQuery({
       ORDER BY i.created_at ASC
     `.execute(ctx.trx);
 
-    const opened =
-      rows.length > 0
-        ? await ctx.openMany(
-            rows.flatMap((r) => [
-              { sealed: r.account_holder_sealed, place: HOLDER_PLACE, ref: supplierSubject(r.party_id) },
-              { sealed: r.number_sealed, place: NUMBER_PLACE, ref: supplierSubject(r.party_id) },
-            ]),
-          )
-        : [];
-
     return {
       batch: {
         id: batch.id,
@@ -1273,25 +1537,41 @@ export const disbursementDispatchContext = defineQuery({
         holdReady: batch.hold_ready,
       },
       connectionId: conn?.id ?? null,
-      items: rows.map((r, idx) => {
-        const holderVal = opened[2 * idx];
-        const numVal = opened[2 * idx + 1];
-        return {
-          id: r.id,
-          idempotencyKey: r.idempotency_key,
-          amount: money(r.amount).toFixed(4),
-          paymentStatus: r.payment_status,
-          payableReady: r.payable_ready,
-          accountStatus: r.account_status,
-          bankName: r.bank_name,
-          hashMatches: r.hash_matches,
-          voided: r.voided,
-          frozenMatches: r.frozen_amount === null || money(r.frozen_amount).eq(money(r.amount)),
-          accountHolder: typeof holderVal === 'string' ? holderVal.trim() : null,
-          accountNumber: typeof numVal === 'string' ? numVal.replace(/\s+/g, '') : null,
-        };
-      }),
+      items: rows.map((r) => ({
+        id: r.id,
+        partyId: r.party_id,
+        idempotencyKey: r.idempotency_key,
+        amount: money(r.amount).toFixed(4),
+        paymentStatus: r.payment_status,
+        payableReady: r.payable_ready,
+        accountStatus: r.account_status,
+        bankName: r.bank_name,
+        hashMatches: r.hash_matches,
+        voided: r.voided,
+        frozenMatches: r.frozen_amount === null || money(r.frozen_amount).eq(money(r.amount)),
+        accountHolderSealed: r.account_holder_sealed,
+        numberSealed: r.number_sealed,
+      })),
     };
+  },
+});
+
+export const disbursementTouchPolled = defineCommand({
+  name: 'finance.disbursement.touch_polled',
+  input: z.strictObject({
+    idempotencyKey: z.string().regex(/^LUDY-[0-9a-f]{24}$/),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: SYSTEM_ONLY,
+  handler: async (ctx, input) => {
+    await ctx.trx
+      .updateTable('ludy_finance.disbursement_batch_item')
+      .set({ last_polled_at: sql`pg_catalog.now()` })
+      .where('org_id', '=', ctx.orgId)
+      .where('idempotency_key', '=', input.idempotencyKey)
+      .execute();
+    return { touched: true as const };
   },
 });
 
@@ -1303,6 +1583,7 @@ export const disbursementCommands = [
   disbursementBatchMarkSubmitting,
   disbursementSweepStaleSubmitting,
   disbursementReconcileStatus,
+  disbursementTouchPolled,
   disbursementHookSet,
 ];
 

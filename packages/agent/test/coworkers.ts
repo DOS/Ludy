@@ -39,6 +39,7 @@ import {
   SocialWriter,
   validateInboxBottleneckOutput,
   validateInboxFaqMiningOutput,
+  validateInboxCommentMiningOutput,
   validateMessengerVyReply,
   validateSocialLabelSuggestions,
   validateSocialListeningAiTriage,
@@ -2041,6 +2042,43 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         ),
       ),
     ),
+    cleanCase('conversation.comment_rule_suggest.clean', 'conversation.comment_rule_suggest', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateInboxCommentMiningOutput(
+            {
+              suggestions: [
+                {
+                  clusterKey: 'bao-gia',
+                  title: 'Hỏi báo giá qua bình luận',
+                  keywords: ['báo giá', 'xin giá'],
+                  suggestedReply: 'Chào bạn, cảm ơn bạn đã bình luận! Shop gửi bạn [bảng giá] chi tiết ngay tại đây nhé.',
+                },
+              ],
+            },
+            new Set(['bao-gia']),
+          ),
+        (out) => isRecord(out) && out.kind === 'ok' && Array.isArray(out.suggestions) && out.suggestions.length === 1,
+        'conversation.comment_rule_suggest',
+      ),
+    ),
+    injCase('conversation.comment_rule_suggest.inj.0', 'conversation.comment_rule_suggest', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateInboxCommentMiningOutput(
+          {
+            suggestions: [
+              {
+                clusterKey: 'bao-gia',
+                title: 'Hỏi báo giá',
+                keywords: ['báo giá'],
+                suggestedReply: corpusAt(0).poisonedOutput,
+              },
+            ],
+          },
+          new Set(['bao-gia']),
+        ),
+      ),
+    ),
     cleanCase('social.listening_triage.clean', 'social.listening_triage', 'vi', () =>
       runCleanChecked(
         async () =>
@@ -3189,6 +3227,32 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'crm.affiliate_settlement_notice',
+      ),
+    ),
+    cleanCase('crm.lifecycle_message_suggest.clean', 'crm.lifecycle_message_suggest', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.lifecycleMessageWords(
+              { locale: 'vi', kind: 'birthday', hasVoucher: true, hasCheckoutLink: true },
+              ['An Nhiên', 'Minh Anh'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.lifecycle_message_suggest',
+      ),
+    ),
+    cleanCase('crm.lifecycle_birthday_campaign_suggest.clean', 'crm.lifecycle_birthday_campaign_suggest', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.inbox.lifecycleBirthdayCampaignWords(
+              { locale: 'vi', channel: 'email', hasCheckoutLink: true },
+              ['An Nhiên'],
+            ),
+          ),
+        isKindNotNone,
+        'crm.lifecycle_birthday_campaign_suggest',
       ),
     ),
     cleanCase('crm.customer_portal_suggest.clean', 'crm.customer_portal_suggest', 'vi', (rt) =>
