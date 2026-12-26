@@ -1110,28 +1110,47 @@ describe('Slice 7c-1 SSR UI components (#5964)', () => {
     expect(persistedHtml).toContain('post-seal-project-link-box');
     expect(persistedHtml).toContain('post-seal-reset-project-btn');
 
-    // 3. Expense and internal directions disable sales e-invoice button with hint
-    for (const dir of ['expense', 'internal'] as const) {
-      testState.qc.setQueryData(['sign', 'post-seal-state', standaloneEnv.id], {
-        state: {
-          envelopeId: standaloneEnv.id,
-          contractDirection: dir,
-          salesInvoiceDraftId: null,
-          expenseBillRefId: null,
-          projectId: null,
-          crmSyncedAt: null,
-          opsStatus: 'pending',
-          updatedBy: 'user-1',
-          updatedAt: '2026-12-26T01:00:00.000Z',
-          persisted: true,
-        },
-      });
-      const dirHtml = renderWithIntl(
-        <PostSealBridgeCard slug="acme" envelope={standaloneEnv} deposit={null} canEdit />,
-        'vi',
-      );
-      expect(tagByTestId(dirHtml, 'button', 'post-seal-create-invoice-btn')).toMatch(/\sdisabled(=""|\s|>)/);
-      expect(dirHtml).toContain('post-seal-expense-finance-hint');
-    }
+    // 3. Expense switches to AP Payable prefill card (#13040) while internal disables sales e-invoice button with hint
+    testState.qc.setQueryData(['sign', 'post-seal-state', standaloneEnv.id], {
+      state: {
+        envelopeId: standaloneEnv.id,
+        contractDirection: 'expense',
+        salesInvoiceDraftId: null,
+        expenseBillRefId: null,
+        projectId: null,
+        crmSyncedAt: null,
+        opsStatus: 'pending',
+        updatedBy: 'user-1',
+        updatedAt: '2026-12-26T01:00:00.000Z',
+        persisted: true,
+      },
+    });
+    const expenseHtml = renderWithIntl(
+      <PostSealBridgeCard slug="acme" envelope={standaloneEnv} deposit={null} canEdit />,
+      'vi',
+    );
+    expect(expenseHtml).not.toContain('post-seal-create-invoice-btn');
+    expect(expenseHtml).toContain('post-seal-expense-card');
+
+    testState.qc.setQueryData(['sign', 'post-seal-state', standaloneEnv.id], {
+      state: {
+        envelopeId: standaloneEnv.id,
+        contractDirection: 'internal',
+        salesInvoiceDraftId: null,
+        expenseBillRefId: null,
+        projectId: null,
+        crmSyncedAt: null,
+        opsStatus: 'pending',
+        updatedBy: 'user-1',
+        updatedAt: '2026-12-26T01:00:00.000Z',
+        persisted: true,
+      },
+    });
+    const internalHtml = renderWithIntl(
+      <PostSealBridgeCard slug="acme" envelope={standaloneEnv} deposit={null} canEdit />,
+      'vi',
+    );
+    expect(tagByTestId(internalHtml, 'button', 'post-seal-create-invoice-btn')).toMatch(/\sdisabled(=""|\s|>)/);
+    expect(internalHtml).toContain('post-seal-expense-finance-hint');
   });
 });
