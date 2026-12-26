@@ -56,6 +56,7 @@ import { loadGuidedPayrollTodayWatchSignals } from './payroll-guided.ts';
 import { loadJobPayChangeTodayWatchSignals } from './job-pay-changes.ts';
 import { loadLeaveCalendarTodayWatchSignals } from './leave-calendar.ts';
 import { loadAttendanceWorkbenchTodayWatchSignals } from './attendance-workbench.ts';
+import { loadRecruitingPipelineTodayWatchSignals } from './recruiting-pipeline.ts';
 import { loadUpcomingCelebrations } from './team-directory.ts';
 import { loadManagedLocationSet } from './work-locations.ts';
 
@@ -1282,6 +1283,35 @@ export async function hrTodayItemsForManager(
       count: attendanceWorkbenchWatches.prePayrollUnfrozenCount,
       severity: attendanceWorkbenchWatches.prePayrollHasBlockers ? 'block' : 'warn',
       href: freezeHref,
+    });
+  }
+
+  // Stage 46 S46-2 (#13064): 2 strictly content-free Vy recruiting pipeline watches (owner/admin only; zero PII).
+  const recruitingPipelineWatches = await loadRecruitingPipelineTodayWatchSignals(ctx, now);
+  if (recruitingPipelineWatches.slaBottleneckCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-recruiting-sla-bottleneck',
+      title: hrTitle('recruitingSlaBottleneck', {
+        count: recruitingPipelineWatches.slaBottleneckCount,
+      }),
+      count: recruitingPipelineWatches.slaBottleneckCount,
+      severity: 'warn',
+      href: '/hr/recruiting?view=board&focus=bottleneck',
+    });
+  }
+  if (recruitingPipelineWatches.offerReadyToHireCount > 0) {
+    items.push({
+      app: 'hr',
+      kind: 'flag',
+      id: 'hr-recruiting-offer-ready-to-hire',
+      title: hrTitle('recruitingOfferReadyToHire', {
+        count: recruitingPipelineWatches.offerReadyToHireCount,
+      }),
+      count: recruitingPipelineWatches.offerReadyToHireCount,
+      severity: recruitingPipelineWatches.offerReadyHasBlocker ? 'block' : 'warn',
+      href: '/hr/recruiting?view=board&stage=offer',
     });
   }
 

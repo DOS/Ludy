@@ -20,7 +20,10 @@ import {
   localDateInTimeZone,
   resolveOrgTimezone,
   zHrRecruitingCandidateDetail360Input,
+  zHrRecruitingPipelineAiStatusCheckInput,
   zHrRecruitingPipelineBoardInput,
+  zHrRecruitingPipelineBriefAuditInput,
+  zHrRecruitingPipelineBriefInput,
   type HrCandidateEmailDeliveryView,
   type HrCandidateEmailStatus,
   type HrCandidateEmailTemplateKind,
@@ -43,7 +46,10 @@ import {
   type HrRecruitingCandidateDetail360Preboarding,
   type HrRecruitingCandidateDetail360Result,
   type HrRecruitingOrgContext,
+  type HrRecruitingPipelineAiStatusCheckInput,
   type HrRecruitingPipelineBoardResult,
+  type HrRecruitingPipelineBriefAuditInput,
+  type HrRecruitingPipelineBriefInput,
   type HrRecruitingPipelineCard,
   type HrRecruitingPipelineCardOffer,
   type HrRecruitingPipelineColumn,
@@ -54,13 +60,20 @@ import {
   type HrScorecardView,
   type LocalizationPack,
 } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type QueryContext,
+} from '@ludy/kernel-runtime';
 import {
   addCalendarDaysIso,
   candidatePhoneLookupVariants,
+  diffCalendarDays,
   money,
   normalizeCandidateEmail,
   normalizeCandidatePhone,
+  parseIsoCalendarDate,
 } from '@ludy/l10n-vn';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql, userOf } from './employees.ts';
 import { computeOfferTotalCompensation } from './offer-pdf.ts';
@@ -72,6 +85,7 @@ import {
   computeCriteriaAverage,
   parseCriteriaArray,
 } from './scorecard-aggregate.ts';
+import { readHrSelfAiMeta } from './self-coworker.ts';
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -1579,7 +1593,870 @@ export const recruitingCandidateDetail360 = defineQuery({
   },
 });
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 3. Stage 46 S46-2 (#13064): AI Ly Pseudonymized Pipeline Brief Source, AI Status, Audit & Vy Watches
+// ---------------------------------------------------------------------------------------------------------------------
+
+const RECRUITING_BRIEF_MAX_ROWS = 50;
+const RECRUITING_FORBIDDEN_SAMPLE_LIMIT = 500;
+
+export interface HrRecruitingPipelineBriefSourceData {
+  orgContext: HrRecruitingOrgContext;
+  openingId: string | null;
+  legalEntityId: string | null;
+  scopeLegalEntityIds: string[];
+  lang: 'vi' | 'en';
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  source: {
+    localizationPack: 'vn' | 'global';
+    isGlobalPack: boolean;
+    asOfDate: string;
+    scopedToOpening: boolean;
+    openOpeningsCount: number;
+    activeCandidatesCount: number;
+    stageCounts: {
+      applied: number;
+      screening: number;
+      interview: number;
+      offer: number;
+      hired: number;
+    };
+    stalledCandidates: Array<{
+      candidateAlias: string;
+      openingAlias: string | null;
+      departmentAlias: string | null;
+      stage: 'screening' | 'interview';
+      dwellDays: number;
+    }>;
+    overdueScorecards: Array<{
+      candidateAlias: string;
+      openingAlias: string | null;
+      departmentAlias: string | null;
+      hoursOverdue: number;
+    }>;
+    offerAlerts: Array<{
+      candidateAlias: string;
+      openingAlias: string | null;
+      departmentAlias: string | null;
+      alertKind: 'accepted_not_hired' | 'sent_expiring_soon';
+      daysUntilExpiry: number | null;
+    }>;
+    missingOnboardings: Array<{
+      candidateAlias: string;
+      openingAlias: string | null;
+      departmentAlias: string | null;
+      daysSinceHired: number;
+    }>;
+    totalCounts: {
+      slaBottleneck: number;
+      scorecardOverdue: number;
+      offerAcceptedNotHired: number;
+      offerSentExpiringSoon: number;
+      offerAlertTotal: number;
+      hiredMissingOnboarding: number;
+    };
+  };
+  forbiddenTerms: string[];
+}
+
+export interface RecruitingPipelineTodayWatchSignals {
+  slaBottleneckCount: number;
+  offerReadyToHireCount: number;
+  offerReadyHasBlocker: boolean;
+}
+
+function addForbiddenTerm(set: Set<string>, raw: string | null | undefined): void {
+  if (!raw) return;
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2) set.add(trimmed);
+}
+
+async function assertRecruitingScopeRetained(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  opts: {
+    legalEntityId?: string | undefined;
+    openingId?: string | undefined;
+    requiredLegalEntityIds?: readonly string[] | undefined;
+  },
+): Promise<void> {
+  if (opts.legalEntityId !== undefined) {
+    await assertLegalEntityAllowed(ctx, opts.legalEntityId);
+    const entity = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', opts.legalEntityId)
+      .executeTakeFirst();
+    if (!entity) {
+      throw new DomainError('HR_LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân này');
+    }
+  }
+  if (opts.requiredLegalEntityIds !== undefined) {
+    for (const leId of opts.requiredLegalEntityIds) {
+      await assertLegalEntityAllowed(ctx, leId);
+    }
+  }
+  if (opts.openingId !== undefined) {
+    let q = ctx.trx
+      .selectFrom('ludy_hr.job_opening')
+      .select(['id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', opts.openingId)
+      .where(legalEntityScopeSql('legal_entity_id'));
+    if (opts.legalEntityId !== undefined) {
+      q = q.where('legal_entity_id', '=', opts.legalEntityId);
+    }
+    const opening = await q.executeTakeFirst();
+    if (!opening) {
+      throw new DomainError('HR_OPENING_NOT_FOUND', 404, 'Không tìm thấy vị trí tuyển dụng này');
+    }
+  }
+}
+
+interface RawRecruitingPipelineSnapshot {
+  orgContext: HrRecruitingOrgContext;
+  openOpeningsCount: number;
+  activeCandidatesCount: number;
+  stageCounts: {
+    applied: number;
+    screening: number;
+    interview: number;
+    offer: number;
+    hired: number;
+  };
+  scopeLegalEntityIds: string[];
+  stalledRows: Array<{
+    candidateId: string;
+    openingId: string | null;
+    departmentId: string | null;
+    stage: 'screening' | 'interview';
+    dwellDays: number;
+  }>;
+  overdueScorecardRows: Array<{
+    candidateId: string;
+    openingId: string | null;
+    departmentId: string | null;
+    hoursOverdue: number;
+  }>;
+  offerAlertRows: Array<{
+    candidateId: string;
+    openingId: string | null;
+    departmentId: string | null;
+    alertKind: 'accepted_not_hired' | 'sent_expiring_soon';
+    daysUntilExpiry: number | null;
+  }>;
+  missingOnboardingRows: Array<{
+    candidateId: string;
+    openingId: string | null;
+    departmentId: string | null;
+    daysSinceHired: number;
+  }>;
+  forbiddenTerms: string[];
+}
+
+async function loadRecruitingPipelineSnapshot(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  opts: {
+    legalEntityId?: string | undefined;
+    openingId?: string | undefined;
+    includeForbiddenTerms: boolean;
+  },
+  now: Date,
+): Promise<RawRecruitingPipelineSnapshot> {
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const slaCutoffIso = new Date(nowMs - RECRUITING_STAGE_SLA_DAYS * DAY_MS).toISOString();
+  const overdueCutoffIso = new Date(nowMs - RECRUITING_SCORECARD_OVERDUE_HOURS * HOUR_MS).toISOString();
+
+  const forbidden = new Set<string>();
+  if (opts.includeForbiddenTerms) {
+    forbidden.add(ctx.orgId);
+    if (opts.legalEntityId) forbidden.add(opts.legalEntityId);
+    if (opts.openingId) forbidden.add(opts.openingId);
+  }
+
+  const orgContext = await loadRecruitingOrgContext(ctx, now);
+  const expiringCutoffIso =
+    addCalendarDaysIso(orgContext.localToday, RECRUITING_OFFER_EXPIRING_DAYS) ??
+    orgContext.localToday;
+  const localTodayCal = parseIsoCalendarDate(orgContext.localToday);
+
+  const leFilterSql =
+    opts.legalEntityId !== undefined
+      ? sql`AND c.legal_entity_id = ${opts.legalEntityId}::uuid`
+      : sql``;
+  const openingFilterSql =
+    opts.openingId !== undefined ? sql`AND c.opening_id = ${opts.openingId}::uuid` : sql``;
+  const leScopeCandSql = legalEntityScopeSql('c.legal_entity_id');
+
+  let openOpeningsCountQuery = ctx.trx
+    .selectFrom('ludy_hr.job_opening as o')
+    .select(sql<number>`pg_catalog.count(*)::int`.as('n'))
+    .where('o.org_id', '=', ctx.orgId)
+    .where('o.status', '=', 'open')
+    .where(legalEntityScopeSql('o.legal_entity_id'));
+  let openOpeningsLeQuery = ctx.trx
+    .selectFrom('ludy_hr.job_opening as o')
+    .select(['o.legal_entity_id'])
+    .distinct()
+    .where('o.org_id', '=', ctx.orgId)
+    .where('o.status', '=', 'open')
+    .where(legalEntityScopeSql('o.legal_entity_id'));
+  if (opts.legalEntityId !== undefined) {
+    openOpeningsCountQuery = openOpeningsCountQuery.where(
+      'o.legal_entity_id',
+      '=',
+      opts.legalEntityId,
+    );
+    openOpeningsLeQuery = openOpeningsLeQuery.where('o.legal_entity_id', '=', opts.legalEntityId);
+  }
+  if (opts.openingId !== undefined) {
+    openOpeningsCountQuery = openOpeningsCountQuery.where('o.id', '=', opts.openingId);
+    openOpeningsLeQuery = openOpeningsLeQuery.where('o.id', '=', opts.openingId);
+  }
+
+  // Exact SQL aggregates & per-check queries over the full authorized scope (no row-cap truncation).
+  const [
+    openOpeningsCountRow,
+    openOpeningsLeRows,
+    stageCountRes,
+    candLeRes,
+    stalledRes,
+    overdueRes,
+    offerAlertRes,
+    missingOnboardingRes,
+  ] = await Promise.all([
+    openOpeningsCountQuery.executeTakeFirst(),
+    openOpeningsLeQuery.limit(200).execute(),
+    sql<{ stage: string; n: number }>`
+      SELECT c.stage, pg_catalog.count(*)::int AS n
+      FROM ludy_hr.candidate c
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.erased_at IS NULL
+        AND c.stage != 'rejected'
+        AND ${leScopeCandSql}
+        ${leFilterSql}
+        ${openingFilterSql}
+      GROUP BY c.stage
+    `.execute(ctx.trx),
+    sql<{ legal_entity_id: string }>`
+      SELECT DISTINCT c.legal_entity_id
+      FROM ludy_hr.candidate c
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.erased_at IS NULL
+        AND c.stage != 'rejected'
+        AND ${leScopeCandSql}
+        ${leFilterSql}
+        ${openingFilterSql}
+      LIMIT 200
+    `.execute(ctx.trx),
+    // Check 1: candidates stalled >= 7 days in screening or interview
+    sql<{
+      candidate_id: string;
+      legal_entity_id: string;
+      opening_id: string | null;
+      department_id: string | null;
+      stage: string;
+      entered_at: Date | string;
+    }>`
+      SELECT
+        c.id AS candidate_id,
+        c.legal_entity_id,
+        c.opening_id,
+        o.department_id,
+        c.stage,
+        COALESCE(t.occurred_at, c.created_at) AS entered_at
+      FROM ludy_hr.candidate c
+      LEFT JOIN ludy_hr.job_opening o
+        ON o.org_id = c.org_id AND o.id = c.opening_id
+      LEFT JOIN LATERAL (
+        SELECT cst.occurred_at
+        FROM ludy_hr.candidate_stage_transition cst
+        WHERE cst.org_id = c.org_id
+          AND cst.candidate_id = c.id
+          AND cst.to_stage = c.stage
+        ORDER BY cst.occurred_at DESC, cst.id DESC
+        LIMIT 1
+      ) t ON true
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.erased_at IS NULL
+        AND c.stage IN ('screening', 'interview')
+        AND COALESCE(t.occurred_at, c.created_at) <= ${slaCutoffIso}::timestamptz
+        AND ${leScopeCandSql}
+        ${leFilterSql}
+        ${openingFilterSql}
+      ORDER BY COALESCE(t.occurred_at, c.created_at) ASC, c.id ASC
+    `.execute(ctx.trx),
+    // Check 2: completed interview > 24h ago with zero submitted scorecards
+    sql<{
+      candidate_id: string;
+      legal_entity_id: string;
+      opening_id: string | null;
+      department_id: string | null;
+      interview_end_at: Date | string;
+    }>`
+      SELECT
+        c.id AS candidate_id,
+        c.legal_entity_id,
+        c.opening_id,
+        o.department_id,
+        COALESCE(c.interview_ends_at, c.interview_starts_at) AS interview_end_at
+      FROM ludy_hr.candidate c
+      LEFT JOIN ludy_hr.job_opening o
+        ON o.org_id = c.org_id AND o.id = c.opening_id
+      LEFT JOIN ludy_kernel.calendar_event e
+        ON e.org_id = c.org_id AND e.id = c.interview_event_id AND e.status = 'active'
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.erased_at IS NULL
+        AND c.stage IN ('applied', 'screening', 'interview', 'offer')
+        AND COALESCE(c.interview_ends_at, c.interview_starts_at) IS NOT NULL
+        AND COALESCE(c.interview_ends_at, c.interview_starts_at) < ${overdueCutoffIso}::timestamptz
+        AND (c.interview_event_id IS NULL OR e.id IS NOT NULL)
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ludy_hr.interview_scorecard sc
+          WHERE sc.org_id = c.org_id AND sc.candidate_id = c.id
+        )
+        AND ${leScopeCandSql}
+        ${leFilterSql}
+        ${openingFilterSql}
+      ORDER BY COALESCE(c.interview_ends_at, c.interview_starts_at) ASC, c.id ASC
+    `.execute(ctx.trx),
+    // Check 3: accepted offer not yet hired OR sent offer expiring within <= 5 days in org timezone
+    sql<{
+      candidate_id: string;
+      legal_entity_id: string;
+      opening_id: string | null;
+      department_id: string | null;
+      has_accepted: boolean;
+      earliest_sent_expiry: string | null;
+    }>`
+      SELECT
+        c.id AS candidate_id,
+        c.legal_entity_id,
+        c.opening_id,
+        o.department_id,
+        pg_catalog.bool_or(jo.status = 'accepted') AS has_accepted,
+        pg_catalog.min(jo.expires_on) FILTER (
+          WHERE jo.status = 'sent'
+            AND jo.expires_on IS NOT NULL
+            AND jo.expires_on >= ${orgContext.localToday}::date
+            AND jo.expires_on <= ${expiringCutoffIso}::date
+        )::text AS earliest_sent_expiry
+      FROM ludy_hr.candidate c
+      JOIN ludy_hr.job_offer jo
+        ON jo.org_id = c.org_id AND jo.candidate_id = c.id
+      LEFT JOIN ludy_hr.job_opening o
+        ON o.org_id = c.org_id AND o.id = c.opening_id
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.erased_at IS NULL
+        AND c.stage != 'rejected'
+        AND c.stage != 'hired'
+        AND c.hired_employee_id IS NULL
+        AND (
+          jo.status = 'accepted'
+          OR (
+            jo.status = 'sent'
+            AND jo.expires_on IS NOT NULL
+            AND jo.expires_on >= ${orgContext.localToday}::date
+            AND jo.expires_on <= ${expiringCutoffIso}::date
+          )
+        )
+        AND ${leScopeCandSql}
+        ${leFilterSql}
+        ${openingFilterSql}
+      GROUP BY c.id, c.legal_entity_id, c.opening_id, o.department_id
+    `.execute(ctx.trx),
+    // Check 4: hired active employee missing submitted/approved preboarding or active self-onboarding invite
+    sql<{
+      candidate_id: string;
+      legal_entity_id: string;
+      opening_id: string | null;
+      department_id: string | null;
+      hired_ref_at: Date | string;
+    }>`
+      SELECT
+        c.id AS candidate_id,
+        c.legal_entity_id,
+        c.opening_id,
+        o.department_id,
+        COALESCE(c.hired_at, c.updated_at) AS hired_ref_at
+      FROM ludy_hr.candidate c
+      JOIN ludy_hr.payroll_employee he
+        ON he.org_id = c.org_id AND he.id = c.hired_employee_id
+      LEFT JOIN ludy_hr.job_opening o
+        ON o.org_id = c.org_id AND o.id = c.opening_id
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.erased_at IS NULL
+        AND c.stage = 'hired'
+        AND c.hired_employee_id IS NOT NULL
+        AND he.erased_at IS NULL
+        AND he.status != 'ended'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ludy_hr.preboarding_invite pi
+          WHERE pi.org_id = c.org_id
+            AND (pi.candidate_id = c.id OR pi.employee_id = c.hired_employee_id)
+            AND (
+              pi.status IN ('submitted', 'approved')
+              OR (
+                pi.invite_kind = 'employee_self_onboarding'
+                AND pi.status = 'pending'
+                AND (pi.expires_at IS NULL OR pi.expires_at > ${nowIso}::timestamptz)
+              )
+            )
+        )
+        AND ${leScopeCandSql}
+        ${leFilterSql}
+        ${openingFilterSql}
+      ORDER BY COALESCE(c.hired_at, c.updated_at) ASC, c.id ASC
+    `.execute(ctx.trx),
+  ]);
+
+  const stageCounts = { applied: 0, screening: 0, interview: 0, offer: 0, hired: 0 };
+  for (const row of stageCountRes.rows) {
+    const count = Number(row.n ?? 0);
+    if (row.stage === 'applied') stageCounts.applied = count;
+    else if (row.stage === 'screening') stageCounts.screening = count;
+    else if (row.stage === 'interview') stageCounts.interview = count;
+    else if (row.stage === 'offer') stageCounts.offer = count;
+    else if (row.stage === 'hired') stageCounts.hired = count;
+  }
+  const activeCandidatesCount =
+    stageCounts.applied + stageCounts.screening + stageCounts.interview + stageCounts.offer;
+
+  const scopeLegalEntitySet = new Set<string>();
+  if (opts.legalEntityId !== undefined) scopeLegalEntitySet.add(opts.legalEntityId);
+  for (const r of openOpeningsLeRows) scopeLegalEntitySet.add(r.legal_entity_id);
+  for (const r of candLeRes.rows) scopeLegalEntitySet.add(r.legal_entity_id);
+
+  const stalledRows: RawRecruitingPipelineSnapshot['stalledRows'] = [];
+  for (const r of stalledRes.rows) {
+    scopeLegalEntitySet.add(r.legal_entity_id);
+    const dwellDays = computeDwellDays(isoInstant(r.entered_at), nowMs);
+    if (dwellDays >= RECRUITING_STAGE_SLA_DAYS) {
+      stalledRows.push({
+        candidateId: r.candidate_id,
+        openingId: r.opening_id,
+        departmentId: r.department_id,
+        stage: r.stage as 'screening' | 'interview',
+        dwellDays,
+      });
+    }
+  }
+
+  const overdueScorecardRows: RawRecruitingPipelineSnapshot['overdueScorecardRows'] = [];
+  for (const r of overdueRes.rows) {
+    scopeLegalEntitySet.add(r.legal_entity_id);
+    const endMs = Date.parse(isoInstant(r.interview_end_at));
+    if (!Number.isFinite(endMs)) continue;
+    overdueScorecardRows.push({
+      candidateId: r.candidate_id,
+      openingId: r.opening_id,
+      departmentId: r.department_id,
+      hoursOverdue: Math.max(
+        RECRUITING_SCORECARD_OVERDUE_HOURS,
+        Math.floor((nowMs - endMs) / HOUR_MS),
+      ),
+    });
+  }
+
+  const offerAlertRows: RawRecruitingPipelineSnapshot['offerAlertRows'] = [];
+  for (const r of offerAlertRes.rows) {
+    scopeLegalEntitySet.add(r.legal_entity_id);
+    if (r.has_accepted) {
+      offerAlertRows.push({
+        candidateId: r.candidate_id,
+        openingId: r.opening_id,
+        departmentId: r.department_id,
+        alertKind: 'accepted_not_hired',
+        daysUntilExpiry: null,
+      });
+    } else if (r.earliest_sent_expiry && localTodayCal !== null) {
+      const expCal = parseIsoCalendarDate(r.earliest_sent_expiry);
+      if (expCal) {
+        offerAlertRows.push({
+          candidateId: r.candidate_id,
+          openingId: r.opening_id,
+          departmentId: r.department_id,
+          alertKind: 'sent_expiring_soon',
+          daysUntilExpiry: Math.max(0, diffCalendarDays(localTodayCal, expCal)),
+        });
+      }
+    }
+  }
+
+  const missingOnboardingRows: RawRecruitingPipelineSnapshot['missingOnboardingRows'] = [];
+  for (const r of missingOnboardingRes.rows) {
+    scopeLegalEntitySet.add(r.legal_entity_id);
+    missingOnboardingRows.push({
+      candidateId: r.candidate_id,
+      openingId: r.opening_id,
+      departmentId: r.department_id,
+      daysSinceHired: computeDwellDays(isoInstant(r.hired_ref_at), nowMs),
+    });
+  }
+
+  if (opts.includeForbiddenTerms) {
+    const flaggedIds = [
+      ...new Set([
+        ...stalledRows.map((r) => r.candidateId),
+        ...overdueScorecardRows.map((r) => r.candidateId),
+        ...offerAlertRows.map((r) => r.candidateId),
+        ...missingOnboardingRows.map((r) => r.candidateId),
+      ]),
+    ].slice(0, RECRUITING_FORBIDDEN_SAMPLE_LIMIT);
+
+    let openingsForbiddenQuery = ctx.trx
+      .selectFrom('ludy_hr.job_opening as o')
+      .select(['o.id', 'o.legal_entity_id', 'o.title', 'o.department_id', 'o.department_name', 'o.work_location'])
+      .where('o.org_id', '=', ctx.orgId)
+      .where('o.status', '=', 'open')
+      .where(legalEntityScopeSql('o.legal_entity_id'));
+    if (opts.legalEntityId !== undefined) {
+      openingsForbiddenQuery = openingsForbiddenQuery.where(
+        'o.legal_entity_id',
+        '=',
+        opts.legalEntityId,
+      );
+    }
+    if (opts.openingId !== undefined) {
+      openingsForbiddenQuery = openingsForbiddenQuery.where('o.id', '=', opts.openingId);
+    }
+
+    const [tenantRow, openingInfoRows, flaggedCandRows, flaggedOfferRows] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['name'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      openingsForbiddenQuery.limit(RECRUITING_FORBIDDEN_SAMPLE_LIMIT).execute(),
+      flaggedIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_hr.candidate as c')
+            .leftJoin('ludy_hr.job_opening as o', (join) =>
+              join.onRef('o.org_id', '=', 'c.org_id').onRef('o.id', '=', 'c.opening_id'),
+            )
+            .select([
+              'c.id',
+              'c.legal_entity_id',
+              'c.opening_id',
+              'o.title as opening_title',
+              'o.department_id as opening_department_id',
+              'o.department_name as opening_department_name',
+              'c.display_name',
+              'c.email',
+              'c.phone',
+              'c.notes',
+              'c.expected_wage',
+              'c.agreed_wage',
+              'c.hired_employee_id',
+            ])
+            .where('c.org_id', '=', ctx.orgId)
+            .where('c.id', 'in', flaggedIds)
+            .execute()
+        : Promise.resolve([]),
+      flaggedIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_hr.job_offer')
+            .select(['id', 'offer_number', 'job_title', 'offered_base_wage', 'probation_wage'])
+            .where('org_id', '=', ctx.orgId)
+            .where('candidate_id', 'in', flaggedIds)
+            .where('status', 'in', ['accepted', 'sent'])
+            .execute()
+        : Promise.resolve([]),
+    ]);
+
+    addForbiddenTerm(forbidden, tenantRow?.name);
+    for (const o of openingInfoRows) {
+      forbidden.add(o.id);
+      forbidden.add(o.legal_entity_id);
+      if (o.department_id) forbidden.add(o.department_id);
+      addForbiddenTerm(forbidden, o.title);
+      addForbiddenTerm(forbidden, o.department_name);
+      addForbiddenTerm(forbidden, o.work_location);
+    }
+    for (const c of flaggedCandRows) {
+      forbidden.add(c.id);
+      forbidden.add(c.legal_entity_id);
+      if (c.opening_id) forbidden.add(c.opening_id);
+      if (c.opening_department_id) forbidden.add(c.opening_department_id);
+      if (c.hired_employee_id) forbidden.add(c.hired_employee_id);
+      addForbiddenTerm(forbidden, c.display_name);
+      addForbiddenTerm(forbidden, c.email);
+      addForbiddenTerm(forbidden, c.phone);
+      addForbiddenTerm(forbidden, c.notes);
+      addForbiddenTerm(forbidden, c.opening_title);
+      addForbiddenTerm(forbidden, c.opening_department_name);
+      addForbiddenTerm(forbidden, formatDecimalWageNullable(c.expected_wage));
+      addForbiddenTerm(forbidden, formatDecimalWageNullable(c.agreed_wage));
+    }
+    for (const o of flaggedOfferRows) {
+      forbidden.add(o.id);
+      addForbiddenTerm(forbidden, o.offer_number);
+      addForbiddenTerm(forbidden, o.job_title);
+      addForbiddenTerm(forbidden, formatDecimalWage(o.offered_base_wage));
+      addForbiddenTerm(forbidden, formatDecimalWageNullable(o.probation_wage));
+    }
+  }
+
+  return {
+    orgContext,
+    openOpeningsCount: Number(openOpeningsCountRow?.n ?? 0),
+    activeCandidatesCount,
+    stageCounts,
+    scopeLegalEntityIds: [...scopeLegalEntitySet].sort().slice(0, 200),
+    stalledRows,
+    overdueScorecardRows,
+    offerAlertRows,
+    missingOnboardingRows,
+    forbiddenTerms: [...forbidden],
+  };
+}
+
+export const recruitingPipelineAiStatus = defineQuery({
+  name: 'hr.recruiting.pipeline.ai_status',
+  input: zHrRecruitingPipelineAiStatusCheckInput,
+  access: MANAGERS,
+  sensitive: true,
+  handler: async (
+    ctx,
+    input: HrRecruitingPipelineAiStatusCheckInput,
+  ): Promise<{ aiStopped: boolean; aiBudgetSpent: boolean }> => {
+    userOf(ctx.actor);
+    const parsed = zHrRecruitingPipelineAiStatusCheckInput.parse(input);
+    await assertRecruitingScopeRetained(ctx, {
+      legalEntityId: parsed.legalEntityId,
+      openingId: parsed.openingId,
+      requiredLegalEntityIds: parsed.requiredLegalEntityIds,
+    });
+    const meta = await readHrSelfAiMeta(ctx, false);
+    return {
+      aiStopped: meta.aiStopped,
+      aiBudgetSpent: meta.aiBudgetSpent,
+    };
+  },
+});
+
+export const recruitingPipelineBriefRead = defineQuery({
+  name: 'hr.recruiting.pipeline.brief_read',
+  input: zHrRecruitingPipelineBriefInput,
+  access: MANAGERS,
+  sensitive: true,
+  target: (input) =>
+    input.openingId
+      ? { type: 'hr.job_opening', id: input.openingId }
+      : input.legalEntityId
+        ? { type: 'kernel.legal_entity', id: input.legalEntityId }
+        : null,
+  handler: async (
+    ctx,
+    input: HrRecruitingPipelineBriefInput,
+  ): Promise<HrRecruitingPipelineBriefSourceData> => {
+    userOf(ctx.actor);
+    const parsed = zHrRecruitingPipelineBriefInput.parse(input);
+    await assertRecruitingScopeRetained(ctx, {
+      legalEntityId: parsed.legalEntityId,
+      openingId: parsed.openingId,
+    });
+
+    const now = new Date();
+    const [snapshot, aiMeta] = await Promise.all([
+      loadRecruitingPipelineSnapshot(
+        ctx,
+        {
+          legalEntityId: parsed.legalEntityId,
+          openingId: parsed.openingId,
+          includeForbiddenTerms: true,
+        },
+        now,
+      ),
+      readHrSelfAiMeta(ctx, false),
+    ]);
+
+    const candIds = new Set<string>();
+    const openingIds = new Set<string>();
+    const deptIds = new Set<string>();
+    const collect = (row: { candidateId: string; openingId: string | null; departmentId: string | null }) => {
+      candIds.add(row.candidateId);
+      if (row.openingId) openingIds.add(row.openingId);
+      if (row.departmentId) deptIds.add(row.departmentId);
+    };
+    snapshot.stalledRows.forEach(collect);
+    snapshot.overdueScorecardRows.forEach(collect);
+    snapshot.offerAlertRows.forEach(collect);
+    snapshot.missingOnboardingRows.forEach(collect);
+
+    const candAliasById = new Map<string, string>();
+    const openingAliasById = new Map<string, string>();
+    const deptAliasById = new Map<string, string>();
+    [...candIds].sort((a, b) => a.localeCompare(b)).forEach((id, i) => candAliasById.set(id, `C${i + 1}`));
+    [...openingIds].sort((a, b) => a.localeCompare(b)).forEach((id, i) => openingAliasById.set(id, `O${i + 1}`));
+    [...deptIds].sort((a, b) => a.localeCompare(b)).forEach((id, i) => deptAliasById.set(id, `D${i + 1}`));
+
+    const sortedStalled = [...snapshot.stalledRows].sort(
+      (a, b) => b.dwellDays - a.dwellDays || a.candidateId.localeCompare(b.candidateId),
+    );
+    const sortedOverdue = [...snapshot.overdueScorecardRows].sort(
+      (a, b) => b.hoursOverdue - a.hoursOverdue || a.candidateId.localeCompare(b.candidateId),
+    );
+    const sortedOffers = [...snapshot.offerAlertRows].sort((a, b) => {
+      const pa = a.alertKind === 'accepted_not_hired' ? 0 : 1;
+      const pb = b.alertKind === 'accepted_not_hired' ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      const da = a.daysUntilExpiry ?? 999;
+      const db = b.daysUntilExpiry ?? 999;
+      return da - db || a.candidateId.localeCompare(b.candidateId);
+    });
+    const sortedMissing = [...snapshot.missingOnboardingRows].sort(
+      (a, b) => b.daysSinceHired - a.daysSinceHired || a.candidateId.localeCompare(b.candidateId),
+    );
+
+    const offerAcceptedNotHired = snapshot.offerAlertRows.filter(
+      (r) => r.alertKind === 'accepted_not_hired',
+    ).length;
+    const offerSentExpiringSoon = snapshot.offerAlertRows.filter(
+      (r) => r.alertKind === 'sent_expiring_soon',
+    ).length;
+
+    return {
+      orgContext: snapshot.orgContext,
+      openingId: parsed.openingId ?? null,
+      legalEntityId: parsed.legalEntityId ?? null,
+      scopeLegalEntityIds: snapshot.scopeLegalEntityIds,
+      lang: parsed.lang,
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+      source: {
+        localizationPack: snapshot.orgContext.localizationPack,
+        isGlobalPack: snapshot.orgContext.isGlobalPack,
+        asOfDate: snapshot.orgContext.localToday,
+        scopedToOpening: parsed.openingId !== undefined,
+        openOpeningsCount: snapshot.openOpeningsCount,
+        activeCandidatesCount: snapshot.activeCandidatesCount,
+        stageCounts: snapshot.stageCounts,
+        stalledCandidates: sortedStalled.slice(0, RECRUITING_BRIEF_MAX_ROWS).map((r) => ({
+          candidateAlias: candAliasById.get(r.candidateId)!,
+          openingAlias: r.openingId ? (openingAliasById.get(r.openingId) ?? null) : null,
+          departmentAlias: r.departmentId ? (deptAliasById.get(r.departmentId) ?? null) : null,
+          stage: r.stage,
+          dwellDays: r.dwellDays,
+        })),
+        overdueScorecards: sortedOverdue.slice(0, RECRUITING_BRIEF_MAX_ROWS).map((r) => ({
+          candidateAlias: candAliasById.get(r.candidateId)!,
+          openingAlias: r.openingId ? (openingAliasById.get(r.openingId) ?? null) : null,
+          departmentAlias: r.departmentId ? (deptAliasById.get(r.departmentId) ?? null) : null,
+          hoursOverdue: r.hoursOverdue,
+        })),
+        offerAlerts: sortedOffers.slice(0, RECRUITING_BRIEF_MAX_ROWS).map((r) => ({
+          candidateAlias: candAliasById.get(r.candidateId)!,
+          openingAlias: r.openingId ? (openingAliasById.get(r.openingId) ?? null) : null,
+          departmentAlias: r.departmentId ? (deptAliasById.get(r.departmentId) ?? null) : null,
+          alertKind: r.alertKind,
+          daysUntilExpiry: r.daysUntilExpiry,
+        })),
+        missingOnboardings: sortedMissing.slice(0, RECRUITING_BRIEF_MAX_ROWS).map((r) => ({
+          candidateAlias: candAliasById.get(r.candidateId)!,
+          openingAlias: r.openingId ? (openingAliasById.get(r.openingId) ?? null) : null,
+          departmentAlias: r.departmentId ? (deptAliasById.get(r.departmentId) ?? null) : null,
+          daysSinceHired: r.daysSinceHired,
+        })),
+        totalCounts: {
+          slaBottleneck: snapshot.stalledRows.length,
+          scorecardOverdue: snapshot.overdueScorecardRows.length,
+          offerAcceptedNotHired,
+          offerSentExpiringSoon,
+          offerAlertTotal: snapshot.offerAlertRows.length,
+          hiredMissingOnboarding: snapshot.missingOnboardingRows.length,
+        },
+      },
+      forbiddenTerms: snapshot.forbiddenTerms,
+    };
+  },
+});
+
+export const recruitingPipelineBriefAudit = defineCommand({
+  name: 'hr.recruiting.pipeline.brief_audit',
+  input: zHrRecruitingPipelineBriefAuditInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: MANAGERS,
+  writes: [],
+  target: (input) =>
+    input.openingId
+      ? { type: 'hr.job_opening', id: input.openingId }
+      : input.legalEntityId
+        ? { type: 'kernel.legal_entity', id: input.legalEntityId }
+        : null,
+  handler: async (
+    ctx,
+    input: HrRecruitingPipelineBriefAuditInput,
+  ): Promise<{ ok: true }> => {
+    userOf(ctx.actor);
+    const parsed = zHrRecruitingPipelineBriefAuditInput.parse(input);
+    await assertRecruitingScopeRetained(ctx, {
+      legalEntityId: parsed.legalEntityId,
+      openingId: parsed.openingId,
+      requiredLegalEntityIds: parsed.requiredLegalEntityIds,
+    });
+    // Zero-PII audit event: optional scope IDs, language, AI mode, and aggregate check counts only.
+    ctx.audit({
+      ...(parsed.legalEntityId !== undefined ? { legalEntityId: parsed.legalEntityId } : {}),
+      ...(parsed.openingId !== undefined ? { openingId: parsed.openingId } : {}),
+      lang: parsed.lang,
+      aiOk: parsed.aiOk,
+      aiMode: parsed.aiMode,
+      checkCount: parsed.checkCount,
+      flaggedCheckCount: parsed.flaggedCheckCount,
+      blockingCheckCount: parsed.blockingCheckCount,
+    });
+    return { ok: true };
+  },
+});
+
+/**
+ * Stage 46 S46-2 (#13064) content-free Vy Today watch signals for recruiting pipeline bottlenecks
+ * and offer-ready / missing-onboarding hires. Strictly `owner`/`admin` only (called exclusively
+ * from `hrTodayItemsForManager`, NEVER `hrTodayItemsForL1Manager`). Returns integer counts and a
+ * severity boolean ONLY (zero candidate names, emails, phones, salaries, or job titles).
+ */
+export async function loadRecruitingPipelineTodayWatchSignals(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  now: Date,
+): Promise<RecruitingPipelineTodayWatchSignals> {
+  const snapshot = await loadRecruitingPipelineSnapshot(
+    ctx,
+    { includeForbiddenTerms: false },
+    now,
+  );
+  const bottleneckCandidateIds = new Set<string>([
+    ...snapshot.stalledRows.map((r) => r.candidateId),
+    ...snapshot.overdueScorecardRows.map((r) => r.candidateId),
+  ]);
+  const offerReadyCandidateIds = new Set<string>([
+    ...snapshot.offerAlertRows.map((r) => r.candidateId),
+    ...snapshot.missingOnboardingRows.map((r) => r.candidateId),
+  ]);
+  const offerReadyHasBlocker =
+    snapshot.offerAlertRows.some(
+      (r) =>
+        r.alertKind === 'accepted_not_hired' ||
+        (r.daysUntilExpiry !== null && r.daysUntilExpiry <= 2),
+    ) || snapshot.missingOnboardingRows.length > 0;
+
+  return {
+    slaBottleneckCount: bottleneckCandidateIds.size,
+    offerReadyToHireCount: offerReadyCandidateIds.size,
+    offerReadyHasBlocker,
+  };
+}
+
 export const hrRecruitingPipelineQueries = [
   recruitingPipelineBoard,
   recruitingCandidateDetail360,
+  recruitingPipelineAiStatus,
+  recruitingPipelineBriefRead,
 ];
+
+export const hrRecruitingPipelineCommands = [recruitingPipelineBriefAudit];
