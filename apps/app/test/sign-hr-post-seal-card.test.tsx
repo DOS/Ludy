@@ -2,7 +2,6 @@
 // Unit and SSR tests for Issue #13042 Wave 54D:
 // Confidential-safe hr_contract post-seal probation & expiry date sync card (zero AI).
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -299,7 +298,7 @@ describe('HrContractPostSealCard visibility and confidentiality gates (#13042)',
 
   it('contains zero AI imports or AI endpoint references in hr-contract-post-seal-card.tsx', () => {
     const source = readFileSync(
-      resolve(process.cwd(), 'src/components/sign/hr-contract-post-seal-card.tsx'),
+      new URL('../src/components/sign/hr-contract-post-seal-card.tsx', import.meta.url),
       'utf8',
     );
     expect(source).not.toMatch(/AiActionButton|useAiAvailability|draftPostSealSummary|extractObligations|ai\./);
@@ -340,15 +339,17 @@ describe('HrContractPostSealCard deterministic date resolution and reminder payl
         probationEndOn: null,
       },
     });
+    // Indefinite HR contract overrides any stale expiryDate stored on the envelope obligation.
     const indefiniteSummary = resolveHrContractDateSummary({
       employee: indefiniteEmp,
-      obligation: null,
+      obligation: makeObligation({ expiryDate: '2027-01-14' }),
     });
     expect(indefiniteSummary.isIndefiniteTerm).toBe(true);
     expect(indefiniteSummary.expiryDate).toBeNull();
+    expect(indefiniteSummary.datesConfirmed).toBe(false);
   });
 
-  it('builds deterministic zero-AI obligation payloads without leaking salary into contractValue', () => {
+  it('builds deterministic zero-AI obligation payloads without leaking salary or overwriting dates on reminders', () => {
     const emp = makeEmployee();
     const title = buildHrContractReminderTitle('probation', emp.displayName, {
       probationPrefix: 'Đánh giá hết thử việc',
@@ -357,18 +358,33 @@ describe('HrContractPostSealCard deterministic date resolution and reminder payl
     });
     expect(title).toBe('Đánh giá hết thử việc: Nguyễn Minh Anh');
 
-    const payload = buildHrContractObligationUpsertInput({
+    const confirmPayload = buildHrContractObligationUpsertInput({
       envelopeId: SEALED_HR_ENVELOPE.id,
       existingObligation: null,
       employee: emp,
-      dates: { effectiveDate: '2026-01-15', expiryDate: '2027-01-14' },
+      dates: { effectiveDate: '2026-01-15', expiryDate: '2027-01-14', isIndefiniteTerm: false },
+      applyDates: true,
+    });
+    expect(confirmPayload.contractValue).toBeNull();
+    expect(confirmPayload.effectiveDate).toBe('2026-01-15');
+    expect(confirmPayload.expiryDate).toBe('2027-01-14');
+
+    // Adding a reminder preserves existing custom dates on the envelope instead of overwriting them with HR values.
+    const customExisting = makeObligation({
+      effectiveDate: '2026-02-01',
+      expiryDate: '2028-02-01',
+    });
+    const reminderPayload = buildHrContractObligationUpsertInput({
+      envelopeId: SEALED_HR_ENVELOPE.id,
+      existingObligation: customExisting,
+      employee: emp,
+      dates: { effectiveDate: '2026-01-15', expiryDate: '2027-01-14', isIndefiniteTerm: false },
+      applyDates: false,
       reminder: { kind: 'probation', title, dueDate: '2026-03-15' },
     });
-
-    expect(payload.contractValue).toBeNull();
-    expect(payload.effectiveDate).toBe('2026-01-15');
-    expect(payload.expiryDate).toBe('2027-01-14');
-    expect(payload.obligations).toEqual([
+    expect(reminderPayload.effectiveDate).toBe('2026-02-01');
+    expect(reminderPayload.expiryDate).toBe('2028-02-01');
+    expect(reminderPayload.obligations).toEqual([
       {
         title: 'Đánh giá hết thử việc: Nguyễn Minh Anh',
         dueDate: '2026-03-15',
@@ -399,7 +415,8 @@ describe('HrContractPostSealCard deterministic date resolution and reminder payl
       envelopeId: SEALED_HR_ENVELOPE.id,
       existingObligation: existingWithReminder,
       employee: emp,
-      dates: { effectiveDate: '2026-01-15', expiryDate: '2027-01-14' },
+      dates: { effectiveDate: '2026-01-15', expiryDate: '2027-01-14', isIndefiniteTerm: false },
+      applyDates: false,
       reminder: { kind: 'probation', title: 'Probation review: Renamed Person', dueDate: '2026-03-15' },
     });
     expect(dedupedPayload.obligations).toHaveLength(1);
@@ -457,8 +474,8 @@ describe('HrContractPostSealCard SSR rendering (#13042)', () => {
     expect(hrOffHtml).toBe('');
   });
 
-  it('disables write buttons while employeesQuery is pending or errored, and shows error separately from unlinked state', () => {
-    // Pending employeesQuery with a saved expiry date in obligation must keep write buttons disabled.
+  it('disables write buttons while employeesQuery is pending or errored, and shows error separately from unlinked state', async () => {
+    // 1. Pending employeesQuery with a saved expiry date in obligation must keep write buttons disabled.
     testState.qc.setQueryData(['sign', 'obligation', SEALED_HR_ENVELOPE.id], {
       obligation: makeObligation({ status: 'draft' }),
     });
@@ -469,5 +486,52 @@ describe('HrContractPostSealCard SSR rendering (#13042)', () => {
     expect(pendingHtml).toContain('data-testid="hr-contract-expiry-reminder-btn"');
     expect(pendingHtml).toMatch(/disabled=""[^>]*data-testid="hr-contract-expiry-reminder-btn"/);
     expect(pendingHtml).toMatch(/disabled=""[^>]*data-testid="hr-contract-confirm-dates-btn"/);
+
+    // 2. Errored employeesQuery renders the error state instead of the unlinked note and keeps writes disabled.
+    await testState.qc
+      .fetchQuery({
+        queryKey: ['hr', 'payroll', 'employees', 'list', { status: 'all', limit: 500 }],
+        queryFn: () => Promise.reject(new Error('HR read unavailable')),
+      })
+      .catch(() => undefined);
+    const errorHtml = renderWithIntl(
+      <HrContractPostSealCard slug="acme" envelope={SEALED_HR_ENVELOPE} role="owner" />,
+      'vi',
+    );
+    expect(errorHtml).toContain('data-testid="hr-contract-post-seal-employee-error"');
+    expect(errorHtml).toContain('HR read unavailable');
+    expect(errorHtml).not.toContain('data-testid="hr-contract-post-seal-unlinked-note"');
+    expect(errorHtml).toMatch(/disabled=""[^>]*data-testid="hr-contract-expiry-reminder-btn"/);
+    expect(errorHtml).toMatch(/disabled=""[^>]*data-testid="hr-contract-confirm-dates-btn"/);
+  });
+
+  it('blocks writes and shows pending proposal hint when obligation.proposal is present', () => {
+    const emp = makeEmployee();
+    testState.qc.setQueryData(['hr', 'payroll', 'employees', 'list', { status: 'all', limit: 500 }], [emp]);
+    testState.qc.setQueryData(['sign', 'obligation', SEALED_HR_ENVELOPE.id], {
+      obligation: makeObligation({
+        status: 'draft',
+        proposal: {
+          counterpartyName: 'Nguyễn Minh Anh',
+          counterpartyTaxCode: null,
+          effectiveDate: '2026-01-15',
+          expiryDate: '2027-01-14',
+          renewalNoticeDays: null,
+          autoRenew: false,
+          contractValue: null,
+          currency: 'VND',
+          obligations: [],
+          proposedByAi: true,
+        },
+      }),
+    });
+    const html = renderWithIntl(
+      <HrContractPostSealCard slug="acme" envelope={SEALED_HR_ENVELOPE} role="owner" />,
+      'vi',
+    );
+    expect(html).toContain('data-testid="hr-contract-pending-proposal-hint"');
+    expect(html).toMatch(/disabled=""[^>]*data-testid="hr-contract-confirm-dates-btn"/);
+    expect(html).toMatch(/disabled=""[^>]*data-testid="hr-contract-probation-reminder-btn"/);
+    expect(html).toMatch(/disabled=""[^>]*data-testid="hr-contract-expiry-reminder-btn"/);
   });
 });

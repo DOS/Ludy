@@ -70790,7 +70790,7 @@ export const vi = {
       subtitle: 'Đối chiếu ngày hiệu lực, thử việc và hết hạn sau niêm phong (0 AI).',
       employeeLabel: 'Nhân sự liên kết',
       loadingEmployeeHint: 'Đang tải thông tin hợp đồng từ Ludy Nhân sự...',
-      unlinkedEmployeeHint: 'Hồ sơ chưa khớp kỳ hợp đồng đang hiệu lực (hoặc sẽ hiệu lực sau). Mở Ludy Nhân sự để đối chiếu.',
+      unlinkedEmployeeHint: 'Hồ sơ chưa gắn kỳ HĐLĐ hiện tại (hoặc là văn bản HR khác). Mở Ludy Nhân sự để đối chiếu.',
       effectiveDateLabel: 'Ngày hiệu lực',
       probationEndLabel: 'Hết thử việc',
       expiryDateLabel: 'Ngày hết hạn',
@@ -70811,6 +70811,7 @@ export const vi = {
       datesConfirmedToast: 'Đã xác nhận ngày hiệu lực và ngày hết hạn lên hồ sơ ký.',
       probationReminderCreatedToast: 'Đã tạo mốc nhắc đánh giá hết thử việc trong hồ sơ ký.',
       expiryReminderCreatedToast: 'Đã tạo mốc nhắc ngày hết hạn HĐLĐ trong hồ sơ ký.',
+      pendingProposalBlockedHint: 'Hồ sơ đang có đề xuất chờ duyệt. Hãy xử lý ở mục Nghĩa vụ trước khi đồng bộ ngày.',
       nd337FooterNote: 'Lưu ý Nghị định 337/2025/NĐ-CP ở đầu trang giữ nguyên hiệu lực; hồ sơ bảo mật không gửi tới AI.',
     },
     vault: {

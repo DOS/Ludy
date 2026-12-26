@@ -103,22 +103,24 @@ export function resolveHrContractDateSummary(input: {
   employee: HrEmployeeSummary | null;
   obligation: SignEnvelopeObligationRecordContract | null;
 }): HrContractDateSummary {
+  const isIndefiniteContract = input.employee?.current?.contractType === 'indefinite';
   const effectiveDate =
     normalizeIsoDay(input.employee?.current?.effectiveFrom) ??
     normalizeIsoDay(input.obligation?.effectiveDate);
   const probationEndDate = normalizeIsoDay(input.employee?.current?.probationEndOn);
-  const expiryDate =
-    normalizeIsoDay(input.employee?.current?.contractEndOn) ??
-    normalizeIsoDay(input.obligation?.expiryDate);
-  const isIndefiniteTerm = Boolean(
-    input.employee?.current?.contractType === 'indefinite' && !expiryDate,
-  );
-  const hasAnyConfirmableDate = Boolean(effectiveDate || expiryDate);
+  const expiryDate = isIndefiniteContract
+    ? null
+    : (normalizeIsoDay(input.employee?.current?.contractEndOn) ??
+      normalizeIsoDay(input.obligation?.expiryDate));
+  const isIndefiniteTerm = Boolean(isIndefiniteContract);
+  const hasAnyConfirmableDate = Boolean(effectiveDate || expiryDate || isIndefiniteTerm);
   const datesConfirmed = Boolean(
     hasAnyConfirmableDate &&
       input.obligation?.status === 'confirmed' &&
       (!effectiveDate || input.obligation.effectiveDate === effectiveDate) &&
-      (!expiryDate || input.obligation.expiryDate === expiryDate),
+      (isIndefiniteTerm
+        ? input.obligation.expiryDate === null
+        : !expiryDate || input.obligation.expiryDate === expiryDate),
   );
   return {
     effectiveDate,
@@ -174,7 +176,8 @@ export function buildHrContractObligationUpsertInput(input: {
   envelopeId: string;
   existingObligation: SignEnvelopeObligationRecordContract | null;
   employee: HrEmployeeSummary | null;
-  dates: Pick<HrContractDateSummary, 'effectiveDate' | 'expiryDate'>;
+  dates: Pick<HrContractDateSummary, 'effectiveDate' | 'expiryDate' | 'isIndefiniteTerm'>;
+  applyDates: boolean;
   reminder?: { kind: HrContractReminderKind; title: string; dueDate: string } | null | undefined;
 }): Parameters<typeof signApi.upsertObligation>[0] {
   const existing = input.existingObligation;
@@ -210,13 +213,20 @@ export function buildHrContractObligationUpsertInput(input: {
     });
   }
 
+  const nextEffectiveDate = input.applyDates
+    ? (input.dates.effectiveDate ?? existing?.effectiveDate ?? null)
+    : (existing?.effectiveDate ?? null);
+  const nextExpiryDate = input.applyDates
+    ? (input.dates.isIndefiniteTerm ? null : (input.dates.expiryDate ?? existing?.expiryDate ?? null))
+    : (existing?.expiryDate ?? null);
+
   // Strictly preserve existing commercial fields without ever writing salary or wage figures into contractValue.
   return {
     envelopeId: input.envelopeId,
     counterpartyName: existing?.counterpartyName ?? input.employee?.displayName ?? null,
     counterpartyTaxCode: existing?.counterpartyTaxCode ?? null,
-    effectiveDate: input.dates.effectiveDate ?? existing?.effectiveDate ?? null,
-    expiryDate: input.dates.expiryDate ?? existing?.expiryDate ?? null,
+    effectiveDate: nextEffectiveDate,
+    expiryDate: nextExpiryDate,
     renewalNoticeDays: existing?.renewalNoticeDays ?? null,
     autoRenew: existing?.autoRenew ?? false,
     contractValue: existing?.contractValue ?? null,
@@ -310,6 +320,10 @@ export function HrContractPostSealCard({ slug, envelope, role }: HrContractPostS
 
   const syncMutation = useMutation({
     mutationFn: async (action: { kind: 'confirm_dates' | 'probation_reminder' | 'expiry_reminder' }) => {
+      const latestRecord = (await signApi.getObligation(envelope.id)).obligation ?? null;
+      if (latestRecord?.proposal) {
+        throw new Error(t('pendingProposalBlockedHint'));
+      }
       const reminder =
         action.kind === 'probation_reminder' && dates.probationEndDate
           ? { kind: 'probation' as const, title: probationReminderTitle, dueDate: dates.probationEndDate }
@@ -318,9 +332,10 @@ export function HrContractPostSealCard({ slug, envelope, role }: HrContractPostS
             : null;
       const payload = buildHrContractObligationUpsertInput({
         envelopeId: envelope.id,
-        existingObligation: obligation,
+        existingObligation: latestRecord,
         employee: matchedEmployee,
         dates,
+        applyDates: action.kind === 'confirm_dates',
         reminder,
       });
       await signApi.upsertObligation(payload);
@@ -347,8 +362,10 @@ export function HrContractPostSealCard({ slug, envelope, role }: HrContractPostS
 
   if (!eligible) return null;
 
-  const hasConfirmableDates = Boolean(dates.effectiveDate || dates.expiryDate);
+  const hasConfirmableDates = Boolean(dates.effectiveDate || dates.expiryDate || dates.isIndefiniteTerm);
+  const hasPendingProposal = Boolean(obligation?.proposal);
   const writesUnavailable =
+    hasPendingProposal ||
     obligationQuery.isPending ||
     obligationQuery.isError ||
     employeesQuery.isPending ||
@@ -528,6 +545,15 @@ export function HrContractPostSealCard({ slug, envelope, role }: HrContractPostS
             </Button>
           ) : null}
         </div>
+
+        {hasPendingProposal ? (
+          <p
+            className="rounded-md border border-border bg-muted/20 p-2.5 text-muted-foreground [overflow-wrap:anywhere]"
+            data-testid="hr-contract-pending-proposal-hint"
+          >
+            {t('pendingProposalBlockedHint')}
+          </p>
+        ) : null}
 
         {obligationQuery.error ? <ErrorText>{errorMessage(obligationQuery.error)}</ErrorText> : null}
         {syncMutation.error ? <ErrorText>{errorMessage(syncMutation.error)}</ErrorText> : null}
