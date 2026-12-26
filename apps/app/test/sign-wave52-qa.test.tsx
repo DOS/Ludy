@@ -509,7 +509,7 @@ function mount(element: ReactElement, locale: 'vi' | 'en' = 'vi') {
   return { body, render, find, click };
 }
 
-describe('Wave 53F QA (1): Wave 52A (#12960) — Structured MST Validation & Decimal batch_confirm Payload (#12998)', () => {
+describe('Wave 53F QA (1): Wave 52A (#12960) Structured MST Validation & Decimal batch_confirm Payload (#12998)', () => {
   it('validates 10/13-digit MST, enforces decimal.js money strings without dot-thousands ambiguity, and caps batch_confirm at 20', () => {
     expect(normalizeTaxCodeDigits(` ${COUNTERPARTY_BRANCH_MST} `)).toBe(`${COUNTERPARTY_MST}001`);
     expect(isValidMstDigits(COUNTERPARTY_MST)).toBe(true);
@@ -586,7 +586,7 @@ describe('Wave 53F QA (1): Wave 52A (#12960) — Structured MST Validation & Dec
   });
 });
 
-describe('Wave 53F QA (2): Wave 52B (#12961) — 1-Screen Review Table, Renewal Radar Banner & AI-Off Prescan (#12998)', () => {
+describe('Wave 53F QA (2): Wave 52B (#12961) 1-Screen Review Table, Renewal Radar Banner & AI-Off Prescan (#12998)', () => {
   it('pre-scans PDF text deterministically with Bên B MST priority, VN/ISO dates, VND/USD amounts, and auto-renew negation', () => {
     const pages = [
       {
@@ -746,7 +746,7 @@ describe('Wave 53F QA (2): Wave 52B (#12961) — 1-Screen Review Table, Renewal 
   });
 });
 
-describe('Wave 53F QA (3): Wave 52C (#12962) — Red-Stamp Scan Vision <=3 PNGs, Photo-to-PDF & Confidential Guards (#12998)', () => {
+describe('Wave 53F QA (3): Wave 52C (#12962) Red-Stamp Scan Vision <=3 PNGs, Photo-to-PDF & Confidential Guards (#12998)', () => {
   it('selects <=3 Vision pages & <=2 thumbnails, detects sparse scans, and bundles multi-photo JPG/PNG/WebP into valid A4 PDF', async () => {
     expect(selectScanVisionPageNumbers(0)).toEqual([]);
     expect(selectScanVisionPageNumbers(1)).toEqual([1]);
@@ -916,7 +916,7 @@ describe('Wave 53F QA (3): Wave 52C (#12962) — Red-Stamp Scan Vision <=3 PNGs,
   });
 });
 
-describe('Wave 53F QA (4): Wave 52D (#12963) — Google Drive Multi-File Import, Hidden Self-Host Button & AI-Off Folder Dropdown (#12998)', () => {
+describe('Wave 53F QA (4): Wave 52D (#12963) Google Drive Multi-File Import, Hidden Self-Host Button & AI-Off Folder Dropdown (#12998)', () => {
   it('enqueues 2-20 Drive files with dedupe/size/cap guards, enforces drive.file scope, and imports sequentially', async () => {
     expect(GOOGLE_PICKER_SIGN_ARCHIVE_MIME_TYPES).toBe(
       'application/pdf,application/vnd.google-apps.document',
@@ -1113,6 +1113,7 @@ describe('Wave 53F QA (6): 375px mobile >=44px touch targets, min-w-0, whitespac
       minW0: ['sign-bulk-review-table-container'],
       wrappedButtons: [
         'sign-bulk-review-confirm-btn',
+        'sign-bulk-review-open-envelope-env-hostile-1',
         'sign-bulk-review-citation-btn-env-hostile-1',
         'sign-bulk-review-obligations-btn-env-hostile-1',
       ],
@@ -1216,6 +1217,12 @@ describe('Wave 53F QA (6): 375px mobile >=44px touch targets, min-w-0, whitespac
         expect(/(?:[\s"]|max-(?:sm|md):)min-h-11(?=[\s"])/.test(tag), `${label} control lacks a 44px touch target: ${tag}`).toBe(true);
       }
     }
+  });
+
+  it('keeps BulkArchiveReviewTable title link bounded (max-w-full) and inline errors wrappable (whitespace-normal) inside TableCell', () => {
+    const html = renderLocaleStrict(surfaces[0]!.element(), 'vi');
+    expect(openingTag(html, 'sign-bulk-review-open-envelope-env-hostile-1')).toContain('max-w-full');
+    expect(openingTag(html, 'sign-bulk-review-mst-error-env-hostile-1')).toContain('whitespace-normal');
   });
 });
 

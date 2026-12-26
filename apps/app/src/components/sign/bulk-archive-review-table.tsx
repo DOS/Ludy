@@ -223,13 +223,14 @@ export function BulkArchiveReviewTable({
                             type="button"
                             variant="link"
                             size="sm"
-                            className="h-auto min-h-11 whitespace-normal px-0 py-0 text-left text-xs font-medium [overflow-wrap:anywhere] md:min-h-6"
+                            className="h-auto min-h-11 max-w-full whitespace-normal px-0 py-0 text-left text-xs font-medium [overflow-wrap:anywhere] md:min-h-6"
                             onClick={() => onOpenEnvelope(row.envelopeId)}
+                            data-testid={`sign-bulk-review-open-envelope-${row.envelopeId}`}
                           >
                             {row.title}
                           </Button>
                         ) : (
-                          <span className="text-xs font-medium text-foreground [overflow-wrap:anywhere]">
+                          <span className="whitespace-normal text-xs font-medium text-foreground [overflow-wrap:anywhere]">
                             {row.title}
                           </span>
                         )}
@@ -422,7 +423,7 @@ export function BulkArchiveReviewTable({
                     />
                     {mstErr ? (
                       <p
-                        className="mt-1 text-xs text-destructive [overflow-wrap:anywhere]"
+                        className="mt-1 whitespace-normal text-xs text-destructive [overflow-wrap:anywhere]"
                         role="alert"
                         data-testid={`sign-bulk-review-mst-error-${row.envelopeId}`}
                       >
@@ -451,7 +452,7 @@ export function BulkArchiveReviewTable({
                     />
                     {valErr ? (
                       <p
-                        className="mt-1 text-xs text-destructive [overflow-wrap:anywhere]"
+                        className="mt-1 whitespace-normal text-xs text-destructive [overflow-wrap:anywhere]"
                         role="alert"
                         data-testid={`sign-bulk-review-value-error-${row.envelopeId}`}
                       >
@@ -501,7 +502,7 @@ export function BulkArchiveReviewTable({
                       data-testid={`sign-bulk-review-effective-${row.envelopeId}`}
                     />
                     {effErr ? (
-                      <p className="mt-1 text-xs text-destructive [overflow-wrap:anywhere]" role="alert">
+                      <p className="mt-1 whitespace-normal text-xs text-destructive [overflow-wrap:anywhere]" role="alert">
                         {effErr}
                       </p>
                     ) : null}
@@ -526,7 +527,7 @@ export function BulkArchiveReviewTable({
                     />
                     {expErr ? (
                       <p
-                        className="mt-1 text-xs text-destructive [overflow-wrap:anywhere]"
+                        className="mt-1 whitespace-normal text-xs text-destructive [overflow-wrap:anywhere]"
                         role="alert"
                         data-testid={`sign-bulk-review-expiry-error-${row.envelopeId}`}
                       >
@@ -556,7 +557,7 @@ export function BulkArchiveReviewTable({
                       data-testid={`sign-bulk-review-notice-${row.envelopeId}`}
                     />
                     {noticeErr ? (
-                      <p className="mt-1 text-xs text-destructive [overflow-wrap:anywhere]" role="alert">
+                      <p className="mt-1 whitespace-normal text-xs text-destructive [overflow-wrap:anywhere]" role="alert">
                         {noticeErr}
                       </p>
                     ) : null}
