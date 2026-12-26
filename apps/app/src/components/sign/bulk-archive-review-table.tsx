@@ -97,7 +97,7 @@ export function BulkArchiveReviewTable({
         <Button
           type="button"
           variant="default"
-          className="min-h-11 shrink-0 md:min-h-9"
+          className="h-auto min-h-11 shrink-0 whitespace-normal [overflow-wrap:anywhere] md:min-h-9"
           disabled={!canConfirm}
           loading={confirming}
           onClick={() => void onConfirmSelected(payload)}
@@ -198,7 +198,7 @@ export function BulkArchiveReviewTable({
                   )}
                 >
                   <TableCell className="px-2 pt-3 max-md:flex max-md:items-center max-md:justify-between max-md:border-0 max-md:p-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex min-h-11 items-center gap-2 md:min-h-9">
                       <Checkbox
                         checked={row.selected && !row.confirmed}
                         disabled={
@@ -223,7 +223,7 @@ export function BulkArchiveReviewTable({
                             type="button"
                             variant="link"
                             size="sm"
-                            className="h-auto min-h-11 px-0 py-0 text-left text-xs font-medium md:min-h-6 [overflow-wrap:anywhere]"
+                            className="h-auto min-h-11 whitespace-normal px-0 py-0 text-left text-xs font-medium [overflow-wrap:anywhere] md:min-h-6"
                             onClick={() => onOpenEnvelope(row.envelopeId)}
                           >
                             {row.title}
@@ -258,7 +258,7 @@ export function BulkArchiveReviewTable({
                                     type="button"
                                     variant="ghost"
                                     size="sm"
-                                    className="h-auto min-h-11 px-1.5 py-0.5 text-xs md:min-h-7"
+                                    className="h-auto min-h-11 whitespace-normal px-1.5 py-0.5 text-xs [overflow-wrap:anywhere] md:min-h-7"
                                     data-testid={`sign-bulk-review-citation-btn-${row.envelopeId}`}
                                   />
                                 }
@@ -268,7 +268,7 @@ export function BulkArchiveReviewTable({
                               <PopoverContent
                                 align="start"
                                 data-testid={`sign-bulk-review-citation-popover-${row.envelopeId}`}
-                                className="w-80 space-y-2"
+                                className="w-80 max-w-[calc(100vw-2rem)] space-y-2"
                               >
                                 <PopoverTitle>{t('citationTitle')}</PopoverTitle>
                                 <ul className="space-y-2 text-xs">
@@ -304,7 +304,7 @@ export function BulkArchiveReviewTable({
                                     type="button"
                                     variant="outline"
                                     size="sm"
-                                    className="h-auto min-h-11 px-1.5 py-0.5 text-xs md:min-h-7"
+                                    className="h-auto min-h-11 whitespace-normal px-1.5 py-0.5 text-xs [overflow-wrap:anywhere] md:min-h-7"
                                     data-testid={`sign-bulk-review-obligations-btn-${row.envelopeId}`}
                                   />
                                 }
@@ -314,7 +314,7 @@ export function BulkArchiveReviewTable({
                               <PopoverContent
                                 align="start"
                                 data-testid={`sign-bulk-review-obligations-popover-${row.envelopeId}`}
-                                className="w-80 space-y-2"
+                                className="w-80 max-w-[calc(100vw-2rem)] space-y-2"
                               >
                                 <PopoverTitle>{t('obligationsTitle')}</PopoverTitle>
                                 {row.obligations.length > 0 ? (
@@ -333,7 +333,7 @@ export function BulkArchiveReviewTable({
                                               type="button"
                                               variant="ghost"
                                               size="sm"
-                                              className="h-auto min-h-11 shrink-0 px-1.5 py-0.5 text-xs md:min-h-7"
+                                              className="h-auto min-h-11 shrink-0 whitespace-normal px-1.5 py-0.5 text-xs [overflow-wrap:anywhere] md:min-h-7"
                                               onClick={() =>
                                                 onChangeRow(row.envelopeId, {
                                                   obligations: row.obligations.filter((_, i) => i !== idx),

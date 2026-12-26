@@ -149,7 +149,7 @@ export function PendingObligationsBanner({
         as="section"
         proposed
         data-testid="sign-radar-pending-banner"
-        className="flex flex-wrap items-center justify-between gap-3"
+        className="flex min-w-0 flex-wrap items-center justify-between gap-3"
       >
         <div className="min-w-0 flex-1 space-y-1">
           <CoworkerAttribution
@@ -169,7 +169,7 @@ export function PendingObligationsBanner({
             type="button"
             variant="default"
             size="sm"
-            className="min-h-11 shrink-0 sm:min-h-9"
+            className="h-auto min-h-11 shrink-0 whitespace-normal [overflow-wrap:anywhere] sm:min-h-9"
             onClick={handleOpenDrawer}
             data-testid="sign-radar-pending-open-btn"
           >
@@ -185,8 +185,8 @@ export function PendingObligationsBanner({
           data-testid="sign-radar-pending-drawer"
         >
           <SheetHeader className="border-b border-border px-4 py-3">
-            <SheetTitle>{t('pendingDrawerTitle', { count: String(totalCount) })}</SheetTitle>
-            <SheetDescription>{t('pendingDrawerDescription')}</SheetDescription>
+            <SheetTitle className="[overflow-wrap:anywhere]">{t('pendingDrawerTitle', { count: String(totalCount) })}</SheetTitle>
+            <SheetDescription className="[overflow-wrap:anywhere]">{t('pendingDrawerDescription')}</SheetDescription>
           </SheetHeader>
           <div className="min-h-0 flex-1 overflow-y-auto p-4">
             <BulkArchiveReviewTable
