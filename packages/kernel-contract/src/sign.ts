@@ -7252,6 +7252,79 @@ const zSignDossierReadinessIssue: z.ZodType<SignDossierReadinessIssue, SignDossi
     detail: z.string().max(400),
   });
 
+export const SIGN_DOSSIER_TAX_AUDIT_PIECES = [
+  'contract',
+  'acceptance',
+  'invoice',
+  'bank_proof',
+] as const;
+export type SignDossierTaxAuditPiece = (typeof SIGN_DOSSIER_TAX_AUDIT_PIECES)[number];
+const zSignDossierTaxAuditPiece = z.enum(SIGN_DOSSIER_TAX_AUDIT_PIECES);
+
+export const SIGN_DOSSIER_TAX_AUDIT_PIECE_STATUSES = [
+  'present',
+  'missing',
+  'not_applicable',
+] as const;
+export type SignDossierTaxAuditPieceStatus = (typeof SIGN_DOSSIER_TAX_AUDIT_PIECE_STATUSES)[number];
+const zSignDossierTaxAuditPieceStatus = z.enum(SIGN_DOSSIER_TAX_AUDIT_PIECE_STATUSES);
+
+export const SIGN_DOSSIER_TAX_AUDIT_EVIDENCE_SOURCES = [
+  'sealed_envelope',
+  'external_archived',
+  'project_acceptance',
+  'parent_envelope',
+  'child_acceptance',
+  'post_seal_sales_invoice',
+  'post_seal_expense_bill',
+  'attachment_invoice',
+  'deposit_proof',
+  'paid_installment',
+  'attachment_bank_proof',
+  'none',
+] as const;
+export type SignDossierTaxAuditEvidenceSource =
+  (typeof SIGN_DOSSIER_TAX_AUDIT_EVIDENCE_SOURCES)[number];
+const zSignDossierTaxAuditEvidenceSource = z.enum(SIGN_DOSSIER_TAX_AUDIT_EVIDENCE_SOURCES);
+
+export type SignDossierTaxAuditPieceItem = {
+  status: SignDossierTaxAuditPieceStatus;
+  source: SignDossierTaxAuditEvidenceSource;
+};
+const zSignDossierTaxAuditPieceItem: z.ZodType<
+  SignDossierTaxAuditPieceItem,
+  SignDossierTaxAuditPieceItem
+> = z.strictObject({
+  status: zSignDossierTaxAuditPieceStatus,
+  source: zSignDossierTaxAuditEvidenceSource,
+});
+
+export type SignDossierTaxAuditMatrix = {
+  applicable: boolean;
+  completeCount: number;
+  totalCount: number;
+  isComplete: boolean;
+  contract: SignDossierTaxAuditPieceItem;
+  acceptance: SignDossierTaxAuditPieceItem;
+  invoice: SignDossierTaxAuditPieceItem;
+  bankProof: SignDossierTaxAuditPieceItem;
+  missingPieces: SignDossierTaxAuditPiece[];
+};
+const zSignDossierTaxAuditMatrix: z.ZodType<
+  SignDossierTaxAuditMatrix,
+  SignDossierTaxAuditMatrix
+> = z.strictObject({
+  applicable: z.boolean(),
+  completeCount: z.number().int().min(0).max(4),
+  totalCount: z.number().int().min(0).max(4),
+  isComplete: z.boolean(),
+  contract: zSignDossierTaxAuditPieceItem,
+  acceptance: zSignDossierTaxAuditPieceItem,
+  invoice: zSignDossierTaxAuditPieceItem,
+  bankProof: zSignDossierTaxAuditPieceItem,
+  missingPieces: z.array(zSignDossierTaxAuditPiece),
+});
+
 export type SignDossierEnvelopeReadiness = {
   envelopeId: string;
   title: string;
@@ -7277,6 +7350,7 @@ export type SignDossierEnvelopeReadiness = {
   readinessStatus: SignDossierReadinessLevel;
   missingItems: string[];
   issues: SignDossierReadinessIssue[];
+  taxAuditMatrix?: SignDossierTaxAuditMatrix | undefined;
 };
 const zSignDossierEnvelopeReadiness: z.ZodType<
   SignDossierEnvelopeReadiness,
@@ -7306,6 +7380,7 @@ const zSignDossierEnvelopeReadiness: z.ZodType<
   readinessStatus: zSignDossierReadinessLevel,
   missingItems: z.array(z.string()),
   issues: z.array(zSignDossierReadinessIssue),
+  taxAuditMatrix: zSignDossierTaxAuditMatrix.optional(),
 });
 
 export type SignDossierReadinessResult = {

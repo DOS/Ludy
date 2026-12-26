@@ -5,7 +5,10 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { SIGN_ENVELOPE_STATUSES } from '@ludy/kernel-contract';
+import {
+  SIGN_ENVELOPE_STATUSES,
+  type SignDossierTaxAuditPiece,
+} from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -37,7 +40,13 @@ import {
   type SignDossierFilterInput,
 } from '../../lib/sign-api.ts';
 import type { SignEnvelopeStatus } from '../../lib/sign-fields.ts';
+import { DEFAULT_COWORKER_NAMES } from '../../lib/coworker-names.ts';
 import { toast } from '../../lib/toast.ts';
+import {
+  computeTaxAuditFilterCounts,
+  filterEnvelopesByTaxAuditFilter,
+  type TaxAuditMatrixFilter,
+} from '../../lib/sign-accounting-handover.ts';
 import { AuditHandoverPackBar } from './audit-handover-pack-bar.tsx';
 
 export interface AuditDossierDialogProps {
@@ -118,6 +127,33 @@ function kycBadgeMeta(
   return { variant: 'outline', label: t('kycBadge.missing') };
 }
 
+function taxMatrixScoreVariant(
+  completeCount: number,
+): 'success' | 'warning' | 'destructive' {
+  if (completeCount >= 4) return 'success';
+  if (completeCount >= 2) return 'warning';
+  return 'destructive';
+}
+
+const TAX_MATRIX_FILTERS: readonly TaxAuditMatrixFilter[] = [
+  'all',
+  'incomplete_4',
+  'contract',
+  'acceptance',
+  'invoice',
+  'bank_proof',
+];
+
+const TAX_PIECE_FIELDS: readonly {
+  readonly key: SignDossierTaxAuditPiece;
+  readonly prop: 'contract' | 'acceptance' | 'invoice' | 'bankProof';
+}[] = [
+  { key: 'contract', prop: 'contract' },
+  { key: 'acceptance', prop: 'acceptance' },
+  { key: 'invoice', prop: 'invoice' },
+  { key: 'bank_proof', prop: 'bankProof' },
+];
+
 export function AuditDossierDialog({
   open,
   onOpenChange,
@@ -137,6 +173,7 @@ export function AuditDossierDialog({
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [includeConfidential, setIncludeConfidential] = useState(false);
+  const [taxFilter, setTaxFilter] = useState<TaxAuditMatrixFilter>('all');
   const [vyState, setVyState] = useState<{ key: string; result: SignAuditReadinessAiResult } | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -162,8 +199,14 @@ export function AuditDossierDialog({
     ...(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}),
     ...(includeConfidential ? { includeConfidential: true } : {}),
   };
+  const vyFilters: SignDossierFilterInput = {
+    ...(dateFrom.trim() ? { dateFrom: dateFrom.trim() } : {}),
+    ...(dateTo.trim() ? { dateTo: dateTo.trim() } : {}),
+    ...(status ? { status } : {}),
+    ...(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}),
+  };
   const vyLanguage: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
-  const vyRequestKey = JSON.stringify({ orgSlug: orgSlug ?? '', ...filters, language: vyLanguage });
+  const vyRequestKey = JSON.stringify({ orgSlug: orgSlug ?? '', ...vyFilters, language: vyLanguage });
   const vyResult = vyState?.key === vyRequestKey ? vyState.result : null;
 
   const readinessQuery = useQuery({
@@ -212,12 +255,19 @@ export function AuditDossierDialog({
   };
 
   const readiness = readinessQuery.data;
+  const taxCounts = readiness ? computeTaxAuditFilterCounts(readiness.items) : null;
+  const filteredItems = readiness ? filterEnvelopesByTaxAuditFilter(readiness.items, taxFilter) : [];
+  const hasCommercialForVy = Boolean(
+    readiness?.items.some(
+      (item) => item.sourceKind !== 'hr_contract' && item.sourceKind !== 'meeting_minutes',
+    ),
+  );
   const canDownload = Boolean(readiness && readiness.items.length > 0 && !readiness.truncated);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-h-[90vh] overflow-y-auto sm:max-w-4xl"
+        className="max-h-[90vh] min-w-0 overflow-y-auto sm:max-w-5xl"
         closeLabel={common('close')}
         data-testid="sign-audit-dossier-dialog"
       >
@@ -353,11 +403,11 @@ export function AuditDossierDialog({
                   variant="outline"
                   className="min-h-11"
                   loading={vyMutation.isPending}
-                  disabled={!readiness || readiness.items.length === 0}
+                  disabled={!hasCommercialForVy}
                   onClick={() =>
                     vyMutation.mutate({
                       key: vyRequestKey,
-                      input: { ...filters, language: vyLanguage },
+                      input: { ...vyFilters, language: vyLanguage },
                     })
                   }
                   data-testid="sign-audit-dossier-vy-btn"
@@ -367,6 +417,14 @@ export function AuditDossierDialog({
               ) : null}
             </div>
           </div>
+
+          {canUseVy && includeConfidential ? (
+            <Alert data-testid="sign-audit-dossier-confidential-ai-note">
+              <AlertDescription className="text-xs [overflow-wrap:anywhere]">
+                {t('taxMatrix.confidentialExcludedFromVy', { gm: DEFAULT_COWORKER_NAMES.gm })}
+              </AlertDescription>
+            </Alert>
+          ) : null}
 
           {canUseVy ? <AiMeter module="sign" /> : null}
 
@@ -381,6 +439,45 @@ export function AuditDossierDialog({
                 <Badge variant="warning">{t('summaryIncomplete', { count: String(readiness.incompleteCount) })}</Badge>
                 <Badge variant="destructive">{t('summaryAttention', { count: String(readiness.attentionCount) })}</Badge>
               </div>
+
+              {taxCounts && readiness.items.length > 0 ? (
+                <div className="space-y-1.5" data-testid="sign-audit-tax-matrix-filters">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <span className="font-medium text-foreground">{t('taxMatrix.filterLabel')}</span>
+                    {taxFilter !== 'all' ? (
+                      <span className="tabular-nums" data-testid="sign-audit-tax-filter-count">
+                        {t('taxMatrix.showingFiltered', {
+                          shown: String(filteredItems.length),
+                          total: String(readiness.items.length),
+                        })}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {TAX_MATRIX_FILTERS.map((filterKey) => {
+                      const active = taxFilter === filterKey;
+                      return (
+                        <Button
+                          key={filterKey}
+                          type="button"
+                          size="sm"
+                          variant={active ? 'default' : 'outline'}
+                          aria-pressed={active}
+                          className="min-h-11 min-w-0 whitespace-normal px-2.5 text-left text-xs [overflow-wrap:anywhere]"
+                          onClick={() => setTaxFilter(filterKey)}
+                          data-testid={`sign-audit-tax-filter-${filterKey}`}
+                        >
+                          <span className="tabular-nums">
+                            {t(`taxMatrix.filters.${filterKey}`, {
+                              count: String(taxCounts[filterKey]),
+                            })}
+                          </span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
 
               {readiness.truncated ? (
                 <Alert variant="destructive">
@@ -452,9 +549,11 @@ export function AuditDossierDialog({
 
               {readiness.items.length === 0 ? (
                 <Empty title={t('emptyTitle')} />
+              ) : filteredItems.length === 0 ? (
+                <Empty title={t('taxMatrix.emptyFiltered')} />
               ) : (
                 <Table
-                  container={{ className: 'max-h-72 overflow-auto rounded-lg border border-border' }}
+                  container={{ className: 'max-h-72 min-w-0 overflow-auto rounded-lg border border-border' }}
                   className="text-xs"
                 >
                     <TableHeader className="sticky top-0 bg-muted/80 text-muted-foreground">
@@ -462,15 +561,17 @@ export function AuditDossierDialog({
                         <TableHead>{t('colEnvelope')}</TableHead>
                         <TableHead>{t('colCounterparty')}</TableHead>
                         <TableHead>{t('colValue')}</TableHead>
+                        <TableHead>{t('taxMatrix.colHeader')}</TableHead>
                         <TableHead>{t('colReadiness')}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody className="bg-card">
-                      {readiness.items.map((item) => {
+                      {filteredItems.map((item) => {
                         const kycBadge = kycBadgeMeta(item, (k) => t(k as never));
+                        const matrix = item.taxAuditMatrix;
                         return (
                           <TableRow key={item.envelopeId} data-testid={`sign-dossier-row-${item.envelopeId}`}>
-                            <TableCell className="py-2.5 align-top whitespace-normal">
+                            <TableCell className="min-w-0 py-2.5 align-top whitespace-normal [overflow-wrap:anywhere]">
                               <div className="font-medium text-foreground">{item.title}</div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-muted-foreground">
                                 <Badge variant="outline">{tSign(`statuses.${item.status}`)}</Badge>
@@ -479,7 +580,7 @@ export function AuditDossierDialog({
                                 ) : null}
                               </div>
                             </TableCell>
-                            <TableCell className="py-2.5 align-top whitespace-normal">
+                            <TableCell className="min-w-0 py-2.5 align-top whitespace-normal [overflow-wrap:anywhere]">
                               <div className="text-foreground">
                                 {item.counterpartyName ?? (
                                   <span className="text-muted-foreground">{t('noCounterparty')}</span>
@@ -489,7 +590,7 @@ export function AuditDossierDialog({
                                 {item.taxCode ?? t('missingTaxCode')}
                               </div>
                             </TableCell>
-                            <TableCell className="py-2.5 align-top whitespace-normal tabular-nums">
+                            <TableCell className="min-w-0 py-2.5 align-top whitespace-normal tabular-nums [overflow-wrap:anywhere]">
                               <div className="text-foreground">
                                 {item.contractValue
                                   ? `${f.number(item.contractValue)} ${item.currency}`
@@ -503,7 +604,53 @@ export function AuditDossierDialog({
                                 </div>
                               ) : null}
                             </TableCell>
-                            <TableCell className="py-2.5 align-top whitespace-normal">
+                            <TableCell
+                              className="min-w-0 py-2.5 align-top whitespace-normal [overflow-wrap:anywhere]"
+                              data-testid={`sign-dossier-matrix-${item.envelopeId}`}
+                            >
+                              {matrix && matrix.applicable ? (
+                                <div className="space-y-1.5">
+                                  <Badge
+                                    variant={taxMatrixScoreVariant(matrix.completeCount)}
+                                    className="tabular-nums"
+                                    data-testid={`sign-dossier-matrix-score-${item.envelopeId}`}
+                                  >
+                                    {t('taxMatrix.scoreBadge', {
+                                      done: String(matrix.completeCount),
+                                      total: String(matrix.totalCount),
+                                    })}
+                                  </Badge>
+                                  <div className="flex flex-wrap gap-1">
+                                    {TAX_PIECE_FIELDS.map(({ key, prop }) => {
+                                      const piece = matrix[prop];
+                                      const present = piece.status === 'present';
+                                      const fullLabel = t(`taxMatrix.pieces.${key}`);
+                                      const statusLabel = present
+                                        ? t('taxMatrix.statusPresent')
+                                        : t('taxMatrix.statusMissing');
+                                      return (
+                                        <Badge
+                                          key={key}
+                                          variant={present ? 'success' : 'outline'}
+                                          className="text-xs"
+                                          data-testid={`sign-dossier-piece-${item.envelopeId}-${key}`}
+                                        >
+                                          <span aria-hidden="true">
+                                            {`${present ? '✓' : '○'} ${t(`taxMatrix.short.${key}`)}`}
+                                          </span>
+                                          <span className="sr-only">
+                                            {`${fullLabel}: ${statusLabel}`}
+                                          </span>
+                                        </Badge>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              ) : (
+                                <Badge variant="outline">{t('taxMatrix.notApplicable')}</Badge>
+                              )}
+                            </TableCell>
+                            <TableCell className="min-w-0 py-2.5 align-top whitespace-normal [overflow-wrap:anywhere]">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Badge variant={READINESS_BADGE_VARIANT[item.readinessStatus]}>
                                   {t(`readinessBadge.${item.readinessStatus}`)}

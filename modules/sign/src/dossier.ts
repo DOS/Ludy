@@ -16,6 +16,9 @@ import {
   type SignDossierReadinessIssue,
   type SignDossierReadinessLevel,
   type SignDossierReadinessResult,
+  type SignDossierTaxAuditMatrix,
+  type SignDossierTaxAuditPiece,
+  type SignDossierTaxAuditPieceItem,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
@@ -35,6 +38,23 @@ const CONFIDENTIAL_SOURCE_KINDS = ['hr_contract', 'meeting_minutes'] as const;
 const FORMULA_TOTAL_EXCLUDE_RE = /\b(?:sub\s*total|tam\s*tinh|chua\s*thue|pre\s*tax|vat|thue|tax|discount|chiet\s*khau)\b/i;
 const FORMULA_TOTAL_KEY_RE = /\b(?:grand\s*total|contract\s*value|total\s*amount|tong\s*cong|tong\s*gia\s*tri|gia\s*tri\s*hop\s*dong|tong\s*thanh\s*toan|thanh\s*tien|tong|total)\b/i;
 const MST_FIELD_RE = /(?:^|[\s.])(?:mst|tax\s*code|ma\s*so\s*thue|taxcode)(?:$|[\s.])/i;
+const ACCEPTANCE_TITLE_RE = /\b(?:nghiem thu|thanh ly|ban giao|acceptance|liquidation|handover)\b/i;
+const INVOICE_STRONG_ATTACHMENT_RE = /\b(?:hoa don|hoadon|vat|gtgt|e ?invoice|phieu chi|phieu thu|bien lai chi|invoice|bill)\b/i;
+const INVOICE_WEAK_RECEIPT_RE = /\breceipt\b/i;
+const BANK_PROOF_ATTACHMENT_RE = /\b(?:unc|uy nhiem chi|chung tu ngan hang|chuyen khoan|sao ke|bank proof|bank receipt|transfer proof|payment proof|wire receipt|vietqr|giay bao no|giay bao co)\b/i;
+
+export function classifyTaxAttachmentEvidence(
+  label: string | null | undefined,
+  filename: string | null | undefined,
+): { readonly isInvoice: boolean; readonly isBankProof: boolean } {
+  const desc = normalizeLabelText(`${label ?? ''} ${filename ?? ''}`);
+  if (!desc) return { isInvoice: false, isBankProof: false };
+  const isBankProof = BANK_PROOF_ATTACHMENT_RE.test(desc);
+  const isInvoice =
+    INVOICE_STRONG_ATTACHMENT_RE.test(desc) ||
+    (!isBankProof && INVOICE_WEAK_RECEIPT_RE.test(desc));
+  return { isInvoice, isBankProof };
+}
 
 function normalizeLabelText(value: string | null | undefined): string {
   if (!value) return '';
@@ -112,10 +132,15 @@ function isConfidentialSourceKind(sourceKind: string): boolean {
   return sourceKind === 'hr_contract' || sourceKind === 'meeting_minutes';
 }
 
+const DOSSIER_CSV_FORMULA_RE = /^[=+\-@\t\r\n]/;
+
 export function dossierCsvCell(value: string | null): string {
   if (value === null) return '';
-  // Guard leading LF in addition to @ludy/kernel csvCell's =, +, -, @, \t, \r prefix guard.
-  const guarded = value.startsWith('\n') ? `'${value}` : value;
+  // Guard raw and trimStart values against =, +, -, @, \t, \r, \n formula triggers.
+  const guarded =
+    DOSSIER_CSV_FORMULA_RE.test(value) || DOSSIER_CSV_FORMULA_RE.test(value.trimStart())
+      ? `'${value}`
+      : value;
   return csvCell(guarded);
 }
 
@@ -141,12 +166,24 @@ const SIGN_DOSSIER_CSV_HEADERS = [
   'Sealed SHA-256',
   'Parent Envelope ID / Relationship',
   'Audit Readiness Status / Missing Items',
+  'Tax Audit Score (4/4)',
+  'Tax: Contract',
+  'Tax: Acceptance',
+  'Tax: VAT Invoice / Bill',
+  'Tax: Bank Proof',
+  'Tax: Missing Pieces',
 ] as const;
+
+function formatTaxPieceCsvValue(piece: SignDossierTaxAuditPieceItem | undefined): string {
+  if (!piece || piece.status === 'not_applicable') return 'N/A';
+  return piece.status;
+}
 
 export function buildAuditDossierCsv(items: readonly SignDossierEnvelopeItem[]): string {
   const headerLine = SIGN_DOSSIER_CSV_HEADERS.map((h) => dossierCsvCell(h)).join(',');
   const rows = items.map((item) => {
     const r = item.readiness;
+    const m = r.taxAuditMatrix;
     const parentInfo = item.parentEnvelopeId
       ? item.relationshipKind
         ? `${item.parentEnvelopeId} (${item.relationshipKind})`
@@ -154,6 +191,8 @@ export function buildAuditDossierCsv(items: readonly SignDossierEnvelopeItem[]):
       : item.relationshipKind ?? null;
     const readinessSummary =
       r.missingItems.length > 0 ? `${r.readinessStatus}: ${r.missingItems.join('; ')}` : r.readinessStatus;
+    const taxScore = m && m.applicable ? `${m.completeCount}/${m.totalCount}` : 'N/A';
+    const taxMissing = m && m.applicable ? m.missingPieces.join('; ') : '';
 
     return [
       r.envelopeId,
@@ -177,6 +216,12 @@ export function buildAuditDossierCsv(items: readonly SignDossierEnvelopeItem[]):
       item.sealedSha256,
       parentInfo,
       readinessSummary,
+      taxScore,
+      formatTaxPieceCsvValue(m?.contract),
+      formatTaxPieceCsvValue(m?.acceptance),
+      formatTaxPieceCsvValue(m?.invoice),
+      formatTaxPieceCsvValue(m?.bankProof),
+      taxMissing,
     ]
       .map(dossierCsvCell)
       .join(',');
@@ -332,6 +377,95 @@ function parseKycCheckEvidence(findingsJson: unknown): {
   };
 }
 
+export interface ComputeTaxAuditMatrixInput {
+  readonly sourceKind: string;
+  readonly status: SignDossierEnvelopeReadiness['status'];
+  readonly sealStatus: SignDossierEnvelopeReadiness['sealStatus'];
+  readonly restrictedCoreFiles?: boolean | undefined;
+  readonly parentEnvelopeId: string | null;
+  readonly hasChildAcceptance: boolean;
+  readonly postSealState: {
+    readonly salesInvoiceDraftId: string | null;
+    readonly expenseBillRefId: string | null;
+  } | null;
+  readonly hasReadableInvoiceAttachment: boolean;
+  readonly hasReadableDepositProof: boolean;
+  readonly hasPaidInstallment: boolean;
+  readonly hasReadableBankProofAttachment: boolean;
+}
+
+export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDossierTaxAuditMatrix {
+  if (isConfidentialSourceKind(input.sourceKind)) {
+    const na: SignDossierTaxAuditPieceItem = { status: 'not_applicable', source: 'none' };
+    return {
+      applicable: false,
+      completeCount: 0,
+      totalCount: 0,
+      isComplete: false,
+      contract: na,
+      acceptance: na,
+      invoice: na,
+      bankProof: na,
+      missingPieces: [],
+    };
+  }
+
+  let contract: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
+  if (input.status === 'completed' && input.restrictedCoreFiles !== true) {
+    if (input.sourceKind === 'external_archived') {
+      contract = { status: 'present', source: 'external_archived' };
+    } else if (input.sealStatus === 'sealed') {
+      contract = { status: 'present', source: 'sealed_envelope' };
+    }
+  }
+
+  let acceptance: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
+  if (input.sourceKind === 'project_acceptance') {
+    acceptance = { status: 'present', source: 'project_acceptance' };
+  } else if (input.parentEnvelopeId) {
+    acceptance = { status: 'present', source: 'parent_envelope' };
+  } else if (input.hasChildAcceptance) {
+    acceptance = { status: 'present', source: 'child_acceptance' };
+  }
+
+  let invoice: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
+  if (input.postSealState?.salesInvoiceDraftId) {
+    invoice = { status: 'present', source: 'post_seal_sales_invoice' };
+  } else if (input.postSealState?.expenseBillRefId) {
+    invoice = { status: 'present', source: 'post_seal_expense_bill' };
+  } else if (input.hasReadableInvoiceAttachment) {
+    invoice = { status: 'present', source: 'attachment_invoice' };
+  }
+
+  let bankProof: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
+  if (input.hasReadableDepositProof) {
+    bankProof = { status: 'present', source: 'deposit_proof' };
+  } else if (input.hasPaidInstallment) {
+    bankProof = { status: 'present', source: 'paid_installment' };
+  } else if (input.hasReadableBankProofAttachment) {
+    bankProof = { status: 'present', source: 'attachment_bank_proof' };
+  }
+
+  const missingPieces: SignDossierTaxAuditPiece[] = [];
+  if (contract.status === 'missing') missingPieces.push('contract');
+  if (acceptance.status === 'missing') missingPieces.push('acceptance');
+  if (invoice.status === 'missing') missingPieces.push('invoice');
+  if (bankProof.status === 'missing') missingPieces.push('bank_proof');
+
+  const completeCount = 4 - missingPieces.length;
+  return {
+    applicable: true,
+    completeCount,
+    totalCount: 4,
+    isComplete: completeCount === 4,
+    contract,
+    acceptance,
+    invoice,
+    bankProof,
+    missingPieces,
+  };
+}
+
 interface ComputeDossierReadinessInput {
   readonly envelopeId: string;
   readonly title: string;
@@ -366,6 +500,15 @@ interface ComputeDossierReadinessInput {
     readonly findingsJson: unknown;
   }[];
   readonly hasChildFollowup: boolean;
+  readonly hasChildAcceptance?: boolean | undefined;
+  readonly postSealState?: {
+    readonly salesInvoiceDraftId: string | null;
+    readonly expenseBillRefId: string | null;
+  } | null | undefined;
+  readonly hasReadableInvoiceAttachment?: boolean | undefined;
+  readonly hasReadableDepositProof?: boolean | undefined;
+  readonly hasPaidInstallment?: boolean | undefined;
+  readonly hasReadableBankProofAttachment?: boolean | undefined;
   readonly deposit: {
     readonly memoToken: string;
     readonly amount: string | null;
@@ -553,6 +696,20 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
     readinessStatus = 'incomplete';
   }
 
+  const taxAuditMatrix = computeTaxAuditMatrix({
+    sourceKind: input.sourceKind,
+    status: input.status,
+    sealStatus: input.sealStatus,
+    restrictedCoreFiles: input.restrictedCoreFiles,
+    parentEnvelopeId: input.parentEnvelopeId,
+    hasChildAcceptance: input.hasChildAcceptance ?? input.hasChildFollowup,
+    postSealState: input.postSealState ?? null,
+    hasReadableInvoiceAttachment: input.hasReadableInvoiceAttachment ?? false,
+    hasReadableDepositProof: input.hasReadableDepositProof ?? hasDepositProof,
+    hasPaidInstallment: input.hasPaidInstallment ?? false,
+    hasReadableBankProofAttachment: input.hasReadableBankProofAttachment ?? false,
+  });
+
   return {
     envelopeId: input.envelopeId,
     title: input.title,
@@ -578,6 +735,7 @@ export function computeDossierReadiness(input: ComputeDossierReadinessInput): Si
     readinessStatus,
     missingItems,
     issues,
+    taxAuditMatrix,
   };
 }
 
@@ -639,7 +797,18 @@ async function hydrateDossierEnvelopes(
     .filter((r) => !isConfidentialSourceKind(r.source_kind))
     .map((r) => r.id);
 
-  const [obligations, fields, kycChecks, childFollowups, deposits, docRows, caRows, signerRows] = await Promise.all([
+  const [
+    obligations,
+    fields,
+    kycChecks,
+    childFollowups,
+    deposits,
+    postSealRows,
+    paidInstallmentRows,
+    docRows,
+    caRows,
+    signerRows,
+  ] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_sign.envelope_obligation')
       .select([
@@ -684,11 +853,12 @@ async function hydrateDossierEnvelopes(
       .execute(),
     ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['parent_envelope_id', 'relationship_kind', 'status'])
+      .select(['parent_envelope_id', 'relationship_kind', 'status', 'title'])
       .where('org_id', '=', ctx.orgId)
       .where('parent_envelope_id', 'in', envIds)
       .where('status', '=', 'completed')
-      .where('relationship_kind', '=', 'termination')
+      .where('source_kind', 'not in', [...CONFIDENTIAL_SOURCE_KINDS])
+      .where('relationship_kind', 'in', ['termination', 'addendum'])
       .execute(),
     nonConfidentialIds.length > 0
       ? ctx.trx
@@ -704,6 +874,27 @@ async function hydrateDossierEnvelopes(
           ])
           .where('org_id', '=', ctx.orgId)
           .where('envelope_id', 'in', nonConfidentialIds)
+          .execute()
+      : Promise.resolve([]),
+    nonConfidentialIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_sign.envelope_post_seal_state')
+          .select([
+            'envelope_id',
+            'sales_invoice_draft_id',
+            'expense_bill_ref_id',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', 'in', nonConfidentialIds)
+          .execute()
+      : Promise.resolve([]),
+    nonConfidentialIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_sign.envelope_installment')
+          .select(['envelope_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', 'in', nonConfidentialIds)
+          .where('status', '=', 'paid')
           .execute()
       : Promise.resolve([]),
     ctx.trx
@@ -753,10 +944,23 @@ async function hydrateDossierEnvelopes(
   const activeKycChecks = kycChecks.filter(
     (k) => currentAttachmentByFieldId.get(k.field_id) === k.file_id,
   );
-  const followupParents = new Set(
-    childFollowups.map((c) => c.parent_envelope_id).filter((id): id is string => Boolean(id)),
-  );
+  const followupParents = new Set<string>();
+  const acceptanceParents = new Set<string>();
+  for (const child of childFollowups) {
+    if (!child.parent_envelope_id) continue;
+    if (child.relationship_kind === 'termination') {
+      followupParents.add(child.parent_envelope_id);
+      acceptanceParents.add(child.parent_envelope_id);
+    } else if (
+      child.relationship_kind === 'addendum' &&
+      ACCEPTANCE_TITLE_RE.test(normalizeLabelText(child.title))
+    ) {
+      acceptanceParents.add(child.parent_envelope_id);
+    }
+  }
   const depositByEnv = new Map(deposits.map((d) => [d.envelope_id, d]));
+  const postSealByEnv = new Map(postSealRows.map((ps) => [ps.envelope_id, ps]));
+  const paidInstallmentEnvs = new Set(paidInstallmentRows.map((row) => row.envelope_id));
   const docsByEnv = new Map<string, typeof docRows>();
   for (const d of docRows) {
     const arr = docsByEnv.get(d.envelope_id) ?? [];
@@ -792,6 +996,16 @@ async function hydrateDossierEnvelopes(
     if (env.certificate_file_id) collectedIds.push(env.certificate_file_id);
     for (const doc of docsByEnv.get(env.id) ?? []) {
       collectedIds.push(doc.file_id);
+    }
+    if (!isConfidentialSourceKind(env.source_kind)) {
+      // Gate tax-audit matrix attachment and deposit-proof evidence through can_read_sign_file even when includeFiles is false.
+      const dep = depositByEnv.get(env.id);
+      if (dep?.signer_proof_file_id) collectedIds.push(dep.signer_proof_file_id);
+      for (const fld of fieldsByEnv.get(env.id) ?? []) {
+        if (fld.field_type === 'attachment' && fld.attachment_file_id) {
+          collectedIds.push(fld.attachment_file_id);
+        }
+      }
     }
     if (options.includeFiles) {
       for (const ca of caByEnv.get(env.id) ?? []) {
@@ -837,7 +1051,25 @@ async function hydrateDossierEnvelopes(
     const envFields = fieldsByEnv.get(env.id) ?? [];
     const ob = obligationByEnv.get(env.id);
     const dep = depositByEnv.get(env.id);
+    const postSeal = postSealByEnv.get(env.id);
     const docs = docsByEnv.get(env.id) ?? [];
+    const readableAttachments = isConfidentialSourceKind(env.source_kind)
+      ? []
+      : envFields.filter(
+          (f) =>
+            f.field_type === 'attachment' &&
+            Boolean(f.attachment_file_id) &&
+            readableIds.has(f.attachment_file_id!),
+        );
+    const hasReadableInvoiceAttachment = readableAttachments.some(
+      (f) => classifyTaxAttachmentEvidence(f.label, f.attachment_filename).isInvoice,
+    );
+    const hasReadableBankProofAttachment = readableAttachments.some(
+      (f) => classifyTaxAttachmentEvidence(f.label, f.attachment_filename).isBankProof,
+    );
+    const hasReadableDepositProof = Boolean(
+      dep?.signer_proof_file_id && readableIds.has(dep.signer_proof_file_id),
+    );
 
     const hasMissingCoreSource = docs.length === 0 && !env.source_file_id;
     const coreFileIds = [
@@ -882,6 +1114,17 @@ async function hydrateDossierEnvelopes(
         findingsJson: k.findings_json,
       })),
       hasChildFollowup: followupParents.has(env.id),
+      hasChildAcceptance: acceptanceParents.has(env.id),
+      postSealState: postSeal
+        ? {
+            salesInvoiceDraftId: postSeal.sales_invoice_draft_id,
+            expenseBillRefId: postSeal.expense_bill_ref_id,
+          }
+        : null,
+      hasReadableInvoiceAttachment,
+      hasReadableDepositProof,
+      hasPaidInstallment: paidInstallmentEnvs.has(env.id),
+      hasReadableBankProofAttachment,
       deposit: dep
         ? {
             memoToken: dep.memo_token,

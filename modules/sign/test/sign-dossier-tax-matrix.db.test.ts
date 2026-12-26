@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit & PostgreSQL 17 integration tests for eSign Wave 55A (#13134):
+//   - Deterministic 4-piece Vietnam tax-deductibility completeness matrix
+//     (contract, acceptance, VAT e-invoice/bill, bank proof)
+//   - Confidential exclusion (hr_contract & meeting_minutes) in matrix & Vy AI candidate filter
+//   - Formula-safe CSV columns (=, +, -, @, tab, CR, LF neutralized)
+//   - PostgreSQL 17 integration: envelope_post_seal_state, envelope_deposit, envelope_installment,
+//     completed child addendum acceptance, RLS tenant isolation, and can_read_sign_file gating
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import {
+  createOrg,
+  kernelCommands,
+  kernelManifest,
+  kernelQueries,
+  upsertIdentity,
+} from '@ludy/kernel';
+import type { SignDossierReadinessResult } from '@ludy/kernel-contract';
+import { Runtime, contentGeneration, fileKey, sha256Hex } from '@ludy/kernel-runtime';
+import {
+  filterAuditReadinessCandidatesForAi,
+  signCommands,
+  signManifest,
+  signQueries,
+} from '../src/index.ts';
+import {
+  buildAuditDossierCsv,
+  classifyTaxAttachmentEvidence,
+  computeDossierReadiness,
+  computeTaxAuditMatrix,
+  dossierCsvCell,
+  type SignDossierEnvelopeItem,
+} from '../src/dossier.ts';
+
+type Pool = ReturnType<typeof createPool>;
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+describe('eSign Wave 55A deterministic 4-piece tax audit matrix (#13134)', () => {
+  it('scores 4/4 for sealed commercial contract with acceptance, post-seal sales invoice, and deposit proof', () => {
+    const matrix = computeTaxAuditMatrix({
+      sourceKind: 'crm_order',
+      status: 'completed',
+      sealStatus: 'sealed',
+      restrictedCoreFiles: false,
+      parentEnvelopeId: null,
+      hasChildAcceptance: true,
+      postSealState: {
+        salesInvoiceDraftId: '11111111-1111-4111-8111-111111111111',
+        expenseBillRefId: null,
+      },
+      hasReadableInvoiceAttachment: false,
+      hasReadableDepositProof: true,
+      hasPaidInstallment: false,
+      hasReadableBankProofAttachment: false,
+    });
+
+    expect(matrix).toEqual({
+      applicable: true,
+      completeCount: 4,
+      totalCount: 4,
+      isComplete: true,
+      contract: { status: 'present', source: 'sealed_envelope' },
+      acceptance: { status: 'present', source: 'child_acceptance' },
+      invoice: { status: 'present', source: 'post_seal_sales_invoice' },
+      bankProof: { status: 'present', source: 'deposit_proof' },
+      missingPieces: [],
+    });
+  });
+
+  it('recognizes external_archived, project_acceptance, post_seal expense bill, and paid installment', () => {
+    const matrix = computeTaxAuditMatrix({
+      sourceKind: 'project_acceptance',
+      status: 'completed',
+      sealStatus: 'sealed',
+      parentEnvelopeId: null,
+      hasChildAcceptance: false,
+      postSealState: {
+        salesInvoiceDraftId: null,
+        expenseBillRefId: '22222222-2222-4222-8222-222222222222',
+      },
+      hasReadableInvoiceAttachment: false,
+      hasReadableDepositProof: false,
+      hasPaidInstallment: true,
+      hasReadableBankProofAttachment: false,
+    });
+
+    expect(matrix.completeCount).toBe(4);
+    expect(matrix.isComplete).toBe(true);
+    expect(matrix.acceptance).toEqual({ status: 'present', source: 'project_acceptance' });
+    expect(matrix.invoice).toEqual({ status: 'present', source: 'post_seal_expense_bill' });
+    expect(matrix.bankProof).toEqual({ status: 'present', source: 'paid_installment' });
+
+    const paperOnly = computeTaxAuditMatrix({
+      sourceKind: 'external_archived',
+      status: 'completed',
+      sealStatus: null,
+      parentEnvelopeId: null,
+      hasChildAcceptance: false,
+      postSealState: null,
+      hasReadableInvoiceAttachment: true,
+      hasReadableDepositProof: false,
+      hasPaidInstallment: false,
+      hasReadableBankProofAttachment: true,
+    });
+
+    expect(paperOnly.completeCount).toBe(3);
+    expect(paperOnly.isComplete).toBe(false);
+    expect(paperOnly.contract).toEqual({ status: 'present', source: 'external_archived' });
+    expect(paperOnly.invoice).toEqual({ status: 'present', source: 'attachment_invoice' });
+    expect(paperOnly.bankProof).toEqual({ status: 'present', source: 'attachment_bank_proof' });
+    expect(paperOnly.missingPieces).toEqual(['acceptance']);
+  });
+
+  it('marks contract missing when unsealed or restricted and excludes confidential envelopes', () => {
+    const unsealed = computeTaxAuditMatrix({
+      sourceKind: 'standalone',
+      status: 'completed',
+      sealStatus: 'pending',
+      restrictedCoreFiles: false,
+      parentEnvelopeId: null,
+      hasChildAcceptance: false,
+      postSealState: null,
+      hasReadableInvoiceAttachment: false,
+      hasReadableDepositProof: false,
+      hasPaidInstallment: false,
+      hasReadableBankProofAttachment: false,
+    });
+
+    expect(unsealed.completeCount).toBe(0);
+    expect(unsealed.missingPieces).toEqual(['contract', 'acceptance', 'invoice', 'bank_proof']);
+
+    const restricted = computeTaxAuditMatrix({
+      sourceKind: 'standalone',
+      status: 'completed',
+      sealStatus: 'sealed',
+      restrictedCoreFiles: true,
+      parentEnvelopeId: null,
+      hasChildAcceptance: false,
+      postSealState: null,
+      hasReadableInvoiceAttachment: false,
+      hasReadableDepositProof: false,
+      hasPaidInstallment: false,
+      hasReadableBankProofAttachment: false,
+    });
+    expect(restricted.contract).toEqual({ status: 'missing', source: 'none' });
+
+    for (const sourceKind of ['hr_contract', 'meeting_minutes'] as const) {
+      const conf = computeTaxAuditMatrix({
+        sourceKind,
+        status: 'completed',
+        sealStatus: 'sealed',
+        parentEnvelopeId: null,
+        hasChildAcceptance: true,
+        postSealState: {
+          salesInvoiceDraftId: '11111111-1111-4111-8111-111111111111',
+          expenseBillRefId: null,
+        },
+        hasReadableInvoiceAttachment: true,
+        hasReadableDepositProof: true,
+        hasPaidInstallment: true,
+        hasReadableBankProofAttachment: true,
+      });
+      expect(conf).toEqual({
+        applicable: false,
+        completeCount: 0,
+        totalCount: 0,
+        isComplete: false,
+        contract: { status: 'not_applicable', source: 'none' },
+        acceptance: { status: 'not_applicable', source: 'none' },
+        invoice: { status: 'not_applicable', source: 'none' },
+        bankProof: { status: 'not_applicable', source: 'none' },
+        missingPieces: [],
+      });
+    }
+  });
+
+  it('does not double-count bank-receipt.pdf or wire_receipt.pdf as VAT invoices', () => {
+    expect(classifyTaxAttachmentEvidence(null, 'bank-receipt.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: true,
+    });
+    expect(classifyTaxAttachmentEvidence('Chứng từ', 'wire_receipt.pdf')).toEqual({
+      isInvoice: false,
+      isBankProof: true,
+    });
+    expect(classifyTaxAttachmentEvidence('Hóa đơn VAT', 'vat-invoice-001.pdf')).toEqual({
+      isInvoice: true,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence(null, 'receipt-001.pdf')).toEqual({
+      isInvoice: true,
+      isBankProof: false,
+    });
+    expect(classifyTaxAttachmentEvidence('Hóa đơn VAT và UNC', 'combo.pdf')).toEqual({
+      isInvoice: true,
+      isBankProof: true,
+    });
+  });
+
+  it('strictly excludes hr_contract and meeting_minutes from Vy AI candidates', () => {
+    const filtered = filterAuditReadinessCandidatesForAi([
+      { envelopeId: '1', sourceKind: 'crm_order' },
+      { envelopeId: '2', sourceKind: 'hr_contract' },
+      { envelopeId: '3', sourceKind: 'meeting_minutes' },
+      { envelopeId: '4', sourceKind: 'standalone' },
+    ]);
+    expect(filtered.map((x) => x.envelopeId)).toEqual(['1', '4']);
+  });
+
+  it('exports formula-safe 4/4 tax audit columns in audit dossier CSV', () => {
+    expect(dossierCsvCell('=1+1')).toBe("'=1+1");
+    expect(dossierCsvCell('+CMD|x')).toBe("'+CMD|x");
+    expect(dossierCsvCell('-2*3')).toBe("'-2*3");
+    expect(dossierCsvCell('@SUM(A1)')).toBe("'@SUM(A1)");
+    expect(dossierCsvCell('  =1+1')).toBe("'  =1+1");
+    expect(dossierCsvCell('\n=1+1')).toBe('"\'\n=1+1"');
+
+    const readiness = computeDossierReadiness({
+      envelopeId: '11111111-1111-4111-8111-111111111111',
+      title: '=HYPERLINK("https://evil.example","HD")',
+      status: 'completed',
+      sealStatus: 'sealed',
+      certificateCode: 'CS-TAX-001',
+      sourceKind: 'standalone',
+      parentEnvelopeId: null,
+      sentAt: '2026-01-05T02:00:00.000Z',
+      completedAt: '2026-01-06T03:00:00.000Z',
+      obligation: null,
+      formulaFields: [],
+      taxCodeFields: [],
+      kycChecks: [],
+      hasChildFollowup: false,
+      postSealState: {
+        salesInvoiceDraftId: '22222222-2222-4222-8222-222222222222',
+        expenseBillRefId: null,
+      },
+      hasReadableDepositProof: true,
+      deposit: null,
+    });
+
+    const item: SignDossierEnvelopeItem = {
+      envelopeId: readiness.envelopeId,
+      folderName: '01-CS-TAX-001-hd',
+      readiness,
+      sealedSha256: 'a'.repeat(64),
+      parentEnvelopeId: null,
+      relationshipKind: null,
+      files: [],
+    };
+
+    const csv = buildAuditDossierCsv([item]);
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain('Tax Audit Score (4/4),Tax: Contract,Tax: Acceptance,Tax: VAT Invoice / Bill,Tax: Bank Proof,Tax: Missing Pieces');
+    expect(csv).toContain(`"'=HYPERLINK(""https://evil.example"",""HD"")"`);
+    expect(csv).toContain('2/4,present,missing,present,present,acceptance');
+  });
+});
+
+suite('eSign Wave 55A tax audit matrix on PostgreSQL 17 (#13134)', () => {
+  const dbName = `ludy_test_sign_tax_matrix_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let adminPool: Pool | undefined;
+  let appPool: Pool | undefined;
+  let runtime: Runtime;
+
+  let orgA = '';
+  let orgB = '';
+  let ownerA = '';
+  let ownerB = '';
+
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+
+  async function ingestPdf(actorUserId: string, orgId: string, tag: string) {
+    const bytes = Uint8Array.from(
+      Buffer.from(
+        `%PDF-1.4\n% tax-matrix-${tag}\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<<>>\n%%EOF\n`,
+        'utf8',
+      ),
+    );
+    const sha256 = sha256Hex(bytes);
+    const storageKey = fileKey(orgId, sha256);
+    const generation = contentGeneration(sha256);
+    const { fileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: `${tag}.pdf`,
+        contentType: 'application/pdf',
+        sizeBytes: bytes.byteLength,
+        sha256,
+        storageKey,
+        generation,
+        source: 'sign_document',
+      },
+      { actor: asUser(actorUserId), orgId },
+    );
+    return { fileId, sha256, storageKey, generation };
+  }
+
+  async function adminReplica(queryText: string, params: unknown[]) {
+    const client = await adminPool!.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL session_replication_role = replica');
+      await client.query(queryText, params);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function createSealedEnvelope(
+    actorUserId: string,
+    orgId: string,
+    title: string,
+    opts?: {
+      sourceKind?: 'standalone' | 'hr_contract';
+      parentEnvelopeId?: string;
+      relationshipKind?: 'addendum' | 'termination';
+    },
+  ): Promise<string> {
+    const sourceKind = opts?.sourceKind ?? 'standalone';
+    const pdf = await ingestPdf(actorUserId, orgId, `${title}-${randomUUID()}`);
+    const created = await runtime.execute<{ envelopeId: string }>(
+      'sign.envelope.create',
+      {
+        title,
+        routingMode: 'sequential',
+        sourceKind,
+        ...(sourceKind !== 'standalone' ? { sourceId: randomUUID() } : {}),
+        sourceFileId: pdf.fileId,
+      },
+      { actor: asUser(actorUserId), orgId },
+    );
+    if (opts?.parentEnvelopeId && opts?.relationshipKind) {
+      await adminReplica(
+        `UPDATE ludy_sign.envelope
+            SET parent_envelope_id = $2::uuid,
+                relationship_kind = $3
+          WHERE id = $1::uuid`,
+        [created.envelopeId, opts.parentEnvelopeId, opts.relationshipKind],
+      );
+    }
+    const sealed = await ingestPdf(actorUserId, orgId, `sealed-${title}-${randomUUID()}`);
+    const cert = await ingestPdf(actorUserId, orgId, `cert-${title}-${randomUUID()}`);
+    await adminReplica(
+      `UPDATE ludy_sign.envelope
+          SET status = 'completed',
+              seal_status = 'sealed',
+              sealed_file_id = $2::uuid,
+              sealed_storage_key = $3,
+              sealed_generation = $4,
+              sealed_sha256 = $5,
+              certificate_file_id = $6::uuid,
+              certificate_storage_key = $7,
+              certificate_generation = $8,
+              certificate_sha256 = $9,
+              certificate_code = $10,
+              completed_at = '2026-04-10T03:00:00.000Z'
+        WHERE id = $1::uuid`,
+      [
+        created.envelopeId,
+        sealed.fileId,
+        sealed.storageKey,
+        sealed.generation,
+        sealed.sha256,
+        cert.fileId,
+        cert.storageKey,
+        cert.generation,
+        cert.sha256,
+        `CS-${created.envelopeId.slice(0, 8).toUpperCase()}`,
+      ],
+    );
+    return created.envelopeId;
+  }
+
+  beforeAll(async () => {
+    const base = new URL(ADMIN!);
+    const rootPool = createPool({ connectionString: ADMIN!, max: 2 });
+    await rootPool.query(`CREATE DATABASE ${dbName}`);
+    await rootPool.end();
+
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    const applied = await migrate({ adminUrl, dir: MIGRATIONS });
+    expect(applied.length).toBeGreaterThan(0);
+
+    await setRolePasswords(adminUrl, {
+      ludy_app: 'pw_app_test',
+      ludy_worker: 'pw_worker_test',
+      ludy_auth: 'pw_auth_test',
+    });
+
+    adminPool = createPool({ connectionString: adminUrl, max: 4 });
+    const appUrl = new URL(adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'pw_app_test';
+    appPool = createPool({ connectionString: appUrl.toString(), max: 6 });
+
+    const manifests = [kernelManifest.tables, signManifest.tables];
+    const appDb = createDb(appPool);
+    runtime = new Runtime(appDb, { manifests })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: signCommands, queries: signQueries });
+
+    ownerA = await upsertIdentity(appDb, {
+      issuer: 'tax-matrix',
+      subject: `ownerA-${randomUUID()}`,
+      email: `tax-owner-a-${randomUUID()}@example.com`,
+      name: 'Owner A',
+    });
+    ownerB = await upsertIdentity(appDb, {
+      issuer: 'tax-matrix',
+      subject: `ownerB-${randomUUID()}`,
+      email: `tax-owner-b-${randomUUID()}@example.com`,
+      name: 'Owner B',
+    });
+
+    orgA = (await createOrg(runtime, asUser(ownerA), 'Tax Matrix Org A')).orgId;
+    orgB = (await createOrg(runtime, asUser(ownerB), 'Tax Matrix Org B')).orgId;
+  }, 120_000);
+
+  afterAll(async () => {
+    await appPool?.end();
+    await adminPool?.end();
+    const rootPool = createPool({ connectionString: ADMIN!, max: 2 });
+    await rootPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await rootPool.end();
+  }, 30_000);
+
+  it('computes 4/4 completeness from post_seal_state, paid installments, and addendum acceptance with RLS isolation', async () => {
+    const completeEnv = await createSealedEnvelope(ownerA, orgA, 'Hợp đồng dịch vụ Q2');
+    await createSealedEnvelope(ownerA, orgA, 'Biên bản nghiệm thu đợt 1', {
+      parentEnvelopeId: completeEnv,
+      relationshipKind: 'addendum',
+    });
+    const partialEnv = await createSealedEnvelope(ownerA, orgA, 'Hợp đồng mua sắm thiếu chứng từ');
+    const hrEnv = await createSealedEnvelope(ownerA, orgA, 'Hợp đồng lao động mật', {
+      sourceKind: 'hr_contract',
+    });
+
+    await runtime.execute(
+      'sign.post_seal.record_action',
+      {
+        envelopeId: completeEnv,
+        contractDirection: 'revenue',
+        salesInvoiceDraftId: randomUUID(),
+        opsStatus: 'completed',
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    await adminReplica(
+      `INSERT INTO ludy_sign.envelope_installment (
+         org_id, envelope_id, seq, label, amount, currency, memo_token, status, paid_at
+       ) VALUES ($1::uuid, $2::uuid, 1, 'Dot 1', 10000000, 'VND', 'TT-DOT1', 'paid', '2026-04-12T02:00:00.000Z')`,
+      [orgA, completeEnv],
+    );
+
+    const resA = await runtime.query<SignDossierReadinessResult>(
+      'sign.dossier.readiness',
+      { dateFrom: '2026-04-01', dateTo: '2026-06-30', includeConfidential: true },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const completeItem = resA.items.find((i) => i.envelopeId === completeEnv);
+    expect(completeItem?.taxAuditMatrix).toMatchObject({
+      applicable: true,
+      completeCount: 4,
+      totalCount: 4,
+      isComplete: true,
+      contract: { status: 'present', source: 'sealed_envelope' },
+      acceptance: { status: 'present', source: 'child_acceptance' },
+      invoice: { status: 'present', source: 'post_seal_sales_invoice' },
+      bankProof: { status: 'present', source: 'paid_installment' },
+      missingPieces: [],
+    });
+
+    const partialItem = resA.items.find((i) => i.envelopeId === partialEnv);
+    expect(partialItem?.taxAuditMatrix).toMatchObject({
+      applicable: true,
+      completeCount: 1,
+      totalCount: 4,
+      isComplete: false,
+      contract: { status: 'present', source: 'sealed_envelope' },
+      missingPieces: ['acceptance', 'invoice', 'bank_proof'],
+    });
+
+    const hrItem = resA.items.find((i) => i.envelopeId === hrEnv);
+    expect(hrItem?.taxAuditMatrix).toMatchObject({
+      applicable: false,
+      completeCount: 0,
+      totalCount: 0,
+      isComplete: false,
+    });
+
+    // Cross-tenant isolation: Org B sees zero Org A envelopes
+    const resB = await runtime.query<SignDossierReadinessResult>(
+      'sign.dossier.readiness',
+      { dateFrom: '2026-04-01', dateTo: '2026-06-30', includeConfidential: true },
+      { actor: asUser(ownerB), orgId: orgB },
+    );
+    expect(resB.items).toHaveLength(0);
+  });
+});

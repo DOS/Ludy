@@ -7,6 +7,8 @@
 import type {
   SignDossierEnvelopeReadiness,
   SignDossierReadinessResult,
+  SignDossierTaxAuditPiece,
+  SignDossierTaxAuditPieceItem,
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 
@@ -515,6 +517,81 @@ function formatGeneratedAtVietnam(iso?: string): string {
   return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')} ICT`;
 }
 
+const TAX_PIECE_LABELS: Readonly<Record<'vi' | 'en', Readonly<Record<SignDossierTaxAuditPiece, string>>>> = {
+  vi: {
+    contract: 'Hợp đồng',
+    acceptance: 'Biên bản nghiệm thu',
+    invoice: 'Hóa đơn VAT / Phiếu chi',
+    bank_proof: 'Chứng từ ngân hàng',
+  },
+  en: {
+    contract: 'Contract',
+    acceptance: 'Acceptance',
+    invoice: 'VAT E-Invoice / Bill',
+    bank_proof: 'Bank proof',
+  },
+};
+
+export type TaxAuditMatrixFilter = 'all' | 'incomplete_4' | SignDossierTaxAuditPiece;
+
+export interface TaxAuditFilterCounts {
+  all: number;
+  incomplete_4: number;
+  contract: number;
+  acceptance: number;
+  invoice: number;
+  bank_proof: number;
+}
+
+export function computeTaxAuditFilterCounts(
+  items: readonly SignDossierEnvelopeReadiness[],
+): TaxAuditFilterCounts {
+  const counts: TaxAuditFilterCounts = {
+    all: items.length,
+    incomplete_4: 0,
+    contract: 0,
+    acceptance: 0,
+    invoice: 0,
+    bank_proof: 0,
+  };
+  for (const item of items) {
+    const m = item.taxAuditMatrix;
+    if (!m || !m.applicable) continue;
+    if (!m.isComplete) counts.incomplete_4 += 1;
+    if (m.contract.status === 'missing') counts.contract += 1;
+    if (m.acceptance.status === 'missing') counts.acceptance += 1;
+    if (m.invoice.status === 'missing') counts.invoice += 1;
+    if (m.bankProof.status === 'missing') counts.bank_proof += 1;
+  }
+  return counts;
+}
+
+export function filterEnvelopesByTaxAuditFilter(
+  items: readonly SignDossierEnvelopeReadiness[],
+  filter: TaxAuditMatrixFilter,
+): SignDossierEnvelopeReadiness[] {
+  if (filter === 'all') return [...items];
+  return items.filter((item) => {
+    const m = item.taxAuditMatrix;
+    if (!m || !m.applicable) return false;
+    if (filter === 'incomplete_4') return !m.isComplete;
+    return m.missingPieces.includes(filter);
+  });
+}
+
+function formatTaxPieceLabel(
+  piece: SignDossierTaxAuditPieceItem | undefined,
+  locale: 'vi' | 'en',
+): string {
+  if (!piece || piece.status === 'not_applicable') {
+    return locale === 'en' ? 'N/A' : 'Không áp dụng';
+  }
+  if (piece.status === 'present') {
+    return locale === 'en' ? 'Present' : 'Có';
+  }
+  return locale === 'en' ? 'Missing' : 'Thiếu';
+}
+
 export function buildAccountingHandoverCsv(
   readiness: Pick<SignDossierReadinessResult, 'items'>,
   periodLabel: string,
@@ -543,6 +620,12 @@ export function buildAccountingHandoverCsv(
           'Completed Date',
           'Readiness',
           'Missing Items',
+          'Tax Audit (4/4)',
+          'Tax: Contract',
+          'Tax: Acceptance',
+          'Tax: VAT Invoice / Bill',
+          'Tax: Bank Proof',
+          'Tax: Missing Pieces',
         ]
       : [
           'Kỳ kế toán',
@@ -565,6 +648,12 @@ export function buildAccountingHandoverCsv(
           'Ngày hoàn tất',
           'Mức độ sẵn sàng',
           'Hạng mục cần bổ sung',
+          'Hồ sơ thuế (4/4)',
+          'Thuế: Hợp đồng',
+          'Thuế: Nghiệm thu',
+          'Thuế: Hóa đơn VAT / Phiếu chi',
+          'Thuế: Chứng từ ngân hàng',
+          'Thuế: Hạng mục thiếu',
         ];
 
   const yesText = locale === 'en' ? 'Attached' : 'Đã đính kèm';
@@ -599,6 +688,12 @@ export function buildAccountingHandoverCsv(
         : naText;
     const readinessLabel = READINESS_LABELS[locale][item.readinessStatus] ?? item.readinessStatus;
     const gapsText = describeItemGaps(item, locale).join('; ');
+    const matrix = item.taxAuditMatrix;
+    const taxScore = matrix && matrix.applicable ? `${matrix.completeCount}/${matrix.totalCount}` : naText;
+    const taxMissing =
+      matrix && matrix.applicable
+        ? matrix.missingPieces.map((p) => TAX_PIECE_LABELS[locale][p]).join('; ')
+        : '';
 
     const row = [
       periodLabel,
@@ -621,6 +716,12 @@ export function buildAccountingHandoverCsv(
       formatDateVietnamShort(item.completedAt),
       readinessLabel,
       gapsText,
+      taxScore,
+      formatTaxPieceLabel(matrix?.contract, locale),
+      formatTaxPieceLabel(matrix?.acceptance, locale),
+      formatTaxPieceLabel(matrix?.invoice, locale),
+      formatTaxPieceLabel(matrix?.bankProof, locale),
+      taxMissing,
     ];
     lines.push(row.map(encodeCsvCell).join(','));
   }
