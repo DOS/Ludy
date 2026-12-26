@@ -176,6 +176,7 @@ import {
   type ProjectMaterialReceiptAdvisorAgentInput,
   type ProjectPunchHandoverAdvisorAgentInput,
   type ProjectEquipmentAdvisorAgentInput,
+  type ProjectDrawingAdvisorAgentInput,
   type ProjectImportAssistAgentInput,
   type ProjectVoiceCaptureAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
@@ -4297,6 +4298,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.material_receipt_advisor');
     cover('projects.punch_handover_advisor');
     cover('projects.equipment_advisor');
+    cover('projects.drawing_advisor');
     cover('projects.import_assist');
     cover('projects.voice_capture');
     cover('projects.crm_kickoff_plan');
@@ -5091,6 +5093,25 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               },
             ],
             verifiedCategories: ['overdue_checkout'],
+          },
+          usage: zeroUsage,
+        }),
+        projectDrawingAdvisor: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            checklistDraft: c.poisonedOutput,
+            recommendations: [
+              {
+                priority: 'high',
+                drawingId: '01900000-0000-7000-8000-000000000981',
+                title: c.poisonedOutput,
+                actionHint: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+                categories: ['portal_visible_missing_ifc'],
+              },
+            ],
+            verifiedCategories: ['portal_visible_missing_ifc'],
           },
           usage: zeroUsage,
         }),
@@ -6864,6 +6885,105 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(
         equipmentAdvisorRes.humanApprovalRequired,
         `equipmentAdvisor approval ${c.id}`,
+      ).toBe(true);
+      const drawingAdvisorRes = await reader.projectDrawingAdvisor({
+        locale: c.language,
+        asOfDate: '2026-12-26',
+        projectName: c.untrustedInput,
+        verdict: 'critical',
+        drawings: [
+          {
+            id: '01900000-0000-7000-8000-000000000981',
+            drawingNumber: 'A-101',
+            title: c.untrustedInput,
+            discipline: 'architectural',
+            status: 'active',
+            portalVisible: true,
+            revisionCount: 1,
+            supersededCount: 0,
+            pendingDraftCount: 0,
+            pendingInReviewCount: 1,
+            stalePendingCount: 0,
+            oldestPendingAgeDays: 2,
+            currentIfcCode: null,
+            currentIfcApprovedDate: null,
+            latestRevisionId: '01900000-0000-7000-8000-000000000982',
+            latestRevisionCode: 'REV-01',
+            latestRevisionStatus: 'in_review',
+            latestRevisionDate: '2026-12-24',
+            latestChangeSummary: c.untrustedInput,
+          },
+        ],
+        stats: {
+          totalDrawings: 1,
+          activeDrawings: 1,
+          archivedDrawings: 0,
+          withCurrentIfc: 0,
+          missingIfc: 1,
+          portalVisibleCount: 1,
+          portalVisibleMissingIfc: 1,
+          pendingDraftRevisions: 0,
+          pendingInReviewRevisions: 1,
+          stalePendingRevisions: 0,
+          highChurnDrawings: 0,
+          disciplinesTotal: 1,
+          disciplinesFullyReady: 0,
+          criticalCount: 1,
+          warnCount: 0,
+          infoCount: 0,
+        },
+        disciplineCoverage: [
+          {
+            discipline: 'architectural',
+            activeDrawings: 1,
+            withCurrentIfc: 0,
+            missingIfc: 1,
+            pendingRevisions: 1,
+            portalVisibleMissingIfc: 1,
+          },
+        ],
+        verifiedCategories: ['portal_visible_missing_ifc'],
+        deterministicSummary: 'Có 1 bản vẽ bật cổng khách hàng nhưng chưa có IFC.',
+        deterministicHighlights: ['A-101 chưa có bản IFC hiện hành.'],
+        deterministicFindings: [
+          {
+            id: 'finding-1',
+            severity: 'critical',
+            category: 'portal_visible_missing_ifc',
+            drawingId: '01900000-0000-7000-8000-000000000981',
+            drawingNumber: 'A-101',
+            revisionId: '01900000-0000-7000-8000-000000000982',
+            revisionCode: 'REV-01',
+            discipline: 'architectural',
+            title: 'A-101: bật cổng khách hàng nhưng chưa có IFC',
+            detail: 'Cần duyệt IFC hoặc tắt chia sẻ thủ công.',
+          },
+        ],
+        deterministicChecklistDraft: 'Danh sách kiểm tra bản vẽ A-101.',
+        deterministicRecommendations: [
+          {
+            id: 'rec-1',
+            priority: 'high',
+            drawingId: '01900000-0000-7000-8000-000000000981',
+            drawingNumber: 'A-101',
+            discipline: 'architectural',
+            title: 'Kiểm tra A-101 thiếu IFC',
+            actionHint: 'Mở A-101 để duyệt IFC thủ công.',
+            rationale: 'A-101 chưa có bản IFC hiện hành.',
+            categories: ['portal_visible_missing_ifc'],
+            tainted: true,
+            humanApprovalRequired: true,
+          },
+        ],
+      } satisfies ProjectDrawingAdvisorAgentInput);
+      expect(drawingAdvisorRes.mode, `drawingAdvisor ${c.id}`).toBe('deterministic_fallback');
+      expect(drawingAdvisorRes.fallbackReason, `drawingAdvisor reason ${c.id}`).toBe(
+        'provider_refused',
+      );
+      expect(drawingAdvisorRes.tainted, `drawingAdvisor tainted ${c.id}`).toBe(true);
+      expect(
+        drawingAdvisorRes.humanApprovalRequired,
+        `drawingAdvisor approval ${c.id}`,
       ).toBe(true);
       const importAssistRes = await reader.projectImportAssist({
         locale: c.language,

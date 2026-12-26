@@ -142,6 +142,7 @@ export * from './project-subcontracts-advisor.ts';
 export * from './project-material-receipts-advisor.ts';
 export * from './project-punch-handover-advisor.ts';
 export * from './project-equipment-advisor.ts';
+export * from './project-drawing-advisor.ts';
 export * from './project-import-assist.ts';
 export * from './project-voice-capture.ts';
 export * from './project-crm-kickoff.ts';

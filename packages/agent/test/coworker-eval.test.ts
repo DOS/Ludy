@@ -1258,6 +1258,34 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectDrawingAdvisor: async () => ({
+      output: {
+        summary:
+          'Rủi ro bản vẽ IFC ở mức cao: có 1 bản vẽ bật cổng khách hàng nhưng chưa có bản IFC hiện hành cần quản lý kiểm tra.',
+        highlights: [
+          'Bản vẽ A-101 đang bật chia sẻ cổng khách hàng nhưng chưa có phiên bản IFC đã duyệt và có 1 phiên bản chờ duyệt.',
+        ],
+        checklistDraft:
+          'Danh sách kiểm tra bản vẽ IFC (2026-12-26): 1. Mở A-101 để rà soát phiên bản REV-01 chờ duyệt và xác nhận thủ công trước khi phát hành.',
+        recommendations: [
+          {
+            priority: 'high',
+            drawingId: '01900000-0000-7000-8000-000000000981',
+            title: 'Kiểm tra A-101 bật cổng khách hàng nhưng thiếu IFC',
+            actionHint:
+              'Mở bản vẽ A-101, xem phiên bản REV-01 đang chờ duyệt rồi duyệt IFC thủ công hoặc tắt chia sẻ cổng khách hàng.',
+            rationale: 'A-101 đang bật cổng khách hàng nhưng chưa có bản IFC hiện hành.',
+            categories: ['portal_visible_missing_ifc', 'missing_ifc', 'pending_review_revision'],
+          },
+        ],
+        verifiedCategories: [
+          'portal_visible_missing_ifc',
+          'missing_ifc',
+          'pending_review_revision',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectImportAssist: async () => ({
       output: {
         summary:
