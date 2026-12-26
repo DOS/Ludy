@@ -169,7 +169,11 @@ export function buildOneClickSheetState(
     ) {
       extendedUntil = item.maxProbationExtendedUntil;
     } else if (item.probationEndOn !== null) {
-      extendedUntil = addCalendarDaysIso(item.probationEndOn, 7) ?? todayVn;
+      const baseDate =
+        item.probationCapDays === null && todayVn > item.probationEndOn
+          ? todayVn
+          : item.probationEndOn;
+      extendedUntil = addCalendarDaysIso(baseDate, 7) ?? todayVn;
     } else {
       extendedUntil = addCalendarDaysIso(todayVn, 7) ?? todayVn;
     }
@@ -746,7 +750,7 @@ export function HrContractConversionHubPanel({
                   const canExtendProbation =
                     probation &&
                     !item.probationExceedsCap &&
-                    (item.probationRemainingCapDays ?? 0) > 0;
+                    (item.probationCapDays === null || (item.probationRemainingCapDays ?? 0) > 0);
                   const checked = selectedIds.includes(item.employeeId);
                   const deltaBadgeText =
                     item.daysDelta < 0
@@ -837,9 +841,11 @@ export function HrContractConversionHubPanel({
                             </Badge>
                             <Badge variant="outline">{deltaBadgeText}</Badge>
                             {probation ? (
-                              <Badge variant="secondary" data-testid="hr-contract-conversion-art25-badge">
-                                {t('badges.art25Law')}
-                              </Badge>
+                              item.probationCapDays !== null && (
+                                <Badge variant="secondary" data-testid="hr-contract-conversion-art25-badge">
+                                  {t('badges.art25Law')}
+                                </Badge>
+                              )
                             ) : (
                               <Badge variant="secondary" data-testid="hr-contract-conversion-art20-badge">
                                 {t('badges.art20Law')}
@@ -996,7 +1002,11 @@ export function HrContractConversionHubPanel({
             data-testid="hr-contract-conversion-sheet"
           >
             <SheetHeader>
-              <SheetTitle>{t(`sheet.titles.${sheetState.mode}`)}</SheetTitle>
+              <SheetTitle>
+                {sheetState.mode === 'extend_probation' && sheetState.item.probationCapDays === null
+                  ? t('actions.extendProbation')
+                  : t(`sheet.titles.${sheetState.mode}`)}
+              </SheetTitle>
               <SheetDescription>
                 {t('sheet.subtitle', { name: sheetState.item.displayName })}
               </SheetDescription>

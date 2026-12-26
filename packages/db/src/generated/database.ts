@@ -130,6 +130,9 @@ export interface LudyEmailSchema {
   'ludy_email.campaign_link': EmailCampaignLinkTable;
   'ludy_email.campaign_recipient': EmailCampaignRecipientTable;
   'ludy_email.consent_event': EmailConsentEventTable;
+  'ludy_email.journey': EmailJourneyTable;
+  'ludy_email.journey_enrollment': EmailJourneyEnrollmentTable;
+  'ludy_email.journey_step_log': EmailJourneyStepLogTable;
   'ludy_email.marketing_setting': EmailMarketingSettingTable;
   'ludy_email.provider_account': EmailProviderAccountTable;
   'ludy_email.sender_domain': EmailSenderDomainTable;
@@ -3042,6 +3045,67 @@ export interface EmailConsentEventTable {
   evidence: ColumnType<unknown, string, NotGranted>;
   occurred_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_email.journey_enrollment */
+export interface EmailJourneyEnrollmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  journey_id: ColumnType<string, string, NotGranted>;
+  contact_point_id: ColumnType<string, string, NotGranted>;
+  party_id: string | null;
+  current_node_id: string;
+  status: Generated<string>;
+  exit_reason: string | null;
+  next_run_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  step_count: Generated<number>;
+  context_snapshot: ColumnType<unknown, string | undefined, string>;
+  enrolled_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_email.journey_step_log */
+export interface EmailJourneyStepLogTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  journey_id: ColumnType<string, string, NotGranted>;
+  enrollment_id: ColumnType<string, string, NotGranted>;
+  node_id: ColumnType<string, string, NotGranted>;
+  node_type: ColumnType<string, string, NotGranted>;
+  step_index: ColumnType<number, number, NotGranted>;
+  outcome: ColumnType<string, string, NotGranted>;
+  next_node_id: ColumnType<string | null, string | null, NotGranted>;
+  detail: ColumnType<unknown, string | undefined, NotGranted>;
+  executed_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_email.journey */
+export interface EmailJourneyTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  name: string;
+  description: string | null;
+  template_key: string | null;
+  topic_id: string;
+  trigger_kind: Generated<string>;
+  status: Generated<string>;
+  graph: ColumnType<unknown, string, string>;
+  quiet_hours_enabled: Generated<boolean>;
+  quiet_start_hour: Generated<number>;
+  quiet_end_hour: Generated<number>;
+  max_steps_per_enrollment: Generated<number>;
+  max_sends_per_24h: Generated<number>;
+  requires_external_approval: Generated<boolean>;
+  content_hash: string;
+  approved_content_hash: string | null;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  ai_drafted: Generated<boolean>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_email.marketing_setting */

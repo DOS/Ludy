@@ -3053,6 +3053,96 @@ export const EMAIL_SEQUENCE_ENROLLMENT_STATUSES = [
   'paused',
 ] as const;
 export type EmailSequenceEnrollmentStatus = (typeof EMAIL_SEQUENCE_ENROLLMENT_STATUSES)[number];
+export const EMAIL_JOURNEY_TEMPLATE_KEYS = [
+  'welcome_new_customer',
+  'abandoned_quote_48h',
+  'post_purchase_vip',
+  'winback_30d',
+] as const;
+export type EmailJourneyTemplateKey = (typeof EMAIL_JOURNEY_TEMPLATE_KEYS)[number];
+export const EMAIL_JOURNEY_TRIGGER_KINDS = [
+  'topic_subscribed',
+  'contact_created',
+  'quote_unaccepted',
+  'order_completed',
+  'tag_added',
+  'inactive_30d',
+  'manual',
+] as const;
+export type EmailJourneyTriggerKind = (typeof EMAIL_JOURNEY_TRIGGER_KINDS)[number];
+export const EMAIL_JOURNEY_STATUSES = ['draft', 'pending_approval', 'active', 'paused', 'archived'] as const;
+export type EmailJourneyStatus = (typeof EMAIL_JOURNEY_STATUSES)[number];
+export const EMAIL_JOURNEY_ENROLLMENT_STATUSES = [
+  'active',
+  'waiting',
+  'completed',
+  'exited',
+  'paused',
+  'failed',
+] as const;
+export type EmailJourneyEnrollmentStatus = (typeof EMAIL_JOURNEY_ENROLLMENT_STATUSES)[number];
+export const EMAIL_JOURNEY_EXIT_REASONS = [
+  'completed_exit_node',
+  'unsubscribed',
+  'suppressed',
+  'zns_no_consent',
+  'manual_stop',
+  'journey_paused',
+  'journey_archived',
+  'max_steps_exceeded',
+  'node_missing',
+  'contact_erased',
+  'guard_paused',
+] as const;
+export type EmailJourneyExitReason = (typeof EMAIL_JOURNEY_EXIT_REASONS)[number];
+export const EMAIL_JOURNEY_NODE_TYPES = [
+  'trigger',
+  'wait',
+  'condition',
+  'action_email',
+  'action_zns',
+  'action_tag',
+  'action_crm_task',
+  'exit',
+] as const;
+export type EmailJourneyNodeType = (typeof EMAIL_JOURNEY_NODE_TYPES)[number];
+export const EMAIL_JOURNEY_STEP_OUTCOMES = [
+  'entered',
+  'scheduled_wait',
+  'branch_yes',
+  'branch_no',
+  'executed',
+  'skipped_consent',
+  'skipped_freq_cap',
+  'deferred_quiet_hours',
+  'deferred_cap',
+  'deferred_domain',
+  'exited',
+  'failed',
+] as const;
+export type EmailJourneyStepOutcome = (typeof EMAIL_JOURNEY_STEP_OUTCOMES)[number];
+export type EmailJourneyTable = Refine<
+  G.EmailJourneyTable,
+  {
+    template_key: EmailJourneyTemplateKey | null;
+    trigger_kind: Generated<EmailJourneyTriggerKind>;
+    status: Generated<EmailJourneyStatus>;
+  }
+>;
+export type EmailJourneyEnrollmentTable = Refine<
+  G.EmailJourneyEnrollmentTable,
+  {
+    status: Generated<EmailJourneyEnrollmentStatus>;
+    exit_reason: EmailJourneyExitReason | null;
+  }
+>;
+export type EmailJourneyStepLogTable = Refine<
+  G.EmailJourneyStepLogTable,
+  {
+    node_type: EmailJourneyNodeType;
+    outcome: EmailJourneyStepOutcome;
+  }
+>;
 export type EmailAudienceTable = Refine<G.EmailAudienceTable, { kind: ColumnType<EmailAudienceKind, EmailAudienceKind, G.NotGranted> }>;
 export type EmailAudienceMemberTable = G.EmailAudienceMemberTable;
 export type EmailSequenceTable = Refine<
@@ -5981,6 +6071,9 @@ type Refined = Tables<{
   'ludy_email.campaign_link': EmailCampaignLinkTable;
   'ludy_email.campaign_recipient': EmailCampaignRecipientTable;
   'ludy_email.consent_event': EmailConsentEventTable;
+  'ludy_email.journey': EmailJourneyTable;
+  'ludy_email.journey_enrollment': EmailJourneyEnrollmentTable;
+  'ludy_email.journey_step_log': EmailJourneyStepLogTable;
   'ludy_email.marketing_setting': EmailMarketingSettingTable;
   'ludy_email.provider_account': EmailProviderAccountTable;
   'ludy_email.sender_domain': EmailSenderDomainTable;

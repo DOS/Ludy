@@ -395,6 +395,9 @@ export const EXPORT_TABLES = {
   'email.sequence': { from: 'ludy_email.sequence', omit: [] },
   'email.sequence_step': { from: 'ludy_email.sequence_step', omit: [] },
   'email.sequence_enrollment': { from: 'ludy_email.sequence_enrollment', omit: [] },
+  'email.journey': { from: 'ludy_email.journey', omit: [] },
+  'email.journey_enrollment': { from: 'ludy_email.journey_enrollment', omit: [] },
+  'email.journey_step_log': { from: 'ludy_email.journey_step_log', omit: [] },
   // Analytics V1 (#9060, docs/plan/analytics-v1.md): configured sources, daily rollups, cohort retention, saved views, live-query usage caps, and anomaly alerts.
   'analytics.data_source': { from: 'ludy_analytics.data_source', omit: [] },
   'analytics.metric_daily': { from: 'ludy_analytics.metric_daily', omit: [] },

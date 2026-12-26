@@ -4,6 +4,7 @@
 export const EMAIL_TABS = [
   'campaigns',
   'sequences',
+  'journeys',
   'audiences',
   'contacts',
   'templates',

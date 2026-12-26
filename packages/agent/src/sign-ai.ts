@@ -353,6 +353,7 @@ export interface SignObligationDepositProposal {
   amount: string;
   currency: 'VND';
   dueDays: number | null;
+  depositPercent?: number | null | undefined;
   pageNumber: number;
   quoteExcerpt: string;
   proposedByAi: true;
@@ -396,6 +397,7 @@ export interface SignObligationModelItem {
 export interface SignObligationDepositModelProposal {
   amount: string;
   dueDays: number | null;
+  depositPercent?: number | null | undefined;
   pageNumber: number | null;
   quoteExcerpt: string;
 }
@@ -1837,6 +1839,7 @@ const zObligationExtractModelOutput = z.strictObject({
     .strictObject({
       amount: z.string(),
       dueDays: z.number().nullable(),
+      depositPercent: z.number().nullable(),
       pageNumber: z.number().nullable(),
       quoteExcerpt: z.string(),
     })
@@ -4472,7 +4475,7 @@ export function signObligationVisionExtractInstructions(): string {
     '- Every item in `obligations` MUST include a provided `pageNumber` and a verbatim `quoteExcerpt` visible on that page.',
     '- Format `effectiveDate`, `expiryDate`, and each obligation `dueDate` as ISO `YYYY-MM-DD` ONLY when the exact calendar date is visibly printed in the cited quote; otherwise return `null`.',
     '- Format `contractValue` as a plain ungrouped decimal string (for example `"24000000"` or `"1500.50"`) ONLY when the exact total value is visibly printed in the cited quote; otherwise return `null`.',
-    '- If the scan explicitly states a VND advance payment or security deposit (`đặt cọc`, `tạm ứng`, `cọc`, `deposit`, `advance payment`), set `depositProposal` with plain VND decimal `amount`, optional `dueDays` (0..365 ONLY if printed), `pageNumber`, and verbatim `quoteExcerpt`; otherwise return `null`.',
+    '- If the scan explicitly states a VND advance payment or security deposit (`đặt cọc`, `tạm ứng`, `cọc`, `deposit`, `advance payment`), set `depositProposal` with plain VND decimal `amount`, optional `dueDays` (0..365 ONLY if printed), optional integer `depositPercent` (1..100 ONLY if printed with `%` in the quote, else `null`), `pageNumber`, and verbatim `quoteExcerpt`; otherwise return `null`.',
     '- Return a 3-letter uppercase ISO 4217 `currency` (`"VND"`, `"USD"`, etc.) matching the scan, or `"VND"` when unspecified.',
     '- Never invent numbers, dates, amounts, URLs, domains, or email addresses.',
   ].join('\n');
@@ -4737,6 +4740,19 @@ export function checkSignObligationVisionExtract(
       }
     }
 
+    let depPercent: number | null = null;
+    let depPercentDropped = false;
+    if (raw.depositProposal.depositPercent !== null && raw.depositProposal.depositPercent !== undefined) {
+      if (
+        typeof raw.depositProposal.depositPercent === 'number' &&
+        isDepositPercentGroundedInQuote(raw.depositProposal.depositPercent, depQuoteRaw)
+      ) {
+        depPercent = raw.depositProposal.depositPercent;
+      } else {
+        depPercentDropped = true;
+      }
+    }
+
     if (
       depPage !== null &&
       allowedPages.has(depPage) &&
@@ -4749,10 +4765,12 @@ export function checkSignObligationVisionExtract(
       depVndValid &&
       depDueValid
     ) {
+      if (depPercentDropped) droppedCount += 1;
       depositProposal = {
         amount: depAmountDec,
         currency: 'VND',
         dueDays: depDueDays,
+        ...(depPercent !== null ? { depositPercent: depPercent } : {}),
         pageNumber: depPage,
         quoteExcerpt: cut(depQuoteRaw, 600),
         proposedByAi: true,
@@ -4812,7 +4830,7 @@ export function signObligationExtractInstructions(): string {
     '- Every item in `obligations` MUST include `pageNumber` (1..pageCount) and an exact verbatim `quoteExcerpt` copied directly from that page.',
     '- Format `effectiveDate`, `expiryDate`, and each obligation `dueDate` as ISO `YYYY-MM-DD` ONLY when the exact calendar date is stated in the cited quote; otherwise return `null`.',
     '- Format `contractValue` as a plain ungrouped decimal string (for example `"24000000"` or `"1500.50"`), never floating-point math, and only when the exact total value is printed in the cited quote; otherwise return `null`.',
-    '- If the contract explicitly states a VND advance payment or security deposit (`đặt cọc`, `tạm ứng`, `cọc`, `deposit`, `advance payment`), set `depositProposal` with plain VND decimal `amount`, optional `dueDays` (integer 0..365 ONLY if printed in the quote, else `null`), `pageNumber`, and verbatim `quoteExcerpt`; otherwise return `null`.',
+    '- If the contract explicitly states a VND advance payment or security deposit (`đặt cọc`, `tạm ứng`, `cọc`, `deposit`, `advance payment`), set `depositProposal` with plain VND decimal `amount`, optional `dueDays` (integer 0..365 ONLY if printed in the quote, else `null`), optional integer `depositPercent` (1..100 ONLY if printed with `%` in the quote, else `null`), `pageNumber`, and verbatim `quoteExcerpt`; otherwise return `null`.',
     '- Return a 3-letter uppercase ISO 4217 `currency` (`"VND"`, `"USD"`, etc.) matching the document, or `"VND"` when unspecified.',
     '- Never invent numbers, dates, amounts, URLs, domains, or email addresses that do not appear in the contract text.',
   ].join('\n');
@@ -4864,6 +4882,61 @@ function candidateTokenDecimalValues(rawNumToken: string, scale: number): Instan
     if (d) decimals.push(new Decimal(d).mul(scale));
   }
   return decimals;
+}
+
+const DEPOSIT_PERCENT_QUOTE_RE = /(?<![\p{L}\p{N}.,+\-\u2212])([1-9]\d{0,2})\s*%/gu;
+const DEPOSIT_CLAUSE_SPLIT_RE = /[;。\n]|,(?!\d)|(?<!\d)\.(?!\d)/u;
+const DEPOSIT_TERM_RE =
+  /(?<![\p{L}\p{N}])(?:đặt\s+cọc|tạm\s+ứng|cọc|dat\s+coc|tam\s+ung|coc|advance\s+payment|deposit)(?![\p{L}\p{N}])/giu;
+const NON_DEPOSIT_PERCENT_TERM_RE =
+  /(?<![\p{L}\p{N}])(?:phạt|vi\s+phạm|bồi\s+thường|lãi(?:\s+suất)?|thuế|gtgt|vat|chiết\s+khấu|giảm(?:\s+giá)?|thanh\s+toán|còn\s+lại|quyết\s+toán|phat|vi\s+pham|boi\s+thuong|lai(?:\s+suat)?|thue|chiet\s+khau|giam(?:\s+gia)?|thanh\s+toan|con\s+lai|quyet\s+toan|penalty|penalties|interest|tax|discount|fine|late\s+fee|remaining|balance|final\s+payment|payment)(?![\p{L}\p{N}])/giu;
+
+const IMMEDIATE_NON_DEPOSIT_AFTER_RE =
+  /^\s*(?:phạt|vi\s+phạm|bồi\s+thường|lãi(?:\s+suất)?|thuế|gtgt|vat|chiết\s+khấu|giảm(?:\s+giá)?|thanh\s+toán|còn\s+lại|quyết\s+toán|phat|vi\s+pham|boi\s+thuong|lai(?:\s+suat)?|thue|chiet\s+khau|giam(?:\s+gia)?|thanh\s+toan|con\s+lai|quyet\s+toan|penalty|penalties|interest|tax|discount|fine|late\s+fee|remaining|balance|final\s+payment|payment)(?![\p{L}\p{N}])/iu;
+
+function isDepositPercentMatchInDepositContext(clause: string, matchStart: number, matchEnd: number): boolean {
+  const before = clause.slice(Math.max(0, matchStart - 64), matchStart);
+  const after = clause.slice(matchEnd, Math.min(clause.length, matchEnd + 32));
+  let lastDepositBefore = -1;
+  for (const dm of before.matchAll(DEPOSIT_TERM_RE)) {
+    lastDepositBefore = (dm.index ?? 0) + dm[0].length;
+  }
+  let lastNonDepositBefore = -1;
+  for (const nm of before.matchAll(NON_DEPOSIT_PERCENT_TERM_RE)) {
+    lastNonDepositBefore = (nm.index ?? 0) + nm[0].length;
+  }
+  // Reject when a non-deposit noun immediately follows the percent (e.g. "10% VAT", "8% penalty"),
+  // while preserving phrases like "30% chưa VAT".
+  if (IMMEDIATE_NON_DEPOSIT_AFTER_RE.test(after)) return false;
+  if (lastNonDepositBefore > lastDepositBefore) return false;
+  if (lastDepositBefore >= 0) return true;
+  // Support leading percentage wording like "30% deposit within 5 days".
+  let firstDepositAfter = Number.POSITIVE_INFINITY;
+  for (const dm of after.matchAll(DEPOSIT_TERM_RE)) {
+    firstDepositAfter = Math.min(firstDepositAfter, dm.index ?? 0);
+  }
+  let firstNonDepositAfter = Number.POSITIVE_INFINITY;
+  for (const nm of after.matchAll(NON_DEPOSIT_PERCENT_TERM_RE)) {
+    firstNonDepositAfter = Math.min(firstNonDepositAfter, nm.index ?? 0);
+  }
+  return firstDepositAfter < firstNonDepositAfter;
+}
+
+export function isDepositPercentGroundedInQuote(percent: number, rawQuote: string): boolean {
+  if (!Number.isInteger(percent) || percent < 1 || percent > 100) return false;
+  const norm = normalizeContractText(rawQuote);
+  for (const clause of norm.split(DEPOSIT_CLAUSE_SPLIT_RE)) {
+    for (const m of clause.matchAll(DEPOSIT_PERCENT_QUOTE_RE)) {
+      const parsed = Number.parseInt(m[1]!, 10);
+      if (parsed !== percent) continue;
+      const start = m.index ?? 0;
+      const end = start + m[0].length;
+      if (isDepositPercentMatchInDepositContext(clause, start, end)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function isDepositAmountWithoutDurationOrPercentCollision(canonicalDecimalStr: string, rawQuote: string): boolean {
@@ -5220,6 +5293,19 @@ export function checkSignObligationExtract(
       }
     }
 
+    let depPercent: number | null = null;
+    let depPercentDropped = false;
+    if (raw.depositProposal.depositPercent !== null && raw.depositProposal.depositPercent !== undefined) {
+      if (
+        typeof raw.depositProposal.depositPercent === 'number' &&
+        isDepositPercentGroundedInQuote(raw.depositProposal.depositPercent, depQuoteRaw)
+      ) {
+        depPercent = raw.depositProposal.depositPercent;
+      } else {
+        depPercentDropped = true;
+      }
+    }
+
     if (
       depPage !== null &&
       depAmountDec !== null &&
@@ -5230,10 +5316,12 @@ export function checkSignObligationExtract(
       depVndValid &&
       depDueValid
     ) {
+      if (depPercentDropped) droppedCount += 1;
       depositProposal = {
         amount: depAmountDec,
         currency: 'VND',
         dueDays: depDueDays,
+        ...(depPercent !== null ? { depositPercent: depPercent } : {}),
         pageNumber: depPage,
         quoteExcerpt: cut(depQuoteRaw, 600),
         proposedByAi: true,

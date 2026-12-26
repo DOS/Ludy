@@ -364,6 +364,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.restock_waitlist.party_id',
       // Materialized lead score snapshots (#13109, Wave J2) attach to the canonical customer party (ON DELETE CASCADE) without reading party.kind in SQL.
       'ludy_crm.lead_score_snapshot.party_id',
+      // Visual multi-branch customer journey enrollments (#13110, Wave J3) optionally link to a canonical customer party (ON DELETE SET NULL) without reading party.kind in SQL.
+      'ludy_email.journey_enrollment.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

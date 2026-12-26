@@ -4805,6 +4805,7 @@ export type SignDepositProposalContract = {
   amount: string;
   currency: 'VND';
   dueDays: number | null;
+  depositPercent?: number | null | undefined;
   pageNumber: number;
   quoteExcerpt: string;
   proposedByAi: true;
@@ -4816,6 +4817,7 @@ export const zSignDepositProposal: z.ZodType<
   amount: zSignContractDecimal,
   currency: z.literal('VND'),
   dueDays: z.number().int().min(0).max(365).nullable(),
+  depositPercent: z.number().int().min(1).max(100).nullable().optional(),
   pageNumber: z.number().int().min(1).max(SIGN_MAX_PAGES),
   quoteExcerpt: z.string().min(1).max(1000),
   proposedByAi: z.literal(true),

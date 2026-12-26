@@ -1351,7 +1351,7 @@ SELECT ludy_jobs.create_queue('crm-rep-mailbox-extract', '{"policy":"stately","d
 -- ============================================================================
 -- 7. Restate ludy_kernel.org_purge(integer) verbatim adding the 4 rep_mailbox tables
 -- ============================================================================
--- migration-lint: cross-module #13111 org_purge restates the full cross-module table list from 20270610100000_ludy_kernel_member_coworker_attachment.sql verbatim, adding ludy_crm.rep_mailbox_proposal, ludy_crm.rep_mailbox_message, ludy_crm.rep_mailbox_credential, and ludy_crm.rep_mailbox_connection ahead of ludy_crm.rep_style_profile
+-- migration-lint: cross-module #13111 org_purge restates the full cross-module table list from 20270610110000_ludy_email_customer_journeys.sql verbatim, adding ludy_crm.rep_mailbox_proposal, ludy_crm.rep_mailbox_message, ludy_crm.rep_mailbox_credential, and ludy_crm.rep_mailbox_connection ahead of ludy_crm.rep_style_profile
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1390,6 +1390,7 @@ DECLARE
     'ludy_email.provider_event_pending', 'ludy_email.provider_account_secret', 'ludy_email.provider_account',
     'ludy_email.webhook_delivery', 'ludy_email.webhook_endpoint',
     'ludy_email.api_daily_usage',
+    'ludy_email.journey_step_log', 'ludy_email.journey_enrollment', 'ludy_email.journey',
     'ludy_email.sequence_enrollment', 'ludy_email.sequence_step', 'ludy_email.sequence',
     'ludy_email.signup_form', 'ludy_email.topic',
     'ludy_email.template_version', 'ludy_email.template', 'ludy_email.dkim_key', 'ludy_email.sender_domain',

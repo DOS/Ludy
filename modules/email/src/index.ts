@@ -6,6 +6,7 @@ import { campaignReplyCommands, campaignReplyQueries } from './campaign-replies.
 import { campaignCommands, campaignQueries } from './campaigns.ts';
 import { consentCommands, consentQueries } from './consent.ts';
 import { emailEngageProposalCommands } from './engage-proposals.ts';
+import { journeyCommands, journeyQueries } from './journeys.ts';
 import { mcpEmailDraftCommands } from './mcp-draft.ts';
 import { emailMcpQueries } from './mcp.ts';
 import { messageQueries } from './messages.ts';
@@ -29,6 +30,8 @@ export * from './dkim-reseal.ts';
 export * from './domain.ts';
 export * from './domain/index.ts';
 export * from './engage-proposals.ts';
+export * from './journey-graph.ts';
+export * from './journeys.ts';
 export * from './mcp-draft.ts';
 export * from './mcp.ts';
 export * from './messages.ts';
@@ -40,6 +43,6 @@ export * from './settings.ts';
 export * from './templates.ts';
 export * from './webhooks.ts';
 
-export const emailCommands = [...senderCommands, ...providerCommands, ...templateCommands, ...consentCommands, ...audienceCommands, ...campaignCommands, ...campaignReplyCommands, ...sequenceCommands, ...mcpEmailDraftCommands, ...emailEngageProposalCommands, ...emailWebhookCommands, ...apiPlaygroundCommands];
-export const emailQueries = [...senderQueries, ...providerQueries, ...templateQueries, ...messageQueries, ...apiUsageQueries, ...apiPlaygroundQueries, ...consentQueries, ...audienceQueries, ...campaignQueries, ...campaignReplyQueries, ...sendTimeQueries, ...sequenceQueries, ...emailMcpQueries, ...emailWebhookQueries];
+export const emailCommands = [...senderCommands, ...providerCommands, ...templateCommands, ...consentCommands, ...audienceCommands, ...campaignCommands, ...campaignReplyCommands, ...sequenceCommands, ...journeyCommands, ...mcpEmailDraftCommands, ...emailEngageProposalCommands, ...emailWebhookCommands, ...apiPlaygroundCommands];
+export const emailQueries = [...senderQueries, ...providerQueries, ...templateQueries, ...messageQueries, ...apiUsageQueries, ...apiPlaygroundQueries, ...consentQueries, ...audienceQueries, ...campaignQueries, ...campaignReplyQueries, ...sendTimeQueries, ...sequenceQueries, ...journeyQueries, ...emailMcpQueries, ...emailWebhookQueries];
 export { emailManifest } from './manifest.ts';
