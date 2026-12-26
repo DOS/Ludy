@@ -497,7 +497,8 @@ SMOKE_EXPECT_AUTH_URL="${SMOKE_EXPECT_AUTH_URL:-}"
 # SMOKE_EXPECT_MODULES. When set, /api/config's "modules" JSON array must match {kernel} U <given modules>.
 SMOKE_EXPECT_MODULES="${SMOKE_EXPECT_MODULES:-}"
 # The legal URLs configured for this deploy (#13185); set by do_deploy, or by the workflow's public smoke test through
-# SMOKE_EXPECT_TERMS_URL and SMOKE_EXPECT_PRIVACY_URL. When set, /api/config must report those exact https: addresses.
+# SMOKE_EXPECT_TERMS_URL and SMOKE_EXPECT_PRIVACY_URL. When set to an https: address, /api/config must report that
+# exact address; when set to "null", /api/config must report null for that field.
 SMOKE_EXPECT_TERMS_URL="${SMOKE_EXPECT_TERMS_URL:-}"
 SMOKE_EXPECT_PRIVACY_URL="${SMOKE_EXPECT_PRIVACY_URL:-}"
 
@@ -514,6 +515,13 @@ smoke_config_equals() {
   local actual
   actual="$(smoke_config_field "$1" "$2" 2>/dev/null)" || return 1
   [ "$actual" = "$3" ]
+}
+
+smoke_config_is_null() {
+  local body key="$2" re
+  body="$(smoke_get "$1/api/config")" || return 1
+  re='(^|[,{])[[:space:]]*"'"$key"'"[[:space:]]*:[[:space:]]*null([[:space:]]*[,}]|$)'
+  [[ "$body" =~ $re ]]
 }
 
 _sort_join_items() {
@@ -628,10 +636,14 @@ smoke() {
   if [ -n "$SMOKE_EXPECT_MODULES" ]; then
     smoke_check '/api/config lists the expected modules' smoke_modules "$base" "$SMOKE_EXPECT_MODULES"
   fi
-  if [ -n "$SMOKE_EXPECT_TERMS_URL" ]; then
+  if [ "$SMOKE_EXPECT_TERMS_URL" = null ]; then
+    smoke_check '/api/config clears the terms URL (TERMS_URL)' smoke_config_is_null "$base" termsUrl
+  elif [ -n "$SMOKE_EXPECT_TERMS_URL" ]; then
     smoke_check '/api/config names the configured terms URL (TERMS_URL)' smoke_config_equals "$base" termsUrl "$SMOKE_EXPECT_TERMS_URL"
   fi
-  if [ -n "$SMOKE_EXPECT_PRIVACY_URL" ]; then
+  if [ "$SMOKE_EXPECT_PRIVACY_URL" = null ]; then
+    smoke_check '/api/config clears the privacy URL (PRIVACY_URL)' smoke_config_is_null "$base" privacyUrl
+  elif [ -n "$SMOKE_EXPECT_PRIVACY_URL" ]; then
     smoke_check '/api/config names the configured privacy URL (PRIVACY_URL)' smoke_config_equals "$base" privacyUrl "$SMOKE_EXPECT_PRIVACY_URL"
   fi
   # Supabase Auth through the kernel's /auth/v1 proxy, the way signing in goes. A remote provider has no proxy here.
@@ -5918,8 +5930,8 @@ do_deploy() {
   fi
   if [ -n "$legal_settings" ]; then
     log "legal URL settings given: $(legal_settings_summary)"
-    SMOKE_EXPECT_TERMS_URL="$LEGAL_TERMS_URL"
-    SMOKE_EXPECT_PRIVACY_URL="$LEGAL_PRIVACY_URL"
+    SMOKE_EXPECT_TERMS_URL="${LEGAL_TERMS_URL:-null}"
+    SMOKE_EXPECT_PRIVACY_URL="${LEGAL_PRIVACY_URL:-null}"
   else
     SMOKE_EXPECT_TERMS_URL=''
     SMOKE_EXPECT_PRIVACY_URL=''

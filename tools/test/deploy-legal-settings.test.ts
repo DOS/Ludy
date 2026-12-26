@@ -290,9 +290,17 @@ describe.runIf(runHere)('deploy.sh --legal-settings (#13185)', { timeout: 120_00
     expect(envLines().filter((l) => l.startsWith('TERMS_URL='))).toEqual([`TERMS_URL=${ROTATED_TERMS}`]);
     expect(envLines().filter((l) => l.startsWith('PRIVACY_URL='))).toEqual([`PRIVACY_URL=${ROTATED_PRIVACY}`]);
 
-    // Removing PRIVACY_URL while opted in removes the stale key cleanly.
+    // Removing PRIVACY_URL while opted in removes the stale key cleanly and verifies /api/config returns null for privacyUrl.
+    const stalePrivacy = deployLegal('v1.3.0', 'd', `TERMS_URL=${ROTATED_TERMS}\n`, [], {
+      STUB_PRIVACY_URL: ROTATED_PRIVACY,
+    });
+    expect(stalePrivacy.status, stalePrivacy.out).toBe(1);
+    expect(stalePrivacy.out).toContain('smoke failed: /api/config clears the privacy URL (PRIVACY_URL)');
+    expect(envLines().filter((l) => l.startsWith('PRIVACY_URL='))).toEqual([`PRIVACY_URL=${ROTATED_PRIVACY}`]);
+
     const termsOnly = deployLegal('v1.3.0', 'd', `TERMS_URL=${ROTATED_TERMS}\n`);
     expect(termsOnly.status, termsOnly.out).toBe(0);
+    expect(termsOnly.out).toContain('smoke ok: /api/config clears the privacy URL (PRIVACY_URL)');
     expect(envLines().filter((l) => l.startsWith('TERMS_URL='))).toEqual([`TERMS_URL=${ROTATED_TERMS}`]);
     expect(envLines().filter((l) => l.startsWith('PRIVACY_URL='))).toEqual([]);
 
@@ -346,6 +354,32 @@ describe.runIf(runHere)('deploy.sh --legal-settings (#13185)', { timeout: 120_00
     expect(wrong.status, wrong.out).toBe(1);
     expect(wrong.out).toContain('smoke ok: /api/config names the configured terms URL (TERMS_URL)');
     expect(wrong.out).toContain('smoke failed: /api/config names the configured privacy URL (PRIVACY_URL)');
+
+    const clearedOk = run(['smoke', 'https://ludy.example.test'], {
+      STUB_TERMS_URL: VALID_TERMS,
+      STUB_PRIVACY_URL: '',
+      SMOKE_EXPECT_TERMS_URL: VALID_TERMS,
+      SMOKE_EXPECT_PRIVACY_URL: 'null',
+    });
+    expect(clearedOk.status, clearedOk.out).toBe(0);
+    expect(clearedOk.out).toContain('smoke ok: /api/config clears the privacy URL (PRIVACY_URL)');
+
+    const clearedFail = run(['smoke', 'https://ludy.example.test'], {
+      STUB_TERMS_URL: VALID_TERMS,
+      STUB_PRIVACY_URL: VALID_PRIVACY,
+      SMOKE_EXPECT_TERMS_URL: VALID_TERMS,
+      SMOKE_EXPECT_PRIVACY_URL: 'null',
+    });
+    expect(clearedFail.status, clearedFail.out).toBe(1);
+    expect(clearedFail.out).toContain('smoke failed: /api/config clears the privacy URL (PRIVACY_URL)');
+  });
+
+  it('preserves CRLF line endings when writing legal URL settings', () => {
+    writeFileSync(`${dir}/.env`, 'POSTGRES_PASSWORD=x\r\nLUDY_CONTEXT_TOKEN_KEY=already-here\r\n');
+    const res = deployLegal('v1.0.0', 'a', `TERMS_URL=${VALID_TERMS}\nPRIVACY_URL=${VALID_PRIVACY}\n`);
+    expect(res.status, res.out).toBe(0);
+    expect(envFile()).toContain(`TERMS_URL=${VALID_TERMS}\r\n`);
+    expect(envFile()).toContain(`PRIVACY_URL=${VALID_PRIVACY}\r\n`);
   });
 });
 

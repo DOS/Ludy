@@ -1007,8 +1007,8 @@ jobs:
           {
             echo 'enabled=true'
             echo "file=$file"
-            echo "terms_url=$DEPLOY_TERMS_URL"
-            echo "privacy_url=$DEPLOY_PRIVACY_URL"
+            echo "terms_url=${DEPLOY_TERMS_URL:-null}"
+            echo "privacy_url=${DEPLOY_PRIVACY_URL:-null}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload the deploy script and the compose file

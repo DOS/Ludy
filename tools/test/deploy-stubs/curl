@@ -123,13 +123,13 @@ case "$url" in
     if [ -n "${STUB_TERMS_URL+x}" ]; then
       configured_terms="$STUB_TERMS_URL"
     else
-      configured_terms="$(sed -n -E 's/\r$//; s/^[[:space:]]*(export[[:space:]]+)?TERMS_URL[[:space:]]*[=:][[:space:]]*(.*)$/\2/p' "$STUB_DEPLOY_DIR/.env" 2>/dev/null | tail -n 1)"
+      configured_terms="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?TERMS_URL[[:space:]]*[=:][[:space:]]*(.*)$/\2/p' "$STUB_DEPLOY_DIR/.env" 2>/dev/null | tail -n 1 | tr -d '\r')"
     fi
     if [ -n "$configured_terms" ]; then terms_json="\"$configured_terms\""; else terms_json='null'; fi
     if [ -n "${STUB_PRIVACY_URL+x}" ]; then
       configured_privacy="$STUB_PRIVACY_URL"
     else
-      configured_privacy="$(sed -n -E 's/\r$//; s/^[[:space:]]*(export[[:space:]]+)?PRIVACY_URL[[:space:]]*[=:][[:space:]]*(.*)$/\2/p' "$STUB_DEPLOY_DIR/.env" 2>/dev/null | tail -n 1)"
+      configured_privacy="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?PRIVACY_URL[[:space:]]*[=:][[:space:]]*(.*)$/\2/p' "$STUB_DEPLOY_DIR/.env" 2>/dev/null | tail -n 1 | tr -d '\r')"
     fi
     if [ -n "$configured_privacy" ]; then privacy_json="\"$configured_privacy\""; else privacy_json='null'; fi
     body="{\"authUrl\":\"${STUB_AUTH_URL:-${configured:-${url%/api/config}/auth/v1}}\",\"modules\":$modules_json,\"termsUrl\":$terms_json,\"privacyUrl\":$privacy_json}"
