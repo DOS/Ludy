@@ -198,7 +198,7 @@ describe('billing invalidate verifier & home-layout reader cache unit tests (#12
     const stalePromise = inflightReader(orgId);
     // 2nd invalidation while fetch #2 is still inflight
     inflightReader.invalidate(orgId);
-    releaseStaleFetch?.(['crm', 'stale']);
+    (releaseStaleFetch as ((mods: readonly string[]) => void) | null)?.(['crm', 'stale']);
     await stalePromise;
     // Next read must NOT see stale cached value; it must trigger fetch #3.
     expect(await inflightReader(orgId)).toEqual(['crm', 'finance', 'social']);

@@ -559,7 +559,10 @@ const buildCoworkerEntitlementSet = (options?: {
       }
     }
 
-    const markBillingEntitled = paidSnap?.kind === 'fresh' || paidSnap?.kind === 'self_host';
+    const markBillingEntitled =
+      paidSnap?.kind === 'fresh' ||
+      paidSnap?.kind === 'self_host' ||
+      (input.status === 'active' && !PAID_COWORKER_KEYS.has(input.coworkerKey));
     const nextBillingDisabled = input.status === 'disabled' ? (input.billingDisabled ?? false) : false;
     const initialBillingEntitled =
       input.status === 'active' || !PAID_COWORKER_KEYS.has(input.coworkerKey) || !billingCommercial;

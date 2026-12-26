@@ -209,6 +209,10 @@ export async function startBillingInvalidateListener(options: {
       await next.end().catch(() => undefined);
       throw error;
     }
+    if (closed) {
+      await next.end().catch(() => undefined);
+      return;
+    }
     client = next;
     backoffMs = RECONNECT_INITIAL_MS;
   };

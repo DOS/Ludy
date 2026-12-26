@@ -33,13 +33,16 @@ export async function reconcileOrgCoworkers(deps: {
     return { status: 'skipped', activated: 0, entitled: 0, revoked: 0, unchanged: 0 };
   }
   const byKey = new Map<OrgCoworkerKey, boolean>();
-  // Treat omitted PAID_COWORKER_KEYS as active: false so reconciliation matches the manual-enable gate.
+  // Reconcile only PAID_COWORKER_KEYS (finance, sales, marketing): gm (Vy) is included across all plans and
+  // provisioned by the #7278 sweep with its own 7-day age guard, so commercial reconciliation never creates or revokes gm.
   for (const paidKey of PAID_COWORKER_KEYS) {
     byKey.set(paidKey, false);
   }
   for (const item of snap.snapshot.coworkers) {
     if (!VALID_COWORKER_KEYS.has(item.key)) continue;
-    byKey.set(item.key as OrgCoworkerKey, item.active);
+    const key = item.key as OrgCoworkerKey;
+    if (!PAID_COWORKER_KEYS.has(key)) continue;
+    byKey.set(key, item.active);
   }
   const coworkers: Array<{ coworkerKey: OrgCoworkerKey; active: boolean }> = [];
   for (const [coworkerKey, active] of byKey) {
