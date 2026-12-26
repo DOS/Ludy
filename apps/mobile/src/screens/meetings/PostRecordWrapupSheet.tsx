@@ -746,7 +746,7 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
             serverLinks = Array.isArray(listed)
               ? listed
                   .filter(
-                    (l): l is ExistingLink =>
+                    (l) =>
                       Boolean(l) &&
                       typeof l.id === 'string' &&
                       typeof l.kind === 'string' &&

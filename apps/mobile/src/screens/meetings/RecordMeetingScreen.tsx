@@ -1869,7 +1869,12 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             void resolvedWrapupCache
               .saveRecord({ serverUrl, orgSlug, userId }, initialWrapup, { expectedEpoch })
               .then((saved) => {
-                if (saved && mountedRef.current && !sessionMoved()) {
+                if (
+                  saved &&
+                  mountedRef.current &&
+                  !sessionMoved() &&
+                  resolvedWrapupCache.epoch() === expectedEpoch
+                ) {
                   setWrapupStatesById((prev) => ({ ...prev, [saved.recordingId]: saved }));
                 }
               })
@@ -1937,16 +1942,30 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
             recording: enqueued.item,
           })
         ) {
-          if (serverUrl && orgSlug && userId) {
+          if (targetScope.serverUrl && targetScope.orgSlug && targetScope.userId) {
             const initialWrapup = createInitialWrapupState(enqueued.item, {
               partyTargets: linkTargetsQuery.data?.parties ?? [],
               projectTargets: linkTargetsQuery.data?.projects ?? [],
             });
             const expectedEpoch = resolvedWrapupCache.epoch();
             void resolvedWrapupCache
-              .saveRecord({ serverUrl, orgSlug, userId }, initialWrapup, { expectedEpoch })
+              .saveRecord(
+                {
+                  serverUrl: targetScope.serverUrl,
+                  orgSlug: targetScope.orgSlug,
+                  userId: targetScope.userId,
+                },
+                initialWrapup,
+                { expectedEpoch },
+              )
               .then((saved) => {
-                if (saved && mountedRef.current && !sessionMoved()) {
+                if (
+                  saved &&
+                  mountedRef.current &&
+                  scopeKeyRef.current === keyBefore &&
+                  meetingRecordingQueueStore.epoch() === epochBefore &&
+                  resolvedWrapupCache.epoch() === expectedEpoch
+                ) {
                   setWrapupStatesById((prev) => ({ ...prev, [saved.recordingId]: saved }));
                 }
               })
