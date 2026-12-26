@@ -1562,7 +1562,8 @@ export function buildPipelineBriefDisplayModel(
     summary: result.aiUsed && narrative.length > 0 ? narrative : result.deterministicNarrative,
     priorities: result.priorities,
     highlights: result.highlights,
-    nextActions: result.nextActions,
+    // The server may send the priorities again as next actions; one copy is enough.
+    nextActions: result.nextActions.filter((line) => !result.priorities.includes(line)),
     aiUsed: result.aiUsed,
     humanApprovalRequired: true,
   };

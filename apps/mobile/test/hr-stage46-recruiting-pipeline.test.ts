@@ -325,6 +325,10 @@ describe('Stage 46 S46-4: board, stage and candidate detail helpers', () => {
       humanApprovalRequired: true,
     });
     expect(buildPipelineBriefDisplayModel({ ...result, aiUsed: true }).summary).toBe('AI text');
+    expect(buildPipelineBriefDisplayModel(result).nextActions).toEqual(['n']);
+    expect(buildPipelineBriefDisplayModel({ ...result, nextActions: ['p'] }).nextActions).toEqual(
+      [],
+    );
     expect(
       buildPipelineBriefDisplayModel({ ...result, aiUsed: true, narrative: '  ' }).summary,
     ).toBe('Checked text');

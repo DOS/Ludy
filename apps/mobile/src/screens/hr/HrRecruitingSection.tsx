@@ -866,6 +866,8 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
         },
       );
       if (!mountedRef.current || scopeRef.current !== callScope) return;
+      // The pipeline brief described the state before this write.
+      if (outcome.ok) resetPipelineBrief();
       const refreshed = outcome.ok ? invalidateRecruiting() : null;
       if (
         selectedCandidateIdRef.current !== targetCandidateId ||
@@ -994,6 +996,7 @@ export function HrRecruitingSection(props: HrRecruitingSectionProps) {
           );
       if (!mountedRef.current || scopeRef.current !== callScope) return;
       if (outcome.ok) {
+        resetPipelineBrief();
         void invalidateRecruiting();
       }
       if (
