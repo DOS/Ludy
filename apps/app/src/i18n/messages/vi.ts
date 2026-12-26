@@ -40198,6 +40198,8 @@ export const vi = {
       email_reply_opt_out: 'Kiểm tra yêu cầu ngừng nhận thư trong phản hồi chiến dịch',
       email_send_time_explain: 'Diễn giải gợi ý khung giờ gửi chiến dịch email',
       email_sequence_funnel_summary: 'Tóm tắt phễu chuyển đổi chuỗi email tự động',
+      email_journey_recommend: 'Gợi ý mẫu hành trình khách hàng theo hoạt động doanh nghiệp',
+      email_journey_step_copy: 'Soạn nháp nội dung email và ZNS cho bước hành trình khách hàng',
       messenger_vy_mention: 'Phản hồi khi được nhắc đến trong Tin nhắn',
       crm_booking_schedule: 'Đọc lời nhắn để gợi ý giờ hẹn',
       conversation_draft: 'Soạn nháp trả lời khách',

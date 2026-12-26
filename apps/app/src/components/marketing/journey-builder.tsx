@@ -334,7 +334,7 @@ function summarizeNodeSubtitle(node: JourneyNode, t: ReturnType<typeof useTransl
     case 'trigger':
       return t(`journeys.triggers.${node.triggerKind}`);
     case 'wait':
-      return t('journeys.waitHoursBadge', { hours: node.delayHours });
+      return t('journeys.waitHoursBadge', { hours: String(node.delayHours) });
     case 'condition':
       return t(`journeys.conditions.${node.field}`);
     case 'action_email':
@@ -416,13 +416,13 @@ function JourneyCanvasBranch({
           </div>
           {stat && (stat.reached > 0 || stat.activeHere > 0) && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              <span>{t('journeys.statReached', { count: stat.reached })}</span>
+              <span>{t('journeys.statReached', { count: String(stat.reached) })}</span>
               {stat.activeHere > 0 && (
-                <Badge variant="secondary">{t('journeys.statActiveHere', { count: stat.activeHere })}</Badge>
+                <Badge variant="secondary">{t('journeys.statActiveHere', { count: String(stat.activeHere) })}</Badge>
               )}
               {node.type === 'condition' && (stat.branchYes > 0 || stat.branchNo > 0) && (
                 <span>
-                  {t('journeys.statSplit', { yes: stat.branchYes, no: stat.branchNo })}
+                  {t('journeys.statSplit', { yes: String(stat.branchYes), no: String(stat.branchNo) })}
                 </span>
               )}
             </div>
@@ -500,11 +500,12 @@ export interface JourneyBuilderPanelProps {
   topics: readonly EmailTopic[];
   role: 'owner' | 'admin' | 'member';
   active: boolean;
-  localizationPack?: LocalizationPack;
+  localizationPack?: LocalizationPack | undefined;
 }
 
 export function JourneyBuilderPanel({ topics, role, active, localizationPack }: JourneyBuilderPanelProps) {
   const t = useTranslations('email');
+  const tCommon = useTranslations('common');
   const { dateTime } = useFormat();
   const canApprove = role === 'owner' || role === 'admin';
   const defaultPack = resolveEmailDefaultPack(localizationPack);
@@ -883,7 +884,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                 <div className="flex items-center justify-between gap-2">
                   <Badge variant="outline">{t(`journeys.categories.${tpl.category}`)}</Badge>
                   <span className="text-xs text-muted-foreground">
-                    {t('journeys.nodeCountLabel', { count: tpl.buildGraph(locale).nodes.length })}
+                    {t('journeys.nodeCountLabel', { count: String(tpl.buildGraph(locale).nodes.length) })}
                   </span>
                 </div>
                 <h3 className="text-sm font-semibold text-foreground">
@@ -925,7 +926,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
         {journeysQuery.error && <ErrorText>{errorMessage(journeysQuery.error)}</ErrorText>}
 
         {journeys.length === 0 ? (
-          <Empty title={t('journeys.emptyTitle')} body={t('journeys.emptyBody')} />
+          <Empty title={t('journeys.emptyTitle')} hint={t('journeys.emptyBody')} />
         ) : (
           <div className="overflow-x-auto">
             <Table>
@@ -945,7 +946,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                     <TableCell>
                       <div className="font-medium text-foreground">{item.name}</div>
                       <div className="text-xs text-muted-foreground">
-                        {item.topicName} · {t('journeys.nodeCountLabel', { count: item.nodeCount })}
+                        {item.topicName} · {t('journeys.nodeCountLabel', { count: String(item.nodeCount) })}
                       </div>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
@@ -956,9 +957,9 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
                       {t('journeys.enrollmentCounts', {
-                        live: item.counts.active + item.counts.waiting,
-                        done: item.counts.completed,
-                        exited: item.counts.exited,
+                        live: String(item.counts.active + item.counts.waiting),
+                        done: String(item.counts.completed),
+                        exited: String(item.counts.exited),
                       })}
                     </TableCell>
                     <TableCell>
@@ -1177,8 +1178,8 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                 <h3 className="text-sm font-semibold text-foreground">{t('journeys.canvasTitle')}</h3>
                 <span className="text-xs text-muted-foreground">
                   {t('journeys.nodesQuota', {
-                    count: activeDraft.graph.nodes.length,
-                    max: EMAIL_JOURNEY_MAX_NODES,
+                    count: String(activeDraft.graph.nodes.length),
+                    max: String(EMAIL_JOURNEY_MAX_NODES),
                   })}
                 </span>
               </div>
@@ -1860,7 +1861,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
 
       {/* Dry-Run Preview Sheet (Zero Side Effects) */}
       <Sheet open={dryRunOpen} onOpenChange={setDryRunOpen}>
-        <SheetContent>
+        <SheetContent closeLabel={tCommon('close')}>
           <SheetHeader>
             <SheetTitle>{t('journeys.dryRunSheetTitle')}</SheetTitle>
           </SheetHeader>
@@ -1979,7 +1980,7 @@ export function JourneyBuilderPanel({ topics, role, active, localizationPack }: 
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="secondary">{t('journeys.dryRunZeroSentBadge')}</Badge>
                   <Badge variant="outline">
-                    {t('journeys.dryRunTotalWait', { hours: dryRunResult.totalWaitHours })}
+                    {t('journeys.dryRunTotalWait', { hours: String(dryRunResult.totalWaitHours) })}
                   </Badge>
                   <Badge variant="default">{t(`journeys.dryRunFinal.${dryRunResult.finalStatus}`)}</Badge>
                 </div>

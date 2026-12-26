@@ -412,7 +412,7 @@ async function loadJourneyDetail(
 }
 
 async function resolveContactLiveProfile(
-  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'now'>,
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date },
   params: {
     contactPointId: string;
     topicId: string | null;
@@ -475,7 +475,8 @@ async function resolveContactLiveProfile(
     .limit(1)
     .executeTakeFirst();
 
-  const since24h = new Date(ctx.now.getTime() - 86_400_000);
+  const now = ctx.now ?? new Date();
+  const since24h = new Date(now.getTime() - 86_400_000);
   const { rows: freqRows } = await sql<{ cnt: string }>`
     SELECT pg_catalog.count(*)::text AS cnt
       FROM ludy_kernel.mail_message
@@ -505,7 +506,7 @@ async function resolveContactLiveProfile(
     }
   }
 
-  const replySince = params.since ?? new Date(ctx.now.getTime() - 30 * 86_400_000);
+  const replySince = params.since ?? new Date(now.getTime() - 30 * 86_400_000);
   let hasReplied = false;
   if (cp.party_id) {
     const { rows: byParty } = await sql<{ found: number }>`
@@ -1233,7 +1234,7 @@ export const emailJourneyDecide = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .execute();
-      ctx.audit({ journeyId: existing.id, decision: 'reject', hasReason: Boolean(input.reason?.trim()) });
+      ctx.audit({ journeyId: existing.id, decision: 'reject' });
     } else {
       await ensureActiveTopic(ctx, existing.topic_id);
       const { graph } = parseGraphOrThrow(existing.graph, existing.max_steps_per_enrollment);

@@ -130,13 +130,13 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
       u.password = pw;
       return u.toString();
     };
-    const appPool = createPool(roleUrl('ludy_app', 'test-app-pw'));
-    const workerPool = createPool(roleUrl('ludy_worker', 'test-worker-pw'));
+    const appPool = createPool({ connectionString: roleUrl('ludy_app', 'test-app-pw'), max: 4 });
+    const workerPool = createPool({ connectionString: roleUrl('ludy_worker', 'test-worker-pw'), max: 4 });
     pools.push(appPool, workerPool);
     db = createDb(appPool);
     workerDb = createDb(workerPool);
 
-    configureEmail({ vault, defaultFromDomain: 'mail.ludy.vn' });
+    configureEmail({ deploymentFrom: 'Ludy <noreply@ludy.test>' });
     const reg = {
       commands: [...kernelCommands, ...emailCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries],

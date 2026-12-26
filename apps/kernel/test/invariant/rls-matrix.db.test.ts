@@ -251,7 +251,7 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   // #13110 (Wave J3 Step 0): multi-branch customer journey builder definitions, enrollments, and NO_UPDATE step logs. Lands before its migration.
-  // #13110 Step 0: graduated in Step 1 feature PR (20270610060000_ludy_email_customer_journeys.sql).
+  // #13110 Step 0: graduated in Step 1 feature PR (20270610070000_ludy_email_customer_journeys.sql).
   'ludy_email.opt_in_token',
   // #11940 (Wave C5b, graduated from Step 0 #11996): ludy_email.provider_account, ludy_email.provider_account_secret (MACHINERY), and ludy_email.provider_event_pending (MACHINERY) graduated to active RLS checks.
   'ludy_email.signup_form',

@@ -40167,6 +40167,8 @@ export const en = {
       email_reply_opt_out: 'Checking campaign replies for opt-out requests',
       email_send_time_explain: 'Explaining suggested email campaign send times',
       email_sequence_funnel_summary: 'Summarizing email sequence step-level funnel performance',
+      email_journey_recommend: 'Recommending customer journey templates from workspace activity',
+      email_journey_step_copy: 'Drafting customer journey email and ZNS step copy',
       messenger_vy_mention: 'Replying to @-mentions in Messenger',
       crm_booking_schedule: 'Reading messages to suggest booking times',
       conversation_draft: 'Drafting replies to customers',

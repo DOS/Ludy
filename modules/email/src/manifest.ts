@@ -39,6 +39,23 @@ export const emailManifest = defineModule({
       consent_event: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at', 'created_at']),
       // The sealed DKIM private key of a domain: definer-only machinery (dkim_key_put), no grant to any login role.
       dkim_key: columns(['org_id', 'id', 'sender_domain_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
+      // Multi-branch visual customer journey definitions, enrollments, and append-only step logs (#13110).
+      journey: columns([
+        'org_id', 'id', 'name', 'description', 'template_key', 'topic_id', 'trigger_kind', 'status',
+        'graph', 'quiet_hours_enabled', 'quiet_start_hour', 'quiet_end_hour',
+        'max_steps_per_enrollment', 'max_sends_per_24h', 'requires_external_approval',
+        'content_hash', 'approved_content_hash', 'approved_by', 'approved_at',
+        'ai_drafted', 'created_by', 'updated_by', 'created_at', 'updated_at',
+      ]),
+      journey_enrollment: columns([
+        'org_id', 'id', 'journey_id', 'contact_point_id', 'party_id', 'current_node_id',
+        'status', 'exit_reason', 'next_run_at', 'step_count', 'context_snapshot',
+        'enrolled_at', 'completed_at', 'updated_at',
+      ]),
+      journey_step_log: columns([
+        'org_id', 'id', 'journey_id', 'enrollment_id', 'node_id', 'node_type',
+        'step_index', 'outcome', 'next_node_id', 'detail', 'executed_at',
+      ]),
       marketing_setting: columns([
         'org_id', 'id', 'qc_label_enabled', 'four_eyes_above', 'four_eyes_enabled', 'click_tracking_enabled',
         'open_tracking_enabled', 'monthly_send_cap', 'api_daily_send_cap',
@@ -96,23 +113,6 @@ export const emailManifest = defineModule({
       sender_domain: columns([
         'org_id', 'id', 'domain', 'status', 'is_default', 'verify_token', 'dkim_selector', 'dkim_public_key', 'txt_ok', 'spf_ok', 'spf_checked_include', 'dkim_ok', 'dmarc_present', 'dmarc_policy', 'check_error',
         'held_elsewhere', 'verified_at', 'failing_since', 'unavailable_since', 'checked_at', 'check_requested_at', 'next_check_at', 'created_by', 'created_at', 'updated_at',
-      ]),
-      // Multi-branch visual customer journey definitions, enrollments, and append-only step logs (#13110).
-      journey: columns([
-        'org_id', 'id', 'name', 'description', 'template_key', 'topic_id', 'trigger_kind', 'status',
-        'graph', 'quiet_hours_enabled', 'quiet_start_hour', 'quiet_end_hour',
-        'max_steps_per_enrollment', 'max_sends_per_24h', 'requires_external_approval',
-        'content_hash', 'approved_content_hash', 'approved_by', 'approved_at',
-        'ai_drafted', 'created_by', 'updated_by', 'created_at', 'updated_at',
-      ]),
-      journey_enrollment: columns([
-        'org_id', 'id', 'journey_id', 'contact_point_id', 'party_id', 'current_node_id',
-        'status', 'exit_reason', 'next_run_at', 'step_count', 'context_snapshot',
-        'enrolled_at', 'completed_at', 'updated_at',
-      ]),
-      journey_step_log: columns([
-        'org_id', 'id', 'journey_id', 'enrollment_id', 'node_id', 'node_type',
-        'step_index', 'outcome', 'next_node_id', 'detail', 'executed_at',
       ]),
       // Hosted email signup forms served orglessly at /-/f/<slug>.
       sequence: columns([
