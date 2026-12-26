@@ -61,6 +61,11 @@ const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: strin
     expires: '2027-07-31',
     reason: 'Wave J1 Step 0: CredentialBroker-sealed API access token envelope per outbound Ad Conversions API destination (Meta CAPI, Google Offline, TikTok Events), definer-only MACHINERY table; Step 1 graduates to SEALED_STORES with pinned invariant tests.',
   },
+  'ludy_crm.rep_mailbox_credential.envelope': {
+    issue: '#13111',
+    expires: '2027-06-30',
+    reason: 'Wave J4 Step 0: definer-only CredentialBroker-sealed Gmail and Microsoft 365 OAuth tokens per sales rep mailbox connection; graduated to SEALED_STORES with invariant/rep-mailbox-oauth.db.test.ts in Step 1',
+  },
 };
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {
