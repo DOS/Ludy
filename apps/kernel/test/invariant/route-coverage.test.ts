@@ -834,6 +834,8 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/projects/drawings/approveIfc'],
       ['POST', '/api/rpc/projects/drawings/supersede'],
       ['POST', '/api/rpc/projects/drawings/deleteRevision'],
+      // Projects @Vy Drawing Advisor (Wave 44B Slice 3, #13100): metered click-only advisor stays closed to extension tokens.
+      ['POST', '/api/rpc/projects/drawingAdvisor/analyze'],
       ['GET', `/api/meetings/${UUID}/audio`],
       ['GET', `/api/meetings/${UUID}/video`],
       ['GET', `/api/files/${UUID}`],

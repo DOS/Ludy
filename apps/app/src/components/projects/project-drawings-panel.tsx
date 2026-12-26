@@ -114,6 +114,7 @@ export interface ProjectDrawingsAdvisorSlotContext {
   projectId: string;
   selectedDrawingId: string | null;
   summary: ProjectDrawingSummary | null;
+  onSelectDrawing: (drawingId: string) => void;
   onReload: () => void;
 }
 
@@ -229,6 +230,7 @@ export function ProjectDrawingsPanel({
   const qc = useQueryClient();
   const idPrefix = useId();
   const uploadFileInputRef = useRef<HTMLInputElement | null>(null);
+  const detailPanelRef = useRef<HTMLDivElement | null>(null);
 
   // Filters & pagination
   const [searchInput, setSearchInput] = useState('');
@@ -401,6 +403,29 @@ export function ProjectDrawingsPanel({
     setActionError(null);
     void invalidateAll();
   }, [invalidateAll]);
+
+  const handleAdvisorSelectDrawing = useCallback(
+    (drawingId: string) => {
+      if (!drawingId) return;
+      setActionError(null);
+      const visibleNow = filteredItems.some((item) => item.id === drawingId);
+      if (!visibleNow) {
+        setSearchInput('');
+        setDebouncedSearch('');
+        setDisciplineFilter('all');
+        setIfcFilter('all');
+        setPortalFilter('all');
+        if (statusFilter === 'archived') {
+          setStatusFilter('all');
+        }
+      }
+      setSelectedDrawingId(drawingId);
+      if (typeof detailPanelRef.current?.scrollIntoView === 'function') {
+        detailPanelRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    },
+    [filteredItems, statusFilter],
+  );
 
   const mapDrawingError = useCallback(
     (err: unknown, fallback: string): string => {
@@ -829,15 +854,16 @@ export function ProjectDrawingsPanel({
     setSelectedDrawingId(null);
   };
 
-  // Reserved Wave 44B Slice 3 advisorSlot context (zero AI calls in Slice 2)
+  // Wave 44B Slice 3 click-only @Vy Drawing Advisor slot context
   const advisorContext: ProjectDrawingsAdvisorSlotContext = useMemo(
     () => ({
       projectId,
       selectedDrawingId: effectiveSelectedDrawingId,
       summary,
+      onSelectDrawing: handleAdvisorSelectDrawing,
       onReload: handleReloadAll,
     }),
-    [projectId, effectiveSelectedDrawingId, summary, handleReloadAll],
+    [projectId, effectiveSelectedDrawingId, summary, handleAdvisorSelectDrawing, handleReloadAll],
   );
 
   const renderedAdvisorSlot =
@@ -1284,7 +1310,7 @@ export function ProjectDrawingsPanel({
           </div>
 
           {/* Right Column: Selected Drawing Detail & Revision Timeline */}
-          <div className="lg:col-span-7" data-testid="drawing-detail-panel">
+          <div ref={detailPanelRef} className="lg:col-span-7" data-testid="drawing-detail-panel">
             {!activeDrawing ? (
               <Card>
                 <CardContent className="p-6 text-center text-sm text-muted-foreground">

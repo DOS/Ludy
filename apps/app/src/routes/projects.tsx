@@ -260,6 +260,11 @@ const LazyProjectDrawingsPanel = lazy(() =>
     default: m.ProjectDrawingsPanel,
   })),
 );
+const LazyProjectDrawingsVyAdvisor = lazy(() =>
+  import('../components/projects/project-drawings-vy-advisor.tsx').then((m) => ({
+    default: m.ProjectDrawingsVyAdvisor,
+  })),
+);
 const LazyProjectSubcontractsPanel = lazy(() =>
   import('../components/projects/project-subcontracts-panel.tsx').then((m) => ({
     default: m.ProjectSubcontractsPanel,
@@ -5359,6 +5364,19 @@ export function ProjectDetailView({
             projectStatus={project.status}
             canManage={project.canManage}
             onOpenPortalTab={() => handleViewChange('portal')}
+            advisorSlot={({ projectId: activeProjectId, selectedDrawingId, onSelectDrawing }) =>
+              project.canWrite || project.canManage ? (
+                <Suspense fallback={<ListSkeleton rows={2} />}>
+                  <LazyProjectDrawingsVyAdvisor
+                    projectId={activeProjectId}
+                    selectedDrawingId={selectedDrawingId}
+                    canUse={project.canWrite || project.canManage}
+                    isArchived={project.status === 'archived'}
+                    onSelectDrawing={onSelectDrawing}
+                  />
+                </Suspense>
+              ) : null
+            }
           />
         </Suspense>
       ) : effectiveView === 'subcontracts' && project.canManage ? (
