@@ -68,8 +68,11 @@ import {
   ADVANCE_STATUS_VARIANT,
   CLAIM_STATUS_ORDER,
   CLAIM_STATUS_VARIANT,
+  RECEIPT_UPLOAD_ACCEPT,
   advancesCsvFilename,
   buildAdvancesCsv,
+  buildExpenseClaimsCsv,
+  claimsCsvFilename,
   collectWorkspaceLyFlags,
   computeAdvanceDaysOpen,
   computeAdvancesKpis,
@@ -77,7 +80,10 @@ import {
   downloadAdvancesCsv,
   evaluateDraftClaimLines,
   filterAdvancesByAging,
+  filterEligibleClaimPurchaseDocs,
+  formatClaimAmountForInput,
   formatRefundDefaultAmount,
+  isAcceptedReceiptFile,
   isAdvanceOverdue30d,
   isCashOrBankPayoutAccount,
   isClaimExpenseAccount,
@@ -88,13 +94,15 @@ import {
   normalizeRefundAmount,
   previewAdvanceRefundJournalLines,
   resolveDefaultClaimExpenseAccount,
+  safeReceiptFileHref,
   summarizeAdvanceAging,
   validateAdvanceRefundInput,
   type AdvanceAgingFilter,
   type AdvanceRefundErrorCode,
+  type ClaimPurchaseDocumentOption,
   type DraftExpenseClaimLine,
 } from '../lib/accounting-advances.ts';
-import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, fetchFile, orpc, queryClient, uploadFiles } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { canEnterVoucher, isVoucherAmount, minorUnitsOf, normalizeAmount, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 
@@ -131,7 +139,35 @@ function createEmptyClaimLine(
     invoiceSeries: '',
     invoiceNumber: '',
     invoiceDate: '',
+    purchaseDocumentId: '',
+    receiptFileId: '',
+    receiptFilename: '',
   };
+}
+
+async function openStoredReceiptFile(
+  fileId: string,
+  filename?: string,
+  isStale?: () => boolean,
+): Promise<void> {
+  if (!safeReceiptFileHref(fileId)) return;
+  const blob = await fetchFile(fileId);
+  if (isStale?.()) return;
+  const url = URL.createObjectURL(blob);
+  const opened = window.open(url, '_blank', 'noopener,noreferrer');
+  if (!opened) {
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename || `receipt-${fileId.slice(0, 8)}`;
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    try {
+      anchor.click();
+    } finally {
+      anchor.parentNode?.removeChild(anchor);
+    }
+  }
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 export function AdvancesLyFlagsPanel({
@@ -551,6 +587,7 @@ export function NewAdvanceSheet({
 export function NewExpenseClaimSheet({
   open,
   onOpenChange,
+  slug,
   initialKind,
   initialAdvance,
   openAdvances,
@@ -568,6 +605,7 @@ export function NewExpenseClaimSheet({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  slug?: string | undefined;
   initialKind: ExpenseClaimKindContract;
   initialAdvance: EmployeeAdvanceView | null;
   openAdvances: readonly EmployeeAdvanceView[];
@@ -609,18 +647,46 @@ export function NewExpenseClaimSheet({
     createEmptyClaimLine(defaultDate, defaultExpenseAccount, locale),
   ]);
   const [acknowledgeNonCashVatRisk, setAcknowledgeNonCashVatRisk] = useState(false);
+  const [receiptUploadingIds, setReceiptUploadingIds] = useState<Set<string>>(() => new Set());
+  const [receiptErrors, setReceiptErrors] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
   const wasOpenRef = useRef(false);
+  const sheetSessionRef = useRef(0);
   const editedAccountLineIdsRef = useRef<Set<string>>(new Set());
+  const activeLineIdsRef = useRef<Set<string>>(new Set());
   const claimFormRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+
+  useEffect(() => {
+    activeLineIdsRef.current = new Set(lines.map((line) => line.localId));
+  }, [lines]);
+
+  const documentsQuery = useQuery({
+    ...orpc.documents.listPage.queryOptions({
+      input: { ...(legalEntityId ? { legalEntityId } : {}), limit: 200 },
+    }),
+    enabled: open,
+    staleTime: 60_000,
+  });
+  const purchaseDocs = useMemo<readonly ClaimPurchaseDocumentOption[]>(
+    () => (Array.isArray(documentsQuery.data?.items) ? documentsQuery.data.items : []),
+    [documentsQuery.data?.items],
+  );
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
+    const justClosed = !open && wasOpenRef.current;
     wasOpenRef.current = open;
+    if (justClosed) {
+      sheetSessionRef.current += 1;
+      return;
+    }
     if (!justOpened) return;
+    sheetSessionRef.current += 1;
     editedAccountLineIdsRef.current.clear();
+    fileInputRefs.current.clear();
     setKind(initialKind);
     setAdvanceId(initialAdvance?.id ?? '');
     setPartyId(initialAdvance?.partyId ?? '');
@@ -630,6 +696,8 @@ export function NewExpenseClaimSheet({
     setPayoutAccount(cashBankAccounts[0]?.code ?? fallbackPayout);
     setLines([createEmptyClaimLine(defaultDate, defaultExpenseAccount, locale)]);
     setAcknowledgeNonCashVatRisk(false);
+    setReceiptUploadingIds(new Set());
+    setReceiptErrors({});
     setFieldErrors({});
     setSubmitError(null);
     setSubmittingMode(null);
@@ -751,8 +819,109 @@ export function NewExpenseClaimSheet({
 
   const removeLine = (localId: string) => {
     if (lines.length <= 1) return;
+    activeLineIdsRef.current.delete(localId);
     editedAccountLineIdsRef.current.delete(localId);
+    fileInputRefs.current.delete(localId);
+    setReceiptUploadingIds((prev) => {
+      if (!prev.has(localId)) return prev;
+      const next = new Set(prev);
+      next.delete(localId);
+      return next;
+    });
+    setReceiptErrors((prev) => {
+      if (!(localId in prev)) return prev;
+      const next = { ...prev };
+      delete next[localId];
+      return next;
+    });
     setLines((prev) => prev.filter((line) => line.localId !== localId));
+  };
+
+  const handleSelectPurchaseDoc = (localId: string, nextDocId: string) => {
+    if (!nextDocId) {
+      updateLine(localId, { purchaseDocumentId: '' });
+      return;
+    }
+    const doc = purchaseDocs.find((item) => item.id === nextDocId);
+    if (!doc) {
+      updateLine(localId, { purchaseDocumentId: '' });
+      return;
+    }
+    updateLine(localId, {
+      purchaseDocumentId: doc.id,
+      vendorName: doc.partyName,
+      invoiceSeries: doc.series,
+      invoiceNumber: doc.number,
+      invoiceDate: doc.issueDate,
+      expenseDate: doc.issueDate,
+      amountNet: formatClaimAmountForInput(doc.subtotal, bookCurrency, locale),
+      vatAmount: formatClaimAmountForInput(doc.vatAmount, bookCurrency, locale),
+    });
+  };
+
+  const handleReceiptSelected = async (localId: string, file: File | undefined) => {
+    if (!file) return;
+    const check = isAcceptedReceiptFile(file);
+    if (check !== 'ok') {
+      setReceiptErrors((prev) => ({
+        ...prev,
+        [localId]:
+          check === 'size'
+            ? t('validation.receiptFileTooLarge')
+            : t('validation.receiptFileTypeInvalid'),
+      }));
+      return;
+    }
+    const session = sheetSessionRef.current;
+    setReceiptErrors((prev) => {
+      const next = { ...prev };
+      delete next[localId];
+      return next;
+    });
+    setReceiptUploadingIds((prev) => {
+      const next = new Set(prev);
+      next.add(localId);
+      return next;
+    });
+    try {
+      const { files } = await uploadFiles([file], 'agreement', slug);
+      if (sheetSessionRef.current !== session || !activeLineIdsRef.current.has(localId)) return;
+      const uploaded = files[0];
+      if (!uploaded?.fileId) {
+        setReceiptErrors((prev) => ({ ...prev, [localId]: t('validation.receiptUploadFailed') }));
+        return;
+      }
+      updateLine(localId, { receiptFileId: uploaded.fileId, receiptFilename: file.name });
+    } catch (err) {
+      if (sheetSessionRef.current !== session || !activeLineIdsRef.current.has(localId)) return;
+      setReceiptErrors((prev) => ({
+        ...prev,
+        [localId]: errorMessage(err) || t('validation.receiptUploadFailed'),
+      }));
+    } finally {
+      if (sheetSessionRef.current === session && activeLineIdsRef.current.has(localId)) {
+        setReceiptUploadingIds((prev) => {
+          if (!prev.has(localId)) return prev;
+          const next = new Set(prev);
+          next.delete(localId);
+          return next;
+        });
+      }
+    }
+  };
+
+  const handlePreviewReceipt = async (localId: string, fileId: string, filename?: string) => {
+    const session = sheetSessionRef.current;
+    try {
+      await openStoredReceiptFile(
+        fileId,
+        filename,
+        () => sheetSessionRef.current !== session || !activeLineIdsRef.current.has(localId),
+      );
+    } catch {
+      if (sheetSessionRef.current !== session || !activeLineIdsRef.current.has(localId)) return;
+      setReceiptErrors((prev) => ({ ...prev, [localId]: t('claims.receiptOpenError') }));
+    }
   };
 
   const validate = (submitForApproval: boolean): boolean => {
@@ -800,7 +969,7 @@ export function NewExpenseClaimSheet({
   };
 
   const handleSave = async (submitForApproval: boolean) => {
-    if (accountsLoading) return;
+    if (accountsLoading || receiptUploadingIds.size > 0) return;
     setSubmitError(null);
     if (!validate(submitForApproval)) return;
     const effectivePartyId = kind === 'advance_settlement' ? (selectedAdvance?.partyId ?? partyId) : partyId;
@@ -828,6 +997,8 @@ export function NewExpenseClaimSheet({
           invoiceSeries: line.invoiceSeries.trim() || null,
           invoiceNumber: line.invoiceNumber.trim() || null,
           invoiceDate: line.invoiceDate.trim() || null,
+          purchaseDocumentId: line.purchaseDocumentId?.trim() || null,
+          receiptFileId: line.receiptFileId?.trim() || null,
         })),
         ...(legalEntityId ? { legalEntityId } : {}),
       });
@@ -1096,7 +1267,25 @@ export function NewExpenseClaimSheet({
               const vatErrId = `${fieldPrefix}-l${idx}-vat-err`;
               const dedId = `${fieldPrefix}-l${idx}-ded`;
               const invNoId = `${fieldPrefix}-l${idx}-inv-no`;
+              const invSeriesId = `${fieldPrefix}-l${idx}-inv-series`;
+              const invDateId = `${fieldPrefix}-l${idx}-inv-date`;
               const vendorId = `${fieldPrefix}-l${idx}-vendor`;
+              const vendorTaxId = `${fieldPrefix}-l${idx}-vendor-tax`;
+              const purchaseDocId = `${fieldPrefix}-l${idx}-purchase-doc`;
+              const receiptInputId = `${fieldPrefix}-l${idx}-receipt-file`;
+              const receiptErr = receiptErrors[line.localId];
+              const isUploadingReceipt = receiptUploadingIds.has(line.localId);
+              const receiptHref = safeReceiptFileHref(line.receiptFileId);
+              const otherSelectedDocIds = new Set(
+                lines
+                  .filter((other) => other.localId !== line.localId && other.purchaseDocumentId)
+                  .map((other) => other.purchaseDocumentId!.toLowerCase()),
+              );
+              const eligiblePurchaseDocs = filterEligibleClaimPurchaseDocs(
+                purchaseDocs,
+                line.purchaseDocumentId,
+                otherSelectedDocIds,
+              );
               const lineNumber = idx + 1;
               const isNonCashFlagged = evaluation.nonCashVatRiskLineNos.includes(lineNumber);
               const isMissingInvFlagged = evaluation.missingVatInvoiceLineNos.includes(lineNumber);
@@ -1234,15 +1423,46 @@ export function NewExpenseClaimSheet({
                     </div>
                   </div>
 
+                  <div className="space-y-1">
+                    <Label htmlFor={purchaseDocId}>{t('fields.purchaseDocumentOptional')}</Label>
+                    <NativeSelect
+                      id={purchaseDocId}
+                      className="w-full min-h-11"
+                      value={line.purchaseDocumentId ?? ''}
+                      onChange={(e) => handleSelectPurchaseDoc(line.localId, e.target.value)}
+                      data-testid={`claim-line-${lineNumber}-purchase-doc`}
+                    >
+                      <NativeSelectOption value="">{t('placeholders.selectPurchaseDocument')}</NativeSelectOption>
+                      {eligiblePurchaseDocs.map((doc) => {
+                        const invRef = doc.series ? `${doc.series}-${doc.number}` : doc.number;
+                        return (
+                          <NativeSelectOption key={doc.id} value={doc.id}>
+                            {invRef || doc.id.slice(0, 8)} · {doc.partyName} · {f.date(doc.issueDate)} · {f.money(doc.total, bookCurrency)}
+                          </NativeSelectOption>
+                        );
+                      })}
+                    </NativeSelect>
+                    {documentsQuery.isError && (
+                      <p className="text-xs text-subtle-foreground">{t('claims.purchaseDocsLoadError')}</p>
+                    )}
+                    {line.purchaseDocumentId && (
+                      <p className="text-xs text-muted-foreground" data-testid={`claim-line-${lineNumber}-purchase-doc-hint`}>
+                        {t(isGlobalOrg ? 'intl.claims.linkedPurchaseDocHint' : 'claims.linkedPurchaseDocHint')}
+                      </p>
+                    )}
+                  </div>
+
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
-                      <Label htmlFor={invNoId}>{t('fields.invoiceNumberOptional')}</Label>
+                      <Label htmlFor={vendorTaxId}>{t('fields.vendorTaxCodeOptional')}</Label>
                       <Input
-                        id={invNoId}
+                        id={vendorTaxId}
                         className="min-h-11"
-                        placeholder="0001234"
-                        value={line.invoiceNumber}
-                        onChange={(e) => updateLine(line.localId, { invoiceNumber: e.target.value })}
+                        maxLength={32}
+                        placeholder="0312345678"
+                        value={line.vendorTaxCode}
+                        onChange={(e) => updateLine(line.localId, { vendorTaxCode: e.target.value })}
+                        data-testid={`claim-line-${lineNumber}-vendor-tax`}
                       />
                     </div>
                     <div className="space-y-1">
@@ -1250,11 +1470,124 @@ export function NewExpenseClaimSheet({
                       <Input
                         id={vendorId}
                         className="min-h-11"
+                        maxLength={300}
                         placeholder={t('placeholders.vendorName')}
                         value={line.vendorName}
                         onChange={(e) => updateLine(line.localId, { vendorName: e.target.value })}
                       />
                     </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor={invSeriesId}>{t('fields.invoiceSeriesOptional')}</Label>
+                      <Input
+                        id={invSeriesId}
+                        className="min-h-11"
+                        maxLength={40}
+                        placeholder="1C26TAA"
+                        value={line.invoiceSeries}
+                        onChange={(e) => updateLine(line.localId, { invoiceSeries: e.target.value })}
+                        data-testid={`claim-line-${lineNumber}-invoice-series`}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={invNoId}>{t('fields.invoiceNumberOptional')}</Label>
+                      <Input
+                        id={invNoId}
+                        className="min-h-11"
+                        maxLength={80}
+                        placeholder="0001234"
+                        value={line.invoiceNumber}
+                        onChange={(e) => updateLine(line.localId, { invoiceNumber: e.target.value })}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={invDateId}>{t('fields.invoiceDateOptional')}</Label>
+                      <Input
+                        id={invDateId}
+                        type="date"
+                        className="min-h-11"
+                        value={line.invoiceDate}
+                        onChange={(e) => updateLine(line.localId, { invoiceDate: e.target.value })}
+                        data-testid={`claim-line-${lineNumber}-invoice-date`}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor={receiptInputId}>{t('fields.receiptAttachmentOptional')}</Label>
+                    <input
+                      id={receiptInputId}
+                      ref={(el) => {
+                        if (el) fileInputRefs.current.set(line.localId, el);
+                        else fileInputRefs.current.delete(line.localId);
+                      }}
+                      type="file"
+                      accept={RECEIPT_UPLOAD_ACCEPT}
+                      className="sr-only"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        void handleReceiptSelected(line.localId, file);
+                      }}
+                      data-testid={`claim-line-${lineNumber}-receipt-input`}
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11"
+                        loading={isUploadingReceipt}
+                        disabled={isUploadingReceipt}
+                        onClick={() => fileInputRefs.current.get(line.localId)?.click()}
+                        data-testid={`claim-line-${lineNumber}-upload-receipt-btn`}
+                      >
+                        {receiptHref ? t('actions.replaceReceipt') : t('actions.uploadReceipt')}
+                      </Button>
+                      {receiptHref && line.receiptFileId && (
+                        <>
+                          <a
+                            href={receiptHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-11 min-w-0 items-center text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              void handlePreviewReceipt(line.localId, line.receiptFileId!, line.receiptFilename);
+                            }}
+                            data-testid={`claim-line-${lineNumber}-receipt-link`}
+                          >
+                            {line.receiptFilename || t('claims.receiptUploaded')}
+                          </a>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="min-h-11 text-destructive"
+                            disabled={isUploadingReceipt}
+                            onClick={() => {
+                              updateLine(line.localId, { receiptFileId: '', receiptFilename: '' });
+                              setReceiptErrors((prev) => {
+                                if (!(line.localId in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[line.localId];
+                                return next;
+                              });
+                            }}
+                            data-testid={`claim-line-${lineNumber}-remove-receipt-btn`}
+                          >
+                            {t('actions.removeReceipt')}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                    {receiptErr && (
+                      <p className="text-xs text-destructive" role="alert">
+                        {receiptErr}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -1348,11 +1681,16 @@ export function NewExpenseClaimSheet({
           </div>
         </SheetBody>
         <SheetFooter>
+          {receiptUploadingIds.size > 0 && (
+            <p className="mr-auto text-xs text-muted-foreground" role="status">
+              {t('claims.detailUploadingNotice')}
+            </p>
+          )}
           <Button
             type="button"
             variant="outline"
             className="min-h-11"
-            disabled={submittingMode !== null}
+            disabled={submittingMode !== null || receiptUploadingIds.size > 0}
             onClick={() => onOpenChange(false)}
           >
             {common('cancel')}
@@ -1362,7 +1700,7 @@ export function NewExpenseClaimSheet({
             variant="secondary"
             className="min-h-11"
             loading={submittingMode === 'draft'}
-            disabled={submittingMode !== null || accountsLoading}
+            disabled={submittingMode !== null || accountsLoading || receiptUploadingIds.size > 0}
             onClick={() => void handleSave(false)}
             data-testid="claim-save-draft"
           >
@@ -1372,7 +1710,7 @@ export function NewExpenseClaimSheet({
             type="button"
             className="min-h-11"
             loading={submittingMode === 'approve'}
-            disabled={submittingMode !== null || accountsLoading}
+            disabled={submittingMode !== null || accountsLoading || receiptUploadingIds.size > 0}
             onClick={() => void handleSave(true)}
             data-testid="claim-submit-approval"
           >
@@ -1855,6 +2193,406 @@ export function ReturnCashRefundSheet({
   );
 }
 
+export function ExpenseClaimDetailSheet({
+  open,
+  onOpenChange,
+  claimId,
+  slug,
+  advances,
+  bookCurrency,
+  isGlobalOrg = false,
+  canEdit = false,
+  onSubmitDraft,
+  onCancelDraft,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  claimId: string | null;
+  slug: string;
+  advances: readonly EmployeeAdvanceView[];
+  bookCurrency: string;
+  isGlobalOrg?: boolean | undefined;
+  canEdit?: boolean | undefined;
+  onSubmitDraft?: ((claim: ExpenseClaimView) => void) | undefined;
+  onCancelDraft?: ((claim: ExpenseClaimView) => void) | undefined;
+}) {
+  const t = useTranslations('accountingAdvances');
+  const common = useTranslations('common');
+  const f = useFormat();
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [openingFileId, setOpeningFileId] = useState<string | null>(null);
+  const fileActionReqRef = useRef(0);
+
+  useEffect(() => {
+    fileActionReqRef.current += 1;
+    setFileError(null);
+    setOpeningFileId(null);
+  }, [claimId, open]);
+
+  useEffect(() => {
+    return () => {
+      fileActionReqRef.current += 1;
+    };
+  }, []);
+
+  const detailQuery = useQuery({
+    ...orpc.expenseClaims.get.queryOptions({
+      input: { claimId: claimId ?? '00000000-0000-4000-8000-000000000000' },
+    }),
+    enabled: open && claimId !== null,
+    staleTime: 60_000,
+  });
+
+  const detail = detailQuery.data ?? null;
+  const linkedAdvance = useMemo(
+    () => (detail?.advanceId ? (advances.find((a) => a.id === detail.advanceId) ?? null) : null),
+    [detail?.advanceId, advances],
+  );
+  const showNonCashRisk = Boolean(detail && !isGlobalOrg && detail.hasVatNonCashRisk);
+  const showMissingInvoice = Boolean(detail && detail.hasMissingInvoice);
+  const nonCashFlag = detail?.lyFlags.find((flag) => flag.code === 'non_cash_vat_risk_5m');
+  const missingInvoiceFlag = detail?.lyFlags.find((flag) => flag.code === 'missing_vat_invoice');
+
+  const handleOpenReceipt = async (fileId: string) => {
+    if (openingFileId !== null) return;
+    const reqId = fileActionReqRef.current + 1;
+    fileActionReqRef.current = reqId;
+    setFileError(null);
+    setOpeningFileId(fileId);
+    try {
+      await openStoredReceiptFile(fileId, undefined, () => fileActionReqRef.current !== reqId);
+    } catch {
+      if (fileActionReqRef.current !== reqId) return;
+      setFileError(t('claims.receiptOpenError'));
+    } finally {
+      if (fileActionReqRef.current === reqId) {
+        setOpeningFileId(null);
+      }
+    }
+  };
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        closeLabel={common('close')}
+        className="sm:max-w-2xl"
+        data-testid="claim-detail-sheet"
+      >
+        <SheetHeader>
+          <SheetTitle className="min-w-0 [overflow-wrap:anywhere]">
+            {detail?.title ?? t('claims.detailTitle')}
+          </SheetTitle>
+          <SheetDescription>{t('claims.detailDescription')}</SheetDescription>
+        </SheetHeader>
+        <SheetBody>
+          {detailQuery.isError ? (
+            <LoadError
+              error={detailQuery.error}
+              refetch={() => void detailQuery.refetch()}
+              isFetching={detailQuery.isFetching}
+            />
+          ) : detailQuery.isPending ? (
+            <TableSkeleton columns={4} rows={4} rowClassName="min-h-11 py-2" />
+          ) : !detail ? (
+            <Empty title={t('claims.detailNotFound')} />
+          ) : (
+            <div className="space-y-4">
+              {fileError && <ErrorText>{fileError}</ErrorText>}
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant={CLAIM_STATUS_VARIANT[detail.status]} className="accounting-status-badge">
+                  {t(`claimStatus.${detail.status}`)}
+                </Badge>
+                <Badge variant="secondary">
+                  {isGlobalOrg && detail.kind === 'advance_settlement'
+                    ? t('intl.claimKinds.advance_settlement')
+                    : t(`claimKinds.${detail.kind}`)}
+                </Badge>
+                <Badge variant="outline">{t('claims.lineCount', { count: String(detail.lines.length) })}</Badge>
+              </div>
+
+              <dl className="grid gap-3 rounded-xl border bg-muted/20 p-3 text-sm sm:grid-cols-2">
+                <div className="min-w-0">
+                  <dt className="text-xs text-subtle-foreground">{t('fields.employee')}</dt>
+                  <dd className="font-medium text-foreground [overflow-wrap:anywhere]">{detail.partyName}</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-xs text-subtle-foreground">{t('fields.claimDate')}</dt>
+                  <dd className="tabular-nums text-foreground">{f.date(detail.claimDate)}</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-xs text-subtle-foreground">{t('fields.totalNet')}</dt>
+                  <dd className="font-medium tabular-nums text-foreground">{f.money(detail.totalNet, bookCurrency)}</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-xs text-subtle-foreground">{t('fields.totalVat')}</dt>
+                  <dd className="font-medium tabular-nums text-foreground">{f.money(detail.totalVat, bookCurrency)}</dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-xs text-subtle-foreground">{t('fields.totalAmount')}</dt>
+                  <dd className="text-base font-semibold tabular-nums text-foreground">
+                    {f.money(detail.totalAmount, bookCurrency)}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-xs text-subtle-foreground">{t('fields.deltaVoucher')}</dt>
+                  <dd className="tabular-nums text-foreground [overflow-wrap:anywhere]">
+                    {isGlobalOrg && detail.deltaMode === 'keep_open'
+                      ? t('intl.deltaModes.keep_open')
+                      : t(`deltaModes.${detail.deltaMode}`)}
+                    {!isZeroAmount(detail.deltaAmount) ? ` · ${f.money(detail.deltaAmount, bookCurrency)}` : ''}
+                  </dd>
+                  {detail.payoutAccount && (
+                    <dd className="font-mono text-xs text-subtle-foreground">{detail.payoutAccount}</dd>
+                  )}
+                </div>
+              </dl>
+
+              {(showNonCashRisk || showMissingInvoice) && (
+                <ProposalSurface
+                  as="section"
+                  proposed={false}
+                  role="alert"
+                  className="space-y-2 border-warning/40 bg-warning/10"
+                  data-testid="claim-detail-risk-flags"
+                >
+                  <CoworkerAttribution
+                    coworker="finance"
+                    badgeLabel={t('flags.badge')}
+                    badgeVariant="secondary"
+                    source={isGlobalOrg ? t('intl.flags.deterministicSource') : t('flags.deterministicSource')}
+                  />
+                  <ul className="list-disc space-y-1 pl-5 text-xs text-foreground">
+                    {showNonCashRisk && (
+                      <li data-testid="claim-detail-flag-non-cash">
+                        {nonCashFlag?.lineNos && nonCashFlag.lineNos.length > 0
+                          ? t('flags.nonCashVatRiskLines', { lines: nonCashFlag.lineNos.join(', ') })
+                          : t('flags.nonCashVatRiskGeneric')}
+                      </li>
+                    )}
+                    {showMissingInvoice && (
+                      <li data-testid="claim-detail-flag-missing-invoice">
+                        {missingInvoiceFlag?.lineNos && missingInvoiceFlag.lineNos.length > 0
+                          ? t('flags.missingVatInvoiceLines', { lines: missingInvoiceFlag.lineNos.join(', ') })
+                          : t('flags.missingVatInvoiceGeneric')}
+                      </li>
+                    )}
+                  </ul>
+                </ProposalSurface>
+              )}
+
+              {detail.advanceId && (
+                <div className="space-y-1 rounded-xl border bg-muted/20 p-3 text-sm" data-testid="claim-detail-linked-advance">
+                  <p className="text-xs font-medium text-muted-foreground">{t('claims.detailLinkedAdvanceHeading')}</p>
+                  {linkedAdvance ? (
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{linkedAdvance.partyName}</span>
+                        <Badge variant={ADVANCE_STATUS_VARIANT[linkedAdvance.status]}>
+                          {t(`advanceStatus.${linkedAdvance.status}`)}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{linkedAdvance.purpose}</p>
+                      <p className="text-xs text-subtle-foreground tabular-nums">
+                        {f.date(linkedAdvance.advanceDate)} · {t('fields.amount')}:{' '}
+                        {f.money(linkedAdvance.amount, linkedAdvance.currency)} · {t('fields.remainingShort')}:{' '}
+                        {f.money(linkedAdvance.remainingAmount, linkedAdvance.currency)}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="font-mono text-xs text-subtle-foreground">{detail.advanceId.slice(0, 8)}</p>
+                  )}
+                </div>
+              )}
+
+              {(detail.proposalId || detail.settlementJournalEntryId || detail.deltaVoucherId) && (
+                <div className="space-y-2 rounded-xl border bg-muted/20 p-3 text-sm" data-testid="claim-detail-posting-links">
+                  <p className="text-xs font-medium text-muted-foreground">{t('claims.detailPostingLinksHeading')}</p>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {detail.proposalId && (
+                      <Link
+                        to="/$slug/inbox/$id"
+                        params={{ slug, id: detail.proposalId }}
+                        className="inline-flex min-h-11 items-center text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0"
+                        data-testid="claim-detail-proposal-link"
+                      >
+                        {t('actions.openProposal')}
+                      </Link>
+                    )}
+                    {detail.settlementJournalEntryId && (
+                      <Link
+                        to="/$slug/ledger"
+                        params={{ slug }}
+                        className="inline-flex min-h-11 items-center text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0"
+                        data-testid="claim-detail-ledger-link"
+                      >
+                        {t('claims.detailSettlementJournal')} ({detail.settlementJournalEntryId.slice(0, 8)}) · {t('claims.detailViewLedger')}
+                      </Link>
+                    )}
+                    {detail.deltaVoucherId && (
+                      <Link
+                        to="/$slug/vouchers"
+                        params={{ slug }}
+                        className="inline-flex min-h-11 items-center text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0"
+                        data-testid="claim-detail-voucher-link"
+                      >
+                        {t('claims.detailDeltaVoucher')} ({detail.deltaVoucherId.slice(0, 8)}) · {t('claims.detailViewVouchers')}
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <h3 className="text-sm font-semibold text-foreground">
+                  {t('claims.detailLinesHeading', { count: String(detail.lines.length) })}
+                </h3>
+                <div className="space-y-2.5" data-testid="claim-detail-lines">
+                  {detail.lines.map((line) => {
+                    const receiptHref = safeReceiptFileHref(line.receiptFileId);
+                    const invoiceLabel = [line.invoiceSeries, line.invoiceNumber].filter(Boolean).join('-');
+                    return (
+                      <div
+                        key={line.id}
+                        className="space-y-2 rounded-xl border bg-card p-3 text-sm"
+                        data-testid={`claim-detail-line-${line.lineNo}`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-semibold text-muted-foreground">
+                                {t('claims.detailLineNo', { index: String(line.lineNo) })}
+                              </span>
+                              <span className="font-mono text-xs text-subtle-foreground">{line.expenseAccount}</span>
+                              <Badge variant="outline">{t(`paymentMethods.${line.paymentMethod}`)}</Badge>
+                              <Badge variant="secondary">
+                                {line.vatDeductible ? t('claims.detailVatDeductibleYes') : t('claims.detailVatDeductibleNo')}
+                              </Badge>
+                              {!isGlobalOrg && line.vatNonCashRisk && (
+                                <Badge variant="warning">{t('flags.nonCashVatRiskShort')}</Badge>
+                              )}
+                              {line.missingVatInvoice && (
+                                <Badge variant="warning">{t('flags.missingVatInvoiceShort')}</Badge>
+                              )}
+                              {line.purchaseDocumentId && (
+                                <Badge variant="outline">
+                                  {t('claims.linkedPurchaseDocBadge', { ref: line.purchaseDocumentId.slice(0, 8) })}
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="font-medium text-foreground [overflow-wrap:anywhere]">{line.description}</p>
+                            <p className="text-xs text-subtle-foreground tabular-nums">{f.date(line.expenseDate)}</p>
+                          </div>
+                          <div className="text-right tabular-nums">
+                            <p className="font-semibold text-foreground">{f.money(line.total, bookCurrency)}</p>
+                            <p className="text-xs text-subtle-foreground">
+                              {t('fields.totalNet')}: {f.money(line.amountNet, bookCurrency)}
+                            </p>
+                            {!isZeroAmount(line.vatAmount) && (
+                              <p className="text-xs text-subtle-foreground">
+                                {t('fields.totalVat')}: {f.money(line.vatAmount, bookCurrency)}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {(line.vendorName || line.vendorTaxCode || invoiceLabel || line.invoiceDate) && (
+                          <div className="flex flex-wrap gap-x-4 gap-y-1 border-t pt-2 text-xs text-muted-foreground">
+                            {(line.vendorName || line.vendorTaxCode) && (
+                              <span className="min-w-0 [overflow-wrap:anywhere]">
+                                {t('claims.detailVendorMeta')}:{' '}
+                                {[line.vendorName, line.vendorTaxCode].filter(Boolean).join(' · ')}
+                              </span>
+                            )}
+                            {(invoiceLabel || line.invoiceDate) && (
+                              <span className="tabular-nums [overflow-wrap:anywhere]">
+                                {t('claims.detailInvoiceMeta')}:{' '}
+                                {[invoiceLabel, line.invoiceDate ? f.date(line.invoiceDate) : null]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
+                          {receiptHref && line.receiptFileId ? (
+                            <a
+                              href={receiptHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-busy={openingFileId === line.receiptFileId}
+                              className="inline-flex min-h-11 items-center text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                void handleOpenReceipt(line.receiptFileId!);
+                              }}
+                              data-testid={`claim-detail-line-${line.lineNo}-receipt-link`}
+                            >
+                              {openingFileId === line.receiptFileId ? common('loading') : t('actions.openReceipt')}
+                            </a>
+                          ) : (
+                            <span className="text-xs text-subtle-foreground">{t('claims.detailNoReceipt')}</span>
+                          )}
+                          {line.purchaseDocumentId && (
+                            <Link
+                              to="/$slug/documents"
+                              params={{ slug }}
+                              className="inline-flex min-h-11 items-center text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0"
+                              data-testid={`claim-detail-line-${line.lineNo}-doc-link`}
+                            >
+                              {t('claims.detailViewDocuments')}
+                            </Link>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </SheetBody>
+        <SheetFooter>
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            onClick={() => onOpenChange(false)}
+          >
+            {common('close')}
+          </Button>
+          {canEdit && detail?.status === 'draft' && onCancelDraft && (
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => {
+                onOpenChange(false);
+                onCancelDraft(detail);
+              }}
+            >
+              {t('actions.cancelItem')}
+            </Button>
+          )}
+          {canEdit && detail?.status === 'draft' && onSubmitDraft && (
+            <Button
+              type="button"
+              className="min-h-11"
+              onClick={() => {
+                onOpenChange(false);
+                onSubmitDraft(detail);
+              }}
+            >
+              {t('actions.submitApproval')}
+            </Button>
+          )}
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
 export function AccountingAdvancesPage() {
   const t = useTranslations('accountingAdvances');
   const f = useFormat();
@@ -1877,6 +2615,7 @@ export function AccountingAdvancesPage() {
     open: boolean;
     advance: EmployeeAdvanceView | null;
   }>({ open: false, advance: null });
+  const [detailClaimId, setDetailClaimId] = useState<string | null>(null);
   const [advanceEffectiveDate, setAdvanceEffectiveDate] = useState(today);
   const [claimEffectiveDate, setClaimEffectiveDate] = useState(today);
   const [refundEffectiveDate, setRefundEffectiveDate] = useState(today);
@@ -2117,6 +2856,7 @@ export function AccountingAdvancesPage() {
     setNewAdvanceOpen(false);
     setClaimSheetState({ open: false, kind: 'advance_settlement', advance: null });
     setRefundSheetState({ open: false, advance: null });
+    setDetailClaimId(null);
     setPendingRefundByAdvance({});
     setCancelTarget(null);
     setRiskSubmitClaim(null);
@@ -2255,6 +2995,55 @@ export function AccountingAdvancesPage() {
       },
     });
     downloadAdvancesCsv(advancesCsvFilename(advanceAgingFilter, slug, today, advanceStatusFilter, isGlobalOrg), csv);
+  };
+
+  const handleExportClaimsCsv = () => {
+    const csv = buildExpenseClaimsCsv(filteredClaims, {
+      currency: bookCurrency,
+      isGlobalPack: isGlobalOrg,
+      labels: {
+        headers: {
+          reference: t('csv.claimsHeaders.reference'),
+          title: t('csv.claimsHeaders.title'),
+          employee: t('csv.claimsHeaders.employee'),
+          kind: t('csv.claimsHeaders.kind'),
+          claimDate: t('csv.claimsHeaders.claimDate'),
+          linkedAdvance: t('csv.claimsHeaders.linkedAdvance'),
+          currency: t('csv.claimsHeaders.currency'),
+          totalNet: t('csv.claimsHeaders.totalNet'),
+          totalVat: t('csv.claimsHeaders.totalVat'),
+          totalAmount: t('csv.claimsHeaders.totalAmount'),
+          deltaAmount: t('csv.claimsHeaders.deltaAmount'),
+          deltaMode: t('csv.claimsHeaders.deltaMode'),
+          payoutAccount: t('csv.claimsHeaders.payoutAccount'),
+          vatNonCashRisk: t('csv.claimsHeaders.vatNonCashRisk'),
+          missingInvoice: t('csv.claimsHeaders.missingInvoice'),
+          status: t('csv.claimsHeaders.status'),
+        },
+        kindLabels: {
+          advance_settlement: isGlobalOrg
+            ? t('intl.claimKinds.advance_settlement')
+            : t('claimKinds.advance_settlement'),
+          direct_reimbursement: t('claimKinds.direct_reimbursement'),
+        },
+        deltaModeLabels: {
+          none: t('deltaModes.none'),
+          keep_open: isGlobalOrg ? t('intl.deltaModes.keep_open') : t('deltaModes.keep_open'),
+          refund_now: t('deltaModes.refund_now'),
+          payout_now: t('deltaModes.payout_now'),
+        },
+        statusLabels: {
+          draft: t('claimStatus.draft'),
+          pending_approval: t('claimStatus.pending_approval'),
+          approved: t('claimStatus.approved'),
+          rejected: t('claimStatus.rejected'),
+          cancelled: t('claimStatus.cancelled'),
+        },
+        yesLabel: t('csv.yes'),
+        noLabel: t('csv.no'),
+      },
+    });
+    downloadAdvancesCsv(claimsCsvFilename(claimStatusFilter, slug, today, isGlobalOrg), csv);
   };
 
   const filteredClaims = useMemo(
@@ -2831,6 +3620,34 @@ export function AccountingAdvancesPage() {
                 ))}
               </NativeSelect>
             </div>
+            <div className="flex flex-wrap items-center gap-3">
+              {claims.length > 0 && !claimsQuery.isPending && (
+                <p
+                  className="text-xs text-subtle-foreground tabular-nums"
+                  aria-live="polite"
+                  data-testid="claims-showing-count"
+                >
+                  {t('claims.showingCount', {
+                    shown: String(filteredClaims.length),
+                    total: String(claims.length),
+                  })}
+                </p>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                disabled={claimsQuery.isPending || filteredClaims.length === 0}
+                aria-label={t(isGlobalOrg ? 'intl.actions.exportClaimsCsvAria' : 'actions.exportClaimsCsvAria', {
+                  count: String(filteredClaims.length),
+                })}
+                onClick={handleExportClaimsCsv}
+                data-testid="claims-export-csv-btn"
+              >
+                {t('actions.exportClaimsCsv')}
+              </Button>
+            </div>
           </div>
 
           {claimsQuery.isError ? (
@@ -2864,9 +3681,16 @@ export function AccountingAdvancesPage() {
             <DataTable head={claimsHead} stacked>
               {filteredClaims.map((claim) => (
                 <TableRow key={claim.id} data-testid="claim-row">
-                  <TableCell data-label={t('fields.employeeAndTitle')}>
-                    <div className="font-medium">{claim.title}</div>
-                    <div className="text-xs text-subtle-foreground">
+                  <TableCell className="min-w-0" data-label={t('fields.employeeAndTitle')}>
+                    <button
+                      type="button"
+                      className="min-h-11 text-left font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0 [overflow-wrap:anywhere]"
+                      onClick={() => setDetailClaimId(claim.id)}
+                      data-testid="claim-title-btn"
+                    >
+                      {claim.title}
+                    </button>
+                    <div className="text-xs text-subtle-foreground [overflow-wrap:anywhere]">
                       {claim.partyName} · <span className="tabular-nums">{f.date(claim.claimDate)}</span>
                     </div>
                   </TableCell>
@@ -2906,6 +3730,20 @@ export function AccountingAdvancesPage() {
                   </TableCell>
                   <TableCell data-label={t('fields.actions')}>
                     <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 md:min-h-0"
+                        aria-label={t('actions.scopedLabel', {
+                          action: t('actions.viewClaimDetail'),
+                          target: claim.title,
+                        })}
+                        onClick={() => setDetailClaimId(claim.id)}
+                        data-testid="claim-view-btn"
+                      >
+                        {t('actions.viewClaimDetail')}
+                      </Button>
                       {canEdit && claim.status === 'draft' && (
                         <>
                           <Button
@@ -2999,6 +3837,7 @@ export function AccountingAdvancesPage() {
       <NewExpenseClaimSheet
         open={claimSheetState.open}
         onOpenChange={(open) => setClaimSheetState((prev) => ({ ...prev, open }))}
+        slug={slug}
         initialKind={claimSheetState.kind}
         initialAdvance={claimSheetState.advance}
         openAdvances={openAdvances}
@@ -3037,6 +3876,32 @@ export function AccountingAdvancesPage() {
             [advanceId]: { proposalId, remainingAmount },
           }));
         }}
+      />
+
+      <ExpenseClaimDetailSheet
+        open={detailClaimId !== null}
+        onOpenChange={(open) => {
+          if (!open) setDetailClaimId(null);
+        }}
+        claimId={detailClaimId}
+        slug={slug}
+        advances={advances}
+        bookCurrency={bookCurrency}
+        isGlobalOrg={isGlobalOrg}
+        canEdit={canEdit}
+        onSubmitDraft={(claim) => {
+          if (!isGlobalOrg && claim.hasVatNonCashRisk) {
+            setRiskSubmitClaim(claim);
+          } else {
+            submitClaimMutation.mutate({
+              claimId: claim.id,
+              acknowledgeNonCashVatRisk: false,
+            });
+          }
+        }}
+        onCancelDraft={(claim) =>
+          openCancelDialog({ kind: 'claim', id: claim.id, label: claim.title })
+        }
       />
 
       <ConfirmDialog

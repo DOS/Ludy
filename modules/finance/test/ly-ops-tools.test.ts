@@ -20,7 +20,7 @@ const USER_ACTOR: UserActor = {
 };
 
 describe('LY_FINANCE_TOOLS closed catalog', () => {
-  it('contains exactly the 8 read-only Finance tools with VI/EN trace labels', () => {
+  it('contains exactly the 9 read-only Finance tools with VI/EN trace labels', () => {
     expect(LY_FINANCE_TOOL_NAMES).toEqual([
       'ly_finance_overview',
       'ly_receivables_aging',
@@ -30,6 +30,7 @@ describe('LY_FINANCE_TOOLS closed catalog', () => {
       'ly_month_close',
       'ly_expense_variance',
       'ly_unusual_entries',
+      'ly_employee_advances',
     ]);
     for (const name of LY_FINANCE_TOOL_NAMES) {
       const def = LY_FINANCE_TOOLS[name];
@@ -367,5 +368,202 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
       openInvoicesRestricted: true,
     });
     expect(JSON.stringify(result.maskedPayload)).not.toContain('Nha cung cap A');
+  });
+
+  it('returns PII-safe open/overdue TK 141 advances and flagged pending claims for ly_employee_advances', async () => {
+    const calls: Array<{ name: string; input: unknown; orgId: string; userId: string }> = [];
+    const runner: LyFinanceQueryRunner = {
+      async query<O>(name: string, rawInput: unknown, options: { actor: UserActor; orgId: string }): Promise<O> {
+        calls.push({ name, input: rawInput, orgId: options.orgId, userId: options.actor.userId });
+        if (name === 'finance.advance_request.list') {
+          return {
+            legalEntityId: LEGAL_ENTITY_ID,
+            items: [
+              {
+                id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+                partyId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+                partyName: 'Nguyen Van Tam',
+                advanceDate: '2026-08-01',
+                dueDate: '2026-08-15',
+                amount: '10000000',
+                settledAmount: '2500000',
+                remainingAmount: '7500000',
+                currency: 'VND',
+                payoutAccount: '1121-SECRET-BANK-987654',
+                purpose: 'Private trip memo 0912345678',
+                status: 'partially_settled',
+                proposalId: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1',
+                payoutVoucherId: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
+                createdBy: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1',
+                isOverdue: true,
+                lyFlags: [{ code: 'overdue_advance_141', severity: 'warning', daysOverdue: 60 }],
+              },
+              {
+                id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
+                partyId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2',
+                partyName: 'Tran Thi Hoa',
+                advanceDate: '2026-10-01',
+                dueDate: '2026-11-01',
+                amount: '4000000',
+                settledAmount: '0',
+                remainingAmount: '4000000',
+                currency: 'VND',
+                payoutAccount: '1111',
+                purpose: 'Office supplies',
+                status: 'disbursed',
+                isOverdue: false,
+                lyFlags: [],
+              },
+              {
+                id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',
+                partyId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3',
+                partyName: 'Settled Person',
+                advanceDate: '2026-07-01',
+                dueDate: null,
+                amount: '5000000',
+                settledAmount: '5000000',
+                remainingAmount: '0',
+                currency: 'VND',
+                payoutAccount: '1121',
+                purpose: 'Already closed',
+                status: 'settled',
+                isOverdue: false,
+                lyFlags: [],
+              },
+            ],
+          } as O;
+        }
+        if (name === 'finance.expense_claim.list') {
+          return {
+            legalEntityId: LEGAL_ENTITY_ID,
+            items: [
+              {
+                id: '99999999-9999-4999-8999-999999999991',
+                partyId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+                partyName: 'Nguyen Van Tam',
+                kind: 'advance_settlement',
+                claimDate: '2026-10-14',
+                title: 'Confidential client dinner memo',
+                totalNet: '5000000',
+                totalVat: '500000',
+                totalAmount: '5500000',
+                deltaAmount: '-2000000',
+                deltaMode: 'refund_now',
+                payoutAccount: '1121-SECRET-BANK-987654',
+                hasVatNonCashRisk: true,
+                hasMissingInvoice: true,
+                lyFlags: [
+                  { code: 'non_cash_vat_risk_5m', severity: 'warning', lineNos: [1] },
+                  { code: 'missing_vat_invoice', severity: 'warning', lineNos: [1] },
+                ],
+                status: 'pending_approval',
+                createdBy: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1',
+              },
+              {
+                id: '99999999-9999-4999-8999-999999999992',
+                partyId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2',
+                partyName: 'Tran Thi Hoa',
+                kind: 'direct_reimbursement',
+                claimDate: '2026-10-14',
+                title: 'Clean claim',
+                totalNet: '1000000',
+                totalVat: '0',
+                totalAmount: '1000000',
+                deltaAmount: '0',
+                deltaMode: 'payout_now',
+                payoutAccount: '1111',
+                hasVatNonCashRisk: false,
+                hasMissingInvoice: false,
+                lyFlags: [],
+                status: 'pending_approval',
+              },
+            ],
+          } as O;
+        }
+        throw new Error(`Unexpected query: ${name}`);
+      },
+    };
+
+    const shield = createPiiShield();
+    const res = await executeLyFinanceTool(
+      runner,
+      'ly_employee_advances',
+      { limit: 10 },
+      { actor: USER_ACTOR, orgId: ORG_ID, legalEntityId: LEGAL_ENTITY_ID, shield, step: 4 },
+    );
+
+    expect(res.traceChip.tool).toBe('ly_employee_advances');
+    expect(res.traceChip.status).toBe('done');
+    expect(res.traceChip.label.vi).toBe('Đọc tạm ứng 141 & quyết toán');
+    expect(res.traceChip.step).toBe(4);
+    expect(res.rawFactsCount).toBe(3);
+
+    const payload = res.maskedPayload as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      legalEntityId: LEGAL_ENTITY_ID,
+      openAdvanceCount: 2,
+      overdueAdvanceCount: 1,
+      maxDaysOverdue: 60,
+      openTotalByCurrency: { VND: '11500000' },
+      pendingClaimCount: 2,
+      flaggedPendingClaimCount: 1,
+      nonCashVatRiskCount: 1,
+      missingInvoiceCount: 1,
+      truncated: false,
+    });
+
+    const json = JSON.stringify(payload);
+    // Strict PII-safe checks: no names unmasked, no bank/payout accounts, no raw memos, no createdBy.
+    expect(json).not.toContain('Nguyen Van Tam');
+    expect(json).not.toContain('Tran Thi Hoa');
+    expect(json).not.toContain('Settled Person');
+    expect(json).not.toContain('1121-SECRET-BANK-987654');
+    expect(json).not.toContain('Private trip memo');
+    expect(json).not.toContain('0912345678');
+    expect(json).not.toContain('Confidential client dinner memo');
+    expect(json).not.toContain('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1');
+    expect(json).not.toContain('payoutAccount');
+    expect(json).toContain('[PARTY_1]');
+    expect(json).toContain('[PARTY_2]');
+    expect(json).toContain('7500000');
+    expect(json).toContain('non_cash_vat_risk_5m');
+    expect(json).toContain('missing_vat_invoice');
+
+    // Every query scoped to caller orgId & actor.
+    expect(calls.length).toBe(2);
+    for (const c of calls) {
+      expect(c.orgId).toBe(ORG_ID);
+      expect(c.userId).toBe(USER_ACTOR.userId);
+    }
+  });
+
+  it('marks ly_employee_advances as truncated when open advances exceed limit and rejects invalid limit', async () => {
+    const runner: LyFinanceQueryRunner = {
+      async query<O>(name: string): Promise<O> {
+        if (name === 'finance.advance_request.list') {
+          return {
+            legalEntityId: LEGAL_ENTITY_ID,
+            items: [
+              { id: '1', partyId: 'p1', partyName: 'A', advanceDate: '2026-08-01', dueDate: null, amount: '100', settledAmount: '0', remainingAmount: '100', currency: 'VND', status: 'disbursed', isOverdue: true, lyFlags: [{ code: 'overdue_advance_141', daysOverdue: 40 }] },
+              { id: '2', partyId: 'p2', partyName: 'B', advanceDate: '2026-09-01', dueDate: null, amount: '200', settledAmount: '0', remainingAmount: '200', currency: 'VND', status: 'disbursed', isOverdue: false, lyFlags: [] },
+            ],
+          } as O;
+        }
+        return { legalEntityId: LEGAL_ENTITY_ID, items: [] } as O;
+      },
+    };
+
+    const res = await executeLyFinanceTool(
+      runner,
+      'ly_employee_advances',
+      { limit: 1 },
+      { actor: USER_ACTOR, orgId: ORG_ID },
+    );
+    expect(res.traceChip.status).toBe('truncated');
+    expect(res.maskedPayload).toMatchObject({ openAdvanceCount: 2, truncated: true });
+
+    await expect(
+      executeLyFinanceTool(runner, 'ly_employee_advances', { limit: 100 }, { actor: USER_ACTOR, orgId: ORG_ID }),
+    ).rejects.toMatchObject({ code: 'LY_TOOL_INVALID_INPUT', status: 400 });
   });
 });

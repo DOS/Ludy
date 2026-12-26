@@ -166,6 +166,8 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     queryClient: state.qc,
     apiFetch: () => Promise.reject(new Error('not fetched')),
+    fetchFile: () => Promise.reject(new Error('not fetched')),
+    uploadFiles: () => Promise.reject(new Error('not uploaded')),
     getCurrentOrg: () => 'acme',
     errorMessage: String,
   };
