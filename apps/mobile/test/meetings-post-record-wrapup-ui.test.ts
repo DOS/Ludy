@@ -134,24 +134,24 @@ const queryHarness = vi.hoisted(() => ({
 }));
 
 const stubComponents = vi.hoisted(() => {
-  const ActivityIndicator = (props: Record<string, unknown>) => props;
-  const Modal = (props: Record<string, unknown>) => props;
-  const Pressable = (props: Record<string, unknown>) => props;
-  const ScrollView = (props: Record<string, unknown>) => props;
-  const Text = (props: Record<string, unknown>) => props;
-  const TextInput = (props: Record<string, unknown>) => props;
-  const View = (props: Record<string, unknown>) => props;
-  const Badge = (props: Record<string, unknown>) => props;
-  const Banner = (props: Record<string, unknown>) => props;
-  const Body = (props: Record<string, unknown>) => props;
-  const CheckboxRow = (props: Record<string, unknown>) => props;
-  const ChoiceChip = (props: Record<string, unknown>) => props;
-  const DangerButton = (props: Record<string, unknown>) => props;
-  const LinkButton = (props: Record<string, unknown>) => props;
-  const PrimaryButton = (props: Record<string, unknown>) => props;
-  const SecondaryButton = (props: Record<string, unknown>) => props;
-  const SectionHeading = (props: Record<string, unknown>) => props;
-  const Title = (props: Record<string, unknown>) => props;
+  const ActivityIndicator = (_props: Record<string, unknown>): ReactNode => null;
+  const Modal = (_props: Record<string, unknown>): ReactNode => null;
+  const Pressable = (_props: Record<string, unknown>): ReactNode => null;
+  const ScrollView = (_props: Record<string, unknown>): ReactNode => null;
+  const Text = (_props: Record<string, unknown>): ReactNode => null;
+  const TextInput = (_props: Record<string, unknown>): ReactNode => null;
+  const View = (_props: Record<string, unknown>): ReactNode => null;
+  const Badge = (_props: Record<string, unknown>): ReactNode => null;
+  const Banner = (_props: Record<string, unknown>): ReactNode => null;
+  const Body = (_props: Record<string, unknown>): ReactNode => null;
+  const CheckboxRow = (_props: Record<string, unknown>): ReactNode => null;
+  const ChoiceChip = (_props: Record<string, unknown>): ReactNode => null;
+  const DangerButton = (_props: Record<string, unknown>): ReactNode => null;
+  const LinkButton = (_props: Record<string, unknown>): ReactNode => null;
+  const PrimaryButton = (_props: Record<string, unknown>): ReactNode => null;
+  const SecondaryButton = (_props: Record<string, unknown>): ReactNode => null;
+  const SectionHeading = (_props: Record<string, unknown>): ReactNode => null;
+  const Title = (_props: Record<string, unknown>): ReactNode => null;
   return {
     ActivityIndicator,
     Modal,
@@ -471,7 +471,7 @@ function createDriver<P>(renderFn: (props: P) => ReactNode, initialProps: P) {
     while (passes < 20) {
       passes += 1;
       renderOnce();
-      await flushMicrotasks(4);
+      await flushMicrotasks(40);
       if (!hookDriver.dirty && hookDriver.pendingEffects.length === 0) {
         return lastTree;
       }
@@ -706,7 +706,7 @@ describe('PostRecordWrapupSheet UI workflows (#13105)', () => {
     const nextStepInput = findByTestId(tree, 'wrapup-next-step-input');
     expect(nextStepInput).toBeDefined();
     (nextStepInput!.props['onChangeText'] as (v: string) => void)(
-      'Gửi báo giá cho sếp@anhduong.vn trước 16h',
+      'Gửi báo giá cho sếp@example.com trước 16h',
     );
     tree = await driver.settle();
 
@@ -730,7 +730,7 @@ describe('PostRecordWrapupSheet UI workflows (#13105)', () => {
     expect(copiedDraft).toContain('[00:30]');
     expect(copiedDraft).not.toContain('Bàn giao bản nháp thứ Sáu');
     expect(copiedDraft).not.toContain('0912-345-678');
-    expect(copiedDraft).not.toContain('sếp@anhduong.vn');
+    expect(copiedDraft).not.toContain('sếp@example.com');
     expect(copiedDraft).not.toContain('sế[đã ẩn]');
 
     const shareBtn = findByTestId(tree, 'wrapup-share-button');

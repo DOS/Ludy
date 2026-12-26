@@ -337,6 +337,14 @@ interface StoredActiveSmeScaffold {
 
 const activeSmeScaffoldByStore = new WeakMap<ActiveRecordingStore, StoredActiveSmeScaffold>();
 
+function readOptionalRnExport<K extends keyof typeof RN>(key: K): (typeof RN)[K] | undefined {
+  try {
+    return RN[key];
+  } catch {
+    return undefined;
+  }
+}
+
 export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const {
     serverUrl,
@@ -358,18 +366,20 @@ export function RecordMeetingScreen(props: RecordMeetingScreenProps) {
   const heldStore = props.heldStore ?? heldRecordingStore;
   const offlineNotesStore = props.liveNotesOfflineStore ?? getDefaultLiveRecordingNotesOfflineStore();
   const resolvedWrapupCache = props.wrapupCache ?? getDefaultPostRecordWrapupCache();
-  const resolvedSharePort = useMemo<SharePort>(
-    () =>
-      props.sharePort ??
-      createSharePort({
-        setClipboardString: RN.Clipboard?.setString
-          ? (text) => RN.Clipboard.setString(text)
+  const resolvedSharePort = useMemo<SharePort>(() => {
+    if (props.sharePort) return props.sharePort;
+    const rnClipboard = readOptionalRnExport('Clipboard');
+    const rnShare = readOptionalRnExport('Share');
+    return createSharePort({
+      setClipboardString:
+        typeof rnClipboard?.setString === 'function'
+          ? (text) => rnClipboard.setString(text)
           : undefined,
-        openShareSheet: RN.Share?.share ? (content) => RN.Share.share(content) : undefined,
-        dismissedAction: RN.Share?.dismissedAction,
-      }),
-    [props.sharePort],
-  );
+      openShareSheet:
+        typeof rnShare?.share === 'function' ? (content) => rnShare.share(content) : undefined,
+      dismissedAction: rnShare?.dismissedAction,
+    });
+  }, [props.sharePort]);
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);

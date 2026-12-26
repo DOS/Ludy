@@ -202,7 +202,7 @@ describe('Initiative 4M-3 static guardrails (#13105)', () => {
 describe('Hermes-safe PII scrubber (#13105)', () => {
   it('strips/masks emails, VN & international phones, 9/12-digit CCCD/CMND, 10/13-digit MST, bank accounts, URLs, UUIDs, and BiDi/invisible controls', () => {
     const dirty = [
-      'Email khách: nguyen.nam@company.vn',
+      'Email khách: nguyen.nam@example.com',
       'SĐT: 0912-345-678, +84 987.654.321, (028) 3822 1234, +1 415 555 2671',
       'CCCD: 079091001234 và CMND 241234567',
       'MST: 0312345678 và chi nhánh 0312345678-001',
@@ -228,7 +228,7 @@ describe('Hermes-safe PII scrubber (#13105)', () => {
       ]),
     );
 
-    expect(res.text).not.toContain('nguyen.nam@company.vn');
+    expect(res.text).not.toContain('nguyen.nam@example.com');
     expect(res.text).not.toContain('0912-345-678');
     expect(res.text).not.toContain('987.654.321');
     expect(res.text).not.toContain('3822 1234');
@@ -269,7 +269,7 @@ describe('Hermes-safe PII scrubber (#13105)', () => {
   });
 
   it('scrubs Vietnamese accented email local parts completely without leaving fragments', () => {
-    const res = scrubWrapupPiiText('Gửi cho hà@company.vn và sếp@anhduong.vn hôm nay', 'vi');
+    const res = scrubWrapupPiiText('Gửi cho hà@example.com và sếp@example.test hôm nay', 'vi');
     expect(res.scrubbed).toBe(true);
     expect(res.categories).toEqual(['email']);
     expect(res.text).toBe('Gửi cho [đã ẩn] và [đã ẩn] hôm nay');
@@ -302,7 +302,7 @@ describe('Post-record Zalo & Email follow-up draft generator (#13105)', () => {
   it('generates Vietnamese Zalo draft with Customer/Project label, checked [mm:ss] notes, next step, and scrubbed PII badge', () => {
     const notes = normalizeWrapupCapturedNotes(
       [
-        { elapsedSeconds: 45, text: 'Chốt giá 120.000.000 đ với anh Minh 0909-111-222' },
+        { elapsedSeconds: 45, text: 'Chốt giá 120.000.000 đ với anh Minh 0912-345-678' },
         { elapsedSeconds: 130, text: 'Ghi chú nội bộ cần bỏ chọn' },
         { elapsedSeconds: 215 },
       ],
@@ -316,7 +316,7 @@ describe('Post-record Zalo & Email follow-up draft generator (#13105)', () => {
       projectName: 'Triển khai ERP giai đoạn 1',
       notes,
       excludedNoteIds: excluded,
-      nextStepText: sanitizeWrapupNextStepInput('Gửi bản hợp đồng qua minhp@abc.vn trước 17h'),
+      nextStepText: sanitizeWrapupNextStepInput('Gửi bản hợp đồng qua minhp@example.com trước 17h'),
       channel: 'zalo',
       locale: 'vi',
     });
@@ -332,10 +332,10 @@ describe('Post-record Zalo & Email follow-up draft generator (#13105)', () => {
     expect(draft.body).toContain('Dự án: Triển khai ERP giai đoạn 1');
     expect(draft.body).toContain('[00:45]');
     expect(draft.body).toContain('120.000.000 đ');
-    expect(draft.body).not.toContain('0909-111-222');
+    expect(draft.body).not.toContain('0912-345-678');
     expect(draft.body).not.toContain('Ghi chú nội bộ cần bỏ chọn');
     expect(draft.body).toContain('[03:35] Dấu mốc ghi chú');
-    expect(draft.body).not.toContain('minhp@abc.vn');
+    expect(draft.body).not.toContain('minhp@example.com');
     expect(draft.body).not.toContain('\u2014');
     expect(draft.shareTitle).not.toContain('\u2014');
   });
@@ -378,7 +378,7 @@ describe('Post-record Zalo & Email follow-up draft generator (#13105)', () => {
       'en',
     );
     const draft = buildPostRecordFollowupDraft({
-      title: 'Kickoff call with client@domain.io',
+      title: 'Kickoff call with client@example.com',
       lengthSeconds: 600,
       customerName: 'Acme Corp',
       projectName: 'ERP Rollout',
@@ -397,7 +397,7 @@ describe('Post-record Zalo & Email follow-up draft generator (#13105)', () => {
     expect(draft.body).toContain('- [01:30] Approve phase 1 rollout schedule');
     expect(draft.body).toContain('Next step: Send SOW by Friday');
     expect(draft.shareText).toContain(`Subject: ${draft.subject}`);
-    expect(draft.shareText).not.toContain('client@domain.io');
+    expect(draft.shareText).not.toContain('client@example.com');
     expect(draft.shareText).not.toContain('\u2014');
   });
 

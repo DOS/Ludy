@@ -1553,7 +1553,12 @@ export function PostRecordWrapupSheet(props: PostRecordWrapupSheetProps) {
     </ScrollView>
   );
 
-  const ModalComponent = RN.Modal;
+  let ModalComponent: (typeof RN)['Modal'] | undefined;
+  try {
+    ModalComponent = RN.Modal;
+  } catch {
+    ModalComponent = undefined;
+  }
   if (ModalComponent) {
     return (
       <ModalComponent visible animationType="slide" onRequestClose={handleCloseSheet}>
