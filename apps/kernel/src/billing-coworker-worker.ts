@@ -4,7 +4,7 @@
 // Active ONLY when BILLING_ENTITLEMENTS_URL is configured; mutates strictly on result.kind === 'fresh'.
 import { sql } from 'kysely';
 import { ORG_COWORKER_KEYS, type Db, type OrgCoworkerKey } from '@ludy/db';
-import type { CoworkerBillingSnapshotPort } from '@ludy/kernel';
+import { PAID_COWORKER_KEYS, type CoworkerBillingSnapshotPort } from '@ludy/kernel';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 export const BILLING_COWORKER_RECONCILE_SWEEP_MS = 5 * 60_000;
@@ -32,10 +32,18 @@ export async function reconcileOrgCoworkers(deps: {
   if (snap.kind !== 'fresh') {
     return { status: 'skipped', activated: 0, entitled: 0, revoked: 0, unchanged: 0 };
   }
-  const coworkers: Array<{ coworkerKey: OrgCoworkerKey; active: boolean }> = [];
+  const byKey = new Map<OrgCoworkerKey, boolean>();
+  // Treat omitted PAID_COWORKER_KEYS as active: false so reconciliation matches the manual-enable gate.
+  for (const paidKey of PAID_COWORKER_KEYS) {
+    byKey.set(paidKey, false);
+  }
   for (const item of snap.snapshot.coworkers) {
     if (!VALID_COWORKER_KEYS.has(item.key)) continue;
-    coworkers.push({ coworkerKey: item.key as OrgCoworkerKey, active: item.active });
+    byKey.set(item.key as OrgCoworkerKey, item.active);
+  }
+  const coworkers: Array<{ coworkerKey: OrgCoworkerKey; active: boolean }> = [];
+  for (const [coworkerKey, active] of byKey) {
+    coworkers.push({ coworkerKey, active });
   }
   if (coworkers.length === 0) {
     return { status: 'noop', activated: 0, entitled: 0, revoked: 0, unchanged: 0 };
@@ -79,9 +87,11 @@ export async function sweepBillingCoworkerReconciliation(deps: {
   billingSnapshot: CoworkerBillingSnapshotPort;
   cursor?: BillingCoworkerReconcileCursor;
   maxOrgsPerPass?: number;
+  serializeOrg?: <T>(orgId: string, fn: () => Promise<T>) => Promise<T>;
 }): Promise<BillingCoworkerSweepResult> {
   const cursor = deps.cursor ?? { afterOrg: null };
   const maxOrgs = deps.maxOrgsPerPass ?? BILLING_COWORKER_RECONCILE_MAX_ORGS_PER_PASS;
+  const runSerialized = deps.serializeOrg ?? (<T>(_orgId: string, fn: () => Promise<T>) => fn());
   const result: BillingCoworkerSweepResult = {
     orgsChecked: 0,
     reconciled: 0,
@@ -108,11 +118,13 @@ export async function sweepBillingCoworkerReconciliation(deps: {
       cursor.afterOrg = row.org_id;
       result.orgsChecked += 1;
       try {
-        const outcome = await reconcileOrgCoworkers({
-          orgId: row.org_id,
-          runtime: deps.runtime,
-          billingSnapshot: deps.billingSnapshot,
-        });
+        const outcome = await runSerialized(row.org_id, () =>
+          reconcileOrgCoworkers({
+            orgId: row.org_id,
+            runtime: deps.runtime,
+            billingSnapshot: deps.billingSnapshot,
+          }),
+        );
         if (outcome.status === 'reconciled') {
           result.reconciled += 1;
           result.activated += outcome.activated;

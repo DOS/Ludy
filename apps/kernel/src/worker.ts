@@ -5441,8 +5441,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
   // Commercial coworker entitlement reconciliation sweep + immediate NOTIFY trigger (#12738 Slice 1D, Section 4.5):
   // active ONLY when BILLING_ENTITLEMENTS_URL is set (billingCommercial === true); mutates strictly on fresh snapshots.
+  // Both the periodic sweep and PG NOTIFY reconcile serialize per orgId so an older sweep snapshot can never race
+  // and overwrite a newer NOTIFY-triggered reconciliation for the same org.
   const billingCoworkerSnapshot = deps.aiPrice?.billingCoworkerSnapshot;
   const billingInvalidate = deps.aiPrice?.billingInvalidate;
+  const orgReconcileTail = new Map<string, Promise<unknown>>();
+  const serializedOrgReconcile = <T>(orgId: string, fn: () => Promise<T>): Promise<T> => {
+    const prev = orgReconcileTail.get(orgId) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    const tail = next.finally(() => {
+      if (orgReconcileTail.get(orgId) === tail) orgReconcileTail.delete(orgId);
+    });
+    orgReconcileTail.set(orgId, tail);
+    return next;
+  };
   let reconcilingCoworkers = false;
   const billingCoworkerCursor: BillingCoworkerReconcileCursor = { afterOrg: null };
   const billingCoworkerSweep = async () => {
@@ -5454,6 +5466,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         runtime: deps.runtime,
         billingSnapshot: billingCoworkerSnapshot,
         cursor: billingCoworkerCursor,
+        serializeOrg: serializedOrgReconcile,
       });
       if (done.activated > 0 || done.entitled > 0 || done.revoked > 0) {
         console.log(
@@ -5481,7 +5494,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       return;
     }
     inflightReconcileOrgs.add(orgId);
-    void (async () => {
+    void serializedOrgReconcile(orgId, async () => {
       try {
         await reconcileOrgCoworkers({
           orgId,
@@ -5499,7 +5512,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           enqueueOrgCoworkerReconcile(orgId);
         }
       }
-    })();
+    });
   };
 
   // Missing-invoice reminders (#669): every 15 minutes, the orgs whose monthly reminder is due.

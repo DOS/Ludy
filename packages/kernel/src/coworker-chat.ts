@@ -19,7 +19,7 @@ import { COWORKER_PROVISION_STUCK, notifyMembers, ownersAndAdmins } from './noti
 
 const COWORKER_TABLES = {
   ludy_kernel: {
-    org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'billing_entitled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by']),
+    org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'billing_entitled', 'billing_disabled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by']),
     member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at'], { title: 'pii' }),
   },
 } as const;
@@ -382,6 +382,7 @@ const buildCoworkerEntitlementSet = (billingSnapshot?: CoworkerBillingSnapshotPo
       'coworker_key',
       'status',
       'billing_entitled',
+      'billing_disabled',
       'external_agent_id',
       'external_grant_id',
       'external_grant_mode',
@@ -395,32 +396,39 @@ const buildCoworkerEntitlementSet = (billingSnapshot?: CoworkerBillingSnapshotPo
     const externalAgentId = input.externalAgentId ?? null;
     const externalGrantId = input.externalGrantId ?? null;
     const removalPending = input.removalPending ?? false;
-    // Cloud manual-enable gate (#12738 Slice 1D, Section 4.5): resolve billing snapshot server-side BEFORE DB locks.
-    let paidSnap: CoworkerBillingSnapshotResult | null = null;
-    if (
-      input.status === 'active' &&
-      input.markRemovalIfDisabled !== true &&
-      PAID_COWORKER_KEYS.has(input.coworkerKey)
-    ) {
-      paidSnap = await resolveCoworkerBillingSnapshot(billingSnapshot, ctx.orgId);
-      if (paidSnap.kind === 'fresh') {
-        assertPaidCoworkerBillingEntitled(paidSnap, input.coworkerKey, { alreadyActiveAndEntitled: false });
-      } else if (paidSnap.kind === 'stale' || paidSnap.kind === 'unavailable') {
-        const existingState = await ctx.trx
-          .selectFrom('ludy_kernel.org_coworker_entitlement')
-          .select(['status', 'billing_entitled'])
-          .where('org_id', '=', ctx.orgId)
-          .where('coworker_key', '=', input.coworkerKey)
-          .executeTakeFirst();
-        assertPaidCoworkerBillingEntitled(paidSnap, input.coworkerKey, {
-          alreadyActiveAndEntitled: existingState?.status === 'active' && existingState?.billing_entitled === true,
-        });
-      }
-    }
     // Truncate to millisecond precision and advance monotonically on every update so updatedAt.toISOString()
     // is a lossless, strictly increasing compare-and-set token across concurrent enable/disable toggles (#7289).
     const nowMsSql = sql<Date>`pg_catalog.date_trunc('millisecond', pg_catalog.clock_timestamp())`;
     const nextUpdatedAtSql = sql<Date>`GREATEST(pg_catalog.date_trunc('millisecond', pg_catalog.clock_timestamp()), pg_catalog.date_trunc('millisecond', ludy_kernel.org_coworker_entitlement.updated_at) + interval '1 millisecond')`;
+
+    // Cloud manual-enable gate (#12738 Slice 1D, Section 4.5): resolve billing snapshot server-side BEFORE DB locks.
+    // Note: when onlyIfStatus === 'active' (post-gateway reconciliation after a gateway POST), a concurrent revoke
+    // or disable may have already turned the row disabled; we still defer the billing refusal until after the
+    // onlyIfStatus cleanup branch below can record the newly created agent_id with removal_pending = true so no
+    // external agent is ever orphaned.
+    let paidSnap: CoworkerBillingSnapshotResult | null = null;
+    const needsPaidBillingCheck =
+      input.status === 'active' &&
+      input.markRemovalIfDisabled !== true &&
+      PAID_COWORKER_KEYS.has(input.coworkerKey);
+    if (needsPaidBillingCheck) {
+      paidSnap = await resolveCoworkerBillingSnapshot(billingSnapshot, ctx.orgId);
+      if (input.onlyIfStatus !== 'active') {
+        if (paidSnap.kind === 'fresh') {
+          assertPaidCoworkerBillingEntitled(paidSnap, input.coworkerKey, { alreadyActiveAndEntitled: false });
+        } else if (paidSnap.kind === 'stale' || paidSnap.kind === 'unavailable') {
+          const existingState = await ctx.trx
+            .selectFrom('ludy_kernel.org_coworker_entitlement')
+            .select(['status', 'billing_entitled'])
+            .where('org_id', '=', ctx.orgId)
+            .where('coworker_key', '=', input.coworkerKey)
+            .executeTakeFirst();
+          assertPaidCoworkerBillingEntitled(paidSnap, input.coworkerKey, {
+            alreadyActiveAndEntitled: existingState?.status === 'active' && existingState?.billing_entitled === true,
+          });
+        }
+      }
+    }
 
     // Ambiguous provision reconciliation: if a concurrent disable switched the row to disabled while an enable POST was in flight, ensure removal_pending = true so the sweep cleans up any agent the gateway may have created.
     if (input.markRemovalIfDisabled === true) {
@@ -533,16 +541,25 @@ const buildCoworkerEntitlementSet = (billingSnapshot?: CoworkerBillingSnapshotPo
         }
         return toEntitlementView(current);
       }
+      // Row is still active (or absent): now enforce the deferred billing check for onlyIfStatus === 'active'.
+      if (needsPaidBillingCheck && paidSnap !== null && input.onlyIfStatus === 'active') {
+        assertPaidCoworkerBillingEntitled(paidSnap, input.coworkerKey, {
+          alreadyActiveAndEntitled: current?.status === 'active' && current?.billing_entitled === true,
+        });
+      }
     }
 
     const markBillingEntitled = paidSnap?.kind === 'fresh';
+    const initialBillingEntitled =
+      input.status === 'active' || !PAID_COWORKER_KEYS.has(input.coworkerKey) || !billingSnapshot;
     const row = await ctx.trx
       .insertInto('ludy_kernel.org_coworker_entitlement')
       .values({
         org_id: ctx.orgId,
         coworker_key: input.coworkerKey,
         status: input.status,
-        billing_entitled: true,
+        billing_entitled: initialBillingEntitled,
+        billing_disabled: false,
         external_agent_id: externalAgentId,
         external_grant_id: externalGrantId,
         external_grant_mode: input.externalGrantMode ?? 'member',
@@ -554,6 +571,7 @@ const buildCoworkerEntitlementSet = (billingSnapshot?: CoworkerBillingSnapshotPo
         oc.columns(['org_id', 'coworker_key']).doUpdateSet({
           status: input.status,
           ...(markBillingEntitled ? { billing_entitled: true } : {}),
+          billing_disabled: false,
           external_agent_id: externalAgentId,
           external_grant_id: externalGrantId,
           external_grant_mode:
@@ -610,6 +628,7 @@ export const coworkerEntitlementReconcile = defineCommand({
       'coworker_key',
       'status',
       'billing_entitled',
+      'billing_disabled',
       'external_grant_mode',
       'removal_pending',
       'updated_at',
@@ -639,7 +658,7 @@ export const coworkerEntitlementReconcile = defineCommand({
     for (const [coworkerKey, active] of byKey) {
       const existing = await ctx.trx
         .selectFrom('ludy_kernel.org_coworker_entitlement')
-        .select(['id', 'status', 'billing_entitled', 'external_agent_id', 'removal_pending'])
+        .select(['id', 'status', 'billing_entitled', 'billing_disabled', 'external_agent_id', 'removal_pending'])
         .where('org_id', '=', ctx.orgId)
         .where('coworker_key', '=', coworkerKey)
         .forUpdate()
@@ -654,20 +673,37 @@ export const coworkerEntitlementReconcile = defineCommand({
               coworker_key: coworkerKey,
               status: 'active',
               billing_entitled: true,
-              external_agent_id: null,
-              external_grant_id: null,
+              billing_disabled: false,
               external_grant_mode: 'company',
               removal_pending: false,
               updated_at: nowMsSql,
-              updated_by: null,
             })
             .execute();
           activated += 1;
-        } else if (!existing.billing_entitled) {
+        } else if (existing.status === 'disabled' && existing.billing_disabled) {
+          // Previously disabled by billing (lapse -> renewal or founding-trial conversion): restore active + company grant.
+          await ctx.trx
+            .updateTable('ludy_kernel.org_coworker_entitlement')
+            .set({
+              status: 'active',
+              billing_entitled: true,
+              billing_disabled: false,
+              external_grant_mode: 'company',
+              removal_pending: false,
+              updated_at: nextUpdatedAtSql,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('coworker_key', '=', coworkerKey)
+            .execute();
+          activated += 1;
+        } else if (!existing.billing_entitled || existing.billing_disabled) {
+          // Admin previously disabled the row (billing_disabled = false): update billing_entitled = true ONLY
+          // and respect the admin's disabled choice.
           await ctx.trx
             .updateTable('ludy_kernel.org_coworker_entitlement')
             .set({
               billing_entitled: true,
+              billing_disabled: false,
               updated_at: nextUpdatedAtSql,
             })
             .where('org_id', '=', ctx.orgId)
@@ -681,10 +717,16 @@ export const coworkerEntitlementReconcile = defineCommand({
         if (!existing) {
           unchanged += 1;
         } else {
-          const nextRemovalPending = existing.external_agent_id !== null ? true : existing.removal_pending;
+          // Mark removal_pending = true whenever an external_agent_id is stored OR the row was active
+          // (so an in-flight enable whose gateway POST finishes concurrently cannot orphan an unpaid agent).
+          const wasActive = existing.status === 'active';
+          const nextRemovalPending =
+            existing.external_agent_id !== null || wasActive ? true : existing.removal_pending;
+          const nextBillingDisabled = wasActive ? true : existing.billing_disabled;
           if (
             existing.billing_entitled === false &&
             existing.status === 'disabled' &&
+            existing.billing_disabled === nextBillingDisabled &&
             existing.removal_pending === nextRemovalPending
           ) {
             unchanged += 1;
@@ -693,6 +735,7 @@ export const coworkerEntitlementReconcile = defineCommand({
               .updateTable('ludy_kernel.org_coworker_entitlement')
               .set({
                 billing_entitled: false,
+                billing_disabled: nextBillingDisabled,
                 status: 'disabled',
                 removal_pending: nextRemovalPending,
                 updated_at: nextUpdatedAtSql,

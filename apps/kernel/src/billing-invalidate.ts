@@ -200,7 +200,12 @@ export async function startBillingInvalidateListener(options: {
       await next.end().catch(() => undefined);
       return;
     }
-    await next.query(`LISTEN ${BILLING_INVALIDATE_CHANNEL}`);
+    try {
+      await next.query(`LISTEN ${BILLING_INVALIDATE_CHANNEL}`);
+    } catch (error) {
+      await next.end().catch(() => undefined);
+      throw error;
+    }
     client = next;
     backoffMs = RECONNECT_INITIAL_MS;
   };

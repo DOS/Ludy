@@ -255,8 +255,9 @@ export function createEntitlementsReader(
   const reader: EntitlementsReader = Object.assign(readerFn, {
     invalidate(orgId: string): void {
       const key = normalizeKey(orgId);
+      const next = currentGeneration(key) + 1;
       generations.delete(key);
-      generations.set(key, currentGeneration(key) + 1);
+      generations.set(key, next);
       if (generations.size > ENTITLEMENT_CACHE_MAX) {
         const oldest = generations.keys().next().value;
         if (oldest !== undefined) generations.delete(oldest);

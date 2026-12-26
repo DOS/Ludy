@@ -4,7 +4,12 @@
 SET LOCAL lock_timeout = '2s';
 
 ALTER TABLE ludy_kernel.org_coworker_entitlement
-  ADD COLUMN IF NOT EXISTS billing_entitled boolean NOT NULL DEFAULT true;
+  ADD COLUMN IF NOT EXISTS billing_entitled boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS billing_disabled boolean NOT NULL DEFAULT false;
+
+-- Column-level UPDATE grants (ludy_kernel.org_coworker_entitlement revoked table-wide UPDATE from ludy_tenant in 20270408150000).
+GRANT UPDATE (billing_entitled, billing_disabled)
+  ON ludy_kernel.org_coworker_entitlement TO ludy_tenant;
 
 -- Worker-only helper listing active orgs for the billing coworker reconciliation sweep (#12738 Slice 1D).
 -- Cursor-paginated by org_id so large deployments reconcile every active org without unbounded scans.

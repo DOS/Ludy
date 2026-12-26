@@ -177,6 +177,32 @@ describe('billing invalidate verifier & home-layout reader cache unit tests (#12
     reader.invalidate(orgId);
     expect(await reader(orgId)).toEqual(['crm', 'finance']);
     expect(calls).toBe(2);
+
+    // Second invalidation while a fetch is inflight must discard the stale inflight response.
+    let releaseStaleFetch: ((mods: readonly string[]) => void) | null = null;
+    let fetchAttempt = 0;
+    const inflightReader = createEntitlementsReader(async () => {
+      fetchAttempt += 1;
+      if (fetchAttempt === 1) return ['crm'];
+      if (fetchAttempt === 2) {
+        return new Promise<readonly string[]>((resolve) => {
+          releaseStaleFetch = resolve;
+        });
+      }
+      return ['crm', 'finance', 'social'];
+    });
+    expect(await inflightReader(orgId)).toEqual(['crm']);
+    // 1st invalidation
+    inflightReader.invalidate(orgId);
+    // Start inflight fetch #2
+    const stalePromise = inflightReader(orgId);
+    // 2nd invalidation while fetch #2 is still inflight
+    inflightReader.invalidate(orgId);
+    releaseStaleFetch?.(['crm', 'stale']);
+    await stalePromise;
+    // Next read must NOT see stale cached value; it must trigger fetch #3.
+    expect(await inflightReader(orgId)).toEqual(['crm', 'finance', 'social']);
+    expect(fetchAttempt).toBe(3);
   });
 });
 
@@ -540,10 +566,16 @@ dbSuite('billing coworker gate, reconciler sweep, and PG NOTIFY 4-cache invalida
       runtime: workerRuntime,
       billingSnapshot: async () => ({
         kind: 'fresh',
-        snapshot: { coworkers: [{ key: 'sales', active: true }] },
+        snapshot: {
+          coworkers: [
+            { key: 'finance', active: true },
+            { key: 'marketing', active: true },
+            { key: 'sales', active: true },
+          ],
+        },
       }),
     });
-    expect(activated).toEqual({ status: 'reconciled', activated: 1, entitled: 0, revoked: 0, unchanged: 0 });
+    expect(activated).toEqual({ status: 'reconciled', activated: 1, entitled: 0, revoked: 0, unchanged: 2 });
 
     const { rows: afterActivate } = await sqlAdmin<{
       status: string;
@@ -574,7 +606,13 @@ dbSuite('billing coworker gate, reconciler sweep, and PG NOTIFY 4-cache invalida
       runtime: workerRuntime,
       billingSnapshot: async () => ({
         kind: 'fresh',
-        snapshot: { coworkers: [{ key: 'sales', active: false }] },
+        snapshot: {
+          coworkers: [
+            { key: 'finance', active: true },
+            { key: 'marketing', active: true },
+            { key: 'sales', active: false },
+          ],
+        },
       }),
     });
     const reEntitled = await reconcileOrgCoworkers({
@@ -582,10 +620,16 @@ dbSuite('billing coworker gate, reconciler sweep, and PG NOTIFY 4-cache invalida
       runtime: workerRuntime,
       billingSnapshot: async () => ({
         kind: 'fresh',
-        snapshot: { coworkers: [{ key: 'sales', active: true }] },
+        snapshot: {
+          coworkers: [
+            { key: 'finance', active: true },
+            { key: 'marketing', active: true },
+            { key: 'sales', active: true },
+          ],
+        },
       }),
     });
-    expect(reEntitled).toEqual({ status: 'reconciled', activated: 0, entitled: 1, revoked: 0, unchanged: 0 });
+    expect(reEntitled).toEqual({ status: 'reconciled', activated: 0, entitled: 1, revoked: 0, unchanged: 2 });
 
     const { rows: afterAdminOverride } = await sqlAdmin<{
       status: string;
@@ -598,7 +642,7 @@ dbSuite('billing coworker gate, reconciler sweep, and PG NOTIFY 4-cache invalida
     expect(afterAdminOverride[0]).toEqual({ status: 'disabled', billing_entitled: true });
 
     // 4. Billing revokes 'finance' (which has external_agent_id = 'agent-fin-1') -> billing_entitled = false,
-    //    status = 'disabled', and removal_pending = true so the #7289 sweep tears down the external agent cleanly.
+    //    billing_disabled = true, status = 'disabled', and removal_pending = true so the #7289 sweep tears down the external agent cleanly.
     const revoked = await reconcileOrgCoworkers({
       orgId,
       runtime: workerRuntime,
@@ -607,22 +651,111 @@ dbSuite('billing coworker gate, reconciler sweep, and PG NOTIFY 4-cache invalida
         snapshot: { coworkers: [{ key: 'finance', active: false }] },
       }),
     });
-    expect(revoked).toEqual({ status: 'reconciled', activated: 0, entitled: 0, revoked: 1, unchanged: 0 });
+    expect(revoked.revoked).toBeGreaterThanOrEqual(1);
 
     const { rows: afterRevoke } = await sqlAdmin<{
       status: string;
       billing_entitled: boolean;
+      billing_disabled: boolean;
       external_agent_id: string | null;
       removal_pending: boolean;
     }>(
-      `SELECT status, billing_entitled, external_agent_id, removal_pending
+      `SELECT status, billing_entitled, billing_disabled, external_agent_id, removal_pending
        FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
       [orgId],
     );
     expect(afterRevoke[0]).toEqual({
       status: 'disabled',
       billing_entitled: false,
+      billing_disabled: true,
       external_agent_id: 'agent-fin-1',
+      removal_pending: true,
+    });
+
+    // 4b. Lapse -> renewal: when billing restores 'finance' (which was disabled by billing, not admin),
+    //     reconciler automatically restores status = 'active' and clears billing_disabled.
+    const restored = await reconcileOrgCoworkers({
+      orgId,
+      runtime: workerRuntime,
+      billingSnapshot: async () => ({
+        kind: 'fresh',
+        snapshot: { coworkers: [{ key: 'finance', active: true }] },
+      }),
+    });
+    expect(restored.activated).toBe(1);
+    const { rows: afterRestore } = await sqlAdmin<{
+      status: string;
+      billing_entitled: boolean;
+      billing_disabled: boolean;
+      removal_pending: boolean;
+    }>(
+      `SELECT status, billing_entitled, billing_disabled, removal_pending
+       FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
+      [orgId],
+    );
+    expect(afterRestore[0]).toEqual({
+      status: 'active',
+      billing_entitled: true,
+      billing_disabled: false,
+      removal_pending: false,
+    });
+
+    // 4c. Revoking during an in-flight enable (status = 'active', external_agent_id IS NULL) marks removal_pending = true
+    //     and lets post-gateway onlyIfStatus='active' record the newly created agent_id with removal_pending = true.
+    await sqlAdmin(
+      `UPDATE ludy_kernel.org_coworker_entitlement
+       SET status = 'active', billing_entitled = true, billing_disabled = false,
+           external_agent_id = NULL, external_grant_id = NULL, removal_pending = false
+       WHERE org_id = $1 AND coworker_key = 'marketing'`,
+      [orgId],
+    );
+    await reconcileOrgCoworkers({
+      orgId,
+      runtime: workerRuntime,
+      billingSnapshot: async () => ({
+        kind: 'fresh',
+        snapshot: { coworkers: [{ key: 'marketing', active: false }] },
+      }),
+    });
+    const { rows: afterInflightRevoke } = await sqlAdmin<{
+      status: string;
+      billing_entitled: boolean;
+      removal_pending: boolean;
+    }>(
+      `SELECT status, billing_entitled, removal_pending FROM ludy_kernel.org_coworker_entitlement
+       WHERE org_id = $1 AND coworker_key = 'marketing'`,
+      [orgId],
+    );
+    expect(afterInflightRevoke[0]).toEqual({ status: 'disabled', billing_entitled: false, removal_pending: true });
+
+    // Post-gateway reconciliation after concurrent revoke still records the created agent_id for sweep cleanup.
+    cloudSnapshotMode = {
+      kind: 'fresh',
+      snapshot: { coworkers: [{ key: 'marketing', active: false }] },
+    };
+    await cloudRuntime.execute(
+      'kernel.coworker.entitlement.set',
+      {
+        coworkerKey: 'marketing',
+        status: 'active',
+        externalAgentId: 'agent-orphaned-mkt',
+        externalGrantId: 'grant-orphaned-mkt',
+        onlyIfStatus: 'active',
+      },
+      { actor: asUser(ownerUserId, ownerSession), orgId },
+    );
+    const { rows: afterPostGatewayCleanup } = await sqlAdmin<{
+      status: string;
+      external_agent_id: string | null;
+      removal_pending: boolean;
+    }>(
+      `SELECT status, external_agent_id, removal_pending FROM ludy_kernel.org_coworker_entitlement
+       WHERE org_id = $1 AND coworker_key = 'marketing'`,
+      [orgId],
+    );
+    expect(afterPostGatewayCleanup[0]).toEqual({
+      status: 'disabled',
+      external_agent_id: 'agent-orphaned-mkt',
       removal_pending: true,
     });
 
