@@ -58,10 +58,11 @@ BEGIN
       WHERE c.conrelid = v_reg AND c.conname = v_short || '_cost_object_kind_check'
     ) THEN
       EXECUTE pg_catalog.format(
-        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (cost_object_kind IS NULL OR cost_object_kind IN (''project'', ''contract'', ''department''))',
+        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (cost_object_kind IS NULL OR cost_object_kind IN (''project'', ''contract'', ''department'')) NOT VALID',
         v_table,
         v_short || '_cost_object_kind_check'
       );
+      EXECUTE pg_catalog.format('ALTER TABLE %s VALIDATE CONSTRAINT %I', v_table, v_short || '_cost_object_kind_check');
     END IF;
 
     IF NOT EXISTS (
@@ -69,10 +70,11 @@ BEGIN
       WHERE c.conrelid = v_reg AND c.conname = v_short || '_cost_object_code_check'
     ) THEN
       EXECUTE pg_catalog.format(
-        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (cost_object_code IS NULL OR (pg_catalog.char_length(cost_object_code) BETWEEN 1 AND 64))',
+        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (cost_object_code IS NULL OR (pg_catalog.char_length(cost_object_code) BETWEEN 1 AND 64)) NOT VALID',
         v_table,
         v_short || '_cost_object_code_check'
       );
+      EXECUTE pg_catalog.format('ALTER TABLE %s VALIDATE CONSTRAINT %I', v_table, v_short || '_cost_object_code_check');
     END IF;
   END LOOP;
 END $$;

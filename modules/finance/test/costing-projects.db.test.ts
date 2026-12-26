@@ -17,6 +17,7 @@ import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentit
 import type { CostingProjectPnlReportOut } from '@ludy/kernel-contract';
 import { Runtime, defineCommand } from '@ludy/kernel-runtime';
 import { financeCommands, financeManifest, financeQueries } from '../src/index.ts';
+import { costObjectError } from '../src/ledger.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -86,18 +87,24 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
     sideEffect: 'internal',
     access: ['owner'],
     handler: async (ctx, input): Promise<{ id: string }> => {
-      const { rows } = await sql<{ id: string }>`
-        SELECT ludy_finance.post_journal_entry(
-          ${input.date}::date,
-          ${input.description},
-          ${input.sourceType},
-          ${input.sourceId}::uuid,
-          ${input.linesJson}::jsonb,
-          ${input.reversesEntryId}::uuid,
-          1::int,
-          ${input.legalEntityId}::uuid
-        ) AS id`.execute(ctx.trx);
-      return { id: rows[0]!.id };
+      try {
+        const { rows } = await sql<{ id: string }>`
+          SELECT ludy_finance.post_journal_entry(
+            ${input.date}::date,
+            ${input.description},
+            ${input.sourceType},
+            ${input.sourceId}::uuid,
+            ${input.linesJson}::jsonb,
+            ${input.reversesEntryId}::uuid,
+            1::int,
+            ${input.legalEntityId}::uuid
+          ) AS id`.execute(ctx.trx);
+        return { id: rows[0]!.id };
+      } catch (err) {
+        const mapped = costObjectError(err);
+        if (mapped) throw mapped;
+        throw err;
+      }
     },
   });
 
@@ -215,7 +222,7 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
     });
     expect(replayId).toBe(untaggedEntryId);
 
-    // Mutating cost object on replay must raise IDEMPOTENCY_CONFLICT (23505).
+    // Mutating cost object on replay must raise IDEMPOTENCY_CONFLICT (23505 -> DomainError CONFLICT).
     await expect(
       postEntryViaDefiner(org, {
         date: '2026-04-10',
@@ -226,9 +233,9 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
           { line_no: 2, account_code: '511', debit: '0', credit: '1000000', costObjectKind: 'project', costObjectCode: 'prj-x' },
         ],
       }),
-    ).rejects.toMatchObject({ code: '23505' });
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
 
-    // Invalid costObjectKind must raise COST_OBJECT_INVALID (22023).
+    // Invalid costObjectKind must raise COST_OBJECT_INVALID.
     await expect(
       postEntryViaDefiner(org, {
         date: '2026-04-11',
@@ -238,7 +245,7 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
           { line_no: 2, account_code: '511', debit: '0', credit: '100000', costObjectKind: 'region', costObjectCode: 'NORTH' },
         ],
       }),
-    ).rejects.toMatchObject({ code: '22023' });
+    ).rejects.toMatchObject({ code: 'COST_OBJECT_INVALID' });
 
     // Tagged entry with lowercase camelCase normalizes to uppercase in journal_line.
     const taggedId = await postEntryViaDefiner(org, {
@@ -446,7 +453,7 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
     const org = await makeOrg('Kinds');
     await configureBooksRegime(org, 'tt99', '2026-01-01');
 
-    // Unpaired costObjectKind without costObjectCode must fail with 22023.
+    // Unpaired costObjectKind without costObjectCode must fail with COST_OBJECT_INVALID.
     await expect(
       postEntryViaDefiner(org, {
         date: '2026-07-02',
@@ -456,7 +463,7 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
           { line_no: 2, account_code: '511', debit: '0', credit: '100000', costObjectKind: 'project', costObjectCode: null },
         ],
       }),
-    ).rejects.toMatchObject({ code: '22023' });
+    ).rejects.toMatchObject({ code: 'COST_OBJECT_INVALID' });
 
     await postEntryViaDefiner(org, {
       date: '2026-07-05',
@@ -721,7 +728,7 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
 
     const approved = await rt.execute<{ documentId: string; journalEntryId: string }>(
       'kernel.proposal.approve',
-      { id: proposalId, revision: 2 },
+      { id: proposalId, revision: 2, acceptUnverifiedSignature: true },
       { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
 

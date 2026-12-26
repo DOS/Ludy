@@ -26,7 +26,7 @@ export interface PostingLine {
   partyId: string | null;
   memo: string | null;
   // Optional costing dimension tag persisted onto ludy_finance.journal_line (#13187).
-  costObject?: CostObjectTag | null;
+  costObject?: CostObjectTag | null | undefined;
 }
 
 export interface Posting {

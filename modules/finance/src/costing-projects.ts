@@ -4,7 +4,7 @@
 // ludy_finance.journal_line rows carrying optional cost_object_* tags, plus an Unassigned
 // bucket reconciled independently against the period Income Statement / B02-DNN across
 // VN TT133/TT99 and Global regimes (US GAAP, UK GAAP, IFRS for SMEs).
-// Zero imports from modules/projects and zero direct SQL on ludy_projects.*:
+// Zero imports from modules/projects and zero direct SQL on the projects schema:
 // optional project names are fetched via ctx.query('projects.project.list') when enabled.
 import { sql, type RawBuilder } from 'kysely';
 import type { MemberRole } from '@ludy/db';

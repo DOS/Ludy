@@ -2358,6 +2358,8 @@ export const KERNEL_ERROR_CODES = [
   'EXPENSE_CLAIM_NOT_PREPARABLE',
   'EXPENSE_CLAIM_PARTY_MISMATCH',
   'EXPENSE_CLAIM_PROPOSAL_PENDING',
+  'COST_OBJECT_INVALID',
+  'INVALID_PERIOD',
   'FILE_NOT_FOUND',
   'NON_CASH_VAT_GATE_BLOCKED',
   // The expense variance card compares only a month that has ended (#4392).
