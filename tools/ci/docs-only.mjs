@@ -23,6 +23,9 @@ export const READ_BY_CODE = [
   // (docs/product-owner-config.md says so in its header). protected.yml still runs on them; the full matrix does too.
   /^(?:AGENTS|CLAUDE|CLA|GEMINI)\.md$/,
   /(?:^|\/)agent-autonomy\.md$/,
+  /(?:^|\/)auth\//, // protected path segment in tools/ci/protected-paths.mjs
+  /(?:^|\/)test\/invariant\//, // protected invariant suite path segment
+  /(?:^|\/)node_modules\//, // never treat a node_modules path as docs
   /^docs\/product-owner-config\.md$/,
   /^docs\/security\//, // security docs (including invariant-suite.md) never skip full CI
   /^DESIGN\.md$/, // tools/test/design-tokens.test.ts checks every token rule against its text
@@ -101,7 +104,7 @@ export function changedPaths() {
 // whether or not READ_BY_CODE lists it yet.
 export function decide(eventName, headRef, list = changedPaths, reads = () => [...markdownReadsByCode(process.cwd()).keys()]) {
   if (eventName !== 'pull_request') return { docsOnly: false, reason: `event ${eventName || '<none>'} always runs the full matrix` };
-  if (typeof headRef !== 'string' || headRef === '' || PROTECTED_HEADS.has(headRef)) {
+  if (typeof headRef !== 'string' || headRef === '' || PROTECTED_HEADS.has(headRef) || headRef.startsWith('release/')) {
     return { docsOnly: false, reason: 'a pull request from a protected branch (or with no head branch) always runs the full matrix' };
   }
   let paths;

@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Fail-closed CI path scoping classifier and workflow wiring (#13169).
 // Verifies that push/non-PR events, PRs targeting main/release, PRs from protected head branches, protected-path
-// files, empty/malformed/unknown/mixed file lists always fail closed to full CI, and that ci.yml and e2e.yml run
+// files, DB-test-imported app/e2e files, T12-sensitive app public/build files, symlinks/submodules, and
+// empty/malformed/unknown/mixed file lists always fail closed to full CI, and that ci.yml and e2e.yml run
 // HEAD^1's copy of ci-scope.mjs and preserve their required status check contracts.
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  DB_TEST_SCOPED_DEPS,
   changedPaths,
   classifyCiScope,
   decide,
   formatGithubOutputs,
   isSafeScopedPath,
+  parseRawDiffZ,
 } from '../ci/ci-scope.mjs';
+import { decide as decideDocsOnly, isDocPath } from '../ci/docs-only.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const read = (file: string): string => readFileSync(`${ROOT}.github/workflows/${file}`, 'utf8').replaceAll('\r\n', '\n');
@@ -24,6 +30,25 @@ function jobBlock(workflow: string, id: string): string {
   const rest = workflow.slice(start + 1);
   const next = rest.slice(1).search(/\n {2}[A-Za-z][\w-]*:\n/);
   return next === -1 ? rest : rest.slice(0, next + 1);
+}
+
+function resolveRelativeTsTarget(fromFile: string, specifier: string): string | null {
+  const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), specifier));
+  const candidates = [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.js`,
+    `${base}.mjs`,
+    `${base}/index.ts`,
+    `${base}/index.tsx`,
+    base.replace(/\.js$/, '.ts'),
+    base.replace(/\.js$/, '.tsx'),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(`${ROOT}${candidate}`)) return candidate;
+  }
+  return null;
 }
 
 describe('classifyCiScope fail-closed rules (#13169)', () => {
@@ -61,15 +86,15 @@ describe('classifyCiScope fail-closed rules (#13169)', () => {
     }
   });
 
-  it('always runs full CI on PRs from protected head branches', () => {
-    for (const headRef of ['dev', 'main', 'release', 'release/2026-12', '']) {
+  it('always runs full CI on PRs from protected, empty, or omitted head branches', () => {
+    for (const headRef of ['dev', 'main', 'release', 'release/2026-12', '', undefined]) {
       const res = classifyCiScope({
         eventName: 'pull_request',
         baseRef: 'dev',
         headRef,
         files: ['apps/web/src/app/(en)/en/page.tsx'],
       });
-      expect(res.scope, headRef).toBe('full');
+      expect(res.scope, String(headRef)).toBe('full');
       expect(res.run_db).toBe(true);
       expect(res.run_docker).toBe(true);
     }
@@ -115,6 +140,7 @@ describe('classifyCiScope fail-closed rules (#13169)', () => {
     const res = classifyCiScope({
       eventName: 'pull_request',
       baseRef: 'dev',
+      headRef: 'feat/web-pricing',
       files: [
         'apps/web/src/app/(vi)/page.tsx',
         'apps/web/src/app/(en)/en/pricing/page.tsx',
@@ -132,15 +158,18 @@ describe('classifyCiScope fail-closed rules (#13169)', () => {
     expect(res.reason).not.toContain('pricing.test.ts');
   });
 
-  it('classifies strictly apps/app/** and e2e/** non-protected changes as app_ui_only', () => {
+  it('classifies strictly apps/app/{src,test}/** and e2e/{tests,tests-ai,lib}/** non-protected changes as app_ui_only', () => {
     const res = classifyCiScope({
       eventName: 'pull_request',
       baseRef: 'dev',
+      headRef: 'feat/app-shell',
       files: [
         'apps/app/src/routes/portal.$token.tsx',
         'apps/app/src/components/Shell.tsx',
         'apps/app/test/shell.test.tsx',
         'e2e/tests/inbox.spec.ts',
+        'e2e/tests-ai/vy.spec.ts',
+        'e2e/lib/helpers.ts',
       ],
     });
     expect(res.scope).toBe('app_ui_only');
@@ -172,25 +201,37 @@ describe('classifyCiScope fail-closed rules (#13169)', () => {
     expect(res.run_docker).toBe(false);
   });
 
-  it('fails closed to full CI for docs read by code, mixed scopes, backend paths, Dockerfiles, binaries, unknown top-level files, or empty/malformed lists', () => {
-    const cases: Array<[string, unknown, string[]?]> = [
+  it('fails closed to full CI for DB-test deps, T12-sensitive app files, e2e infra, docs read by code, mixed scopes, Dockerfiles, binaries, or malformed lists', () => {
+    const cases: Array<[string, unknown, string[] | undefined]> = [
+      ['DB test dep: bank-statement.ts', ['apps/app/src/lib/bank-statement.ts'], undefined],
+      ['DB test dep: social-import.ts', ['apps/app/src/lib/social-import.ts'], undefined],
+      ['DB test dep: xlsx.ts', ['apps/app/src/lib/xlsx.ts'], undefined],
+      ['DB test dep: e2e/fake-tax-portal', ['e2e/fake-tax-portal/server.ts'], undefined],
+      ['T12 kernel-image: apps/app/public binary', ['apps/app/public/engine.bin'], undefined],
+      ['T12 kernel-image: apps/app/public/test', ['apps/app/public/test/x.js'], undefined],
+      ['T12 kernel-image: apps/app/vite.config.ts', ['apps/app/vite.config.ts'], undefined],
+      ['T12 kernel-image: apps/app/vite-csp.ts', ['apps/app/vite-csp.ts'], undefined],
+      ['apps/app/index.html', ['apps/app/index.html'], undefined],
+      ['e2e compose file', ['e2e/compose.yml'], undefined],
+      ['e2e fake-model server', ['e2e/fake-model/server.ts'], undefined],
       ['doc read by code', ['docs/assets/readme/README.md'], ['docs/assets/readme']],
-      ['DESIGN.md', ['DESIGN.md']],
-      ['mixed apps/app + apps/kernel', ['apps/app/src/main.tsx', 'apps/kernel/src/routes.ts']],
-      ['mixed apps/app + apps/web', ['apps/app/src/main.tsx', 'apps/web/src/app/(vi)/page.tsx']],
-      ['mixed apps/app + docs', ['apps/app/src/main.tsx', 'docs/plan/vy.md']],
-      ['backend module', ['modules/finance/src/index.ts']],
-      ['shared package', ['packages/ui/src/components/button.tsx']],
-      ['apps/web Dockerfile', ['apps/web/Dockerfile']],
-      ['wasm binary in apps/app', ['apps/app/public/parser.wasm']],
-      ['native addon in apps/app', ['apps/app/src/native.node']],
-      ['node_modules segment', ['apps/app/node_modules/pkg/index.js']],
-      ['unknown top-level file', ['custom-script.sh']],
-      ['empty file list', []],
-      ['non-array files', undefined],
-      ['path traversal', ['apps/app/../kernel/src/http.ts']],
-      ['control char / workflow command', ['apps/app/src/a\n::error::x.tsx']],
-      ['whitespace in path', ['apps/app/src/a b.tsx']],
+      ['DESIGN.md', ['DESIGN.md'], undefined],
+      ['mixed apps/app + apps/kernel', ['apps/app/src/main.tsx', 'apps/kernel/src/routes.ts'], undefined],
+      ['mixed apps/app + apps/web', ['apps/app/src/main.tsx', 'apps/web/src/app/(vi)/page.tsx'], undefined],
+      ['mixed apps/app + docs', ['apps/app/src/main.tsx', 'docs/plan/vy.md'], undefined],
+      ['backend module', ['modules/finance/src/index.ts'], undefined],
+      ['shared package', ['packages/ui/src/components/button.tsx'], undefined],
+      ['apps/web Dockerfile', ['apps/web/Dockerfile'], undefined],
+      ['apps/web suffix Dockerfile', ['apps/web/prod.Dockerfile'], undefined],
+      ['wasm binary in apps/app/src', ['apps/app/src/parser.wasm'], undefined],
+      ['native addon in apps/app/src', ['apps/app/src/native.node'], undefined],
+      ['node_modules segment', ['apps/app/src/node_modules/pkg/index.js'], undefined],
+      ['unknown top-level file', ['custom-script.sh'], undefined],
+      ['empty file list', [], undefined],
+      ['non-array files', undefined, undefined],
+      ['path traversal', ['apps/app/src/../../kernel/src/http.ts'], undefined],
+      ['control char / workflow command', ['apps/app/src/a\n::error::x.tsx'], undefined],
+      ['whitespace in path', ['apps/app/src/a b.tsx'], undefined],
     ];
     for (const [label, files, codeReadPrefixes] of cases) {
       const res = classifyCiScope({
@@ -210,6 +251,121 @@ describe('classifyCiScope fail-closed rules (#13169)', () => {
     }
   });
 
+  it('never skips db shards for any file under apps/app, apps/web, or e2e imported (directly or transitively) by *.db.test.ts', () => {
+    expect(DB_TEST_SCOPED_DEPS.length).toBeGreaterThan(0);
+    const dbTests = execFileSync('git', ['ls-files', '-z', '--', '*.db.test.ts'], { cwd: ROOT, encoding: 'utf8' })
+      .split('\0')
+      .filter(Boolean);
+    expect(dbTests.length).toBeGreaterThan(0);
+
+    const importRe = /(?:from|import|require)\s*\(?\s*['"](\.[^'"]+)['"]/g;
+    const directTargets = new Map<string, string>();
+    for (const testFile of dbTests) {
+      const content = readFileSync(`${ROOT}${testFile}`, 'utf8');
+      for (const match of content.matchAll(importRe)) {
+        const spec = match[1];
+        if (!spec) continue;
+        const resolved = resolveRelativeTsTarget(testFile, spec);
+        if (
+          resolved &&
+          (resolved.startsWith('apps/app/') || resolved.startsWith('apps/web/') || resolved.startsWith('e2e/'))
+        ) {
+          if (!directTargets.has(resolved)) directTargets.set(resolved, testFile);
+        }
+      }
+    }
+
+    // Sanity check: the scan finds the known cross-boundary DB test imports.
+    expect([...directTargets.keys()]).toEqual(
+      expect.arrayContaining([
+        'apps/app/src/lib/bank-statement.ts',
+        'apps/app/src/lib/social-import.ts',
+        'e2e/fake-tax-portal/server.ts',
+      ]),
+    );
+
+    // Walk transitive imports inside apps/app, apps/web, and e2e.
+    const allTargets = new Map(directTargets);
+    const queue = [...directTargets.keys()];
+    while (queue.length > 0) {
+      const current = queue.pop();
+      if (!current) continue;
+      const origin = allTargets.get(current) ?? current;
+      const content = readFileSync(`${ROOT}${current}`, 'utf8');
+      for (const match of content.matchAll(importRe)) {
+        const spec = match[1];
+        if (!spec) continue;
+        const resolved = resolveRelativeTsTarget(current, spec);
+        if (
+          resolved &&
+          (resolved.startsWith('apps/app/') || resolved.startsWith('apps/web/') || resolved.startsWith('e2e/')) &&
+          !allTargets.has(resolved)
+        ) {
+          allTargets.set(resolved, origin);
+          queue.push(resolved);
+        }
+      }
+    }
+
+    const uncovered = [...allTargets.entries()]
+      .filter(([target]) => {
+        const res = classifyCiScope({
+          eventName: 'pull_request',
+          baseRef: 'dev',
+          headRef: 'feat/test',
+          files: [target],
+        });
+        return res.scope !== 'full' || !res.run_db;
+      })
+      .map(([target, origin]) => `${target} (imported by ${origin}): add to DB_TEST_SCOPED_DEPS in tools/ci/ci-scope.mjs`);
+
+    expect(uncovered).toEqual([]);
+  }, 30_000);
+
+  it('keeps docs-only.mjs and ci-scope.mjs in 100% parity on protected heads and protected Markdown paths', () => {
+    const protectedMarkdowns = [
+      'AGENTS.md',
+      'CLAUDE.md',
+      'CLA.md',
+      'GEMINI.md',
+      'docs/product-owner-config.md',
+      'docs/agent-autonomy.md',
+      'docs/security/invariant-suite.md',
+      'docs/auth/overview.md',
+      'docs/plan/auth/oauth.md',
+      'docs/test/invariant/rules.md',
+      'docs/node_modules/pkg.md',
+    ];
+    for (const md of protectedMarkdowns) {
+      expect(isDocPath(md), md).toBe(false);
+      const docsRes = decideDocsOnly('pull_request', 'docs/update', () => [md], () => []);
+      const scopeRes = classifyCiScope({
+        eventName: 'pull_request',
+        baseRef: 'dev',
+        headRef: 'docs/update',
+        files: [md],
+        codeReadPrefixes: [],
+      });
+      expect(docsRes.docsOnly, md).toBe(false);
+      expect(scopeRes.docs_only, md).toBe(false);
+      expect(scopeRes.scope, md).toBe('full');
+    }
+
+    for (const headRef of ['dev', 'main', 'release', 'release/v1']) {
+      const docsRes = decideDocsOnly('pull_request', headRef, () => ['docs/plan/vy.md'], () => []);
+      const scopeRes = classifyCiScope({
+        eventName: 'pull_request',
+        baseRef: 'dev',
+        headRef,
+        files: ['docs/plan/vy.md'],
+        codeReadPrefixes: [],
+      });
+      expect(docsRes.docsOnly, headRef).toBe(false);
+      expect(scopeRes.docs_only, headRef).toBe(false);
+      expect(scopeRes.scope, headRef).toBe('full');
+    }
+  });
+
   it('validates safe scoped paths and formats GitHub Action outputs', () => {
     expect(isSafeScopedPath('apps/web/src/app/(vi)/[slug]/page.tsx')).toBe(true);
     expect(isSafeScopedPath('apps/app/src/routes/portal.$token.tsx')).toBe(true);
@@ -221,6 +377,7 @@ describe('classifyCiScope fail-closed rules (#13169)', () => {
       classifyCiScope({
         eventName: 'pull_request',
         baseRef: 'dev',
+        headRef: 'feat/ui',
         files: ['apps/app/src/main.tsx'],
       }),
     );
@@ -240,7 +397,35 @@ describe('classifyCiScope fail-closed rules (#13169)', () => {
   });
 });
 
-describe('decide CLI helper fails closed (#13169)', () => {
+describe('parseRawDiffZ and decide CLI helper fail closed (#13169)', () => {
+  it('parses normal raw diff entries and rejects symlinks, submodules, renames, or malformed records', () => {
+    const valid =
+      ':100644 100644 aaaaaaa bbbbbbb M\0apps/web/src/app/(vi)/page.tsx\0' +
+      ':000000 100755 0000000 ccccccc A\0apps/app/src/main.tsx\0';
+    expect(parseRawDiffZ(valid)).toEqual(['apps/web/src/app/(vi)/page.tsx', 'apps/app/src/main.tsx']);
+    expect(parseRawDiffZ('')).toEqual([]);
+
+    // Symlink (120000) added or deleted must fail closed.
+    expect(() =>
+      parseRawDiffZ(':000000 120000 0000000 ddddddd A\0apps/app/src/escape.ts\0'),
+    ).toThrow(/symlink|gitlink/);
+    expect(() =>
+      parseRawDiffZ(':120000 000000 ddddddd 0000000 D\0apps/web/src/link.ts\0'),
+    ).toThrow(/symlink|gitlink/);
+
+    // Submodule / gitlink (160000) must fail closed.
+    expect(() =>
+      parseRawDiffZ(':000000 160000 0000000 eeeeeee A\0apps/app/src/sub\0'),
+    ).toThrow(/symlink|gitlink/);
+
+    // Unexpected rename record or malformed output must fail closed.
+    expect(() =>
+      parseRawDiffZ(':100644 100644 aaaaaaa bbbbbbb R100\0apps/app/src/a.ts\0'),
+    ).toThrow(/rename/);
+    expect(() => parseRawDiffZ('not-a-raw-diff\0apps/app/src/a.ts\0')).toThrow(/metadata/);
+    expect(() => parseRawDiffZ(':100644 100644 aaaaaaa bbbbbbb M\0apps/app/src/a.ts')).toThrow(/unterminated/);
+  });
+
   it('exposes changedPaths and fails closed when headRef is missing or git/reads throw', () => {
     expect(typeof changedPaths).toBe('function');
 
@@ -323,6 +508,7 @@ describe('workflow wiring for ci-scope (#13169)', () => {
     expect(check).toContain('RUN_E2E: ${{ needs.changes.outputs.run_e2e }}');
     expect(check).toContain('RUN_DOCKER: ${{ needs.changes.outputs.run_docker }}');
     expect(check).toContain('test "$DOCS_ONLY" = false || test "$SCOPE" = docs_only');
+    expect(check).toContain('test "$RUN_WEB" = true && test "$SKIP_WEB" = false');
     expect(check).toContain('for result in "$STATIC" "$TYPECHECK" "$UNIT" "$KNIP"; do');
     expect(check).toContain('require_if "$RUN_DB" "$DB"');
     expect(check).toContain('require_if "$RUN_DOCKER" "$KERNEL"');

@@ -82,7 +82,7 @@ export function decide(eventName, headRef, list = changedPaths) {
     const reason = `event ${eventName || '<none>'} always runs the full matrix`;
     return { skipWeb: false, invariantOnly: false, webReason: reason, invariantReason: reason };
   }
-  if (typeof headRef !== 'string' || headRef === '' || PROTECTED_HEADS.has(headRef)) {
+  if (typeof headRef !== 'string' || headRef === '' || PROTECTED_HEADS.has(headRef) || headRef.startsWith('release/')) {
     const reason = 'a pull request from a protected branch (or with no head branch) always runs the full matrix';
     return { skipWeb: false, invariantOnly: false, webReason: reason, invariantReason: reason };
   }

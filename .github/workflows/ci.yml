@@ -843,7 +843,7 @@ jobs:
           done
           case "$SCOPE" in
             web_only)
-              test "$RUN_WEB" = true
+              test "$RUN_WEB" = true && test "$SKIP_WEB" = false
               test "$RUN_DB" = false && test "$RUN_BACKEND" = false && test "$RUN_APP" = false && test "$RUN_E2E" = false && test "$RUN_DOCKER" = false
               ;;
             app_ui_only)

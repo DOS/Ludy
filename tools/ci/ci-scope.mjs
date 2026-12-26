@@ -19,7 +19,7 @@
 //                                  to $GITHUB_OUTPUT (or prints JSON when --json is passed)
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { isDocPath, markdownReadsByCode } from './docs-only.mjs';
 import { classify as classifyProtectedPaths } from './protected-paths.mjs';
 
@@ -29,7 +29,16 @@ const PROTECTED_HEADS = new Set(['dev', 'main', 'release']);
 // Allow plain workspace path characters including Next.js route groups/dynamic segments `()`, `[]` and TanStack Router `$`.
 // Control chars, whitespace, quotes, backslashes, colons, empty segments, `.`, `..`, and `node_modules` fail closed.
 const SAFE_PATH_RE = /^[\w./()$[\]-]+$/;
-const DISALLOWED_SCOPED_FILE_RE = /(?:^|\/)Dockerfile(?:\.|$)|\.(?:wasm|node|so|dylib|dll|exe)$/i;
+const DISALLOWED_SCOPED_FILE_RE = /(?:^|\/)Dockerfile(?:\.|$)|\.dockerfile$|\.(?:wasm|node|so|dylib|dll|exe)$/i;
+const DISALLOWED_GIT_MODES = new Set(['120000', '160000']);
+
+// Runtime/helper files under apps/app/ or e2e/ imported (directly or transitively) by *.db.test.ts suites.
+// Any change here MUST run the database shards (full CI). tools/test/ci-scope.test.ts enforces this list against
+// the live import graph of every *.db.test.ts file so new cross-boundary imports cannot silently skip db shards.
+export const DB_TEST_SCOPED_DEPS = [
+  /^apps\/app\/src\/lib\/(?:bank-statement|social-import|xlsx)\.ts$/,
+  /^e2e\/fake-tax-portal\//,
+];
 
 /**
  * @typedef {'full' | 'docs_only' | 'web_only' | 'app_ui_only'} CiScopeName
@@ -124,10 +133,17 @@ function isWebScopedPath(path) {
 
 /** @param {string} path @returns {boolean} */
 function isAppUiScopedPath(path) {
+  if (!isSafeScopedPath(path) || DISALLOWED_SCOPED_FILE_RE.test(path)) return false;
+  if (DB_TEST_SCOPED_DEPS.some((re) => re.test(path))) return false;
+  // Restrict apps/app/ to src/ and test/ so apps/app/public/** and Vite/build configs (bundled into the kernel
+  // container image and checked by kernel-image T12) always run full CI; restrict e2e/ to test specs and helpers
+  // so e2e/fake-tax-portal/**, e2e/fake-model/**, and compose files always run full CI.
   return (
-    isSafeScopedPath(path) &&
-    (path.startsWith('apps/app/') || path.startsWith('e2e/')) &&
-    !DISALLOWED_SCOPED_FILE_RE.test(path)
+    path.startsWith('apps/app/src/') ||
+    path.startsWith('apps/app/test/') ||
+    path.startsWith('e2e/tests/') ||
+    path.startsWith('e2e/tests-ai/') ||
+    path.startsWith('e2e/lib/')
   );
 }
 
@@ -150,7 +166,7 @@ function isProtectedHeadRef(ref) {
  *   baseRef?: unknown,
  *   headRef?: unknown,
  *   files?: unknown,
- *   codeReadPrefixes?: string[],
+ *   codeReadPrefixes?: string[] | undefined,
  * }} input
  * @returns {CiScopeResult}
  */
@@ -166,7 +182,7 @@ export function classifyCiScope(input) {
   if (isFullCiBaseRef(baseRef)) {
     return fullResult('pull request targeting main, release, or an unset base branch always runs the full matrix');
   }
-  if (headRef !== undefined && isProtectedHeadRef(headRef)) {
+  if (isProtectedHeadRef(headRef)) {
     return fullResult('pull request from a protected or empty head branch always runs the full matrix');
   }
   if (!Array.isArray(files) || files.length === 0) {
@@ -218,16 +234,49 @@ function git(args, cwd) {
 }
 
 /**
+ * Parse `git diff --no-ext-diff --raw --no-renames -z` output and fail closed on symlinks (120000),
+ * gitlinks/submodules (160000), unexpected rename/copy records, or malformed entries.
+ * @param {string} raw
+ * @returns {string[]}
+ */
+export function parseRawDiffZ(raw) {
+  if (typeof raw !== 'string') throw new Error('expected raw diff string');
+  if (raw === '') return [];
+  const fields = raw.split('\0');
+  if (fields[fields.length - 1] !== '') throw new Error('unterminated raw diff output');
+  fields.pop();
+  if (fields.length % 2 !== 0) throw new Error('odd field count in raw diff output');
+
+  /** @type {string[]} */
+  const paths = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const meta = fields[i] ?? '';
+    const filePath = fields[i + 1] ?? '';
+    const match = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/.exec(meta);
+    if (!match) throw new Error('unexpected raw diff metadata record');
+    const oldMode = match[1] ?? '';
+    const newMode = match[2] ?? '';
+    const status = match[3] ?? '';
+    if (status === 'R' || status === 'C') throw new Error('unexpected rename/copy in --no-renames diff');
+    if (DISALLOWED_GIT_MODES.has(oldMode) || DISALLOWED_GIT_MODES.has(newMode)) {
+      throw new Error('symlink or gitlink change requires full CI');
+    }
+    if (!filePath) throw new Error('empty path in raw diff output');
+    paths.push(filePath);
+  }
+  return paths;
+}
+
+/**
  * List changed files between HEAD^1 and HEAD on GitHub's two-parent pull request merge commit.
- * --no-renames lists both old and new paths, so moving a file into a scoped directory cannot hide the source path.
+ * Uses `--raw --no-renames -z` so both sides of a rename are listed and symlinks/submodules fail closed.
  * @returns {string[]}
  */
 export function changedPaths() {
   const parents = git(['rev-list', '--parents', '-n', '1', 'HEAD']).trim().split(/\s+/);
   if (parents.length !== 3) throw new Error(`HEAD is not a two-parent merge commit (${parents.length - 1} parents)`);
-  return git(['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--name-only', '--no-renames', '-z', 'HEAD^1', 'HEAD'])
-    .split('\0')
-    .filter((p) => p !== '');
+  const raw = git(['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--raw', '--no-renames', '-z', 'HEAD^1', 'HEAD']);
+  return parseRawDiffZ(raw);
 }
 
 /**
@@ -236,8 +285,8 @@ export function changedPaths() {
  *   eventName?: unknown,
  *   baseRef?: unknown,
  *   headRef?: unknown,
- *   list?: () => string[],
- *   reads?: () => string[],
+ *   list?: (() => string[]) | undefined,
+ *   reads?: (() => string[]) | undefined,
  * }} options
  * @returns {CiScopeResult}
  */
@@ -298,7 +347,7 @@ export function formatGithubOutputs(result) {
   ].join('\n');
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   let result;
   try {
     result = decide({

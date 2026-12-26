@@ -62,6 +62,10 @@ describe('which paths are docs (#9454)', () => {
       'CLA.md',
       'GEMINI.md',
       'docs/agent-autonomy.md',
+      'docs/auth/overview.md',
+      'docs/plan/auth/oauth.md',
+      'docs/test/invariant/rules.md',
+      'docs/node_modules/pkg.md',
       'docs/product-owner-config.md',
       'docs/security/invariant-suite.md',
       'DESIGN.md',
@@ -105,7 +109,7 @@ describe('the decision fails closed (#9454)', () => {
 
   it('runs the full matrix for a pull request from dev, main or release, or with no head branch', () => {
     // A protected branch's head is a commit deploy.yml checks the required gates on: a fast run must never stand in for the full one.
-    for (const head of ['dev', 'main', 'release', '', undefined]) expect(decide('pull_request', head, docs, none).docsOnly, String(head)).toBe(false);
+    for (const head of ['dev', 'main', 'release', 'release/v1', '', undefined]) expect(decide('pull_request', head, docs, none).docsOnly, String(head)).toBe(false);
   });
 
   it('runs the full matrix when the changed files or the code reads cannot be listed, or there are no changed files', () => {
