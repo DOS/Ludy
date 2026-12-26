@@ -199,7 +199,7 @@ export async function runAdsConversionDeliver(
         ? currentDestinationMode === 'stub'
           ? 'stub'
           : 'test_event'
-        : currentDestinationMode;
+        : 'live';
   const effectiveTestMode = transportMode !== 'live';
 
   if (loaded.sourceType !== 'test_event' && (!loaded.consentActive || loaded.partyErased)) {
@@ -221,9 +221,21 @@ export async function runAdsConversionDeliver(
     return 'skipped';
   }
   if (loaded.transportMode === 'live' && loaded.testMode) {
-    // Keep live-queued orders untouched in the queue while a destination is temporarily in testMode
-    // so they are never demoted to test_event/stub or scrubbed before returning to live delivery.
-    return 'skipped';
+    // Fail cleanly out of the minute sweep without demoting transport_mode or scrubbing hashes,
+    // so live-queued orders neither starve other orgs' sweeps nor leak as test/stub deliveries.
+    await deps.runtime.execute(
+      'ads.conversion.delivery_record',
+      {
+        eventLogId: loaded.eventLogId,
+        destinationId: loaded.destinationId,
+        outcome: 'failed',
+        transportMode: 'live',
+        errorCode: 'LIVE_EVENT_REQUIRES_LIVE_MODE',
+        responseSummary: 'Queued live conversion blocked because destination is currently in test mode',
+      },
+      ctx,
+    );
+    return 'failed';
   }
   if (transportMode === 'test_event' && !loaded.testMode) {
     await deps.runtime.execute(

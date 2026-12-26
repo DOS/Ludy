@@ -960,6 +960,13 @@ export const adsConversionRetry = defineCommand({
         );
       }
     }
+    if (row.source_type !== 'test_event' && row.transport_mode === 'live' && dest?.test_mode) {
+      throw new DomainError(
+        'LIVE_EVENT_REQUIRES_LIVE_MODE',
+        409,
+        'Chỉ có thể gửi lại sự kiện thật khi đích đang ở chế độ chạy thật',
+      );
+    }
     if (row.source_type !== 'test_event') {
       if (!dest || !dest.enabled) {
         throw new DomainError(
@@ -1016,7 +1023,7 @@ export const adsConversionDeliveryRecord = defineCommand({
 
     const row = await ctx.trx
       .selectFrom('ludy_ads.conversion_event_log')
-      .select(['id', 'destination_id', 'status', 'attempt_count'])
+      .select(['id', 'destination_id', 'status', 'attempt_count', 'transport_mode'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.eventLogId)
       .forUpdate()
@@ -1088,9 +1095,13 @@ export const adsConversionDeliveryRecord = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', row.destination_id)
       .executeTakeFirst();
-    // Do not let leftover non-live ('stub' or 'test_event') rows reset or inflate health counters
-    // after a destination has been switched to live mode.
-    const updateDestHealth = !(input.transportMode !== 'live' && dest && !dest.test_mode);
+    // Do not let mode-mismatched rows (leftover non-live rows on a live destination, or live-queued
+    // rows blocked while a destination is in test mode) reset or inflate destination health counters.
+    const updateDestHealth =
+      !dest ||
+      (dest.test_mode
+        ? row.transport_mode !== 'live' && input.transportMode !== 'live'
+        : input.transportMode === 'live');
 
     if (updateDestHealth && input.outcome === 'sent') {
       await ctx.trx

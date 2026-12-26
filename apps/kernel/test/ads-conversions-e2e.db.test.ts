@@ -501,8 +501,9 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
     expect(liveOrderEvent).toBeDefined();
     expect(liveOrderEvent?.transportMode).toBe('live');
 
-    // Temporarily toggle destination to testMode with a valid testEventCode -> worker skips the
-    // live-queued row without sending a test_event/stub or scrubbing its hashes.
+    // Temporarily toggle destination to testMode with a valid testEventCode -> worker fails the
+    // live-queued row cleanly out of the sweep with LIVE_EVENT_REQUIRES_LIVE_MODE without sending
+    // a test_event/stub, demoting transportMode, scrubbing hashes, or inflating health counters.
     await runtime.execute<AdsConversionDestinationView>(
       'ads.conversion.destination_save',
       {
@@ -520,7 +521,7 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
       { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
     );
     let debugTestModeVendorCalls = 0;
-    const debugSkipOutcome = await runAdsConversionDeliver(
+    const debugBlockOutcome = await runAdsConversionDeliver(
       {
         runtime: workerRuntime,
         workerDb,
@@ -528,37 +529,15 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
         egress: {
           resolve: async () => {
             debugTestModeVendorCalls += 1;
-            throw new Error('live-queued order must be skipped while destination is in testMode');
+            throw new Error('live-queued order must be blocked while destination is in testMode');
           },
         },
       },
       { orgId, eventLogId: liveOrderEvent!.id, destinationId: liveRecoveryDestId },
     );
-    expect(debugSkipOutcome).toBe('skipped');
+    expect(debugBlockOutcome).toBe('failed');
     expect(debugTestModeVendorCalls).toBe(0);
 
-    const liveLogsWhileTest = await runtime.query<AdsConversionEventLogView[]>(
-      'ads.conversion.event_log',
-      { destinationId: liveRecoveryDestId, limit: 5 },
-      { actor: asOwner(), orgId },
-    );
-    const liveRowWhileTest = liveLogsWhileTest.find((row) => row.id === liveOrderEvent!.id);
-    expect(liveRowWhileTest?.status).toBe('queued');
-    expect(liveRowWhileTest?.transportMode).toBe('live');
-
-    // Defense-in-depth: recording a failed non-live attempt must never overwrite the queued 'live' transportMode.
-    await workerRuntime.execute(
-      'ads.conversion.delivery_record',
-      {
-        eventLogId: liveOrderEvent!.id,
-        destinationId: liveRecoveryDestId,
-        outcome: 'failed',
-        transportMode: 'test_event',
-        errorCode: 'SIMULATED_DEBUG_FAILURE',
-        responseSummary: 'simulated_debug_failure',
-      },
-      { actor: { type: 'system', component: 'ads.conversions' }, orgId },
-    );
     const liveLogsAfterFail = await runtime.query<AdsConversionEventLogView[]>(
       'ads.conversion.event_log',
       { destinationId: liveRecoveryDestId, limit: 5 },
@@ -567,6 +546,26 @@ suite('outbound Ad Conversions API worker pipeline, stub mode, advisor, and rese
     const liveRowAfterFail = liveLogsAfterFail.find((row) => row.id === liveOrderEvent!.id);
     expect(liveRowAfterFail?.status).toBe('failed');
     expect(liveRowAfterFail?.transportMode).toBe('live');
+    expect(liveRowAfterFail?.lastErrorCode).toBe('LIVE_EVENT_REQUIRES_LIVE_MODE');
+
+    // Blocking a live-queued row during testMode must not corrupt destination health counters.
+    const destsWhileTest = await runtime.query<AdsConversionDestinationView[]>(
+      'ads.conversion.destinations',
+      {},
+      { actor: asOwner(), orgId },
+    );
+    const liveRecoveryDestWhileTest = destsWhileTest.find((d) => d.id === liveRecoveryDestId);
+    expect(liveRecoveryDestWhileTest?.consecutiveFailures).toBe(0);
+    expect(liveRecoveryDestWhileTest?.lastErrorCode).toBeNull();
+
+    // Retrying a live-queued row while the destination is still in testMode must be refused cleanly.
+    await expect(
+      runtime.execute(
+        'ads.conversion.retry',
+        { eventLogId: liveOrderEvent!.id },
+        { actor: asOwner(), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LIVE_EVENT_REQUIRES_LIVE_MODE' });
 
     // Switch back to live: retry must succeed and proceed to live delivery (not blocked as test_event).
     await runtime.execute<AdsConversionDestinationView>(
