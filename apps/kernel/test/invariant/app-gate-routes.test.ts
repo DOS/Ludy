@@ -269,6 +269,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/payment-disbursement/:provider/webhook/:hookKey': { app: 'finance', gate: 'sql', why: '#12946 (graduated from #12945: ludy_finance.disbursement_hook_lookup + disbursement_hook_put_notice gate org_app_on(finance) -> opaque 404)' },
   // #12738 (Slice 1D Step 0): optional signed internal billing cache-invalidation route; Step 1 moves this route from 'pending' to app: 'kernel', gate: 'kernel'.
   '/api/internal/billing/invalidate': { app: 'pending', gate: 'pending', why: '#12738 (Slice 1D Step 0 pre-registration for optional signed internal billing cache-invalidation route; Step 1 moves to app kernel / gate kernel)' },
+  // #13133 (Projects Wave 45B Step 0): Client Portal RFI & Submittal sign-off decision route; Batch 101 promotion moves to gate: 'sql'.
+  '/api/projects/portal/rfi-submittal/decide': { app: 'projects', gate: 'pending', why: '#13133 (Wave 45B Step 0 pre-registration for Client Portal RFI & Submittal sign-off route; Batch 101 moves to gate sql via public_page_org + runtime.appEntitled + portal_rfi_submittal_decide)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
