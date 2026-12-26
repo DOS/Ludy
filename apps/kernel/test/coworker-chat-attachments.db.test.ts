@@ -621,4 +621,115 @@ suite('Vy chat attachments backend (#13114 Slice 1b)', () => {
     expect(orphanSweep?.deleted).toBeGreaterThanOrEqual(1);
     expect(store.blobs.has(keyB)).toBe(false);
   });
+
+  it('enforces viewer role refusal, kill-switch refusal, 10-pending thread cap, and dispatch validation', async () => {
+    const tokenOwner = await tokenFor(accounts.owner);
+    const viewerToken = await tokenFor(accounts.viewer);
+    const thread = await createThreadFor(accounts.owner);
+
+    // 1. Viewer without vy.use is refused with 403
+    const viewerUpload = await uploadFile(
+      viewerToken,
+      orgId,
+      'gm',
+      thread.id,
+      new File([SAMPLE_PDF], 'viewer.pdf', { type: 'application/pdf' }),
+    );
+    expect(viewerUpload.status).toBe(403);
+
+    // 2. Global 'ai' kill switch refuses attachment upload with 403 KILL_SWITCH_ON
+    await sqlAdmin(`SELECT ludy_kernel.global_kill_switch_set('ai', true, 'attachment test', 'test')`);
+    try {
+      const blocked = await uploadFile(
+        tokenOwner,
+        orgId,
+        'gm',
+        thread.id,
+        new File([SAMPLE_PDF], 'blocked.pdf', { type: 'application/pdf' }),
+      );
+      expect(blocked.status).toBe(403);
+      expect(await blocked.json()).toMatchObject({ code: 'KILL_SWITCH_ON' });
+    } finally {
+      await sqlAdmin(`SELECT ludy_kernel.global_kill_switch_set('ai', false, 'attachment test done', 'test')`);
+    }
+
+    // 3. Per-thread pending cap (10): 10 pending uploads succeed, 11th returns 422 ATTACHMENT_LIMIT_EXCEEDED
+    const uploadedIds: string[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      const pdf = new TextEncoder().encode(`%PDF-1.4\n% cap-${i}\n%%EOF\n`);
+      const res = await uploadFile(
+        tokenOwner,
+        orgId,
+        'gm',
+        thread.id,
+        new File([pdf], `cap-${i}.pdf`, { type: 'application/pdf' }),
+      );
+      expect(res.status).toBe(201);
+      uploadedIds.push(((await res.json()) as { attachment: CoworkerAttachmentView }).attachment.id);
+    }
+    const eleventh = await uploadFile(
+      tokenOwner,
+      orgId,
+      'gm',
+      thread.id,
+      new File([new TextEncoder().encode('%PDF-1.4\n% cap-10\n%%EOF\n')], 'cap-10.pdf', { type: 'application/pdf' }),
+    );
+    expect(eleventh.status).toBe(422);
+    expect(await eleventh.json()).toMatchObject({ code: 'ATTACHMENT_LIMIT_EXCEEDED' });
+
+    // 4. Dispatch target validation: crm_dossier requires partyId or dealId (422); esign_draft PDF succeeds (201)
+    const firstId = uploadedIds[0]!;
+    const crmMissingTarget = await app.request(
+      `/api/orgs/${orgId}/coworkers/gm/threads/${thread.id}/attachments/${firstId}/dispatch`,
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${tokenOwner}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ target: 'crm_dossier' }),
+      },
+    );
+    expect(crmMissingTarget.status).toBe(422);
+
+    const esignPdf = await app.request(
+      `/api/orgs/${orgId}/coworkers/gm/threads/${thread.id}/attachments/${firstId}/dispatch`,
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${tokenOwner}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ target: 'esign_draft' }),
+      },
+    );
+    expect(esignPdf.status).toBe(201);
+    const esignJson = (await esignPdf.json()) as { target: string; result: { fileId: string } };
+    expect(esignJson.target).toBe('esign_draft');
+    expect(esignJson.result.fileId).toBeTruthy();
+
+    // 5. PNG cannot be dispatched to esign_draft, crm_dossier, or hr_cv (415)
+    // Delete one pending PDF first so we can upload a PNG in the same thread
+    const delOne = await app.request(
+      `/api/orgs/${orgId}/coworkers/gm/threads/${thread.id}/attachments/${uploadedIds[9]!}`,
+      { method: 'DELETE', headers: { authorization: `Bearer ${tokenOwner}` } },
+    );
+    expect(delOne.status).toBe(204);
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const pngUpload = await uploadFile(
+      tokenOwner,
+      orgId,
+      'gm',
+      thread.id,
+      new File([pngBytes], 'receipt.png', { type: 'image/png' }),
+    );
+    expect(pngUpload.status).toBe(201);
+    const pngId = ((await pngUpload.json()) as { attachment: CoworkerAttachmentView }).attachment.id;
+
+    for (const target of ['esign_draft', 'crm_dossier', 'hr_cv'] as const) {
+      const badMime = await app.request(
+        `/api/orgs/${orgId}/coworkers/gm/threads/${thread.id}/attachments/${pngId}/dispatch`,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${tokenOwner}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ target }),
+        },
+      );
+      expect(badMime.status, `PNG -> ${target}`).toBe(415);
+    }
+  });
 });

@@ -125,8 +125,13 @@ export function readXlsxText(bytes: Uint8Array): { text: string; sheets: number;
     totalChars += block.length + (sections.length > 1 ? 2 : 0);
   }
   if (!truncated && sheets === EXTRACT_LIMITS.maxXlsxTextSheets) {
-    const extraSheet = readSheetAt(bytes, EXTRACT_LIMITS.maxXlsxTextSheets, { ...XLSX_TEXT_LIMITS, maxRows: 1 });
-    if (extraSheet) truncated = true;
+    try {
+      const extraSheet = readSheetAt(bytes, EXTRACT_LIMITS.maxXlsxTextSheets, { ...XLSX_TEXT_LIMITS, maxRows: 1 });
+      if (extraSheet) truncated = true;
+    } catch (err) {
+      if (err instanceof XlsxError) truncated = true;
+      else throw err;
+    }
   }
   return { text: sections.join('\n\n').slice(0, maxChars), sheets, truncated };
 }
