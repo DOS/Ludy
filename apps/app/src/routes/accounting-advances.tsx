@@ -361,7 +361,7 @@ export function NewAdvanceSheet({
   };
 
   const handleSave = async (submitForApproval: boolean) => {
-    if (accountsLoading || isAnyReceiptUploading) return;
+    if (accountsLoading) return;
     setSubmitError(null);
     if (!validate()) return;
     setSubmittingMode(submitForApproval ? 'approve' : 'draft');
@@ -1030,6 +1030,7 @@ export function NewExpenseClaimSheet({
       const { files } = await uploadFiles([file], 'expense_receipt', orgSlug);
       if (
         sheetSessionRef.current !== session ||
+        getCurrentOrg() !== orgSlug ||
         !activeLineIdsRef.current.has(localId) ||
         receiptUploadGenRef.current.get(localId) !== gen
       ) {
@@ -1048,6 +1049,7 @@ export function NewExpenseClaimSheet({
     } catch (err) {
       if (
         sheetSessionRef.current !== session ||
+        getCurrentOrg() !== orgSlug ||
         !activeLineIdsRef.current.has(localId) ||
         receiptUploadGenRef.current.get(localId) !== gen
       ) {
@@ -1432,7 +1434,9 @@ export function NewExpenseClaimSheet({
               const vendorId = `${fieldPrefix}-l${idx}-vendor`;
               const vendorTaxId = `${fieldPrefix}-l${idx}-vendor-tax`;
               const purchaseDocId = `${fieldPrefix}-l${idx}-purchase-doc`;
-              const receiptInputId = `${fieldPrefix}-l${idx}-receipt-file`;
+              const receiptBtnId = `${fieldPrefix}-l${idx}-receipt-btn`;
+              const receiptHintId = `${fieldPrefix}-l${idx}-receipt-hint`;
+              const receiptErrId = `${fieldPrefix}-l${idx}-receipt-err`;
               const receiptErr = receiptErrors[line.localId];
               const isUploadingLine = Boolean(uploadingLineIds[line.localId]);
               const isDraggingLine = draggingLineId === line.localId;
@@ -1711,7 +1715,7 @@ export function NewExpenseClaimSheet({
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor={receiptInputId}>{t('fields.receiptAttachmentOptional')}</Label>
+                    <Label htmlFor={receiptBtnId}>{t('fields.receiptAttachmentOptional')}</Label>
                     <div
                       className={`rounded-lg border border-dashed p-3 transition-colors ${
                         isDraggingLine
@@ -1744,10 +1748,11 @@ export function NewExpenseClaimSheet({
                             receiptInputRefs.current.delete(line.localId);
                           }
                         }}
-                        id={receiptInputId}
                         type="file"
                         accept="application/pdf,image/jpeg,image/png,image/webp"
                         className="sr-only"
+                        tabIndex={-1}
+                        aria-hidden="true"
                         disabled={isUploadingLine}
                         onChange={(e) => {
                           const picked = e.target.files?.[0] ?? null;
@@ -1758,12 +1763,14 @@ export function NewExpenseClaimSheet({
                       />
                       <div className="flex flex-wrap items-center gap-2">
                         <Button
+                          id={receiptBtnId}
                           type="button"
                           variant="outline"
                           size="sm"
                           className="min-h-11"
                           loading={isUploadingLine}
                           disabled={isUploadingLine}
+                          aria-describedby={receiptErr ? receiptErrId : receiptHref && line.receiptFileId ? undefined : receiptHintId}
                           onClick={() => receiptInputRefs.current.get(line.localId)?.click()}
                           data-testid={`claim-line-${lineNumber}-upload-receipt-btn`}
                         >
@@ -1814,7 +1821,7 @@ export function NewExpenseClaimSheet({
                             </Button>
                           </>
                         ) : (
-                          <span className="text-xs text-subtle-foreground">
+                          <span id={receiptHintId} className="text-xs text-subtle-foreground">
                             {t('claims.receiptDropHint')}
                           </span>
                         )}
@@ -1822,6 +1829,7 @@ export function NewExpenseClaimSheet({
                     </div>
                     {receiptErr && (
                       <p
+                        id={receiptErrId}
                         className="text-xs text-destructive"
                         role="alert"
                         data-testid={`claim-line-${lineNumber}-receipt-error`}

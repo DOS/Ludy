@@ -471,6 +471,8 @@ describe('Wave 29-1 SSR rendering for Claim Detail Sheet and New Claim Sheet (#1
     expect(html).toContain('data-testid="claim-line-1-invoice-date"');
     expect(html).toContain('data-testid="claim-line-1-receipt-dropzone"');
     expect(html).toContain('data-testid="claim-line-1-receipt-input"');
+    expect(html).toContain('tabindex="-1"');
+    expect(html).toContain('aria-hidden="true"');
     expect(html).toContain('data-testid="claim-line-1-upload-receipt-btn"');
     expect(html).toContain('accept="application/pdf,image/jpeg,image/png,image/webp"');
     expect(html).toContain('0000123');
