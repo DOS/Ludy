@@ -226,6 +226,50 @@ describe('Wave 54B post-seal expense eligibility & subtype detection (#13040)', 
       isIndividualContractor: false,
     });
 
+    // Company vendor name with no MST must never trigger individual 10% PIT even with "thuê ngoài" or KYC CCCD label
+    expect(
+      detectPostSealExpenseKind({
+        title: 'Hợp đồng thuê ngoài phát triển phần mềm',
+        vendorName: 'Công ty TNHH Giải pháp Số An Phát',
+        vendorTaxCode: null,
+        kycItems: [
+          {
+            fieldId: '01900000-0000-7000-8000-000000000401',
+            signerId: '01900000-0000-7000-8000-000000000402',
+            signerName: 'Nguyễn Văn A',
+            signerEmail: null,
+            signerRoleLabel: 'Đại diện pháp luật',
+            fieldLabel: 'CCCD người đại diện',
+            fileId: '01900000-0000-7000-8000-000000000403',
+            filename: 'cccd-giam-doc.pdf',
+            contentType: 'application/pdf',
+            sizeBytes: 1024,
+            fileSha256: 'a'.repeat(64),
+            filledAt: '2026-12-26T00:00:00.000Z',
+            obligationCounterpartyName: null,
+            check: null,
+          },
+        ],
+      }),
+    ).toMatchObject({
+      kind: 'vendor_contract',
+      isIndividualContractor: false,
+      detectedCccd: false,
+    });
+
+    // "thuê nhà thầu" with individual CCCD must NOT misclassify as office_lease
+    expect(
+      detectPostSealExpenseKind({
+        title: 'Hợp đồng thuê nhà thầu thi công nội thất',
+        vendorName: 'Trần Văn Minh',
+        vendorTaxCode: '079095001234',
+      }),
+    ).toMatchObject({
+      kind: 'freelancer_contract',
+      isIndividualContractor: true,
+      detectedCccd: true,
+    });
+
     // "cho thuê văn phòng" with individual landlord CCCD must classify as office_lease, not freelancer
     expect(
       detectPostSealExpenseKind({
@@ -251,7 +295,7 @@ describe('Wave 54B post-seal expense eligibility & subtype detection (#13040)', 
     });
   });
 
-  it('resolves vendor tax code from buyerTaxCode or obligation.counterpartyTaxCode', () => {
+  it('resolves vendor tax code from buyerTaxCode or obligation.counterpartyTaxCode and rejects mismatched KYC entity', () => {
     const ob = makeObligation({ counterpartyTaxCode: '079095001234' });
     expect(resolveVendorTaxCode({ buyerTaxCode: null, obligation: ob })).toEqual({
       taxCode: '079095001234',
@@ -266,6 +310,41 @@ describe('Wave 54B post-seal expense eligibility & subtype detection (#13040)', 
       taxCode: '079095001234',
       kind: 'individual',
     });
+    // Drops matched KYC tax code when KYC entity name differs from vendorName
+    const mismatchedKyc = [
+      {
+        fieldId: '01900000-0000-7000-8000-000000000411',
+        signerId: '01900000-0000-7000-8000-000000000412',
+        signerName: 'Bên B',
+        signerEmail: null,
+        signerRoleLabel: 'Nhà cung cấp',
+        fieldLabel: 'GPKD',
+        fileId: '01900000-0000-7000-8000-000000000413',
+        filename: 'gpkd.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 1024,
+        fileSha256: 'b'.repeat(64),
+        filledAt: '2026-12-26T00:00:00.000Z',
+        obligationCounterpartyName: null,
+        check: {
+          id: '01900000-0000-7000-8000-000000000414',
+          status: 'matched' as const,
+          findings: {
+            expectedEntityName: 'Công ty TNHH B',
+            expectedTaxCode: '0312345678',
+            extractedTaxCodes: ['0312345678'],
+          },
+        },
+      },
+    ];
+    expect(
+      resolveVendorTaxCode({
+        buyerTaxCode: null,
+        vendorName: 'Công ty TNHH A',
+        obligation: makeObligation({ counterpartyTaxCode: null }),
+        kycItems: mismatchedKyc as never,
+      }),
+    ).toEqual({ taxCode: null, kind: null });
   });
 });
 
@@ -356,7 +435,7 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
       obligations: [
         {
           id: 'ob-tax-1',
-          title: 'Nộp báo cáo thuế quý 4',
+          title: 'Nộp thuế nhà thầu quý 4',
           dueDate: '2026-12-30',
           status: 'pending',
           quoteExcerpt: null,
@@ -413,6 +492,7 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
     const task1 = buildExpenseReminderTaskInput({
       envelopeId: '01900000-0000-7000-8000-000000000201',
       envelopeTitle: 'Hợp đồng cộng tác viên thiết kế UI',
+      certificateCode: 'SIGN-2026-088',
       prefill,
       slug: 'acme',
       timeZone: 'Asia/Ho_Chi_Minh',
@@ -422,6 +502,7 @@ describe('Wave 54B payment due date, reminder task, and clipboard prefill (#1304
 
     expect(task1.idempotencyKey).toBe(fixedKey);
     expect(task1.title).toContain('10% TNCN');
+    expect(task1.title).toContain('[SIGN-2026-088]');
     expect(task1.description).toContain('1500000 VND');
     expect(task1.description).toContain('13500000 VND');
     expect(task1.checklist?.length).toBe(3);

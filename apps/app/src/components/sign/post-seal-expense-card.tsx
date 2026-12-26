@@ -126,6 +126,7 @@ export function PostSealExpenseCard({
       const baseInput = buildExpenseReminderTaskInput({
         envelopeId: envelope.id,
         envelopeTitle: envelope.title,
+        certificateCode: envelope.certificateCode,
         prefill,
         slug,
         timeZone: browserTimeZone(),

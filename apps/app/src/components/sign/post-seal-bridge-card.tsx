@@ -1214,6 +1214,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 aria-pressed={!postSealStateUnavailable && contractDirection === 'revenue'}
                 onClick={() => {
                   if (contractDirection !== 'revenue') {
+                    setAiDraft(null);
                     recordPostSealMutation.mutate(
                       { contractDirection: 'revenue' },
                       { onSuccess: () => toast(t('directionUpdatedToast')) },
@@ -1233,6 +1234,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 aria-pressed={!postSealStateUnavailable && contractDirection === 'expense'}
                 onClick={() => {
                   if (contractDirection !== 'expense') {
+                    setAiDraft(null);
                     recordPostSealMutation.mutate(
                       { contractDirection: 'expense' },
                       { onSuccess: () => toast(t('directionUpdatedToast')) },
@@ -1252,6 +1254,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                 aria-pressed={!postSealStateUnavailable && contractDirection === 'internal'}
                 onClick={() => {
                   if (contractDirection !== 'internal') {
+                    setAiDraft(null);
                     recordPostSealMutation.mutate(
                       { contractDirection: 'internal' },
                       { onSuccess: () => toast(t('directionUpdatedToast')) },
@@ -1317,6 +1320,38 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
                     : undefined
                 }
               />
+              {persistedInvoiceDraftId ? (
+                <div className="rounded-md border border-border bg-muted/20 p-2.5" data-testid="post-seal-invoice-link-box">
+                  <p className="text-foreground">{t('persistedInvoiceCreatedNote')}</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-3">
+                    <Link
+                      to="/$slug/sales-invoices"
+                      params={{ slug }}
+                      className="inline-flex min-h-11 items-center font-medium text-link underline"
+                      data-testid="post-seal-open-invoices-link"
+                    >
+                      {t('openSalesInvoicesLink')}
+                    </Link>
+                    {canEdit ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11 text-xs text-muted-foreground"
+                        disabled={recordPostSealMutation.isPending}
+                        onClick={() => {
+                          setInvoiceNotice(null);
+                          setPricingDialogResetKey((k) => k + 1);
+                          recordPostSealMutation.mutate({ salesInvoiceDraftId: null });
+                        }}
+                        data-testid="post-seal-reset-invoice-btn"
+                      >
+                        {t('resetHandoffLinkButton')}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
               {aiDraft && aiDraft.contractDirection && aiDraft.contractDirection !== contractDirection ? (
                 <div
                   className="space-y-1 rounded-md border border-border bg-muted/10 p-2.5"
