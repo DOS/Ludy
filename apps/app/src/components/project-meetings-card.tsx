@@ -25,6 +25,7 @@ import {
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { CrossMeetingRollup } from './cross-meeting-rollup.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
+import { MeetingMemoryTimelineCard } from './meeting-memory-timeline-card.tsx';
 import { MeetingProjectStatus } from './meeting-project-status.tsx';
 import { ErrorText } from './ui.tsx';
 
@@ -398,6 +399,17 @@ export function ProjectMeetingsCard({
               projectName={projectName}
               canRecordNew={showEmptyActions}
               meetings={rows}
+            />
+            <MeetingMemoryTimelineCard
+              key={`${statusScopeKey}-memory`}
+              slug={slug}
+              orgId={orgId || undefined}
+              orgRole={org.data?.role}
+              orgMembers={org.data?.members}
+              kind="project"
+              targetId={normalizedProjectId}
+              meetings={rows}
+              embedded
             />
             <ul className="space-y-1 text-sm">
               {rows.map((m) => {
