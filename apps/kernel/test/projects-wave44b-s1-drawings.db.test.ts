@@ -21,7 +21,6 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
-  PORTAL_SESSION_HEADER,
   zProjectDrawingDeleteResult,
   zProjectDrawingDetail,
   zProjectDrawingListResult,
@@ -53,11 +52,7 @@ import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { PROJECT_ATTACHMENT_CSP } from '../src/project-attachments.ts';
-import {
-  derivePortalSessionKey,
-  mintPortalSessionCookie,
-  portalView,
-} from '../src/projects-portal.ts';
+import { portalView } from '../src/projects-portal.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -232,8 +227,6 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
   let rt: Runtime;
   let workerRt: Runtime;
   let app: ReturnType<typeof createHttpApp>;
-  let appUnentitled: ReturnType<typeof createHttpApp>;
-  let sessionKey: Buffer;
   const store = new MemoryStore();
 
   type Person = { id: string; subject: string; email: string };
@@ -414,11 +407,6 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
       stepUp: 'required',
       entitlements: async () => ['full'],
     }).register(registry);
-    const unentitledRt = new Runtime(db, {
-      manifests: TEST_MANIFESTS,
-      stepUp: 'required',
-      entitlements: async () => [],
-    }).register(registry);
     workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, orgPurgeCommand({ store }), ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
@@ -434,18 +422,9 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
       PUBLIC_URL: 'http://localhost:8080/',
       TRUSTED_PROXY_HOPS: '1',
     });
-    sessionKey = derivePortalSessionKey(undefined, config.AUTH_JWT_SECRET);
     app = createHttpApp({
       config,
       runtime: rt,
-      store,
-      authenticate: createAuthenticator(config, db),
-      pool: appPool,
-      aiEnabled: false,
-    });
-    appUnentitled = createHttpApp({
-      config,
-      runtime: unentitledRt,
       store,
       authenticate: createAuthenticator(config, db),
       pool: appPool,
@@ -1094,7 +1073,10 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
       expect(serialized).not.toContain('review_note');
     }
 
-    // Portal download succeeds ONLY for pubR2 (current approved_ifc of active portal_visible drawing)
+    // Happy-path portal download for the active current approved_ifc revision.
+    // Exhaustive authorization denials (superseded, draft, in_review, hidden, archived, sibling,
+    // cross-org, revoked/expired links, kind mismatch, unentitled org, and OTP 401/200 gate)
+    // live in apps/kernel/test/invariant/projects-drawing-portal-download.db.test.ts.
     const okDl = await app.request('/api/projects/portal/deliverable/download', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1109,61 +1091,6 @@ suite('Wave 44B Slice 1 (#13028): Project Drawing & Document Revision Register B
     expect(okDl.headers.get('referrer-policy')).toBe('no-referrer');
     expect(okDl.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     expect(new Uint8Array(await okDl.arrayBuffer())).toEqual(PDF_BYTES_R2);
-
-    // Superseded, draft, hidden, archived, sibling, cross-org, and unknown IDs ALL return opaque 404
-    for (const blockedId of [pubR1.id, pubR3Draft.id, hiddenIfc.id, archIfc.id, sibIfc.id, otherIfc.id, randomUUID()]) {
-      const blocked = await app.request('/api/projects/portal/deliverable/download', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ token: openToken, drawingRevisionId: blockedId }),
-      });
-      expect(blocked.status, `expected 404 for ${blockedId}`).toBe(404);
-    }
-
-    // Unentitled app returns opaque 404
-    const unentitledRes = await appUnentitled.request('/api/projects/portal/deliverable/download', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: openToken, drawingRevisionId: pubR2.id }),
-    });
-    expect(unentitledRes.status).toBe(404);
-
-    // OTP-gated portal link refuses unverified download with 401 PORTAL_OTP_REQUIRED and serves 200 after OTP verification
-    const otpToken = randomBytes(32).toString('base64url');
-    const clientEmail = 'khach-hang-ifc@example.test';
-    const otpLink = await exec<ProjectPortalLinkMutateResult>(owner, 'projects.portal.link.create', {
-      projectId,
-      label: 'Cong khach hang OTP Ban ve',
-      tokenHash: tokenSha256(otpToken),
-      expiresInDays: 30,
-      allowedEmails: [clientEmail],
-    });
-    const unverifiedDl = await app.request('/api/projects/portal/deliverable/download', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: otpToken, drawingRevisionId: pubR2.id }),
-    });
-    expect(unverifiedDl.status).toBe(401);
-    const unverifiedBody = (await unverifiedDl.json()) as { code?: string };
-    expect(unverifiedBody.code).toBe('PORTAL_OTP_REQUIRED');
-
-    const otpCookie = mintPortalSessionCookie(sessionKey, {
-      orgId,
-      portalLinkId: otpLink.link.id,
-      tokenHash: tokenSha256(otpToken),
-      emailHash: sha256Hex(clientEmail),
-      linkExpiresAt: otpLink.link.expiresAt,
-    });
-    const verifiedDl = await app.request('/api/projects/portal/deliverable/download', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        [PORTAL_SESSION_HEADER]: otpCookie.value,
-      },
-      body: JSON.stringify({ token: otpToken, drawingRevisionId: pubR2.id }),
-    });
-    expect(verifiedDl.status).toBe(200);
-    expect(new Uint8Array(await verifiedDl.arrayBuffer())).toEqual(PDF_BYTES_R2);
   });
 
   it('redacts mutable PII in PDPL erasure without failing on immutable IFC/superseded revisions and cleans up all rows and blobs on org_purge', async () => {
