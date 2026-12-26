@@ -96,6 +96,7 @@ import {
   isDrawingRevisionLimitError,
   isDrawingRevisionStaleError,
   isDrawingStaleError,
+  isValidProjectDrawingCode,
   matchesDrawingIfcFilter,
   shortSha256,
   uploadProjectDrawingRevision,
@@ -740,6 +741,10 @@ export function ProjectDrawingsPanel({
       setDrawingFormError(t('errors.drawingNumberRequired'));
       return;
     }
+    if (!isValidProjectDrawingCode(num)) {
+      setDrawingFormError(t('errors.drawingNumberInvalid'));
+      return;
+    }
     if (!title) {
       setDrawingFormError(t('errors.drawingTitleRequired'));
       return;
@@ -792,8 +797,13 @@ export function ProjectDrawingsPanel({
   const handleUploadFormSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!uploadTarget) return;
-    if (!uploadForm.revisionCode.trim()) {
+    const revisionCode = uploadForm.revisionCode.trim();
+    if (!revisionCode) {
       setUploadFormError(t('errors.revisionCodeRequired'));
+      return;
+    }
+    if (!isValidProjectDrawingCode(revisionCode)) {
+      setUploadFormError(t('errors.revisionCodeInvalid'));
       return;
     }
     if (!uploadForm.file) {

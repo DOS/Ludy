@@ -35,6 +35,7 @@ import {
   isDrawingRevisionLimitError,
   isDrawingRevisionStaleError,
   isDrawingStaleError,
+  isValidProjectDrawingCode,
   matchesDrawingIfcFilter,
   projectDrawingRevisionDownloadPath,
   projectDrawingRevisionUploadPath,
@@ -139,6 +140,16 @@ describe('project-drawings file validation and MIME helpers', () => {
     expect(drawingMimeShortLabel('application/pdf')).toBe('PDF');
     expect(drawingMimeShortLabel('image/jpeg')).toBe('JPEG');
     expect(shortSha256('abcdef0123456789ffff')).toBe('abcdef012345');
+  });
+
+  it('validates ASCII no-whitespace drawing numbers and revision codes', () => {
+    expect(isValidProjectDrawingCode('A-101')).toBe(true);
+    expect(isValidProjectDrawingCode('REV-A')).toBe(true);
+    expect(isValidProjectDrawingCode('R01.2/IFC')).toBe(true);
+    expect(isValidProjectDrawingCode('  REV-B  ')).toBe(true);
+    expect(isValidProjectDrawingCode('')).toBe(false);
+    expect(isValidProjectDrawingCode('Rev A')).toBe(false);
+    expect(isValidProjectDrawingCode('Bản vẽ 1')).toBe(false);
   });
 });
 

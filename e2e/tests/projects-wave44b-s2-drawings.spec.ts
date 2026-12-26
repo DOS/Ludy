@@ -226,22 +226,22 @@ test('Wave 44B Slice 2 E2E: Drawing Register Studio, IFC Revision Lifecycle, Lat
   await a101Row.click();
   await expect(page.getByTestId('drawing-detail-number')).toContainText('A-101');
 
-  // 4) Upload Rev A (draft, PNG) -> Preview image -> Authenticated download -> Approve as IFC
+  // 4) Upload REV-A (draft, PNG) -> Preview image -> Authenticated download -> Approve as IFC
   await page.getByTestId('drawing-revision-upload-open-btn').click();
   const uploadDialog = page.getByTestId('drawing-revision-upload-dialog');
   await waitOpacitySettled(uploadDialog);
-  await uploadDialog.getByTestId('drawing-upload-revision-code').fill('Rev A');
+  await uploadDialog.getByTestId('drawing-upload-revision-code').fill('REV-A');
   await uploadDialog.getByTestId('drawing-upload-status').selectOption('draft');
   await uploadDialog
     .getByTestId('drawing-upload-change-summary')
     .fill('Phát hành nháp lần đầu mặt bằng tầng 1.');
   await uploadDialog.getByTestId('drawing-upload-file-input').setInputFiles({
-    name: 'A-101-Rev-A.png',
+    name: 'A-101-REV-A.png',
     mimeType: 'image/png',
     buffer: TINY_PNG_BUFFER,
   });
   await expect(uploadDialog.getByTestId('drawing-upload-file-selected')).toContainText(
-    'A-101-Rev-A.png',
+    'A-101-REV-A.png',
   );
   await uploadDialog.getByTestId('drawing-upload-submit').click();
   await expect(uploadDialog).toBeHidden({ timeout: 15_000 });
@@ -249,11 +249,11 @@ test('Wave 44B Slice 2 E2E: Drawing Register Studio, IFC Revision Lifecycle, Lat
   const revACard = page
     .getByTestId('drawing-revisions-list')
     .locator('[data-testid^="drawing-revision-card-"]')
-    .filter({ hasText: 'Rev A' })
+    .filter({ hasText: 'REV-A' })
     .first();
   await expect(revACard).toBeVisible({ timeout: 15_000 });
 
-  // Preview Rev A image in modal
+  // Preview REV-A image in modal
   await revACard.locator('[data-testid^="drawing-revision-preview-btn-"]').click();
   const previewDialog = page.getByTestId('drawing-preview-dialog');
   await waitOpacitySettled(previewDialog);
@@ -263,14 +263,14 @@ test('Wave 44B Slice 2 E2E: Drawing Register Studio, IFC Revision Lifecycle, Lat
   await page.keyboard.press('Escape');
   await expect(previewDialog).toBeHidden();
 
-  // Trigger authenticated download for Rev A
+  // Trigger authenticated download for REV-A
   const [revADownload] = await Promise.all([
     page.waitForEvent('download'),
     revACard.locator('[data-testid^="drawing-revision-download-btn-"]').click(),
   ]);
-  expect(revADownload.suggestedFilename()).toContain('A-101-Rev-A');
+  expect(revADownload.suggestedFilename()).toContain('A-101-REV-A');
 
-  // Approve Rev A as IFC
+  // Approve REV-A as IFC
   await revACard.locator('[data-testid^="drawing-revision-approve-btn-"]').click();
   const approveDialog = page.getByTestId('drawing-revision-approve-dialog');
   await waitOpacitySettled(approveDialog);
@@ -282,23 +282,23 @@ test('Wave 44B Slice 2 E2E: Drawing Register Studio, IFC Revision Lifecycle, Lat
   await expect(approveDialog).toBeHidden({ timeout: 15_000 });
 
   await expect(page.getByTestId('drawing-current-ifc-card')).toBeVisible();
-  await expect(page.getByTestId('drawing-current-ifc-code')).toContainText('Rev A');
+  await expect(page.getByTestId('drawing-current-ifc-code')).toContainText('REV-A');
   await expect(page.getByTestId('drawings-kpi-ifc')).toContainText('1');
   // Immutable IFC revision MUST NOT expose a delete button
   await expect(revACard.locator('[data-testid^="drawing-revision-delete-btn-"]')).toHaveCount(0);
   // Drawing with immutable history MUST NOT expose delete drawing button
   await expect(page.getByTestId('drawing-delete-btn')).toHaveCount(0);
 
-  // 5) Upload Rev B (in_review, valid PDF) -> Verify pending KPI -> Preview PDF -> Approve as IFC
+  // 5) Upload REV-B (in_review, valid PDF) -> Verify pending KPI -> Preview PDF -> Approve as IFC
   await page.getByTestId('drawing-revision-upload-open-btn').click();
   await waitOpacitySettled(uploadDialog);
-  await uploadDialog.getByTestId('drawing-upload-revision-code').fill('Rev B');
+  await uploadDialog.getByTestId('drawing-upload-revision-code').fill('REV-B');
   await uploadDialog.getByTestId('drawing-upload-status').selectOption('in_review');
   await uploadDialog
     .getByTestId('drawing-upload-change-summary')
     .fill('Cập nhật vị trí vách ngăn và đèn khu bếp.');
   await uploadDialog.getByTestId('drawing-upload-file-input').setInputFiles({
-    name: 'A-101-Rev-B.pdf',
+    name: 'A-101-REV-B.pdf',
     mimeType: 'application/pdf',
     buffer: MINIMAL_PDF_BUFFER,
   });
@@ -308,12 +308,12 @@ test('Wave 44B Slice 2 E2E: Drawing Register Studio, IFC Revision Lifecycle, Lat
   const revBCard = page
     .getByTestId('drawing-revisions-list')
     .locator('[data-testid^="drawing-revision-card-"]')
-    .filter({ hasText: 'Rev B' })
+    .filter({ hasText: 'REV-B' })
     .first();
   await expect(revBCard).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('drawings-kpi-pending')).toContainText('1');
 
-  // Preview Rev B PDF in safe canvas modal (or fallback if canvas unavailable)
+  // Preview REV-B PDF in safe canvas modal (or fallback if canvas unavailable)
   await revBCard.locator('[data-testid^="drawing-revision-preview-btn-"]').click();
   await waitOpacitySettled(previewDialog);
   await expect(
@@ -324,20 +324,20 @@ test('Wave 44B Slice 2 E2E: Drawing Register Studio, IFC Revision Lifecycle, Lat
   await page.keyboard.press('Escape');
   await expect(previewDialog).toBeHidden();
 
-  // Approve Rev B as IFC -> verify supersede warning for Rev A -> confirm
+  // Approve REV-B as IFC -> verify supersede warning for REV-A -> confirm
   await revBCard.locator('[data-testid^="drawing-revision-approve-btn-"]').click();
   await waitOpacitySettled(approveDialog);
   await expect(approveDialog.getByTestId('drawing-approve-supersede-warning')).toBeVisible();
   await expect(approveDialog.getByTestId('drawing-approve-supersede-warning')).toContainText(
-    'Rev A',
+    'REV-A',
   );
   await approveDialog
     .getByTestId('drawing-approve-review-note')
-    .fill('Đã khớp bản vẽ MEP, duyệt IFC Rev B.');
+    .fill('Đã khớp bản vẽ MEP, duyệt IFC REV-B.');
   await approveDialog.getByTestId('drawing-approve-confirm-btn').click();
   await expect(approveDialog).toBeHidden({ timeout: 15_000 });
 
-  await expect(page.getByTestId('drawing-current-ifc-code')).toContainText('Rev B');
+  await expect(page.getByTestId('drawing-current-ifc-code')).toContainText('REV-B');
   await expect(revACard.locator('[data-testid^="drawing-revision-status-"]')).toContainText(
     'Đã thay thế',
   );
@@ -347,16 +347,16 @@ test('Wave 44B Slice 2 E2E: Drawing Register Studio, IFC Revision Lifecycle, Lat
   await expect(revACard.locator('[data-testid^="drawing-revision-delete-btn-"]')).toHaveCount(0);
   await expect(revBCard.locator('[data-testid^="drawing-revision-delete-btn-"]')).toHaveCount(0);
 
-  // 6) Upload Rev C-draft (draft, PNG) -> Delete draft via confirm dialog
+  // 6) Upload REV-C-DRAFT (draft, PNG) -> Delete draft via confirm dialog
   await page.getByTestId('drawing-revision-upload-open-btn').click();
   await waitOpacitySettled(uploadDialog);
-  await uploadDialog.getByTestId('drawing-upload-revision-code').fill('Rev C-draft');
+  await uploadDialog.getByTestId('drawing-upload-revision-code').fill('REV-C-DRAFT');
   await uploadDialog.getByTestId('drawing-upload-status').selectOption('draft');
   await uploadDialog
     .getByTestId('drawing-upload-change-summary')
     .fill('Bản nháp nội bộ thử nghiệm không phát hành.');
   await uploadDialog.getByTestId('drawing-upload-file-input').setInputFiles({
-    name: 'A-101-Rev-C-draft.png',
+    name: 'A-101-REV-C-DRAFT.png',
     mimeType: 'image/png',
     buffer: TINY_PNG_BUFFER,
   });
@@ -366,7 +366,7 @@ test('Wave 44B Slice 2 E2E: Drawing Register Studio, IFC Revision Lifecycle, Lat
   const revCCard = page
     .getByTestId('drawing-revisions-list')
     .locator('[data-testid^="drawing-revision-card-"]')
-    .filter({ hasText: 'Rev C-draft' })
+    .filter({ hasText: 'REV-C-DRAFT' })
     .first();
   await expect(revCCard).toBeVisible({ timeout: 15_000 });
   await revCCard.locator('[data-testid^="drawing-revision-delete-btn-"]').click();
@@ -374,7 +374,7 @@ test('Wave 44B Slice 2 E2E: Drawing Register Studio, IFC Revision Lifecycle, Lat
   await waitOpacitySettled(deleteRevDialog);
   await deleteRevDialog.getByTestId('drawing-delete-revision-confirm-btn').click();
   await expect(deleteRevDialog).toBeHidden({ timeout: 15_000 });
-  await expect(page.getByTestId('drawing-revisions-list')).not.toContainText('Rev C-draft');
+  await expect(page.getByTestId('drawing-revisions-list')).not.toContainText('REV-C-DRAFT');
 
   // 7) Toggle portalVisible ON for A-101
   await page.getByTestId('drawing-portal-toggle-btn').click();
@@ -429,12 +429,12 @@ test('Wave 44B Slice 2 E2E: Drawing Register Studio, IFC Revision Lifecycle, Lat
     await expect(portalDrawings).toBeVisible({ timeout: 15_000 });
     await expect(portalPage.getByTestId('portal-drawings-count')).toContainText('1');
     await expect(portalDrawings).toContainText('A-101');
-    await expect(portalDrawings).toContainText('Rev B');
+    await expect(portalDrawings).toContainText('REV-B');
 
-    // Superseded Rev A, deleted Rev C-draft, and non-portal E-204 MUST NEVER appear on Client Portal
+    // Superseded REV-A, deleted REV-C-DRAFT, and non-portal E-204 MUST NEVER appear on Client Portal
     const portalBody = await portalPage.locator('body').innerText();
-    expect(portalBody).not.toContain('Rev A');
-    expect(portalBody).not.toContain('Rev C-draft');
+    expect(portalBody).not.toContain('REV-A');
+    expect(portalBody).not.toContain('REV-C-DRAFT');
     expect(portalBody).not.toContain('E-204');
 
     // Download latest IFC drawing via POST /api/projects/portal/deliverable/download
@@ -445,7 +445,7 @@ test('Wave 44B Slice 2 E2E: Drawing Register Studio, IFC Revision Lifecycle, Lat
       portalPage.waitForEvent('download'),
       portalDownloadBtn.click(),
     ]);
-    expect(portalDownload.suggestedFilename()).toContain('A-101-Rev-B');
+    expect(portalDownload.suggestedFilename()).toContain('A-101-REV-B');
 
     // Audit Client Portal at 1440px & 375px (light & dark)
     portalAuditProblems.push(
@@ -506,17 +506,17 @@ test('Wave 44B Slice 2 E2E: Drawing Register Studio, IFC Revision Lifecycle, Lat
       memberPage.locator('[data-testid^="drawing-revision-delete-btn-"]'),
     ).toHaveCount(0);
 
-    // Colleague can still view & download A-101 Rev B
+    // Colleague can still view & download A-101 REV-B
     const memberA101 = memberPage
       .getByTestId('drawings-list')
       .getByRole('button', { name: /A-101/ });
     await memberA101.click();
-    await expect(memberPage.getByTestId('drawing-current-ifc-code')).toContainText('Rev B');
+    await expect(memberPage.getByTestId('drawing-current-ifc-code')).toContainText('REV-B');
     const [memberDownload] = await Promise.all([
       memberPage.waitForEvent('download'),
       memberPage.getByTestId('drawing-current-ifc-download-btn').click(),
     ]);
-    expect(memberDownload.suggestedFilename()).toContain('A-101-Rev-B');
+    expect(memberDownload.suggestedFilename()).toContain('A-101-REV-B');
     expect(memberConsoleErrors).toEqual([]);
   } finally {
     await memberPage.close();

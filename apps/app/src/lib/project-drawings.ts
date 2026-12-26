@@ -27,6 +27,16 @@ export const PROJECT_DRAWING_INITIAL_LIMIT = 50;
 export const PROJECT_DRAWING_PAGE_STEP = 50;
 export const PROJECT_DRAWING_MAX_LIMIT = PROJECT_DRAWING_LIST_LIMIT_MAX;
 
+// Matches kernel outbox event code constraint (packages/kernel-runtime/src/event-payload.ts):
+// ASCII code token with no whitespace so drawing numbers and revision codes never fail
+// outbox event validation on projects.drawing* commands.
+export const PROJECT_DRAWING_CODE_PATTERN = /^[A-Za-z0-9+-][A-Za-z0-9_.:/+=,-]*$/;
+
+export function isValidProjectDrawingCode(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.length > 0 && PROJECT_DRAWING_CODE_PATTERN.test(trimmed);
+}
+
 export const PROJECT_DRAWING_REVISION_ALLOWED_EXTENSIONS = [
   '.pdf',
   '.png',
@@ -366,7 +376,11 @@ export async function uploadProjectDrawingRevision(input: {
     throw new Error(`PROJECT_DRAWING_FILE_INVALID:${checked.reason}`);
   }
   const revisionCode = input.revisionCode.trim();
-  if (!revisionCode || revisionCode.length > PROJECT_DRAWING_REVISION_CODE_MAX) {
+  if (
+    !revisionCode ||
+    revisionCode.length > PROJECT_DRAWING_REVISION_CODE_MAX ||
+    !isValidProjectDrawingCode(revisionCode)
+  ) {
     throw new Error('PROJECT_DRAWING_REVISION_CODE_INVALID');
   }
   const changeSummary = (input.changeSummary ?? '').trim();
