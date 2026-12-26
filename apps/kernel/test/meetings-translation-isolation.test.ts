@@ -553,6 +553,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_post_seal_state.sql',
       // #12849 (Wave I5 flash sales & restock waitlist): org_purge restates the full table list adding ludy_crm.restock_waitlist ahead of landing_page_catalog_item and party, preserving the meetings translation policy intact.
       'ludy_social_flash_sales_restock_waitlist.sql',
+      // #13109 (Wave J2 deterministic + AI lead scoring rules and hot-lead priority queue): org_purge restates the full table list adding ludy_crm.lead_score_snapshot and ludy_crm.lead_score_rule ahead of ludy_kernel.party, preserving the meetings translation policy intact.
+      'ludy_crm_lead_scoring.sql',
       // #13110 (Wave J3 customer journey builder): org_purge restates the full table list adding ludy_email.journey_step_log, ludy_email.journey_enrollment, and ludy_email.journey, preserving the meetings translation policy intact.
       'ludy_email_customer_journeys.sql',
     ]);

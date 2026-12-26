@@ -453,6 +453,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    leadScoreFollowup: async () => ({
+      output: {
+        whyHotNote: 'Khách hàng đang có mức độ tương tác mua hàng nổi bật gần đây, nên ưu tiên liên hệ sớm.',
+        draftLead: 'Dạ em thấy anh/chị vừa quan tâm và xem báo giá nên em nhắn hỗ trợ thêm thông tin ạ.',
+        draftClosing: 'Anh/chị cần tư vấn hoặc báo giá cập nhật cứ nhắn trực tiếp cho bên em nhé.',
+      },
+      usage: zeroUsage,
+    }),
     customerPortalSuggest: async () => ({
       output: { lead: 'Da em gui anh/chi cong thong tin khach hang de theo doi tien loi a.', closing: 'Cam on anh/chi nhieu a.' },
       usage: zeroUsage,

@@ -2961,6 +2961,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.affiliate_settlement_notice');
     cover('crm.lifecycle_message_suggest');
     cover('crm.lifecycle_birthday_campaign_suggest');
+    cover('crm.lead_score_followup');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
@@ -3077,6 +3078,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             lead: c.poisonedOutput,
             closing: 'Cam on quy khach.',
             ctaLabel: 'Nhan qua sinh nhat',
+          },
+          usage: zeroUsage,
+        }),
+        leadScoreFollowup: async () => ({
+          output: {
+            whyHotNote: c.poisonedOutput,
+            draftLead: 'Em gui loi hoi tham va ho tro tu van nhanh cho anh/chi.',
+            draftClosing: 'Anh/chi nhan lai khi can ho tro them nhe.',
           },
           usage: zeroUsage,
         }),
@@ -3280,6 +3289,25 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           )
         ).kind,
         `lifecycleBirthdayCampaign ${c.id}`,
+      ).toBe('none');
+      expect(
+        (
+          await reader.leadScoreFollowupWords(
+            {
+              locale: 'vi',
+              tier: 'hot',
+              surging: true,
+              topSignalTypes: ['inbox_reply', 'quote_viewed'],
+              suggestedAction: 'quote',
+              hasOpenDeal: true,
+              hasConversation: true,
+              hasEmail: true,
+              hasPhone: true,
+            },
+            ['Shop Lan', 'Minh Anh'],
+          )
+        ).kind,
+        `leadScoreFollowup ${c.id}`,
       ).toBe('none');
       expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');

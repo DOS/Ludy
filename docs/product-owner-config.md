@@ -59,7 +59,8 @@ and it carries JOY's authority, so a change to it is a change to agent instructi
   2026-11-16 cap of 3 and Engage's 2026-11-08 cap of 4, while keeping the
   local-resources rules intact (initially 2026-11-17, superseded on 2026-11-26
   by the strict ban on local `tsc`/`typecheck`, `vitest`, and Playwright runs
-  below).
+  below; slot caps superseded on 2026-12-26 below to defer to the global
+  `CC-PO` plugin policy).
 - Owner decision 2026-11-21 (HRM PO chat,
   https://github.com/DOS/Ludy/issues/1210#issuecomment-7048935611): accepted
   merging PR #4191 (#2720) and PR #4194 (#2691) using their fresh-context
@@ -144,6 +145,39 @@ and it carries JOY's authority, so a change to it is a change to agent instructi
   all hard gates (`Invariant suite (from base)`, `Security review (agent)` /
   line PO independent flagship security review, Platform PO shared-core
   review, migration checks, native thread resolution, and `## Acceptance`).
+- Owner decision 2026-12-26 (Platform PO chat, popup A1, Option A / "Cách A"):
+  Ludy-internal PO consolidation and cost optimization:
+  1. **Consolidate Ludy's 7-8 PO lines into 3 PO clusters:**
+     - **Platform & Frontend PO** (`line:platform` + `line:frontend`): kernel,
+       DB, tenancy, auth, billing, Vy, shared UI/UX (`apps/app` shell,
+       `packages/ui`, `ludy.vn`), CI/deploy/Production releases, and
+       shared-core reviews.
+     - **Finance, HRM & eSign PO** (`line:accounting` + `line:hrm` +
+       `line:esign`): books/ledger, VAT, banking, payroll/HR, electronic
+       signatures, and contracts.
+     - **Growth & Teamwork PO** (`line:crm-marketing` + `line:projects` +
+       `line:meetings`): CRM (`Dy`), Marketing (`Uy`), Projects/Notes, and AI
+       Meeting Notes.
+     Existing GitHub `line:*` labels and Project #8 `Product Line` option ids
+     stay intact so open issues and board fields do not break.
+  2. **Defer concurrency slot caps to `CC-PO`:** omit `sub_sessions_normal`
+     and `sub_sessions_max` from `DOS/Ludy` so concurrency limits follow the
+     global `CC-PO` plugin policy (superseding the 2026-11-18 hardcoded cap
+     of 5).
+  3. **Stop auto-deriving new P2/P3 Waves:** Ludy POs automatically pull only
+     `priority:P0` and `priority:P1` issues; when no open, unclaimed `P0`/`P1`
+     issues remain, stop auto-deriving new `P2`/`P3` waves from plan docs and
+     instead present 3 to 5 concise proposals to JOY via the `AskUserQuestion`
+     popup (`ask_question` on Antigravity) for approval.
+  4. **Model tiering and cache hygiene:** align Ludy's model guidance with
+     `CC-PO`'s tiered model policy (keep flagship tier for PO sessions,
+     independent protected-path security reviews, DB migrations, money/ledger
+     bugs, and Production promotions; allow worker/`flash` tier for routine
+     `research` and standard non-protected UI/CRUD/docs/test workers once
+     enabled in `CC-PO`), and keep `/compact` threshold at `400K`
+     (`po_context_compact_tokens: 400000`, flat Neon pricing to avoid
+     premature cache-busting) and Gatekeeper at `10 min`
+     (`gatekeeper_cron_minutes: 10`, `0-token` idle).
 
 ## Board
 
@@ -167,15 +201,23 @@ turn on `sprint_review` with `line_scopes`.
 
 | Line | Label | Product Line option id | PO session |
 | --- | --- | --- | --- |
-| Accounting (Ludy Kế toán: ledger, VAT, invoices, bank feeds, MISA, `modules/finance`) | `line:accounting` | `c6def6cf` | `Accounting Product Owner` |
-| Frontend (UI/UX: the app in `apps/app`, `packages/ui`, the landing page ludy.vn in `apps/web`, the logo) | `line:frontend` | `b395d36d` | `Frontend Product Owner` |
-| Notes & CRM (notes, to-dos, bookings and calendar) | `line:notes-crm` | `b8743ac2` | `Notes & CRM Product Owner` |
-| CRM & Marketing (Ludy CRM [Dy] + Ludy Marketing [Uy]: Social in `modules/social`, Ads, Email Marketing in `modules/email`, Inbox/Help Desk and CRM, split in #8777) | `line:crm-marketing` | `735657ce` | `CRM & Marketing Product Owner` |
-| AI Meeting Notes | `line:meetings` | `8c4c0494` | AI Meeting Notes Product Owner |
-| Platform (the shared backend core: kernel, database, tenancy, authentication and sessions, the command runtime, the WORM archive; Vy, the AI general manager; architecture and ADRs; security reviews; CI, deploy and operations) | `line:platform` | `3d3f0729` | `Platform Product Owner` (the coordinator session; titled `0: Điều phối` until 2026-11-14) |
-| eSign (Ludy Ký kết: electronic signatures, envelopes, templates, audit certificates, `modules/sign`) | `line:esign` | `none` | `eSign Product Owner` |
-| HRM (Ludy Nhân sự: payroll, employees, employments, dependents, attendance, leave balances, declarations, HR AI coworker Ly, `modules/hr`) | `line:hrm` | `5130d418` | `HRM Product Owner` |
-| Projects & Notes (Cộng tác: projects, task board and list, notes, personal to-dos, My work, `modules/projects`, `modules/notes`) | `line:projects` | `d8c18cec` | `Projects & Notes Product Owner` |
+| Accounting (Ludy Kế toán: ledger, VAT, invoices, bank feeds, MISA, `modules/finance`) | `line:accounting` | `c6def6cf` | `Finance, HRM & eSign Product Owner` (covers `line:accounting`, `line:hrm`, and `line:esign`) |
+| Frontend (UI/UX: the app in `apps/app`, `packages/ui`, the landing page ludy.vn in `apps/web`, the logo) | `line:frontend` | `b395d36d` | none (covered by `Platform & Frontend Product Owner`) |
+| Notes & CRM (notes, to-dos, bookings and calendar) | `line:notes-crm` | `b8743ac2` | none (covered by `Growth & Teamwork Product Owner`; legacy label, active CRM work uses `line:crm-marketing` and notes/to-dos use `line:projects`) |
+| CRM & Marketing (Ludy CRM [Dy] + Ludy Marketing [Uy]: Social in `modules/social`, Ads, Email Marketing in `modules/email`, Inbox/Help Desk and CRM, split in #8777) | `line:crm-marketing` | `735657ce` | `Growth & Teamwork Product Owner` (covers `line:crm-marketing`, `line:projects`, `line:meetings`, and legacy `line:notes-crm`) |
+| AI Meeting Notes | `line:meetings` | `8c4c0494` | none (covered by `Growth & Teamwork Product Owner`) |
+| Platform (the shared backend core: kernel, database, tenancy, authentication and sessions, the command runtime, the WORM archive; Vy, the AI general manager; architecture and ADRs; security reviews; CI, deploy and operations) | `line:platform` | `3d3f0729` | `Platform & Frontend Product Owner` (the coordinator session; covers `line:platform` and `line:frontend`; titled `0: Điều phối` until 2026-11-14 and `Platform Product Owner` until 2026-12-26) |
+| eSign (Ludy Ký kết: electronic signatures, envelopes, templates, audit certificates, `modules/sign`) | `line:esign` | `none` | none (covered by `Finance, HRM & eSign Product Owner`) |
+| HRM (Ludy Nhân sự: payroll, employees, employments, dependents, attendance, leave balances, declarations, HR AI coworker Ly, `modules/hr`) | `line:hrm` | `5130d418` | none (covered by `Finance, HRM & eSign Product Owner`) |
+| Projects & Notes (Cộng tác: projects, task board and list, notes, personal to-dos, My work, `modules/projects`, `modules/notes`) | `line:projects` | `d8c18cec` | none (covered by `Growth & Teamwork Product Owner`) |
+
+- Owner decision 2026-12-26 (Platform PO chat, popup A1, Option A / "Cách A"):
+  consolidate Ludy's 7-8 PO lines into 3 PO clusters (`Platform & Frontend
+  Product Owner` for `line:platform` + `line:frontend`; `Finance, HRM & eSign
+  Product Owner` for `line:accounting` + `line:hrm` + `line:esign`; `Growth &
+  Teamwork Product Owner` for `line:crm-marketing` + `line:projects` +
+  `line:meetings`, plus legacy `line:notes-crm`). All existing GitHub `line:*`
+  labels and Project #8 `Product Line` option ids remain intact.
 
 - Social is not paused. Decision D5 was answered by JOY on 2026-10-17 as
   "no for Social" (backlog review, Decision 17), and JOY confirmed on
@@ -185,7 +227,8 @@ turn on `sprint_review` with `line_scopes`.
   the order of work, the Facebook Page and Zalo OA channels first.
 - Owner decision 2026-11-08: "Ok, cho Engage chạy 4 phiên con." Allowed the
   Engage line up to 4 sub-sessions when the cap was 3 (superseded by owner
-  decision 2026-11-18 raising every PO line to 5; see Sessions below).
+  decision 2026-11-18 raising every PO line to 5, itself superseded on
+  2026-12-26 by the global `CC-PO` policy; see Sessions below).
 - Owner decision 2026-12-14 (Platform PO chat): keep one Product Owner owning
   both Ludy CRM (`Dy`) and Ludy Marketing (`Uy`) rather than splitting into
   two POs yet; rename the line's GitHub label from `line:social-management` to
@@ -377,18 +420,16 @@ The DOS organization ids are the same in every DOS repository.
   carry `ready-for-prod`.
 - shared_core_review: `line:platform`: the paths in "Shared-core review"
   below.
-- agent_model: claude-sonnet-5-5 (Claude Code sub-sessions; Antigravity:
-  `inherit` at flagship capability tier; owner decisions 2026-11-15 and
-  2026-11-21, see above). On Claude Code, PO sessions and fresh-context
-  independent security reviews of protected-path PRs run on a flagship model
-  (`Claude Opus`). On Antigravity, PO sessions, the coordinator, workers (via
-  `inherit`), and fresh-context independent security reviews of protected-path
-  PRs run at flagship capability tier across Antigravity's Gemini 4 flagship
-  and Orchestrator models (such as `Gemini 4 Carbon`, `Gemini 4 Neon`,
-  `Orchestrator (Carbon)`, `Orchestrator (Neon)`) or `Claude Opus`, while
-  independent security reviews run in a fresh context (`TypeName: "research"`
-  on Antigravity, no direct `Hydrogen` downgrade/bypass) without needing an
-  identical model codename when newer Gemini 4 variants are used.
+- agent_model: sonnet (Claude Code sub-sessions; Antigravity: tiered per
+  CC-PO policy; owner decisions 2026-11-15, 2026-11-21, and 2026-12-26).
+  Keep flagship capability tier (Claude Opus on Claude Code; Antigravity
+  Gemini 4 flagship and Orchestrator models such as `Gemini 4 Carbon`,
+  `Gemini 4 Neon`, `Orchestrator (Carbon)`, `Orchestrator (Neon)`, or
+  `Claude Opus`) for PO sessions, independent protected-path security reviews
+  (fresh context, `TypeName: "research"` on Antigravity, no direct `Hydrogen`
+  downgrade/bypass), DB migrations, money/ledger bugs, and Production
+  promotions. Allow worker/`flash` tier (once enabled in `CC-PO`) for routine
+  `research` lookups and standard non-protected UI/CRUD/docs/test workers.
 - agent_effort: high (owner decisions 2026-10-27, 2026-10-30 and 2026-10-31;
   skipped on Antigravity, which has no session effort API). Exception: xhigh
   only for hard work (a protected-path security change, a migration, a
@@ -406,9 +447,10 @@ The DOS organization ids are the same in every DOS repository.
 
 Every line's PO owns its line's security review. One part of the code is
 shared by every line, so a change there also gets a review by the line that
-owns it, the Platform PO, in the way a code owner reviews a file: it covers
-those files only, it is not an approval of the PR, and the PR's own PO keeps
-its acceptance gate, its merge and its questions to JOY.
+owns it, the `Platform & Frontend Product Owner` (holding the Platform PO role
+under owner decision 2026-12-26), in the way a code owner reviews a file: it
+covers those files only, it is not an approval of the PR, and the PR's own PO
+keeps its acceptance gate, its merge and its questions to JOY.
 
 The shared core (owner decision 2026-11-16: only what carries risk for every
 line):
@@ -470,34 +512,34 @@ naming the head it reviewed.
 
 ## Sessions
 
-- sub_sessions_normal: 5 (owner decision 2026-11-18 in eSign PO chat: "Sao
-  mày chạy chỉ 1 subagent? 3-5 subagent/subession cơ mà?", popup A2: "Cập
-  nhật quy tắc chung lên tối đa 5 phiên con song song trong tệp cấu hình dự
-  án"; each PO keeps up to 5 concurrent sub-sessions running when independent
-  tasks are ready, matching `sub_sessions_max: 5` and superseding the
-  2026-11-15/2026-11-16 cap of 3, Engage's 2026-11-08 cap of 4, and the
-  2026-10-31 default of 1, while keeping AGENTS.md's local-resources rules
-  intact (2026-11-26: zero local `tsc`/`typecheck`, `vitest`, or Playwright
-  runs; fast local lint and docs checks only, with CI running typecheck and
-  tests)
-- sub_sessions_max: 5 (owner decision 2026-11-18 in eSign PO chat, popup A2:
-  up to 5 active sub-sessions + 1 PO session per line, superseding the
-  2026-11-15 cap of 3 and Engage's 2026-11-08 cap of 4; AGENTS.md's 2026-11-26
-  no-local-typecheck/vitest/Playwright discipline applies to every session)
+`sub_sessions_normal` and `sub_sessions_max` are intentionally omitted here so
+concurrency slot caps defer to the global `CC-PO` plugin policy (owner
+decision 2026-12-26, Platform PO chat, popup A1, Option A / "Cách A",
+superseding the 2026-11-18 hardcoded cap of 5). `AGENTS.md`'s 2026-11-26
+no-local-typecheck/vitest/Playwright discipline still applies to every
+session.
+
 - po_labels: claude: po:claude, agy: po:agy (owner decision 2026-11-24 in
   the Claude Platform PO chat with the popup answer "Chạy song song có nhãn,
   Khuyên dùng": a Claude Code PO and an Antigravity PO may run the same line
   at once with equal authority; each PO adds its own label to an issue before
   it starts a sub-session on it and coordinates only issues that carry its
   label; issues with neither label stay open to both; `sub_sessions_max`
-  counts each PO's own sub-sessions)
+  from the global `CC-PO` policy counts each PO's own sub-sessions)
 - peer_po_cover_wait: 60 (minutes a peer PO's merge-ready PR waits before the
   other runtime's PO may cover its acceptance gate and merge)
+- po_context_compact_tokens: 400000 (owner decision 2026-12-26: keep
+  `/compact` threshold at 400K for flat Neon pricing and avoid premature
+  cache-busting)
+- gatekeeper_cron_minutes: 10 (owner decision 2026-12-26: keep Gatekeeper at
+  10 min with `0-token` idle)
 
 A PO keeps its context small at natural breaks. With a warm cache, it uses
-`/compact` with a focus. After a long idle, such as overnight, it starts a
-fresh session from a handoff file instead. Its loop wakes at most 30 minutes
-apart, inside the one-hour prompt cache (owner decision 2026-10-31).
+`/compact` with a focus (targeting 400K tokens per `po_context_compact_tokens`
+to avoid premature cache-busting). After a long idle, such as overnight, it
+starts a fresh session from a handoff file instead. Its loop wakes at most 30
+minutes apart, inside the one-hour prompt cache (owner decision 2026-10-31),
+while the Gatekeeper sidecar runs every 10 minutes with `0-token` idle.
 - check_in_minutes: 30
 
 JOY's standing instructions (work without stopping; the coordinator merges every PR that meets the merge bar) are

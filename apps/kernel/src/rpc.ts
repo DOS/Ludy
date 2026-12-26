@@ -553,6 +553,10 @@ import {
   suggestLifecycleBirthdayCampaignForOrg,
   suggestLifecycleMessageForParty,
 } from './lifecycle-ai.ts';
+import {
+  leadScoringAi,
+  suggestLeadScoreFollowupForParty,
+} from './lead-scoring-ai.ts';
 import { crmEnrichmentAi, prioritizeCrmEnrichmentWithDy } from './crm-enrichment-ai.ts';
 import { crmCustomFieldsAi, suggestCrmCustomFieldsWithDy } from './crm-custom-fields-ai.ts';
 import type { AttributionBriefSourceOutput, CrmCustomFieldSuggestSource, PromoAiStatusResult } from '@ludy/mod-crm';
@@ -2475,6 +2479,12 @@ export function createRpcHandler(
               }
             : {}),
         }
+      : null,
+    suggestionBudget(),
+  );
+  const leadScoringCoworker = leadScoringAi(
+    conversationReader?.leadScoreFollowupWords
+      ? { leadScoreFollowupWords: conversationReader.leadScoreFollowupWords.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -7120,6 +7130,28 @@ export function createRpcHandler(
         ),
         sendSettlementNotice: os.crm.affiliates.sendSettlementNotice.handler(
           crmCommand('crm.affiliate.send_settlement_notice'),
+        ),
+      },
+      leadScoring: {
+        rulesList: os.crm.leadScoring.rulesList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.lead_scoring.rules.list', input, { actor, orgId })),
+        ),
+        rulesSave: os.crm.leadScoring.rulesSave.handler(crmCommand('crm.lead_scoring.rules.save')),
+        rulesReset: os.crm.leadScoring.rulesReset.handler(crmCommand('crm.lead_scoring.rules.reset')),
+        queueList: os.crm.leadScoring.queueList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.lead_scoring.queue.list', input, { actor, orgId })),
+        ),
+        partyGet: os.crm.leadScoring.partyGet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.lead_scoring.party.get', input, { actor, orgId })),
+        ),
+        recompute: os.crm.leadScoring.recompute.handler(crmCommand('crm.lead_scoring.recompute')),
+        suggestFollowup: os.crm.leadScoring.suggestFollowup.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            suggestLeadScoreFollowupForParty(runtime, leadScoringCoworker, orgId, actor, input),
+          ),
+        ),
+        createFollowupTask: os.crm.leadScoring.createFollowupTask.handler(
+          crmCommand('crm.lead_scoring.create_followup_task'),
         ),
       },
       lifecycle: {
