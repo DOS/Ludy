@@ -82,24 +82,13 @@ export function validateCostObjectDraft(draft: CostObjectDraft | undefined): Cos
   };
 }
 
-// Derives a unique uppercase ASCII costing code from an active Project's display name and ID.
-// Always appends an ID suffix so same-name or shared-prefix projects never collide into one P&L bucket.
-export function deriveProjectCostCode(name: string, id: string): string {
-  const shortId = id.replaceAll('-', '').slice(0, 8).toUpperCase() || 'ITEM';
-  const maxSlugLen = Math.max(1, COST_OBJECT_CODE_MAX - shortId.length - 1);
-  const slug = name
-    .normalize('NFD')
-    .replaceAll(/[\u0300-\u036f]/g, '')
-    .replaceAll('đ', 'd')
-    .replaceAll('Đ', 'D')
-    .toUpperCase()
-    .replaceAll(/[^A-Z0-9]+/g, '-')
-    .replaceAll(/^-+|-+$/g, '')
-    .slice(0, Math.min(32, maxSlugLen));
-  if (slug && !RESERVED_COST_OBJECT_CODES.includes(slug)) {
-    return `${slug}-${shortId}`;
-  }
-  return `PRJ-${shortId}`;
+// Derives a stable, rename-proof uppercase costing code from the random tail of a project UUIDv7 ID.
+// Using the trailing 12 hex characters avoids UUIDv7 timestamp-prefix collisions and prevents P&L
+// splits when a project is renamed (users can still type a custom code manually if desired).
+export function deriveProjectCostCode(_name: string, id: string): string {
+  const cleaned = id.replaceAll('-', '').toUpperCase();
+  const tail = cleaned.slice(-12) || 'ITEM';
+  return `PRJ-${tail}`;
 }
 
 // Mirrors modules/finance/src/cash-voucher.ts inheritance rule:

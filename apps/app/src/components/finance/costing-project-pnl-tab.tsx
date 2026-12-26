@@ -135,6 +135,7 @@ export function CostingProjectPnlTab({
   locale,
   effectiveCurrency,
   hasActiveFilters,
+  hasKindFilter = false,
   onResetFilters,
 }: {
   slug: string | undefined;
@@ -145,6 +146,7 @@ export function CostingProjectPnlTab({
   locale: 'vi' | 'en';
   effectiveCurrency: string;
   hasActiveFilters: boolean;
+  hasKindFilter?: boolean | undefined;
   onResetFilters: () => void;
 }) {
   const t = useTranslations('financeCosting');
@@ -343,10 +345,14 @@ export function CostingProjectPnlTab({
 
           {report.truncated && report.otherAssigned && (
             <p className="text-xs text-muted-foreground" data-testid="costing-projects-truncated-notice">
-              {t('projects.tieOut.truncatedNotice', {
-                shown: String(report.projects.length),
-                total: String(report.totalAssignedCount),
-              })}
+              {hasKindFilter
+                ? t('projects.tieOut.truncatedNoticeFiltered', {
+                    shown: String(report.projects.length),
+                  })
+                : t('projects.tieOut.truncatedNotice', {
+                    shown: String(report.projects.length),
+                    total: String(report.totalAssignedCount),
+                  })}
             </p>
           )}
 

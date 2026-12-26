@@ -317,24 +317,25 @@ describe('costing-project-pnl pure helpers (#13188)', () => {
     });
   });
 
-  it('derives unique uppercase ASCII project cost codes safely without collisions', () => {
-    const shortId = PRJ_ID.replaceAll('-', '').slice(0, 8).toUpperCase();
+  it('derives stable, rename-proof uppercase project cost codes from the UUIDv7 random tail', () => {
+    const tail = PRJ_ID.replaceAll('-', '').slice(-12).toUpperCase();
     const otherId = '0190a000-0000-7000-8000-000000000202';
-    const otherShortId = otherId.replaceAll('-', '').slice(0, 8).toUpperCase();
-    expect(deriveProjectCostCode('Dự án Thiết kế Website', PRJ_ID)).toBe(`DU-AN-THIET-KE-WEBSITE-${shortId}`);
-    // Same name with different project IDs must never collide
+    const otherTail = otherId.replaceAll('-', '').slice(-12).toUpperCase();
+    // Shared UUIDv7 timestamp prefix + same name must still produce distinct codes
+    expect(deriveProjectCostCode('Website Redesign', PRJ_ID)).toBe(`PRJ-${tail}`);
+    expect(deriveProjectCostCode('Website Redesign', otherId)).toBe(`PRJ-${otherTail}`);
     expect(deriveProjectCostCode('Website Redesign', PRJ_ID)).not.toBe(
       deriveProjectCostCode('Website Redesign', otherId),
     );
-    // Names sharing the same 32-char prefix must produce distinct codes <= 64 chars
+    // Renaming a project must keep the exact same code so P&L never splits
+    expect(deriveProjectCostCode('Renamed Project Name', PRJ_ID)).toBe(`PRJ-${tail}`);
+    // Shared 32-char prefix names stay distinct and within max length
     const codeA = deriveProjectCostCode('Thiet ke website cho cong ty TNHH ABC', PRJ_ID);
     const codeB = deriveProjectCostCode('Thiet ke website cho cong ty TNHH XYZ', otherId);
     expect(codeA).not.toBe(codeB);
-    expect(codeA.endsWith(`-${shortId}`)).toBe(true);
-    expect(codeB.endsWith(`-${otherShortId}`)).toBe(true);
     expect(codeA.length).toBeLessThanOrEqual(64);
-    expect(deriveProjectCostCode('!!!', PRJ_ID)).toBe(`PRJ-${shortId}`);
-    expect(deriveProjectCostCode('UNASSIGNED', PRJ_ID)).toBe(`PRJ-${shortId}`);
+    expect(deriveProjectCostCode('!!!', PRJ_ID)).toBe(`PRJ-${tail}`);
+    expect(deriveProjectCostCode('UNASSIGNED', PRJ_ID)).toBe(`PRJ-${tail}`);
   });
 
   it('mirrors voucher line costObject inheritance and explicit null opt-out', () => {

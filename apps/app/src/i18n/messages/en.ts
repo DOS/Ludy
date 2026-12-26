@@ -76105,6 +76105,7 @@ export const en = {
         wipNote: 'WIP movement in period: {wip}. Tagged rows plus Unassigned reconcile to posted non-closing ledger entries.',
         diffSummary: 'Variance: Revenue {revDiff}, Direct cost {costDiff}, OpEx {opexDiff}, Net profit {netDiff}.',
         truncatedNotice: 'Showing top {shown} of {total} assigned items. Remaining items are rolled into Other assigned to preserve exact GL tie-out.',
+        truncatedNoticeFiltered: 'Showing top {shown} items matching this type. Remaining matching items are rolled into Other assigned to preserve exact GL tie-out.',
         openStatementLink: 'Open {statement} in Ledger',
         openTrialBalanceLink: 'Open Trial Balance',
         ytdLedgerNote: 'Ledger drilldown opens ending month {period}.',

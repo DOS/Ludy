@@ -76138,6 +76138,7 @@ export const vi = {
         wipNote: 'Biến động chi phí dở dang trong kỳ: {wip}. Các dòng đã gắn mã cộng dòng Chưa gắn mã khớp với bút toán đã ghi sổ (trừ kết chuyển).',
         diffSummary: 'Chênh lệch: Doanh thu {revDiff}, Chi phí trực tiếp {costDiff}, Chi phí vận hành {opexDiff}, Lợi nhuận {netDiff}.',
         truncatedNotice: 'Hiển thị {shown} trên tổng số {total} đối tượng đã gắn mã. Phần còn lại được tổng hợp vào Nhóm đã gắn khác để giữ khớp sổ cái.',
+        truncatedNoticeFiltered: 'Hiển thị {shown} mục đầu thuộc loại đang lọc. Phần còn lại được tổng hợp vào Nhóm đã gắn khác để giữ khớp sổ cái.',
         openStatementLink: 'Mở {statement} trong Sổ cái',
         openTrialBalanceLink: 'Mở Bảng cân đối phát sinh',
         ytdLedgerNote: 'Liên kết sổ cái mở tháng kết thúc kỳ {period}.',

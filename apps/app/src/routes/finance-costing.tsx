@@ -852,7 +852,8 @@ export function FinanceCostingPage() {
                 isError={projectPnlQuery.isError}
                 locale={locale}
                 effectiveCurrency={effectiveCurrency}
-                hasActiveFilters={Boolean(search.trim() || statusFilter !== 'all' || projectKindFilter !== 'all')}
+                hasActiveFilters={projectsHaveActiveFilters}
+                hasKindFilter={projectKindFilter !== 'all'}
                 onResetFilters={() => {
                   setSearch('');
                   setStatusFilter('all');
