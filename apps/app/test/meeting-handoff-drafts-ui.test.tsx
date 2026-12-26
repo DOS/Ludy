@@ -510,7 +510,15 @@ describe('<MeetingHandoffDrafts /> (#13103)', () => {
       { meetingId, highlights },
     );
     if (apps) {
-      state.client.setQueryData(orpc.org.apps.queryOptions().queryKey, { apps });
+      state.client.setQueryData(orpc.org.apps.queryOptions().queryKey, {
+        apps: apps.map((app) => ({
+          id: app.id,
+          deployment: app.effective,
+          entitled: app.effective,
+          enabled: app.effective,
+          effective: app.effective,
+        })),
+      });
     }
   }
 

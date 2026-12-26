@@ -49,6 +49,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import {
+  HANDOFF_ESIGN_BRIEF_MAX,
   HANDOFF_TASK_DESCRIPTION_MAX,
   HANDOFF_TASK_TITLE_MAX,
   assembleEsignReferenceBriefWithMeta,
@@ -1338,11 +1339,12 @@ function MeetingHandoffDraftsInner({
                     <Textarea
                       id={`${idPrefix}-esign-brief`}
                       rows={6}
+                      maxLength={HANDOFF_ESIGN_BRIEF_MAX}
                       value={esignBrief}
                       placeholder={copy.esign.briefPlaceholder}
                       onChange={(e) => {
                         setEsignBriefEdited(true);
-                        setEsignBrief(e.target.value);
+                        setEsignBrief(clampCodePointText(e.target.value, HANDOFF_ESIGN_BRIEF_MAX));
                       }}
                       className="max-md:text-base md:text-xs"
                       data-testid="handoff-esign-brief"

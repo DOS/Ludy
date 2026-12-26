@@ -254,8 +254,8 @@ describe('meeting-handoff-drafts pure engine (#13103)', () => {
       'freelancer_contract',
     );
     expect(suggestSignTemplateKind('Hợp đồng mua bán hàng hóa thiết bị y tế').kind).toBe('goods_purchase');
-    expect(suggestSignTemplateKind('Họp giao ban tuần không có từ khóa hợp đồng').matched).toBe(false);
-    expect(suggestSignTemplateKind('Họp giao ban tuần không có từ khóa hợp đồng').kind).toBe('service_agreement');
+    expect(suggestSignTemplateKind('Họp giao ban tuần tổng kết tiến độ sản phẩm').matched).toBe(false);
+    expect(suggestSignTemplateKind('Họp giao ban tuần tổng kết tiến độ sản phẩm').kind).toBe('service_agreement');
 
     // Verify linear-time performance on pathological long repeated input.
     const longCorpus = `${'nghiem '.repeat(5000)} hop dong dich vu`;
