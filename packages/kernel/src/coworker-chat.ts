@@ -5,7 +5,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
-import { ORG_COWORKER_ENTITLEMENT_GRANT_MODES, ORG_COWORKER_KEYS, type MemberRole, type OrgCoworkerKey } from '@ludy/db';
+import { COWORKER_ATTACHMENT_EXTRACTION_STATUSES, ORG_COWORKER_ENTITLEMENT_GRANT_MODES, ORG_COWORKER_KEYS, type CoworkerAttachmentExtractionStatus, type MemberRole, type OrgCoworkerKey } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import {
   DEPLOYMENT_DEFAULT_SETTER,
@@ -21,6 +21,27 @@ const COWORKER_TABLES = {
   ludy_kernel: {
     org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'billing_entitled', 'billing_disabled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by']),
     member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at'], { title: 'pii' }),
+    member_coworker_attachment: columns(
+      [
+        'org_id',
+        'id',
+        'thread_id',
+        'member_user_id',
+        'coworker_key',
+        'storage_key',
+        'generation',
+        'sha256',
+        'content_type',
+        'size_bytes',
+        'extraction_kind',
+        'extraction_status',
+        'attached_message_id',
+        'expires_at',
+        'deleted_at',
+        'created_at',
+      ],
+      { filename: 'pii', extracted_text: 'pii', extracted_meta: 'pii' },
+    ),
   },
 } as const;
 
@@ -87,6 +108,82 @@ export type CoworkerExternalGrantMode = (typeof COWORKER_EXTERNAL_GRANT_MODES)[n
 
 export const COWORKER_EXTERNAL_ID_MAX_LEN = 128;
 export const COWORKER_THREAD_TITLE_MAX_LEN = 200;
+export const COWORKER_ATTACHMENT_MAX_BYTES = 15 * 1024 * 1024;
+export const COWORKER_ATTACHMENT_MAX_PER_TURN = 3;
+export const COWORKER_ATTACHMENT_MAX_PENDING_PER_THREAD = 10;
+export const COWORKER_ATTACHMENT_MAX_PER_MEMBER_24H = 50;
+export const COWORKER_ATTACHMENT_MAX_EXTRACTED_BYTES = 16_384;
+export const COWORKER_ATTACHMENT_RETENTION_DAYS = 30;
+export const COWORKER_ATTACHMENT_LIST_LIMIT = 50;
+export const COWORKER_ATTACHMENT_PREVIEW_MAX_CHARS = 240;
+export const COWORKER_ATTACHMENT_WORKFLOW_TARGETS = ['finance_inbox', 'esign_draft', 'crm_dossier', 'hr_cv'] as const;
+export type CoworkerAttachmentWorkflowTarget = (typeof COWORKER_ATTACHMENT_WORKFLOW_TARGETS)[number];
+export const zCoworkerAttachmentWorkflowTarget = z.enum(COWORKER_ATTACHMENT_WORKFLOW_TARGETS);
+export const zCoworkerAttachmentExtractionStatus = z.enum(COWORKER_ATTACHMENT_EXTRACTION_STATUSES);
+
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const COWORKER_STORAGE_KEY_RE = /^coworker\/[0-9a-f-]{36}\/[0-9a-f]{64}$/;
+
+export function suggestedWorkflowsForMime(contentType: string): CoworkerAttachmentWorkflowTarget[] {
+  switch (contentType) {
+    case 'application/pdf':
+      return ['finance_inbox', 'esign_draft', 'crm_dossier', 'hr_cv'];
+    case 'application/xml':
+    case 'text/xml':
+    case 'image/png':
+    case 'image/jpeg':
+    case 'image/webp':
+      return ['finance_inbox'];
+    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+      return ['esign_draft', 'crm_dossier', 'hr_cv'];
+    default:
+      return [];
+  }
+}
+
+export interface CoworkerAttachmentView {
+  id: string;
+  threadId: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  extractionStatus: CoworkerAttachmentExtractionStatus;
+  extractionKind: string | null;
+  extractedCharCount: number;
+  truncated: boolean;
+  preview: string;
+  suggestedWorkflows: CoworkerAttachmentWorkflowTarget[];
+  attachedMessageId: string | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface CoworkerAttachmentForTurn {
+  id: string;
+  threadId: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  extractionStatus: CoworkerAttachmentExtractionStatus;
+  extractionKind: string | null;
+  extractedText: string | null;
+  extractedMeta: Record<string, unknown>;
+}
+
+export interface CoworkerAttachmentForDispatch {
+  id: string;
+  threadId: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  storageKey: string;
+  generation: string;
+  extractionStatus: CoworkerAttachmentExtractionStatus;
+  extractionKind: string | null;
+}
 
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const ADMIN_ROLES: readonly MemberRole[] = ['owner', 'admin'];
@@ -203,6 +300,54 @@ function toThreadView(row: {
     archivedAt: row.archived_at ? row.archived_at.toISOString() : null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
+  };
+}
+
+function asMetaRecord(raw: unknown): Record<string, unknown> {
+  return raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+}
+
+function toAttachmentView(row: {
+  id: string;
+  thread_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: string;
+  sha256: string;
+  extraction_kind: string | null;
+  extraction_status: CoworkerAttachmentExtractionStatus;
+  extracted_text: string | null;
+  extracted_meta: unknown;
+  attached_message_id: string | null;
+  expires_at: Date;
+  created_at: Date;
+}): CoworkerAttachmentView {
+  const meta = asMetaRecord(row.extracted_meta);
+  const text = row.extracted_text ?? '';
+  const extractedCharCount =
+    typeof meta.originalCharCount === 'number' && Number.isFinite(meta.originalCharCount)
+      ? Math.max(0, Math.floor(meta.originalCharCount))
+      : text.length;
+  const truncated = meta.truncated === true;
+  const preview = plainLine(text, COWORKER_ATTACHMENT_PREVIEW_MAX_CHARS);
+  return {
+    id: row.id,
+    threadId: row.thread_id,
+    filename: row.filename,
+    contentType: row.content_type,
+    sizeBytes: Number(row.size_bytes),
+    sha256: row.sha256,
+    extractionStatus: row.extraction_status,
+    extractionKind: row.extraction_kind,
+    extractedCharCount,
+    truncated,
+    preview,
+    suggestedWorkflows: suggestedWorkflowsForMime(row.content_type),
+    attachedMessageId: row.attached_message_id,
+    expiresAt: row.expires_at.toISOString(),
+    createdAt: row.created_at.toISOString(),
   };
 }
 
@@ -1383,6 +1528,419 @@ export const coworkerProvisionReconcileDue = defineQuery({
   },
 });
 
+export const coworkerAttachmentCreate = defineCommand({
+  name: 'kernel.coworker.attachment.create',
+  input: z.strictObject({
+    threadId: zId,
+    storageKey: z.string().regex(COWORKER_STORAGE_KEY_RE, 'invalid coworker attachment storageKey'),
+    generation: z.string().trim().min(1).max(1080),
+    sha256: z.string().regex(SHA256_RE, 'invalid sha256'),
+    filename: z.string().trim().min(1).max(255),
+    contentType: z.string().trim().min(1).max(128),
+    sizeBytes: z.number().int().min(1).max(COWORKER_ATTACHMENT_MAX_BYTES),
+    extractionKind: z.string().trim().min(1).max(64).nullable(),
+    extractionStatus: zCoworkerAttachmentExtractionStatus,
+    extractedText: z
+      .string()
+      .refine((v) => Buffer.byteLength(v, 'utf8') <= COWORKER_ATTACHMENT_MAX_EXTRACTED_BYTES, 'extractedText exceeds byte cap')
+      .nullable(),
+    extractedMeta: z.record(z.string(), z.unknown()).default({}),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ALL_ROLES,
+  writes: [
+    tableWrite(COWORKER_TABLES, 'ludy_kernel', 'member_coworker_attachment', [
+      'org_id',
+      'thread_id',
+      'member_user_id',
+      'coworker_key',
+      'storage_key',
+      'generation',
+      'sha256',
+      'filename',
+      'content_type',
+      'size_bytes',
+      'extraction_kind',
+      'extraction_status',
+      'extracted_text',
+      'extracted_meta',
+      'expires_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<CoworkerAttachmentView> => {
+    const userId = requireUser(ctx);
+    await requireVyUse(ctx);
+    const expectedKey = `coworker/${ctx.orgId}/${input.sha256}`;
+    if (input.storageKey !== expectedKey) {
+      throw new DomainError('INVALID', 422, 'Khóa lưu trữ tệp đính kèm không khớp với tổ chức hoặc mã băm');
+    }
+
+    // Lock parent thread row first to prevent deadlocks and atomically serialize per-thread pending count checks.
+    const thread = await ctx.trx
+      .selectFrom('ludy_kernel.member_coworker_thread')
+      .select(['id', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.threadId)
+      .where('member_user_id', '=', userId)
+      .where('coworker_key', '=', 'gm')
+      .forUpdate()
+      .executeTakeFirst();
+    if (!thread) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+    }
+    if (thread.archived_at !== null) {
+      throw new DomainError('THREAD_ARCHIVED', 409, 'Cuộc trò chuyện này đã được lưu trữ');
+    }
+
+    const { rows: pendingRows } = await sql<{ count: string }>`
+      SELECT pg_catalog.count(*)::text AS count
+      FROM ludy_kernel.member_coworker_attachment
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND thread_id = ${input.threadId}::uuid
+        AND member_user_id = ${userId}::uuid
+        AND attached_message_id IS NULL
+        AND deleted_at IS NULL
+        AND expires_at > pg_catalog.now()`.execute(ctx.trx);
+    if (Number(pendingRows[0]?.count ?? 0) >= COWORKER_ATTACHMENT_MAX_PENDING_PER_THREAD) {
+      throw new DomainError(
+        'ATTACHMENT_LIMIT_EXCEEDED',
+        422,
+        `Mỗi cuộc trò chuyện chỉ giữ tối đa ${COWORKER_ATTACHMENT_MAX_PENDING_PER_THREAD} tệp đính kèm chờ gửi`,
+      );
+    }
+
+    const { rows: dailyRows } = await sql<{ count: string }>`
+      SELECT pg_catalog.count(*)::text AS count
+      FROM ludy_kernel.member_coworker_attachment
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND member_user_id = ${userId}::uuid
+        AND created_at > pg_catalog.now() - interval '24 hours'`.execute(ctx.trx);
+    if (Number(dailyRows[0]?.count ?? 0) >= COWORKER_ATTACHMENT_MAX_PER_MEMBER_24H) {
+      throw new DomainError(
+        'ATTACHMENT_LIMIT_EXCEEDED',
+        422,
+        `Bạn đã đạt giới hạn tải lên ${COWORKER_ATTACHMENT_MAX_PER_MEMBER_24H} tệp đính kèm trong 24 giờ qua`,
+      );
+    }
+
+    const sanitizedFilename = plainLine(input.filename, 120) || 'attachment';
+    const row = await ctx.trx
+      .insertInto('ludy_kernel.member_coworker_attachment')
+      .values({
+        org_id: ctx.orgId,
+        thread_id: input.threadId,
+        member_user_id: userId,
+        coworker_key: 'gm',
+        storage_key: input.storageKey,
+        generation: input.generation,
+        sha256: input.sha256,
+        filename: sanitizedFilename,
+        content_type: input.contentType,
+        size_bytes: String(input.sizeBytes),
+        extraction_kind: input.extractionKind,
+        extraction_status: input.extractionStatus,
+        extracted_text: input.extractedText,
+        extracted_meta: JSON.stringify(input.extractedMeta),
+        expires_at: sql<Date>`pg_catalog.now() + (${COWORKER_ATTACHMENT_RETENTION_DAYS}::int * interval '1 day')`,
+      })
+      .returning([
+        'id',
+        'thread_id',
+        'filename',
+        'content_type',
+        'size_bytes',
+        'sha256',
+        'extraction_kind',
+        'extraction_status',
+        'extracted_text',
+        'extracted_meta',
+        'attached_message_id',
+        'expires_at',
+        'created_at',
+      ])
+      .executeTakeFirstOrThrow();
+
+    // Privacy invariant: never log filename, extracted_text, or file bytes in audit_event.
+    ctx.audit({
+      attachmentId: row.id,
+      threadId: row.thread_id,
+      contentType: row.content_type,
+      sizeBytes: Number(row.size_bytes),
+      sha256: row.sha256,
+      extractionStatus: row.extraction_status,
+    });
+    return toAttachmentView(row);
+  },
+});
+
+export const coworkerAttachmentLink = defineCommand({
+  name: 'kernel.coworker.attachment.link',
+  input: z.strictObject({
+    threadId: zId,
+    attachmentIds: z.array(zId).min(1).max(COWORKER_ATTACHMENT_MAX_PER_TURN),
+    messageId: zBoundedExternalId,
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ALL_ROLES,
+  writes: [
+    tableWrite(COWORKER_TABLES, 'ludy_kernel', 'member_coworker_attachment', ['attached_message_id']),
+  ],
+  handler: async (ctx, input): Promise<{ linkedCount: number }> => {
+    const userId = requireUser(ctx);
+    await requireVyUse(ctx);
+    const thread = await ctx.trx
+      .selectFrom('ludy_kernel.member_coworker_thread')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.threadId)
+      .where('member_user_id', '=', userId)
+      .where('coworker_key', '=', 'gm')
+      .forUpdate()
+      .executeTakeFirst();
+    if (!thread) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+    }
+
+    const uniqueIds = [...new Set(input.attachmentIds)];
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.member_coworker_attachment')
+      .set({ attached_message_id: input.messageId })
+      .where('org_id', '=', ctx.orgId)
+      .where('thread_id', '=', input.threadId)
+      .where('member_user_id', '=', userId)
+      .where('id', 'in', uniqueIds)
+      .where('deleted_at', 'is', null)
+      .where('attached_message_id', 'is', null)
+      .where('expires_at', '>', sql<Date>`pg_catalog.now()`)
+      .returning(['id', 'content_type', 'size_bytes', 'sha256', 'extraction_status'])
+      .execute();
+
+    ctx.audit({
+      threadId: input.threadId,
+      attachmentIds: updated.map((r) => r.id),
+      linkedCount: updated.length,
+    });
+    return { linkedCount: updated.length };
+  },
+});
+
+export const coworkerAttachmentDelete = defineCommand({
+  name: 'kernel.coworker.attachment.delete',
+  input: z.strictObject({
+    threadId: zId,
+    attachmentId: zId,
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ALL_ROLES,
+  writes: [
+    tableWrite(COWORKER_TABLES, 'ludy_kernel', 'member_coworker_attachment', ['deleted_at']),
+  ],
+  handler: async (ctx, input): Promise<{ deleted: true }> => {
+    const userId = requireUser(ctx);
+    await requireVyUse(ctx);
+    const thread = await ctx.trx
+      .selectFrom('ludy_kernel.member_coworker_thread')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.threadId)
+      .where('member_user_id', '=', userId)
+      .where('coworker_key', '=', 'gm')
+      .forUpdate()
+      .executeTakeFirst();
+    if (!thread) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+    }
+
+    const row = await ctx.trx
+      .updateTable('ludy_kernel.member_coworker_attachment')
+      .set({ deleted_at: sql<Date>`pg_catalog.now()` })
+      .where('org_id', '=', ctx.orgId)
+      .where('thread_id', '=', input.threadId)
+      .where('member_user_id', '=', userId)
+      .where('id', '=', input.attachmentId)
+      .where('deleted_at', 'is', null)
+      .returning(['id', 'thread_id', 'content_type', 'size_bytes', 'sha256', 'extraction_status'])
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+    }
+
+    ctx.audit({
+      attachmentId: row.id,
+      threadId: row.thread_id,
+      contentType: row.content_type,
+      sizeBytes: Number(row.size_bytes),
+      sha256: row.sha256,
+      extractionStatus: row.extraction_status,
+    });
+    return { deleted: true };
+  },
+});
+
+export const coworkerAttachmentList = defineQuery({
+  name: 'kernel.coworker.attachment.list',
+  input: z.strictObject({
+    threadId: zId,
+  }),
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<{ attachments: CoworkerAttachmentView[] }> => {
+    const userId = requireUser(ctx);
+    await requireVyUse(ctx);
+    const thread = await ctx.trx
+      .selectFrom('ludy_kernel.member_coworker_thread')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.threadId)
+      .where('member_user_id', '=', userId)
+      .where('coworker_key', '=', 'gm')
+      .executeTakeFirst();
+    if (!thread) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+    }
+
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.member_coworker_attachment')
+      .select([
+        'id',
+        'thread_id',
+        'filename',
+        'content_type',
+        'size_bytes',
+        'sha256',
+        'extraction_kind',
+        'extraction_status',
+        'extracted_text',
+        'extracted_meta',
+        'attached_message_id',
+        'expires_at',
+        'created_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('thread_id', '=', input.threadId)
+      .where('member_user_id', '=', userId)
+      .where('deleted_at', 'is', null)
+      .where('expires_at', '>', sql<Date>`pg_catalog.now()`)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(COWORKER_ATTACHMENT_LIST_LIMIT)
+      .execute();
+
+    return { attachments: rows.map(toAttachmentView) };
+  },
+});
+
+export const coworkerAttachmentResolveForTurn = defineQuery({
+  name: 'kernel.coworker.attachment.resolve_for_turn',
+  input: z.strictObject({
+    threadId: zId,
+    attachmentIds: z.array(zId).min(1).max(COWORKER_ATTACHMENT_MAX_PER_TURN),
+  }),
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<{ attachments: CoworkerAttachmentForTurn[] }> => {
+    const userId = requireUser(ctx);
+    await requireVyUse(ctx);
+    const uniqueIds = [...new Set(input.attachmentIds)];
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.member_coworker_attachment')
+      .select([
+        'id',
+        'thread_id',
+        'filename',
+        'content_type',
+        'size_bytes',
+        'sha256',
+        'extraction_kind',
+        'extraction_status',
+        'extracted_text',
+        'extracted_meta',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('thread_id', '=', input.threadId)
+      .where('member_user_id', '=', userId)
+      .where('coworker_key', '=', 'gm')
+      .where('id', 'in', uniqueIds)
+      .where('deleted_at', 'is', null)
+      .where('expires_at', '>', sql<Date>`pg_catalog.now()`)
+      .execute();
+
+    if (rows.length !== uniqueIds.length) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy một hoặc nhiều tệp đính kèm');
+    }
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return {
+      attachments: uniqueIds.map((id) => {
+        const row = byId.get(id)!;
+        return {
+          id: row.id,
+          threadId: row.thread_id,
+          filename: row.filename,
+          contentType: row.content_type,
+          sizeBytes: Number(row.size_bytes),
+          sha256: row.sha256,
+          extractionStatus: row.extraction_status,
+          extractionKind: row.extraction_kind,
+          extractedText: row.extracted_text,
+          extractedMeta: asMetaRecord(row.extracted_meta),
+        };
+      }),
+    };
+  },
+});
+
+export const coworkerAttachmentGetForDispatch = defineQuery({
+  name: 'kernel.coworker.attachment.get_for_dispatch',
+  input: z.strictObject({
+    threadId: zId,
+    attachmentId: zId,
+  }),
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<CoworkerAttachmentForDispatch> => {
+    const userId = requireUser(ctx);
+    await requireVyUse(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.member_coworker_attachment')
+      .select([
+        'id',
+        'thread_id',
+        'filename',
+        'content_type',
+        'size_bytes',
+        'sha256',
+        'storage_key',
+        'generation',
+        'extraction_kind',
+        'extraction_status',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('thread_id', '=', input.threadId)
+      .where('member_user_id', '=', userId)
+      .where('coworker_key', '=', 'gm')
+      .where('id', '=', input.attachmentId)
+      .where('deleted_at', 'is', null)
+      .where('expires_at', '>', sql<Date>`pg_catalog.now()`)
+      .executeTakeFirst();
+
+    if (!row) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm này');
+    }
+    return {
+      id: row.id,
+      threadId: row.thread_id,
+      filename: row.filename,
+      contentType: row.content_type,
+      sizeBytes: Number(row.size_bytes),
+      sha256: row.sha256,
+      storageKey: row.storage_key,
+      generation: row.generation,
+      extractionStatus: row.extraction_status,
+      extractionKind: row.extraction_kind,
+    };
+  },
+});
+
 export function buildCoworkerChatCommands(options?: {
   billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
   billingCommercial?: boolean | undefined;
@@ -1395,6 +1953,9 @@ export function buildCoworkerChatCommands(options?: {
     coworkerThreadCreate,
     coworkerThreadUpdate,
     coworkerThreadArchive,
+    coworkerAttachmentCreate,
+    coworkerAttachmentLink,
+    coworkerAttachmentDelete,
   ] as const;
 }
 
@@ -1449,6 +2010,9 @@ export function buildCoworkerChatQueries(options?: { billingSnapshot?: BillingSn
     coworkerThreadList,
     coworkerThreadGet,
     coworkerKillSwitchCheck,
+    coworkerAttachmentList,
+    coworkerAttachmentResolveForTurn,
+    coworkerAttachmentGetForDispatch,
     buildCoworkerChatPreflight(options?.billingSnapshot),
   ] as const;
 }

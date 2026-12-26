@@ -310,6 +310,49 @@ export async function sweepOrgOrphanBlobs(
 }
 
 /**
+ * Purges expired or soft-deleted Vy chat attachments past their grace window and deletes any unreferenced
+ * coworker/<org_id>/<sha256> blobs (#13114). Loops in bounded batches so large backlogs drain safely.
+ */
+export async function sweepExpiredCoworkerAttachments(
+  store: BlobStore,
+  workerDb: Db,
+  log: Pick<Console, 'log' | 'error'> = console,
+  limits: { batchSize?: number; maxBatches?: number } = {},
+): Promise<{ deletedRows: number; deletedBlobs: number; failedBlobs: number }> {
+  const batchSize = limits.batchSize ?? 500;
+  const maxBatches = limits.maxBatches ?? 20;
+  let deletedRows = 0;
+  let deletedBlobs = 0;
+  let failedBlobs = 0;
+
+  for (let i = 0; i < maxBatches; i += 1) {
+    const { rows } = await sql<{ deleted_rows: string; blob_keys: string[] | null }>`
+      SELECT deleted_rows::text AS deleted_rows, blob_keys
+      FROM ludy_kernel.coworker_attachment_purge_expired(${batchSize}::int)
+    `.execute(workerDb);
+    const batchDeleted = Number(rows[0]?.deleted_rows ?? 0);
+    const keys = rows[0]?.blob_keys ?? [];
+    deletedRows += batchDeleted;
+
+    for (const key of keys) {
+      try {
+        await store.delete(key, { retention: 'expire' });
+        deletedBlobs += 1;
+      } catch (error) {
+        failedBlobs += 1;
+        log.error(`[retention] failed to delete coworker attachment blob ${key}:`, error);
+      }
+    }
+    if (batchDeleted < batchSize) break;
+  }
+
+  if (deletedRows > 0 || deletedBlobs > 0) {
+    log.log(`[retention] coworker attachments purged=${deletedRows} blobs_deleted=${deletedBlobs} blobs_failed=${failedBlobs}`);
+  }
+  return { deletedRows, deletedBlobs, failedBlobs };
+}
+
+/**
  * Deletes org export blobs (export/<org_id>/...) once no export record that has not expired lists them (plan §7.9:
  * 35 to 90 days). Each org's live keys come from its records (kernel.org.export.live_keys), so the expiry date the
  * owner was shown decides, plus a day of grace, whatever EXPORT_RETENTION_DAYS is now; blobs of failed attempts go

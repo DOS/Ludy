@@ -384,6 +384,17 @@ export type MemberCoworkerThreadTable = Refine<
   }
 >;
 
+export const COWORKER_ATTACHMENT_EXTRACTION_STATUSES = ['ready', 'image_no_text', 'failed'] as const;
+export type CoworkerAttachmentExtractionStatus = (typeof COWORKER_ATTACHMENT_EXTRACTION_STATUSES)[number];
+
+export type MemberCoworkerAttachmentTable = Refine<
+  G.KernelMemberCoworkerAttachmentTable,
+  {
+    coworker_key: 'gm';
+    extraction_status: CoworkerAttachmentExtractionStatus;
+  }
+>;
+
 export const POSITION_STATUSES = ['active', 'paused', 'archived'] as const;
 export type PositionStatus = (typeof POSITION_STATUSES)[number];
 
@@ -6308,6 +6319,7 @@ type Refined = Tables<{
   'ludy_kernel.mail_suppression': MailSuppressionTable;
   'ludy_kernel.mail_event': MailEventTable;
   'ludy_kernel.native_push_device': NativePushDeviceTable;
+  'ludy_kernel.member_coworker_attachment': MemberCoworkerAttachmentTable;
   'ludy_kernel.member_coworker_thread': MemberCoworkerThreadTable;
   'ludy_kernel.org_coworker_entitlement': OrgCoworkerEntitlementTable;
   'ludy_kernel.org_external_link': OrgExternalLinkTable;

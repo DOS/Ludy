@@ -505,6 +505,13 @@ export function projectTaskAttachmentKey(orgId: string, attachmentId: string): s
   return `projects/${orgId}/${attachmentId}`;
 }
 
+// Per-member Vy chat attachment (#13114, docs/plan/vy-chat-attachments.md): content-addressed under a dedicated
+// org-scoped prefix coworker/<org_id>/<sha256> so uploads never collide with ludy_kernel.file source isolation
+// (FILE_SOURCE_CONFLICT) and are never swept prematurely by sweepTmpBlobs().
+export function coworkerAttachmentKey(orgId: string, sha256: string): string {
+  return `coworker/${orgId}/${sha256}`;
+}
+
 // Raw inbound email, stored by the API before any org is known, under a random id per delivery so the
 // worker can delete it once handled without counting references. Only the worker reads it.
 export function inboundKey(blobId: string): string {
@@ -529,7 +536,7 @@ export function isStagingKey(key: string): boolean {
   return /^staging\/[0-9a-f]{64}$/.test(key);
 }
 
-const KEY_PATTERN = /^(?:(?:(?:org|export|conversation|tmp)\/[0-9a-f-]{36}|archive\/[0-9a-f-]{36}\/(?:\d{4}|period\/\d{4}-(?:0[1-9]|1[0-2]))|inbound|staging)\/[0-9a-f]{64}|(?:notes|projects)\/[0-9a-f-]{36}\/[0-9a-f-]{36})$/;
+const KEY_PATTERN = /^(?:(?:(?:org|export|conversation|coworker|tmp)\/[0-9a-f-]{36}|archive\/[0-9a-f-]{36}\/(?:\d{4}|period\/\d{4}-(?:0[1-9]|1[0-2]))|inbound|staging)\/[0-9a-f]{64}|(?:notes|projects)\/[0-9a-f-]{36}\/[0-9a-f-]{36})$/;
 // The keys a listing of each sweepable prefix returns.
 const LISTED_KEY: Record<ListPrefix, RegExp> = {
   'inbound/': /^inbound\/[0-9a-f]{64}$/,
@@ -557,10 +564,10 @@ export function assertListArgs(prefix: ListPrefix, after: string | null, limit: 
   if (!Number.isInteger(limit) || limit < 1) throw new Error('invalid list limit');
 }
 
-// Org, export, archive and tmp keys are content addresses: their last segment must be the sha256 of the bytes stored under
+// Org, export, archive, coworker and tmp keys are content addresses: their last segment must be the sha256 of the bytes stored under
 // them.
 export function isContentAddressedKey(key: string): boolean {
-  return key.startsWith('org/') || key.startsWith('export/') || key.startsWith('archive/') || key.startsWith('tmp/');
+  return key.startsWith('org/') || key.startsWith('export/') || key.startsWith('archive/') || key.startsWith('coworker/') || key.startsWith('tmp/');
 }
 
 export function assertContentAddress(key: string, sha256: string): void {
@@ -711,7 +718,7 @@ export class LocalDiskStore implements BlobStore {
   // filesystem without hard links the file is renamed to the key when the key is free, with the weaker guarantees put
   // documents for its own fallback. The temporary file is removed on every path; one a crash leaves is swept at startup.
   async beginStagedWrite(directory: string): Promise<StagedWrite> {
-    if (!/^(?:org|export|conversation|tmp)\/[0-9a-f-]{36}$/.test(directory)) throw new Error('invalid storage directory');
+    if (!/^(?:org|export|conversation|coworker|tmp)\/[0-9a-f-]{36}$/.test(directory)) throw new Error('invalid storage directory');
     const dir = dirname(this.path(`${directory}/${'0'.repeat(64)}`));
     await mkdir(dir, { recursive: true });
     const tmp = join(dir, `${randomBytes(32).toString('hex')}.${process.pid}.${randomUUID()}.tmp`);
