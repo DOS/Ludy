@@ -11,6 +11,7 @@ import {
   captureController,
   contactsCache,
   conversationsCache,
+  dealsCache,
   deviceAudioPlayer,
   heldRecordingStore,
   meetingRecordingController,
@@ -98,10 +99,12 @@ export default function App() {
         void deviceAudioRecorder.dispose();
         void deviceAudioPlayer.dispose();
         queryClient.removeQueries({ queryKey: ['contacts'] });
+        queryClient.removeQueries({ queryKey: ['deals'] });
         queryClient.removeQueries({ queryKey: ['meetings'] });
         queryClient.removeQueries({ queryKey: ['hr'] });
         queryClient.removeQueries({ queryKey: ['teamwork'] });
         wipeVyAndMessengerQueries((filter) => queryClient.removeQueries(filter));
+        void dealsCache.clear();
         void meetingsCache.clear();
         // Issue #10091 tenancy requirement: strictly wipe both Teamwork read cache and offline quick-capture queue on org switch so no org data lingers across tenants.
         void teamworkCache.clear();
@@ -137,6 +140,7 @@ export default function App() {
         clearApprovalsCache: () => approvalsCache.clear(),
         clearContactsCache: () => contactsCache.clear(),
         clearConversationsCache: () => conversationsCache.clear(),
+        clearDealsCache: () => dealsCache.clear(),
         clearMeetingsCache: () => meetingsCache.clear(),
         clearMeetingRecordingQueue: () => meetingRecordingController.clearAll(),
         clearCaptureQueue: () => captureController.clearAll(),
