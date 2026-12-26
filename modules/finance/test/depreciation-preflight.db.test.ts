@@ -182,10 +182,10 @@ suite('depreciation schedule advisor pre-flight DB & RLS integration (#13048)', 
       expect(gap.missingMonths).toEqual(['2026-01']);
     }
 
-    // Lock period through 2026-02-28 -> periodLocked becomes true and canPrepareProposal becomes false
+    // Lock period through 2026-02 -> periodLocked becomes true and canPrepareProposal becomes false
     await rt.execute(
       'finance.period.lock',
-      { lockedThrough: '2026-02-28', legalEntityId: orgA.entity },
+      { month: '2026-02', legalEntityId: orgA.entity },
       { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
 

@@ -112,7 +112,7 @@ export interface DepreciationPreflightAnomaly {
   readonly assetName: string;
   readonly kind: 'fixed_asset' | 'prepaid_cost';
   readonly account: string;
-  readonly missingMonths?: readonly string[] | undefined;
+  readonly missingMonths?: string[] | undefined;
 }
 
 export interface DepreciationPreflightItem {
@@ -135,7 +135,7 @@ export interface DepreciationPreflightItem {
   readonly closingAccumulated: Money;
   readonly closingNbv: Money;
   readonly status: DepreciationPreflightItemStatus;
-  readonly anomalyCodes: readonly DepreciationPreflightAnomalyCode[];
+  readonly anomalyCodes: DepreciationPreflightAnomalyCode[];
 }
 
 export interface DepreciationPreflightKindSummary {
@@ -168,8 +168,8 @@ export interface DepreciationPreflightSummary {
   readonly heldBackCount: number;
   readonly fixedAssets: DepreciationPreflightKindSummary;
   readonly prepaidCosts: DepreciationPreflightKindSummary;
-  readonly anomalies: readonly DepreciationPreflightAnomaly[];
-  readonly items: readonly DepreciationPreflightItem[];
+  readonly anomalies: DepreciationPreflightAnomaly[];
+  readonly items: DepreciationPreflightItem[];
   readonly canPrepareProposal: boolean;
 }
 
@@ -339,10 +339,7 @@ export function buildDepreciationPreflight(input: {
     }
 
     // 4. Unposted prior-month gap (warning: scheduled months before targetMonth were never posted).
-    const firstSched = firstScheduledMonth({
-      startMonth: startFirst,
-      broughtForwardMonths: asset.broughtForwardMonths,
-    });
+    const firstSched = firstScheduledMonth(sched);
     const prevMonth = addMonths(targetFirst, -1);
     const capEnd = endedFirst !== null && endedFirst < plannedLastFirst ? endedFirst : plannedLastFirst;
     const checkEnd = prevMonth < capEnd ? prevMonth : capEnd;
