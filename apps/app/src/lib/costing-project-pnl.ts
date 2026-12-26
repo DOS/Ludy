@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure helpers for Wave 29-3 (Refs #13188): Project & Contract P&L UI, CSV export,
+// optional cost-object tag validation/normalization, and voucher effective tag inheritance.
+// Zero JS floats and zero runtime DOM dependencies.
+import type {
+  CostObjectKind,
+  CostObjectTag,
+  CostingProjectPnlBucketOut,
+  CostingProjectPnlPeriodKind,
+  CostingProjectPnlReportOut,
+} from '@ludy/kernel-contract';
+
+export const COST_OBJECT_CODE_MAX = 64;
+export const RESERVED_COST_OBJECT_CODES: readonly string[] = ['UNASSIGNED', 'OTHER_ASSIGNED'];
+export const PROJECT_PNL_CSV_UTF8_BOM = '\uFEFF';
+const FORMULA_PREFIX = /^[=+\-@\t\r]/;
+
+export interface CostObjectDraft {
+  kind: CostObjectKind | '';
+  code: string;
+  id: string | null;
+}
+
+export const EMPTY_COST_OBJECT_DRAFT: CostObjectDraft = {
+  kind: '',
+  code: '',
+  id: null,
+};
+
+export function draftFromCostObjectTag(tag: CostObjectTag | null | undefined): CostObjectDraft {
+  if (!tag) return { ...EMPTY_COST_OBJECT_DRAFT };
+  return {
+    kind: tag.kind,
+    code: tag.code,
+    id: tag.id ?? null,
+  };
+}
+
+export function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export type CostObjectValidationError =
+  | 'code_required'
+  | 'code_too_long'
+  | 'control_chars'
+  | 'reserved_code';
+
+export type CostObjectValidationResult =
+  | { ok: true; value: CostObjectTag | null }
+  | { ok: false; error: CostObjectValidationError };
+
+export function validateCostObjectDraft(draft: CostObjectDraft | undefined): CostObjectValidationResult {
+  if (!draft || draft.kind === '') {
+    return { ok: true, value: null };
+  }
+  const trimmed = draft.code.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'code_required' };
+  }
+  if (trimmed.length > COST_OBJECT_CODE_MAX) {
+    return { ok: false, error: 'code_too_long' };
+  }
+  if (hasControlChars(trimmed)) {
+    return { ok: false, error: 'control_chars' };
+  }
+  const upper = trimmed.toUpperCase();
+  if (RESERVED_COST_OBJECT_CODES.includes(upper)) {
+    return { ok: false, error: 'reserved_code' };
+  }
+  return {
+    ok: true,
+    value: {
+      kind: draft.kind,
+      code: upper,
+      ...(draft.id ? { id: draft.id } : {}),
+    },
+  };
+}
+
+// Derives a safe uppercase costing code from an active Project's display name and ID.
+export function deriveProjectCostCode(name: string, id: string): string {
+  const slug = name
+    .normalize('NFD')
+    .replaceAll(/[\u0300-\u036f]/g, '')
+    .replaceAll('đ', 'd')
+    .replaceAll('Đ', 'D')
+    .toUpperCase()
+    .replaceAll(/[^A-Z0-9]+/g, '-')
+    .replaceAll(/^-+|-+$/g, '')
+    .slice(0, 32);
+  if (slug && !RESERVED_COST_OBJECT_CODES.includes(slug)) {
+    return slug;
+  }
+  const shortId = id.replaceAll('-', '').slice(0, 8).toUpperCase() || 'ITEM';
+  return `PRJ-${shortId}`;
+}
+
+// Mirrors modules/finance/src/cash-voucher.ts inheritance rule:
+// an explicit `null` on a voucher line opts out of the voucher-level default tag.
+export function resolveEffectiveVoucherLineCostObject(
+  lineTag: CostObjectTag | null | undefined,
+  voucherTag: CostObjectTag | null | undefined,
+): CostObjectTag | null {
+  if (lineTag !== undefined) return lineTag;
+  return voucherTag ?? null;
+}
+
+export function quarterOfMonth(month: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!match) return `${new Date().getFullYear()}-Q1`;
+  const year = match[1]!;
+  const m = Number(match[2]);
+  const q = Math.min(4, Math.max(1, Math.ceil(m / 3)));
+  return `${year}-Q${q}`;
+}
+
+export function buildProjectPnlQuarterOptions(months: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of months) {
+    const q = quarterOfMonth(m);
+    if (!seen.has(q)) {
+      seen.add(q);
+      out.push(q);
+    }
+  }
+  return out;
+}
+
+// Maps a Project P&L period selection to a period key accepted by /$slug/ledger?period=.
+export function ledgerDrilldownPeriod(
+  periodKind: CostingProjectPnlPeriodKind,
+  period: string,
+): string {
+  if (periodKind === 'quarter' && /^\d{4}-Q[1-4]$/.test(period)) {
+    return period;
+  }
+  if (/^\d{4}-\d{2}$/.test(period)) {
+    return period;
+  }
+  if (/^\d{4}$/.test(period)) {
+    return period;
+  }
+  return period;
+}
+
+export function escapeCostingCsvCell(value: string | null | undefined): string {
+  const raw = value ?? '';
+  const safe = FORMULA_PREFIX.test(raw) ? `'${raw}` : raw;
+  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
+    return `"${safe.replaceAll('"', '""')}"`;
+  }
+  return safe;
+}
+
+export interface ProjectPnlCsvLabels {
+  period: string;
+  range: string;
+  kind: string;
+  code: string;
+  label: string;
+  revenue: string;
+  directCost: string;
+  grossProfit: string;
+  opex: string;
+  netProfit: string;
+  netMarginPct: string;
+  status: string;
+  entryCount: string;
+  kindNames: Readonly<Record<CostObjectKind | 'unassigned' | 'other_assigned' | 'total', string>>;
+  statusNames: Readonly<Record<CostingProjectPnlBucketOut['status'], string>>;
+}
+
+export function buildProjectPnlCsv(
+  report: CostingProjectPnlReportOut,
+  rows: readonly CostingProjectPnlBucketOut[],
+  labels: ProjectPnlCsvLabels,
+  options?: { includeSummaryRows?: boolean | undefined },
+): string {
+  const headerCells = [
+    labels.period,
+    labels.range,
+    labels.kind,
+    labels.code,
+    labels.label,
+    labels.revenue,
+    labels.directCost,
+    labels.grossProfit,
+    labels.opex,
+    labels.netProfit,
+    labels.netMarginPct,
+    labels.status,
+    labels.entryCount,
+  ];
+  const rangeText = `${report.from} .. ${report.to}`;
+  const lines = [headerCells.map(escapeCostingCsvCell).join(',')];
+
+  const pushBucket = (bucket: CostingProjectPnlBucketOut, kindLabel: string) => {
+    lines.push(
+      [
+        report.period,
+        rangeText,
+        kindLabel,
+        bucket.costObjectCode,
+        bucket.label,
+        bucket.revenue,
+        bucket.directCost,
+        bucket.grossProfit,
+        bucket.opex,
+        bucket.netProfit,
+        bucket.netMarginPct ?? '',
+        labels.statusNames[bucket.status],
+        String(bucket.entryCount),
+      ]
+        .map(escapeCostingCsvCell)
+        .join(','),
+    );
+  };
+
+  for (const row of rows) {
+    const kindLabel = row.costObjectKind ? labels.kindNames[row.costObjectKind] : labels.kindNames.unassigned;
+    pushBucket(row, kindLabel);
+  }
+
+  if (options?.includeSummaryRows !== false) {
+    if (report.otherAssigned) {
+      pushBucket(report.otherAssigned, labels.kindNames.other_assigned);
+    }
+    pushBucket(report.unassigned, labels.kindNames.unassigned);
+    lines.push(
+      [
+        report.period,
+        rangeText,
+        labels.kindNames.total,
+        '',
+        labels.kindNames.total,
+        report.totals.revenue,
+        report.totals.directCost,
+        report.totals.grossProfit,
+        report.totals.opex,
+        report.totals.netProfit,
+        report.totals.netMarginPct ?? '',
+        '',
+        '',
+      ]
+        .map(escapeCostingCsvCell)
+        .join(','),
+    );
+  }
+
+  return `${PROJECT_PNL_CSV_UTF8_BOM}${lines.join('\r\n')}\r\n`;
+}

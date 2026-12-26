@@ -102,6 +102,13 @@ import {
 } from '../lib/accounting-advances.ts';
 import { client, errorMessage, fetchFile, orpc, queryClient } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
+import {
+  EMPTY_COST_OBJECT_DRAFT,
+  validateCostObjectDraft,
+  type CostObjectDraft,
+  type CostObjectValidationError,
+} from '../lib/costing-project-pnl.ts';
+import { CostObjectTagInput, useOptionalActiveProjects } from '../components/finance/cost-object-tag-input.tsx';
 import { canEnterVoucher, isVoucherAmount, minorUnitsOf, normalizeAmount, reformatVoucherLineAmount } from '../lib/vouchers.ts';
 
 type WorkspaceTab = 'advances' | 'claims';
@@ -613,6 +620,7 @@ export function NewExpenseClaimSheet({
   regime,
   bookCurrency: bookCurrencyProp,
   isGlobalOrg = false,
+  orgVerified = true,
   legalEntityId,
   defaultDate,
   onDateChange,
@@ -630,6 +638,7 @@ export function NewExpenseClaimSheet({
   regime?: AccountingRegime | undefined;
   bookCurrency?: string | undefined;
   isGlobalOrg?: boolean | undefined;
+  orgVerified?: boolean | undefined;
   legalEntityId?: string | undefined;
   defaultDate: string;
   onDateChange?: ((date: string) => void) | undefined;
@@ -660,6 +669,9 @@ export function NewExpenseClaimSheet({
   const [lines, setLines] = useState<DraftExpenseClaimLine[]>(() => [
     createEmptyClaimLine(defaultDate, defaultExpenseAccount, locale),
   ]);
+  const [lineCostObjects, setLineCostObjects] = useState<Record<string, CostObjectDraft>>({});
+  const [costObjectErrors, setCostObjectErrors] = useState<Record<string, CostObjectValidationError>>({});
+  const activeProjects = useOptionalActiveProjects(open && orgVerified);
   const [acknowledgeNonCashVatRisk, setAcknowledgeNonCashVatRisk] = useState(false);
   const [receiptErrors, setReceiptErrors] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -732,6 +744,8 @@ export function NewExpenseClaimSheet({
     setTitle(initialAdvance ? t('newClaim.defaultSettleTitle', { name: initialAdvance.partyName }) : '');
     setPayoutAccount(cashBankAccounts[0]?.code ?? fallbackPayout);
     setLines([createEmptyClaimLine(defaultDate, defaultExpenseAccount, locale)]);
+    setLineCostObjects({});
+    setCostObjectErrors({});
     setAcknowledgeNonCashVatRisk(false);
     setReceiptErrors({});
     setFieldErrors({});
@@ -863,6 +877,18 @@ export function NewExpenseClaimSheet({
       delete next[localId];
       return next;
     });
+    setLineCostObjects((prev) => {
+      if (!(localId in prev)) return prev;
+      const next = { ...prev };
+      delete next[localId];
+      return next;
+    });
+    setCostObjectErrors((prev) => {
+      if (!(localId in prev)) return prev;
+      const next = { ...prev };
+      delete next[localId];
+      return next;
+    });
     setLines((prev) => prev.filter((line) => line.localId !== localId));
   };
 
@@ -946,6 +972,7 @@ export function NewExpenseClaimSheet({
       isGlobalOrg || minorUnits > 0
         ? t('intl.validation.amountNonNegativeCurrency', { currency: bookCurrency })
         : t('validation.amountNonNegativeVnd');
+    const nextCoErrors: Record<string, CostObjectValidationError> = {};
     lines.forEach((line, idx) => {
       if (!line.description.trim()) errors[`line-${idx}-desc`] = t('validation.lineDescriptionRequired');
       if (!line.expenseAccount) errors[`line-${idx}-account`] = t('validation.expenseAccountRequired');
@@ -955,7 +982,13 @@ export function NewExpenseClaimSheet({
       if (!isNonNegativeBookAmount(line.vatAmount, bookCurrency, line.vatAmountLocale ?? locale)) {
         errors[`line-${idx}-vat`] = nonNegError;
       }
+      const coCheck = validateCostObjectDraft(lineCostObjects[line.localId]);
+      if (!coCheck.ok) {
+        nextCoErrors[line.localId] = coCheck.error;
+        errors[`line-${idx}-cost-object`] = coCheck.error;
+      }
     });
+    setCostObjectErrors(nextCoErrors);
     if (!isPositiveBookAmount(evaluation.totalAmount, bookCurrency)) {
       errors.total = t('validation.claimTotalPositive');
     }
@@ -986,22 +1019,27 @@ export function NewExpenseClaimSheet({
         title: title.trim(),
         deltaMode,
         payoutAccount: needsPayoutAccount ? payoutAccount : null,
-        lines: lines.map((line) => ({
-          expenseDate: line.expenseDate || claimDate,
-          description: line.description.trim(),
-          expenseAccount: line.expenseAccount,
-          amountNet: normalizeAmount(line.amountNet || '0', bookCurrency, line.amountNetLocale ?? locale),
-          vatAmount: normalizeAmount(line.vatAmount || '0', bookCurrency, line.vatAmountLocale ?? locale),
-          vatDeductible: line.vatDeductible,
-          paymentMethod: line.paymentMethod,
-          vendorName: line.vendorName.trim() || null,
-          vendorTaxCode: line.vendorTaxCode.trim() || null,
-          invoiceSeries: line.invoiceSeries.trim() || null,
-          invoiceNumber: line.invoiceNumber.trim() || null,
-          invoiceDate: line.invoiceDate.trim() || null,
-          purchaseDocumentId: line.purchaseDocumentId?.trim() || null,
-          receiptFileId: line.receiptFileId?.trim() || null,
-        })),
+        lines: lines.map((line) => {
+          const coCheck = validateCostObjectDraft(lineCostObjects[line.localId]);
+          const costObject = coCheck.ok && coCheck.value ? coCheck.value : null;
+          return {
+            expenseDate: line.expenseDate || claimDate,
+            description: line.description.trim(),
+            expenseAccount: line.expenseAccount,
+            amountNet: normalizeAmount(line.amountNet || '0', bookCurrency, line.amountNetLocale ?? locale),
+            vatAmount: normalizeAmount(line.vatAmount || '0', bookCurrency, line.vatAmountLocale ?? locale),
+            vatDeductible: line.vatDeductible,
+            paymentMethod: line.paymentMethod,
+            vendorName: line.vendorName.trim() || null,
+            vendorTaxCode: line.vendorTaxCode.trim() || null,
+            invoiceSeries: line.invoiceSeries.trim() || null,
+            invoiceNumber: line.invoiceNumber.trim() || null,
+            invoiceDate: line.invoiceDate.trim() || null,
+            purchaseDocumentId: line.purchaseDocumentId?.trim() || null,
+            receiptFileId: line.receiptFileId?.trim() || null,
+            ...(costObject ? { costObject } : {}),
+          };
+        }),
         ...(legalEntityId ? { legalEntityId } : {}),
       });
       createdId = created.id;
@@ -1421,6 +1459,26 @@ export function NewExpenseClaimSheet({
                         <NativeSelectOption value="cash">{t('paymentMethods.cash')}</NativeSelectOption>
                       </NativeSelect>
                     </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <CostObjectTagInput
+                      idPrefix={`${fieldPrefix}-l${idx}-co`}
+                      testIdPrefix={`claim-line-${lineNumber}-cost-object`}
+                      label={t('fields.costObjectOptional')}
+                      value={lineCostObjects[line.localId] ?? EMPTY_COST_OBJECT_DRAFT}
+                      projects={activeProjects}
+                      error={costObjectErrors[line.localId] ?? null}
+                      onChange={(next) => {
+                        setLineCostObjects((prev) => ({ ...prev, [line.localId]: next }));
+                        setCostObjectErrors((prev) => {
+                          if (!(line.localId in prev)) return prev;
+                          const copy = { ...prev };
+                          delete copy[line.localId];
+                          return copy;
+                        });
+                      }}
+                    />
                   </div>
 
                   <div className="space-y-1">
@@ -3834,6 +3892,7 @@ export function AccountingAdvancesPage() {
         regime={regime}
         bookCurrency={bookCurrency}
         isGlobalOrg={isGlobalOrg}
+        orgVerified={orgMatchesSlug}
         legalEntityId={entity.legalEntityId}
         defaultDate={today}
         onDateChange={setClaimEffectiveDate}
