@@ -262,6 +262,15 @@ describe('Org template matching, capacity checks, and non-destructive note scaff
       expect(again.kind).toBe('already');
     }
 
+    // Manual notes sharing only `## <Section>` headings (without `# <Template Name>`) are not falsely treated as already inserted.
+    const manualWithSameSections = tpl.sections.map((s) => `## ${s.title}\nGhi chú tay`).join('\n\n');
+    const appendedOverManual = appendSmeScaffoldToNotes(manualWithSameSections, scaffold, NOTES_BODY_MAX);
+    expect(appendedOverManual.kind).toBe('ok');
+    if (appendedOverManual.kind === 'ok') {
+      expect(appendedOverManual.mode).toBe('appended');
+      expect(appendedOverManual.nextBody).toContain(`# ${tpl.name}`);
+    }
+
     // Exceeding NOTES_BODY_MAX returns full without truncating.
     const nearFull = 'a'.repeat(NOTES_BODY_MAX - 10);
     const fullRes = appendSmeScaffoldToNotes(nearFull, scaffold, NOTES_BODY_MAX);

@@ -868,7 +868,7 @@ const CATALOG_CACHE: Readonly<Record<SmeTemplateLocale, readonly SmeMinutesTempl
   en: SME_TEMPLATE_BLUEPRINTS.map((bp) => materializeTemplate(bp, 'en')),
 };
 
-const BILINGUAL_NAME_KEYS: Readonly<Record<SmeTemplateId, readonly string[]>> = Object.fromEntries(
+const BILINGUAL_NAME_KEYS: ReadonlyMap<SmeTemplateId, readonly string[]> = new Map<SmeTemplateId, readonly string[]>(
   SME_TEMPLATE_BLUEPRINTS.map((bp) => [
     bp.id,
     Array.from(
@@ -877,7 +877,7 @@ const BILINGUAL_NAME_KEYS: Readonly<Record<SmeTemplateId, readonly string[]>> = 
       ),
     ),
   ]),
-) as Readonly<Record<SmeTemplateId, readonly string[]>>;
+);
 
 export function getSmeMinutesTemplates(locale: SmeTemplateLocale = 'vi'): readonly SmeMinutesTemplate[] {
   return CATALOG_CACHE[locale];
@@ -929,7 +929,7 @@ export function findMatchingActiveOrgTemplate(
   orgTemplates: readonly MinutesTemplateView[] | null | undefined,
 ): MinutesTemplateView | null {
   if (!Array.isArray(orgTemplates) || orgTemplates.length === 0) return null;
-  const acceptedKeys = new Set<string>(BILINGUAL_NAME_KEYS[template.id] ?? []);
+  const acceptedKeys = new Set<string>(BILINGUAL_NAME_KEYS.get(template.id) ?? []);
   const currentKey = normalizeOrgTemplateName(template.name);
   if (currentKey !== '') acceptedKeys.add(currentKey);
   if (acceptedKeys.size === 0) return null;
@@ -970,7 +970,7 @@ export function buildSmeTemplateNoteScaffold(template: Pick<SmeMinutesTemplate, 
     const title = cleanTemplateText(section.title);
     if (title === '') continue;
     const cue = cleanTemplateText(section.noteCue);
-    blocks.push(cue !== '' ? `## ${title}\n- ${cue}: ` : `## ${title}\n- `);
+    blocks.push(cue !== '' ? `## ${title}\n- ${cue}:` : `## ${title}\n-`);
   }
   return blocks.join('\n\n').normalize('NFC');
 }
@@ -980,12 +980,12 @@ export type AppendSmeScaffoldResult =
   | { readonly kind: 'already' }
   | { readonly kind: 'full'; readonly needed: number; readonly max: number };
 
-function extractMarkdownHeadings(body: string): Set<string> {
+function extractMarkdownHeadingsByPrefix(body: string, prefix: '# ' | '## '): Set<string> {
   const set = new Set<string>();
   for (const line of body.replace(/\r\n?/g, '\n').split('\n')) {
     const trimmed = line.trim();
-    if (trimmed.startsWith('## ')) {
-      const normalized = cleanTemplateText(trimmed.slice(3)).toLowerCase();
+    if (trimmed.startsWith(prefix)) {
+      const normalized = cleanTemplateText(trimmed.slice(prefix.length)).toLowerCase();
       if (normalized !== '') set.add(normalized);
     }
   }
@@ -1015,18 +1015,30 @@ export function appendSmeScaffoldToNotes(
     return { kind: 'ok', nextBody: normalizedScaffold, mode: 'initialized' };
   }
 
-  // Idempotency guard: if all `## <Section>` headings from the scaffold already exist in the note, do not duplicate.
-  const scaffoldHeadings = extractMarkdownHeadings(normalizedScaffold);
+  // Idempotency guard: require both the scaffold's top-level `# <Template>` header (when present)
+  // AND every `## <Section>` heading to exist so manual user headings without this template are never falsely skipped.
+  const scaffoldTopHeaders = extractMarkdownHeadingsByPrefix(normalizedScaffold, '# ');
+  const scaffoldHeadings = extractMarkdownHeadingsByPrefix(normalizedScaffold, '## ');
   if (scaffoldHeadings.size > 0) {
-    const existingHeadings = extractMarkdownHeadings(trimmedExisting);
-    let allPresent = true;
-    for (const heading of scaffoldHeadings) {
-      if (!existingHeadings.has(heading)) {
-        allPresent = false;
+    const existingTopHeaders = extractMarkdownHeadingsByPrefix(trimmedExisting, '# ');
+    const existingHeadings = extractMarkdownHeadingsByPrefix(trimmedExisting, '## ');
+    let allTopPresent = true;
+    for (const topHeader of scaffoldTopHeaders) {
+      if (!existingTopHeaders.has(topHeader)) {
+        allTopPresent = false;
         break;
       }
     }
-    if (allPresent) return { kind: 'already' };
+    let allSectionsPresent = allTopPresent;
+    if (allSectionsPresent) {
+      for (const heading of scaffoldHeadings) {
+        if (!existingHeadings.has(heading)) {
+          allSectionsPresent = false;
+          break;
+        }
+      }
+    }
+    if (allSectionsPresent) return { kind: 'already' };
   } else if (trimmedExisting.includes(normalizedScaffold)) {
     return { kind: 'already' };
   }

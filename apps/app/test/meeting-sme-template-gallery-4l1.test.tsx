@@ -98,6 +98,16 @@ vi.mock('@ludy/ui/components/dialog', async () => {
     DialogFooter: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
     DialogTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('h2', rest, children),
     DialogDescription: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('p', rest, children),
+    DialogTrigger: ({
+      children,
+      render,
+      disabled,
+    }: {
+      children?: ReactNode;
+      render?: ReactNode;
+      disabled?: boolean;
+    }) => h('span', { 'data-testid': 'mock-dialog-trigger', 'data-disabled': disabled ? 'true' : 'false' }, render ?? children),
+    DialogClose: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('button', { type: 'button', ...rest }, children),
   };
 });
 
@@ -200,6 +210,12 @@ const { setCurrentOrg } = await import('../src/lib/http-fetch.ts');
 
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function queryByTestIdPrefix(root: FakeDomNode, prefix: string): FakeDomNode[] {
+  return root
+    .querySelectorAll('[data-testid]')
+    .filter((node) => (node.getAttribute('data-testid') ?? '').startsWith(prefix));
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -328,13 +344,13 @@ describe('MeetingSmeTemplateBar & MeetingPlaybookStudio 4L-1 integration (#13007
     await flushMicrotasks();
 
     expect(state.rpcCalls.map((c) => c.route)).toEqual(['meetings.template.list']);
-    expect(container.querySelectorAll('[data-testid^="sme-gallery-card-"]')).toHaveLength(8);
+    expect(queryByTestIdPrefix(container, 'sme-gallery-card-')).toHaveLength(8);
 
     // Category filter narrows the grid cleanly.
     await act(async () => {
       clickNode(container.querySelector('[data-testid="sme-category-hr_internal"]')!);
     });
-    expect(container.querySelectorAll('[data-testid^="sme-gallery-card-"]')).toHaveLength(2);
+    expect(queryByTestIdPrefix(container, 'sme-gallery-card-')).toHaveLength(2);
 
     // Switching meetingId resets modal/filter state cleanly.
     await act(async () => {
@@ -404,11 +420,12 @@ describe('MeetingSmeTemplateBar & MeetingPlaybookStudio 4L-1 integration (#13007
     });
     await flushMicrotasks();
 
-    expect(state.rpcCalls.map((c) => c.route)).toEqual([
+    expect(state.rpcCalls.slice(0, 3).map((c) => c.route)).toEqual([
       'meetings.template.list',
       'meetings.template.create',
       'meetings.setTemplate',
     ]);
+    expect(state.rpcCalls.filter((c) => c.route === 'meetings.template.list')).toHaveLength(2);
     expect(state.rpcCalls[2]?.input).toEqual({
       meetingId: MEETING_A,
       summaryTemplate: 'custom',
@@ -622,6 +639,8 @@ describe('MinutesTemplatesCard SME Gallery installer integration (#13007)', () =
     expect(createCall).toBeDefined();
     expect(createCall?.input.name).toBe('Họp giao ban tuần ban điều hành');
     expect(Array.isArray(createCall?.input.sections)).toBe(true);
+    // Even before existingTemplates refetches, the newly installed template immediately switches to disabled Installed state.
+    expect(container.querySelector('[data-testid="sme-org-installed-weekly_standup"]')?.disabled).toBe(true);
 
     // At TEMPLATES_ACTIVE_MAX=50, install buttons switch to disabled cap state.
     state.orgTemplates = Array.from({ length: TEMPLATES_ACTIVE_MAX }, (_, i) =>

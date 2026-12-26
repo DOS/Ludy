@@ -1012,11 +1012,6 @@ export function MinutesTemplatesCard() {
         </h2>
         {!list.isLoading && !showListError && (
           <div className="flex flex-wrap items-center gap-2">
-            <MinutesTemplatesSmeInstaller
-              existingTemplates={templates}
-              activeCount={counts.active}
-              orgGeneration={effectiveOrgGeneration}
-            />
             <Badge variant={capacity.tone === 'full' ? 'destructive' : 'outline'} data-testid="minutes-templates-capacity-badge">
               {t('capacityBadge', { active: String(counts.active), max: String(TEMPLATES_ACTIVE_MAX) })}
             </Badge>
@@ -1169,6 +1164,13 @@ export function MinutesTemplatesCard() {
             </ul>
           )}
           <NewTemplate key={effectiveOrgGeneration} activeCount={counts.active} cardId={cardId} openButtonId={newOpenId} />
+          <div className="mt-2">
+            <MinutesTemplatesSmeInstaller
+              existingTemplates={templates}
+              activeCount={counts.active}
+              orgGeneration={effectiveOrgGeneration}
+            />
+          </div>
         </>
       )}
     </Card>

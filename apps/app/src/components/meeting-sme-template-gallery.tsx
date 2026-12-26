@@ -293,22 +293,29 @@ export function MeetingSmeTemplateBar({
       if (vars.mode === 'install_and_apply') {
         const payload = buildOrgTemplateCreatePayload(vars.template);
         const created = await orpc.meetings.template.create.call(payload);
-        if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
-          void queryClient.invalidateQueries({ queryKey: orpc.meetings.template.key() });
-        }
         if (
           !mountedRef.current ||
           activeScopeRef.current !== vars.scopeKey ||
           epochRef.current !== vars.epoch ||
           getCacheEpoch(queryClient) !== vars.cacheEpoch
         ) {
+          if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+            void queryClient.invalidateQueries({ queryKey: orpc.meetings.template.key() });
+          }
           return { mode: 'cancelled' };
         }
-        await orpc.meetings.setTemplate.call({
-          meetingId: vars.targetMeetingId,
-          summaryTemplate: 'custom',
-          templateId: created.templateId,
-        });
+        try {
+          await orpc.meetings.setTemplate.call({
+            meetingId: vars.targetMeetingId,
+            summaryTemplate: 'custom',
+            templateId: created.templateId,
+          });
+        } catch (err) {
+          if (getCacheEpoch(queryClient) === vars.cacheEpoch) {
+            void queryClient.invalidateQueries({ queryKey: orpc.meetings.template.key() });
+          }
+          throw err;
+        }
         return { mode: 'install_and_apply', name: payload.name, baseTemplate: vars.template.baseTemplate };
       }
       await orpc.meetings.setTemplate.call({
@@ -477,7 +484,7 @@ export function MeetingSmeTemplateBar({
 
   const handleApply = (mode: 'org' | 'install_and_apply' | 'base') => {
     if (!previewTemplate || !isRecorder || applyPending || applyInFlightRef.current) return;
-    if (orgTemplatesQuery.isLoading && !orgTemplatesQuery.isError) return;
+    if (mode !== 'base' && orgTemplatesQuery.isLoading && !orgTemplatesQuery.isError) return;
     if (mode === 'org' && !matchedOrgForPreview) return;
     if (mode === 'install_and_apply' && (!canManageOrgTemplates || !canInstallMoreOrgTemplates(activeOrgCount))) {
       return;
@@ -821,7 +828,7 @@ export function MeetingSmeTemplateBar({
                           size="sm"
                           className={PHONE_TARGET}
                           loading={applyPending}
-                          disabled={applyPending || (orgTemplatesQuery.isLoading && !orgTemplatesQuery.isError)}
+                          disabled={applyPending}
                           onClick={() => handleApply('base')}
                           data-testid="sme-preview-apply-base"
                         >
@@ -869,6 +876,7 @@ export function MinutesTemplatesSmeInstaller({
   const [selectedCategory, setSelectedCategory] = useState<SmeTemplateCategory>('all');
   const [expandedPreviewId, setExpandedPreviewId] = useState<SmeTemplateId | null>(null);
   const [installingId, setInstallingId] = useState<SmeTemplateId | null>(null);
+  const [installedIds, setInstalledIds] = useState<ReadonlySet<SmeTemplateId>>(() => new Set());
   const [installError, setInstallError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
@@ -893,6 +901,7 @@ export function MinutesTemplatesSmeInstaller({
     setSelectedCategory('all');
     setExpandedPreviewId(null);
     setInstallingId(null);
+    setInstalledIds(new Set());
     setInstallError(null);
   }, [orgGeneration]);
 
@@ -901,7 +910,18 @@ export function MinutesTemplatesSmeInstaller({
     () => filterSmeMinutesTemplates(templates, selectedCategory),
     [templates, selectedCategory],
   );
-  const hasCapacity = canInstallMoreOrgTemplates(activeCount);
+  const pendingRefetchInstalledCount = useMemo(() => {
+    let extra = 0;
+    for (const id of installedIds) {
+      const tpl = templates.find((item) => item.id === id);
+      if (tpl && findMatchingActiveOrgTemplate(tpl, existingTemplates) === null) {
+        extra += 1;
+      }
+    }
+    return extra;
+  }, [installedIds, templates, existingTemplates]);
+  const effectiveActiveCount = activeCount + pendingRefetchInstalledCount;
+  const hasCapacity = canInstallMoreOrgTemplates(effectiveActiveCount);
 
   const installMutation = useMutation({
     mutationFn: (vars: {
@@ -920,6 +940,12 @@ export function MinutesTemplatesSmeInstaller({
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.template.key() });
       }
       if (!mountedRef.current || !sameOrg) return;
+      setInstalledIds((prev) => {
+        if (prev.has(vars.template.id)) return prev;
+        const next = new Set(prev);
+        next.add(vars.template.id);
+        return next;
+      });
       setInstallError(null);
       toast(copy.installedOrgToast(vars.template.name), 'success');
     },
@@ -948,9 +974,12 @@ export function MinutesTemplatesSmeInstaller({
   const installPending =
     installMutation.isPending && installMutation.variables?.orgGen === orgGeneration;
 
+  const isTemplateInstalled = (tpl: SmeMinutesTemplate): boolean =>
+    installedIds.has(tpl.id) || findMatchingActiveOrgTemplate(tpl, existingTemplates) !== null;
+
   const handleInstall = (tpl: SmeMinutesTemplate) => {
     if (!hasCapacity || installInFlightRef.current || installPending) return;
-    if (findMatchingActiveOrgTemplate(tpl, existingTemplates) !== null) return;
+    if (isTemplateInstalled(tpl)) return;
     installInFlightRef.current = true;
     setInstallingId(tpl.id);
     setInstallError(null);
@@ -1003,7 +1032,7 @@ export function MinutesTemplatesSmeInstaller({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span className="tabular-nums" data-testid="sme-settings-capacity">
-                  {copy.capacityCounter(activeCount, TEMPLATES_ACTIVE_MAX)}
+                  {copy.capacityCounter(effectiveActiveCount, TEMPLATES_ACTIVE_MAX)}
                 </span>
                 <span>{copy.orgPrivacyHint}</span>
               </div>
@@ -1042,7 +1071,7 @@ export function MinutesTemplatesSmeInstaller({
 
               <ul className="space-y-2.5" data-testid="sme-settings-list">
                 {visibleTemplates.map((tpl) => {
-                  const installed = findMatchingActiveOrgTemplate(tpl, existingTemplates) !== null;
+                  const installed = isTemplateInstalled(tpl);
                   const isExpanded = expandedPreviewId === tpl.id;
                   const isInstalling = installingId === tpl.id && installPending;
                   return (
