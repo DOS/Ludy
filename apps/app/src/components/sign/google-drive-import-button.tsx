@@ -151,7 +151,7 @@ export function GoogleDriveMultiPickButton({
       loading={busy}
       disabled={disabled || busy}
       onClick={() => void handleClick()}
-      className="min-h-11 shrink-0 sm:min-h-9"
+      className="h-auto min-h-11 shrink-0 whitespace-normal [overflow-wrap:anywhere] sm:min-h-9"
       aria-label={t('driveMultiPickButtonAria')}
       data-testid={testId}
     >
